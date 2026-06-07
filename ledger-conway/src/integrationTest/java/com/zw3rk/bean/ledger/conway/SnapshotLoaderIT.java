@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -101,5 +102,31 @@ final class SnapshotLoaderIT {
     // The per-pool relative stakes partition the active stake, so they sum to ~1.0
     // — a strong check that the Conway PoolDistr layout decoded correctly.
     assertTrue(Math.abs(sum - 1.0) < 1e-6, "relative stakes must sum to ~1, got " + sum);
+  }
+
+  @Test
+  @Timeout(60)
+  void loadsStakeAccountsFromSnapshot() throws IOException {
+    Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
+    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+
+    Map<Credential, StakeAccount> accounts = SnapshotLoader.loadAccounts(Files.readAllBytes(stateFile));
+    long delegated = accounts.values().stream().filter(StakeAccount::isDelegated).count();
+    long withRewards = accounts.values().stream().filter(a -> a.rewards() > 0).count();
+    System.out.println(
+        "[SnapshotLoaderIT] accounts="
+            + accounts.size()
+            + " delegated="
+            + delegated
+            + " withRewards="
+            + withRewards);
+
+    // A correct walk to DState.dsAccounts yields many accounts, some delegated to
+    // 28-byte pool ids; a mis-walk would throw or produce garbage.
+    assertTrue(accounts.size() > 10, "should have many stake accounts, got " + accounts.size());
+    assertTrue(delegated > 0, "some accounts must delegate to a pool");
+    accounts.values().stream()
+        .filter(StakeAccount::isDelegated)
+        .forEach(a -> assertEquals(28, a.poolDelegation().length, "pool id must be 28 bytes"));
   }
 }

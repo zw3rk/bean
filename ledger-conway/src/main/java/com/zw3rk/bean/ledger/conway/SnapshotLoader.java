@@ -174,6 +174,61 @@ public final class SnapshotLoader {
     return new PoolDistribution(pools, totalActiveStake);
   }
 
+  /**
+   * Load the stake accounts ({@code DState.dsAccounts}) — each staking
+   * credential's reward balance and delegated pool. Walks the NewEpochState
+   * sequentially (as the cardano-node snapshot is laid out, mirroring Amaru's
+   * importer): NES = [epoch, blocksPrev, blocksCur, EpochState, …]; EpochState =
+   * [AccountState, LedgerState, …]; LedgerState = [CertState, …]; CertState =
+   * [VState, PState, DState]; DState[0] = the accounts map {@code {credential =>
+   * [rewards, deposit, pool, drep]}}.
+   */
+  public static Map<Credential, StakeAccount> loadAccounts(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    r.readUInt(); // nesEL (epoch)
+    r.skipValue(); // nesBprev (previous blocks made)
+    r.skipValue(); // nesBcur (current blocks made)
+    r.readArrayHeader(); // EpochState
+    r.skipValue(); // AccountState (treasury, reserves)
+    r.readArrayHeader(); // LedgerState
+    r.readArrayHeader(); // CertState
+    r.skipValue(); // VState (dreps / committee / dormant)
+    r.skipValue(); // PState (pools)
+    r.readArrayHeader(); // DState
+    return readAccounts(r); // DState[0]: dsAccounts
+  }
+
+  /** Decode the {@code {credential => [rewards, deposit, pool?, drep?]}} accounts map. */
+  private static Map<Credential, StakeAccount> readAccounts(CborReader r) {
+    Map<Credential, StakeAccount> accounts = new HashMap<>();
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      Credential cred = readCredential(r);
+      r.readArrayHeader(); // [rewards, deposit, pool, drep]
+      long rewards = r.readUInt();
+      r.readUInt(); // deposit (unused here)
+      byte[] pool = r.peekMajorType() == 7 ? skipNull(r) : r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      r.skipValue(); // drep delegation (unused here)
+      accounts.put(cred, new StakeAccount(rewards, pool));
+    }
+    return accounts;
+  }
+
+  private static byte[] skipNull(CborReader r) {
+    r.skipValue(); // null / undefined: no delegation
+    return null;
+  }
+
+  /** Decode a {@code Credential} map key: {@code [tag, hash]}, tag 0=key, 1=script. */
+  private static Credential readCredential(CborReader r) {
+    r.readArrayHeader(); // [tag, hash]
+    long tag = r.readUInt();
+    return new Credential(tag == 1, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+  }
+
   /** Read one {@code poolId => IndividualPoolStake} map entry. */
   private static PoolDistribution.PoolStake readPoolStake(CborReader r) {
     byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
