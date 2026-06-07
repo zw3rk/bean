@@ -27,6 +27,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
@@ -98,6 +99,96 @@ public final class SnapshotLoader {
     }
     long coinsPerUtxoByte = r.readUInt(); // 14 coinsPerUTxOByte (CoinPerByte)
     return new ProtocolParams(minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte);
+  }
+
+  /**
+   * Load the reward-relevant protocol parameters: ρ (monetary expansion, idx 10),
+   * τ (treasury cut, idx 11), a0 (pledge influence, idx 9) and nOpt (k, idx 8) —
+   * positional fields of the Conway protocol-parameter array.
+   */
+  public static RewardParams loadRewardParams(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState  -> EpochState
+    enterAndSkipTo(r, 1); // EpochState     -> LedgerState
+    enterAndSkipTo(r, 1); // LedgerState    -> UTxOState
+    enterAndSkipTo(r, 3); // UTxOState      -> ConwayGovState
+    enterAndSkipTo(r, 3); // ConwayGovState -> PParams
+
+    r.readArrayHeader();
+    for (int i = 0; i < 8; i++) {
+      r.skipValue(); // 0..7 (minFees, sizes, deposits, EMax, nOpt is next)
+    }
+    long nOpt = r.readUInt(); // 8 nOpt (k)
+    Ratio a0 = readRational(r); // 9  pledge influence (a0)
+    Ratio rho = readRational(r); // 10 monetary expansion (rho)
+    Ratio tau = readRational(r); // 11 treasury cut (tau)
+    return new RewardParams(rho, tau, a0, nOpt);
+  }
+
+  /** Read a CBOR tag-30 rational: {@code 30([numerator, denominator])}. */
+  private static Ratio readRational(CborReader r) {
+    r.readTag(); // 30 (rational)
+    r.readArrayHeader(); // [numerator, denominator]
+    long numerator = r.readUInt();
+    long denominator = r.readUInt();
+    return Ratio.of(numerator, denominator);
+  }
+
+  /**
+   * Load the epoch money pots: {@code treasury} and {@code reserves} from the
+   * AccountState (EpochState[0] = {@code [treasury, reserves]}) and the
+   * accumulated {@code fees} from {@code ssFee} (Snapshots[3]). These feed the
+   * reward pot (reserves for monetary expansion, fees added on top).
+   */
+  public static Pots loadPots(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    r.skipValue(); // nesEL
+    r.skipValue(); // nesBprev
+    r.skipValue(); // nesBcur
+    r.readArrayHeader(); // EpochState
+    r.readArrayHeader(); // AccountState = [treasury, reserves]
+    long treasury = r.readUInt();
+    long reserves = r.readUInt();
+    r.skipValue(); // LedgerState (EpochState[1])
+    r.readArrayHeader(); // Snapshots = [mark, set, go, fee]
+    r.skipValue(); // mark
+    r.skipValue(); // set
+    r.skipValue(); // go
+    long fees = r.readUInt(); // ssFee
+    return new Pots(treasury, reserves, fees);
+  }
+
+  /**
+   * Load a {@code BlocksMade} map ({@code {poolId => blockCount}}). {@code
+   * nesBprev} (NewEpochState index 1) holds the previous epoch's blocks, {@code
+   * nesBcur} (index 2) the current epoch's; the reward calculation counts the
+   * blocks of the epoch whose stake distribution it rewards.
+   */
+  public static Map<String, Long> loadBlocks(byte[] stateBytes, boolean previousEpoch) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    r.skipValue(); // nesEL
+    if (!previousEpoch) {
+      r.skipValue(); // skip nesBprev to land on nesBcur
+    }
+    return readBlocksMade(r);
+  }
+
+  /** Decode {@code {poolId => blockCount}}, keyed by the pool id's 28-byte hex. */
+  private static Map<String, Long> readBlocksMade(CborReader r) {
+    HexFormat hex = HexFormat.of();
+    Map<String, Long> blocks = new HashMap<>();
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      blocks.put(hex.formatHex(poolId), r.readUInt());
+    }
+    return blocks;
   }
 
   /**

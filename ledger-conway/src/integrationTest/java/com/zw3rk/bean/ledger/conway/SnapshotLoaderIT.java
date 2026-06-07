@@ -163,6 +163,63 @@ final class SnapshotLoaderIT {
 
   @Test
   @Timeout(60)
+  void rewardAggregatesMatchRewardUpdate() throws IOException {
+    Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
+    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+
+    byte[] state = Files.readAllBytes(stateFile);
+    RewardParams rp = SnapshotLoader.loadRewardParams(state);
+    Pots pots = SnapshotLoader.loadPots(state);
+    RewardUpdate ru = SnapshotLoader.loadRewardUpdate(state);
+    long blocksPrev = SnapshotLoader.loadBlocks(state, true).values().stream().mapToLong(Long::longValue).sum();
+    long blocksCur = SnapshotLoader.loadBlocks(state, false).values().stream().mapToLong(Long::longValue).sum();
+
+    // Preview global constants (amaru-kernel protocol_parameters/default.rs).
+    long slotCoeffInverse = 20;
+    long epochLength = 86_400;
+    long maxSupply = 45_000_000_000_000_000L;
+    long effective = ru.totalRewards(); // per-credential rewards actually credited
+
+    System.out.println(
+        "[SnapshotLoaderIT] rho=" + rp.rho() + " tau=" + rp.tau() + " a0=" + rp.a0() + " nOpt=" + rp.nOpt()
+            + " reserves=" + pots.reserves() + " treasury=" + pots.treasury() + " fees=" + pots.fees()
+            + " blocksPrev=" + blocksPrev + " blocksCur=" + blocksCur);
+
+    // ssFee must equal the fees the reward update consumed (deltaFees, sign aside).
+    assertEquals(Math.abs(ru.deltaFees()), pots.fees(), "ssFee must equal the reward update's deltaFees");
+
+    // The reward identities, computed for each candidate block source. The epoch's
+    // efficiency caps at 1, so over-production leaves incentives = rho * reserves.
+    for (long blocks : new long[] {blocksCur, blocksPrev}) {
+      Ratio eff = Rewards.efficiency(Math.max(1, blocks), slotCoeffInverse, epochLength);
+      long incentives = Rewards.incentives(eff, rp.rho(), pots.reserves());
+      long total = incentives + pots.fees();
+      long treasuryTax = Rewards.treasuryTax(rp.tau(), total);
+      long available = total - treasuryTax;
+      long deltaReserves = incentives + effective - available;
+      System.out.println(
+          "[SnapshotLoaderIT] blocks=" + blocks + " eff=" + eff + " incentives=" + incentives
+              + " total=" + total + " treasuryTax=" + treasuryTax + " deltaReserves=" + deltaReserves
+              + " (oracle deltaT=" + ru.deltaTreasury() + " deltaR=" + ru.deltaReserves() + ")");
+    }
+
+    // The reward update rewards the epoch whose blocks are in nesBprev (the epoch
+    // that completed before the calculation began). Locking to that block count:
+    // treasury tax equals the oracle's deltaTreasury, and the reserve depletion
+    // (incentives + effective - available) equals |deltaReserves| — both bit-exact.
+    Ratio eff = Rewards.efficiency(Math.max(1, blocksPrev), slotCoeffInverse, epochLength);
+    long incentives = Rewards.incentives(eff, rp.rho(), pots.reserves());
+    long total = incentives + pots.fees();
+    long treasuryTax = Rewards.treasuryTax(rp.tau(), total);
+    long available = total - treasuryTax;
+    long deltaReserves = incentives + effective - available;
+    assertEquals(Math.abs(ru.deltaTreasury()), treasuryTax, "treasury tax must equal the oracle deltaTreasury");
+    assertEquals(Math.abs(ru.deltaReserves()), deltaReserves, "reserve depletion must equal the oracle deltaReserves");
+    assertTrue(maxSupply - pots.reserves() > 0, "total stake (maxSupply - reserves) must be positive");
+  }
+
+  @Test
+  @Timeout(60)
   void loadsRewardUpdateFromSnapshot() throws IOException {
     Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
     Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
