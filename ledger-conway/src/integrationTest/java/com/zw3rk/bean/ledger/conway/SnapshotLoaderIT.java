@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.Map;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -128,6 +129,36 @@ final class SnapshotLoaderIT {
     accounts.values().stream()
         .filter(StakeAccount::isDelegated)
         .forEach(a -> assertEquals(28, a.poolDelegation().length, "pool id must be 28 bytes"));
+  }
+
+  @Test
+  @Timeout(60)
+  void stakeSnapshotAggregatesToPoolDistr() throws IOException {
+    Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
+    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+
+    byte[] state = Files.readAllBytes(stateFile);
+    PoolDistribution pd = SnapshotLoader.loadPoolDistr(state);
+    HexFormat hex = HexFormat.of();
+    String[] names = {"mark", "set", "go"};
+    int best = -1;
+    long bestMatches = -1;
+    for (int idx = 0; idx < 3; idx++) {
+      Map<String, Long> byPool = SnapshotLoader.loadStakeSnapshot(state, idx).stakeByPool();
+      long matches =
+          pd.pools().stream()
+              .filter(ps -> byPool.getOrDefault(hex.formatHex(ps.poolId()), 0L) == ps.totalStake())
+              .count();
+      System.out.println(
+          "[SnapshotLoaderIT] " + names[idx] + ": pools=" + byPool.size() + " matchesPoolDistr=" + matches + "/" + pd.pools().size());
+      if (matches > bestMatches) {
+        bestMatches = matches;
+        best = idx;
+      }
+    }
+    // Whichever snapshot PoolDistr was computed from must reproduce every pool's total.
+    assertEquals(
+        (long) pd.pools().size(), bestMatches, "a stake snapshot must reproduce PoolDistr exactly (best=" + names[best] + ")");
   }
 
   @Test

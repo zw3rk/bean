@@ -1,0 +1,52 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.Map;
+
+/**
+ * A stored ledger stake snapshot (one of {@code ssStakeMark/Set/Go}): each
+ * staking credential's frozen active {@code stake} (UTxO coin + reward balance)
+ * and the pool it delegates to. The pool-stake distribution is the per-pool sum
+ * of the stake of the credentials delegated to it — exactly what the ledger
+ * aggregates into the {@code PoolDistr} used for leader election and rewards.
+ *
+ * <p>Decoded from the Conway snapshot's {@code SnapShot}, whose stake and
+ * delegation are combined into a single map {@code {credential => [coin,
+ * poolId]}} (verified empirically against the Preview snapshot).
+ */
+public record StakeSnapshot(Map<Credential, Long> stake, Map<Credential, byte[]> delegations) {
+
+  /**
+   * Aggregate stake by pool: each delegated credential's stake is added to its
+   * pool, keyed by the pool id's hex (28-byte hash). Credentials with no
+   * delegation contribute to no pool.
+   */
+  public Map<String, Long> stakeByPool() {
+    HexFormat hex = HexFormat.of();
+    Map<String, Long> byPool = new HashMap<>();
+    for (Map.Entry<Credential, Long> entry : stake.entrySet()) {
+      byte[] pool = delegations.get(entry.getKey());
+      if (pool != null) {
+        byPool.merge(hex.formatHex(pool), entry.getValue(), Long::sum);
+      }
+    }
+    return byPool;
+  }
+}

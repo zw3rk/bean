@@ -279,6 +279,47 @@ public final class SnapshotLoader {
     return null;
   }
 
+  /**
+   * Load a stored stake snapshot ({@code ssStakeGo} by default — the distribution
+   * the current epoch's rewards/leadership use). Walk: NewEpochState[3] ->
+   * EpochState[2](Snapshots) -> [2](ssStakeGo). The Conway {@code SnapShot} has
+   * two fields: a combined {@code {credential => [coin, poolId]}} map (stake and
+   * delegation together) and a poolParams map (not read here).
+   */
+  /** {@code ssStakeMark} = 0, {@code ssStakeSet} = 1, {@code ssStakeGo} = 2. */
+  public static StakeSnapshot loadStakeSnapshot(byte[] stateBytes, int snapshotIndex) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    r.skipValue(); // nesEL
+    r.skipValue(); // nesBprev
+    r.skipValue(); // nesBcur
+    r.readArrayHeader(); // EpochState
+    r.skipValue(); // AccountState
+    r.skipValue(); // LedgerState
+    r.readArrayHeader(); // Snapshots = [mark, set, go, fee]
+    for (int i = 0; i < snapshotIndex; i++) {
+      r.skipValue(); // skip the snapshots before the chosen one
+    }
+    r.readArrayHeader(); // the chosen SnapShot = [stakeAndDelegation, poolParams]
+
+    Map<Credential, Long> stake = new HashMap<>();
+    Map<Credential, byte[]> delegations = new HashMap<>();
+    long n = r.readMapHeader(); // {credential => [coin, poolId]}
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      Credential cred = readCredential(r);
+      r.readArrayHeader(); // [coin, poolId]
+      stake.put(cred, r.readUInt());
+      if (r.peekMajorType() == 7) {
+        r.skipValue(); // no delegation
+      } else {
+        delegations.put(cred, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      }
+    }
+    return new StakeSnapshot(stake, delegations);
+  }
+
   /** Decode a {@code Credential} map key: {@code [tag, hash]}, tag 0=key, 1=script. */
   private static Credential readCredential(CborReader r) {
     r.readArrayHeader(); // [tag, hash]
