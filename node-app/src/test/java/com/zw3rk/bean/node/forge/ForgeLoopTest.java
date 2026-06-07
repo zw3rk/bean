@@ -1,0 +1,144 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.forge;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.crypto.SodiumVrf;
+import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.ledger.conway.HeaderValidator;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.IOException;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.file.Path;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The slot-driven forge loop: on each led slot it forges a Conway block, chains it onto the current
+ * ChainDB tip, and appends it — so a stake pool grows the chain rather than producing a single
+ * one-off block. Tests cover leadership gating, prev-hash chaining, KES evolution across a period
+ * boundary, that every forged header passes {@link HeaderValidator}, and the negative cases (a slot
+ * the pool does not lead; a slot outside the operational cert's KES window).
+ */
+final class ForgeLoopTest {
+
+  private static final long SLOTS_PER_KES_PERIOD = 129_600; // Preview
+
+  private static byte[] bytes(int b, int n) {
+    byte[] a = new byte[n];
+    for (int i = 0; i < n; i++) {
+      a[i] = (byte) (b + i);
+    }
+    return a;
+  }
+
+  /**
+   * A fresh loop over an empty ChainDB, with deterministic pool keys (opcert from KES period 0).
+   */
+  private static ForgeLoop freshLoop(Path dir) throws IOException {
+    Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
+    byte[] kesVkey = Sum6Kes.verificationKey(kes);
+    byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
+    byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
+    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    return new ForgeLoop(chainDb, vrf, coldVkey, opcert, kes, SLOTS_PER_KES_PERIOD, 10, 0);
+  }
+
+  /** The header_body prev_hash field of a raw {@code [header_body, kes_signature]}, or null. */
+  private static byte[] prevHashOf(byte[] header) {
+    CborReader r = new CborReader(MemorySegment.ofArray(header));
+    r.readArrayHeader();
+    byte[] hb = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    CborReader h = new CborReader(MemorySegment.ofArray(hb));
+    h.readArrayHeader();
+    h.readUInt(); // block_number
+    h.readUInt(); // slot
+    if (h.peekMajorType() == 7) {
+      return null; // genesis predecessor
+    }
+    return h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  @Test
+  void forgesChainsAndVerifiesAcrossKesPeriods(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir);
+    byte[] nonce = bytes(4, 32);
+    Ratio f = Ratio.of(1, 1); // f = 1 leads every slot
+    Ratio sigma = Ratio.of(1, 1);
+
+    // Slots 100 and 200 are in KES period 0; 129_700 is in period 1 (forces one evolution).
+    long[] slots = {100, 200, 129_700};
+    ForgeLoop.Forged[] forged = new ForgeLoop.Forged[slots.length];
+    for (int i = 0; i < slots.length; i++) {
+      Optional<ForgeLoop.Forged> r = loop.forgeSlot(slots[i], nonce, sigma, f);
+      assertTrue(r.isPresent(), "f = 1 leads slot " + slots[i]);
+      forged[i] = r.get();
+      assertEquals(i, forged[i].blockNo(), "block numbers increment from 0");
+      assertEquals(slots[i], forged[i].slot());
+      // Every forged header is internally consistent (opcert, KES sig, VRF, leadership).
+      assertTrue(
+          HeaderValidator.verify(forged[i].header(), nonce, sigma, f, SLOTS_PER_KES_PERIOD),
+          "the forged header verifies at slot " + slots[i]);
+    }
+
+    // The header_body prev_hash chains: genesis null, then each parent's hash.
+    assertNull(prevHashOf(forged[0].header()), "the first block has no predecessor");
+    assertArrayEquals(forged[0].hash(), prevHashOf(forged[1].header()), "block 1 links to block 0");
+    assertArrayEquals(forged[1].hash(), prevHashOf(forged[2].header()), "block 2 links to block 1");
+
+    // The ChainDB tip is the last forged block.
+    ChainDb chainDb = loop.chainDb();
+    assertEquals(2, chainDb.tip().orElseThrow().blockNo());
+    assertEquals(129_700, chainDb.tip().orElseThrow().slotNo());
+    assertArrayEquals(forged[2].hash(), chainDb.tip().orElseThrow().hash());
+  }
+
+  @Test
+  void doesNotForgeWhenNotLeader(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir);
+    // Zero relative stake never leads (p = 1 - (1-f)^0 = 0, even at f = 1).
+    assertFalse(
+        loop.forgeSlot(100, bytes(4, 32), Ratio.ZERO, Ratio.of(1, 1)).isPresent(),
+        "a zero-stake pool does not forge");
+    assertTrue(loop.chainDb().tip().isEmpty(), "the chain stays empty");
+  }
+
+  @Test
+  void refusesToForgeOutsideTheKesWindow(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir);
+    // KES period 64 is one past the opcert's [0, 64) evolution window: the key cannot sign it.
+    long slot = 64 * SLOTS_PER_KES_PERIOD;
+    assertFalse(
+        loop.forgeSlot(slot, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).isPresent(),
+        "a slot beyond the KES window is not forged even when the pool leads");
+    assertTrue(loop.chainDb().tip().isEmpty(), "the chain stays empty");
+  }
+}

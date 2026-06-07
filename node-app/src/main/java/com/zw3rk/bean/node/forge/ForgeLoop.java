@@ -1,0 +1,172 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.forge;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.crypto.SodiumVrf;
+import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.ledger.conway.BlockForge;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.util.Optional;
+
+/**
+ * The slot-driven block-production loop — the surrounding driver for {@link BlockForge}. Given a
+ * slot and the epoch context (nonce, the pool's relative stake {@code σ}, the active-slot
+ * coefficient {@code f}), it decides leadership with the slot VRF and, when the pool leads, forges
+ * a Conway block chained onto the current {@link ChainDb} tip and appends it. A stake pool thus
+ * <em>grows</em> the chain across slots rather than producing a single one-off block; the relay
+ * ({@code ChainDbChainReader}) then diffuses what lands in the ChainDB.
+ *
+ * <p>The KES signing key is <strong>mutable instance state</strong>: a {@code SumKES} key is
+ * forward-secure, so it is <em>evolved</em> forward as slots cross KES-period boundaries and a
+ * spent period can never be re-signed. This statefulness is intrinsic to the scheme, confined to
+ * one {@code ForgeLoop} (never global), and guarded — {@link #forgeSlot} is {@code synchronized} so
+ * the tip read, the key evolution, and the append are one atomic step.
+ *
+ * <p>Block bodies are empty for now (an empty {@code transaction_bodies}/{@code
+ * transaction_witness_sets}/{@code auxiliary_data_set}/{@code invalid_transactions}); pulling
+ * mempool transactions into the body is the next increment. Byte-exact acceptance by a stock node
+ * on a devnet is the M3.5 cross-check.
+ */
+public final class ForgeLoop {
+
+  /**
+   * A forged block: its chain position, hash, raw {@code [header_body, kes_signature]}, and block.
+   */
+  public record Forged(long blockNo, long slot, byte[] hash, byte[] header, byte[] block) {}
+
+  private final ChainDb chainDb;
+  private final SodiumVrf.KeyPair vrf;
+  private final byte[]
+      issuerColdVkey; // the header's issuer_vkey; also the opcert's authorizing key
+  private final OperationalCert opcert;
+  private final long slotsPerKesPeriod;
+  private final int protocolMajor;
+  private final int protocolMinor;
+
+  // Forward-secure KES state: the key currently signs at internal period `kesKeyPeriod`, where
+  // internal period 0 corresponds to the absolute opcert.kesPeriod(). Evolution is monotonic.
+  private Sum6Kes.SignKey kesKey;
+  private int kesKeyPeriod;
+
+  /**
+   * @param initialKesKey the hot KES key at its first period (internal period 0, i.e. absolute
+   *     {@code opcert.kesPeriod()}), as freshly generated for {@code opcert}.
+   */
+  public ForgeLoop(
+      ChainDb chainDb,
+      SodiumVrf.KeyPair vrf,
+      byte[] issuerColdVkey,
+      OperationalCert opcert,
+      Sum6Kes.SignKey initialKesKey,
+      long slotsPerKesPeriod,
+      int protocolMajor,
+      int protocolMinor) {
+    this.chainDb = chainDb;
+    this.vrf = vrf;
+    this.issuerColdVkey = issuerColdVkey;
+    this.opcert = opcert;
+    this.slotsPerKesPeriod = slotsPerKesPeriod;
+    this.protocolMajor = protocolMajor;
+    this.protocolMinor = protocolMinor;
+    this.kesKey = initialKesKey;
+    this.kesKeyPeriod = 0;
+  }
+
+  /** The ChainDB this loop forges onto. */
+  public ChainDb chainDb() {
+    return chainDb;
+  }
+
+  /**
+   * Forge for {@code slot} if the pool leads it and the KES key can sign that slot's period. On
+   * success the block is appended to the ChainDB (chained onto the current tip) and returned;
+   * otherwise the result is empty and the chain is left untouched.
+   */
+  public synchronized Optional<Forged> forgeSlot(
+      long slot, byte[] epochNonce, Ratio sigma, Ratio activeSlotCoeff) {
+    // 1. Leadership: evaluate the slot VRF and test the leader value against the stake threshold.
+    BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, epochNonce, vrf.secretKey());
+    if (!BlockForge.isLeader(cert, sigma, activeSlotCoeff)) {
+      return Optional.empty();
+    }
+
+    // 2. KES window: the slot's period must lie within the opcert's [0, PERIODS) evolution window,
+    //    and at or after the key's current period (a spent period cannot be re-signed).
+    long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
+    long keyPeriod = blockKesPeriod - opcert.kesPeriod();
+    if (keyPeriod < kesKeyPeriod || keyPeriod >= Sum6Kes.PERIODS) {
+      return Optional.empty();
+    }
+    evolveTo((int) keyPeriod);
+
+    // 3. Chain position from the current tip: next block number, and the parent's hash as the
+    //    header's prev_hash (null at genesis, when the ChainDB is empty).
+    Optional<StoredBlock> tip = chainDb.tip();
+    long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
+    byte[] parentHash = tip.map(StoredBlock::hash).orElse(null);
+
+    // 4. Body: empty segments for now (mempool-fed bodies are the next increment).
+    byte[] bodies = new CborWriter().writeArrayHeader(0).toByteArray();
+    byte[] wits = new CborWriter().writeArrayHeader(0).toByteArray();
+    byte[] aux = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] invalid = new CborWriter().writeArrayHeader(0).toByteArray();
+    byte[] bodyHash = BlockForge.bodyHash(bodies, wits, aux, invalid);
+    long bodySize = (long) bodies.length + wits.length + aux.length + invalid.length;
+
+    // 5. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.
+    byte[] headerBody =
+        BlockForge.headerBody(
+            blockNo,
+            slot,
+            parentHash,
+            issuerColdVkey,
+            vrf.verificationKey(),
+            cert,
+            bodySize,
+            bodyHash,
+            opcert,
+            protocolMajor,
+            protocolMinor);
+    byte[] header = BlockForge.forgeHeader(headerBody, kesKey, kesKeyPeriod);
+    byte[] block = BlockForge.assembleBlock(header, bodies, wits, aux, invalid);
+
+    // 6. Hash the header_body, wrap the header for ChainSync (era arm 6, ns8), and append.
+    byte[] hash = Blake2b.hash256(headerBody);
+    byte[] ns8Header =
+        new CborWriter().writeArrayHeader(2).writeUInt(6).writeCborInCbor(header).toByteArray();
+    // ChainDB links on prevHash == tip.hash(); at genesis (no tip) any value is accepted, so a
+    // zero hash stands in for the absent predecessor.
+    byte[] chainDbPrev = parentHash != null ? parentHash : new byte[32];
+    if (!chainDb.addBlock(new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, block))) {
+      return Optional.empty(); // the tip moved under us
+    }
+    return Optional.of(new Forged(blockNo, slot, hash, header, block));
+  }
+
+  /** Evolve the KES key forward to {@code targetPeriod} (no-op if already there). */
+  private void evolveTo(int targetPeriod) {
+    while (kesKeyPeriod < targetPeriod) {
+      kesKey = Sum6Kes.update(kesKey, kesKeyPeriod);
+      kesKeyPeriod++;
+    }
+  }
+}
