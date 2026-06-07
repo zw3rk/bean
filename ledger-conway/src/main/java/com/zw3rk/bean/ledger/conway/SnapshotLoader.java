@@ -83,7 +83,11 @@ public final class SnapshotLoader {
     r.skipValue(); // 4 maxBlockHeaderSize
     long keyDeposit = r.readUInt(); // 5
     long poolDeposit = r.readUInt(); // 6
-    return new ProtocolParams(minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize);
+    for (int i = 7; i <= 13; i++) {
+      r.skipValue(); // 7 EMax .. 13 minPoolCost
+    }
+    long coinsPerUtxoByte = r.readUInt(); // 14 coinsPerUTxOByte (CoinPerByte)
+    return new ProtocolParams(minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte);
   }
 
   /** Enter the array the reader is positioned at and skip to element {@code index}. */

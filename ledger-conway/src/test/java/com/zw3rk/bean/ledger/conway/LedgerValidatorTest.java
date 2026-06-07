@@ -130,6 +130,38 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void acceptsOutputMeetingMinUtxo() {
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 4_310); // coinsPerUTxOByte
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    // serializedSize 40 => minUTxO = (160 + 40) * 4310 = 862_000; 900_000 >= that.
+    Transaction.Output out =
+        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(900_000), 40);
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000), pp);
+    validator.applyBlockTransaction(blockTx);
+    assertFalse(validator.contains(spent), "output meets min-UTxO: applied");
+  }
+
+  @Test
+  void rejectsOutputBelowMinUtxo() {
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 4_310);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    // 500_000 < minUTxO 862_000; ADA still conserves (600_000 in = 500_000 out + 100_000 fee).
+    Transaction.Output out =
+        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(500_000), 40);
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(spent, 600_000), pp).applyBlockTransaction(blockTx));
+  }
+
+  @Test
   void rejectsOversizedTransaction() {
     ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 100); // maxTxSize 100, zero min-fee
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);

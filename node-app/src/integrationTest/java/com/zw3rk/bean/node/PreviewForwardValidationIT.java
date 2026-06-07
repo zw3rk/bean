@@ -89,6 +89,10 @@ final class PreviewForwardValidationIT {
             + pparams.minFeeA()
             + " minFeeB="
             + pparams.minFeeB()
+            + " maxTxSize="
+            + pparams.maxTxSize()
+            + " coinsPerUtxoByte="
+            + pparams.coinsPerUtxoByte()
             + "; UTxO entries="
             + validator.utxoSize());
 

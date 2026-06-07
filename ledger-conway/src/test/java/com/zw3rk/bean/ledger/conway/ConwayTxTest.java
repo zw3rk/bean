@@ -80,6 +80,7 @@ final class ConwayTxTest {
     assertArrayEquals(address, tx.outputs().get(0).address());
     assertEquals(1_000_000, tx.outputs().get(0).value().coin());
     assertFalse(tx.outputs().get(0).value().hasMultiAsset());
+    assertTrue(tx.outputs().get(0).serializedSize() > 0, "output records its serialized CBOR size");
 
     assertEquals(170_000, tx.fee());
   }

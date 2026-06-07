@@ -41,6 +41,8 @@ import java.util.Set;
  *       assets ({@code Σ output − Σ input == mint} per asset);
  *   <li><b>min-fee</b> — {@code fee >= txSize*minFeeA + minFeeB} (when PParams given);
  *   <li><b>max size</b> — {@code txSize <= maxTxSize} (when PParams given);
+ *   <li><b>min-UTxO</b> — each output holds {@code >= (160 + serializedSize) *
+ *       coinsPerUTxOByte} (when PParams given);
  *   <li><b>validity interval</b> — the containing block's slot lies within
  *       {@code [invalid_before, invalid_hereafter)} (when a slot is supplied).
  * </ul>
@@ -92,6 +94,7 @@ public final class LedgerValidator {
     requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
     requireValueConservation(tx);
     requireMinFee(tx, blockTx.size());
+    requireMinUtxo(tx);
     spendAndProduce(tx);
   }
 
@@ -146,6 +149,24 @@ public final class LedgerValidator {
     if (tx.fee() < minFee) {
       throw new ValidationException(
           "fee " + tx.fee() + " below min-fee " + minFee + " for tx " + id(tx));
+    }
+  }
+
+  /**
+   * Each output must hold at least the minimum coin for its serialized size:
+   * {@code coin >= (160 + serializedSize) * coinsPerUTxOByte}. Skipped without
+   * protocol parameters (the bare test path).
+   */
+  private void requireMinUtxo(Transaction tx) {
+    if (pparams == null || pparams.coinsPerUtxoByte() <= 0) {
+      return;
+    }
+    for (Transaction.Output output : tx.outputs()) {
+      long minCoin = pparams.minUtxo(output.serializedSize());
+      if (output.value().coin() < minCoin) {
+        throw new ValidationException(
+            "output below min-UTxO (" + output.value().coin() + " < " + minCoin + ") in tx " + id(tx));
+      }
     }
   }
 

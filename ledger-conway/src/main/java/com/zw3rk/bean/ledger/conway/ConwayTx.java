@@ -85,7 +85,7 @@ public final class ConwayTx {
             case 9 -> mint[0] = decodeMultiAsset(r); // mint/burn (signed quantities)
             case 13 -> collateralInputs.addAll(decodeInputs(r)); // collateral inputs
             case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
-            case 16 -> collateralReturn[0] = decodeOutput(r); // collateral return output
+            case 16 -> collateralReturn[0] = decodeSizedOutput(r); // collateral return output
             case 17 -> totalCollateral[0] = r.readUInt(); // total collateral coin
             case 22 -> donation[0] = r.readUInt(); // treasury donation
             default -> r.skipValue();
@@ -272,8 +272,15 @@ public final class ConwayTx {
 
   private static List<Transaction.Output> decodeOutputs(CborReader r) {
     List<Transaction.Output> outputs = new ArrayList<>();
-    forEachItem(r, () -> outputs.add(decodeOutput(r)));
+    forEachItem(r, () -> outputs.add(decodeSizedOutput(r)));
     return outputs;
+  }
+
+  /** Decode an output and record its serialized CBOR size (used by the min-UTxO check). */
+  private static Transaction.Output decodeSizedOutput(CborReader r) {
+    byte[] raw = bytes(r.readRawItem());
+    Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(raw)));
+    return new Transaction.Output(o.address(), o.value(), raw.length);
   }
 
   private static Transaction.Output decodeOutput(CborReader r) {

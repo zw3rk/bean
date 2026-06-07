@@ -125,8 +125,13 @@ public record Transaction(
     }
   }
 
-  /** A transaction output: an address and a value. */
-  public record Output(byte[] address, Value value) {}
+  /** A transaction output: an address, a value, and its serialized CBOR size (for min-UTxO). */
+  public record Output(byte[] address, Value value, int serializedSize) {
+    /** Convenience for tests / synthetic outputs where the serialized size is irrelevant. */
+    public Output(byte[] address, Value value) {
+      this(address, value, 0);
+    }
+  }
 
   /**
    * The collateral a transaction pledges against phase-2 script failure: the
