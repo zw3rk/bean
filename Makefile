@@ -1,0 +1,110 @@
+# cardano-bean — primary entrypoint. Run `make` (or `make help`) for the menu.
+#
+# Every real action is delegated to the nix dev shell (`nix develop -c …`), so a
+# bare checkout + nix is all that is ever required. See flake.nix / CLAUDE.md.
+
+.DEFAULT_GOAL := help
+SHELL := bash
+
+#=== Configuration (override on the CLI, e.g. `make test MODULE=cbor`) =========
+MAIN_BRANCH   ?= master              # IOG convention; see lode/decisions/0001.
+REPO          ?= angerman/cardano-bean
+NETWORK       ?= preview             # preview | preprod | mainnet
+MODULE        ?=                     # restrict a task to one Gradle module
+COMMIT_RITUAL ?= 50                  # rule 7: tech-debt sweep cadence (commits)
+
+NIX           := nix develop --accept-flake-config -c
+GRADLE        := $(NIX) gradle
+# `:module:task` when MODULE is set, else the aggregate `task`.
+MOD            = $(if $(MODULE),:$(MODULE):,)
+
+#=== Cosmetics =================================================================
+C_RST := \033[0m
+C_B   := \033[1m
+C_DIM := \033[2m
+C_CY  := \033[36m
+
+.PHONY: help env build test test-unit test-property test-integration test-watch \
+        lint format jextract run clean docs docs-check repo-init ci-local \
+        tech-debt-check license-check commit-check verify-rules
+
+help: ## ✦ Show this help (default target)
+	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
+	@printf "$(C_DIM)usage: make <target> [NETWORK=preview] [MODULE=cbor]$(C_RST)\n\n"
+	@grep -hE '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
+	  | sort \
+	  | awk 'BEGIN{FS=":.*?## "}{printf "  $(C_CY)%-20s$(C_RST) %s\n",$$1,$$2}'
+	@printf "\n$(C_DIM)NETWORK=$(NETWORK)  MODULE=$(if $(MODULE),$(MODULE),<all>)  MAIN_BRANCH=$(MAIN_BRANCH)$(C_RST)\n"
+
+#=== Environment ===============================================================
+env: ## ⛺ Enter the nix dev shell (JDK 25, Gradle 9, jextract, libsodium-vrf)
+	nix develop --accept-flake-config
+
+#=== Build & codegen ===========================================================
+jextract: ## ⚙  Regenerate FFM bindings for libsodium-vrf (needed from M3)
+	$(NIX) ./scripts/jextract-libsodium.sh
+
+build: ## 🔨 Compile all modules (assemble, no tests)
+	$(GRADLE) $(MOD)assemble
+
+#=== Tests (rules 0 / 4 / 8) ===================================================
+test: ## ✅ Run the full suite (unit + property) for all / one MODULE
+	$(GRADLE) $(MOD)check
+
+test-unit: ## ✅ Run JUnit 5 unit tests only
+	$(GRADLE) $(MOD)test
+
+test-property: ## 🎲 Run jqwik property-based tests only
+	$(GRADLE) $(MOD)propertyTest
+
+test-integration: ## 🌐 Run integration tests against a live $(NETWORK) relay
+	$(GRADLE) integrationTest -PtargetNetwork=$(NETWORK)
+
+test-watch: ## 👀 Continuously re-run tests on change (TDD loop)
+	$(GRADLE) -t $(MOD)test
+
+#=== Quality ===================================================================
+lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
+	$(NIX) bash -c 'shopt -s nullglob; shellcheck scripts/*.sh scripts/hooks/*'
+	$(NIX) nixpkgs-fmt --check flake.nix
+	$(NIX) ./scripts/check-test-pairing.sh
+
+format: ## 🎨 Auto-format Java (google-java-format) + nix
+	$(NIX) bash -c 'fs=$$(git ls-files "*.java"); if [ -n "$$fs" ]; then google-java-format --replace $$fs; else echo "no java files"; fi'
+	$(NIX) nixpkgs-fmt flake.nix
+
+#=== Run the node ==============================================================
+run: ## 🚀 Run the node against $(NETWORK) (fetches genesis/topology if absent)
+	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
+	$(GRADLE) :node-app:run --args="--network $(NETWORK)"
+
+#=== Living documentation (rule 2) =============================================
+docs: ## 📚 Refresh lode/ indices
+	$(NIX) ./scripts/lode-index.sh
+
+docs-check: ## 📚 Verify lode/ links + ADR numbering
+	$(NIX) ./scripts/lode-check.sh
+
+#=== Repo & governance gates ===================================================
+repo-init: ## 🧱 One-time: git init, hooks, gh repo create --private, push
+	./scripts/repo-init.sh "$(REPO)" "$(MAIN_BRANCH)"
+
+license-check: ## 📝 Verify every source file carries the Apache-2.0 header (rule 14)
+	$(NIX) ./scripts/check-license-headers.sh
+
+commit-check: ## 🧾 Verify commits carry no attribution/co-author trailers (rule 13)
+	$(NIX) ./scripts/check-commit-trailers.sh
+
+tech-debt-check: ## 🧹 Warn when a $(COMMIT_RITUAL)-commit tech-debt sweep is due (rule 7)
+	$(NIX) ./scripts/tech-debt-check.sh $(COMMIT_RITUAL)
+
+verify-rules: license-check commit-check tech-debt-check docs-check ## 🛡  Run all policy gates
+	@printf "$(C_B)✓ all governance gates passed$(C_RST)\n"
+
+ci-local: ## 🤖 Reproduce CI locally (verify-rules + full test suite)
+	$(NIX) make verify-rules test
+
+#=== Housekeeping ==============================================================
+clean: ## 🧽 Remove build outputs and generated FFM sources
+	$(GRADLE) clean || true
+	rm -rf */build build .gradle

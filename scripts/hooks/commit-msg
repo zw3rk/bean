@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Reject attribution / co-author / tool trailers in commit messages (rule 13).
+set -euo pipefail
+
+msg_file="$1"
+pattern='^(Co-authored-by|Signed-off-by|Co-Authored-By)[[:space:]]*:|Generated[[:space:]]+(with|by)|Co-authored|🤖'
+
+if grep -qiE "$pattern" "$msg_file"; then
+  echo "✗ commit-msg: attribution / co-author / tool trailers are forbidden (rule 13)." >&2
+  echo "  Offending line(s):" >&2
+  grep -inE "$pattern" "$msg_file" >&2
+  exit 1
+fi
