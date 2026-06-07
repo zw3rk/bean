@@ -64,6 +64,9 @@ public final class ConwayTx {
     long[] withdrawals = {0};
     long[] donation = {0};
     Certificates[] certificates = {Certificates.NONE};
+    List<Transaction.Input> collateralInputs = new ArrayList<>();
+    Transaction.Output[] collateralReturn = {null};
+    long[] totalCollateral = {0};
     forEachMapEntry(
         r,
         key -> {
@@ -73,12 +76,26 @@ public final class ConwayTx {
             case 2 -> fee[0] = r.readUInt();
             case 4 -> certificates[0] = decodeCertificates(r);
             case 5 -> withdrawals[0] = sumWithdrawals(r); // { reward_account => coin }
+            case 13 -> collateralInputs.addAll(decodeInputs(r)); // collateral inputs
+            case 16 -> collateralReturn[0] = decodeOutput(r); // collateral return output
+            case 17 -> totalCollateral[0] = r.readUInt(); // total collateral coin
             case 22 -> donation[0] = r.readUInt(); // treasury donation
             default -> r.skipValue();
           }
         });
+    Transaction.Collateral collateral =
+        collateralInputs.isEmpty() && collateralReturn[0] == null && totalCollateral[0] == 0
+            ? Transaction.Collateral.NONE
+            : new Transaction.Collateral(collateralInputs, collateralReturn[0], totalCollateral[0]);
     return new Transaction(
-        Blake2b.hash256(body), inputs, outputs, fee[0], withdrawals[0], donation[0], certificates[0]);
+        Blake2b.hash256(body),
+        inputs,
+        outputs,
+        fee[0],
+        withdrawals[0],
+        donation[0],
+        certificates[0],
+        collateral);
   }
 
   /** Summarise a tx's certificates for deposit accounting (conway.cddl tags). */

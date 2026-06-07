@@ -176,6 +176,47 @@ final class ConwayTxTest {
   }
 
   @Test
+  void decodesCollateral() {
+    byte[] colTxId = filled(32, 0xCC);
+    byte[] addr = filled(29, 0x00);
+    // tx_body { 0: inputs, 1: outputs(empty), 2: fee, 13: collateral, 16: return, 17: total }
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(6)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x01))
+            .writeUInt(0)
+            .writeUInt(1) // outputs (empty: collateral return index would be 0)
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(170_000)
+            .writeUInt(13) // collateral inputs
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(colTxId)
+            .writeUInt(1)
+            .writeUInt(16) // collateral return output {0: addr, 1: coin}
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(addr)
+            .writeUInt(1)
+            .writeUInt(5_000_000)
+            .writeUInt(17) // total collateral
+            .writeUInt(2_000_000)
+            .toByteArray();
+
+    Transaction tx = ConwayTx.decodeBody(body);
+    Transaction.Collateral collateral = tx.collateral();
+    assertEquals(1, collateral.inputs().size());
+    assertArrayEquals(colTxId, collateral.inputs().get(0).txId());
+    assertEquals(1, collateral.inputs().get(0).index());
+    assertEquals(5_000_000, collateral.returnOutput().value().coin());
+    assertEquals(2_000_000, collateral.total());
+  }
+
+  @Test
   void decodesSetTaggedVkeyWitnesses() {
     // Regression: released Conway encodes vkey witnesses as a set (tag 258), not
     // always a plain array. (Discovered running PreviewForwardValidationIT.)

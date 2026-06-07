@@ -23,9 +23,9 @@ import java.util.List;
 /**
  * A Conway transaction, decoded to the fields M2 phase-1 validation needs: its
  * id (Blake2b-256 of the canonical body CBOR), inputs, outputs, fee, total
- * withdrawals, treasury donation, and whether it carries certificates (which
- * imply deposit movements not yet accounted in value conservation). Mint,
- * datums and scripts are not yet modelled.
+ * withdrawals, treasury donation, the certificate deposit summary, and the
+ * collateral (consumed only when the transaction fails phase-2). Mint, datums
+ * and scripts are not yet modelled.
  */
 public record Transaction(
     byte[] txId,
@@ -34,11 +34,24 @@ public record Transaction(
     long fee,
     long withdrawals,
     long donation,
-    Certificates certificates) {
+    Certificates certificates,
+    Collateral collateral) {
 
   /** Convenience for tests: a transaction with no withdrawals/donation/certs. */
   public Transaction(byte[] txId, List<Input> inputs, List<Output> outputs, long fee) {
-    this(txId, inputs, outputs, fee, 0, 0, Certificates.NONE);
+    this(txId, inputs, outputs, fee, 0, 0, Certificates.NONE, Collateral.NONE);
+  }
+
+  /** Convenience: a transaction without collateral (the common, phase-2-valid case). */
+  public Transaction(
+      byte[] txId,
+      List<Input> inputs,
+      List<Output> outputs,
+      long fee,
+      long withdrawals,
+      long donation,
+      Certificates certificates) {
+    this(txId, inputs, outputs, fee, withdrawals, donation, certificates, Collateral.NONE);
   }
 
   /** A transaction input: a reference to a prior output {@code (txId, index)}. */
@@ -61,6 +74,22 @@ public record Transaction(
 
   /** A transaction output: an address and a value. */
   public record Output(byte[] address, Value value) {}
+
+  /**
+   * The collateral a transaction pledges against phase-2 script failure: the
+   * collateral {@code inputs} (tx_body key 13), an optional collateral
+   * {@code returnOutput} (key 16) for the change, and the declared
+   * {@code total} collateral coin to be collected (key 17, 0 if absent). These
+   * are consumed instead of the regular inputs/outputs only when the tx is
+   * marked invalid (phase-2-failed).
+   */
+  public record Collateral(List<Input> inputs, Output returnOutput, long total) {
+    public static final Collateral NONE = new Collateral(List.of(), null, 0);
+
+    public boolean isEmpty() {
+      return inputs.isEmpty() && returnOutput == null && total == 0;
+    }
+  }
 
   /** A value: lovelace plus a flag for whether native assets are attached. */
   public record Value(long coin, boolean hasMultiAsset) {

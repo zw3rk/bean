@@ -114,6 +114,7 @@ final class PreviewForwardValidationIT {
       int blocksValidated = 0;
       int txsValidated = 0;
       int certTxs = 0;
+      int invalidTxs = 0;
       // These are old (epoch-646) blocks, so the relay serves them immediately —
       // no waiting on new-block production.
       for (int i = 0; i < 12; i++) {
@@ -129,12 +130,13 @@ final class PreviewForwardValidationIT {
         BlockView block = BlockView.decode(bf.fetchRange(point, point).get(0));
         ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
         for (ConwayBlockBody.BlockTransaction blockTx : body.transactions()) {
-          if (!blockTx.valid()) {
-            continue; // phase-2-failed: consumes collateral, not inputs (deferred)
-          }
-          // inputs-exist + witnesses + value-conservation (incl. cert deposits) + min-fee
+          // valid: inputs-exist + witnesses + value-conservation (incl. cert
+          // deposits) + min-fee; invalid (phase-2-failed): collateral consumed.
           validator.applyBlockTransaction(blockTx);
           txsValidated++;
+          if (!blockTx.valid()) {
+            invalidTxs++;
+          }
           if (!blockTx.tx().certificates().isEmpty()) {
             certTxs++;
           }
@@ -149,7 +151,9 @@ final class PreviewForwardValidationIT {
               + blocksValidated
               + " block(s) [inputs-exist + value-conservation + min-fee + witnesses]; "
               + certTxs
-              + " carried certificates; UTxO now "
+              + " carried certificates; "
+              + invalidTxs
+              + " were phase-2-failed (collateral); UTxO now "
               + validator.utxoSize());
       assertTrue(blocksValidated >= 1, "should validate at least one forward block");
       assertTrue(txsValidated >= 1, "should validate at least one transaction forward");

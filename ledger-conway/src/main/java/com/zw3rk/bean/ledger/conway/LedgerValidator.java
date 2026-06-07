@@ -33,10 +33,12 @@ import java.util.Map;
  * </ul>
  *
  * On success the inputs are spent and the outputs added, so a later transaction
- * in the same block can spend an earlier one's output. Collateral (for
- * phase-2-failed txs) and multi-asset conservation are not yet enforced; a tx
- * carrying a pool registration is excluded from the conservation check, because
- * its deposit depends on registered-pool state we do not track.
+ * in the same block can spend an earlier one's output. A transaction marked
+ * invalid (phase-2-failed) instead consumes its collateral and produces its
+ * collateral return, keeping the UTxO consistent. Multi-asset conservation is
+ * not yet enforced; a tx carrying a pool registration is excluded from the
+ * conservation check, because its deposit depends on registered-pool state we
+ * do not track.
  */
 public final class LedgerValidator {
 
@@ -56,18 +58,70 @@ public final class LedgerValidator {
 
   /** Validate and apply a block transaction (all checks, incl. min-fee). */
   public void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx) {
+    if (!blockTx.valid()) {
+      applyInvalid(blockTx); // phase-2-failed: collateral is consumed, not the inputs
+      return;
+    }
     Transaction tx = blockTx.tx();
     requireInputs(tx);
     requireWitnesses(tx, blockTx.witnessSet());
     requireValueConservation(tx);
-    if (pparams != null) {
-      long minFee = pparams.minFee(blockTx.size());
-      if (tx.fee() < minFee) {
-        throw new ValidationException(
-            "fee " + tx.fee() + " below min-fee " + minFee + " for tx " + id(tx));
-      }
-    }
+    requireMinFee(tx, blockTx.size());
     spendAndProduce(tx);
+  }
+
+  /**
+   * Apply a phase-2-failed (invalid) transaction. The script validation failed,
+   * so the regular inputs/outputs are <em>not</em> applied; instead the
+   * collateral inputs are consumed and the collateral return (if any) is
+   * produced at {@code TxIx = number of regular outputs} (Babbage {@code
+   * collOuts}). When a total-collateral coin is declared we also check the
+   * collateral balance {@code Σ collateral inputs == collateral return + total}.
+   */
+  private void applyInvalid(ConwayBlockBody.BlockTransaction blockTx) {
+    Transaction tx = blockTx.tx();
+    Transaction.Collateral collateral = tx.collateral();
+    if (collateral.inputs().isEmpty()) {
+      throw new ValidationException("phase-2-failed tx has no collateral inputs: " + id(tx));
+    }
+    long collateralIn = 0;
+    for (Transaction.Input input : collateral.inputs()) {
+      Long coin = utxo.get(input);
+      if (coin == null) {
+        throw new ValidationException("collateral input not found in UTxO: " + input);
+      }
+      collateralIn += coin;
+    }
+    requireWitnesses(tx, blockTx.witnessSet()); // collateral inputs are key-locked too
+    long returned = collateral.returnOutput() == null ? 0 : collateral.returnOutput().value().coin();
+    if (collateral.total() != 0 && collateralIn != returned + collateral.total()) {
+      throw new ValidationException(
+          "collateral not balanced (inputs "
+              + collateralIn
+              + " != return "
+              + returned
+              + " + total "
+              + collateral.total()
+              + ") in tx "
+              + id(tx));
+    }
+    for (Transaction.Input input : collateral.inputs()) {
+      utxo.remove(input);
+    }
+    if (collateral.returnOutput() != null) {
+      utxo.put(new Transaction.Input(tx.txId(), tx.outputs().size()), returned);
+    }
+  }
+
+  private void requireMinFee(Transaction tx, long size) {
+    if (pparams == null) {
+      return;
+    }
+    long minFee = pparams.minFee(size);
+    if (tx.fee() < minFee) {
+      throw new ValidationException(
+          "fee " + tx.fee() + " below min-fee " + minFee + " for tx " + id(tx));
+    }
   }
 
   /** Validate (inputs, witnesses, conservation) and apply a bare transaction. */

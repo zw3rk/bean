@@ -178,4 +178,70 @@ final class LedgerValidatorTest {
     // (untracked) poolDeposit is never wrongly added to the produced side.
     new LedgerValidator(utxoWith(spent, 1_000_000), pp).applyBlockTransaction(blockTx);
   }
+
+  @Test
+  void appliesInvalidTransactionViaCollateral() {
+    // A phase-2-failed tx consumes its collateral, not its regular inputs, and
+    // produces the collateral return at TxIx = number of regular outputs.
+    Transaction.Input regular = new Transaction.Input(filled(32, 0x01), 0);
+    Transaction.Input collateralIn = new Transaction.Input(filled(32, 0x02), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {9});
+    Transaction.Output colReturn = new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(3_000_000));
+    // Σ collateral 5_000_000 == return 3_000_000 + total 2_000_000.
+    Transaction.Collateral collateral =
+        new Transaction.Collateral(List.of(collateralIn), colReturn, 2_000_000);
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(regular),
+            List.of(output(10_000_000)),
+            170_000,
+            0,
+            0,
+            Certificates.NONE,
+            collateral);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), witnessFor(txId), filled(20, 0), null, false);
+
+    Map<Transaction.Input, Long> utxo = utxoWith(regular, 10_170_000);
+    utxo.put(collateralIn, 5_000_000L);
+    LedgerValidator validator = new LedgerValidator(utxo);
+    validator.applyBlockTransaction(blockTx);
+
+    assertFalse(validator.contains(collateralIn), "collateral input must be spent");
+    assertTrue(validator.contains(regular), "regular input must be untouched on phase-2 failure");
+    assertFalse(validator.contains(new Transaction.Input(txId, 0)), "no regular output is produced");
+    assertTrue(
+        validator.contains(new Transaction.Input(txId, 1)),
+        "collateral return is produced at index = number of regular outputs");
+  }
+
+  @Test
+  void rejectsInvalidTransactionWithoutCollateral() {
+    byte[] txId = Blake2b.hash256(new byte[] {9});
+    Transaction tx = new Transaction(txId, List.of(), List.of(), 0);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(new HashMap<>()).applyBlockTransaction(blockTx));
+  }
+
+  @Test
+  void rejectsUnbalancedCollateral() {
+    Transaction.Input collateralIn = new Transaction.Input(filled(32, 0x02), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {9});
+    Transaction.Output colReturn = new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(3_000_000));
+    // Σ collateral 5_000_000 != return 3_000_000 + total 1_000_000.
+    Transaction.Collateral collateral =
+        new Transaction.Collateral(List.of(collateralIn), colReturn, 1_000_000);
+    Transaction tx =
+        new Transaction(
+            txId, List.of(), List.of(), 0, 0, 0, Certificates.NONE, collateral);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(collateralIn, 5_000_000)).applyBlockTransaction(blockTx));
+  }
 }
