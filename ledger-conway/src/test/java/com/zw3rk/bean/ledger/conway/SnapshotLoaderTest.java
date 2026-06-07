@@ -61,15 +61,21 @@ final class SnapshotLoaderTest {
             .writeUInt(0)
             .writeUInt(0)
             .writeUInt(0) // GovState[0..2] (skipped) ; [3] = PParams
-            .writeArrayHeader(3)
-            .writeUInt(44)
-            .writeUInt(155_381)
-            .writeUInt(0) // PParams positional
+            .writeArrayHeader(7) // PParams positional
+            .writeUInt(44) // 0 minFeeA
+            .writeUInt(155_381) // 1 minFeeB
+            .writeUInt(0) // 2 maxBlockBodySize
+            .writeUInt(0) // 3 maxTxSize
+            .writeUInt(0) // 4 maxBlockHeaderSize
+            .writeUInt(2_000_000) // 5 keyDeposit
+            .writeUInt(500_000_000) // 6 poolDeposit
             .toByteArray();
 
     ProtocolParams pp = SnapshotLoader.loadProtocolParams(state);
     assertEquals(44, pp.minFeeA());
     assertEquals(155_381, pp.minFeeB());
+    assertEquals(2_000_000, pp.keyDeposit());
+    assertEquals(500_000_000, pp.poolDeposit());
     assertEquals(44 * 1000 + 155_381, pp.minFee(1000));
   }
 }

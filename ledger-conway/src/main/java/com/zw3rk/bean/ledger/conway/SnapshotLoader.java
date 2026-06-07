@@ -78,7 +78,12 @@ public final class SnapshotLoader {
     r.readArrayHeader(); // PParams positional array
     long minFeeA = r.readUInt(); // idx 0
     long minFeeB = r.readUInt(); // idx 1
-    return new ProtocolParams(minFeeA, minFeeB);
+    r.skipValue(); // 2 maxBlockBodySize
+    r.skipValue(); // 3 maxTxSize
+    r.skipValue(); // 4 maxBlockHeaderSize
+    long keyDeposit = r.readUInt(); // 5
+    long poolDeposit = r.readUInt(); // 6
+    return new ProtocolParams(minFeeA, minFeeB, keyDeposit, poolDeposit);
   }
 
   /** Enter the array the reader is positioned at and skip to element {@code index}. */

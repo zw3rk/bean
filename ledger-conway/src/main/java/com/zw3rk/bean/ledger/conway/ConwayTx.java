@@ -63,7 +63,7 @@ public final class ConwayTx {
     long[] fee = {0};
     long[] withdrawals = {0};
     long[] donation = {0};
-    boolean[] hasCertificates = {false};
+    Certificates[] certificates = {Certificates.NONE};
     forEachMapEntry(
         r,
         key -> {
@@ -71,17 +71,78 @@ public final class ConwayTx {
             case 0 -> inputs.addAll(decodeInputs(r));
             case 1 -> outputs.addAll(decodeOutputs(r));
             case 2 -> fee[0] = r.readUInt();
-            case 4 -> { // certificates (imply deposit movements)
-              hasCertificates[0] = true;
-              r.skipValue();
-            }
+            case 4 -> certificates[0] = decodeCertificates(r);
             case 5 -> withdrawals[0] = sumWithdrawals(r); // { reward_account => coin }
             case 22 -> donation[0] = r.readUInt(); // treasury donation
             default -> r.skipValue();
           }
         });
     return new Transaction(
-        Blake2b.hash256(body), inputs, outputs, fee[0], withdrawals[0], donation[0], hasCertificates[0]);
+        Blake2b.hash256(body), inputs, outputs, fee[0], withdrawals[0], donation[0], certificates[0]);
+  }
+
+  /** Summarise a tx's certificates for deposit accounting (conway.cddl tags). */
+  private static Certificates decodeCertificates(CborReader r) {
+    int[] keyRegs = {0};
+    int[] keyDeregs = {0};
+    boolean[] poolReg = {false};
+    long[] deposits = {0};
+    long[] refunds = {0};
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // optional set tag (258)
+    }
+    forEachItem(
+        r,
+        () -> {
+          long fields = r.readArrayHeader(); // [tag, ...]
+          int tag = (int) r.readUInt();
+          long rest = fields - 1;
+          switch (tag) {
+            case 0 -> { // stake_registration => +keyDeposit
+              keyRegs[0]++;
+              skipItems(r, rest);
+            }
+            case 1 -> { // stake_deregistration => -keyDeposit
+              keyDeregs[0]++;
+              skipItems(r, rest);
+            }
+            case 3 -> { // pool_registration: poolDeposit only on FIRST reg (state we
+              poolReg[0] = true; // don't track) — excludes the tx from conservation
+              skipItems(r, rest);
+            }
+            case 7, 16 -> { // reg_cert / reg_drep_cert: credential, then explicit deposit
+              r.skipValue();
+              deposits[0] += r.readUInt();
+              skipItems(r, rest - 2);
+            }
+            case 8, 17 -> { // unreg_cert / unreg_drep_cert: credential, then refund
+              r.skipValue();
+              refunds[0] += r.readUInt();
+              skipItems(r, rest - 2);
+            }
+            case 11, 12 -> { // (stake|vote)_reg_deleg: credential, target, then deposit
+              r.skipValue();
+              r.skipValue();
+              deposits[0] += r.readUInt();
+              skipItems(r, rest - 3);
+            }
+            case 13 -> { // stake_vote_reg_deleg: credential, pool, drep, then deposit
+              r.skipValue();
+              r.skipValue();
+              r.skipValue();
+              deposits[0] += r.readUInt();
+              skipItems(r, rest - 4);
+            }
+            default -> skipItems(r, rest); // delegations, retirement, committee, update: no deposit
+          }
+        });
+    return new Certificates(keyRegs[0], keyDeregs[0], poolReg[0], deposits[0], refunds[0]);
+  }
+
+  private static void skipItems(CborReader r, long count) {
+    for (long i = 0; i < count; i++) {
+      r.skipValue();
+    }
   }
 
   /** Sum the coins in a withdrawals map {@code { reward_account => coin }}. */

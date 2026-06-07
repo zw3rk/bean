@@ -113,7 +113,7 @@ final class PreviewForwardValidationIT {
 
       int blocksValidated = 0;
       int txsValidated = 0;
-      int conservationChecked = 0;
+      int certTxs = 0;
       // These are old (epoch-646) blocks, so the relay serves them immediately —
       // no waiting on new-block production.
       for (int i = 0; i < 12; i++) {
@@ -132,11 +132,11 @@ final class PreviewForwardValidationIT {
           if (!blockTx.valid()) {
             continue; // phase-2-failed: consumes collateral, not inputs (deferred)
           }
-          // inputs-exist + witnesses + value-conservation (cert-free) + min-fee
+          // inputs-exist + witnesses + value-conservation (incl. cert deposits) + min-fee
           validator.applyBlockTransaction(blockTx);
           txsValidated++;
-          if (!blockTx.tx().hasCertificates()) {
-            conservationChecked++;
+          if (!blockTx.tx().certificates().isEmpty()) {
+            certTxs++;
           }
         }
         blocksValidated++;
@@ -148,12 +148,11 @@ final class PreviewForwardValidationIT {
               + " tx(s) across "
               + blocksValidated
               + " block(s) [inputs-exist + value-conservation + min-fee + witnesses]; "
-              + conservationChecked
-              + " conserved value; UTxO now "
+              + certTxs
+              + " carried certificates; UTxO now "
               + validator.utxoSize());
       assertTrue(blocksValidated >= 1, "should validate at least one forward block");
       assertTrue(txsValidated >= 1, "should validate at least one transaction forward");
-      assertTrue(conservationChecked >= 1, "should enforce value conservation on at least one tx");
     } finally {
       mux.close();
     }

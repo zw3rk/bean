@@ -139,6 +139,43 @@ final class ConwayTxTest {
   }
 
   @Test
+  void decodesCertificateDeposits() {
+    byte[] keyhash = filled(28, 0xAA);
+    // tx_body with key 4 = [ reg_cert(7, cred, 2_000_000), stake_registration(0, cred) ]
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x01))
+            .writeUInt(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(170_000)
+            .writeUInt(4) // certificates
+            .writeArrayHeader(2)
+            .writeArrayHeader(3) // reg_cert (7, [0, keyhash], coin)
+            .writeUInt(7)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(keyhash)
+            .writeUInt(2_000_000)
+            .writeArrayHeader(2) // stake_registration (0, [0, keyhash])
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(keyhash)
+            .toByteArray();
+
+    Transaction tx = ConwayTx.decodeBody(body);
+    assertEquals(2_000_000, tx.certificates().explicitDeposits());
+    assertEquals(1, tx.certificates().keyRegistrations());
+    assertEquals(0, tx.certificates().keyDeregistrations());
+  }
+
+  @Test
   void decodesSetTaggedVkeyWitnesses() {
     // Regression: released Conway encodes vkey witnesses as a set (tag 258), not
     // always a plain array. (Discovered running PreviewForwardValidationIT.)

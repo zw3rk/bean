@@ -6,6 +6,7 @@ build/
 *.class
 bin/
 out/
+.jqwik-database
 
 # ── nix ──────────────────────────────────────────────────────
 result

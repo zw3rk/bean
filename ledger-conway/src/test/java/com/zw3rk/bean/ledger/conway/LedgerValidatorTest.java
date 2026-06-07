@@ -127,4 +127,55 @@ final class LedgerValidatorTest {
                 .applyBlockTransaction(
                     new ConwayBlockBody.BlockTransaction(underpaid, body, ws, wits, null, true)));
   }
+
+  @Test
+  void conservesWithCertificateDeposit() {
+    ProtocolParams pp = new ProtocolParams(0, 0, 2_000_000, 500_000_000); // zero min-fee
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    WitnessSet ws = witnessFor(txId);
+    // One stake registration => +keyDeposit. consumed = input; produced = fee + keyDeposit.
+    Transaction tx =
+        new Transaction(
+            txId, List.of(spent), List.of(), 170_000, 0, 0, new Certificates(1, 0, false, 0, 0));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true);
+
+    // input = fee 170_000 + keyDeposit 2_000_000 = 2_170_000 conserves.
+    new LedgerValidator(utxoWith(spent, 2_170_000), pp).applyBlockTransaction(blockTx);
+
+    // missing the deposit => not conserved.
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(spent, 170_000), pp).applyBlockTransaction(blockTx));
+  }
+
+  @Test
+  void poolRegistrationExcludedFromConservation() {
+    // Regression: a pool RE-registration pays no new deposit, but we cannot tell
+    // first-vs-re-registration without the registered-pool set. So a tx carrying
+    // a pool registration must be excluded from value conservation rather than
+    // wrongly charged poolDeposit. (Discovered on Preview tx c30f0335…, which was
+    // rejected with produced exactly one poolDeposit too high.)
+    ProtocolParams pp = new ProtocolParams(0, 0, 2_000_000, 500_000_000); // zero min-fee
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    WitnessSet ws = witnessFor(txId);
+    // input 1_000_000 == output 830_000 + fee 170_000, with NO deposit charged.
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(output(830_000)),
+            170_000,
+            0,
+            0,
+            new Certificates(0, 0, true, 0, 0));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true);
+
+    // Must not throw: a pool registration excludes the tx from the check, so the
+    // (untracked) poolDeposit is never wrongly added to the produced side.
+    new LedgerValidator(utxoWith(spent, 1_000_000), pp).applyBlockTransaction(blockTx);
+  }
 }

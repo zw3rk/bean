@@ -34,11 +34,11 @@ public record Transaction(
     long fee,
     long withdrawals,
     long donation,
-    boolean hasCertificates) {
+    Certificates certificates) {
 
   /** Convenience for tests: a transaction with no withdrawals/donation/certs. */
   public Transaction(byte[] txId, List<Input> inputs, List<Output> outputs, long fee) {
-    this(txId, inputs, outputs, fee, 0, 0, false);
+    this(txId, inputs, outputs, fee, 0, 0, Certificates.NONE);
   }
 
   /** A transaction input: a reference to a prior output {@code (txId, index)}. */

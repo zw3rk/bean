@@ -26,15 +26,17 @@ import java.util.Map;
  * <ul>
  *   <li><b>inputs exist</b> — every input is in the UTxO;
  *   <li><b>vkey witnesses</b> — every vkey witness verifies over the tx id;
- *   <li><b>value conservation</b> (ADA) — for certificate-free transactions,
- *       {@code Σ input coin + withdrawals == Σ output coin + fee + donation};
+ *   <li><b>value conservation</b> (ADA) — {@code Σ input coin + withdrawals +
+ *       cert refunds == Σ output coin + fee + cert deposits + donation},
+ *       including stake-key and explicit Conway certificate deposits;
  *   <li><b>min-fee</b> — {@code fee >= txSize*minFeeA + minFeeB} (when PParams given).
  * </ul>
  *
  * On success the inputs are spent and the outputs added, so a later transaction
- * in the same block can spend an earlier one's output. Certificate deposits,
- * collateral (for phase-2-failed txs), and multi-asset conservation are not yet
- * enforced; transactions with certificates skip the conservation check.
+ * in the same block can spend an earlier one's output. Collateral (for
+ * phase-2-failed txs) and multi-asset conservation are not yet enforced; a tx
+ * carrying a pool registration is excluded from the conservation check, because
+ * its deposit depends on registered-pool state we do not track.
  */
 public final class LedgerValidator {
 
@@ -98,18 +100,37 @@ public final class LedgerValidator {
     }
   }
 
-  /** ADA conservation for certificate-free transactions. */
+  /**
+   * ADA value conservation: {@code Σ input coin + withdrawals + cert refunds ==
+   * Σ output coin + fee + cert deposits + donation}.
+   *
+   * <p>Conway reg/unreg/DRep certificates carry an <em>explicit</em> deposit
+   * coin, so they are always accounted. Stake key registration/deregistration
+   * move the {@code keyDeposit} protocol parameter (deterministic for a valid
+   * tx); they are accounted when PParams are available, else the tx is skipped.
+   * Pool registration only charges {@code poolDeposit} on the first registration
+   * (a re-registration charges nothing), which depends on the registered-pool
+   * set we do not track — so a tx carrying a pool registration is excluded.
+   */
   private void requireValueConservation(Transaction tx) {
-    if (tx.hasCertificates()) {
-      return; // deposits/refunds not yet accounted
+    Certificates certs = tx.certificates();
+    if (certs.poolRegistration()) {
+      return; // pool deposit is conditional on untracked registration state
     }
-    long consumed = tx.withdrawals();
+    long consumed = tx.withdrawals() + certs.explicitRefunds();
     for (Transaction.Input input : tx.inputs()) {
       consumed += utxo.get(input); // present: requireInputs ran first
     }
-    long produced = tx.fee() + tx.donation();
+    long produced = tx.fee() + tx.donation() + certs.explicitDeposits();
     for (Transaction.Output output : tx.outputs()) {
       produced += output.value().coin();
+    }
+    if (certs.keyRegistrations() != 0 || certs.keyDeregistrations() != 0) {
+      if (pparams == null) {
+        return; // key deposits need the keyDeposit protocol parameter
+      }
+      produced += (long) certs.keyRegistrations() * pparams.keyDeposit();
+      consumed += (long) certs.keyDeregistrations() * pparams.keyDeposit();
     }
     if (consumed != produced) {
       throw new ValidationException(
