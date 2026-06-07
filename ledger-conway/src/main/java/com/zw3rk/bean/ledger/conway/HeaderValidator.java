@@ -1,0 +1,114 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.crypto.SodiumVrf;
+import com.zw3rk.bean.crypto.Sum6Kes;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.Arrays;
+import java.util.Optional;
+
+/**
+ * Praos block-header validation — the verify side that pairs with {@link BlockForge}. Given a
+ * header and the epoch context (nonce, the issuer's relative stake {@code σ}, the active-slot
+ * coefficient {@code f}, and the slots-per-KES-period), it checks the full chain of trust a node
+ * applies to a peer's header:
+ *
+ * <ol>
+ *   <li>the operational cert: the issuer's cold key authorized the hot KES key, and the block's KES
+ *       period is within the cert's evolution window;
+ *   <li>the KES signature over the {@code header_body}, at the period {@code blockKesPeriod −
+ *       ocertKesPeriod};
+ *   <li>the VRF certificate: valid for the header's VRF key and slot input, with its output
+ *       matching the carried output;
+ *   <li>leadership: the leader value derived from the VRF output is below the stake threshold.
+ * </ol>
+ *
+ * <p>This validates the header's internal cryptographic consistency and leadership. The external
+ * bindings (the issuer is a registered pool, its registered VRF key equals the header's) are a
+ * ledger-state lookup layered on top. (Placed with the Praos pieces; a consensus module is the
+ * eventual home.)
+ */
+public final class HeaderValidator {
+
+  private HeaderValidator() {}
+
+  /**
+   * Verify a Conway header ({@code [header_body, kes_signature]}). Returns {@code false} on any
+   * failed check.
+   */
+  public static boolean verify(
+      byte[] header,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      long slotsPerKesPeriod) {
+    CborReader r = new CborReader(MemorySegment.ofArray(header));
+    r.readArrayHeader(); // [header_body, kes_signature]
+    byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] kesSignature = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+
+    CborReader h = new CborReader(MemorySegment.ofArray(headerBody));
+    h.readArrayHeader(); // 10-field header_body
+    h.readUInt(); // 0 block_number
+    long slot = h.readUInt(); // 1 slot
+    if (h.peekMajorType() == 7) {
+      h.skipValue(); // 2 prev_hash = null (genesis)
+    } else {
+      h.readByteString(); // 2 prev_hash
+    }
+    byte[] issuerVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 3 (cold vkey)
+    byte[] vrfVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 4
+    h.readArrayHeader(); // 5 vrf_cert = [output, proof]
+    byte[] vrfOutput = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] vrfProof = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    h.readUInt(); // 6 block_body_size
+    h.readByteString(); // 7 block_body_hash
+    h.readArrayHeader(); // 8 operational_cert
+    byte[] hotKesVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    long counter = h.readUInt();
+    long ocertKesPeriod = h.readUInt();
+    byte[] ocertSigma = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    // field 9 (protocol_version) is not needed here.
+
+    // 1. The cold key authorized the hot KES key.
+    OperationalCert ocert = new OperationalCert(hotKesVkey, counter, ocertKesPeriod, ocertSigma);
+    if (!ocert.verify(issuerVkey)) {
+      return false;
+    }
+    // 2. KES period window + signature over the header_body.
+    long blockKesPeriod = slot / slotsPerKesPeriod;
+    if (!ocert.withinWindow(blockKesPeriod, Sum6Kes.PERIODS)) {
+      return false;
+    }
+    int keyPeriod = (int) (blockKesPeriod - ocertKesPeriod);
+    if (!Sum6Kes.verify(hotKesVkey, keyPeriod, headerBody, kesSignature)) {
+      return false;
+    }
+    // 3. The VRF certificate is valid for this slot and yields the carried output.
+    Optional<byte[]> output =
+        SodiumVrf.verify(vrfVkey, LeaderElection.vrfInput(slot, epochNonce), vrfProof);
+    if (output.isEmpty() || !Arrays.equals(output.get(), vrfOutput)) {
+      return false;
+    }
+    // 4. The leader value clears the stake threshold.
+    return LeaderElection.isLeader(LeaderElection.leaderValue(vrfOutput), sigma, activeSlotCoeff);
+  }
+}
