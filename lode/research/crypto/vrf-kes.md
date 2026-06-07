@@ -16,8 +16,14 @@ implement a primitive; we bind/compose vetted ones.
   (`crypto_vrf_ietfdraft13_*`). proof = 80B, output = 64B.
 - Source: IOG libsodium fork (`input-output-hk/libsodium` @ `dbb48cce…`), via
   `iohk-nix`'s crypto overlay → `pkgs.libsodium-vrf`. Bound through Java **FFM**
-  (jextract) in the `crypto-ffi-sodium` module. See
+  (hand-written downcall handles, not jextract) in `crypto/SodiumVrf.java`. See
   [ADR-0003](../../decisions/0003-ffm-for-libsodium-vrf.md).
+- **Implemented + verified** (`SodiumVrfTest`): `crypto_vrf_seed_keypair`,
+  `crypto_vrf_ietfdraft13_{prove,verify,proof_to_hash}_batchcompat` (sizes
+  pk 32 / sk 64 / seed 32 / proof 80 / output 64); `sodium_init()` once in a
+  static block; prove/verify/proof→hash round-trip + determinism + negatives.
+  Loads `libsodium.dylib` via `SymbolLookup.libraryLookup` (nix sets the loader
+  path); needs `--enable-native-access` (the build sets it).
 - Leader election (`ouroboros-consensus/.../Praos/VRF.hs`):
   `input = Blake2b256(word64BE(slot) ‖ nonce)`;
   `leaderValue = bytesToNatural(Blake2b256("L" ‖ output80))` vs a threshold from
