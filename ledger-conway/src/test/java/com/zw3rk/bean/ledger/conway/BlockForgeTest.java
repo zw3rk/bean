@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.SodiumVrf;
@@ -105,6 +106,64 @@ final class BlockForgeTest {
         cert.output(),
         SodiumVrf.verify(vrf.verificationKey(), input, cert.proof()).orElseThrow(),
         "the VRF cert verifies and yields its output");
+  }
+
+  @Test
+  void forgesACompleteSelfConsistentBlock() {
+    Sum6Kes.SignKey kesKey = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
+    byte[] kesVkey = Sum6Kes.verificationKey(kesKey);
+    byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
+    byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
+    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
+
+    long slot = 2000;
+    BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, bytes(4, 32), vrf.secretKey());
+
+    // An empty block body: tx_bodies [], tx_wits [], auxiliary {}, invalid [].
+    byte[] bodies = new CborWriter().writeArrayHeader(0).toByteArray();
+    byte[] wits = new CborWriter().writeArrayHeader(0).toByteArray();
+    byte[] aux = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] invalid = new CborWriter().writeArrayHeader(0).toByteArray();
+    byte[] bodyHash = BlockForge.bodyHash(bodies, wits, aux, invalid);
+    int bodySize = bodies.length + wits.length + aux.length + invalid.length;
+
+    byte[] headerBody =
+        BlockForge.headerBody(
+            7,
+            slot,
+            null,
+            coldVkey,
+            vrf.verificationKey(),
+            cert,
+            bodySize,
+            bodyHash,
+            opcert,
+            10,
+            0);
+    byte[] header = BlockForge.forgeHeader(headerBody, kesKey, 0);
+    byte[] block = BlockForge.assembleBlock(header, bodies, wits, aux, invalid);
+
+    // block = [header, tx_bodies, tx_witness_sets, auxiliary_data_set, invalid_transactions]
+    CborReader r = new CborReader(MemorySegment.ofArray(block));
+    assertEquals(5, r.readArrayHeader());
+    byte[] dHeader = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] dBodies = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] dWits = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] dAux = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] dInvalid = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+
+    // The body hash recomputes from the block's own body segments...
+    assertArrayEquals(
+        bodyHash,
+        BlockForge.bodyHash(dBodies, dWits, dAux, dInvalid),
+        "block body hash recomputes");
+    // ...and the header's KES signature verifies over its header_body.
+    CborReader hr = new CborReader(MemorySegment.ofArray(dHeader));
+    assertEquals(2, hr.readArrayHeader());
+    byte[] hb = hr.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] kesSig = hr.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    assertTrue(Sum6Kes.verify(kesVkey, 0, hb, kesSig), "the block header's KES signature verifies");
   }
 
   @Test

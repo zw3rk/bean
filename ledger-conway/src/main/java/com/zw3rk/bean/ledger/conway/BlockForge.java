@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
@@ -107,5 +108,56 @@ public final class BlockForge {
         .writeEncoded(headerBody)
         .writeBytes(kesSignature)
         .toByteArray();
+  }
+
+  /**
+   * The Conway block body hash ({@code hashAlonzoTxSeq}): {@code Blake2b256} over the concatenation
+   * of the four body segments' hashes (each segment's CBOR hashed with Blake2b256). This is the
+   * {@code block_body_hash} the header commits to. Each argument is the CBOR of a body segment.
+   */
+  public static byte[] bodyHash(
+      byte[] txBodies, byte[] txWitnessSets, byte[] auxiliaryData, byte[] invalidTransactions) {
+    byte[] parts =
+        concat(
+            Blake2b.hash256(txBodies),
+            Blake2b.hash256(txWitnessSets),
+            Blake2b.hash256(auxiliaryData),
+            Blake2b.hash256(invalidTransactions));
+    return Blake2b.hash256(parts);
+  }
+
+  /**
+   * Assemble the full Conway block: {@code [header, transaction_bodies, transaction_witness_sets,
+   * auxiliary_data_set, invalid_transactions]} (each body segment spliced in verbatim). The header
+   * must already commit to these segments' {@link #bodyHash} and total size.
+   */
+  public static byte[] assembleBlock(
+      byte[] header,
+      byte[] txBodies,
+      byte[] txWitnessSets,
+      byte[] auxiliaryData,
+      byte[] invalidTransactions) {
+    return new CborWriter()
+        .writeArrayHeader(5)
+        .writeEncoded(header)
+        .writeEncoded(txBodies)
+        .writeEncoded(txWitnessSets)
+        .writeEncoded(auxiliaryData)
+        .writeEncoded(invalidTransactions)
+        .toByteArray();
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    int total = 0;
+    for (byte[] p : parts) {
+      total += p.length;
+    }
+    byte[] out = new byte[total];
+    int offset = 0;
+    for (byte[] p : parts) {
+      System.arraycopy(p, 0, out, offset, p.length);
+      offset += p.length;
+    }
+    return out;
   }
 }
