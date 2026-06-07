@@ -96,4 +96,42 @@ final class Sum6KesTest {
     org.junit.jupiter.api.Assertions.assertThrows(
         IllegalArgumentException.class, () -> Sum6Kes.genKey(new byte[16]));
   }
+
+  @Test
+  void serializesAndDeserializesTheSigningKey() {
+    Sum6Kes.SignKey key = Sum6Kes.genKey(seed(3));
+    byte[] serialized = Sum6Kes.serialize(key);
+    assertEquals(608, serialized.length, "cardano-base Sum6 signing key is 608 bytes");
+    assertEquals(Sum6Kes.SIGNING_KEY_SIZE, serialized.length);
+
+    Sum6Kes.SignKey loaded = Sum6Kes.deserialize(serialized);
+    byte[] verKey = Sum6Kes.verificationKey(key);
+    assertArrayEquals(
+        verKey, Sum6Kes.verificationKey(loaded), "the loaded key has the same verification key");
+
+    // The loaded key is structurally identical: it signs the same bytes at every period, including
+    // after crossing into the right subtree (period >= 32), which regenerates from the stored seed.
+    byte[] msg = "interop".getBytes();
+    for (int period : new int[] {0, 1, 31, 32, 63}) {
+      Sum6Kes.SignKey a = key;
+      Sum6Kes.SignKey b = loaded;
+      for (int p = 0; p < period; p++) {
+        a = Sum6Kes.update(a, p);
+        b = Sum6Kes.update(b, p);
+      }
+      assertArrayEquals(
+          Sum6Kes.sign(a, period, msg),
+          Sum6Kes.sign(b, period, msg),
+          "original and loaded keys sign identically at period " + period);
+      assertTrue(
+          Sum6Kes.verify(verKey, period, msg, Sum6Kes.sign(b, period, msg)),
+          "the loaded key's signature verifies at period " + period);
+    }
+  }
+
+  @Test
+  void deserializeRejectsAWrongSize() {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> Sum6Kes.deserialize(new byte[100]));
+  }
 }
