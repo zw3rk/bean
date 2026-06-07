@@ -21,11 +21,25 @@ import java.util.HexFormat;
 import java.util.List;
 
 /**
- * A Conway transaction, decoded to the fields M2 phase-1 validation needs:
- * its id (Blake2b-256 of the canonical body CBOR), inputs, outputs, and fee.
- * Certificates, withdrawals, mint, datums, etc. are not yet modelled.
+ * A Conway transaction, decoded to the fields M2 phase-1 validation needs: its
+ * id (Blake2b-256 of the canonical body CBOR), inputs, outputs, fee, total
+ * withdrawals, treasury donation, and whether it carries certificates (which
+ * imply deposit movements not yet accounted in value conservation). Mint,
+ * datums and scripts are not yet modelled.
  */
-public record Transaction(byte[] txId, List<Input> inputs, List<Output> outputs, long fee) {
+public record Transaction(
+    byte[] txId,
+    List<Input> inputs,
+    List<Output> outputs,
+    long fee,
+    long withdrawals,
+    long donation,
+    boolean hasCertificates) {
+
+  /** Convenience for tests: a transaction with no withdrawals/donation/certs. */
+  public Transaction(byte[] txId, List<Input> inputs, List<Output> outputs, long fee) {
+    this(txId, inputs, outputs, fee, 0, 0, false);
+  }
 
   /** A transaction input: a reference to a prior output {@code (txId, index)}. */
   public record Input(byte[] txId, long index) {

@@ -47,16 +47,18 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
      * component bytes.
      */
     public long size() {
+      // A transaction with auxiliary data is [body, wits, isValid, aux]; without
+      // it the aux slot is omitted (3-element), not encoded as null — matching
+      // the size the node charges min-fee against (confirmed: a tx paying exactly
+      // min-fee reconciles only when the null byte is absent).
       CborWriter w =
           new CborWriter()
-              .writeArrayHeader(4)
+              .writeArrayHeader(auxBytes != null ? 4 : 3)
               .writeEncoded(bodyBytes)
               .writeEncoded(witnessBytes)
               .writeBool(valid);
       if (auxBytes != null) {
         w.writeEncoded(auxBytes);
-      } else {
-        w.writeNull();
       }
       return w.size();
     }

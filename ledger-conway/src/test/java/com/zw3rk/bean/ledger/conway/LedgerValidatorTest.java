@@ -23,13 +23,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import java.util.Arrays;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
-/** Forward application: inputs-exist + witness checks, then UTxO update. */
+/** Forward application: inputs-exist, witnesses, value conservation, min-fee. */
 final class LedgerValidatorTest {
+
+  private static final byte[] SEED = filled(32, 0x42);
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
@@ -37,94 +39,91 @@ final class LedgerValidatorTest {
     return a;
   }
 
-  private static byte[] seed() {
-    byte[] s = new byte[32];
-    Arrays.fill(s, (byte) 0x42);
-    return s;
+  private static Transaction.Output output(long coin) {
+    return new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(coin));
+  }
+
+  private static WitnessSet witnessFor(byte[] txId) {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    return new WitnessSet(List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))));
+  }
+
+  private static Map<Transaction.Input, Long> utxoWith(Transaction.Input input, long coin) {
+    Map<Transaction.Input, Long> utxo = new HashMap<>();
+    utxo.put(input, coin);
+    return utxo;
   }
 
   @Test
   void appliesValidTransaction() {
-    byte[] seed = seed();
-    byte[] vkey = Ed25519.derivePublicKey(seed);
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
-    Set<Transaction.Input> utxo = new HashSet<>();
-    utxo.add(spent);
-    LedgerValidator validator = new LedgerValidator(utxo);
-
     byte[] txId = Blake2b.hash256(new byte[] {7});
-    Transaction tx =
-        new Transaction(
-            txId,
-            List.of(spent),
-            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(1_000_000))),
-            170_000);
-    WitnessSet ws =
-        new WitnessSet(List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(seed, txId))));
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(1_000_000)), 170_000);
 
-    validator.applyTransaction(tx, ws);
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_170_000));
+    validator.applyTransaction(tx, witnessFor(txId));
+
     assertFalse(validator.contains(spent), "spent input must be removed");
     assertTrue(validator.contains(new Transaction.Input(txId, 0)), "new output must be added");
   }
 
   @Test
   void rejectsMissingInput() {
-    LedgerValidator validator = new LedgerValidator(new HashSet<>());
     Transaction tx =
         new Transaction(
             Blake2b.hash256(new byte[] {1}),
             List.of(new Transaction.Input(filled(32, 0x09), 0)),
             List.of(),
             0);
+    LedgerValidator validator = new LedgerValidator(new HashMap<>());
     assertThrows(
-        ValidationException.class,
-        () -> validator.applyTransaction(tx, new WitnessSet(List.of())));
+        ValidationException.class, () -> validator.applyTransaction(tx, new WitnessSet(List.of())));
   }
 
   @Test
   void rejectsInvalidWitness() {
-    byte[] seed = seed();
-    byte[] vkey = Ed25519.derivePublicKey(seed);
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
-    Set<Transaction.Input> utxo = new HashSet<>();
-    utxo.add(spent);
-    LedgerValidator validator = new LedgerValidator(utxo);
-
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx = new Transaction(txId, List.of(spent), List.of(), 0);
-    // Signature over a different id.
-    byte[] wrongSig = Ed25519.sign(seed, Blake2b.hash256(new byte[] {8}));
-    WitnessSet ws = new WitnessSet(List.of(new WitnessSet.VkeyWitness(vkey, wrongSig)));
+    byte[] wrongSig = Ed25519.sign(SEED, Blake2b.hash256(new byte[] {8})); // signs a different id
+    WitnessSet ws =
+        new WitnessSet(List.of(new WitnessSet.VkeyWitness(Ed25519.derivePublicKey(SEED), wrongSig)));
 
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000));
     assertThrows(ValidationException.class, () -> validator.applyTransaction(tx, ws));
     assertTrue(validator.contains(spent), "a rejected tx must not mutate the UTxO");
   }
 
   @Test
+  void rejectsValueNotConserved() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    // input 1_000_000 but produces only 500_000 + 100_000 fee = 600_000.
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(500_000)), 100_000);
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000));
+    assertThrows(ValidationException.class, () -> validator.applyTransaction(tx, witnessFor(txId)));
+  }
+
+  @Test
   void enforcesMinFee() {
     ProtocolParams pp = new ProtocolParams(44, 155_381);
-    byte[] seed = seed();
-    byte[] vkey = Ed25519.derivePublicKey(seed);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
-    Transaction.Input in = new Transaction.Input(filled(32, 0x01), 0);
-    WitnessSet ws =
-        new WitnessSet(List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(seed, txId))));
+    WitnessSet ws = witnessFor(txId);
     byte[] body = filled(100, 0x00);
     byte[] wits = filled(40, 0x00);
-    // tx size = 1 (array head) + 100 + 40 + 1 + 1 = 143 => min-fee = 143*44 + 155381 = 161_673.
+    // no aux => size = 1 + 100 + 40 + 1 = 142 => min-fee = 142*44 + 155381 = 161_629.
 
-    Transaction adequate = new Transaction(txId, List.of(in), List.of(), 200_000);
-    Set<Transaction.Input> utxo = new HashSet<>(List.of(in));
-    new LedgerValidator(utxo, pp)
+    Transaction adequate = new Transaction(txId, List.of(spent), List.of(), 200_000);
+    new LedgerValidator(utxoWith(spent, 200_000), pp)
         .applyBlockTransaction(
             new ConwayBlockBody.BlockTransaction(adequate, body, ws, wits, null, true));
 
-    Transaction underpaid = new Transaction(txId, List.of(in), List.of(), 1_000);
-    Set<Transaction.Input> utxo2 = new HashSet<>(List.of(in));
+    Transaction underpaid = new Transaction(txId, List.of(spent), List.of(), 1_000);
     assertThrows(
         ValidationException.class,
         () ->
-            new LedgerValidator(utxo2, pp)
+            new LedgerValidator(utxoWith(spent, 1_000), pp)
                 .applyBlockTransaction(
                     new ConwayBlockBody.BlockTransaction(underpaid, body, ws, wits, null, true)));
   }

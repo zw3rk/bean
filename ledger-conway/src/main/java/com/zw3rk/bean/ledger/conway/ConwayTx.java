@@ -61,6 +61,9 @@ public final class ConwayTx {
     List<Transaction.Input> inputs = new ArrayList<>();
     List<Transaction.Output> outputs = new ArrayList<>();
     long[] fee = {0};
+    long[] withdrawals = {0};
+    long[] donation = {0};
+    boolean[] hasCertificates = {false};
     forEachMapEntry(
         r,
         key -> {
@@ -68,10 +71,35 @@ public final class ConwayTx {
             case 0 -> inputs.addAll(decodeInputs(r));
             case 1 -> outputs.addAll(decodeOutputs(r));
             case 2 -> fee[0] = r.readUInt();
+            case 4 -> { // certificates (imply deposit movements)
+              hasCertificates[0] = true;
+              r.skipValue();
+            }
+            case 5 -> withdrawals[0] = sumWithdrawals(r); // { reward_account => coin }
+            case 22 -> donation[0] = r.readUInt(); // treasury donation
             default -> r.skipValue();
           }
         });
-    return new Transaction(Blake2b.hash256(body), inputs, outputs, fee[0]);
+    return new Transaction(
+        Blake2b.hash256(body), inputs, outputs, fee[0], withdrawals[0], donation[0], hasCertificates[0]);
+  }
+
+  /** Sum the coins in a withdrawals map {@code { reward_account => coin }}. */
+  private static long sumWithdrawals(CborReader r) {
+    long total = 0;
+    long n = r.readMapHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        r.readByteString(); // reward_account
+        total += r.readUInt(); // coin
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        r.readByteString();
+        total += r.readUInt();
+      }
+    }
+    return total;
   }
 
   /** Decode the {@code transaction_witness_sets} block segment. */

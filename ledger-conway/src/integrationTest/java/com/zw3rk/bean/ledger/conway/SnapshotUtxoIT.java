@@ -16,20 +16,22 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
-import java.util.Set;
+import java.util.Map;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Loads the UTxO key set from the real Amaru Preview epoch-646 snapshot's
- * MemPack {@code tables/tvar}. Skipped unless present (~369 MB, gitignored).
- * Verifies the MemPack TxIn decode by asserting a known table entry is present.
+ * Loads the full UTxO (TxIn → coin) from the real Amaru Preview epoch-646
+ * snapshot's MemPack {@code tables/tvar}. Verifies the MemPack decode: a known
+ * entry is present, all coins are positive, and the total is a plausible
+ * lovelace amount. Skipped unless the snapshot is present (~369 MB, gitignored).
  */
 final class SnapshotUtxoIT {
 
@@ -39,19 +41,32 @@ final class SnapshotUtxoIT {
 
   @Test
   @Timeout(120)
-  void loadsUtxoKeysFromSnapshot() {
+  void loadsUtxoWithCoinsFromSnapshot() {
     Path tvar = Path.of(System.getProperty("snapshot.tvar", DEFAULT_TVAR));
     Assumptions.assumeTrue(Files.isRegularFile(tvar), "snapshot tables/tvar not present: " + tvar);
 
-    Set<Transaction.Input> utxo = SnapshotLoader.loadUtxoInputs(tvar);
-    System.out.println("[SnapshotUtxoIT] UTxO entries loaded: " + utxo.size());
+    Map<Transaction.Input, Long> utxo = SnapshotLoader.loadUtxo(tvar);
     assertTrue(utxo.size() > 1000, "Preview UTxO should have many entries, got " + utxo.size());
 
-    // The first entry observed in the table dump: txid 00000c33…7c0b, index 1.
+    long total = 0;
+    long maxCoin = 0;
+    for (long coin : utxo.values()) {
+      assertTrue(coin > 0, "every UTxO coin must be positive, got " + coin);
+      total += coin;
+      maxCoin = Math.max(maxCoin, coin);
+    }
+    System.out.printf(
+        "[SnapshotUtxoIT] entries=%d totalLovelace=%d maxCoin=%d%n", utxo.size(), total, maxCoin);
+
+    // The first observed table entry (txid 00000c33…7c0b, index 1) must be present
+    // with a positive coin — confirms the MemPack TxIn + TxOut-coin decode.
     byte[] knownTxId =
         HexFormat.of().parseHex("00000c339a7d28e08060a69e3d9adf16846382f59a4d321f8b9580ffdb597c0b");
-    assertTrue(
-        utxo.contains(new Transaction.Input(knownTxId, 1)),
-        "UTxO must contain the first table entry (verifies the MemPack TxIn decode)");
+    Long coin = utxo.get(new Transaction.Input(knownTxId, 1));
+    assertNotNull(coin, "UTxO must contain the first table entry");
+    assertTrue(coin > 0, "known entry coin must be positive, got " + coin);
+
+    // Preview's total supply is ~45e15 lovelace; this UTxO subset must be within it.
+    assertTrue(total > 0 && total < 46_000_000_000_000_000L, "implausible total lovelace: " + total);
   }
 }

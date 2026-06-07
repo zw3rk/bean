@@ -80,7 +80,7 @@ final class ConwayBlockBodyTest {
     assertNull(bt.auxBytes());
     assertEquals(170_000, bt.tx().fee());
     assertEquals(1, bt.witnessSet().vkeyWitnesses().size());
-    // [body, wits, true, null] = array(4) head (1) + body + wits + true (1) + null (1).
-    assertEquals(1L + body.length + wits.length + 1 + 1, bt.size());
+    // No aux => [body, wits, isValid] = array(3) head (1) + body + wits + true (1).
+    assertEquals(1L + body.length + wits.length + 1, bt.size());
   }
 }

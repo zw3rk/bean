@@ -17,71 +17,104 @@
 package com.zw3rk.bean.ledger.conway;
 
 import java.util.HexFormat;
-import java.util.Set;
+import java.util.Map;
 
 /**
- * Applies transactions forward against a UTxO set, enforcing the phase-1 checks
- * we have so far: every regular input must exist in the UTxO, and every vkey
- * witness must verify over the transaction id. On success the inputs are spent
- * and the outputs added (so a later transaction in the same block can spend an
- * earlier one's output).
+ * Applies transactions forward against a UTxO ({@code TxIn -> coin}), enforcing
+ * the Conway phase-1 checks implemented so far:
  *
- * <p>Not yet enforced: value preservation and min-fee (need TxOut values, which
- * are the MemPack-compact part of the snapshot, and an exact tx size), and
- * collateral handling for phase-2-failed transactions (callers skip those).
+ * <ul>
+ *   <li><b>inputs exist</b> — every input is in the UTxO;
+ *   <li><b>vkey witnesses</b> — every vkey witness verifies over the tx id;
+ *   <li><b>value conservation</b> (ADA) — for certificate-free transactions,
+ *       {@code Σ input coin + withdrawals == Σ output coin + fee + donation};
+ *   <li><b>min-fee</b> — {@code fee >= txSize*minFeeA + minFeeB} (when PParams given).
+ * </ul>
+ *
+ * On success the inputs are spent and the outputs added, so a later transaction
+ * in the same block can spend an earlier one's output. Certificate deposits,
+ * collateral (for phase-2-failed txs), and multi-asset conservation are not yet
+ * enforced; transactions with certificates skip the conservation check.
  */
 public final class LedgerValidator {
 
-  private final Set<Transaction.Input> utxo;
+  private final Map<Transaction.Input, Long> utxo;
   private final ProtocolParams pparams; // null => skip the min-fee check
 
-  /** Wrap a (mutable) UTxO key set — typically loaded from a snapshot. */
-  public LedgerValidator(Set<Transaction.Input> utxo) {
+  /** Wrap a (mutable) UTxO map — typically loaded from a snapshot. */
+  public LedgerValidator(Map<Transaction.Input, Long> utxo) {
     this(utxo, null);
   }
 
   /** As above, with protocol parameters so the min-fee rule is enforced. */
-  public LedgerValidator(Set<Transaction.Input> utxo, ProtocolParams pparams) {
+  public LedgerValidator(Map<Transaction.Input, Long> utxo, ProtocolParams pparams) {
     this.utxo = utxo;
     this.pparams = pparams;
   }
 
-  /**
-   * Validate and apply a block transaction: inputs must exist, the fee must
-   * cover the linear min-fee for the (reconstructed) tx size, and every vkey
-   * witness must verify; then spend inputs and add outputs.
-   */
+  /** Validate and apply a block transaction (all checks, incl. min-fee). */
   public void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx) {
     Transaction tx = blockTx.tx();
-    for (Transaction.Input input : tx.inputs()) {
-      if (!utxo.contains(input)) {
-        throw new ValidationException("input not found in UTxO: " + input);
-      }
-    }
+    requireInputs(tx);
+    requireWitnesses(tx, blockTx.witnessSet());
+    requireValueConservation(tx);
     if (pparams != null) {
       long minFee = pparams.minFee(blockTx.size());
       if (tx.fee() < minFee) {
         throw new ValidationException(
-            "fee " + tx.fee() + " below min-fee " + minFee + " for tx " + HexFormat.of().formatHex(tx.txId()));
+            "fee " + tx.fee() + " below min-fee " + minFee + " for tx " + id(tx));
       }
-    }
-    if (!Witnessing.vkeyWitnessesValid(tx, blockTx.witnessSet())) {
-      throw new ValidationException("invalid vkey witness in tx " + HexFormat.of().formatHex(tx.txId()));
     }
     spendAndProduce(tx);
   }
 
-  /** Validate then apply a transaction, mutating the UTxO. Throws on a rule violation. */
+  /** Validate (inputs, witnesses, conservation) and apply a bare transaction. */
   public void applyTransaction(Transaction tx, WitnessSet witnessSet) {
+    requireInputs(tx);
+    requireWitnesses(tx, witnessSet);
+    requireValueConservation(tx);
+    spendAndProduce(tx);
+  }
+
+  public boolean contains(Transaction.Input input) {
+    return utxo.containsKey(input);
+  }
+
+  public int utxoSize() {
+    return utxo.size();
+  }
+
+  private void requireInputs(Transaction tx) {
     for (Transaction.Input input : tx.inputs()) {
-      if (!utxo.contains(input)) {
+      if (!utxo.containsKey(input)) {
         throw new ValidationException("input not found in UTxO: " + input);
       }
     }
+  }
+
+  private void requireWitnesses(Transaction tx, WitnessSet witnessSet) {
     if (!Witnessing.vkeyWitnessesValid(tx, witnessSet)) {
-      throw new ValidationException("invalid vkey witness in tx " + HexFormat.of().formatHex(tx.txId()));
+      throw new ValidationException("invalid vkey witness in tx " + id(tx));
     }
-    spendAndProduce(tx);
+  }
+
+  /** ADA conservation for certificate-free transactions. */
+  private void requireValueConservation(Transaction tx) {
+    if (tx.hasCertificates()) {
+      return; // deposits/refunds not yet accounted
+    }
+    long consumed = tx.withdrawals();
+    for (Transaction.Input input : tx.inputs()) {
+      consumed += utxo.get(input); // present: requireInputs ran first
+    }
+    long produced = tx.fee() + tx.donation();
+    for (Transaction.Output output : tx.outputs()) {
+      produced += output.value().coin();
+    }
+    if (consumed != produced) {
+      throw new ValidationException(
+          "value not conserved (consumed " + consumed + " != produced " + produced + ") in tx " + id(tx));
+    }
   }
 
   private void spendAndProduce(Transaction tx) {
@@ -89,15 +122,11 @@ public final class LedgerValidator {
       utxo.remove(input);
     }
     for (int index = 0; index < tx.outputs().size(); index++) {
-      utxo.add(new Transaction.Input(tx.txId(), index));
+      utxo.put(new Transaction.Input(tx.txId(), index), tx.outputs().get(index).value().coin());
     }
   }
 
-  public boolean contains(Transaction.Input input) {
-    return utxo.contains(input);
-  }
-
-  public int utxoSize() {
-    return utxo.size();
+  private static String id(Transaction tx) {
+    return HexFormat.of().formatHex(tx.txId());
   }
 }

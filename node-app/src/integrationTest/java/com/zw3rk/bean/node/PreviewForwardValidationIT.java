@@ -40,7 +40,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -77,7 +77,7 @@ final class PreviewForwardValidationIT {
         Files.isRegularFile(tvar) && Files.isRegularFile(state), "snapshot not present");
 
     ProtocolParams pparams = SnapshotLoader.loadProtocolParams(Files.readAllBytes(state));
-    Set<Transaction.Input> utxo = SnapshotLoader.loadUtxoInputs(tvar);
+    Map<Transaction.Input, Long> utxo = SnapshotLoader.loadUtxo(tvar);
     LedgerValidator validator = new LedgerValidator(utxo, pparams);
     System.out.println(
         "[PreviewForwardValidationIT] PParams minFeeA="
@@ -113,7 +113,10 @@ final class PreviewForwardValidationIT {
 
       int blocksValidated = 0;
       int txsValidated = 0;
-      for (int i = 0; i < 4; i++) {
+      int conservationChecked = 0;
+      // These are old (epoch-646) blocks, so the relay serves them immediately —
+      // no waiting on new-block production.
+      for (int i = 0; i < 12; i++) {
         ChainSyncMessage update = cs.requestNext();
         if (!(update instanceof ChainSyncMessage.RollForward rollForward)) {
           continue;
@@ -129,8 +132,12 @@ final class PreviewForwardValidationIT {
           if (!blockTx.valid()) {
             continue; // phase-2-failed: consumes collateral, not inputs (deferred)
           }
-          validator.applyBlockTransaction(blockTx); // inputs-exist + min-fee + witnesses
+          // inputs-exist + witnesses + value-conservation (cert-free) + min-fee
+          validator.applyBlockTransaction(blockTx);
           txsValidated++;
+          if (!blockTx.tx().hasCertificates()) {
+            conservationChecked++;
+          }
         }
         blocksValidated++;
       }
@@ -140,10 +147,13 @@ final class PreviewForwardValidationIT {
               + txsValidated
               + " tx(s) across "
               + blocksValidated
-              + " block(s) [inputs-exist + min-fee + witnesses]; UTxO now "
+              + " block(s) [inputs-exist + value-conservation + min-fee + witnesses]; "
+              + conservationChecked
+              + " conserved value; UTxO now "
               + validator.utxoSize());
       assertTrue(blocksValidated >= 1, "should validate at least one forward block");
       assertTrue(txsValidated >= 1, "should validate at least one transaction forward");
+      assertTrue(conservationChecked >= 1, "should enforce value conservation on at least one tx");
     } finally {
       mux.close();
     }

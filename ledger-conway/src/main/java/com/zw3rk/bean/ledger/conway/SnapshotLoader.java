@@ -25,8 +25,8 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Reads a Cardano ledger-state snapshot (the UTxO-HD {@code state} file:
@@ -96,37 +96,80 @@ public final class SnapshotLoader {
    * are MemPack TxOuts (skipped here — the keys suffice for the inputs-exist
    * check). The file (hundreds of MB) is memory-mapped and read zero-copy.
    */
-  public static Set<Transaction.Input> loadUtxoInputs(Path tvarFile) {
+  public static Map<Transaction.Input, Long> loadUtxo(Path tvarFile) {
     try (Arena arena = Arena.ofConfined();
         FileChannel channel = FileChannel.open(tvarFile, StandardOpenOption.READ)) {
       MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
       CborReader r = new CborReader(segment);
       r.readArrayHeader(); // array(1) wrapping the map
-      Set<Transaction.Input> inputs = new HashSet<>(1 << 20);
+      Map<Transaction.Input, Long> utxo = new HashMap<>(1 << 21);
       long entries = r.readMapHeader();
       if (entries < 0) {
         while (!r.tryReadBreak()) {
-          addEntry(r, inputs);
+          addEntry(r, utxo);
         }
       } else {
         for (long i = 0; i < entries; i++) {
-          addEntry(r, inputs);
+          addEntry(r, utxo);
         }
       }
-      return inputs;
+      return utxo;
     } catch (IOException e) {
       throw new IllegalStateException("reading UTxO table " + tvarFile + " failed", e);
     }
   }
 
-  private static void addEntry(CborReader r, Set<Transaction.Input> inputs) {
+  private static void addEntry(CborReader r, Map<Transaction.Input, Long> utxo) {
     byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
-    r.readByteString(); // MemPack TxOut value — slice skipped, not materialised
+    MemorySegment value = r.readByteString(); // MemPack TxOut (zero-copy slice)
     byte[] txId = Arrays.copyOf(key, 32);
     long index = 0;
     for (int i = 32; i < key.length; i++) {
       index = (index << 8) | (key[i] & 0xFF); // big-endian TxIx
     }
-    inputs.add(new Transaction.Input(txId, index));
+    utxo.put(new Transaction.Input(txId, index), txOutCoin(value));
+  }
+
+  /**
+   * Extract the lovelace coin from a MemPack {@code BabbageTxOut} value (Conway).
+   * Tags 0/1/4/5 carry a CompactAddr then a CompactValue (coin is the first
+   * VarLen after the address); tags 2/3 are the ada-only key-hash form
+   * (credential + Addr28Extra, then a CompactForm Coin). See
+   * lode/research/ledger/snapshot-format.md.
+   */
+  private static long txOutCoin(MemorySegment value) {
+    long[] pos = {0};
+    int tag = u8(value, pos);
+    switch (tag) {
+      case 0, 1, 4, 5 -> {
+        long addrLen = varLen(value, pos);
+        pos[0] += addrLen; // skip the compact address
+        u8(value, pos); // CompactValue tag (0 ada-only / 1 multi-asset)
+        return varLen(value, pos); // coin
+      }
+      case 2, 3 -> {
+        u8(value, pos); // staking credential tag
+        pos[0] += 28; // credential hash
+        pos[0] += 32; // Addr28Extra (packed payment hash + flags)
+        u8(value, pos); // CompactForm Coin tag (0x00)
+        return varLen(value, pos); // coin
+      }
+      default -> throw new IllegalStateException("unknown MemPack TxOut tag " + tag);
+    }
+  }
+
+  private static int u8(MemorySegment seg, long[] pos) {
+    return seg.get(ValueLayout.JAVA_BYTE, pos[0]++) & 0xFF;
+  }
+
+  /** MemPack VarLen: base-128 big-endian varint, high bit continues. */
+  private static long varLen(MemorySegment seg, long[] pos) {
+    long value = 0;
+    int b;
+    do {
+      b = u8(seg, pos);
+      value = (value << 7) | (b & 0x7F);
+    } while ((b & 0x80) != 0);
+    return value;
   }
 }
