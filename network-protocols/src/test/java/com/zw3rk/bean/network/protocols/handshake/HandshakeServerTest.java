@@ -1,0 +1,110 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.handshake;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.StreamBearer;
+import java.io.IOException;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * Drives our {@link HandshakeServer} responder with the real {@link HandshakeClient} initiator over
+ * two muxes wired back-to-back: a peer negotiates the handshake with us as it would when connecting
+ * to a relay.
+ */
+final class HandshakeServerTest {
+
+  private static final long MAGIC = 2; // Preview
+
+  private Mux clientMux;
+  private Mux serverMux;
+
+  @AfterEach
+  void tearDown() {
+    if (clientMux != null) {
+      clientMux.close();
+    }
+    if (serverMux != null) {
+      serverMux.close();
+    }
+  }
+
+  private void connect() throws IOException {
+    PipedInputStream clientIn = new PipedInputStream(1 << 16);
+    PipedInputStream serverIn = new PipedInputStream(1 << 16);
+    clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+    serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
+    clientMux.start();
+    serverMux.start();
+  }
+
+  @Test
+  @Timeout(15)
+  void acceptsTheHighestCommonVersion() throws IOException, InterruptedException {
+    connect();
+    AtomicReference<HandshakeResult> serverResult = new AtomicReference<>();
+    Thread server =
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    serverResult.set(
+                        HandshakeServer.respond(
+                            serverMux.channel(MiniProtocolId.HANDSHAKE), MAGIC)));
+
+    HandshakeResult clientResult =
+        HandshakeClient.negotiate(clientMux.channel(MiniProtocolId.HANDSHAKE), MAGIC);
+    server.join();
+
+    HandshakeResult.Accepted accepted =
+        assertInstanceOf(HandshakeResult.Accepted.class, clientResult);
+    assertEquals(HandshakeClient.MAX_VERSION, accepted.version(), "highest common version");
+    assertEquals(MAGIC, accepted.data().networkMagic());
+    HandshakeResult.Accepted serverAccepted =
+        assertInstanceOf(HandshakeResult.Accepted.class, serverResult.get());
+    assertEquals(HandshakeClient.MAX_VERSION, serverAccepted.version());
+  }
+
+  @Test
+  @Timeout(15)
+  void refusesAMismatchedNetworkMagic() throws IOException, InterruptedException {
+    connect();
+    AtomicReference<HandshakeResult> serverResult = new AtomicReference<>();
+    Thread server =
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    serverResult.set(
+                        HandshakeServer.respond(serverMux.channel(MiniProtocolId.HANDSHAKE), 999)));
+
+    // The client offers Preview magic; the server insists on a different magic.
+    HandshakeResult clientResult =
+        HandshakeClient.negotiate(clientMux.channel(MiniProtocolId.HANDSHAKE), MAGIC);
+    server.join();
+
+    assertInstanceOf(HandshakeResult.Refused.class, clientResult);
+    assertInstanceOf(HandshakeResult.Refused.class, serverResult.get());
+  }
+}

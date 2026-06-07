@@ -18,10 +18,13 @@ package com.zw3rk.bean.network.protocols.handshake;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import java.util.Collection;
+import java.util.NavigableMap;
+import java.util.TreeMap;
 
 /**
- * Codec for the Node-to-Node handshake mini-protocol (protocol 0). Verified
- * against the CDDL in handshake-node-to-node.cddl plus NodeToNode/Version.hs:
+ * Codec for the Node-to-Node handshake mini-protocol (protocol 0). Verified against the CDDL in
+ * handshake-node-to-node.cddl plus NodeToNode/Version.hs:
  *
  * <pre>
  *   msgProposeVersions = [0, { versionNumber =&gt; versionData }]
@@ -31,8 +34,7 @@ import com.zw3rk.bean.cbor.CborWriter;
  *   versionData (v≥11) = [networkMagic, initiatorOnly, peerSharing, query]
  * </pre>
  *
- * Map keys (version numbers) are written in ascending order, as canonical CBOR
- * requires.
+ * Map keys (version numbers) are written in ascending order, as canonical CBOR requires.
  */
 public final class Handshake {
 
@@ -45,9 +47,8 @@ public final class Handshake {
   private Handshake() {}
 
   /**
-   * Encode {@code MsgProposeVersions} offering every version in
-   * {@code [minVersion, maxVersion]} with the given network magic and a
-   * client-style (initiator-only) version data.
+   * Encode {@code MsgProposeVersions} offering every version in {@code [minVersion, maxVersion]}
+   * with the given network magic and a client-style (initiator-only) version data.
    */
   public static byte[] proposeVersions(long networkMagic, int minVersion, int maxVersion) {
     if (minVersion < MIN_VERSION || maxVersion < minVersion) {
@@ -74,6 +75,45 @@ public final class Handshake {
     } else {
       w.writeArrayHeader(2).writeUInt(data.networkMagic()).writeBool(data.initiatorOnly());
     }
+  }
+
+  // ----- responder side (we accept an inbound peer) -----
+
+  /** Decode {@code MsgProposeVersions}: the peer's offered {@code version => data} map. */
+  public static NavigableMap<Integer, VersionData> decodeProposal(CborReader r) {
+    r.readArrayHeader(); // [0, map]
+    long tag = r.readUInt();
+    if (tag != 0) {
+      throw new HandshakeException("expected MsgProposeVersions (0), got " + tag);
+    }
+    long n = r.readMapHeader();
+    NavigableMap<Integer, VersionData> versions = new TreeMap<>();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      int version = (int) r.readUInt();
+      versions.put(version, decodeVersionData(r));
+    }
+    return versions;
+  }
+
+  /** Encode {@code MsgAcceptVersion} for the negotiated version. */
+  public static byte[] acceptVersion(int version, VersionData data) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(3).writeUInt(1).writeUInt(version);
+    writeVersionData(w, version, data);
+    return w.toByteArray();
+  }
+
+  /** Encode {@code MsgRefuse} with a {@code VersionMismatch} listing the versions we support. */
+  public static byte[] refuseVersionMismatch(Collection<Integer> supportedVersions) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeUInt(2); // MsgRefuse
+    w.writeArrayHeader(2).writeUInt(0); // refuseReason = [0, [versions]] (VersionMismatch)
+    w.writeArrayHeader(supportedVersions.size());
+    for (int v : supportedVersions) {
+      w.writeUInt(v);
+    }
+    return w.toByteArray();
   }
 
   /** Decode a handshake response: {@code MsgAcceptVersion} or {@code MsgRefuse}. */

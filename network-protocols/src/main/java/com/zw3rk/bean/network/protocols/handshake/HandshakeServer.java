@@ -1,0 +1,60 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.handshake;
+
+import com.zw3rk.bean.network.mux.MuxChannel;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.NavigableMap;
+
+/**
+ * Drives the responder side of the handshake: decode the peer's proposed versions and accept the
+ * highest one we both support whose network magic matches ours, otherwise refuse with a
+ * VersionMismatch. The mirror of {@link HandshakeClient}.
+ */
+public final class HandshakeServer {
+
+  private HandshakeServer() {}
+
+  /** Respond over the full known version range {@code [MIN_VERSION, MAX_VERSION]}. */
+  public static HandshakeResult respond(MuxChannel handshakeChannel, long networkMagic) {
+    return respond(
+        handshakeChannel, networkMagic, Handshake.MIN_VERSION, HandshakeClient.MAX_VERSION);
+  }
+
+  /** Respond accepting a version in {@code [minVersion, maxVersion]}. */
+  public static HandshakeResult respond(
+      MuxChannel handshakeChannel, long networkMagic, int minVersion, int maxVersion) {
+    NavigableMap<Integer, VersionData> proposal =
+        handshakeChannel.receive(Handshake::decodeProposal);
+    // Prefer the highest mutually-supported version with a matching network magic.
+    for (int version = maxVersion; version >= minVersion; version--) {
+      VersionData offered = proposal.get(version);
+      if (offered != null && offered.networkMagic() == networkMagic) {
+        VersionData ours = VersionData.server(networkMagic);
+        handshakeChannel.send(Handshake.acceptVersion(version, ours));
+        return new HandshakeResult.Accepted(version, ours);
+      }
+    }
+    List<Integer> supported = new ArrayList<>();
+    for (int version = minVersion; version <= maxVersion; version++) {
+      supported.add(version);
+    }
+    handshakeChannel.send(Handshake.refuseVersionMismatch(supported));
+    return new HandshakeResult.Refused("no common version with network magic " + networkMagic);
+  }
+}

@@ -17,17 +17,23 @@
 package com.zw3rk.bean.network.protocols.handshake;
 
 /**
- * The Node-to-Node handshake version data. For versions ≤ 10 the wire form is
- * {@code [networkMagic, initiatorOnly]}; for versions ≥ 11 it is
- * {@code [networkMagic, initiatorOnly, peerSharing, query]}.
+ * The Node-to-Node handshake version data. For versions ≤ 10 the wire form is {@code [networkMagic,
+ * initiatorOnly]}; for versions ≥ 11 it is {@code [networkMagic, initiatorOnly, peerSharing,
+ * query]}.
  *
- * <p>{@code initiatorOnly} maps to the {@code InitiatorOnlyDiffusionMode} bool
- * (verified in NodeToNode/Version.hs: {@code True == InitiatorOnly}). A pure
- * syncing client sets it true. See lode/research/ouroboros-network/handshake.md.
+ * <p>{@code initiatorOnly} maps to the {@code InitiatorOnlyDiffusionMode} bool (verified in
+ * NodeToNode/Version.hs: {@code True == InitiatorOnly}). A pure syncing client sets it true. See
+ * lode/research/ouroboros-network/handshake.md.
  */
-public record VersionData(long networkMagic, boolean initiatorOnly, int peerSharing, boolean query) {
+public record VersionData(
+    long networkMagic, boolean initiatorOnly, int peerSharing, boolean query) {
 
   public static VersionData client(long networkMagic) {
     return new VersionData(networkMagic, true, 0, false);
+  }
+
+  /** A relay/responder's version data: it accepts inbound peers, so not initiator-only. */
+  public static VersionData server(long networkMagic) {
+    return new VersionData(networkMagic, false, 0, false);
   }
 }
