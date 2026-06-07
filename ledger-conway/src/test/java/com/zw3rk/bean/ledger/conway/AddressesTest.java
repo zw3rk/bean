@@ -63,6 +63,40 @@ final class AddressesTest {
   }
 
   @Test
+  void stakeCredentialFromBaseAddress() {
+    byte[] addr = new byte[57]; // base addr: header + 28 payment + 28 stake
+    addr[0] = 0x00; // base, key payment, key stake
+    Arrays.fill(addr, 1, 29, (byte) 0x11); // payment hash
+    Arrays.fill(addr, 29, 57, (byte) 0x22); // stake hash
+
+    Credential stake = Addresses.stakeCredentialOf(addr);
+    assertFalse(stake.isScript(), "header bit 5 clear => stake key hash");
+    byte[] expectedStake = new byte[28];
+    Arrays.fill(expectedStake, (byte) 0x22);
+    assertArrayEquals(expectedStake, stake.hash(), "stake credential is the second 28 bytes");
+    // sanity: the payment credential is the FIRST 28 bytes (distinct from stake)
+    byte[] expectedPay = new byte[28];
+    Arrays.fill(expectedPay, (byte) 0x11);
+    assertArrayEquals(expectedPay, Addresses.paymentCredentialOf(addr).hash());
+  }
+
+  @Test
+  void stakeCredentialScriptBit() {
+    byte[] addr = new byte[57];
+    addr[0] = 0x20; // base, stake credential is a script (header bit 5)
+    assertTrue(Addresses.stakeCredentialOf(addr).isScript());
+  }
+
+  @Test
+  void noStakeCredentialForNonBaseAddresses() {
+    byte[] enterprise = new byte[29];
+    enterprise[0] = 0x60; // enterprise (bit 6 set) — no inline stake credential
+    assertNull(Addresses.stakeCredentialOf(enterprise));
+    byte[] tooShort = new byte[40]; // base header but shorter than 57 bytes
+    assertNull(Addresses.stakeCredentialOf(tooShort));
+  }
+
+  @Test
   void networkIdFromHeaderNibble() {
     byte[] testnet = new byte[29]; // header 0x00 => network nibble 0
     byte[] mainnet = new byte[29];

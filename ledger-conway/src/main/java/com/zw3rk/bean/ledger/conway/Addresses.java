@@ -47,8 +47,11 @@ public final class Addresses {
   private Addresses() {}
 
   private static final int BYRON_HEADER_BIT = 0x80; // header bit 7
+  private static final int NOT_BASE_BIT = 0x40; // header bit 6 (set => enterprise/pointer/reward)
+  private static final int STAKE_SCRIPT_BIT = 0x20; // header bit 5 (base addr: stake is a script)
   private static final int PAYMENT_SCRIPT_BIT = 0x10; // header bit 4
   private static final int NETWORK_NIBBLE = 0x0F; // header low nibble = network id
+  private static final int BASE_ADDRESS_LEN = 57; // header + 28-byte payment + 28-byte stake
 
   /**
    * The network id in a CIP-19 address header's low nibble (0 = testnet, 1 =
@@ -93,6 +96,38 @@ public final class Addresses {
     boolean isScript = (header & PAYMENT_SCRIPT_BIT) != 0;
     byte[] hash = new byte[28];
     MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, offset + 1, hash, 0, 28);
+    return new Credential(isScript, hash);
+  }
+
+  /**
+   * The stake credential of a CIP-19 <b>base</b> address (bytes [29, 57), a key
+   * hash unless header bit 5 marks it a script), or {@code null} for any other
+   * address shape (enterprise/pointer/reward/Byron have no inline stake
+   * credential). Verified against cardano-ledger {@code Cardano.Ledger.Address}:
+   * {@code notBaseAddr = 6}, {@code stakeCredIsScript = 5}.
+   */
+  public static Credential stakeCredentialOf(byte[] address) {
+    if (address.length < BASE_ADDRESS_LEN || (address[0] & (BYRON_HEADER_BIT | NOT_BASE_BIT)) != 0) {
+      return null; // not a base address: no inline stake credential
+    }
+    boolean isScript = (address[0] & STAKE_SCRIPT_BIT) != 0;
+    byte[] hash = new byte[28];
+    System.arraycopy(address, 29, hash, 0, 28);
+    return new Credential(isScript, hash);
+  }
+
+  /** As {@link #stakeCredentialOf(byte[])} but reading directly from a segment. */
+  public static Credential stakeCredentialOf(MemorySegment seg, long offset, long length) {
+    if (length < BASE_ADDRESS_LEN) {
+      return null;
+    }
+    int header = seg.get(ValueLayout.JAVA_BYTE, offset) & 0xFF;
+    if ((header & (BYRON_HEADER_BIT | NOT_BASE_BIT)) != 0) {
+      return null;
+    }
+    boolean isScript = (header & STAKE_SCRIPT_BIT) != 0;
+    byte[] hash = new byte[28];
+    MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, offset + 29, hash, 0, 28);
     return new Credential(isScript, hash);
   }
 
