@@ -7,7 +7,7 @@ broken=0
 while IFS= read -r md; do
   dir="$(dirname "$md")"
   while IFS= read -r tgt; do
-    case "$tgt" in http*|https*|mailto:*|\#*|"") continue ;; esac
+    case "$tgt" in http*|mailto:*|\#*|"") continue ;; esac # http* also covers https*
     t="${tgt%%#*}"
     [ -z "$t" ] && continue
     if [ ! -e "$dir/$t" ] && [ ! -e "$t" ]; then
