@@ -85,3 +85,23 @@ deposits/withdrawals/mint, then scripts/collateral/script-data-hash.
 4. min-fee ref-script tiering, script-data-hash, collateral — defer (non-script txs dominate).
 
 Full agent report + source citations: see git history / this session's research.
+
+## CONFIRMED (2026-06-07) — implemented + verified against the real snapshot
+
+- **PParams walk** → minFeeA=44, minFeeB=155381 from the real `state` (SnapshotLoader).
+- **MemPack TxIn**: 32-byte txid + 2-byte **big-endian** index (the consensus
+  `BigEndianTxIx` wrapper; generic MemPack ints are little-endian).
+- **MemPack TxOut value**: **no era tag** (bare Babbage TxOut). 1-byte ctor tag:
+  0/1/4/5 = `CompactAddr` (VarLen len + CIP-19 bytes) then `CompactValue`
+  (tag 0 ada / 1 multi-asset) then the **coin as a VarLen** (base-128 big-endian,
+  NOT a raw Word64); 2/3 = ada-only (credential + 32-byte Addr28Extra) then
+  `CompactForm Coin` (`0x00` + VarLen). On-disk value = MemPack blob inside a
+  CBOR byte string (TablesCodecVersion1). Loaded 2,453,241 entries; all coins
+  positive; total ≈ 30 G₳ (verified via SnapshotUtxoIT + forward value conservation).
+- **tx size for min-fee**: a no-aux tx serializes as the **3-element**
+  `[body, wits, isValid]` — the null aux slot is omitted (verified: a tx paying
+  exactly min-fee reconciles only without the null byte).
+- **Forward validation** (PreviewForwardValidationIT): inputs-exist +
+  vkey-witnesses + ADA value-conservation (cert-free) + min-fee, applied
+  block-by-block from the snapshot point. **Still deferred:** certificate
+  deposits, collateral (phase-2-failed txs), multi-asset conservation, Plutus.
