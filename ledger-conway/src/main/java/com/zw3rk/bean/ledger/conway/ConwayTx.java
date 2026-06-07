@@ -67,6 +67,7 @@ public final class ConwayTx {
     List<Transaction.Input> collateralInputs = new ArrayList<>();
     Transaction.Output[] collateralReturn = {null};
     long[] totalCollateral = {0};
+    List<byte[]> requiredSigners = new ArrayList<>();
     forEachMapEntry(
         r,
         key -> {
@@ -77,6 +78,7 @@ public final class ConwayTx {
             case 4 -> certificates[0] = decodeCertificates(r);
             case 5 -> withdrawals[0] = sumWithdrawals(r); // { reward_account => coin }
             case 13 -> collateralInputs.addAll(decodeInputs(r)); // collateral inputs
+            case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
             case 16 -> collateralReturn[0] = decodeOutput(r); // collateral return output
             case 17 -> totalCollateral[0] = r.readUInt(); // total collateral coin
             case 22 -> donation[0] = r.readUInt(); // treasury donation
@@ -95,7 +97,18 @@ public final class ConwayTx {
         withdrawals[0],
         donation[0],
         certificates[0],
-        collateral);
+        collateral,
+        requiredSigners);
+  }
+
+  /** Decode a {@code set<addr_keyhash>} (optional set tag 258) into 28-byte hashes. */
+  private static List<byte[]> decodeKeyHashes(CborReader r) {
+    List<byte[]> hashes = new ArrayList<>();
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // optional set tag (258)
+    }
+    forEachItem(r, () -> hashes.add(bytes(r.readByteString())));
+    return hashes;
   }
 
   /** Summarise a tx's certificates for deposit accounting (conway.cddl tags). */

@@ -176,6 +176,32 @@ final class ConwayTxTest {
   }
 
   @Test
+  void decodesRequiredSigners() {
+    byte[] signer = filled(28, 0xAB);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x01))
+            .writeUInt(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(170_000)
+            .writeUInt(14) // required_signers = set<addr_keyhash>
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeBytes(signer)
+            .toByteArray();
+
+    Transaction tx = ConwayTx.decodeBody(body);
+    assertEquals(1, tx.requiredSigners().size());
+    assertArrayEquals(signer, tx.requiredSigners().get(0));
+  }
+
+  @Test
   void decodesCollateral() {
     byte[] colTxId = filled(32, 0xCC);
     byte[] addr = filled(29, 0x00);

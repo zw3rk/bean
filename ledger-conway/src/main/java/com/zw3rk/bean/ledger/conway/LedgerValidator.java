@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -25,7 +27,9 @@ import java.util.Map;
  *
  * <ul>
  *   <li><b>inputs exist</b> — every input is in the UTxO;
- *   <li><b>vkey witnesses</b> — every vkey witness verifies over the tx id;
+ *   <li><b>vkey witnesses</b> — every vkey witness verifies over the tx id, and
+ *       every required signer (key-locked inputs' payment credentials plus the
+ *       explicit required_signers) has a matching witness present;
  *   <li><b>value conservation</b> (ADA) — {@code Σ input coin + withdrawals +
  *       cert refunds == Σ output coin + fee + cert deposits + donation},
  *       including stake-key and explicit Conway certificate deposits;
@@ -64,7 +68,7 @@ public final class LedgerValidator {
     }
     Transaction tx = blockTx.tx();
     requireInputs(tx);
-    requireWitnesses(tx, blockTx.witnessSet());
+    requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
     requireValueConservation(tx);
     requireMinFee(tx, blockTx.size());
     spendAndProduce(tx);
@@ -92,7 +96,7 @@ public final class LedgerValidator {
       }
       collateralIn += entry.coin();
     }
-    requireWitnesses(tx, blockTx.witnessSet()); // collateral inputs are key-locked too
+    requireWitnesses(tx, blockTx.witnessSet(), collateral.inputs()); // collateral keys must sign
     long returned = collateral.returnOutput() == null ? 0 : collateral.returnOutput().value().coin();
     if (collateral.total() != 0 && collateralIn != returned + collateral.total()) {
       throw new ValidationException(
@@ -127,7 +131,7 @@ public final class LedgerValidator {
   /** Validate (inputs, witnesses, conservation) and apply a bare transaction. */
   public void applyTransaction(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
-    requireWitnesses(tx, witnessSet);
+    requireWitnesses(tx, witnessSet, tx.inputs());
     requireValueConservation(tx);
     spendAndProduce(tx);
   }
@@ -148,9 +152,34 @@ public final class LedgerValidator {
     }
   }
 
-  private void requireWitnesses(Transaction tx, WitnessSet witnessSet) {
+  /**
+   * Enforce vkey-witness validity and completeness. Every present witness must
+   * be a valid signature over the tx id; and every required signer must have a
+   * matching witness. The required signers are the key-hash payment credentials
+   * of {@code spentInputs} (resolved against the UTxO; script-locked and Byron
+   * inputs are not required to vkey-sign here) plus the explicit required_signers.
+   */
+  private void requireWitnesses(
+      Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
     if (!Witnessing.vkeyWitnessesValid(tx, witnessSet)) {
       throw new ValidationException("invalid vkey witness in tx " + id(tx));
+    }
+    List<byte[]> required = new ArrayList<>();
+    for (Transaction.Input input : spentInputs) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) {
+        continue; // unresolved (bare test input / not present): no key-hash to require
+      }
+      Credential cred = entry.paymentCredential();
+      if (cred != null && !cred.isScript()) {
+        required.add(cred.hash()); // a key-locked input: its payment key must sign
+      }
+    }
+    required.addAll(tx.requiredSigners());
+    byte[] missing = Witnessing.firstMissingKeyHash(witnessSet, required);
+    if (missing != null) {
+      throw new ValidationException(
+          "missing required vkey witness " + HexFormat.of().formatHex(missing) + " in tx " + id(tx));
     }
   }
 

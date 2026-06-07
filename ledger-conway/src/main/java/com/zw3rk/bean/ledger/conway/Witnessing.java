@@ -16,14 +16,27 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Set;
 
 /**
- * The cryptographic core of the Conway UTXOW rule: every vkey witness must be a
- * valid Ed25519 signature over the transaction id (the Blake2b-256 of the tx
- * body). Witness <em>completeness</em> (that all required signers — derived from
- * the spent inputs' addresses and required_signers — are present) needs the
- * resolved UTxO and arrives with forward validation (M2.6).
+ * The cryptographic core of the Conway UTXOW rule:
+ *
+ * <ul>
+ *   <li><b>validity</b> — every vkey witness must be a valid Ed25519 signature,
+ *       by its vkey, over the transaction id (the Blake2b-256 of the tx body);
+ *   <li><b>completeness</b> — every required signer (the key-hash payment
+ *       credentials of the spent inputs plus the explicit required_signers) must
+ *       have a corresponding vkey witness present, i.e. some witnessed vkey
+ *       whose Blake2b-224 hash equals the required key-hash.
+ * </ul>
+ *
+ * Witnesses required by scripts (script-locked inputs), withdrawals and
+ * certificates are handled by their own rules and are not part of this set yet.
  */
 public final class Witnessing {
 
@@ -41,5 +54,27 @@ public final class Witnessing {
       }
     }
     return true;
+  }
+
+  /**
+   * The first required key-hash with no matching vkey witness, or {@code null}
+   * if all required signers are present. A witness matches a required key-hash
+   * when {@code Blake2b-224(vkey)} equals it.
+   */
+  public static byte[] firstMissingKeyHash(WitnessSet witnessSet, List<byte[]> requiredKeyHashes) {
+    if (requiredKeyHashes.isEmpty()) {
+      return null;
+    }
+    HexFormat hex = HexFormat.of();
+    Set<String> present = new HashSet<>();
+    for (WitnessSet.VkeyWitness witness : witnessSet.vkeyWitnesses()) {
+      present.add(hex.formatHex(Blake2b.hash224(witness.vkey())));
+    }
+    for (byte[] required : requiredKeyHashes) {
+      if (!present.contains(hex.formatHex(required))) {
+        return required;
+      }
+    }
+    return null;
   }
 }

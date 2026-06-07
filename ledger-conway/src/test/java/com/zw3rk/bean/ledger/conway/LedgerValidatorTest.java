@@ -180,6 +180,77 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void requiresWitnessForKeyLockedInput() {
+    // The spent input is key-locked by the witness's own key hash => complete.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(spent, new UtxoEntry(1_000_000, payCred));
+    new LedgerValidator(utxo).applyTransaction(tx, witnessFor(txId));
+    assertFalse(new LedgerValidator(utxo).contains(spent), "applied: input spent");
+  }
+
+  @Test
+  void rejectsMissingWitnessForKeyLockedInput() {
+    // The input is locked by a different key hash than any present witness.
+    Credential otherKey = Credential.keyHash(filled(28, 0x55));
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(spent, new UtxoEntry(1_000_000, otherKey));
+    // witnessFor(txId) is a valid signature, but not by the input's required key.
+    assertThrows(
+        ValidationException.class, () -> new LedgerValidator(utxo).applyTransaction(tx, witnessFor(txId)));
+    assertTrue(new LedgerValidator(utxo).contains(spent), "rejected tx must not spend the input");
+  }
+
+  @Test
+  void acceptsPresentRequiredSigner() {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(output(900_000)),
+            100_000,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(Blake2b.hash224(vkey))); // explicit required signer = the witness key
+    new LedgerValidator(utxoWith(spent, 1_000_000)).applyTransaction(tx, witnessFor(txId));
+  }
+
+  @Test
+  void rejectsMissingRequiredSigner() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(output(900_000)),
+            100_000,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(filled(28, 0x77))); // a required signer no witness provides
+    // input carries no credential (ofCoin), so only the required_signer drives completeness.
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(spent, 1_000_000)).applyTransaction(tx, witnessFor(txId)));
+  }
+
+  @Test
   void appliesInvalidTransactionViaCollateral() {
     // A phase-2-failed tx consumes its collateral, not its regular inputs, and
     // produces the collateral return at TxIx = number of regular outputs.

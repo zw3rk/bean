@@ -103,5 +103,32 @@ Full agent report + source citations: see git history / this session's research.
   exactly min-fee reconciles only without the null byte).
 - **Forward validation** (PreviewForwardValidationIT): inputs-exist +
   vkey-witnesses + ADA value-conservation (cert-free) + min-fee, applied
-  block-by-block from the snapshot point. **Still deferred:** certificate
-  deposits, collateral (phase-2-failed txs), multi-asset conservation, Plutus.
+  block-by-block from the snapshot point.
+
+## CONFIRMED (2026-06-07, cont.) — payment credentials + witness completeness
+
+The MemPack TxOut now also yields the **payment credential** (key/script + the
+28-byte hash), verified against cardano-ledger source (pinned commit
+`faa7a9dc`, `mempack` upstream) and against live consensus:
+
+- **CompactAddr (tags 0/1/4/5)**: the value is `CompactForm (Value era)` (Mary
+  compact: ADA + multi-asset); we read the coin as its first VarLen. The address
+  is raw CIP-19 — header **bit 4 (0x10) = payment is a script**, bytes [1,29) =
+  the 28-byte payment hash (`Cardano.Ledger.Address`: `payCredIsScript = 4`).
+  Header **bit 7 = Byron/bootstrap** (no Shelley credential).
+- **Addr28Extra (tags 2/3)**: a 32-byte blob of four **host-endian** (LE here)
+  `Word64` `(w0,w1,w2,w3)` with **no byte-swap** in MemPack. The payment hash is
+  the big-endian rendering `BE(w0)‖BE(w1)‖BE(w2)‖BE(high 32 bits of w3)`
+  (`PackedBytes28`); **w3 bit 0 set ⇒ key hash, clear ⇒ script** (the *opposite*
+  polarity of the CIP-19 header bit). The leading staking `Credential` is a
+  1-byte tag (**0 = script, 1 = key** — yet another polarity) + 28 bytes.
+- **TxOut tag histogram** of the Preview epoch-646 snapshot (2,453,241 entries):
+  `[0]=1,291,421 [1]=18,503 [2]=866,066 [3]=894 [4]=260,092 [5]=16,265` — so the
+  Addr28Extra path is ~35% of the UTxO. All decoded with the map parsing to the
+  exact entry count (byte-walk lengths correct for every tag).
+- **Live witness completeness**: a forward tx spent an Addr28Extra (tag 2/3)
+  input and its required vkey witness matched (`Blake2b-224(vkey)` ==
+  decoded key hash), so the Addr28Extra decode is verified against consensus.
+
+**Still deferred:** native script evaluation, multi-asset conservation, Plutus
+phase-2, withdrawal/cert witness requirements.

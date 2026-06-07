@@ -23,9 +23,10 @@ import java.util.List;
 /**
  * A Conway transaction, decoded to the fields M2 phase-1 validation needs: its
  * id (Blake2b-256 of the canonical body CBOR), inputs, outputs, fee, total
- * withdrawals, treasury donation, the certificate deposit summary, and the
- * collateral (consumed only when the transaction fails phase-2). Mint, datums
- * and scripts are not yet modelled.
+ * withdrawals, treasury donation, the certificate deposit summary, the
+ * collateral (consumed only when the transaction fails phase-2), and the
+ * explicit required signers (key-hashes that must witness). Mint, datums and
+ * scripts are not yet modelled.
  */
 public record Transaction(
     byte[] txId,
@@ -35,11 +36,12 @@ public record Transaction(
     long withdrawals,
     long donation,
     Certificates certificates,
-    Collateral collateral) {
+    Collateral collateral,
+    List<byte[]> requiredSigners) {
 
   /** Convenience for tests: a transaction with no withdrawals/donation/certs. */
   public Transaction(byte[] txId, List<Input> inputs, List<Output> outputs, long fee) {
-    this(txId, inputs, outputs, fee, 0, 0, Certificates.NONE, Collateral.NONE);
+    this(txId, inputs, outputs, fee, 0, 0, Certificates.NONE, Collateral.NONE, List.of());
   }
 
   /** Convenience: a transaction without collateral (the common, phase-2-valid case). */
@@ -51,7 +53,20 @@ public record Transaction(
       long withdrawals,
       long donation,
       Certificates certificates) {
-    this(txId, inputs, outputs, fee, withdrawals, donation, certificates, Collateral.NONE);
+    this(txId, inputs, outputs, fee, withdrawals, donation, certificates, Collateral.NONE, List.of());
+  }
+
+  /** Convenience: a transaction with collateral but no explicit required signers. */
+  public Transaction(
+      byte[] txId,
+      List<Input> inputs,
+      List<Output> outputs,
+      long fee,
+      long withdrawals,
+      long donation,
+      Certificates certificates,
+      Collateral collateral) {
+    this(txId, inputs, outputs, fee, withdrawals, donation, certificates, collateral, List.of());
   }
 
   /** A transaction input: a reference to a prior output {@code (txId, index)}. */
