@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * A transaction mempool: the ordered set of transactions that are valid against the current chain
@@ -39,8 +40,47 @@ import java.util.Map;
  */
 public final class Mempool {
 
-  /** A mempool transaction: the decoded body, its witnesses, and its serialized size. */
-  public record Tx(Transaction transaction, WitnessSet witnessSet, int size) {}
+  /**
+   * A mempool transaction: the decoded body + witnesses (for validation) and the raw CBOR of each
+   * part (so the forge can splice it into a block body byte-for-byte). {@code rawAuxiliaryData} is
+   * {@code null} when there is none; the {@code valid} flag is the transaction's phase-2 validity.
+   */
+  public record Tx(
+      Transaction transaction,
+      WitnessSet witnessSet,
+      byte[] rawBody,
+      byte[] rawWitnessSet,
+      byte[] rawAuxiliaryData,
+      boolean valid,
+      int size) {
+
+    /**
+     * Validation-only construction without raw bytes — for paths/tests that never forge this tx.
+     */
+    public Tx(Transaction transaction, WitnessSet witnessSet, int size) {
+      this(transaction, witnessSet, null, null, null, true, size);
+    }
+
+    /** Decode a standalone Conway transaction, keeping its raw parts for block inclusion. */
+    public static Tx decode(byte[] txCbor) {
+      ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(txCbor);
+      return new Tx(
+          d.body(),
+          d.witnessSet(),
+          d.rawBody(),
+          d.rawWitnessSet(),
+          d.rawAuxiliaryData(),
+          d.valid(),
+          txCbor.length);
+    }
+
+    /** This tx as a forge input, or empty when it carries no raw bytes (validation-only). */
+    public Optional<BlockForge.RawTx> toRawTx() {
+      return rawBody == null
+          ? Optional.empty()
+          : Optional.of(new BlockForge.RawTx(rawBody, rawWitnessSet, rawAuxiliaryData, valid));
+    }
+  }
 
   private final ProtocolParams pparams; // null => skip fee/size/min-UTxO checks
   private final int networkId;
@@ -95,6 +135,19 @@ public final class Mempool {
   /** The accepted transactions, in arrival order (for block inclusion / serving). */
   public List<Tx> snapshot() {
     return List.copyOf(accepted);
+  }
+
+  /**
+   * The accepted transactions as block-forge inputs (those carrying raw bytes), in arrival order —
+   * feed straight to {@link BlockForge#body}. Validation-only transactions (no raw bytes) are
+   * skipped.
+   */
+  public List<BlockForge.RawTx> bodyTxs() {
+    List<BlockForge.RawTx> out = new ArrayList<>();
+    for (Tx tx : accepted) {
+      tx.toRawTx().ifPresent(out::add);
+    }
+    return out;
   }
 
   public int size() {

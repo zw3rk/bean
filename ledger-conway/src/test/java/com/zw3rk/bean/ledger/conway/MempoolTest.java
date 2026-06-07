@@ -16,10 +16,12 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -59,6 +61,59 @@ final class MempoolTest {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(input, UtxoEntry.ofCoin(coin));
     return utxo;
+  }
+
+  @Test
+  void forgesABlockBodyFromAcceptedTransactions() {
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
+
+    // A standalone Conway tx spending the tip input into a script-locked output (no witness
+    // needed),
+    // built so its raw parts are preserved through the mempool to the forged body.
+    byte[] addr = filled(29, 0x10);
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(a.txId())
+            .writeUInt(a.index())
+            .writeUInt(1) // outputs
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(addr)
+            .writeUInt(1)
+            .writeUInt(1000)
+            .writeUInt(2) // fee
+            .writeUInt(0)
+            .toByteArray();
+    byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] txCbor =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(rawBody)
+            .writeEncoded(rawWits)
+            .writeBool(true)
+            .writeNull()
+            .toByteArray();
+
+    Mempool.Tx tx = Mempool.Tx.decode(txCbor);
+    assertTrue(mempool.add(tx), "the decoded transaction validates against the tip");
+
+    List<BlockForge.RawTx> rawTxs = mempool.bodyTxs();
+    assertEquals(1, rawTxs.size());
+    BlockForge.BlockBody body = BlockForge.body(rawTxs);
+    assertArrayEquals(
+        rawBody,
+        ConwayTx.rawItems(body.transactionBodies()).get(0),
+        "the forged body carries the tx body verbatim");
+    assertArrayEquals(
+        rawWits,
+        ConwayTx.rawItems(body.transactionWitnessSets()).get(0),
+        "and its witness set verbatim");
   }
 
   @Test

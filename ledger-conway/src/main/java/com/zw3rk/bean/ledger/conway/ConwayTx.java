@@ -28,8 +28,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Decoders for Conway transactions and witness sets, from the raw block body
- * segments. Verified against conway.cddl:
+ * Decoders for Conway transactions and witness sets, from the raw block body segments. Verified
+ * against conway.cddl:
  *
  * <pre>
  *   transaction_body = { 0: set&lt;input&gt;, 1: [output], 2: coin(fee), ? ... }
@@ -39,13 +39,54 @@ import java.util.Set;
  *   transaction_witness_set = { ? 0: [ [vkey, signature] ], ? ... }
  * </pre>
  *
- * The transaction id is Blake2b-256 of the canonical transaction_body bytes.
- * Certificates, withdrawals, mint, datums and non-vkey witnesses are skipped
- * for M2 phase-1 (multi-asset values are flagged but not enumerated).
+ * The transaction id is Blake2b-256 of the canonical transaction_body bytes. Certificates,
+ * withdrawals, mint, datums and non-vkey witnesses are skipped for M2 phase-1 (multi-asset values
+ * are flagged but not enumerated).
  */
 public final class ConwayTx {
 
   private ConwayTx() {}
+
+  /**
+   * A decoded standalone transaction — the wire/submission form {@code transaction =
+   * [transaction_body, transaction_witness_set, bool valid, auxiliary_data / null]} (conway.cddl),
+   * as opposed to the parallel-array layout inside a block. The raw CBOR of each part is preserved
+   * so the forge can splice it into a block body byte-for-byte (no re-encoding). {@code
+   * rawAuxiliaryData} is {@code null} when the transaction carries none.
+   */
+  public record DecodedTransaction(
+      Transaction body,
+      WitnessSet witnessSet,
+      byte[] rawBody,
+      byte[] rawWitnessSet,
+      byte[] rawAuxiliaryData,
+      boolean valid) {}
+
+  /**
+   * Decode a standalone Conway transaction (as submitted over TxSubmission2 or by a client),
+   * preserving each part's raw bytes. The decoded body/witnesses drive validation; the raw bytes
+   * drive block inclusion ({@link BlockForge#body}).
+   */
+  public static DecodedTransaction decodeTransaction(byte[] txCbor) {
+    CborReader r = new CborReader(MemorySegment.ofArray(txCbor));
+    r.readArrayHeader(); // [body, witness_set, valid, auxiliary_data/null]
+    byte[] rawBody = bytes(r.readRawItem());
+    byte[] rawWitnessSet = bytes(r.readRawItem());
+    boolean valid = r.readBool();
+    byte[] rawAuxiliaryData = null;
+    if (r.peekMajorType() == 7) {
+      r.readNull(); // no auxiliary data
+    } else {
+      rawAuxiliaryData = bytes(r.readRawItem());
+    }
+    return new DecodedTransaction(
+        decodeBody(rawBody),
+        decodeWitnessSet(rawWitnessSet),
+        rawBody,
+        rawWitnessSet,
+        rawAuxiliaryData,
+        valid);
+  }
 
   /** Decode the {@code transaction_bodies} block segment into transactions. */
   public static List<Transaction> decodeBodies(byte[] segment) {
@@ -99,8 +140,12 @@ public final class ConwayTx {
         validityStart[0] < 0 && validityEnd[0] < 0
             ? Transaction.ValidityInterval.ALWAYS
             : new Transaction.ValidityInterval(
-                validityStart[0] < 0 ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(validityStart[0]),
-                validityEnd[0] < 0 ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(validityEnd[0]));
+                validityStart[0] < 0
+                    ? java.util.OptionalLong.empty()
+                    : java.util.OptionalLong.of(validityStart[0]),
+                validityEnd[0] < 0
+                    ? java.util.OptionalLong.empty()
+                    : java.util.OptionalLong.of(validityEnd[0]));
     return new Transaction(
         Blake2b.hash256(body),
         inputs,
@@ -229,9 +274,9 @@ public final class ConwayTx {
   }
 
   /**
-   * Decode the {@code auxiliary_data_set} block segment — a map
-   * {@code {tx_index => auxiliary_data}} — into the raw aux-data bytes by index
-   * (transactions without aux data are absent).
+   * Decode the {@code auxiliary_data_set} block segment — a map {@code {tx_index =>
+   * auxiliary_data}} — into the raw aux-data bytes by index (transactions without aux data are
+   * absent).
    */
   public static Map<Integer, byte[]> decodeAuxiliaryDataSet(byte[] segment) {
     CborReader r = new CborReader(MemorySegment.ofArray(segment));
@@ -241,9 +286,9 @@ public final class ConwayTx {
   }
 
   /**
-   * Decode the {@code invalid_transactions} block segment: the indices of
-   * transactions that failed phase-2 (so their collateral, not their inputs, is
-   * consumed). Callers skip applying these for now.
+   * Decode the {@code invalid_transactions} block segment: the indices of transactions that failed
+   * phase-2 (so their collateral, not their inputs, is consumed). Callers skip applying these for
+   * now.
    */
   public static Set<Integer> decodeInvalidTransactions(byte[] segment) {
     CborReader r = new CborReader(MemorySegment.ofArray(segment));

@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -56,6 +57,28 @@ final class ConwayTxTest {
         .writeUInt(2) // fee
         .writeUInt(fee)
         .toByteArray();
+  }
+
+  @Test
+  void decodesAStandaloneTransactionPreservingRawParts() {
+    // transaction = [transaction_body, transaction_witness_set, bool valid, auxiliary_data/null]
+    byte[] rawBody = txBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] tx =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(rawBody)
+            .writeEncoded(rawWits)
+            .writeBool(true)
+            .writeNull()
+            .toByteArray();
+
+    ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(tx);
+    assertArrayEquals(rawBody, d.rawBody(), "raw body preserved verbatim (for byte-exact forging)");
+    assertArrayEquals(rawWits, d.rawWitnessSet(), "raw witness set preserved verbatim");
+    assertNull(d.rawAuxiliaryData(), "no auxiliary data");
+    assertTrue(d.valid());
+    assertEquals(170_000, d.body().fee(), "the decoded body drives validation");
   }
 
   @Test
