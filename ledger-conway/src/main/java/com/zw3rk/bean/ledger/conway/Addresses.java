@@ -48,6 +48,19 @@ public final class Addresses {
 
   private static final int BYRON_HEADER_BIT = 0x80; // header bit 7
   private static final int PAYMENT_SCRIPT_BIT = 0x10; // header bit 4
+  private static final int NETWORK_NIBBLE = 0x0F; // header low nibble = network id
+
+  /**
+   * The network id in a CIP-19 address header's low nibble (0 = testnet, 1 =
+   * mainnet), or {@code -1} for a Byron/bootstrap or malformed address (whose
+   * network is encoded differently and is not checked here).
+   */
+  public static int networkId(byte[] address) {
+    if (address.length < 1 || (address[0] & BYRON_HEADER_BIT) != 0) {
+      return -1;
+    }
+    return address[0] & NETWORK_NIBBLE;
+  }
 
   /**
    * The payment credential of a CIP-19 address, or {@code null} for a

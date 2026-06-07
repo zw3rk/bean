@@ -83,7 +83,7 @@ final class PreviewForwardValidationIT {
 
     ProtocolParams pparams = SnapshotLoader.loadProtocolParams(Files.readAllBytes(state));
     Map<Transaction.Input, UtxoEntry> utxo = SnapshotLoader.loadUtxo(tvar);
-    LedgerValidator validator = new LedgerValidator(utxo, pparams);
+    LedgerValidator validator = new LedgerValidator(utxo, pparams, /* testnet */ 0);
     System.out.println(
         "[PreviewForwardValidationIT] PParams minFeeA="
             + pparams.minFeeA()
@@ -178,7 +178,7 @@ final class PreviewForwardValidationIT {
               + " tx(s) across "
               + blocksValidated
               + " block(s) [inputs-exist + value-conservation(ADA+assets) + min-fee"
-              + " + max-size + validity + witnesses]; "
+              + " + max-size + min-utxo + network + validity + witnesses]; "
               + certTxs
               + " carried certificates; "
               + multiAssetTxs

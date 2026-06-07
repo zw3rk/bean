@@ -162,6 +162,36 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void acceptsOutputOnExpectedNetwork() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    // output() uses a 0x00 header => testnet (network 0).
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000), null, 0);
+    validator.applyBlockTransaction(blockTx);
+    assertFalse(validator.contains(spent), "testnet output accepted on testnet");
+  }
+
+  @Test
+  void rejectsOutputOnWrongNetwork() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    byte[] mainnetAddr = filled(29, 0x00);
+    mainnetAddr[0] = 0x01; // header low nibble 1 => mainnet
+    Transaction tx =
+        new Transaction(
+            txId, List.of(spent), List.of(new Transaction.Output(mainnetAddr, Transaction.Value.ada(900_000))), 100_000);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+    // validator expects testnet (0); the output is mainnet (1).
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(spent, 1_000_000), null, 0).applyBlockTransaction(blockTx));
+  }
+
+  @Test
   void rejectsOversizedTransaction() {
     ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 100); // maxTxSize 100, zero min-fee
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);

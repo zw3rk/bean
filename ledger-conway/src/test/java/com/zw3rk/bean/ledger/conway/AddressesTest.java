@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -59,6 +60,18 @@ final class AddressesTest {
     Credential cred = Addresses.paymentCredentialOf(address);
     assertTrue(cred.isScript(), "payment bit 4 set => script hash");
     assertArrayEquals(hash, cred.hash());
+  }
+
+  @Test
+  void networkIdFromHeaderNibble() {
+    byte[] testnet = new byte[29]; // header 0x00 => network nibble 0
+    byte[] mainnet = new byte[29];
+    mainnet[0] = 0x01; // header low nibble 1 => mainnet
+    byte[] byron = new byte[10];
+    byron[0] = (byte) 0x82; // bit 7 set => Byron
+    assertEquals(0, Addresses.networkId(testnet));
+    assertEquals(1, Addresses.networkId(mainnet));
+    assertEquals(-1, Addresses.networkId(byron), "Byron network is not checked here");
   }
 
   @Test

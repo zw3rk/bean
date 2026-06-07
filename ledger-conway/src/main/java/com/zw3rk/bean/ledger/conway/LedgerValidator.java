@@ -43,6 +43,7 @@ import java.util.Set;
  *   <li><b>max size</b> — {@code txSize <= maxTxSize} (when PParams given);
  *   <li><b>min-UTxO</b> — each output holds {@code >= (160 + serializedSize) *
  *       coinsPerUTxOByte} (when PParams given);
+ *   <li><b>network id</b> — output addresses are on the expected network (when configured);
  *   <li><b>validity interval</b> — the containing block's slot lies within
  *       {@code [invalid_before, invalid_hereafter)} (when a slot is supplied).
  * </ul>
@@ -58,17 +59,24 @@ import java.util.Set;
 public final class LedgerValidator {
 
   private final Map<Transaction.Input, UtxoEntry> utxo;
-  private final ProtocolParams pparams; // null => skip the min-fee check
+  private final ProtocolParams pparams; // null => skip the fee/size/min-UTxO checks
+  private final int networkId; // -1 => skip the network-id check
 
   /** Wrap a (mutable) UTxO map — typically loaded from a snapshot. */
   public LedgerValidator(Map<Transaction.Input, UtxoEntry> utxo) {
     this(utxo, null);
   }
 
-  /** As above, with protocol parameters so the min-fee rule is enforced. */
+  /** As above, with protocol parameters so the fee/size/min-UTxO rules are enforced. */
   public LedgerValidator(Map<Transaction.Input, UtxoEntry> utxo, ProtocolParams pparams) {
+    this(utxo, pparams, -1);
+  }
+
+  /** As above, also requiring output addresses to be on {@code networkId} (0 testnet, 1 mainnet). */
+  public LedgerValidator(Map<Transaction.Input, UtxoEntry> utxo, ProtocolParams pparams, int networkId) {
     this.utxo = utxo;
     this.pparams = pparams;
+    this.networkId = networkId;
   }
 
   /** Validate and apply a block transaction without a slot (skip the validity-interval check). */
@@ -95,6 +103,7 @@ public final class LedgerValidator {
     requireValueConservation(tx);
     requireMinFee(tx, blockTx.size());
     requireMinUtxo(tx);
+    requireNetwork(tx);
     spendAndProduce(tx);
   }
 
@@ -166,6 +175,20 @@ public final class LedgerValidator {
       if (output.value().coin() < minCoin) {
         throw new ValidationException(
             "output below min-UTxO (" + output.value().coin() + " < " + minCoin + ") in tx " + id(tx));
+      }
+    }
+  }
+
+  /** Every output address must be on the expected network (when a network is configured). */
+  private void requireNetwork(Transaction tx) {
+    if (networkId < 0) {
+      return;
+    }
+    for (Transaction.Output output : tx.outputs()) {
+      int net = Addresses.networkId(output.address());
+      if (net >= 0 && net != networkId) {
+        throw new ValidationException(
+            "output on wrong network (" + net + " != " + networkId + ") in tx " + id(tx));
       }
     }
   }
