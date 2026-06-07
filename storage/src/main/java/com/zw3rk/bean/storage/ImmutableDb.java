@@ -119,6 +119,11 @@ public final class ImmutableDb implements AutoCloseable {
     return best == null ? Optional.empty() : Optional.of(best.hash());
   }
 
+  /** The block with the given chain number, if present. */
+  public Optional<StoredBlock> atNumber(long blockNo) {
+    return Optional.ofNullable(byNumber.get(blockNo));
+  }
+
   /** The most recently appended block, or empty when the store is empty. */
   public Optional<StoredBlock> tip() {
     return Optional.ofNullable(tip);

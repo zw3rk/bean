@@ -1,0 +1,171 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * The chain database: the most recent {@code k} blocks live in an in-memory, rollback-able
+ * <em>volatile</em> fragment; once a block is more than {@code k} deep it can no longer be rolled
+ * back, so it <em>settles</em> into the {@link ImmutableDb}. A unified read API (tip / get / next /
+ * findIntersect) spans both stores, so callers — the ChainSync/BlockFetch relay servers — see a
+ * single chain.
+ *
+ * <p>Blocks extend the chain only if they link to the current tip (their {@code prevHash} matches
+ * it); a rollback may rewind within the volatile fragment but never into the settled chain. The
+ * volatile fragment is held under the instance lock (it is at most {@code k} blocks); the settled
+ * bulk is served from the {@link ImmutableDb}'s own concurrent indices.
+ */
+public final class ChainDb implements AutoCloseable {
+
+  /** A block extending the chain: its position, hashes, and raw bytes. */
+  public record Block(long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] body) {}
+
+  private final ImmutableDb immutable;
+  private final int k;
+  private final Deque<StoredBlock> recent = new ArrayDeque<>();
+  private final Map<String, StoredBlock> recentByHash = new HashMap<>();
+  private final Map<Long, StoredBlock> recentByNumber = new HashMap<>();
+
+  public ChainDb(ImmutableDb immutable, int k) {
+    this.immutable = immutable;
+    this.k = k;
+  }
+
+  /** The settled-chain store (exposed for inspection / promotion checks). */
+  public ImmutableDb immutable() {
+    return immutable;
+  }
+
+  /**
+   * Extend the chain with {@code block}. Returns {@code false} (without changing anything) if the
+   * block does not link to the current tip. Once the volatile fragment exceeds {@code k}, its
+   * oldest block settles into the ImmutableDb.
+   */
+  public synchronized boolean addBlock(Block block) {
+    StoredBlock currentTip = volatileTip();
+    byte[] tipHash =
+        currentTip != null
+            ? currentTip.hash()
+            : immutable.tip().map(StoredBlock::hash).orElse(null);
+    if (tipHash != null && !java.util.Arrays.equals(tipHash, block.prevHash())) {
+      return false; // does not extend our chain
+    }
+    StoredBlock stored =
+        new StoredBlock(block.blockNo(), block.slotNo(), block.hash(), block.body());
+    recent.addLast(stored);
+    recentByHash.put(key(stored.hash()), stored);
+    recentByNumber.put(stored.blockNo(), stored);
+    while (recent.size() > k) {
+      StoredBlock settled = recent.removeFirst();
+      recentByHash.remove(key(settled.hash()));
+      recentByNumber.remove(settled.blockNo());
+      immutable.append(settled.blockNo(), settled.slotNo(), settled.hash(), settled.body());
+    }
+    return true;
+  }
+
+  /**
+   * Roll the chain back so {@code hash} becomes the tip, dropping every later block. Returns {@code
+   * false} if {@code hash} is unknown or already settled (rolling into the immutable chain is
+   * forbidden).
+   */
+  public synchronized boolean rollbackTo(byte[] hash) {
+    if (recentByHash.containsKey(key(hash))) {
+      while (!recent.isEmpty() && !java.util.Arrays.equals(recent.peekLast().hash(), hash)) {
+        StoredBlock dropped = recent.removeLast();
+        recentByHash.remove(key(dropped.hash()));
+        recentByNumber.remove(dropped.blockNo());
+      }
+      return true;
+    }
+    // Rolling back exactly to the settled tip (dropping the whole volatile
+    // fragment) is fine; rolling into the settled chain is not.
+    if (immutable.tip().map(t -> java.util.Arrays.equals(t.hash(), hash)).orElse(false)) {
+      recent.clear();
+      recentByHash.clear();
+      recentByNumber.clear();
+      return true;
+    }
+    return false;
+  }
+
+  /** The current chain tip across both stores. */
+  public synchronized Optional<StoredBlock> tip() {
+    StoredBlock t = volatileTip();
+    return t != null ? Optional.of(t) : immutable.tip();
+  }
+
+  /** Look a block up by header hash in either store. */
+  public synchronized Optional<StoredBlock> get(byte[] hash) {
+    StoredBlock v = recentByHash.get(key(hash));
+    return v != null ? Optional.of(v) : immutable.get(hash);
+  }
+
+  /**
+   * The block after {@code afterHash} (or the first block when {@code afterHash} is {@code null}),
+   * spanning the volatile/immutable boundary.
+   */
+  public synchronized Optional<StoredBlock> next(byte[] afterHash) {
+    if (afterHash == null) {
+      Optional<StoredBlock> first = immutable.next(null);
+      return first.isPresent() ? first : Optional.ofNullable(recent.peekFirst());
+    }
+    return get(afterHash).flatMap(from -> atNumber(from.blockNo() + 1));
+  }
+
+  /** The latest of {@code candidates} present on our chain — the best intersection. */
+  public synchronized Optional<byte[]> findIntersect(List<byte[]> candidates) {
+    StoredBlock best = null;
+    for (byte[] candidate : candidates) {
+      StoredBlock block = get(candidate).orElse(null);
+      if (block != null && (best == null || block.blockNo() > best.blockNo())) {
+        best = block;
+      }
+    }
+    return best == null ? Optional.empty() : Optional.of(best.hash());
+  }
+
+  /** Total blocks across both stores. */
+  public synchronized long size() {
+    return immutable.size() + recent.size();
+  }
+
+  @Override
+  public void close() {
+    immutable.close();
+  }
+
+  private Optional<StoredBlock> atNumber(long blockNo) {
+    StoredBlock v = recentByNumber.get(blockNo);
+    return v != null ? Optional.of(v) : immutable.atNumber(blockNo);
+  }
+
+  private StoredBlock volatileTip() {
+    return recent.peekLast();
+  }
+
+  private static String key(byte[] hash) {
+    return java.util.HexFormat.of().formatHex(hash);
+  }
+}
