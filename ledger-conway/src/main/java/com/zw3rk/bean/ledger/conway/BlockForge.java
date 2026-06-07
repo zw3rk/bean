@@ -21,6 +21,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
+import java.util.List;
 
 /**
  * Forges a Conway block header: decide slot leadership with the VRF, then assemble and KES-sign the
@@ -42,6 +43,75 @@ public final class BlockForge {
 
   /** A slot's VRF certificate: the 64-byte output and the (batch-compat) proof. */
   public record VrfCert(byte[] output, byte[] proof) {}
+
+  /**
+   * A transaction ready for block inclusion, as the raw CBOR of its three parts plus its phase-2
+   * validity flag. The forge splices these bytes verbatim — it never re-encodes — so a block body
+   * is byte-exact regardless of how the transaction was decoded for validation. {@code
+   * auxiliaryData} is {@code null} when the transaction carries none.
+   */
+  public record RawTx(byte[] body, byte[] witnessSet, byte[] auxiliaryData, boolean valid) {}
+
+  /**
+   * The four parallel segments of a Conway block body, each already CBOR-encoded: {@code
+   * transaction_bodies} and {@code transaction_witness_sets} (arrays, one entry per transaction in
+   * order), {@code auxiliary_data_set} (a map {@code index → aux} for the transactions that carry
+   * aux) and {@code invalid_transactions} (the array of phase-2-invalid indices). These feed {@link
+   * #bodyHash(BlockBody)} and {@link #assembleBlock(byte[], BlockBody)} directly.
+   */
+  public record BlockBody(
+      byte[] transactionBodies,
+      byte[] transactionWitnessSets,
+      byte[] auxiliaryDataSet,
+      byte[] invalidTransactions) {
+
+    /** The total serialized size of the four segments — the header's {@code block_body_size}. */
+    public long size() {
+      return (long) transactionBodies.length
+          + transactionWitnessSets.length
+          + auxiliaryDataSet.length
+          + invalidTransactions.length;
+    }
+  }
+
+  /**
+   * Assemble a Conway block body from transactions: the bodies and witness sets become parallel
+   * arrays (in order), the auxiliary data a map keyed by transaction index (ascending, hence
+   * canonical — only for transactions that carry aux), and the phase-2-invalid transactions an
+   * array of their indices. An empty list yields the empty body ({@code [] [] {} []}).
+   */
+  public static BlockBody body(List<RawTx> txs) {
+    CborWriter bodies = new CborWriter().writeArrayHeader(txs.size());
+    CborWriter witnessSets = new CborWriter().writeArrayHeader(txs.size());
+    int withAux = 0;
+    int invalidCount = 0;
+    for (RawTx tx : txs) {
+      if (tx.auxiliaryData() != null) {
+        withAux++;
+      }
+      if (!tx.valid()) {
+        invalidCount++;
+      }
+    }
+    CborWriter auxiliary = new CborWriter().writeMapHeader(withAux);
+    CborWriter invalid = new CborWriter().writeArrayHeader(invalidCount);
+    for (int i = 0; i < txs.size(); i++) {
+      RawTx tx = txs.get(i);
+      bodies.writeEncoded(tx.body());
+      witnessSets.writeEncoded(tx.witnessSet());
+      if (tx.auxiliaryData() != null) {
+        auxiliary.writeUInt(i).writeEncoded(tx.auxiliaryData());
+      }
+      if (!tx.valid()) {
+        invalid.writeUInt(i);
+      }
+    }
+    return new BlockBody(
+        bodies.toByteArray(),
+        witnessSets.toByteArray(),
+        auxiliary.toByteArray(),
+        invalid.toByteArray());
+  }
 
   /**
    * Evaluate the slot's VRF: prove over {@code Blake2b256(word64BE(slot) ‖ epochNonce)} and derive
@@ -126,6 +196,15 @@ public final class BlockForge {
     return Blake2b.hash256(parts);
   }
 
+  /** {@link #bodyHash(byte[], byte[], byte[], byte[])} over an assembled {@link BlockBody}. */
+  public static byte[] bodyHash(BlockBody body) {
+    return bodyHash(
+        body.transactionBodies(),
+        body.transactionWitnessSets(),
+        body.auxiliaryDataSet(),
+        body.invalidTransactions());
+  }
+
   /**
    * Assemble the full Conway block: {@code [header, transaction_bodies, transaction_witness_sets,
    * auxiliary_data_set, invalid_transactions]} (each body segment spliced in verbatim). The header
@@ -145,6 +224,16 @@ public final class BlockForge {
         .writeEncoded(auxiliaryData)
         .writeEncoded(invalidTransactions)
         .toByteArray();
+  }
+
+  /** {@link #assembleBlock(byte[], byte[], byte[], byte[], byte[])} with an assembled body. */
+  public static byte[] assembleBlock(byte[] header, BlockBody body) {
+    return assembleBlock(
+        header,
+        body.transactionBodies(),
+        body.transactionWitnessSets(),
+        body.auxiliaryDataSet(),
+        body.invalidTransactions());
   }
 
   private static byte[] concat(byte[]... parts) {

@@ -28,6 +28,7 @@ import com.zw3rk.bean.crypto.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -164,6 +165,63 @@ final class BlockForgeTest {
     byte[] hb = hr.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     byte[] kesSig = hr.readByteString().toArray(ValueLayout.JAVA_BYTE);
     assertTrue(Sum6Kes.verify(kesVkey, 0, hb, kesSig), "the block header's KES signature verifies");
+  }
+
+  @Test
+  void assemblesABlockBodyFromTransactions() {
+    // Opaque stand-in segments — body assembly splices bytes, it never decodes them.
+    byte[] b0 = new CborWriter().writeUInt(100).toByteArray();
+    byte[] w0 = new CborWriter().writeUInt(101).toByteArray();
+    byte[] a0 = new CborWriter().writeUInt(102).toByteArray(); // tx0's auxiliary data
+    byte[] b1 = new CborWriter().writeUInt(200).toByteArray();
+    byte[] w1 = new CborWriter().writeUInt(201).toByteArray();
+
+    List<BlockForge.RawTx> txs =
+        List.of(
+            new BlockForge.RawTx(b0, w0, a0, true), // valid, carries aux
+            new BlockForge.RawTx(b1, w1, null, false)); // phase-2 invalid, no aux
+    BlockForge.BlockBody body = BlockForge.body(txs);
+
+    // transaction_bodies = [b0, b1] (parallel, in order)
+    CborReader rb = new CborReader(MemorySegment.ofArray(body.transactionBodies()));
+    assertEquals(2, rb.readArrayHeader());
+    assertArrayEquals(b0, rb.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    assertArrayEquals(b1, rb.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    // transaction_witness_sets = [w0, w1]
+    CborReader rw = new CborReader(MemorySegment.ofArray(body.transactionWitnessSets()));
+    assertEquals(2, rw.readArrayHeader());
+    assertArrayEquals(w0, rw.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    assertArrayEquals(w1, rw.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    // auxiliary_data_set = {0: a0} — a map keyed by tx index, only for txs with aux
+    CborReader ra = new CborReader(MemorySegment.ofArray(body.auxiliaryDataSet()));
+    assertEquals(1, ra.readMapHeader());
+    assertEquals(0, ra.readUInt());
+    assertArrayEquals(a0, ra.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    // invalid_transactions = [1] — the indices flagged phase-2 invalid
+    CborReader ri = new CborReader(MemorySegment.ofArray(body.invalidTransactions()));
+    assertEquals(1, ri.readArrayHeader());
+    assertEquals(1, ri.readUInt());
+
+    // The convenience hash/assemble overloads agree with the segment-wise ones.
+    assertArrayEquals(
+        BlockForge.bodyHash(
+            body.transactionBodies(),
+            body.transactionWitnessSets(),
+            body.auxiliaryDataSet(),
+            body.invalidTransactions()),
+        BlockForge.bodyHash(body));
+  }
+
+  @Test
+  void anEmptyBlockBodyMatchesTheStubbedEmptyForm() {
+    BlockForge.BlockBody empty = BlockForge.body(List.of());
+    assertArrayEquals(
+        new CborWriter().writeArrayHeader(0).toByteArray(), empty.transactionBodies());
+    assertArrayEquals(
+        new CborWriter().writeArrayHeader(0).toByteArray(), empty.transactionWitnessSets());
+    assertArrayEquals(new CborWriter().writeMapHeader(0).toByteArray(), empty.auxiliaryDataSet());
+    assertArrayEquals(
+        new CborWriter().writeArrayHeader(0).toByteArray(), empty.invalidTransactions());
   }
 
   @Test

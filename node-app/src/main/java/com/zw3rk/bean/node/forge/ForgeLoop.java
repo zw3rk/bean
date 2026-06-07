@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.BlockForge;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -124,13 +125,10 @@ public final class ForgeLoop {
     long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
     byte[] parentHash = tip.map(StoredBlock::hash).orElse(null);
 
-    // 4. Body: empty segments for now (mempool-fed bodies are the next increment).
-    byte[] bodies = new CborWriter().writeArrayHeader(0).toByteArray();
-    byte[] wits = new CborWriter().writeArrayHeader(0).toByteArray();
-    byte[] aux = new CborWriter().writeMapHeader(0).toByteArray();
-    byte[] invalid = new CborWriter().writeArrayHeader(0).toByteArray();
-    byte[] bodyHash = BlockForge.bodyHash(bodies, wits, aux, invalid);
-    long bodySize = (long) bodies.length + wits.length + aux.length + invalid.length;
+    // 4. Body: empty for now. When a transaction source exists, pass its RawTx list here instead of
+    //    List.of() — BlockForge.body assembles the four parallel segments byte-exactly.
+    BlockForge.BlockBody body = BlockForge.body(List.of());
+    byte[] bodyHash = BlockForge.bodyHash(body);
 
     // 5. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.
     byte[] headerBody =
@@ -141,13 +139,13 @@ public final class ForgeLoop {
             issuerColdVkey,
             vrf.verificationKey(),
             cert,
-            bodySize,
+            body.size(),
             bodyHash,
             opcert,
             protocolMajor,
             protocolMinor);
     byte[] header = BlockForge.forgeHeader(headerBody, kesKey, kesKeyPeriod);
-    byte[] block = BlockForge.assembleBlock(header, bodies, wits, aux, invalid);
+    byte[] block = BlockForge.assembleBlock(header, body);
 
     // 6. Hash the header_body, wrap the header for ChainSync (era arm 6, ns8), and append.
     byte[] hash = Blake2b.hash256(headerBody);
