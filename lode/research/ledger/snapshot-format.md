@@ -172,19 +172,22 @@ never false-rejects); minting-policy script satisfaction; and the
 withdrawal/cert/governance witness requirements (the spent-input +
 required_signers subset is enforced).
 
-## M2.6 — epoch boundary (partial; nonce + pool stake distribution done)
+## M2.6 — epoch boundary (nonce + stake distribution + rewards, all verified)
 
 - **Praos nonces** loaded from the headerState + the evolution mechanism
   implemented (see [praos-nonce.md](../crypto/praos-nonce.md)).
 - **PoolDistr (`nesPd`)** loaded — 259 Preview pools, total active stake
   ~472e12, relative stakes sum to exactly 1.0 (`SnapshotLoader.loadPoolDistr`).
   Conway layout `[ {poolId => [Rational, totalStake, vrf]}, totalActiveStake ]`.
-- **VERSION DRIFT discovered** in the deeper ledger-state decode: the research
-  commit `faa7a9dc347…` describes `SnapShot` as a 3-field record
-  `[stake, delegations, poolParams]`, but our actual Preview snapshot decodes
-  `SnapShot` with **2 fields** (field 0 a `{credential => array}` map). So the
-  `ssStakeGo` recompute and the **reward/treasury calculation** are blocked on a
-  *snapshot-version-exact* `SnapShots`/`CertState` layout (the UTxO/PParams/
-  PoolDistr all matched faa7a9dc, but `SnapShots` did not). Resolving this likely
-  needs matching the exact node/ledger version that produced the Amaru snapshot,
-  using the cardano-node oracle (prebuilt at ci.zw3rk.com) to confirm the layout.
+- **Stake distribution** decoded and verified: aggregating a `SnapShot` by pool
+  reproduces `PoolDistr` exactly (259/259), built from the **`set`** snapshot.
+- **Rewards** recomputed and verified bit-exact vs the snapshot's `nesRu` (all
+  3879 credits, ΔT, ΔR) — see [rewards.md](rewards.md).
+- **VERSION DRIFT resolved** (was: a blocker). The research commit
+  `faa7a9dc347…` describes `SnapShot` as 3 fields `[stake, delegations,
+  poolParams]`, but the Preview snapshot encodes it with **2 fields**: field 0 a
+  combined `{credential => [coin, poolId]}` map (stake + delegation together) and
+  field 1 a `{poolId => 10-field reward-state row}` map (a *non-canonical* row,
+  not the 9-field `PoolParams` group — see rewards.md for the decoded layout).
+  Cracked empirically from the bytes and confirmed by the bit-exact `nesRu` /
+  `PoolDistr` matches; the external cardano-node oracle was not needed.
