@@ -64,14 +64,17 @@ public final class LeaderElection {
 
   /**
    * Whether a pool of relative stake {@code sigma} leads with this {@code leaderValue}, under
-   * active-slot coefficient {@code f}. {@code f = 1} always leads; {@code sigma ≤ 0} never does.
+   * active-slot coefficient {@code f}. Since the leader probability is {@code p = 1 − (1 − f)^σ}, a
+   * zero-stake pool ({@code σ ≤ 0}) has {@code p = 0} and never leads — even at {@code f = 1};
+   * conversely {@code f = 1} with positive stake always leads ({@code p = 1}). The {@code σ ≤ 0}
+   * guard must therefore precede the {@code f = 1} shortcut.
    */
   public static boolean isLeader(BigInteger leaderValue, Ratio sigma, Ratio f) {
-    if (f.compareTo(Ratio.ONE) >= 0) {
-      return true;
-    }
     if (sigma.compareTo(Ratio.ZERO) <= 0) {
       return false;
+    }
+    if (f.compareTo(Ratio.ONE) >= 0) {
+      return true;
     }
     BigDecimal c = lnOneMinus(f); // ln(1 − f) < 0
     BigDecimal x = toBigDecimal(sigma).multiply(c.negate(), MC); // −σ·ln(1−f) > 0

@@ -59,6 +59,11 @@ final class LeaderElectionTest {
     assertFalse(
         LeaderElection.isLeader(BigInteger.ZERO, Ratio.ZERO, Ratio.of(1, 2)),
         "zero stake never leads");
+    // The degenerate corner where both shortcuts apply: p = 1 − (1 − f)^σ = 0 at σ = 0 for ANY f,
+    // so a zero-stake pool must not lead even at f = 1. The σ ≤ 0 guard must win over f ≥ 1.
+    assertFalse(
+        LeaderElection.isLeader(BigInteger.ZERO, Ratio.ZERO, Ratio.ONE),
+        "zero stake never leads, even at f = 1");
   }
 
   @Test
