@@ -48,8 +48,12 @@ implement a primitive; we bind/compose vetted ones.
 
 ## Open questions
 
-- **OPEN:** confirm `crypto_vrf_ietfdraft13_*` (incl. `*_batchcompat`) symbol
-  names in the pinned `libsodium-vrf` via `nm`/jextract before M3.2.
+- ~~confirm `crypto_vrf_ietfdraft13_*` (incl. `*_batchcompat`) symbol names~~
+  **RESOLVED**: `nm -gU` on the flake's `libsodium-vrf-1.0.18`
+  (`…/lib/libsodium.23.dylib`) shows `crypto_vrf_ietfdraft13_prove_batchcompat`,
+  `…_verify_batchcompat`, `…_proof_to_hash_batchcompat`, `…_outputbytes` (and the
+  non-batchcompat variants). The native VRF path is viable; the FFM binding
+  (downcall handles + `--enable-native-access`) is the next M3.2 step.
 - ~~confirm the exact KES raw serialization byte layout vs cardano-base~~
   **RESOLVED** (M3.1): `subSig ‖ vk0 ‖ vk1`, vkey = `Blake2b256(rawVk0 ‖ rawVk1)`,
   seed expansion `(H(0x01‖s), H(0x02‖s))` — implemented in `Sum6Kes`, round-trip
