@@ -1,0 +1,146 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.mux;
+
+import com.zw3rk.bean.cbor.CborDecoder;
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborUnderflowException;
+import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * A duplex byte channel for one mini-protocol over the mux. Outbound: {@link
+ * #send} hands a payload to the mux egress (split into SDUs as needed). Inbound:
+ * the mux ingress {@link #deliver}s SDU payloads, which accumulate into a buffer;
+ * {@link #receive} decodes one CBOR message, blocking until enough bytes have
+ * arrived (a message may span several SDUs, and one SDU may hold several
+ * messages).
+ *
+ * <p>The reassembly buffer and decode happen under a single lock so the ingress
+ * thread and the protocol thread never see a torn buffer.
+ */
+public final class MuxChannel {
+
+  private final Mux mux;
+  private final int protocolId;
+
+  private final ReentrantLock lock = new ReentrantLock();
+  private final Condition more = lock.newCondition();
+  private byte[] buf = new byte[4096];
+  private int readPos;
+  private int writePos;
+  private boolean closed;
+
+  MuxChannel(Mux mux, int protocolId) {
+    this.mux = mux;
+    this.protocolId = protocolId;
+  }
+
+  /** The mini-protocol number this channel carries. */
+  public int protocolId() {
+    return protocolId;
+  }
+
+  /** Send one message payload (initiator direction); the mux splits into SDUs. */
+  public void send(byte[] payload) {
+    mux.writeSdu(protocolId, false, payload, 0, payload.length);
+  }
+
+  /**
+   * Decode the next inbound message, blocking until the buffered bytes contain a
+   * complete CBOR item. Throws {@link MuxException} if the channel closes first.
+   */
+  public <T> T receive(CborDecoder<T> decoder) {
+    lock.lock();
+    try {
+      while (true) {
+        if (writePos > readPos) {
+          CborReader reader = new CborReader(MemorySegment.ofArray(buf), readPos, writePos);
+          try {
+            T message = decoder.decode(reader);
+            readPos = (int) reader.position();
+            compact();
+            return message;
+          } catch (CborUnderflowException needMoreBytes) {
+            // Incomplete prefix: fall through and wait for more SDUs.
+          }
+        }
+        if (closed) {
+          throw new MuxException("mux channel " + protocolId + " closed");
+        }
+        more.awaitUninterruptibly();
+      }
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  // Called by the mux ingress thread.
+  void deliver(byte[] data, int off, int len) {
+    lock.lock();
+    try {
+      append(data, off, len);
+      more.signalAll();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  // Called by the mux on teardown.
+  void closeChannel() {
+    lock.lock();
+    try {
+      closed = true;
+      more.signalAll();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  private void append(byte[] data, int off, int len) {
+    if (writePos + len > buf.length) {
+      // Reclaim already-consumed prefix before growing.
+      if (readPos > 0) {
+        System.arraycopy(buf, readPos, buf, 0, writePos - readPos);
+        writePos -= readPos;
+        readPos = 0;
+      }
+      if (writePos + len > buf.length) {
+        int cap = buf.length;
+        while (cap < writePos + len) {
+          cap <<= 1;
+        }
+        buf = Arrays.copyOf(buf, cap);
+      }
+    }
+    System.arraycopy(data, off, buf, writePos, len);
+    writePos += len;
+  }
+
+  private void compact() {
+    if (readPos == writePos) {
+      readPos = 0;
+      writePos = 0;
+    } else if (readPos > 0xFFFF) {
+      System.arraycopy(buf, readPos, buf, 0, writePos - readPos);
+      writePos -= readPos;
+      readPos = 0;
+    }
+  }
+}

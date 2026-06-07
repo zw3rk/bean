@@ -3,7 +3,7 @@ plugins {
 }
 
 dependencies {
-    // The mux only needs CBOR for the SDU timestamp helpers; it is otherwise
-    // protocol-agnostic. See lode/research/ouroboros-network/mux-wire-format.md.
-    implementation(project(":cbor"))
+    // The mux exposes CBOR types (CborDecoder/CborReader) on MuxChannel.receive,
+    // so cbor is part of its API. See lode/research/ouroboros-network/.
+    api(project(":cbor"))
 }

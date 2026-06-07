@@ -1,0 +1,123 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.mux;
+
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * The Ouroboros multiplexer over a single {@link MuxBearer}. A single ingress
+ * virtual thread reads SDUs and routes each payload to its mini-protocol's
+ * {@link MuxChannel}; egress writes are serialized and split into SDUs. Each
+ * mini-protocol client runs on its own (virtual) thread, calling {@code
+ * channel.receive(...)} / {@code channel.send(...)}.
+ *
+ * <p>As a pure client (initiator) we route inbound SDUs by protocol number
+ * alone; the responder direction bit just marks them as the peer's replies.
+ */
+public final class Mux implements AutoCloseable {
+
+  /**
+   * Maximum payload we put in one outbound SDU. Matches the Cardano initiator
+   * default; the 16-bit length field allows up to 65535. Inbound SDUs are read
+   * at whatever length the peer announces.
+   */
+  public static final int MAX_SDU_PAYLOAD = 12288;
+
+  private final MuxBearer bearer;
+  private final ConcurrentHashMap<Integer, MuxChannel> channels = new ConcurrentHashMap<>();
+  private final Object egressLock = new Object();
+  private volatile boolean running;
+  private volatile boolean closed;
+  private Thread ingress;
+
+  public Mux(MuxBearer bearer) {
+    this.bearer = bearer;
+  }
+
+  /** Get (creating if needed) the channel for a mini-protocol. */
+  public MuxChannel channel(MiniProtocolId id) {
+    return channelFor(id.number());
+  }
+
+  private MuxChannel channelFor(int protocolId) {
+    MuxChannel channel = channels.computeIfAbsent(protocolId, n -> new MuxChannel(this, n));
+    // If the mux has already torn down, a freshly-created channel must reflect
+    // that so a subsequent receive() fails fast instead of blocking forever.
+    if (closed) {
+      channel.closeChannel();
+    }
+    return channel;
+  }
+
+  /** Start the ingress demux loop on a virtual thread. */
+  public void start() {
+    running = true;
+    ingress = Thread.ofVirtual().name("mux-ingress").start(this::ingressLoop);
+  }
+
+  private void ingressLoop() {
+    byte[] header = new byte[SduHeader.SIZE];
+    try {
+      while (running) {
+        bearer.readFully(header, 0, SduHeader.SIZE);
+        SduHeader sdu = SduHeader.decode(header, 0);
+        byte[] payload = new byte[sdu.length()];
+        if (sdu.length() > 0) {
+          bearer.readFully(payload, 0, sdu.length());
+        }
+        channelFor(sdu.protocolId()).deliver(payload, 0, payload.length);
+      }
+    } catch (RuntimeException terminated) {
+      // Bearer closed or errored: fall through to tear everything down.
+    } finally {
+      running = false;
+      closed = true;
+      channels.values().forEach(MuxChannel::closeChannel);
+    }
+  }
+
+  /** Write one message as one or more SDUs (serialized across protocols). */
+  void writeSdu(int protocolId, boolean responder, byte[] payload, int off, int len) {
+    synchronized (egressLock) {
+      int pos = off;
+      int remaining = len;
+      do {
+        int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
+        int timestamp = (int) (System.nanoTime() / 1000L);
+        byte[] header = new SduHeader(timestamp, protocolId, responder, chunk).encode();
+        bearer.writeFully(header, 0, SduHeader.SIZE);
+        if (chunk > 0) {
+          bearer.writeFully(payload, pos, chunk);
+        }
+        pos += chunk;
+        remaining -= chunk;
+      } while (remaining > 0);
+    }
+  }
+
+  @Override
+  public void close() {
+    running = false;
+    closed = true;
+    try {
+      bearer.close();
+    } catch (RuntimeException ignored) {
+      // best-effort
+    }
+    channels.values().forEach(MuxChannel::closeChannel);
+  }
+}
