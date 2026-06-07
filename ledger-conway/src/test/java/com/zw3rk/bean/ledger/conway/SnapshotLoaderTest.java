@@ -1,0 +1,75 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Validates the snapshot {@code state} walk deterministically on a minimal
+ * synthetic ledger state that mirrors the real nesting (each array sized to the
+ * target field, interior fields are skippable placeholders).
+ */
+final class SnapshotLoaderTest {
+
+  @Test
+  void walksToProtocolParams() {
+    byte[] state =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(1) // state = [1, inner]
+            .writeArrayHeader(1) // inner = [ledgerState] (headerState omitted; never read)
+            .writeArrayHeader(1) // ledgerState telescope = [conwayCurrentEra]
+            .writeArrayHeader(2) // current era = [bound, versioned]
+            .writeArrayHeader(3)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0) // bound (skipped)
+            .writeArrayHeader(2)
+            .writeUInt(2) // versioned = [2, shelleyLedgerState]
+            .writeArrayHeader(2)
+            .writeUInt(0) // shelleyLedgerState = [tip(skipped), NewEpochState]
+            .writeArrayHeader(4)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0) // NewEpochState[0..2] (skipped) ; [3] = EpochState
+            .writeArrayHeader(2)
+            .writeUInt(0) // EpochState = [accountState(skipped), LedgerState]
+            .writeArrayHeader(2)
+            .writeUInt(0) // LedgerState = [certState(skipped), UTxOState]
+            .writeArrayHeader(4)
+            .writeMapHeader(0)
+            .writeUInt(0)
+            .writeUInt(0) // UTxOState[0..2] (skipped) ; [3] = GovState
+            .writeArrayHeader(4)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0) // GovState[0..2] (skipped) ; [3] = PParams
+            .writeArrayHeader(3)
+            .writeUInt(44)
+            .writeUInt(155_381)
+            .writeUInt(0) // PParams positional
+            .toByteArray();
+
+    ProtocolParams pp = SnapshotLoader.loadProtocolParams(state);
+    assertEquals(44, pp.minFeeA());
+    assertEquals(155_381, pp.minFeeB());
+    assertEquals(44 * 1000 + 155_381, pp.minFee(1000));
+  }
+}

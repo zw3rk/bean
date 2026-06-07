@@ -1,0 +1,55 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * Loads protocol parameters from the real Amaru Preview epoch-646 snapshot
+ * (UTxO-HD {@code state} file). Skipped unless the snapshot is present locally
+ * (it is ~9 MB and gitignored). Point this at the file with
+ * {@code -Dsnapshot.state=/path/to/state}.
+ */
+final class SnapshotLoaderIT {
+
+  private static final String DEFAULT_STATE =
+      "/Users/angerman/Projects/iohk/cardano-bean/snapshots/preview/"
+          + "55900798.fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f/state";
+
+  @Test
+  @Timeout(60)
+  void loadsConwayProtocolParamsFromSnapshot() throws IOException {
+    Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
+    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+
+    byte[] state = Files.readAllBytes(stateFile);
+    ProtocolParams pp = SnapshotLoader.loadProtocolParams(state);
+    System.out.println("[SnapshotLoaderIT] Conway PParams: minFeeA=" + pp.minFeeA() + " minFeeB=" + pp.minFeeB());
+
+    // Cardano's long-standing linear fee coefficients (Preview matches mainnet).
+    assertTrue(pp.minFeeA() > 0 && pp.minFeeA() < 1000, "minFeeA out of sane range: " + pp.minFeeA());
+    assertTrue(
+        pp.minFeeB() > 10_000 && pp.minFeeB() < 10_000_000, "minFeeB out of sane range: " + pp.minFeeB());
+  }
+}
