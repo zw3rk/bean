@@ -30,16 +30,27 @@ implement a primitive; we bind/compose vetted ones.
 - `Sum6KES` = 6-level binary-tree sum composition (MMM scheme) over a `SingleKES`
   leaf = Ed25519. 2^6 = 64 evolving periods. **Signature = 448 bytes**
   (= 64 ed25519 sig + 6 × (2 × 32-byte verkeys)).
-- We implement the composition (`crypto-kes` module) over BouncyCastle Ed25519 +
-  Blake2b-256. Verkey of a node = `Blake2b256(vk0 ‖ vk1)`; a `Sum_n` signature is
-  `(subSig, vk0, vk1)`, verified by recursing into the half selected by the
-  period bit.
+- We implement the composition (`crypto/Sum6Kes.java`) over BouncyCastle Ed25519
+  + Blake2b-256. Verkey of a node = `Blake2b256(rawVk0 ‖ rawVk1)`; a `Sum_n`
+  signature is `subSig ‖ vk0 ‖ vk1` (sub-sig first, then the two 32-byte child
+  vkeys), verified by recursing into the half selected by the period bit. Seed
+  expansion: `(Blake2b256(0x01 ‖ seed), Blake2b256(0x02 ‖ seed))`. Evolution
+  switches to the right subtree (regenerated from its seed) at the half-period
+  boundary, dropping the spent subtree's key (forward security). Layout, vkey
+  hash and seed expansion all confirmed against `Cardano.Crypto.KES.{Sum,Single}`
+  and `Cardano.Crypto.Seed.expandSeed`.
 - **KES signs `serialize'(pvMajor, header_body)`** — the CBOR bytes of the
-  10-field header_body array (`Praos/Header.hs`), not a raw concat.
-- Cross-validate byte-for-byte against `cardano-crypto-tests` vectors (M3.1).
+  10-field header_body array (`Praos/Header.hs`), not a raw concat. (Used by the
+  forge loop, M3.5.)
+- Verified: full sign/verify/evolve round-trip across all 64 periods
+  (`Sum6KesTest`). Byte-exact interop vs cardano-base (a golden vector, or a
+  stock node verifying our forged block) is the M3.5 devnet cross-check.
 
 ## Open questions
 
 - **OPEN:** confirm `crypto_vrf_ietfdraft13_*` (incl. `*_batchcompat`) symbol
-  names in the pinned `libsodium-vrf` via `nm`/jextract before M3.
-- **OPEN:** confirm the exact KES raw serialization byte layout vs cardano-base.
+  names in the pinned `libsodium-vrf` via `nm`/jextract before M3.2.
+- ~~confirm the exact KES raw serialization byte layout vs cardano-base~~
+  **RESOLVED** (M3.1): `subSig ‖ vk0 ‖ vk1`, vkey = `Blake2b256(rawVk0 ‖ rawVk1)`,
+  seed expansion `(H(0x01‖s), H(0x02‖s))` — implemented in `Sum6Kes`, round-trip
+  verified; byte-exact interop is the M3.5 cross-check.

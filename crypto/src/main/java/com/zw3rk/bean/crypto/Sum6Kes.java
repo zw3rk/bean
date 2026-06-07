@@ -1,0 +1,201 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.crypto;
+
+import java.util.Arrays;
+
+/**
+ * {@code Sum6KES Ed25519 Blake2b_256} — Cardano's StandardCrypto KES. This is <em>not</em> a
+ * primitive: it is the Malkin–Micciancio–Miner (MMM) binary-tree sum composition over a
+ * single-period Ed25519 leaf, exactly as cardano-base builds it (we compose vetted primitives —
+ * Ed25519 and Blake2b — per rule 10).
+ *
+ * <p>A {@code Sum_n} key spans {@code 2^n} evolving periods; {@code Sum6} gives {@code 64}. Forward
+ * security comes from <em>evolution</em>: {@link #update} advances to the next period and drops the
+ * spent subtree's key, so an earlier period can no longer be signed. The verification key of a node
+ * is {@code Blake2b256(vk0 ‖ vk1)}; a signature is {@code sigma ‖ vk0 ‖ vk1} recursively, so a
+ * {@code Sum6} signature is {@code 448} bytes ({@code 64}-byte Ed25519 signature + 6 × two 32-byte
+ * verification keys). Layout and seed expansion verified against cardano-base ({@code
+ * Cardano.Crypto.KES.Sum} / {@code Single}); see lode/research/crypto/vrf-kes.md.
+ *
+ * <p>Keys live on the Java heap (cardano-base mlocks and zeroes them); secure erasure of spent key
+ * material is a hardening left for later.
+ */
+public final class Sum6Kes {
+
+  private Sum6Kes() {}
+
+  /** Tree depth: {@code Sum6}. */
+  public static final int LEVEL = 6;
+
+  /** Number of evolving periods, {@code 2^LEVEL}. */
+  public static final int PERIODS = 1 << LEVEL; // 64
+
+  /** Seed and verification-key size (bytes). */
+  public static final int SEED_SIZE = 32;
+
+  public static final int VERIFICATION_KEY_SIZE = 32;
+
+  /** Serialized signature size: {@code 64 + 64*LEVEL}. */
+  public static final int SIGNATURE_SIZE =
+      Ed25519.SIGNATURE_SIZE + 2 * VERIFICATION_KEY_SIZE * LEVEL;
+
+  /** An opaque KES signing key, positioned at some period. */
+  public sealed interface SignKey permits Leaf, Node {}
+
+  /** A single-period leaf: the Ed25519 secret key (the period's key). */
+  private record Leaf(byte[] secretKey) implements SignKey {}
+
+  /** A sum node: the active subtree key, the right subtree's seed, and both child vkeys. */
+  private record Node(SignKey sub, byte[] rightSeed, byte[] vk0, byte[] vk1) implements SignKey {}
+
+  /** Generate a fresh {@code Sum6} key (at period 0) from a 32-byte seed. */
+  public static SignKey genKey(byte[] seed) {
+    if (seed.length != SEED_SIZE) {
+      throw new IllegalArgumentException(
+          "seed must be " + SEED_SIZE + " bytes, was " + seed.length);
+    }
+    return genKey(LEVEL, seed);
+  }
+
+  /** The 32-byte verification key for a signing key. */
+  public static byte[] verificationKey(SignKey key) {
+    return deriveVerKey(LEVEL, key);
+  }
+
+  /** Sign {@code message} at the key's current {@code period} (the key must be at that period). */
+  public static byte[] sign(SignKey key, int period, byte[] message) {
+    return sign(LEVEL, key, period, message);
+  }
+
+  /** Verify a {@code Sum6} signature against {@code verKey} for {@code period}. */
+  public static boolean verify(byte[] verKey, int period, byte[] message, byte[] signature) {
+    if (signature.length != SIGNATURE_SIZE || verKey.length != VERIFICATION_KEY_SIZE) {
+      return false;
+    }
+    if (period < 0 || period >= PERIODS) {
+      return false;
+    }
+    return verify(LEVEL, verKey, period, message, signature);
+  }
+
+  /**
+   * Evolve {@code key} from {@code period} to {@code period + 1}, returning the new key, or {@code
+   * null} once the final period ({@code PERIODS - 1}) is exhausted. The spent period can no longer
+   * be signed.
+   */
+  public static SignKey update(SignKey key, int period) {
+    return update(LEVEL, key, period);
+  }
+
+  // ----- recursive composition (level 0 = Ed25519 leaf, level n = sum node) -----
+
+  private static SignKey genKey(int level, byte[] seed) {
+    if (level == 0) {
+      return new Leaf(seed.clone());
+    }
+    byte[][] seeds = expandSeed(seed);
+    SignKey sub = genKey(level - 1, seeds[0]);
+    byte[] vk0 = deriveVerKey(level - 1, sub);
+    byte[] vk1 = deriveVerKey(level - 1, genKey(level - 1, seeds[1]));
+    return new Node(sub, seeds[1].clone(), vk0, vk1);
+  }
+
+  private static byte[] deriveVerKey(int level, SignKey key) {
+    if (level == 0) {
+      return Ed25519.derivePublicKey(((Leaf) key).secretKey());
+    }
+    Node node = (Node) key;
+    return hashPair(node.vk0(), node.vk1());
+  }
+
+  private static byte[] sign(int level, SignKey key, int t, byte[] message) {
+    if (level == 0) {
+      return Ed25519.sign(((Leaf) key).secretKey(), message);
+    }
+    Node node = (Node) key;
+    int half = 1 << (level - 1);
+    byte[] sigma = sign(level - 1, node.sub(), t < half ? t : t - half, message);
+    return concat(sigma, node.vk0(), node.vk1());
+  }
+
+  private static boolean verify(int level, byte[] verKey, int t, byte[] message, byte[] signature) {
+    if (level == 0) {
+      return Ed25519.verify(verKey, message, signature);
+    }
+    int subSize = Ed25519.SIGNATURE_SIZE + 2 * VERIFICATION_KEY_SIZE * (level - 1);
+    byte[] subSig = Arrays.copyOfRange(signature, 0, subSize);
+    byte[] vk0 = Arrays.copyOfRange(signature, subSize, subSize + VERIFICATION_KEY_SIZE);
+    byte[] vk1 =
+        Arrays.copyOfRange(
+            signature, subSize + VERIFICATION_KEY_SIZE, subSize + 2 * VERIFICATION_KEY_SIZE);
+    if (!Arrays.equals(hashPair(vk0, vk1), verKey)) {
+      return false;
+    }
+    int half = 1 << (level - 1);
+    return t < half
+        ? verify(level - 1, vk0, t, message, subSig)
+        : verify(level - 1, vk1, t - half, message, subSig);
+  }
+
+  private static SignKey update(int level, SignKey key, int t) {
+    if (level == 0) {
+      return null; // a single-period leaf cannot evolve
+    }
+    Node node = (Node) key;
+    int half = 1 << (level - 1);
+    if (t + 1 == half) {
+      // Cross into the right subtree: regenerate it from its seed, drop the seed.
+      SignKey right = genKey(level - 1, node.rightSeed());
+      return new Node(right, new byte[SEED_SIZE], node.vk0(), node.vk1());
+    }
+    SignKey sub = update(level - 1, node.sub(), t < half ? t : t - half);
+    return sub == null ? null : new Node(sub, node.rightSeed(), node.vk0(), node.vk1());
+  }
+
+  /** Seed expansion: {@code (Blake2b256(0x01 ‖ seed), Blake2b256(0x02 ‖ seed))}. */
+  private static byte[][] expandSeed(byte[] seed) {
+    return new byte[][] {
+      Blake2b.hash256(prepend((byte) 1, seed)), Blake2b.hash256(prepend((byte) 2, seed))
+    };
+  }
+
+  private static byte[] hashPair(byte[] vk0, byte[] vk1) {
+    return Blake2b.hash256(concat(vk0, vk1));
+  }
+
+  private static byte[] prepend(byte b, byte[] tail) {
+    byte[] out = new byte[tail.length + 1];
+    out[0] = b;
+    System.arraycopy(tail, 0, out, 1, tail.length);
+    return out;
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    int total = 0;
+    for (byte[] p : parts) {
+      total += p.length;
+    }
+    byte[] out = new byte[total];
+    int off = 0;
+    for (byte[] p : parts) {
+      System.arraycopy(p, 0, out, off, p.length);
+      off += p.length;
+    }
+    return out;
+  }
+}
