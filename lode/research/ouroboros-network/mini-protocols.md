@@ -9,8 +9,9 @@ Era-wrapped block/header CDDLs:
 ## N2N protocol numbers
 
 Handshake=0, ChainSync=2, BlockFetch=3, TxSubmission2=4, KeepAlive=8,
-PeerSharing=10. **OPEN:** reconfirm against
-`Ouroboros.Network.NodeToNode.nodeToNodeProtocols` when wiring the mux.
+PeerSharing=10. **CONFIRMED live (2026-06-07):** ids 0/2/3/8 all worked against a
+Preview relay (handshake v14, chain-sync, block-fetch, keep-alive) in the M1
+node — see node-app `PreviewFollowIT`.
 
 ## Minimum set for M1 (talk & follow)
 
