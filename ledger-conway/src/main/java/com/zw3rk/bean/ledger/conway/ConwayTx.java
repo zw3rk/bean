@@ -68,6 +68,8 @@ public final class ConwayTx {
     Transaction.Output[] collateralReturn = {null};
     long[] totalCollateral = {0};
     List<byte[]> requiredSigners = new ArrayList<>();
+    long[] validityStart = {-1}; // invalid_before (key 8); -1 => unconstrained
+    long[] validityEnd = {-1}; // invalid_hereafter (key 3); -1 => unconstrained
     forEachMapEntry(
         r,
         key -> {
@@ -75,8 +77,10 @@ public final class ConwayTx {
             case 0 -> inputs.addAll(decodeInputs(r));
             case 1 -> outputs.addAll(decodeOutputs(r));
             case 2 -> fee[0] = r.readUInt();
+            case 3 -> validityEnd[0] = r.readUInt(); // invalid_hereafter (ttl)
             case 4 -> certificates[0] = decodeCertificates(r);
             case 5 -> withdrawals[0] = sumWithdrawals(r); // { reward_account => coin }
+            case 8 -> validityStart[0] = r.readUInt(); // invalid_before
             case 13 -> collateralInputs.addAll(decodeInputs(r)); // collateral inputs
             case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
             case 16 -> collateralReturn[0] = decodeOutput(r); // collateral return output
@@ -89,6 +93,12 @@ public final class ConwayTx {
         collateralInputs.isEmpty() && collateralReturn[0] == null && totalCollateral[0] == 0
             ? Transaction.Collateral.NONE
             : new Transaction.Collateral(collateralInputs, collateralReturn[0], totalCollateral[0]);
+    Transaction.ValidityInterval validity =
+        validityStart[0] < 0 && validityEnd[0] < 0
+            ? Transaction.ValidityInterval.ALWAYS
+            : new Transaction.ValidityInterval(
+                validityStart[0] < 0 ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(validityStart[0]),
+                validityEnd[0] < 0 ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(validityEnd[0]));
     return new Transaction(
         Blake2b.hash256(body),
         inputs,
@@ -98,7 +108,8 @@ public final class ConwayTx {
         donation[0],
         certificates[0],
         collateral,
-        requiredSigners);
+        requiredSigners,
+        validity);
   }
 
   /** Decode a {@code set<addr_keyhash>} (optional set tag 258) into 28-byte hashes. */
@@ -299,26 +310,41 @@ public final class ConwayTx {
 
   private static WitnessSet decodeWitnessSet(CborReader r) {
     List<WitnessSet.VkeyWitness> vkeyWitnesses = new ArrayList<>();
+    List<WitnessSet.NativeScriptWitness> nativeScripts = new ArrayList<>();
     forEachMapEntry(
         r,
         key -> {
-          if (key == 0) { // vkey witnesses: set<[vkey, signature]> (tag 258) or array
-            if (r.peekMajorType() == 6) {
-              r.readTag(); // optional set tag (258)
+          switch (key) {
+            case 0 -> { // vkey witnesses: set<[vkey, signature]> (tag 258) or array
+              if (r.peekMajorType() == 6) {
+                r.readTag(); // optional set tag (258)
+              }
+              forEachItem(
+                  r,
+                  () -> {
+                    r.readArrayHeader(); // [vkey, signature]
+                    byte[] vkey = bytes(r.readByteString());
+                    byte[] signature = bytes(r.readByteString());
+                    vkeyWitnesses.add(new WitnessSet.VkeyWitness(vkey, signature));
+                  });
             }
-            forEachItem(
-                r,
-                () -> {
-                  r.readArrayHeader(); // [vkey, signature]
-                  byte[] vkey = bytes(r.readByteString());
-                  byte[] signature = bytes(r.readByteString());
-                  vkeyWitnesses.add(new WitnessSet.VkeyWitness(vkey, signature));
-                });
-          } else {
-            r.skipValue();
+            case 1 -> { // native_scripts: set/array of native_script
+              if (r.peekMajorType() == 6) {
+                r.readTag(); // optional set tag (258)
+              }
+              forEachItem(
+                  r,
+                  () -> {
+                    byte[] raw = bytes(r.readRawItem()); // hash over the original bytes
+                    nativeScripts.add(
+                        new WitnessSet.NativeScriptWitness(
+                            NativeScript.hashOf(raw), NativeScript.decode(raw)));
+                  });
+            }
+            default -> r.skipValue();
           }
         });
-    return new WitnessSet(vkeyWitnesses);
+    return new WitnessSet(vkeyWitnesses, nativeScripts);
   }
 
   private static byte[] bytes(MemorySegment segment) {

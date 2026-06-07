@@ -17,9 +17,11 @@
 package com.zw3rk.bean.ledger.conway;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Applies transactions forward against a UTxO ({@code TxIn -> coin}), enforcing
@@ -27,9 +29,11 @@ import java.util.Map;
  *
  * <ul>
  *   <li><b>inputs exist</b> — every input is in the UTxO;
- *   <li><b>vkey witnesses</b> — every vkey witness verifies over the tx id, and
+ *   <li><b>witnesses (UTXOW)</b> — every vkey witness verifies over the tx id;
  *       every required signer (key-locked inputs' payment credentials plus the
- *       explicit required_signers) has a matching witness present;
+ *       explicit required_signers) has a matching witness; and every native
+ *       script locking a spent input is satisfied (Plutus/reference scripts are
+ *       deferred);
  *   <li><b>value conservation</b> (ADA) — {@code Σ input coin + withdrawals +
  *       cert refunds == Σ output coin + fee + cert deposits + donation},
  *       including stake-key and explicit Conway certificate deposits;
@@ -153,33 +157,52 @@ public final class LedgerValidator {
   }
 
   /**
-   * Enforce vkey-witness validity and completeness. Every present witness must
-   * be a valid signature over the tx id; and every required signer must have a
-   * matching witness. The required signers are the key-hash payment credentials
-   * of {@code spentInputs} (resolved against the UTxO; script-locked and Byron
-   * inputs are not required to vkey-sign here) plus the explicit required_signers.
+   * Enforce the UTXOW rule's witness checks. Every present vkey witness must be
+   * a valid signature over the tx id. Every key-locked spent input and explicit
+   * required_signer must have a matching witness ({@code Blake2b-224(vkey)} ==
+   * the key-hash). Every script-locked spent input whose script is a native
+   * script provided in the witness set must have that script satisfied (by the
+   * signers and the validity interval); script-locked inputs without a matching
+   * native script (Plutus or reference scripts) are deferred, not rejected.
    */
   private void requireWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
     if (!Witnessing.vkeyWitnessesValid(tx, witnessSet)) {
       throw new ValidationException("invalid vkey witness in tx " + id(tx));
     }
-    List<byte[]> required = new ArrayList<>();
+    HexFormat hex = HexFormat.of();
+    Set<String> signers = Witnessing.presentKeyHashHexes(witnessSet);
+    Map<String, NativeScript> nativeByHash = new HashMap<>();
+    for (WitnessSet.NativeScriptWitness nsw : witnessSet.nativeScripts()) {
+      nativeByHash.put(hex.formatHex(nsw.scriptHash()), nsw.script());
+    }
+    List<byte[]> requiredKeys = new ArrayList<>();
     for (Transaction.Input input : spentInputs) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null) {
-        continue; // unresolved (bare test input / not present): no key-hash to require
+        continue; // unresolved (bare test input / not present)
       }
       Credential cred = entry.paymentCredential();
-      if (cred != null && !cred.isScript()) {
-        required.add(cred.hash()); // a key-locked input: its payment key must sign
+      if (cred == null) {
+        continue; // Byron: not vkey-witnessed in the Shelley way
+      }
+      if (!cred.isScript()) {
+        requiredKeys.add(cred.hash()); // key-locked input: its payment key must sign
+      } else {
+        NativeScript script = nativeByHash.get(hex.formatHex(cred.hash()));
+        if (script != null
+            && !script.satisfied(
+                signers, tx.validityInterval().start(), tx.validityInterval().end())) {
+          throw new ValidationException("native script not satisfied for input " + input + " in tx " + id(tx));
+        }
+        // else: Plutus / reference script — deferred, not rejected.
       }
     }
-    required.addAll(tx.requiredSigners());
-    byte[] missing = Witnessing.firstMissingKeyHash(witnessSet, required);
+    requiredKeys.addAll(tx.requiredSigners());
+    byte[] missing = Witnessing.firstMissingKeyHash(signers, requiredKeys);
     if (missing != null) {
       throw new ValidationException(
-          "missing required vkey witness " + HexFormat.of().formatHex(missing) + " in tx " + id(tx));
+          "missing required vkey witness " + hex.formatHex(missing) + " in tx " + id(tx));
     }
   }
 

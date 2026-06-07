@@ -19,14 +19,16 @@ package com.zw3rk.bean.ledger.conway;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.OptionalLong;
 
 /**
  * A Conway transaction, decoded to the fields M2 phase-1 validation needs: its
  * id (Blake2b-256 of the canonical body CBOR), inputs, outputs, fee, total
  * withdrawals, treasury donation, the certificate deposit summary, the
- * collateral (consumed only when the transaction fails phase-2), and the
- * explicit required signers (key-hashes that must witness). Mint, datums and
- * scripts are not yet modelled.
+ * collateral (consumed only when the transaction fails phase-2), the explicit
+ * required signers (key-hashes that must witness), and the validity interval
+ * (against which timelock scripts are evaluated). Mint and datums are not yet
+ * modelled.
  */
 public record Transaction(
     byte[] txId,
@@ -37,11 +39,12 @@ public record Transaction(
     long donation,
     Certificates certificates,
     Collateral collateral,
-    List<byte[]> requiredSigners) {
+    List<byte[]> requiredSigners,
+    ValidityInterval validityInterval) {
 
   /** Convenience for tests: a transaction with no withdrawals/donation/certs. */
   public Transaction(byte[] txId, List<Input> inputs, List<Output> outputs, long fee) {
-    this(txId, inputs, outputs, fee, 0, 0, Certificates.NONE, Collateral.NONE, List.of());
+    this(txId, inputs, outputs, fee, 0, 0, Certificates.NONE);
   }
 
   /** Convenience: a transaction without collateral (the common, phase-2-valid case). */
@@ -53,7 +56,7 @@ public record Transaction(
       long withdrawals,
       long donation,
       Certificates certificates) {
-    this(txId, inputs, outputs, fee, withdrawals, donation, certificates, Collateral.NONE, List.of());
+    this(txId, inputs, outputs, fee, withdrawals, donation, certificates, Collateral.NONE);
   }
 
   /** Convenience: a transaction with collateral but no explicit required signers. */
@@ -67,6 +70,39 @@ public record Transaction(
       Certificates certificates,
       Collateral collateral) {
     this(txId, inputs, outputs, fee, withdrawals, donation, certificates, collateral, List.of());
+  }
+
+  /** Convenience: a transaction with no constrained validity interval. */
+  public Transaction(
+      byte[] txId,
+      List<Input> inputs,
+      List<Output> outputs,
+      long fee,
+      long withdrawals,
+      long donation,
+      Certificates certificates,
+      Collateral collateral,
+      List<byte[]> requiredSigners) {
+    this(
+        txId,
+        inputs,
+        outputs,
+        fee,
+        withdrawals,
+        donation,
+        certificates,
+        collateral,
+        requiredSigners,
+        ValidityInterval.ALWAYS);
+  }
+
+  /**
+   * The validity interval {@code [start, end)} from tx_body keys 8
+   * (invalid_before) and 3 (invalid_hereafter); an absent bound is unconstrained.
+   */
+  public record ValidityInterval(OptionalLong start, OptionalLong end) {
+    public static final ValidityInterval ALWAYS =
+        new ValidityInterval(OptionalLong.empty(), OptionalLong.empty());
   }
 
   /** A transaction input: a reference to a prior output {@code (txId, index)}. */

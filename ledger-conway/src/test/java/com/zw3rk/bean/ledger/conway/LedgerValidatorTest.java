@@ -251,6 +251,64 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void evaluatesSatisfiedNativeScriptForScriptLockedInput() {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    NativeScript script = new NativeScript.Signature(Blake2b.hash224(vkey)); // require the witness key
+    byte[] scriptHash = filled(28, 0x33); // credential == this hash on both sides
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(scriptHash)));
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))),
+            List.of(new WitnessSet.NativeScriptWitness(scriptHash, script)));
+    LedgerValidator validator = new LedgerValidator(utxo);
+    validator.applyBlockTransaction(
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true));
+    assertFalse(validator.contains(spent), "satisfied script: input spent");
+  }
+
+  @Test
+  void rejectsUnsatisfiedNativeScript() {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    NativeScript script = new NativeScript.Signature(filled(28, 0x66)); // require a key not signed
+    byte[] scriptHash = filled(28, 0x33);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(scriptHash)));
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))),
+            List.of(new WitnessSet.NativeScriptWitness(scriptHash, script)));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true);
+    assertThrows(
+        ValidationException.class, () -> new LedgerValidator(utxo).applyBlockTransaction(blockTx));
+  }
+
+  @Test
+  void defersScriptLockedInputWithoutProvidedNativeScript() {
+    // No native script matches the input's script credential (it would be Plutus
+    // or a reference script): we must not reject — that authorisation is deferred.
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44))));
+    LedgerValidator validator = new LedgerValidator(utxo);
+    validator.applyBlockTransaction(
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
+    assertFalse(validator.contains(spent), "deferred script input still applied");
+  }
+
+  @Test
   void appliesInvalidTransactionViaCollateral() {
     // A phase-2-failed tx consumes its collateral, not its regular inputs, and
     // produces the collateral return at TxIx = number of regular outputs.

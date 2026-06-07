@@ -56,22 +56,25 @@ public final class Witnessing {
     return true;
   }
 
-  /**
-   * The first required key-hash with no matching vkey witness, or {@code null}
-   * if all required signers are present. A witness matches a required key-hash
-   * when {@code Blake2b-224(vkey)} equals it.
-   */
-  public static byte[] firstMissingKeyHash(WitnessSet witnessSet, List<byte[]> requiredKeyHashes) {
-    if (requiredKeyHashes.isEmpty()) {
-      return null;
-    }
+  /** The hex-encoded Blake2b-224 hashes of the vkeys present as witnesses (the signers). */
+  public static Set<String> presentKeyHashHexes(WitnessSet witnessSet) {
     HexFormat hex = HexFormat.of();
     Set<String> present = new HashSet<>();
     for (WitnessSet.VkeyWitness witness : witnessSet.vkeyWitnesses()) {
       present.add(hex.formatHex(Blake2b.hash224(witness.vkey())));
     }
+    return present;
+  }
+
+  /**
+   * The first required key-hash absent from {@code presentKeyHashHexes}, or
+   * {@code null} if all required signers are present. A witness matches a
+   * required key-hash when {@code Blake2b-224(vkey)} equals it.
+   */
+  public static byte[] firstMissingKeyHash(Set<String> presentKeyHashHexes, List<byte[]> requiredKeyHashes) {
+    HexFormat hex = HexFormat.of();
     for (byte[] required : requiredKeyHashes) {
-      if (!present.contains(hex.formatHex(required))) {
+      if (!presentKeyHashHexes.contains(hex.formatHex(required))) {
         return required;
       }
     }
