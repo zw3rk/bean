@@ -21,8 +21,10 @@ import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -78,6 +80,31 @@ public final class ConwayTx {
     List<WitnessSet> sets = new ArrayList<>();
     forEachItem(r, () -> sets.add(decodeWitnessSet(r)));
     return sets;
+  }
+
+  /** Split an array block segment into the raw CBOR bytes of each element. */
+  public static List<byte[]> rawItems(byte[] arraySegment) {
+    CborReader r = new CborReader(MemorySegment.ofArray(arraySegment));
+    List<byte[]> items = new ArrayList<>();
+    forEachItem(r, () -> items.add(bytes(r.readRawItem())));
+    return items;
+  }
+
+  /** Decode a single witness set from its raw bytes. */
+  public static WitnessSet decodeWitnessSet(byte[] witnessBytes) {
+    return decodeWitnessSet(new CborReader(MemorySegment.ofArray(witnessBytes)));
+  }
+
+  /**
+   * Decode the {@code auxiliary_data_set} block segment — a map
+   * {@code {tx_index => auxiliary_data}} — into the raw aux-data bytes by index
+   * (transactions without aux data are absent).
+   */
+  public static Map<Integer, byte[]> decodeAuxiliaryDataSet(byte[] segment) {
+    CborReader r = new CborReader(MemorySegment.ofArray(segment));
+    Map<Integer, byte[]> auxByIndex = new HashMap<>();
+    forEachMapEntry(r, key -> auxByIndex.put(key, bytes(r.readRawItem())));
+    return auxByIndex;
   }
 
   /**

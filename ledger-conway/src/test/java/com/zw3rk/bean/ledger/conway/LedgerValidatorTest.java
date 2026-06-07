@@ -99,4 +99,33 @@ final class LedgerValidatorTest {
     assertThrows(ValidationException.class, () -> validator.applyTransaction(tx, ws));
     assertTrue(validator.contains(spent), "a rejected tx must not mutate the UTxO");
   }
+
+  @Test
+  void enforcesMinFee() {
+    ProtocolParams pp = new ProtocolParams(44, 155_381);
+    byte[] seed = seed();
+    byte[] vkey = Ed25519.derivePublicKey(seed);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction.Input in = new Transaction.Input(filled(32, 0x01), 0);
+    WitnessSet ws =
+        new WitnessSet(List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(seed, txId))));
+    byte[] body = filled(100, 0x00);
+    byte[] wits = filled(40, 0x00);
+    // tx size = 1 (array head) + 100 + 40 + 1 + 1 = 143 => min-fee = 143*44 + 155381 = 161_673.
+
+    Transaction adequate = new Transaction(txId, List.of(in), List.of(), 200_000);
+    Set<Transaction.Input> utxo = new HashSet<>(List.of(in));
+    new LedgerValidator(utxo, pp)
+        .applyBlockTransaction(
+            new ConwayBlockBody.BlockTransaction(adequate, body, ws, wits, null, true));
+
+    Transaction underpaid = new Transaction(txId, List.of(in), List.of(), 1_000);
+    Set<Transaction.Input> utxo2 = new HashSet<>(List.of(in));
+    assertThrows(
+        ValidationException.class,
+        () ->
+            new LedgerValidator(utxo2, pp)
+                .applyBlockTransaction(
+                    new ConwayBlockBody.BlockTransaction(underpaid, body, ws, wits, null, true)));
+  }
 }

@@ -20,11 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
@@ -35,6 +35,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
@@ -45,12 +46,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * The M2 deliverable: load a Conway snapshot, then validate blocks forward from
- * its point against a live Preview relay. We load the snapshot UTxO, intersect
- * chain-sync at the snapshot's point, and for each subsequent block check every
- * transaction's inputs exist in the UTxO and its vkey witnesses verify — then
- * apply it (spend inputs, add outputs). That the inputs resolve is itself proof
- * our MemPack UTxO decode is correct. Skipped without the snapshot / relay.
+ * The M2 deliverable: load a Conway snapshot (protocol parameters + UTxO) and
+ * validate blocks forward from its point against a live Preview relay. For each
+ * subsequent block's transactions we enforce inputs-exist, the min-fee rule
+ * (using the loaded PParams and the reconstructed tx size), and vkey-witness
+ * validity, then apply them. Skipped without the snapshot / relay.
  */
 final class PreviewForwardValidationIT {
 
@@ -62,22 +62,30 @@ final class PreviewForwardValidationIT {
   private static final long SNAPSHOT_SLOT = 55_900_798L;
   private static final String SNAPSHOT_HASH =
       "fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f";
-  private static final String DEFAULT_TVAR =
+  private static final String SNAPSHOT_DIR =
       "/Users/angerman/Projects/iohk/cardano-bean/snapshots/preview/"
           + SNAPSHOT_SLOT
           + "."
-          + SNAPSHOT_HASH
-          + "/tables/tvar";
+          + SNAPSHOT_HASH;
 
   @Test
   @Timeout(180)
-  void validatesBlocksForwardFromSnapshot() {
-    Path tvar = Path.of(System.getProperty("snapshot.tvar", DEFAULT_TVAR));
-    Assumptions.assumeTrue(Files.isRegularFile(tvar), "snapshot tables/tvar not present: " + tvar);
+  void validatesBlocksForwardFromSnapshot() throws IOException {
+    Path tvar = Path.of(System.getProperty("snapshot.tvar", SNAPSHOT_DIR + "/tables/tvar"));
+    Path state = Path.of(System.getProperty("snapshot.state", SNAPSHOT_DIR + "/state"));
+    Assumptions.assumeTrue(
+        Files.isRegularFile(tvar) && Files.isRegularFile(state), "snapshot not present");
 
+    ProtocolParams pparams = SnapshotLoader.loadProtocolParams(Files.readAllBytes(state));
     Set<Transaction.Input> utxo = SnapshotLoader.loadUtxoInputs(tvar);
-    LedgerValidator validator = new LedgerValidator(utxo);
-    System.out.println("[PreviewForwardValidationIT] loaded UTxO entries: " + validator.utxoSize());
+    LedgerValidator validator = new LedgerValidator(utxo, pparams);
+    System.out.println(
+        "[PreviewForwardValidationIT] PParams minFeeA="
+            + pparams.minFeeA()
+            + " minFeeB="
+            + pparams.minFeeB()
+            + "; UTxO entries="
+            + validator.utxoSize());
 
     Mux mux;
     try {
@@ -94,7 +102,6 @@ final class PreviewForwardValidationIT {
       ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       BlockFetchClient bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
 
-      // Intersect exactly at the snapshot's point, then position the cursor.
       Point snapshotPoint = Point.at(SNAPSHOT_SLOT, HexFormat.of().parseHex(SNAPSHOT_HASH));
       ChainSyncMessage.IntersectFound found =
           assertInstanceOf(
@@ -117,17 +124,12 @@ final class PreviewForwardValidationIT {
         }
         Point point = Point.at(header.slot(), header.headerHash());
         BlockView block = BlockView.decode(bf.fetchRange(point, point).get(0));
-        List<byte[]> segments = block.bodySegments();
-        List<Transaction> txs = ConwayTx.decodeBodies(segments.get(0));
-        List<WitnessSet> witnessSets = ConwayTx.decodeWitnessSets(segments.get(1));
-        Set<Integer> invalid = ConwayTx.decodeInvalidTransactions(segments.get(3));
-
-        for (int t = 0; t < txs.size(); t++) {
-          if (invalid.contains(t)) {
+        ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
+        for (ConwayBlockBody.BlockTransaction blockTx : body.transactions()) {
+          if (!blockTx.valid()) {
             continue; // phase-2-failed: consumes collateral, not inputs (deferred)
           }
-          WitnessSet ws = t < witnessSets.size() ? witnessSets.get(t) : new WitnessSet(List.of());
-          validator.applyTransaction(txs.get(t), ws); // throws on a rule violation
+          validator.applyBlockTransaction(blockTx); // inputs-exist + min-fee + witnesses
           txsValidated++;
         }
         blocksValidated++;
@@ -138,7 +140,7 @@ final class PreviewForwardValidationIT {
               + txsValidated
               + " tx(s) across "
               + blocksValidated
-              + " block(s); UTxO now "
+              + " block(s) [inputs-exist + min-fee + witnesses]; UTxO now "
               + validator.utxoSize());
       assertTrue(blocksValidated >= 1, "should validate at least one forward block");
       assertTrue(txsValidated >= 1, "should validate at least one transaction forward");
