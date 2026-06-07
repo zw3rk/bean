@@ -79,4 +79,27 @@ final class SnapshotLoaderIT {
     assertFalse(nonces.candidate().isNeutral());
     assertEquals(32, nonces.candidate().value().length);
   }
+
+  @Test
+  @Timeout(60)
+  void loadsPoolDistributionFromSnapshot() throws IOException {
+    Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
+    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+
+    PoolDistribution pd = SnapshotLoader.loadPoolDistr(Files.readAllBytes(stateFile));
+    double sum = pd.totalRelativeStake();
+    System.out.println(
+        "[SnapshotLoaderIT] pools="
+            + pd.pools().size()
+            + " totalActiveStake="
+            + pd.totalActiveStake()
+            + " sumRelativeStake="
+            + sum);
+
+    assertTrue(pd.pools().size() > 10, "Preview has many pools, got " + pd.pools().size());
+    assertTrue(pd.totalActiveStake() > 0, "total active stake must be positive");
+    // The per-pool relative stakes partition the active stake, so they sum to ~1.0
+    // — a strong check that the Conway PoolDistr layout decoded correctly.
+    assertTrue(Math.abs(sum - 1.0) < 1e-6, "relative stakes must sum to ~1, got " + sum);
+  }
 }

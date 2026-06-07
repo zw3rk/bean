@@ -24,8 +24,10 @@ import java.lang.foreign.ValueLayout;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -48,10 +50,12 @@ public final class SnapshotLoader {
 
   private SnapshotLoader() {}
 
-  /** Extract the Conway protocol parameters from the snapshot {@code state} bytes. */
-  public static ProtocolParams loadProtocolParams(byte[] stateBytes) {
-    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-
+  /**
+   * Navigate the {@code ledgerState} telescope's Conway arm down to the
+   * {@code NewEpochState}, leaving the reader positioned to read its array. The
+   * shared prefix for every ledger-state field (PParams, stake distribution, …).
+   */
+  private static void walkToNewEpochState(CborReader r) {
     r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
     r.readUInt(); // snapshot encoding version (1)
     r.readArrayHeader(); // [ledgerState, headerState]
@@ -66,9 +70,15 @@ public final class SnapshotLoader {
     r.skipValue(); // bound
     r.readArrayHeader(); // versionedState = [2, shelleyLedgerState]
     r.readUInt(); // shelley encoding version (2)
+    enterAndSkipTo(r, 1); // shelleyLedgerState -> NewEpochState (skip the ledger tip)
+  }
+
+  /** Extract the Conway protocol parameters from the snapshot {@code state} bytes. */
+  public static ProtocolParams loadProtocolParams(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
 
     // Walk down to PParams, skipping the preceding fields at each level.
-    enterAndSkipTo(r, 1); // shelleyLedgerState -> NewEpochState (skip the ledger tip)
     enterAndSkipTo(r, 3); // NewEpochState     -> EpochState (skip epoch + block counts)
     enterAndSkipTo(r, 1); // EpochState        -> LedgerState (skip account state)
     enterAndSkipTo(r, 1); // LedgerState       -> UTxOState (skip the certificate state)
@@ -135,6 +145,46 @@ public final class SnapshotLoader {
     Nonce lab = Nonce.decode(r); // 7
     Nonce lastEpochBlock = Nonce.decode(r); // 8
     return new PraosNonces(epoch, evolving, candidate, lab, lastEpochBlock);
+  }
+
+  /**
+   * Load the stake-pool distribution ({@code nesPd}, NewEpochState index 5) — the
+   * per-pool relative active stake used for VRF leader election, pre-computed in
+   * the snapshot. {@code PoolDistr = [ {poolId => [relativeStake, totalStake,
+   * vrf]}, totalActiveStake ]} (Conway layout).
+   */
+  public static PoolDistribution loadPoolDistr(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 5); // NewEpochState -> nesPd (skip EL, Bprev, Bcur, Es, Ru)
+
+    r.readArrayHeader(); // PoolDistr = [poolMap, totalActiveStake]
+    List<PoolDistribution.PoolStake> pools = new ArrayList<>();
+    long entries = r.readMapHeader();
+    if (entries < 0) {
+      while (!r.tryReadBreak()) {
+        pools.add(readPoolStake(r));
+      }
+    } else {
+      for (long i = 0; i < entries; i++) {
+        pools.add(readPoolStake(r));
+      }
+    }
+    long totalActiveStake = r.readUInt();
+    return new PoolDistribution(pools, totalActiveStake);
+  }
+
+  /** Read one {@code poolId => IndividualPoolStake} map entry. */
+  private static PoolDistribution.PoolStake readPoolStake(CborReader r) {
+    byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    r.readArrayHeader(); // IndividualPoolStake = [relativeStake, totalStake, vrf]
+    r.readTag(); // 30 (Rational)
+    r.readArrayHeader(); // [numerator, denominator]
+    long numerator = r.readUInt();
+    long denominator = r.readUInt();
+    long totalStake = r.readUInt();
+    byte[] vrf = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return new PoolDistribution.PoolStake(poolId, vrf, numerator, denominator, totalStake);
   }
 
   /** Enter the array the reader is positioned at and skip to element {@code index}. */
