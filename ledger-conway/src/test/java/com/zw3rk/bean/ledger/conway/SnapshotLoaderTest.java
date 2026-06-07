@@ -65,7 +65,7 @@ final class SnapshotLoaderTest {
             .writeUInt(44) // 0 minFeeA
             .writeUInt(155_381) // 1 minFeeB
             .writeUInt(0) // 2 maxBlockBodySize
-            .writeUInt(0) // 3 maxTxSize
+            .writeUInt(16_384) // 3 maxTxSize
             .writeUInt(0) // 4 maxBlockHeaderSize
             .writeUInt(2_000_000) // 5 keyDeposit
             .writeUInt(500_000_000) // 6 poolDeposit
@@ -76,6 +76,7 @@ final class SnapshotLoaderTest {
     assertEquals(155_381, pp.minFeeB());
     assertEquals(2_000_000, pp.keyDeposit());
     assertEquals(500_000_000, pp.poolDeposit());
+    assertEquals(16_384, pp.maxTxSize());
     assertEquals(44 * 1000 + 155_381, pp.minFee(1000));
   }
 }

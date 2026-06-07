@@ -26,6 +26,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /** Forward application: inputs-exist, witnesses, value conservation, min-fee. */
@@ -126,6 +127,72 @@ final class LedgerValidatorTest {
             new LedgerValidator(utxoWith(spent, 1_000), pp)
                 .applyBlockTransaction(
                     new ConwayBlockBody.BlockTransaction(underpaid, body, ws, wits, null, true)));
+  }
+
+  @Test
+  void rejectsOversizedTransaction() {
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 100); // maxTxSize 100, zero min-fee
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    WitnessSet ws = witnessFor(txId);
+    // size = 1 + 100 + 40 + 1 = 142 > 100.
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            new Transaction(txId, List.of(spent), List.of(), 0), filled(100, 0), ws, filled(40, 0), null, true);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(spent, 0), pp).applyBlockTransaction(blockTx));
+  }
+
+  private static Transaction withValidity(byte[] txId, Transaction.Input spent, OptionalLong start, OptionalLong end) {
+    return new Transaction(
+        txId,
+        List.of(spent),
+        List.of(),
+        0,
+        0,
+        0,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        new Transaction.ValidityInterval(start, end),
+        MultiAsset.EMPTY);
+  }
+
+  @Test
+  void acceptsWithinValidityInterval() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = withValidity(txId, spent, OptionalLong.of(50), OptionalLong.of(100));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 0));
+    validator.applyBlockTransaction(blockTx, 75); // 50 <= 75 < 100
+    assertFalse(validator.contains(spent), "within interval: applied");
+  }
+
+  @Test
+  void rejectsExpiredTransaction() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = withValidity(txId, spent, OptionalLong.empty(), OptionalLong.of(100));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(spent, 0)).applyBlockTransaction(blockTx, 100)); // slot >= end
+  }
+
+  @Test
+  void rejectsNotYetValidTransaction() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = withValidity(txId, spent, OptionalLong.of(50), OptionalLong.empty());
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(spent, 0)).applyBlockTransaction(blockTx, 49)); // slot < start
   }
 
   @Test

@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /**
@@ -38,7 +39,10 @@ import java.util.Set;
  *       cert refunds == Σ output coin + fee + cert deposits + donation},
  *       including stake-key and explicit Conway certificate deposits) and native
  *       assets ({@code Σ output − Σ input == mint} per asset);
- *   <li><b>min-fee</b> — {@code fee >= txSize*minFeeA + minFeeB} (when PParams given).
+ *   <li><b>min-fee</b> — {@code fee >= txSize*minFeeA + minFeeB} (when PParams given);
+ *   <li><b>max size</b> — {@code txSize <= maxTxSize} (when PParams given);
+ *   <li><b>validity interval</b> — the containing block's slot lies within
+ *       {@code [invalid_before, invalid_hereafter)} (when a slot is supplied).
  * </ul>
  *
  * On success the inputs are spent and the outputs added, so a later transaction
@@ -65,13 +69,25 @@ public final class LedgerValidator {
     this.pparams = pparams;
   }
 
-  /** Validate and apply a block transaction (all checks, incl. min-fee). */
+  /** Validate and apply a block transaction without a slot (skip the validity-interval check). */
   public void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx) {
+    applyBlockTransaction(blockTx, OptionalLong.empty());
+  }
+
+  /** As above, with the containing block's {@code slot} so the validity interval is checked. */
+  public void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx, long slot) {
+    applyBlockTransaction(blockTx, OptionalLong.of(slot));
+  }
+
+  private void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
+    Transaction tx = blockTx.tx();
+    // These hold regardless of the phase-2 outcome (checked in UTXO, before scripts).
+    requireValidityInterval(tx, slot);
+    requireMaxTxSize(blockTx.size());
     if (!blockTx.valid()) {
       applyInvalid(blockTx); // phase-2-failed: collateral is consumed, not the inputs
       return;
     }
-    Transaction tx = blockTx.tx();
     requireInputs(tx);
     requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
     requireValueConservation(tx);
@@ -130,6 +146,37 @@ public final class LedgerValidator {
     if (tx.fee() < minFee) {
       throw new ValidationException(
           "fee " + tx.fee() + " below min-fee " + minFee + " for tx " + id(tx));
+    }
+  }
+
+  /** The transaction's serialized size must not exceed the {@code maxTxSize} parameter. */
+  private void requireMaxTxSize(long size) {
+    if (pparams == null || pparams.maxTxSize() <= 0) {
+      return;
+    }
+    if (size > pparams.maxTxSize()) {
+      throw new ValidationException("tx size " + size + " exceeds maxTxSize " + pparams.maxTxSize());
+    }
+  }
+
+  /**
+   * The containing block's slot must lie within the transaction's validity
+   * interval: {@code invalid_before <= slot < invalid_hereafter}. Skipped when no
+   * slot context is supplied (bare unit-test path).
+   */
+  private void requireValidityInterval(Transaction tx, OptionalLong slot) {
+    if (slot.isEmpty()) {
+      return;
+    }
+    long at = slot.getAsLong();
+    Transaction.ValidityInterval interval = tx.validityInterval();
+    if (interval.start().isPresent() && at < interval.start().getAsLong()) {
+      throw new ValidationException(
+          "tx not yet valid (slot " + at + " < invalid_before " + interval.start().getAsLong() + ") in tx " + id(tx));
+    }
+    if (interval.end().isPresent() && at >= interval.end().getAsLong()) {
+      throw new ValidationException(
+          "tx expired (slot " + at + " >= invalid_hereafter " + interval.end().getAsLong() + ") in tx " + id(tx));
     }
   }
 

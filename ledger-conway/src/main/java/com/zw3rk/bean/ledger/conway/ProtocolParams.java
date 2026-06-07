@@ -18,14 +18,20 @@ package com.zw3rk.bean.ledger.conway;
 
 /**
  * The protocol parameters M2 phase-1 validation needs: the linear min-fee
- * coefficients (idx 0/1) and the stake-key / pool deposits (idx 5/6), read
- * positionally from the Conway PParams array.
+ * coefficients (idx 0/1), the max transaction size (idx 3), and the stake-key /
+ * pool deposits (idx 5/6), read positionally from the Conway PParams array.
  */
-public record ProtocolParams(long minFeeA, long minFeeB, long keyDeposit, long poolDeposit) {
+public record ProtocolParams(
+    long minFeeA, long minFeeB, long keyDeposit, long poolDeposit, long maxTxSize) {
 
-  /** Convenience for tests that do not exercise deposits. */
+  /** Convenience for tests that do not exercise deposits or size limits. */
   public ProtocolParams(long minFeeA, long minFeeB) {
-    this(minFeeA, minFeeB, 0, 0);
+    this(minFeeA, minFeeB, 0, 0, 0);
+  }
+
+  /** Convenience for tests that exercise deposits but not the size limit. */
+  public ProtocolParams(long minFeeA, long minFeeB, long keyDeposit, long poolDeposit) {
+    this(minFeeA, minFeeB, keyDeposit, poolDeposit, 0);
   }
 
   /** Minimum fee for a transaction of {@code txSizeBytes} (linear term only). */

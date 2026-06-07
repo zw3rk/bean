@@ -125,6 +125,7 @@ final class PreviewForwardValidationIT {
       // no waiting on new-block production.
       for (int i = 0; i < FORWARD_BLOCKS; i++) {
         ConwayBlockBody body;
+        long slot;
         try {
           ChainSyncMessage update = cs.requestNext();
           if (!(update instanceof ChainSyncMessage.RollForward rollForward)) {
@@ -134,7 +135,8 @@ final class PreviewForwardValidationIT {
           if (!header.isConway()) {
             continue;
           }
-          Point point = Point.at(header.slot(), header.headerHash());
+          slot = header.slot();
+          Point point = Point.at(slot, header.headerHash());
           BlockView block = BlockView.decode(bf.fetchRange(point, point).get(0));
           body = ConwayBlockBody.decode(block.bodySegments());
         } catch (MuxException relayClosed) {
@@ -149,8 +151,9 @@ final class PreviewForwardValidationIT {
         }
         for (ConwayBlockBody.BlockTransaction blockTx : body.transactions()) {
           // valid: inputs-exist + witnesses + value-conservation (incl. cert
-          // deposits) + min-fee; invalid (phase-2-failed): collateral consumed.
-          validator.applyBlockTransaction(blockTx);
+          // deposits + assets) + min-fee + max-size + validity interval (at the
+          // block slot); invalid (phase-2-failed): collateral consumed.
+          validator.applyBlockTransaction(blockTx, slot);
           txsValidated++;
           if (!blockTx.valid()) {
             invalidTxs++;
@@ -170,7 +173,8 @@ final class PreviewForwardValidationIT {
               + txsValidated
               + " tx(s) across "
               + blocksValidated
-              + " block(s) [inputs-exist + value-conservation + min-fee + witnesses]; "
+              + " block(s) [inputs-exist + value-conservation(ADA+assets) + min-fee"
+              + " + max-size + validity + witnesses]; "
               + certTxs
               + " carried certificates; "
               + multiAssetTxs
