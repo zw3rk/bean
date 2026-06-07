@@ -17,20 +17,26 @@
 package com.zw3rk.bean.network.protocols.blockfetch;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * A minimal view of a fetched block: its era and header. For M1 (talk &amp;
- * follow) we decode only the header — enough to confirm we fetched the block we
- * asked for. Full body decode + body-hash validation is M2.
+ * A view of a fetched block: its era, decoded header, and the raw bytes of the
+ * header and the four body segments. From these we can (a) recompute the header
+ * hash — which is the block's identity, matching the chain-sync Point hash — and
+ * (b) recompute the {@code block_body_hash} the header commits to. Both are
+ * verified against a live relay in PreviewBlockHashIT.
  *
- * <p>Note the era index here is the {@code cardanoBlock} union arm, where
- * shelley=2 … <b>conway=7</b> — distinct from the header's ns8 numbering
- * (conway=6), because the block union leaves Byron untagged.
+ * <p>Conway block = {@code [header, transaction_bodies, transaction_witness_sets,
+ * auxiliary_data_set, invalid_transactions]}; era index here is the
+ * {@code cardanoBlock} union arm (conway = 7, vs the header ns8's 6).
  */
-public record BlockView(int eraIndex, BlockHeader header, byte[] raw) {
+public record BlockView(
+    int eraIndex, BlockHeader header, byte[] headerCbor, List<byte[]> bodySegments, byte[] raw) {
 
   /** Conway's arm in the cardanoBlock union (block-fetch/block.cddl). */
   public static final int CONWAY_BLOCK = 7;
@@ -39,7 +45,7 @@ public record BlockView(int eraIndex, BlockHeader header, byte[] raw) {
     return eraIndex == CONWAY_BLOCK;
   }
 
-  /** Decode the era + header from era-tagged block bytes ({@code [eraIdx, block]}). */
+  /** Decode the era, header, and raw body segments from era-tagged block bytes. */
   public static BlockView decode(byte[] blockBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));
     if (r.peekMajorType() == 6) { // optional tag-24 wrapper (Serialised form)
@@ -48,10 +54,39 @@ public record BlockView(int eraIndex, BlockHeader header, byte[] raw) {
     r.readArrayHeader(); // cardanoBlock = [eraIdx, eraBlock]
     int era = (int) r.readUInt();
     if (era != CONWAY_BLOCK) {
-      return new BlockView(era, null, blockBytes);
+      return new BlockView(era, null, new byte[0], List.of(), blockBytes);
     }
-    r.readArrayHeader(); // conway.block = [header, tx_bodies, tx_wits, aux, invalid]
-    byte[] headerBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // header (raw Conway)
-    return new BlockView(era, BlockHeader.decodeConway(headerBytes), blockBytes);
+    long elements = r.readArrayHeader(); // conway.block = [header, ...4 body segments]
+    byte[] headerCbor = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    List<byte[]> segments = new ArrayList<>();
+    for (long i = 1; i < elements; i++) {
+      segments.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    }
+    return new BlockView(era, BlockHeader.decodeConway(headerCbor), headerCbor, segments, blockBytes);
+  }
+
+  /**
+   * The block's identity: Blake2b-256 of the (Conway) header CBOR. Equals the
+   * chain-sync Point hash the relay uses to name this block.
+   */
+  public byte[] headerHash() {
+    return Blake2b.hash256(headerCbor);
+  }
+
+  /**
+   * Recompute the {@code block_body_hash}: Blake2b-256 of the concatenation of
+   * the Blake2b-256 hashes of each body segment (tx_bodies, tx_witness_sets,
+   * auxiliary_data_set, invalid_transactions), in order. Must equal the header's
+   * declared body hash.
+   */
+  public byte[] computedBodyHash() {
+    byte[] concat = new byte[bodySegments.size() * 32];
+    int offset = 0;
+    for (byte[] segment : bodySegments) {
+      byte[] segHash = Blake2b.hash256(segment);
+      System.arraycopy(segHash, 0, concat, offset, 32);
+      offset += 32;
+    }
+    return Blake2b.hash256(concat);
   }
 }

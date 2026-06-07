@@ -132,5 +132,8 @@ final class BlockFetchCodecTest {
     assertEquals(BlockView.CONWAY_BLOCK, view.eraIndex());
     assertEquals(4356576L, view.header().blockNo());
     assertEquals(114146716L, view.header().slot());
+    assertEquals(4, view.bodySegments().size()); // tx_bodies, tx_wits, aux, invalid
+    assertEquals(32, view.headerHash().length);
+    assertEquals(32, view.computedBodyHash().length);
   }
 }

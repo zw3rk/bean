@@ -8,5 +8,7 @@ dependencies {
     // expose CborReader-based codecs). See lode/research/ouroboros-network/.
     api(project(":cbor"))
     api(project(":network-mux"))
+    // Hashing for block/header identity and (M2) witness validation.
+    implementation(project(":crypto"))
     testImplementation(project(":testkit"))
 }
