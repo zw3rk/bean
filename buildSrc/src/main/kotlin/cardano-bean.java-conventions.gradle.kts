@@ -61,6 +61,8 @@ listOf("propertyTest", "integrationTest").forEach { suite ->
 // runtime restriction warnings for the modules that call libsodium-vrf.
 tasks.withType<Test>().configureEach {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // Headroom for loading a snapshot UTxO set into memory (integration tests).
+    maxHeapSize = "2g"
 }
 
 // `check` runs unit + property tests (rule 0/4). Integration stays opt-in so

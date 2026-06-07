@@ -137,4 +137,27 @@ final class ConwayTxTest {
     assertArrayEquals(vkey, sets.get(0).vkeyWitnesses().get(0).vkey());
     assertArrayEquals(signature, sets.get(0).vkeyWitnesses().get(0).signature());
   }
+
+  @Test
+  void decodesSetTaggedVkeyWitnesses() {
+    // Regression: released Conway encodes vkey witnesses as a set (tag 258), not
+    // always a plain array. (Discovered running PreviewForwardValidationIT.)
+    byte[] vkey = filled(32, 0x11);
+    byte[] signature = filled(64, 0x22);
+    byte[] segment =
+        new CborWriter()
+            .writeArrayHeader(1)
+            .writeMapHeader(1)
+            .writeUInt(0)
+            .writeTag(258) // set
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(vkey)
+            .writeBytes(signature)
+            .toByteArray();
+
+    List<WitnessSet> sets = ConwayTx.decodeWitnessSets(segment);
+    assertEquals(1, sets.get(0).vkeyWitnesses().size());
+    assertArrayEquals(vkey, sets.get(0).vkeyWitnesses().get(0).vkey());
+  }
 }

@@ -21,7 +21,9 @@ import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Decoders for Conway transactions and witness sets, from the raw block body
@@ -76,6 +78,18 @@ public final class ConwayTx {
     List<WitnessSet> sets = new ArrayList<>();
     forEachItem(r, () -> sets.add(decodeWitnessSet(r)));
     return sets;
+  }
+
+  /**
+   * Decode the {@code invalid_transactions} block segment: the indices of
+   * transactions that failed phase-2 (so their collateral, not their inputs, is
+   * consumed). Callers skip applying these for now.
+   */
+  public static Set<Integer> decodeInvalidTransactions(byte[] segment) {
+    CborReader r = new CborReader(MemorySegment.ofArray(segment));
+    Set<Integer> invalid = new HashSet<>();
+    forEachItem(r, () -> invalid.add((int) r.readUInt()));
+    return invalid;
   }
 
   // ----- internals -----
@@ -142,7 +156,10 @@ public final class ConwayTx {
     forEachMapEntry(
         r,
         key -> {
-          if (key == 0) { // [* vkeywitness]
+          if (key == 0) { // vkey witnesses: set<[vkey, signature]> (tag 258) or array
+            if (r.peekMajorType() == 6) {
+              r.readTag(); // optional set tag (258)
+            }
             forEachItem(
                 r,
                 () -> {

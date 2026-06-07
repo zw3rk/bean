@@ -17,7 +17,16 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import java.io.IOException;
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Reads a Cardano ledger-state snapshot (the UTxO-HD {@code state} file:
@@ -78,5 +87,46 @@ public final class SnapshotLoader {
     for (int i = 0; i < index; i++) {
       r.skipValue();
     }
+  }
+
+  /**
+   * Load the UTxO key set (the {@code TxIn}s) from a UTxO-HD {@code tables/tvar}
+   * file. The file is {@code array(1)} wrapping a CBOR map whose keys are
+   * MemPack-encoded TxIns (32-byte tx id + big-endian index) and whose values
+   * are MemPack TxOuts (skipped here — the keys suffice for the inputs-exist
+   * check). The file (hundreds of MB) is memory-mapped and read zero-copy.
+   */
+  public static Set<Transaction.Input> loadUtxoInputs(Path tvarFile) {
+    try (Arena arena = Arena.ofConfined();
+        FileChannel channel = FileChannel.open(tvarFile, StandardOpenOption.READ)) {
+      MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
+      CborReader r = new CborReader(segment);
+      r.readArrayHeader(); // array(1) wrapping the map
+      Set<Transaction.Input> inputs = new HashSet<>(1 << 20);
+      long entries = r.readMapHeader();
+      if (entries < 0) {
+        while (!r.tryReadBreak()) {
+          addEntry(r, inputs);
+        }
+      } else {
+        for (long i = 0; i < entries; i++) {
+          addEntry(r, inputs);
+        }
+      }
+      return inputs;
+    } catch (IOException e) {
+      throw new IllegalStateException("reading UTxO table " + tvarFile + " failed", e);
+    }
+  }
+
+  private static void addEntry(CborReader r, Set<Transaction.Input> inputs) {
+    byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
+    r.readByteString(); // MemPack TxOut value — slice skipped, not materialised
+    byte[] txId = Arrays.copyOf(key, 32);
+    long index = 0;
+    for (int i = 32; i < key.length; i++) {
+      index = (index << 8) | (key[i] & 0xFF); // big-endian TxIx
+    }
+    inputs.add(new Transaction.Input(txId, index));
   }
 }
