@@ -61,6 +61,7 @@ public final class LedgerValidator {
   private final Map<Transaction.Input, UtxoEntry> utxo;
   private final ProtocolParams pparams; // null => skip the fee/size/min-UTxO checks
   private final int networkId; // -1 => skip the network-id check
+  private BlockDiff recorder; // non-null while recording a block's net diff
 
   /** Wrap a (mutable) UTxO map — typically loaded from a snapshot. */
   public LedgerValidator(Map<Transaction.Input, UtxoEntry> utxo) {
@@ -77,6 +78,22 @@ public final class LedgerValidator {
     this.utxo = utxo;
     this.pparams = pparams;
     this.networkId = networkId;
+  }
+
+  /**
+   * Start recording the net {@link LedgerDiff} for a block. Subsequent
+   * apply-transaction calls accumulate their UTxO changes (an output created and
+   * re-spent within the block nets out); {@link #endBlock} returns the diff.
+   */
+  public void beginBlock() {
+    recorder = new BlockDiff();
+  }
+
+  /** Finish recording and return the block's net diff (empty if recording was not started). */
+  public LedgerDiff endBlock() {
+    LedgerDiff diff = recorder == null ? LedgerDiff.EMPTY : recorder.toDiff();
+    recorder = null;
+    return diff;
   }
 
   /** Validate and apply a block transaction without a slot (skip the validity-interval check). */
@@ -143,10 +160,10 @@ public final class LedgerValidator {
               + id(tx));
     }
     for (Transaction.Input input : collateral.inputs()) {
-      utxo.remove(input);
+      spend(input);
     }
     if (collateral.returnOutput() != null) {
-      utxo.put(new Transaction.Input(tx.txId(), tx.outputs().size()), entryOf(collateral.returnOutput()));
+      produce(new Transaction.Input(tx.txId(), tx.outputs().size()), entryOf(collateral.returnOutput()));
     }
   }
 
@@ -366,10 +383,26 @@ public final class LedgerValidator {
 
   private void spendAndProduce(Transaction tx) {
     for (Transaction.Input input : tx.inputs()) {
-      utxo.remove(input);
+      spend(input);
     }
     for (int index = 0; index < tx.outputs().size(); index++) {
-      utxo.put(new Transaction.Input(tx.txId(), index), entryOf(tx.outputs().get(index)));
+      produce(new Transaction.Input(tx.txId(), index), entryOf(tx.outputs().get(index)));
+    }
+  }
+
+  /** Remove an input from the UTxO, recording it in the current block diff (if recording). */
+  private void spend(Transaction.Input input) {
+    UtxoEntry prior = utxo.remove(input);
+    if (recorder != null) {
+      recorder.spend(input, prior);
+    }
+  }
+
+  /** Add an entry to the UTxO, recording it in the current block diff (if recording). */
+  private void produce(Transaction.Input input, UtxoEntry entry) {
+    utxo.put(input, entry);
+    if (recorder != null) {
+      recorder.produce(input, entry);
     }
   }
 
@@ -383,5 +416,30 @@ public final class LedgerValidator {
 
   private static String id(Transaction tx) {
     return HexFormat.of().formatHex(tx.txId());
+  }
+
+  /**
+   * Accumulates the net UTxO change of a block. An input produced earlier in the
+   * same block and then spent nets out (removed from {@code produced}, not added
+   * to {@code consumed}); a spent input that pre-existed the block is recorded in
+   * {@code consumed} with the entry it held, so the diff is reversible.
+   */
+  private static final class BlockDiff {
+    private final Map<Transaction.Input, UtxoEntry> consumed = new HashMap<>();
+    private final Map<Transaction.Input, UtxoEntry> produced = new HashMap<>();
+
+    void spend(Transaction.Input input, UtxoEntry prior) {
+      if (produced.remove(input) == null && prior != null) {
+        consumed.put(input, prior); // a pre-block input: record its prior entry for undo
+      }
+    }
+
+    void produce(Transaction.Input input, UtxoEntry entry) {
+      produced.put(input, entry);
+    }
+
+    LedgerDiff toDiff() {
+      return new LedgerDiff(consumed, produced);
+    }
   }
 }

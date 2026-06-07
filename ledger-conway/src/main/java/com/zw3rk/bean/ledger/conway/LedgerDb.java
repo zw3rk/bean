@@ -74,10 +74,19 @@ public final class LedgerDb {
     return utxo.containsKey(input);
   }
 
-  /** Apply a validated block's diff, advancing the tip to {@code point}. */
+  /** Apply a diff to the UTxO and record it, advancing the tip to {@code point}. */
   public void apply(LedgerPoint point, LedgerDiff diff) {
     diff.consumed().keySet().forEach(utxo::remove);
     utxo.putAll(diff.produced());
+    commit(point, diff);
+  }
+
+  /**
+   * Record a diff whose forward effect the caller has <em>already</em> applied to
+   * the shared UTxO (e.g. {@link LedgerValidator} as it validated the block).
+   * Only the history and tip advance; the UTxO is left untouched.
+   */
+  public void commit(LedgerPoint point, LedgerDiff diff) {
     history.addLast(new Anchored(point, diff));
     if (history.size() > k) {
       anchor = history.removeFirst().point(); // oldest diff is now immutable

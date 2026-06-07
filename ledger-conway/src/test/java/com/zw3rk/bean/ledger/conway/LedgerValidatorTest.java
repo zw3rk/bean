@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -53,6 +54,51 @@ final class LedgerValidatorTest {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(input, UtxoEntry.ofCoin(coin));
     return utxo;
+  }
+
+  @Test
+  void recordsBlockDiffWithIntraBlockNettingAndRollsBack() {
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    byte[] h1 = Blake2b.hash256(new byte[] {1});
+    byte[] h2 = Blake2b.hash256(new byte[] {2});
+    Transaction.Input b = new Transaction.Input(h1, 0); // produced by tx1, spent by tx2
+    Transaction.Input c = new Transaction.Input(h2, 0); // produced by tx2 (survives the block)
+    // Script-locked outputs (header 0x10): spending them needs no vkey witness (the
+    // script is deferred), keeping this test focused on diff netting, not witnessing.
+    Transaction.Output scriptOut =
+        new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1000));
+    Transaction tx1 = new Transaction(h1, List.of(a), List.of(scriptOut), 0);
+    Transaction tx2 = new Transaction(h2, List.of(b), List.of(scriptOut), 0);
+    ConwayBlockBody.BlockTransaction bt1 =
+        new ConwayBlockBody.BlockTransaction(tx1, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
+    ConwayBlockBody.BlockTransaction bt2 =
+        new ConwayBlockBody.BlockTransaction(tx2, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(a, UtxoEntry.ofCoin(1000));
+    LedgerPoint start = new LedgerPoint(0, filled(32, 0x00));
+    LedgerDb db = new LedgerDb(utxo, start, 10);
+    LedgerValidator validator = new LedgerValidator(utxo); // shares the db's map
+
+    validator.beginBlock();
+    validator.applyBlockTransaction(bt1);
+    validator.applyBlockTransaction(bt2);
+    LedgerDiff diff = validator.endBlock();
+
+    // net diff: consumed {A}; produced {C}; B (created then spent in-block) nets out.
+    assertEquals(1, diff.consumed().size());
+    assertTrue(diff.consumed().containsKey(a));
+    assertEquals(1, diff.produced().size());
+    assertTrue(diff.produced().containsKey(c));
+    assertFalse(diff.produced().containsKey(b), "intra-block output must net out of the diff");
+
+    LedgerPoint p1 = new LedgerPoint(1, filled(32, 0x01));
+    db.commit(p1, diff); // the validator already mutated the shared map
+    assertEquals(p1, db.tip());
+    assertTrue(db.contains(c) && !db.contains(a) && !db.contains(b));
+
+    db.rollbackTo(start);
+    assertTrue(db.contains(a) && !db.contains(c), "rollback restores A, removes C");
   }
 
   @Test

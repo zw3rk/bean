@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.LedgerDb;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -84,6 +86,11 @@ final class PreviewForwardValidationIT {
     ProtocolParams pparams = SnapshotLoader.loadProtocolParams(Files.readAllBytes(state));
     Map<Transaction.Input, UtxoEntry> utxo = SnapshotLoader.loadUtxo(tvar);
     LedgerValidator validator = new LedgerValidator(utxo, pparams, /* testnet */ 0);
+    // The LedgerDb shares the validator's UTxO map and records each block's diff
+    // so the chain can be rolled back (Preview's security parameter k = 2160).
+    LedgerPoint snapshotPointL =
+        new LedgerPoint(SNAPSHOT_SLOT, HexFormat.of().parseHex(SNAPSHOT_HASH));
+    LedgerDb ledgerDb = new LedgerDb(utxo, snapshotPointL, 2160);
     System.out.println(
         "[PreviewForwardValidationIT] PParams minFeeA="
             + pparams.minFeeA()
@@ -125,11 +132,14 @@ final class PreviewForwardValidationIT {
       int certTxs = 0;
       int invalidTxs = 0;
       int multiAssetTxs = 0;
+      LedgerPoint rollbackTarget = null; // a mid-walk point to roll back to at the end
+      int sizeAtTarget = 0;
       // These are old (epoch-646) blocks, so the relay serves them immediately —
       // no waiting on new-block production.
       for (int i = 0; i < FORWARD_BLOCKS; i++) {
         ConwayBlockBody body;
         long slot;
+        LedgerPoint lp;
         try {
           ChainSyncMessage update = cs.requestNext();
           if (!(update instanceof ChainSyncMessage.RollForward rollForward)) {
@@ -140,6 +150,7 @@ final class PreviewForwardValidationIT {
             continue;
           }
           slot = header.slot();
+          lp = new LedgerPoint(slot, header.headerHash());
           Point point = Point.at(slot, header.headerHash());
           BlockView block = BlockView.decode(bf.fetchRange(point, point).get(0));
           body = ConwayBlockBody.decode(block.bodySegments());
@@ -153,6 +164,7 @@ final class PreviewForwardValidationIT {
                   + relayClosed.getMessage());
           break;
         }
+        validator.beginBlock(); // accumulate this block's net ledger diff
         for (ConwayBlockBody.BlockTransaction blockTx : body.transactions()) {
           // valid: inputs-exist + witnesses + value-conservation (incl. cert
           // deposits + assets) + min-fee + max-size + validity interval (at the
@@ -169,7 +181,12 @@ final class PreviewForwardValidationIT {
             multiAssetTxs++;
           }
         }
+        ledgerDb.commit(lp, validator.endBlock()); // record the block's diff (rollback-able)
         blocksValidated++;
+        if (blocksValidated == 5) { // remember an early point to roll back to later
+          rollbackTarget = lp;
+          sizeAtTarget = ledgerDb.utxoSize();
+        }
       }
 
       System.out.println(
@@ -188,6 +205,17 @@ final class PreviewForwardValidationIT {
               + validator.utxoSize());
       assertTrue(blocksValidated >= 1, "should validate at least one forward block");
       assertTrue(txsValidated >= 1, "should validate at least one transaction forward");
+
+      // Exercise rollback over real block diffs: undo back to the mid-walk point
+      // and confirm the UTxO is reconstructed (these stable blocks never trigger a
+      // relay-driven rollback, so we drive it).
+      if (rollbackTarget != null && !rollbackTarget.equals(ledgerDb.tip())) {
+        ledgerDb.rollbackTo(rollbackTarget);
+        assertEquals(
+            sizeAtTarget, ledgerDb.utxoSize(), "rollback must reconstruct the UTxO at the target");
+        System.out.println(
+            "[PreviewForwardValidationIT] rolled back to " + rollbackTarget + "; UTxO restored to " + sizeAtTarget);
+      }
     } finally {
       mux.close();
     }
