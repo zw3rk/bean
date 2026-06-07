@@ -52,6 +52,15 @@ forward as slots cross KES-period boundaries (`Sum6Kes.update`) and refuses any
 period outside the opcert's `[0, 64)` window or already spent. Bodies are empty
 for now; mempool-fed bodies are the next increment.
 
+The wall-clock layer sits above this: `SlotClock` maps time to slots
+(`slot = ⌊(t − systemStart) / slotLength⌋`; 1-second slots, one linear segment
+since we skip Byron), and `ForgeService.tick` forges the current slot **at most
+once** — a non-led slot is consumed, never retried, and slots only advance. The
+per-epoch context (nonce, σ, f) is passed in per tick, leaving epoch-transition
+tracking to the caller; a real-time runner is then `tick` + sleep to the next
+slot's start. Both read time through an injected `java.time.Clock`, so forging is
+deterministic under test.
+
 ## Verify — `HeaderValidator`
 
 `verify(header, epochNonce, σ, f, slotsPerKesPeriod)` decodes
