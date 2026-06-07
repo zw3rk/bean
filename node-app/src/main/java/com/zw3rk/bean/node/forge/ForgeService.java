@@ -1,0 +1,67 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.forge;
+
+import com.zw3rk.bean.ledger.conway.Ratio;
+import java.time.Clock;
+import java.util.Optional;
+
+/**
+ * Drives the {@link ForgeLoop} from wall-clock time. Each {@link #tick} reads the current slot from
+ * the {@link SlotClock} and forges it <strong>at most once</strong>: re-ticking within the same
+ * slot does nothing (a second forge would wrongly append a second block at that slot), and a slot
+ * the pool does not lead is still <em>consumed</em> so it is never revisited. Slots only ever
+ * advance.
+ *
+ * <p>The epoch context (the nonce, the pool's relative stake {@code σ}, the active-slot coefficient
+ * {@code f}) is passed in per tick rather than held here, so tracking epoch transitions —
+ * refreshing the nonce from the header state and the stake from the ledger snapshot — stays the
+ * caller's concern. A real-time runner is then just: each slot, fetch the current context and
+ * {@code tick}; sleep until {@link SlotClock#startOf} the next slot. Reading time through an
+ * injected {@link Clock} keeps the decision deterministic under test.
+ *
+ * <p>Single-owner (the node's forge thread); {@code lastSlot} is its only state.
+ */
+public final class ForgeService {
+
+  private final ForgeLoop loop;
+  private final SlotClock slotClock;
+  private long lastSlot = -1; // the most recent slot already handled (forged or skipped)
+
+  public ForgeService(ForgeLoop loop, SlotClock slotClock) {
+    this.loop = loop;
+    this.slotClock = slotClock;
+  }
+
+  /**
+   * Forge the current wall-clock slot if it has not been handled yet and the pool leads it. Returns
+   * the forged block, or empty when the slot was already handled or not led.
+   */
+  public Optional<ForgeLoop.Forged> tick(Clock wallClock, byte[] epochNonce, Ratio sigma, Ratio f) {
+    long slot = slotClock.currentSlot(wallClock);
+    if (slot <= lastSlot) {
+      return Optional.empty(); // already handled this slot (or the clock did not advance)
+    }
+    lastSlot = slot;
+    return loop.forgeSlot(slot, epochNonce, sigma, f);
+  }
+
+  /** The most recent slot this service has handled, or {@code -1} before the first tick. */
+  public long lastSlot() {
+    return lastSlot;
+  }
+}
