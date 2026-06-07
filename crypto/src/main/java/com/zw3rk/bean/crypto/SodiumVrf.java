@@ -26,12 +26,14 @@ import java.lang.invoke.MethodHandle;
 import java.util.Optional;
 
 /**
- * The Praos VRF (ECVRF-ED25519-SHA512-Elligator2, IETF draft-13 batch-compatible) bound to the IOG
+ * The Praos VRF (ECVRF-ED25519-SHA512-Elligator2, IETF <strong>draft-03</strong>) bound to the IOG
  * {@code libsodium-vrf} fork through the Foreign Function &amp; Memory API. This is the one
- * cryptographic primitive we cannot compose from BouncyCastle (rule 10). The proof
- * (batch-compatible) and 64-byte output sizes are queried from the library at load
- * (see {@link #PROOF_SIZE}), since the batch-compat proof is larger than the
- * standard 80-byte ietfdraft13 proof.
+ * cryptographic primitive we cannot compose from BouncyCastle (rule 10). draft-03 is what
+ * StandardCrypto's {@code PraosVRF} uses on the wire — {@code cardano-base}'s {@code
+ * Cardano.Crypto.VRF.Praos} binds {@code crypto_vrf_ietfdraft03_*} and a Conway header's {@code
+ * vrf_cert} carries an <strong>80-byte proof</strong> + 64-byte output (verified against a live
+ * node, 2026-06; <em>not</em> the 128-byte batch-compat variant, which is a separate type). Sizes
+ * are queried from the library at load.
  *
  * <p>The native library is loaded and {@code sodium_init()} is run once in a static initializer;
  * the resolved downcall handles are process-global (loading the library per call would be absurd —
@@ -41,9 +43,9 @@ import java.util.Optional;
  */
 public final class SodiumVrf {
 
-  // Sizes are queried from the library, not hardcoded: the batch-compatible
-  // proof (crypto_vrf_ietfdraft13_bytes_batchcompat) is larger than the standard
-  // 80-byte ietfdraft13 proof, so a hardcoded 80 would overflow on prove.
+  // Sizes are queried from the library, not hardcoded. draft-03: proof 80B, output 64B; the
+  // public/secret/seed sizes are the shared Ed25519 sizes (32/64/32), queried via the draft-13
+  // symbols since they are identical across variants.
   public static final int PUBLIC_KEY_SIZE;
   public static final int SECRET_KEY_SIZE;
   public static final int SEED_SIZE;
@@ -72,31 +74,34 @@ public final class SodiumVrf {
     PUBLIC_KEY_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft13_publickeybytes");
     SECRET_KEY_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft13_secretkeybytes");
     SEED_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft13_seedbytes");
-    PROOF_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft13_bytes_batchcompat");
-    OUTPUT_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft13_outputbytes");
+    PROOF_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft03_bytes");
+    OUTPUT_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft03_outputbytes");
     var ptr = ValueLayout.ADDRESS;
     var i32 = ValueLayout.JAVA_INT;
     var i64 = ValueLayout.JAVA_LONG;
     SEED_KEYPAIR =
         downcall(
-            linker, sodium, "crypto_vrf_seed_keypair", FunctionDescriptor.of(i32, ptr, ptr, ptr));
+            linker,
+            sodium,
+            "crypto_vrf_ietfdraft03_keypair_from_seed",
+            FunctionDescriptor.of(i32, ptr, ptr, ptr));
     PROVE =
         downcall(
             linker,
             sodium,
-            "crypto_vrf_ietfdraft13_prove_batchcompat",
+            "crypto_vrf_ietfdraft03_prove",
             FunctionDescriptor.of(i32, ptr, ptr, ptr, i64));
     VERIFY =
         downcall(
             linker,
             sodium,
-            "crypto_vrf_ietfdraft13_verify_batchcompat",
+            "crypto_vrf_ietfdraft03_verify",
             FunctionDescriptor.of(i32, ptr, ptr, ptr, ptr, i64));
     PROOF_TO_HASH =
         downcall(
             linker,
             sodium,
-            "crypto_vrf_ietfdraft13_proof_to_hash_batchcompat",
+            "crypto_vrf_ietfdraft03_proof_to_hash",
             FunctionDescriptor.of(i32, ptr, ptr));
   }
 
@@ -114,7 +119,7 @@ public final class SodiumVrf {
       MemorySegment seedSeg = copyIn(arena, seed);
       int rc = (int) SEED_KEYPAIR.invoke(pk, sk, seedSeg);
       if (rc != 0) {
-        throw new IllegalStateException("crypto_vrf_seed_keypair failed: " + rc);
+        throw new IllegalStateException("crypto_vrf_ietfdraft03_keypair_from_seed failed: " + rc);
       }
       return new KeyPair(pk.toArray(ValueLayout.JAVA_BYTE), sk.toArray(ValueLayout.JAVA_BYTE));
     } catch (Throwable t) {
@@ -122,7 +127,10 @@ public final class SodiumVrf {
     }
   }
 
-  /** Produce a VRF proof ({@link #PROOF_SIZE} bytes) of {@code message} under {@code secretKey} (deterministic). */
+  /**
+   * Produce a VRF proof ({@link #PROOF_SIZE} bytes) of {@code message} under {@code secretKey}
+   * (deterministic).
+   */
   public static byte[] prove(byte[] secretKey, byte[] message) {
     require(
         secretKey.length == SECRET_KEY_SIZE, "secret key must be " + SECRET_KEY_SIZE + " bytes");

@@ -25,9 +25,9 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
- * The Praos VRF (draft-13 batch-compat) bound through FFM to libsodium-vrf: key-from-seed, prove,
- * verify, proof→hash round-trip and negatives. Requires the native library on the loader path (the
- * nix dev shell provides it).
+ * The Praos VRF (IETF draft-03, the 80-byte-proof variant StandardCrypto uses on the wire) bound
+ * through FFM to libsodium-vrf: key-from-seed, prove, verify, proof→hash round-trip and negatives.
+ * Requires the native library on the loader path (the nix dev shell provides it).
  */
 final class SodiumVrfTest {
 

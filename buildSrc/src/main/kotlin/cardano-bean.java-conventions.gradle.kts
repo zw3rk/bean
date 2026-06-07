@@ -63,6 +63,13 @@ tasks.withType<Test>().configureEach {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     // Headroom for loading a snapshot UTxO set into memory (integration tests).
     maxHeapSize = "2g"
+    // Forward opt-in integration-test overrides (host / magic / epoch nonce) from the Gradle CLI
+    // (-Dkey=value) into the forked test JVM, which otherwise does not inherit them.
+    for (key in listOf(
+        "devnet.host", "devnet.port", "devnet.magic", "devnet.epoch.nonce",
+        "preview.relay.host", "preview.relay.port")) {
+        System.getProperty(key)?.let { systemProperty(key, it) }
+    }
 }
 
 // `check` runs unit + property tests (rule 0/4). Integration stays opt-in so
