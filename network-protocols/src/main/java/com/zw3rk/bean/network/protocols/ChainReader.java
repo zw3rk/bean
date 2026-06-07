@@ -1,0 +1,48 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols;
+
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * The read-only view of our chain that the relay servers serve from: ChainSync streams {@linkplain
+ * #nextHeader headers} forward from a cursor, BlockFetch serves whole {@linkplain #block blocks}.
+ * Decoupled from the storage layer (an adapter wires it over the ChainDB) so the protocol servers
+ * stay free of a storage dependency.
+ */
+public interface ChainReader {
+
+  /** Our current chain tip. */
+  Tip tip();
+
+  /** The latest of {@code points} that lies on our chain — the intersection. */
+  Optional<Point> findIntersect(List<Point> points);
+
+  /**
+   * The header of the block immediately after {@code cursor} (or the first block when {@code
+   * cursor} is the origin), with that block's point. Empty at the tip. The header bytes are the
+   * verbatim era-tagged CBOR item ChainSync's RollForward carries.
+   */
+  Optional<ServedHeader> nextHeader(Point cursor);
+
+  /** The whole block at {@code point}, for BlockFetch. */
+  Optional<byte[]> block(Point point);
+
+  /** A header served by ChainSync: the block's point and its raw header item. */
+  record ServedHeader(Point point, byte[] header) {}
+}

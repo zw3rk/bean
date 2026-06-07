@@ -22,11 +22,12 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Codec for the ChainSync mini-protocol (id 2). Verified against chain-sync.cddl
- * and the consensus header wrapper:
+ * Codec for the ChainSync mini-protocol (id 2). Verified against chain-sync.cddl and the consensus
+ * header wrapper:
  *
  * <pre>
  *   msgRequestNext       = [0]
@@ -68,6 +69,69 @@ public final class ChainSync {
     } else {
       w.writeArrayHeader(2).writeUInt(p.slotNo()).writeBytes(p.hash());
     }
+  }
+
+  // ----- encode (responder messages) -----
+
+  public static byte[] awaitReply() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(1).toByteArray();
+  }
+
+  /** {@code header} is the verbatim era-tagged CBOR item, spliced in unchanged. */
+  public static byte[] rollForward(byte[] header, Tip tip) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(3).writeUInt(2).writeEncoded(header);
+    writeTip(w, tip);
+    return w.toByteArray();
+  }
+
+  public static byte[] rollBackward(Point point, Tip tip) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(3).writeUInt(3);
+    writePoint(w, point);
+    writeTip(w, tip);
+    return w.toByteArray();
+  }
+
+  public static byte[] intersectFound(Point point, Tip tip) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(3).writeUInt(5);
+    writePoint(w, point);
+    writeTip(w, tip);
+    return w.toByteArray();
+  }
+
+  public static byte[] intersectNotFound(Tip tip) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeUInt(6);
+    writeTip(w, tip);
+    return w.toByteArray();
+  }
+
+  static void writeTip(CborWriter w, Tip tip) {
+    w.writeArrayHeader(2);
+    writePoint(w, tip.point());
+    w.writeUInt(tip.blockNo());
+  }
+
+  // ----- decode (initiator requests, when we are the server) -----
+
+  public static ChainSyncRequest decodeRequest(CborReader r) {
+    r.readArrayHeader();
+    long tag = r.readUInt();
+    return switch ((int) tag) {
+      case 0 -> new ChainSyncRequest.RequestNext();
+      case 4 -> {
+        long n = r.readArrayHeader();
+        List<Point> points = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          points.add(readPoint(r));
+        }
+        yield new ChainSyncRequest.FindIntersect(points);
+      }
+      case 7 -> new ChainSyncRequest.ClientDone();
+      default -> throw new ProtocolException("unexpected ChainSync request tag " + tag);
+    };
   }
 
   // ----- decode (server messages) -----
