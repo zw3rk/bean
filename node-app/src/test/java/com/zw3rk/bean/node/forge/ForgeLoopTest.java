@@ -23,10 +23,13 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.ledger.conway.BlockForge;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.HeaderValidator;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.storage.ChainDb;
@@ -35,6 +38,7 @@ import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -119,6 +123,37 @@ final class ForgeLoopTest {
     assertEquals(2, chainDb.tip().orElseThrow().blockNo());
     assertEquals(129_700, chainDb.tip().orElseThrow().slotNo());
     assertArrayEquals(forged[2].hash(), chainDb.tip().orElseThrow().hash());
+  }
+
+  @Test
+  void forgesANonEmptyBlockFromBodyTransactions(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir);
+    byte[] nonce = bytes(4, 32);
+    Ratio f = Ratio.of(1, 1);
+    Ratio sigma = Ratio.of(1, 1);
+
+    // Two opaque transactions — the forge splices their raw bytes (content is validated elsewhere).
+    byte[] b0 = new CborWriter().writeUInt(111).toByteArray();
+    byte[] w0 = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] b1 = new CborWriter().writeUInt(222).toByteArray();
+    byte[] w1 = new CborWriter().writeMapHeader(0).toByteArray();
+    List<BlockForge.RawTx> txs =
+        List.of(new BlockForge.RawTx(b0, w0, null, true), new BlockForge.RawTx(b1, w1, null, true));
+
+    ForgeLoop.Forged forged = loop.forgeSlot(100, nonce, sigma, f, txs).orElseThrow();
+
+    // The forged header still verifies — the body content does not affect header validity.
+    assertTrue(HeaderValidator.verify(forged.header(), nonce, sigma, f, SLOTS_PER_KES_PERIOD));
+
+    // The block carries the transactions: block = [header, tx_bodies, tx_wits, aux, invalid].
+    CborReader r = new CborReader(MemorySegment.ofArray(forged.block()));
+    r.readArrayHeader();
+    r.readRawItem(); // header
+    byte[] txBodies = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] txWits = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    assertArrayEquals(b0, ConwayTx.rawItems(txBodies).get(0), "first tx body spliced verbatim");
+    assertArrayEquals(b1, ConwayTx.rawItems(txBodies).get(1), "second tx body spliced verbatim");
+    assertArrayEquals(w0, ConwayTx.rawItems(txWits).get(0), "witness sets carried in parallel");
   }
 
   @Test

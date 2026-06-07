@@ -42,10 +42,9 @@ import java.util.Optional;
  * one {@code ForgeLoop} (never global), and guarded — {@link #forgeSlot} is {@code synchronized} so
  * the tip read, the key evolution, and the append are one atomic step.
  *
- * <p>Block bodies are empty for now (an empty {@code transaction_bodies}/{@code
- * transaction_witness_sets}/{@code auxiliary_data_set}/{@code invalid_transactions}); pulling
- * mempool transactions into the body is the next increment. Byte-exact acceptance by a stock node
- * on a devnet is the M3.5 cross-check.
+ * <p>The block body is assembled from the transactions passed to {@link #forgeSlot} (typically
+ * {@code mempool.bodyTxs()}); an empty list yields an empty block. Byte-exact acceptance by a stock
+ * node on a devnet is the M3.5 cross-check.
  */
 public final class ForgeLoop {
 
@@ -97,13 +96,24 @@ public final class ForgeLoop {
     return chainDb;
   }
 
+  /** Forge an empty block (no transactions) for {@code slot}. */
+  public Optional<Forged> forgeSlot(
+      long slot, byte[] epochNonce, Ratio sigma, Ratio activeSlotCoeff) {
+    return forgeSlot(slot, epochNonce, sigma, activeSlotCoeff, List.of());
+  }
+
   /**
-   * Forge for {@code slot} if the pool leads it and the KES key can sign that slot's period. On
-   * success the block is appended to the ChainDB (chained onto the current tip) and returned;
-   * otherwise the result is empty and the chain is left untouched.
+   * Forge for {@code slot} if the pool leads it and the KES key can sign that slot's period,
+   * including {@code bodyTxs} (e.g. {@code mempool.bodyTxs()}; empty ⇒ an empty block). On success
+   * the block is appended to the ChainDB (chained onto the current tip) and returned; otherwise the
+   * result is empty and the chain is left untouched.
    */
   public synchronized Optional<Forged> forgeSlot(
-      long slot, byte[] epochNonce, Ratio sigma, Ratio activeSlotCoeff) {
+      long slot,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      List<BlockForge.RawTx> bodyTxs) {
     // 1. Leadership: evaluate the slot VRF and test the leader value against the stake threshold.
     BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, epochNonce, vrf.secretKey());
     if (!BlockForge.isLeader(cert, sigma, activeSlotCoeff)) {
@@ -125,9 +135,9 @@ public final class ForgeLoop {
     long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
     byte[] parentHash = tip.map(StoredBlock::hash).orElse(null);
 
-    // 4. Body: empty for now. When a transaction source exists, pass its RawTx list here instead of
-    //    List.of() — BlockForge.body assembles the four parallel segments byte-exactly.
-    BlockForge.BlockBody body = BlockForge.body(List.of());
+    // 4. Body from the supplied transactions (empty list ⇒ empty block); BlockForge.body assembles
+    //    the four parallel segments byte-exactly from each tx's preserved raw CBOR.
+    BlockForge.BlockBody body = BlockForge.body(bodyTxs);
     byte[] bodyHash = BlockForge.bodyHash(body);
 
     // 5. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.
