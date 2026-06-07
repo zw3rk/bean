@@ -49,8 +49,16 @@ when the pool leads, forges a block **chained onto the current ChainDB tip**
 genesis) and appends it — so the pool *grows* the chain, and the relay diffuses
 what lands in the ChainDB. The KES key is **forward-secure**: the loop evolves it
 forward as slots cross KES-period boundaries (`Sum6Kes.update`) and refuses any
-period outside the opcert's `[0, 64)` window or already spent. Bodies are empty
-for now; mempool-fed bodies are the next increment.
+period outside the opcert's `[0, 64)` window or already spent.
+
+`BlockForge.body(List<RawTx>)` assembles a body's four parallel segments
+byte-exactly: `transaction_bodies`/`transaction_witness_sets` (ordered arrays),
+`auxiliary_data_set` (a map keyed by ascending tx index — canonical — for the
+txs that carry aux) and `invalid_transactions` (the phase-2-invalid indices).
+`RawTx` holds each tx's raw CBOR parts, spliced verbatim. `ForgeLoop` currently
+passes `List.of()` (the empty body) through this same path; feeding it the
+mempool is just supplying the list — capturing raw tx bytes into the mempool and
+a live tx source (TxSubmission2) are the remaining wiring.
 
 The wall-clock layer sits above this: `SlotClock` maps time to slots
 (`slot = ⌊(t − systemStart) / slotLength⌋`; 1-second slots, one linear segment
