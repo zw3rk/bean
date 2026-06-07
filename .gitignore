@@ -30,3 +30,6 @@ result-*
 
 # Claude Code runtime
 .claude/scheduled_tasks.lock
+
+# Local Conway devnet workspace (binaries, genesis, keys, db, logs) — runtime, regenerable
+/devnet/
