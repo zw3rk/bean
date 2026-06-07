@@ -173,6 +173,82 @@ public final class CborReader {
     return readByteString();
   }
 
+  /**
+   * Consume exactly one CBOR item of any type (recursively, for arrays/maps/
+   * tags), advancing past it. Used to skip header/transaction fields we do not
+   * need to interpret. Throws {@link CborUnderflowException} on a truncated item.
+   */
+  public void skipValue() {
+    int initial = readRawByte() & 0xFF;
+    int major = initial >>> 5;
+    int ai = initial & 0x1F;
+    switch (major) {
+      case 0, 1 -> readArgument(ai); // integer: consume its argument bytes
+      case 6 -> {
+        readArgument(ai); // tag value
+        skipValue(); // the tagged item
+      }
+      case 2, 3 -> { // byte / text string
+        if (ai == 31) {
+          while (!tryReadBreak()) {
+            skipValue();
+          }
+        } else {
+          advance(readArgument(ai));
+        }
+      }
+      case 4 -> { // array
+        if (ai == 31) {
+          while (!tryReadBreak()) {
+            skipValue();
+          }
+        } else {
+          long n = readArgument(ai);
+          for (long i = 0; i < n; i++) {
+            skipValue();
+          }
+        }
+      }
+      case 5 -> { // map
+        if (ai == 31) {
+          while (!tryReadBreak()) {
+            skipValue();
+            skipValue();
+          }
+        } else {
+          long n = readArgument(ai);
+          for (long i = 0; i < n; i++) {
+            skipValue();
+            skipValue();
+          }
+        }
+      }
+      case 7 -> { // simple value / float
+        switch (ai) {
+          case 24 -> advance(1);
+          case 25 -> advance(2);
+          case 26 -> advance(4);
+          case 27 -> advance(8);
+          default -> {
+            /* ai < 24: false/true/null/undefined — no further bytes */
+          }
+        }
+      }
+      default -> throw new CborException("invalid CBOR major type " + major);
+    }
+  }
+
+  /**
+   * Return the raw bytes of the next complete item as a zero-copy slice, leaving
+   * the cursor just past it. Useful for capturing a sub-item (e.g. a header)
+   * verbatim without committing to its internal shape.
+   */
+  public MemorySegment readRawItem() {
+    long start = pos;
+    skipValue();
+    return src.asSlice(start, pos - start);
+  }
+
   // ----- internals -----
 
   private long readContainerHeader(int expectedMajor) {

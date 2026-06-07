@@ -1,0 +1,119 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.chainsync;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import java.util.Arrays;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Decoding a Conway block header from the era-tagged ns8 bytes, built to match
+ * conway.cddl {@code header_body}. Confirms we pull blockNo/slot/bodySize/bodyHash
+ * out of the right fields before we trust a real relay's headers.
+ */
+final class BlockHeaderTest {
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  /** Build a Conway header_body / header with the given salient fields. */
+  private static byte[] conwayHeader(long blockNo, long slot, long bodySize, byte[] bodyHash) {
+    return new CborWriter()
+        .writeArrayHeader(2) // header = [header_body, body_signature]
+        .writeArrayHeader(10) // header_body
+        .writeUInt(blockNo) // 0 block_number
+        .writeUInt(slot) // 1 slot
+        .writeNull() // 2 prev_hash (null at genesis-of-era)
+        .writeBytes(filled(32, 0x11)) // 3 issuer_vkey
+        .writeBytes(filled(32, 0x22)) // 4 vrf_vkey
+        .writeArrayHeader(2)
+        .writeBytes(filled(32, 0x33))
+        .writeBytes(filled(80, 0x44)) // 5 vrf_cert = [proof?, output]
+        .writeUInt(bodySize) // 6 block_body_size
+        .writeBytes(bodyHash) // 7 block_body_hash
+        .writeArrayHeader(4)
+        .writeBytes(filled(32, 0x55))
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeBytes(filled(64, 0x66)) // 8 operational_cert
+        .writeArrayHeader(2)
+        .writeUInt(9)
+        .writeUInt(0) // 9 [protocol_version]
+        .writeBytes(filled(448, 0x77)) // body_signature (kes_signature)
+        .toByteArray();
+  }
+
+  private static byte[] ns8(int eraIndex, byte[] innerHeader) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(eraIndex)
+        .writeCborInCbor(innerHeader)
+        .toByteArray();
+  }
+
+  @Test
+  void decodesConwayHeaderFields() {
+    byte[] bodyHash = filled(32, 0xEE);
+    byte[] header = ns8(BlockHeader.CONWAY_ERA, conwayHeader(123_456L, 987_654L, 4096L, bodyHash));
+
+    BlockHeader decoded = BlockHeader.decode(header);
+    assertTrue(decoded.isConway());
+    assertEquals(BlockHeader.CONWAY_ERA, decoded.eraIndex());
+    assertEquals(123_456L, decoded.blockNo());
+    assertEquals(987_654L, decoded.slot());
+    assertEquals(4096L, decoded.bodySize());
+    assertArrayEquals(bodyHash, decoded.bodyHash());
+  }
+
+  @Test
+  void recognisesNonConwayEraWithoutParsing() {
+    // Byron (era 0) at origin: recognised by index, body fields left unparsed.
+    byte[] header = ns8(0, new CborWriter().writeUInt(0).toByteArray());
+    BlockHeader decoded = BlockHeader.decode(header);
+    assertFalse(decoded.isConway());
+    assertEquals(0, decoded.eraIndex());
+    assertEquals(-1, decoded.blockNo());
+  }
+
+  @Test
+  void decodesConwayHeaderFromBareArrayForm() {
+    // Regression: a live Preview relay sends the chain-sync header as a *bare*
+    // array [eraIdx, header], not the tag-24-wrapped "Serialised" form. decode()
+    // must handle both. (Discovered running PreviewChainSyncIT.)
+    byte[] bodyHash = filled(32, 0x99);
+    byte[] bare =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(BlockHeader.CONWAY_ERA)
+            .writeEncoded(conwayHeader(7L, 42L, 256L, bodyHash)) // header array, not #6.24
+            .toByteArray();
+    BlockHeader decoded = BlockHeader.decode(bare);
+    assertTrue(decoded.isConway());
+    assertEquals(7L, decoded.blockNo());
+    assertEquals(42L, decoded.slot());
+    assertEquals(256L, decoded.bodySize());
+    assertArrayEquals(bodyHash, decoded.bodyHash());
+  }
+}

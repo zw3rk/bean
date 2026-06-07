@@ -1,0 +1,110 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.chainsync;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.Tip;
+import java.lang.foreign.ValueLayout;
+import java.util.List;
+
+/**
+ * Codec for the ChainSync mini-protocol (id 2). Verified against chain-sync.cddl
+ * and the consensus header wrapper:
+ *
+ * <pre>
+ *   msgRequestNext       = [0]
+ *   msgFindIntersect     = [4, [ *point ]]
+ *   msgAwaitReply        = [1]
+ *   msgRollForward       = [2, #6.24(bytes .cbor header), tip]
+ *   msgRollBackward      = [3, point, tip]
+ *   msgIntersectFound    = [5, point, tip]
+ *   msgIntersectNotFound = [6, tip]
+ *   point = [] / [slotNo, hash];  tip = [point, blockNo]
+ * </pre>
+ */
+public final class ChainSync {
+
+  private ChainSync() {}
+
+  // ----- encode (initiator messages) -----
+
+  public static byte[] requestNext() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(0).toByteArray();
+  }
+
+  public static byte[] findIntersect(List<Point> points) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeUInt(4).writeArrayHeader(points.size());
+    for (Point p : points) {
+      writePoint(w, p);
+    }
+    return w.toByteArray();
+  }
+
+  public static byte[] done() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(7).toByteArray();
+  }
+
+  static void writePoint(CborWriter w, Point p) {
+    if (p.isOrigin()) {
+      w.writeArrayHeader(0);
+    } else {
+      w.writeArrayHeader(2).writeUInt(p.slotNo()).writeBytes(p.hash());
+    }
+  }
+
+  // ----- decode (server messages) -----
+
+  public static ChainSyncMessage decode(CborReader r) {
+    r.readArrayHeader();
+    long tag = r.readUInt();
+    return switch ((int) tag) {
+      case 1 -> new ChainSyncMessage.AwaitReply();
+      case 2 -> {
+        // Capture the header item verbatim (it may be a bare [eraIdx, header]
+        // array or a tag-24-wrapped form); BlockHeader.decode peels it.
+        byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+        yield new ChainSyncMessage.RollForward(header, readTip(r));
+      }
+      case 3 -> new ChainSyncMessage.RollBackward(readPoint(r), readTip(r));
+      case 5 -> new ChainSyncMessage.IntersectFound(readPoint(r), readTip(r));
+      case 6 -> new ChainSyncMessage.IntersectNotFound(readTip(r));
+      case 7 -> new ChainSyncMessage.Done();
+      default -> throw new ProtocolException("unexpected ChainSync message tag " + tag);
+    };
+  }
+
+  static Point readPoint(CborReader r) {
+    long n = r.readArrayHeader();
+    if (n == 0) {
+      return Point.ORIGIN;
+    }
+    long slot = r.readUInt();
+    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return Point.at(slot, hash);
+  }
+
+  static Tip readTip(CborReader r) {
+    r.readArrayHeader(); // [point, blockNo]
+    Point point = readPoint(r);
+    long blockNo = r.readUInt();
+    return new Tip(point, blockNo);
+  }
+}

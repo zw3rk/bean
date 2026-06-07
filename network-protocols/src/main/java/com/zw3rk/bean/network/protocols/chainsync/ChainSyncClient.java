@@ -1,0 +1,65 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.chainsync;
+
+import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import java.util.List;
+
+/**
+ * Initiator side of ChainSync over a {@link MuxChannel}. Drives the agency:
+ * findIntersect to position our cursor, then requestNext to stream roll
+ * forward/backward updates (transparently waiting through AwaitReply).
+ */
+public final class ChainSyncClient {
+
+  private final MuxChannel channel;
+
+  public ChainSyncClient(MuxChannel channel) {
+    this.channel = channel;
+  }
+
+  /** Propose intersection points; returns IntersectFound or IntersectNotFound. */
+  public ChainSyncMessage findIntersect(List<Point> points) {
+    channel.send(ChainSync.findIntersect(points));
+    ChainSyncMessage reply = channel.receive(ChainSync::decode);
+    if (reply instanceof ChainSyncMessage.IntersectFound
+        || reply instanceof ChainSyncMessage.IntersectNotFound) {
+      return reply;
+    }
+    throw new ProtocolException("expected intersect reply, got " + reply);
+  }
+
+  /**
+   * Request the next chain update, returning a RollForward or RollBackward.
+   * Transparently waits through an AwaitReply (the server has reached its tip
+   * and will push the next block when it is produced).
+   *
+   * <p>Note: the <em>first</em> requestNext after a findIntersect always returns
+   * a RollBackward to the intersection point — chain-sync positions the client's
+   * cursor that way. RollForward updates follow on subsequent calls.
+   */
+  public ChainSyncMessage requestNext() {
+    channel.send(ChainSync.requestNext());
+    ChainSyncMessage message = channel.receive(ChainSync::decode);
+    if (message instanceof ChainSyncMessage.AwaitReply) {
+      message = channel.receive(ChainSync::decode);
+    }
+    return message;
+  }
+}

@@ -1,0 +1,74 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.chainsync;
+
+import com.zw3rk.bean.cbor.CborReader;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+/**
+ * A partial view of a block header, decoded from the era-tagged {@code ns8}
+ * header bytes carried in ChainSync's RollForward. For M1 (talk &amp; follow at
+ * the Conway tip) we extract just what we need to follow and to fetch bodies:
+ * the era index, block number, slot, and the body size + hash the matching
+ * block must satisfy. Verified against conway.cddl {@code header_body}.
+ *
+ * <p>Non-Conway eras (e.g. Byron near origin) are recognised by their index but
+ * not parsed — M1 only follows the Conway tip.
+ */
+public record BlockHeader(
+    int eraIndex, long blockNo, long slot, long bodySize, byte[] bodyHash, byte[] rawHeader) {
+
+  /** Conway's index in the ns8 era union (see base.cddl). */
+  public static final int CONWAY_ERA = 6;
+
+  public boolean isConway() {
+    return eraIndex == CONWAY_ERA;
+  }
+
+  /**
+   * Decode from the {@code ns8} header bytes ({@code [eraIndex, #6.24(header)]}).
+   * Conway headers are fully parsed; other eras yield only the era index.
+   */
+  public static BlockHeader decode(byte[] ns8HeaderBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(ns8HeaderBytes));
+    if (r.peekMajorType() == 6) { // optional outer tag-24 wrapper (Serialised form)
+      r = new CborReader(r.readCborInCbor());
+    }
+    r.readArrayHeader(); // [eraIndex, eraHeader]
+    int era = (int) r.readUInt();
+    if (era != CONWAY_ERA) {
+      return new BlockHeader(era, -1, -1, -1, new byte[0], ns8HeaderBytes);
+    }
+
+    // ChainSync sends the era header as a bare array; the "Serialised" form used
+    // on disk and in BlockFetch wraps it in tag-24. Verified against a live
+    // Preview relay (the chain-sync wire form is the bare array). Handle both.
+    CborReader h = (r.peekMajorType() == 6) ? new CborReader(r.readCborInCbor()) : r;
+    h.readArrayHeader(); // header = [header_body, body_signature]
+    h.readArrayHeader(); // header_body (10 fields)
+    long blockNo = h.readUInt(); // 0 block_number
+    long slot = h.readUInt(); // 1 slot
+    h.skipValue(); // 2 prev_hash
+    h.skipValue(); // 3 issuer_vkey
+    h.skipValue(); // 4 vrf_vkey
+    h.skipValue(); // 5 vrf_result
+    long bodySize = h.readUInt(); // 6 block_body_size
+    byte[] bodyHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 7 block_body_hash
+    return new BlockHeader(era, blockNo, slot, bodySize, bodyHash, ns8HeaderBytes);
+  }
+}

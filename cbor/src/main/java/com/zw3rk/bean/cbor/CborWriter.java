@@ -135,6 +135,12 @@ public final class CborWriter {
     return this;
   }
 
+  /** Append pre-encoded CBOR verbatim (e.g. to embed a header as a bare item). */
+  public CborWriter writeEncoded(byte[] rawCbor) {
+    writeRaw(rawCbor);
+    return this;
+  }
+
   /**
    * Encode a CBOR data-item head: the 3-bit major type in the high bits of the
    * initial byte, followed by its argument in the canonical shortest form. The
