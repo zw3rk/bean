@@ -70,6 +70,7 @@ public final class ConwayTx {
     List<byte[]> requiredSigners = new ArrayList<>();
     long[] validityStart = {-1}; // invalid_before (key 8); -1 => unconstrained
     long[] validityEnd = {-1}; // invalid_hereafter (key 3); -1 => unconstrained
+    MultiAsset[] mint = {MultiAsset.EMPTY};
     forEachMapEntry(
         r,
         key -> {
@@ -81,6 +82,7 @@ public final class ConwayTx {
             case 4 -> certificates[0] = decodeCertificates(r);
             case 5 -> withdrawals[0] = sumWithdrawals(r); // { reward_account => coin }
             case 8 -> validityStart[0] = r.readUInt(); // invalid_before
+            case 9 -> mint[0] = decodeMultiAsset(r); // mint/burn (signed quantities)
             case 13 -> collateralInputs.addAll(decodeInputs(r)); // collateral inputs
             case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
             case 16 -> collateralReturn[0] = decodeOutput(r); // collateral return output
@@ -109,7 +111,8 @@ public final class ConwayTx {
         certificates[0],
         collateral,
         requiredSigners,
-        validity);
+        validity,
+        mint[0]);
   }
 
   /** Decode a {@code set<addr_keyhash>} (optional set tag 258) into 28-byte hashes. */
@@ -304,8 +307,20 @@ public final class ConwayTx {
     }
     r.readArrayHeader(); // [coin, multiasset]
     long coin = r.readUInt();
-    r.skipValue(); // multiasset map (not enumerated yet)
-    return new Transaction.Value(coin, true);
+    return new Transaction.Value(coin, decodeMultiAsset(r));
+  }
+
+  /** Decode a multiasset map {@code { policy_id => { asset_name => amount } }}. */
+  private static MultiAsset decodeMultiAsset(CborReader r) {
+    Map<AssetId, Long> quantities = new HashMap<>();
+    forEachByteKey(
+        r,
+        policyId ->
+            forEachByteKey(
+                r,
+                assetName ->
+                    quantities.merge(new AssetId(policyId, assetName), r.readInt(), Long::sum)));
+    return quantities.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(quantities);
   }
 
   private static WitnessSet decodeWitnessSet(CborReader r) {
@@ -383,6 +398,25 @@ public final class ConwayTx {
     } else {
       for (long i = 0; i < n; i++) {
         entry.read((int) r.readUInt());
+      }
+    }
+  }
+
+  @FunctionalInterface
+  private interface ByteKeyReader {
+    void read(byte[] key);
+  }
+
+  /** Iterate a map whose keys are byte strings, leaving the reader at each value. */
+  private static void forEachByteKey(CborReader r, ByteKeyReader entry) {
+    long n = r.readMapHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        entry.read(bytes(r.readByteString()));
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        entry.read(bytes(r.readByteString()));
       }
     }
   }

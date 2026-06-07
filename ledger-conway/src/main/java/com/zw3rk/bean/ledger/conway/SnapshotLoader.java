@@ -152,8 +152,8 @@ public final class SnapshotLoader {
         long addrLen = varLen(value, pos);
         Credential payment = Addresses.paymentCredentialOf(value, pos[0], addrLen);
         pos[0] += addrLen; // advance past the compact address
-        u8(value, pos); // CompactValue tag (0 ada-only / 1 multi-asset)
-        return new UtxoEntry(varLen(value, pos), payment); // coin, then credential
+        Transaction.Value v = MaryCompactValue.decodeValue(value, pos); // coin + assets
+        return new UtxoEntry(v.coin(), payment, v.multiAsset());
       }
       case 2, 3 -> {
         u8(value, pos); // staking credential tag
@@ -161,7 +161,7 @@ public final class SnapshotLoader {
         Credential payment = Addresses.fromAddr28Extra(value, pos[0]); // packed payment hash
         pos[0] += 32; // Addr28Extra
         u8(value, pos); // CompactForm Coin tag (0x00)
-        return new UtxoEntry(varLen(value, pos), payment); // coin
+        return new UtxoEntry(varLen(value, pos), payment, MultiAsset.EMPTY); // ada-only
       }
       default -> throw new IllegalStateException("unknown MemPack TxOut tag " + tag);
     }

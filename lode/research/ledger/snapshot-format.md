@@ -130,5 +130,31 @@ The MemPack TxOut now also yields the **payment credential** (key/script + the
   input and its required vkey witness matched (`Blake2b-224(vkey)` ==
   decoded key hash), so the Addr28Extra decode is verified against consensus.
 
-**Still deferred:** native script evaluation, multi-asset conservation, Plutus
-phase-2, withdrawal/cert witness requirements.
+## CONFIRMED (2026-06-07, cont.) — multi-asset value (MemPack CompactValue)
+
+The TxOut value for tags 0/1/4/5 is a MemPack `CompactForm (MaryValue)`
+(`MaryCompactValue`), verified against cardano-ledger
+`Cardano.Ledger.Mary.Value` at commit **`faa7a9dc347697b11d4da5b7818b1731e11aeeef`**
+(note: the earlier-recorded `…faa7a9dceae…` was a wrong hash; content was right):
+
+- **Value tag byte**: `0x00` ada-only (then VarLen coin); `0x01` multi-asset
+  (then VarLen coin, VarLen `numMA`, then a `Length`-prefixed `rep` blob). This is
+  a separate tag from the TxOut constructor tag, and tags 0/1/4/5 can be either.
+- **rep layout** (`n` = numMA; all offsets relative to rep start; words are
+  host-endian/LE; no byteswap, same as Addr28Extra): region A = `n×u64`
+  quantities at `8i`; B = `n×u16` policyId offsets at `8n+2i`; C = `n×u16`
+  asset-name offsets at `10n+2i`; D = unique 28-byte policyIds; E = unique
+  asset-name bytes. Asset-name **length is not stored** — it runs from its offset
+  to the next distinct-greater offset, else the rep end (so an empty name's
+  offset is the rep end → length 0).
+- **Quantities** are unsigned `u64`; **policyId** 28 bytes; **assetName** 0–32 bytes.
+- **CBOR side**: output values `[coin, {policy=>{name=>amount}}]` and the mint
+  field (tx_body key 9, signed amounts — burns are negative) decode to the same
+  `MultiAsset` bundle.
+- **Live verification**: forward validation enforces per-asset conservation
+  `Σ output − Σ input == mint`; 26 multi-asset txs across 184 Preview blocks all
+  conserve, so the rep decode is verified against consensus.
+
+**Still deferred:** Plutus phase-2 (script execution), minting-policy script
+satisfaction, withdrawal/cert witness requirements, the remaining UTxO checks
+(min-UTxO, maxTxSize, network id, validity-interval vs slot).

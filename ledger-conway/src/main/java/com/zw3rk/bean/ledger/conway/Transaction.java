@@ -26,9 +26,9 @@ import java.util.OptionalLong;
  * id (Blake2b-256 of the canonical body CBOR), inputs, outputs, fee, total
  * withdrawals, treasury donation, the certificate deposit summary, the
  * collateral (consumed only when the transaction fails phase-2), the explicit
- * required signers (key-hashes that must witness), and the validity interval
- * (against which timelock scripts are evaluated). Mint and datums are not yet
- * modelled.
+ * required signers (key-hashes that must witness), the validity interval
+ * (against which timelock scripts are evaluated), and the mint/burn bundle.
+ * Datums are not yet modelled.
  */
 public record Transaction(
     byte[] txId,
@@ -40,7 +40,8 @@ public record Transaction(
     Certificates certificates,
     Collateral collateral,
     List<byte[]> requiredSigners,
-    ValidityInterval validityInterval) {
+    ValidityInterval validityInterval,
+    MultiAsset mint) {
 
   /** Convenience for tests: a transaction with no withdrawals/donation/certs. */
   public Transaction(byte[] txId, List<Input> inputs, List<Output> outputs, long fee) {
@@ -72,7 +73,7 @@ public record Transaction(
     this(txId, inputs, outputs, fee, withdrawals, donation, certificates, collateral, List.of());
   }
 
-  /** Convenience: a transaction with no constrained validity interval. */
+  /** Convenience: a transaction with no constrained validity interval and no mint. */
   public Transaction(
       byte[] txId,
       List<Input> inputs,
@@ -93,7 +94,8 @@ public record Transaction(
         certificates,
         collateral,
         requiredSigners,
-        ValidityInterval.ALWAYS);
+        ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY);
   }
 
   /**
@@ -142,10 +144,14 @@ public record Transaction(
     }
   }
 
-  /** A value: lovelace plus a flag for whether native assets are attached. */
-  public record Value(long coin, boolean hasMultiAsset) {
+  /** A value: lovelace plus a (possibly empty) native-asset bundle. */
+  public record Value(long coin, MultiAsset multiAsset) {
     public static Value ada(long coin) {
-      return new Value(coin, false);
+      return new Value(coin, MultiAsset.EMPTY);
+    }
+
+    public boolean hasMultiAsset() {
+      return !multiAsset.isEmpty();
     }
   }
 }

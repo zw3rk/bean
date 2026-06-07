@@ -189,7 +189,7 @@ final class LedgerValidatorTest {
     Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(spent, new UtxoEntry(1_000_000, payCred));
+    utxo.put(spent, new UtxoEntry(1_000_000, payCred, MultiAsset.EMPTY));
     new LedgerValidator(utxo).applyTransaction(tx, witnessFor(txId));
     assertFalse(new LedgerValidator(utxo).contains(spent), "applied: input spent");
   }
@@ -203,7 +203,7 @@ final class LedgerValidatorTest {
     Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(spent, new UtxoEntry(1_000_000, otherKey));
+    utxo.put(spent, new UtxoEntry(1_000_000, otherKey, MultiAsset.EMPTY));
     // witnessFor(txId) is a valid signature, but not by the input's required key.
     assertThrows(
         ValidationException.class, () -> new LedgerValidator(utxo).applyTransaction(tx, witnessFor(txId)));
@@ -260,7 +260,7 @@ final class LedgerValidatorTest {
     Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(scriptHash)));
+    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(scriptHash), MultiAsset.EMPTY));
     WitnessSet ws =
         new WitnessSet(
             List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))),
@@ -281,7 +281,7 @@ final class LedgerValidatorTest {
     Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(scriptHash)));
+    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(scriptHash), MultiAsset.EMPTY));
     WitnessSet ws =
         new WitnessSet(
             List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))),
@@ -300,12 +300,71 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44))));
+    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY));
     LedgerValidator validator = new LedgerValidator(utxo);
     validator.applyBlockTransaction(
         new ConwayBlockBody.BlockTransaction(
             tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
     assertFalse(validator.contains(spent), "deferred script input still applied");
+  }
+
+  @Test
+  void conservesMultiAssetTransfer() {
+    AssetId asset = new AssetId(filled(28, 0x0A), new byte[] {0x42});
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction.Output out =
+        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, 100L))));
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(spent, new UtxoEntry(1_000_000, null, new MultiAsset(Map.of(asset, 100L))));
+    // ADA: 1_000_000 == 900_000 + 100_000; asset: out 100 - in 100 == 0 mint.
+    new LedgerValidator(utxo).applyTransaction(tx, new WitnessSet(List.of()));
+  }
+
+  @Test
+  void mintsMultiAsset() {
+    AssetId asset = new AssetId(filled(28, 0x0A), new byte[] {0x42});
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction.Output out =
+        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, 50L))));
+    // mint 50 of the asset: out 50 - in 0 == mint 50.
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(out),
+            100_000,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            new MultiAsset(Map.of(asset, 50L)));
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(spent, UtxoEntry.ofCoin(1_000_000)); // no input assets
+    new LedgerValidator(utxo).applyTransaction(tx, new WitnessSet(List.of()));
+  }
+
+  @Test
+  void rejectsUnbalancedMultiAsset() {
+    AssetId asset = new AssetId(filled(28, 0x0A), new byte[] {0x42});
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    // output has 100 of the asset, but the input has none and there is no mint.
+    Transaction.Output out =
+        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, 100L))));
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(spent, UtxoEntry.ofCoin(1_000_000)); // ADA conserves, asset does not
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxo).applyTransaction(tx, new WitnessSet(List.of())));
   }
 
   @Test

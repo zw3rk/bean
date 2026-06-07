@@ -34,19 +34,20 @@ import java.util.Set;
  *       explicit required_signers) has a matching witness; and every native
  *       script locking a spent input is satisfied (Plutus/reference scripts are
  *       deferred);
- *   <li><b>value conservation</b> (ADA) — {@code Σ input coin + withdrawals +
+ *   <li><b>value conservation</b> — ADA ({@code Σ input coin + withdrawals +
  *       cert refunds == Σ output coin + fee + cert deposits + donation},
- *       including stake-key and explicit Conway certificate deposits;
+ *       including stake-key and explicit Conway certificate deposits) and native
+ *       assets ({@code Σ output − Σ input == mint} per asset);
  *   <li><b>min-fee</b> — {@code fee >= txSize*minFeeA + minFeeB} (when PParams given).
  * </ul>
  *
  * On success the inputs are spent and the outputs added, so a later transaction
  * in the same block can spend an earlier one's output. A transaction marked
  * invalid (phase-2-failed) instead consumes its collateral and produces its
- * collateral return, keeping the UTxO consistent. Multi-asset conservation is
- * not yet enforced; a tx carrying a pool registration is excluded from the
- * conservation check, because its deposit depends on registered-pool state we
- * do not track.
+ * collateral return, keeping the UTxO consistent. A tx carrying a pool
+ * registration is excluded from the <em>ADA</em> conservation check, because its
+ * deposit depends on registered-pool state we do not track (asset conservation
+ * still applies).
  */
 public final class LedgerValidator {
 
@@ -219,6 +220,7 @@ public final class LedgerValidator {
    * set we do not track — so a tx carrying a pool registration is excluded.
    */
   private void requireValueConservation(Transaction tx) {
+    requireAssetConservation(tx); // native assets are independent of ADA deposits
     Certificates certs = tx.certificates();
     if (certs.poolRegistration()) {
       return; // pool deposit is conditional on untracked registration state
@@ -244,6 +246,33 @@ public final class LedgerValidator {
     }
   }
 
+  /**
+   * Native-asset conservation: for every asset, {@code Σ output quantity − Σ
+   * input quantity == mint quantity} (mint may be negative — a burn). Computed as
+   * a single net map that must be all-zero. Independent of ADA deposits.
+   */
+  private void requireAssetConservation(Transaction tx) {
+    Map<AssetId, Long> net = new HashMap<>();
+    for (Transaction.Output output : tx.outputs()) {
+      output.value().multiAsset().addInto(net, +1); // produced
+    }
+    for (Transaction.Input input : tx.inputs()) {
+      utxo.get(input).assets().addInto(net, -1); // consumed (present: requireInputs ran first)
+    }
+    tx.mint().addInto(net, -1); // produced - consumed must equal mint
+    for (Map.Entry<AssetId, Long> entry : net.entrySet()) {
+      if (entry.getValue() != 0) {
+        throw new ValidationException(
+            "multi-asset not conserved for "
+                + entry.getKey()
+                + " (net "
+                + entry.getValue()
+                + ") in tx "
+                + id(tx));
+      }
+    }
+  }
+
   private void spendAndProduce(Transaction tx) {
     for (Transaction.Input input : tx.inputs()) {
       utxo.remove(input);
@@ -253,9 +282,12 @@ public final class LedgerValidator {
     }
   }
 
-  /** Build a UTxO entry from a produced output (coin + resolved payment credential). */
+  /** Build a UTxO entry from a produced output (coin, payment credential, assets). */
   private static UtxoEntry entryOf(Transaction.Output output) {
-    return new UtxoEntry(output.value().coin(), Addresses.paymentCredentialOf(output.address()));
+    return new UtxoEntry(
+        output.value().coin(),
+        Addresses.paymentCredentialOf(output.address()),
+        output.value().multiAsset());
   }
 
   private static String id(Transaction tx) {

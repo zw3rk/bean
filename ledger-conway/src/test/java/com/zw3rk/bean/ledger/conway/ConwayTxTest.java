@@ -102,7 +102,11 @@ final class ConwayTxTest {
             .writeBytes(address)
             .writeArrayHeader(2) // value = [coin, multiasset]
             .writeUInt(2_500_000)
-            .writeMapHeader(0) // (empty multiasset placeholder)
+            .writeMapHeader(1) // multiasset { policy => { asset_name => amount } }
+            .writeBytes(filled(28, 0x07)) // policy id
+            .writeMapHeader(1)
+            .writeBytes(new byte[] {0x41}) // asset name "A"
+            .writeUInt(42) // quantity
             .writeBytes(filled(32, 0x09)) // datum_hash
             .writeUInt(2)
             .writeUInt(200_000)
@@ -113,6 +117,14 @@ final class ConwayTxTest {
     assertEquals(1, tx.outputs().size());
     assertEquals(2_500_000, tx.outputs().get(0).value().coin());
     assertTrue(tx.outputs().get(0).value().hasMultiAsset());
+    assertEquals(
+        42L,
+        tx.outputs()
+            .get(0)
+            .value()
+            .multiAsset()
+            .quantities()
+            .get(new AssetId(filled(28, 0x07), new byte[] {0x41})));
     assertEquals(200_000, tx.fee());
   }
 
@@ -173,6 +185,33 @@ final class ConwayTxTest {
     assertEquals(2_000_000, tx.certificates().explicitDeposits());
     assertEquals(1, tx.certificates().keyRegistrations());
     assertEquals(0, tx.certificates().keyDeregistrations());
+  }
+
+  @Test
+  void decodesMint() {
+    byte[] policy = filled(28, 0x0E);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x01))
+            .writeUInt(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(170_000)
+            .writeUInt(9) // mint { policy => { asset_name => amount } }
+            .writeMapHeader(1)
+            .writeBytes(policy)
+            .writeMapHeader(1)
+            .writeBytes(new byte[] {0x42}) // asset name "B"
+            .writeUInt(1000)
+            .toByteArray();
+
+    Transaction tx = ConwayTx.decodeBody(body);
+    assertEquals(1000L, tx.mint().quantities().get(new AssetId(policy, new byte[] {0x42})));
   }
 
   @Test

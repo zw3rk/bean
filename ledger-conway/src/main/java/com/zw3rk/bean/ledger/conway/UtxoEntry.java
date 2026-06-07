@@ -29,10 +29,10 @@ package com.zw3rk.bean.ledger.conway;
  * store (the {@code storage} module's LedgerDB), so the resident set does not
  * scale with the UTxO size.
  */
-public record UtxoEntry(long coin, Credential paymentCredential) {
+public record UtxoEntry(long coin, Credential paymentCredential, MultiAsset assets) {
 
-  /** An entry with a coin but no resolved credential (e.g. a synthetic test input). */
+  /** An entry with a coin but no resolved credential or assets (e.g. a synthetic test input). */
   public static UtxoEntry ofCoin(long coin) {
-    return new UtxoEntry(coin, null);
+    return new UtxoEntry(coin, null, MultiAsset.EMPTY);
   }
 }

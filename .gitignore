@@ -27,3 +27,6 @@ result-*
 /db/
 /snapshots/
 *.socket
+
+# Claude Code runtime
+.claude/scheduled_tasks.lock
