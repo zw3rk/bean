@@ -129,4 +129,33 @@ final class SnapshotLoaderIT {
         .filter(StakeAccount::isDelegated)
         .forEach(a -> assertEquals(28, a.poolDelegation().length, "pool id must be 28 bytes"));
   }
+
+  @Test
+  @Timeout(60)
+  void loadsRewardUpdateFromSnapshot() throws IOException {
+    Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
+    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+
+    RewardUpdate ru = SnapshotLoader.loadRewardUpdate(Files.readAllBytes(stateFile));
+    System.out.println(
+        "[SnapshotLoaderIT] rewardUpdate complete="
+            + ru.complete()
+            + " deltaTreasury="
+            + ru.deltaTreasury()
+            + " deltaReserves="
+            + ru.deltaReserves()
+            + " deltaFees="
+            + ru.deltaFees()
+            + " creds="
+            + ru.rewardsByCredential().size()
+            + " totalRewards="
+            + ru.totalRewards());
+
+    // Probe: if the update is complete it is our reward oracle (per-credential
+    // reward totals). If pulsing/absent, we'd need the cardano-node oracle instead.
+    if (ru.complete()) {
+      assertTrue(ru.rewardsByCredential().size() > 0, "a complete update should credit some accounts");
+      assertTrue(ru.totalRewards() > 0, "a complete update should distribute some rewards");
+    }
+  }
 }

@@ -200,6 +200,63 @@ public final class SnapshotLoader {
     return readAccounts(r); // DState[0]: dsAccounts
   }
 
+  /**
+   * Load the epoch reward update ({@code nesRu}, NewEpochState index 4). When the
+   * pulser is complete it yields the per-credential reward totals (the oracle for
+   * a recomputed reward calculation); otherwise {@link RewardUpdate#EMPTY}.
+   * {@code nesRu = StrictMaybe (Sum: [1, [deltaT, deltaR, rs, deltaF, nonMyopic]])}
+   * where {@code rs = {credential => set<[kind, pool, amount]>}}.
+   */
+  public static RewardUpdate loadRewardUpdate(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    r.skipValue(); // 0 nesEL
+    r.skipValue(); // 1 nesBprev
+    r.skipValue(); // 2 nesBcur
+    r.skipValue(); // 3 nesEs (the whole EpochState)
+
+    long strictMaybe = r.readArrayHeader(); // StrictMaybe: 0 = SNothing, 1 = SJust
+    if (strictMaybe == 0) {
+      return RewardUpdate.EMPTY;
+    }
+    r.readArrayHeader(); // PulsingRewUpdate Sum array
+    long tag = r.readUInt(); // 0 = pulsing, 1 = complete
+    if (tag != 1) {
+      return RewardUpdate.EMPTY; // still pulsing — no computed rewards stored
+    }
+    r.readArrayHeader(); // RewardUpdate = [deltaT, deltaR, rs, deltaF, nonMyopic]
+    long deltaTreasury = r.readInt();
+    long deltaReserves = r.readInt();
+    Map<Credential, Long> rewards = readRewardsMap(r);
+    long deltaFees = r.readInt();
+    return new RewardUpdate(true, deltaTreasury, deltaReserves, deltaFees, rewards);
+  }
+
+  /** Decode {@code {credential => set<[kind, pool, amount]>}}, summing amounts per credential. */
+  private static Map<Credential, Long> readRewardsMap(CborReader r) {
+    Map<Credential, Long> rewards = new HashMap<>();
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      Credential cred = readCredential(r);
+      if (r.peekMajorType() == 6) {
+        r.readTag(); // set tag 258
+      }
+      long count = r.readArrayHeader();
+      long total = 0;
+      boolean indef = count < 0;
+      for (long j = 0; indef ? !r.tryReadBreak() : j < count; j++) {
+        r.readArrayHeader(); // Reward = [kind, pool, amount]
+        r.readUInt(); // kind (0 member / 1 leader)
+        r.skipValue(); // pool id
+        total += r.readUInt(); // amount
+      }
+      rewards.put(cred, total);
+    }
+    return rewards;
+  }
+
   /** Decode the {@code {credential => [rewards, deposit, pool?, drep?]}} accounts map. */
   private static Map<Credential, StakeAccount> readAccounts(CborReader r) {
     Map<Credential, StakeAccount> accounts = new HashMap<>();
