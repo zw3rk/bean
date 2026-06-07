@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.cbor;
 
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
@@ -41,6 +44,94 @@ public final class CborWriter {
   /** Write an unsigned integer (major type 0) in canonical shortest form. */
   public CborWriter writeUInt(long value) {
     writeTypeAndArgument(0, value);
+    return this;
+  }
+
+  /** Write a signed integer: non-negative as major 0, negative as major 1. */
+  public CborWriter writeInt(long value) {
+    if (value >= 0) {
+      writeTypeAndArgument(0, value);
+    } else {
+      writeTypeAndArgument(1, -1L - value);
+    }
+    return this;
+  }
+
+  /** Write a byte string (major type 2). */
+  public CborWriter writeBytes(byte[] bytes) {
+    writeTypeAndArgument(2, bytes.length);
+    writeRaw(bytes);
+    return this;
+  }
+
+  /** Write a byte string (major type 2) from a memory segment. */
+  public CborWriter writeBytes(MemorySegment segment) {
+    return writeBytes(segment.toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  /** Write a UTF-8 text string (major type 3). */
+  public CborWriter writeText(String text) {
+    byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+    writeTypeAndArgument(3, utf8.length);
+    writeRaw(utf8);
+    return this;
+  }
+
+  /** Write a definite-length array header (major type 4). */
+  public CborWriter writeArrayHeader(long length) {
+    writeTypeAndArgument(4, length);
+    return this;
+  }
+
+  /** Begin an indefinite-length array; terminate with {@link #writeBreak()}. */
+  public CborWriter beginIndefiniteArray() {
+    put((byte) 0x9F);
+    return this;
+  }
+
+  /** Write a definite-length map header (major type 5). */
+  public CborWriter writeMapHeader(long pairs) {
+    writeTypeAndArgument(5, pairs);
+    return this;
+  }
+
+  /** Begin an indefinite-length map; terminate with {@link #writeBreak()}. */
+  public CborWriter beginIndefiniteMap() {
+    put((byte) 0xBF);
+    return this;
+  }
+
+  /** Write the break marker (0xFF) terminating an indefinite-length item. */
+  public CborWriter writeBreak() {
+    put((byte) 0xFF);
+    return this;
+  }
+
+  /** Write a tag (major type 6). */
+  public CborWriter writeTag(long tag) {
+    writeTypeAndArgument(6, tag);
+    return this;
+  }
+
+  /** Write a boolean simple value. */
+  public CborWriter writeBool(boolean value) {
+    put((byte) (value ? 0xF5 : 0xF4));
+    return this;
+  }
+
+  /** Write the null simple value. */
+  public CborWriter writeNull() {
+    put((byte) 0xF6);
+    return this;
+  }
+
+  /**
+   * Embed pre-encoded CBOR as a tag-24 byte string (CBOR-in-CBOR). The bytes are
+   * stored verbatim so a consumer can hash them exactly.
+   */
+  public CborWriter writeCborInCbor(byte[] innerCbor) {
+    writeTag(24);
+    writeBytes(innerCbor);
     return this;
   }
 
@@ -79,7 +170,13 @@ public final class CborWriter {
     return len;
   }
 
-  // ── internal growable-buffer primitives (big-endian) ──────────────────────
+  // ----- internal growable-buffer primitives (big-endian) -----
+
+  private void writeRaw(byte[] bytes) {
+    ensure(bytes.length);
+    System.arraycopy(bytes, 0, buf, len, bytes.length);
+    len += bytes.length;
+  }
 
   private void ensure(int n) {
     if (len + n > buf.length) {

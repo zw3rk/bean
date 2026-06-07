@@ -21,8 +21,10 @@ package com.zw3rk.bean.cbor;
  * in the canonical form Cardano requires. Unchecked: decoding sits on hot paths
  * and a malformed item is a programming/protocol error, not a recoverable
  * condition the caller is expected to branch on.
+ *
+ * <p>Subclassed by {@link CborUnderflowException} for the incomplete-input case.
  */
-public final class CborException extends RuntimeException {
+public sealed class CborException extends RuntimeException permits CborUnderflowException {
 
   public CborException(String message) {
     super(message);

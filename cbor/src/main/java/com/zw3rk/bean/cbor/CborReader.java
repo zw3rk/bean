@@ -18,15 +18,18 @@ package com.zw3rk.bean.cbor;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.charset.StandardCharsets;
 
 /**
  * A streaming, zero-copy CBOR decoder over a {@link MemorySegment}. The segment
  * may be heap- or off-heap-backed (network/mmap), so the same reader serves wire
  * decoding and on-disk reads. Byte strings are returned as slices (no copy).
  *
- * <p>Decoding is <em>strict</em>: integer arguments must use the canonical
- * shortest form (RFC 8949 §4.2.1); a longer-than-necessary encoding is rejected.
- * This matters because Cardano hashes are over canonical bytes.
+ * <p>Decoding is <em>strict</em>: integer/length arguments must use the
+ * canonical shortest form (RFC 8949 §4.2.1); a longer-than-necessary encoding is
+ * rejected. This matters because Cardano hashes are computed over canonical
+ * bytes. Indefinite-length arrays and maps are accepted (Cardano uses them for
+ * {@code seq} of 24+ elements); indefinite-length strings are not.
  */
 public final class CborReader {
 
@@ -49,14 +52,153 @@ public final class CborReader {
     return pos;
   }
 
+  /** Whether any bytes remain to be read. */
+  public boolean hasRemaining() {
+    return pos < limit;
+  }
+
+  /** Major type (0..7) of the next item, without consuming it. */
+  public int peekMajorType() {
+    if (pos >= limit) {
+      throw new CborUnderflowException("unexpected end of CBOR input");
+    }
+    return (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) >>> 5;
+  }
+
   /** Read an unsigned integer (major type 0). */
   public long readUInt() {
-    int initial = readByte() & 0xFF;
+    int initial = readRawByte() & 0xFF;
     int major = initial >>> 5;
     if (major != 0) {
       throw new CborException("expected unsigned integer (major type 0) but found major type " + major);
     }
     return readArgument(initial & 0x1F);
+  }
+
+  /**
+   * Read a signed integer: major type 0 yields {@code n}, major type 1 yields
+   * {@code -1 - n}. The value must fit in a {@code long} (bignums, tags 2/3, are
+   * not handled here).
+   */
+  public long readInt() {
+    int initial = readRawByte() & 0xFF;
+    int major = initial >>> 5;
+    long arg = readArgument(initial & 0x1F);
+    return switch (major) {
+      case 0 -> arg;
+      case 1 -> -1L - arg;
+      default -> throw new CborException("expected integer (major 0/1) but found major type " + major);
+    };
+  }
+
+  /** Read a definite-length byte string as a zero-copy slice of the source. */
+  public MemorySegment readByteString() {
+    long len = readLength(2);
+    long start = pos;
+    advance(len);
+    return src.asSlice(start, len);
+  }
+
+  /** Read a definite-length UTF-8 text string. */
+  public String readTextString() {
+    long len = readLength(3);
+    long start = pos;
+    advance(len);
+    byte[] bytes = src.asSlice(start, len).toArray(ValueLayout.JAVA_BYTE);
+    return new String(bytes, StandardCharsets.UTF_8);
+  }
+
+  /** Read an array header: element count, or {@code -1} for indefinite length. */
+  public long readArrayHeader() {
+    return readContainerHeader(4);
+  }
+
+  /** Read a map header: pair count, or {@code -1} for indefinite length. */
+  public long readMapHeader() {
+    return readContainerHeader(5);
+  }
+
+  /** Read a tag (major type 6) and return its value. */
+  public long readTag() {
+    int initial = readRawByte() & 0xFF;
+    int major = initial >>> 5;
+    if (major != 6) {
+      throw new CborException("expected tag (major type 6) but found major type " + major);
+    }
+    return readArgument(initial & 0x1F);
+  }
+
+  /** Read a boolean (CBOR simple values false=0xF4 / true=0xF5). */
+  public boolean readBool() {
+    int b = readRawByte() & 0xFF;
+    return switch (b) {
+      case 0xF4 -> false;
+      case 0xF5 -> true;
+      default -> throw new CborException("expected boolean but found 0x" + Integer.toHexString(b));
+    };
+  }
+
+  /** Read the null simple value (0xF6). */
+  public void readNull() {
+    int b = readRawByte() & 0xFF;
+    if (b != 0xF6) {
+      throw new CborException("expected null (0xF6) but found 0x" + Integer.toHexString(b));
+    }
+  }
+
+  /**
+   * If the next byte is the break marker (0xFF), consume it and return true;
+   * otherwise leave the position unchanged and return false. Used to terminate
+   * indefinite-length arrays/maps.
+   */
+  public boolean tryReadBreak() {
+    if (pos < limit && (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) == 0xFF) {
+      pos++;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Read a CBOR-in-CBOR item — tag 24 wrapping a byte string — and return the
+   * inner encoded bytes as a zero-copy slice. The original bytes are preserved
+   * (never re-encoded), which is essential: Cardano block/header hashes are
+   * computed over exactly these bytes.
+   */
+  public MemorySegment readCborInCbor() {
+    long tag = readTag();
+    if (tag != 24) {
+      throw new CborException("expected CBOR-in-CBOR tag 24 but found tag " + tag);
+    }
+    return readByteString();
+  }
+
+  // ----- internals -----
+
+  private long readContainerHeader(int expectedMajor) {
+    int initial = readRawByte() & 0xFF;
+    int major = initial >>> 5;
+    if (major != expectedMajor) {
+      throw new CborException("expected major type " + expectedMajor + " but found major type " + major);
+    }
+    int ai = initial & 0x1F;
+    if (ai == 31) {
+      return -1L; // indefinite length
+    }
+    return readArgument(ai);
+  }
+
+  private long readLength(int expectedMajor) {
+    int initial = readRawByte() & 0xFF;
+    int major = initial >>> 5;
+    if (major != expectedMajor) {
+      throw new CborException("expected major type " + expectedMajor + " but found major type " + major);
+    }
+    int ai = initial & 0x1F;
+    if (ai == 31) {
+      throw new CborException("indefinite-length strings are not supported");
+    }
+    return readArgument(ai);
   }
 
   /**
@@ -70,7 +212,7 @@ public final class CborReader {
     }
     switch (additionalInfo) {
       case 24 -> {
-        long v = readByte() & 0xFFL;
+        long v = readRawByte() & 0xFFL;
         if (v < 24) {
           throw new CborException("non-canonical integer: " + v + " fits in the initial byte");
         }
@@ -102,21 +244,28 @@ public final class CborReader {
     }
   }
 
-  private byte readByte() {
+  private byte readRawByte() {
     if (pos >= limit) {
-      throw new CborException("unexpected end of CBOR input");
+      throw new CborUnderflowException("unexpected end of CBOR input");
     }
     return src.get(ValueLayout.JAVA_BYTE, pos++);
   }
 
   private long readBytesBigEndian(int n) {
     if (pos + n > limit) {
-      throw new CborException("unexpected end of CBOR input: need " + n + " more byte(s)");
+      throw new CborUnderflowException("unexpected end of CBOR input: need " + n + " more byte(s)");
     }
     long v = 0;
     for (int i = 0; i < n; i++) {
       v = (v << 8) | (src.get(ValueLayout.JAVA_BYTE, pos++) & 0xFFL);
     }
     return v;
+  }
+
+  private void advance(long n) {
+    if (n < 0 || pos + n > limit) {
+      throw new CborUnderflowException("unexpected end of CBOR input: declared length exceeds remaining bytes");
+    }
+    pos += n;
   }
 }

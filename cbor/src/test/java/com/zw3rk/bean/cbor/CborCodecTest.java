@@ -1,0 +1,175 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.cbor;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Byte/text strings, arrays (definite + indefinite), maps, tags (incl.
+ * CBOR-in-CBOR), simple values, and signed integers — the full primitive set
+ * the Ouroboros mini-protocol codecs need. Vectors are RFC 8949 Appendix A.
+ */
+final class CborCodecTest {
+
+  private static byte[] hex(String s) {
+    s = s.replace(" ", "");
+    byte[] out = new byte[s.length() / 2];
+    for (int i = 0; i < out.length; i++) {
+      out[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16);
+    }
+    return out;
+  }
+
+  private static CborReader reader(byte[] bytes) {
+    return new CborReader(MemorySegment.ofArray(bytes));
+  }
+
+  private static byte[] bytesOf(MemorySegment seg) {
+    return seg.toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  // ── byte / text strings ───────────────────────────────────────────────────
+
+  @Test
+  void byteStringsRoundTrip() {
+    assertArrayEquals(hex("40"), new CborWriter().writeBytes(new byte[0]).toByteArray());
+    assertArrayEquals(hex("4401020304"), new CborWriter().writeBytes(hex("01020304")).toByteArray());
+    assertArrayEquals(hex("01020304"), bytesOf(reader(hex("4401020304")).readByteString()));
+  }
+
+  @Test
+  void textStringsRoundTrip() {
+    assertArrayEquals(hex("60"), new CborWriter().writeText("").toByteArray());
+    assertArrayEquals(hex("6449455446"), new CborWriter().writeText("IETF").toByteArray());
+    assertEquals("IETF", reader(hex("6449455446")).readTextString());
+  }
+
+  // ── arrays & maps ─────────────────────────────────────────────────────────
+
+  @Test
+  void definiteArray() {
+    byte[] enc =
+        new CborWriter().writeArrayHeader(3).writeUInt(1).writeUInt(2).writeUInt(3).toByteArray();
+    assertArrayEquals(hex("83010203"), enc);
+    CborReader r = reader(enc);
+    assertEquals(3, r.readArrayHeader());
+    assertEquals(1, r.readUInt());
+    assertEquals(2, r.readUInt());
+    assertEquals(3, r.readUInt());
+  }
+
+  @Test
+  void indefiniteArray() {
+    byte[] enc =
+        new CborWriter()
+            .beginIndefiniteArray()
+            .writeUInt(1)
+            .writeUInt(2)
+            .writeUInt(3)
+            .writeBreak()
+            .toByteArray();
+    assertArrayEquals(hex("9f010203ff"), enc);
+    CborReader r = reader(enc);
+    assertEquals(-1, r.readArrayHeader());
+    int count = 0;
+    while (!r.tryReadBreak()) {
+      r.readUInt();
+      count++;
+    }
+    assertEquals(3, count);
+  }
+
+  @Test
+  void mapHeader() {
+    assertArrayEquals(hex("a10102"), new CborWriter().writeMapHeader(1).writeUInt(1).writeUInt(2).toByteArray());
+    assertEquals(1, reader(hex("a10102")).readMapHeader());
+  }
+
+  // ── simple values ─────────────────────────────────────────────────────────
+
+  @Test
+  void simpleValues() {
+    assertArrayEquals(hex("f4"), new CborWriter().writeBool(false).toByteArray());
+    assertArrayEquals(hex("f5"), new CborWriter().writeBool(true).toByteArray());
+    assertArrayEquals(hex("f6"), new CborWriter().writeNull().toByteArray());
+    assertTrue(reader(hex("f5")).readBool());
+    assertFalse(reader(hex("f4")).readBool());
+    reader(hex("f6")).readNull(); // must not throw
+  }
+
+  // ── signed integers (major type 1) ────────────────────────────────────────
+
+  @Test
+  void signedIntegers() {
+    assertArrayEquals(hex("20"), new CborWriter().writeInt(-1).toByteArray());
+    assertArrayEquals(hex("29"), new CborWriter().writeInt(-10).toByteArray());
+    assertArrayEquals(hex("3903e7"), new CborWriter().writeInt(-1000).toByteArray());
+    assertEquals(-1, reader(hex("20")).readInt());
+    assertEquals(-1000, reader(hex("3903e7")).readInt());
+    assertEquals(1000, reader(hex("1903e8")).readInt()); // positive through readInt
+  }
+
+  // ── CBOR-in-CBOR (tag 24), byte-preserving ────────────────────────────────
+
+  @Test
+  void cborInCborPreservesInnerBytes() {
+    byte[] inner = new CborWriter().writeUInt(1).toByteArray(); // 0x01
+    byte[] enc = new CborWriter().writeCborInCbor(inner).toByteArray();
+    assertArrayEquals(hex("d8184101"), enc);
+    CborReader r = reader(enc);
+    MemorySegment innerSeg = r.readCborInCbor();
+    assertArrayEquals(inner, bytesOf(innerSeg));
+    assertEquals(1, new CborReader(innerSeg).readUInt());
+  }
+
+  @Test
+  void peekMajorType() {
+    assertEquals(0, reader(hex("01")).peekMajorType());
+    assertEquals(2, reader(hex("40")).peekMajorType());
+    assertEquals(4, reader(hex("80")).peekMajorType());
+  }
+
+  // ── negatives ─────────────────────────────────────────────────────────────
+
+  @Test
+  void rejectsWrongTypes() {
+    assertThrows(CborException.class, () -> reader(hex("01")).readByteString());
+    assertThrows(CborException.class, () -> reader(hex("01")).readBool());
+    assertThrows(CborException.class, () -> reader(hex("40")).readUInt());
+    assertThrows(CborException.class, () -> reader(hex("01")).readTag());
+  }
+
+  @Test
+  void rejectsTruncatedString() {
+    // Declares 4 bytes but only 1 follows.
+    assertThrows(CborException.class, () -> reader(hex("4401")).readByteString());
+  }
+
+  @Test
+  void rejectsIndefiniteString() {
+    // 0x5f = indefinite-length byte string (unsupported).
+    assertThrows(CborException.class, () -> reader(hex("5f")).readByteString());
+  }
+}
