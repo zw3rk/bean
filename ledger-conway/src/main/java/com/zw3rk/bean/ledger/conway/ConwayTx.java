@@ -1,0 +1,200 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.crypto.Blake2b;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Decoders for Conway transactions and witness sets, from the raw block body
+ * segments. Verified against conway.cddl:
+ *
+ * <pre>
+ *   transaction_body = { 0: set&lt;input&gt;, 1: [output], 2: coin(fee), ? ... }
+ *   transaction_input = [ tx_id, index ]
+ *   transaction_output = [addr, value, ?datum] / { 0:addr, 1:value, ? ... }
+ *   value = coin / [coin, multiasset]
+ *   transaction_witness_set = { ? 0: [ [vkey, signature] ], ? ... }
+ * </pre>
+ *
+ * The transaction id is Blake2b-256 of the canonical transaction_body bytes.
+ * Certificates, withdrawals, mint, datums and non-vkey witnesses are skipped
+ * for M2 phase-1 (multi-asset values are flagged but not enumerated).
+ */
+public final class ConwayTx {
+
+  private ConwayTx() {}
+
+  /** Decode the {@code transaction_bodies} block segment into transactions. */
+  public static List<Transaction> decodeBodies(byte[] segment) {
+    CborReader r = new CborReader(MemorySegment.ofArray(segment));
+    List<Transaction> txs = new ArrayList<>();
+    forEachItem(r, () -> txs.add(decodeBody(bytes(r.readRawItem()))));
+    return txs;
+  }
+
+  /** Decode one transaction_body (its raw bytes also give the transaction id). */
+  public static Transaction decodeBody(byte[] body) {
+    CborReader r = new CborReader(MemorySegment.ofArray(body));
+    List<Transaction.Input> inputs = new ArrayList<>();
+    List<Transaction.Output> outputs = new ArrayList<>();
+    long[] fee = {0};
+    forEachMapEntry(
+        r,
+        key -> {
+          switch (key) {
+            case 0 -> inputs.addAll(decodeInputs(r));
+            case 1 -> outputs.addAll(decodeOutputs(r));
+            case 2 -> fee[0] = r.readUInt();
+            default -> r.skipValue();
+          }
+        });
+    return new Transaction(Blake2b.hash256(body), inputs, outputs, fee[0]);
+  }
+
+  /** Decode the {@code transaction_witness_sets} block segment. */
+  public static List<WitnessSet> decodeWitnessSets(byte[] segment) {
+    CborReader r = new CborReader(MemorySegment.ofArray(segment));
+    List<WitnessSet> sets = new ArrayList<>();
+    forEachItem(r, () -> sets.add(decodeWitnessSet(r)));
+    return sets;
+  }
+
+  // ----- internals -----
+
+  private static List<Transaction.Input> decodeInputs(CborReader r) {
+    List<Transaction.Input> inputs = new ArrayList<>();
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // optional set tag (258)
+    }
+    forEachItem(
+        r,
+        () -> {
+          r.readArrayHeader(); // [tx_id, index]
+          byte[] txId = bytes(r.readByteString());
+          long index = r.readUInt();
+          inputs.add(new Transaction.Input(txId, index));
+        });
+    return inputs;
+  }
+
+  private static List<Transaction.Output> decodeOutputs(CborReader r) {
+    List<Transaction.Output> outputs = new ArrayList<>();
+    forEachItem(r, () -> outputs.add(decodeOutput(r)));
+    return outputs;
+  }
+
+  private static Transaction.Output decodeOutput(CborReader r) {
+    if (r.peekMajorType() == 5) { // post-alonzo map form
+      byte[][] address = {new byte[0]};
+      Transaction.Value[] value = {Transaction.Value.ada(0)};
+      forEachMapEntry(
+          r,
+          key -> {
+            switch (key) {
+              case 0 -> address[0] = bytes(r.readByteString());
+              case 1 -> value[0] = decodeValue(r);
+              default -> r.skipValue();
+            }
+          });
+      return new Transaction.Output(address[0], value[0]);
+    }
+    // legacy array form: [address, value, ?datum_hash]
+    long len = r.readArrayHeader();
+    byte[] address = bytes(r.readByteString());
+    Transaction.Value value = decodeValue(r);
+    for (long i = 2; i < len; i++) {
+      r.skipValue(); // optional datum_hash
+    }
+    return new Transaction.Output(address, value);
+  }
+
+  private static Transaction.Value decodeValue(CborReader r) {
+    if (r.peekMajorType() == 0) {
+      return Transaction.Value.ada(r.readUInt()); // ada-only
+    }
+    r.readArrayHeader(); // [coin, multiasset]
+    long coin = r.readUInt();
+    r.skipValue(); // multiasset map (not enumerated yet)
+    return new Transaction.Value(coin, true);
+  }
+
+  private static WitnessSet decodeWitnessSet(CborReader r) {
+    List<WitnessSet.VkeyWitness> vkeyWitnesses = new ArrayList<>();
+    forEachMapEntry(
+        r,
+        key -> {
+          if (key == 0) { // [* vkeywitness]
+            forEachItem(
+                r,
+                () -> {
+                  r.readArrayHeader(); // [vkey, signature]
+                  byte[] vkey = bytes(r.readByteString());
+                  byte[] signature = bytes(r.readByteString());
+                  vkeyWitnesses.add(new WitnessSet.VkeyWitness(vkey, signature));
+                });
+          } else {
+            r.skipValue();
+          }
+        });
+    return new WitnessSet(vkeyWitnesses);
+  }
+
+  private static byte[] bytes(MemorySegment segment) {
+    return segment.toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  @FunctionalInterface
+  private interface ItemReader {
+    void read();
+  }
+
+  @FunctionalInterface
+  private interface EntryReader {
+    void read(int key);
+  }
+
+  private static void forEachItem(CborReader r, ItemReader item) {
+    long n = r.readArrayHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        item.read();
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        item.read();
+      }
+    }
+  }
+
+  private static void forEachMapEntry(CborReader r, EntryReader entry) {
+    long n = r.readMapHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        entry.read((int) r.readUInt());
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        entry.read((int) r.readUInt());
+      }
+    }
+  }
+}

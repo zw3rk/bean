@@ -1,0 +1,140 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import java.util.Arrays;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/** Decoding Conway transaction bodies and witness sets from synthetic CBOR. */
+final class ConwayTxTest {
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  /** A tx_body map {0: set[input], 1: [output], 2: fee} with a post-alonzo output. */
+  private static byte[] txBody(byte[] inputTxId, long index, byte[] address, long coin, long fee) {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0) // inputs
+        .writeTag(258) // set
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(index)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(1)
+        .writeMapHeader(2) // post-alonzo output {0: addr, 1: value}
+        .writeUInt(0)
+        .writeBytes(address)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .writeUInt(2) // fee
+        .writeUInt(fee)
+        .toByteArray();
+  }
+
+  @Test
+  void decodesBodyFieldsAndTxId() {
+    byte[] inputTxId = filled(32, 0xAB);
+    byte[] address = filled(29, 0x00);
+    byte[] body = txBody(inputTxId, 7, address, 1_000_000, 170_000);
+    byte[] segment = new CborWriter().writeArrayHeader(1).writeEncoded(body).toByteArray();
+
+    List<Transaction> txs = ConwayTx.decodeBodies(segment);
+    assertEquals(1, txs.size());
+    Transaction tx = txs.get(0);
+
+    // tx id = Blake2b-256 of the exact body bytes.
+    assertArrayEquals(Blake2b.hash256(body), tx.txId());
+
+    assertEquals(1, tx.inputs().size());
+    assertArrayEquals(inputTxId, tx.inputs().get(0).txId());
+    assertEquals(7, tx.inputs().get(0).index());
+
+    assertEquals(1, tx.outputs().size());
+    assertArrayEquals(address, tx.outputs().get(0).address());
+    assertEquals(1_000_000, tx.outputs().get(0).value().coin());
+    assertFalse(tx.outputs().get(0).value().hasMultiAsset());
+
+    assertEquals(170_000, tx.fee());
+  }
+
+  @Test
+  void decodesLegacyOutputAndMultiAssetValue() {
+    // tx_body with a legacy array output [addr, [coin, multiasset], datum_hash].
+    byte[] address = filled(29, 0x01);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(1) // inputs as a plain (untagged) array
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x05))
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeArrayHeader(3) // legacy output [addr, value, datum_hash]
+            .writeBytes(address)
+            .writeArrayHeader(2) // value = [coin, multiasset]
+            .writeUInt(2_500_000)
+            .writeMapHeader(0) // (empty multiasset placeholder)
+            .writeBytes(filled(32, 0x09)) // datum_hash
+            .writeUInt(2)
+            .writeUInt(200_000)
+            .toByteArray();
+    byte[] segment = new CborWriter().writeArrayHeader(1).writeEncoded(body).toByteArray();
+
+    Transaction tx = ConwayTx.decodeBodies(segment).get(0);
+    assertEquals(1, tx.outputs().size());
+    assertEquals(2_500_000, tx.outputs().get(0).value().coin());
+    assertTrue(tx.outputs().get(0).value().hasMultiAsset());
+    assertEquals(200_000, tx.fee());
+  }
+
+  @Test
+  void decodesVkeyWitnesses() {
+    byte[] vkey = filled(32, 0x11);
+    byte[] signature = filled(64, 0x22);
+    byte[] segment =
+        new CborWriter()
+            .writeArrayHeader(1) // [witness_set]
+            .writeMapHeader(1)
+            .writeUInt(0) // vkey witnesses
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(vkey)
+            .writeBytes(signature)
+            .toByteArray();
+
+    List<WitnessSet> sets = ConwayTx.decodeWitnessSets(segment);
+    assertEquals(1, sets.size());
+    assertEquals(1, sets.get(0).vkeyWitnesses().size());
+    assertArrayEquals(vkey, sets.get(0).vkeyWitnesses().get(0).vkey());
+    assertArrayEquals(signature, sets.get(0).vkeyWitnesses().get(0).signature());
+  }
+}

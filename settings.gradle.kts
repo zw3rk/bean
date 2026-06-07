@@ -7,6 +7,7 @@ include(
     "crypto",
     "network-mux",
     "network-protocols",
+    "ledger-conway",
     "storage",
     "node-app",
     "testkit",
