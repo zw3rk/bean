@@ -171,3 +171,20 @@ script resolution; the current min-fee safely *under*-approximates, so it
 never false-rejects); minting-policy script satisfaction; and the
 withdrawal/cert/governance witness requirements (the spent-input +
 required_signers subset is enforced).
+
+## M2.6 — epoch boundary (partial; nonce + pool stake distribution done)
+
+- **Praos nonces** loaded from the headerState + the evolution mechanism
+  implemented (see [praos-nonce.md](../crypto/praos-nonce.md)).
+- **PoolDistr (`nesPd`)** loaded — 259 Preview pools, total active stake
+  ~472e12, relative stakes sum to exactly 1.0 (`SnapshotLoader.loadPoolDistr`).
+  Conway layout `[ {poolId => [Rational, totalStake, vrf]}, totalActiveStake ]`.
+- **VERSION DRIFT discovered** in the deeper ledger-state decode: the research
+  commit `faa7a9dc347…` describes `SnapShot` as a 3-field record
+  `[stake, delegations, poolParams]`, but our actual Preview snapshot decodes
+  `SnapShot` with **2 fields** (field 0 a `{credential => array}` map). So the
+  `ssStakeGo` recompute and the **reward/treasury calculation** are blocked on a
+  *snapshot-version-exact* `SnapShots`/`CertState` layout (the UTxO/PParams/
+  PoolDistr all matched faa7a9dc, but `SnapShots` did not). Resolving this likely
+  needs matching the exact node/ledger version that produced the Amaru snapshot,
+  using the cardano-node oracle (prebuilt at ci.zw3rk.com) to confirm the layout.
