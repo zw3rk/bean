@@ -62,6 +62,17 @@ public final class LedgerDb {
     return tip;
   }
 
+  /** Encode the current ledger state (tip + UTxO) to a durable snapshot. */
+  public byte[] writeSnapshot() {
+    return LedgerSnapshot.encode(tip, utxo);
+  }
+
+  /** Reload a LedgerDb from a {@link #writeSnapshot} blob; its tip becomes the anchor. */
+  public static LedgerDb fromSnapshot(byte[] snapshot, int k) {
+    LedgerSnapshot.Loaded loaded = LedgerSnapshot.decode(snapshot);
+    return new LedgerDb(loaded.utxo(), loaded.tip(), k);
+  }
+
   public int utxoSize() {
     return utxo.size();
   }

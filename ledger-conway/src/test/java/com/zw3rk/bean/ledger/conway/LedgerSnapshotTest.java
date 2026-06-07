@@ -1,0 +1,78 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/** Persisting and reloading the ledger state (UTxO + tip) byte-deterministically. */
+final class LedgerSnapshotTest {
+
+  private static byte[] fill(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static Transaction.Input in(int b) {
+    return new Transaction.Input(fill(32, b), 0);
+  }
+
+  private static Map<Transaction.Input, UtxoEntry> sampleUtxo() {
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(in(0x0A), new UtxoEntry(1000, Credential.keyHash(fill(28, 0x11)), MultiAsset.EMPTY));
+    AssetId asset = new AssetId(fill(28, 0x22), new byte[] {0x42});
+    utxo.put(
+        in(0x0B),
+        new UtxoEntry(2000, Credential.scriptHash(fill(28, 0x33)), new MultiAsset(Map.of(asset, 5L))));
+    utxo.put(in(0x0C), new UtxoEntry(3000, null, MultiAsset.EMPTY)); // Byron / unresolved
+    return utxo;
+  }
+
+  @Test
+  void roundTripsAndReEncodesByteIdentically() {
+    Map<Transaction.Input, UtxoEntry> utxo = sampleUtxo();
+    LedgerPoint tip = new LedgerPoint(100, fill(32, 0xAB));
+
+    byte[] bytes1 = LedgerSnapshot.encode(tip, utxo);
+    LedgerSnapshot.Loaded loaded = LedgerSnapshot.decode(bytes1);
+    assertEquals(tip, loaded.tip());
+    assertEquals(utxo, loaded.utxo(), "reloaded UTxO equals the original");
+
+    byte[] bytes2 = LedgerSnapshot.encode(loaded.tip(), loaded.utxo());
+    assertArrayEquals(bytes1, bytes2, "encoding is deterministic: reload re-encodes identically");
+  }
+
+  @Test
+  void ledgerDbWritesAndReloads() {
+    Map<Transaction.Input, UtxoEntry> utxo = sampleUtxo();
+    LedgerPoint tip = new LedgerPoint(100, fill(32, 0xAB));
+    LedgerDb db = new LedgerDb(utxo, tip, 10);
+
+    LedgerDb reloaded = LedgerDb.fromSnapshot(db.writeSnapshot(), 10);
+    assertEquals(db.tip(), reloaded.tip());
+    assertEquals(db.utxoSize(), reloaded.utxoSize());
+    assertTrue(reloaded.contains(in(0x0B)));
+    assertEquals(2000, reloaded.get(in(0x0B)).coin());
+  }
+}
