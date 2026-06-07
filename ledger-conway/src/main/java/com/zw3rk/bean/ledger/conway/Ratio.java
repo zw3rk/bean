@@ -1,0 +1,90 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import java.math.BigInteger;
+
+/**
+ * An exact rational over {@link BigInteger}, reduced and with a positive
+ * denominator. The reward calculation must be bit-exact, so all intermediate
+ * arithmetic stays rational and is rounded (floored) only at the points the
+ * ledger specifies — never via floating point. Mirrors Amaru's
+ * {@code Ratio<BigUint>} usage (a non-negative ratio's {@code floor} is plain
+ * integer division).
+ */
+public record Ratio(BigInteger numerator, BigInteger denominator) {
+
+  public static final Ratio ZERO = of(0, 1);
+  public static final Ratio ONE = of(1, 1);
+
+  public Ratio {
+    if (denominator.signum() == 0) {
+      throw new ArithmeticException("rational with zero denominator");
+    }
+    if (denominator.signum() < 0) {
+      numerator = numerator.negate();
+      denominator = denominator.negate();
+    }
+    BigInteger gcd = numerator.gcd(denominator);
+    if (gcd.signum() != 0 && !gcd.equals(BigInteger.ONE)) {
+      numerator = numerator.divide(gcd);
+      denominator = denominator.divide(gcd);
+    }
+  }
+
+  public static Ratio of(long numerator, long denominator) {
+    return new Ratio(BigInteger.valueOf(numerator), BigInteger.valueOf(denominator));
+  }
+
+  public static Ratio ofLong(long whole) {
+    return new Ratio(BigInteger.valueOf(whole), BigInteger.ONE);
+  }
+
+  public Ratio add(Ratio o) {
+    return new Ratio(
+        numerator.multiply(o.denominator).add(o.numerator.multiply(denominator)),
+        denominator.multiply(o.denominator));
+  }
+
+  public Ratio subtract(Ratio o) {
+    return new Ratio(
+        numerator.multiply(o.denominator).subtract(o.numerator.multiply(denominator)),
+        denominator.multiply(o.denominator));
+  }
+
+  public Ratio multiply(Ratio o) {
+    return new Ratio(numerator.multiply(o.numerator), denominator.multiply(o.denominator));
+  }
+
+  public Ratio divide(Ratio o) {
+    return new Ratio(numerator.multiply(o.denominator), denominator.multiply(o.numerator));
+  }
+
+  public int compareTo(Ratio o) {
+    // denominators are positive, so cross-multiplication preserves the ordering.
+    return numerator.multiply(o.denominator).compareTo(o.numerator.multiply(denominator));
+  }
+
+  public Ratio min(Ratio o) {
+    return compareTo(o) <= 0 ? this : o;
+  }
+
+  /** Floor to a {@code long} lovelace. Defined for non-negative ratios (all reward terms are). */
+  public long floorToLong() {
+    return numerator.divide(denominator).longValueExact();
+  }
+}
