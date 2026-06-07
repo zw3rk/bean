@@ -40,8 +40,12 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class ImmutableDb implements AutoCloseable {
 
-  /** A stored block together with its chain position. */
-  public record StoredBlock(long blockNo, long slotNo, byte[] hash, byte[] body) {}
+  /**
+   * A stored block together with its chain position. {@code header} is the verbatim ns8-tagged
+   * header (as ChainSync delivered it) and {@code body} the whole block, so the relay re-serves
+   * both byte-for-byte.
+   */
+  public record StoredBlock(long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {}
 
   private static final int RECORD_PREFIX =
       Long.BYTES + Long.BYTES + Integer.BYTES; // blockNo+slotNo+hashLen
@@ -69,7 +73,8 @@ public final class ImmutableDb implements AutoCloseable {
    * tip's (the first block of an empty store sets the baseline) — a gap or repeat is a programming
    * error.
    */
-  public synchronized void append(long blockNo, long slotNo, byte[] hash, byte[] body) {
+  public synchronized void append(
+      long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {
     StoredBlock current = tip;
     if (current != null && blockNo != current.blockNo() + 1) {
       throw new StorageException(
@@ -78,15 +83,16 @@ public final class ImmutableDb implements AutoCloseable {
     try {
       ByteBuffer prefix = ByteBuffer.allocate(RECORD_PREFIX);
       prefix.putLong(blockNo).putLong(slotNo).putInt(hash.length).flip();
-      ByteBuffer suffix = ByteBuffer.allocate(Integer.BYTES + body.length);
-      suffix.putInt(body.length).put(body).flip();
+      ByteBuffer suffix =
+          ByteBuffer.allocate(Integer.BYTES + header.length + Integer.BYTES + body.length);
+      suffix.putInt(header.length).put(header).putInt(body.length).put(body).flip();
       appendOffset = writeFullyAt(prefix, appendOffset);
       appendOffset = writeFullyAt(ByteBuffer.wrap(hash), appendOffset);
       appendOffset = writeFullyAt(suffix, appendOffset);
     } catch (IOException e) {
       throw new StorageException("appending block " + blockNo + " failed", e);
     }
-    indexBlock(new StoredBlock(blockNo, slotNo, hash, body));
+    indexBlock(new StoredBlock(blockNo, slotNo, hash, header, body));
   }
 
   /** Look a block up by its header hash. */
@@ -170,17 +176,28 @@ public final class ImmutableDb implements AutoCloseable {
       }
       ByteBuffer hashBuf = ByteBuffer.allocate(hashLen);
       readFullyAt(hashBuf, hashAt);
+      ByteBuffer headerLenBuf = ByteBuffer.allocate(Integer.BYTES);
+      readFullyAt(headerLenBuf, hashAt + hashLen);
+      headerLenBuf.flip();
+      int headerLen = headerLenBuf.getInt();
+      long headerAt = hashAt + hashLen + Integer.BYTES;
+      if (headerLen < 0 || headerAt + headerLen + Integer.BYTES > fileSize) {
+        break; // truncated tail
+      }
+      ByteBuffer headerBuf = ByteBuffer.allocate(headerLen);
+      readFullyAt(headerBuf, headerAt);
       ByteBuffer bodyLenBuf = ByteBuffer.allocate(Integer.BYTES);
-      readFullyAt(bodyLenBuf, hashAt + hashLen);
+      readFullyAt(bodyLenBuf, headerAt + headerLen);
       bodyLenBuf.flip();
       int bodyLen = bodyLenBuf.getInt();
-      long bodyAt = hashAt + hashLen + Integer.BYTES;
+      long bodyAt = headerAt + headerLen + Integer.BYTES;
       if (bodyLen < 0 || bodyAt + bodyLen > fileSize) {
         break; // truncated tail
       }
       ByteBuffer bodyBuf = ByteBuffer.allocate(bodyLen);
       readFullyAt(bodyBuf, bodyAt);
-      indexBlock(new StoredBlock(blockNo, slotNo, hashBuf.array(), bodyBuf.array()));
+      indexBlock(
+          new StoredBlock(blockNo, slotNo, hashBuf.array(), headerBuf.array(), bodyBuf.array()));
       pos = bodyAt + bodyLen;
     }
     appendOffset = pos;

@@ -45,11 +45,15 @@ final class ImmutableDbTest {
     return new byte[] {(byte) b, (byte) (b + 1), (byte) (b + 2)};
   }
 
+  private static byte[] header(int b) {
+    return new byte[] {(byte) (b + 100)};
+  }
+
   @Test
   void appendsAndReadsBackByHash(@TempDir Path dir) {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
-      db.append(0, 100, hash(0), body(0));
-      db.append(1, 200, hash(1), body(1));
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1));
 
       Optional<ImmutableDb.StoredBlock> got = db.get(hash(1));
       assertTrue(got.isPresent());
@@ -64,8 +68,8 @@ final class ImmutableDbTest {
   void reportsTipAndOriginWhenEmpty(@TempDir Path dir) {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
       assertTrue(db.tip().isEmpty(), "an empty store has no tip");
-      db.append(0, 100, hash(0), body(0));
-      db.append(1, 200, hash(1), body(1));
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1));
       ImmutableDb.StoredBlock tip = db.tip().orElseThrow();
       assertEquals(1, tip.blockNo());
       assertArrayEquals(hash(1), tip.hash());
@@ -76,7 +80,7 @@ final class ImmutableDbTest {
   void streamsForwardFromAPoint(@TempDir Path dir) {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
       for (int i = 0; i < 4; i++) {
-        db.append(i, 100L * i, hash(i), body(i));
+        db.append(i, 100L * i, hash(i), header(i), body(i));
       }
       // next(origin) is the first block; next(h) is the block right after h.
       assertEquals(0, db.next(null).orElseThrow().blockNo());
@@ -89,7 +93,7 @@ final class ImmutableDbTest {
   void findsTheBestIntersection(@TempDir Path dir) {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
       for (int i = 0; i < 4; i++) {
-        db.append(i, 100L * i, hash(i), body(i));
+        db.append(i, 100L * i, hash(i), header(i), body(i));
       }
       // Among candidate hashes, the latest one on our chain wins.
       Optional<byte[]> found = db.findIntersect(List.of(hash(99), hash(2), hash(1)));
@@ -101,10 +105,10 @@ final class ImmutableDbTest {
   @Test
   void rejectsOutOfOrderBlockNumbers(@TempDir Path dir) {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
-      db.append(0, 100, hash(0), body(0));
+      db.append(0, 100, hash(0), header(0), body(0));
       // blockNo must increase by one; a gap or repeat is a programming error.
-      assertThrows(StorageException.class, () -> db.append(2, 300, hash(2), body(2)));
-      assertThrows(StorageException.class, () -> db.append(0, 100, hash(0), body(0)));
+      assertThrows(StorageException.class, () -> db.append(2, 300, hash(2), header(2), body(2)));
+      assertThrows(StorageException.class, () -> db.append(0, 100, hash(0), header(0), body(0)));
     }
   }
 
@@ -112,15 +116,15 @@ final class ImmutableDbTest {
   void survivesReopen(@TempDir Path dir) {
     Path file = dir.resolve("immutable");
     try (ImmutableDb db = new ImmutableDb(file)) {
-      db.append(0, 100, hash(0), body(0));
-      db.append(1, 200, hash(1), body(1));
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1));
     }
     try (ImmutableDb db = new ImmutableDb(file)) {
       assertEquals(2, db.size());
       assertEquals(1, db.tip().orElseThrow().blockNo());
       assertArrayEquals(body(1), db.get(hash(1)).orElseThrow().body());
       // appending continues the chain after the persisted tip
-      db.append(2, 300, hash(2), body(2));
+      db.append(2, 300, hash(2), header(2), body(2));
       assertEquals(3, db.size());
     }
   }
@@ -129,8 +133,8 @@ final class ImmutableDbTest {
   void ignoresATruncatedTailRecord(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("immutable");
     try (ImmutableDb db = new ImmutableDb(file)) {
-      db.append(0, 100, hash(0), body(0));
-      db.append(1, 200, hash(1), body(1));
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1));
     }
     // Simulate a crash mid-append: chop the file mid-way through the last record.
     long full = java.nio.file.Files.size(file);

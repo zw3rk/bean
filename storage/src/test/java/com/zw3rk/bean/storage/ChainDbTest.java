@@ -41,7 +41,8 @@ final class ChainDbTest {
 
   private static ChainDb.Block block(int n) {
     byte[] prev = n == 0 ? new byte[0] : hash(n - 1);
-    return new ChainDb.Block(n, 100L * n, hash(n), prev, new byte[] {(byte) n});
+    return new ChainDb.Block(
+        n, 100L * n, hash(n), prev, new byte[] {(byte) (n + 100)}, new byte[] {(byte) n});
   }
 
   private static ChainDb open(Path dir, int k) {
@@ -64,7 +65,8 @@ final class ChainDbTest {
     try (ChainDb db = open(dir, 2)) {
       db.addBlock(block(0));
       // a block whose prevHash isn't the current tip is not a valid extension
-      ChainDb.Block forked = new ChainDb.Block(1, 100, hash(1), hash(99), new byte[] {1});
+      ChainDb.Block forked =
+          new ChainDb.Block(1, 100, hash(1), hash(99), new byte[] {101}, new byte[] {1});
       assertFalse(db.addBlock(forked), "non-linking block must be rejected");
       assertEquals(0, db.tip().orElseThrow().blockNo());
     }
@@ -113,7 +115,10 @@ final class ChainDbTest {
       assertEquals(3, db.size());
       assertTrue(db.get(hash(3)).isEmpty(), "rolled-back blocks are gone");
       // we can re-extend from the rolled-back tip
-      assertTrue(db.addBlock(new ChainDb.Block(3, 333, hash(33), hash(2), new byte[] {33})));
+      assertTrue(
+          db.addBlock(
+              new ChainDb.Block(
+                  3, 333, hash(33), hash(2), new byte[] {(byte) 133}, new byte[] {33})));
       assertArrayEquals(hash(33), db.tip().orElseThrow().hash());
     }
   }

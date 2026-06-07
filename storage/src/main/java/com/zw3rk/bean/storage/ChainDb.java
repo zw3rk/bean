@@ -38,8 +38,12 @@ import java.util.Optional;
  */
 public final class ChainDb implements AutoCloseable {
 
-  /** A block extending the chain: its position, hashes, and raw bytes. */
-  public record Block(long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] body) {}
+  /**
+   * A block extending the chain: its position, hashes, the verbatim ns8 header, and the whole-block
+   * bytes (the relay re-serves header and body byte-for-byte).
+   */
+  public record Block(
+      long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] header, byte[] body) {}
 
   private final ImmutableDb immutable;
   private final int k;
@@ -72,7 +76,8 @@ public final class ChainDb implements AutoCloseable {
       return false; // does not extend our chain
     }
     StoredBlock stored =
-        new StoredBlock(block.blockNo(), block.slotNo(), block.hash(), block.body());
+        new StoredBlock(
+            block.blockNo(), block.slotNo(), block.hash(), block.header(), block.body());
     recent.addLast(stored);
     recentByHash.put(key(stored.hash()), stored);
     recentByNumber.put(stored.blockNo(), stored);
@@ -80,7 +85,8 @@ public final class ChainDb implements AutoCloseable {
       StoredBlock settled = recent.removeFirst();
       recentByHash.remove(key(settled.hash()));
       recentByNumber.remove(settled.blockNo());
-      immutable.append(settled.blockNo(), settled.slotNo(), settled.hash(), settled.body());
+      immutable.append(
+          settled.blockNo(), settled.slotNo(), settled.hash(), settled.header(), settled.body());
     }
     return true;
   }
