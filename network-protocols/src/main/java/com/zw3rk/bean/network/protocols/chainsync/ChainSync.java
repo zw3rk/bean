@@ -62,7 +62,7 @@ public final class ChainSync {
     return new CborWriter().writeArrayHeader(1).writeUInt(7).toByteArray();
   }
 
-  static void writePoint(CborWriter w, Point p) {
+  public static void writePoint(CborWriter w, Point p) {
     if (p.isOrigin()) {
       w.writeArrayHeader(0);
     } else {
@@ -91,7 +91,7 @@ public final class ChainSync {
     };
   }
 
-  static Point readPoint(CborReader r) {
+  public static Point readPoint(CborReader r) {
     long n = r.readArrayHeader();
     if (n == 0) {
       return Point.ORIGIN;

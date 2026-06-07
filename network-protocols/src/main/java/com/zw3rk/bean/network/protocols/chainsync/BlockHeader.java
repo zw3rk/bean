@@ -56,9 +56,20 @@ public record BlockHeader(
     }
 
     // ChainSync sends the era header as a bare array; the "Serialised" form used
-    // on disk and in BlockFetch wraps it in tag-24. Verified against a live
-    // Preview relay (the chain-sync wire form is the bare array). Handle both.
+    // on disk and in BlockFetch wraps it in tag-24. Handle both (verified live).
     CborReader h = (r.peekMajorType() == 6) ? new CborReader(r.readCborInCbor()) : r;
+    return readConwayFields(h, ns8HeaderBytes);
+  }
+
+  /**
+   * Decode a raw Conway header — {@code [header_body, body_signature]} — as it
+   * appears inside a fetched block (already era-resolved, not era-tagged).
+   */
+  public static BlockHeader decodeConway(byte[] conwayHeaderBytes) {
+    return readConwayFields(new CborReader(MemorySegment.ofArray(conwayHeaderBytes)), conwayHeaderBytes);
+  }
+
+  private static BlockHeader readConwayFields(CborReader h, byte[] raw) {
     h.readArrayHeader(); // header = [header_body, body_signature]
     h.readArrayHeader(); // header_body (10 fields)
     long blockNo = h.readUInt(); // 0 block_number
@@ -69,6 +80,6 @@ public record BlockHeader(
     h.skipValue(); // 5 vrf_result
     long bodySize = h.readUInt(); // 6 block_body_size
     byte[] bodyHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 7 block_body_hash
-    return new BlockHeader(era, blockNo, slot, bodySize, bodyHash, ns8HeaderBytes);
+    return new BlockHeader(CONWAY_ERA, blockNo, slot, bodySize, bodyHash, raw);
   }
 }
