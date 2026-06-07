@@ -1,0 +1,128 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.ByteOrder;
+
+/**
+ * Extract the payment {@link Credential} from a Cardano address.
+ *
+ * <p>Two on-the-wire representations occur:
+ *
+ * <ul>
+ *   <li><b>CIP-19 (Shelley) bytes</b> — the address as serialised in transaction
+ *       outputs and in the MemPack {@code CompactAddr} forms (TxOut tags
+ *       0/1/4/5). Byte 0 is the header: bit 7 set marks a Byron/bootstrap
+ *       address (no Shelley credential), otherwise bit 4 set marks the payment
+ *       credential as a script, and bytes [1, 29) are the 28-byte credential
+ *       hash. (Verified against cardano-ledger {@code Cardano.Ledger.Address}:
+ *       {@code payCredIsScript = 4}, {@code headerIsPaymentScript}.)
+ *   <li><b>{@code Addr28Extra}</b> — the packed payment-hash form used by the
+ *       MemPack ada-only TxOut tags 2/3. A 32-byte blob of four host-endian
+ *       {@code Word64} {@code (w0,w1,w2,w3)}; the 28-byte hash is the big-endian
+ *       rendering {@code BE(w0)‖BE(w1)‖BE(w2)‖BE(high 32 bits of w3)}
+ *       ({@code PackedBytes28}), and {@code w3} bit 0 set means the payment
+ *       credential is a <em>key</em> hash (clear means a script). (Verified
+ *       against {@code Cardano.Ledger.Alonzo.TxOut.decodeAddress28}.)
+ * </ul>
+ */
+public final class Addresses {
+
+  private Addresses() {}
+
+  private static final int BYRON_HEADER_BIT = 0x80; // header bit 7
+  private static final int PAYMENT_SCRIPT_BIT = 0x10; // header bit 4
+
+  /**
+   * The payment credential of a CIP-19 address, or {@code null} for a
+   * Byron/bootstrap address (which has no Shelley credential) or any address too
+   * short to carry a 29-byte payment prefix.
+   */
+  public static Credential paymentCredentialOf(byte[] address) {
+    if (address.length < 29 || (address[0] & BYRON_HEADER_BIT) != 0) {
+      return null; // Byron/bootstrap or malformed: no payment key/script hash
+    }
+    boolean isScript = (address[0] & PAYMENT_SCRIPT_BIT) != 0;
+    byte[] hash = new byte[28];
+    System.arraycopy(address, 1, hash, 0, 28);
+    return new Credential(isScript, hash);
+  }
+
+  /**
+   * As {@link #paymentCredentialOf(byte[])} but reading the address directly
+   * from a segment (the MemPack {@code CompactAddr} hot path), copying only the
+   * 28-byte hash rather than the whole address.
+   */
+  public static Credential paymentCredentialOf(MemorySegment seg, long offset, long length) {
+    if (length < 29) {
+      return null;
+    }
+    int header = seg.get(ValueLayout.JAVA_BYTE, offset) & 0xFF;
+    if ((header & BYRON_HEADER_BIT) != 0) {
+      return null; // Byron/bootstrap
+    }
+    boolean isScript = (header & PAYMENT_SCRIPT_BIT) != 0;
+    byte[] hash = new byte[28];
+    MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, offset + 1, hash, 0, 28);
+    return new Credential(isScript, hash);
+  }
+
+  /**
+   * The payment credential packed in a MemPack {@code Addr28Extra} (a 32-byte
+   * segment of four host-endian {@code Word64}). The hash is rendered big-endian
+   * from {@code w0,w1,w2} and the high 32 bits of {@code w3}; {@code w3} bit 0
+   * set selects a key hash, clear selects a script hash.
+   */
+  public static Credential fromAddr28Extra(MemorySegment seg, long offset) {
+    long w0 = seg.get(LONG_NATIVE, offset);
+    long w1 = seg.get(LONG_NATIVE, offset + 8);
+    long w2 = seg.get(LONG_NATIVE, offset + 16);
+    long w3 = seg.get(LONG_NATIVE, offset + 24);
+    byte[] hash = new byte[28];
+    putLongBE(hash, 0, w0);
+    putLongBE(hash, 8, w1);
+    putLongBE(hash, 16, w2);
+    putIntBE(hash, 24, (int) (w3 >>> 32)); // top 32 bits of w3 = last 4 hash bytes
+    boolean isScript = (w3 & 0x1L) == 0; // bit 0 set => key hash, clear => script hash
+    return new Credential(isScript, hash);
+  }
+
+  /** Test-friendly overload over a heap byte[32]. */
+  public static Credential fromAddr28Extra(byte[] addr28) {
+    if (addr28.length != 32) {
+      throw new IllegalArgumentException("Addr28Extra must be 32 bytes, was " + addr28.length);
+    }
+    return fromAddr28Extra(MemorySegment.ofArray(addr28), 0);
+  }
+
+  private static final ValueLayout.OfLong LONG_NATIVE =
+      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.nativeOrder());
+
+  private static void putLongBE(byte[] out, int off, long v) {
+    for (int i = 0; i < 8; i++) {
+      out[off + i] = (byte) (v >>> (56 - 8 * i));
+    }
+  }
+
+  private static void putIntBE(byte[] out, int off, int v) {
+    for (int i = 0; i < 4; i++) {
+      out[off + i] = (byte) (v >>> (24 - 8 * i));
+    }
+  }
+}

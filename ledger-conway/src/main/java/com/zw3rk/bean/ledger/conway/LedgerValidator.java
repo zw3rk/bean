@@ -42,16 +42,16 @@ import java.util.Map;
  */
 public final class LedgerValidator {
 
-  private final Map<Transaction.Input, Long> utxo;
+  private final Map<Transaction.Input, UtxoEntry> utxo;
   private final ProtocolParams pparams; // null => skip the min-fee check
 
   /** Wrap a (mutable) UTxO map — typically loaded from a snapshot. */
-  public LedgerValidator(Map<Transaction.Input, Long> utxo) {
+  public LedgerValidator(Map<Transaction.Input, UtxoEntry> utxo) {
     this(utxo, null);
   }
 
   /** As above, with protocol parameters so the min-fee rule is enforced. */
-  public LedgerValidator(Map<Transaction.Input, Long> utxo, ProtocolParams pparams) {
+  public LedgerValidator(Map<Transaction.Input, UtxoEntry> utxo, ProtocolParams pparams) {
     this.utxo = utxo;
     this.pparams = pparams;
   }
@@ -86,11 +86,11 @@ public final class LedgerValidator {
     }
     long collateralIn = 0;
     for (Transaction.Input input : collateral.inputs()) {
-      Long coin = utxo.get(input);
-      if (coin == null) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) {
         throw new ValidationException("collateral input not found in UTxO: " + input);
       }
-      collateralIn += coin;
+      collateralIn += entry.coin();
     }
     requireWitnesses(tx, blockTx.witnessSet()); // collateral inputs are key-locked too
     long returned = collateral.returnOutput() == null ? 0 : collateral.returnOutput().value().coin();
@@ -109,7 +109,7 @@ public final class LedgerValidator {
       utxo.remove(input);
     }
     if (collateral.returnOutput() != null) {
-      utxo.put(new Transaction.Input(tx.txId(), tx.outputs().size()), returned);
+      utxo.put(new Transaction.Input(tx.txId(), tx.outputs().size()), entryOf(collateral.returnOutput()));
     }
   }
 
@@ -173,7 +173,7 @@ public final class LedgerValidator {
     }
     long consumed = tx.withdrawals() + certs.explicitRefunds();
     for (Transaction.Input input : tx.inputs()) {
-      consumed += utxo.get(input); // present: requireInputs ran first
+      consumed += utxo.get(input).coin(); // present: requireInputs ran first
     }
     long produced = tx.fee() + tx.donation() + certs.explicitDeposits();
     for (Transaction.Output output : tx.outputs()) {
@@ -197,8 +197,13 @@ public final class LedgerValidator {
       utxo.remove(input);
     }
     for (int index = 0; index < tx.outputs().size(); index++) {
-      utxo.put(new Transaction.Input(tx.txId(), index), tx.outputs().get(index).value().coin());
+      utxo.put(new Transaction.Input(tx.txId(), index), entryOf(tx.outputs().get(index)));
     }
+  }
+
+  /** Build a UTxO entry from a produced output (coin + resolved payment credential). */
+  private static UtxoEntry entryOf(Transaction.Output output) {
+    return new UtxoEntry(output.value().coin(), Addresses.paymentCredentialOf(output.address()));
   }
 
   private static String id(Transaction tx) {

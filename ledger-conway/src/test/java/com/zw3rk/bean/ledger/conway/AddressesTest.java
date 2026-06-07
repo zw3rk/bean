@@ -1,0 +1,138 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Arrays;
+import org.junit.jupiter.api.Test;
+
+/** Extraction of payment credentials from CIP-19 and MemPack Addr28Extra forms. */
+final class AddressesTest {
+
+  private static byte[] hash28() {
+    byte[] h = new byte[28];
+    for (int i = 0; i < 28; i++) {
+      h[i] = (byte) (i + 1); // 01 02 .. 1c — distinct, so byte order errors show up
+    }
+    return h;
+  }
+
+  @Test
+  void cip19KeyHashPaymentCredential() {
+    byte[] hash = hash28();
+    byte[] address = new byte[57]; // base address: 1 header + 28 payment + 28 stake
+    address[0] = 0x01; // type 0 (base), payment bit 4 clear => key, network bit 0 set
+    System.arraycopy(hash, 0, address, 1, 28);
+
+    Credential cred = Addresses.paymentCredentialOf(address);
+    assertFalse(cred.isScript(), "payment bit 4 clear => key hash");
+    assertArrayEquals(hash, cred.hash());
+  }
+
+  @Test
+  void cip19ScriptPaymentCredential() {
+    byte[] hash = hash28();
+    byte[] address = new byte[57];
+    address[0] = 0x11; // payment bit 4 set => script
+    System.arraycopy(hash, 0, address, 1, 28);
+
+    Credential cred = Addresses.paymentCredentialOf(address);
+    assertTrue(cred.isScript(), "payment bit 4 set => script hash");
+    assertArrayEquals(hash, cred.hash());
+  }
+
+  @Test
+  void byronAddressHasNoShelleyCredential() {
+    byte[] address = new byte[40];
+    address[0] = (byte) 0x82; // header bit 7 set => Byron/bootstrap
+    assertNull(Addresses.paymentCredentialOf(address), "Byron has no payment credential");
+  }
+
+  @Test
+  void addr28ExtraRoundTripsKeyHash() {
+    assertRoundTrip(hash28(), /* isKey= */ true);
+  }
+
+  @Test
+  void addr28ExtraRoundTripsScriptHash() {
+    byte[] hash = hash28();
+    hash[0] = (byte) 0xFF; // exercise the high byte of w0
+    assertRoundTrip(hash, /* isKey= */ false);
+  }
+
+  /**
+   * Pack a hash into an Addr28Extra exactly as cardano-ledger {@code
+   * encodeAddress28} does (four host-endian Word64; the hash is the big-endian
+   * bytes of {@code w0,w1,w2} and the high 32 bits of {@code w3}; {@code w3}
+   * bit 0 = is-key, bit 1 = mainnet), then decode and assert it comes back.
+   */
+  private static void assertRoundTrip(byte[] hash, boolean isKey) {
+    long w0 = longBE(hash, 0);
+    long w1 = longBE(hash, 8);
+    long w2 = longBE(hash, 16);
+    int top = intBE(hash, 24);
+    long flags = (isKey ? 0x1L : 0L) | 0x2L; // bit0 = is-key, bit1 = mainnet
+    long w3 = ((long) top << 32) | flags;
+
+    byte[] blob =
+        ByteBuffer.allocate(32)
+            .order(ByteOrder.nativeOrder())
+            .putLong(w0)
+            .putLong(w1)
+            .putLong(w2)
+            .putLong(w3)
+            .array();
+
+    Credential cred = Addresses.fromAddr28Extra(blob);
+    assertArrayEquals(hash, cred.hash(), "hash must round-trip through Addr28Extra packing");
+    if (isKey) {
+      assertFalse(cred.isScript(), "w3 bit 0 set => key hash");
+    } else {
+      assertTrue(cred.isScript(), "w3 bit 0 clear => script hash");
+    }
+  }
+
+  private static long longBE(byte[] b, int off) {
+    long v = 0;
+    for (int i = 0; i < 8; i++) {
+      v = (v << 8) | (b[off + i] & 0xFFL);
+    }
+    return v;
+  }
+
+  private static int intBE(byte[] b, int off) {
+    int v = 0;
+    for (int i = 0; i < 4; i++) {
+      v = (v << 8) | (b[off + i] & 0xFF);
+    }
+    return v;
+  }
+
+  @Test
+  void hash28HelperIsDistinct() {
+    // guards the test fixture itself: the 28 bytes must be all-distinct so a
+    // byte-order bug in the round-trip cannot accidentally pass.
+    byte[] h = hash28();
+    assertFalse(Arrays.equals(h, new byte[28]));
+  }
+}

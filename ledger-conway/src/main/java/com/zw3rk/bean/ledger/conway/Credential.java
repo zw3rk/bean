@@ -1,0 +1,58 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import java.util.Arrays;
+import java.util.HexFormat;
+
+/**
+ * A Cardano credential: a 28-byte Blake2b-224 hash that is either a key hash
+ * (the hash of an Ed25519 verification key) or a script hash. Used as the
+ * payment credential of an address and as the subject of certificates and
+ * required signers.
+ */
+public record Credential(boolean isScript, byte[] hash) {
+
+  public Credential {
+    if (hash.length != 28) {
+      throw new IllegalArgumentException("credential hash must be 28 bytes, was " + hash.length);
+    }
+  }
+
+  public static Credential keyHash(byte[] hash) {
+    return new Credential(false, hash);
+  }
+
+  public static Credential scriptHash(byte[] hash) {
+    return new Credential(true, hash);
+  }
+
+  @Override
+  public boolean equals(Object o) {
+    return o instanceof Credential c && c.isScript == isScript && Arrays.equals(c.hash, hash);
+  }
+
+  @Override
+  public int hashCode() {
+    return 31 * Boolean.hashCode(isScript) + Arrays.hashCode(hash);
+  }
+
+  @Override
+  public String toString() {
+    return (isScript ? "script:" : "key:") + HexFormat.of().formatHex(hash);
+  }
+}

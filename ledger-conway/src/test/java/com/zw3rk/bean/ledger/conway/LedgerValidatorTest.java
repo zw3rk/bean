@@ -48,9 +48,9 @@ final class LedgerValidatorTest {
     return new WitnessSet(List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))));
   }
 
-  private static Map<Transaction.Input, Long> utxoWith(Transaction.Input input, long coin) {
-    Map<Transaction.Input, Long> utxo = new HashMap<>();
-    utxo.put(input, coin);
+  private static Map<Transaction.Input, UtxoEntry> utxoWith(Transaction.Input input, long coin) {
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(input, UtxoEntry.ofCoin(coin));
     return utxo;
   }
 
@@ -203,8 +203,8 @@ final class LedgerValidatorTest {
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), witnessFor(txId), filled(20, 0), null, false);
 
-    Map<Transaction.Input, Long> utxo = utxoWith(regular, 10_170_000);
-    utxo.put(collateralIn, 5_000_000L);
+    Map<Transaction.Input, UtxoEntry> utxo = utxoWith(regular, 10_170_000);
+    utxo.put(collateralIn, UtxoEntry.ofCoin(5_000_000L));
     LedgerValidator validator = new LedgerValidator(utxo);
     validator.applyBlockTransaction(blockTx);
 

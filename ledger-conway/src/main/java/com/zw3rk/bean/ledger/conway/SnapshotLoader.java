@@ -95,19 +95,19 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Load the UTxO key set (the {@code TxIn}s) from a UTxO-HD {@code tables/tvar}
-   * file. The file is {@code array(1)} wrapping a CBOR map whose keys are
-   * MemPack-encoded TxIns (32-byte tx id + big-endian index) and whose values
-   * are MemPack TxOuts (skipped here — the keys suffice for the inputs-exist
-   * check). The file (hundreds of MB) is memory-mapped and read zero-copy.
+   * Load the UTxO from a UTxO-HD {@code tables/tvar} file. The file is {@code
+   * array(1)} wrapping a CBOR map whose keys are MemPack-encoded TxIns (32-byte
+   * tx id + big-endian index) and whose values are MemPack TxOuts. Each TxOut is
+   * decoded to its lovelace coin and payment credential (see {@link #txOut}).
+   * The file (hundreds of MB) is memory-mapped and read zero-copy.
    */
-  public static Map<Transaction.Input, Long> loadUtxo(Path tvarFile) {
+  public static Map<Transaction.Input, UtxoEntry> loadUtxo(Path tvarFile) {
     try (Arena arena = Arena.ofConfined();
         FileChannel channel = FileChannel.open(tvarFile, StandardOpenOption.READ)) {
       MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
       CborReader r = new CborReader(segment);
       r.readArrayHeader(); // array(1) wrapping the map
-      Map<Transaction.Input, Long> utxo = new HashMap<>(1 << 21);
+      Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>(1 << 21);
       long entries = r.readMapHeader();
       if (entries < 0) {
         while (!r.tryReadBreak()) {
@@ -124,7 +124,7 @@ public final class SnapshotLoader {
     }
   }
 
-  private static void addEntry(CborReader r, Map<Transaction.Input, Long> utxo) {
+  private static void addEntry(CborReader r, Map<Transaction.Input, UtxoEntry> utxo) {
     byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
     MemorySegment value = r.readByteString(); // MemPack TxOut (zero-copy slice)
     byte[] txId = Arrays.copyOf(key, 32);
@@ -132,32 +132,36 @@ public final class SnapshotLoader {
     for (int i = 32; i < key.length; i++) {
       index = (index << 8) | (key[i] & 0xFF); // big-endian TxIx
     }
-    utxo.put(new Transaction.Input(txId, index), txOutCoin(value));
+    utxo.put(new Transaction.Input(txId, index), txOut(value));
   }
 
   /**
-   * Extract the lovelace coin from a MemPack {@code BabbageTxOut} value (Conway).
-   * Tags 0/1/4/5 carry a CompactAddr then a CompactValue (coin is the first
-   * VarLen after the address); tags 2/3 are the ada-only key-hash form
-   * (credential + Addr28Extra, then a CompactForm Coin). See
+   * Decode the lovelace coin and payment credential from a MemPack {@code
+   * BabbageTxOut} value (Conway). Tags 0/1/4/5 carry a {@code CompactAddr} (raw
+   * CIP-19 bytes, payment credential in the header + first 28 bytes) then a
+   * CompactValue (coin is the first VarLen after the address); tags 2/3 are the
+   * ada-only form (staking credential + a 32-byte Addr28Extra holding the
+   * payment key/script hash, then a CompactForm Coin). See {@link Addresses} and
    * lode/research/ledger/snapshot-format.md.
    */
-  private static long txOutCoin(MemorySegment value) {
+  private static UtxoEntry txOut(MemorySegment value) {
     long[] pos = {0};
     int tag = u8(value, pos);
     switch (tag) {
       case 0, 1, 4, 5 -> {
         long addrLen = varLen(value, pos);
-        pos[0] += addrLen; // skip the compact address
+        Credential payment = Addresses.paymentCredentialOf(value, pos[0], addrLen);
+        pos[0] += addrLen; // advance past the compact address
         u8(value, pos); // CompactValue tag (0 ada-only / 1 multi-asset)
-        return varLen(value, pos); // coin
+        return new UtxoEntry(varLen(value, pos), payment); // coin, then credential
       }
       case 2, 3 -> {
         u8(value, pos); // staking credential tag
-        pos[0] += 28; // credential hash
-        pos[0] += 32; // Addr28Extra (packed payment hash + flags)
+        pos[0] += 28; // staking credential hash
+        Credential payment = Addresses.fromAddr28Extra(value, pos[0]); // packed payment hash
+        pos[0] += 32; // Addr28Extra
         u8(value, pos); // CompactForm Coin tag (0x00)
-        return varLen(value, pos); // coin
+        return new UtxoEntry(varLen(value, pos), payment); // coin
       }
       default -> throw new IllegalStateException("unknown MemPack TxOut tag " + tag);
     }

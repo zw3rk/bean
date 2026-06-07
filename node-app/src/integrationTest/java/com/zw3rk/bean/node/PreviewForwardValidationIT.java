@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
@@ -77,7 +78,7 @@ final class PreviewForwardValidationIT {
         Files.isRegularFile(tvar) && Files.isRegularFile(state), "snapshot not present");
 
     ProtocolParams pparams = SnapshotLoader.loadProtocolParams(Files.readAllBytes(state));
-    Map<Transaction.Input, Long> utxo = SnapshotLoader.loadUtxo(tvar);
+    Map<Transaction.Input, UtxoEntry> utxo = SnapshotLoader.loadUtxo(tvar);
     LedgerValidator validator = new LedgerValidator(utxo, pparams);
     System.out.println(
         "[PreviewForwardValidationIT] PParams minFeeA="
