@@ -6,6 +6,7 @@ plugins {
 dependencies {
     implementation(project(":network-protocols")) // api-exposes network-mux + cbor
     implementation(project(":storage"))
+    implementation(project(":ledger-conway"))
 }
 
 application {

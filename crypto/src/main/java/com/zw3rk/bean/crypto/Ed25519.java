@@ -28,7 +28,31 @@ public final class Ed25519 {
   /** Signature length in bytes. */
   public static final int SIGNATURE_SIZE = 64;
 
+  /** Secret-key seed length in bytes. */
+  public static final int SECRET_KEY_SIZE = 32;
+
   private Ed25519() {}
+
+  /** Derive the 32-byte public key from a 32-byte secret-key seed. */
+  public static byte[] derivePublicKey(byte[] secretKey) {
+    if (secretKey.length != SECRET_KEY_SIZE) {
+      throw new IllegalArgumentException("secret key must be " + SECRET_KEY_SIZE + " bytes");
+    }
+    byte[] publicKey = new byte[PUBLIC_KEY_SIZE];
+    org.bouncycastle.math.ec.rfc8032.Ed25519.generatePublicKey(secretKey, 0, publicKey, 0);
+    return publicKey;
+  }
+
+  /** Sign {@code message} with a 32-byte secret-key seed (used for tests and M3 forging). */
+  public static byte[] sign(byte[] secretKey, byte[] message) {
+    if (secretKey.length != SECRET_KEY_SIZE) {
+      throw new IllegalArgumentException("secret key must be " + SECRET_KEY_SIZE + " bytes");
+    }
+    byte[] signature = new byte[SIGNATURE_SIZE];
+    org.bouncycastle.math.ec.rfc8032.Ed25519.sign(
+        secretKey, 0, message, 0, message.length, signature, 0);
+    return signature;
+  }
 
   /**
    * Verify {@code signature} of {@code message} under {@code publicKey}. Returns

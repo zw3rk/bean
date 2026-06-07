@@ -1,0 +1,87 @@
+# Conway ledger snapshot — format, acquisition, decode (M2)
+
+Multi-agent research (web + local cardano-ledger source), reconciled here. The
+headline: modern snapshots are **UTxO-HD** — the UTxO is split out of
+`NewEpochState` into a separate **MemPack**-encoded `tables` file (not CBOR).
+
+## Acquisition (Preview, Conway) — chosen route
+
+**Amaru's published Preview snapshots on Cloudflare R2.** No synced node, no
+Mithril key management. URL: `https://pub-b844360df4774bb092a2bb2043b888e5.r2.dev/<slot>.<hash>.tar.gz`.
+Epochs 646/647/648 are published. We use **epoch 646**:
+`55900798.fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f`.
+Fetched to `snapshots/preview/<point>/` (gitignored; ~222 MB gz, ~400 MB on disk).
+
+Tarball contents:
+- `meta` (69 B): `{"backend":"utxohd-mem","checksum":<crc32 of state>,"tablesCodecVersion":1}`
+- `state` (~9.3 MB): `ExtLedgerState` CBOR — the `[1,[ledgerState,headerState]]`
+  wrapper, **with an empty UTxO map** (UTxO-HD splits it out).
+- `tables/` (~369 MB): the UTxO, a MemPack map (the InMemory backing store dump).
+- `bootstrap.headers.json`: Amaru's headers around the point (ignore for ledger).
+
+(Mithril `cardano-database --include-ancillary` yields the same `utxohd-mem`
+directory but with more setup + an uncertified ancillary key; use only for an
+arbitrary recent point.)
+
+## Decode path — `state` → PParams (CBOR; our codec handles it)
+
+```
+state        = [ 1, [ ledgerState, headerState ] ]
+ledgerState  = telescope8< … , [2, shelleyLedgerState@conway], … >   ; HardForkState, already at Conway
+shelleyLedgerState = [ withOrigin<tip>, NewEpochState, transition, perasCertRound ]
+NewEpochState  = array(7) [ nesEL, nesBprev, nesBcur, nesEs, nesRu, nesPd, stashedAVVM ]
+EpochState     = array(4) [ accountState, LedgerState(=esLState, index 1), snapshots, nonMyopic ]
+LedgerState    = array(2) [ CertState(index 0), UTxOState(index 1) ]    ; cert state encoded FIRST
+UTxOState      = array(6) [ utxo(EMPTY here), deposited, fees, GovState(index 3), stakeDistr, donation ]
+ConwayGovState = array(7) [ proposals, committee, constitution, curPParams(index 3), prevPParams, future, drepPulser ]
+PParams(Conway)= positional array; idx 0 minFeeA, 1 minFeeB, 5 keyDeposit, 6 poolDeposit, 14 coinsPerUTxOByte, …
+```
+Reachable with a generic CBOR **skipValue** (we have it): step into arrays,
+length-skip CertState/proposals/etc., decode `cgsCurPParams`. **Caveat:** the
+local `cardano-ledger` checkout is stale (pre-release Conway: 3-field GovState,
+no MemPack); use the **released** 7-field `ConwayGovState` (PParams at idx 3) and
+verify the PParams field order against released `Conway/PParams.hs`.
+
+## Decode path — `tables/tvar` → UTxO (MemPack, the hard part)
+
+Outer is CBOR, contents are MemPack:
+```
+tvar      = array(1) [ utxo-map ]
+utxo-map  = { * txin_bytes => txout_bytes }    ; CBOR map (indefinite on disk: 81 bf …)
+txin_bytes  = CBOR bstr wrapping  MemPack(TxIn)  = 32 raw txid bytes ++ MemPack(TxIx)  (observed 34 B)
+txout_bytes = CBOR bstr wrapping  MemPack(CardanoTxOut) (era-tagged; Conway→Babbage TxOut)
+```
+So iterate with our CBOR reader (array(1), then map of bstr=>bstr), then MemPack-
+decode each key/value. **MemPack TxIn**: easy (32 + small index). **MemPack
+TxOut**: `packTagM tag` then compact-address + compact-value — the fiddly bit
+(tag 0 `[addr,val]`, 1 `+datumHash`, 4 `+inlineData`, 5 `+datum+script`, 2/3
+Ada-only). Gate on `tablesCodecVersion==1`; validate `meta.checksum` (CRC32 of
+`state`).
+
+## Hashes (all Blake2b-256) — CONFIRMED live in M2 task 14
+
+- **tx id** = Blake2b-256(canonical `transaction_body` bytes).
+- **block_body_hash** = Blake2b-256( H(tx_bodies) ‖ H(tx_wits) ‖ H(aux) ‖ H(invalid) ),
+  each segment hashed first (Conway segwit, 4 components). ✓ verified.
+- **header hash** = Blake2b-256( CBOR of `[header_body, kes_signature]` ). ✓ verified
+  (equals the chain-sync Point hash).
+
+## Minimal forward-validation rules (Conway phase-1)
+
+Per tx, against the UTxO: (1) inputs exist + non-empty; (2) value preserved
+(`Σ in + withdrawals + refunds == Σ out + fee + deposits + donation`; mint adjusts
+assets; simplest first cut `Σin == Σout + fee`); (3) `fee ≥ txSize*minFeeA +
+minFeeB` (+ ref-script tier, defer); (4) min-UTxO / network-id / validity-interval;
+(5) **UTXOW**: each vkey witness Ed25519-valid over the tx id (done, task 16) +
+completeness vs required signers. Start with vkey-only payment txs; layer in
+deposits/withdrawals/mint, then scripts/collateral/script-data-hash.
+
+## Risks (ranked)
+
+1. **MemPack UTxO table** — undocumented, MemPack, encoder/decoder asymmetry by
+   `tablesCodecVersion`. Decode against observed bytes; round-trip a few + check count/CRC.
+2. **Stale local ledger** vs released wire format (GovState/PParams). Use released CDDL/source.
+3. Skipping CertState/Proposals to reach PParams — large; use generic skip, don't interpret.
+4. min-fee ref-script tiering, script-data-hash, collateral — defer (non-script txs dominate).
+
+Full agent report + source citations: see git history / this session's research.

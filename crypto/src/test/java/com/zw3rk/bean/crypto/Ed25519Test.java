@@ -19,6 +19,7 @@ package com.zw3rk.bean.crypto;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
@@ -59,5 +60,22 @@ final class Ed25519Test {
   void rejectsMalformedLengths() {
     assertFalse(Ed25519.verify(new byte[31], MESSAGE, SIGNATURE));
     assertFalse(Ed25519.verify(PUBLIC_KEY, MESSAGE, new byte[63]));
+  }
+
+  @Test
+  void signVerifyRoundTrip() {
+    byte[] seed = new byte[Ed25519.SECRET_KEY_SIZE];
+    for (int i = 0; i < seed.length; i++) {
+      seed[i] = (byte) (i + 1);
+    }
+    byte[] publicKey = Ed25519.derivePublicKey(seed);
+    byte[] message = "cardano-bean".getBytes(StandardCharsets.US_ASCII);
+    byte[] signature = Ed25519.sign(seed, message);
+
+    assertTrue(Ed25519.verify(publicKey, message, signature));
+
+    byte[] tamperedMessage = message.clone();
+    tamperedMessage[0] ^= 0x01;
+    assertFalse(Ed25519.verify(publicKey, tamperedMessage, signature));
   }
 }

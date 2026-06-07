@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.chainsync;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
@@ -58,7 +59,7 @@ public record BlockHeader(
     // ChainSync sends the era header as a bare array; the "Serialised" form used
     // on disk and in BlockFetch wraps it in tag-24. Handle both (verified live).
     CborReader h = (r.peekMajorType() == 6) ? new CborReader(r.readCborInCbor()) : r;
-    return readConwayFields(h, ns8HeaderBytes);
+    return readConwayFields(h);
   }
 
   /**
@@ -66,10 +67,23 @@ public record BlockHeader(
    * appears inside a fetched block (already era-resolved, not era-tagged).
    */
   public static BlockHeader decodeConway(byte[] conwayHeaderBytes) {
-    return readConwayFields(new CborReader(MemorySegment.ofArray(conwayHeaderBytes)), conwayHeaderBytes);
+    return readConwayFields(new CborReader(MemorySegment.ofArray(conwayHeaderBytes)));
   }
 
-  private static BlockHeader readConwayFields(CborReader h, byte[] raw) {
+  /**
+   * The block's identity hash: Blake2b-256 of the Conway header CBOR. Equals the
+   * chain-sync Point hash the relay uses to name this block (verified live in
+   * PreviewBlockHashIT), so it gives the Point needed to BlockFetch this block.
+   */
+  public byte[] headerHash() {
+    return Blake2b.hash256(rawHeader);
+  }
+
+  private static BlockHeader readConwayFields(CborReader source) {
+    // Capture the [header_body, body_signature] bytes verbatim so we can hash
+    // them for the block identity, then decode the fields we need from a copy.
+    byte[] headerBytes = source.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    CborReader h = new CborReader(MemorySegment.ofArray(headerBytes));
     h.readArrayHeader(); // header = [header_body, body_signature]
     h.readArrayHeader(); // header_body (10 fields)
     long blockNo = h.readUInt(); // 0 block_number
@@ -80,6 +94,6 @@ public record BlockHeader(
     h.skipValue(); // 5 vrf_result
     long bodySize = h.readUInt(); // 6 block_body_size
     byte[] bodyHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 7 block_body_hash
-    return new BlockHeader(CONWAY_ERA, blockNo, slot, bodySize, bodyHash, raw);
+    return new BlockHeader(CONWAY_ERA, blockNo, slot, bodySize, bodyHash, headerBytes);
   }
 }
