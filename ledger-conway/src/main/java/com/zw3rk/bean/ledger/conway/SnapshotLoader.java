@@ -32,11 +32,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Reads a Cardano ledger-state snapshot (the UTxO-HD {@code state} file:
- * {@code [1, [ledgerState, headerState]]}) and extracts the Conway protocol
- * parameters. The path is navigated with a generic CBOR skip — large interior
- * structures (the certificate state, governance proposals, the DRep pulser) are
- * length-skipped, not interpreted. See lode/research/ledger/snapshot-format.md.
+ * Reads a Cardano ledger-state snapshot (the UTxO-HD {@code state} file: {@code [1, [ledgerState,
+ * headerState]]}) and extracts the Conway protocol parameters. The path is navigated with a generic
+ * CBOR skip — large interior structures (the certificate state, governance proposals, the DRep
+ * pulser) are length-skipped, not interpreted. See lode/research/ledger/snapshot-format.md.
  *
  * <p>Walk (released Conway, UTxO-HD):
  *
@@ -52,9 +51,9 @@ public final class SnapshotLoader {
   private SnapshotLoader() {}
 
   /**
-   * Navigate the {@code ledgerState} telescope's Conway arm down to the
-   * {@code NewEpochState}, leaving the reader positioned to read its array. The
-   * shared prefix for every ledger-state field (PParams, stake distribution, …).
+   * Navigate the {@code ledgerState} telescope's Conway arm down to the {@code NewEpochState},
+   * leaving the reader positioned to read its array. The shared prefix for every ledger-state field
+   * (PParams, stake distribution, …).
    */
   private static void walkToNewEpochState(CborReader r) {
     r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
@@ -98,13 +97,14 @@ public final class SnapshotLoader {
       r.skipValue(); // 7 EMax .. 13 minPoolCost
     }
     long coinsPerUtxoByte = r.readUInt(); // 14 coinsPerUTxOByte (CoinPerByte)
-    return new ProtocolParams(minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte);
+    return new ProtocolParams(
+        minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte);
   }
 
   /**
-   * Load the reward-relevant protocol parameters: ρ (monetary expansion, idx 10),
-   * τ (treasury cut, idx 11), a0 (pledge influence, idx 9) and nOpt (k, idx 8) —
-   * positional fields of the Conway protocol-parameter array.
+   * Load the reward-relevant protocol parameters: ρ (monetary expansion, idx 10), τ (treasury cut,
+   * idx 11), a0 (pledge influence, idx 9) and nOpt (k, idx 8) — positional fields of the Conway
+   * protocol-parameter array.
    */
   public static RewardParams loadRewardParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -136,10 +136,10 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Load the epoch money pots: {@code treasury} and {@code reserves} from the
-   * AccountState (EpochState[0] = {@code [treasury, reserves]}) and the
-   * accumulated {@code fees} from {@code ssFee} (Snapshots[3]). These feed the
-   * reward pot (reserves for monetary expansion, fees added on top).
+   * Load the epoch money pots: {@code treasury} and {@code reserves} from the AccountState
+   * (EpochState[0] = {@code [treasury, reserves]}) and the accumulated {@code fees} from {@code
+   * ssFee} (Snapshots[3]). These feed the reward pot (reserves for monetary expansion, fees added
+   * on top).
    */
   public static Pots loadPots(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -162,10 +162,9 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Load a {@code BlocksMade} map ({@code {poolId => blockCount}}). {@code
-   * nesBprev} (NewEpochState index 1) holds the previous epoch's blocks, {@code
-   * nesBcur} (index 2) the current epoch's; the reward calculation counts the
-   * blocks of the epoch whose stake distribution it rewards.
+   * Load a {@code BlocksMade} map ({@code {poolId => blockCount}}). {@code nesBprev} (NewEpochState
+   * index 1) holds the previous epoch's blocks, {@code nesBcur} (index 2) the current epoch's; the
+   * reward calculation counts the blocks of the epoch whose stake distribution it rewards.
    */
   public static Map<String, Long> loadBlocks(byte[] stateBytes, boolean previousEpoch) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -192,9 +191,8 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Extract the Praos chain nonces from the snapshot's <em>headerState</em> (the
-   * second element of {@code [ledgerState, headerState]}). Walk (verified against
-   * ouroboros-consensus serialisation):
+   * Extract the Praos chain nonces from the snapshot's <em>headerState</em> (the second element of
+   * {@code [ledgerState, headerState]}). Walk (verified against ouroboros-consensus serialisation):
    *
    * <pre>
    *   state[1] -&gt; [ledgerState, headerState] -&gt; headerState
@@ -239,10 +237,9 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Load the stake-pool distribution ({@code nesPd}, NewEpochState index 5) — the
-   * per-pool relative active stake used for VRF leader election, pre-computed in
-   * the snapshot. {@code PoolDistr = [ {poolId => [relativeStake, totalStake,
-   * vrf]}, totalActiveStake ]} (Conway layout).
+   * Load the stake-pool distribution ({@code nesPd}, NewEpochState index 5) — the per-pool relative
+   * active stake used for VRF leader election, pre-computed in the snapshot. {@code PoolDistr = [
+   * {poolId => [relativeStake, totalStake, vrf]}, totalActiveStake ]} (Conway layout).
    */
   public static PoolDistribution loadPoolDistr(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -266,13 +263,12 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Load the stake accounts ({@code DState.dsAccounts}) — each staking
-   * credential's reward balance and delegated pool. Walks the NewEpochState
-   * sequentially (as the cardano-node snapshot is laid out, mirroring Amaru's
-   * importer): NES = [epoch, blocksPrev, blocksCur, EpochState, …]; EpochState =
-   * [AccountState, LedgerState, …]; LedgerState = [CertState, …]; CertState =
-   * [VState, PState, DState]; DState[0] = the accounts map {@code {credential =>
-   * [rewards, deposit, pool, drep]}}.
+   * Load the stake accounts ({@code DState.dsAccounts}) — each staking credential's reward balance
+   * and delegated pool. Walks the NewEpochState sequentially (as the cardano-node snapshot is laid
+   * out, mirroring Amaru's importer): NES = [epoch, blocksPrev, blocksCur, EpochState, …];
+   * EpochState = [AccountState, LedgerState, …]; LedgerState = [CertState, …]; CertState = [VState,
+   * PState, DState]; DState[0] = the accounts map {@code {credential => [rewards, deposit, pool,
+   * drep]}}.
    */
   public static Map<Credential, StakeAccount> loadAccounts(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -292,11 +288,11 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Load the epoch reward update ({@code nesRu}, NewEpochState index 4). When the
-   * pulser is complete it yields the per-credential reward totals (the oracle for
-   * a recomputed reward calculation); otherwise {@link RewardUpdate#EMPTY}.
-   * {@code nesRu = StrictMaybe (Sum: [1, [deltaT, deltaR, rs, deltaF, nonMyopic]])}
-   * where {@code rs = {credential => set<[kind, pool, amount]>}}.
+   * Load the epoch reward update ({@code nesRu}, NewEpochState index 4). When the pulser is
+   * complete it yields the per-credential reward totals (the oracle for a recomputed reward
+   * calculation); otherwise {@link RewardUpdate#EMPTY}. {@code nesRu = StrictMaybe (Sum: [1,
+   * [deltaT, deltaR, rs, deltaF, nonMyopic]])} where {@code rs = {credential => set<[kind, pool,
+   * amount]>}}.
    */
   public static RewardUpdate loadRewardUpdate(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -358,7 +354,8 @@ public final class SnapshotLoader {
       r.readArrayHeader(); // [rewards, deposit, pool, drep]
       long rewards = r.readUInt();
       r.readUInt(); // deposit (unused here)
-      byte[] pool = r.peekMajorType() == 7 ? skipNull(r) : r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] pool =
+          r.peekMajorType() == 7 ? skipNull(r) : r.readByteString().toArray(ValueLayout.JAVA_BYTE);
       r.skipValue(); // drep delegation (unused here)
       accounts.put(cred, new StakeAccount(rewards, pool));
     }
@@ -371,11 +368,10 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Load a stored stake snapshot ({@code ssStakeGo} by default — the distribution
-   * the current epoch's rewards/leadership use). Walk: NewEpochState[3] ->
-   * EpochState[2](Snapshots) -> [2](ssStakeGo). The Conway {@code SnapShot} has
-   * two fields: a combined {@code {credential => [coin, poolId]}} map (stake and
-   * delegation together) and a poolParams map (not read here).
+   * Load a stored stake snapshot ({@code ssStakeGo} by default — the distribution the current
+   * epoch's rewards/leadership use). Walk: NewEpochState[3] -> EpochState[2](Snapshots) ->
+   * [2](ssStakeGo). The Conway {@code SnapShot} has two fields: a combined {@code {credential =>
+   * [coin, poolId]}} map (stake and delegation together) and a poolParams map (not read here).
    */
   /** {@code ssStakeMark} = 0, {@code ssStakeSet} = 1, {@code ssStakeGo} = 2. */
   public static StakeSnapshot loadStakeSnapshot(byte[] stateBytes, int snapshotIndex) {
@@ -411,6 +407,79 @@ public final class SnapshotLoader {
     return new StakeSnapshot(stake, delegations);
   }
 
+  /**
+   * Load the frozen stake-pool parameters from a stored snapshot's second field ({@code
+   * ssPoolParams}) — the parameters the reward calculation uses for the epoch it rewards. The map
+   * is {@code {poolId => PoolParams}}, the PoolParams group being {@code [operator, vrf, pledge,
+   * cost, margin, rewardAccount, owners, relays, metadata]}. Keyed by the pool id's 28-byte hex.
+   */
+  public static Map<String, PoolParameters> loadPoolParameters(
+      byte[] stateBytes, int snapshotIndex) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    r.skipValue(); // nesEL
+    r.skipValue(); // nesBprev
+    r.skipValue(); // nesBcur
+    r.readArrayHeader(); // EpochState
+    r.skipValue(); // AccountState
+    r.skipValue(); // LedgerState
+    r.readArrayHeader(); // Snapshots = [mark, set, go, fee]
+    for (int i = 0; i < snapshotIndex; i++) {
+      r.skipValue();
+    }
+    r.readArrayHeader(); // SnapShot = [combinedStakeDelegation, poolParams]
+    r.skipValue(); // field 0: the combined stake+delegation map
+
+    HexFormat hex = HexFormat.of();
+    Map<String, PoolParameters> params = new HashMap<>();
+    long n = r.readMapHeader(); // {poolId => PoolParams}
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      params.put(hex.formatHex(poolId), readPoolParams(r));
+    }
+    return params;
+  }
+
+  /**
+   * Decode the snapshot's per-pool reward-state row (10 fields, verified against the Preview
+   * snapshot bytes): {@code [stake, relativeStake, owners, otherStake, vrf, pledge, cost, margin,
+   * _, rewardAccount]}. Only the reward-relevant fields are kept; the pre-computed stake and
+   * relative-stake are recomputed from the combined stake map, so they are skipped.
+   */
+  private static PoolParameters readPoolParams(CborReader r) {
+    long len = r.readArrayHeader();
+    r.skipValue(); // 0 pool stake (recomputed from the combined stake map)
+    r.skipValue(); // 1 relative stake (rational over active stake)
+    List<Credential> owners = readOwners(r); // 2 owners (set of stake key hashes)
+    r.skipValue(); // 3 other stake measure
+    r.skipValue(); // 4 vrf key hash
+    long pledge = r.readUInt(); // 5
+    long cost = r.readUInt(); // 6
+    Ratio margin = readRational(r); // 7 margin (UnitInterval, tag 30)
+    r.skipValue(); // 8
+    Credential rewardAccount = readCredential(r); // 9 reward account [tag, hash]
+    for (long i = 10; i < len; i++) {
+      r.skipValue();
+    }
+    return new PoolParameters(pledge, cost, margin, rewardAccount, owners);
+  }
+
+  /** Owners: a set (tag 258 or a plain array) of 28-byte stake key hashes. */
+  private static List<Credential> readOwners(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // 258 (set)
+    }
+    List<Credential> owners = new ArrayList<>();
+    long n = r.readArrayHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      owners.add(new Credential(false, r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+    }
+    return owners;
+  }
+
   /** Decode a {@code Credential} map key: {@code [tag, hash]}, tag 0=key, 1=script. */
   private static Credential readCredential(CborReader r) {
     r.readArrayHeader(); // [tag, hash]
@@ -440,11 +509,10 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Load the UTxO from a UTxO-HD {@code tables/tvar} file. The file is {@code
-   * array(1)} wrapping a CBOR map whose keys are MemPack-encoded TxIns (32-byte
-   * tx id + big-endian index) and whose values are MemPack TxOuts. Each TxOut is
-   * decoded to its lovelace coin and payment credential (see {@link #txOut}).
-   * The file (hundreds of MB) is memory-mapped and read zero-copy.
+   * Load the UTxO from a UTxO-HD {@code tables/tvar} file. The file is {@code array(1)} wrapping a
+   * CBOR map whose keys are MemPack-encoded TxIns (32-byte tx id + big-endian index) and whose
+   * values are MemPack TxOuts. Each TxOut is decoded to its lovelace coin and payment credential
+   * (see {@link #txOut}). The file (hundreds of MB) is memory-mapped and read zero-copy.
    */
   public static Map<Transaction.Input, UtxoEntry> loadUtxo(Path tvarFile) {
     try (Arena arena = Arena.ofConfined();
@@ -481,12 +549,11 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Decode the lovelace coin and payment credential from a MemPack {@code
-   * BabbageTxOut} value (Conway). Tags 0/1/4/5 carry a {@code CompactAddr} (raw
-   * CIP-19 bytes, payment credential in the header + first 28 bytes) then a
-   * CompactValue (coin is the first VarLen after the address); tags 2/3 are the
-   * ada-only form (staking credential + a 32-byte Addr28Extra holding the
-   * payment key/script hash, then a CompactForm Coin). See {@link Addresses} and
+   * Decode the lovelace coin and payment credential from a MemPack {@code BabbageTxOut} value
+   * (Conway). Tags 0/1/4/5 carry a {@code CompactAddr} (raw CIP-19 bytes, payment credential in the
+   * header + first 28 bytes) then a CompactValue (coin is the first VarLen after the address); tags
+   * 2/3 are the ada-only form (staking credential + a 32-byte Addr28Extra holding the payment
+   * key/script hash, then a CompactForm Coin). See {@link Addresses} and
    * lode/research/ledger/snapshot-format.md.
    */
   private static UtxoEntry txOut(MemorySegment value) {

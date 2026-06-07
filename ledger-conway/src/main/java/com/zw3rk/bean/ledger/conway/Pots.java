@@ -17,10 +17,9 @@
 package com.zw3rk.bean.ledger.conway;
 
 /**
- * The protocol money pots at an epoch boundary: the {@code treasury} and
- * {@code reserves} (from the {@code AccountState}) and the {@code fees}
- * accumulated over the epoch (the snapshot's {@code ssFee}). The reward
- * calculation draws monetary expansion from {@code reserves} and adds
- * {@code fees} to the reward pot.
+ * The protocol money pots at an epoch boundary: the {@code treasury} and {@code reserves} (from the
+ * {@code AccountState}) and the {@code fees} accumulated over the epoch (the snapshot's {@code
+ * ssFee}). The reward calculation draws monetary expansion from {@code reserves} and adds {@code
+ * fees} to the reward pot.
  */
 public record Pots(long treasury, long reserves, long fees) {}

@@ -1,0 +1,171 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.Map;
+
+/**
+ * Orchestrates a Conway epoch reward calculation ({@code d = 0}) from a frozen stake snapshot,
+ * mirroring the ledger's {@code createRUpd} (and the Amaru reference {@code RewardsSummary::new}).
+ *
+ * <p>The inputs come from a single ledger snapshot: the stake distribution and pool parameters from
+ * the {@code go} snapshot (the one being rewarded), the block counts from {@code nesBprev}, and the
+ * money pots from the current {@code AccountState} / {@code ssFee}. The epoch pot is split into a
+ * treasury tax and the available pool rewards; each pool earns a pot from its (apparent)
+ * performance and saturation, split into a leader reward (to the operator's reward account) and
+ * member rewards (to the delegators).
+ */
+public final class RewardsCalculator {
+
+  private RewardsCalculator() {}
+
+  /** Per-credential rewards plus the treasury/reserve deltas for the boundary. */
+  public record Result(Map<Credential, Long> rewards, long deltaTreasury, long deltaReserves) {
+    public long effectiveRewards() {
+      return rewards.values().stream().mapToLong(Long::longValue).sum();
+    }
+  }
+
+  /**
+   * Compute the per-credential rewards. {@code stakeDist} and {@code pools} are the {@code go}
+   * snapshot; {@code blocksByPool} is {@code nesBprev}.
+   */
+  public static Result compute(
+      StakeSnapshot stakeDist,
+      Map<String, PoolParameters> pools,
+      Map<String, Long> blocksByPool,
+      Pots pots,
+      RewardParams rp,
+      long slotCoeffInverse,
+      long epochLength,
+      long maxSupply) {
+
+    HexFormat hex = HexFormat.of();
+
+    // Epoch-level pot: monetary expansion (capped by efficiency) plus fees, less
+    // the treasury tax. Relative-stake terms divide by totalStake, not activeStake.
+    long blocksCount = sum(blocksByPool.values());
+    Ratio efficiency = Rewards.efficiency(Math.max(1, blocksCount), slotCoeffInverse, epochLength);
+    long incentives = Rewards.incentives(efficiency, rp.rho(), pots.reserves());
+    long totalRewards = incentives + pots.fees();
+    long treasuryTax = Rewards.treasuryTax(rp.tau(), totalRewards);
+    long availableRewards = totalRewards - treasuryTax;
+    long totalStake = maxSupply - pots.reserves();
+
+    // Active stake per pool: only stake delegated to a registered pool counts.
+    Map<String, Long> poolStake = new HashMap<>();
+    long activeStake = 0;
+    for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
+      byte[] pool = stakeDist.delegations().get(e.getKey());
+      if (pool == null) {
+        continue;
+      }
+      String poolId = hex.formatHex(pool);
+      if (!pools.containsKey(poolId)) {
+        continue;
+      }
+      poolStake.merge(poolId, e.getValue(), Long::sum);
+      activeStake += e.getValue();
+    }
+
+    Map<Credential, Long> rewards = new HashMap<>();
+    Map<String, Long> poolPots = new HashMap<>(pools.size() * 2);
+
+    // Leader rewards: one per pool, credited to the operator's reward account.
+    for (Map.Entry<String, PoolParameters> e : pools.entrySet()) {
+      String poolId = e.getKey();
+      PoolParameters pp = e.getValue();
+      long stake = poolStake.getOrDefault(poolId, 0L);
+      long ownerStake = ownerStake(pp, poolId, stakeDist, hex);
+      Ratio blocksRatio = Ratio.of(blocksByPool.getOrDefault(poolId, 0L), blocksCount);
+      Ratio apparent = Rewards.apparentPerformance(blocksRatio, activeStake, stake);
+      long optimal =
+          Rewards.optimalReward(
+              availableRewards, rp.a0(), rp.nOpt(), pp.pledge(), stake, totalStake);
+      long pot = Rewards.poolPot(pp.pledge(), ownerStake, apparent, optimal);
+      long leader =
+          Rewards.leaderReward(pot, pp.cost(), pp.margin(), stake, ownerStake, totalStake);
+      poolPots.put(poolId, pot);
+      // The ledger processes every pool that produced blocks (mkPoolRewardInfo) and
+      // credits its operator's reward account, even when the leader share floors to
+      // zero (e.g. an unmet pledge gives pot = 0) — so the gate is "made blocks".
+      if (blocksByPool.getOrDefault(poolId, 0L) > 0) {
+        rewards.merge(pp.rewardAccount(), leader, Long::sum);
+      }
+    }
+
+    // Member rewards: each (non-owner) delegator of a pool that earned a pot.
+    for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
+      Credential cred = e.getKey();
+      byte[] pool = stakeDist.delegations().get(cred);
+      if (pool == null) {
+        continue;
+      }
+      PoolParameters pp = pools.get(hex.formatHex(pool));
+      if (pp == null || (!cred.isScript() && containsOwner(pp, cred))) {
+        continue; // owners earn leader rewards instead
+      }
+      String poolId = hex.formatHex(pool);
+      long member =
+          Rewards.memberReward(
+              poolPots.getOrDefault(poolId, 0L),
+              pp.cost(),
+              pp.margin(),
+              e.getValue(),
+              poolStake.getOrDefault(poolId, 0L),
+              totalStake);
+      if (member > 0) {
+        rewards.merge(cred, member, Long::sum);
+      }
+    }
+
+    long deltaReserves = incentives + sum(rewards.values()) - availableRewards;
+    return new Result(rewards, treasuryTax, deltaReserves);
+  }
+
+  /** Owner stake: the stake of the pool's owners that delegate to this very pool. */
+  private static long ownerStake(
+      PoolParameters pp, String poolId, StakeSnapshot stakeDist, HexFormat hex) {
+    long total = 0;
+    for (Credential owner : pp.owners()) {
+      byte[] pool = stakeDist.delegations().get(owner);
+      if (pool != null && hex.formatHex(pool).equals(poolId)) {
+        total += stakeDist.stake().getOrDefault(owner, 0L);
+      }
+    }
+    return total;
+  }
+
+  private static boolean containsOwner(PoolParameters pp, Credential cred) {
+    for (Credential owner : pp.owners()) {
+      if (owner.equals(cred)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static long sum(Iterable<Long> values) {
+    long total = 0;
+    for (long v : values) {
+      total += v;
+    }
+    return total;
+  }
+}

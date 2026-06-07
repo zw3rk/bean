@@ -30,10 +30,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Loads protocol parameters from the real Amaru Preview epoch-646 snapshot
- * (UTxO-HD {@code state} file). Skipped unless the snapshot is present locally
- * (it is ~9 MB and gitignored). Point this at the file with
- * {@code -Dsnapshot.state=/path/to/state}.
+ * Loads protocol parameters from the real Amaru Preview epoch-646 snapshot (UTxO-HD {@code state}
+ * file). Skipped unless the snapshot is present locally (it is ~9 MB and gitignored). Point this at
+ * the file with {@code -Dsnapshot.state=/path/to/state}.
  */
 final class SnapshotLoaderIT {
 
@@ -45,23 +44,28 @@ final class SnapshotLoaderIT {
   @Timeout(60)
   void loadsConwayProtocolParamsFromSnapshot() throws IOException {
     Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
-    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+    Assumptions.assumeTrue(
+        Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
 
     byte[] state = Files.readAllBytes(stateFile);
     ProtocolParams pp = SnapshotLoader.loadProtocolParams(state);
-    System.out.println("[SnapshotLoaderIT] Conway PParams: minFeeA=" + pp.minFeeA() + " minFeeB=" + pp.minFeeB());
+    System.out.println(
+        "[SnapshotLoaderIT] Conway PParams: minFeeA=" + pp.minFeeA() + " minFeeB=" + pp.minFeeB());
 
     // Cardano's long-standing linear fee coefficients (Preview matches mainnet).
-    assertTrue(pp.minFeeA() > 0 && pp.minFeeA() < 1000, "minFeeA out of sane range: " + pp.minFeeA());
     assertTrue(
-        pp.minFeeB() > 10_000 && pp.minFeeB() < 10_000_000, "minFeeB out of sane range: " + pp.minFeeB());
+        pp.minFeeA() > 0 && pp.minFeeA() < 1000, "minFeeA out of sane range: " + pp.minFeeA());
+    assertTrue(
+        pp.minFeeB() > 10_000 && pp.minFeeB() < 10_000_000,
+        "minFeeB out of sane range: " + pp.minFeeB());
   }
 
   @Test
   @Timeout(60)
   void loadsPraosNoncesFromSnapshot() throws IOException {
     Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
-    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+    Assumptions.assumeTrue(
+        Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
 
     PraosNonces nonces = SnapshotLoader.loadNonces(Files.readAllBytes(stateFile));
     System.out.println(
@@ -86,7 +90,8 @@ final class SnapshotLoaderIT {
   @Timeout(60)
   void loadsPoolDistributionFromSnapshot() throws IOException {
     Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
-    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+    Assumptions.assumeTrue(
+        Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
 
     PoolDistribution pd = SnapshotLoader.loadPoolDistr(Files.readAllBytes(stateFile));
     double sum = pd.totalRelativeStake();
@@ -109,9 +114,11 @@ final class SnapshotLoaderIT {
   @Timeout(60)
   void loadsStakeAccountsFromSnapshot() throws IOException {
     Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
-    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+    Assumptions.assumeTrue(
+        Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
 
-    Map<Credential, StakeAccount> accounts = SnapshotLoader.loadAccounts(Files.readAllBytes(stateFile));
+    Map<Credential, StakeAccount> accounts =
+        SnapshotLoader.loadAccounts(Files.readAllBytes(stateFile));
     long delegated = accounts.values().stream().filter(StakeAccount::isDelegated).count();
     long withRewards = accounts.values().stream().filter(a -> a.rewards() > 0).count();
     System.out.println(
@@ -135,7 +142,8 @@ final class SnapshotLoaderIT {
   @Timeout(60)
   void stakeSnapshotAggregatesToPoolDistr() throws IOException {
     Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
-    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+    Assumptions.assumeTrue(
+        Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
 
     byte[] state = Files.readAllBytes(stateFile);
     PoolDistribution pd = SnapshotLoader.loadPoolDistr(state);
@@ -150,7 +158,14 @@ final class SnapshotLoaderIT {
               .filter(ps -> byPool.getOrDefault(hex.formatHex(ps.poolId()), 0L) == ps.totalStake())
               .count();
       System.out.println(
-          "[SnapshotLoaderIT] " + names[idx] + ": pools=" + byPool.size() + " matchesPoolDistr=" + matches + "/" + pd.pools().size());
+          "[SnapshotLoaderIT] "
+              + names[idx]
+              + ": pools="
+              + byPool.size()
+              + " matchesPoolDistr="
+              + matches
+              + "/"
+              + pd.pools().size());
       if (matches > bestMatches) {
         bestMatches = matches;
         best = idx;
@@ -158,21 +173,26 @@ final class SnapshotLoaderIT {
     }
     // Whichever snapshot PoolDistr was computed from must reproduce every pool's total.
     assertEquals(
-        (long) pd.pools().size(), bestMatches, "a stake snapshot must reproduce PoolDistr exactly (best=" + names[best] + ")");
+        (long) pd.pools().size(),
+        bestMatches,
+        "a stake snapshot must reproduce PoolDistr exactly (best=" + names[best] + ")");
   }
 
   @Test
   @Timeout(60)
   void rewardAggregatesMatchRewardUpdate() throws IOException {
     Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
-    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+    Assumptions.assumeTrue(
+        Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
 
     byte[] state = Files.readAllBytes(stateFile);
     RewardParams rp = SnapshotLoader.loadRewardParams(state);
     Pots pots = SnapshotLoader.loadPots(state);
     RewardUpdate ru = SnapshotLoader.loadRewardUpdate(state);
-    long blocksPrev = SnapshotLoader.loadBlocks(state, true).values().stream().mapToLong(Long::longValue).sum();
-    long blocksCur = SnapshotLoader.loadBlocks(state, false).values().stream().mapToLong(Long::longValue).sum();
+    long blocksPrev =
+        SnapshotLoader.loadBlocks(state, true).values().stream().mapToLong(Long::longValue).sum();
+    long blocksCur =
+        SnapshotLoader.loadBlocks(state, false).values().stream().mapToLong(Long::longValue).sum();
 
     // Preview global constants (amaru-kernel protocol_parameters/default.rs).
     long slotCoeffInverse = 20;
@@ -181,12 +201,28 @@ final class SnapshotLoaderIT {
     long effective = ru.totalRewards(); // per-credential rewards actually credited
 
     System.out.println(
-        "[SnapshotLoaderIT] rho=" + rp.rho() + " tau=" + rp.tau() + " a0=" + rp.a0() + " nOpt=" + rp.nOpt()
-            + " reserves=" + pots.reserves() + " treasury=" + pots.treasury() + " fees=" + pots.fees()
-            + " blocksPrev=" + blocksPrev + " blocksCur=" + blocksCur);
+        "[SnapshotLoaderIT] rho="
+            + rp.rho()
+            + " tau="
+            + rp.tau()
+            + " a0="
+            + rp.a0()
+            + " nOpt="
+            + rp.nOpt()
+            + " reserves="
+            + pots.reserves()
+            + " treasury="
+            + pots.treasury()
+            + " fees="
+            + pots.fees()
+            + " blocksPrev="
+            + blocksPrev
+            + " blocksCur="
+            + blocksCur);
 
     // ssFee must equal the fees the reward update consumed (deltaFees, sign aside).
-    assertEquals(Math.abs(ru.deltaFees()), pots.fees(), "ssFee must equal the reward update's deltaFees");
+    assertEquals(
+        Math.abs(ru.deltaFees()), pots.fees(), "ssFee must equal the reward update's deltaFees");
 
     // The reward identities, computed for each candidate block source. The epoch's
     // efficiency caps at 1, so over-production leaves incentives = rho * reserves.
@@ -198,9 +234,23 @@ final class SnapshotLoaderIT {
       long available = total - treasuryTax;
       long deltaReserves = incentives + effective - available;
       System.out.println(
-          "[SnapshotLoaderIT] blocks=" + blocks + " eff=" + eff + " incentives=" + incentives
-              + " total=" + total + " treasuryTax=" + treasuryTax + " deltaReserves=" + deltaReserves
-              + " (oracle deltaT=" + ru.deltaTreasury() + " deltaR=" + ru.deltaReserves() + ")");
+          "[SnapshotLoaderIT] blocks="
+              + blocks
+              + " eff="
+              + eff
+              + " incentives="
+              + incentives
+              + " total="
+              + total
+              + " treasuryTax="
+              + treasuryTax
+              + " deltaReserves="
+              + deltaReserves
+              + " (oracle deltaT="
+              + ru.deltaTreasury()
+              + " deltaR="
+              + ru.deltaReserves()
+              + ")");
     }
 
     // The reward update rewards the epoch whose blocks are in nesBprev (the epoch
@@ -213,16 +263,94 @@ final class SnapshotLoaderIT {
     long treasuryTax = Rewards.treasuryTax(rp.tau(), total);
     long available = total - treasuryTax;
     long deltaReserves = incentives + effective - available;
-    assertEquals(Math.abs(ru.deltaTreasury()), treasuryTax, "treasury tax must equal the oracle deltaTreasury");
-    assertEquals(Math.abs(ru.deltaReserves()), deltaReserves, "reserve depletion must equal the oracle deltaReserves");
-    assertTrue(maxSupply - pots.reserves() > 0, "total stake (maxSupply - reserves) must be positive");
+    assertEquals(
+        Math.abs(ru.deltaTreasury()),
+        treasuryTax,
+        "treasury tax must equal the oracle deltaTreasury");
+    assertEquals(
+        Math.abs(ru.deltaReserves()),
+        deltaReserves,
+        "reserve depletion must equal the oracle deltaReserves");
+    assertTrue(
+        maxSupply - pots.reserves() > 0, "total stake (maxSupply - reserves) must be positive");
+  }
+
+  @Test
+  @Timeout(120)
+  void perCredentialRewardsMatchRewardUpdate() throws IOException {
+    Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
+    Assumptions.assumeTrue(
+        Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+
+    byte[] state = Files.readAllBytes(stateFile);
+    RewardUpdate ru = SnapshotLoader.loadRewardUpdate(state);
+    Assumptions.assumeTrue(ru.complete(), "reward update must be complete to serve as the oracle");
+
+    // The reward calculation uses the `go` snapshot (stake distribution + pool
+    // parameters), the previous epoch's blocks (nesBprev), and the current pots.
+    StakeSnapshot go = SnapshotLoader.loadStakeSnapshot(state, 2);
+    Map<String, PoolParameters> pools = SnapshotLoader.loadPoolParameters(state, 2);
+    Map<String, Long> blocks = SnapshotLoader.loadBlocks(state, true);
+    Pots pots = SnapshotLoader.loadPots(state);
+    RewardParams rp = SnapshotLoader.loadRewardParams(state);
+
+    RewardsCalculator.Result result =
+        RewardsCalculator.compute(go, pools, blocks, pots, rp, 20, 86_400, 45_000_000_000_000_000L);
+
+    Map<Credential, Long> expected = ru.rewardsByCredential();
+    Map<Credential, Long> actual = result.rewards();
+    long matches =
+        expected.entrySet().stream()
+            .filter(e -> e.getValue().equals(actual.get(e.getKey())))
+            .count();
+    long missing = expected.keySet().stream().filter(k -> !actual.containsKey(k)).count();
+    long extra = actual.keySet().stream().filter(k -> !expected.containsKey(k)).count();
+    System.out.println(
+        "[SnapshotLoaderIT] perCred: oracle="
+            + expected.size()
+            + " computed="
+            + actual.size()
+            + " matches="
+            + matches
+            + " missing="
+            + missing
+            + " extra="
+            + extra
+            + " effective="
+            + result.effectiveRewards()
+            + " oracleEffective="
+            + ru.totalRewards());
+    expected.entrySet().stream()
+        .filter(e -> !e.getValue().equals(actual.get(e.getKey())))
+        .limit(6)
+        .forEach(
+            e ->
+                System.out.println(
+                    "  mismatch "
+                        + e.getKey()
+                        + " oracle="
+                        + e.getValue()
+                        + " computed="
+                        + actual.get(e.getKey())));
+
+    assertEquals(expected.size(), matches, "every credential's reward must match the node oracle");
+    assertEquals(0, extra, "no credentials beyond the oracle's set");
+    assertEquals(
+        Math.abs(ru.deltaTreasury()),
+        result.deltaTreasury(),
+        "deltaTreasury must match the oracle");
+    assertEquals(
+        Math.abs(ru.deltaReserves()),
+        result.deltaReserves(),
+        "deltaReserves must match the oracle");
   }
 
   @Test
   @Timeout(60)
   void loadsRewardUpdateFromSnapshot() throws IOException {
     Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
-    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+    Assumptions.assumeTrue(
+        Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
 
     RewardUpdate ru = SnapshotLoader.loadRewardUpdate(Files.readAllBytes(stateFile));
     System.out.println(
@@ -242,7 +370,8 @@ final class SnapshotLoaderIT {
     // Probe: if the update is complete it is our reward oracle (per-credential
     // reward totals). If pulsing/absent, we'd need the cardano-node oracle instead.
     if (ru.complete()) {
-      assertTrue(ru.rewardsByCredential().size() > 0, "a complete update should credit some accounts");
+      assertTrue(
+          ru.rewardsByCredential().size() > 0, "a complete update should credit some accounts");
       assertTrue(ru.totalRewards() > 0, "a complete update should distribute some rewards");
     }
   }
