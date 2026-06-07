@@ -104,9 +104,26 @@ mini-protocol, an era's rules) gets ≥2 independent passes reconciled in
 
 ---
 
+## Idiomatic modern Java — study, don't transliterate
+
+cardano-bean is a *ground-up, idiomatic Java 25* node — **not** a line-by-line
+port of any reference implementation. We mirror the reference nodes' **byte
+formats and protocol semantics** exactly (rule 3), but their **code structure is
+not our template**: never transliterate Haskell/Rust/Go file-for-file or
+function-for-function, and don't drag another language's idioms (typeclass
+dictionaries, monad stacks, Result-return error plumbing, manual tagged unions)
+into Java. Reach for what the platform gives us — records & sealed interfaces for
+sum/product types, exhaustive `switch` **pattern matching**, **virtual threads**
+for the mini-protocols, the **Foreign Function & Memory** API for native/off-heap,
+and small immutable value types. Prefer clear, performant, JVM-idiomatic Java over
+a faithful imitation of another language's shape. Studying the references closely
+is encouraged (rule 3); copying their *structure* is not. If a change starts to
+look like a 1:1 translation, stop and redesign it the Java way.
+
 ## References (rule 3) — available locally
 
-Read these directly; cite paths in commits/docs.
+Read these directly and cite paths in commits/docs — **to study, never to
+transliterate** (see above).
 
 - `/Users/angerman/Projects/iohk/cardano-node` — canonical node (Haskell).
 - `/Users/angerman/Projects/iohk/cardano-base` — crypto reference (VRF/KES/DSIGN).
