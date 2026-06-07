@@ -7,32 +7,35 @@ implement a primitive; we bind/compose vetted ones.
 ## StandardCrypto (mainnet)
 
 `DSIGN = Ed25519`, `KES = Sum6KES Ed25519 Blake2b_256`,
-`VRF = PraosVRF (ietf draft-13 batch-compat)`,
+`VRF = PraosVRF (ietf draft-03, 80B proof)`,
 `HASH = Blake2b_256`, `ADDRHASH = Blake2b_224`.
 
 ## VRF — native, unavoidable
 
-- Construction: **ECVRF-ED25519-SHA512-Elligator2**, batch-compatible variant
-  (`crypto_vrf_ietfdraft13_*_batchcompat`). **proof = 128B, output = 64B.**
-  ⚠️ The batch-compat proof is **128 bytes**, *not* the 80 of plain draft-13:
-  the batchable encoding carries the two announcement points (Gamma‖U‖V‖s)
-  instead of (Gamma‖c‖s), so it is 32B larger. cardano's PraosVRF uses the
-  batch-compat variant, so the `vrf_cert` proof in a Conway header is 128B.
-  Query the size from the library (`crypto_vrf_ietfdraft13_bytes_batchcompat`);
-  never hard-code it — an 80-byte buffer silently overflows/corrupts.
+- Construction: **ECVRF-ED25519-SHA512-Elligator2**, **IETF draft-03**
+  (`crypto_vrf_ietfdraft03_*`). **proof = 80B, output = 64B.**
+  ✅ This is what StandardCrypto's `PraosVRF` uses on the wire: cardano-base's
+  `Cardano.Crypto.VRF.Praos` binds `crypto_vrf_ietfdraft03_*`, and a live
+  cardano-node 11.0.1 Conway header carries an **80-byte** `vrf_cert` proof
+  (confirmed 2026-06 by `DevnetValidateIT` validating a real header).
+  ⚠️ cardano-base *also* ships `PraosBatchCompat` (`crypto_vrf_ietfdraft13_*_batchcompat`,
+  128B proof — batchable encoding Gamma‖U‖V‖s) as a **separate type**, reserved
+  for a future protocol version; it is **not** on the Conway wire. Using it was
+  an earlier mis-assumption that broke interop. Query the proof size from the
+  library; never hard-code it.
 - Source: IOG libsodium fork (`input-output-hk/libsodium` @ `dbb48cce…`), via
   `iohk-nix`'s crypto overlay → `pkgs.libsodium-vrf`. Bound through Java **FFM**
   (hand-written downcall handles, not jextract) in `crypto/SodiumVrf.java`. See
   [ADR-0003](../../decisions/0003-ffm-for-libsodium-vrf.md).
-- **Implemented + verified** (`SodiumVrfTest`): `crypto_vrf_seed_keypair`,
-  `crypto_vrf_ietfdraft13_{prove,verify,proof_to_hash}_batchcompat` (sizes
-  pk 32 / sk 64 / seed 32 / proof 128 / output 64, all queried from the lib);
+- **Implemented + verified** (`SodiumVrfTest`):
+  `crypto_vrf_ietfdraft03_{keypair_from_seed,prove,verify,proof_to_hash}` (sizes
+  pk 32 / sk 64 / seed 32 / proof 80 / output 64, all queried from the lib);
   `sodium_init()` once in a
   static block; prove/verify/proof→hash round-trip + determinism + negatives.
   Loads `libsodium.dylib` via `SymbolLookup.libraryLookup` (nix sets the loader
   path); needs `--enable-native-access` (the build sets it).
 - Leader election (`ouroboros-consensus/.../Praos/VRF.hs`) — all over the 64-byte
-  **output** (`proof_to_hash`), never the 128-byte proof:
+  **output** (`proof_to_hash`), never the proof:
   `input = Blake2b256(word64BE(slot) ‖ nonce)`;
   `leaderValue = bytesToNatural(Blake2b256("L" ‖ output))` vs a threshold from
   the active-slot coefficient `f` and pool relative stake;
@@ -65,12 +68,13 @@ implement a primitive; we bind/compose vetted ones.
 
 ## Open questions
 
-- ~~confirm `crypto_vrf_ietfdraft13_*` (incl. `*_batchcompat`) symbol names~~
-  **RESOLVED**: `nm -gU` on the flake's `libsodium-vrf-1.0.18`
-  (`…/lib/libsodium.23.dylib`) shows `crypto_vrf_ietfdraft13_prove_batchcompat`,
-  `…_verify_batchcompat`, `…_proof_to_hash_batchcompat`, `…_outputbytes` (and the
-  non-batchcompat variants). The native VRF path is viable; the FFM binding
-  (downcall handles + `--enable-native-access`) is the next M3.2 step.
+- ~~confirm which VRF variant is on the Conway wire (draft-03 80B vs draft-13
+  batch-compat 128B)~~ **RESOLVED (2026-06)**: **draft-03, 80B proof**. The flake's
+  `libsodium-vrf-1.0.18` exports both `crypto_vrf_ietfdraft03_*` and
+  `crypto_vrf_ietfdraft13_*(_batchcompat)`; cardano-base's StandardCrypto
+  `PraosVRF` binds the **draft-03** symbols, and `DevnetValidateIT` confirmed a
+  live cardano-node 11.0.1 Conway header carries an 80-byte proof that
+  `crypto_vrf_ietfdraft03_verify` accepts. `SodiumVrf` binds draft-03.
 - ~~confirm the exact KES raw serialization byte layout vs cardano-base~~
   **RESOLVED** (M3.1): `subSig ‖ vk0 ‖ vk1`, vkey = `Blake2b256(rawVk0 ‖ rawVk1)`,
   seed expansion `(H(0x01‖s), H(0x02‖s))` — implemented in `Sum6Kes`, round-trip

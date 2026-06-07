@@ -6,8 +6,10 @@
 
 ## Context
 
-Cardano Praos uses ECVRF-ED25519-SHA512-Elligator2 (the batch-compatible
-variant). No pure-Java library implements this construction, and rule 10 forbids
+Cardano Praos uses ECVRF-ED25519-SHA512-Elligator2 (IETF draft-03, 80-byte
+proof — StandardCrypto's `PraosVRF`, confirmed against a live node; the 128-byte
+draft-13 batch-compat variant is a separate, currently-unused type). No pure-Java
+library implements this construction, and rule 10 forbids
 rolling our own crypto. The reference implementation lives in IOG's libsodium
 fork (`input-output-hk/libsodium`, rev `dbb48cce…`), pinned by `iohk-nix`.
 

@@ -33,7 +33,7 @@ their own plan: [adversarial-contracts.md](adversarial-contracts.md).
 | **ouroboros-consensus** CDDL | ✓ | `ouroboros-consensus-cardano/cddl/{base,node-to-node/**,disk/**}.cddl` | N2N era-wrapped header/block/tx; on-disk formats | Apache-2.0 | M1/M2 |
 | **ouroboros-consensus** golden | ✓ | `…/golden/cardano/CardanoNodeToNodeVersion2/{SerialisedHeader,SerialisedBlock,Header,Block,GenTx,GenTxId}_Conway`; `…/golden/cardano/disk/{LedgerState,ChainDepState,AnnTip}_Conway` | Serialized Conway header/block/tx + disk state | Apache-2.0 | M1/M2 |
 | **ouroboros-network** (via foliage cache) | ✓ | `foliage/_cache/ouroboros-network/0.1.0.0/test-cddl/specs/*.cddl` | Mini-protocol message CDDL | Apache-2.0¹ | M1 |
-| **cardano-base** VRF | ✓ | `cardano-crypto-tests/test_vectors/vrf_ver13_{standard_10,11,12,generated_1..4}` | **ECVRF draft-13 batch-compat** (our PraosVRF): sk/pk/α/π(80B)/β(64B) | Apache-2.0 | M3 |
+| **cardano-base** VRF | ✓ | `cardano-crypto-tests/test_vectors/vrf_ver03_{standard_10,11,12,generated_1..4}` | **ECVRF draft-03, 80B proof** (our `PraosVRF`): sk/pk/α/π(80B)/β(64B) — use the `vrf_ver03_*` vectors, not `vrf_ver13_*` (batch-compat, 128B π, unused) | Apache-2.0 | M3 |
 | **cardano-base** secp256k1 / BLS12-381 | ✓ | `cardano-crypto-tests/{src/Test/Crypto/Vector,bls12-381-test-vectors}` | ECDSA/Schnorr; BLS builtins | Apache-2.0 | phase-2 |
 | **cardano-base** KES (property only) | ✓ | `cardano-crypto-tests/src/Test/Crypto/KES.hs` | KES props — **no standalone vectors locally** | Apache-2.0 | M3 |
 | **input-output-hk/kes** | web | `tests/data/*.bin` (`key6Sig*`, `key6update*`) | **Sum6 KES** known-answer vectors generated from Cardano code | Apache-2.0 | M3 |

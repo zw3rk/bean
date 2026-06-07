@@ -19,7 +19,7 @@ a `consensus` module is their eventual home.
   `Sum6KES` signature.
 - `header_body` is a **10-field** array:
   `[block_number, slot, prev_hash/null, issuer_vkey(32, the cold vkey),
-  vrf_vkey(32), vrf_cert=[output(64), proof(128)], block_body_size,
+  vrf_vkey(32), vrf_cert=[output(64), proof(80, draft-03)], block_body_size,
   block_body_hash(32), operational_cert=[hot_vkey(32), seq_no, kes_period,
   sigma(64 cold sig)], [protocol_version=(major, minor)]]`.
 - **The KES key signs the CBOR bytes of the `header_body` array** (not a raw
@@ -36,8 +36,8 @@ a `consensus` module is their eventual home.
 ## Produce — `BlockForge` + `ForgeLoop`
 
 `BlockForge` is the per-block mechanism:
-1. `evaluateVrf(slot, epochNonce, vrfSk)` → `VrfCert(output64, proof128)` over
-   `input = Blake2b256(word64BE(slot) ‖ epochNonce)` (deterministic).
+1. `evaluateVrf(slot, epochNonce, vrfSk)` → `VrfCert(output64, proof80)` (draft-03)
+   over `input = Blake2b256(word64BE(slot) ‖ epochNonce)` (deterministic).
 2. `isLeader(cert, σ, f)` — leader value vs threshold (below).
 3. `headerBody(…)` encodes the 10 fields; `forgeHeader(headerBody, kesKey,
    period)` KES-signs it at the key's current period; `assembleBlock(…)` splices

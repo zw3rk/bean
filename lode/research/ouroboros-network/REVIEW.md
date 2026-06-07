@@ -19,8 +19,10 @@ the local Haskell sources) before we implement the network layer.
 
 ## Corrected during review
 
-- Initial web research suggested VRF **draft-03**; the ledger's StandardCrypto
-  pins **draft-13 batch-compat**. (VRF is M3, not M1.)
+- VRF is **draft-03** (80B proof) — the initial web research was right.
+  StandardCrypto's `PraosVRF` binds `crypto_vrf_ietfdraft03_*`, confirmed against
+  a live Conway node (`DevnetValidateIT`). (An interim note here wrongly said
+  draft-13 batch-compat; that 128B variant is a separate, unused type.) (M3.)
 - KES is **Sum6KES** (plain), not CompactSum. (M3.)
 
 ## Open (must verify before coding the relevant slice)

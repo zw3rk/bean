@@ -72,7 +72,7 @@ We **never** implement a cryptographic primitive. Allowed sources only:
 | Blake2b-256 / Blake2b-224 | BouncyCastle `Blake2bDigest` |
 | Ed25519 sign/verify | BouncyCastle `Ed25519Signer` |
 | secp256k1 ECDSA | BouncyCastle (Plutus phase-2, deferred) |
-| **VRF** ECVRF-ED25519-SHA512-Elligator2 | **libsodium-vrf via FFM** — `crypto_vrf_ietfdraft13_*` **batch-compat** (proof **128B**, output 64B; the batch-compat proof is 32B larger than plain draft-13's 80B — query the size, never hard-code). Unavoidable native dep. |
+| **VRF** ECVRF-ED25519-SHA512-Elligator2 | **libsodium-vrf via FFM** — `crypto_vrf_ietfdraft03_*` (proof **80B**, output 64B). What StandardCrypto's `PraosVRF` uses on the wire (cardano-base `Cardano.Crypto.VRF.Praos`; verified vs a live Conway node). The 128B `*_batchcompat` (draft-13) variant is a separate type, *not* on the wire. Query the size, never hard-code. Unavoidable native dep. |
 | **KES** `Sum6KES Ed25519 Blake2b_256` | **our composition** over BouncyCastle Ed25519 (documented MMM scheme — *not* a primitive; sig 448B) |
 | secp256k1 Schnorr (BIP340) | native libsecp256k1 via FFM (Plutus phase-2, deferred) |
 
@@ -148,7 +148,7 @@ and provenance: `lode/research/test-fixtures/`.
 Mirror these byte-for-byte; confirm against the cited files when implementing.
 
 - **StandardCrypto** (`cardano-ledger/.../Cardano/Ledger/Crypto.hs`):
-  `DSIGN=Ed25519`, `KES=Sum6KES Ed25519 Blake2b_256`, `VRF=PraosVRF (draft-13 batch-compat)`,
+  `DSIGN=Ed25519`, `KES=Sum6KES Ed25519 Blake2b_256`, `VRF=PraosVRF (ietf draft-03, 80B proof)`,
   `HASH=Blake2b_256`, `ADDRHASH=Blake2b_224`.
 - **Mux SDU header** (8 bytes, big-endian): `u32 transmission_time(µs)` ‖
   `u16 (M-bit<<15 | mini_protocol_id)` ‖ `u16 length`. M=1 ⇒ responder.
@@ -171,8 +171,9 @@ Mirror these byte-for-byte; confirm against the cited files when implementing.
   Blake2b256(word64BE(slot) ‖ epochNonce)` (epochNonce bytes omitted, not
   zero-filled, when neutral); `leaderValue = bytesToNatural(Blake2b256("L" ‖
   vrfOutput))`; **nonce contrib = `Blake2b256(Blake2b256("N" ‖ vrfOutput))`**
-  (a *double* hash). The VRF **output** is **64B** (draft-13); the batch-compat
-  **proof is 128B** (the leader/nonce values hash the output, never the proof).
+  (a *double* hash). The VRF is **ietf draft-03**: **output 64B, proof 80B**
+  (the leader/nonce values hash the output, never the proof). Confirmed against a
+  live Conway node (the 128B draft-13 batch-compat variant is *not* on the wire).
   Nonce ops (cardano-base `BaseTypes`): `a ⭒ b = Blake2b256(a ‖ b)`,
   neutral is identity; epoch nonce at the boundary = `candidate ⭒
   lastEpochBlockNonce` (no extra-entropy term in consensus-Praos). The Praos

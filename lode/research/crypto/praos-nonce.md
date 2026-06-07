@@ -16,8 +16,8 @@ leader election (M3) and epoch randomness. Implemented in `Nonce`,
 ## Per-block evolving nonce (Conway/Praos — ONE VRF)
 
 `reupdateChainDepState`: `evolving' = evolving ⭒ eta`, where the block's
-contribution is a **double** hash over the VRF **output** (64B for draft-13
-batch-compat, NOT the 80B proof):
+contribution is a **double** hash over the VRF **output** (64B; draft-03,
+NOT the 80B proof):
 
 ```
 eta = Nonce( Blake2b256( Blake2b256( 0x4E ‖ vrfOutput ) ) )   # 0x4E = "N"
