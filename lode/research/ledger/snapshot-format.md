@@ -155,6 +155,19 @@ The TxOut value for tags 0/1/4/5 is a MemPack `CompactForm (MaryValue)`
   `Σ output − Σ input == mint`; 26 multi-asset txs across 184 Preview blocks all
   conserve, so the rep decode is verified against consensus.
 
-**Still deferred:** Plutus phase-2 (script execution), minting-policy script
-satisfaction, withdrawal/cert witness requirements, the remaining UTxO checks
-(min-UTxO, maxTxSize, network id, validity-interval vs slot).
+## Phase-1 validation — implemented (all live-verified vs Preview)
+
+Forward validation (PreviewForwardValidationIT) now enforces, per tx:
+inputs-exist; vkey-witness validity + completeness (key-locked inputs +
+required_signers); native-script satisfaction (script-locked inputs);
+ADA value conservation (incl. certificate deposits); native-asset
+conservation (`Σ out − Σ in == mint`); min-fee; maxTxSize; min-UTxO
+(`(160+size)·coinsPerUTxOByte`); output network id; and the validity
+interval vs the block slot. Phase-2-failed txs consume collateral.
+
+**Still deferred:** Plutus phase-2 (script execution — see the PluC
+reference); the **reference-script min-fee tier** (needs reference-input
+script resolution; the current min-fee safely *under*-approximates, so it
+never false-rejects); minting-policy script satisfaction; and the
+withdrawal/cert/governance witness requirements (the spent-input +
+required_signers subset is enforced).
