@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -42,6 +43,31 @@ public interface ChainReader {
 
   /** The whole block at {@code point}, for BlockFetch. */
   Optional<byte[]> block(Point point);
+
+  /**
+   * The blocks of the inclusive range {@code [from, to]}, in chain order, for a BlockFetch batch.
+   * Empty if {@code from} is not on our chain. The default walks forward with {@link #nextHeader}
+   * from {@code from} to {@code to} (or the tip); an adapter may override it with a direct store
+   * scan.
+   */
+  default List<byte[]> blockRange(Point from, Point to) {
+    List<byte[]> batch = new ArrayList<>();
+    Optional<byte[]> first = block(from);
+    if (first.isEmpty()) {
+      return batch; // range start not on our chain
+    }
+    batch.add(first.get());
+    Point cursor = from;
+    while (!cursor.equals(to)) {
+      Optional<ServedHeader> next = nextHeader(cursor);
+      if (next.isEmpty()) {
+        break; // ran off the tip before reaching `to`
+      }
+      cursor = next.get().point();
+      block(cursor).ifPresent(batch::add);
+    }
+    return batch;
+  }
 
   /** A header served by ChainSync: the block's point and its raw header item. */
   record ServedHeader(Point point, byte[] header) {}

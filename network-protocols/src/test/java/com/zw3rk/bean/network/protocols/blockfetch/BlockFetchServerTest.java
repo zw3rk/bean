@@ -1,0 +1,170 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.blockfetch;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
+import java.io.IOException;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * Drives our {@link BlockFetchServer} with the real {@link BlockFetchClient} over two muxes wired
+ * back-to-back: a peer fetches a block range from us as a relay, receiving each block wrapped as
+ * {@code #6.24(bytes)} and in order.
+ */
+final class BlockFetchServerTest {
+
+  private Mux clientMux;
+  private Mux serverMux;
+
+  @AfterEach
+  void tearDown() {
+    if (clientMux != null) {
+      clientMux.close();
+    }
+    if (serverMux != null) {
+      serverMux.close();
+    }
+  }
+
+  private BlockFetchClient connect(ChainReader chain) throws IOException {
+    PipedInputStream clientIn = new PipedInputStream(1 << 16);
+    PipedInputStream serverIn = new PipedInputStream(1 << 16);
+    clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+    serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
+    clientMux.start();
+    serverMux.start();
+    Thread.ofVirtual()
+        .start(new BlockFetchServer(serverMux.channel(MiniProtocolId.BLOCK_FETCH), chain)::run);
+    return new BlockFetchClient(clientMux.channel(MiniProtocolId.BLOCK_FETCH));
+  }
+
+  /** The wrapped on-the-wire form of an inner block, for comparison. */
+  private static byte[] wrapped(byte[] inner) {
+    return new CborWriter().writeCborInCbor(inner).toByteArray();
+  }
+
+  @Test
+  @Timeout(15)
+  void peerFetchesABlockRange() throws IOException {
+    FakeChain chain = new FakeChain(5);
+    BlockFetchClient client = connect(chain);
+
+    List<byte[]> fetched = client.fetchRange(chain.point(1), chain.point(3));
+
+    assertEquals(3, fetched.size(), "inclusive range [1,3] is three blocks");
+    for (int i = 0; i < 3; i++) {
+      assertArrayEquals(
+          wrapped(chain.block(i + 1)), fetched.get(i), "block " + (i + 1) + " in order");
+    }
+  }
+
+  @Test
+  @Timeout(15)
+  void peerFetchesTheWholeChain() throws IOException {
+    FakeChain chain = new FakeChain(4);
+    BlockFetchClient client = connect(chain);
+
+    List<byte[]> fetched = client.fetchRange(chain.point(0), chain.point(3));
+    assertEquals(4, fetched.size());
+    assertArrayEquals(wrapped(chain.block(0)), fetched.get(0));
+    assertArrayEquals(wrapped(chain.block(3)), fetched.get(3));
+  }
+
+  @Test
+  @Timeout(15)
+  void reportsNoBlocksForAForeignRange() throws IOException {
+    BlockFetchClient client = connect(new FakeChain(3));
+    List<byte[]> fetched =
+        client.fetchRange(Point.at(999, new byte[] {(byte) 0xAB}), Point.at(1000, new byte[] {1}));
+    assertTrue(fetched.isEmpty(), "a range not on our chain yields no blocks");
+  }
+
+  /** A small in-memory chain of {@code n} blocks for the server to serve. */
+  private static final class FakeChain implements ChainReader {
+    private final List<Point> points = new ArrayList<>();
+    private final List<byte[]> blocks = new ArrayList<>();
+
+    FakeChain(int n) {
+      for (int i = 0; i < n; i++) {
+        byte[] hash = new byte[32];
+        hash[31] = (byte) i;
+        points.add(Point.at(100L * i, hash));
+        blocks.add(new CborWriter().writeBytes(("blk" + i).getBytes()).toByteArray());
+      }
+    }
+
+    Point point(int i) {
+      return points.get(i);
+    }
+
+    byte[] block(int i) {
+      return blocks.get(i);
+    }
+
+    @Override
+    public Tip tip() {
+      return new Tip(points.get(points.size() - 1), points.size() - 1);
+    }
+
+    @Override
+    public Optional<Point> findIntersect(List<Point> candidates) {
+      Point best = null;
+      int bestIdx = -1;
+      for (Point candidate : candidates) {
+        int idx = points.indexOf(candidate);
+        if (idx > bestIdx) {
+          bestIdx = idx;
+          best = candidate;
+        }
+      }
+      return Optional.ofNullable(best);
+    }
+
+    @Override
+    public Optional<ServedHeader> nextHeader(Point cursor) {
+      int idx = cursor.isOrigin() ? -1 : points.indexOf(cursor);
+      int next = idx + 1;
+      if (idx < -1 || next >= points.size()) {
+        return Optional.empty();
+      }
+      return Optional.of(new ServedHeader(points.get(next), blocks.get(next)));
+    }
+
+    @Override
+    public Optional<byte[]> block(Point point) {
+      int idx = points.indexOf(point);
+      return idx < 0 ? Optional.empty() : Optional.of(blocks.get(idx));
+    }
+  }
+}

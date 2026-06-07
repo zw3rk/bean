@@ -24,8 +24,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSync;
 import java.lang.foreign.ValueLayout;
 
 /**
- * Codec for the BlockFetch mini-protocol (id 3). Verified against
- * block-fetch.cddl:
+ * Codec for the BlockFetch mini-protocol (id 3). Verified against block-fetch.cddl:
  *
  * <pre>
  *   msgRequestRange = [0, point, point]   ; inclusive range
@@ -50,6 +49,37 @@ public final class BlockFetch {
 
   public static byte[] clientDone() {
     return new CborWriter().writeArrayHeader(1).writeUInt(1).toByteArray();
+  }
+
+  // ----- encode (responder messages) -----
+
+  public static byte[] startBatch() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(2).toByteArray();
+  }
+
+  public static byte[] noBlocks() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(3).toByteArray();
+  }
+
+  /** {@code block} is the era-tagged block bytes; sent wrapped as {@code #6.24(bytes)}. */
+  public static byte[] block(byte[] block) {
+    return new CborWriter().writeArrayHeader(2).writeUInt(4).writeCborInCbor(block).toByteArray();
+  }
+
+  public static byte[] batchDone() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(5).toByteArray();
+  }
+
+  // ----- decode (initiator requests, when we are the server) -----
+
+  public static BlockFetchRequest decodeRequest(CborReader r) {
+    r.readArrayHeader();
+    long tag = r.readUInt();
+    return switch ((int) tag) {
+      case 0 -> new BlockFetchRequest.RequestRange(ChainSync.readPoint(r), ChainSync.readPoint(r));
+      case 1 -> new BlockFetchRequest.ClientDone();
+      default -> throw new ProtocolException("unexpected BlockFetch request tag " + tag);
+    };
   }
 
   public static BlockFetchMessage decode(CborReader r) {
