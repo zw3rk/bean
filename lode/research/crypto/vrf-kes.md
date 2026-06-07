@@ -13,23 +13,34 @@ implement a primitive; we bind/compose vetted ones.
 ## VRF — native, unavoidable
 
 - Construction: **ECVRF-ED25519-SHA512-Elligator2**, batch-compatible variant
-  (`crypto_vrf_ietfdraft13_*`). proof = 80B, output = 64B.
+  (`crypto_vrf_ietfdraft13_*_batchcompat`). **proof = 128B, output = 64B.**
+  ⚠️ The batch-compat proof is **128 bytes**, *not* the 80 of plain draft-13:
+  the batchable encoding carries the two announcement points (Gamma‖U‖V‖s)
+  instead of (Gamma‖c‖s), so it is 32B larger. cardano's PraosVRF uses the
+  batch-compat variant, so the `vrf_cert` proof in a Conway header is 128B.
+  Query the size from the library (`crypto_vrf_ietfdraft13_bytes_batchcompat`);
+  never hard-code it — an 80-byte buffer silently overflows/corrupts.
 - Source: IOG libsodium fork (`input-output-hk/libsodium` @ `dbb48cce…`), via
   `iohk-nix`'s crypto overlay → `pkgs.libsodium-vrf`. Bound through Java **FFM**
   (hand-written downcall handles, not jextract) in `crypto/SodiumVrf.java`. See
   [ADR-0003](../../decisions/0003-ffm-for-libsodium-vrf.md).
 - **Implemented + verified** (`SodiumVrfTest`): `crypto_vrf_seed_keypair`,
   `crypto_vrf_ietfdraft13_{prove,verify,proof_to_hash}_batchcompat` (sizes
-  pk 32 / sk 64 / seed 32 / proof 80 / output 64); `sodium_init()` once in a
+  pk 32 / sk 64 / seed 32 / proof 128 / output 64, all queried from the lib);
+  `sodium_init()` once in a
   static block; prove/verify/proof→hash round-trip + determinism + negatives.
   Loads `libsodium.dylib` via `SymbolLookup.libraryLookup` (nix sets the loader
   path); needs `--enable-native-access` (the build sets it).
-- Leader election (`ouroboros-consensus/.../Praos/VRF.hs`):
+- Leader election (`ouroboros-consensus/.../Praos/VRF.hs`) — all over the 64-byte
+  **output** (`proof_to_hash`), never the 128-byte proof:
   `input = Blake2b256(word64BE(slot) ‖ nonce)`;
-  `leaderValue = bytesToNatural(Blake2b256("L" ‖ output80))` vs a threshold from
+  `leaderValue = bytesToNatural(Blake2b256("L" ‖ output))` vs a threshold from
   the active-slot coefficient `f` and pool relative stake;
-  nonce contribution = `Blake2b256("N" ‖ output80)`.
-- **Only needed from M3.** M1/M2 do not call VRF.
+  nonce contribution = `Blake2b256(Blake2b256("N" ‖ output))` (a *double* hash —
+  see [praos-nonce.md](praos-nonce.md)).
+- **Only needed from M3.** M1/M2 do not call VRF. The leadership decision, the
+  forge, and the header-validation verify side are digested in
+  [../consensus/header-and-forge.md](../consensus/header-and-forge.md).
 
 ## KES — composition, not a primitive
 
