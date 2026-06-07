@@ -1,0 +1,117 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.relay;
+
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.Socket;
+
+/**
+ * A Node-to-Node relay: it listens for inbound peers and serves each our chain. Per accepted
+ * connection it muxes the socket, runs the handshake responder, and — once a version is agreed —
+ * serves ChainSync and BlockFetch from the shared {@link ChainReader} (each protocol on its own
+ * virtual thread). The connection is dropped when the peer disconnects (the mux closes its
+ * channels) or the handshake is refused.
+ *
+ * <p>Each connection is its own mux, so a peer that purely initiates and a relay that purely
+ * responds route correctly by mini-protocol id; full bidirectional (M-bit) operation on a single
+ * connection is a later refinement.
+ */
+public final class RelayServer implements AutoCloseable {
+
+  private final ServerSocket serverSocket;
+  private final long networkMagic;
+  private final ChainReader reader;
+  private volatile boolean running = true;
+
+  public RelayServer(int port, long networkMagic, ChainReader reader) throws IOException {
+    this.serverSocket = new ServerSocket(port);
+    this.networkMagic = networkMagic;
+    this.reader = reader;
+  }
+
+  /** The bound port (useful when constructed with port 0 for an ephemeral port). */
+  public int port() {
+    return serverSocket.getLocalPort();
+  }
+
+  /** Begin accepting connections on a virtual thread. */
+  public void start() {
+    Thread.ofVirtual().name("relay-accept").start(this::acceptLoop);
+  }
+
+  private void acceptLoop() {
+    while (running) {
+      Socket socket;
+      try {
+        socket = serverSocket.accept();
+      } catch (IOException e) {
+        return; // socket closed (shutdown) or accept failed
+      }
+      Thread.ofVirtual().start(() -> serve(socket));
+    }
+  }
+
+  private void serve(Socket socket) {
+    Mux mux = null;
+    try {
+      mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+      mux.start();
+      HandshakeResult handshake =
+          HandshakeServer.respond(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+      if (handshake instanceof HandshakeResult.Accepted) {
+        Thread chainSync =
+            Thread.ofVirtual()
+                .start(new ChainSyncServer(mux.channel(MiniProtocolId.CHAIN_SYNC), reader)::run);
+        Thread blockFetch =
+            Thread.ofVirtual()
+                .start(new BlockFetchServer(mux.channel(MiniProtocolId.BLOCK_FETCH), reader)::run);
+        chainSync.join(); // both return when the peer disconnects (mux channels close)
+        blockFetch.join();
+      }
+    } catch (IOException | InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } finally {
+      if (mux != null) {
+        mux.close();
+      }
+      try {
+        socket.close();
+      } catch (IOException ignored) {
+        // already closing
+      }
+    }
+  }
+
+  @Override
+  public void close() {
+    running = false;
+    try {
+      serverSocket.close();
+    } catch (IOException ignored) {
+      // already closed
+    }
+  }
+}
