@@ -28,8 +28,10 @@ import java.util.Optional;
 /**
  * The Praos VRF (ECVRF-ED25519-SHA512-Elligator2, IETF draft-13 batch-compatible) bound to the IOG
  * {@code libsodium-vrf} fork through the Foreign Function &amp; Memory API. This is the one
- * cryptographic primitive we cannot compose from BouncyCastle (rule 10): {@code proof = 80} bytes,
- * {@code output = 64} bytes.
+ * cryptographic primitive we cannot compose from BouncyCastle (rule 10). The proof
+ * (batch-compatible) and 64-byte output sizes are queried from the library at load
+ * (see {@link #PROOF_SIZE}), since the batch-compat proof is larger than the
+ * standard 80-byte ietfdraft13 proof.
  *
  * <p>The native library is loaded and {@code sodium_init()} is run once in a static initializer;
  * the resolved downcall handles are process-global (loading the library per call would be absurd —
@@ -120,7 +122,7 @@ public final class SodiumVrf {
     }
   }
 
-  /** Produce an 80-byte VRF proof of {@code message} under {@code secretKey} (deterministic). */
+  /** Produce a VRF proof ({@link #PROOF_SIZE} bytes) of {@code message} under {@code secretKey} (deterministic). */
   public static byte[] prove(byte[] secretKey, byte[] message) {
     require(
         secretKey.length == SECRET_KEY_SIZE, "secret key must be " + SECRET_KEY_SIZE + " bytes");
