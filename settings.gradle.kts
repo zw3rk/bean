@@ -6,5 +6,7 @@ include(
     "cbor",
     "network-mux",
     "network-protocols",
+    "storage",
+    "node-app",
     "testkit",
 )
