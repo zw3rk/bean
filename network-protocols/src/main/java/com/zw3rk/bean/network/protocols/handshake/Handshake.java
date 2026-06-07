@@ -1,0 +1,140 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.handshake;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+
+/**
+ * Codec for the Node-to-Node handshake mini-protocol (protocol 0). Verified
+ * against the CDDL in handshake-node-to-node.cddl plus NodeToNode/Version.hs:
+ *
+ * <pre>
+ *   msgProposeVersions = [0, { versionNumber =&gt; versionData }]
+ *   msgAcceptVersion   = [1, versionNumber, versionData]
+ *   msgRefuse          = [2, refuseReason]
+ *   versionData (v≤10) = [networkMagic, initiatorOnly]
+ *   versionData (v≥11) = [networkMagic, initiatorOnly, peerSharing, query]
+ * </pre>
+ *
+ * Map keys (version numbers) are written in ascending order, as canonical CBOR
+ * requires.
+ */
+public final class Handshake {
+
+  /** Lowest N2N protocol version we know how to encode version data for. */
+  public static final int MIN_VERSION = 7;
+
+  /** The version at and above which version data gains peerSharing + query. */
+  private static final int PEER_SHARING_FROM = 11;
+
+  private Handshake() {}
+
+  /**
+   * Encode {@code MsgProposeVersions} offering every version in
+   * {@code [minVersion, maxVersion]} with the given network magic and a
+   * client-style (initiator-only) version data.
+   */
+  public static byte[] proposeVersions(long networkMagic, int minVersion, int maxVersion) {
+    if (minVersion < MIN_VERSION || maxVersion < minVersion) {
+      throw new IllegalArgumentException("invalid version range " + minVersion + ".." + maxVersion);
+    }
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeUInt(0); // MsgProposeVersions tag
+    w.writeMapHeader(maxVersion - minVersion + 1);
+    for (int v = minVersion; v <= maxVersion; v++) { // ascending => canonical map keys
+      w.writeUInt(v);
+      writeVersionData(w, v, VersionData.client(networkMagic));
+    }
+    return w.toByteArray();
+  }
+
+  /** Encode one version's data, choosing the arity that matches the version. */
+  public static void writeVersionData(CborWriter w, int version, VersionData data) {
+    if (version >= PEER_SHARING_FROM) {
+      w.writeArrayHeader(4)
+          .writeUInt(data.networkMagic())
+          .writeBool(data.initiatorOnly())
+          .writeUInt(data.peerSharing())
+          .writeBool(data.query());
+    } else {
+      w.writeArrayHeader(2).writeUInt(data.networkMagic()).writeBool(data.initiatorOnly());
+    }
+  }
+
+  /** Decode a handshake response: {@code MsgAcceptVersion} or {@code MsgRefuse}. */
+  public static HandshakeResult decodeResponse(CborReader r) {
+    r.readArrayHeader(); // outer array; element count implied by the tag below
+    long tag = r.readUInt();
+    return switch ((int) tag) {
+      case 1 -> {
+        int version = (int) r.readUInt();
+        yield new HandshakeResult.Accepted(version, decodeVersionData(r));
+      }
+      case 2 -> new HandshakeResult.Refused(decodeRefuseReason(r));
+      case 3 -> new HandshakeResult.Refused("peer replied to a version query (msg 3)");
+      default -> throw new HandshakeException("unknown handshake message tag " + tag);
+    };
+  }
+
+  private static VersionData decodeVersionData(CborReader r) {
+    long arity = r.readArrayHeader();
+    long magic = r.readUInt();
+    boolean initiatorOnly = r.readBool();
+    int peerSharing = 0;
+    boolean query = false;
+    if (arity >= 4) {
+      peerSharing = (int) r.readUInt();
+      query = r.readBool();
+    }
+    return new VersionData(magic, initiatorOnly, peerSharing, query);
+  }
+
+  private static String decodeRefuseReason(CborReader r) {
+    r.readArrayHeader();
+    long code = r.readUInt();
+    return switch ((int) code) {
+      case 0 -> "VersionMismatch; peer supports " + readVersionList(r);
+      case 1 -> "HandshakeDecodeError(v" + r.readUInt() + "): " + r.readTextString();
+      case 2 -> "Refused(v" + r.readUInt() + "): " + r.readTextString();
+      default -> "unknown refuse code " + code;
+    };
+  }
+
+  private static String readVersionList(CborReader r) {
+    long n = r.readArrayHeader();
+    StringBuilder sb = new StringBuilder("[");
+    if (n < 0) { // indefinite
+      boolean first = true;
+      while (!r.tryReadBreak()) {
+        if (!first) {
+          sb.append(',');
+        }
+        sb.append(r.readUInt());
+        first = false;
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        if (i > 0) {
+          sb.append(',');
+        }
+        sb.append(r.readUInt());
+      }
+    }
+    return sb.append(']').toString();
+  }
+}

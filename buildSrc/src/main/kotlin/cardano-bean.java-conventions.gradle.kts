@@ -25,30 +25,35 @@ java {
 
 testing {
     suites {
-        val junitVersion = "5.10.2"
-        val jqwikVersion = "1.8.5"
-
-        // Fast JUnit 5 unit tests (src/test).
-        val test by getting(JvmTestSuite::class) {
-            useJUnitJupiter(junitVersion)
+        // JUnit 5 platform for every suite (jqwik registers its own engine).
+        withType<JvmTestSuite>().configureEach {
+            useJUnitJupiter("5.10.2")
         }
-
-        // Property-based tests (src/propertyTest) — jqwik on the JUnit Platform.
+        // Property-based tests (src/propertyTest).
         register<JvmTestSuite>("propertyTest") {
-            useJUnitJupiter(junitVersion)
             dependencies {
                 implementation(project())
-                implementation("net.jqwik:jqwik:$jqwikVersion")
+                implementation("net.jqwik:jqwik:1.8.5")
             }
         }
-
         // Integration tests (src/integrationTest) — may talk to a live relay.
         register<JvmTestSuite>("integrationTest") {
-            useJUnitJupiter(junitVersion)
             dependencies {
                 implementation(project())
             }
         }
+    }
+}
+
+// The custom suites must see the production (api + implementation) classpath,
+// which jvm-test-suite does not wire up for them automatically.
+listOf("propertyTest", "integrationTest").forEach { suite ->
+    configurations.named("${suite}Implementation") {
+        extendsFrom(configurations.implementation.get())
+        configurations.findByName("api")?.let { extendsFrom(it) }
+    }
+    configurations.named("${suite}RuntimeOnly") {
+        extendsFrom(configurations.runtimeOnly.get())
     }
 }
 

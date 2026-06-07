@@ -33,9 +33,12 @@ The committed CDDL shows `versionNumber = 7/8/9/10` and a 2-element
 and from **v11** the version data grew to roughly
 `[networkMagic, diffusionMode, peerSharing, query]`.
 
-- **OPEN:** before implementing the codec, run a raw-socket probe against a
-  Preview relay to capture the exact `versionTable` offered and the real
-  `versionData` arity for v11+. Record the capture here.
+- **CONFIRMED (2026-06-07, live):** `PreviewHandshakeIT` proposed versions 7..14
+  to `preview-node.play.dev.cardano.org:3001` and the relay replied
+  `MsgAcceptVersion` negotiating **version 14** with version data
+  `[networkMagic=2, initiatorOnly=true, peerSharing=0, query=false]` — i.e. the
+  **4-element** v11+ form `[networkMagic, initiatorOnly, peerSharing, query]`.
+  This closes the OPEN: our codec is wire-correct against a real relay.
 
 ## First M1 gate
 

@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.network.mux;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -46,6 +49,24 @@ public final class Mux implements AutoCloseable {
 
   public Mux(MuxBearer bearer) {
     this.bearer = bearer;
+  }
+
+  /**
+   * Open a TCP connection to {@code host:port}, wrap it in a {@link Mux}, and
+   * start the ingress loop. The socket uses TCP_NODELAY (mux SDUs are small and
+   * latency-sensitive).
+   */
+  public static Mux connectTcp(String host, int port, int timeoutMillis) {
+    try {
+      Socket socket = new Socket();
+      socket.connect(new InetSocketAddress(host, port), timeoutMillis);
+      socket.setTcpNoDelay(true);
+      Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+      mux.start();
+      return mux;
+    } catch (IOException e) {
+      throw new MuxException("connect to " + host + ":" + port + " failed", e);
+    }
   }
 
   /** Get (creating if needed) the channel for a mini-protocol. */
