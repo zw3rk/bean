@@ -167,9 +167,16 @@ Mirror these byte-for-byte; confirm against the cited files when implementing.
 - **Conway header:** `[header_body, kes_signature(448B)]`; `header_body` is a
   10-field array. **KES signs `serialize'(pvMajor, header_body)`** — the CBOR
   bytes of the header_body array (`Praos/Header.hs`).
-- **VRF** (`Praos/VRF.hs`): `input = Blake2b256(word64BE(slot) ‖ nonce)`;
-  `leaderValue = bytesToNatural(Blake2b256("L" ‖ vrfOutput80))` vs threshold(f);
-  nonce contrib = `Blake2b256("N" ‖ output80)`.
+- **VRF** (Conway/Praos uses ONE VRF; `Praos/VRF.hs`): `input =
+  Blake2b256(word64BE(slot) ‖ epochNonce)` (epochNonce bytes omitted, not
+  zero-filled, when neutral); `leaderValue = bytesToNatural(Blake2b256("L" ‖
+  vrfOutput))`; **nonce contrib = `Blake2b256(Blake2b256("N" ‖ vrfOutput))`**
+  (a *double* hash). The VRF **output** is **64B** (draft-13), not the 80B
+  proof. Nonce ops (cardano-base `BaseTypes`): `a ⭒ b = Blake2b256(a ‖ b)`,
+  neutral is identity; epoch nonce at the boundary = `candidate ⭒
+  lastEpochBlockNonce` (no extra-entropy term in consensus-Praos). The Praos
+  chain nonces live in the snapshot's **headerState** (HardFork telescope →
+  `PraosState`), not the ledgerState. See lode/research/crypto/praos-nonce.md.
 - **CBOR-in-CBOR (tag 24): preserve the original bytes for hashing** — block /
   header hashes are over the original wrapped bytes, never a re-encoding.
 

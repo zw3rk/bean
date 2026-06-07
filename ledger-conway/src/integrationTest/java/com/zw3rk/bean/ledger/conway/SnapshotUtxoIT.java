@@ -45,15 +45,15 @@ final class SnapshotUtxoIT {
     Path tvar = Path.of(System.getProperty("snapshot.tvar", DEFAULT_TVAR));
     Assumptions.assumeTrue(Files.isRegularFile(tvar), "snapshot tables/tvar not present: " + tvar);
 
-    Map<Transaction.Input, Long> utxo = SnapshotLoader.loadUtxo(tvar);
+    Map<Transaction.Input, UtxoEntry> utxo = SnapshotLoader.loadUtxo(tvar);
     assertTrue(utxo.size() > 1000, "Preview UTxO should have many entries, got " + utxo.size());
 
     long total = 0;
     long maxCoin = 0;
-    for (long coin : utxo.values()) {
-      assertTrue(coin > 0, "every UTxO coin must be positive, got " + coin);
-      total += coin;
-      maxCoin = Math.max(maxCoin, coin);
+    for (UtxoEntry entry : utxo.values()) {
+      assertTrue(entry.coin() > 0, "every UTxO coin must be positive, got " + entry.coin());
+      total += entry.coin();
+      maxCoin = Math.max(maxCoin, entry.coin());
     }
     System.out.printf(
         "[SnapshotUtxoIT] entries=%d totalLovelace=%d maxCoin=%d%n", utxo.size(), total, maxCoin);
@@ -62,9 +62,9 @@ final class SnapshotUtxoIT {
     // with a positive coin — confirms the MemPack TxIn + TxOut-coin decode.
     byte[] knownTxId =
         HexFormat.of().parseHex("00000c339a7d28e08060a69e3d9adf16846382f59a4d321f8b9580ffdb597c0b");
-    Long coin = utxo.get(new Transaction.Input(knownTxId, 1));
-    assertNotNull(coin, "UTxO must contain the first table entry");
-    assertTrue(coin > 0, "known entry coin must be positive, got " + coin);
+    UtxoEntry known = utxo.get(new Transaction.Input(knownTxId, 1));
+    assertNotNull(known, "UTxO must contain the first table entry");
+    assertTrue(known.coin() > 0, "known entry coin must be positive, got " + known.coin());
 
     // Preview's total supply is ~45e15 lovelace; this UTxO subset must be within it.
     assertTrue(total > 0 && total < 46_000_000_000_000_000L, "implausible total lovelace: " + total);

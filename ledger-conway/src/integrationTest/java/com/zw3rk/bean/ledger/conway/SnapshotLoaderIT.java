@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -51,5 +53,30 @@ final class SnapshotLoaderIT {
     assertTrue(pp.minFeeA() > 0 && pp.minFeeA() < 1000, "minFeeA out of sane range: " + pp.minFeeA());
     assertTrue(
         pp.minFeeB() > 10_000 && pp.minFeeB() < 10_000_000, "minFeeB out of sane range: " + pp.minFeeB());
+  }
+
+  @Test
+  @Timeout(60)
+  void loadsPraosNoncesFromSnapshot() throws IOException {
+    Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
+    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+
+    PraosNonces nonces = SnapshotLoader.loadNonces(Files.readAllBytes(stateFile));
+    System.out.println(
+        "[SnapshotLoaderIT] epoch="
+            + nonces.epoch()
+            + " evolving="
+            + nonces.evolving()
+            + " candidate="
+            + nonces.candidate());
+
+    // Walking the headerState telescope correctly yields concrete 32-byte nonces;
+    // a mis-walk would throw (CBOR mismatch) or land on neutral/wrong-length.
+    assertFalse(nonces.epoch().isNeutral(), "epoch nonce must be concrete mid-chain");
+    assertEquals(32, nonces.epoch().value().length);
+    assertFalse(nonces.evolving().isNeutral());
+    assertEquals(32, nonces.evolving().value().length);
+    assertFalse(nonces.candidate().isNeutral());
+    assertEquals(32, nonces.candidate().value().length);
   }
 }

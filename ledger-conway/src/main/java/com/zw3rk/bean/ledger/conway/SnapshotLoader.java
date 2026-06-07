@@ -90,6 +90,53 @@ public final class SnapshotLoader {
     return new ProtocolParams(minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte);
   }
 
+  /**
+   * Extract the Praos chain nonces from the snapshot's <em>headerState</em> (the
+   * second element of {@code [ledgerState, headerState]}). Walk (verified against
+   * ouroboros-consensus serialisation):
+   *
+   * <pre>
+   *   state[1] -&gt; [ledgerState, headerState] -&gt; headerState
+   *   headerState = [tip, chainDep]               -&gt; chainDep
+   *   chainDep    = [Past.., Current] (telescope) -&gt; Current (last arm)
+   *   Current     = [bound, praosState]           -&gt; praosState
+   *   praosState  = [version, [ lastSlot, ocertCounters, evolving, candidate,
+   *                             epoch, prevEpoch, lab, lastEpochBlock ]]
+   * </pre>
+   *
+   * Each nonce is {@code [1,0]} (neutral) or {@code [2,1,bstr32]} (a value).
+   */
+  public static PraosNonces loadNonces(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
+    r.readUInt(); // snapshot encoding version (1)
+    r.readArrayHeader(); // [ledgerState, headerState]
+    r.skipValue(); // ledgerState
+
+    r.readArrayHeader(); // headerState = [tip, chainDep]
+    r.skipValue(); // tip (annTip)
+
+    long arms = r.readArrayHeader(); // chainDep telescope: Past* then Current
+    for (long i = 0; i < arms - 1; i++) {
+      r.skipValue(); // an elapsed era (Past)
+    }
+    r.readArrayHeader(); // Current = [bound, praosState]
+    r.skipValue(); // bound
+
+    r.readArrayHeader(); // praosState = [version, fields]
+    r.readUInt(); // PraosState encoding version (0)
+    r.readArrayHeader(); // the 8-field array
+    r.skipValue(); // 1 lastSlot
+    r.skipValue(); // 2 operational-cert counters
+    Nonce evolving = Nonce.decode(r); // 3
+    Nonce candidate = Nonce.decode(r); // 4
+    Nonce epoch = Nonce.decode(r); // 5
+    r.skipValue(); // 6 previousEpochNonce (Peras only)
+    Nonce lab = Nonce.decode(r); // 7
+    Nonce lastEpochBlock = Nonce.decode(r); // 8
+    return new PraosNonces(epoch, evolving, candidate, lab, lastEpochBlock);
+  }
+
   /** Enter the array the reader is positioned at and skip to element {@code index}. */
   private static void enterAndSkipTo(CborReader r, int index) {
     r.readArrayHeader();

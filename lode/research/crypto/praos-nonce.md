@@ -1,0 +1,74 @@
+# Praos nonce evolution + snapshot headerState (source-verified)
+
+Verified against `ouroboros-consensus` (`Ouroboros.Consensus.Protocol.Praos`,
+`Praos.VRF`) and `cardano-ledger` (`Cardano.Ledger.BaseTypes`). Drives VRF
+leader election (M3) and epoch randomness. Implemented in `Nonce`,
+`PraosNonces`, `SnapshotLoader.loadNonces`.
+
+## Nonce type + operations (`BaseTypes`)
+
+- `Nonce` = a 32-byte Blake2b-256 hash, or `NeutralNonce` (identity).
+- Combine `⭒`: `Nonce a ⭒ Nonce b = Nonce(Blake2b256(bytes(a) ‖ bytes(b)))`
+  (raw concat, no CBOR); neutral is the two-sided identity.
+- CBOR: `NeutralNonce → [1, 0]`; `Nonce h → [2, 1, bstr(h)]` (the bstr is the
+  32 raw hash bytes, `0x58 0x20 …`).
+
+## Per-block evolving nonce (Conway/Praos — ONE VRF)
+
+`reupdateChainDepState`: `evolving' = evolving ⭒ eta`, where the block's
+contribution is a **double** hash over the VRF **output** (64B for draft-13
+batch-compat, NOT the 80B proof):
+
+```
+eta = Nonce( Blake2b256( Blake2b256( 0x4E ‖ vrfOutput ) ) )   # 0x4E = "N"
+```
+
+(`vrfNonceValue`/`hashVRF SVRFNonce`.) The leader value uses the same VRF output
+with an "L" prefix, single hash: `bytesToNatural(Blake2b256("L" ‖ vrfOutput))`.
+The VRF input is `Blake2b256(word64BE(slot) ‖ epochNonceBytes)` with the
+epoch-nonce bytes **omitted entirely** (not zero-filled) when neutral.
+
+Also per block: `lab' = prevBlockHeaderHash as Nonce` (neutral at origin).
+`candidate' = evolving'` while `slot + RandomnessStabilisationWindow <
+firstSlotNextEpoch`, else it **freezes** (keeps its value) — the frozen
+candidate seeds the next epoch.
+
+## Epoch boundary (`tickChainDepState`)
+
+```
+epochNonce'         = candidate ⭒ lastEpochBlockNonce
+previousEpochNonce' = epochNonce          # Peras-cert validation only, not leadership
+lastEpochBlockNonce'= lab
+```
+
+**No extra-entropy term** in consensus-Praos (TPraos had one). `candidate` is
+unchanged by the tick.
+
+## Snapshot headerState walk (to load the nonces)
+
+The nonces are in the snapshot's **headerState** (2nd element of
+`[ledgerState, headerState]`), not the ledgerState:
+
+```
+state          = [1, [ledgerState, headerState]]
+headerState    = [tip, chainDep]
+chainDep       = [Past…, Current]   # HardFork telescope; take the last (Current) arm
+Current        = [bound, praosState]
+praosState     = [0(version), [ lastSlot, ocertCounters,
+                                evolving(3), candidate(4), epoch(5),
+                                prevEpoch(6), lab(7), lastEpochBlock(8) ]]
+```
+
+(`bound` is a 3- or 4-element array — the 4th `boundPerasRound` is a recent
+Peras addition; skip it generically.) Verified live: the Preview epoch-646
+snapshot decodes to three concrete 32-byte nonces (epoch `db1a6eb2…`, evolving
+`0b4d4b2f…`, candidate `6afb0d91…`).
+
+## Still deferred
+
+- **Absolute cross-check** of the loaded/derived epoch nonce against an
+  independent oracle (a synced node's `cardano-cli query protocol-state`, Koios,
+  or a second-epoch snapshot). The mechanism is verified against Blake2b and the
+  load is structurally verified, but no absolute-value oracle is wired in.
+- The candidate-freeze slot logic, reward/treasury update, and stake-distribution
+  snapshot (mark/set/go) — large, and not block-validity-critical.
