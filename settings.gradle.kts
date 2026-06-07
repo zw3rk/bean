@@ -1,0 +1,10 @@
+rootProject.name = "cardano-bean"
+
+// Modules are added as each milestone reaches them (keeps the build minimal).
+// M1 (talk & follow): the CBOR codec, the mux, the mini-protocols, test support.
+include(
+    "cbor",
+    "network-mux",
+    "network-protocols",
+    "testkit",
+)
