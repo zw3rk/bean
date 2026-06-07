@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -69,8 +70,11 @@ final class PreviewForwardValidationIT {
           + "."
           + SNAPSHOT_HASH;
 
+  /** How many blocks to walk forward from the snapshot point. */
+  private static final int FORWARD_BLOCKS = Integer.getInteger("forward.blocks", 256);
+
   @Test
-  @Timeout(180)
+  @Timeout(300)
   void validatesBlocksForwardFromSnapshot() throws IOException {
     Path tvar = Path.of(System.getProperty("snapshot.tvar", SNAPSHOT_DIR + "/tables/tvar"));
     Path state = Path.of(System.getProperty("snapshot.state", SNAPSHOT_DIR + "/state"));
@@ -116,20 +120,33 @@ final class PreviewForwardValidationIT {
       int txsValidated = 0;
       int certTxs = 0;
       int invalidTxs = 0;
+      int multiAssetTxs = 0;
       // These are old (epoch-646) blocks, so the relay serves them immediately —
       // no waiting on new-block production.
-      for (int i = 0; i < 12; i++) {
-        ChainSyncMessage update = cs.requestNext();
-        if (!(update instanceof ChainSyncMessage.RollForward rollForward)) {
-          continue;
+      for (int i = 0; i < FORWARD_BLOCKS; i++) {
+        ConwayBlockBody body;
+        try {
+          ChainSyncMessage update = cs.requestNext();
+          if (!(update instanceof ChainSyncMessage.RollForward rollForward)) {
+            continue;
+          }
+          BlockHeader header = BlockHeader.decode(rollForward.header());
+          if (!header.isConway()) {
+            continue;
+          }
+          Point point = Point.at(header.slot(), header.headerHash());
+          BlockView block = BlockView.decode(bf.fetchRange(point, point).get(0));
+          body = ConwayBlockBody.decode(block.bodySegments());
+        } catch (MuxException relayClosed) {
+          // The relay drops a long single session that isn't servicing KeepAlive
+          // (sustained sync is M1.9). Validate as far as we got this session.
+          System.out.println(
+              "[PreviewForwardValidationIT] relay closed after "
+                  + blocksValidated
+                  + " blocks: "
+                  + relayClosed.getMessage());
+          break;
         }
-        BlockHeader header = BlockHeader.decode(rollForward.header());
-        if (!header.isConway()) {
-          continue;
-        }
-        Point point = Point.at(header.slot(), header.headerHash());
-        BlockView block = BlockView.decode(bf.fetchRange(point, point).get(0));
-        ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
         for (ConwayBlockBody.BlockTransaction blockTx : body.transactions()) {
           // valid: inputs-exist + witnesses + value-conservation (incl. cert
           // deposits) + min-fee; invalid (phase-2-failed): collateral consumed.
@@ -140,6 +157,9 @@ final class PreviewForwardValidationIT {
           }
           if (!blockTx.tx().certificates().isEmpty()) {
             certTxs++;
+          }
+          if (blockTx.tx().outputs().stream().anyMatch(o -> o.value().hasMultiAsset())) {
+            multiAssetTxs++;
           }
         }
         blocksValidated++;
@@ -153,6 +173,8 @@ final class PreviewForwardValidationIT {
               + " block(s) [inputs-exist + value-conservation + min-fee + witnesses]; "
               + certTxs
               + " carried certificates; "
+              + multiAssetTxs
+              + " carried multi-assets; "
               + invalidTxs
               + " were phase-2-failed (collateral); UTxO now "
               + validator.utxoSize());
