@@ -2,6 +2,10 @@
 
 Authoritative spec: **Ouroboros Network Specification** (Coutts, Davies,
 Fontaine) — <https://ouroboros-network.cardano.intersectmbo.org/pdfs/network-spec/network-spec.pdf>.
+Cross-checked against the **Cardano Blueprint** (Apache-2.0, vendor-neutral),
+which vendors CI-validated mini-protocol CDDL + handshake golden vectors — our
+second authoritative source for this layer:
+[../specs/cardano-blueprint.md](../specs/cardano-blueprint.md).
 Local sources we treat as ground truth:
 
 - `foliage/_cache/network-mux/0.1.0.0/src/Network/Mux/` — mux codec + types.

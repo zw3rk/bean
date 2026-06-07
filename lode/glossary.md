@@ -32,3 +32,14 @@
   chain is considered immutable (no rollback).
 - **FFM (Panama)** — Java's Foreign Function & Memory API; we use it for native
   crypto (libsodium VRF) and off-heap mmap storage.
+- **Cardano Blueprint** — the vendor-neutral, implementation-independent
+  protocol spec effort (`cardano-scaling/cardano-blueprint`, Apache-2.0). We use
+  it as a cross-check oracle, strongest for the network CDDL. See
+  [research/specs/cardano-blueprint.md](research/specs/cardano-blueprint.md).
+- **Golden / conformance vector** — a fixed input→expected-output pair we assert
+  against (e.g. decode a known CBOR blob, re-encode, expect byte-identical).
+  We port these from upstream where licensing permits; see
+  [research/test-fixtures/](research/test-fixtures/fixture-sources.md).
+- **Phase-1 / phase-2 validation** — phase-1 is deterministic ledger-rule
+  checking (UTxO, fees, certs); phase-2 is Plutus **script execution** within a
+  CPU/memory budget. We reach phase-2 at M3+ (see adversarial corpus plan).

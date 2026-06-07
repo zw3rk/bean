@@ -115,7 +115,16 @@ Read these directly; cite paths in commits/docs.
 - `/Users/angerman/Projects/iohk/iohk-nix` — the `crypto` overlay (`libsodium-vrf`).
 - `/Users/angerman/Projects/iohk/foliage` — cabal cache incl. `network-mux` source.
 
-Not local (use web): `ouroboros-network`, Amaru (Rust), Dingo/gouroboros (Go), Mithril.
+Not local (use web): `ouroboros-network`, Amaru (Rust), Dingo/gouroboros (Go),
+Mithril, and the **Cardano Blueprint** — `cardano-scaling/cardano-blueprint`
+(Apache-2.0), the vendor-neutral implementation-independent spec. Our cross-check
+oracle (descriptive overall; its network CDDL + handshake vectors are
+oracle-grade). Digest: `lode/research/specs/cardano-blueprint.md`.
+
+**Test fixtures (rules 4, 8):** *port* upstream golden/conformance vectors (the
+node repos are all Apache-2.0) rather than reinventing; later assemble an
+adversarial Plutus corpus for watertight phase-2 validation. Catalog, licenses,
+and provenance: `lode/research/test-fixtures/`.
 
 ## Key technical facts (verified from the Haskell sources)
 
@@ -134,8 +143,10 @@ Mirror these byte-for-byte; confirm against the cited files when implementing.
 - **ChainSync** msgs 0–7; `wrappedHeader = #6.24(bstr .cbor header)`;
   `point = [] / [slot, hash]`; `tip = [point, blockNo]`.
 - **BlockFetch** msgs 0–5; `block = [4, #6.24(bstr .cbor block)]`.
-- **Era wrappers:** block union arm `[7, conway]`; header `ns8` arm index 6.
-  Decode the tag, assert Conway, fail loudly otherwise.
+- **Era wrappers:** block union arm `[7, conway]`; header `ns8` arm index 6
+  (`ns8`/`telescope8` = 8 eras incl. Dijkstra; the Blueprint's `ns7` lags by one
+  trailing era but agrees on Conway at index 6). Decode the tag, assert Conway,
+  fail loudly otherwise.
 - **Conway header:** `[header_body, kes_signature(448B)]`; `header_body` is a
   10-field array. **KES signs `serialize'(pvMajor, header_body)`** — the CBOR
   bytes of the header_body array (`Praos/Header.hs`).

@@ -13,6 +13,8 @@
   - `ouroboros-network/` — mux wire format, mini-protocols, handshake.
   - `cbor-cddl/` — the CBOR subset we implement; where the CDDL lives.
   - `crypto/` — VRF/KES/hashing notes (rule 10 reference trail).
+  - `specs/` — third-party specs we cross-check against (Cardano Blueprint).
+  - `test-fixtures/` — reusable golden/conformance corpora, licenses, provenance.
 - `decisions/` — Architecture Decision Records (ADRs). Start at `0000` template.
 - `runbooks/` — operational how-tos (connect to Preview, the tech-debt ritual).
 
@@ -27,4 +29,33 @@
 Run `make docs` to regenerate the block below.
 
 <!-- INDEX:BEGIN -->
+
+- [decisions/0000-adr-template.md](decisions/0000-adr-template.md) — ADR-0000: <short title>
+- [decisions/0001-default-branch-master.md](decisions/0001-default-branch-master.md) — ADR-0001: Default branch is `master`
+- [decisions/0002-build-own-cbor-network-storage.md](decisions/0002-build-own-cbor-network-storage.md) — ADR-0002: Build our own CBOR, networking, and storage
+- [decisions/0003-ffm-for-libsodium-vrf.md](decisions/0003-ffm-for-libsodium-vrf.md) — ADR-0003: VRF via the IOG libsodium fork through Java FFM
+- [decisions/0004-conway-snapshot-bootstrap.md](decisions/0004-conway-snapshot-bootstrap.md) — ADR-0004: Bootstrap from a Conway ledger snapshot (skip Byron)
+- [decisions/0005-java25-gradle-toolchain.md](decisions/0005-java25-gradle-toolchain.md) — ADR-0005: Java 25 LTS + Gradle 9, provisioned by nix
+- [glossary.md](glossary.md) — Glossary
+- [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
+- [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
+- [research/crypto/hashing-signing.md](research/crypto/hashing-signing.md) — Hashing & signing (pure-JVM via BouncyCastle)
+- [research/crypto/vrf-kes.md](research/crypto/vrf-kes.md) — VRF & KES (rule 10 reference trail)
+- [research/ouroboros-network/handshake.md](research/ouroboros-network/handshake.md) — Handshake (N2N, mini-protocol 0)
+- [research/ouroboros-network/mini-protocols.md](research/ouroboros-network/mini-protocols.md) — Mini-protocols (N2N)
+- [research/ouroboros-network/mux-wire-format.md](research/ouroboros-network/mux-wire-format.md) — Mux wire format (SDU framing)
+- [research/ouroboros-network/REVIEW.md](research/ouroboros-network/REVIEW.md) — Review — Ouroboros network research (rule 11)
+- [research/ouroboros-network/spec-digest.md](research/ouroboros-network/spec-digest.md) — Ouroboros network — spec digest
+- [research/reference-nodes/amaru-rust.md](research/reference-nodes/amaru-rust.md) — Amaru (Rust, PRAGMA) — the snapshot-bootstrap model
+- [research/reference-nodes/cardano-node-haskell.md](research/reference-nodes/cardano-node-haskell.md) — cardano-node (Haskell) — the canonical node
+- [research/reference-nodes/comparison.md](research/reference-nodes/comparison.md) — Reference node comparison
+- [research/reference-nodes/dingo-gouroboros-go.md](research/reference-nodes/dingo-gouroboros-go.md) — Dingo / gouroboros (Go, Blink Labs)
+- [research/specs/cardano-blueprint.md](research/specs/cardano-blueprint.md) — Cardano Blueprint — spec digest
+- [research/specs/REVIEW.md](research/specs/REVIEW.md) — Review — external specs research (rule 11)
+- [research/test-fixtures/adversarial-contracts.md](research/test-fixtures/adversarial-contracts.md) — Adversarial smart-contract corpus (phase-2)
+- [research/test-fixtures/fixture-sources.md](research/test-fixtures/fixture-sources.md) — Reusable test fixtures — port, don't reinvent
+- [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — Fixture provenance ledger
+- [runbooks/connect-to-preview.md](runbooks/connect-to-preview.md) — Runbook — connect to Preview
+- [runbooks/tech-debt-ritual.md](runbooks/tech-debt-ritual.md) — Runbook — the 50-commit tech-debt ritual (rule 7)
+
 <!-- INDEX:END -->

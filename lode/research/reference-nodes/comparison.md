@@ -17,3 +17,6 @@
 - **From Dingo/gouroboros**: a readable second opinion on wire framing/codecs.
 - **Our differentiator**: smallest footprint — UTxO and blocks off-heap on disk,
   virtual threads for the mini-protocols, and a strict crypto-only dependency set.
+- **Reuse their fixtures**: cardano-node, Amaru, and gouroboros/Dingo are all
+  Apache-2.0 — port their golden/conformance vectors rather than reinventing.
+  Catalog + licenses: [../test-fixtures/fixture-sources.md](../test-fixtures/fixture-sources.md).
