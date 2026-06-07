@@ -39,11 +39,14 @@ import java.util.Optional;
  */
 public final class SodiumVrf {
 
-  public static final int PUBLIC_KEY_SIZE = 32;
-  public static final int SECRET_KEY_SIZE = 64;
-  public static final int SEED_SIZE = 32;
-  public static final int PROOF_SIZE = 80;
-  public static final int OUTPUT_SIZE = 64;
+  // Sizes are queried from the library, not hardcoded: the batch-compatible
+  // proof (crypto_vrf_ietfdraft13_bytes_batchcompat) is larger than the standard
+  // 80-byte ietfdraft13 proof, so a hardcoded 80 would overflow on prove.
+  public static final int PUBLIC_KEY_SIZE;
+  public static final int SECRET_KEY_SIZE;
+  public static final int SEED_SIZE;
+  public static final int PROOF_SIZE;
+  public static final int OUTPUT_SIZE;
 
   private static final MethodHandle SEED_KEYPAIR;
   private static final MethodHandle PROVE;
@@ -64,6 +67,11 @@ public final class SodiumVrf {
     } catch (Throwable t) {
       throw new ExceptionInInitializerError(t);
     }
+    PUBLIC_KEY_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft13_publickeybytes");
+    SECRET_KEY_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft13_secretkeybytes");
+    SEED_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft13_seedbytes");
+    PROOF_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft13_bytes_batchcompat");
+    OUTPUT_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft13_outputbytes");
     var ptr = ValueLayout.ADDRESS;
     var i32 = ValueLayout.JAVA_INT;
     var i64 = ValueLayout.JAVA_LONG;
@@ -163,6 +171,18 @@ public final class SodiumVrf {
       return output.toArray(ValueLayout.JAVA_BYTE);
     } catch (Throwable t) {
       throw asUnchecked(t);
+    }
+  }
+
+  /** Query a no-argument {@code size_t} constant function (e.g. {@code ..._bytes_batchcompat}). */
+  private static int sizeOf(Linker linker, SymbolLookup lookup, String name) {
+    try {
+      long size =
+          (long)
+              downcall(linker, lookup, name, FunctionDescriptor.of(ValueLayout.JAVA_LONG)).invoke();
+      return Math.toIntExact(size);
+    } catch (Throwable t) {
+      throw new ExceptionInInitializerError(t);
     }
   }
 

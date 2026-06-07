@@ -1,0 +1,121 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.crypto.SodiumVrf;
+import com.zw3rk.bean.crypto.Sum6Kes;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Forging a Conway header end-to-end from the M3 crypto: a VRF cert for the slot, an operational
+ * cert authorizing the hot KES key, and the KES signature over the assembled header_body — all of
+ * which verify, so the forged header is internally consistent (byte-exact node acceptance is the
+ * M3.5 devnet check).
+ */
+final class BlockForgeTest {
+
+  private static byte[] bytes(int b, int n) {
+    byte[] a = new byte[n];
+    for (int i = 0; i < n; i++) {
+      a[i] = (byte) (b + i);
+    }
+    return a;
+  }
+
+  @Test
+  void sanityVrfRoundTripInThisModule() {
+    SodiumVrf.KeyPair k = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    byte[] msg = "praos vrf input".getBytes();
+    byte[] proof = SodiumVrf.prove(k.secretKey(), msg);
+    assertTrue(
+        SodiumVrf.verify(k.verificationKey(), msg, proof).isPresent(),
+        "a basic VRF round-trip must work in ledger-conway too");
+
+    // The exact 32-byte VRF input the forge uses, round-tripped directly.
+    byte[] input = LeaderElection.vrfInput(1000, bytes(4, 32));
+    assertEquals(32, input.length);
+    byte[] proof32 = SodiumVrf.prove(k.secretKey(), input);
+    assertTrue(
+        SodiumVrf.verify(k.verificationKey(), input, proof32).isPresent(),
+        "the 32-byte VRF-input round-trip must verify");
+  }
+
+  @Test
+  void forgesASelfConsistentSignedHeader() {
+    // Pool keys: a hot KES key, an offline cold key, and a VRF key.
+    Sum6Kes.SignKey kesKey = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
+    byte[] kesVkey = Sum6Kes.verificationKey(kesKey);
+    byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
+    byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
+    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+
+    // The cold key authorizes the hot KES key from period 0.
+    OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
+
+    // Evaluate this slot's VRF and assemble the header_body.
+    long slot = 1000;
+    byte[] nonce = bytes(4, 32);
+    BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, nonce, vrf.secretKey());
+    byte[] bodyHash = bytes(5, 32);
+    byte[] headerBody =
+        BlockForge.headerBody(
+            7, slot, null, coldVkey, vrf.verificationKey(), cert, 1234, bodyHash, opcert, 10, 0);
+
+    byte[] header = BlockForge.forgeHeader(headerBody, kesKey, 0);
+
+    // header = [header_body, kes_signature]
+    CborReader r = new CborReader(MemorySegment.ofArray(header));
+    assertEquals(2, r.readArrayHeader());
+    byte[] decodedBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] kesSignature = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+
+    assertArrayEquals(headerBody, decodedBody, "header_body spliced in verbatim");
+    assertEquals(Sum6Kes.SIGNATURE_SIZE, kesSignature.length);
+    assertTrue(
+        Sum6Kes.verify(kesVkey, 0, decodedBody, kesSignature),
+        "the KES signature over the header_body verifies");
+    assertTrue(opcert.verify(coldVkey), "the operational cert authorizes the hot KES key");
+
+    // The VRF cert is valid for the slot's input and its output matches.
+    byte[] input = LeaderElection.vrfInput(slot, nonce);
+    assertArrayEquals(
+        cert.output(),
+        SodiumVrf.verify(vrf.verificationKey(), input, cert.proof()).orElseThrow(),
+        "the VRF cert verifies and yields its output");
+  }
+
+  @Test
+  void slotVrfIsDeterministicAndLeadershipDecides() {
+    byte[] nonce = bytes(8, 32);
+    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(9, SodiumVrf.SEED_SIZE));
+    BlockForge.VrfCert a = BlockForge.evaluateVrf(55, nonce, vrf.secretKey());
+    BlockForge.VrfCert b = BlockForge.evaluateVrf(55, nonce, vrf.secretKey());
+    assertArrayEquals(a.output(), b.output(), "the slot VRF is deterministic");
+    // A pool with the whole stake at f=1 always leads; with zero stake, never.
+    assertTrue(BlockForge.isLeader(a, Ratio.of(1, 1), Ratio.ONE));
+    assertTrue(!BlockForge.isLeader(a, Ratio.ZERO, Ratio.of(1, 20)));
+  }
+}
