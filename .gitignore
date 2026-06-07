@@ -1,0 +1,28 @@
+# ── Gradle / Java ────────────────────────────────────────────
+.gradle/
+build/
+**/build/
+**/build/generated/jextract/
+*.class
+bin/
+out/
+
+# ── nix ──────────────────────────────────────────────────────
+result
+result-*
+.direnv/
+
+# ── IDE / editors / OS ───────────────────────────────────────
+.idea/
+*.iml
+.vscode/
+*.swp
+.DS_Store
+
+# ── Local node state & fetched network config (never committed) ─
+/config/preview/
+/config/preprod/
+/config/mainnet/
+/db/
+/snapshots/
+*.socket
