@@ -1,0 +1,44 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.crypto;
+
+/**
+ * Ed25519 signature verification (RFC 8032) via BouncyCastle (rule 10). Used to
+ * check transaction vkey witnesses and operational-cert cold-key signatures.
+ */
+public final class Ed25519 {
+
+  /** Public key length in bytes. */
+  public static final int PUBLIC_KEY_SIZE = 32;
+
+  /** Signature length in bytes. */
+  public static final int SIGNATURE_SIZE = 64;
+
+  private Ed25519() {}
+
+  /**
+   * Verify {@code signature} of {@code message} under {@code publicKey}. Returns
+   * false (rather than throwing) for malformed key/signature lengths.
+   */
+  public static boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
+    if (publicKey.length != PUBLIC_KEY_SIZE || signature.length != SIGNATURE_SIZE) {
+      return false;
+    }
+    return org.bouncycastle.math.ec.rfc8032.Ed25519.verify(
+        signature, 0, publicKey, 0, message, 0, message.length);
+  }
+}

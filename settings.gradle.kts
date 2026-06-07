@@ -4,6 +4,7 @@ rootProject.name = "cardano-bean"
 // M1 (talk & follow): the CBOR codec, the mux, the mini-protocols, test support.
 include(
     "cbor",
+    "crypto",
     "network-mux",
     "network-protocols",
     "storage",
