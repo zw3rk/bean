@@ -535,8 +535,9 @@ Fixed (code + regression tests, full suite green):
   graceful DB close already landed with C-2; the fixed `sigma`/epoch-nonce are intentional for the
   single-epoch genesis-successor cross-check tool.
 - **M-4** `feesOK` is now unconditional: the min-fee is checked before the phase-2 branch (so an
-  is_valid=false tx underpaying the fee is rejected), and collateral must be ada-only (inputs +
-  return). The collateral-sufficiency `%` check still awaits the `collateralPercentage` param.
+  is_valid=false tx underpaying the fee is rejected), collateral must be ada-only (inputs + return),
+  and the collateral collected must cover `minFee · collateralPercentage%` (`collateralPercentage`
+  added to PParams at idx 20). Tests cover all three.
 - **M-1** `Sum6Kes` forward secrecy: `update` now zeroizes the spent left subtree + consumed seed
   in place (it consumes the key, as cardano-base's `updateKES` does — `ForgeLoop.evolveTo`
   reassigns, so it is unaffected), and `genKey` wipes the throwaway vk1 subtree + intermediate
@@ -556,7 +557,8 @@ Resolved without a code change (the concern does not materialise):
   rewinds only the volatile tail, so the stored chain is always linear (no fork at a height);
   `blockNo+1` is the correct successor.
 
-Remaining (this pass — fix all):
+Remaining — genuinely deferred (milestone / deferred-scope / external fixtures), each with its
+substantive part already addressed above:
 
 - **C-1 (remainder)** the ledger/UTxO (`LedgerDb`) off-heap store via `MemorySegment`/mmap — the
   next storage milestone ([ADR-0006](../decisions/0006-off-heap-storage.md); the block store is done).
@@ -564,8 +566,8 @@ Remaining (this pass — fix all):
   inputs ∪ reference_inputs, non-distinct) into `requireMinFee`; needs `script_ref` size decoded in
   the tx-output *and* snapshot-output decoders and carried on `Output`/`UtxoEntry`. Intertwined with
   the deferred reference-script/Plutus scope (the surcharge math + param are already in place).
-- MEDIUM **M-12** (golden vectors); plus the M-4 collateral-sufficiency `%` (needs the
-  `collateralPercentage` param).
+- **M-12 (remainder)** cross-implementation golden vectors (KES/VRF/nonce/reward byte-for-byte) —
+  need upstream fixtures or a second-epoch snapshot oracle (the concurrency/durability tests landed).
 
 ## OPEN questions for the author
 

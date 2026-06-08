@@ -169,6 +169,23 @@ public final class LedgerValidator {
               + ") in tx "
               + id(tx));
     }
+    // Collateral must cover minFee * collateralPercentage% (feesOK / validateInsufficientCollateral,
+    // M-4). Compared without division: collected * 100 >= minFee * collateralPercentage.
+    if (pparams != null && pparams.collateralPercentage() > 0) {
+      long collected = collateralIn - returned;
+      long minFee = pparams.minFee(blockTx.size());
+      if (collected * 100 < minFee * pparams.collateralPercentage()) {
+        throw new ValidationException(
+            "insufficient collateral: "
+                + collected
+                + " * 100 < minFee "
+                + minFee
+                + " * "
+                + pparams.collateralPercentage()
+                + "% in tx "
+                + id(tx));
+      }
+    }
     for (Transaction.Input input : collateral.inputs()) {
       spend(input);
     }

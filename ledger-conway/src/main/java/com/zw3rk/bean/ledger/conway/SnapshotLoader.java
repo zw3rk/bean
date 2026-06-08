@@ -97,12 +97,18 @@ public final class SnapshotLoader {
       r.skipValue(); // 7 EMax .. 13 minPoolCost
     }
     long coinsPerUtxoByte = r.readUInt(); // 14 coinsPerUTxOByte (CoinPerByte)
-    // 30 minFeeRefScriptCostPerByte (the last Conway field): the reference-script min-fee surcharge.
-    // Older (pre-ref-script-fee) snapshots stop before idx 30 — default to zero (no surcharge).
+    // idx 20 collateralPercentage and idx 30 minFeeRefScriptCostPerByte (the last Conway field).
+    // Older (pre-Conway-fee) snapshots stop before idx 30 — default both to zero (no surcharge / no
+    // collateral-sufficiency check).
+    long collateralPercentage = 0;
     Ratio refScriptCostPerByte = Ratio.ZERO;
     if (fieldCount > 30) {
-      for (int i = 15; i <= 29; i++) {
-        r.skipValue(); // 15 costModels .. 29 dRepActivity
+      for (int i = 15; i <= 19; i++) {
+        r.skipValue(); // 15 costModels .. 19 maxValSize
+      }
+      collateralPercentage = r.readUInt(); // 20 collateralPercentage
+      for (int i = 21; i <= 29; i++) {
+        r.skipValue(); // 21 maxCollateralInputs .. 29 dRepActivity
       }
       refScriptCostPerByte = readRational(r); // 30
     }
@@ -113,7 +119,8 @@ public final class SnapshotLoader {
         poolDeposit,
         maxTxSize,
         coinsPerUtxoByte,
-        refScriptCostPerByte);
+        refScriptCostPerByte,
+        collateralPercentage);
   }
 
   /**

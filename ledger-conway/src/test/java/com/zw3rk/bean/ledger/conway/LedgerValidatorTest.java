@@ -654,6 +654,29 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void rejectsInsufficientCollateral() {
+    // collateralPercentage = 150%: collateral must cover 1.5 × minFee. With minFeeB = 1_000_000 and
+    // minFeeA = 0, minFee = 1_000_000, so the collateral collected must be ≥ 1_500_000 (M-4).
+    ProtocolParams pp = new ProtocolParams(0, 1_000_000, 0, 0, 0, 0, Ratio.ZERO, 150);
+    Transaction.Input regular = new Transaction.Input(filled(32, 0x01), 0);
+    Transaction.Input collateralIn = new Transaction.Input(filled(32, 0x02), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {9});
+    Transaction.Collateral collateral = new Transaction.Collateral(List.of(collateralIn), null, 0);
+    Transaction tx =
+        new Transaction(
+            txId, List.of(regular), List.of(), 1_000_000, 0, 0, Certificates.NONE, collateral);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
+
+    // 1_000_000 collateral covers only minFee, not 1.5 × minFee → rejected.
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(collateralIn, 1_000_000), pp).applyBlockTransaction(blockTx));
+    // 2_000_000 collateral (≥ 1.5 × minFee) is sufficient → applies.
+    new LedgerValidator(utxoWith(collateralIn, 2_000_000), pp).applyBlockTransaction(blockTx);
+  }
+
+  @Test
   void appliesInvalidTransactionViaCollateral() {
     // A phase-2-failed tx consumes its collateral, not its regular inputs, and
     // produces the collateral return at TxIx = number of regular outputs.

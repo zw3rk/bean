@@ -31,7 +31,8 @@ public record ProtocolParams(
     long poolDeposit,
     long maxTxSize,
     long coinsPerUtxoByte,
-    Ratio minFeeRefScriptCostPerByte) {
+    Ratio minFeeRefScriptCostPerByte,
+    long collateralPercentage) {
 
   /** The min-UTxO constant overhead (20 words × 8 bytes), per babbageMinUTxOValue. */
   public static final long MIN_UTXO_OVERHEAD = 160;
@@ -48,18 +49,18 @@ public record ProtocolParams(
 
   /** Convenience for tests that do not exercise deposits or size limits. */
   public ProtocolParams(long minFeeA, long minFeeB) {
-    this(minFeeA, minFeeB, 0, 0, 0, 0, Ratio.ZERO);
+    this(minFeeA, minFeeB, 0, 0, 0, 0, Ratio.ZERO, 0);
   }
 
   /** Convenience for tests that exercise deposits but not the size/min-UTxO limits. */
   public ProtocolParams(long minFeeA, long minFeeB, long keyDeposit, long poolDeposit) {
-    this(minFeeA, minFeeB, keyDeposit, poolDeposit, 0, 0, Ratio.ZERO);
+    this(minFeeA, minFeeB, keyDeposit, poolDeposit, 0, 0, Ratio.ZERO, 0);
   }
 
   /** Convenience for tests that exercise the size limit but not min-UTxO. */
   public ProtocolParams(
       long minFeeA, long minFeeB, long keyDeposit, long poolDeposit, long maxTxSize) {
-    this(minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, 0, Ratio.ZERO);
+    this(minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, 0, Ratio.ZERO, 0);
   }
 
   /** Convenience for callers without the reference-script cost (no surcharge). */
@@ -70,7 +71,19 @@ public record ProtocolParams(
       long poolDeposit,
       long maxTxSize,
       long coinsPerUtxoByte) {
-    this(minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte, Ratio.ZERO);
+    this(minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte, Ratio.ZERO, 0);
+  }
+
+  /** Convenience for callers with the reference-script cost but no collateral-percentage check. */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte) {
+    this(minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte, minFeeRefScriptCostPerByte, 0);
   }
 
   /** Minimum fee for a transaction of {@code txSizeBytes} with no reference scripts. */
