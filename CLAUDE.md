@@ -234,8 +234,11 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
     (no-ledger) UTxO, and the full 31-field deployed-Conway protocol parameters all answer a stock
     `cardano-cli`. Remaining: `transaction build` (selects/resolves inputs → needs a **funded** UTxO,
     owner-gated on a synced/snapshot-loaded ledger).
-  - **M4.4** LocalChainSync (5) + **LocalTxMonitor (9)** *(LocalTxMonitor live: `cardano-cli query
-    tx-mempool` reads our mempool; LocalChainSync optional, not yet)*.
+  - **M4.4** **LocalChainSync (5) + LocalTxMonitor (9)** *(both done)*: LocalTxMonitor live
+    (`cardano-cli query tx-mempool` reads our mempool); LocalChainSync streams whole followed blocks
+    (served by `NodeToClientServer` when the node follows a chain). **Full node** — `make node`
+    (`FullNodeMain`) follows the chain, **diffuses the mempool over N2N TxSubmission2** (so a tx
+    submitted over N2C reaches the network), and serves all of N2C.
   - **M4.5 gate** — register the Preview pool **through cardano-bean's socket**
     (the inverse of M3.5: a stock `cardano-cli` drives our node). The *submit* half is proven (M4.2)
     and `query tip`/`utxo`/`protocol-parameters` answer (M4.3); the last step — `cardano-cli
