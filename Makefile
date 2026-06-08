@@ -12,6 +12,10 @@ REPO          ?= angerman/cardano-bean
 NETWORK       ?= preview             # preview | preprod | mainnet
 MODULE        ?=                     # restrict a task to one Gradle module
 COMMIT_RITUAL ?= 50                  # rule 7: tech-debt sweep cadence (commits)
+POOL_DIR      ?= devnet/data/pools-keys/pool1  # pool keys for `forge-serve`
+EPOCH_NONCE   ?=                     # genesis epoch nonce (hex) — required by `forge-serve`
+FORGE_PORT    ?= 4001                # N2N listen port for `forge-serve`
+FORGE_MAGIC   ?= 42                  # testnet magic for `forge-serve`
 
 NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
@@ -25,8 +29,8 @@ C_DIM := \033[2m
 C_CY  := \033[36m
 
 .PHONY: help env build test test-unit test-property test-integration test-watch \
-        lint format jextract run clean docs docs-check repo-init ci-local \
-        tech-debt-check license-check commit-check verify-rules
+        lint format jextract run forge-serve clean docs docs-check repo-init \
+        ci-local tech-debt-check license-check commit-check verify-rules
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -77,6 +81,10 @@ format: ## 🎨 Auto-format Java (google-java-format) + nix
 run: ## 🚀 Run the node against $(NETWORK) (fetches genesis/topology if absent)
 	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
 	$(GRADLE) :node-app:run --args="--network $(NETWORK)"
+
+forge-serve: ## ⛏  Forge as a pool over wall-clock slots + serve N2N (POOL_DIR, EPOCH_NONCE=<hex>)
+	@test -n "$(strip $(EPOCH_NONCE))" || { printf "$(C_B)forge-serve needs EPOCH_NONCE$(C_RST) — the genesis epoch nonce (hex), e.g.\n  cardano-cli query protocol-state --testnet-magic $(strip $(FORGE_MAGIC)) | jq -r .csNonce\n"; exit 2; }
+	$(GRADLE) :node-app:forgeServe -PforgeArgs="$(strip $(POOL_DIR) $(EPOCH_NONCE) $(FORGE_PORT) $(FORGE_MAGIC))"
 
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices
