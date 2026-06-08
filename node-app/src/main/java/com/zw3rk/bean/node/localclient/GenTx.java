@@ -1,0 +1,68 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.localclient;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+/**
+ * The HardFork {@code GenTx} envelope that LocalTxSubmission carries, and the standalone Conway
+ * transaction inside it. ouroboros-consensus encodes a HardFork GenTx with {@code encodeNS}, i.e.
+ * {@code [eraIndex, innerGenTx]} (a 2-element array, era index a word8); for a Shelley-based era the
+ * inner GenTx is the transaction itself ({@code [body, witness_set, is_valid, auxiliary_data/null]}),
+ * possibly wrapped in CBOR-in-CBOR (tag 24).
+ */
+public final class GenTx {
+
+  /** Conway's index in the Cardano era telescope (Byron 0 … Conway 6). */
+  public static final int CONWAY_ERA_INDEX = 6;
+
+  private GenTx() {}
+
+  /** Wrap a standalone Conway transaction as a Conway HardFork GenTx: {@code [6, tx]}. */
+  public static byte[] wrapConway(byte[] standaloneTx) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(CONWAY_ERA_INDEX)
+        .writeEncoded(standaloneTx)
+        .toByteArray();
+  }
+
+  /**
+   * Extract the standalone Conway transaction from a submitted GenTx. Unwraps the
+   * {@code [eraIndex, innerTx]} HardFork envelope (and a CBOR-in-CBOR tag-24 inner, if present); a
+   * value that is already a bare standalone transaction is returned unchanged. A standalone Conway
+   * transaction is a 3- or 4-element array ({@code is_valid} is mandatory), so an array of exactly 2
+   * is the era envelope.
+   */
+  public static byte[] extractStandaloneTx(byte[] genTx) {
+    CborReader r = new CborReader(MemorySegment.ofArray(genTx));
+    if (r.peekMajorType() == 4) {
+      long elements = r.readArrayHeader();
+      if (elements == 2) {
+        r.readUInt(); // era index
+        if (r.peekMajorType() == 6) { // CBOR-in-CBOR (tag 24) inner tx
+          return r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+        }
+        return r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // bare inner tx
+      }
+    }
+    return genTx;
+  }
+}
