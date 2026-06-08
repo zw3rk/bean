@@ -112,6 +112,7 @@ public final class LedgerValidator {
     // These hold regardless of the phase-2 outcome (checked in UTXO, before scripts).
     requireValidityInterval(tx, slot);
     requireMaxTxSize(blockTx.size());
+    requireMinFee(tx, blockTx.size()); // feesOK is unconditional — the min-fee binds even when invalid (M-4)
     if (!blockTx.valid()) {
       applyInvalid(blockTx); // phase-2-failed: collateral is consumed, not the inputs
       return;
@@ -119,7 +120,6 @@ public final class LedgerValidator {
     requireInputs(tx);
     requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
     requireValueConservation(tx);
-    requireMinFee(tx, blockTx.size());
     requireMinUtxo(tx);
     requireNetwork(tx);
     requireBodyNetworkId(tx);
@@ -146,9 +146,17 @@ public final class LedgerValidator {
       if (entry == null) {
         throw new ValidationException("collateral input not found in UTxO: " + input);
       }
+      if (!entry.assets().isEmpty()) {
+        // Collateral must be ada-only (feesOK / validateScriptsNotPaidUTxO): a multi-asset
+        // collateral input cannot be collected cleanly (M-4).
+        throw new ValidationException("collateral input is not ada-only: " + input + " in tx " + id(tx));
+      }
       collateralIn += entry.coin();
     }
     requireWitnesses(tx, blockTx.witnessSet(), collateral.inputs()); // collateral keys must sign
+    if (collateral.returnOutput() != null && collateral.returnOutput().value().hasMultiAsset()) {
+      throw new ValidationException("collateral return output is not ada-only in tx " + id(tx));
+    }
     long returned = collateral.returnOutput() == null ? 0 : collateral.returnOutput().value().coin();
     if (collateral.total() != 0 && collateralIn != returned + collateral.total()) {
       throw new ValidationException(

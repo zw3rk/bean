@@ -614,6 +614,46 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void enforcesMinFeeOnInvalidTransactions() {
+    // feesOK is unconditional: a phase-2-failed (is_valid=false) tx whose fee is below the min-fee
+    // is rejected before its collateral is collected (M-4).
+    ProtocolParams pp = new ProtocolParams(44, 155_381);
+    Transaction.Input regular = new Transaction.Input(filled(32, 0x01), 0);
+    Transaction.Input collateralIn = new Transaction.Input(filled(32, 0x02), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {9});
+    Transaction.Collateral collateral = new Transaction.Collateral(List.of(collateralIn), null, 0);
+    Transaction tx =
+        new Transaction(txId, List.of(regular), List.of(), 1_000, 0, 0, Certificates.NONE, collateral);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), witnessFor(txId), filled(20, 0), null, false);
+    Map<Transaction.Input, UtxoEntry> utxo = utxoWith(collateralIn, 5_000_000);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxo, pp).applyBlockTransaction(blockTx),
+        "an invalid tx underpaying the min-fee must be rejected");
+  }
+
+  @Test
+  void rejectsNonAdaOnlyCollateral() {
+    // feesOK requires collateral to be ada-only (M-4): a multi-asset collateral input is rejected.
+    AssetId asset = new AssetId(filled(28, 0x0A), new byte[] {0x42});
+    Transaction.Input regular = new Transaction.Input(filled(32, 0x01), 0);
+    Transaction.Input collateralIn = new Transaction.Input(filled(32, 0x02), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {9});
+    Transaction.Collateral collateral = new Transaction.Collateral(List.of(collateralIn), null, 0);
+    Transaction tx =
+        new Transaction(txId, List.of(regular), List.of(), 0, 0, 0, Certificates.NONE, collateral);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(collateralIn, new UtxoEntry(5_000_000, null, new MultiAsset(Map.of(asset, BigInteger.valueOf(7)))));
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxo).applyBlockTransaction(blockTx),
+        "non-ada-only collateral must be rejected");
+  }
+
+  @Test
   void appliesInvalidTransactionViaCollateral() {
     // A phase-2-failed tx consumes its collateral, not its regular inputs, and
     // produces the collateral return at TxIx = number of regular outputs.

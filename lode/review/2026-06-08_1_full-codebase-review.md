@@ -502,6 +502,9 @@ Fixed (code + regression tests, full suite green):
   conservation), so an output `positive_coin` in 2^63..2^64-1 no longer wraps negative and corrupts
   conservation (matches the reference's arbitrary-precision `Mary.Value`). The tx decoder enforces
   the CDDL domain: output amounts ≥ 1, mint amounts ≠ 0, no empty asset maps / empty `[coin,{}]`.
+- **M-4** `feesOK` is now unconditional: the min-fee is checked before the phase-2 branch (so an
+  is_valid=false tx underpaying the fee is rejected), and collateral must be ada-only (inputs +
+  return). The collateral-sufficiency `%` check still awaits the `collateralPercentage` param.
 - **M-1** `Sum6Kes` forward secrecy: `update` now zeroizes the spent left subtree + consumed seed
   in place (it consumes the key, as cardano-base's `updateKES` does — `ForgeLoop.evolveTo`
   reassigns, so it is unaffected), and `genKey` wipes the throwaway vk1 subtree + intermediate
@@ -529,8 +532,8 @@ Remaining (this pass — fix all):
   inputs ∪ reference_inputs, non-distinct) into `requireMinFee`; needs `script_ref` size decoded in
   the tx-output *and* snapshot-output decoders and carried on `Output`/`UtxoEntry`. Intertwined with
   the deferred reference-script/Plutus scope (the surcharge math + param are already in place).
-- MEDIUM **M-4** (invalid-tx fee), **M-5** (leader `Digits34`), **M-6** (value-domain),
-  **M-8** (forge loop), **M-12** (golden vectors).
+- MEDIUM **M-5** (leader `Digits34`), **M-8** (forge loop), **M-12** (golden vectors); plus the
+  M-4 collateral-sufficiency `%` (needs the `collateralPercentage` param).
 
 ## OPEN questions for the author
 
