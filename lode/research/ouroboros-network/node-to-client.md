@@ -141,16 +141,20 @@ GetInterpreter (era history), GetChainBlockNo/Point and GetSystemStart all round
 | `cardano-cli` | queries | status |
 |---|---|---|
 | `query tip` | era · interpreter · chain block-no · chain point · system-start | ✅ live |
-| `query protocol-parameters` | `GetCurrentPParams` (QueryIfCurrent, Conway) | next (needs pparams) |
+| `query protocol-parameters` | `GetCurrentPParams` (QueryIfCurrent, Conway) | ✅ live (full 31-field deployed-Conway pparams) |
 | `query utxo --address`/`--tx-in` | `GetUTxOByAddress` `[2,6,…]` / `GetUTxOByTxIn` `[2,15,…]` | ✅ live (empty — no ledger loaded) |
-| `transaction build` | era · system-start · pparams · UTxO · stake (a sequence) | after pparams + a funded UTxO |
+| `transaction build` | era · system-start · pparams · UTxO · stake (a sequence) | needs a funded UTxO (owner-gated) |
 
 QueryIfCurrent results carry the current-era envelope `[1, result]`; an unfunded node answers the
-UTxO queries with an empty map (`[1, a0]`). `GetCurrentPParams` (`[1,3]`) needs a full 30-field
-Conway pparams — the remaining long pole, best served from a loaded snapshot's pparams (M2's
-`SnapshotLoader`) rather than hand-encoded; `transaction build`/`query protocol-parameters` and the
-M4.5 pool-registration gate (which also needs funded UTxOs — see the owner-gated Preview SPO work)
-follow from it.
+UTxO queries with an empty map (`[1, a0]`). `GetCurrentPParams` (`[1,3]`) returns a full Conway
+pparams (`[1, <31-field array>]`) — **the layout was nailed against the live cli**: deployed Conway
+is **31 fields** (poolVotingThresholds = 5 incl. `ppSecurityGroup`, plus a trailing
+`minFeeRefScriptCostPerByte`), differing from the current cardano-ledger HEAD's 30-field
+`ConwayPParams`. The only remaining `cardano-cli` driver is **`transaction build`**, which selects
+and resolves inputs against the UTxO — it needs a **funded** UTxO, so it (and the M4.5
+pool-registration gate) is owner-gated on faucet ADA + a synced/snapshot-loaded ledger (see the
+Preview SPO work). The values we serve are plausible defaults, not a specific network's — a loaded
+snapshot would supply real pparams + UTxO.
 
 Implement **on demand**, not the whole query GADT.
 

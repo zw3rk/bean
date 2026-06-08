@@ -229,17 +229,19 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
   - **M4.2** **LocalTxSubmission** (mux id 6) — `cardano-cli transaction submit` → our mempool.
     *(done — proven live: a stock `cardano-cli 10.15.1` submits a Conway tx through our socket
     and we compute the byte-identical txid; `make verify-n2c-cli`.)*
-  - **M4.3** **LocalStateQuery** (mux id 7): *(`query tip` + `query utxo` live)* era,
-    system-start, era-history, chain-point/block-no all answer — `cardano-cli query tip` returns
-    `{era:Conway,…}`; `query utxo` returns the (empty, no-ledger) UTxO. Remaining: `GetCurrentPParams`
-    (full 30-field Conway pparams) and a funded UTxO → `transaction build`/`query protocol-parameters`
-    (the long pole; best served from a loaded snapshot).
+  - **M4.3** **LocalStateQuery** (mux id 7) *(`query tip` + `query utxo` + `query
+    protocol-parameters` live)*: era, system-start, era-history, chain-point/block-no, the empty
+    (no-ledger) UTxO, and the full 31-field deployed-Conway protocol parameters all answer a stock
+    `cardano-cli`. Remaining: `transaction build` (selects/resolves inputs → needs a **funded** UTxO,
+    owner-gated on a synced/snapshot-loaded ledger).
   - **M4.4** LocalChainSync (5) + **LocalTxMonitor (9)** *(LocalTxMonitor live: `cardano-cli query
     tx-mempool` reads our mempool; LocalChainSync optional, not yet)*.
   - **M4.5 gate** — register the Preview pool **through cardano-bean's socket**
-    (the inverse of M3.5: a stock `cardano-cli` drives our node). The *submit* half of that
-    inversion is proven (M4.2); full pool registration additionally needs M4.3 so `cardano-cli`
-    can `query`/`build` the registration tx against us.
+    (the inverse of M3.5: a stock `cardano-cli` drives our node). The *submit* half is proven (M4.2)
+    and `query tip`/`utxo`/`protocol-parameters` answer (M4.3); the last step — `cardano-cli
+    transaction build` of the registration tx + submit — needs a **funded** UTxO our node can serve
+    and resolve inputs against, so it is owner-gated (faucet ADA + a synced/snapshot ledger),
+    overlapping the Preview SPO runbook.
 - **M5 — Plutus phase-2**: secp256k1 + UPLC/CEK + cost models.
 - **M6 — Preprod → Mainnet**.
 
