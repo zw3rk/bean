@@ -471,8 +471,12 @@ Fixed (code + regression tests, full suite green):
 - **M-2** VRF fail-fast size assertions (draft-03 ABI). `5bfdb23`
 - **P11** misleading draft-13 / batch-compat VRF comments. `ad40cf0`
 - **KeepAlive responder** (LOW) → the relay echoes probes (no ~60s drop). `16a16b9`
-- **C-2** fsync each `ImmutableDb`/`VolatileDb` append + close the chain DB on shutdown.
-- **M-10** `VolatileDb` skips a duplicate `blockNo` (no unbounded file growth).
+- **C-2** fsync each `ImmutableDb`/`VolatileDb` append + close the chain DB on shutdown. `f193df3`
+- **M-10** `VolatileDb` skips a duplicate `blockNo` (no unbounded file growth). `f193df3`
+- **M-9** `Mux.connectTcp` closes the socket on a post-connect setup failure (no leak). `fd1fe11`
+- **LOW** NativeScript `n_of_k` validates `n ∈ [0, #scripts]` at decode (negative `n` would be
+  trivially satisfied → unauthorized scripts). `fd1fe11`
+- **LOW** `OperationalCert` rejects a non-32-byte hot KES vkey at construction. `fd1fe11`
 
 Resolved without a code change (the concern does not materialise):
 
@@ -493,9 +497,9 @@ Remaining (this pass — fix all):
   **H-10** nonce candidate-freeze; **H-11** ref-script min-fee.
 - MEDIUM **M-1** (KES zeroize), **M-3** (tx-body keys 15/18/21), **M-4** (invalid-tx fee),
   **M-5** (leader `Digits34`), **M-6** (value-domain), **M-7** (reward floor), **M-8** (forge loop),
-  **M-9** (connectTcp socket leak), **M-12** (golden vectors).
-- LOW: NativeScript `n` bound, OperationalCert hot-vkey length, CborWriter map-key sort,
-  RelayServer accept-loop robustness, BlockHeader/BlockView fail-loud on non-Conway.
+  **M-12** (golden vectors).
+- LOW: CborWriter map-key sort, RelayServer accept-loop robustness,
+  BlockHeader/BlockView fail-loud on non-Conway.
 
 ## OPEN questions for the author
 
