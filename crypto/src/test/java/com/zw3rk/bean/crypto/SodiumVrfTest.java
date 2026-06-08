@@ -40,6 +40,18 @@ final class SodiumVrfTest {
   }
 
   @Test
+  void sizesMatchTheDraft03Contract() {
+    // Pins the wire ABI (review M-2): a libsodium-vrf with different sizes fails fast at init
+    // rather than feeding mis-sized buffers to the draft-03 native ops. Proof is 80B (draft-03),
+    // not the 128B draft-13 batch-compat variant.
+    assertEquals(32, SodiumVrf.PUBLIC_KEY_SIZE);
+    assertEquals(64, SodiumVrf.SECRET_KEY_SIZE);
+    assertEquals(32, SodiumVrf.SEED_SIZE);
+    assertEquals(80, SodiumVrf.PROOF_SIZE);
+    assertEquals(64, SodiumVrf.OUTPUT_SIZE);
+  }
+
+  @Test
   void provesVerifiesAndHashesRoundTrip() {
     SodiumVrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(3));
     assertEquals(SodiumVrf.PUBLIC_KEY_SIZE, keys.verificationKey().length);

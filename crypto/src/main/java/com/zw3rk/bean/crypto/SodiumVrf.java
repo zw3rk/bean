@@ -76,6 +76,15 @@ public final class SodiumVrf {
     SEED_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft13_seedbytes");
     PROOF_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft03_bytes");
     OUTPUT_SIZE = sizeOf(linker, sodium, "crypto_vrf_ietfdraft03_outputbytes");
+    // Fail fast on an ABI mismatch. The pk/sk/seed sizes are read from the draft-13 symbols
+    // (equal to draft-03's today) while prove/verify below are draft-03; a libsodium-vrf whose
+    // sizes differed would otherwise feed mis-sized buffers to the native ops. Pin the draft-03
+    // contract (proof 80B / output 64B — the 128B draft-13 batch-compat is not on the wire).
+    requireSize("public key", PUBLIC_KEY_SIZE, 32);
+    requireSize("secret key", SECRET_KEY_SIZE, 64);
+    requireSize("seed", SEED_SIZE, 32);
+    requireSize("proof", PROOF_SIZE, 80);
+    requireSize("output", OUTPUT_SIZE, 64);
     var ptr = ValueLayout.ADDRESS;
     var i32 = ValueLayout.JAVA_INT;
     var i64 = ValueLayout.JAVA_LONG;
@@ -185,6 +194,20 @@ public final class SodiumVrf {
   }
 
   /** Query a no-argument {@code size_t} constant function (e.g. {@code ..._bytes_batchcompat}). */
+  /** Fail fast at class init if a queried native size does not match the expected draft-03 value. */
+  private static void requireSize(String what, int actual, int expected) {
+    if (actual != expected) {
+      throw new ExceptionInInitializerError(
+          "libsodium VRF "
+              + what
+              + " size "
+              + actual
+              + " != expected draft-03 "
+              + expected
+              + " (wrong libsodium-vrf ABI?)");
+    }
+  }
+
   private static int sizeOf(Linker linker, SymbolLookup lookup, String name) {
     try {
       long size =
