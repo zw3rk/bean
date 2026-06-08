@@ -477,6 +477,11 @@ Fixed (code + regression tests, full suite green):
 - **LOW** NativeScript `n_of_k` validates `n ∈ [0, #scripts]` at decode (negative `n` would be
   trivially satisfied → unauthorized scripts). `fd1fe11`
 - **LOW** `OperationalCert` rejects a non-32-byte hot KES vkey at construction. `fd1fe11`
+- **M-3** tx-body keys 15/18/21 decoded; body-level network-id check; unknown keys rejected
+  (Conway-strict). `d868d5c`
+- **H-11 (part 1 — core)** Conway tiered reference-script min-fee: exact-rational
+  `tierRefScriptFee` (stride 25600, ×6/5, floored once) + `minFeeRefScriptCostPerByte` (PParams
+  idx 30) + `minFee(size, refScriptsSize)`, conformance-tested vs cardano-ledger. `49718bd`
 
 Resolved without a code change (the concern does not materialise):
 
@@ -494,10 +499,13 @@ Remaining (this pass — fix all):
 
 - **C-1** off-heap storage (owner-level architecture, [ADR-0006](../decisions/0006-off-heap-storage.md)).
 - **H-1** unsigned-64 asset/coin; **H-2** witness completeness; **H-6** follow-loop rework;
-  **H-10** nonce candidate-freeze; **H-11** ref-script min-fee.
-- MEDIUM **M-1** (KES zeroize), **M-3** (tx-body keys 15/18/21), **M-4** (invalid-tx fee),
-  **M-5** (leader `Digits34`), **M-6** (value-domain), **M-7** (reward floor), **M-8** (forge loop),
-  **M-12** (golden vectors).
+  **H-10** nonce candidate-freeze.
+- **H-11 part 2** — wire `refScriptsSize` (Σ `originalBytes(script_ref)` over resolved
+  inputs ∪ reference_inputs, non-distinct) into `requireMinFee`; needs `script_ref` size decoded in
+  the tx-output *and* snapshot-output decoders and carried on `Output`/`UtxoEntry`. Intertwined with
+  the deferred reference-script/Plutus scope (the surcharge math + param are already in place).
+- MEDIUM **M-1** (KES zeroize), **M-4** (invalid-tx fee), **M-5** (leader `Digits34`),
+  **M-6** (value-domain), **M-7** (reward floor), **M-8** (forge loop), **M-12** (golden vectors).
 - LOW: CborWriter map-key sort, RelayServer accept-loop robustness,
   BlockHeader/BlockView fail-loud on non-Conway.
 
