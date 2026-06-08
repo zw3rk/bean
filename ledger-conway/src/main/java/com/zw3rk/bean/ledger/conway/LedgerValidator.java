@@ -325,6 +325,11 @@ public final class LedgerValidator {
       }
     }
     requiredKeys.addAll(tx.requiredSigners());
+    // Reward-account, certificate and pool-owner key-credentials must also witness (H-2): a tx that
+    // withdraws rewards, deregisters/delegates a key stake credential, or registers a pool must
+    // carry those signatures. Script-credential authorizers are excluded at decode (script-locked,
+    // deferred like script inputs).
+    requiredKeys.addAll(tx.requiredKeyWitnesses());
     byte[] missing = Witnessing.firstMissingKeyHash(signers, requiredKeys);
     if (missing != null) {
       throw new ValidationException(

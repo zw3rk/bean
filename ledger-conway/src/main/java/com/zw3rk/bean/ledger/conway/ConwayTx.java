@@ -21,6 +21,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -116,6 +117,8 @@ public final class ConwayTx {
     List<Transaction.Input> referenceInputs = new ArrayList<>();
     int[] networkId = {-1}; // network_id (key 15); -1 => not declared
     long[] currentTreasuryValue = {-1}; // current_treasury_value (key 21); -1 => not declared
+    // Key-credential witnesses authorized by withdrawals/certs/pool-owners (H-2).
+    List<byte[]> requiredKeyWitnesses = new ArrayList<>();
     forEachMapEntry(
         r,
         key -> {
@@ -124,8 +127,8 @@ public final class ConwayTx {
             case 1 -> outputs.addAll(decodeOutputs(r));
             case 2 -> fee[0] = r.readUInt();
             case 3 -> validityEnd[0] = r.readUInt(); // invalid_hereafter (ttl)
-            case 4 -> certificates[0] = decodeCertificates(r);
-            case 5 -> withdrawals[0] = sumWithdrawals(r); // { reward_account => coin }
+            case 4 -> certificates[0] = decodeCertificates(r, requiredKeyWitnesses);
+            case 5 -> withdrawals[0] = sumWithdrawals(r, requiredKeyWitnesses); // {reward_account=>coin}
             case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
             case 8 -> validityStart[0] = r.readUInt(); // invalid_before
             case 9 -> mint[0] = decodeMultiAsset(r, true); // mint/burn (signed, non-zero)
@@ -172,7 +175,8 @@ public final class ConwayTx {
         mint[0],
         referenceInputs,
         networkId[0],
-        currentTreasuryValue[0]);
+        currentTreasuryValue[0],
+        requiredKeyWitnesses);
   }
 
   /** Decode a {@code set<addr_keyhash>} (optional set tag 258) into 28-byte hashes. */
@@ -185,8 +189,15 @@ public final class ConwayTx {
     return hashes;
   }
 
-  /** Summarise a tx's certificates for deposit accounting (conway.cddl tags). */
-  private static Certificates decodeCertificates(CborReader r) {
+  /**
+   * Summarise a tx's certificates for deposit accounting and collect the key-credential witnesses
+   * each one authorizes (H-2, mirroring cardano-ledger {@code getVKeyWitnessTxCert}): the
+   * authorizing credential of (de)registration/delegation certs, a pool's cold key and all its
+   * owners, a committee cold key, etc. Script credentials are script-authorized and excluded here
+   * (deferred, like script-locked inputs). Tags with no required witness — bare stake_registration
+   * (0) and reg_drep (16) — contribute none.
+   */
+  private static Certificates decodeCertificates(CborReader r, List<byte[]> witnesses) {
     int[] keyRegs = {0};
     int[] keyDeregs = {0};
     boolean[] poolReg = {false};
@@ -202,45 +213,80 @@ public final class ConwayTx {
           int tag = (int) r.readUInt();
           long rest = fields - 1;
           switch (tag) {
-            case 0 -> { // stake_registration => +keyDeposit
+            case 0 -> { // stake_registration => +keyDeposit (no required witness)
               keyRegs[0]++;
               skipItems(r, rest);
             }
-            case 1 -> { // stake_deregistration => -keyDeposit
+            case 1 -> { // stake_deregistration => -keyDeposit; the credential authorizes
               keyDeregs[0]++;
-              skipItems(r, rest);
+              requireCredentialWitness(r, witnesses);
+              skipItems(r, rest - 1);
             }
-            case 3 -> { // pool_registration: poolDeposit only on FIRST reg (state we
-              poolReg[0] = true; // don't track) — excludes the tx from conservation
-              skipItems(r, rest);
+            case 2, 9, 10, 14, 15, 18 -> {
+              // stake_delegation / vote_deleg / stake_vote_deleg / committee hot-auth /
+              // committee cold-resign / drep update: the leading credential authorizes, no deposit.
+              requireCredentialWitness(r, witnesses);
+              skipItems(r, rest - 1);
             }
-            case 7, 16 -> { // reg_cert / reg_drep_cert: credential, then explicit deposit
-              r.skipValue();
+            case 3 -> { // pool_registration: the operator (cold) key and every owner authorize
+              poolReg[0] = true; // poolDeposit is conditional on untracked state (see conservation)
+              witnesses.add(bytes(r.readByteString())); // operator cold key-hash
+              skipItems(r, 5); // vrf_keyhash, pledge, cost, margin, reward_account
+              if (r.peekMajorType() == 6) {
+                r.readTag(); // optional set tag (258) on pool_owners
+              }
+              forEachItem(r, () -> witnesses.add(bytes(r.readByteString()))); // pool_owners
+              skipItems(r, 2); // relays, pool_metadata
+            }
+            case 4 -> { // pool_retirement: the pool (cold) key authorizes
+              witnesses.add(bytes(r.readByteString())); // pool cold key-hash
+              skipItems(r, rest - 1); // retirement epoch
+            }
+            case 7 -> { // reg_cert: credential authorizes, then explicit deposit
+              requireCredentialWitness(r, witnesses);
               deposits[0] += r.readUInt();
               skipItems(r, rest - 2);
             }
-            case 8, 17 -> { // unreg_cert / unreg_drep_cert: credential, then refund
-              r.skipValue();
+            case 8, 17 -> { // unreg_cert / unreg_drep_cert: credential authorizes, then refund
+              requireCredentialWitness(r, witnesses);
               refunds[0] += r.readUInt();
               skipItems(r, rest - 2);
             }
-            case 11, 12 -> { // (stake|vote)_reg_deleg: credential, target, then deposit
+            case 16 -> { // reg_drep_cert: credential, deposit, anchor — registration needs no witness
               r.skipValue();
-              r.skipValue();
+              deposits[0] += r.readUInt();
+              skipItems(r, rest - 2);
+            }
+            case 11, 12 -> { // (stake|vote)_reg_deleg: credential authorizes, target, then deposit
+              requireCredentialWitness(r, witnesses);
+              r.skipValue(); // pool or drep target
               deposits[0] += r.readUInt();
               skipItems(r, rest - 3);
             }
-            case 13 -> { // stake_vote_reg_deleg: credential, pool, drep, then deposit
-              r.skipValue();
+            case 13 -> { // stake_vote_reg_deleg: credential authorizes, pool, drep, then deposit
+              requireCredentialWitness(r, witnesses);
               r.skipValue();
               r.skipValue();
               deposits[0] += r.readUInt();
               skipItems(r, rest - 4);
             }
-            default -> skipItems(r, rest); // delegations, retirement, committee, update: no deposit
+            default -> throw new IllegalStateException("unknown certificate tag " + tag);
           }
         });
     return new Certificates(keyRegs[0], keyDeregs[0], poolReg[0], deposits[0], refunds[0]);
+  }
+
+  /**
+   * Read a credential {@code [type, hash]} and, when it is a <em>key</em> credential (type 0 — not a
+   * script, which is script-authorized and deferred), add its 28-byte key-hash to {@code witnesses}.
+   */
+  private static void requireCredentialWitness(CborReader r, List<byte[]> witnesses) {
+    r.readArrayHeader(); // [type, hash]
+    long type = r.readUInt();
+    byte[] hash = bytes(r.readByteString());
+    if (type == 0) {
+      witnesses.add(hash);
+    }
   }
 
   private static void skipItems(CborReader r, long count) {
@@ -249,22 +295,36 @@ public final class ConwayTx {
     }
   }
 
-  /** Sum the coins in a withdrawals map {@code { reward_account => coin }}. */
-  private static long sumWithdrawals(CborReader r) {
+  /**
+   * Sum the coins in a withdrawals map {@code { reward_account => coin }} and collect each reward
+   * account's key-credential witness (H-2): withdrawing from a key-credential reward account
+   * requires that key to sign.
+   */
+  private static long sumWithdrawals(CborReader r, List<byte[]> witnesses) {
     long total = 0;
     long n = r.readMapHeader();
     if (n < 0) {
       while (!r.tryReadBreak()) {
-        r.readByteString(); // reward_account
+        addRewardAccountWitness(bytes(r.readByteString()), witnesses); // reward_account
         total += r.readUInt(); // coin
       }
     } else {
       for (long i = 0; i < n; i++) {
-        r.readByteString();
+        addRewardAccountWitness(bytes(r.readByteString()), witnesses);
         total += r.readUInt();
       }
     }
     return total;
+  }
+
+  /**
+   * A reward account is a 29-byte stake address (header ‖ 28-byte hash); require its key-hash unless
+   * the credential is a script (header bit 4 set — script-authorized, deferred).
+   */
+  private static void addRewardAccountWitness(byte[] rewardAccount, List<byte[]> witnesses) {
+    if (rewardAccount.length == 29 && (rewardAccount[0] & 0x10) == 0) {
+      witnesses.add(Arrays.copyOfRange(rewardAccount, 1, 29));
+    }
   }
 
   /** Decode the {@code transaction_witness_sets} block segment. */

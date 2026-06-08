@@ -491,6 +491,12 @@ Fixed (code + regression tests, full suite green):
 - **LOW** `BlockHeader`/`BlockView` fail loudly (`requireConway()`) when a Conway-only op
   (`headerHash`/`computedBodyHash`) is used on a non-Conway view — the deliberate decode-then-skip
   pattern (follow only the Conway tip) is retained, but silent misuse now throws.
+- **H-2** witness completeness: the tx decoder now keeps the key-credential authorizers of
+  withdrawals (reward-account keys), certificates (per `getVKeyWitnessTxCert` — dereg/deleg/reg-with-
+  deposit/committee/drep-update creds), and pool registration (cold key + all owners); the validator
+  requires them. Script-credential authorizers are excluded (script-authorised, deferred like script
+  inputs). A tx that withdrew/deregistered/delegated/registered-a-pool without the signature was
+  accepted — now rejected (decode + validator tests, both directions).
 - **H-1 + M-6** unsigned-64 value handling + value-domain: native-asset quantities are now exact
   `BigInteger` end-to-end (`MultiAsset`, `CborReader.readBigInteger`, the tx/snapshot decoders,
   conservation), so an output `positive_coin` in 2^63..2^64-1 no longer wraps negative and corrupts
@@ -518,7 +524,7 @@ Resolved without a code change (the concern does not materialise):
 Remaining (this pass — fix all):
 
 - **C-1** off-heap storage (owner-level architecture, [ADR-0006](../decisions/0006-off-heap-storage.md)).
-- **H-2** witness completeness; **H-6** follow-loop rework; **H-10** nonce candidate-freeze.
+- **H-6** follow-loop rework; **H-10** nonce candidate-freeze.
 - **H-11 part 2** — wire `refScriptsSize` (Σ `originalBytes(script_ref)` over resolved
   inputs ∪ reference_inputs, non-distinct) into `requireMinFee`; needs `script_ref` size decoded in
   the tx-output *and* snapshot-output decoders and carried on `Output`/`UtxoEntry`. Intertwined with
@@ -531,9 +537,9 @@ Remaining (this pass — fix all):
 - **OPEN:** Is off-heap/mmap storage (C-1) still in scope for M2, or should the
   architecture claim be re-scoped? This drives whether `ImmutableDb`/`LedgerDb`
   are rewritten or just documented as heap-resident for now.
-- **OPEN:** Are the witness-completeness holes (H-2: withdrawals/certs/owners)
-  intended for an M2 UTXOW pass, or should they be enforced now? They are a
-  silent authorization gap until then.
+- **RESOLVED (H-2):** enforced now — withdrawal/certificate/pool-owner key-credential authorizers
+  are kept at decode and required by the validator (script credentials remain deferred, like
+  script-locked inputs).
 - **OPEN:** Should the leader-election arithmetic (M-5) replicate the ledger's
   `Digits34`-floored `activeSlotLog`, or is a boundary KAT against
   `checkLeaderNatValue` sufficient assurance?

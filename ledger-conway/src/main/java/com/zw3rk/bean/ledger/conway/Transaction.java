@@ -29,8 +29,11 @@ import java.util.OptionalLong;
  * required signers (key-hashes that must witness), the validity interval
  * (against which timelock scripts are evaluated), the mint/burn bundle, the
  * reference inputs (tx_body key 18 — inputs read but not spent), the optional
- * declared {@code networkId} (key 15, {@code -1} when absent) and the optional
- * declared {@code currentTreasuryValue} (key 21, {@code -1} when absent).
+ * declared {@code networkId} (key 15, {@code -1} when absent), the optional
+ * declared {@code currentTreasuryValue} (key 21, {@code -1} when absent), and the
+ * <em>key-credential</em> hashes that must witness the tx beyond its spent inputs
+ * and explicit required_signers — the reward-account, certificate and pool-owner
+ * authorizers (script credentials are script-authorized and excluded here).
  * Datums are not yet modelled.
  */
 public record Transaction(
@@ -47,7 +50,8 @@ public record Transaction(
     MultiAsset mint,
     List<Input> referenceInputs,
     int networkId,
-    long currentTreasuryValue) {
+    long currentTreasuryValue,
+    List<byte[]> requiredKeyWitnesses) {
 
   /** Convenience for tests: a transaction with no withdrawals/donation/certs. */
   public Transaction(byte[] txId, List<Input> inputs, List<Output> outputs, long fee) {
@@ -134,7 +138,8 @@ public record Transaction(
         mint,
         List.of(),
         -1,
-        -1);
+        -1,
+        List.of());
   }
 
   /**

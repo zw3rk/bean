@@ -260,7 +260,8 @@ final class LedgerValidatorTest {
             MultiAsset.EMPTY,
             List.of(),
             1,
-            -1);
+            -1,
+            List.of());
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
     assertThrows(
@@ -512,6 +513,45 @@ final class LedgerValidatorTest {
         new ConwayBlockBody.BlockTransaction(
             tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
     assertFalse(validator.contains(spent), "deferred script input still applied");
+  }
+
+  @Test
+  void requiresCertificateAndWithdrawalKeyWitnesses() {
+    // H-2: a tx whose withdrawal/cert/pool-owner authorizer is a key credential must carry that
+    // signature. The spent input is script-locked (no vkey of its own), so the required-key
+    // witness is the sole thing gating the tx.
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {9});
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] authorizer = Blake2b.hash224(vkey); // the reward-account / certificate key-hash
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(),
+            1_000_000, // fee == input, so value conserves once the witness check passes
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            MultiAsset.EMPTY,
+            List.of(),
+            -1,
+            -1,
+            List.of(authorizer));
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY));
+
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(new HashMap<>(utxo)).applyTransaction(tx, new WitnessSet(List.of())),
+        "missing the authorizer's signature must be rejected (the H-2 bypass is closed)");
+
+    WitnessSet ws =
+        new WitnessSet(List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))));
+    new LedgerValidator(new HashMap<>(utxo)).applyTransaction(tx, ws); // with it, the tx applies
   }
 
   @Test

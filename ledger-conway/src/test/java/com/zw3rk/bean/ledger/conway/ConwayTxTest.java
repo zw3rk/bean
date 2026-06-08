@@ -247,6 +247,50 @@ final class ConwayTxTest {
   }
 
   @Test
+  void collectsWithdrawalAndCertificateKeyWitnesses() {
+    byte[] stakeKey = filled(28, 0x55); // a stake_deregistration credential (key)
+    byte[] rewardKey = filled(28, 0x66); // a reward account's stake key
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE0; // reward address header, key credential (bit 4 clear)
+    System.arraycopy(rewardKey, 0, rewardAccount, 1, 28);
+    // tx_body { 0: inputs, 1: outputs, 2: fee, 4: [stake_deregistration], 5: withdrawals }
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(5)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0xAB))
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(0)
+            .writeUInt(2)
+            .writeUInt(0)
+            .writeUInt(4) // certificates
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(1) // stake_deregistration
+            .writeArrayHeader(2)
+            .writeUInt(0) // credential type 0 = key
+            .writeBytes(stakeKey)
+            .writeUInt(5) // withdrawals
+            .writeMapHeader(1)
+            .writeBytes(rewardAccount)
+            .writeUInt(500)
+            .toByteArray();
+    byte[] segment = new CborWriter().writeArrayHeader(1).writeEncoded(body).toByteArray();
+
+    Transaction tx = ConwayTx.decodeBodies(segment).get(0);
+    assertTrue(
+        tx.requiredKeyWitnesses().stream().anyMatch(h -> Arrays.equals(h, stakeKey)),
+        "the stake-deregistration credential must be a required witness");
+    assertTrue(
+        tx.requiredKeyWitnesses().stream().anyMatch(h -> Arrays.equals(h, rewardKey)),
+        "the withdrawal reward-account key must be a required witness");
+  }
+
+  @Test
   void rejectsEmptyAssetMaps() {
     byte[] policy = filled(28, 0x11);
     // a policy mapping to an empty asset map is malformed
