@@ -19,7 +19,9 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
+import com.zw3rk.bean.node.localclient.NodeQueryState;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
+import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -57,10 +59,12 @@ public final class FullNodeMain {
   public static void main(String[] args) throws Exception {
     String network = "preview";
     Path socket = null;
+    Path snapshotState = null; // optional Conway snapshot `state` file → real pparams over N2C
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
         case "--socket" -> socket = Path.of(args[++i]);
+        case "--snapshot" -> snapshotState = Path.of(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -81,9 +85,12 @@ public final class FullNodeMain {
     // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
     Mempool mempool = Mempool.witnessesValid(4L << 20);
     ChainDbChainReader reader = new ChainDbChainReader(chainDb);
-    // Serve query tip from the real followed chain (UTxO/pparams follow with a loaded snapshot).
-    LocalStateQueryDispatcher queries =
-        new LocalStateQueryDispatcher(target.magic(), new ChainNodeQueryState(reader));
+    // Serve query tip from the real followed chain; with a snapshot, also its real pparams.
+    NodeQueryState queryState =
+        snapshotState != null
+            ? new SnapshotNodeQueryState(Files.readAllBytes(snapshotState), reader)
+            : new ChainNodeQueryState(reader);
+    LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(target.magic(), queryState);
 
     AtomicBoolean running = new AtomicBoolean(true);
     try (NodeToClientServer localClient =

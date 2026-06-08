@@ -16,15 +16,16 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import org.junit.jupiter.api.Test;
 
 /**
- * Validates the snapshot {@code state} walk deterministically on a minimal
- * synthetic ledger state that mirrors the real nesting (each array sized to the
- * target field, interior fields are skippable placeholders).
+ * Validates the snapshot {@code state} walk deterministically on a minimal synthetic ledger state
+ * that mirrors the real nesting (each array sized to the target field, interior fields are
+ * skippable placeholders).
  */
 final class SnapshotLoaderTest {
 
@@ -88,5 +89,48 @@ final class SnapshotLoaderTest {
     assertEquals(4_310, pp.coinsPerUtxoByte());
     assertEquals(44 * 1000 + 155_381, pp.minFee(1000));
     assertEquals((160 + 40) * 4_310, pp.minUtxo(40));
+  }
+
+  @Test
+  void rawProtocolParamsReturnsThePParamsItemVerbatim() {
+    // The PParams item, built independently, must come back byte-for-byte (it is re-served over N2C
+    // GetCurrentPParams verbatim). Same state nesting as above, with the PParams embedded as-is.
+    byte[] pparams =
+        new CborWriter().writeArrayHeader(2).writeUInt(44).writeUInt(155_381).toByteArray();
+    byte[] state =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeArrayHeader(1) // inner = [ledgerState]
+            .writeArrayHeader(1) // telescope = [conwayCurrentEra]
+            .writeArrayHeader(2) // current era = [bound, versioned]
+            .writeArrayHeader(3)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0) // bound
+            .writeArrayHeader(2)
+            .writeUInt(2) // versioned = [2, shelleyLedgerState]
+            .writeArrayHeader(2)
+            .writeUInt(0) // shelleyLedgerState = [tip, NewEpochState]
+            .writeArrayHeader(4)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0) // NewEpochState[0..2]; [3] = EpochState
+            .writeArrayHeader(2)
+            .writeUInt(0) // EpochState = [accountState, LedgerState]
+            .writeArrayHeader(2)
+            .writeUInt(0) // LedgerState = [certState, UTxOState]
+            .writeArrayHeader(4)
+            .writeMapHeader(0)
+            .writeUInt(0)
+            .writeUInt(0) // UTxOState[0..2]; [3] = GovState
+            .writeArrayHeader(4)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0) // GovState[0..2]; [3] = PParams
+            .writeEncoded(pparams) // PParams, embedded verbatim
+            .toByteArray();
+
+    assertArrayEquals(pparams, SnapshotLoader.rawProtocolParams(state));
   }
 }

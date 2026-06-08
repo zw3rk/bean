@@ -73,18 +73,32 @@ public final class SnapshotLoader {
     enterAndSkipTo(r, 1); // shelleyLedgerState -> NewEpochState (skip the ledger tip)
   }
 
+  /** Position the reader at the Conway {@code PParams} array within the snapshot {@code state}. */
+  private static void walkToPParams(CborReader r) {
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState  -> EpochState (skip epoch + block counts)
+    enterAndSkipTo(r, 1); // EpochState     -> LedgerState (skip account state)
+    enterAndSkipTo(r, 1); // LedgerState    -> UTxOState (skip the certificate state)
+    enterAndSkipTo(r, 3); // UTxOState      -> ConwayGovState (skip utxo/deposited/fees)
+    enterAndSkipTo(r, 3); // ConwayGovState -> PParams (skip proposals/committee/constitution)
+  }
+
+  /**
+   * The raw CBOR of the Conway {@code PParams} array, verbatim — for re-serving over N2C {@code
+   * GetCurrentPParams} byte-for-byte (the snapshot's pparams are exactly the form a client
+   * expects). {@link #loadProtocolParams} decodes the subset we validate with; this keeps the whole
+   * item.
+   */
+  public static byte[] rawProtocolParams(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToPParams(r);
+    return r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+  }
+
   /** Extract the Conway protocol parameters from the snapshot {@code state} bytes. */
   public static ProtocolParams loadProtocolParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-
-    // Walk down to PParams, skipping the preceding fields at each level.
-    enterAndSkipTo(r, 3); // NewEpochState     -> EpochState (skip epoch + block counts)
-    enterAndSkipTo(r, 1); // EpochState        -> LedgerState (skip account state)
-    enterAndSkipTo(r, 1); // LedgerState       -> UTxOState (skip the certificate state)
-    enterAndSkipTo(r, 3); // UTxOState         -> ConwayGovState (skip utxo/deposited/fees)
-    enterAndSkipTo(r, 3); // ConwayGovState    -> PParams (skip proposals/committee/constitution)
-
+    walkToPParams(r);
     long fieldCount = r.readArrayHeader(); // PParams positional array
     long minFeeA = r.readUInt(); // idx 0
     long minFeeB = r.readUInt(); // idx 1
