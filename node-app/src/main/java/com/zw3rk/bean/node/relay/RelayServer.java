@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.io.IOException;
@@ -107,6 +108,10 @@ public final class RelayServer implements AutoCloseable {
                 .start(
                     new BlockFetchServer(mux.responderChannel(MiniProtocolId.BLOCK_FETCH), reader)
                         ::run);
+        // Always answer KeepAlive so peers' liveness probes are echoed and they do not drop us.
+        Thread keepAlive =
+            Thread.ofVirtual()
+                .start(new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run);
         // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
         // peer's mempool transactions into it. The peer's provider (initiator) drives the supply.
         Thread txSubmission =
@@ -119,6 +124,7 @@ public final class RelayServer implements AutoCloseable {
                             ::run);
         chainSync.join(); // all return when the peer disconnects (mux channels close)
         blockFetch.join();
+        keepAlive.join();
         if (txSubmission != null) {
           txSubmission.join();
         }

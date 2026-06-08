@@ -471,6 +471,8 @@ Fixed this pass, each with a red-first regression test (rule 9); full suite gree
 - **H-9** message arity unvalidated (point / tip / handshake) → frame-desync guard. `ff4d161`
 - **M-2** VRF fail-fast size assertions (pin the draft-03 ABI). `5bfdb23`
 - **P11** misleading draft-13 / batch-compat VRF comments. `ad40cf0`
+- **KeepAlive responder** (LOW) → the relay echoes peers' probes, so inbound peers no longer
+  drop us after ~60s (matters once we serve a Preview peer).
 
 Deferred (sizable or owner-gated; still open):
 

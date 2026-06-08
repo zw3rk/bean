@@ -38,6 +38,11 @@ public final class KeepAlive {
     return new CborWriter().writeArrayHeader(2).writeUInt(0).writeUInt(cookie & 0xFFFF).toByteArray();
   }
 
+  /** Encode MsgKeepAliveResponse echoing {@code cookie} (responder side). */
+  public static byte[] response(int cookie) {
+    return new CborWriter().writeArrayHeader(2).writeUInt(1).writeUInt(cookie & 0xFFFF).toByteArray();
+  }
+
   public static byte[] done() {
     return new CborWriter().writeArrayHeader(1).writeUInt(2).toByteArray();
   }
@@ -50,5 +55,33 @@ public final class KeepAlive {
       throw new ProtocolException("expected KeepAliveResponse (tag 1) but got tag " + tag);
     }
     return (int) r.readUInt();
+  }
+
+  /** An inbound request the responder handles: a keep-alive probe (with its cookie) or done. */
+  public sealed interface Request permits Request.Probe, Request.Done {
+    record Probe(int cookie) implements Request {}
+
+    record Done() implements Request {}
+  }
+
+  /** Decode a MsgKeepAlive ({@code [0, cookie]}) or MsgDone ({@code [2]}) — the responder's inbound. */
+  public static Request decodeRequest(CborReader r) {
+    long n = r.readArrayHeader();
+    long tag = r.readUInt();
+    return switch ((int) tag) {
+      case 0 -> {
+        if (n != 2) {
+          throw new ProtocolException("MsgKeepAlive expected arity 2, got " + n);
+        }
+        yield new Request.Probe((int) r.readUInt());
+      }
+      case 2 -> {
+        if (n != 1) {
+          throw new ProtocolException("MsgDone expected arity 1, got " + n);
+        }
+        yield new Request.Done();
+      }
+      default -> throw new ProtocolException("unexpected KeepAlive request tag " + tag);
+    };
   }
 }
