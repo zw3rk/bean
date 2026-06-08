@@ -18,10 +18,11 @@ package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.crypto.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.BlockForge;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
-import com.zw3rk.bean.node.relay.LoggingTxConsumer;
+import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.node.relay.RelayServer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -31,10 +32,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -45,10 +46,16 @@ import java.util.regex.Pattern;
  * the acceptance gate: byte-exact interop of our KES signature, VRF cert, header_body and leader
  * election against the real ledger.
  *
- * <p>Args: {@code <pool-keys-dir> <epoch-nonce-hex> [port] [testnet-magic] [activeSlotsCoeff-den]}.
- * The epoch nonce is the genesis epoch's (from {@code cardano-cli query protocol-state}); a fresh
- * relay node on the same genesis computes the same nonce. Forges block 0 (prev_hash null, the
- * genesis successor) at the first slot the pool leads, then serves it and blocks.
+ * <p>Args: {@code <pool-keys-dir> <epoch-nonce-hex> [port] [testnet-magic] [activeSlotsCoeff-den]
+ * [tx-file] [n2c-socket]}. The epoch nonce is the genesis epoch's (from {@code cardano-cli query
+ * protocol-state}); a fresh relay node on the same genesis computes the same nonce. Forges block 0
+ * (prev_hash null, the genesis successor) at the first slot the pool leads, then serves it.
+ *
+ * <p>Beyond the M3.5 cross-check it now runs a shared {@link Mempool}: peers' transactions arrive
+ * over N2N TxSubmission2 and a local client's (e.g. {@code cardano-cli transaction submit
+ * --socket-path}) over the N2C {@link NodeToClientServer} on {@code n2c-socket}; the forge draws
+ * each block's transactions from the mempool. So submitting via cardano-cli through cardano-bean
+ * results in a forged block carrying the transaction.
  */
 public final class ForgeServeMain {
 
@@ -58,7 +65,7 @@ public final class ForgeServeMain {
     if (args.length < 2) {
       System.err.println(
           "usage: ForgeServeMain <pool-keys-dir> <epoch-nonce-hex> [port=4001] [magic=42]"
-              + " [f-den=10] [tx-file]");
+              + " [f-den=10] [tx-file] [n2c-socket=db/node.socket]");
       System.exit(2);
     }
     Path poolDir = Path.of(args[0]);
@@ -69,10 +76,13 @@ public final class ForgeServeMain {
     Ratio sigma = Ratio.of(1, 1); // the sole pool holds all active stake
     long slotsPerKesPeriod = 129_600;
 
-    // Optional transactions to forge into the first led block (one tx CBOR hex per line). Each is
-    // spliced verbatim into the block body and validated by the adopting node (phase-1); drained
-    // once forged (below), so later blocks are empty.
-    List<BlockForge.RawTx> pending = loadPendingTxs(args.length > 5 ? args[5] : null);
+    // The shared mempool: seeded from the optional tx-file (one standalone tx CBOR hex per line),
+    // fed by N2N TxSubmission2 (peers) and N2C LocalTxSubmission (cardano-cli), and drained by the
+    // forge. A genesis-successor/devnet node has no ledger loaded, so it admits on decode + witness
+    // validity.
+    Mempool mempool = Mempool.witnessesValid(4 << 20);
+    seedMempool(mempool, args.length > 5 ? args[5] : null);
+    Path n2cSocket = Path.of(args.length > 6 ? args[6] : "db/node.socket");
 
     PoolKeys keys = PoolKeys.loadFrom(poolDir);
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
@@ -104,17 +114,32 @@ public final class ForgeServeMain {
     // Wall-clock slot timing from the chain's genesis (a fresh relay peer derives the same nonce
     // and timing), 1-second slots (Shelley onward).
     SlotClock slotClock = new SlotClock(readSystemStart(poolDir), Duration.ofSeconds(1));
-    ForgeService service = new ForgeService(loop, slotClock, () -> pending);
+    // The forge draws block transactions from the mempool; remember exactly what each forge took so
+    // those — and only those — are drained once the block is built (a tx that arrives mid-forge
+    // stays for the next block).
+    AtomicReference<List<Mempool.Tx>> forged = new AtomicReference<>(List.of());
+    ForgeService service =
+        new ForgeService(
+            loop,
+            slotClock,
+            () -> {
+              List<Mempool.Tx> snapshot = mempool.snapshot();
+              forged.set(snapshot);
+              return snapshot.stream().flatMap(t -> t.toRawTx().stream()).toList();
+            });
 
-    // Also pull peers' mempool transactions over TxSubmission2 (logged), so a stock node that
-    // submits a tx and announces it to us exercises our consumer end-to-end.
-    LoggingTxConsumer txConsumer = new LoggingTxConsumer();
+    // Pull peers' mempool transactions over N2N TxSubmission2 into the same mempool, and expose a
+    // Node-to-Client socket so a local client (cardano-cli) can submit transactions to forge.
+    MempoolTxConsumer txConsumer = new MempoolTxConsumer(mempool);
+    Files.createDirectories(n2cSocket.toAbsolutePath().getParent());
     try (RelayServer relay =
-        new RelayServer(port, magic, new ChainDbChainReader(chainDb), txConsumer)) {
+            new RelayServer(port, magic, new ChainDbChainReader(chainDb), txConsumer);
+        NodeToClientServer localClient = new NodeToClientServer(n2cSocket, magic, mempool)) {
       relay.start();
+      localClient.start();
       System.out.printf(
-          "relay serving on port %d (magic %d); forging as the pool over wall-clock slots%n",
-          port, magic);
+          "relay on port %d, N2C socket %s (magic %d); forging as the pool over wall-clock slots%n",
+          port, n2cSocket, magic);
       // The real-time forge loop: each slot, forge if the pool leads it (block 0 is the genesis
       // successor — prev_hash null), then sleep to the next slot's start. The relay serves the
       // growing chain to any peer (e.g. a stock cardano-node run as a relay).
@@ -128,11 +153,12 @@ public final class ForgeServeMain {
             .tick(clock, epochNonce, sigma, f)
             .ifPresent(
                 b -> {
-                  int txCount = pending.size();
-                  pending.clear(); // drained: the tx(s) are now in a block; later blocks are empty
+                  List<Mempool.Tx> included = forged.get();
+                  // Drain exactly the transactions this block carried, so they are not re-forged.
+                  mempool.remove(included.stream().map(t -> t.transaction().txId()).toList());
                   System.out.printf(
                       "forged block %d at slot %d (%d tx), hash %s%n",
-                      b.blockNo(), b.slot(), txCount, HexFormat.of().formatHex(b.hash()));
+                      b.blockNo(), b.slot(), included.size(), HexFormat.of().formatHex(b.hash()));
                 });
         long slot = slotClock.currentSlot(clock);
         long sleepMs = Math.max(50, Duration.between(now, slotClock.startOf(slot + 1)).toMillis());
@@ -142,26 +168,25 @@ public final class ForgeServeMain {
   }
 
   /**
-   * Load transactions to forge: one standalone tx CBOR (hex) per non-blank, non-{@code #}-comment
-   * line of {@code file} (none when {@code file} is null/blank). Each is decoded into its raw body /
-   * witness / auxiliary parts ({@link ConwayTx#decodeTransaction}) for verbatim block inclusion.
+   * Seed the mempool from a tx-file: one standalone tx CBOR (hex) per non-blank, non-{@code #}
+   * line of {@code file} (none when {@code file} is null/blank), each admitted to the mempool so it
+   * is forged like any submitted transaction.
    */
-  private static List<BlockForge.RawTx> loadPendingTxs(String file) throws java.io.IOException {
-    List<BlockForge.RawTx> txs = new ArrayList<>();
+  private static void seedMempool(Mempool mempool, String file) throws java.io.IOException {
     if (file == null || file.isBlank()) {
-      return txs;
+      return;
     }
+    int seeded = 0;
     for (String line : Files.readAllLines(Path.of(file.trim()))) {
       String hex = line.trim();
       if (hex.isEmpty() || hex.startsWith("#")) {
         continue;
       }
-      ConwayTx.DecodedTransaction tx = ConwayTx.decodeTransaction(HexFormat.of().parseHex(hex));
-      txs.add(
-          new BlockForge.RawTx(tx.rawBody(), tx.rawWitnessSet(), tx.rawAuxiliaryData(), tx.valid()));
+      if (mempool.admit(HexFormat.of().parseHex(hex)) instanceof Mempool.Accepted) {
+        seeded++;
+      }
     }
-    System.out.printf("loaded %d transaction(s) to forge from %s%n", txs.size(), file);
-    return txs;
+    System.out.printf("seeded %d transaction(s) into the mempool from %s%n", seeded, file);
   }
 
   /** The chain's system start (UTC) from the sibling {@code shelley-genesis.json}. */
