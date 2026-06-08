@@ -75,10 +75,36 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     long arm = r.readUInt();
     return switch ((int) arm) {
       case 2 -> queryHardFork(r);
-      default ->
-          throw new UnsupportedOperationException(
-              "QueryIfCurrent (era-specific) not yet served without a loaded ledger; arm " + arm);
+      case 0 -> queryIfCurrent(r);
+      default -> throw new UnsupportedOperationException("unsupported HardFork query arm " + arm);
     };
+  }
+
+  /**
+   * {@code QueryIfCurrent}: {@code [2, eraIndex, innerEraQuery]} — an era-specific (Conway) query.
+   * The inner Shelley query is {@code [2, 6, addrs]} GetUTxOByAddress / {@code [2, 15, txins]}
+   * GetUTxOByTxIn / {@code [1, 3]} GetCurrentPParams. Results carry the current-era success envelope
+   * {@code [1, result]} (encodeEitherMismatch Right with the HardFork enabled).
+   */
+  private byte[] queryIfCurrent(CborReader r) {
+    r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
+    long eraIndex = r.readUInt();
+    if (eraIndex != CONWAY_ERA_INDEX) {
+      throw new UnsupportedOperationException("only Conway-era queries are served; era " + eraIndex);
+    }
+    r.readArrayHeader(); // inner Shelley query [tag, ...]
+    long tag = r.readUInt();
+    byte[] result =
+        switch ((int) tag) {
+          // GetUTxOByAddress / GetUTxOByTxIn: an unfunded (no-ledger) node holds no UTxO, so the
+          // (well-formed) result is an empty UTxO map. `cardano-cli query utxo` prints an empty set.
+          case 6, 15 -> new CborWriter().writeMapHeader(0).toByteArray();
+          default ->
+              throw new UnsupportedOperationException(
+                  "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
+        };
+    // QueryIfCurrent success (current era) = [1, result].
+    return new CborWriter().writeArrayHeader(1).writeEncoded(result).toByteArray();
   }
 
   /**

@@ -142,8 +142,15 @@ GetInterpreter (era history), GetChainBlockNo/Point and GetSystemStart all round
 |---|---|---|
 | `query tip` | era · interpreter · chain block-no · chain point · system-start | ✅ live |
 | `query protocol-parameters` | `GetCurrentPParams` (QueryIfCurrent, Conway) | next (needs pparams) |
-| `query utxo --address`/`--tx-in` | `GetUTxOByAddress` `[2,6,…]` / `GetUTxOByTxIn` `[2,15,…]` | needs a loaded UTxO |
-| `transaction build` | era · system-start · pparams · UTxO · stake (a sequence) | after the above |
+| `query utxo --address`/`--tx-in` | `GetUTxOByAddress` `[2,6,…]` / `GetUTxOByTxIn` `[2,15,…]` | ✅ live (empty — no ledger loaded) |
+| `transaction build` | era · system-start · pparams · UTxO · stake (a sequence) | after pparams + a funded UTxO |
+
+QueryIfCurrent results carry the current-era envelope `[1, result]`; an unfunded node answers the
+UTxO queries with an empty map (`[1, a0]`). `GetCurrentPParams` (`[1,3]`) needs a full 30-field
+Conway pparams — the remaining long pole, best served from a loaded snapshot's pparams (M2's
+`SnapshotLoader`) rather than hand-encoded; `transaction build`/`query protocol-parameters` and the
+M4.5 pool-registration gate (which also needs funded UTxOs — see the owner-gated Preview SPO work)
+follow from it.
 
 Implement **on demand**, not the whole query GADT.
 
