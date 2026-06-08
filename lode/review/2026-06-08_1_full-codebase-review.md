@@ -460,6 +460,32 @@ failing `Regression_<issue>_<slug>` test committed before the fix.
 
 ---
 
+## Status — addressed in the 2026-06-08 follow-up
+
+Fixed this pass, each with a red-first regression test (rule 9); full suite green:
+
+- **H-3** ChainSync tip deadlock → the server holds the reply open and rolls forward
+  when the chain grows (+ the project's first writer-while-reader concurrency test). `eab934f`
+- **H-7** unbounded mux reassembly → bounded `MAX_MESSAGE_BYTES` (remote-OOM guard). `167d3a2`
+- **H-8** `CborReader` `readInt` range / `skipValue` major-7 / `advance` overflow. `6cdb3c7`
+- **H-9** message arity unvalidated (point / tip / handshake) → frame-desync guard. `ff4d161`
+- **M-2** VRF fail-fast size assertions (pin the draft-03 ABI). `5bfdb23`
+- **P11** misleading draft-13 / batch-compat VRF comments. `ad40cf0`
+
+Deferred (sizable or owner-gated; still open):
+
+- **C-1** off-heap storage — owner decision, [ADR-0006](../decisions/0006-off-heap-storage.md).
+- **H-1** unsigned-64 asset/coin — needs a value-representation change (BigInteger asset
+  quantities + mint/output split + `Math.addExact`); H-8 already made the ≥2^63 case fail
+  loudly rather than silently corrupt (a safe interim).
+- **H-4 / H-5** atomic `ChainDb` reads + `ReentrantLock` vs carrier pinning — a focused
+  concurrency pass with more writer-while-reader tests.
+- **H-6** one-shot M1 follow (no rollback / reconnect / storage wiring).
+- **H-10** Praos nonce candidate-freeze — multi-epoch consensus
+  (`../research/crypto/praos-nonce.md`).
+- **H-11** min-fee reference-script surcharge — needs reference-input / script-size tracking.
+- MEDIUM/LOW tail (M-3 / M-5 / M-6 / M-7 / M-8, KeepAlive responder, …) — as listed above.
+
 ## OPEN questions for the author
 
 - **OPEN:** Is off-heap/mmap storage (C-1) still in scope for M2, or should the
