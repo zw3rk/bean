@@ -61,7 +61,7 @@ final class NonceTest {
 
   @Test
   void fromVrfOutputDoubleHashesWithNPrefix() {
-    byte[] output = filled(64, 0x07); // draft-13 VRF output is 64 bytes
+    byte[] output = filled(64, 0x07); // draft-03 VRF output is 64 bytes
     Nonce eta = Nonce.fromVrfOutput(output);
     byte[] expected = Blake2b.hash256(Blake2b.hash256(concat(new byte[] {0x4E}, output)));
     assertArrayEquals(expected, eta.value(), "Nonce(Blake2b256(Blake2b256(\"N\" ‖ output)))");

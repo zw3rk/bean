@@ -41,7 +41,7 @@ public final class BlockForge {
 
   private BlockForge() {}
 
-  /** A slot's VRF certificate: the 64-byte output and the (batch-compat) proof. */
+  /** A slot's VRF certificate: the 64-byte output and the 80-byte draft-03 proof. */
   public record VrfCert(byte[] output, byte[] proof) {}
 
   /**
