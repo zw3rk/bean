@@ -44,6 +44,32 @@ records the path and what blocks it.
    (`forge-serve`, proven) or diffuse via TxSubmission2/BlockFetch; a stock Preview
    peer validates and adopts it — the same byte-exact interop the devnet gate showed.
 
+## Handoff — what to provide for the forge session
+
+Decision (2026-06-08): the owner registers the Preview pool; a later session wires the
+forge once stake is active. To make that session turnkey, provide:
+
+1. **Pool key files** in one directory, matching `PoolKeys.loadFrom` (same set the
+   devnet `pools-keys/pool1` has): `cold.vkey`, `vrf.skey`, `vrf.vkey`, `kes.skey`,
+   `opcert.cert`. Generate with cardano-cli as for any Preview SPO; the opcert's KES
+   period must cover the current Preview period (`slot / 129600`, ≈ 882 today).
+2. **After stake activates (~2 epochs):**
+   - **η** — `cardano-cli query protocol-state --testnet-magic 2 | jq -r .csNonce`.
+   - **σ** — the pool's active relative stake from
+     `cardano-cli query stake-snapshot --stake-pool-id <id> --testnet-magic 2`
+     (active stake ÷ total active stake).
+   - **f** = 0.05 (Preview `activeSlotsCoeff`); systemStart/slotLength from
+     `config/preview/shelley-genesis.json`.
+
+## The one new code piece for that session
+
+The devnet gate forged the **genesis successor** (prev_hash null, block 0) on a fresh
+chain. Preview production forges on Preview's **current tip** (≈ block 4.36M): the node
+must follow Preview into its `ChainDb`, then `ForgeLoop` forges on that tip (it already
+chains onto "the current ChainDB tip" — next block_no, prev_hash = parent's hash, so
+the follow→forge composition is the integration to build + test against live Preview).
+Everything else (KES/VRF/leader/header/body) is the proven, network-agnostic forge.
+
 ## Why this is not a single-session task
 
 Steps 1, 3, 4, 6 are external and time-bound: faucet rate limits, on-chain
