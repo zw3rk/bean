@@ -122,10 +122,18 @@ public final class ChainSync {
     return switch ((int) tag) {
       case 0 -> new ChainSyncRequest.RequestNext();
       case 4 -> {
-        long n = r.readArrayHeader();
+        // The points are a list of Point; a real node encodes it as an indefinite-length array
+        // (0x9f … 0xff), so handle both that and the definite form.
         List<Point> points = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          points.add(readPoint(r));
+        long n = r.readArrayHeader();
+        if (n < 0) {
+          while (!r.tryReadBreak()) {
+            points.add(readPoint(r));
+          }
+        } else {
+          for (long i = 0; i < n; i++) {
+            points.add(readPoint(r));
+          }
         }
         yield new ChainSyncRequest.FindIntersect(points);
       }
