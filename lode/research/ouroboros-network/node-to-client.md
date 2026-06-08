@@ -68,10 +68,18 @@ Submit one tx, get accept/reject. Encodings verified against `local-tx-submissio
 - `[3]` **Done**
 
 Agency: the client (`cardano-cli`) holds agency at *Idle* → SubmitTx → server replies
-Accept/Reject → *Idle*; the client may then send Done. Maps to
-**`cardano-cli transaction submit`**. Our `LocalTxSubmissionServer` hands the submitted `tx` to a
-`LocalTxSubmitHandler`; the node wires that to `Mempool.admit` (`NodeToClientServer`) → AcceptTx
-on success, RejectTx otherwise.
+Accept/Reject → *Idle*; the client may then send Done. Our `LocalTxSubmissionServer` hands the
+submitted `tx` to a `LocalTxSubmitHandler`; the node wires that to `Mempool.admit`
+(`NodeToClientServer`) → AcceptTx on success, RejectTx otherwise.
+
+**`cardano-cli transaction submit` drives only Handshake + this protocol** — verified from
+cardano-api `submitTxToNodeLocal` (`IPC.hs:577`): it reads the era from the tx file's
+TextEnvelope (no node query), then `connectToLocalNode` with
+`LocalNodeClientProtocols { localChainSyncClient = NoLocalChainSyncClient, localTxSubmissionClient
+= Just (… SendMsgSubmitTx tx … SendMsgDone), localStateQueryClient = Nothing,
+localTxMonitoringClient = Nothing }`. So **LocalStateQuery is not on the submit path** — it is
+needed only for `cardano-cli query` / `build` (the M4.3 work below), which is why submit works
+without it.
 
 ### The submitted `tx`: a HardFork `GenTx`  *(CONFIRMED — `encodeNS`, Common.hs:409)*
 
