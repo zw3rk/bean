@@ -18,6 +18,8 @@ FORGE_PORT    ?= 4001                # N2N listen port for `forge-serve`
 FORGE_MAGIC   ?= 42                  # testnet magic for `forge-serve`
 FORGE_FDEN    ?= 10                  # activeSlotsCoeff denominator (f = 1/FORGE_FDEN)
 TX_FILE       ?=                     # optional: tx CBOR hex (one/line) to forge into the first block
+N2C_SOCKET    ?= db/node.socket      # Unix socket for `n2c-serve` (cardano-cli --socket-path)
+N2C_MAGIC     ?= 2                    # network magic for `n2c-serve` (Preview)
 
 NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
@@ -87,6 +89,12 @@ run: ## 🚀 Run the node against $(NETWORK) (fetches genesis/topology if absent
 forge-serve: ## ⛏  Forge as a pool over wall-clock slots + serve N2N (POOL_DIR, EPOCH_NONCE=<hex>)
 	@test -n "$(strip $(EPOCH_NONCE))" || { printf "$(C_B)forge-serve needs EPOCH_NONCE$(C_RST) — the genesis epoch nonce (hex), e.g.\n  cardano-cli query protocol-state --testnet-magic $(strip $(FORGE_MAGIC)) | jq -r .csNonce\n"; exit 2; }
 	$(GRADLE) :node-app:forgeServe -PforgeArgs="$(strip $(POOL_DIR) $(EPOCH_NONCE) $(FORGE_PORT) $(FORGE_MAGIC) $(FORGE_FDEN) $(TX_FILE))"
+
+n2c-serve: ## 🔌 Serve the Node-to-Client socket so cardano-cli can submit (N2C_SOCKET=, N2C_MAGIC=)
+	$(GRADLE) :node-app:localNode -PlocalNodeArgs="--socket $(strip $(N2C_SOCKET)) --magic $(strip $(N2C_MAGIC))"
+
+verify-n2c-cli: ## 🤝 M4.5: a stock cardano-cli submits a tx through cardano-bean (pulls cardano-cli)
+	$(NIX) ./scripts/n2c-cli-crosscheck.sh
 
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices

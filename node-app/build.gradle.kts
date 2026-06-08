@@ -28,3 +28,16 @@ tasks.register<JavaExec>("forgeServe") {
         args((project.property("forgeArgs") as String).split(" "))
     }
 }
+
+// M4.5 cross-check: serve the Node-to-Client socket so a stock cardano-cli can submit through us.
+//   nix develop -c gradle :node-app:localNode -PlocalNodeArgs="--socket <path> --magic <n>"
+tasks.register<JavaExec>("localNode") {
+    group = "application"
+    description = "Serve the Node-to-Client socket (N2C handshake + LocalTxSubmission → mempool)."
+    mainClass.set("com.zw3rk.bean.node.localclient.LocalNodeMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("localNodeArgs")) {
+        args((project.property("localNodeArgs") as String).split(" "))
+    }
+}

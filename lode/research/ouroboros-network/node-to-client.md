@@ -15,9 +15,12 @@ milestone **M4** ([ADR-0007](../../decisions/0007-node-to-client-interface.md)).
 > `cardano-diffusion/api/lib/Cardano/Network/NodeToClient/Version.hs` on `main` (the V16..V23
 > table + `versionData` shape — the cached 0.1.0.0 copy only reaches V14 with bare-uint
 > versionData, the modern form differs, see Handshake below); and local ouroboros-consensus
-> `…/HardFork/Combinator/Serialisation/Common.hs:409` (`encodeNS`, the GenTx era wrap). The
-> live `node.socket` cross-check (a real `cardano-cli transaction submit`) is the remaining
-> belt-and-braces step — every byte it sends is pinned by `NodeToClientCodecTest`.
+> `…/HardFork/Combinator/Serialisation/Common.hs:409` (`encodeNS`, the GenTx era wrap).
+>
+> **M4.5 gate PASSED (confirmed live):** a stock **cardano-cli 10.15.1** (cardano-node 11.0.1,
+> native aarch64-darwin) submitted a Conway tx through cardano-bean's socket and got
+> `SubmitSuccess`, and we computed the byte-identical txid. Reproduce: `make verify-n2c-cli`
+> (`scripts/n2c-cli-crosscheck.sh`). The inverse of the M3.5 block-adoption gate.
 
 ## Transport
 
@@ -92,9 +95,11 @@ a HardFork `GenTx` with `encodeNS`:
 
 Conway's `eraIndex` is **6** (Byron 0 … Conway 6). The inner Shelley-era GenTx is the
 transaction itself — the standalone `[body, witness_set, is_valid, auxiliary_data/null]` —
-optionally CBOR-in-CBOR (tag 24) wrapped. `node.localclient.GenTx.wrapConway` produces it;
-`extractStandaloneTx` unwraps both forms (a 2-element array is the envelope; a 3/4-element array
-is already the bare tx) down to the standalone tx `Mempool.admit` takes.
+**CBOR-in-CBOR (tag 24) wrapped**: the Shelley `GenTx` `ToCBOR` is `wrapCBORinCBOR toCBOR tx`
+(ouroboros-consensus-cardano `Shelley/Ledger/Mempool.hs:253`), so a real client sends
+`[6, #6.24(bstr .cbor conway-tx)]`. `node.localclient.GenTx.extractStandaloneTx` unwraps the
+2-element envelope and the tag-24 (and tolerates a bare inner) down to the standalone tx
+`Mempool.admit` takes; `wrapConway` is the inverse used by tests.
 
 ### Verified end-to-end
 
@@ -105,6 +110,9 @@ is already the bare tx) down to the standalone tx `Mempool.admit` takes.
 - `NodeToClientCodecTest` — golden bytes pin the handshake + LocalTxSubmission encodings.
 - `MempoolDiffusionTest` — a submitted tx then diffuses to a peer over N2N TxSubmission2, so the
   N2C and N2N sides share one `Mempool`.
+- **`make verify-n2c-cli` (M4.5 gate)** — a *stock* `cardano-cli 10.15.1` builds, signs and
+  submits a Conway tx through cardano-bean (`LocalNodeMain` serving the socket) and gets
+  `SubmitSuccess`; the script asserts the reported txhash equals the id our node logged admitting.
 
 ## LocalStateQuery (7) — the M4.3 long pole
 
@@ -153,7 +161,8 @@ LocalTxMonitor = snapshot + inspect the mempool. Neither is needed for SPO regis
   `…/HardFork/Combinator/Serialisation/Common.hs:409` (`encodeNS`) +
   `SerialiseNodeToClient.hs` (per-era enable/disable).
 - Cardano Blueprint network section — [../specs/cardano-blueprint.md](../specs/cardano-blueprint.md).
-- **Remaining live cross-check (rules 3/8):** run `cardano-cli … --socket-path node.socket`
-  against cardano-bean and confirm a real `transaction submit` round-trips — the last
-  belt-and-braces step now that every byte is pinned by `NodeToClientCodecTest`. Same for the
-  LocalStateQuery / LocalTxMonitor encodings when those land.
+- **Live cross-check (rules 3/8) — done for submit:** `make verify-n2c-cli`
+  (`scripts/n2c-cli-crosscheck.sh`) pulls a stock cardano-cli (the `cardano-tools` bundle from
+  `github:input-output-hk/haskell-nix-example/with-kupo`, cached on cache.zw3rk.com) and round-trips
+  a real `transaction submit` through cardano-bean. The same is still owed for the LocalStateQuery /
+  LocalTxMonitor encodings when those land.

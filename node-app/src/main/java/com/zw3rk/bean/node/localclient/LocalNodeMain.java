@@ -1,0 +1,79 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.localclient;
+
+import com.zw3rk.bean.ledger.conway.Mempool;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HexFormat;
+import java.util.List;
+
+/**
+ * Run cardano-bean as the local node a client such as {@code cardano-cli} talks to (milestone M4):
+ * open a Unix-domain socket, serve the N2C handshake + LocalTxSubmission, and admit each submitted
+ * transaction to a {@link Mempool}. This is the smallest useful N2C node — a relaxed mempool with
+ * no ledger loaded — so a real {@code cardano-cli transaction submit --socket-path <socket>}
+ * round-trips end-to-end (the inverse of the M3.5 block-adoption gate: here a stock client drives
+ * us).
+ *
+ * <p>Usage: {@code LocalNodeMain [--socket <path>] [--magic <n>]} (defaults {@code db/node.socket},
+ * Preview magic {@code 2}). It logs each accepted transaction id and blocks until interrupted; the
+ * full node ({@code ForgeServeMain}) wires the same {@link NodeToClientServer} alongside forging
+ * and N2N diffusion.
+ */
+public final class LocalNodeMain {
+
+  private LocalNodeMain() {}
+
+  public static void main(String[] args) throws Exception {
+    Path socket = Path.of("db/node.socket");
+    long magic = 2L; // Preview
+    for (int i = 0; i < args.length; i++) {
+      switch (args[i]) {
+        case "--socket" -> socket = Path.of(args[++i]);
+        case "--magic" -> magic = Long.parseLong(args[++i]);
+        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+      }
+    }
+    if (socket.getParent() != null) {
+      Files.createDirectories(socket.getParent());
+    }
+
+    // A relaxed mempool: no ledger state, admit any decodable transaction with valid vkey witnesses
+    // — enough for a local client to get a transaction accepted (then forged / diffused).
+    Mempool mempool = Mempool.witnessesValid(4L << 20);
+
+    try (NodeToClientServer server = new NodeToClientServer(socket, magic, mempool)) {
+      server.start();
+      System.out.printf(
+          "🫘 cardano-bean: serving N2C on %s (network magic %d) — point "
+              + "`cardano-cli ... --socket-path %s` here%n",
+          socket.toAbsolutePath(), magic, socket);
+
+      // Report each transaction as it is admitted (so a live submit is visible), then idle.
+      HexFormat hex = HexFormat.of();
+      int reported = 0;
+      while (!Thread.currentThread().isInterrupted()) {
+        List<byte[]> ids = mempool.txIds();
+        for (; reported < ids.size(); reported++) {
+          System.out.printf("  ✓ admitted tx %s%n", hex.formatHex(ids.get(reported)));
+        }
+        Thread.sleep(250);
+      }
+    }
+  }
+}
