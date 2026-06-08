@@ -89,6 +89,7 @@ public final class ImmutableDb implements AutoCloseable {
       appendOffset = writeFullyAt(prefix, appendOffset);
       appendOffset = writeFullyAt(ByteBuffer.wrap(hash), appendOffset);
       appendOffset = writeFullyAt(suffix, appendOffset);
+      channel.force(false); // fsync the settled block so a crash/power-loss cannot lose it (C-2)
     } catch (IOException e) {
       throw new StorageException("appending block " + blockNo + " failed", e);
     }

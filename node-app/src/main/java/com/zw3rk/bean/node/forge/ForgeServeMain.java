@@ -77,6 +77,9 @@ public final class ForgeServeMain {
 
     Path dbDir = Files.createTempDirectory("cardano-bean-forge-serve");
     ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), 2160);
+    // The forge loop below runs forever, so close (flush + fsync) the chain DB on a graceful
+    // shutdown (SIGTERM/SIGINT) rather than never (C-2).
+    Runtime.getRuntime().addShutdownHook(new Thread(chainDb::close, "chaindb-close"));
     ForgeLoop loop =
         new ForgeLoop(
             chainDb,

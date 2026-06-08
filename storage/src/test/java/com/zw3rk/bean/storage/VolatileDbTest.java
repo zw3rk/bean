@@ -18,6 +18,7 @@ package com.zw3rk.bean.storage;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -46,6 +47,21 @@ final class VolatileDbTest {
       assertArrayEquals(b10, db.get(10).orElseThrow());
       assertArrayEquals(b11, db.get(11).orElseThrow());
       assertTrue(db.get(12).isEmpty());
+    }
+  }
+
+  @Test
+  void skipsDuplicateBlockNumbers(@TempDir Path dir) {
+    Path file = dir.resolve("volatile.dat");
+    byte[] b = block(128, 0x5A);
+    try (VolatileDb db = new VolatileDb(file)) {
+      assertTrue(db.put(7, b), "first put writes");
+      assertFalse(db.put(7, b), "a duplicate blockNo is skipped — no second on-disk record (M-10)");
+      assertEquals(1, db.size());
+    }
+    try (VolatileDb reopened = new VolatileDb(file)) {
+      assertEquals(1, reopened.size());
+      assertArrayEquals(b, reopened.get(7).orElseThrow());
     }
   }
 

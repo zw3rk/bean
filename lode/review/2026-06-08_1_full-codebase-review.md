@@ -462,31 +462,40 @@ failing `Regression_<issue>_<slug>` test committed before the fix.
 
 ## Status — addressed in the 2026-06-08 follow-up
 
-Fixed this pass, each with a red-first regression test (rule 9); full suite green:
+Fixed (code + regression tests, full suite green):
 
-- **H-3** ChainSync tip deadlock → the server holds the reply open and rolls forward
-  when the chain grows (+ the project's first writer-while-reader concurrency test). `eab934f`
-- **H-7** unbounded mux reassembly → bounded `MAX_MESSAGE_BYTES` (remote-OOM guard). `167d3a2`
+- **H-3** ChainSync tip deadlock → hold the reply open + roll forward (+ first concurrency test). `eab934f`
+- **H-7** unbounded mux reassembly → bounded `MAX_MESSAGE_BYTES`. `167d3a2`
 - **H-8** `CborReader` `readInt` range / `skipValue` major-7 / `advance` overflow. `6cdb3c7`
-- **H-9** message arity unvalidated (point / tip / handshake) → frame-desync guard. `ff4d161`
-- **M-2** VRF fail-fast size assertions (pin the draft-03 ABI). `5bfdb23`
+- **H-9** message arity unvalidated (point / tip / handshake). `ff4d161`
+- **M-2** VRF fail-fast size assertions (draft-03 ABI). `5bfdb23`
 - **P11** misleading draft-13 / batch-compat VRF comments. `ad40cf0`
-- **KeepAlive responder** (LOW) → the relay echoes peers' probes, so inbound peers no longer
-  drop us after ~60s (matters once we serve a Preview peer).
+- **KeepAlive responder** (LOW) → the relay echoes probes (no ~60s drop). `16a16b9`
+- **C-2** fsync each `ImmutableDb`/`VolatileDb` append + close the chain DB on shutdown.
+- **M-10** `VolatileDb` skips a duplicate `blockNo` (no unbounded file growth).
 
-Deferred (sizable or owner-gated; still open):
+Resolved without a code change (the concern does not materialise):
 
-- **C-1** off-heap storage — owner decision, [ADR-0006](../decisions/0006-off-heap-storage.md).
-- **H-1** unsigned-64 asset/coin — needs a value-representation change (BigInteger asset
-  quantities + mint/output split + `Math.addExact`); H-8 already made the ≥2^63 case fail
-  loudly rather than silently corrupt (a safe interim).
-- **H-4 / H-5** atomic `ChainDb` reads + `ReentrantLock` vs carrier pinning — a focused
-  concurrency pass with more writer-while-reader tests.
-- **H-6** one-shot M1 follow (no rollback / reconnect / storage wiring).
-- **H-10** Praos nonce candidate-freeze — multi-epoch consensus
-  (`../research/crypto/praos-nonce.md`).
-- **H-11** min-fee reference-script surcharge — needs reference-input / script-size tracking.
-- MEDIUM/LOW tail (M-3 / M-5 / M-6 / M-7 / M-8, KeepAlive responder, …) — as listed above.
+- **H-4** torn `ImmutableDb` reads — every relay read goes through the fully-`synchronized`
+  `ChainDb` (via `ChainDbChainReader`), which serialises reads against the settling append; and
+  `ImmutableDb` is append-only with a publish order (indices before `tip`) safe for the concurrent
+  reads it documents. No unsynchronised concurrent `ImmutableDb` access exists.
+- **H-5** carrier-thread pinning — JDK 25 ships JEP 491 (delivered in JDK 24): `synchronized` no
+  longer pins virtual threads, so the `synchronized` + blocking-I/O storage paths are fine.
+- **M-11** `ChainDb.next` by `blockNo+1` — `addBlock` enforces `prevHash` linking and rollback
+  rewinds only the volatile tail, so the stored chain is always linear (no fork at a height);
+  `blockNo+1` is the correct successor.
+
+Remaining (this pass — fix all):
+
+- **C-1** off-heap storage (owner-level architecture, [ADR-0006](../decisions/0006-off-heap-storage.md)).
+- **H-1** unsigned-64 asset/coin; **H-2** witness completeness; **H-6** follow-loop rework;
+  **H-10** nonce candidate-freeze; **H-11** ref-script min-fee.
+- MEDIUM **M-1** (KES zeroize), **M-3** (tx-body keys 15/18/21), **M-4** (invalid-tx fee),
+  **M-5** (leader `Digits34`), **M-6** (value-domain), **M-7** (reward floor), **M-8** (forge loop),
+  **M-9** (connectTcp socket leak), **M-12** (golden vectors).
+- LOW: NativeScript `n` bound, OperationalCert hot-vkey length, CborWriter map-key sort,
+  RelayServer accept-loop robustness, BlockHeader/BlockView fail-loud on non-Conway.
 
 ## OPEN questions for the author
 

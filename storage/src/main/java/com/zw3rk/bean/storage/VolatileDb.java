@@ -56,8 +56,15 @@ public final class VolatileDb implements AutoCloseable {
     }
   }
 
-  /** Append a block; idempotent overwrite of the index entry for {@code blockNo}. */
-  public synchronized void put(long blockNo, byte[] block) {
+  /**
+   * Append a block, returning {@code true} if written. A {@code blockNo} already present is skipped
+   * (returns {@code false}): re-appending it would orphan the old record and grow the file without
+   * bound (M-10). On success the record is fsync'd so a crash/power-loss cannot lose it (C-2).
+   */
+  public synchronized boolean put(long blockNo, byte[] block) {
+    if (index.containsKey(blockNo)) {
+      return false; // already stored; do not append a duplicate on-disk record
+    }
     try {
       ByteBuffer header = ByteBuffer.allocate(RECORD_HEADER);
       header.putLong(blockNo).putInt(block.length).flip();
@@ -65,7 +72,9 @@ public final class VolatileDb implements AutoCloseable {
       long dataOffset = appendOffset + RECORD_HEADER;
       writeFullyAt(ByteBuffer.wrap(block), dataOffset);
       appendOffset = dataOffset + block.length;
+      channel.force(false);
       index.put(blockNo, new long[] {dataOffset, block.length});
+      return true;
     } catch (IOException e) {
       throw new StorageException("appending block " + blockNo + " failed", e);
     }
