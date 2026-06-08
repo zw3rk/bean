@@ -201,10 +201,22 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
 
 ## Milestones
 
-- **M1 — Talk & follow** *(current goal)*: mux + Handshake + ChainSync +
-  BlockFetch vs Preview; follow tip, persist raw blocks; no validation.
-- **M2 — Validating relay**: load a Conway snapshot, validate phase-1 forward.
-- **M3 — Block-producing SPO**: KES/VRF signing, mempool, leader election.
+- **M1 — Talk & follow** *(done)*: mux + Handshake + ChainSync + BlockFetch vs
+  Preview; follow tip, persist raw blocks; no validation.
+- **M2 — Validating relay** *(done)*: load a Conway snapshot, validate phase-1
+  forward (UTXO/UTXOW, rewards + epoch boundary, LedgerDB). Plutus phase-2 is
+  deferred — scripts are treated as deferred-authorized (collateral-on-failure
+  handled; native scripts evaluated).
+- **M3 — Block-producing SPO** *(done)*: KES/VRF signing, mempool, leader
+  election. **M3.5 gate passed** — a stock cardano-node adopts our forged blocks
+  byte-for-byte on a private Conway devnet (see
+  `lode/research/devnet/conway-devnet-and-crosscheck.md`).
+- **Now** *(current goal)*: (1) non-empty block production end-to-end — real txs
+  a stock node adopts; (2) the **TxSubmission2** mini-protocol (mux id 4) for tx
+  diffusion over the existing mempool; (3) block production on **Preview**, not
+  just a devnet.
+- **Later**: Plutus phase-2 (secp256k1 + UPLC/CEK + cost models); Preprod →
+  Mainnet.
 
 ## Definition of Done (per change)
 
