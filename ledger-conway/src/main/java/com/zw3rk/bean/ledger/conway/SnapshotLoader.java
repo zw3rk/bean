@@ -85,7 +85,7 @@ public final class SnapshotLoader {
     enterAndSkipTo(r, 3); // UTxOState         -> ConwayGovState (skip utxo/deposited/fees)
     enterAndSkipTo(r, 3); // ConwayGovState    -> PParams (skip proposals/committee/constitution)
 
-    r.readArrayHeader(); // PParams positional array
+    long fieldCount = r.readArrayHeader(); // PParams positional array
     long minFeeA = r.readUInt(); // idx 0
     long minFeeB = r.readUInt(); // idx 1
     r.skipValue(); // 2 maxBlockBodySize
@@ -97,8 +97,23 @@ public final class SnapshotLoader {
       r.skipValue(); // 7 EMax .. 13 minPoolCost
     }
     long coinsPerUtxoByte = r.readUInt(); // 14 coinsPerUTxOByte (CoinPerByte)
+    // 30 minFeeRefScriptCostPerByte (the last Conway field): the reference-script min-fee surcharge.
+    // Older (pre-ref-script-fee) snapshots stop before idx 30 — default to zero (no surcharge).
+    Ratio refScriptCostPerByte = Ratio.ZERO;
+    if (fieldCount > 30) {
+      for (int i = 15; i <= 29; i++) {
+        r.skipValue(); // 15 costModels .. 29 dRepActivity
+      }
+      refScriptCostPerByte = readRational(r); // 30
+    }
     return new ProtocolParams(
-        minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte);
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        refScriptCostPerByte);
   }
 
   /**
