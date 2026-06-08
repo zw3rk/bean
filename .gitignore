@@ -33,3 +33,11 @@ result-*
 
 # Local Conway devnet workspace (binaries, genesis, keys, db, logs) — runtime, regenerable
 /devnet/
+
+# ── Jupyter (runbook *.ipynb are generated from the paired *.md by `make notebook`) ─
+lode/runbooks/*.ipynb
+lode/runbooks/.ipynb_checkpoints/
+lode/runbooks/.jupyter/
+
+# node-app local follow/run state (VolatileDb) — regenerable
+node-app/db/

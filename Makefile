@@ -31,8 +31,8 @@ C_DIM := \033[2m
 C_CY  := \033[36m
 
 .PHONY: help env build test test-unit test-property test-integration test-watch \
-        lint format jextract run forge-serve clean docs docs-check repo-init \
-        ci-local tech-debt-check license-check commit-check verify-rules
+        lint format jextract run forge-serve clean docs docs-check notebook \
+        repo-init ci-local tech-debt-check license-check commit-check verify-rules
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -94,6 +94,10 @@ docs: ## 📚 Refresh lode/ indices
 
 docs-check: ## 📚 Verify lode/ links + ADR numbering
 	$(NIX) ./scripts/lode-check.sh
+
+notebook: ## 📓 Open the runbooks as executable bash-kernel Jupyter notebooks (jupytext-paired)
+	nix develop --accept-flake-config ./lode/runbooks -c \
+	  bash -c 'jupytext --sync lode/runbooks/*.md && jupyter lab lode/runbooks'
 
 #=== Repo & governance gates ===================================================
 repo-init: ## 🧱 One-time: git init, hooks, gh repo create --private, push

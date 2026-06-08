@@ -1,3 +1,18 @@
+---
+jupyter:
+  jupytext:
+    formats: md,ipynb
+    text_representation:
+      extension: .md
+      format_name: markdown
+      format_version: '1.3'
+      jupytext_version: 1.18.1
+  kernelspec:
+    display_name: Bash
+    language: bash
+    name: bash
+---
+
 # Runbook — connect to Preview
 
 Preview is the target network for M1 (small, fast, safe).

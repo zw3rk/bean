@@ -1,3 +1,18 @@
+---
+jupyter:
+  jupytext:
+    formats: md,ipynb
+    text_representation:
+      extension: .md
+      format_name: markdown
+      format_version: '1.3'
+      jupytext_version: 1.18.1
+  kernelspec:
+    display_name: Bash
+    language: bash
+    name: bash
+---
+
 # Runbook — block production on Preview (beyond the devnet)
 
 The M3.5 gate proved cardano-bean forges Conway blocks a **stock cardano-node adopts
@@ -32,12 +47,12 @@ records the path and what blocks it.
 4. **Stake activation delay.** A pool's stake is only *active* two epochs after
    registration (snapshot → mark → set). Preview epoch ≈ 1 day, so **σ = 0 for
    ~2 days** after registration — and σ = 0 never leads (`p = 1−(1−f)^σ`,
-   [../consensus/header-and-forge.md](../consensus/header-and-forge.md)).
+   [../research/consensus/header-and-forge.md](../research/consensus/header-and-forge.md)).
 5. **Live epoch context.** Feed `ForgeService` the Preview chain's **η** (from the
    header state / `cardano-cli query protocol-state`), the pool's **active σ**
    (`cardano-cli query stake-snapshot`), and Preview's **f** (`activeSlotsCoeff`,
    shelley genesis = 0.05). The Praos nonces live in the snapshot's headerState —
-   see [../crypto/praos-nonce.md](../crypto/praos-nonce.md).
+   see [../research/crypto/praos-nonce.md](../research/crypto/praos-nonce.md).
 6. **Win a slot.** With a small delegated σ, leadership is rare and stochastic; it
    may take many epochs. More delegated stake ⇒ more slots led.
 7. **Forge + diffuse.** On a led slot, forge (proven) and serve via the relay
