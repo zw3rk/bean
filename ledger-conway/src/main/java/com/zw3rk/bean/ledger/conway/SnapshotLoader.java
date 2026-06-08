@@ -273,6 +273,39 @@ public final class SnapshotLoader {
   }
 
   /**
+   * Extract the snapshot's chain point — the {@code (slot, hash)} of the last applied block — from
+   * the <em>headerState</em> tip, so a full node follows the network <b>from the snapshot</b>
+   * rather than re-syncing from genesis. Walk (verified against a real Preview snapshot, where the
+   * decoded slot equals the snapshot directory name):
+   *
+   * <pre>
+   *   state[1] -&gt; [ledgerState, headerState] -&gt; headerState = [tip, chainDep] -&gt; tip
+   *   tip = WithOrigin AnnTip:  []  = Origin (a genesis snapshot)
+   *                             [ [eraIndex, [slot, hash, blockNo]] ]  = At (era index 6 = Conway)
+   * </pre>
+   *
+   * @return the chain point, or {@code null} for an at-origin (empty) snapshot.
+   */
+  public static LedgerPoint loadChainPoint(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
+    r.readUInt(); // snapshot encoding version (1)
+    r.readArrayHeader(); // [ledgerState, headerState]
+    r.skipValue(); // ledgerState
+    r.readArrayHeader(); // headerState = [tip, chainDep]
+    long withOrigin = r.readArrayHeader(); // WithOrigin AnnTip: 0 = Origin, 1 = At
+    if (withOrigin == 0) {
+      return null; // at-origin (genesis) snapshot — follow from origin
+    }
+    r.readArrayHeader(); // [eraIndex, annTip]
+    r.readUInt(); // era index (Conway = 6)
+    r.readArrayHeader(); // annTip = [slot, hash, blockNo]
+    long slot = r.readUInt();
+    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return new LedgerPoint(slot, hash);
+  }
+
+  /**
    * Load the stake-pool distribution ({@code nesPd}, NewEpochState index 5) — the per-pool relative
    * active stake used for VRF leader election, pre-computed in the snapshot. {@code PoolDistr = [
    * {poolId => [relativeStake, totalStake, vrf]}, totalActiveStake ]} (Conway layout).

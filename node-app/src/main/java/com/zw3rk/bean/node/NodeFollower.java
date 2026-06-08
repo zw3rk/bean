@@ -126,7 +126,8 @@ public final class NodeFollower {
       ChainDb chainDb,
       BooleanSupplier running,
       long reconnectBackoffMillis,
-      Mempool mempool) {
+      Mempool mempool,
+      Point fallbackStart) {
     while (running.getAsBoolean()) {
       try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
         HandshakeResult handshake =
@@ -151,9 +152,15 @@ public final class NodeFollower {
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
         BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
 
-        // Resume from our stored tip (origin when empty). If the peer's chain no longer contains it
-        // (a deep reorg below our settled blocks), resync from origin.
-        Point start = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(Point.ORIGIN);
+        // Resume from our stored tip; when the store is empty start from the snapshot's chain point
+        // (catch up from the snapshot, not genesis), or origin if there is no snapshot. If the peer
+        // no longer has our start point (a deep reorg below our settled blocks), resync from
+        // origin.
+        Point start =
+            chainDb
+                .tip()
+                .map(b -> Point.at(b.slotNo(), b.hash()))
+                .orElse(fallbackStart != null ? fallbackStart : Point.ORIGIN);
         if (!(chainSync.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)
             && !start.isOrigin()) {
           chainSync.findIntersect(List.of(Point.ORIGIN));

@@ -16,7 +16,10 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
@@ -85,10 +88,24 @@ public final class FullNodeMain {
     // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
     Mempool mempool = Mempool.witnessesValid(4L << 20);
     ChainDbChainReader reader = new ChainDbChainReader(chainDb);
+    // A snapshot may be given as its directory (containing state + tables) or the state file. Load
+    // the ledger state (for real pparams over N2C) and its chain point — the place to start
+    // following so we catch up from the snapshot, not from genesis.
+    byte[] snapshotStateBytes = null;
+    Point snapshotPoint = null;
+    if (snapshotState != null) {
+      Path stateFile =
+          Files.isDirectory(snapshotState) ? snapshotState.resolve("state") : snapshotState;
+      snapshotStateBytes = Files.readAllBytes(stateFile);
+      LedgerPoint lp = SnapshotLoader.loadChainPoint(snapshotStateBytes);
+      if (lp != null) {
+        snapshotPoint = Point.at(lp.slot(), lp.hash());
+      }
+    }
     // Serve query tip from the real followed chain; with a snapshot, also its real pparams.
     NodeQueryState queryState =
-        snapshotState != null
-            ? new SnapshotNodeQueryState(Files.readAllBytes(snapshotState), reader)
+        snapshotStateBytes != null
+            ? new SnapshotNodeQueryState(snapshotStateBytes, reader)
             : new ChainNodeQueryState(reader);
     LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(target.magic(), queryState);
 
@@ -106,14 +123,27 @@ public final class FullNodeMain {
                   },
                   "node-shutdown"));
       System.out.printf(
-          "🫘 cardano-bean full node: following %s (%s:%d), diffusing the mempool over N2N, "
+          "🫘 cardano-bean full node: following %s (%s:%d)%s, diffusing the mempool over N2N, "
               + "serving N2C on %s — point `cardano-cli ... --socket-path %s` here%n",
-          network, target.host(), target.port(), servedSocket.toAbsolutePath(), servedSocket);
+          network,
+          target.host(),
+          target.port(),
+          snapshotPoint != null ? " from snapshot slot " + snapshotPoint.slotNo() : " from genesis",
+          servedSocket.toAbsolutePath(),
+          servedSocket);
 
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
-      // virtual threads. The shared mempool links a client submit to N2N diffusion.
+      // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
+      // we catch up from its chain point rather than re-syncing the whole chain from genesis.
       NodeFollower.follow(
-          target.host(), target.port(), target.magic(), chainDb, running::get, 5_000, mempool);
+          target.host(),
+          target.port(),
+          target.magic(),
+          chainDb,
+          running::get,
+          5_000,
+          mempool,
+          snapshotPoint);
     }
   }
 }

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -29,6 +30,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -110,6 +112,18 @@ final class MithrilSnapshotLoadTest {
     assertTrue(pp.minFeeA() > 0 && pp.minFeeB() > 0, "minFee params should be positive");
     assertTrue(pp.poolDeposit() > 0, "pool deposit should be positive (Preview = 500 ADA)");
 
+    // The snapshot's chain point (headerState tip) — bean follows the network from here, not
+    // genesis. The decoded slot must equal the snapshot directory name (the built-in oracle).
+    byte[] stateBytes = Files.readAllBytes(snap.resolve("state"));
+    LedgerPoint point = SnapshotLoader.loadChainPoint(stateBytes);
+    assertNotNull(point, "a near-tip snapshot has a chain point");
+    long dirSlot = Long.parseLong(snap.getFileName().toString());
+    System.out.printf(
+        "[MithrilSnapshotLoadTest] chain point: slot=%d hash=%s (dir slot=%d)%n",
+        point.slot(), HexFormat.of().formatHex(point.hash()), dirSlot);
+    assertEquals(dirSlot, point.slot(), "loadChainPoint slot must match the snapshot dir name");
+    assertEquals(32, point.hash().length, "block hash is 32 bytes");
+
     // tables → the UTxO map; assert non-empty and report the MemPack TxOut tag distribution.
     Map<Transaction.Input, UtxoEntry> utxo = SnapshotLoader.loadUtxo(snap.resolve("tables"));
     assertTrue(utxo.size() > 0, "UTxO should be non-empty");
@@ -126,10 +140,13 @@ final class MithrilSnapshotLoadTest {
   }
 
   /**
-   * Re-scan the {@code tables} file counting the first MemPack byte (the TxOut constructor tag).
+   * Re-scan the {@code tables} file counting the first MemPack byte (the TxOut constructor tag),
+   * and print one hex sample per tag (the exact byte layout the re-encoder must parse).
    */
   private static long[] tagDistribution(Path tables) throws IOException {
     long[] tags = new long[8];
+    String[] sample = new String[8];
+    HexFormat hex = HexFormat.of();
     try (Arena arena = Arena.ofConfined();
         FileChannel ch = FileChannel.open(tables, StandardOpenOption.READ)) {
       MemorySegment seg = ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size(), arena);
@@ -143,7 +160,18 @@ final class MithrilSnapshotLoadTest {
         int tag = value.get(ValueLayout.JAVA_BYTE, 0) & 0xFF;
         if (tag < tags.length) {
           tags[tag]++;
+          if (sample[tag] == null) {
+            int len = (int) Math.min(value.byteSize(), 140);
+            byte[] bs = new byte[len];
+            MemorySegment.copy(value, ValueLayout.JAVA_BYTE, 0, bs, 0, len);
+            sample[tag] = hex.formatHex(bs);
+          }
         }
+      }
+    }
+    for (int t = 0; t < sample.length; t++) {
+      if (sample[t] != null) {
+        System.out.printf("[MithrilSnapshotLoadTest] sample tag %d: %s%n", t, sample[t]);
       }
     }
     return tags;
