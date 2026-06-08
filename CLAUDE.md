@@ -230,10 +230,14 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
     *(done — proven live: a stock `cardano-cli 10.15.1` submits a Conway tx through our socket
     and we compute the byte-identical txid; `make verify-n2c-cli`.)*
   - **M4.3** **LocalStateQuery** (mux id 7) *(`query tip` + `query utxo` + `query
-    protocol-parameters` live)*: era, system-start, era-history, chain-point/block-no, the empty
-    (no-ledger) UTxO, and the full 31-field deployed-Conway protocol parameters all answer a stock
-    `cardano-cli`. Remaining: `transaction build` (selects/resolves inputs → needs a **funded** UTxO,
-    owner-gated on a synced/snapshot-loaded ledger).
+    protocol-parameters` live, **cross-checked byte-for-byte against a stock cardano-node**)*: era,
+    system-start, era-history, chain-point/block-no, the full 31-field deployed-Conway protocol
+    parameters, and the **real UTxO** — loaded from a Mithril Conway snapshot (`make snapshot`) and
+    **kept current by the blocks the node follows** (`SnapshotUtxo` + `BlockSink`; post-snapshot
+    funds appear with no re-snapshot). Verified live: a stock `cardano-node` on the same Mithril db
+    is the oracle — bean caught up from the snapshot to the Preview tip and its
+    `tip`/`protocol-parameters`/`utxo` (by-txin **and** by-address) match the node
+    (`lode/research/ledger/snapshot-format.md`).
   - **M4.4** **LocalChainSync (5) + LocalTxMonitor (9)** *(both done)*: LocalTxMonitor live
     (`cardano-cli query tx-mempool` reads our mempool); LocalChainSync streams whole followed blocks
     (served by `NodeToClientServer` when the node follows a chain). **Full node** — `make node`
@@ -241,10 +245,11 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
     submitted over N2C reaches the network), and serves all of N2C.
   - **M4.5 gate** — register the Preview pool **through cardano-bean's socket**
     (the inverse of M3.5: a stock `cardano-cli` drives our node). The *submit* half is proven (M4.2)
-    and `query tip`/`utxo`/`protocol-parameters` answer (M4.3); the last step — `cardano-cli
-    transaction build` of the registration tx + submit — needs a **funded** UTxO our node can serve
-    and resolve inputs against, so it is owner-gated (faucet ADA + a synced/snapshot ledger),
-    overlapping the Preview SPO runbook.
+    and `query tip`/`utxo`/`protocol-parameters` answer with the **real synced ledger**, verified vs
+    a cardano-node oracle (M4.3) — so `cardano-cli transaction build` can resolve + balance against
+    bean's UTxO. The one remaining step is purely operational/owner-gated: faucet ADA to the payment
+    address, then `build → sign → submit` through bean (which diffuses it). See the Preview SPO
+    runbook.
 - **M5 — Plutus phase-2**: secp256k1 + UPLC/CEK + cost models.
 - **M6 — Preprod → Mainnet**.
 
