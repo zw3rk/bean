@@ -109,8 +109,14 @@ and the envelopes `[6, bstr32]` (txid) / `[6, #6.24(tx)]` (tx).
 
 **Era index 6 for Conway** (both passes) — even though the shipped `txId.cddl` files
 carry buggy/inconsistent era orderings, the authoritative `nsToIndex` over
-`CardanoEras` is Babbage=5, **Conway=6** for both txid and tx. Still to confirm
-against a live node's p=4 SDUs (the gate lesson: capture exact bytes).
+`CardanoEras` is Babbage=5, **Conway=6** for both txid and tx. **Confirmed against a
+live node (2026-06-08):** our consumer (`TxSubmission2Server`, wired into
+`RelayServer`) pulled a transaction submitted to a stock cardano-node
+byte-for-byte — `pulled tx 3831dfbd…79107ce3 (207 bytes)` equals the node's reported
+txhash. So the era arm 6, the `[6, #6.24(tx)]` tx envelope, the `[6, bstr32]` txid,
+the indefinite lists and the ack/req window are all wire-correct (consumer
+direction). The provider direction is loopback-tested; a live provider check (a
+node pulling our mempool) is the remaining verification.
 
 Pass B pins the semantics the state machines (next increment) need:
 - Window `maxUnacked = 10`; responder policy `maxTxIdsToReq = 3`, `maxTxToReq = 2`.

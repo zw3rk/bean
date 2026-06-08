@@ -21,6 +21,7 @@ import com.zw3rk.bean.ledger.conway.BlockForge;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.node.relay.LoggingTxConsumer;
 import com.zw3rk.bean.node.relay.RelayServer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -92,7 +93,11 @@ public final class ForgeServeMain {
     SlotClock slotClock = new SlotClock(readSystemStart(poolDir), Duration.ofSeconds(1));
     ForgeService service = new ForgeService(loop, slotClock, () -> pending);
 
-    try (RelayServer relay = new RelayServer(port, magic, new ChainDbChainReader(chainDb))) {
+    // Also pull peers' mempool transactions over TxSubmission2 (logged), so a stock node that
+    // submits a tx and announces it to us exercises our consumer end-to-end.
+    LoggingTxConsumer txConsumer = new LoggingTxConsumer();
+    try (RelayServer relay =
+        new RelayServer(port, magic, new ChainDbChainReader(chainDb), txConsumer)) {
       relay.start();
       System.out.printf(
           "relay serving on port %d (magic %d); forging as the pool over wall-clock slots%n",

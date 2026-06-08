@@ -24,6 +24,8 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -31,9 +33,10 @@ import java.net.Socket;
 /**
  * A Node-to-Node relay: it listens for inbound peers and serves each our chain. Per accepted
  * connection it muxes the socket, runs the handshake responder, and — once a version is agreed —
- * serves ChainSync and BlockFetch from the shared {@link ChainReader} (each protocol on its own
- * virtual thread). The connection is dropped when the peer disconnects (the mux closes its
- * channels) or the handshake is refused.
+ * serves ChainSync and BlockFetch from the shared {@link ChainReader} and (when a {@link TxConsumer}
+ * is configured) pulls the peer's mempool via the TxSubmission2 consumer (each protocol on its own
+ * virtual thread). The connection is dropped when the peer disconnects (the mux closes its channels)
+ * or the handshake is refused.
  *
  * <p>Each connection is its own mux, so a peer that purely initiates and a relay that purely
  * responds route correctly by mini-protocol id; full bidirectional (M-bit) operation on a single
@@ -44,12 +47,23 @@ public final class RelayServer implements AutoCloseable {
   private final ServerSocket serverSocket;
   private final long networkMagic;
   private final ChainReader reader;
+  private final TxConsumer txConsumer; // nullable: when set, pull peers' txs via TxSubmission2
   private volatile boolean running = true;
 
   public RelayServer(int port, long networkMagic, ChainReader reader) throws IOException {
+    this(port, networkMagic, reader, null);
+  }
+
+  /**
+   * As {@link #RelayServer(int, long, ChainReader)}, but also runs the TxSubmission2 consumer on
+   * each peer — pulling the peer's mempool transactions into {@code txConsumer}.
+   */
+  public RelayServer(int port, long networkMagic, ChainReader reader, TxConsumer txConsumer)
+      throws IOException {
     this.serverSocket = new ServerSocket(port);
     this.networkMagic = networkMagic;
     this.reader = reader;
+    this.txConsumer = txConsumer;
   }
 
   /** The bound port (useful when constructed with port 0 for an ephemeral port). */
@@ -93,8 +107,21 @@ public final class RelayServer implements AutoCloseable {
                 .start(
                     new BlockFetchServer(mux.responderChannel(MiniProtocolId.BLOCK_FETCH), reader)
                         ::run);
-        chainSync.join(); // both return when the peer disconnects (mux channels close)
+        // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
+        // peer's mempool transactions into it. The peer's provider (initiator) drives the supply.
+        Thread txSubmission =
+            txConsumer == null
+                ? null
+                : Thread.ofVirtual()
+                    .start(
+                        new TxSubmission2Server(
+                                mux.responderChannel(MiniProtocolId.TX_SUBMISSION2), txConsumer)
+                            ::run);
+        chainSync.join(); // all return when the peer disconnects (mux channels close)
         blockFetch.join();
+        if (txSubmission != null) {
+          txSubmission.join();
+        }
       }
     } catch (IOException | InterruptedException e) {
       Thread.currentThread().interrupt();
