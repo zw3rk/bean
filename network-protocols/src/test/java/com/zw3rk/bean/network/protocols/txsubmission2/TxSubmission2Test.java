@@ -1,0 +1,138 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.txsubmission2;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * TxSubmission2 codec: exact CDDL bytes for the fixed-shape messages, byte-level round-trips for
+ * the list-bearing ones (which carry the Cardano {@code [6, …]} / tag-24 envelopes and indefinite
+ * lists), and negative cases (unknown tag, non-Conway era). Vectors per
+ * {@code lode/research/ouroboros-network/tx-submission2.md}.
+ */
+final class TxSubmission2Test {
+
+  private static CborReader reader(byte[] b) {
+    return new CborReader(MemorySegment.ofArray(b));
+  }
+
+  private static String hex(byte[] b) {
+    return HexFormat.of().formatHex(b);
+  }
+
+  /** encode(m) must equal encode(decode(encode(m))) — a byte-level inverse check. */
+  private static void assertRoundTrips(TxSubmission2Message m) {
+    byte[] encoded = TxSubmission2.encode(m);
+    byte[] again = TxSubmission2.encode(TxSubmission2.decode(reader(encoded)));
+    assertArrayEquals(encoded, again, m.getClass().getSimpleName() + " round-trips byte-for-byte");
+  }
+
+  @Test
+  void fixedShapeMessagesMatchTheCddlBytes() {
+    assertEquals("8106", hex(TxSubmission2.encode(new TxSubmission2Message.Init())), "MsgInit = [6]");
+    assertEquals("8104", hex(TxSubmission2.encode(new TxSubmission2Message.Done())), "MsgDone = [4]");
+    // [0, false, 0, 2] — non-blocking, ack 0, req 2
+    assertEquals(
+        "8400f40002",
+        hex(TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(false, 0, 2))));
+    // [0, true, 2, 3] — blocking (0xf5), ack 2, req 3
+    assertEquals(
+        "8400f50203",
+        hex(TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, 2, 3))));
+  }
+
+  @Test
+  void replyTxIdsUsesIndefiniteListAndEraWrappedTxids() {
+    byte[] txid = new byte[32];
+    Arrays.fill(txid, (byte) 0xab);
+    byte[] e =
+        TxSubmission2.encode(
+            new TxSubmission2Message.ReplyTxIds(
+                List.of(new TxSubmission2Message.TxIdAndSize(txid, 1234))));
+    // [1, 9f [ [6, h'ab*32'], 1234 ] ff]
+    assertEquals(
+        "82019f8282065820" + "ab".repeat(32) + "1904d2ff",
+        hex(e),
+        "ReplyTxIds: indefinite outer list, definite pair, [6,bstr32] txid, word size");
+    assertRoundTrips(
+        new TxSubmission2Message.ReplyTxIds(
+            List.of(new TxSubmission2Message.TxIdAndSize(txid, 1234))));
+  }
+
+  @Test
+  void replyTxsWrapsEachTxInEraArmAndTag24() {
+    byte[] tx = HexFormat.of().parseHex("840102030405"); // opaque inner conway-tx bytes (6 bytes)
+    byte[] e = TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx)));
+    // [3, 9f [6, #6.24(bstr .cbor tx)] ff] => 8203 9f 8206 d818 46 <tx> ff
+    assertEquals("82039f8206d81846840102030405ff", hex(e), "ReplyTxs: [6, tag24(bstr)] per tx");
+    assertRoundTrips(new TxSubmission2Message.ReplyTxs(List.of(tx, new byte[] {0x00})));
+  }
+
+  @Test
+  void requestTxsRoundTripsEraWrappedTxids() {
+    byte[] a = new byte[32];
+    byte[] b = new byte[32];
+    Arrays.fill(a, (byte) 1);
+    Arrays.fill(b, (byte) 2);
+    byte[] e = TxSubmission2.encode(new TxSubmission2Message.RequestTxs(List.of(a, b)));
+    assertTrue(hex(e).startsWith("82029f"), "RequestTxs starts [2, 9f …");
+    assertTrue(hex(e).endsWith("ff"), "… ends with break");
+    assertRoundTrips(new TxSubmission2Message.RequestTxs(List.of(a, b)));
+  }
+
+  @Test
+  void emptyListsRoundTrip() {
+    assertRoundTrips(new TxSubmission2Message.ReplyTxIds(List.of()));
+    assertRoundTrips(new TxSubmission2Message.RequestTxs(List.of()));
+    assertRoundTrips(new TxSubmission2Message.ReplyTxs(List.of()));
+  }
+
+  @Test
+  void decodesADefiniteListToo() {
+    // A peer or test that emits a *definite* outer list for RequestTxs must still decode (RFC 8949
+    // §3.4) — [2, [ [6, h'01*32'] ]] with a definite 1-element list (0x81), not 0x9f…0xff.
+    byte[] definite = HexFormat.of().parseHex("820281820658" + "20" + "01".repeat(32));
+    TxSubmission2Message.RequestTxs req =
+        assertInstanceOf(TxSubmission2Message.RequestTxs.class, TxSubmission2.decode(reader(definite)));
+    assertEquals(1, req.txIds().size());
+  }
+
+  @Test
+  void rejectsUnknownMessageTag() {
+    // [5] — tag 5 is unused in TxSubmission2.
+    assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader(new byte[] {(byte) 0x81, 0x05})));
+  }
+
+  @Test
+  void rejectsNonConwayEra() {
+    // RequestTxs with a txid in era arm 1 (Shelley) — we are Conway-only.
+    byte[] shelleyArm = HexFormat.of().parseHex("82029f820158" + "20" + "01".repeat(32) + "ff");
+    assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader(shelleyArm)));
+  }
+}

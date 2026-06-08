@@ -1,0 +1,155 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.txsubmission2;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Function;
+
+/**
+ * Codec for TxSubmission2 (N2N mini-protocol 4). One {@link #encode} / {@link #decode} per message;
+ * the wire format is in {@code lode/research/ouroboros-network/tx-submission2.md}.
+ *
+ * <p>Cardano envelopes are applied here: a txid goes on the wire as {@code [6, bstr32]} and a tx as
+ * {@code [6, #6.24(bstr .cbor conway_tx)]} (HardFork era index 6 = Conway). The three list-bearing
+ * messages encode their lists indefinite-length ({@code 0x9f … 0xff}); decode accepts both forms
+ * (RFC 8949 §3.4) — a real node emits indefinite, mirroring the FindIntersect points list.
+ */
+public final class TxSubmission2 {
+
+  private TxSubmission2() {}
+
+  /** The CardanoBlock HardFork era index for Conway in the GenTx/GenTxId NS (header-side, not 7). */
+  public static final int CONWAY_ERA = 6;
+
+  // ----- encode -----
+
+  public static byte[] encode(TxSubmission2Message message) {
+    return switch (message) {
+      case TxSubmission2Message.Init ignored -> new CborWriter().writeArrayHeader(1).writeUInt(6).toByteArray();
+      case TxSubmission2Message.Done ignored -> new CborWriter().writeArrayHeader(1).writeUInt(4).toByteArray();
+      case TxSubmission2Message.RequestTxIds r ->
+          new CborWriter()
+              .writeArrayHeader(4)
+              .writeUInt(0)
+              .writeBool(r.blocking())
+              .writeUInt(r.ackNo())
+              .writeUInt(r.reqNo())
+              .toByteArray();
+      case TxSubmission2Message.ReplyTxIds r -> {
+        CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(1).beginIndefiniteArray();
+        for (TxSubmission2Message.TxIdAndSize e : r.txIds()) {
+          w.writeArrayHeader(2); // [txId, size]
+          writeTxId(w, e.txId());
+          w.writeUInt(e.size());
+        }
+        yield w.writeBreak().toByteArray();
+      }
+      case TxSubmission2Message.RequestTxs r -> {
+        CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(2).beginIndefiniteArray();
+        for (byte[] txId : r.txIds()) {
+          writeTxId(w, txId);
+        }
+        yield w.writeBreak().toByteArray();
+      }
+      case TxSubmission2Message.ReplyTxs r -> {
+        CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(3).beginIndefiniteArray();
+        for (byte[] tx : r.txs()) {
+          writeTx(w, tx);
+        }
+        yield w.writeBreak().toByteArray();
+      }
+    };
+  }
+
+  /** A txid on the wire: the era arm {@code [6, bstr32]}. */
+  private static void writeTxId(CborWriter w, byte[] txId) {
+    w.writeArrayHeader(2).writeUInt(CONWAY_ERA).writeBytes(txId);
+  }
+
+  /** A tx on the wire: the era arm {@code [6, #6.24(bstr .cbor conway_tx)]}. */
+  private static void writeTx(CborWriter w, byte[] conwayTx) {
+    w.writeArrayHeader(2).writeUInt(CONWAY_ERA).writeCborInCbor(conwayTx);
+  }
+
+  // ----- decode -----
+
+  public static TxSubmission2Message decode(CborReader r) {
+    r.readArrayHeader();
+    int tag = (int) r.readUInt();
+    return switch (tag) {
+      case 6 -> new TxSubmission2Message.Init();
+      case 4 -> new TxSubmission2Message.Done();
+      case 0 ->
+          new TxSubmission2Message.RequestTxIds(
+              r.readBool(), (int) r.readUInt(), (int) r.readUInt());
+      case 1 ->
+          new TxSubmission2Message.ReplyTxIds(
+              readList(
+                  r,
+                  rr -> {
+                    rr.readArrayHeader(); // [txId, size]
+                    byte[] txId = readTxId(rr);
+                    return new TxSubmission2Message.TxIdAndSize(txId, rr.readUInt());
+                  }));
+      case 2 -> new TxSubmission2Message.RequestTxs(readList(r, TxSubmission2::readTxId));
+      case 3 -> new TxSubmission2Message.ReplyTxs(readList(r, TxSubmission2::readTx));
+      default -> throw new ProtocolException("unexpected TxSubmission2 message tag " + tag);
+    };
+  }
+
+  /** Read the 32-byte txid out of its {@code [6, bstr32]} era arm. */
+  private static byte[] readTxId(CborReader r) {
+    r.readArrayHeader();
+    long era = r.readUInt();
+    if (era != CONWAY_ERA) {
+      throw new ProtocolException("non-Conway txid era index " + era);
+    }
+    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  /** Read the inner Conway tx CBOR out of its {@code [6, #6.24(tx)]} era arm. */
+  private static byte[] readTx(CborReader r) {
+    r.readArrayHeader();
+    long era = r.readUInt();
+    if (era != CONWAY_ERA) {
+      throw new ProtocolException("non-Conway tx era index " + era);
+    }
+    return r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  /** Read a CBOR list (definite or indefinite) applying {@code item} per element. */
+  private static <T> List<T> readList(CborReader r, Function<CborReader, T> item) {
+    List<T> out = new ArrayList<>();
+    long n = r.readArrayHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        out.add(item.apply(r));
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        out.add(item.apply(r));
+      }
+    }
+    return out;
+  }
+}
