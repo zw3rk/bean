@@ -1,0 +1,111 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.txsubmission2;
+
+import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+
+/**
+ * Responder side of TxSubmission2 — the tx <em>consumer</em>: we pull a peer's mempool into ours.
+ * After awaiting the provider's {@link TxSubmission2Message.Init}, each round acknowledges the
+ * previous batch (FIFO), requests a fresh window of txids, requests the full transactions for any we
+ * do not already hold, and hands them to the {@link TxConsumer}.
+ *
+ * <p>Policy: process-then-acknowledge. Each batch is fully handled (txs fetched and admitted) before
+ * the next request acknowledges it, so no more than {@code MAX_UNACKED} txids are ever outstanding
+ * and every request is blocking (nothing remains outstanding after the ack) — simple and
+ * protocol-correct, though it does not pipeline. The provider answers a blocking request with at
+ * least one txid or {@link TxSubmission2Message.Done}; on Done we return. Run {@link #run} on its
+ * own (virtual) thread.
+ */
+public final class TxSubmission2Server {
+
+  /** Maximum unacknowledged txids in flight — matches cardano-node's {@code txSubmissionMaxUnacked}. */
+  public static final int MAX_UNACKED = 10;
+
+  private final MuxChannel channel;
+  private final TxConsumer consumer;
+  private final Deque<byte[]> outstanding = new ArrayDeque<>(); // announced txids not yet acknowledged
+
+  public TxSubmission2Server(MuxChannel channel, TxConsumer consumer) {
+    this.channel = channel;
+    this.consumer = consumer;
+  }
+
+  /** Pull the peer's transactions until it is done or the channel closes. */
+  public void run() {
+    TxSubmission2Message init;
+    try {
+      init = channel.receive(TxSubmission2::decode);
+    } catch (MuxException closed) {
+      return;
+    }
+    if (!(init instanceof TxSubmission2Message.Init)) {
+      throw new ProtocolException("expected TxSubmission2 MsgInit, got " + init.getClass().getSimpleName());
+    }
+
+    int ackNext = 0; // txids announced last round, acknowledged on the next request
+    while (true) {
+      // Acknowledge last round's batch (already processed), then request a fresh window. With
+      // everything acked, nothing is outstanding, so the request is blocking.
+      channel.send(TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, ackNext, MAX_UNACKED)));
+      for (int i = 0; i < ackNext; i++) {
+        outstanding.poll();
+      }
+      ackNext = 0;
+
+      TxSubmission2Message reply;
+      try {
+        reply = channel.receive(TxSubmission2::decode);
+      } catch (MuxException closed) {
+        return;
+      }
+      if (reply instanceof TxSubmission2Message.Done) {
+        return;
+      }
+      if (!(reply instanceof TxSubmission2Message.ReplyTxIds ids)) {
+        throw new ProtocolException(
+            "expected TxSubmission2 MsgReplyTxIds, got " + reply.getClass().getSimpleName());
+      }
+
+      List<byte[]> toRequest = new ArrayList<>();
+      for (TxSubmission2Message.TxIdAndSize e : ids.txIds()) {
+        outstanding.add(e.txId());
+        if (!consumer.hasTx(e.txId())) {
+          toRequest.add(e.txId());
+        }
+      }
+      if (!toRequest.isEmpty()) {
+        channel.send(TxSubmission2.encode(new TxSubmission2Message.RequestTxs(toRequest)));
+        TxSubmission2Message txsReply = channel.receive(TxSubmission2::decode);
+        if (!(txsReply instanceof TxSubmission2Message.ReplyTxs txs)) {
+          throw new ProtocolException(
+              "expected TxSubmission2 MsgReplyTxs, got " + txsReply.getClass().getSimpleName());
+        }
+        for (byte[] tx : txs.txs()) {
+          consumer.receive(tx);
+        }
+      }
+      ackNext = ids.txIds().size(); // acknowledge this batch next round
+    }
+  }
+}
