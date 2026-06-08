@@ -27,7 +27,10 @@ import java.util.OptionalLong;
  * withdrawals, treasury donation, the certificate deposit summary, the
  * collateral (consumed only when the transaction fails phase-2), the explicit
  * required signers (key-hashes that must witness), the validity interval
- * (against which timelock scripts are evaluated), and the mint/burn bundle.
+ * (against which timelock scripts are evaluated), the mint/burn bundle, the
+ * reference inputs (tx_body key 18 — inputs read but not spent), the optional
+ * declared {@code networkId} (key 15, {@code -1} when absent) and the optional
+ * declared {@code currentTreasuryValue} (key 21, {@code -1} when absent).
  * Datums are not yet modelled.
  */
 public record Transaction(
@@ -41,7 +44,10 @@ public record Transaction(
     Collateral collateral,
     List<byte[]> requiredSigners,
     ValidityInterval validityInterval,
-    MultiAsset mint) {
+    MultiAsset mint,
+    List<Input> referenceInputs,
+    int networkId,
+    long currentTreasuryValue) {
 
   /** Convenience for tests: a transaction with no withdrawals/donation/certs. */
   public Transaction(byte[] txId, List<Input> inputs, List<Output> outputs, long fee) {
@@ -96,6 +102,39 @@ public record Transaction(
         requiredSigners,
         ValidityInterval.ALWAYS,
         MultiAsset.EMPTY);
+  }
+
+  /**
+   * Convenience: a transaction with an explicit validity interval and mint but no reference inputs,
+   * declared network id, or declared treasury value (the pre-M-3 shape).
+   */
+  public Transaction(
+      byte[] txId,
+      List<Input> inputs,
+      List<Output> outputs,
+      long fee,
+      long withdrawals,
+      long donation,
+      Certificates certificates,
+      Collateral collateral,
+      List<byte[]> requiredSigners,
+      ValidityInterval validityInterval,
+      MultiAsset mint) {
+    this(
+        txId,
+        inputs,
+        outputs,
+        fee,
+        withdrawals,
+        donation,
+        certificates,
+        collateral,
+        requiredSigners,
+        validityInterval,
+        mint,
+        List.of(),
+        -1,
+        -1);
   }
 
   /**

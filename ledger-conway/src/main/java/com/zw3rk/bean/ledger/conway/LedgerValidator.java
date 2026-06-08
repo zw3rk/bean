@@ -121,6 +121,7 @@ public final class LedgerValidator {
     requireMinFee(tx, blockTx.size());
     requireMinUtxo(tx);
     requireNetwork(tx);
+    requireBodyNetworkId(tx);
     spendAndProduce(tx);
   }
 
@@ -193,6 +194,21 @@ public final class LedgerValidator {
         throw new ValidationException(
             "output below min-UTxO (" + output.value().coin() + " < " + minCoin + ") in tx " + id(tx));
       }
+    }
+  }
+
+  /**
+   * The transaction body's declared {@code network_id} (tx_body key 15), when present, must equal
+   * the expected network — cardano-ledger's {@code validateWrongNetworkInTxBody}, distinct from the
+   * per-output address-network check above. Skipped when no network is configured.
+   */
+  private void requireBodyNetworkId(Transaction tx) {
+    if (networkId < 0 || tx.networkId() < 0) {
+      return;
+    }
+    if (tx.networkId() != networkId) {
+      throw new ValidationException(
+          "tx body on wrong network (" + tx.networkId() + " != " + networkId + ") in tx " + id(tx));
     }
   }
 

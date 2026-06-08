@@ -238,6 +238,36 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void rejectsBodyDeclaredOnWrongNetwork() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {8});
+    byte[] testnetAddr = filled(29, 0x00); // header low nibble 0 => testnet: the output itself is fine
+    // Body declares network_id = mainnet (1) while the validator expects testnet (0); the
+    // per-output network check passes, so this isolates the body-level network-id check (M-3).
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(new Transaction.Output(testnetAddr, Transaction.Value.ada(900_000))),
+            100_000,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            MultiAsset.EMPTY,
+            List.of(),
+            1,
+            -1);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(spent, 1_000_000), null, 0).applyBlockTransaction(blockTx));
+  }
+
+  @Test
   void rejectsOversizedTransaction() {
     ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 100); // maxTxSize 100, zero min-fee
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);

@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -106,6 +107,64 @@ final class ConwayTxTest {
     assertTrue(tx.outputs().get(0).serializedSize() > 0, "output records its serialized CBOR size");
 
     assertEquals(170_000, tx.fee());
+  }
+
+  @Test
+  void decodesReferenceInputsNetworkIdAndTreasuryValue() {
+    byte[] spentTxId = filled(32, 0xAB);
+    byte[] refTxId = filled(32, 0xCD);
+    byte[] address = filled(29, 0x00);
+    // tx_body { 0: inputs, 1: outputs, 2: fee, 15: network_id, 18: reference_inputs,
+    //           21: current_treasury_value } — keys 15/18/21 were silently dropped before M-3.
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(6)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(spentTxId)
+            .writeUInt(3)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(address)
+            .writeUInt(1)
+            .writeUInt(1_000_000)
+            .writeUInt(2)
+            .writeUInt(170_000)
+            .writeUInt(15)
+            .writeUInt(0) // network_id = testnet
+            .writeUInt(18)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(refTxId)
+            .writeUInt(7)
+            .writeUInt(21)
+            .writeUInt(42_000_000) // current_treasury_value
+            .toByteArray();
+    byte[] segment = new CborWriter().writeArrayHeader(1).writeEncoded(body).toByteArray();
+
+    Transaction tx = ConwayTx.decodeBodies(segment).get(0);
+    assertEquals(0, tx.networkId());
+    assertEquals(42_000_000, tx.currentTreasuryValue());
+    assertEquals(1, tx.referenceInputs().size());
+    assertArrayEquals(refTxId, tx.referenceInputs().get(0).txId());
+    assertEquals(7, tx.referenceInputs().get(0).index());
+    // a reference input is read, not spent: it must not appear among the spending inputs
+    assertEquals(1, tx.inputs().size());
+    assertArrayEquals(spentTxId, tx.inputs().get(0).txId());
+  }
+
+  @Test
+  void rejectsUnknownTransactionBodyKey() {
+    // Conway's transaction_body decoder is strict; an out-of-range key is malformed, not skippable.
+    byte[] body =
+        new CborWriter().writeMapHeader(1).writeUInt(99).writeUInt(0).toByteArray();
+    byte[] segment = new CborWriter().writeArrayHeader(1).writeEncoded(body).toByteArray();
+    assertThrows(IllegalStateException.class, () -> ConwayTx.decodeBodies(segment));
   }
 
   @Test

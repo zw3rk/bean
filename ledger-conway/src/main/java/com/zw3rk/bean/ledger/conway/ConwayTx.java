@@ -112,6 +112,9 @@ public final class ConwayTx {
     long[] validityStart = {-1}; // invalid_before (key 8); -1 => unconstrained
     long[] validityEnd = {-1}; // invalid_hereafter (key 3); -1 => unconstrained
     MultiAsset[] mint = {MultiAsset.EMPTY};
+    List<Transaction.Input> referenceInputs = new ArrayList<>();
+    int[] networkId = {-1}; // network_id (key 15); -1 => not declared
+    long[] currentTreasuryValue = {-1}; // current_treasury_value (key 21); -1 => not declared
     forEachMapEntry(
         r,
         key -> {
@@ -122,14 +125,22 @@ public final class ConwayTx {
             case 3 -> validityEnd[0] = r.readUInt(); // invalid_hereafter (ttl)
             case 4 -> certificates[0] = decodeCertificates(r);
             case 5 -> withdrawals[0] = sumWithdrawals(r); // { reward_account => coin }
+            case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
             case 8 -> validityStart[0] = r.readUInt(); // invalid_before
             case 9 -> mint[0] = decodeMultiAsset(r); // mint/burn (signed quantities)
+            case 11 -> r.skipValue(); // script_data_hash (phase-2 / deferred)
             case 13 -> collateralInputs.addAll(decodeInputs(r)); // collateral inputs
             case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
+            case 15 -> networkId[0] = (int) r.readUInt(); // network_id (0 testnet / 1 mainnet)
             case 16 -> collateralReturn[0] = decodeSizedOutput(r); // collateral return output
             case 17 -> totalCollateral[0] = r.readUInt(); // total collateral coin
+            case 18 -> referenceInputs.addAll(decodeInputs(r)); // reference_inputs (read, not spent)
+            case 19 -> r.skipValue(); // voting_procedures (governance; not validated yet)
+            case 20 -> r.skipValue(); // proposal_procedures (governance; not validated yet)
+            case 21 -> currentTreasuryValue[0] = r.readUInt(); // current_treasury_value
             case 22 -> donation[0] = r.readUInt(); // treasury donation
-            default -> r.skipValue();
+            // Conway's decoder is strict: an out-of-range key is a malformed body, not skippable.
+            default -> throw new IllegalStateException("unknown transaction_body key " + key);
           }
         });
     Transaction.Collateral collateral =
@@ -157,7 +168,10 @@ public final class ConwayTx {
         collateral,
         requiredSigners,
         validity,
-        mint[0]);
+        mint[0],
+        referenceInputs,
+        networkId[0],
+        currentTreasuryValue[0]);
   }
 
   /** Decode a {@code set<addr_keyhash>} (optional set tag 258) into 28-byte hashes. */
