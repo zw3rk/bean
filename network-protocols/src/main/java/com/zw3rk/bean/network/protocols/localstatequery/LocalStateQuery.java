@@ -1,0 +1,97 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.localstatequery;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import java.lang.foreign.ValueLayout;
+
+/** Wire codec for {@link LocalStateQueryMessage} (local-state-query.cddl). */
+public final class LocalStateQuery {
+
+  private LocalStateQuery() {}
+
+  /** {@code [0, point]} — acquire a specific point (the point appended verbatim). */
+  public static byte[] acquire(byte[] pointCbor) {
+    return new CborWriter().writeArrayHeader(2).writeUInt(0).writeEncoded(pointCbor).toByteArray();
+  }
+
+  /** {@code [8]} — acquire the (volatile) chain tip. */
+  public static byte[] acquireVolatileTip() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(8).toByteArray();
+  }
+
+  /** {@code [1]} — acquired. */
+  public static byte[] acquired() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(1).toByteArray();
+  }
+
+  /** {@code [2, failure]} — acquire failed ({@code 0} too old / {@code 1} not on chain). */
+  public static byte[] failure(int code) {
+    return new CborWriter().writeArrayHeader(2).writeUInt(2).writeUInt(code).toByteArray();
+  }
+
+  /** {@code [3, query]} — a query (the query appended verbatim as one CBOR item). */
+  public static byte[] query(byte[] queryCbor) {
+    return new CborWriter().writeArrayHeader(2).writeUInt(3).writeEncoded(queryCbor).toByteArray();
+  }
+
+  /** {@code [4, result]} — a result (the result appended verbatim as one CBOR item). */
+  public static byte[] result(byte[] resultCbor) {
+    return new CborWriter().writeArrayHeader(2).writeUInt(4).writeEncoded(resultCbor).toByteArray();
+  }
+
+  /** {@code [5]} — release. */
+  public static byte[] release() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(5).toByteArray();
+  }
+
+  /** {@code [6, point]} — re-acquire a specific point. */
+  public static byte[] reAcquire(byte[] pointCbor) {
+    return new CborWriter().writeArrayHeader(2).writeUInt(6).writeEncoded(pointCbor).toByteArray();
+  }
+
+  /** {@code [9]} — re-acquire the (volatile) chain tip. */
+  public static byte[] reAcquireVolatileTip() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(9).toByteArray();
+  }
+
+  /** {@code [7]} — done. */
+  public static byte[] done() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(7).toByteArray();
+  }
+
+  /** Decode one message. */
+  public static LocalStateQueryMessage decode(CborReader r) {
+    r.readArrayHeader();
+    long tag = r.readUInt();
+    return switch ((int) tag) {
+      case 0 -> new LocalStateQueryMessage.Acquire(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      case 8 -> new LocalStateQueryMessage.Acquire(null); // [8] = acquire volatile tip
+      case 1 -> new LocalStateQueryMessage.Acquired();
+      case 2 -> new LocalStateQueryMessage.Failure((int) r.readUInt());
+      case 3 -> new LocalStateQueryMessage.Query(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      case 4 -> new LocalStateQueryMessage.Result(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      case 5 -> new LocalStateQueryMessage.Release();
+      case 6 -> new LocalStateQueryMessage.ReAcquire(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      case 9 -> new LocalStateQueryMessage.ReAcquire(null); // [9] = re-acquire volatile tip
+      case 7 -> new LocalStateQueryMessage.Done();
+      default -> throw new ProtocolException("unknown LocalStateQuery message tag " + tag);
+    };
+  }
+}
