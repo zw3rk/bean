@@ -166,7 +166,12 @@ public final class ChainSync {
   public static Point readPoint(CborReader r) {
     long n = r.readArrayHeader();
     if (n == 0) {
-      return Point.ORIGIN;
+      return Point.ORIGIN; // origin
+    }
+    // A point is [] (origin) or [slot, hash]; any other arity is a malformed frame, not a point
+    // we should read a prefix of (which would desync the stream).
+    if (n != 2) {
+      throw new ProtocolException("invalid point: expected an array of 0 or 2 elements, got " + n);
     }
     long slot = r.readUInt();
     byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
@@ -174,7 +179,10 @@ public final class ChainSync {
   }
 
   static Tip readTip(CborReader r) {
-    r.readArrayHeader(); // [point, blockNo]
+    long n = r.readArrayHeader(); // [point, blockNo]
+    if (n != 2) {
+      throw new ProtocolException("invalid tip: expected [point, blockNo] (arity 2), got " + n);
+    }
     Point point = readPoint(r);
     long blockNo = r.readUInt();
     return new Tip(point, blockNo);

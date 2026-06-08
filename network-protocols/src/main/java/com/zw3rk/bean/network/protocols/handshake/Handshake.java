@@ -81,7 +81,7 @@ public final class Handshake {
 
   /** Decode {@code MsgProposeVersions}: the peer's offered {@code version => data} map. */
   public static NavigableMap<Integer, VersionData> decodeProposal(CborReader r) {
-    r.readArrayHeader(); // [0, map]
+    expectArity(r.readArrayHeader(), 2, "MsgProposeVersions [0, map]");
     long tag = r.readUInt();
     if (tag != 0) {
       throw new HandshakeException("expected MsgProposeVersions (0), got " + tag);
@@ -118,17 +118,31 @@ public final class Handshake {
 
   /** Decode a handshake response: {@code MsgAcceptVersion} or {@code MsgRefuse}. */
   public static HandshakeResult decodeResponse(CborReader r) {
-    r.readArrayHeader(); // outer array; element count implied by the tag below
+    long arity = r.readArrayHeader(); // outer array; the count depends on the tag below
     long tag = r.readUInt();
     return switch ((int) tag) {
       case 1 -> {
+        expectArity(arity, 3, "MsgAcceptVersion [1, version, data]");
         int version = (int) r.readUInt();
         yield new HandshakeResult.Accepted(version, decodeVersionData(r));
       }
-      case 2 -> new HandshakeResult.Refused(decodeRefuseReason(r));
-      case 3 -> new HandshakeResult.Refused("peer replied to a version query (msg 3)");
+      case 2 -> {
+        expectArity(arity, 2, "MsgRefuse [2, reason]");
+        yield new HandshakeResult.Refused(decodeRefuseReason(r));
+      }
+      case 3 -> {
+        expectArity(arity, 2, "MsgQueryReply [3, table]");
+        yield new HandshakeResult.Refused("peer replied to a version query (msg 3)");
+      }
       default -> throw new HandshakeException("unknown handshake message tag " + tag);
     };
+  }
+
+  /** Reject a handshake frame whose element count does not match the shape its tag implies. */
+  private static void expectArity(long actual, int expected, String what) {
+    if (actual != expected) {
+      throw new HandshakeException(what + " expected arity " + expected + ", got " + actual);
+    }
   }
 
   private static VersionData decodeVersionData(CborReader r) {
