@@ -23,6 +23,7 @@ import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryServer;
+import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorServer;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionServer;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmitHandler;
 import java.io.IOException;
@@ -52,6 +53,8 @@ public final class NodeToClientServer implements AutoCloseable {
 
   private static final int LOCAL_STATE_QUERY = 7;
 
+  private static final int LOCAL_TX_MONITOR = 9;
+
   private final ServerSocketChannel serverChannel;
   private final Path socketPath;
   private final long networkMagic;
@@ -60,7 +63,8 @@ public final class NodeToClientServer implements AutoCloseable {
   private volatile boolean running = true;
 
   /** Serve submission only; LocalStateQuery rejects every query (for a submit-only node). */
-  public NodeToClientServer(Path socketPath, long networkMagic, Mempool mempool) throws IOException {
+  public NodeToClientServer(Path socketPath, long networkMagic, Mempool mempool)
+      throws IOException {
     this(
         socketPath,
         networkMagic,
@@ -113,7 +117,8 @@ public final class NodeToClientServer implements AutoCloseable {
     try {
       mux =
           new Mux(
-              new StreamBearer(Channels.newInputStream(channel), Channels.newOutputStream(channel)));
+              new StreamBearer(
+                  Channels.newInputStream(channel), Channels.newOutputStream(channel)));
       mux.start();
       NodeToClientHandshake.Result handshake =
           NodeToClientHandshake.respond(mux.responderChannel(HANDSHAKE), networkMagic);
@@ -134,8 +139,15 @@ public final class NodeToClientServer implements AutoCloseable {
                     new LocalStateQueryServer(
                             ready.responderChannel(LOCAL_STATE_QUERY), queryHandler)
                         ::run);
+        Thread txMonitor =
+            Thread.ofVirtual()
+                .start(
+                    new LocalTxMonitorServer(
+                            ready.responderChannel(LOCAL_TX_MONITOR), new MempoolTxMonitor(mempool))
+                        ::run);
         submission.join();
         stateQuery.join();
+        txMonitor.join();
       }
     } catch (RuntimeException dropped) {
       // a client error / disconnect: drop just this connection (the finally cleans up)

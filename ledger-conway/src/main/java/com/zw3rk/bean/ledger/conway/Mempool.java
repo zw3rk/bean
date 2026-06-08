@@ -282,6 +282,11 @@ public final class Mempool {
     return bytes;
   }
 
+  /** The mempool's byte budget (capacity) — reported by LocalTxMonitor's {@code GetSizes}. */
+  public long capacityBytes() {
+    return maxBytes;
+  }
+
   // ----- internals -----
 
   /** Validate a candidate; empty = admissible, present = the reject reason. */

@@ -24,9 +24,9 @@ import java.lang.foreign.ValueLayout;
 /**
  * The HardFork {@code GenTx} envelope that LocalTxSubmission carries, and the standalone Conway
  * transaction inside it. ouroboros-consensus encodes a HardFork GenTx with {@code encodeNS}, i.e.
- * {@code [eraIndex, innerGenTx]} (a 2-element array, era index a word8); for a Shelley-based era the
- * inner GenTx is the transaction itself ({@code [body, witness_set, is_valid, auxiliary_data/null]}),
- * possibly wrapped in CBOR-in-CBOR (tag 24).
+ * {@code [eraIndex, innerGenTx]} (a 2-element array, era index a word8); for a Shelley-based era
+ * the inner GenTx is the transaction itself ({@code [body, witness_set, is_valid,
+ * auxiliary_data/null]}), possibly wrapped in CBOR-in-CBOR (tag 24).
  */
 public final class GenTx {
 
@@ -45,11 +45,25 @@ public final class GenTx {
   }
 
   /**
-   * Extract the standalone Conway transaction from a submitted GenTx. Unwraps the
-   * {@code [eraIndex, innerTx]} HardFork envelope (and a CBOR-in-CBOR tag-24 inner, if present); a
-   * value that is already a bare standalone transaction is returned unchanged. A standalone Conway
-   * transaction is a 3- or 4-element array ({@code is_valid} is mandatory), so an array of exactly 2
-   * is the era envelope.
+   * The wire-faithful Conway HardFork GenTx — {@code [6, #6.24(bstr .cbor tx)]} — with the inner tx
+   * CBOR-in-CBOR (tag 24) wrapped, as ouroboros-consensus encodes it ({@code
+   * Shelley/Ledger/Mempool.hs}: {@code wrapCBORinCBOR}). This is what we serve to a client (e.g.
+   * LocalTxMonitor {@code NextTx}); {@link #extractStandaloneTx} accepts it on the way in.
+   */
+  public static byte[] wrapConwayInCbor(byte[] standaloneTx) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(CONWAY_ERA_INDEX)
+        .writeCborInCbor(standaloneTx)
+        .toByteArray();
+  }
+
+  /**
+   * Extract the standalone Conway transaction from a submitted GenTx. Unwraps the {@code [eraIndex,
+   * innerTx]} HardFork envelope (and a CBOR-in-CBOR tag-24 inner, if present); a value that is
+   * already a bare standalone transaction is returned unchanged. A standalone Conway transaction is
+   * a 3- or 4-element array ({@code is_valid} is mandatory), so an array of exactly 2 is the era
+   * envelope.
    */
   public static byte[] extractStandaloneTx(byte[] genTx) {
     CborReader r = new CborReader(MemorySegment.ofArray(genTx));

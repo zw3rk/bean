@@ -149,10 +149,14 @@ Implement **on demand**, not the whole query GADT.
 
 ## LocalChainSync (5) / LocalTxMonitor (9) — M4.4
 
-**LocalTxMonitor (9) codec + responder done** (`localtxmonitor/*`): Acquire `[1]` → Acquired
-`[2,slot]`, NextTx `[5]`→`[6]`/`[6,tx]`, HasTx `[7,id]`→`[8,bool]`, GetSizes `[9]`→`[10,[cap,size,
-n]]`, Release `[3]`, Done `[0]` — backed by a mempool snapshot (`cardano-cli query tx-mempool`).
-LocalChainSync = chain-sync over full **blocks** (not headers) for db-sync-style clients; not yet
+**LocalTxMonitor (9) done + live** (`localtxmonitor/*`, served by `NodeToClientServer` via
+`MempoolTxMonitor`): Acquire `[1]` → Acquired `[2,slot]`, NextTx `[5]`→`[6]`/`[6,tx]`, HasTx
+`[7,id]`→`[8,bool]`, GetSizes `[9]`→`[10,[cap,size,n]]`, Release `[3]`, Done `[0]` — backed by the
+node's `Mempool`. **Confirmed live:** after a `transaction submit`, `cardano-cli query tx-mempool
+info` reports `{"capacityInBytes":4194304,"numberOfTxs":1,"sizeInBytes":197,"slot":0}` — submit and
+monitor share one mempool. NextTx serves the wire-faithful GenTx `[6, #6.24(tx)]`
+(`GenTx.wrapConwayInCbor`); HasTx's GenTxId byte-match is loopback-tested (live `tx-exists` wire-form
+to confirm). LocalChainSync = chain-sync over full **blocks** for db-sync-style clients; not yet
 implemented and not needed for SPO registration.
 
 ## `cardano-cli` → N2C mapping (the M4 goal)

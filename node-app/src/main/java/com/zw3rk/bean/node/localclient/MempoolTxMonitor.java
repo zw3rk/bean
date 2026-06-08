@@ -1,0 +1,62 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.localclient;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorHandler;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Backs LocalTxMonitor with the node's {@link Mempool}, so {@code cardano-cli query tx-mempool}
+ * (info / next-tx / tx-exists) sees our mempool. A snapshot reports the held transactions as Conway
+ * HardFork GenTx ({@code [6, #6.24(tx)]}) and their GenTxIds ({@code [6, txidBytes]}), plus the
+ * byte capacity and used bytes.
+ */
+public final class MempoolTxMonitor implements LocalTxMonitorHandler {
+
+  private static final int CONWAY_ERA_INDEX = 6;
+
+  private final Mempool mempool;
+
+  public MempoolTxMonitor(Mempool mempool) {
+    this.mempool = mempool;
+  }
+
+  @Override
+  public Snapshot snapshot() {
+    List<Mempool.Tx> txs = mempool.snapshot();
+    List<byte[]> genTxs = new ArrayList<>(txs.size());
+    List<byte[]> genTxIds = new ArrayList<>(txs.size());
+    for (Mempool.Tx tx : txs) {
+      tx.standaloneCbor()
+          .ifPresent(
+              cbor -> {
+                genTxs.add(GenTx.wrapConwayInCbor(cbor));
+                genTxIds.add(
+                    new CborWriter()
+                        .writeArrayHeader(2)
+                        .writeUInt(CONWAY_ERA_INDEX)
+                        .writeBytes(tx.transaction().txId())
+                        .toByteArray());
+              });
+    }
+    // No chain loaded => the snapshot slot is origin (0); a synced node would report its tip slot.
+    return new Snapshot(0L, genTxs, genTxIds, mempool.capacityBytes(), mempool.byteSize());
+  }
+}
