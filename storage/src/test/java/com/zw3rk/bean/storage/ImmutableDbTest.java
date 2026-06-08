@@ -19,12 +19,16 @@ package com.zw3rk.bean.storage;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -126,6 +130,72 @@ final class ImmutableDbTest {
       // appending continues the chain after the persisted tip
       db.append(2, 300, hash(2), header(2), body(2));
       assertEquals(3, db.size());
+    }
+  }
+
+  @Test
+  void appendedBlocksSurviveReopenWithoutAnExplicitClose(@TempDir Path dir) {
+    Path file = dir.resolve("immutable");
+    // The first instance appends but is never closed (an abrupt stop). append() fsyncs each block,
+    // so rebuildIndex must recover them all on reopen — a durability check distinct from the
+    // close-then-reopen path (review C-2/M-12).
+    ImmutableDb first = new ImmutableDb(file);
+    for (int i = 0; i < 5; i++) {
+      first.append(i, 100L + i, hash(i), header(i), body(i));
+    }
+    // deliberately no first.close()
+    try (ImmutableDb reopened = new ImmutableDb(file)) {
+      assertEquals(5, reopened.size());
+      assertEquals(4, reopened.tip().orElseThrow().blockNo());
+      for (int i = 0; i < 5; i++) {
+        assertArrayEquals(body(i), reopened.get(hash(i)).orElseThrow().body());
+      }
+    }
+  }
+
+  @Test
+  void servesConcurrentReadsWhileAppending(@TempDir Path dir) throws Exception {
+    // Reads must stay consistent while the chain settles concurrently (review P9/M-12: there were
+    // no concurrency tests). Reader threads hammer tip/atNumber/get while a writer appends.
+    int n = 200;
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+      AtomicBoolean appending = new AtomicBoolean(true);
+      List<Thread> readers = new ArrayList<>();
+      for (int r = 0; r < 4; r++) {
+        Thread reader =
+            new Thread(
+                () -> {
+                  try {
+                    while (appending.get()) {
+                      db.tip()
+                          .flatMap(t -> db.atNumber(t.blockNo()))
+                          .ifPresent(
+                              b ->
+                                  assertArrayEquals(
+                                      body((int) b.blockNo()),
+                                      b.body(),
+                                      "a settled block read concurrently must be intact"));
+                    }
+                  } catch (Throwable e) {
+                    failure.set(e);
+                  }
+                });
+        reader.start();
+        readers.add(reader);
+      }
+      for (int i = 0; i < n; i++) {
+        db.append(i, 100L + i, hash(i), header(i), body(i));
+      }
+      appending.set(false);
+      for (Thread reader : readers) {
+        reader.join();
+      }
+      assertNull(failure.get(), () -> "a concurrent reader observed corruption: " + failure.get());
+      assertEquals(n, db.size());
+      for (int i = 0; i < n; i++) {
+        assertArrayEquals(body(i), db.get(hash(i)).orElseThrow().body());
+      }
     }
   }
 

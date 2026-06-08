@@ -502,6 +502,11 @@ Fixed (code + regression tests, full suite green):
   conservation), so an output `positive_coin` in 2^63..2^64-1 no longer wraps negative and corrupts
   conservation (matches the reference's arbitrary-precision `Mary.Value`). The tx decoder enforces
   the CDDL domain: output amounts ≥ 1, mint amounts ≠ 0, no empty asset maps / empty `[coin,{}]`.
+- **M-12 (partial)** the P9 "zero concurrency/durability tests" gap is closed for storage:
+  `ImmutableDbTest` now runs reader threads concurrently with a settling append (no torn reads) and
+  recovers fsync'd blocks on reopen without an explicit close. Cross-implementation golden vectors
+  (KES/VRF/nonce/reward byte-for-byte) remain — they need upstream fixtures or a second-epoch
+  snapshot oracle.
 - **C-1 (staged)** off-heap storage — ADR-0006 accepted (direction 1) and started: `ImmutableDb`
   now holds only an offset index on the heap and reads block bytes from disk, so the settled block
   store's heap is bounded by block count, not chain bytes. The ledger/UTxO (`LedgerDb`) off-heap
