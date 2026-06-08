@@ -80,6 +80,7 @@ final class LeaderElectionTest {
         "clearly above threshold does not lead");
   }
 
+
   @Test
   void moreStakeLeadsMoreOften() {
     // value at 0.2 of the range, f = 1/2:

@@ -17,9 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.crypto.Blake2b;
-import java.math.BigDecimal;
 import java.math.BigInteger;
-import java.math.MathContext;
 import java.nio.ByteBuffer;
 
 /**
@@ -32,9 +30,10 @@ import java.nio.ByteBuffer;
  * leader value is {@code bytesToNatural(Blake2b256("L" ‖ vrfOutput))} over {@code certNatMax =
  * 2^256}; a pool leads iff {@code leaderValue / 2^256 < 1 − (1 − f)^σ}. That irrational threshold
  * is decided exactly as the ledger does — comparing {@code 1/(1−p) = certNatMax/(certNatMax −
- * leaderValue)} against {@code e^x} with {@code x = −σ·ln(1−f)} via a Taylor expansion with an
- * error-term early exit ({@code taylorExpCmp}). We mirror that algorithm at high precision;
- * byte-exact agreement with the ledger's fixed-point is part of the M3.5 devnet cross-check.
+ * leaderValue)} against {@code e^x} with {@code x = −σ·ln(1−f)} via {@link NonIntegral#taylorExpCmp}.
+ * The arithmetic runs in the ledger's exact {@link FixedPoint} (Digits34) substrate — same scale,
+ * same floored rounding — so the leadership verdict agrees with cardano-ledger {@code
+ * checkLeaderNatValue} bit-for-bit, even in the razor-thin boundary band (review M-5).
  */
 public final class LeaderElection {
 
@@ -43,9 +42,9 @@ public final class LeaderElection {
   /** {@code certNatMax = 2^256} — the leader value ranges over a Blake2b-256 hash. */
   public static final BigInteger CERT_NAT_MAX = BigInteger.TWO.pow(256);
 
-  private static final MathContext MC = new MathContext(50);
-  private static final BigDecimal EPSILON = BigDecimal.ONE.scaleByPowerOfTen(-48);
-  private static final BigDecimal CERT_NAT_MAX_BD = new BigDecimal(CERT_NAT_MAX);
+  /** {@code taylorExpCmp}'s error-bound multiplier (cardano-ledger uses 3). */
+  private static final FixedPoint TAYLOR_BOUND = FixedPoint.ofInteger(3);
+
   private static final byte LEADER_TAG = (byte) 'L';
 
   /** The VRF input for {@code slot}: {@code Blake2b256(word64BE(slot) ‖ epochNonce)}. */
@@ -76,59 +75,11 @@ public final class LeaderElection {
     if (f.compareTo(Ratio.ONE) >= 0) {
       return true;
     }
-    BigDecimal c = lnOneMinus(f); // ln(1 − f) < 0
-    BigDecimal x = toBigDecimal(sigma).multiply(c.negate(), MC); // −σ·ln(1−f) > 0
-    BigDecimal recipQ =
-        CERT_NAT_MAX_BD.divide(new BigDecimal(CERT_NAT_MAX.subtract(leaderValue)), MC);
-    // Leader iff recipQ < e^x (the BELOW case of the ledger's taylorExpCmp).
-    return expCmpBelow(recipQ, x);
-  }
-
-  /** {@code ln(1 − f) = −Σ_{k≥1} f^k / k} (converges for {@code 0 ≤ f < 1}). */
-  private static BigDecimal lnOneMinus(Ratio f) {
-    BigDecimal fbd = toBigDecimal(f);
-    BigDecimal sum = BigDecimal.ZERO;
-    BigDecimal power = fbd; // f^k, starting k = 1
-    for (int k = 1; k <= 100_000; k++) {
-      BigDecimal term = power.divide(BigDecimal.valueOf(k), MC);
-      sum = sum.add(term, MC);
-      if (term.abs().compareTo(EPSILON) < 0) {
-        break;
-      }
-      power = power.multiply(fbd, MC);
-    }
-    return sum.negate();
-  }
-
-  /**
-   * True iff {@code cmp < e^x}, computing {@code e^x} term by term and exiting as soon as the
-   * running sum's error bound separates it from {@code cmp} — the {@code BELOW} result of
-   * cardano-ledger's {@code taylorExpCmp 3}.
-   */
-  private static boolean expCmpBelow(BigDecimal cmp, BigDecimal x) {
-    BigDecimal boundX = BigDecimal.valueOf(3);
-    BigDecimal err = x;
-    BigDecimal acc = BigDecimal.ONE;
-    BigDecimal divisor = BigDecimal.ONE;
-    for (int n = 0; n < 1000; n++) {
-      BigDecimal accNext = acc.add(err, MC); // err is the current Taylor term
-      BigDecimal divisorNext = divisor.add(BigDecimal.ONE);
-      BigDecimal errNext = err.multiply(x, MC).divide(divisorNext, MC);
-      BigDecimal errorTerm = errNext.multiply(boundX, MC).abs();
-      if (cmp.compareTo(accNext.add(errorTerm)) >= 0) {
-        return false; // ABOVE: cmp ≥ e^x
-      }
-      if (cmp.compareTo(accNext.subtract(errorTerm)) < 0) {
-        return true; // BELOW: cmp < e^x
-      }
-      err = errNext;
-      acc = accNext;
-      divisor = divisorNext;
-    }
-    return false; // undecided within the iteration bound — treat as not leading
-  }
-
-  private static BigDecimal toBigDecimal(Ratio r) {
-    return new BigDecimal(r.numerator()).divide(new BigDecimal(r.denominator()), MC);
+    // c = ln(1 − f) < 0; x = −σ·c > 0; recip_q = certNatMax / (certNatMax − leaderValue). A pool
+    // leads iff recip_q < e^x — the BELOW case of taylorExpCmp 3 — all in the ledger's FixedPoint.
+    FixedPoint c = NonIntegral.ln(FixedPoint.ONE.subtract(FixedPoint.ofRational(f.numerator(), f.denominator())));
+    FixedPoint x = FixedPoint.ofRational(sigma.numerator(), sigma.denominator()).negate().multiply(c);
+    FixedPoint recipQ = FixedPoint.ofRational(CERT_NAT_MAX, CERT_NAT_MAX.subtract(leaderValue));
+    return NonIntegral.taylorExpCmp(TAYLOR_BOUND, recipQ, x) == NonIntegral.CompareResult.BELOW;
   }
 }

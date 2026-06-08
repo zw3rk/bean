@@ -502,6 +502,12 @@ Fixed (code + regression tests, full suite green):
   conservation), so an output `positive_coin` in 2^63..2^64-1 no longer wraps negative and corrupts
   conservation (matches the reference's arbitrary-precision `Mary.Value`). The tx decoder enforces
   the CDDL domain: output amounts ≥ 1, mint amounts ≠ 0, no empty asset maps / empty `[coin,{}]`.
+- **M-5** leader-threshold arithmetic: ported cardano-ledger's exact `FixedPoint` (Digits34: scale
+  10^34, floored `div`) and `NonIntegral` (`ln`, `exp`, `taylorExpCmp`) and switched
+  `LeaderElection.isLeader` onto it, replacing `BigDecimal(50)` — so the verdict matches
+  `checkLeaderNatValue` bit-for-bit (the floored `ln(1−f)` even shifts the boundary as the ledger's
+  does). Substrate KATs (ln/exp anchors + round-trips, taylorExpCmp separation); existing
+  leadership tests unchanged.
 - **H-10** Praos nonce candidate-freeze: `PraosNonces.applyBlock` freezes the candidate once
   `slot + stabilityWindow ≥ firstSlotNextEpoch` and updates `lab`; `tickEpoch` does the boundary
   (`epoch' = candidate ⭒ lastEpochBlock`, `lastEpochBlock' = lab`) — the missing logic that gave a
@@ -542,8 +548,8 @@ Remaining (this pass — fix all):
   inputs ∪ reference_inputs, non-distinct) into `requireMinFee`; needs `script_ref` size decoded in
   the tx-output *and* snapshot-output decoders and carried on `Output`/`UtxoEntry`. Intertwined with
   the deferred reference-script/Plutus scope (the surcharge math + param are already in place).
-- MEDIUM **M-5** (leader `Digits34`), **M-12** (golden vectors); plus the M-4 collateral-sufficiency
-  `%` (needs the `collateralPercentage` param).
+- MEDIUM **M-12** (golden vectors); plus the M-4 collateral-sufficiency `%` (needs the
+  `collateralPercentage` param).
 
 ## OPEN questions for the author
 
@@ -553,9 +559,8 @@ Remaining (this pass — fix all):
 - **RESOLVED (H-2):** enforced now — withdrawal/certificate/pool-owner key-credential authorizers
   are kept at decode and required by the validator (script credentials remain deferred, like
   script-locked inputs).
-- **OPEN:** Should the leader-election arithmetic (M-5) replicate the ledger's
-  `Digits34`-floored `activeSlotLog`, or is a boundary KAT against
-  `checkLeaderNatValue` sufficient assurance?
+- **RESOLVED (M-5):** the ledger's `Digits34` `FixedPoint` + `NonIntegral` (ln/exp/taylorExpCmp)
+  were ported exactly, so `isLeader` matches `checkLeaderNatValue` bit-for-bit.
 
 ---
 
