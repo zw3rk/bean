@@ -131,7 +131,7 @@ public final class NodeToClientHandshake {
   // ----- decoders -----
 
   /** Decode {@code MsgProposeVersions}: {@code version (flag stripped) => networkMagic}. */
-  static NavigableMap<Integer, Long> decodeProposal(CborReader r) {
+  public static NavigableMap<Integer, Long> decodeProposal(CborReader r) {
     r.readArrayHeader(); // [0, versionTable]
     long tag = r.readUInt();
     if (tag != 0) {
@@ -151,7 +151,7 @@ public final class NodeToClientHandshake {
   }
 
   /** Decode {@code MsgAcceptVersion} / {@code MsgRefuse} / {@code MsgQueryReply}. */
-  static Result decodeResponse(CborReader r) {
+  public static Result decodeResponse(CborReader r) {
     r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {

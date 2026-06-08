@@ -6,12 +6,18 @@ over its **Unix-domain socket** (`CARDANO_NODE_SOCKET_PATH`). Same mux/SDU frami
 (AF_UNIX, not TCP), handshake version table, and mini-protocol ids**. This is cardano-bean
 milestone **M4** ([ADR-0007](../../decisions/0007-node-to-client-interface.md)).
 
-> **Status: research scaffold — not yet wire-verified.** ouroboros-network is *not* in the
-> local checkouts (CLAUDE.md §References), so the ids/versions/encodings below are from
-> spec + memory and **must be confirmed against a live `node.socket` and the
-> ouroboros-network sources** before coding (especially M4.3). Promote items to
-> **CONFIRMED** as we capture them, exactly as the N2N digest did (e.g. handshake v14).
-> Needs the rule-11 second pass before LocalStateQuery.
+> **Status: Handshake + LocalTxSubmission IMPLEMENTED and wire-verified** (the M4.2 submit
+> path — a local client gets a tx accepted into the mempool, forged and diffused).
+> LocalStateQuery / LocalChainSync / LocalTxMonitor remain research scaffold for a later pass.
+> Verified against: the N2C CDDL in foliage's cabal cache —
+> `foliage/_cache/ouroboros-network/0.1.0.0/test-cddl/specs/{handshake-node-to-client,
+> local-tx-submission}.cddl` (the structure); the **current** ouroboros-network
+> `cardano-diffusion/api/lib/Cardano/Network/NodeToClient/Version.hs` on `main` (the V16..V23
+> table + `versionData` shape — the cached 0.1.0.0 copy only reaches V14 with bare-uint
+> versionData, the modern form differs, see Handshake below); and local ouroboros-consensus
+> `…/HardFork/Combinator/Serialisation/Common.hs:409` (`encodeNS`, the GenTx era wrap). The
+> live `node.socket` cross-check (a real `cardano-cli transaction submit`) is the remaining
+> belt-and-braces step — every byte it sends is pinned by `NodeToClientCodecTest`.
 
 ## Transport
 
@@ -21,37 +27,76 @@ existing `Mux`. The 8-byte SDU header framing is **identical** to N2N — only t
 mini-protocol ids carried in it differ. So `Mux`/`MuxChannel`/`SduHeader` are reused
 unchanged; M4.1 is mostly a new *bearer* + a new handshake.
 
-## N2C mini-protocol numbers  *(OPEN: confirm on the wire)*
+## N2C mini-protocol numbers  *(CONFIRMED)*
 
 `Handshake=0`, **`LocalChainSync=5`, `LocalTxSubmission=6`, `LocalStateQuery=7`,
-`LocalTxMonitor=9`** — distinct from N2N's `0/2/3/4/8`. Add these to `MiniProtocolId`
-under an N2C grouping (the enum currently lists only the N2N ids).
+`LocalTxMonitor=9`** — distinct from N2N's `0/2/3/4/8`. Rather than mix these into the N2N
+`MiniProtocolId` enum, `Mux.channel(int)` / `responderChannel(int)` address a protocol by raw
+number; the N2C server uses `0` and `6` directly.
 
-## Handshake (0)  *(OPEN: confirm version table + versionData)*
+## Handshake (0)  *(CONFIRMED — `NodeToClientHandshake`)*
 
 Same `propose=[0,{vn=>data}]` / `accept=[1,vn,data]` / `refuse=[2,reason]` structure as
-the N2N handshake ([handshake.md](handshake.md)), but:
+the N2N handshake ([handshake.md](handshake.md)), with two N2C specifics:
 
-- **NodeToClient version numbers** — their own table (recent ≈ 16–20; confirm live).
-- **versionData = `networkMagic`** only (no diffusionMode); newer versions wrap it with a
-  `query::bool` flag → `[networkMagic, query]`. Magic: Preview=2, Preprod=1,
+- **The 15th bit is set on every version number** — `versionNumber = 0x8000 | v`
+  (`nodeToClientVersionBit = 15`). The handshake CDDL even spells it out (its example table is
+  `32777…32782` = `0x8000|9 … 0x8000|14`); the *current* `Version.hs` defines
+  **`NodeToClientV_16` (Conway) through `NodeToClientV_23`** → `32784..32791`. We negotiate
+  `[16, 23]`.
+- **versionData = `[networkMagic, query]`** — a 2-element array (`query` a bool we always send
+  `false`), **not** the bare `networkMagic` uint the *old* cached 0.1.0.0 CDDL shows. The
+  current encoder is `CBOR.TList [TInt networkMagic, TBool query]` **unconditionally** for all
+  V16..V23 (no version boundary) — this is the subtlety the stale local cache hides, and why we
+  trust the `main`-branch `Version.hs` over the cached spec here. Magic: Preview=2, Preprod=1,
   Mainnet=764824073.
 
-## LocalTxSubmission (6) — the M4.2 target
+We respond as the node (`respond`): accept the highest mutually-supported version whose magic
+matches, else refuse with `VersionMismatch = [0, [versionNumber…]]`. Golden bytes
+(`NodeToClientCodecTest`): propose V16/magic 2 = `82 00 a1 19 80 10 82 02 f4`; accept =
+`83 01 19 80 10 82 02 f4`.
 
-Submit one tx, get accept/reject. Message sketch *(confirm encodings)*:
+## LocalTxSubmission (6) — the M4.2 submit path  *(CONFIRMED — `localtxsubmission/*`)*
 
-- `[0, tx]` **SubmitTx** — `tx` is the era-tagged transaction (the same era envelope we
-  already produce/consume on the N2N side; confirm the exact wrapper).
+Submit one tx, get accept/reject. Encodings verified against `local-tx-submission.cddl`:
+
+- `[0, tx]` **SubmitTx** — `tx` is the era-wrapped `GenTx` (see below).
 - `[1]` **AcceptTx**
-- `[2, rejectReason]` **RejectTx** — the era-tagged `ApplyTxErr` (the ledger's phase-1
-  rejection; we already compute these in `LedgerValidator`).
+- `[2, rejectReason]` **RejectTx** — the era-wrapped `ApplyTxErr`. We currently carry a
+  placeholder CBOR reason; modelling the Conway tx-application error byte-for-byte is the one
+  remaining reject-reason refinement (the *accept* path — a valid tx — is unaffected).
 - `[3]` **Done**
 
 Agency: the client (`cardano-cli`) holds agency at *Idle* → SubmitTx → server replies
-Accept/Reject → *Idle*. Maps to **`cardano-cli transaction submit`**. Server side =
-validate against the current ledger state → admit to the mempool → return Accept, or
-return the `ApplyTxErr` as Reject.
+Accept/Reject → *Idle*; the client may then send Done. Maps to
+**`cardano-cli transaction submit`**. Our `LocalTxSubmissionServer` hands the submitted `tx` to a
+`LocalTxSubmitHandler`; the node wires that to `Mempool.admit` (`NodeToClientServer`) → AcceptTx
+on success, RejectTx otherwise.
+
+### The submitted `tx`: a HardFork `GenTx`  *(CONFIRMED — `encodeNS`, Common.hs:409)*
+
+`tx` is **not** the bare transaction — it is the era-tagged `GenTx`. ouroboros-consensus encodes
+a HardFork `GenTx` with `encodeNS`:
+
+```
+[ encodeListLen 2, encodeWord8 <eraIndex>, <inner era GenTx> ]   -- i.e. [eraIndex, innerTx]
+```
+
+Conway's `eraIndex` is **6** (Byron 0 … Conway 6). The inner Shelley-era GenTx is the
+transaction itself — the standalone `[body, witness_set, is_valid, auxiliary_data/null]` —
+optionally CBOR-in-CBOR (tag 24) wrapped. `node.localclient.GenTx.wrapConway` produces it;
+`extractStandaloneTx` unwraps both forms (a 2-element array is the envelope; a 3/4-element array
+is already the bare tx) down to the standalone tx `Mempool.admit` takes.
+
+### Verified end-to-end
+
+- `NodeToClientLoopbackTest` — handshake then submit → accept/reject; magic mismatch refuses.
+- `NodeToClientServerTest` — over a **real Unix socket**: connect, handshake, submit a Conway
+  `GenTx` → accepted into the mempool (the exact path `cardano-cli transaction submit
+  --socket-path` drives).
+- `NodeToClientCodecTest` — golden bytes pin the handshake + LocalTxSubmission encodings.
+- `MempoolDiffusionTest` — a submitted tx then diffuses to a peer over N2N TxSubmission2, so the
+  N2C and N2N sides share one `Mempool`.
 
 ## LocalStateQuery (7) — the M4.3 long pole
 
@@ -86,12 +131,21 @@ LocalTxMonitor = snapshot + inspect the mempool. Neither is needed for SPO regis
 **M4.2 makes `submit` work** (build the tx via the runbook's `build-raw`/Blockfrost path);
 **M4.3 makes `build`/`query` work natively**, fully self-hosting the SPO runbook (Path C).
 
-## Sources / to capture
+## Sources
 
-- ouroboros-network `Ouroboros.Network.NodeToClient` + the `local-*` protocol codecs
-  *(web; not in the local checkouts)*.
+- **N2C CDDL** (structure — message tags, versionTable, refuseReason, the 15th-bit note):
+  `foliage/_cache/ouroboros-network/0.1.0.0/test-cddl/specs/{handshake-node-to-client,
+  local-tx-submission}.cddl`. Note the cached package is **0.1.0.0** — old enough that its
+  `NodeToClientVersionData` is a bare `networkMagic` uint at V9..V14; trust the current source
+  (next bullet) for the modern V16+ `[networkMagic, query]` form.
+- **Current version table + versionData encoder:** ouroboros-network `main`,
+  `cardano-diffusion/api/lib/Cardano/Network/NodeToClient/Version.hs` (V16..V23;
+  `nodeToClientVersionBit = 15`; `encodeTerm = TList [TInt networkMagic, TBool query]`).
+- **GenTx era wrap:** local ouroboros-consensus
+  `…/HardFork/Combinator/Serialisation/Common.hs:409` (`encodeNS`) +
+  `SerialiseNodeToClient.hs` (per-era enable/disable).
 - Cardano Blueprint network section — [../specs/cardano-blueprint.md](../specs/cardano-blueprint.md).
-- **Golden vectors from a live socket (rules 3/4/8):** run
-  `cardano-cli … --socket-path node.socket` against a stock node and record the exact
-  handshake + LocalTxSubmission + LocalStateQuery bytes — the way the N2N handshake /
-  chain-sync vectors were captured for M1.
+- **Remaining live cross-check (rules 3/8):** run `cardano-cli … --socket-path node.socket`
+  against cardano-bean and confirm a real `transaction submit` round-trips — the last
+  belt-and-braces step now that every byte is pinned by `NodeToClientCodecTest`. Same for the
+  LocalStateQuery / LocalTxMonitor encodings when those land.
