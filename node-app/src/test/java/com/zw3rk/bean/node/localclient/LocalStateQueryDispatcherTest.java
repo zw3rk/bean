@@ -66,6 +66,26 @@ final class LocalStateQueryDispatcherTest {
   }
 
   @Test
+  void protocolParametersMatchLedgerReference() {
+    // GetCurrentPParams: BlockQuery[0] → QueryIfCurrent[0] → encodeNS era 6 → Shelley [1,3].
+    // Result = current-era envelope [1, <31-field Conway PParams>]. The exact bytes are verified
+    // against a live cardano-cli 10.15.1 `query protocol-parameters` (it decoded + printed every
+    // field) — the DEPLOYED Conway pparams has 31 fields: poolVotingThresholds = 5 (incl.
+    // ppSecurityGroup) and a trailing minFeeRefScriptCostPerByte (a NonNegativeInterval, here 15/1).
+    // (The current cardano-ledger HEAD's ConwayPParams is a newer, divergent 30-field layout.)
+    String pparams =
+        "981f182c1a00025ef51a0001600019400019044c1a001e84801a1dcd6500121901f4"
+            + "d81e82030ad81e82031903e8d81e82020a820a001a0a21fe801910d6a0"
+            + "82d81e82190241192710d81e821902d11a00989680"
+            + "821a00d59f801b00000002540be400821a03b20b801b00000004a817c80019138818960385"
+            + "d81e8218331864d81e8218331864d81e8218331864d81e8218331864d81e8218331864"
+            + "8ad81e8218331864d81e8218331864d81e8218331864d81e8218331864d81e8218331864"
+            + "d81e8218331864d81e8218331864d81e8218331864d81e8218331864d81e8218331864"
+            + "001892061b000000174876e8001a1dcd650014d81e820f01";
+    assertArrayEquals(hex("81" + pparams), preview.answer(hex("82 00 82 00 82 06 81 03")));
+  }
+
+  @Test
   void utxoByAddressIsEmptyWrappedInCurrentEraEnvelope() {
     // BlockQuery [0] → QueryIfCurrent [0] → encodeNS era 6 → GetUTxOByAddress [2,6,addrs(empty)].
     // Result = current-era envelope [1, <empty UTxO map>] = 81 a0.
