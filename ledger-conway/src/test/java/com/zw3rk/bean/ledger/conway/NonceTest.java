@@ -103,4 +103,50 @@ final class NonceTest {
         new PraosNonces(Nonce.NEUTRAL, Nonce.NEUTRAL, candidate, Nonce.NEUTRAL, lastEpochBlock);
     assertEquals(candidate.combine(lastEpochBlock), nonces.nextEpochNonce());
   }
+
+  @Test
+  void applyBlockTracksThenFreezesTheCandidateAndUpdatesLab() {
+    Nonce evolving = new Nonce(filled(32, 0x01));
+    Nonce candidate = new Nonce(filled(32, 0x03));
+    PraosNonces nonces =
+        new PraosNonces(
+            new Nonce(filled(32, 0x02)),
+            evolving,
+            candidate,
+            new Nonce(filled(32, 0x04)),
+            new Nonce(filled(32, 0x05)));
+    byte[] output = filled(64, 0x07);
+    Nonce header = new Nonce(filled(32, 0x09));
+    Nonce evolved = evolving.combine(Nonce.fromVrfOutput(output));
+
+    // Before the stabilisation window (slot + window < firstSlotNextEpoch): candidate tracks evolving.
+    PraosNonces tracking = nonces.applyBlock(output, header, 100, 1000, 200); // 100 + 200 < 1000
+    assertEquals(evolved, tracking.evolving());
+    assertEquals(evolved, tracking.candidate(), "candidate tracks evolving before the freeze window");
+    assertEquals(header, tracking.lab(), "lab becomes the applied block's header nonce");
+
+    // Inside the window (slot + window >= firstSlotNextEpoch): the candidate freezes at its old value.
+    PraosNonces frozen = nonces.applyBlock(output, header, 900, 1000, 200); // 900 + 200 >= 1000
+    assertEquals(evolved, frozen.evolving(), "evolving still advances");
+    assertEquals(candidate, frozen.candidate(), "candidate is frozen once inside the window");
+    assertEquals(header, frozen.lab());
+  }
+
+  @Test
+  void tickEpochSeedsTheNextEpochAndAdvancesLastEpochBlock() {
+    Nonce candidate = new Nonce(filled(32, 0x04));
+    Nonce lab = new Nonce(filled(32, 0x06));
+    Nonce lastEpochBlock = new Nonce(filled(32, 0x08));
+    PraosNonces nonces =
+        new PraosNonces(
+            new Nonce(filled(32, 0x02)), new Nonce(filled(32, 0x01)), candidate, lab, lastEpochBlock);
+
+    PraosNonces ticked = nonces.tickEpoch();
+    assertEquals(
+        candidate.combine(lastEpochBlock),
+        ticked.epoch(),
+        "new epoch nonce = candidate ⭒ lastEpochBlock");
+    assertEquals(lab, ticked.lastEpochBlock(), "lastEpochBlock advances to the last applied block");
+    assertEquals(candidate, ticked.candidate(), "the candidate carries over the boundary");
+  }
 }

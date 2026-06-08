@@ -37,13 +37,50 @@ public record PraosNonces(
     Nonce epoch, Nonce evolving, Nonce candidate, Nonce lab, Nonce lastEpochBlock) {
 
   /**
-   * Apply a block: the evolving nonce absorbs the block's VRF output
-   * ({@code evolving ⭒ fromVrfOutput(output)}). The candidate-nonce freeze
-   * (slot-dependent) and the lab update are handled by the full header rule.
+   * The bare evolving step: the evolving nonce absorbs a block's VRF output
+   * ({@code evolving ⭒ fromVrfOutput(output)}), leaving candidate/lab untouched. Prefer {@link
+   * #applyBlock} for the full per-block transition (which also freezes the candidate and updates
+   * {@code lab}); this primitive exists for callers that only need the running evolving value.
    */
   public PraosNonces evolveWith(byte[] vrfOutput) {
     return new PraosNonces(
         epoch, evolving.combine(Nonce.fromVrfOutput(vrfOutput)), candidate, lab, lastEpochBlock);
+  }
+
+  /**
+   * The full per-block nonce transition (ouroboros-consensus {@code reupdateChainDepState}):
+   *
+   * <ul>
+   *   <li>{@code evolving' = evolving ⭒ fromVrfOutput(vrfOutput)} — the running randomness;
+   *   <li>{@code candidate' = evolving'} while {@code slot + stabilityWindow < firstSlotNextEpoch},
+   *       otherwise the candidate <em>freezes</em> at its current value — the frozen candidate seeds
+   *       the next epoch, so randomness is stable across the boundary (H-10);
+   *   <li>{@code lab' = headerHashNonce} — the last-applied-block nonce.
+   * </ul>
+   *
+   * @param firstSlotNextEpoch the first slot of the next epoch (the current epoch's exclusive end)
+   * @param stabilityWindow the randomness-stabilisation window in slots (e.g. {@code 4k/f})
+   */
+  public PraosNonces applyBlock(
+      byte[] vrfOutput,
+      Nonce headerHashNonce,
+      long slot,
+      long firstSlotNextEpoch,
+      long stabilityWindow) {
+    Nonce evolved = evolving.combine(Nonce.fromVrfOutput(vrfOutput));
+    boolean beforeFreeze = slot + stabilityWindow < firstSlotNextEpoch;
+    Nonce frozenCandidate = beforeFreeze ? evolved : candidate;
+    return new PraosNonces(epoch, evolved, frozenCandidate, headerHashNonce, lastEpochBlock);
+  }
+
+  /**
+   * The epoch-boundary transition (ouroboros-consensus {@code tickChainDepState}): the new epoch
+   * nonce is {@code candidate ⭒ lastEpochBlock} (no extra-entropy term in consensus-Praos), and the
+   * last-epoch-block nonce advances to {@code lab}. The candidate and evolving nonces carry over —
+   * the next block's {@link #applyBlock} resumes the candidate tracking the evolving value (H-10).
+   */
+  public PraosNonces tickEpoch() {
+    return new PraosNonces(candidate.combine(lastEpochBlock), evolving, candidate, lab, lab);
   }
 
   /** The next epoch's nonce at a boundary: {@code candidate ⭒ lastEpochBlock}. */

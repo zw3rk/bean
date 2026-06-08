@@ -70,5 +70,8 @@ snapshot decodes to three concrete 32-byte nonces (epoch `db1a6eb2…`, evolving
   independent oracle (a synced node's `cardano-cli query protocol-state`, Koios,
   or a second-epoch snapshot). The mechanism is verified against Blake2b and the
   load is structurally verified, but no absolute-value oracle is wired in.
-- The candidate-freeze slot logic, reward/treasury update, and stake-distribution
-  snapshot (mark/set/go) — large, and not block-validity-critical.
+- ~~The candidate-freeze slot logic~~ — **done** (`PraosNonces.applyBlock` / `tickEpoch`, H-10):
+  per block `candidate' = evolving'` until `slot + stabilityWindow ≥ firstSlotNextEpoch` (then
+  frozen) and `lab' = headerHash`; at the boundary `epoch' = candidate ⭒ lastEpochBlock` and
+  `lastEpochBlock' = lab`. Still pending: wiring it into a full header rule, plus the reward/treasury
+  update and stake-distribution snapshot (mark/set/go) — large, not block-validity-critical.
