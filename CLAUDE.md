@@ -229,9 +229,13 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
   - **M4.2** **LocalTxSubmission** (mux id 6) — `cardano-cli transaction submit` → our mempool.
     *(done — proven live: a stock `cardano-cli 10.15.1` submits a Conway tx through our socket
     and we compute the byte-identical txid; `make verify-n2c-cli`.)*
-  - **M4.3** **LocalStateQuery** (mux id 7): era, system-start, protocol-params,
-    UTxO, tip → `transaction build` + `query` self-hosted (the long pole; stage by query).
-  - **M4.4** *(optional)* LocalChainSync (5) + LocalTxMonitor (9).
+  - **M4.3** **LocalStateQuery** (mux id 7): *(`query tip` + `query utxo` live)* era,
+    system-start, era-history, chain-point/block-no all answer — `cardano-cli query tip` returns
+    `{era:Conway,…}`; `query utxo` returns the (empty, no-ledger) UTxO. Remaining: `GetCurrentPParams`
+    (full 30-field Conway pparams) and a funded UTxO → `transaction build`/`query protocol-parameters`
+    (the long pole; best served from a loaded snapshot).
+  - **M4.4** LocalChainSync (5) + **LocalTxMonitor (9)** *(LocalTxMonitor live: `cardano-cli query
+    tx-mempool` reads our mempool; LocalChainSync optional, not yet)*.
   - **M4.5 gate** — register the Preview pool **through cardano-bean's socket**
     (the inverse of M3.5: a stock `cardano-cli` drives our node). The *submit* half of that
     inversion is proven (M4.2); full pool registration additionally needs M4.3 so `cardano-cli`
