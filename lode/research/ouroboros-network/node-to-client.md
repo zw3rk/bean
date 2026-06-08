@@ -114,31 +114,46 @@ transaction itself — the standalone `[body, witness_set, is_valid, auxiliary_d
   submits a Conway tx through cardano-bean (`LocalNodeMain` serving the socket) and gets
   `SubmitSuccess`; the script asserts the reported txhash equals the id our node logged admitting.
 
-## LocalStateQuery (7) — the M4.3 long pole
+## LocalStateQuery (7) — M4.3  *(protocol + `query tip` CONFIRMED live)*
 
-Acquire a ledger state at a point, run queries, release. Message sketch:
+Acquire a state, run queries, release — protocol codec/state machine in
+`localstatequery/*`. Message tags Acquire `[0,point]`/`[8]` · Acquired `[1]` · Failure
+`[2,f]` · Query `[3,q]` · Result `[4,r]` · Release `[5]` · ReAcquire `[6,point]`/`[9]` · Done
+`[7]`. We acquire the current tip immediately, so Acquire always succeeds.
 
-- `[0, point]` Acquire (or acquire-volatile-tip) → `[1]` Acquired / `[2, failure]` Failure
-- `[3, query]` Query → `[4, result]` Result
-- `[5]` Release · `[7]` Done
+**Query envelopes (source-verified — consensus `Ledger/Query.hs`, `HardFork/.../
+SerialiseNodeToClient.hs`, `.../Common.hs`; cross-checked on the wire):**
 
-Queries are **HardFork-wrapped block queries**, each with its own CBOR; `cardano-cli`
-fires a **version-sensitive sequence**. The subset our runbook needs:
+- top-level `Query`: `[0, blockQuery]` BlockQuery · `[1]` GetSystemStart · `[2]`
+  GetChainBlockNo · `[3]` GetChainPoint.
+- HardFork block query: `[2, hfq]` **QueryHardFork** (`[0]` GetInterpreter, `[1]` GetCurrentEra)
+  · `[0, [2, eraIdx, inner]]` **QueryIfCurrent** (era-specific; Conway `eraIdx = 6`).
+- results: GetSystemStart `[year, dayOfYear, picos]`; GetChainBlockNo `WithOrigin` (`[0]`
+  origin); GetChainPoint `[]`/`[slot, hash]`; GetCurrentEra bare era-index uint; GetInterpreter
+  the era-history `Summary`. **QueryHardFork + top-level results are bare; QueryIfCurrent results
+  carry the `[1, …]` current-era (Right) envelope** (era mismatch = `[2, …]`).
 
-| `cardano-cli` | query (≈) |
-|---|---|
-| `query tip` | chain point + `GetSystemStart` (+ a little LocalChainSync) |
-| `query protocol-parameters` | `GetCurrentPParams` |
-| `query utxo --address` | `GetUTxOByAddress` |
-| `transaction build` | era + system-start + pparams + UTxO + stake distribution (a sequence) |
-| `query stake-snapshot` / `pool-state` / `protocol-state` | the corresponding pool / Praos queries |
+`LocalStateQueryDispatcher` decodes this tree and answers what a fresh node serves from genesis +
+tip. **Confirmed live:** `cardano-cli query tip --testnet-magic 2` against cardano-bean returns
+`{"era":"Conway","epoch":0,"slotInEpoch":0,"slotsToEpochEnd":86400,...}` — GetCurrentEra,
+GetInterpreter (era history), GetChainBlockNo/Point and GetSystemStart all round-trip.
+
+| `cardano-cli` | queries | status |
+|---|---|---|
+| `query tip` | era · interpreter · chain block-no · chain point · system-start | ✅ live |
+| `query protocol-parameters` | `GetCurrentPParams` (QueryIfCurrent, Conway) | next (needs pparams) |
+| `query utxo --address`/`--tx-in` | `GetUTxOByAddress` `[2,6,…]` / `GetUTxOByTxIn` `[2,15,…]` | needs a loaded UTxO |
+| `transaction build` | era · system-start · pparams · UTxO · stake (a sequence) | after the above |
 
 Implement **on demand**, not the whole query GADT.
 
-## LocalChainSync (5) / LocalTxMonitor (9) — M4.4 (optional)
+## LocalChainSync (5) / LocalTxMonitor (9) — M4.4
 
-LocalChainSync = chain-sync over full **blocks** (not headers) for db-sync-style clients.
-LocalTxMonitor = snapshot + inspect the mempool. Neither is needed for SPO registration.
+**LocalTxMonitor (9) codec + responder done** (`localtxmonitor/*`): Acquire `[1]` → Acquired
+`[2,slot]`, NextTx `[5]`→`[6]`/`[6,tx]`, HasTx `[7,id]`→`[8,bool]`, GetSizes `[9]`→`[10,[cap,size,
+n]]`, Release `[3]`, Done `[0]` — backed by a mempool snapshot (`cardano-cli query tx-mempool`).
+LocalChainSync = chain-sync over full **blocks** (not headers) for db-sync-style clients; not yet
+implemented and not needed for SPO registration.
 
 ## `cardano-cli` → N2C mapping (the M4 goal)
 

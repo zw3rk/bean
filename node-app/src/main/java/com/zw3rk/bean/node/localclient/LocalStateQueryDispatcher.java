@@ -17,21 +17,35 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import java.lang.foreign.MemorySegment;
-import java.util.HexFormat;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 
 /**
- * Answers LocalStateQuery queries for the N2C node. Decodes the top-level {@code Query} envelope
- * (ouroboros-consensus {@code Ledger/Query.hs}): {@code [0, blockQuery]} BlockQuery, {@code [1]}
- * GetSystemStart, {@code [2]} GetChainBlockNo, {@code [3]} GetChainPoint — then produces the result.
+ * Answers LocalStateQuery queries (M4.3). Decodes the nested {@code Query} envelope and produces
+ * the Conway result, all byte-exact to the ouroboros-consensus encoders (researched + cross-checked
+ * against a live {@code cardano-cli}):
  *
- * <p>Staged (M4.3): the node-level queries a fresh node serves from genesis + chain tip first
- * ({@code cardano-cli query tip}), then the HardFork/Conway block queries (era, pparams, UTxO) for
- * {@code query protocol-parameters}/{@code utxo}. Until a branch is implemented it logs the query
- * bytes and throws, which the server turns into a clean per-connection error.
+ * <ul>
+ *   <li>top-level ({@code Ledger/Query.hs}): {@code [0, blockQuery]} BlockQuery, {@code [1]}
+ *       GetSystemStart, {@code [2]} GetChainBlockNo, {@code [3]} GetChainPoint;
+ *   <li>HardFork ({@code HardFork/.../SerialiseNodeToClient.hs}): {@code [2, hfq]} QueryHardFork
+ *       ({@code [1]} GetInterpreter, {@code [1]} with tag 1 GetCurrentEra), {@code [0, ns]}
+ *       QueryIfCurrent (era-specific — pparams/UTxO, added with a loaded snapshot).
+ * </ul>
+ *
+ * <p>This serves the queries {@code cardano-cli query tip} fires (system-start, era, era-history,
+ * chain block-no, chain point). With no chain loaded the tip is origin; the era is Conway. Results:
+ * GetSystemStart / GetCurrentEra / GetInterpreter are emitted bare (top-level or QueryHardFork
+ * paths); QueryIfCurrent results carry the {@code [1, …]} current-era envelope.
  */
 public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
+
+  /** Conway's index in the Cardano era telescope (Byron 0 … Conway 6). */
+  private static final int CONWAY_ERA_INDEX = 6;
 
   private final long networkMagic;
 
@@ -44,16 +58,108 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     CborReader r = new CborReader(MemorySegment.ofArray(queryCbor));
     r.readArrayHeader();
     long tag = r.readUInt();
-    String which =
-        switch ((int) tag) {
-          case 0 -> "BlockQuery";
-          case 1 -> "GetSystemStart";
-          case 2 -> "GetChainBlockNo";
-          case 3 -> "GetChainPoint";
-          default -> "tag " + tag;
+    return switch ((int) tag) {
+      case 1 -> systemStart(); // GetSystemStart
+      case 2 -> chainBlockNoOrigin(); // GetChainBlockNo
+      case 3 -> chainPointOrigin(); // GetChainPoint
+      case 0 -> blockQuery(r); // BlockQuery → HardFork dispatch
+      default -> throw new UnsupportedOperationException("unsupported top-level query tag " + tag);
+    };
+  }
+
+  /**
+   * Dispatch a HardFork block query: {@code [2, hfq]} QueryHardFork / {@code [0, ns]} IfCurrent.
+   */
+  private byte[] blockQuery(CborReader r) {
+    r.readArrayHeader();
+    long arm = r.readUInt();
+    return switch ((int) arm) {
+      case 2 -> queryHardFork(r);
+      default ->
+          throw new UnsupportedOperationException(
+              "QueryIfCurrent (era-specific) not yet served without a loaded ledger; arm " + arm);
+    };
+  }
+
+  /**
+   * {@code QueryHardFork}: {@code [1]} (tag 0) GetInterpreter, {@code [1]} (tag 1) GetCurrentEra.
+   */
+  private byte[] queryHardFork(CborReader r) {
+    r.readArrayHeader();
+    long hf = r.readUInt();
+    return switch ((int) hf) {
+      case 0 -> interpreter(); // GetInterpreter (era history)
+      case 1 -> new CborWriter().writeUInt(CONWAY_ERA_INDEX).toByteArray(); // GetCurrentEra (bare)
+      default -> throw new UnsupportedOperationException("unsupported QueryHardFork tag " + hf);
+    };
+  }
+
+  // ----- result encoders (bare; QueryHardFork / top-level results carry no [1,…] envelope) -----
+
+  /**
+   * {@code SystemStart} = {@code toCBOR UTCTime} = {@code [year, dayOfYear, picosecondsOfDay]}
+   * (cardano-binary). Network system starts are midnight UTC (picoseconds 0).
+   */
+  private byte[] systemStart() {
+    LocalDate start = systemStartDate();
+    return new CborWriter()
+        .writeArrayHeader(3)
+        .writeUInt(start.getYear())
+        .writeUInt(start.getDayOfYear())
+        .writeUInt(0)
+        .toByteArray();
+  }
+
+  private LocalDate systemStartDate() {
+    // The genesis system start per network (midnight UTC); Preview is the default.
+    ZonedDateTime z =
+        switch ((int) networkMagic) {
+          case 1 -> ZonedDateTime.of(2022, 6, 21, 0, 0, 0, 0, ZoneOffset.UTC); // Preprod
+          case 764824073 -> ZonedDateTime.of(2017, 9, 23, 0, 0, 0, 0, ZoneOffset.UTC); // Mainnet
+          default -> ZonedDateTime.of(2022, 10, 25, 0, 0, 0, 0, ZoneOffset.UTC); // Preview
         };
-    System.err.printf("  ? LSQ %s = %s%n", which, HexFormat.of().formatHex(queryCbor));
-    throw new UnsupportedOperationException(
-        "LocalStateQuery " + which + " not yet implemented (magic " + networkMagic + ")");
+    return z.toLocalDate();
+  }
+
+  /** {@code WithOrigin BlockNo} = Origin = {@code [0]} (a 1-element array, constructor index 0). */
+  private byte[] chainBlockNoOrigin() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(0).toByteArray();
+  }
+
+  /** {@code Point} = GenesisPoint = {@code []} (empty array). */
+  private byte[] chainPointOrigin() {
+    return new CborWriter().writeArrayHeader(0).toByteArray();
+  }
+
+  /**
+   * {@code Interpreter} = {@code Summary} = a list of {@code EraSummary}. With no chain loaded we
+   * report a single open-ended era anchored at genesis so {@code cardano-cli} can map the (origin)
+   * tip's slot to epoch 0:
+   *
+   * <pre>
+   *   [ [ [time=0, slot=0, epoch=0],            ; start Bound
+   *       null,                                  ; EraUnbounded
+   *       [epochSize, slotLengthMs, safeZone, genesisWindow] ] ]  ; EraParams
+   * </pre>
+   */
+  private byte[] interpreter() {
+    return new CborWriter()
+        .writeArrayHeader(1) // Summary: one EraSummary
+        .writeArrayHeader(3) // EraSummary [start, end, params]
+        .writeArrayHeader(3) // start Bound [time, slot, epoch]
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeNull() // EraEnd = EraUnbounded
+        .writeArrayHeader(4) // EraParams [epochSize, slotLength, safeZone, genesisWindow]
+        .writeUInt(86_400) // epochSize (slots)
+        .writeUInt(1_000) // slotLength (ms)
+        .writeArrayHeader(3) // SafeZone = StandardSafeZone
+        .writeUInt(0)
+        .writeUInt(25_920)
+        .writeArrayHeader(1)
+        .writeUInt(0) // encodeSafeBeforeEpoch (legacy compat)
+        .writeUInt(129_600) // genesisWindow
+        .toByteArray();
   }
 }
