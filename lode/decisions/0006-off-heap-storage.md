@@ -1,0 +1,54 @@
+# ADR-0006 — Off-heap storage: implement, or rescope the claim
+
+- **Status:** Proposed (owner decision needed)
+- **Date:** 2026-06-08 (raised by sweep #2 from the full-codebase review,
+  `lode/review/2026-06-08_1_full-codebase-review.md`, finding **C-1**)
+
+## Context
+
+CLAUDE.md states a defining goal: *"Large state lives off-heap / on-disk (mmap via
+the Foreign Function & Memory API)"* — a Cardano node with a small memory footprint,
+the differentiator versus the canonical node's ~24 GB resident UTxO.
+
+The codebase review found this is **not yet realised**: `storage/ImmutableDb` and
+`ledger-conway/LedgerDb` hold the chain and ledger state on the **Java heap**.
+`VolatileDb` is the only store that reads bytes back from disk. Consequence: memory
+grows linearly and unbounded with chain/UTxO size — an OOM on any real sync, and the
+small-footprint architecture is, today, aspirational rather than implemented.
+
+This did not block M1–M3 (devnet/short syncs fit in heap; the gates passed), but it
+blocks the stated footprint goal at Preview/mainnet scale.
+
+## The decision
+
+Two coherent directions; the owner picks one:
+
+1. **Implement off-heap storage (realise the goal).** Back the ImmutableDB chunk
+   files, indices, and the UTxO/LedgerDB store with `MemorySegment` over
+   `FileChannel.map` (FFM), keeping only recent diffs (≤ k) and in-flight data on
+   heap. Sizeable, milestone-scale work (its own design + ADRs); confines
+   `--enable-native-access` to `storage` (already the plan in ADR-0002 / the module
+   architecture). Delivers the differentiator.
+
+2. **Rescope the claim (accept on-heap for now).** Update CLAUDE.md to describe the
+   current on-heap reality and defer off-heap to a named future milestone, so the
+   docs stop overstating the architecture. Cheap; honest; abandons the footprint
+   differentiator until later.
+
+## Recommendation
+
+Pursue **(1)** as the next major milestone after the current goal — it is the
+project's defining value proposition and ADR-0002 already anticipates it — but treat
+it as owner-gated milestone work, not a tech-debt-sweep fix (too large for a
+time-boxed sweep). Until it lands, keep CLAUDE.md honest about the on-heap reality
+(a one-line caveat), so we neither silently ship the wrong thing nor quietly drop the
+goal.
+
+## Consequences
+
+- Until resolved, footprint-sensitive work (large Preview/mainnet sync, the
+  continuous-RSS harness from the plan) will surface the on-heap limit; size test
+  fixtures accordingly.
+- The other review findings (durability/fsync C-2; the HIGH correctness items —
+  unsigned-64 overflow, witness-set completeness, ChainSync tip deadlock) are tracked
+  in the review and addressed as their own focused changes, not folded into this ADR.

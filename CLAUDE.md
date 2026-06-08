@@ -2,9 +2,11 @@
 
 A high-performance **Cardano node in Java 25 LTS**, with a small memory and
 on-disk footprint. We bootstrap from a **Conway ledger snapshot** (Amaru's
-strategy) and never implement Byron or other legacy eras. Large state lives
-**off-heap / on-disk** (mmap via the Foreign Function & Memory API); the many
-concurrent network mini-protocols run on **virtual threads**.
+strategy) and never implement Byron or other legacy eras. Large state is *meant to*
+live **off-heap / on-disk** (mmap via the Foreign Function & Memory API) — but today
+the chain and ledger state are still **on-heap**; realising the off-heap store (the
+footprint differentiator) is an open milestone decision, [ADR-0006](lode/decisions/0006-off-heap-storage.md).
+The many concurrent network mini-protocols run on **virtual threads**.
 
 > **First thing, every session:** run `make` for the menu. All work goes through
 > the nix dev shell: `nix develop -c make <target>`. Never invoke `gradle`,
