@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.chainsync;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -95,6 +96,9 @@ final class BlockHeaderTest {
     assertFalse(decoded.isConway());
     assertEquals(0, decoded.eraIndex());
     assertEquals(-1, decoded.blockNo());
+    // ...but Conway-only operations on it must fail loudly, not hash the era-tagged outer bytes.
+    assertThrows(IllegalStateException.class, decoded::requireConway);
+    assertThrows(IllegalStateException.class, decoded::headerHash);
   }
 
   @Test

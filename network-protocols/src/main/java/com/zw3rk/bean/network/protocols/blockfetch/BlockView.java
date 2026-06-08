@@ -45,6 +45,18 @@ public record BlockView(
     return eraIndex == CONWAY_BLOCK;
   }
 
+  /**
+   * Fail loudly if this is not a Conway block. {@link #decode} returns a non-Conway block
+   * un-parsed (era index only, empty header/segments) so a follower can recognise and skip it; the
+   * header/body hashes below are meaningless then, so they assert Conway first (CLAUDE.md: assert
+   * Conway, fail loudly otherwise).
+   */
+  public void requireConway() {
+    if (!isConway()) {
+      throw new IllegalStateException("expected a Conway block but got era index " + eraIndex);
+    }
+  }
+
   /** Decode the era, header, and raw body segments from era-tagged block bytes. */
   public static BlockView decode(byte[] blockBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));
@@ -70,6 +82,7 @@ public record BlockView(
    * chain-sync Point hash the relay uses to name this block.
    */
   public byte[] headerHash() {
+    requireConway(); // a non-Conway view has empty headerCbor — refuse to hash nothing
     return Blake2b.hash256(headerCbor);
   }
 
@@ -80,6 +93,7 @@ public record BlockView(
    * declared body hash.
    */
   public byte[] computedBodyHash() {
+    requireConway(); // a non-Conway view has no body segments — refuse to fabricate a body hash
     byte[] concat = new byte[bodySegments.size() * 32];
     int offset = 0;
     for (byte[] segment : bodySegments) {

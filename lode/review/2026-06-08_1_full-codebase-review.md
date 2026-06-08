@@ -485,6 +485,12 @@ Fixed (code + regression tests, full suite green):
 - **M-7** reward η floors `expectedBlocks` (`floor(f·epochLength)`, was un-floored) and no longer
   forces ≥1 block; the `max(1, blocksTotal)` moved to apparent-performance's β where the ledger has
   it (fixes a zero-block divide-by-zero too).
+- **LOW** `CborWriter`: overflow-safe `ensure` growth + zero-copy `writeBytes(MemorySegment)` +
+  Javadoc corrected (canonical heads, caller orders map keys); `RelayServer` accept loop survives a
+  transient error and separates `IOException`/`InterruptedException`. `74941b5`
+- **LOW** `BlockHeader`/`BlockView` fail loudly (`requireConway()`) when a Conway-only op
+  (`headerHash`/`computedBodyHash`) is used on a non-Conway view — the deliberate decode-then-skip
+  pattern (follow only the Conway tip) is retained, but silent misuse now throws.
 
 Resolved without a code change (the concern does not materialise):
 
@@ -509,8 +515,6 @@ Remaining (this pass — fix all):
   the deferred reference-script/Plutus scope (the surcharge math + param are already in place).
 - MEDIUM **M-1** (KES zeroize), **M-4** (invalid-tx fee), **M-5** (leader `Digits34`),
   **M-6** (value-domain), **M-8** (forge loop), **M-12** (golden vectors).
-- LOW: CborWriter map-key sort, RelayServer accept-loop robustness,
-  BlockHeader/BlockView fail-loud on non-Conway.
 
 ## OPEN questions for the author
 

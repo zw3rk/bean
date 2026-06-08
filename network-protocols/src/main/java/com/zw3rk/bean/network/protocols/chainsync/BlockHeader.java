@@ -42,6 +42,18 @@ public record BlockHeader(
   }
 
   /**
+   * Fail loudly if this is not a Conway header. {@link #decode} deliberately returns a
+   * non-Conway header un-parsed (era index only) so the follower can recognise and <em>skip</em> it
+   * (we only follow the Conway tip); but the Conway-only fields/hash are meaningless then, so any
+   * code that consumes them must assert Conway first (CLAUDE.md: assert Conway, fail loudly).
+   */
+  public void requireConway() {
+    if (!isConway()) {
+      throw new IllegalStateException("expected a Conway header but got ns8 era index " + eraIndex);
+    }
+  }
+
+  /**
    * Decode from the {@code ns8} header bytes ({@code [eraIndex, #6.24(header)]}).
    * Conway headers are fully parsed; other eras yield only the era index.
    */
@@ -76,6 +88,7 @@ public record BlockHeader(
    * PreviewBlockHashIT), so it gives the Point needed to BlockFetch this block.
    */
   public byte[] headerHash() {
+    requireConway(); // a non-Conway rawHeader is the era-tagged outer bytes, not a header to hash
     return Blake2b.hash256(rawHeader);
   }
 
