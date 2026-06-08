@@ -215,12 +215,25 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
   election. **M3.5 gate passed** — a stock cardano-node adopts our forged blocks
   byte-for-byte on a private Conway devnet (see
   `lode/research/devnet/conway-devnet-and-crosscheck.md`).
-- **Now** *(current goal)*: (1) non-empty block production end-to-end — real txs
-  a stock node adopts; (2) the **TxSubmission2** mini-protocol (mux id 4) for tx
-  diffusion over the existing mempool; (3) block production on **Preview**, not
-  just a devnet.
-- **Later**: Plutus phase-2 (secp256k1 + UPLC/CEK + cost models); Preprod →
-  Mainnet.
+- **M3.x — diffuse & produce** *(done / owner-gated)*: non-empty blocks a stock
+  node adopts ✓; **TxSubmission2** (mux id 4) tx diffusion over the mempool ✓;
+  block production on **Preview** is owner-gated on stake activation (see
+  `lode/runbooks/preview-spo-production.md`).
+- **M4 — Local client interface (N2C)** *(current goal)*: be the node
+  `cardano-cli` talks to over a Unix socket, so cardano-bean can submit txs — and
+  ultimately self-register its own pool. A new protocol suite on top of the
+  existing mux + CBOR + mempool; none of it exists yet. See
+  [ADR-0007](lode/decisions/0007-node-to-client-interface.md) +
+  `lode/research/ouroboros-network/node-to-client.md`. Staged smallest-useful-first:
+  - **M4.1** N2C transport (Unix-domain socket) + N2C handshake.
+  - **M4.2** **LocalTxSubmission** (mux id 6) — `cardano-cli transaction submit` → our mempool.
+  - **M4.3** **LocalStateQuery** (mux id 7): era, system-start, protocol-params,
+    UTxO, tip → `transaction build` + `query` self-hosted (the long pole; stage by query).
+  - **M4.4** *(optional)* LocalChainSync (5) + LocalTxMonitor (9).
+  - **M4.5 gate** — register the Preview pool **through cardano-bean's socket**
+    (the inverse of M3.5: a stock `cardano-cli` drives our node).
+- **M5 — Plutus phase-2**: secp256k1 + UPLC/CEK + cost models.
+- **M6 — Preprod → Mainnet**.
 
 ## Definition of Done (per change)
 
