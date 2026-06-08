@@ -83,12 +83,16 @@ public final class CborReader {
   public long readInt() {
     int initial = readRawByte() & 0xFF;
     int major = initial >>> 5;
+    if (major != 0 && major != 1) {
+      throw new CborException("expected integer (major 0/1) but found major type " + major);
+    }
     long arg = readArgument(initial & 0x1F);
-    return switch (major) {
-      case 0 -> arg;
-      case 1 -> -1L - arg;
-      default -> throw new CborException("expected integer (major 0/1) but found major type " + major);
-    };
+    // An argument with the high bit set is ≥ 2^63: too large for major 0 to represent as a signed
+    // long, and it would overflow major 1's -1 - arg. (Bignums — tags 2/3 — are out of scope.)
+    if (arg < 0) {
+      throw new CborException("integer out of signed 64-bit range");
+    }
+    return major == 0 ? arg : -1L - arg;
   }
 
   /** Read a definite-length byte string as a zero-copy slice of the source. */
@@ -229,8 +233,12 @@ public final class CborReader {
           case 25 -> advance(2);
           case 26 -> advance(4);
           case 27 -> advance(8);
+          case 28, 29, 30 ->
+              throw new CborException("reserved additional information " + ai + " in major type 7");
+          case 31 ->
+              throw new CborException("unexpected break (0xFF) outside an indefinite-length item");
           default -> {
-            /* ai < 24: false/true/null/undefined — no further bytes */
+            /* ai < 24: false/true/null/undefined/simple value — no further bytes */
           }
         }
       }
@@ -339,7 +347,9 @@ public final class CborReader {
   }
 
   private void advance(long n) {
-    if (n < 0 || pos + n > limit) {
+    // `limit - pos` is non-negative (invariant), so this cannot overflow — unlike `pos + n` for a
+    // hostile near-Long.MAX_VALUE declared length.
+    if (n < 0 || n > limit - pos) {
       throw new CborUnderflowException("unexpected end of CBOR input: declared length exceeds remaining bytes");
     }
     pos += n;
