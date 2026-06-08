@@ -93,6 +93,10 @@ forge-serve: ## ⛏  Forge as a pool over wall-clock slots + serve N2N (POOL_DIR
 n2c-serve: ## 🔌 Serve the Node-to-Client socket so cardano-cli can submit (N2C_SOCKET=, N2C_MAGIC=)
 	$(GRADLE) :node-app:localNode -PlocalNodeArgs="--socket $(strip $(N2C_SOCKET)) --magic $(strip $(N2C_MAGIC))"
 
+node: ## 🌐 Run as a full node: follow $(NETWORK), diffuse the mempool over N2N, serve N2C
+	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
+	$(GRADLE) :node-app:fullNode -PnodeArgs="--network $(NETWORK)"
+
 verify-n2c-cli: ## 🤝 M4.5: a stock cardano-cli submits a tx through cardano-bean (pulls cardano-cli)
 	$(NIX) ./scripts/n2c-cli-crosscheck.sh
 

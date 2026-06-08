@@ -1,0 +1,109 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
+import com.zw3rk.bean.node.localclient.NodeToClientServer;
+import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * cardano-bean as a <b>full node</b>: connect to the network, follow the chain into the ChainDb,
+ * <b>diffuse our mempool</b> to peers (N2N TxSubmission2 provider), and serve the Node-to-Client
+ * socket — so a local {@code cardano-cli} can submit a transaction through us and it reaches the
+ * network, and follow our chain (LocalChainSync). The single composition root that turns the
+ * separate pieces (follow loop, mempool, N2N tx-diffusion, N2C server) into one node.
+ *
+ * <p>Usage: {@code FullNodeMain [--network preview|preprod|mainnet] [--socket <path>]} (defaults
+ * Preview, {@code db/<network>/node.socket}). The mempool is relaxed (witness-only) until a ledger
+ * snapshot is loaded; LocalChainSync serves the real followed chain. The shared {@link Mempool} is
+ * the hub: N2C {@code transaction submit} → admit → N2N TxSubmission2 → the network.
+ */
+public final class FullNodeMain {
+
+  private record NetworkTarget(String host, int port, long magic) {}
+
+  private FullNodeMain() {}
+
+  private static NetworkTarget resolve(String network) {
+    return switch (network) {
+      case "preview" -> new NetworkTarget("preview-node.play.dev.cardano.org", 3001, 2L);
+      case "preprod" -> new NetworkTarget("preprod-node.play.dev.cardano.org", 3001, 1L);
+      case "mainnet" -> new NetworkTarget("backbone.cardano.iog.io", 3001, 764824073L);
+      default -> throw new IllegalArgumentException("unknown network: " + network);
+    };
+  }
+
+  public static void main(String[] args) throws Exception {
+    String network = "preview";
+    Path socket = null;
+    for (int i = 0; i < args.length; i++) {
+      switch (args[i]) {
+        case "--network" -> network = args[++i];
+        case "--socket" -> socket = Path.of(args[++i]);
+        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+      }
+    }
+
+    NetworkTarget target = resolve(network);
+    Path dbDir = Path.of("db", network);
+    Files.createDirectories(dbDir);
+    if (socket == null) {
+      socket = dbDir.resolve("node.socket");
+    }
+    if (socket.getParent() != null) {
+      Files.createDirectories(socket.getParent());
+    }
+
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), 2160);
+    // Relaxed mempool (witness-only) — admits a self-contained signed tx with no ledger loaded, so
+    // a
+    // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
+    Mempool mempool = Mempool.witnessesValid(4L << 20);
+    ChainDbChainReader reader = new ChainDbChainReader(chainDb);
+    LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(target.magic());
+
+    AtomicBoolean running = new AtomicBoolean(true);
+    try (NodeToClientServer localClient =
+        new NodeToClientServer(socket, target.magic(), mempool, queries, reader)) {
+      localClient.start();
+      Path servedSocket = socket;
+      Runtime.getRuntime()
+          .addShutdownHook(
+              new Thread(
+                  () -> {
+                    running.set(false);
+                    chainDb.close();
+                  },
+                  "node-shutdown"));
+      System.out.printf(
+          "🫘 cardano-bean full node: following %s (%s:%d), diffusing the mempool over N2N, "
+              + "serving N2C on %s — point `cardano-cli ... --socket-path %s` here%n",
+          network, target.host(), target.port(), servedSocket.toAbsolutePath(), servedSocket);
+
+      // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
+      // virtual threads. The shared mempool links a client submit to N2N diffusion.
+      NodeFollower.follow(
+          target.host(), target.port(), target.magic(), chainDb, running::get, 5_000, mempool);
+    }
+  }
+}

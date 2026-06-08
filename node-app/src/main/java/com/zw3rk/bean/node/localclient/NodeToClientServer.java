@@ -20,7 +20,9 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
+import com.zw3rk.bean.network.protocols.localchainsync.LocalChainSyncServer;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryServer;
 import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorServer;
@@ -38,11 +40,13 @@ import java.nio.file.Path;
 /**
  * The Node-to-Client server: a local node socket (a Unix domain socket) that a local client such as
  * {@code cardano-cli} connects to. Per accepted connection it muxes the socket, runs the N2C
- * handshake responder, and — once a version is agreed — serves LocalTxSubmission, unwrapping each
- * submitted GenTx and admitting it to the shared {@link Mempool} (so it can then be forged and
- * diffused over N2N). Each connection and each mini-protocol runs on its own virtual thread.
+ * handshake responder, and — once a version is agreed — serves the N2C mini-protocols concurrently
+ * (each on its own virtual thread): LocalTxSubmission (admit a submitted GenTx to the shared {@link
+ * Mempool}), LocalStateQuery (era/tip/UTxO/pparams), LocalTxMonitor (inspect the mempool), and —
+ * when a {@link ChainReader} is supplied (a chain-following node) — LocalChainSync (stream blocks).
  *
- * <p>N2C numbers its mini-protocols independently of N2N: Handshake = 0, LocalTxSubmission = 6.
+ * <p>N2C numbers its mini-protocols independently of N2N: Handshake = 0, LocalChainSync = 5,
+ * LocalTxSubmission = 6, LocalStateQuery = 7, LocalTxMonitor = 9.
  */
 public final class NodeToClientServer implements AutoCloseable {
 
@@ -55,11 +59,14 @@ public final class NodeToClientServer implements AutoCloseable {
 
   private static final int LOCAL_TX_MONITOR = 9;
 
+  private static final int LOCAL_CHAIN_SYNC = 5;
+
   private final ServerSocketChannel serverChannel;
   private final Path socketPath;
   private final long networkMagic;
   private final Mempool mempool;
   private final LocalStateQueryHandler queryHandler;
+  private final ChainReader chainReader; // null => LocalChainSync (id 5) is not offered
   private volatile boolean running = true;
 
   /** Serve submission only; LocalStateQuery rejects every query (for a submit-only node). */
@@ -77,10 +84,22 @@ public final class NodeToClientServer implements AutoCloseable {
   public NodeToClientServer(
       Path socketPath, long networkMagic, Mempool mempool, LocalStateQueryHandler queryHandler)
       throws IOException {
+    this(socketPath, networkMagic, mempool, queryHandler, null);
+  }
+
+  /** With a {@code chainReader}, also serves LocalChainSync (id 5) — for a chain-following node. */
+  public NodeToClientServer(
+      Path socketPath,
+      long networkMagic,
+      Mempool mempool,
+      LocalStateQueryHandler queryHandler,
+      ChainReader chainReader)
+      throws IOException {
     this.socketPath = socketPath;
     this.networkMagic = networkMagic;
     this.mempool = mempool;
     this.queryHandler = queryHandler;
+    this.chainReader = chainReader;
     Files.deleteIfExists(socketPath); // a stale socket from a previous run would block the bind
     this.serverChannel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
     serverChannel.bind(UnixDomainSocketAddress.of(socketPath));
@@ -145,9 +164,21 @@ public final class NodeToClientServer implements AutoCloseable {
                     new LocalTxMonitorServer(
                             ready.responderChannel(LOCAL_TX_MONITOR), new MempoolTxMonitor(mempool))
                         ::run);
+        // LocalChainSync (id 5) only when this node follows a chain (a ChainReader is available).
+        Thread chainSync =
+            chainReader == null
+                ? null
+                : Thread.ofVirtual()
+                    .start(
+                        new LocalChainSyncServer(
+                                ready.responderChannel(LOCAL_CHAIN_SYNC), chainReader)
+                            ::run);
         submission.join();
         stateQuery.join();
         txMonitor.join();
+        if (chainSync != null) {
+          chainSync.join();
+        }
       }
     } catch (RuntimeException dropped) {
       // a client error / disconnect: drop just this connection (the finally cleans up)

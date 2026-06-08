@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
@@ -28,17 +29,18 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
+import com.zw3rk.bean.node.relay.MempoolTxProvider;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.VolatileDb;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
 /**
- * The M1 "talk &amp; follow" composition: over one connection, negotiate the
- * handshake, round-trip a keep-alive, learn the tip and fetch that block (storing
- * it), then follow the chain forward for a few headers. This is the integration
- * point for all four M1 mini-protocols (handshake, keep-alive, chain-sync,
- * block-fetch) plus storage — no ledger validation yet.
+ * The M1 "talk &amp; follow" composition: over one connection, negotiate the handshake, round-trip
+ * a keep-alive, learn the tip and fetch that block (storing it), then follow the chain forward for
+ * a few headers. This is the integration point for all four M1 mini-protocols (handshake,
+ * keep-alive, chain-sync, block-fetch) plus storage — no ledger validation yet.
  */
 public final class NodeFollower {
 
@@ -56,8 +58,8 @@ public final class NodeFollower {
   private NodeFollower() {}
 
   /**
-   * Connect to {@code host:port} on the given network magic and run one follow
-   * pass, persisting the tip block and following {@code headersToFollow} headers.
+   * Connect to {@code host:port} on the given network magic and run one follow pass, persisting the
+   * tip block and following {@code headersToFollow} headers.
    */
   public static Summary followOnce(
       String host, int port, long networkMagic, VolatileDb db, int headersToFollow) {
@@ -68,7 +70,8 @@ public final class NodeFollower {
         throw new ProtocolException("handshake refused: " + handshake);
       }
 
-      int cookie = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(KEEP_ALIVE_COOKIE);
+      int cookie =
+          new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(KEEP_ALIVE_COOKIE);
 
       ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       ChainSyncMessage atOrigin = chainSync.findIntersect(List.of(Point.ORIGIN));
@@ -111,10 +114,10 @@ public final class NodeFollower {
   /**
    * Follow the chain forward indefinitely into {@code chainDb}: resume from our stored tip, persist
    * every block the peer rolls forward (fetched by its point), and roll the store back on a real
-   * RollBackward. On a disconnect or protocol error it reconnects after {@code reconnectBackoffMillis}
-   * — unless {@code running} has gone false, in which case it returns. The caller flips {@code
-   * running} from a shutdown hook for a graceful stop (H-6 — the durable replacement for the
-   * one-shot {@link #followOnce}).
+   * RollBackward. On a disconnect or protocol error it reconnects after {@code
+   * reconnectBackoffMillis} — unless {@code running} has gone false, in which case it returns. The
+   * caller flips {@code running} from a shutdown hook for a graceful stop (H-6 — the durable
+   * replacement for the one-shot {@link #followOnce}).
    */
   public static void follow(
       String host,
@@ -122,7 +125,8 @@ public final class NodeFollower {
       long networkMagic,
       ChainDb chainDb,
       BooleanSupplier running,
-      long reconnectBackoffMillis) {
+      long reconnectBackoffMillis,
+      Mempool mempool) {
     while (running.getAsBoolean()) {
       try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
         HandshakeResult handshake =
@@ -131,13 +135,25 @@ public final class NodeFollower {
           throw new ProtocolException("handshake refused: " + handshake);
         }
         new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(KEEP_ALIVE_COOKIE);
+        // Diffuse our mempool to this peer: run TxSubmission2 as the provider (initiator) on its
+        // own
+        // virtual thread. The peer (consumer) pulls our submitted transactions and propagates them,
+        // so a tx submitted over N2C reaches the network. It ends when this connection drops.
+        if (mempool != null) {
+          Thread.ofVirtual()
+              .name("tx-diffuse")
+              .start(
+                  new TxSubmission2Client(
+                          mux.channel(MiniProtocolId.TX_SUBMISSION2),
+                          new MempoolTxProvider(mempool))
+                      ::run);
+        }
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
         BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
 
         // Resume from our stored tip (origin when empty). If the peer's chain no longer contains it
         // (a deep reorg below our settled blocks), resync from origin.
-        Point start =
-            chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(Point.ORIGIN);
+        Point start = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(Point.ORIGIN);
         if (!(chainSync.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)
             && !start.isOrigin()) {
           chainSync.findIntersect(List.of(Point.ORIGIN));
@@ -165,7 +181,9 @@ public final class NodeFollower {
     }
   }
 
-  /** Fetch the rolled-forward block by its point and append it to the chain DB (skips non-Conway). */
+  /**
+   * Fetch the rolled-forward block by its point and append it to the chain DB (skips non-Conway).
+   */
   private static void persistRolledForwardBlock(
       ChainDb chainDb, BlockFetchClient blockFetch, ChainSyncMessage.RollForward rollForward) {
     BlockHeader header = BlockHeader.decode(rollForward.header());

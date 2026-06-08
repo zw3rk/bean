@@ -90,6 +90,7 @@ public final class Main {
                 },
                 "follow-shutdown"));
     System.out.println("  following the tip continuously (Ctrl-C to stop)…");
-    NodeFollower.follow(target.host(), target.port(), target.magic(), chainDb, running::get, 5_000);
+    NodeFollower.follow(
+        target.host(), target.port(), target.magic(), chainDb, running::get, 5_000, null);
   }
 }

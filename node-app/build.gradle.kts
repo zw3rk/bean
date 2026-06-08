@@ -41,3 +41,17 @@ tasks.register<JavaExec>("localNode") {
         args((project.property("localNodeArgs") as String).split(" "))
     }
 }
+
+// Full node: follow the network, diffuse the mempool over N2N, and serve N2C — so cardano-cli can
+// submit through us and the tx reaches the network.
+//   nix develop -c gradle :node-app:fullNode -PnodeArgs="--network preview --socket <path>"
+tasks.register<JavaExec>("fullNode") {
+    group = "application"
+    description = "Run as a full node: follow + diffuse the mempool over N2N + serve N2C."
+    mainClass.set("com.zw3rk.bean.node.FullNodeMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("nodeArgs")) {
+        args((project.property("nodeArgs") as String).split(" "))
+    }
+}
