@@ -15,58 +15,89 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Produce a bean-loadable Conway ledger snapshot for `make node --snapshot`. Mithril provides the
-# certified *chain* DB (immutable blocks) to near-tip in minutes; cardano-node then replays it and
-# writes the *ledger* snapshot (db/<net>/ledger/<slot>_<hash>) that cardano-bean's SnapshotLoader
-# reads. This is OPERATIONAL — a multi-GB download + a replay — so it is a recipe you run, not part
-# of the test suite. cardano-node here is the cardano-tools bundle (same one `verify-n2c-cli` pulls).
+# Produce a bean-loadable Conway ledger snapshot for `make node SNAPSHOT=…`. Mithril's V2 backend
+# downloads BOTH the certified immutable chain AND — with --include-ancillary — the last *ledger
+# state snapshot* directly, so NO cardano-node replay is needed. cardano-node 11.x writes the
+# UTxO-HD `utxohd-mem` flavor as `db/ledger/<slot>/{meta, state, tables}` (a single `tables` file,
+# not `tables/tvar`); bean's SnapshotLoader reads `state` (pparams/nonces/stake) and `tables` (the
+# UTxO: array(1) + a MemPack TxIn→TxOut map) verbatim — verified by MithrilSnapshotLoadTest against
+# a real 3M-entry Preview snapshot. See lode/research/ledger/snapshot-format.md.
 #
-# Env (Preview defaults; override for preprod/mainnet — see https://mithril.network/doc):
-#   NET                          preview
-#   MITHRIL_AGGREGATOR_ENDPOINT  https://aggregator.pre-release-preview.api.mithril.network/aggregator
-#   MITHRIL_GENESIS_VKEY         (the Preview genesis verification key, hex; from the Mithril docs)
-#   DB                           db/<NET>
+# Env (Preview defaults; override for preprod/mainnet):
+#   NET                 preview
+#   MITHRIL_VERSION     2617.0   (the mithril-client release to use)
+#   START               <empty>  set to the latest immutable number (see `… snapshot list`) to fetch
+#                                 only the tail immutable + the ledger snapshot (≈1 GB vs the full DB)
+#   DB                  db/<NET>
 set -euo pipefail
 
 NET="${NET:-preview}"
 DB="${DB:-db/$NET}"
-AGG="${MITHRIL_AGGREGATOR_ENDPOINT:-https://aggregator.pre-release-preview.api.mithril.network/aggregator}"
-CARDANO_TOOLS_REF="github:input-output-hk/haskell-nix-example/7a5a76bc28bfa43c402e82e0c18f6089a3f13324#cardano-tools"
-MITHRIL_REF="github:input-output-hk/mithril#mithril-client-cli"
+MITHRIL_VERSION="${MITHRIL_VERSION:-2617.0}"
+# Mithril network keyed by Cardano network (pre-release-preview tracks Preview).
+case "$NET" in
+  preview)  MNET="pre-release-preview"; AGG="https://aggregator.pre-release-preview.api.mithril.network/aggregator" ;;
+  preprod)  MNET="release-preprod";     AGG="https://aggregator.release-preprod.api.mithril.network/aggregator" ;;
+  mainnet)  MNET="release-mainnet";     AGG="https://aggregator.release-mainnet.api.mithril.network/aggregator" ;;
+  *) echo "unknown NET=$NET" >&2; exit 2 ;;
+esac
+VKEY_BASE="https://raw.githubusercontent.com/input-output-hk/mithril/main/mithril-infra/configuration/$MNET"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 
-say "① fetch the $NET network config"
-nix develop --accept-flake-config -c ./scripts/fetch-network-config.sh "$NET"
-
-say "② mithril-client: download the certified $NET chain DB into $DB (multi-GB)"
-if [ -z "${MITHRIL_GENESIS_VKEY:-}" ]; then
-  cat >&2 <<'EOF'
-  Set MITHRIL_GENESIS_VKEY to the network's Mithril genesis verification key first
-  (see https://mithril.network/doc/manual/getting-started/bootstrap-cardano-node).
-  Then re-run. Skipping the Mithril step; you can instead let cardano-node sync from
-  genesis (slow) in step ③.
-EOF
-else
-  mkdir -p "$DB"
-  AGGREGATOR_ENDPOINT="$AGG" GENESIS_VERIFICATION_KEY="$MITHRIL_GENESIS_VKEY" \
-    nix run "$MITHRIL_REF" -- cardano-database download latest --download-dir "$DB"
+# --- locate (or fetch) a mithril-client binary for this platform --------------------------------
+# The flake's mithril-client-cli is a musl (Linux) static build; on macOS we use the signed release
+# binary. Cache it under .cache/ so repeat runs are instant.
+say "① obtain mithril-client $MITHRIL_VERSION"
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64)  ASSET="macos-arm64" ;;
+  Linux-x86_64)  ASSET="linux-x64" ;;
+  Linux-aarch64) ASSET="linux-arm64" ;;
+  *) echo "unsupported platform $(uname -s)-$(uname -m)" >&2; exit 2 ;;
+esac
+CACHE=".cache/mithril-$MITHRIL_VERSION-$ASSET"
+MC="$CACHE/mithril-client"
+if [ ! -x "$MC" ]; then
+  mkdir -p "$CACHE"
+  URL="https://github.com/input-output-hk/mithril/releases/download/$MITHRIL_VERSION/mithril-$MITHRIL_VERSION-$ASSET.tar.gz"
+  say "  downloading $URL"
+  curl -sSL "$URL" | tar xz -C "$CACHE"
 fi
+"$MC" --version
 
-say "③ replay into a ledger snapshot — run cardano-node until it writes db .../ledger/<slot>_<hash>:"
+# --- the verification keys (published in the Mithril repo) --------------------------------------
+GENESIS="$(curl -sSL "$VKEY_BASE/genesis.vkey")"
+ANCILLARY="$(curl -sSL "$VKEY_BASE/ancillary.vkey")"
+[ -n "$GENESIS" ] && [ -n "$ANCILLARY" ] || { echo "could not fetch Mithril vkeys" >&2; exit 1; }
+
+# --- download the chain + ledger-state snapshot -------------------------------------------------
+say "② mithril-client: download the certified $NET ledger snapshot into $DB"
+mkdir -p "$DB"
+AGGREGATOR_ENDPOINT="$AGG" \
+  "$MC" cardano-db download latest \
+    --backend v2 \
+    ${START:+--start "$START"} \
+    --include-ancillary \
+    --genesis-verification-key "$GENESIS" \
+    --ancillary-verification-key "$ANCILLARY" \
+    --download-dir "$DB" \
+    --allow-override
+
+# --- report the snapshot bean should load -------------------------------------------------------
+# Snapshot dirs are named by slot number; pick the highest (newest) — numeric, not `ls`-by-mtime.
+SNAP_DIR=""; best=-1
+for d in "$DB"/db/ledger/*/; do
+  [ -d "$d" ] || continue
+  s="$(basename "$d")"
+  if [ "$s" -gt "$best" ] 2>/dev/null; then best="$s"; SNAP_DIR="${d%/}"; fi
+done
+if [ -z "$SNAP_DIR" ]; then
+  echo "no ledger snapshot found under $DB/db/ledger — did --include-ancillary run?" >&2
+  exit 1
+fi
+say "✓ ledger snapshot ready: $SNAP_DIR  (state + tables; backend $(grep -o 'utxohd-[a-z]*' "$SNAP_DIR/meta" 2>/dev/null || echo '?'))"
 cat <<EOF
 
-  TOOLS=\$(nix build "$CARDANO_TOOLS_REF" --no-link --print-out-paths)
-  unzip -o -q "\$TOOLS"/*.zip -d /tmp/cardano-tools && chmod +x /tmp/cardano-tools/cardano-node
-  /tmp/cardano-tools/cardano-node run \\
-    --config config/$NET/config.json --topology config/$NET/topology.json \\
-    --database-path "$DB" --socket-path "$DB/node.socket" --port 3002
-
-  # Once it has written a ledger snapshot (a few minutes after a Mithril bootstrap):
-  SNAP=\$(ls -t "$DB"/ledger/* 2>/dev/null | head -1)
-  make node NETWORK=$NET            # bean follows + diffuses + serves N2C
-  #   …or load the snapshot's real pparams over N2C:
-  nix develop -c gradle :node-app:fullNode -PnodeArgs="--network $NET --snapshot \$SNAP"
-
+  Load it as a full node (bean follows from the snapshot point, diffuses, serves N2C):
+      make node NETWORK=$NET SNAPSHOT=$SNAP_DIR
 EOF
-say "✓ config ready; follow ③ to produce + load the ledger snapshot"

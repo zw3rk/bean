@@ -26,6 +26,7 @@ result-*
 /config/mainnet/
 /db/
 /snapshots/
+/.cache/
 *.socket
 
 # Claude Code runtime
