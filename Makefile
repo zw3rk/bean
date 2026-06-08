@@ -95,7 +95,10 @@ n2c-serve: ## 🔌 Serve the Node-to-Client socket so cardano-cli can submit (N2
 
 node: ## 🌐 Run as a full node: follow $(NETWORK), diffuse the mempool over N2N, serve N2C
 	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
-	$(GRADLE) :node-app:fullNode -PnodeArgs="--network $(NETWORK)"
+	$(GRADLE) :node-app:fullNode -PnodeArgs="--network $(NETWORK) $(if $(strip $(SNAPSHOT)),--snapshot $(strip $(SNAPSHOT)),)"
+
+snapshot: ## 📦 Produce a bean-loadable ledger snapshot (Mithril chain DB + node replay; operational)
+	NET=$(NETWORK) $(NIX) ./scripts/fetch-snapshot.sh
 
 verify-n2c-cli: ## 🤝 M4.5: a stock cardano-cli submits a tx through cardano-bean (pulls cardano-cli)
 	$(NIX) ./scripts/n2c-cli-crosscheck.sh
