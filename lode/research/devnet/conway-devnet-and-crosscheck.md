@@ -100,3 +100,20 @@ A clean methodology note: when interop fails, capture the *exact* bytes off the
 wire (a temporary mux SDU/payload hex dump) and decode them by hand — all three
 bugs were invisible in loopback (encode and decode shared the same wrong
 assumption) and obvious from six bytes on the wire (`82049f8080ff`).
+
+## Non-empty blocks adopted (2026-06-08)
+
+The gate above used empty blocks; the produce side then proved *real
+transactions*. `ForgeServeMain` takes an optional `[tx-file]` (one standalone tx
+CBOR, hex, per line); `ForgeService` consults a tx supplier each tick and the
+runner drains it once forged, so only the first led block carries the txs.
+
+Built a signed Conway tx with cardano-cli spending utxo1's genesis UTxO
+(self-send minus a 200000-lovelace fee, far-future TTL), fed its CBOR to
+forge-serve, and a stock relay node **adopted the non-empty block byte-for-byte**:
+`forged block 0 … (1 tx) … 370d7e79…` equals its `AddedToCurrentChain` tip. The
+node also **applied** the tx — querying its UTxO shows utxo1's genesis input
+`463738d7…#0` spent and replaced by `3831dfbd…#0` = 4499999999800000 (the 200000
+fee consumed). So the body / witness / auxiliary segments are byte-exact under a
+real transaction, not only empty blocks. Reproduce via `make forge-serve
+TX_FILE=…` (recipe in USAGE.md).

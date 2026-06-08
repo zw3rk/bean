@@ -16,6 +16,8 @@ POOL_DIR      ?= devnet/data/pools-keys/pool1  # pool keys for `forge-serve`
 EPOCH_NONCE   ?=                     # genesis epoch nonce (hex) — required by `forge-serve`
 FORGE_PORT    ?= 4001                # N2N listen port for `forge-serve`
 FORGE_MAGIC   ?= 42                  # testnet magic for `forge-serve`
+FORGE_FDEN    ?= 10                  # activeSlotsCoeff denominator (f = 1/FORGE_FDEN)
+TX_FILE       ?=                     # optional: tx CBOR hex (one/line) to forge into the first block
 
 NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
@@ -84,7 +86,7 @@ run: ## 🚀 Run the node against $(NETWORK) (fetches genesis/topology if absent
 
 forge-serve: ## ⛏  Forge as a pool over wall-clock slots + serve N2N (POOL_DIR, EPOCH_NONCE=<hex>)
 	@test -n "$(strip $(EPOCH_NONCE))" || { printf "$(C_B)forge-serve needs EPOCH_NONCE$(C_RST) — the genesis epoch nonce (hex), e.g.\n  cardano-cli query protocol-state --testnet-magic $(strip $(FORGE_MAGIC)) | jq -r .csNonce\n"; exit 2; }
-	$(GRADLE) :node-app:forgeServe -PforgeArgs="$(strip $(POOL_DIR) $(EPOCH_NONCE) $(FORGE_PORT) $(FORGE_MAGIC))"
+	$(GRADLE) :node-app:forgeServe -PforgeArgs="$(strip $(POOL_DIR) $(EPOCH_NONCE) $(FORGE_PORT) $(FORGE_MAGIC) $(FORGE_FDEN) $(TX_FILE))"
 
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices

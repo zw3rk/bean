@@ -47,3 +47,31 @@ nix develop -c ./scripts/fetch-network-config.sh preview
 `make tech-debt-check` warns at ≥50 commits since the last sweep. After a sweep,
 `git rev-list --count HEAD > .tech-debt-baseline` and commit it.
 See `lode/runbooks/tech-debt-ritual.md`.
+
+## Forge a block a stock node adopts (M3.5 cross-check)
+
+`make forge-serve` forges as the devnet pool over wall-clock slots and serves
+N2N on `:FORGE_PORT`; a stock cardano-node run as a relay peering with it logs
+`ChainDB.AddBlockEvent.AddedToCurrentChain` with our forged hash.
+
+```sh
+# Empty blocks:
+make forge-serve EPOCH_NONCE=<genesis epoch nonce hex>   # POOL_DIR/FORGE_PORT/FORGE_MAGIC overridable
+
+# Non-empty (real tx). Build a signed tx spending utxo1's genesis UTxO:
+DEV=devnet; CLI="$DEV/bin/cardano-cli"; M=42
+ADDR=$(nix develop -c $CLI address build \
+        --payment-verification-key-file $DEV/data/utxo-keys/utxo1/utxo.vkey --testnet-magic $M)
+# genesis TxIn: query a running node once (scripts/devnet/run.sh in another shell):
+nix develop -c $CLI query utxo --address $ADDR --testnet-magic $M --socket-path $DEV/node.sock
+nix develop -c $CLI conway transaction build-raw --tx-in <TxIn>#0 \
+        --tx-out "$ADDR+<amount-200000>" --fee 200000 --invalid-hereafter 99999999 --out-file $DEV/tx.raw
+nix develop -c $CLI conway transaction sign --tx-body-file $DEV/tx.raw \
+        --signing-key-file $DEV/data/utxo-keys/utxo1/utxo.skey --testnet-magic $M --out-file $DEV/tx.signed
+grep -oE '[0-9a-f]{64,}' $DEV/tx.signed | head -1 > $DEV/tx1.hex      # the cborHex (avoids the nix banner)
+make forge-serve EPOCH_NONCE=<nonce> TX_FILE=$DEV/tx1.hex
+# the relay node adopts the non-empty block; `query utxo` on it shows the input spent.
+```
+
+Devnet integration tests (nonce known): `gradle :node-app:integrationTest
+-Ddevnet.epoch.nonce=<hex>` (the offline forge/key ITs run without a live node).
