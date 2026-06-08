@@ -157,14 +157,24 @@ public final class ForgeLoop {
     byte[] header = BlockForge.forgeHeader(headerBody, kesKey, kesKeyPeriod);
     byte[] block = BlockForge.assembleBlock(header, body);
 
-    // 6. Hash the header_body, wrap the header for ChainSync (era arm 6, ns8), and append.
-    byte[] hash = Blake2b.hash256(headerBody);
+    // 6. The block's identity hash is Blake2b-256 over the *full* header CBOR ([header_body,
+    // kes_signature]) — the same thing BlockHeader.headerHash computes and a peer's prev-hash
+    // linkage expects (Praos Header.hs hashes the annotated header). Hashing only header_body here
+    // would keep our own chain self-consistent but trip a real node's UnexpectedPrevHash check.
+    // Then wrap the header for ChainSync (era arm 6, ns8) and append.
+    byte[] hash = Blake2b.hash256(header);
     byte[] ns8Header =
         new CborWriter().writeArrayHeader(2).writeUInt(6).writeCborInCbor(header).toByteArray();
+    // On the wire the block is the cardanoBlock union arm [7, conway_block] (BlockView.CONWAY_BLOCK)
+    // — the HardFork era envelope a peer's decoder expects around the era block; BlockFetch then
+    // wraps this in tag-24. (forged.block() keeps the bare conway_block for callers that splice it.)
+    byte[] cardanoBlock =
+        new CborWriter().writeArrayHeader(2).writeUInt(7).writeEncoded(block).toByteArray();
     // ChainDB links on prevHash == tip.hash(); at genesis (no tip) any value is accepted, so a
     // zero hash stands in for the absent predecessor.
     byte[] chainDbPrev = parentHash != null ? parentHash : new byte[32];
-    if (!chainDb.addBlock(new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, block))) {
+    if (!chainDb.addBlock(
+        new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock))) {
       return Optional.empty(); // the tip moved under us
     }
     return Optional.of(new Forged(blockNo, slot, hash, header, block));
