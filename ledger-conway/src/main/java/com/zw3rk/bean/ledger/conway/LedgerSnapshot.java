@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -74,14 +75,15 @@ public final class LedgerSnapshot {
       } else {
         w.writeUInt(cred.isScript() ? 2 : 1).writeBytes(cred.hash());
       }
-      List<Map.Entry<AssetId, Long>> assets = new ArrayList<>(entry.assets().quantities().entrySet());
+      List<Map.Entry<AssetId, BigInteger>> assets =
+          new ArrayList<>(entry.assets().quantities().entrySet());
       assets.sort(LedgerSnapshot::compareAssets);
       w.writeArrayHeader(assets.size());
-      for (Map.Entry<AssetId, Long> a : assets) {
+      for (Map.Entry<AssetId, BigInteger> a : assets) {
         w.writeArrayHeader(3);
         w.writeBytes(a.getKey().policyId());
         w.writeBytes(a.getKey().assetName());
-        w.writeUInt(a.getValue());
+        w.writeUInt(a.getValue().longValue()); // unsigned bits; UTxO asset quantities are uint64
       }
     }
     return w.toByteArray();
@@ -113,11 +115,11 @@ public final class LedgerSnapshot {
             default -> throw new IllegalStateException("unknown credential tag " + credTag);
           };
       long assetCount = r.readArrayHeader();
-      Map<AssetId, Long> assets = new HashMap<>();
+      Map<AssetId, BigInteger> assets = new HashMap<>();
       for (long j = 0; j < assetCount; j++) {
         r.readArrayHeader(); // [policy, name, quantity]
         AssetId asset = new AssetId(bytes(r.readByteString()), bytes(r.readByteString()));
-        assets.put(asset, r.readUInt());
+        assets.put(asset, r.readBigInteger()); // unsigned: snapshot quantities span the uint64 range
       }
       MultiAsset ma = assets.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(assets);
       utxo.put(new Transaction.Input(txId, index), new UtxoEntry(coin, cred, ma));
@@ -131,7 +133,8 @@ public final class LedgerSnapshot {
     return c != 0 ? c : Long.compareUnsigned(a.getKey().index(), b.getKey().index());
   }
 
-  private static int compareAssets(Map.Entry<AssetId, Long> a, Map.Entry<AssetId, Long> b) {
+  private static int compareAssets(
+      Map.Entry<AssetId, BigInteger> a, Map.Entry<AssetId, BigInteger> b) {
     int c = Arrays.compareUnsigned(a.getKey().policyId(), b.getKey().policyId());
     return c != 0 ? c : Arrays.compareUnsigned(a.getKey().assetName(), b.getKey().assetName());
   }

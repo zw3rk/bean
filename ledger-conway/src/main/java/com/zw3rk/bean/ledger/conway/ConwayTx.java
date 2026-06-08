@@ -21,6 +21,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -127,7 +128,7 @@ public final class ConwayTx {
             case 5 -> withdrawals[0] = sumWithdrawals(r); // { reward_account => coin }
             case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
             case 8 -> validityStart[0] = r.readUInt(); // invalid_before
-            case 9 -> mint[0] = decodeMultiAsset(r); // mint/burn (signed quantities)
+            case 9 -> mint[0] = decodeMultiAsset(r, true); // mint/burn (signed, non-zero)
             case 11 -> r.skipValue(); // script_data_hash (phase-2 / deferred)
             case 13 -> collateralInputs.addAll(decodeInputs(r)); // collateral inputs
             case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
@@ -373,20 +374,52 @@ public final class ConwayTx {
     }
     r.readArrayHeader(); // [coin, multiasset]
     long coin = r.readUInt();
-    return new Transaction.Value(coin, decodeMultiAsset(r));
+    MultiAsset multiAsset = decodeMultiAsset(r, false);
+    if (multiAsset.isEmpty()) {
+      // A [coin, multiasset] value with no assets is malformed — it must be the bare-coin form.
+      throw new IllegalStateException("output value with an empty multiasset is malformed");
+    }
+    return new Transaction.Value(coin, multiAsset);
   }
 
-  /** Decode a multiasset map {@code { policy_id => { asset_name => amount } }}. */
-  private static MultiAsset decodeMultiAsset(CborReader r) {
-    Map<AssetId, Long> quantities = new HashMap<>();
+  /**
+   * Decode a multiasset map {@code { policy_id => { asset_name => amount } }}. {@code mint} selects
+   * the value domain (M-6): mint amounts are {@code nonZeroInt64} (signed, non-zero); output amounts
+   * are {@code positive_coin} (≥ 1). Amounts are read as {@link BigInteger} because an output
+   * {@code positive_coin} spans the full unsigned 64-bit range — a signed {@code long} would wrap a
+   * value ≥ 2^63 to negative and silently corrupt conservation (H-1). An empty inner asset map is
+   * malformed (Conway's CDDL requires at least one asset per policy).
+   */
+  private static MultiAsset decodeMultiAsset(CborReader r, boolean mint) {
+    Map<AssetId, BigInteger> quantities = new HashMap<>();
     forEachByteKey(
         r,
-        policyId ->
-            forEachByteKey(
-                r,
-                assetName ->
-                    quantities.merge(new AssetId(policyId, assetName), r.readInt(), Long::sum)));
+        policyId -> {
+          long[] assetCount = {0};
+          forEachByteKey(
+              r,
+              assetName -> {
+                BigInteger amount = r.readBigInteger();
+                requireAmountDomain(amount, mint);
+                quantities.merge(new AssetId(policyId, assetName), amount, BigInteger::add);
+                assetCount[0]++;
+              });
+          if (assetCount[0] == 0) {
+            throw new IllegalStateException("native-asset policy with an empty asset map is malformed");
+          }
+        });
     return quantities.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(quantities);
+  }
+
+  /** Enforce the CDDL amount domain: mint amounts are non-zero, output amounts are ≥ 1 (M-6). */
+  private static void requireAmountDomain(BigInteger amount, boolean mint) {
+    if (mint) {
+      if (amount.signum() == 0) {
+        throw new IllegalStateException("mint amount must be non-zero (nonZeroInt64)");
+      }
+    } else if (amount.signum() <= 0) {
+      throw new IllegalStateException("output asset amount must be >= 1 (positive_coin), was " + amount);
+    }
   }
 
   private static WitnessSet decodeWitnessSet(CborReader r) {

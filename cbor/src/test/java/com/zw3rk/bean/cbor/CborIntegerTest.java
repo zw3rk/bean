@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.foreign.MemorySegment;
+import java.math.BigInteger;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -78,6 +79,27 @@ final class CborIntegerTest {
       byte[] enc = new CborWriter().writeUInt(v).toByteArray();
       assertEquals(v, readUInt(enc), () -> "round-trip failed for unsigned " + Long.toUnsignedString(v));
     }
+  }
+
+  private static BigInteger readBig(byte[] bytes) {
+    return new CborReader(MemorySegment.ofArray(bytes)).readBigInteger();
+  }
+
+  @Test
+  void readsBigIntegerAcrossTheFullSignedAndUnsignedRange() {
+    // major 0: unsigned, so the 2^63..2^64-1 range stays positive (the H-1 fix).
+    assertEquals(BigInteger.valueOf(23), readBig(hex("17")));
+    assertEquals(BigInteger.valueOf(1_000_000), readBig(hex("1a000f4240")));
+    assertEquals(new BigInteger("18446744073709551615"), readBig(hex("1bffffffffffffffff"))); // 2^64-1
+    // major 1: negative, -1 - n.
+    assertEquals(BigInteger.valueOf(-1), readBig(hex("20")));
+    assertEquals(BigInteger.valueOf(-10), readBig(hex("29")));
+    assertEquals(new BigInteger("-18446744073709551616"), readBig(hex("3bffffffffffffffff"))); // -2^64
+  }
+
+  @Test
+  void readBigIntegerRejectsNonIntegerMajorTypes() {
+    assertThrows(CborException.class, () -> readBig(hex("40"))); // byte string (major 2)
   }
 
   // ── Negative: malformed / wrong-type input is rejected ────────────────────

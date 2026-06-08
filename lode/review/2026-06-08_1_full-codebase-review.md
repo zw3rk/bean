@@ -491,6 +491,11 @@ Fixed (code + regression tests, full suite green):
 - **LOW** `BlockHeader`/`BlockView` fail loudly (`requireConway()`) when a Conway-only op
   (`headerHash`/`computedBodyHash`) is used on a non-Conway view — the deliberate decode-then-skip
   pattern (follow only the Conway tip) is retained, but silent misuse now throws.
+- **H-1 + M-6** unsigned-64 value handling + value-domain: native-asset quantities are now exact
+  `BigInteger` end-to-end (`MultiAsset`, `CborReader.readBigInteger`, the tx/snapshot decoders,
+  conservation), so an output `positive_coin` in 2^63..2^64-1 no longer wraps negative and corrupts
+  conservation (matches the reference's arbitrary-precision `Mary.Value`). The tx decoder enforces
+  the CDDL domain: output amounts ≥ 1, mint amounts ≠ 0, no empty asset maps / empty `[coin,{}]`.
 - **M-1** `Sum6Kes` forward secrecy: `update` now zeroizes the spent left subtree + consumed seed
   in place (it consumes the key, as cardano-base's `updateKES` does — `ForgeLoop.evolveTo`
   reassigns, so it is unaffected), and `genKey` wipes the throwaway vk1 subtree + intermediate
@@ -513,8 +518,7 @@ Resolved without a code change (the concern does not materialise):
 Remaining (this pass — fix all):
 
 - **C-1** off-heap storage (owner-level architecture, [ADR-0006](../decisions/0006-off-heap-storage.md)).
-- **H-1** unsigned-64 asset/coin; **H-2** witness completeness; **H-6** follow-loop rework;
-  **H-10** nonce candidate-freeze.
+- **H-2** witness completeness; **H-6** follow-loop rework; **H-10** nonce candidate-freeze.
 - **H-11 part 2** — wire `refScriptsSize` (Σ `originalBytes(script_ref)` over resolved
   inputs ∪ reference_inputs, non-distinct) into `requireMinFee`; needs `script_ref` size decoded in
   the tx-output *and* snapshot-output decoders and carried on `Output`/`UtxoEntry`. Intertwined with

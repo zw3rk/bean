@@ -16,17 +16,22 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.math.BigInteger;
 import java.util.Map;
 
 /**
  * A bundle of native-asset quantities keyed by {@link AssetId}. An empty bundle
- * means ada-only. Quantities are signed: outputs and UTxO entries hold
- * non-negative amounts, but a transaction's mint field may be negative (a burn).
+ * means ada-only. Quantities are exact {@link BigInteger}s: an output's
+ * {@code positive_coin} spans the full unsigned 64-bit range (up to 2^64-1) and
+ * conservation sums many of them, so a signed {@code long} would overflow and
+ * silently corrupt the check; a transaction's mint field may be negative (a
+ * burn). This mirrors the reference's arbitrary-precision
+ * {@code Cardano.Ledger.Mary.Value}.
  *
  * <p>For value conservation the validator folds bundles into a single net map
  * with {@link #addInto}; see {@link LedgerValidator}.
  */
-public record MultiAsset(Map<AssetId, Long> quantities) {
+public record MultiAsset(Map<AssetId, BigInteger> quantities) {
 
   public static final MultiAsset EMPTY = new MultiAsset(Map.of());
 
@@ -35,9 +40,10 @@ public record MultiAsset(Map<AssetId, Long> quantities) {
   }
 
   /** Add {@code sign * quantity} of each asset in this bundle into {@code accumulator}. */
-  public void addInto(Map<AssetId, Long> accumulator, long sign) {
-    for (Map.Entry<AssetId, Long> entry : quantities.entrySet()) {
-      accumulator.merge(entry.getKey(), sign * entry.getValue(), Long::sum);
+  public void addInto(Map<AssetId, BigInteger> accumulator, int sign) {
+    for (Map.Entry<AssetId, BigInteger> entry : quantities.entrySet()) {
+      BigInteger signed = sign < 0 ? entry.getValue().negate() : entry.getValue();
+      accumulator.merge(entry.getKey(), signed, BigInteger::add);
     }
   }
 }

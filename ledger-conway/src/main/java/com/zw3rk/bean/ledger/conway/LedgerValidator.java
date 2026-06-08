@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import java.util.ArrayList;
+import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -376,7 +377,7 @@ public final class LedgerValidator {
    * a single net map that must be all-zero. Independent of ADA deposits.
    */
   private void requireAssetConservation(Transaction tx) {
-    Map<AssetId, Long> net = new HashMap<>();
+    Map<AssetId, BigInteger> net = new HashMap<>();
     for (Transaction.Output output : tx.outputs()) {
       output.value().multiAsset().addInto(net, +1); // produced
     }
@@ -384,8 +385,8 @@ public final class LedgerValidator {
       utxo.get(input).assets().addInto(net, -1); // consumed (present: requireInputs ran first)
     }
     tx.mint().addInto(net, -1); // produced - consumed must equal mint
-    for (Map.Entry<AssetId, Long> entry : net.entrySet()) {
-      if (entry.getValue() != 0) {
+    for (Map.Entry<AssetId, BigInteger> entry : net.entrySet()) {
+      if (entry.getValue().signum() != 0) {
         throw new ValidationException(
             "multi-asset not conserved for "
                 + entry.getKey()

@@ -25,6 +25,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
@@ -519,11 +520,11 @@ final class LedgerValidatorTest {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, 100L))));
+        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(100)))));
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(spent, new UtxoEntry(1_000_000, null, new MultiAsset(Map.of(asset, 100L))));
+    utxo.put(spent, new UtxoEntry(1_000_000, null, new MultiAsset(Map.of(asset, BigInteger.valueOf(100)))));
     // ADA: 1_000_000 == 900_000 + 100_000; asset: out 100 - in 100 == 0 mint.
     new LedgerValidator(utxo).applyTransaction(tx, new WitnessSet(List.of()));
   }
@@ -534,7 +535,7 @@ final class LedgerValidatorTest {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, 50L))));
+        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(50)))));
     // mint 50 of the asset: out 50 - in 0 == mint 50.
     Transaction tx =
         new Transaction(
@@ -548,7 +549,7 @@ final class LedgerValidatorTest {
             Transaction.Collateral.NONE,
             List.of(),
             Transaction.ValidityInterval.ALWAYS,
-            new MultiAsset(Map.of(asset, 50L)));
+            new MultiAsset(Map.of(asset, BigInteger.valueOf(50))));
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(spent, UtxoEntry.ofCoin(1_000_000)); // no input assets
@@ -562,7 +563,7 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     // output has 100 of the asset, but the input has none and there is no mint.
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, 100L))));
+        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(100)))));
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();

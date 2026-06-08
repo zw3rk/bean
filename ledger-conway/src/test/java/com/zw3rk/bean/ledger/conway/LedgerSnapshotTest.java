@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -44,7 +45,8 @@ final class LedgerSnapshotTest {
     AssetId asset = new AssetId(fill(28, 0x22), new byte[] {0x42});
     utxo.put(
         in(0x0B),
-        new UtxoEntry(2000, Credential.scriptHash(fill(28, 0x33)), new MultiAsset(Map.of(asset, 5L))));
+        new UtxoEntry(
+            2000, Credential.scriptHash(fill(28, 0x33)), new MultiAsset(Map.of(asset, BigInteger.valueOf(5)))));
     utxo.put(in(0x0C), new UtxoEntry(3000, null, MultiAsset.EMPTY)); // Byron / unresolved
     return utxo;
   }

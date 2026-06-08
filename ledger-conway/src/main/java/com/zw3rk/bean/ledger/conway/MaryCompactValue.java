@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.Map;
@@ -92,16 +93,16 @@ public final class MaryCompactValue {
     for (int i = 0; i < n; i++) {
       boundaries.add((long) u16(seg, repBase + 10L * n + 2L * i)); // region C
     }
-    Map<AssetId, Long> quantities = new HashMap<>();
+    Map<AssetId, BigInteger> quantities = new HashMap<>();
     for (int i = 0; i < n; i++) {
-      long quantity = seg.get(LONG_NATIVE, repBase + 8L * i); // region A
+      long quantity = seg.get(LONG_NATIVE, repBase + 8L * i); // region A (node-stored int64)
       long policyOff = u16(seg, repBase + 8L * n + 2L * i); // region B
       long nameOff = u16(seg, repBase + 10L * n + 2L * i); // region C
       byte[] policyId = slice(seg, repBase + policyOff, POLICY_ID_BYTES);
       Long next = boundaries.higher(nameOff); // next distinct offset, else null
       int nameLen = (int) ((next == null ? repLen : next) - nameOff);
       byte[] assetName = slice(seg, repBase + nameOff, nameLen);
-      quantities.merge(new AssetId(policyId, assetName), quantity, Long::sum);
+      quantities.merge(new AssetId(policyId, assetName), BigInteger.valueOf(quantity), BigInteger::add);
     }
     return new MultiAsset(quantities);
   }

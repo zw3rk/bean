@@ -18,6 +18,7 @@ package com.zw3rk.bean.cbor;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -93,6 +94,27 @@ public final class CborReader {
       throw new CborException("integer out of signed 64-bit range");
     }
     return major == 0 ? arg : -1L - arg;
+  }
+
+  private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
+
+  /**
+   * Read an integer (major 0/1) as an exact {@link BigInteger}. A major-0 value is treated as an
+   * <em>unsigned</em> 64-bit number, so {@code 2^63 .. 2^64-1} are positive (not wrapped to a
+   * negative {@code long}); a major-1 value is the negative {@code -1 - n}. Asset quantities
+   * ({@code positive_coin} on outputs, {@code nonZeroInt64} on mint) need the full unsigned range,
+   * which a signed {@code long} cannot hold — using one silently corrupts value conservation.
+   * Bignums (tags 2/3) are out of range for asset quantities and are not accepted here.
+   */
+  public BigInteger readBigInteger() {
+    int initial = readRawByte() & 0xFF;
+    int major = initial >>> 5;
+    if (major != 0 && major != 1) {
+      throw new CborException("expected integer (major 0/1) but found major type " + major);
+    }
+    long arg = readArgument(initial & 0x1F);
+    BigInteger n = arg >= 0 ? BigInteger.valueOf(arg) : BigInteger.valueOf(arg).add(TWO_POW_64);
+    return major == 0 ? n : BigInteger.valueOf(-1).subtract(n); // major 1: -1 - n
   }
 
   /** Read a definite-length byte string as a zero-copy slice of the source. */

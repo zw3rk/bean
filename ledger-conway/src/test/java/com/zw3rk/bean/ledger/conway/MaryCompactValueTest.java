@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.foreign.MemorySegment;
+import java.math.BigInteger;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
@@ -33,7 +34,7 @@ final class MaryCompactValueTest {
     return p;
   }
 
-  private static Long quantityOf(MultiAsset ma, byte[] policy, byte[] name) {
+  private static BigInteger quantityOf(MultiAsset ma, byte[] policy, byte[] name) {
     return ma.quantities().get(new AssetId(policy, name));
   }
 
@@ -65,8 +66,8 @@ final class MaryCompactValueTest {
 
     MultiAsset ma = MaryCompactValue.decodeRep(MemorySegment.ofArray(rep), 0, repLen, n);
     assertEquals(2, ma.quantities().size());
-    assertEquals(100L, quantityOf(ma, p1, aaa));
-    assertEquals(200L, quantityOf(ma, p1, new byte[0]), "empty asset name decodes to 0-length");
+    assertEquals(BigInteger.valueOf(100), quantityOf(ma, p1, aaa));
+    assertEquals(BigInteger.valueOf(200), quantityOf(ma, p1, new byte[0]), "empty asset name decodes to 0-length");
   }
 
   @Test
@@ -110,8 +111,8 @@ final class MaryCompactValueTest {
     Transaction.Value v = MaryCompactValue.decodeValue(MemorySegment.ofArray(blob.toByteArray()), pos);
     assertEquals(5_000_000, v.coin());
     assertEquals(2, v.multiAsset().quantities().size());
-    assertEquals(100L, quantityOf(v.multiAsset(), p1, aaa));
-    assertEquals(200L, quantityOf(v.multiAsset(), p1, new byte[0]));
+    assertEquals(BigInteger.valueOf(100), quantityOf(v.multiAsset(), p1, aaa));
+    assertEquals(BigInteger.valueOf(200), quantityOf(v.multiAsset(), p1, new byte[0]));
     assertEquals(blob.size(), pos[0], "cursor advanced past the whole value");
   }
 

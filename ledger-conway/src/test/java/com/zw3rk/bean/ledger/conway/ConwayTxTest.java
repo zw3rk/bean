@@ -25,8 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
 /** Decoding Conway transaction bodies and witness sets from synthetic CBOR. */
@@ -167,6 +169,99 @@ final class ConwayTxTest {
     assertThrows(IllegalStateException.class, () -> ConwayTx.decodeBodies(segment));
   }
 
+  /**
+   * A single-tx segment whose one output holds a {@code [coin, multiasset]} value; {@code multiasset}
+   * is written by {@code assets} (it must emit a complete {@code { policy => { name => amount } }}
+   * map, header included).
+   */
+  private static byte[] txWithOutputMultiAsset(Consumer<CborWriter> assets) {
+    CborWriter w =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0) // inputs
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0xAB))
+            .writeUInt(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x00))
+            .writeUInt(1)
+            .writeArrayHeader(2) // value = [coin, multiasset]
+            .writeUInt(1_000_000);
+    assets.accept(w);
+    w.writeUInt(2).writeUInt(170_000); // fee
+    return new CborWriter().writeArrayHeader(1).writeEncoded(w.toByteArray()).toByteArray();
+  }
+
+  @Test
+  void decodesAFullUnsigned64AssetQuantityAsPositive() {
+    byte[] policy = filled(28, 0x11);
+    byte[] name = {0x42};
+    // amount = 2^64 - 1 (writeUInt(-1L) emits the 8-byte 0xFF..FF uint): a signed long would read
+    // this as -1 and corrupt conservation (H-1); it must decode as the positive BigInteger.
+    byte[] segment =
+        txWithOutputMultiAsset(
+            w ->
+                w.writeMapHeader(1)
+                    .writeBytes(policy)
+                    .writeMapHeader(1)
+                    .writeBytes(name)
+                    .writeUInt(-1L));
+    Transaction tx = ConwayTx.decodeBodies(segment).get(0);
+    BigInteger q = tx.outputs().get(0).value().multiAsset().quantities().get(new AssetId(policy, name));
+    assertEquals(new BigInteger("18446744073709551615"), q, "2^64-1 decodes as a positive quantity");
+  }
+
+  @Test
+  void rejectsNonPositiveOutputAssetQuantities() {
+    byte[] policy = filled(28, 0x11);
+    byte[] name = {0x42};
+    // zero (positive_coin requires >= 1)
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            ConwayTx.decodeBodies(
+                txWithOutputMultiAsset(
+                    w ->
+                        w.writeMapHeader(1)
+                            .writeBytes(policy)
+                            .writeMapHeader(1)
+                            .writeBytes(name)
+                            .writeUInt(0))));
+    // negative (a burn amount has no place in an output value)
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            ConwayTx.decodeBodies(
+                txWithOutputMultiAsset(
+                    w ->
+                        w.writeMapHeader(1)
+                            .writeBytes(policy)
+                            .writeMapHeader(1)
+                            .writeBytes(name)
+                            .writeInt(-5))));
+  }
+
+  @Test
+  void rejectsEmptyAssetMaps() {
+    byte[] policy = filled(28, 0x11);
+    // a policy mapping to an empty asset map is malformed
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            ConwayTx.decodeBodies(
+                txWithOutputMultiAsset(
+                    w -> w.writeMapHeader(1).writeBytes(policy).writeMapHeader(0))));
+    // a [coin, multiasset] value whose multiasset is empty must instead be the bare-coin form
+    assertThrows(
+        IllegalStateException.class,
+        () -> ConwayTx.decodeBodies(txWithOutputMultiAsset(w -> w.writeMapHeader(0))));
+  }
+
   @Test
   void decodesLegacyOutputAndMultiAssetValue() {
     // tx_body with a legacy array output [addr, [coin, multiasset], datum_hash].
@@ -201,7 +296,7 @@ final class ConwayTxTest {
     assertEquals(2_500_000, tx.outputs().get(0).value().coin());
     assertTrue(tx.outputs().get(0).value().hasMultiAsset());
     assertEquals(
-        42L,
+        BigInteger.valueOf(42),
         tx.outputs()
             .get(0)
             .value()
@@ -294,7 +389,8 @@ final class ConwayTxTest {
             .toByteArray();
 
     Transaction tx = ConwayTx.decodeBody(body);
-    assertEquals(1000L, tx.mint().quantities().get(new AssetId(policy, new byte[] {0x42})));
+    assertEquals(
+        BigInteger.valueOf(1000), tx.mint().quantities().get(new AssetId(policy, new byte[] {0x42})));
   }
 
   @Test
