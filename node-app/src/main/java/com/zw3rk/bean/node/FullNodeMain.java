@@ -93,19 +93,29 @@ public final class FullNodeMain {
     // following so we catch up from the snapshot, not from genesis.
     byte[] snapshotStateBytes = null;
     Point snapshotPoint = null;
+    Path tablesFile = null;
     if (snapshotState != null) {
-      Path stateFile =
-          Files.isDirectory(snapshotState) ? snapshotState.resolve("state") : snapshotState;
+      boolean dir = Files.isDirectory(snapshotState);
+      Path stateFile = dir ? snapshotState.resolve("state") : snapshotState;
       snapshotStateBytes = Files.readAllBytes(stateFile);
+      // The UTxO table sits beside the state file (UTxO-HD `tables`) — serve query utxo from it.
+      Path siblingTables =
+          (dir ? snapshotState : snapshotState.getParent()) == null
+              ? null
+              : (dir ? snapshotState : snapshotState.getParent()).resolve("tables");
+      if (siblingTables != null && Files.isRegularFile(siblingTables)) {
+        tablesFile = siblingTables;
+      }
       LedgerPoint lp = SnapshotLoader.loadChainPoint(snapshotStateBytes);
       if (lp != null) {
         snapshotPoint = Point.at(lp.slot(), lp.hash());
       }
     }
-    // Serve query tip from the real followed chain; with a snapshot, also its real pparams.
+    int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
+    // Serve query tip from the real followed chain; with a snapshot, its real pparams + UTxO.
     NodeQueryState queryState =
         snapshotStateBytes != null
-            ? new SnapshotNodeQueryState(snapshotStateBytes, reader)
+            ? new SnapshotNodeQueryState(snapshotStateBytes, tablesFile, networkId, reader)
             : new ChainNodeQueryState(reader);
     LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(target.magic(), queryState);
 
