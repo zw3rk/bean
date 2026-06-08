@@ -22,8 +22,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
- * A deterministic (canonical) CBOR encoder. Every data-item head is written in
- * the shortest form (RFC 8949 §4.2.1), which is what Cardano's hashes depend on.
+ * A CBOR encoder that writes every data-item head in the canonical shortest form
+ * (RFC 8949 §4.2.1), which is what Cardano's hashes depend on. It does <em>not</em>
+ * reorder or de-duplicate map keys — a streaming writer cannot, since the caller
+ * supplies the pairs after the header. Callers that need canonical map encoding
+ * must therefore write keys in canonical (ascending) order themselves (as the
+ * Conway codecs do); this class guarantees only canonical <em>heads</em>.
  *
  * <p>The writer accumulates into a growable byte array; {@link #toByteArray()}
  * snapshots the result. Methods are fluent so encoders can be written linearly.
@@ -64,9 +68,14 @@ public final class CborWriter {
     return this;
   }
 
-  /** Write a byte string (major type 2) from a memory segment. */
+  /** Write a byte string (major type 2) from a memory segment (copied straight into the buffer). */
   public CborWriter writeBytes(MemorySegment segment) {
-    return writeBytes(segment.toArray(ValueLayout.JAVA_BYTE));
+    int n = Math.toIntExact(segment.byteSize());
+    writeTypeAndArgument(2, n);
+    ensure(n);
+    MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, 0, buf, len, n); // no intermediate array
+    len += n;
+    return this;
   }
 
   /** Write a UTF-8 text string (major type 3). */
@@ -185,10 +194,15 @@ public final class CborWriter {
   }
 
   private void ensure(int n) {
-    if (len + n > buf.length) {
+    long required = (long) len + n; // widen so the comparison cannot overflow int
+    if (required > Integer.MAX_VALUE) {
+      throw new CborException("CBOR buffer would exceed " + Integer.MAX_VALUE + " bytes");
+    }
+    if (required > buf.length) {
       int cap = buf.length;
-      while (cap < len + n) {
-        cap <<= 1;
+      // Double, but clamp before the shift so a large capacity cannot overflow to negative.
+      while (cap < required) {
+        cap = cap > (Integer.MAX_VALUE >> 1) ? Integer.MAX_VALUE : cap << 1;
       }
       buf = Arrays.copyOf(buf, cap);
     }

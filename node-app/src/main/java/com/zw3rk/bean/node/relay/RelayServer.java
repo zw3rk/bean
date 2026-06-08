@@ -83,7 +83,12 @@ public final class RelayServer implements AutoCloseable {
       try {
         socket = serverSocket.accept();
       } catch (IOException e) {
-        return; // socket closed (shutdown) or accept failed
+        if (!running || serverSocket.isClosed()) {
+          return; // intentional shutdown (close() set running=false and closed the socket)
+        }
+        // A transient accept() error must not silently kill the relay: log and keep listening.
+        System.err.println("relay: accept failed, continuing to listen: " + e);
+        continue;
       }
       Thread.ofVirtual().start(() -> serve(socket));
     }
@@ -129,8 +134,11 @@ public final class RelayServer implements AutoCloseable {
           txSubmission.join();
         }
       }
-    } catch (IOException | InterruptedException e) {
-      Thread.currentThread().interrupt();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt(); // shutdown signal: preserve the interrupt status
+    } catch (IOException e) {
+      // A peer connection error (typically the peer disconnecting) — drop just this connection;
+      // the finally closes the mux + socket. Do not interrupt this serving thread.
     } finally {
       if (mux != null) {
         mux.close();
