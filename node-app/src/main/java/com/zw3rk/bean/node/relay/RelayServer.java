@@ -79,15 +79,20 @@ public final class RelayServer implements AutoCloseable {
     try {
       mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
       mux.start();
+      // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
       HandshakeResult handshake =
-          HandshakeServer.respond(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+          HandshakeServer.respond(mux.responderChannel(MiniProtocolId.HANDSHAKE), networkMagic);
       if (handshake instanceof HandshakeResult.Accepted) {
         Thread chainSync =
             Thread.ofVirtual()
-                .start(new ChainSyncServer(mux.channel(MiniProtocolId.CHAIN_SYNC), reader)::run);
+                .start(
+                    new ChainSyncServer(mux.responderChannel(MiniProtocolId.CHAIN_SYNC), reader)
+                        ::run);
         Thread blockFetch =
             Thread.ofVirtual()
-                .start(new BlockFetchServer(mux.channel(MiniProtocolId.BLOCK_FETCH), reader)::run);
+                .start(
+                    new BlockFetchServer(mux.responderChannel(MiniProtocolId.BLOCK_FETCH), reader)
+                        ::run);
         chainSync.join(); // both return when the peer disconnects (mux channels close)
         blockFetch.join();
       }

@@ -104,9 +104,13 @@ final class RelayLoopbackTest {
     clientMux.start();
     serverMux.start();
     Thread.ofVirtual()
-        .start(new ChainSyncServer(serverMux.channel(MiniProtocolId.CHAIN_SYNC), reader)::run);
+        .start(
+            new ChainSyncServer(serverMux.responderChannel(MiniProtocolId.CHAIN_SYNC), reader)
+                ::run);
     Thread.ofVirtual()
-        .start(new BlockFetchServer(serverMux.channel(MiniProtocolId.BLOCK_FETCH), reader)::run);
+        .start(
+            new BlockFetchServer(serverMux.responderChannel(MiniProtocolId.BLOCK_FETCH), reader)
+                ::run);
 
     // ChainSync: a peer follows our whole chain from origin, across the
     // immutable/volatile boundary, receiving each stored header verbatim.

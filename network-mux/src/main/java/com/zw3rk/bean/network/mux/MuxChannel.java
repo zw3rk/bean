@@ -25,20 +25,20 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * A duplex byte channel for one mini-protocol over the mux. Outbound: {@link
- * #send} hands a payload to the mux egress (split into SDUs as needed). Inbound:
- * the mux ingress {@link #deliver}s SDU payloads, which accumulate into a buffer;
- * {@link #receive} decodes one CBOR message, blocking until enough bytes have
- * arrived (a message may span several SDUs, and one SDU may hold several
+ * A duplex byte channel for one mini-protocol over the mux. Outbound: {@link #send} hands a payload
+ * to the mux egress (split into SDUs as needed). Inbound: the mux ingress {@link #deliver}s SDU
+ * payloads, which accumulate into a buffer; {@link #receive} decodes one CBOR message, blocking
+ * until enough bytes have arrived (a message may span several SDUs, and one SDU may hold several
  * messages).
  *
- * <p>The reassembly buffer and decode happen under a single lock so the ingress
- * thread and the protocol thread never see a torn buffer.
+ * <p>The reassembly buffer and decode happen under a single lock so the ingress thread and the
+ * protocol thread never see a torn buffer.
  */
 public final class MuxChannel {
 
   private final Mux mux;
   private final int protocolId;
+  private final boolean responder;
 
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition more = lock.newCondition();
@@ -47,9 +47,10 @@ public final class MuxChannel {
   private int writePos;
   private boolean closed;
 
-  MuxChannel(Mux mux, int protocolId) {
+  MuxChannel(Mux mux, int protocolId, boolean responder) {
     this.mux = mux;
     this.protocolId = protocolId;
+    this.responder = responder;
   }
 
   /** The mini-protocol number this channel carries. */
@@ -57,14 +58,22 @@ public final class MuxChannel {
     return protocolId;
   }
 
-  /** Send one message payload (initiator direction); the mux splits into SDUs. */
-  public void send(byte[] payload) {
-    mux.writeSdu(protocolId, false, payload, 0, payload.length);
+  /** Whether this channel is the responder (server) side of the mini-protocol. */
+  public boolean responder() {
+    return responder;
   }
 
   /**
-   * Decode the next inbound message, blocking until the buffered bytes contain a
-   * complete CBOR item. Throws {@link MuxException} if the channel closes first.
+   * Send one message payload, tagged with this channel's direction (the SDU M-bit: set for the
+   * responder side); the mux splits into SDUs.
+   */
+  public void send(byte[] payload) {
+    mux.writeSdu(protocolId, responder, payload, 0, payload.length);
+  }
+
+  /**
+   * Decode the next inbound message, blocking until the buffered bytes contain a complete CBOR
+   * item. Throws {@link MuxException} if the channel closes first.
    */
   public <T> T receive(CborDecoder<T> decoder) {
     lock.lock();

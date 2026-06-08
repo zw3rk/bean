@@ -31,8 +31,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Two muxes wired back-to-back over in-memory pipes, exercising framing,
- * routing by mini-protocol, and reassembly of messages that span multiple SDUs.
+ * Two muxes wired back-to-back over in-memory pipes, exercising framing, routing by mini-protocol,
+ * and reassembly of messages that span multiple SDUs.
  */
 final class MuxLoopbackTest {
 
@@ -65,7 +65,7 @@ final class MuxLoopbackTest {
   void deliversAMessageRoutedByProtocol() throws IOException {
     connect();
     muxA.channel(MiniProtocolId.CHAIN_SYNC).send(new CborWriter().writeUInt(42).toByteArray());
-    long received = muxB.channel(MiniProtocolId.CHAIN_SYNC).receive(CborReader::readUInt);
+    long received = muxB.responderChannel(MiniProtocolId.CHAIN_SYNC).receive(CborReader::readUInt);
     assertEquals(42L, received);
   }
 
@@ -77,7 +77,7 @@ final class MuxLoopbackTest {
     out.send(new CborWriter().writeUInt(1).toByteArray());
     out.send(new CborWriter().writeUInt(2).toByteArray());
     out.send(new CborWriter().writeUInt(3).toByteArray());
-    MuxChannel in = muxB.channel(MiniProtocolId.CHAIN_SYNC);
+    MuxChannel in = muxB.responderChannel(MiniProtocolId.CHAIN_SYNC);
     assertEquals(1L, in.receive(CborReader::readUInt));
     assertEquals(2L, in.receive(CborReader::readUInt));
     assertEquals(3L, in.receive(CborReader::readUInt));
@@ -95,8 +95,7 @@ final class MuxLoopbackTest {
     }
     muxA.channel(MiniProtocolId.BLOCK_FETCH).send(new CborWriter().writeBytes(big).toByteArray());
     byte[] got =
-        muxB
-            .channel(MiniProtocolId.BLOCK_FETCH)
+        muxB.responderChannel(MiniProtocolId.BLOCK_FETCH)
             .receive(r -> r.readByteString().toArray(ValueLayout.JAVA_BYTE));
     assertArrayEquals(big, got);
   }
@@ -108,6 +107,6 @@ final class MuxLoopbackTest {
     muxA.close(); // peer disconnects
     assertThrows(
         MuxException.class,
-        () -> muxB.channel(MiniProtocolId.CHAIN_SYNC).receive(CborReader::readUInt));
+        () -> muxB.responderChannel(MiniProtocolId.CHAIN_SYNC).receive(CborReader::readUInt));
   }
 }

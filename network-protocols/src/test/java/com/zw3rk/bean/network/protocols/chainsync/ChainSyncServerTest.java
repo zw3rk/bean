@@ -73,7 +73,7 @@ final class ChainSyncServerTest {
     serverMux.start();
 
     ChainSyncServer server =
-        new ChainSyncServer(serverMux.channel(MiniProtocolId.CHAIN_SYNC), chain);
+        new ChainSyncServer(serverMux.responderChannel(MiniProtocolId.CHAIN_SYNC), chain);
     serverThread = Thread.ofVirtual().start(server::run);
 
     ChainSyncClient client = new ChainSyncClient(clientMux.channel(MiniProtocolId.CHAIN_SYNC));
@@ -114,7 +114,9 @@ final class ChainSyncServerTest {
 
     serverThread =
         Thread.ofVirtual()
-            .start(new ChainSyncServer(serverMux.channel(MiniProtocolId.CHAIN_SYNC), chain)::run);
+            .start(
+                new ChainSyncServer(serverMux.responderChannel(MiniProtocolId.CHAIN_SYNC), chain)
+                    ::run);
     ChainSyncClient client = new ChainSyncClient(clientMux.channel(MiniProtocolId.CHAIN_SYNC));
 
     ChainSyncMessage reply = client.findIntersect(List.of(Point.at(999, new byte[] {(byte) 0xAB})));

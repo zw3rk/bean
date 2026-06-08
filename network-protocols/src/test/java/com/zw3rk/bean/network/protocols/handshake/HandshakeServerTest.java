@@ -72,7 +72,7 @@ final class HandshakeServerTest {
                 () ->
                     serverResult.set(
                         HandshakeServer.respond(
-                            serverMux.channel(MiniProtocolId.HANDSHAKE), MAGIC)));
+                            serverMux.responderChannel(MiniProtocolId.HANDSHAKE), MAGIC)));
 
     HandshakeResult clientResult =
         HandshakeClient.negotiate(clientMux.channel(MiniProtocolId.HANDSHAKE), MAGIC);
@@ -97,7 +97,8 @@ final class HandshakeServerTest {
             .start(
                 () ->
                     serverResult.set(
-                        HandshakeServer.respond(serverMux.channel(MiniProtocolId.HANDSHAKE), 999)));
+                        HandshakeServer.respond(
+                            serverMux.responderChannel(MiniProtocolId.HANDSHAKE), 999)));
 
     // The client offers Preview magic; the server insists on a different magic.
     HandshakeResult clientResult =

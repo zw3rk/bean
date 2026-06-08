@@ -65,7 +65,9 @@ final class BlockFetchServerTest {
     clientMux.start();
     serverMux.start();
     Thread.ofVirtual()
-        .start(new BlockFetchServer(serverMux.channel(MiniProtocolId.BLOCK_FETCH), chain)::run);
+        .start(
+            new BlockFetchServer(serverMux.responderChannel(MiniProtocolId.BLOCK_FETCH), chain)
+                ::run);
     return new BlockFetchClient(clientMux.channel(MiniProtocolId.BLOCK_FETCH));
   }
 

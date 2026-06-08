@@ -22,21 +22,23 @@ import java.net.Socket;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The Ouroboros multiplexer over a single {@link MuxBearer}. A single ingress
- * virtual thread reads SDUs and routes each payload to its mini-protocol's
- * {@link MuxChannel}; egress writes are serialized and split into SDUs. Each
- * mini-protocol client runs on its own (virtual) thread, calling {@code
- * channel.receive(...)} / {@code channel.send(...)}.
+ * The Ouroboros multiplexer over a single {@link MuxBearer}. A single ingress virtual thread reads
+ * SDUs and routes each payload to its mini-protocol's {@link MuxChannel}; egress writes are
+ * serialized and split into SDUs. Each mini-protocol client runs on its own (virtual) thread,
+ * calling {@code channel.receive(...)} / {@code channel.send(...)}.
  *
- * <p>As a pure client (initiator) we route inbound SDUs by protocol number
- * alone; the responder direction bit just marks them as the peer's replies.
+ * <p>Each mini-protocol runs in two independent instances on a duplex connection, distinguished by
+ * the SDU M-bit (0 = initiator, 1 = responder — the sender's role). A {@link #channel initiator
+ * channel} sends with M=0 and receives the peer's responder replies (M=1); a {@link
+ * #responderChannel responder channel} (server side) sends with M=1 and receives the peer's
+ * initiator requests (M=0). Inbound SDUs are therefore routed to the channel of the
+ * <em>opposite</em> direction to the SDU's M-bit.
  */
 public final class Mux implements AutoCloseable {
 
   /**
-   * Maximum payload we put in one outbound SDU. Matches the Cardano initiator
-   * default; the 16-bit length field allows up to 65535. Inbound SDUs are read
-   * at whatever length the peer announces.
+   * Maximum payload we put in one outbound SDU. Matches the Cardano initiator default; the 16-bit
+   * length field allows up to 65535. Inbound SDUs are read at whatever length the peer announces.
    */
   public static final int MAX_SDU_PAYLOAD = 12288;
 
@@ -52,9 +54,8 @@ public final class Mux implements AutoCloseable {
   }
 
   /**
-   * Open a TCP connection to {@code host:port}, wrap it in a {@link Mux}, and
-   * start the ingress loop. The socket uses TCP_NODELAY (mux SDUs are small and
-   * latency-sensitive).
+   * Open a TCP connection to {@code host:port}, wrap it in a {@link Mux}, and start the ingress
+   * loop. The socket uses TCP_NODELAY (mux SDUs are small and latency-sensitive).
    */
   public static Mux connectTcp(String host, int port, int timeoutMillis) {
     try {
@@ -69,13 +70,32 @@ public final class Mux implements AutoCloseable {
     }
   }
 
-  /** Get (creating if needed) the channel for a mini-protocol. */
+  /**
+   * The initiator (client) channel for a mini-protocol: sends M=0, receives the peer's M=1 replies.
+   */
   public MuxChannel channel(MiniProtocolId id) {
-    return channelFor(id.number());
+    return channelFor(id.number(), false);
   }
 
-  private MuxChannel channelFor(int protocolId) {
-    MuxChannel channel = channels.computeIfAbsent(protocolId, n -> new MuxChannel(this, n));
+  /**
+   * The responder (server) channel for a mini-protocol: sends M=1, receives the peer's M=0
+   * requests.
+   */
+  public MuxChannel responderChannel(MiniProtocolId id) {
+    return channelFor(id.number(), true);
+  }
+
+  /**
+   * A direction is its own channel; key the two instances apart within the protocol-number space.
+   */
+  private static int key(int protocolId, boolean responder) {
+    return responder ? (protocolId | 0x1_0000) : protocolId;
+  }
+
+  private MuxChannel channelFor(int protocolId, boolean responder) {
+    MuxChannel channel =
+        channels.computeIfAbsent(
+            key(protocolId, responder), k -> new MuxChannel(this, protocolId, responder));
     // If the mux has already torn down, a freshly-created channel must reflect
     // that so a subsequent receive() fails fast instead of blocking forever.
     if (closed) {
@@ -100,7 +120,8 @@ public final class Mux implements AutoCloseable {
         if (sdu.length() > 0) {
           bearer.readFully(payload, 0, sdu.length());
         }
-        channelFor(sdu.protocolId()).deliver(payload, 0, payload.length);
+        // The M-bit marks the sender's role; we receive it on our opposite-direction channel.
+        channelFor(sdu.protocolId(), !sdu.responder()).deliver(payload, 0, payload.length);
       }
     } catch (RuntimeException terminated) {
       // Bearer closed or errored: fall through to tear everything down.
