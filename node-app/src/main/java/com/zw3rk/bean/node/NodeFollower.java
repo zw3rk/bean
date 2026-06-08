@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
@@ -127,7 +128,8 @@ public final class NodeFollower {
       BooleanSupplier running,
       long reconnectBackoffMillis,
       Mempool mempool,
-      Point fallbackStart) {
+      Point fallbackStart,
+      BlockSink ledger) {
     while (running.getAsBoolean()) {
       try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
         HandshakeResult handshake =
@@ -170,10 +172,14 @@ public final class NodeFollower {
         while (running.getAsBoolean()) {
           ChainSyncMessage update = chainSync.requestNext(); // waits through AwaitReply at the tip
           if (update instanceof ChainSyncMessage.RollForward rollForward) {
-            persistRolledForwardBlock(chainDb, blockFetch, rollForward);
+            persistRolledForwardBlock(chainDb, blockFetch, rollForward, ledger);
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
             if (cursorPositioned) {
               rollBackTo(chainDb, rollBackward.point()); // a genuine reorg
+              if (ledger != null && !rollBackward.point().isOrigin()) {
+                ledger.rollbackTo(
+                    new LedgerPoint(rollBackward.point().slotNo(), rollBackward.point().hash()));
+              }
             } else {
               cursorPositioned = true; // initial cursor positioning at our own tip
             }
@@ -192,7 +198,10 @@ public final class NodeFollower {
    * Fetch the rolled-forward block by its point and append it to the chain DB (skips non-Conway).
    */
   private static void persistRolledForwardBlock(
-      ChainDb chainDb, BlockFetchClient blockFetch, ChainSyncMessage.RollForward rollForward) {
+      ChainDb chainDb,
+      BlockFetchClient blockFetch,
+      ChainSyncMessage.RollForward rollForward,
+      BlockSink ledger) {
     BlockHeader header = BlockHeader.decode(rollForward.header());
     if (!header.isConway()) {
       return; // only the Conway tip is followed (we never persist legacy eras)
@@ -210,6 +219,10 @@ public final class NodeFollower {
             header.prevHash(),
             rollForward.header(),
             blocks.get(0)));
+    // Keep the live UTxO current: apply this block's spends/creates so query utxo reflects it.
+    if (ledger != null) {
+      ledger.applyBlock(new LedgerPoint(header.slot(), header.headerHash()), blocks.get(0));
+    }
   }
 
   /**

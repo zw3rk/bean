@@ -20,9 +20,9 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -128,7 +128,8 @@ public final class ConwayTx {
             case 2 -> fee[0] = r.readUInt();
             case 3 -> validityEnd[0] = r.readUInt(); // invalid_hereafter (ttl)
             case 4 -> certificates[0] = decodeCertificates(r, requiredKeyWitnesses);
-            case 5 -> withdrawals[0] = sumWithdrawals(r, requiredKeyWitnesses); // {reward_account=>coin}
+            case 5 ->
+                withdrawals[0] = sumWithdrawals(r, requiredKeyWitnesses); // {reward_account=>coin}
             case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
             case 8 -> validityStart[0] = r.readUInt(); // invalid_before
             case 9 -> mint[0] = decodeMultiAsset(r, true); // mint/burn (signed, non-zero)
@@ -138,7 +139,8 @@ public final class ConwayTx {
             case 15 -> networkId[0] = (int) r.readUInt(); // network_id (0 testnet / 1 mainnet)
             case 16 -> collateralReturn[0] = decodeSizedOutput(r); // collateral return output
             case 17 -> totalCollateral[0] = r.readUInt(); // total collateral coin
-            case 18 -> referenceInputs.addAll(decodeInputs(r)); // reference_inputs (read, not spent)
+            case 18 ->
+                referenceInputs.addAll(decodeInputs(r)); // reference_inputs (read, not spent)
             case 19 -> r.skipValue(); // voting_procedures (governance; not validated yet)
             case 20 -> r.skipValue(); // proposal_procedures (governance; not validated yet)
             case 21 -> currentTreasuryValue[0] = r.readUInt(); // current_treasury_value
@@ -252,7 +254,8 @@ public final class ConwayTx {
               refunds[0] += r.readUInt();
               skipItems(r, rest - 2);
             }
-            case 16 -> { // reg_drep_cert: credential, deposit, anchor — registration needs no witness
+            case 16 -> { // reg_drep_cert: credential, deposit, anchor — registration needs no
+                         // witness
               r.skipValue();
               deposits[0] += r.readUInt();
               skipItems(r, rest - 2);
@@ -277,8 +280,9 @@ public final class ConwayTx {
   }
 
   /**
-   * Read a credential {@code [type, hash]} and, when it is a <em>key</em> credential (type 0 — not a
-   * script, which is script-authorized and deferred), add its 28-byte key-hash to {@code witnesses}.
+   * Read a credential {@code [type, hash]} and, when it is a <em>key</em> credential (type 0 — not
+   * a script, which is script-authorized and deferred), add its 28-byte key-hash to {@code
+   * witnesses}.
    */
   private static void requireCredentialWitness(CborReader r, List<byte[]> witnesses) {
     r.readArrayHeader(); // [type, hash]
@@ -318,8 +322,8 @@ public final class ConwayTx {
   }
 
   /**
-   * A reward account is a 29-byte stake address (header ‖ 28-byte hash); require its key-hash unless
-   * the credential is a script (header bit 4 set — script-authorized, deferred).
+   * A reward account is a 29-byte stake address (header ‖ 28-byte hash); require its key-hash
+   * unless the credential is a script (header bit 4 set — script-authorized, deferred).
    */
   private static void addRewardAccountWitness(byte[] rewardAccount, List<byte[]> witnesses) {
     if (rewardAccount.length == 29 && (rewardAccount[0] & 0x10) == 0) {
@@ -341,6 +345,43 @@ public final class ConwayTx {
     List<byte[]> items = new ArrayList<>();
     forEachItem(r, () -> items.add(bytes(r.readRawItem())));
     return items;
+  }
+
+  /** The transaction id — Blake2b-256 of the transaction body's CBOR (the key its outputs use). */
+  public static byte[] txId(byte[] bodyBytes) {
+    return Blake2b.hash256(bodyBytes);
+  }
+
+  /**
+   * The raw CBOR of each transaction output (body key 1), in order — for re-serving outputs created
+   * by a followed block as UTxO entries without re-encoding (the block's bytes are already the
+   * era's TxOut form).
+   */
+  public static List<byte[]> rawOutputs(byte[] bodyBytes) {
+    byte[] outputsArray = rawAtBodyKey(bodyBytes, 1);
+    return outputsArray == null ? List.of() : rawItems(outputsArray);
+  }
+
+  /** The raw CBOR of the collateral-return output (body key 16), or {@code null} if absent. */
+  public static byte[] rawCollateralReturn(byte[] bodyBytes) {
+    return rawAtBodyKey(bodyBytes, 16);
+  }
+
+  /**
+   * The raw CBOR of the transaction-body map value at {@code wantKey}, or {@code null} if absent.
+   */
+  private static byte[] rawAtBodyKey(byte[] bodyBytes, int wantKey) {
+    CborReader r = new CborReader(MemorySegment.ofArray(bodyBytes));
+    long n = r.readMapHeader();
+    boolean indef = n < 0;
+    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+      long key = r.readUInt();
+      if (key == wantKey) {
+        return bytes(r.readRawItem());
+      }
+      r.skipValue();
+    }
+    return null;
   }
 
   /** Decode a single witness set from its raw bytes. */
@@ -444,11 +485,11 @@ public final class ConwayTx {
 
   /**
    * Decode a multiasset map {@code { policy_id => { asset_name => amount } }}. {@code mint} selects
-   * the value domain (M-6): mint amounts are {@code nonZeroInt64} (signed, non-zero); output amounts
-   * are {@code positive_coin} (≥ 1). Amounts are read as {@link BigInteger} because an output
-   * {@code positive_coin} spans the full unsigned 64-bit range — a signed {@code long} would wrap a
-   * value ≥ 2^63 to negative and silently corrupt conservation (H-1). An empty inner asset map is
-   * malformed (Conway's CDDL requires at least one asset per policy).
+   * the value domain (M-6): mint amounts are {@code nonZeroInt64} (signed, non-zero); output
+   * amounts are {@code positive_coin} (≥ 1). Amounts are read as {@link BigInteger} because an
+   * output {@code positive_coin} spans the full unsigned 64-bit range — a signed {@code long} would
+   * wrap a value ≥ 2^63 to negative and silently corrupt conservation (H-1). An empty inner asset
+   * map is malformed (Conway's CDDL requires at least one asset per policy).
    */
   private static MultiAsset decodeMultiAsset(CborReader r, boolean mint) {
     Map<AssetId, BigInteger> quantities = new HashMap<>();
@@ -465,7 +506,8 @@ public final class ConwayTx {
                 assetCount[0]++;
               });
           if (assetCount[0] == 0) {
-            throw new IllegalStateException("native-asset policy with an empty asset map is malformed");
+            throw new IllegalStateException(
+                "native-asset policy with an empty asset map is malformed");
           }
         });
     return quantities.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(quantities);
@@ -478,7 +520,8 @@ public final class ConwayTx {
         throw new IllegalStateException("mint amount must be non-zero (nonZeroInt64)");
       }
     } else if (amount.signum() <= 0) {
-      throw new IllegalStateException("output asset amount must be >= 1 (positive_coin), was " + amount);
+      throw new IllegalStateException(
+          "output asset amount must be >= 1 (positive_coin), was " + amount);
     }
   }
 

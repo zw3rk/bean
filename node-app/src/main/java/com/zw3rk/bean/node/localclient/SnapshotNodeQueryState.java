@@ -19,7 +19,6 @@ package com.zw3rk.bean.node.localclient;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
-import java.nio.file.Path;
 import java.util.Optional;
 
 /**
@@ -42,22 +41,22 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   private final ChainReader reader;
   private final SnapshotUtxo utxo; // null when no UTxO table was supplied
 
-  /** Without a UTxO table — pparams + tip only (e.g. when only the {@code state} file is given). */
+  /** Without a UTxO — pparams + tip only (e.g. when only the {@code state} file is given). */
   public SnapshotNodeQueryState(byte[] snapshotState, ChainReader reader) {
-    this(snapshotState, null, 0, reader);
+    this(snapshotState, null, reader);
   }
 
   /**
    * @param snapshotState the snapshot {@code state} bytes (for protocol parameters)
-   * @param tables the UTxO-HD {@code tables} file, or {@code null} to serve no UTxO
-   * @param networkId 0 testnet (Preview/Preprod) / 1 mainnet — fills reconstructed base addresses
+   * @param utxo the node's live UTxO (snapshot + applied blocks), or {@code null} to serve none —
+   *     the <em>same</em> instance the follow loop applies blocks into, so {@code query utxo} stays
+   *     current
    * @param reader the followed chain (for the tip)
    */
-  public SnapshotNodeQueryState(
-      byte[] snapshotState, Path tables, int networkId, ChainReader reader) {
+  public SnapshotNodeQueryState(byte[] snapshotState, SnapshotUtxo utxo, ChainReader reader) {
     this.rawPParams = SnapshotLoader.rawProtocolParams(snapshotState);
     this.reader = reader;
-    this.utxo = tables != null ? new SnapshotUtxo(tables, networkId) : null;
+    this.utxo = utxo;
   }
 
   @Override

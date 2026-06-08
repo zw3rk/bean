@@ -18,8 +18,13 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.BlockSink;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
@@ -28,30 +33,65 @@ import java.lang.foreign.ValueLayout;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Serves N2C {@code GetUTxOByTxIn}/{@code GetUTxOByAddress} from a snapshot's UTxO-HD {@code
- * tables} file, on demand. Rather than materialise the whole (multi-million-entry) UTxO on the
- * heap, each query memory-maps the file and scans it once, matching the requested inputs (cheap
- * {@code Transaction.Input} equality) or addresses (via {@link MemPackTxOut#addressOf}) and
- * re-encoding only the matches to Conway CBOR. A query touches the file but keeps the resident set
- * flat — the UTxO stays off-heap (mmap), aligned with cardano-bean's footprint goal. The result is
- * the {@code UTxO} value a {@code cardano-cli} expects: a CBOR map {@code { [txid, ix] => txOut }}.
+ * The node's UTxO seen over N2C: the snapshot's UTxO (the immutable UTxO-HD {@code tables} file,
+ * scanned off-heap on demand) <b>kept current by the blocks the node follows</b>. {@link BlockSink}
+ * applies each followed block — spending consumed inputs and creating new outputs — into a small
+ * in-memory overlay; so {@code query utxo} reflects post-snapshot activity (a faucet payment) with
+ * no re-snapshot. {@code GetUTxOByTxIn}/{@code GetUTxOByAddress} return the {@code UTxO} a {@code
+ * cardano-cli} expects: a CBOR map {@code { [txid, ix] => txOut }}.
+ *
+ * <p>The base UTxO stays off-heap (mmap, re-encoded per match via {@link MemPackTxOut}); the
+ * overlay holds only post-snapshot changes (thousands of entries, not millions): {@code created}
+ * outputs (their raw Conway TxOut bytes, straight from the block) and {@code spent} inputs. A
+ * bounded undo log reverses the overlay on a rollback (reorg). The follow loop is the sole writer
+ * (apply/rollback are serialized); N2C query threads read the concurrent overlay + the immutable
+ * table.
  */
-public final class SnapshotUtxo {
+public final class SnapshotUtxo implements BlockSink {
 
   private final Path tables;
   private final int networkId;
 
+  /** Post-snapshot outputs (txid#ix → raw Conway TxOut CBOR) and spent base/older inputs. */
+  private final Map<Transaction.Input, byte[]> created = new ConcurrentHashMap<>();
+
+  private final Set<Transaction.Input> spent = ConcurrentHashMap.newKeySet();
+
+  /** Per-block overlay diffs, newest last, bounded to ~k so settled blocks fall off. */
+  private final Deque<BlockDiff> history = new ArrayDeque<>();
+
+  private final int maxHistory;
+
+  private record BlockDiff(
+      LedgerPoint point,
+      List<Transaction.Input> addedCreated,
+      Map<Transaction.Input, byte[]> removedCreated,
+      List<Transaction.Input> addedSpent) {}
+
   public SnapshotUtxo(Path tables, int networkId) {
+    this(tables, networkId, 2160); // Preview/Praos security parameter k
+  }
+
+  public SnapshotUtxo(Path tables, int networkId, int maxHistory) {
     this.tables = tables;
     this.networkId = networkId;
+    this.maxHistory = maxHistory;
   }
+
+  // ------------------------------------------------------------------ serving
 
   /**
    * {@code GetUTxOByTxIn}: the outputs at the queried inputs ({@code Set TxIn} = {@code [txid,
@@ -60,9 +100,27 @@ public final class SnapshotUtxo {
   public byte[] byTxIn(byte[] txInSetCbor) {
     Set<Transaction.Input> wanted = decodeTxInSet(txInSetCbor);
     if (wanted.isEmpty()) {
-      return emptyMap();
+      return encodeUtxoMap(Map.of());
     }
-    return scan((input, value) -> wanted.contains(input));
+    Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
+    Set<Transaction.Input> fromBase = new HashSet<>();
+    for (Transaction.Input w : wanted) {
+      byte[] c = created.get(w);
+      if (c != null) {
+        result.put(w, c); // a post-snapshot output
+      } else if (!spent.contains(w)) {
+        fromBase.add(w); // possibly a snapshot output (unless spent since)
+      }
+    }
+    if (!fromBase.isEmpty()) {
+      scanTable(
+          (input, value) -> {
+            if (fromBase.contains(input)) {
+              result.put(input, MemPackTxOut.toConwayTxOut(value, networkId));
+            }
+          });
+    }
+    return encodeUtxoMap(result);
   }
 
   /**
@@ -71,16 +129,115 @@ public final class SnapshotUtxo {
   public byte[] byAddress(byte[] addressSetCbor) {
     Set<AddrKey> wanted = decodeAddressSet(addressSetCbor);
     if (wanted.isEmpty()) {
-      return emptyMap();
+      return encodeUtxoMap(Map.of());
     }
-    return scan(
-        (input, value) -> wanted.contains(new AddrKey(MemPackTxOut.addressOf(value, networkId))));
+    Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
+    // Base snapshot outputs paying these addresses, excluding any spent since the snapshot.
+    scanTable(
+        (input, value) -> {
+          if (!spent.contains(input)
+              && wanted.contains(new AddrKey(MemPackTxOut.addressOf(value, networkId)))) {
+            result.put(input, MemPackTxOut.toConwayTxOut(value, networkId));
+          }
+        });
+    // Post-snapshot outputs paying these addresses.
+    created.forEach(
+        (input, txOut) -> {
+          byte[] address = addressOfConway(txOut);
+          if (address != null && wanted.contains(new AddrKey(address))) {
+            result.put(input, txOut);
+          }
+        });
+    return encodeUtxoMap(result);
   }
 
-  /** Scan the table, re-encode matching entries, and assemble the {@code { txin => txOut }} map. */
-  private byte[] scan(Match match) {
-    List<byte[]> keys = new ArrayList<>();
-    List<byte[]> outs = new ArrayList<>();
+  // ------------------------------------------------------- block application
+
+  @Override
+  public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    BlockView block = BlockView.decode(rawBlock);
+    if (!block.isConway()) {
+      return; // we follow only the Conway tip; nothing to apply
+    }
+    apply(point, ConwayBlockBody.decode(block.bodySegments()));
+  }
+
+  /**
+   * Apply a decoded block to the overlay (spend inputs, create outputs), recording an undo diff.
+   */
+  synchronized void apply(LedgerPoint point, ConwayBlockBody body) {
+    List<Transaction.Input> addedCreated = new ArrayList<>();
+    Map<Transaction.Input, byte[]> removedCreated = new HashMap<>();
+    List<Transaction.Input> addedSpent = new ArrayList<>();
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      byte[] txId = ConwayTx.txId(bt.bodyBytes());
+      if (bt.valid()) {
+        for (Transaction.Input in : bt.tx().inputs()) {
+          consume(in, removedCreated, addedSpent);
+        }
+        List<byte[]> outs = ConwayTx.rawOutputs(bt.bodyBytes());
+        for (int i = 0; i < outs.size(); i++) {
+          create(new Transaction.Input(txId, i), outs.get(i), addedCreated);
+        }
+      } else {
+        // A phase-2-invalid transaction consumes its collateral and (if present) produces the
+        // collateral-return output at index = the number of regular outputs (Babbage rule).
+        Transaction.Collateral col = bt.tx().collateral();
+        if (col != null && !col.isEmpty()) {
+          for (Transaction.Input in : col.inputs()) {
+            consume(in, removedCreated, addedSpent);
+          }
+          byte[] ret = ConwayTx.rawCollateralReturn(bt.bodyBytes());
+          if (ret != null) {
+            create(new Transaction.Input(txId, bt.tx().outputs().size()), ret, addedCreated);
+          }
+        }
+      }
+    }
+    history.addLast(new BlockDiff(point, addedCreated, removedCreated, addedSpent));
+    while (history.size() > maxHistory) {
+      history.removeFirst(); // beyond k — settled, never rolled back
+    }
+  }
+
+  @Override
+  public synchronized void rollbackTo(LedgerPoint point) {
+    while (!history.isEmpty() && history.peekLast().point().slot() > point.slot()) {
+      BlockDiff d = history.removeLast();
+      for (Transaction.Input k : d.addedCreated()) {
+        created.remove(k);
+      }
+      d.removedCreated().forEach(created::put); // restore outputs that block had spent
+      for (Transaction.Input k : d.addedSpent()) {
+        spent.remove(k);
+      }
+    }
+  }
+
+  /** Spend an input: drop a post-snapshot output if it was one, else mark a base input spent. */
+  private void consume(
+      Transaction.Input in,
+      Map<Transaction.Input, byte[]> removedCreated,
+      List<Transaction.Input> addedSpent) {
+    byte[] prior = created.remove(in);
+    if (prior != null) {
+      removedCreated.put(in, prior);
+    } else if (spent.add(in)) {
+      addedSpent.add(in);
+    }
+  }
+
+  private void create(
+      Transaction.Input key, byte[] txOutCbor, List<Transaction.Input> addedCreated) {
+    created.put(key, txOutCbor);
+    addedCreated.add(key);
+    spent.remove(key); // a fresh output is, by construction, unspent
+  }
+
+  // --------------------------------------------------------------- internals
+
+  /** Iterate the (Input, MemPack TxOut) entries of the snapshot {@code tables} map, off-heap. */
+  private void scanTable(EntryVisitor visitor) {
     try (Arena arena = Arena.ofConfined();
         FileChannel ch = FileChannel.open(tables, StandardOpenOption.READ)) {
       MemorySegment seg = ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size(), arena);
@@ -91,22 +248,21 @@ public final class SnapshotUtxo {
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
         byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
         MemorySegment value = r.readByteString(); // MemPack TxOut (mmap slice)
-        Transaction.Input input = inputOf(key);
-        if (match.matches(input, value)) {
-          keys.add(key);
-          outs.add(MemPackTxOut.toConwayTxOut(value, networkId));
-        }
+        visitor.visit(inputOf(key), value);
       }
     } catch (IOException e) {
       throw new UncheckedIOException("scanning UTxO table " + tables + " failed", e);
     }
-    CborWriter w = new CborWriter().writeMapHeader(keys.size());
-    for (int i = 0; i < keys.size(); i++) {
-      byte[] key = keys.get(i);
-      // TxIn key = [txid (32 bytes), ix].
-      w.writeArrayHeader(2).writeBytes(Arrays.copyOf(key, 32)).writeUInt(ixOf(key));
-      w.writeEncoded(outs.get(i));
-    }
+  }
+
+  /** Assemble a {@code UTxO} CBOR map {@code { [txid, ix] => txOut }}. */
+  private static byte[] encodeUtxoMap(Map<Transaction.Input, byte[]> utxo) {
+    CborWriter w = new CborWriter().writeMapHeader(utxo.size());
+    utxo.forEach(
+        (in, txOut) -> {
+          w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn key
+          w.writeEncoded(txOut); // TxOut value (verbatim)
+        });
     return w.toByteArray();
   }
 
@@ -125,8 +281,7 @@ public final class SnapshotUtxo {
     for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
       r.readArrayHeader(); // [txid, ix]
       byte[] txid = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-      long ix = r.readUInt();
-      ins.add(new Transaction.Input(txid, ix));
+      ins.add(new Transaction.Input(txid, r.readUInt()));
     }
     return ins;
   }
@@ -149,6 +304,27 @@ public final class SnapshotUtxo {
     return addrs;
   }
 
+  /**
+   * The address of a Conway TxOut: map form {@code {0: addr, …}} or legacy array {@code [addr, …]}.
+   */
+  private static byte[] addressOfConway(byte[] txOut) {
+    CborReader r = new CborReader(MemorySegment.ofArray(txOut));
+    if (r.peekMajorType() == 5) { // post-Alonzo map form
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+        long key = r.readUInt();
+        if (key == 0) {
+          return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        }
+        r.skipValue();
+      }
+      return null;
+    }
+    r.readArrayHeader(); // legacy [address, value, …]
+    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+
   private static Transaction.Input inputOf(byte[] key) {
     return new Transaction.Input(Arrays.copyOf(key, 32), ixOf(key));
   }
@@ -160,10 +336,6 @@ public final class SnapshotUtxo {
       ix = (ix << 8) | (key[b] & 0xFF);
     }
     return ix;
-  }
-
-  private static byte[] emptyMap() {
-    return new CborWriter().writeMapHeader(0).toByteArray();
   }
 
   /** A byte[] wrapper with value equality, for using raw addresses as set keys. */
@@ -180,7 +352,7 @@ public final class SnapshotUtxo {
   }
 
   @FunctionalInterface
-  private interface Match {
-    boolean matches(Transaction.Input input, MemorySegment txOutValue);
+  private interface EntryVisitor {
+    void visit(Transaction.Input input, MemorySegment txOutValue);
   }
 }

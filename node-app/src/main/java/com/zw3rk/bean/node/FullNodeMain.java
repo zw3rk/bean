@@ -25,6 +25,7 @@ import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
+import com.zw3rk.bean.node.localclient.SnapshotUtxo;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -112,10 +113,13 @@ public final class FullNodeMain {
       }
     }
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
-    // Serve query tip from the real followed chain; with a snapshot, its real pparams + UTxO.
+    // The node's live UTxO: the snapshot's table kept current by the blocks we follow (shared with
+    // the follow loop, which applies each block into it). Serve query tip from the real followed
+    // chain; with a snapshot, its real pparams + (kept-current) UTxO.
+    SnapshotUtxo snapshotUtxo = tablesFile != null ? new SnapshotUtxo(tablesFile, networkId) : null;
     NodeQueryState queryState =
         snapshotStateBytes != null
-            ? new SnapshotNodeQueryState(snapshotStateBytes, tablesFile, networkId, reader)
+            ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)
             : new ChainNodeQueryState(reader);
     LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(target.magic(), queryState);
 
@@ -153,7 +157,8 @@ public final class FullNodeMain {
           running::get,
           5_000,
           mempool,
-          snapshotPoint);
+          snapshotPoint,
+          snapshotUtxo);
     }
   }
 }

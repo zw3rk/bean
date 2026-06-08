@@ -22,12 +22,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -121,5 +126,74 @@ final class SnapshotUtxoTest {
             .toByteArray();
     CborReader r = new CborReader(MemorySegment.ofArray(utxo.byTxIn(query)));
     assertEquals(0, r.readMapHeader(), "no matches → empty UTxO map");
+  }
+
+  @Test
+  void appliedBlockSpendsAndCreatesThenRollsBack(@TempDir Path dir) throws Exception {
+    SnapshotUtxo utxo = new SnapshotUtxo(writeTables(dir), 0);
+    byte[] txidA = Arrays.copyOf(txInKey(0xAA, 0), 32); // snapshot entry A
+
+    // A block that spends entry A and creates a new ada output to addrCC.
+    byte[] addrCC = new byte[29];
+    addrCC[0] = 0x60; // enterprise, testnet
+    Arrays.fill(addrCC, 1, 29, (byte) 0xCC);
+    byte[] newTxOut =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(addrCC)
+            .writeUInt(1)
+            .writeUInt(1_000_000)
+            .toByteArray();
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(txidA)
+            .writeUInt(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(1)
+            .writeEncoded(newTxOut)
+            .toByteArray();
+    Transaction tx =
+        new Transaction(new byte[0], List.of(new Transaction.Input(txidA, 0)), List.of(), 0);
+    ConwayBlockBody block =
+        new ConwayBlockBody(
+            List.of(new ConwayBlockBody.BlockTransaction(tx, body, null, null, null, true)));
+    byte[] newTxId = ConwayTx.txId(body);
+
+    assertEquals(1, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A present before");
+    assertEquals(0, mapSize(utxo.byAddress(addrQuery(addrCC))), "addrCC empty before");
+
+    utxo.apply(new LedgerPoint(100, new byte[32]), block);
+
+    assertEquals(0, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A spent after apply");
+    assertEquals(1, mapSize(utxo.byTxIn(txInQuery(newTxId, 0))), "new output present by txin");
+    assertEquals(1, mapSize(utxo.byAddress(addrQuery(addrCC))), "new output present by address");
+
+    utxo.rollbackTo(new LedgerPoint(99, new byte[32]));
+
+    assertEquals(1, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A restored after rollback");
+    assertEquals(0, mapSize(utxo.byTxIn(txInQuery(newTxId, 0))), "new output gone after rollback");
+  }
+
+  private static int mapSize(byte[] utxoMapCbor) {
+    return (int) new CborReader(MemorySegment.ofArray(utxoMapCbor)).readMapHeader();
+  }
+
+  private static byte[] txInQuery(byte[] txid, long ix) {
+    return new CborWriter()
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(txid)
+        .writeUInt(ix)
+        .toByteArray();
+  }
+
+  private static byte[] addrQuery(byte[] address) {
+    return new CborWriter().writeTag(258).writeArrayHeader(1).writeBytes(address).toByteArray();
   }
 }
