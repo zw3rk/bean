@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
@@ -57,7 +58,11 @@ public final class LocalNodeMain {
     // — enough for a local client to get a transaction accepted (then forged / diffused).
     Mempool mempool = Mempool.witnessesValid(4L << 20);
 
-    try (NodeToClientServer server = new NodeToClientServer(socket, magic, mempool)) {
+    // LocalStateQuery dispatcher: answer the node-level queries (system-start, era, tip) a fresh
+    // node can serve from genesis; ledger-backed queries (pparams, UTxO) are added with a snapshot.
+    LocalStateQueryHandler queryHandler = new LocalStateQueryDispatcher(magic);
+
+    try (NodeToClientServer server = new NodeToClientServer(socket, magic, mempool, queryHandler)) {
       server.start();
       System.out.printf(
           "🫘 cardano-bean: serving N2C on %s (network magic %d) — point "

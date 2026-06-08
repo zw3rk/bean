@@ -21,6 +21,8 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
+import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
+import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryServer;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionServer;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmitHandler;
 import java.io.IOException;
@@ -48,16 +50,33 @@ public final class NodeToClientServer implements AutoCloseable {
 
   private static final int LOCAL_TX_SUBMISSION = 6;
 
+  private static final int LOCAL_STATE_QUERY = 7;
+
   private final ServerSocketChannel serverChannel;
   private final Path socketPath;
   private final long networkMagic;
   private final Mempool mempool;
+  private final LocalStateQueryHandler queryHandler;
   private volatile boolean running = true;
 
+  /** Serve submission only; LocalStateQuery rejects every query (for a submit-only node). */
   public NodeToClientServer(Path socketPath, long networkMagic, Mempool mempool) throws IOException {
+    this(
+        socketPath,
+        networkMagic,
+        mempool,
+        q -> {
+          throw new IllegalStateException("no LocalStateQuery handler configured");
+        });
+  }
+
+  public NodeToClientServer(
+      Path socketPath, long networkMagic, Mempool mempool, LocalStateQueryHandler queryHandler)
+      throws IOException {
     this.socketPath = socketPath;
     this.networkMagic = networkMagic;
     this.mempool = mempool;
+    this.queryHandler = queryHandler;
     Files.deleteIfExists(socketPath); // a stale socket from a previous run would block the bind
     this.serverChannel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
     serverChannel.bind(UnixDomainSocketAddress.of(socketPath));
@@ -99,10 +118,29 @@ public final class NodeToClientServer implements AutoCloseable {
       NodeToClientHandshake.Result handshake =
           NodeToClientHandshake.respond(mux.responderChannel(HANDSHAKE), networkMagic);
       if (handshake.accepted()) {
-        new LocalTxSubmissionServer(mux.responderChannel(LOCAL_TX_SUBMISSION), this::admit).run();
+        // A client uses LocalTxSubmission (submit) or LocalStateQuery (query) — usually one per
+        // connection; serve both on virtual threads and wait. Each returns when the peer
+        // disconnects (the mux closes every channel), mirroring the N2N RelayServer.
+        Mux ready = mux;
+        Thread submission =
+            Thread.ofVirtual()
+                .start(
+                    new LocalTxSubmissionServer(
+                            ready.responderChannel(LOCAL_TX_SUBMISSION), this::admit)
+                        ::run);
+        Thread stateQuery =
+            Thread.ofVirtual()
+                .start(
+                    new LocalStateQueryServer(
+                            ready.responderChannel(LOCAL_STATE_QUERY), queryHandler)
+                        ::run);
+        submission.join();
+        stateQuery.join();
       }
     } catch (RuntimeException dropped) {
       // a client error / disconnect: drop just this connection (the finally cleans up)
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt(); // shutdown signal: preserve the interrupt status
     } finally {
       if (mux != null) {
         mux.close();
