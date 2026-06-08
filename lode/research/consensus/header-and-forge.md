@@ -29,9 +29,15 @@ a `consensus` module is their eventual home.
   auxiliary_data_set, invalid_transactions]` (5 elements). `block_body_hash`
   (`hashAlonzoTxSeq`) = `Blake2b256( Blake2b256(tx_bodies) ‖ Blake2b256(tx_wits)
   ‖ Blake2b256(aux) ‖ Blake2b256(invalid) )`, each segment's CBOR hashed.
-- For ChainSync the header is wrapped in the era arm: `[6, #6.24(bstr .cbor
-  header)]` (ns8 / Conway). The block hash we key the ChainDB on is
-  `Blake2b256(header_body)`.
+- For ChainSync the header is wrapped in the era arm `[6, #6.24(bstr .cbor
+  header)]` (ns8 / Conway); for BlockFetch the block is the `cardanoBlock` union
+  arm `[7, conway_block]` (era block **inline**, arm **7** — *not* the header's
+  6), which BlockFetch then wraps in tag-24. The block's identity hash — the
+  ChainDB key and a peer's `prev_hash` target — is `Blake2b256` of the **full
+  header CBOR** `[header_body, kes_signature]` (`Praos/Header.hs`
+  `headerHash = extractHash . hashAnnotated`), **not** of `header_body` alone.
+  (Both confirmed by the M3.5 gate — see
+  [../devnet/conway-devnet-and-crosscheck.md](../devnet/conway-devnet-and-crosscheck.md).)
 
 ## Produce — `BlockForge` + `ForgeLoop`
 
@@ -45,7 +51,7 @@ a `consensus` module is their eventual home.
 
 `ForgeLoop` is the slot-driven driver around it: per slot it tests leadership and,
 when the pool leads, forges a block **chained onto the current ChainDB tip**
-(next `block_number`, `prev_hash` = parent's `Blake2b256(header_body)`, null at
+(next `block_number`, `prev_hash` = parent's full-header `Blake2b256`, null at
 genesis) and appends it — so the pool *grows* the chain, and the relay diffuses
 what lands in the ChainDB. The KES key is **forward-secure**: the loop evolves it
 forward as slots cross KES-period boundaries (`Sum6Kes.update`) and refuses any

@@ -35,6 +35,13 @@ Messages (CBOR array, tag = first element):
 [slot, hash]`; `tip = [point, blockNo]`. Flow: `findIntersect([origin])` →
 `intersectFound` → loop `requestNext` → `rollForward`/`rollBackward`.
 
+> **Wire note (verified against cardano-node):** the findIntersect `[point...]`
+> list arrives as an **indefinite-length** CBOR array (`0x9f … 0xff`), not the
+> definite form we emit — a decoder must accept both (RFC 8949 §3.4). Missing
+> this left the array unconsumed and misaligned the next message; see the M3.5
+> gate writeup in [../devnet/conway-devnet-and-crosscheck.md](../devnet/conway-devnet-and-crosscheck.md)
+> and `Regression_chainsync_indefinite_find_intersect`.
+
 ### BlockFetch (3) — body download
 - `[0, point, point]` requestRange (inclusive)
 - `[1]` clientDone

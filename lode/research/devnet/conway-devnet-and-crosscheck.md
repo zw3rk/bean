@@ -64,3 +64,39 @@ epoch context above) so cardano-bean forges at the right wall-clock slot. Empty
 blocks suffice for the first acceptance (a valid empty Conway block is valid);
 **mempool-fed bodies** (item 1) then prove the body/witness/aux byte-exactness
 with real transactions submitted to the devnet.
+
+## Result — gate PASSED (2026-06-08)
+
+Wiring (1): `make forge-serve` runs `ForgeServeMain` (a `RelayServer` over the
+forged chain + `ForgeLoop` forging each led wall-clock slot with pool1's
+cold/VRF/KES/opcert). A stock `cardano-node` peers as a relay and **adopts our
+blocks byte-for-byte** — its `ChainDB.AddBlockEvent.AddedToCurrentChain` tips
+equal our forged hashes exactly (e.g. `b3190c68…`@7207, `674ea632…`@7224,
+`6b9c568e…`@7228). That validates handshake (v14), ChainSync, the header crypto
+(KES 448B, VRF draft-03, opcert, leader threshold), prev-hash linkage, the block
+envelope, and body-hash — end to end against the real ledger.
+
+Three byte-format corrections were needed once a *real* node (not our own
+loopback) drove the exchange — each a place our encode was self-consistent but
+diverged from the wire:
+
+1. **ChainSync `MsgFindIntersect` points are an indefinite-length array**
+   (`0x9f … 0xff`) on the wire from cardano-node, not the definite form we emit.
+   `ChainSync.decodeRequest` must accept both (RFC 8949 §3.4); reading the points
+   with a definite loop left the array + break unconsumed and misaligned the next
+   message. Fixed + regression `Regression_chainsync_indefinite_find_intersect`.
+2. **Block identity hash = `Blake2b256(full header CBOR)`** — the whole
+   `[header_body, kes_signature]`, per `Praos/Header.hs`
+   (`headerHash = extractHash . hashAnnotated`) and our `BlockHeader.headerHash`.
+   Hashing only `header_body` (what `ForgeLoop` did) kept our own chain consistent
+   but tripped the peer's `UnexpectedPrevHash` linkage check.
+3. **Block wire envelope = the `cardanoBlock` union arm `[7, conway_block]`**
+   (`BlockView.CONWAY_BLOCK`, era block inline), not the bare 5-element
+   `conway_block`. Serving the raw block made the node's CardanoBlock decoder fail
+   `Size mismatch … Expected 2, but found 5`. (Contrast the header: ns8 arm 6,
+   tag-24-wrapped — see [../consensus/header-and-forge.md](../consensus/header-and-forge.md).)
+
+A clean methodology note: when interop fails, capture the *exact* bytes off the
+wire (a temporary mux SDU/payload hex dump) and decode them by hand — all three
+bugs were invisible in loopback (encode and decode shared the same wrong
+assumption) and obvious from six bytes on the wire (`82049f8080ff`).
