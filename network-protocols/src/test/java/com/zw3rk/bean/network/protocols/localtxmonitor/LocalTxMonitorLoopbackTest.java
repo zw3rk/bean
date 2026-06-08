@@ -1,0 +1,147 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.localtxmonitor;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.StreamBearer;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.channels.Channels;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
+import java.util.List;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * End-to-end LocalTxMonitor: a client acquires the mempool snapshot, reads the sizes, streams the
+ * transactions to exhaustion, checks presence (hit + miss), then releases and closes — the shape
+ * {@code cardano-cli query tx-mempool} drives. The handler returns a fixed two-tx snapshot.
+ *
+ * <p>Runs over a real loopback {@link SocketChannel} pair (the production transport), not piped
+ * in-memory streams: this protocol does many small request/response round-trips, and {@code
+ * PipedInputStream}'s reader/writer-thread bookkeeping can deadlock under that pattern with virtual
+ * threads — a harness artifact, not a mux/protocol issue (a live {@code cardano-cli} drives the
+ * same many-round-trip flow over a Unix socket without trouble).
+ */
+final class LocalTxMonitorLoopbackTest {
+
+  private static final int LOCAL_TX_MONITOR = 9; // N2C mini-protocol id
+
+  private Mux clientMux;
+  private Mux serverMux;
+  private SocketChannel clientChannel;
+  private SocketChannel serverChannel;
+
+  @AfterEach
+  void tearDown() throws IOException {
+    if (clientMux != null) {
+      clientMux.close();
+    }
+    if (serverMux != null) {
+      serverMux.close();
+    }
+    if (clientChannel != null) {
+      clientChannel.close();
+    }
+    if (serverChannel != null) {
+      serverChannel.close();
+    }
+  }
+
+  /** Connect a loopback TCP socket pair and mux both ends. */
+  private void connect() throws IOException {
+    try (ServerSocketChannel listener = ServerSocketChannel.open()) {
+      listener.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+      clientChannel = SocketChannel.open(listener.getLocalAddress());
+      serverChannel = listener.accept();
+    }
+    clientMux =
+        new Mux(
+            new StreamBearer(
+                Channels.newInputStream(clientChannel), Channels.newOutputStream(clientChannel)));
+    serverMux =
+        new Mux(
+            new StreamBearer(
+                Channels.newInputStream(serverChannel), Channels.newOutputStream(serverChannel)));
+    clientMux.start();
+    serverMux.start();
+  }
+
+  @Test
+  @Timeout(30)
+  void acquireSizesStreamHasTxReleaseDone() throws IOException {
+    // tx/id payloads must be complete CBOR items (the codec reads one item each, as real
+    // era-wrapped GenTx/GenTxId are); single-byte uints are the simplest such items.
+    byte[] tx0 = {0x01};
+    byte[] tx1 = {0x02};
+    byte[] id0 = {0x03};
+    byte[] id1 = {0x04};
+    LocalTxMonitorHandler handler =
+        () ->
+            new LocalTxMonitorHandler.Snapshot(
+                123, List.of(tx0, tx1), List.of(id0, id1), 1 << 20, 64);
+
+    connect();
+    Thread server =
+        Thread.ofVirtual()
+            .start(
+                new LocalTxMonitorServer(serverMux.responderChannel(LOCAL_TX_MONITOR), handler)
+                    ::run);
+
+    MuxChannel ch = clientMux.channel(LOCAL_TX_MONITOR);
+
+    ch.send(LocalTxMonitor.acquire());
+    assertEquals(
+        123, ((LocalTxMonitorMessage.Acquired) ch.receive(LocalTxMonitor::decode)).slotNo());
+
+    ch.send(LocalTxMonitor.getSizes());
+    LocalTxMonitorMessage.ReplyGetSizes sizes =
+        (LocalTxMonitorMessage.ReplyGetSizes) ch.receive(LocalTxMonitor::decode);
+    assertEquals(1 << 20, sizes.capacityBytes());
+    assertEquals(2, sizes.numberOfTxs());
+
+    // Stream both transactions, then exhaustion ([6] with a null payload).
+    ch.send(LocalTxMonitor.nextTx());
+    assertArrayEquals(
+        tx0, ((LocalTxMonitorMessage.ReplyNextTx) ch.receive(LocalTxMonitor::decode)).txCbor());
+    ch.send(LocalTxMonitor.nextTx());
+    assertArrayEquals(
+        tx1, ((LocalTxMonitorMessage.ReplyNextTx) ch.receive(LocalTxMonitor::decode)).txCbor());
+    ch.send(LocalTxMonitor.nextTx());
+    assertNull(((LocalTxMonitorMessage.ReplyNextTx) ch.receive(LocalTxMonitor::decode)).txCbor());
+
+    // Presence: a held id hits, an unknown id misses.
+    ch.send(LocalTxMonitor.hasTx(id1));
+    assertTrue(((LocalTxMonitorMessage.ReplyHasTx) ch.receive(LocalTxMonitor::decode)).present());
+    ch.send(LocalTxMonitor.hasTx(new byte[] {0x05}));
+    assertFalse(((LocalTxMonitorMessage.ReplyHasTx) ch.receive(LocalTxMonitor::decode)).present());
+
+    ch.send(LocalTxMonitor.release());
+    ch.send(LocalTxMonitor.done());
+    server.interrupt();
+  }
+}
