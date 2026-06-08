@@ -19,10 +19,12 @@ package com.zw3rk.bean.ledger.conway;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -158,6 +160,86 @@ final class MempoolTest {
         mempool.add(tx(id(2), List.of(new Transaction.Input(id(1), 0)), 1000, 100)),
         "a tx that would exceed the byte budget is rejected");
     assertEquals(1, mempool.size());
+  }
+
+  /** A standalone Conway tx [body, wits, true, null] spending {@code input} into a script output. */
+  private static byte[] standaloneTx(Transaction.Input input, long coin, byte[] rawWits) {
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(input.txId())
+            .writeUInt(input.index())
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x10))
+            .writeUInt(1)
+            .writeUInt(coin)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(rawBody)
+        .writeEncoded(rawWits)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  @Test
+  void relaxedMempoolAdmitsByWitnessValidityAndDedupes() {
+    // A node with no ledger loaded: admit on decode + witness validity, so a local client's
+    // transactions are accepted, deduped, and available to forge/diffuse.
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] txCbor = standaloneTx(a, 1000, noWits);
+
+    Mempool.Result first = mempool.admit(txCbor);
+    assertInstanceOf(Mempool.Accepted.class, first);
+    byte[] txId = ((Mempool.Accepted) first).txId();
+    assertTrue(mempool.hasTx(txId));
+    assertEquals(1, mempool.size());
+    assertEquals(1, mempool.txIds().size());
+
+    // re-submit is idempotent (no duplicate)
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(txCbor));
+    assertEquals(1, mempool.size());
+
+    // malformed CBOR is rejected with a reason
+    assertInstanceOf(Mempool.Rejected.class, mempool.admit(new byte[] {0x00, 0x01}));
+
+    // dropping it (e.g. once it lands in a block) empties the mempool
+    mempool.remove(List.of(txId));
+    assertEquals(0, mempool.size());
+    assertFalse(mempool.hasTx(txId));
+  }
+
+  @Test
+  void relaxedMempoolRejectsAnInvalidWitness() {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    byte[] secret = filled(32, 0x42);
+    byte[] vkey = Ed25519.derivePublicKey(secret);
+    // a signature over the wrong message — not valid over this tx's id
+    byte[] wrongSig = Ed25519.sign(secret, Blake2b.hash256(new byte[] {9}));
+    byte[] badWits =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(vkey)
+            .writeBytes(wrongSig)
+            .toByteArray();
+
+    assertInstanceOf(Mempool.Rejected.class, mempool.admit(standaloneTx(a, 1000, badWits)));
+    assertEquals(0, mempool.size());
   }
 
   @Test

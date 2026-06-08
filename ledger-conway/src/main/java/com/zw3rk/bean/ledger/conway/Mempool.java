@@ -17,25 +17,37 @@
 package com.zw3rk.bean.ledger.conway;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
- * A transaction mempool: the ordered set of transactions that are valid against the current chain
- * tip <em>plus</em> the transactions already in the mempool (so dependent transactions chain
- * correctly). Each candidate is validated with the phase-1 ledger rules ({@link LedgerValidator});
- * since {@code applyTransaction} performs all its checks before mutating its UTxO, a rejected
- * candidate leaves the mempool state untouched.
+ * A transaction mempool: the ordered set of transactions valid against the current chain tip
+ * <em>plus</em> the transactions already in the mempool (so dependent transactions chain correctly).
+ * It is the shared sink for transactions arriving over N2N {@code TxSubmission2} (peers' mempools)
+ * and N2C {@code LocalTxSubmission} (a local client such as {@code cardano-cli}), and the source the
+ * block forge and the TxSubmission2 provider draw from.
  *
- * <p>The mempool keeps a working UTxO (the tip's, copied, with the accepted transactions applied)
- * and enforces a byte budget. On a tip change, {@link #revalidate} rebuilds against the new tip,
- * dropping transactions that no longer apply (e.g. their inputs were spent by the adopted block).
- * The block forge and the TxSubmission2 server draw their transactions from {@link #snapshot}.
+ * <p>Admission depends on how much ledger state the node holds:
  *
- * <p>Lives with the Praos/forge pieces in ledger-conway. Not thread-safe; a single owner (the
- * node's mempool thread) drives it. The working-UTxO copy is a first-cut simplification — a layered
+ * <ul>
+ *   <li><b>Full</b> (constructed with a tip UTxO): each candidate passes Conway phase-1
+ *       ({@link LedgerValidator#applyTransaction}) against the tip-plus-mempool working UTxO. Since
+ *       {@code applyTransaction} runs all checks before mutating, a rejected candidate leaves the
+ *       state untouched; on a tip change {@link #revalidate} rebuilds, dropping transactions that no
+ *       longer apply.
+ *   <li><b>Relaxed</b> ({@link #witnessesValid}): the transaction decodes and every present vkey
+ *       witness is a valid signature over its id — the floor with no ledger loaded (a forge/devnet
+ *       node), enough for a local client to get transactions accepted, forged and diffused.
+ * </ul>
+ *
+ * <p>Thread-safe: every operation is {@code synchronized} (the mux drives many protocol threads
+ * into the mempool concurrently). The working-UTxO copy is a first-cut simplification — a layered
  * overlay over the tip avoids copying the whole set and is the intended optimization.
  */
 public final class Mempool {
@@ -82,14 +94,24 @@ public final class Mempool {
     }
   }
 
+  /** The outcome of {@link #admit}. */
+  public sealed interface Result permits Accepted, Rejected {}
+
+  public record Accepted(byte[] txId) implements Result {}
+
+  public record Rejected(String reason) implements Result {}
+
   private final ProtocolParams pparams; // null => skip fee/size/min-UTxO checks
   private final int networkId;
   private final long maxBytes;
+  private final boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
   private final List<Tx> accepted = new ArrayList<>();
+  private final Set<String> acceptedIds = new LinkedHashSet<>(); // tx-id hexes, for dedup / hasTx
   private Map<Transaction.Input, UtxoEntry> working;
   private LedgerValidator validator;
   private long bytes;
 
+  /** A full-validation mempool over the current tip UTxO. */
   public Mempool(
       Map<Transaction.Input, UtxoEntry> tipUtxo,
       ProtocolParams pparams,
@@ -98,42 +120,110 @@ public final class Mempool {
     this.pparams = pparams;
     this.networkId = networkId;
     this.maxBytes = maxBytes;
+    this.fullValidation = true;
     setTip(tipUtxo);
+  }
+
+  private Mempool(long maxBytes) {
+    this.pparams = null;
+    this.networkId = -1;
+    this.maxBytes = maxBytes;
+    this.fullValidation = false;
+  }
+
+  /**
+   * A relaxed mempool that admits any transaction that decodes and whose vkey witnesses are valid
+   * signatures — for a node with no ledger state loaded (e.g. a forge/devnet node), so a local
+   * client can still get its transactions accepted, forged and diffused.
+   */
+  public static Mempool witnessesValid(long maxBytes) {
+    return new Mempool(maxBytes);
+  }
+
+  /**
+   * Admit a standalone Conway transaction CBOR ({@code [body, wits, is_valid, aux/null]}). Returns
+   * {@link Accepted} (also, idempotently, for a transaction already held) or {@link Rejected} with a
+   * human-readable reason (malformed, failed validation, mempool full).
+   */
+  public synchronized Result admit(byte[] standaloneTxCbor) {
+    Tx tx;
+    try {
+      tx = Tx.decode(standaloneTxCbor);
+    } catch (RuntimeException e) {
+      return new Rejected("malformed transaction: " + e.getMessage());
+    }
+    byte[] txId = tx.transaction().txId();
+    if (acceptedIds.contains(HexFormat.of().formatHex(txId))) {
+      return new Accepted(txId); // already held — accept idempotently
+    }
+    if (bytes + tx.size() > maxBytes) {
+      return new Rejected("mempool byte budget exceeded (" + maxBytes + ")");
+    }
+    Optional<String> reason = validate(tx);
+    if (reason.isPresent()) {
+      return new Rejected(reason.get());
+    }
+    store(tx, txId);
+    return new Accepted(txId);
   }
 
   /**
    * Try to add {@code tx}. Returns {@code false} (leaving the mempool unchanged) if it would exceed
-   * the byte budget or fails phase-1 validation against the tip-plus-mempool state
-   * (missing/already-spent inputs, bad witnesses, value not conserved, …).
+   * the byte budget, duplicates a held transaction, or fails validation.
    */
-  public boolean add(Tx tx) {
-    if (bytes + tx.size() > maxBytes) {
+  public synchronized boolean add(Tx tx) {
+    byte[] txId = tx.transaction().txId();
+    if (acceptedIds.contains(HexFormat.of().formatHex(txId)) || bytes + tx.size() > maxBytes) {
       return false;
     }
-    try {
-      validator.applyTransaction(tx.transaction(), tx.witnessSet());
-    } catch (ValidationException rejected) {
+    if (validate(tx).isPresent()) {
       return false;
     }
-    accepted.add(tx);
-    bytes += tx.size();
+    store(tx, txId);
     return true;
+  }
+
+  /** Whether a transaction with this id (Blake2b-256 of the body) is already held. */
+  public synchronized boolean hasTx(byte[] txId) {
+    return acceptedIds.contains(HexFormat.of().formatHex(txId));
   }
 
   /**
    * Rebuild the mempool against a new chain tip, keeping (in order) only the transactions that
-   * still apply.
+   * still apply. A no-op for the working UTxO in relaxed mode (no tip state), but it still re-runs
+   * witness validation.
    */
-  public void revalidate(Map<Transaction.Input, UtxoEntry> newTipUtxo) {
+  public synchronized void revalidate(Map<Transaction.Input, UtxoEntry> newTipUtxo) {
     List<Tx> previous = List.copyOf(accepted);
-    setTip(newTipUtxo);
+    if (fullValidation) {
+      setTip(newTipUtxo);
+    } else {
+      accepted.clear();
+      acceptedIds.clear();
+      bytes = 0;
+    }
     for (Tx tx : previous) {
       add(tx);
     }
   }
 
+  /** Drop the given transactions (e.g. once they have landed in an adopted block). */
+  public synchronized void remove(Collection<byte[]> ids) {
+    HexFormat hex = HexFormat.of();
+    Set<String> drop = new LinkedHashSet<>();
+    for (byte[] id : ids) {
+      drop.add(hex.formatHex(id));
+    }
+    accepted.removeIf(tx -> drop.contains(hex.formatHex(tx.transaction().txId())));
+    acceptedIds.removeAll(drop);
+    bytes = 0;
+    for (Tx tx : accepted) {
+      bytes += tx.size();
+    }
+  }
+
   /** The accepted transactions, in arrival order (for block inclusion / serving). */
-  public List<Tx> snapshot() {
+  public synchronized List<Tx> snapshot() {
     return List.copyOf(accepted);
   }
 
@@ -142,7 +232,7 @@ public final class Mempool {
    * feed straight to {@link BlockForge#body}. Validation-only transactions (no raw bytes) are
    * skipped.
    */
-  public List<BlockForge.RawTx> bodyTxs() {
+  public synchronized List<BlockForge.RawTx> bodyTxs() {
     List<BlockForge.RawTx> out = new ArrayList<>();
     for (Tx tx : accepted) {
       tx.toRawTx().ifPresent(out::add);
@@ -150,12 +240,44 @@ public final class Mempool {
     return out;
   }
 
-  public int size() {
+  /** The held transactions' ids, in arrival order (for the TxSubmission2 provider's announcements). */
+  public synchronized List<byte[]> txIds() {
+    List<byte[]> out = new ArrayList<>(accepted.size());
+    for (Tx tx : accepted) {
+      out.add(tx.transaction().txId());
+    }
+    return out;
+  }
+
+  public synchronized int size() {
     return accepted.size();
   }
 
-  public long byteSize() {
+  public synchronized long byteSize() {
     return bytes;
+  }
+
+  // ----- internals -----
+
+  /** Validate a candidate; empty = admissible, present = the reject reason. */
+  private Optional<String> validate(Tx tx) {
+    if (!fullValidation) {
+      return Witnessing.vkeyWitnessesValid(tx.transaction(), tx.witnessSet())
+          ? Optional.empty()
+          : Optional.of("invalid vkey witness");
+    }
+    try {
+      validator.applyTransaction(tx.transaction(), tx.witnessSet());
+      return Optional.empty();
+    } catch (ValidationException rejected) {
+      return Optional.of(rejected.getMessage());
+    }
+  }
+
+  private void store(Tx tx, byte[] txId) {
+    accepted.add(tx);
+    acceptedIds.add(HexFormat.of().formatHex(txId));
+    bytes += tx.size();
   }
 
   private void setTip(Map<Transaction.Input, UtxoEntry> tipUtxo) {
@@ -166,6 +288,7 @@ public final class Mempool {
             : new LedgerValidator(working, pparams, networkId);
     this.validator.beginBlock(); // accumulate applied transactions into the working UTxO
     this.accepted.clear();
+    this.acceptedIds.clear();
     this.bytes = 0;
   }
 }
