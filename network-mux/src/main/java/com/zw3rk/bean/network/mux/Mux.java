@@ -91,6 +91,20 @@ public final class Mux implements AutoCloseable {
   }
 
   /**
+   * The initiator channel for a mini-protocol addressed by its raw number — for protocol families
+   * that don't use {@link MiniProtocolId} (Node-to-Client numbers protocols differently: e.g.
+   * localTxSubmission = 6, localStateQuery = 7).
+   */
+  public MuxChannel channel(int protocolId) {
+    return channelFor(protocolId, false);
+  }
+
+  /** The responder channel for a mini-protocol addressed by its raw number (e.g. Node-to-Client). */
+  public MuxChannel responderChannel(int protocolId) {
+    return channelFor(protocolId, true);
+  }
+
+  /**
    * A direction is its own channel; key the two instances apart within the protocol-number space.
    */
   private static int key(int protocolId, boolean responder) {

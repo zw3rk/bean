@@ -1,0 +1,170 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.handshake;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.mux.MuxChannel;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.NavigableMap;
+import java.util.TreeMap;
+
+/**
+ * The Node-to-Client handshake (mini-protocol 0) — the first thing a local client such as
+ * {@code cardano-cli} runs over the node's local socket. Structurally identical to the N2N handshake
+ * (messages {@code propose=[0,table]}, {@code accept=[1,vnum,data]}, {@code refuse=[2,reason]}), but
+ * two things differ (verified against {@code handshake-node-to-client.cddl}):
+ *
+ * <ul>
+ *   <li>the on-the-wire version number carries bit&nbsp;15: {@code versionNumber = 0x8000 | version},
+ *       so {@code NodeToClientV16..V23} are {@code 32784..32791};
+ *   <li>the version data is {@code [networkMagic, query]} ({@code query} a bool), not the N2N tuple.
+ * </ul>
+ *
+ * <p>We are the responder (the node); a client proposes, we accept the highest mutually-supported
+ * version whose network magic matches, else refuse with a {@code VersionMismatch}. The client-side
+ * methods exist for loopback tests.
+ */
+public final class NodeToClientHandshake {
+
+  /** Bit 15: every N2C version number is {@code 0x8000 | version}. */
+  private static final int VERSION_FLAG = 0x8000;
+
+  /** Lowest N2C version we negotiate (NodeToClientV16 — the first Conway-capable line we accept). */
+  public static final int MIN_VERSION = 16;
+
+  /** Highest N2C version we negotiate (per the CDDL's listed 32784..32791 range). */
+  public static final int MAX_VERSION = 23;
+
+  private NodeToClientHandshake() {}
+
+  /** The negotiated outcome. */
+  public record Result(boolean accepted, int version, long networkMagic, String refuseReason) {
+    public static Result accepted(int version, long networkMagic) {
+      return new Result(true, version, networkMagic, null);
+    }
+
+    public static Result refused(String reason) {
+      return new Result(false, -1, -1, reason);
+    }
+  }
+
+  // ----- encoders -----
+
+  /** {@code MsgProposeVersions}: offer every version in {@code [min, max]} with our magic. */
+  public static byte[] proposeVersions(long networkMagic, int minVersion, int maxVersion) {
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(0); // [0, versionTable]
+    w.writeMapHeader(maxVersion - minVersion + 1);
+    for (int v = minVersion; v <= maxVersion; v++) { // ascending => canonical map keys
+      w.writeUInt(VERSION_FLAG | v);
+      writeVersionData(w, networkMagic);
+    }
+    return w.toByteArray();
+  }
+
+  /** {@code MsgAcceptVersion} for the negotiated version. */
+  public static byte[] acceptVersion(int version, long networkMagic) {
+    CborWriter w = new CborWriter().writeArrayHeader(3).writeUInt(1).writeUInt(VERSION_FLAG | version);
+    writeVersionData(w, networkMagic);
+    return w.toByteArray();
+  }
+
+  /** {@code MsgRefuse} with a {@code VersionMismatch} listing the versions we support. */
+  public static byte[] refuseVersionMismatch(List<Integer> supportedVersions) {
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(2); // MsgRefuse
+    w.writeArrayHeader(2).writeUInt(0); // refuseReason = [0, [versions]] (VersionMismatch)
+    w.writeArrayHeader(supportedVersions.size());
+    for (int v : supportedVersions) {
+      w.writeUInt(VERSION_FLAG | v);
+    }
+    return w.toByteArray();
+  }
+
+  /** {@code nodeToClientVersionData = [networkMagic, query]} (we never query). */
+  private static void writeVersionData(CborWriter w, long networkMagic) {
+    w.writeArrayHeader(2).writeUInt(networkMagic).writeBool(false);
+  }
+
+  // ----- responder (the node accepts an inbound local client) -----
+
+  /** Accept the highest mutually-supported version whose magic matches, else refuse. */
+  public static Result respond(MuxChannel handshake, long networkMagic) {
+    NavigableMap<Integer, Long> proposal = handshake.receive(NodeToClientHandshake::decodeProposal);
+    for (int v = MAX_VERSION; v >= MIN_VERSION; v--) {
+      Long offeredMagic = proposal.get(v);
+      if (offeredMagic != null && offeredMagic == networkMagic) {
+        handshake.send(acceptVersion(v, networkMagic));
+        return Result.accepted(v, networkMagic);
+      }
+    }
+    List<Integer> supported = new ArrayList<>();
+    for (int v = MIN_VERSION; v <= MAX_VERSION; v++) {
+      supported.add(v);
+    }
+    handshake.send(refuseVersionMismatch(supported));
+    return Result.refused("no common N2C version with network magic " + networkMagic);
+  }
+
+  // ----- initiator (loopback tests) -----
+
+  /** Propose {@code [MIN_VERSION, MAX_VERSION]} and read the response. */
+  public static Result negotiate(MuxChannel handshake, long networkMagic) {
+    handshake.send(proposeVersions(networkMagic, MIN_VERSION, MAX_VERSION));
+    return handshake.receive(NodeToClientHandshake::decodeResponse);
+  }
+
+  // ----- decoders -----
+
+  /** Decode {@code MsgProposeVersions}: {@code version (flag stripped) => networkMagic}. */
+  static NavigableMap<Integer, Long> decodeProposal(CborReader r) {
+    r.readArrayHeader(); // [0, versionTable]
+    long tag = r.readUInt();
+    if (tag != 0) {
+      throw new HandshakeException("expected N2C MsgProposeVersions (0), got " + tag);
+    }
+    long n = r.readMapHeader();
+    NavigableMap<Integer, Long> versions = new TreeMap<>();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      int versionNumber = (int) r.readUInt();
+      r.readArrayHeader(); // [networkMagic, query]
+      long magic = r.readUInt();
+      r.readBool(); // query
+      versions.put(versionNumber & ~VERSION_FLAG, magic);
+    }
+    return versions;
+  }
+
+  /** Decode {@code MsgAcceptVersion} / {@code MsgRefuse} / {@code MsgQueryReply}. */
+  static Result decodeResponse(CborReader r) {
+    r.readArrayHeader();
+    long tag = r.readUInt();
+    return switch ((int) tag) {
+      case 1 -> {
+        int version = (int) r.readUInt() & ~VERSION_FLAG;
+        r.readArrayHeader(); // [networkMagic, query]
+        long magic = r.readUInt();
+        r.readBool();
+        yield Result.accepted(version, magic);
+      }
+      case 2 -> Result.refused("peer refused the handshake");
+      case 3 -> Result.refused("peer replied to a version query (msg 3)");
+      default -> throw new HandshakeException("unknown N2C handshake message tag " + tag);
+    };
+  }
+}
