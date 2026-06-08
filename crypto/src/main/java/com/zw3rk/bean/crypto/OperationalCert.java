@@ -36,6 +36,15 @@ import java.nio.ByteBuffer;
 public record OperationalCert(
     byte[] hotKesVKey, long counter, long kesPeriod, byte[] coldSignature) {
 
+  /** The hot KES verification key is a 32-byte Blake2b-256 (Sum6KES vkey); reject anything else. */
+  public OperationalCert {
+    if (hotKesVKey == null || hotKesVKey.length != 32) {
+      throw new IllegalArgumentException(
+          "operational certificate hot KES vkey must be 32 bytes, got "
+              + (hotKesVKey == null ? "null" : hotKesVKey.length));
+    }
+  }
+
   /** The bytes the cold key signs: {@code hotKesVKey ‖ word64BE(counter) ‖ word64BE(kesPeriod)}. */
   public byte[] signableBytes() {
     return ByteBuffer.allocate(hotKesVKey.length + 2 * Long.BYTES)

@@ -18,6 +18,7 @@ package com.zw3rk.bean.crypto;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -75,6 +76,20 @@ final class OperationalCertTest {
         new OperationalCert(cert.hotKesVKey(), cert.counter(), 11, cert.coldSignature())
             .verify(coldVKey),
         "tampered KES period rejected");
+  }
+
+  @Test
+  void rejectsAHotKeyThatIsNotThirtyTwoBytes() {
+    // A Sum6 KES verification key is a 32-byte Blake2b-256; a wrong-length hot key in a decoded
+    // certificate is malformed and must be rejected at construction, not silently signed over.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new OperationalCert(bytes(0, 31), 0, 10, new byte[0]),
+        "a 31-byte hot KES vkey is rejected");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new OperationalCert(bytes(0, 64), 0, 10, new byte[0]),
+        "a 64-byte hot KES vkey is rejected");
   }
 
   @Test

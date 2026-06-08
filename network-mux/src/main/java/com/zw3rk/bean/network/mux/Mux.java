@@ -58,14 +58,19 @@ public final class Mux implements AutoCloseable {
    * loop. The socket uses TCP_NODELAY (mux SDUs are small and latency-sensitive).
    */
   public static Mux connectTcp(String host, int port, int timeoutMillis) {
+    Socket socket = new Socket();
     try {
-      Socket socket = new Socket();
       socket.connect(new InetSocketAddress(host, port), timeoutMillis);
       socket.setTcpNoDelay(true);
       Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
       mux.start();
       return mux;
     } catch (IOException e) {
+      try {
+        socket.close(); // M-9: don't leak the connected socket when a later setup step fails
+      } catch (IOException ignored) {
+        // best-effort: already failing
+      }
       throw new MuxException("connect to " + host + ":" + port + " failed", e);
     }
   }

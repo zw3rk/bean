@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -125,6 +126,25 @@ final class NativeScriptTest {
     assertTrue(script.satisfied(signers(signer), NONE, OptionalLong.of(250)), "signed and within ttl");
     assertFalse(script.satisfied(signers(signer), NONE, OptionalLong.of(301)), "past ttl");
     assertFalse(script.satisfied(Set.of(), NONE, OptionalLong.of(250)), "not signed");
+  }
+
+  @Test
+  void rejectsThresholdLargerThanSubScriptCount() {
+    // script_n_of_k = (3, n, [* native_script]); n must lie in [0, #scripts]. An n that exceeds
+    // the sub-script count can never be satisfied (and an under-zero n, via a wrapped uint, would
+    // be trivially satisfied) — a malformed threshold must fail loudly at decode, not silently
+    // accept or reject every witness set.
+    byte[] threeOfOne =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(3) // n_of_k
+            .writeUInt(3) // require 3 ...
+            .writeArrayHeader(1) // ... of only one sub-script
+            .writeArrayHeader(2)
+            .writeUInt(0) // a single signature
+            .writeBytes(keyHash(0x07))
+            .toByteArray();
+    assertThrows(IllegalStateException.class, () -> NativeScript.decode(threeOfOne));
   }
 
   @Test

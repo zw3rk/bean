@@ -103,7 +103,14 @@ public sealed interface NativeScript {
       case 2 -> new Any(decodeList(r));
       case 3 -> {
         int required = (int) r.readUInt();
-        yield new MOf(required, decodeList(r));
+        List<NativeScript> scripts = decodeList(r);
+        // Reject a threshold outside [0, #scripts]: a negative n would be trivially satisfied
+        // (count >= n always holds), an oversized n never (LOW review finding).
+        if (required < 0 || required > scripts.size()) {
+          throw new IllegalStateException(
+              "native_script n_of_k: required " + required + " out of [0, " + scripts.size() + "]");
+        }
+        yield new MOf(required, scripts);
       }
       case 4 -> new InvalidBefore(r.readUInt());
       case 5 -> new InvalidHereafter(r.readUInt());
