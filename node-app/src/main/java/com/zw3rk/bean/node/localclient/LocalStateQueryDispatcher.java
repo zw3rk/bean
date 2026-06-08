@@ -18,11 +18,14 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.Optional;
 
 /**
  * Answers LocalStateQuery queries (M4.3). Decodes the nested {@code Query} envelope and produces
@@ -48,9 +51,19 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private static final int CONWAY_ERA_INDEX = 6;
 
   private final long networkMagic;
+  private final NodeQueryState state;
 
+  /** A stub node (genesis tip, empty UTxO, default pparams). */
   public LocalStateQueryDispatcher(long networkMagic) {
+    this(networkMagic, NodeQueryState.GENESIS);
+  }
+
+  /**
+   * Serve from {@code state} — a chain-following / snapshot-loaded node's real tip/UTxO/pparams.
+   */
+  public LocalStateQueryDispatcher(long networkMagic, NodeQueryState state) {
     this.networkMagic = networkMagic;
+    this.state = state;
   }
 
   @Override
@@ -60,8 +73,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     long tag = r.readUInt();
     return switch ((int) tag) {
       case 1 -> systemStart(); // GetSystemStart
-      case 2 -> chainBlockNoOrigin(); // GetChainBlockNo
-      case 3 -> chainPointOrigin(); // GetChainPoint
+      case 2 -> chainBlockNo(); // GetChainBlockNo
+      case 3 -> chainPoint(); // GetChainPoint
       case 0 -> blockQuery(r); // BlockQuery → HardFork dispatch
       default -> throw new UnsupportedOperationException("unsupported top-level query tag " + tag);
     };
@@ -93,21 +106,32 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       throw new UnsupportedOperationException(
           "only Conway-era queries are served; era " + eraIndex);
     }
-    r.readArrayHeader(); // inner Shelley query [tag, ...]
+    long innerLen = r.readArrayHeader(); // inner Shelley query: [tag] or [tag, arg]
     long tag = r.readUInt();
+    byte[] arg = innerLen >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
     byte[] result =
         switch ((int) tag) {
-          case 3 -> conwayPParams(); // GetCurrentPParams
-          // GetUTxOByAddress / GetUTxOByTxIn: an unfunded (no-ledger) node holds no UTxO, so the
-          // (well-formed) result is an empty UTxO map. `cardano-cli query utxo` prints an empty
-          // set.
-          case 6, 15 -> new CborWriter().writeMapHeader(0).toByteArray();
+          case 3 -> protocolParameters(); // GetCurrentPParams
+          // GetUTxOByAddress / GetUTxOByTxIn: the node's UTxO at the queried addresses/inputs (a
+          // synced node), else an empty map — what an unfunded / no-ledger node holds.
+          case 6 -> utxoOrEmpty(state.utxoByAddressCbor(arg));
+          case 15 -> utxoOrEmpty(state.utxoByTxInCbor(arg));
           default ->
               throw new UnsupportedOperationException(
                   "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
         };
     // QueryIfCurrent success (current era) = [1, result].
     return new CborWriter().writeArrayHeader(1).writeEncoded(result).toByteArray();
+  }
+
+  private static byte[] utxoOrEmpty(byte[] utxo) {
+    return utxo != null ? utxo : new CborWriter().writeMapHeader(0).toByteArray();
+  }
+
+  /** The synced node's real protocol parameters, else the built-in deployed-Conway default. */
+  private byte[] protocolParameters() {
+    byte[] real = state.protocolParametersCbor();
+    return real != null ? real : defaultConwayPParams();
   }
 
   /**
@@ -118,8 +142,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
-   * A complete <b>deployed-Conway</b> {@code PParams} — the <b>31</b>-field positional array
-   * {@code cardano-cli 10.15.1} expects (verified live), with plausible Preview-like values and an
+   * A complete <b>deployed-Conway</b> {@code PParams} — the <b>31</b>-field positional array {@code
+   * cardano-cli 10.15.1} expects (verified live), with plausible Preview-like values and an
    * <em>empty</em> cost-model map (no Plutus cost models; enough for {@code query
    * protocol-parameters} and non-script fee calc). Coin/size/count fields are bare uints; intervals
    * are tag-30 ratios; protocol version is {@code [major, minor]}; ex-units are {@code [mem,
@@ -128,7 +152,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * is field 31. (The current cardano-ledger HEAD {@code Conway/PParams.hs} encodes a newer,
    * divergent 30-field layout — poolVT 4, no ref-script field — so we follow the live wire here.)
    */
-  private static byte[] conwayPParams() {
+  private static byte[] defaultConwayPParams() {
     CborWriter w = new CborWriter().writeArrayHeader(31);
     w.writeUInt(44); // 1 minFeeA
     w.writeUInt(155_381); // 2 minFeeB
@@ -212,14 +236,31 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return z.toLocalDate();
   }
 
-  /** {@code WithOrigin BlockNo} = Origin = {@code [0]} (a 1-element array, constructor index 0). */
-  private byte[] chainBlockNoOrigin() {
-    return new CborWriter().writeArrayHeader(1).writeUInt(0).toByteArray();
+  /**
+   * {@code WithOrigin BlockNo}: Origin {@code [0]}, or {@code At [1, blockNo]} at the chain tip.
+   */
+  private byte[] chainBlockNo() {
+    Optional<Tip> tip = state.tip();
+    return tip.isEmpty()
+        ? new CborWriter().writeArrayHeader(1).writeUInt(0).toByteArray()
+        : new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeUInt(tip.get().blockNo())
+            .toByteArray();
   }
 
-  /** {@code Point} = GenesisPoint = {@code []} (empty array). */
-  private byte[] chainPointOrigin() {
-    return new CborWriter().writeArrayHeader(0).toByteArray();
+  /** {@code Point}: GenesisPoint {@code []}, or {@code [slot, hash]} at the chain tip. */
+  private byte[] chainPoint() {
+    Optional<Tip> tip = state.tip();
+    if (tip.isEmpty()) {
+      return new CborWriter().writeArrayHeader(0).toByteArray();
+    }
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(tip.get().point().slotNo())
+        .writeBytes(tip.get().point().hash())
+        .toByteArray();
   }
 
   /**

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -80,7 +81,9 @@ public final class FullNodeMain {
     // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
     Mempool mempool = Mempool.witnessesValid(4L << 20);
     ChainDbChainReader reader = new ChainDbChainReader(chainDb);
-    LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(target.magic());
+    // Serve query tip from the real followed chain (UTxO/pparams follow with a loaded snapshot).
+    LocalStateQueryDispatcher queries =
+        new LocalStateQueryDispatcher(target.magic(), new ChainNodeQueryState(reader));
 
     AtomicBoolean running = new AtomicBoolean(true);
     try (NodeToClientServer localClient =

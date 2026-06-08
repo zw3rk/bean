@@ -18,13 +18,17 @@ package com.zw3rk.bean.node.localclient;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
  * Golden result bytes for the LocalStateQuery queries {@code cardano-cli query tip}/{@code utxo}
  * fire, pinning the dispatcher's encodings to the ouroboros-consensus wire format (and to the live
  * cardano-cli cross-check). Query envelopes: top-level {@code [1]}/{@code [2]}/{@code [3]} and
- * {@code [0, blockQuery]}; HardFork {@code [2, hfq]} QueryHardFork / {@code [0, ns]} QueryIfCurrent.
+ * {@code [0, blockQuery]}; HardFork {@code [2, hfq]} QueryHardFork / {@code [0, ns]}
+ * QueryIfCurrent.
  */
 final class LocalStateQueryDispatcherTest {
 
@@ -52,6 +56,23 @@ final class LocalStateQueryDispatcherTest {
   }
 
   @Test
+  void servesRealChainTipFromState() {
+    // A node-query-state at a real tip (slot 100, hash 0xaabb, blockNo 5).
+    byte[] hash = {(byte) 0xaa, (byte) 0xbb};
+    NodeQueryState atTip =
+        new NodeQueryState() {
+          @Override
+          public Optional<Tip> tip() {
+            return Optional.of(new Tip(Point.at(100, hash), 5));
+          }
+        };
+    LocalStateQueryDispatcher synced = new LocalStateQueryDispatcher(2, atTip);
+    // GetChainPoint = BlockPoint [slot, hash]; GetChainBlockNo = At [1, blockNo].
+    assertArrayEquals(hex("82 18 64 42 aa bb"), synced.answer(hex("81 03")));
+    assertArrayEquals(hex("82 01 05"), synced.answer(hex("81 02")));
+  }
+
+  @Test
   void currentEraIsConwayBare() {
     // BlockQuery [0,…] → QueryHardFork [2,…] → GetCurrentEra [1] ⇒ bare era index 6.
     assertArrayEquals(hex("06"), preview.answer(hex("82 00 82 02 81 01")));
@@ -71,7 +92,8 @@ final class LocalStateQueryDispatcherTest {
     // Result = current-era envelope [1, <31-field Conway PParams>]. The exact bytes are verified
     // against a live cardano-cli 10.15.1 `query protocol-parameters` (it decoded + printed every
     // field) — the DEPLOYED Conway pparams has 31 fields: poolVotingThresholds = 5 (incl.
-    // ppSecurityGroup) and a trailing minFeeRefScriptCostPerByte (a NonNegativeInterval, here 15/1).
+    // ppSecurityGroup) and a trailing minFeeRefScriptCostPerByte (a NonNegativeInterval, here
+    // 15/1).
     // (The current cardano-ledger HEAD's ConwayPParams is a newer, divergent 30-field layout.)
     String pparams =
         "981f182c1a00025ef51a0001600019400019044c1a001e84801a1dcd6500121901f4"
