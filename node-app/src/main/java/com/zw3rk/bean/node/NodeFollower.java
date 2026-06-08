@@ -28,8 +28,10 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.VolatileDb;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /**
  * The M1 "talk &amp; follow" composition: over one connection, negotiate the
@@ -103,6 +105,105 @@ public final class NodeFollower {
       }
 
       return new Summary(accepted.version(), tip, persisted, followed, lastBlockNo, cookie);
+    }
+  }
+
+  /**
+   * Follow the chain forward indefinitely into {@code chainDb}: resume from our stored tip, persist
+   * every block the peer rolls forward (fetched by its point), and roll the store back on a real
+   * RollBackward. On a disconnect or protocol error it reconnects after {@code reconnectBackoffMillis}
+   * — unless {@code running} has gone false, in which case it returns. The caller flips {@code
+   * running} from a shutdown hook for a graceful stop (H-6 — the durable replacement for the
+   * one-shot {@link #followOnce}).
+   */
+  public static void follow(
+      String host,
+      int port,
+      long networkMagic,
+      ChainDb chainDb,
+      BooleanSupplier running,
+      long reconnectBackoffMillis) {
+    while (running.getAsBoolean()) {
+      try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
+        HandshakeResult handshake =
+            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+        if (!(handshake instanceof HandshakeResult.Accepted)) {
+          throw new ProtocolException("handshake refused: " + handshake);
+        }
+        new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(KEEP_ALIVE_COOKIE);
+        ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+        BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
+
+        // Resume from our stored tip (origin when empty). If the peer's chain no longer contains it
+        // (a deep reorg below our settled blocks), resync from origin.
+        Point start =
+            chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(Point.ORIGIN);
+        if (!(chainSync.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)
+            && !start.isOrigin()) {
+          chainSync.findIntersect(List.of(Point.ORIGIN));
+        }
+        // The first requestNext is the cursor RollBackward to that intersection (not a reorg).
+        boolean cursorPositioned = false;
+        while (running.getAsBoolean()) {
+          ChainSyncMessage update = chainSync.requestNext(); // waits through AwaitReply at the tip
+          if (update instanceof ChainSyncMessage.RollForward rollForward) {
+            persistRolledForwardBlock(chainDb, blockFetch, rollForward);
+          } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
+            if (cursorPositioned) {
+              rollBackTo(chainDb, rollBackward.point()); // a genuine reorg
+            } else {
+              cursorPositioned = true; // initial cursor positioning at our own tip
+            }
+          }
+        }
+      } catch (RuntimeException disconnect) {
+        if (!running.getAsBoolean()) {
+          return; // graceful shutdown
+        }
+        sleep(reconnectBackoffMillis); // transient failure: reconnect after a backoff
+      }
+    }
+  }
+
+  /** Fetch the rolled-forward block by its point and append it to the chain DB (skips non-Conway). */
+  private static void persistRolledForwardBlock(
+      ChainDb chainDb, BlockFetchClient blockFetch, ChainSyncMessage.RollForward rollForward) {
+    BlockHeader header = BlockHeader.decode(rollForward.header());
+    if (!header.isConway()) {
+      return; // only the Conway tip is followed (we never persist legacy eras)
+    }
+    Point point = Point.at(header.slot(), header.headerHash());
+    List<byte[]> blocks = blockFetch.fetchRange(point, point);
+    if (blocks.isEmpty()) {
+      return;
+    }
+    chainDb.addBlock(
+        new ChainDb.Block(
+            header.blockNo(),
+            header.slot(),
+            header.headerHash(),
+            header.prevHash(),
+            rollForward.header(),
+            blocks.get(0)));
+  }
+
+  /**
+   * Roll the chain DB back to a RollBackward point — the rollback→storage wiring the one-shot
+   * follower lacked (H-6). A rollback to origin (a reorg below the whole stored chain) is beyond a
+   * normal follow and is declined.
+   */
+  static boolean rollBackTo(ChainDb chainDb, Point point) {
+    if (point.isOrigin()) {
+      return false;
+    }
+    return chainDb.rollbackTo(point.hash());
+  }
+
+  private static void sleep(long millis) {
+    try {
+      Thread.sleep(millis);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
     }
   }
 }

@@ -32,7 +32,13 @@ import java.lang.foreign.ValueLayout;
  * not parsed — M1 only follows the Conway tip.
  */
 public record BlockHeader(
-    int eraIndex, long blockNo, long slot, long bodySize, byte[] bodyHash, byte[] rawHeader) {
+    int eraIndex,
+    long blockNo,
+    long slot,
+    byte[] prevHash,
+    long bodySize,
+    byte[] bodyHash,
+    byte[] rawHeader) {
 
   /** Conway's index in the ns8 era union (see base.cddl). */
   public static final int CONWAY_ERA = 6;
@@ -65,7 +71,7 @@ public record BlockHeader(
     r.readArrayHeader(); // [eraIndex, eraHeader]
     int era = (int) r.readUInt();
     if (era != CONWAY_ERA) {
-      return new BlockHeader(era, -1, -1, -1, new byte[0], ns8HeaderBytes);
+      return new BlockHeader(era, -1, -1, new byte[0], -1, new byte[0], ns8HeaderBytes);
     }
 
     // ChainSync sends the era header as a bare array; the "Serialised" form used
@@ -101,12 +107,21 @@ public record BlockHeader(
     h.readArrayHeader(); // header_body (10 fields)
     long blockNo = h.readUInt(); // 0 block_number
     long slot = h.readUInt(); // 1 slot
-    h.skipValue(); // 2 prev_hash
+    byte[] prevHash = readPrevHash(h); // 2 prev_hash ($hash32 / nil at the genesis successor)
     h.skipValue(); // 3 issuer_vkey
     h.skipValue(); // 4 vrf_vkey
     h.skipValue(); // 5 vrf_result
     long bodySize = h.readUInt(); // 6 block_body_size
     byte[] bodyHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 7 block_body_hash
-    return new BlockHeader(CONWAY_ERA, blockNo, slot, bodySize, bodyHash, headerBytes);
+    return new BlockHeader(CONWAY_ERA, blockNo, slot, prevHash, bodySize, bodyHash, headerBytes);
+  }
+
+  /** prev_hash is a 32-byte hash, or null for the genesis successor (then an empty array). */
+  private static byte[] readPrevHash(CborReader h) {
+    if (h.peekMajorType() == 7) {
+      h.readNull();
+      return new byte[0];
+    }
+    return h.readByteString().toArray(ValueLayout.JAVA_BYTE);
   }
 }

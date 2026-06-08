@@ -502,6 +502,13 @@ Fixed (code + regression tests, full suite green):
   conservation), so an output `positive_coin` in 2^63..2^64-1 no longer wraps negative and corrupts
   conservation (matches the reference's arbitrary-precision `Mary.Value`). The tx decoder enforces
   the CDDL domain: output amounts ≥ 1, mint amounts ≠ 0, no empty asset maps / empty `[coin,{}]`.
+- **H-6** durable follow loop: `NodeFollower.follow` resumes from the stored tip, persists every
+  rolled-forward block (fetched by point) into a `ChainDb`, rolls the store back on a real
+  RollBackward (`BlockHeader` now decodes `prev_hash` so blocks link), reconnects after a backoff on
+  a drop, and stops on a shutdown flag. `Main` runs it continuously (with `--once` keeping the
+  one-shot probe) under a shutdown hook that flushes/fsyncs the DB. Rollback-wiring test added; the
+  live path is covered by the Preview ITs. (The prior follower was one-shot, dropped RollBackward,
+  and persisted only the tip.)
 - **M-5** leader-threshold arithmetic: ported cardano-ledger's exact `FixedPoint` (Digits34: scale
   10^34, floored `div`) and `NonIntegral` (`ln`, `exp`, `taylorExpCmp`) and switched
   `LeaderElection.isLeader` onto it, replacing `BigDecimal(50)` — so the verdict matches
@@ -543,7 +550,6 @@ Resolved without a code change (the concern does not materialise):
 Remaining (this pass — fix all):
 
 - **C-1** off-heap storage (owner-level architecture, [ADR-0006](../decisions/0006-off-heap-storage.md)).
-- **H-6** follow-loop rework.
 - **H-11 part 2** — wire `refScriptsSize` (Σ `originalBytes(script_ref)` over resolved
   inputs ∪ reference_inputs, non-distinct) into `requireMinFee`; needs `script_ref` size decoded in
   the tx-output *and* snapshot-output decoders and carried on `Output`/`UtxoEntry`. Intertwined with
