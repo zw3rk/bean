@@ -222,16 +222,20 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
 - **M4 — Local client interface (N2C)** *(current goal)*: be the node
   `cardano-cli` talks to over a Unix socket, so cardano-bean can submit txs — and
   ultimately self-register its own pool. A new protocol suite on top of the
-  existing mux + CBOR + mempool; none of it exists yet. See
+  existing mux + CBOR + mempool. See
   [ADR-0007](lode/decisions/0007-node-to-client-interface.md) +
   `lode/research/ouroboros-network/node-to-client.md`. Staged smallest-useful-first:
-  - **M4.1** N2C transport (Unix-domain socket) + N2C handshake.
+  - **M4.1** N2C transport (Unix-domain socket) + N2C handshake. *(done)*
   - **M4.2** **LocalTxSubmission** (mux id 6) — `cardano-cli transaction submit` → our mempool.
+    *(done — proven live: a stock `cardano-cli 10.15.1` submits a Conway tx through our socket
+    and we compute the byte-identical txid; `make verify-n2c-cli`.)*
   - **M4.3** **LocalStateQuery** (mux id 7): era, system-start, protocol-params,
     UTxO, tip → `transaction build` + `query` self-hosted (the long pole; stage by query).
   - **M4.4** *(optional)* LocalChainSync (5) + LocalTxMonitor (9).
   - **M4.5 gate** — register the Preview pool **through cardano-bean's socket**
-    (the inverse of M3.5: a stock `cardano-cli` drives our node).
+    (the inverse of M3.5: a stock `cardano-cli` drives our node). The *submit* half of that
+    inversion is proven (M4.2); full pool registration additionally needs M4.3 so `cardano-cli`
+    can `query`/`build` the registration tx against us.
 - **M5 — Plutus phase-2**: secp256k1 + UPLC/CEK + cost models.
 - **M6 — Preprod → Mainnet**.
 
