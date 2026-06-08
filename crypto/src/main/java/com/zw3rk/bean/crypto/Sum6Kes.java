@@ -103,8 +103,11 @@ public final class Sum6Kes {
 
   /**
    * Evolve {@code key} from {@code period} to {@code period + 1}, returning the new key, or {@code
-   * null} once the final period ({@code PERIODS - 1}) is exhausted. The spent period can no longer
-   * be signed.
+   * null} once the final period ({@code PERIODS - 1}) is exhausted.
+   *
+   * <p><b>This consumes {@code key}:</b> the spent secret material it shared is zeroized in place
+   * for forward security, so the passed key must be discarded — only the returned key is valid, and
+   * the spent period can no longer be signed (matching cardano-base's {@code updateKES}).
    */
   public static SignKey update(SignKey key, int period) {
     return update(LEVEL, key, period);
@@ -176,8 +179,16 @@ public final class Sum6Kes {
     byte[][] seeds = expandSeed(seed);
     SignKey sub = genKey(level - 1, seeds[0]);
     byte[] vk0 = deriveVerKey(level - 1, sub);
-    byte[] vk1 = deriveVerKey(level - 1, genKey(level - 1, seeds[1]));
-    return new Node(sub, seeds[1].clone(), vk0, vk1);
+    // The right subtree is built only to derive vk1; its secrets are not retained (only the seed
+    // is, to regenerate it on evolution), so wipe the throwaway subtree and the spent left seed —
+    // none of these are referenced by the node we return (forward security at keygen).
+    SignKey rightForVk1 = genKey(level - 1, seeds[1]);
+    byte[] vk1 = deriveVerKey(level - 1, rightForVk1);
+    zeroize(rightForVk1);
+    byte[] rightSeed = seeds[1].clone();
+    Arrays.fill(seeds[0], (byte) 0);
+    Arrays.fill(seeds[1], (byte) 0);
+    return new Node(sub, rightSeed, vk0, vk1);
   }
 
   private static byte[] deriveVerKey(int level, SignKey key) {
@@ -224,12 +235,32 @@ public final class Sum6Kes {
     Node node = (Node) key;
     int half = 1 << (level - 1);
     if (t + 1 == half) {
-      // Cross into the right subtree: regenerate it from its seed, drop the seed.
+      // Cross into the right subtree: regenerate it from its seed, then destroy the spent material
+      // so a memory disclosure cannot recover a passed period's key (forward security — as
+      // cardano-base's updateKES forgets the old key). genKey derives from the seed without
+      // retaining it, and the new node references neither the old left subtree nor the old seed, so
+      // both are unshared and safe to wipe; the old key is consumed by this call.
       SignKey right = genKey(level - 1, node.rightSeed());
+      zeroize(node.sub()); // the left subtree is fully spent
+      Arrays.fill(node.rightSeed(), (byte) 0); // the right seed has been consumed
       return new Node(right, new byte[SEED_SIZE], node.vk0(), node.vk1());
     }
     SignKey sub = update(level - 1, node.sub(), t < half ? t : t - half);
     return sub == null ? null : new Node(sub, node.rightSeed(), node.vk0(), node.vk1());
+  }
+
+  /**
+   * Recursively wipe the <em>secret</em> material of a spent signing-key subtree — leaf secret keys
+   * and the still-unused right-subtree seeds. The verification keys are public (and may be shared
+   * with the retained key), so they are left untouched.
+   */
+  private static void zeroize(SignKey key) {
+    if (key instanceof Leaf leaf) {
+      Arrays.fill(leaf.secretKey(), (byte) 0);
+    } else if (key instanceof Node node) {
+      zeroize(node.sub());
+      Arrays.fill(node.rightSeed(), (byte) 0);
+    }
   }
 
   /** Seed expansion: {@code (Blake2b256(0x01 ‖ seed), Blake2b256(0x02 ‖ seed))}. */

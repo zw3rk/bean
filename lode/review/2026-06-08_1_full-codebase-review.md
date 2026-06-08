@@ -491,6 +491,12 @@ Fixed (code + regression tests, full suite green):
 - **LOW** `BlockHeader`/`BlockView` fail loudly (`requireConway()`) when a Conway-only op
   (`headerHash`/`computedBodyHash`) is used on a non-Conway view — the deliberate decode-then-skip
   pattern (follow only the Conway tip) is retained, but silent misuse now throws.
+- **M-1** `Sum6Kes` forward secrecy: `update` now zeroizes the spent left subtree + consumed seed
+  in place (it consumes the key, as cardano-base's `updateKES` does — `ForgeLoop.evolveTo`
+  reassigns, so it is unaffected), and `genKey` wipes the throwaway vk1 subtree + intermediate
+  seeds. A forward-security test confirms a consumed key can no longer sign the spent period.
+  (PoolKeys loads no cold *secret* — only the public `cold.vkey` + pre-issued opcert; its KES key
+  is wiped on evolution and the VRF secret must persist to forge.)
 
 Resolved without a code change (the concern does not materialise):
 
@@ -513,8 +519,8 @@ Remaining (this pass — fix all):
   inputs ∪ reference_inputs, non-distinct) into `requireMinFee`; needs `script_ref` size decoded in
   the tx-output *and* snapshot-output decoders and carried on `Output`/`UtxoEntry`. Intertwined with
   the deferred reference-script/Plutus scope (the surcharge math + param are already in place).
-- MEDIUM **M-1** (KES zeroize), **M-4** (invalid-tx fee), **M-5** (leader `Digits34`),
-  **M-6** (value-domain), **M-8** (forge loop), **M-12** (golden vectors).
+- MEDIUM **M-4** (invalid-tx fee), **M-5** (leader `Digits34`), **M-6** (value-domain),
+  **M-8** (forge loop), **M-12** (golden vectors).
 
 ## OPEN questions for the author
 

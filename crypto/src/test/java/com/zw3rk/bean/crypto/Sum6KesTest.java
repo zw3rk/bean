@@ -113,8 +113,10 @@ final class Sum6KesTest {
     // after crossing into the right subtree (period >= 32), which regenerates from the stored seed.
     byte[] msg = "interop".getBytes();
     for (int period : new int[] {0, 1, 31, 32, 63}) {
-      Sum6Kes.SignKey a = key;
-      Sum6Kes.SignKey b = loaded;
+      // update() consumes (wipes) the key it evolves, so each iteration starts from a fresh key
+      // (the original from the same seed, the loaded one re-read from the serialized bytes).
+      Sum6Kes.SignKey a = Sum6Kes.genKey(seed(3));
+      Sum6Kes.SignKey b = Sum6Kes.deserialize(serialized);
       for (int p = 0; p < period; p++) {
         a = Sum6Kes.update(a, p);
         b = Sum6Kes.update(b, p);
@@ -127,6 +129,22 @@ final class Sum6KesTest {
           Sum6Kes.verify(verKey, period, msg, Sum6Kes.sign(b, period, msg)),
           "the loaded key's signature verifies at period " + period);
     }
+  }
+
+  @Test
+  void evolutionWipesTheSpentKeyForForwardSecurity() {
+    // Forward security: once evolved past a period, the spent key's material is zeroized in place,
+    // so the (now-consumed) old key reference can no longer produce a valid signature for it.
+    Sum6Kes.SignKey k0 = Sum6Kes.genKey(seed(7));
+    byte[] verKey = Sum6Kes.verificationKey(k0);
+    byte[] msg = "forward".getBytes();
+
+    byte[] sigAtZero = Sum6Kes.sign(k0, 0, msg); // valid while k0 is still at period 0
+    assertTrue(Sum6Kes.verify(verKey, 0, msg, sigAtZero));
+
+    Sum6Kes.update(k0, 0); // evolve 0 -> 1; this consumes k0, wiping its period-0 leaf in place
+    // k0 is spent: signing period 0 with it now uses zeroized material and must not verify.
+    assertFalse(Sum6Kes.verify(verKey, 0, msg, Sum6Kes.sign(k0, 0, msg)));
   }
 
   @Test
