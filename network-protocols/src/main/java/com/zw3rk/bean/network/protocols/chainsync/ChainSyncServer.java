@@ -34,6 +34,9 @@ import com.zw3rk.bean.network.protocols.Point;
  */
 public final class ChainSyncServer {
 
+  /** Poll cadence while holding a reply open at the tip, waiting for the chain to grow. */
+  private static final long TIP_POLL_MILLIS = 50;
+
   private final MuxChannel channel;
   private final ChainReader reader;
   private Point cursor = Point.ORIGIN;
@@ -82,12 +85,34 @@ public final class ChainSyncServer {
     }
     ChainReader.ServedHeader header = reader.nextHeader(cursor).orElse(null);
     if (header == null) {
-      // The peer has caught up to our tip; a full relay would now hold the reply
-      // open and push the next block when it arrives (M2.7 follow-up).
+      // The peer has caught up to our tip. Enter MustReply: send AwaitReply, then hold the reply
+      // open until our chain grows and roll forward. We keep agency here and must NOT loop back to
+      // receive — the client is already blocked waiting for our roll, so receiving would deadlock
+      // both sides (review H-3). awaitNextHeader returns null only if the peer disconnects.
       channel.send(ChainSync.awaitReply());
-      return;
+      header = awaitNextHeader();
+      if (header == null) {
+        return;
+      }
     }
     cursor = header.point();
     channel.send(ChainSync.rollForward(header.header(), reader.tip()));
+  }
+
+  /** Block (polling) until a header past the cursor is available, or the channel closes. */
+  private ChainReader.ServedHeader awaitNextHeader() {
+    while (channel.isOpen()) {
+      ChainReader.ServedHeader header = reader.nextHeader(cursor).orElse(null);
+      if (header != null) {
+        return header;
+      }
+      try {
+        Thread.sleep(TIP_POLL_MILLIS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return null;
+      }
+    }
+    return null;
   }
 }

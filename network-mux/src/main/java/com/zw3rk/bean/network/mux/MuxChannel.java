@@ -78,6 +78,16 @@ public final class MuxChannel {
     return responder;
   }
 
+  /** Whether the channel is still open (the bearer has not torn down) — for blocking-wait loops. */
+  public boolean isOpen() {
+    lock.lock();
+    try {
+      return !closed;
+    } finally {
+      lock.unlock();
+    }
+  }
+
   /**
    * Send one message payload, tagged with this channel's direction (the SDU M-bit: set for the
    * responder side); the mux splits into SDUs.
