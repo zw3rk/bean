@@ -30,7 +30,9 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -77,9 +79,17 @@ public final class ForgeServeMain {
 
     Path dbDir = Files.createTempDirectory("cardano-bean-forge-serve");
     ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), 2160);
-    // The forge loop below runs forever, so close (flush + fsync) the chain DB on a graceful
-    // shutdown (SIGTERM/SIGINT) rather than never (C-2).
-    Runtime.getRuntime().addShutdownHook(new Thread(chainDb::close, "chaindb-close"));
+    // The forge loop below runs forever, so on a graceful shutdown (SIGTERM/SIGINT) close
+    // (flush + fsync) the chain DB (C-2) and delete the temp DB directory (which we would
+    // otherwise leak, M-8).
+    Runtime.getRuntime()
+        .addShutdownHook(
+            new Thread(
+                () -> {
+                  chainDb.close();
+                  deleteRecursively(dbDir);
+                },
+                "forge-shutdown"));
     ForgeLoop loop =
         new ForgeLoop(
             chainDb,
@@ -109,7 +119,11 @@ public final class ForgeServeMain {
       // successor — prev_hash null), then sleep to the next slot's start. The relay serves the
       // growing chain to any peer (e.g. a stock cardano-node run as a relay).
       while (true) {
-        Clock clock = Clock.systemUTC();
+        // Sample wall-clock time once and pin the iteration to it: reading the clock separately for
+        // the forge tick, the current slot, and the sleep target lets time advance between them and
+        // drift across the slot boundary (M-8).
+        Instant now = Instant.now();
+        Clock clock = Clock.fixed(now, ZoneOffset.UTC);
         service
             .tick(clock, epochNonce, sigma, f)
             .ifPresent(
@@ -121,8 +135,7 @@ public final class ForgeServeMain {
                       b.blockNo(), b.slot(), txCount, HexFormat.of().formatHex(b.hash()));
                 });
         long slot = slotClock.currentSlot(clock);
-        long sleepMs =
-            Math.max(50, Duration.between(clock.instant(), slotClock.startOf(slot + 1)).toMillis());
+        long sleepMs = Math.max(50, Duration.between(now, slotClock.startOf(slot + 1)).toMillis());
         Thread.sleep(sleepMs);
       }
     }
@@ -160,5 +173,23 @@ public final class ForgeServeMain {
       throw new java.io.IOException("no systemStart in " + genesis);
     }
     return Instant.parse(m.group(1));
+  }
+
+  /** Best-effort recursive delete of the temp DB directory on shutdown (deepest paths first). */
+  private static void deleteRecursively(Path dir) {
+    try (var paths = Files.walk(dir)) {
+      paths
+          .sorted(Comparator.reverseOrder())
+          .forEach(
+              p -> {
+                try {
+                  Files.deleteIfExists(p);
+                } catch (java.io.IOException ignored) {
+                  // best-effort: we are shutting down
+                }
+              });
+    } catch (java.io.IOException ignored) {
+      // the directory may already be gone
+    }
   }
 }

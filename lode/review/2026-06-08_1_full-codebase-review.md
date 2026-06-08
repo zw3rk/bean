@@ -502,6 +502,11 @@ Fixed (code + regression tests, full suite green):
   conservation), so an output `positive_coin` in 2^63..2^64-1 no longer wraps negative and corrupts
   conservation (matches the reference's arbitrary-precision `Mary.Value`). The tx decoder enforces
   the CDDL domain: output amounts ≥ 1, mint amounts ≠ 0, no empty asset maps / empty `[coin,{}]`.
+- **M-8** forge-loop hygiene: the loop samples wall-clock time once per iteration
+  (`Clock.fixed`) so the forge tick, current slot and sleep target share one instant (no
+  slot-boundary drift), and a shutdown hook deletes the temp DB directory (no leak). fsync +
+  graceful DB close already landed with C-2; the fixed `sigma`/epoch-nonce are intentional for the
+  single-epoch genesis-successor cross-check tool.
 - **M-4** `feesOK` is now unconditional: the min-fee is checked before the phase-2 branch (so an
   is_valid=false tx underpaying the fee is rejected), and collateral must be ada-only (inputs +
   return). The collateral-sufficiency `%` check still awaits the `collateralPercentage` param.
@@ -532,8 +537,8 @@ Remaining (this pass — fix all):
   inputs ∪ reference_inputs, non-distinct) into `requireMinFee`; needs `script_ref` size decoded in
   the tx-output *and* snapshot-output decoders and carried on `Output`/`UtxoEntry`. Intertwined with
   the deferred reference-script/Plutus scope (the surcharge math + param are already in place).
-- MEDIUM **M-5** (leader `Digits34`), **M-8** (forge loop), **M-12** (golden vectors); plus the
-  M-4 collateral-sufficiency `%` (needs the `collateralPercentage` param).
+- MEDIUM **M-5** (leader `Digits34`), **M-12** (golden vectors); plus the M-4 collateral-sufficiency
+  `%` (needs the `collateralPercentage` param).
 
 ## OPEN questions for the author
 
