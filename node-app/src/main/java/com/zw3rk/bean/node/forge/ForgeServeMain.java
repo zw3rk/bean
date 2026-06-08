@@ -24,8 +24,12 @@ import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HexFormat;
-import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The M3.5 cross-check driver: forge a genesis-successor block <em>as a real pool</em> (keys loaded
@@ -74,28 +78,44 @@ public final class ForgeServeMain {
             9,
             0);
 
-    // Forge block 0 at the first slot the pool leads (an empty ChainDB ⇒ prev_hash null, blockNo
-    // 0).
-    ForgeLoop.Forged forged = null;
-    for (long slot = 1; slot <= 5000 && forged == null; slot++) {
-      Optional<ForgeLoop.Forged> r = loop.forgeSlot(slot, epochNonce, sigma, f);
-      if (r.isPresent()) {
-        forged = r.get();
-      }
-    }
-    if (forged == null) {
-      System.err.println("pool did not lead any slot in [1, 5000] — check sigma/f/nonce");
-      System.exit(1);
-    }
-    System.out.printf(
-        "forged block %d at slot %d, hash %s%n",
-        forged.blockNo(), forged.slot(), HexFormat.of().formatHex(forged.hash()));
+    // Wall-clock slot timing from the chain's genesis (a fresh relay peer derives the same nonce
+    // and timing), 1-second slots (Shelley onward).
+    SlotClock slotClock = new SlotClock(readSystemStart(poolDir), Duration.ofSeconds(1));
+    ForgeService service = new ForgeService(loop, slotClock);
 
     try (RelayServer relay = new RelayServer(port, magic, new ChainDbChainReader(chainDb))) {
       relay.start();
       System.out.printf(
-          "relay serving on port %d (magic %d) — peer a cardano-node here%n", port, magic);
-      Thread.currentThread().join(); // serve until killed
+          "relay serving on port %d (magic %d); forging as the pool over wall-clock slots%n",
+          port, magic);
+      // The real-time forge loop: each slot, forge if the pool leads it (block 0 is the genesis
+      // successor — prev_hash null), then sleep to the next slot's start. The relay serves the
+      // growing chain to any peer (e.g. a stock cardano-node run as a relay).
+      while (true) {
+        Clock clock = Clock.systemUTC();
+        service
+            .tick(clock, epochNonce, sigma, f)
+            .ifPresent(
+                b ->
+                    System.out.printf(
+                        "forged block %d at slot %d, hash %s%n",
+                        b.blockNo(), b.slot(), HexFormat.of().formatHex(b.hash())));
+        long slot = slotClock.currentSlot(clock);
+        long sleepMs =
+            Math.max(50, Duration.between(clock.instant(), slotClock.startOf(slot + 1)).toMillis());
+        Thread.sleep(sleepMs);
+      }
     }
+  }
+
+  /** The chain's system start (UTC) from the sibling {@code shelley-genesis.json}. */
+  private static Instant readSystemStart(Path poolDir) throws java.io.IOException {
+    Path genesis = poolDir.getParent().getParent().resolve("shelley-genesis.json");
+    Matcher m =
+        Pattern.compile("\"systemStart\"\\s*:\\s*\"([^\"]+)\"").matcher(Files.readString(genesis));
+    if (!m.find()) {
+      throw new java.io.IOException("no systemStart in " + genesis);
+    }
+    return Instant.parse(m.group(1));
   }
 }
