@@ -28,9 +28,20 @@ public final class Rewards {
 
   private Rewards() {}
 
-  /** η = blocks-made · (1/f) / epochLength — the fraction of expected blocks produced. */
-  public static Ratio efficiency(long totalBlocks, long slotCoeffInverse, long epochLength) {
-    return Ratio.of(totalBlocks * slotCoeffInverse, epochLength);
+  /**
+   * η = {@code blocksMade / expectedBlocks}, where {@code expectedBlocks = floor(f · epochLength)}
+   * and {@code f = 1/slotCoeffInverse} (cardano-ledger {@code eta}; Conway has {@code d = 0}, so the
+   * {@code (1 − d)} factor is 1). The {@code floor} on the denominator matches the ledger exactly —
+   * the prior {@code blocksMade·(1/f)/epochLength} form only coincided when {@code f·epochLength}
+   * was integral. With no blocks made η is 0 (no monetary-expansion contribution), never forced to a
+   * positive value.
+   */
+  public static Ratio efficiency(long blocksMade, long slotCoeffInverse, long epochLength) {
+    long expectedBlocks = epochLength / slotCoeffInverse; // floor(f · epochLength), f = 1/slotCoeffInverse
+    if (expectedBlocks == 0) {
+      return Ratio.ZERO; // degenerate epoch (no expected blocks): avoid division by zero
+    }
+    return Ratio.of(blocksMade, expectedBlocks);
   }
 
   /** ΔR1 = floor(min(1, η) · ρ · reserves) — the monetary-expansion reward pot. */

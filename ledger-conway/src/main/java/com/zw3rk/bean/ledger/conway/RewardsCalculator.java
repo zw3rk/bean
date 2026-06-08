@@ -61,7 +61,9 @@ public final class RewardsCalculator {
     // Epoch-level pot: monetary expansion (capped by efficiency) plus fees, less
     // the treasury tax. Relative-stake terms divide by totalStake, not activeStake.
     long blocksCount = sum(blocksByPool.values());
-    Ratio efficiency = Rewards.efficiency(Math.max(1, blocksCount), slotCoeffInverse, epochLength);
+    // η uses blocksMade directly — with no blocks the contribution is 0 (the ledger's eta), not
+    // forced to one block. The max(1, …) guard belongs to apparent performance's beta, below.
+    Ratio efficiency = Rewards.efficiency(blocksCount, slotCoeffInverse, epochLength);
     long incentives = Rewards.incentives(efficiency, rp.rho(), pots.reserves());
     long totalRewards = incentives + pots.fees();
     long treasuryTax = Rewards.treasuryTax(rp.tau(), totalRewards);
@@ -93,7 +95,10 @@ public final class RewardsCalculator {
       PoolParameters pp = e.getValue();
       long stake = poolStake.getOrDefault(poolId, 0L);
       long ownerStake = ownerStake(pp, poolId, stakeDist, hex);
-      Ratio blocksRatio = Ratio.of(blocksByPool.getOrDefault(poolId, 0L), blocksCount);
+      // beta = blocksN / max(1, blocksTotal) (mkApparentPerformance): the max(1, …) both matches the
+      // ledger and keeps a zero-block epoch from dividing by zero.
+      Ratio blocksRatio =
+          Ratio.of(blocksByPool.getOrDefault(poolId, 0L), Math.max(1, blocksCount));
       Ratio apparent = Rewards.apparentPerformance(blocksRatio, activeStake, stake);
       long optimal =
           Rewards.optimalReward(

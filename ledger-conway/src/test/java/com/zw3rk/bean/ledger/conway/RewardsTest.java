@@ -33,6 +33,17 @@ final class RewardsTest {
   }
 
   @Test
+  void efficiencyFloorsExpectedBlocksAndIsZeroWithoutBlocks() {
+    // expectedBlocks = floor(epochLength / slotCoeffInverse). A non-divisible epoch floors it
+    // (100 / 3 = 33) -> 10/33, matching the ledger; the old blocksMade*inv/epochLength gave 3/10.
+    assertEquals(Ratio.of(10, 33), Rewards.efficiency(10, 3, 100));
+    // With no blocks made, eta is 0 (not forced positive) -> no monetary-expansion contribution.
+    assertEquals(Ratio.ZERO, Rewards.efficiency(0, 20, 4000));
+    assertEquals(
+        0, Rewards.incentives(Rewards.efficiency(0, 20, 4000), Ratio.of(3, 1000), 1_000_000));
+  }
+
+  @Test
   void treasuryTax() {
     assertEquals(200, Rewards.treasuryTax(Ratio.of(1, 5), 1000));
   }

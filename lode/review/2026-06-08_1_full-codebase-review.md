@@ -482,6 +482,9 @@ Fixed (code + regression tests, full suite green):
 - **H-11 (part 1 — core)** Conway tiered reference-script min-fee: exact-rational
   `tierRefScriptFee` (stride 25600, ×6/5, floored once) + `minFeeRefScriptCostPerByte` (PParams
   idx 30) + `minFee(size, refScriptsSize)`, conformance-tested vs cardano-ledger. `49718bd`
+- **M-7** reward η floors `expectedBlocks` (`floor(f·epochLength)`, was un-floored) and no longer
+  forces ≥1 block; the `max(1, blocksTotal)` moved to apparent-performance's β where the ledger has
+  it (fixes a zero-block divide-by-zero too).
 
 Resolved without a code change (the concern does not materialise):
 
@@ -505,7 +508,7 @@ Remaining (this pass — fix all):
   the tx-output *and* snapshot-output decoders and carried on `Output`/`UtxoEntry`. Intertwined with
   the deferred reference-script/Plutus scope (the surcharge math + param are already in place).
 - MEDIUM **M-1** (KES zeroize), **M-4** (invalid-tx fee), **M-5** (leader `Digits34`),
-  **M-6** (value-domain), **M-7** (reward floor), **M-8** (forge loop), **M-12** (golden vectors).
+  **M-6** (value-domain), **M-8** (forge loop), **M-12** (golden vectors).
 - LOW: CborWriter map-key sort, RelayServer accept-loop robustness,
   BlockHeader/BlockView fail-loud on non-Conway.
 
