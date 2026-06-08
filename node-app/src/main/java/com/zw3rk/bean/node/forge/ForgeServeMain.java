@@ -17,6 +17,8 @@
 package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.crypto.SodiumVrf;
+import com.zw3rk.bean.ledger.conway.BlockForge;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.RelayServer;
@@ -27,7 +29,9 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -51,7 +55,7 @@ public final class ForgeServeMain {
     if (args.length < 2) {
       System.err.println(
           "usage: ForgeServeMain <pool-keys-dir> <epoch-nonce-hex> [port=4001] [magic=42]"
-              + " [f-den=10]");
+              + " [f-den=10] [tx-file]");
       System.exit(2);
     }
     Path poolDir = Path.of(args[0]);
@@ -61,6 +65,11 @@ public final class ForgeServeMain {
     Ratio f = Ratio.of(1, args.length > 4 ? Long.parseLong(args[4]) : 10);
     Ratio sigma = Ratio.of(1, 1); // the sole pool holds all active stake
     long slotsPerKesPeriod = 129_600;
+
+    // Optional transactions to forge into the first led block (one tx CBOR hex per line). Each is
+    // spliced verbatim into the block body and validated by the adopting node (phase-1); drained
+    // once forged (below), so later blocks are empty.
+    List<BlockForge.RawTx> pending = loadPendingTxs(args.length > 5 ? args[5] : null);
 
     PoolKeys keys = PoolKeys.loadFrom(poolDir);
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
@@ -81,7 +90,7 @@ public final class ForgeServeMain {
     // Wall-clock slot timing from the chain's genesis (a fresh relay peer derives the same nonce
     // and timing), 1-second slots (Shelley onward).
     SlotClock slotClock = new SlotClock(readSystemStart(poolDir), Duration.ofSeconds(1));
-    ForgeService service = new ForgeService(loop, slotClock);
+    ForgeService service = new ForgeService(loop, slotClock, () -> pending);
 
     try (RelayServer relay = new RelayServer(port, magic, new ChainDbChainReader(chainDb))) {
       relay.start();
@@ -96,16 +105,42 @@ public final class ForgeServeMain {
         service
             .tick(clock, epochNonce, sigma, f)
             .ifPresent(
-                b ->
-                    System.out.printf(
-                        "forged block %d at slot %d, hash %s%n",
-                        b.blockNo(), b.slot(), HexFormat.of().formatHex(b.hash())));
+                b -> {
+                  int txCount = pending.size();
+                  pending.clear(); // drained: the tx(s) are now in a block; later blocks are empty
+                  System.out.printf(
+                      "forged block %d at slot %d (%d tx), hash %s%n",
+                      b.blockNo(), b.slot(), txCount, HexFormat.of().formatHex(b.hash()));
+                });
         long slot = slotClock.currentSlot(clock);
         long sleepMs =
             Math.max(50, Duration.between(clock.instant(), slotClock.startOf(slot + 1)).toMillis());
         Thread.sleep(sleepMs);
       }
     }
+  }
+
+  /**
+   * Load transactions to forge: one standalone tx CBOR (hex) per non-blank, non-{@code #}-comment
+   * line of {@code file} (none when {@code file} is null/blank). Each is decoded into its raw body /
+   * witness / auxiliary parts ({@link ConwayTx#decodeTransaction}) for verbatim block inclusion.
+   */
+  private static List<BlockForge.RawTx> loadPendingTxs(String file) throws java.io.IOException {
+    List<BlockForge.RawTx> txs = new ArrayList<>();
+    if (file == null || file.isBlank()) {
+      return txs;
+    }
+    for (String line : Files.readAllLines(Path.of(file.trim()))) {
+      String hex = line.trim();
+      if (hex.isEmpty() || hex.startsWith("#")) {
+        continue;
+      }
+      ConwayTx.DecodedTransaction tx = ConwayTx.decodeTransaction(HexFormat.of().parseHex(hex));
+      txs.add(
+          new BlockForge.RawTx(tx.rawBody(), tx.rawWitnessSet(), tx.rawAuxiliaryData(), tx.valid()));
+    }
+    System.out.printf("loaded %d transaction(s) to forge from %s%n", txs.size(), file);
+    return txs;
   }
 
   /** The chain's system start (UTC) from the sibling {@code shelley-genesis.json}. */

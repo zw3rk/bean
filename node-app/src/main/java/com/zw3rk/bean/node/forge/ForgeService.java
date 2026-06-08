@@ -16,9 +16,12 @@
  */
 package com.zw3rk.bean.node.forge;
 
+import com.zw3rk.bean.ledger.conway.BlockForge;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.time.Clock;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Drives the {@link ForgeLoop} from wall-clock time. Each {@link #tick} reads the current slot from
@@ -40,11 +43,25 @@ public final class ForgeService {
 
   private final ForgeLoop loop;
   private final SlotClock slotClock;
+  private final Supplier<List<BlockForge.RawTx>> pendingTxs;
   private long lastSlot = -1; // the most recent slot already handled (forged or skipped)
 
+  /** Forge empty blocks (no transaction source). */
   public ForgeService(ForgeLoop loop, SlotClock slotClock) {
+    this(loop, slotClock, List::of);
+  }
+
+  /**
+   * Forge blocks carrying the transactions {@code pendingTxs} yields. The supplier is consulted
+   * afresh each tick, so a runner that drains its mempool once a tx lands in a block (clearing the
+   * backing list) naturally forges empty blocks thereafter. The supplier owns mempool semantics
+   * (ordering, eviction); this driver only splices whatever it returns.
+   */
+  public ForgeService(
+      ForgeLoop loop, SlotClock slotClock, Supplier<List<BlockForge.RawTx>> pendingTxs) {
     this.loop = loop;
     this.slotClock = slotClock;
+    this.pendingTxs = pendingTxs;
   }
 
   /**
@@ -57,7 +74,7 @@ public final class ForgeService {
       return Optional.empty(); // already handled this slot (or the clock did not advance)
     }
     lastSlot = slot;
-    return loop.forgeSlot(slot, epochNonce, sigma, f);
+    return loop.forgeSlot(slot, epochNonce, sigma, f, pendingTxs.get());
   }
 
   /** The most recent slot this service has handled, or {@code -1} before the first tick. */

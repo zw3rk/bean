@@ -16,23 +16,32 @@
  */
 package com.zw3rk.bean.node.forge;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.ledger.conway.BlockForge;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -95,6 +104,42 @@ final class ForgeServiceTest {
     assertEquals(1, second.get().blockNo());
     assertEquals(6, second.get().slot());
     assertEquals(1, loop.chainDb().tip().orElseThrow().blockNo());
+  }
+
+  @Test
+  void forgesSuppliedTxsThenEmptyOnceTheyAreDrained(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir);
+    byte[] nonce = bytes(4, 32);
+    Ratio always = Ratio.of(1, 1); // always leads, all stake
+
+    // The forge splices raw tx bytes verbatim (validity is the adopting node's concern), so a
+    // placeholder body/witness item is enough to assert the service consults its tx source.
+    byte[] body = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] wits = new CborWriter().writeMapHeader(0).toByteArray();
+    List<BlockForge.RawTx> pending =
+        new ArrayList<>(List.of(new BlockForge.RawTx(body, wits, null, true)));
+    ForgeService service = new ForgeService(loop, SLOT_CLOCK, () -> pending);
+
+    // Slot 5: the supplier offers one tx, so the forged block carries it.
+    ForgeLoop.Forged withTx = service.tick(at(5), nonce, always, always).orElseThrow();
+    List<byte[]> bodies = txBodies(withTx);
+    assertEquals(1, bodies.size(), "the supplied tx is forged into the block");
+    assertArrayEquals(body, bodies.get(0), "spliced verbatim");
+
+    // The runner drains the mempool once the tx is in a block.
+    pending.clear();
+
+    // Slot 6: nothing pending, so the next block is empty — proving the source is re-read each tick.
+    ForgeLoop.Forged drained = service.tick(at(6), nonce, always, always).orElseThrow();
+    assertEquals(0, txBodies(drained).size(), "with the mempool drained, the next block is empty");
+  }
+
+  /** The tx_bodies of a forged block ({@code block = [header, tx_bodies, …]}). */
+  private static List<byte[]> txBodies(ForgeLoop.Forged forged) {
+    CborReader r = new CborReader(MemorySegment.ofArray(forged.block()));
+    r.readArrayHeader();
+    r.readRawItem(); // header
+    return ConwayTx.rawItems(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
   }
 
   @Test
