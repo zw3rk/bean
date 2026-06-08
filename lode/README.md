@@ -55,6 +55,7 @@ Run `make docs` to regenerate the block below.
 - [research/ouroboros-network/REVIEW.md](research/ouroboros-network/REVIEW.md) — Review — Ouroboros network research (rule 11)
 - [research/ouroboros-network/spec-digest.md](research/ouroboros-network/spec-digest.md) — Ouroboros network — spec digest
 - [research/ouroboros-network/tx-submission2.md](research/ouroboros-network/tx-submission2.md) — TxSubmission2 (N2N mini-protocol 4) — implementation digest
+- [research/plutus/phase-2.md](research/plutus/phase-2.md) — Plutus phase-2 (M5) — research scaffold
 - [research/reference-nodes/amaru-rust.md](research/reference-nodes/amaru-rust.md) — Amaru (Rust, PRAGMA) — the snapshot-bootstrap model
 - [research/reference-nodes/cardano-node-haskell.md](research/reference-nodes/cardano-node-haskell.md) — cardano-node (Haskell) — the canonical node
 - [research/reference-nodes/comparison.md](research/reference-nodes/comparison.md) — Reference node comparison
