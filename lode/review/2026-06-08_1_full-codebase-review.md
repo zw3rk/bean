@@ -502,6 +502,10 @@ Fixed (code + regression tests, full suite green):
   conservation), so an output `positive_coin` in 2^63..2^64-1 no longer wraps negative and corrupts
   conservation (matches the reference's arbitrary-precision `Mary.Value`). The tx decoder enforces
   the CDDL domain: output amounts ≥ 1, mint amounts ≠ 0, no empty asset maps / empty `[coin,{}]`.
+- **C-1 (staged)** off-heap storage — ADR-0006 accepted (direction 1) and started: `ImmutableDb`
+  now holds only an offset index on the heap and reads block bytes from disk, so the settled block
+  store's heap is bounded by block count, not chain bytes. The ledger/UTxO (`LedgerDb`) off-heap
+  store via `MemorySegment`/mmap remains the next storage milestone (CLAUDE.md caveat updated).
 - **H-6** durable follow loop: `NodeFollower.follow` resumes from the stored tip, persists every
   rolled-forward block (fetched by point) into a `ChainDb`, rolls the store back on a real
   RollBackward (`BlockHeader` now decodes `prev_hash` so blocks link), reconnects after a backoff on
@@ -549,7 +553,8 @@ Resolved without a code change (the concern does not materialise):
 
 Remaining (this pass — fix all):
 
-- **C-1** off-heap storage (owner-level architecture, [ADR-0006](../decisions/0006-off-heap-storage.md)).
+- **C-1 (remainder)** the ledger/UTxO (`LedgerDb`) off-heap store via `MemorySegment`/mmap — the
+  next storage milestone ([ADR-0006](../decisions/0006-off-heap-storage.md); the block store is done).
 - **H-11 part 2** — wire `refScriptsSize` (Σ `originalBytes(script_ref)` over resolved
   inputs ∪ reference_inputs, non-distinct) into `requireMinFee`; needs `script_ref` size decoded in
   the tx-output *and* snapshot-output decoders and carried on `Output`/`UtxoEntry`. Intertwined with
@@ -559,9 +564,9 @@ Remaining (this pass — fix all):
 
 ## OPEN questions for the author
 
-- **OPEN:** Is off-heap/mmap storage (C-1) still in scope for M2, or should the
-  architecture claim be re-scoped? This drives whether `ImmutableDb`/`LedgerDb`
-  are rewritten or just documented as heap-resident for now.
+- **RESOLVED (C-1):** off-heap is in scope (ADR-0006 direction 1, accepted). `ImmutableDb` is now
+  off the heap (offset-indexed, disk-backed); `LedgerDb`/UTxO off-heap via `MemorySegment`/mmap is
+  the next storage milestone, with a CLAUDE.md caveat in the interim.
 - **RESOLVED (H-2):** enforced now — withdrawal/certificate/pool-owner key-credential authorizers
   are kept at decode and required by the validator (script credentials remain deferred, like
   script-locked inputs).

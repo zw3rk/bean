@@ -1,6 +1,7 @@
 # ADR-0006 — Off-heap storage: implement, or rescope the claim
 
-- **Status:** Proposed (owner decision needed)
+- **Status:** Accepted — direction (1), staged. The settled block store no longer holds block bytes
+  on the heap (done — see Update); the UTxO/LedgerDb off-heap store is the remaining milestone work.
 - **Date:** 2026-06-08 (raised by sweep #2 from the full-codebase review,
   `lode/review/2026-06-08_1_full-codebase-review.md`, finding **C-1**)
 
@@ -52,3 +53,19 @@ goal.
 - The other review findings (durability/fsync C-2; the HIGH correctness items —
   unsigned-64 overflow, witness-set completeness, ChainSync tip deadlock) are tracked
   in the review and addressed as their own focused changes, not folded into this ADR.
+
+## Update (2026-06-08) — block store off the heap
+
+Direction (1) is accepted and started with the cheapest, highest-leverage piece: the **settled
+block store** (`storage/ImmutableDb`). Its in-memory indices now hold a small `Entry` per block —
+the hash plus the header/body **file offsets and lengths** — and the block bytes are **read back
+from disk on demand** (the same shape `VolatileDb` already used). So `ImmutableDb` heap is bounded by
+the block *count*, not the chain's byte size; a long sync no longer grows the heap with every
+block's bytes. Behaviour and the public `StoredBlock` API are unchanged (existing ImmutableDb /
+ChainDb tests pass); reads now do a positional `FileChannel.read`, and the publish order (bytes
+fsync'd, then the entry) keeps concurrent reads safe.
+
+**Still pending (the larger half):** the UTxO / `LedgerDb` store is the ~24 GB item and remains
+heap-resident — backing it (and ultimately the block files/indices) with `MemorySegment` over
+`FileChannel.map` (FFM, confined to `storage`) is the next storage milestone. Until that lands,
+CLAUDE.md carries a one-line caveat so the footprint claim is not overstated.
