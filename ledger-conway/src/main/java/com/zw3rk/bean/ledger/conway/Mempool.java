@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -91,6 +92,30 @@ public final class Mempool {
       return rawBody == null
           ? Optional.empty()
           : Optional.of(new BlockForge.RawTx(rawBody, rawWitnessSet, rawAuxiliaryData, valid));
+    }
+
+    /**
+     * Reassemble the standalone Conway tx CBOR for serving over TxSubmission2, or empty for a
+     * validation-only tx (no raw bytes). A standalone transaction is the 4-element
+     * {@code [body, witness_set, is_valid, auxiliary_data / null]} (the auxiliary slot is always
+     * present — {@code null} when absent), as {@link ConwayTx#decodeTransaction} expects.
+     */
+    public Optional<byte[]> standaloneCbor() {
+      if (rawBody == null) {
+        return Optional.empty();
+      }
+      CborWriter w =
+          new CborWriter()
+              .writeArrayHeader(4)
+              .writeEncoded(rawBody)
+              .writeEncoded(rawWitnessSet)
+              .writeBool(valid);
+      if (rawAuxiliaryData != null) {
+        w.writeEncoded(rawAuxiliaryData);
+      } else {
+        w.writeNull();
+      }
+      return Optional.of(w.toByteArray());
     }
   }
 
