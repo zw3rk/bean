@@ -137,6 +137,65 @@ final class MithrilSnapshotLoadTest {
     UtxoEntry sample = utxo.values().stream().filter(e -> e.coin() > 0).findFirst().orElseThrow();
     assertNotNull(sample, "expected at least one positive-coin entry");
     assertTrue(sample.coin() > 0);
+
+    // Round-trip the N2C query-utxo re-encoder against real data: for a sample across all tags,
+    // re-encode each MemPack TxOut to Conway CBOR, decode it back, and assert the coin and payment
+    // credential match the authoritative loadUtxo entry (a strong consistency check).
+    long verified = reEncodeRoundTrip(snap.resolve("tables"), utxo, 0, 250_000);
+    System.out.printf(
+        "[MithrilSnapshotLoadTest] re-encode round-trip verified=%d entries%n", verified);
+    assertTrue(verified > 0, "should have round-tripped at least some entries");
+  }
+
+  /**
+   * For up to {@code cap} entries, re-encode the MemPack TxOut via {@link MemPackTxOut} and assert
+   * the decoded {@code {0: address, 1: value}} agrees with the {@code loadUtxo} entry on coin and
+   * payment credential (the address's payment half), for whichever tags appear in the prefix.
+   */
+  private static long reEncodeRoundTrip(
+      Path tables, Map<Transaction.Input, UtxoEntry> utxo, int networkId, int cap)
+      throws IOException {
+    long verified = 0;
+    try (Arena arena = Arena.ofConfined();
+        FileChannel ch = FileChannel.open(tables, StandardOpenOption.READ)) {
+      MemorySegment seg = ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size(), arena);
+      CborReader r = new CborReader(seg);
+      r.readArrayHeader(); // array(1)
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      for (long i = 0; (indef ? !r.tryReadBreak() : i < n) && verified < cap; i++) {
+        byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        MemorySegment value = r.readByteString();
+        byte[] txId = java.util.Arrays.copyOf(key, 32);
+        long index = 0;
+        for (int b = 32; b < key.length; b++) {
+          index = (index << 8) | (key[b] & 0xFF);
+        }
+        UtxoEntry expected = utxo.get(new Transaction.Input(txId, index));
+        byte[] cbor = MemPackTxOut.toConwayTxOut(value, networkId);
+        CborReader d = new CborReader(MemorySegment.ofArray(cbor));
+        d.readMapHeader(); // {0: addr, 1: value}
+        d.readUInt();
+        byte[] address = d.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        d.readUInt();
+        long coin = d.peekMajorType() == 0 ? d.readUInt() : decodeArrayValueCoin(d);
+        assertEquals(expected.coin(), coin, "coin mismatch");
+        assertEquals(
+            expected.paymentCredential(),
+            Addresses.paymentCredentialOf(address),
+            "payment credential mismatch");
+        verified++;
+      }
+    }
+    return verified;
+  }
+
+  /** Read the coin from a {@code [coin, multiasset]} value (the assets are skipped). */
+  private static long decodeArrayValueCoin(CborReader r) {
+    r.readArrayHeader();
+    long coin = r.readUInt();
+    r.skipValue(); // multiasset
+    return coin;
   }
 
   /**
