@@ -40,17 +40,32 @@ public final class MuxChannel {
   private final int protocolId;
   private final boolean responder;
 
+  /**
+   * Coarse upper bound on the inbound reassembly buffer: a peer cannot make us hold more than this
+   * many un-decoded bytes (a remote-OOM guard). Generously above any legitimate single message; the
+   * per-mini-protocol {@code ProtocolSizeLimits} are a finer follow-up (review H-7). A power of two
+   * so the doubling-grow lands exactly on it.
+   */
+  public static final int MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition more = lock.newCondition();
   private byte[] buf = new byte[4096];
   private int readPos;
   private int writePos;
   private boolean closed;
+  private final int maxMessageBytes;
 
   MuxChannel(Mux mux, int protocolId, boolean responder) {
+    this(mux, protocolId, responder, MAX_MESSAGE_BYTES);
+  }
+
+  /** Package-private: a custom reassembly bound, for tests. */
+  MuxChannel(Mux mux, int protocolId, boolean responder, int maxMessageBytes) {
     this.mux = mux;
     this.protocolId = protocolId;
     this.responder = responder;
+    this.maxMessageBytes = maxMessageBytes;
   }
 
   /** The mini-protocol number this channel carries. */
@@ -123,6 +138,16 @@ public final class MuxChannel {
   }
 
   private void append(byte[] data, int off, int len) {
+    // Bound the un-decoded reassembly: a peer that never completes a message (or sends an oversized
+    // one) must not grow the buffer without limit (remote OOM). Tear the channel down instead.
+    if ((long) (writePos - readPos) + len > maxMessageBytes) {
+      throw new MuxException(
+          "mux channel "
+              + protocolId
+              + " reassembly would exceed "
+              + maxMessageBytes
+              + " bytes; closing (oversized/incomplete message)");
+    }
     if (writePos + len > buf.length) {
       // Reclaim already-consumed prefix before growing.
       if (readPos > 0) {
@@ -135,7 +160,7 @@ public final class MuxChannel {
         while (cap < writePos + len) {
           cap <<= 1;
         }
-        buf = Arrays.copyOf(buf, cap);
+        buf = Arrays.copyOf(buf, Math.min(cap, maxMessageBytes));
       }
     }
     System.arraycopy(data, off, buf, writePos, len);
