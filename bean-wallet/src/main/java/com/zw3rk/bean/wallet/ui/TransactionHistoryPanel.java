@@ -48,6 +48,8 @@ final class TransactionHistoryPanel {
 
     TableView<WalletState.UtxoEntry> table = new TableView<>();
     table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+    ObservableList<WalletState.UtxoEntry> items = FXCollections.observableArrayList();
+    table.setItems(items);
 
     TableColumn<WalletState.UtxoEntry, String> txIdCol = new TableColumn<>("Tx ID");
     txIdCol.setCellValueFactory(c -> {
@@ -66,9 +68,7 @@ final class TransactionHistoryPanel {
     table.getColumns().addAll(txIdCol, idxCol, amountCol);
 
     store.stateProperty().addListener((obs, old, s) -> {
-      ObservableList<WalletState.UtxoEntry> items = FXCollections.observableArrayList();
-      items.addAll(s.utxos());
-      table.setItems(items);
+      items.setAll(s.utxos());
     });
 
     box.getChildren().addAll(title, table);

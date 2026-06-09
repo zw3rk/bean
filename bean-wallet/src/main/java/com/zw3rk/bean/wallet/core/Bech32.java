@@ -67,6 +67,11 @@ public final class Bech32 {
       return null;
     }
     String hrp = lower.substring(0, pos);
+    // Cardano HRPs are always lowercase; reject mixed/uppercase input
+    // by verifying the original HRP segment matches the lowercased form.
+    if (!bech32.substring(0, pos).equals(hrp)) {
+      return null;
+    }
     for (int i = 0; i < hrp.length(); i++) {
       char c = hrp.charAt(i);
       if (c < 33 || c > 126) {
@@ -86,6 +91,16 @@ public final class Bech32 {
     }
     byte[] data = bits5to8(Arrays.copyOf(values, values.length - 6));
     return new Bech32Data(hrp, data);
+  }
+
+  /**
+   * Validate that decoded payload conforms to CIP-0019 address structure.
+   * Checks the address type nibble in the first byte.
+   */
+  public static boolean isValidAddressPayload(byte[] data) {
+    if (data == null || data.length < 1) return false;
+    int type = (data[0] >> 4) & 0xF;
+    return type == 0 || type == 6 || type == 14;
   }
 
   public record Bech32Data(String hrp, byte[] data) {}

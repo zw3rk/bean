@@ -24,18 +24,26 @@ import java.util.Set;
  * Immutable wallet state. Supports multiple named wallets.
  */
 public record WalletState(
-    List<WalletInfo> wallets,         // all registered wallets
-    String activeWallet,              // name of the active wallet (null if none)
+    List<WalletInfo> wallets,
+    String activeWallet,
     long lovelaceBalance,
     Set<UtxoEntry> utxos,
     long tipSlot,
     boolean isSyncing,
+    int addressesScanned,
+    int utxosFound,
     int externalAddressCount,
     int internalAddressCount,
     String errorMessage) {
 
+  /** Defensive canonical constructor — makes collections immutable. */
+  public WalletState {
+    wallets = List.copyOf(wallets);
+    utxos = Set.copyOf(utxos);
+  }
+
   public static WalletState initial() {
-    return new WalletState(List.of(), null, 0L, Set.of(), 0L, false, 0, 0, null);
+    return new WalletState(List.of(), null, 0L, Set.of(), 0L, false, 0, 0, 0, 0, null);
   }
 
   public record UtxoEntry(String txIdHex, int index, long lovelace, String address) {}

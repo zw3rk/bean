@@ -21,28 +21,14 @@ import java.util.List;
 
 /**
  * Builds Conway transactions: coin selection, CBOR encoding, fee estimation.
- *
- * <p>Flow:
- * 1. Select UTxOs to cover the output amount + estimated fee
- * 2. Build the transaction body with a placeholder fee (0)
- * 3. Serialize → measure size → compute min fee
- * 4. Rebuild with the correct fee
  */
 public final class TransactionBuilder {
 
   private TransactionBuilder() {}
 
-  /** Build a simple payment transaction.
-   *
-   * @param utxos available UTxOs (from the wallet)
-   * @param recipientAddr raw address bytes (Bech32-decoded CIP-0019 payload)
-   * @param recipientAmount lovelace to send
-   * @param changeAddr raw address bytes for change
-   * @param minFeeA linear fee coefficient (from protocol params)
-   * @param minFeeB constant fee (from protocol params)
-   * @param ttlSlot optional time-to-live slot (0 to omit)
-   * @return a built (unsigned) transaction, or null if insufficient funds
-   */
+  public static final long DEFAULT_MIN_FEE_A = 44;
+  public static final long DEFAULT_MIN_FEE_B = 155381;
+
   public static BuiltTransaction build(
       List<CoinSelector.Utxo> utxos,
       byte[] recipientAddr, long recipientAmount,
@@ -50,52 +36,43 @@ public final class TransactionBuilder {
       long minFeeA, long minFeeB,
       long ttlSlot) {
 
-    // Phase 1: estimate fee with a conservative overshoot, select UTxOs
-    long estimatedFee = minFeeB + estimateSize(utxos.size(), 2) * minFeeA;
-    long target = recipientAmount + estimatedFee;
-    CoinSelector.Selection selection = CoinSelector.largestFirst(utxos, target, minFeeA);
-    if (selection == null) {
-      selection = CoinSelector.largestFirst(utxos, recipientAmount + minFeeB, minFeeA);
-      if (selection == null) {
-        return null; // insufficient funds
-      }
-    }
+    // Single coin-selection call; CoinSelector retries internally.
+    CoinSelector.Selection selection = CoinSelector.largestFirst(
+        utxos, recipientAmount + minFeeB, minFeeA);
+    if (selection == null) return null;
 
-    // Phase 2: build with placeholder fee, measure, rebuild
     List<TxCborEncoder.TxInput> txIns = new ArrayList<>();
     for (CoinSelector.Utxo u : selection.inputs()) {
       txIns.add(new TxCborEncoder.TxInput(u.txId(), u.index()));
     }
+    // Canonical CBOR ordering: sort inputs by (txId, index)
+    txIns.sort((a, b) -> {
+      int cmp = java.util.Arrays.compareUnsigned(a.txId(), b.txId());
+      return cmp != 0 ? cmp : Integer.compare(a.index(), b.index());
+    });
 
-    // Build with placeholder fee 0 to measure size
-    byte[] draftBody = TxCborEncoder.encodeTxBody(
-        txIns, recipientAddr, recipientAmount,
-        changeAddr, 0, // placeholder change — will recalc
-        0, // placeholder fee
-        ttlSlot);
-
-    // Compute actual fee
-    long actualFee = minFeeB + draftBody.length * minFeeA;
-
-    // Compute actual change
-    long change = selection.totalLovelace() - recipientAmount - actualFee;
-    if (change < 0) {
-      return null; // insufficient funds after fee
+    // Iterate fee until CBOR size stabilises (max 10 rounds).
+    long fee = 0;
+    long change;
+    for (int iter = 0; iter < 10; iter++) {
+      long prevFee = fee;
+      change = selection.totalLovelace() - recipientAmount - fee;
+      if (change < 0) return null;
+      byte[] body = TxCborEncoder.encodeTxBody(
+          txIns, recipientAddr, recipientAmount,
+          changeAddr, change > 0 ? change : 0,
+          fee, ttlSlot);
+      fee = minFeeB + body.length * minFeeA;
+      if (fee == prevFee) {
+        change = selection.totalLovelace() - recipientAmount - fee;
+        byte[] finalBody = TxCborEncoder.encodeTxBody(
+            txIns, recipientAddr, recipientAmount,
+            changeAddr, change > 0 ? change : 0,
+            fee, ttlSlot);
+        return new BuiltTransaction(finalBody, txIns, selection.inputs(), fee,
+            selection.totalLovelace(), change, ttlSlot);
+      }
     }
-
-    // Build final body with correct fee and change
-    byte[] body = TxCborEncoder.encodeTxBody(
-        txIns, recipientAddr, recipientAmount,
-        changeAddr, change,
-        actualFee,
-        ttlSlot);
-
-    return new BuiltTransaction(body, txIns, selection.inputs(), actualFee,
-        selection.totalLovelace(), change, ttlSlot);
-  }
-
-  /** Estimate the serialized transaction size for fee calculation. */
-  private static long estimateSize(int inputCount, int outputCount) {
-    return 200 + inputCount * 42L + outputCount * 57L;
+    return null;
   }
 }

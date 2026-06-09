@@ -48,6 +48,7 @@ final class ImportWalletDialog {
   private final WalletFxStore store;
   private final Stage stage;
   private Optional<HdWallet> result = Optional.empty();
+  private static final HexFormat HEX = HexFormat.of();
 
   ImportWalletDialog(WalletFxStore store) {
     this.store = store;
@@ -113,8 +114,15 @@ final class ImportWalletDialog {
 
     Button restoreBtn = new Button("Restore Wallet");
     restoreBtn.getStyleClass().add("import-btn");
+
+    Label mnemonicError = new Label();
+    mnemonicError.setStyle("-fx-text-fill: #ef4444; -fx-font-size: 11px;");
+    mnemonicError.setVisible(false);
+
     restoreBtn.setOnAction(e -> {
       String words = mnemonicArea.getText().trim();
+      mnemonicArea.setStyle("");
+      mnemonicError.setVisible(false);
       if (Bip39.validate(words)) {
         HdWallet wallet = HdWallet.fromMnemonic(words);
         String name = "Wallet " + (store.current().wallets().size() + 1);
@@ -123,10 +131,12 @@ final class ImportWalletDialog {
         stage.close();
       } else {
         mnemonicArea.setStyle("-fx-border-color: #ef4444; -fx-border-radius: 4;");
+        mnemonicError.setText("Invalid recovery phrase. Check the words and try again.");
+        mnemonicError.setVisible(true);
       }
     });
 
-    form.getChildren().addAll(title, instr, mnemonicArea, restoreBtn);
+    form.getChildren().addAll(title, instr, mnemonicArea, mnemonicError, restoreBtn);
     HBox.setHgrow(form, Priority.ALWAYS);
     box.getChildren().addAll(notebook, form);
     return box;
@@ -158,10 +168,17 @@ final class ImportWalletDialog {
 
     Button importBtn = new Button("Import Key");
     importBtn.getStyleClass().add("import-btn");
+
+    Label keyError = new Label();
+    keyError.setStyle("-fx-text-fill: #ef4444; -fx-font-size: 11px;");
+    keyError.setVisible(false);
+
     importBtn.setOnAction(e -> {
       String hex = keyField.getText().trim();
+      keyField.setStyle("");
+      keyError.setVisible(false);
       try {
-        byte[] pk = HexFormat.of().parseHex(hex);
+        byte[] pk = HEX.parseHex(hex);
         HdWallet wallet = HdWallet.fromPrivateKey(pk);
         String name = "Imported Key";
         store.dispatch(new WalletAction.AddWallet(name, wallet));
@@ -169,10 +186,12 @@ final class ImportWalletDialog {
         stage.close();
       } catch (Exception ex) {
         keyField.setStyle("-fx-border-color: #ef4444; -fx-border-radius: 4;");
+        keyError.setText("Invalid hex key. Must be 64 hex characters (32 bytes).");
+        keyError.setVisible(true);
       }
     });
 
-    form.getChildren().addAll(title, instr, keyField, importBtn);
+    form.getChildren().addAll(title, instr, keyField, keyError, importBtn);
     HBox.setHgrow(form, Priority.ALWAYS);
     box.getChildren().addAll(key, form);
     return box;

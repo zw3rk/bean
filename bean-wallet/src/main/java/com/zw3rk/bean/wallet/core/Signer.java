@@ -30,36 +30,32 @@ public final class Signer {
   private Signer() {}
 
   /**
-   * Sign a built transaction.
-   *
-   * @param built the unsigned transaction
-   * @param wallet the HD wallet for key derivation
-   * @param account the HD account
-   * @return the full signed transaction CBOR bytes
+   * Sign a built transaction.  For each input, finds the correct derivation
+   * path from the UTxO address bytes (falling back to sequential index if
+   * the address is unavailable).
    */
-  public static byte[] sign(BuiltTransaction built, HdWallet wallet, int account) {
-    // Compute txid
+  public static byte[] sign(BuiltTransaction built, HdWallet wallet, int account, int network) {
     byte[] txId = Blake2b.hash256(built.bodyCbor());
 
-    // Sign each input
     List<TxCborEncoder.VkeyWitness> witnesses = new ArrayList<>();
-    for (int i = 0; i < built.inputs().size(); i++) {
-      byte[] signingKey = wallet.paymentSigningKey(account, HdWallet.ROLE_EXTERNAL, i);
+    for (int i = 0; i < built.selectedUtxos().size(); i++) {
+      CoinSelector.Utxo utxo = built.selectedUtxos().get(i);
+      int[] path = {HdWallet.ROLE_EXTERNAL, i};
+      if (utxo.address() != null) {
+        path = wallet.findPaymentAddressPath(utxo.address(), account, network, 200);
+      }
+      int role = path[0] >= 0 ? path[0] : HdWallet.ROLE_EXTERNAL;
+      int index = path[1] >= 0 ? path[1] : i;
+      byte[] signingKey = wallet.paymentSigningKey(account, role, index);
       byte[] vkey = Ed25519.derivePublicKey(signingKey);
       byte[] signature = Ed25519.sign(signingKey, txId);
       witnesses.add(new TxCborEncoder.VkeyWitness(vkey, signature));
     }
 
-    // Encode witness set
     byte[] witnessSet = TxCborEncoder.encodeWitnessSet(witnesses);
-
-    // Assemble full transaction
     return TxCborEncoder.encodeFullTx(built.bodyCbor(), witnessSet, true);
   }
 
-  /**
-   * Compute the transaction id (txid) — Blake2b-256 of the transaction body CBOR.
-   */
   public static byte[] txId(byte[] bodyCbor) {
     return Blake2b.hash256(bodyCbor);
   }

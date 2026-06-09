@@ -17,6 +17,8 @@
 package com.zw3rk.bean.wallet.state;
 
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Predicate;
 
 /**
  * Thread-safe state container using lock-free CAS for dispatch.
@@ -36,5 +38,21 @@ public final class WalletStore {
       old = state.get();
       next = WalletReducer.reduce(old, action);
     } while (!state.compareAndSet(old, next));
+  }
+
+  /**
+   * Spin-wait until the state satisfies the predicate, with a 50ms park
+   * between checks.  Returns the matching state.
+   */
+  public WalletState await(Predicate<WalletState> predicate) {
+    WalletState s;
+    while (!predicate.test(s = state.get())) {
+      LockSupport.parkNanos(50_000_000L); // 50ms
+      if (Thread.interrupted()) {
+        Thread.currentThread().interrupt();
+        return s;
+      }
+    }
+    return s;
   }
 }

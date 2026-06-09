@@ -18,37 +18,29 @@ package com.zw3rk.bean.wallet.core;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.Map;
 
 /**
  * CIP-1852 hierarchical deterministic wallet for Cardano.
  *
  * <p>Derivation path: {@code m / 1852' / 1815' / account' / role / index}
- *
- * <pre>
- *   role 0 = external (receive)
- *   role 1 = internal (change)
- *   role 2 = staking key (CIP-0011)
- * </pre>
- *
- * Uses the Icarus sequential BIP32-Ed25519 derivation scheme (CIP-0003).
  */
 public final class HdWallet {
 
   private final ExtendedKey rootKey;
-  private final HexFormat hex = HexFormat.of();
+  private static final HexFormat HEX = HexFormat.of();
+
+  // Lazily populated: account → network → hex(address) → {role, index}
+  private final Map<Integer, Map<Integer, Map<String, int[]>>> pathCache = new HashMap<>();
 
   public static final long PURPOSE = 1852;
   public static final long COIN_TYPE = 1815;
-
-  /** Role values per CIP-1852. */
   public static final int ROLE_EXTERNAL = 0;
   public static final int ROLE_INTERNAL = 1;
   public static final int ROLE_STAKING = 2;
 
-  /**
-   * Create a wallet from a BIP-39 mnemonic and optional passphrase.
-   */
   public static HdWallet fromMnemonic(String mnemonic, String passphrase) {
     byte[] seed = Bip39.toSeed(mnemonic, passphrase);
     return new HdWallet(Bip32Ed25519.fromSeed(seed));
@@ -58,16 +50,10 @@ public final class HdWallet {
     return fromMnemonic(mnemonic, "");
   }
 
-  /** Create a wallet from a 64-byte seed. */
   public static HdWallet fromSeed(byte[] seed) {
     return new HdWallet(Bip32Ed25519.fromSeed(seed));
   }
 
-  /**
-   * Create a wallet from a raw Ed25519 private key (32 bytes).
-   * Treats the key as the root XPrv with a zero chain code (non-HD).
-   * Addresses are derived as m/0, m/1, m/2, ... (sequential, not HD).
-   */
   public static HdWallet fromPrivateKey(byte[] privateKey) {
     if (privateKey.length != 32) {
       throw new IllegalArgumentException("private key must be 32 bytes");
@@ -81,67 +67,69 @@ public final class HdWallet {
     this.rootKey = rootKey;
   }
 
-  /**
-   * Derive the payment extended key for a given account, role, and index.
-   *
-   * <p>Path: m / 1852' / 1815' / account' / role / index
-   */
   public ExtendedKey derivePaymentKey(int account, int role, int index) {
     return derive(rootKey, account, role, index);
   }
 
-  /**
-   * Derive the staking extended key for a given account.
-   *
-   * <p>Path: m / 1852' / 1815' / account' / 2 / 0
-   */
   public ExtendedKey deriveStakingKey(int account) {
     return derive(rootKey, account, ROLE_STAKING, 0);
   }
 
-  /**
-   * Derive the payment Ed25519 public key (32 bytes) for a given account, role, and index.
-   */
   public byte[] paymentPublicKey(int account, int role, int index) {
     return Ed25519.derivePublicKey(derivePaymentKey(account, role, index).key());
   }
 
-  /**
-   * Derive the staking Ed25519 public key (32 bytes) for a given account.
-   */
   public byte[] stakingPublicKey(int account) {
     return Ed25519.derivePublicKey(deriveStakingKey(account).key());
   }
 
-  /**
-   * Derive the payment key hash (Blake2b-224 of public key) for a given address.
-   */
   public byte[] paymentKeyHash(int account, int role, int index) {
     return Blake2b.hash224(paymentPublicKey(account, role, index));
   }
 
-  /**
-   * Derive the staking key hash (Blake2b-224 of public key) for a given account.
-   */
   public byte[] stakingKeyHash(int account) {
     return Blake2b.hash224(stakingPublicKey(account));
   }
 
-  /**
-   * Derive the private key for signing a given payment address.
-   */
   public byte[] paymentSigningKey(int account, int role, int index) {
     return derivePaymentKey(account, role, index).key();
   }
 
-  /**
-   * Derive the private key for signing a given stake address.
-   */
   public byte[] stakingSigningKey(int account) {
     return deriveStakingKey(account).key();
   }
 
-  /** The root extended private key (from seed). */
+  /**
+   * Find the derivation path (role, index) for the given raw address bytes.
+   * Uses a lazily-built O(1) cache keyed by hex-encoded address bytes.
+   * Returns {@code [-1, -1]} if not found.
+   */
+  public int[] findPaymentAddressPath(byte[] addressBytes, int account, int network, int scanLimit) {
+    String key = HEX.formatHex(addressBytes);
+    Map<String, int[]> cache = ensureCache(account, network, scanLimit);
+    int[] cached = cache.get(key);
+    return cached != null ? cached : new int[]{-1, -1};
+  }
+
+  private Map<String, int[]> ensureCache(int account, int network, int scanLimit) {
+    Map<Integer, Map<String, int[]>> netCache = pathCache.computeIfAbsent(account, k -> new HashMap<>());
+    Map<String, int[]> cache = netCache.get(network);
+    if (cache != null) return cache;
+    cache = new HashMap<>();
+    for (int role : new int[]{ROLE_EXTERNAL, ROLE_INTERNAL}) {
+      for (int i = 0; i < scanLimit; i++) {
+        byte[] pkHash = paymentKeyHash(account, role, i);
+        String addr = AddressBuilder.buildEnterpriseAddress(pkHash, network);
+        Bech32.Bech32Data decoded = Bech32.decode(addr);
+        if (decoded != null) {
+          cache.put(HEX.formatHex(decoded.data()), new int[]{role, i});
+        }
+      }
+    }
+    netCache.put(network, cache);
+    return cache;
+  }
+
   public ExtendedKey rootKey() {
     return rootKey;
   }
@@ -156,6 +144,6 @@ public final class HdWallet {
 
   @Override
   public String toString() {
-    return "HdWallet[root=" + hex.formatHex(rootKey.key()) + "]";
+    return "HdWallet[root=" + HEX.formatHex(rootKey.key()) + "]";
   }
 }

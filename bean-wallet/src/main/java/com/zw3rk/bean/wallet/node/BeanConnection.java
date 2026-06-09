@@ -29,6 +29,7 @@ import java.nio.channels.Channels;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.logging.Logger;
 
 /**
  * A connection to a cardano-bean node over a Unix-domain socket.
@@ -44,6 +45,8 @@ import java.nio.file.Path;
  * </ul>
  */
 public final class BeanConnection implements AutoCloseable {
+
+  private static final Logger LOG = Logger.getLogger(BeanConnection.class.getName());
 
   /** N2C protocol ids. */
   public static final int PROTOCOL_HANDSHAKE = 0;
@@ -66,15 +69,15 @@ public final class BeanConnection implements AutoCloseable {
    * Connect to a cardano-bean node at the given Unix socket path.
    */
   public static BeanConnection connect(Path socketPath, long networkMagic) throws IOException {
-    System.out.printf("[wallet] connect: socket=%s magic=%d%n", socketPath, networkMagic);
+    LOG.fine(() -> String.format("connect: socket=%s magic=%d", socketPath, networkMagic));
     if (!Files.exists(socketPath)) {
-      System.out.printf("[wallet] connect: socket file does not exist at %s%n", socketPath.toAbsolutePath());
+      LOG.severe(() -> String.format("socket file does not exist at %s", socketPath.toAbsolutePath()));
       throw new IOException("No such file or directory");
     }
     UnixDomainSocketAddress address = UnixDomainSocketAddress.of(socketPath);
     SocketChannel socketChannel = SocketChannel.open(StandardProtocolFamily.UNIX);
     socketChannel.connect(address);
-    System.out.println("[wallet] socket connected, starting mux...");
+    LOG.fine("socket connected, starting mux...");
     StreamBearer bearer = new StreamBearer(
         Channels.newInputStream(socketChannel),
         Channels.newOutputStream(socketChannel));
@@ -82,13 +85,13 @@ public final class BeanConnection implements AutoCloseable {
     mux.start();
 
     MuxChannel handshake = mux.channel(PROTOCOL_HANDSHAKE);
-    System.out.println("[wallet] N2C handshake...");
+    LOG.fine("N2C handshake...");
     Result result = NodeToClientHandshake.negotiate(handshake, networkMagic);
     if (!result.accepted()) {
       mux.close();
       throw new ProtocolException("N2C handshake refused: " + result.refuseReason());
     }
-    System.out.printf("[wallet] connected (version %d, magic %d)%n", result.version(), networkMagic);
+    LOG.info(() -> String.format("connected (version %d, magic %d)", result.version(), networkMagic));
     return new BeanConnection(mux, networkMagic, result.version());
   }
 

@@ -28,7 +28,6 @@ import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.core.Signer;
 import com.zw3rk.bean.wallet.core.TransactionBuilder;
 import com.zw3rk.bean.wallet.node.BeanConnection;
-import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -38,15 +37,11 @@ import java.util.function.Supplier;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
-import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.VBox;
 
-/**
- * Send transaction panel. Handles recipient input, amount entry, build/sign/submit.
- */
 final class SendPanel {
 
   private final WalletFxStore store;
@@ -81,10 +76,9 @@ final class SendPanel {
     amountField = new TextField();
     amountField.setPromptText("Amount in ADA");
 
-    Button sendBtn = new Button("Send");
+    sendBtn = new Button("Send");
     sendBtn.setStyle("-fx-background-color: #4a90d9; -fx-text-fill: white; -fx-font-weight: bold;");
     sendBtn.setOnAction(e -> send());
-    this.sendBtn = sendBtn;
 
     logArea = new TextArea();
     logArea.setEditable(false);
@@ -100,23 +94,13 @@ final class SendPanel {
 
   private void send() {
     HdWallet wallet = walletSupplier.get();
-    if (wallet == null) {
-      log("Not connected. Wait for sync to complete.");
-      return;
-    }
+    if (wallet == null) { log("Not connected. Wait for sync to complete."); return; }
 
     String toAddr = toField.getText().trim();
-    if (toAddr.isEmpty()) {
-      log("Enter a recipient address.");
-      return;
-    }
+    if (toAddr.isEmpty()) { log("Enter a recipient address."); return; }
     double ada;
-    try {
-      ada = Double.parseDouble(amountField.getText().trim());
-    } catch (NumberFormatException e) {
-      log("Invalid amount.");
-      return;
-    }
+    try { ada = Double.parseDouble(amountField.getText().trim()); }
+    catch (NumberFormatException e) { log("Invalid amount."); return; }
     long lovelace = (long) (ada * 1_000_000L);
     sendBtn.setDisable(true);
     log("Building transaction...");
@@ -129,11 +113,12 @@ final class SendPanel {
           return;
         }
 
-        // Collect UTxOs from store
         List<CoinSelector.Utxo> utxos = new ArrayList<>();
         for (var entry : store.current().utxos()) {
+          byte[] addr = (entry.address() != null && !entry.address().isEmpty())
+              ? HEX.parseHex(entry.address()) : null;
           utxos.add(new CoinSelector.Utxo(
-              HEX.parseHex(entry.txIdHex()), entry.index(), entry.lovelace(), 60));
+              HEX.parseHex(entry.txIdHex()), entry.index(), entry.lovelace(), 60, addr));
         }
 
         if (utxos.isEmpty()) {
@@ -141,14 +126,13 @@ final class SendPanel {
           return;
         }
 
-        // Build change address
         var changePkHash = wallet.paymentKeyHash(0, HdWallet.ROLE_INTERNAL, 0);
         var changeAddr = AddressBuilder.buildEnterpriseAddress(changePkHash, NETWORK);
         var changeAddrBytes = Bech32.decode(changeAddr).data();
 
-        // Fee params (Preview: 44/155381)
         BuiltTransaction built = TransactionBuilder.build(
-            utxos, toDecoded.data(), lovelace, changeAddrBytes, 44L, 155381L,
+            utxos, toDecoded.data(), lovelace, changeAddrBytes,
+            TransactionBuilder.DEFAULT_MIN_FEE_A, TransactionBuilder.DEFAULT_MIN_FEE_B,
             System.currentTimeMillis() / 1000 + 7200);
 
         if (built == null) {
@@ -159,18 +143,13 @@ final class SendPanel {
         Platform.runLater(() -> log(String.format("Fee: %.6f ADA  Change: %.6f ADA",
             built.fee() / 1_000_000.0, built.change() / 1_000_000.0)));
 
-        // Sign
-        byte[] signedTx = Signer.sign(built, wallet, 0);
+        byte[] signedTx = Signer.sign(built, wallet, 0, NETWORK);
         byte[] txId = Blake2b.hash256(built.bodyCbor());
 
-        // Era-wrap and submit
-        byte[] genTx = new CborWriter()
-            .writeArrayHeader(2).writeUInt(6).writeEncoded(signedTx).toByteArray();
+        byte[] genTx = new CborWriter().writeArrayHeader(2).writeUInt(6).writeEncoded(signedTx).toByteArray();
 
         try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2)) {
-          LocalTxSubmissionMessage msg = LocalTxSubmissionClient.submit(
-              conn.submitChannel(), genTx);
-
+          LocalTxSubmissionMessage msg = LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
           final String txIdHex = HEX.formatHex(txId);
           if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
             Platform.runLater(() -> {
@@ -179,22 +158,14 @@ final class SendPanel {
               sendBtn.setDisable(false);
             });
           } else {
-            Platform.runLater(() -> {
-              log("Rejected: " + msg);
-              sendBtn.setDisable(false);
-            });
+            Platform.runLater(() -> { log("Rejected: " + msg); sendBtn.setDisable(false); });
           }
-        } // try-with-resources for submission connection
+        }
       } catch (Exception e) {
-        Platform.runLater(() -> {
-          log("Error: " + e.getMessage());
-          sendBtn.setDisable(false);
-        });
+        Platform.runLater(() -> { log("Error: " + e.getMessage()); sendBtn.setDisable(false); });
       }
     });
   }
 
-  private void log(String message) {
-    logArea.appendText(message + "\n");
-  }
+  private void log(String message) { logArea.appendText(message + "\n"); }
 }

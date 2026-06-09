@@ -17,6 +17,7 @@
 package com.zw3rk.bean.wallet.ui;
 
 import com.zw3rk.bean.wallet.core.Bip39;
+import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.engine.SyncEngine;
 import com.zw3rk.bean.wallet.state.WalletAction;
@@ -34,6 +35,7 @@ import javafx.scene.control.TextArea;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
@@ -41,6 +43,7 @@ public final class WalletUiApp extends Application {
 
   private static String sSocketPath;
   private static String sInitialMnemonic;
+  private static int sNetwork = AddressBuilder.NETWORK_TESTNET;
 
   private WalletFxStore store;
   private SyncEngine syncEngine;
@@ -54,6 +57,7 @@ public final class WalletUiApp extends Application {
   private ProgressIndicator spinner;
   private Label syncLabel;
   private VBox centerContent;
+  private StackPane tabContent;
 
   public static void launch(String mnemonic, String socketPath) {
     sInitialMnemonic = mnemonic;
@@ -72,7 +76,7 @@ public final class WalletUiApp extends Application {
     centerContent = buildPortfolioView();
 
     // Sidebar in main layout
-    mainLayout = new MainLayout(store, this::showImportDialog);
+    mainLayout = new MainLayout(store, this::importWallet);
     mainLayout.setView(centerContent);
 
     // Status bar on top, main layout below
@@ -118,7 +122,7 @@ public final class WalletUiApp extends Application {
     }
     HdWallet wallet = HdWallet.fromMnemonic(mnemonic);
     store.dispatch(new WalletAction.AddWallet("Main Wallet", wallet));
-    syncEngine = new SyncEngine(store, wallet, sSocketPath);
+    syncEngine = new SyncEngine(store, wallet, sSocketPath, sNetwork);
     syncEngine.triggerSync();
   }
 
@@ -186,33 +190,39 @@ public final class WalletUiApp extends Application {
         index -> switchTab(index));
     box.getChildren().add(tabBar);
 
-    // Dashboard cards (default view)
-    dashboardCards = new DashboardCards(store);
-    box.getChildren().add(dashboardCards);
+    // Tab content — visibility-toggled children in a StackPane
+    tabContent = new StackPane();
+    tabContent.setStyle("-fx-background-color: #f4f4f6;");
+    box.getChildren().add(tabContent);
 
-    // Send panel (hidden initially)
+    dashboardCards = new DashboardCards(store);
+    dashboardCards.setVisible(true);
+    tabContent.getChildren().add(dashboardCards);
+
     sendPanel = new SendPanel(store,
         () -> store.current().activeHdWallet(), sSocketPath);
+    var sendView = sendPanel.build();
+    sendView.setVisible(false);
+    tabContent.getChildren().add(sendView);
 
-    // Receive view
     receiveView = buildReceiveContent();
+    receiveView.setVisible(false);
+    tabContent.getChildren().add(receiveView);
 
-    // History
     historyPanel = new TransactionHistoryPanel(store);
+    var historyView = historyPanel.build();
+    historyView.setVisible(false);
+    tabContent.getChildren().add(historyView);
 
     return box;
   }
 
   private void switchTab(int index) {
-    // Remove everything below the tab bar
-    while (centerContent.getChildren().size() > 2) {
-      centerContent.getChildren().remove(2);
+    for (var child : tabContent.getChildren()) {
+      child.setVisible(false);
     }
-    switch (index) {
-      case 0 -> centerContent.getChildren().add(dashboardCards);
-      case 1 -> centerContent.getChildren().add(sendPanel.build());
-      case 2 -> centerContent.getChildren().add(receiveView);
-      case 3 -> centerContent.getChildren().add(historyPanel.build());
+    if (index >= 0 && index < tabContent.getChildren().size()) {
+      tabContent.getChildren().get(index).setVisible(true);
     }
   }
 
@@ -236,19 +246,11 @@ public final class WalletUiApp extends Application {
         for (int i = 0; i < 3; i++) {
           var pkHash = w.paymentKeyHash(0, 0, i);
           var addr = com.zw3rk.bean.wallet.core.AddressBuilder.buildEnterpriseAddress(
-              pkHash, com.zw3rk.bean.wallet.core.AddressBuilder.NETWORK_TESTNET);
+              pkHash, sNetwork);
           sb.append(addr).append("\n");
         }
         String firstAddr = sb.toString().lines().findFirst().orElse("");
         addrArea.setText(firstAddr);
-        // Generate QR code for the first address
-        var qrImg = QrCode.generate(firstAddr, 150);
-        var qrView = new javafx.scene.image.ImageView(qrImg);
-        if (box.getChildren().size() > 3) {
-          box.getChildren().set(3, qrView);
-        } else {
-          box.getChildren().add(qrView);
-        }
       }
     });
 
@@ -267,10 +269,10 @@ public final class WalletUiApp extends Application {
     return box;
   }
 
-  private void showImportDialog() {
+  private void importWallet() {
     var dialog = new ImportWalletDialog(store);
     dialog.showAndWait().ifPresent(wallet -> {
-      syncEngine = new SyncEngine(store, wallet, sSocketPath);
+      syncEngine = new SyncEngine(store, wallet, sSocketPath, sNetwork);
       syncEngine.triggerSync();
     });
   }

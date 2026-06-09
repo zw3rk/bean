@@ -12,4 +12,5 @@ include(
     "node-app",
     "testkit",
     "bean-wallet",
+    "plutus-uplc",
 )

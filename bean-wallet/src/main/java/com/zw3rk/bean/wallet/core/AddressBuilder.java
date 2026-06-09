@@ -60,6 +60,12 @@ public final class AddressBuilder {
    */
   public static String buildBaseAddress(
       byte[] paymentKeyHash, byte[] stakeKeyHash, int networkTag) {
+    if (paymentKeyHash.length != 28) {
+      throw new IllegalArgumentException("payment key hash must be 28 bytes (Blake2b-224)");
+    }
+    if (stakeKeyHash.length != 28) {
+      throw new IllegalArgumentException("stake key hash must be 28 bytes (Blake2b-224)");
+    }
     byte header = (byte) ((TYPE_BASE << 4) | (networkTag & 0xF));
     byte[] payload = new byte[1 + 28 + 28];
     payload[0] = header;
@@ -74,6 +80,9 @@ public final class AddressBuilder {
    * Build an enterprise address (type 6) — payment key hash only, no delegation.
    */
   public static String buildEnterpriseAddress(byte[] paymentKeyHash, int networkTag) {
+    if (paymentKeyHash.length != 28) {
+      throw new IllegalArgumentException("payment key hash must be 28 bytes (Blake2b-224)");
+    }
     byte header = (byte) ((TYPE_ENTERPRISE << 4) | (networkTag & 0xF));
     byte[] payload = new byte[1 + 28];
     payload[0] = header;
@@ -87,6 +96,9 @@ public final class AddressBuilder {
    * Build a stake/reward address (type 14).
    */
   public static String buildStakeAddress(byte[] stakeKeyHash, int networkTag) {
+    if (stakeKeyHash.length != 28) {
+      throw new IllegalArgumentException("stake key hash must be 28 bytes (Blake2b-224)");
+    }
     byte header = (byte) ((TYPE_STAKE << 4) | (networkTag & 0xF));
     byte[] payload = new byte[1 + 28];
     payload[0] = header;

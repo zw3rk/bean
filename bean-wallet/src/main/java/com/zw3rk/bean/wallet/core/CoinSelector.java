@@ -17,21 +17,38 @@
 package com.zw3rk.bean.wallet.core;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Random;
 
 /**
  * UTxO coin selection: choose inputs to cover a target ADA amount + fee.
- * Implements largest-first and random-improve algorithms.
- *
- * <p>Each entry is the raw CBOR TxOut bytes (for size estimation) and its lovelace value.
+ * Implements largest-first algorithm with internal retry.
  */
 public final class CoinSelector {
 
   private CoinSelector() {}
 
-  public record Utxo(byte[] txId, int index, long lovelace, int txOutSize) {}
+  public record Utxo(byte[] txId, int index, long lovelace, int txOutSize, byte[] address) {
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Utxo u
+          && Arrays.equals(txId, u.txId)
+          && index == u.index
+          && lovelace == u.lovelace
+          && txOutSize == u.txOutSize
+          && Arrays.equals(address, u.address);
+    }
+    @Override
+    public int hashCode() {
+      int result = Arrays.hashCode(txId);
+      result = 31 * result + Integer.hashCode(index);
+      result = 31 * result + Long.hashCode(lovelace);
+      result = 31 * result + Integer.hashCode(txOutSize);
+      result = 31 * result + Arrays.hashCode(address);
+      return result;
+    }
+  }
 
   public record Selection(List<Utxo> inputs, long totalLovelace, long change, long fee) {}
 
@@ -39,34 +56,34 @@ public final class CoinSelector {
 
   /**
    * Largest-first selection: sort UTxOs by value descending, take until the target is met.
+   * If change goes negative, retry by including one more UTxO.
    */
   public static Selection largestFirst(List<Utxo> utxos, long targetLovelace, long feePerByte) {
     List<Utxo> sorted = new ArrayList<>(utxos);
     sorted.sort(BY_LARGEST);
-    List<Utxo> selected = new ArrayList<>();
     long total = 0;
-    for (Utxo u : sorted) {
-      if (total >= targetLovelace) {
-        break;
-      }
-      selected.add(u);
-      total += u.lovelace;
+    int used = 0;
+    for (int i = 0; i < sorted.size(); i++) {
+      if (total >= targetLovelace) break;
+      total += sorted.get(i).lovelace();
+      used = i + 1;
     }
-    if (total < targetLovelace) {
-      return null; // insufficient funds
-    }
+    if (total < targetLovelace) return null;
+    List<Utxo> selected = new ArrayList<>(sorted.subList(0, used));
     long fee = estimateFee(selected.size(), 2, feePerByte);
     long change = total - targetLovelace - fee;
-    if (change < 0) {
-      return null;
+    while (change < 0 && used < sorted.size()) {
+      Utxo next = sorted.get(used);
+      selected.add(next);
+      total += next.lovelace();
+      used++;
+      fee = estimateFee(selected.size(), 2, feePerByte);
+      change = total - targetLovelace - fee;
     }
+    if (change < 0) return null;
     return new Selection(selected, total, change, fee);
   }
 
-  /**
-   * Estimate the transaction fee based on input count, output count, and fee per byte.
-   * Conservative estimate: ~42 bytes per input + ~57 bytes per output + ~200 bytes overhead.
-   */
   private static long estimateFee(int inputCount, int outputCount, long feePerByte) {
     long txSize = 200 + inputCount * 42L + outputCount * 57L;
     return txSize * feePerByte;

@@ -42,16 +42,13 @@ final class PillTabBar extends HBox {
       getChildren().add(buttons[i]);
     }
     // Activate first tab
-    buttons[0].getStyleClass().clear();
-    buttons[0].getStyleClass().add("pill-tab-active");
+    buttons[0].getStyleClass().setAll("pill-tab-active");
   }
 
   private void select(int index, Consumer<Integer> onSelect) {
     if (index == activeIndex) return;
-    buttons[activeIndex].getStyleClass().clear();
-    buttons[activeIndex].getStyleClass().add("pill-tab-inactive");
-    buttons[index].getStyleClass().clear();
-    buttons[index].getStyleClass().add("pill-tab-active");
+    buttons[activeIndex].getStyleClass().setAll("pill-tab-inactive");
+    buttons[index].getStyleClass().setAll("pill-tab-active");
     activeIndex = index;
     onSelect.accept(index);
   }

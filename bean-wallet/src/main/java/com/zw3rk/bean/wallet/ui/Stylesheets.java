@@ -25,7 +25,7 @@ import javafx.scene.Parent;
 final class Stylesheets {
 
   private static final URL CSS =
-      MainLayout.class.getResource("wallet.css");
+      Stylesheets.class.getResource("wallet.css");
 
   private Stylesheets() {}
 

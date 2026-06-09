@@ -22,6 +22,7 @@ import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.HdWallet;
+import com.zw3rk.bean.wallet.core.UtxoParser;
 import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
 import com.zw3rk.bean.wallet.state.WalletAction;
@@ -30,34 +31,61 @@ import com.zw3rk.bean.wallet.state.WalletState;
 import com.zw3rk.bean.wallet.state.WalletStore;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
-/**
- * Syncs wallet state from the node: discovers addresses, fetches UTxOs.
- * Uses a single connection. On failure, closes and reconnects.
- */
 public final class SyncEngine {
 
   private static final int ADDRESS_GAP_LIMIT = 20;
-  private static final int NETWORK = AddressBuilder.NETWORK_TESTNET;
+  private static final HexFormat HEX = HexFormat.of();
+  private static final Logger LOG = Logger.getLogger(SyncEngine.class.getName());
 
+  private final int network;
   private final WalletStore headlessStore;
   private final WalletFxStore fxStore;
   private final HdWallet wallet;
   private final String socketPath;
-  private boolean running;
+  private volatile boolean running;
+  private volatile boolean cancelled;
   private long lastAttempt;
+  private BeanConnection currentConnection;
+
+  public SyncEngine(WalletStore store, HdWallet wallet, String socketPath, int network) {
+    this.headlessStore = store;
+    this.fxStore = null;
+    this.wallet = wallet;
+    this.socketPath = socketPath;
+    this.network = network;
+  }
+
+  public SyncEngine(WalletFxStore store, HdWallet wallet, String socketPath, int network) {
+    this.headlessStore = null;
+    this.fxStore = store;
+    this.wallet = wallet;
+    this.socketPath = socketPath;
+    this.network = network;
+  }
+
+  public synchronized void cancel() {
+    cancelled = true;
+    if (currentConnection != null) {
+      try { currentConnection.close(); } catch (Exception ignored) {}
+      currentConnection = null;
+    }
+  }
 
   public synchronized void triggerSync() {
     if (running) return;
     long now = System.currentTimeMillis();
-    if (now - lastAttempt < 5000) return; // 5s backoff
+    if (now - lastAttempt < 5000) return;
+    cancelled = false;
     lastAttempt = now;
     running = true;
     dispatch(new WalletAction.InitiateSync());
@@ -65,26 +93,12 @@ public final class SyncEngine {
       try {
         doSync();
       } catch (Exception e) {
-        System.err.println("[wallet] sync failed: " + e.getMessage());
+        LOG.log(Level.SEVERE, "sync failed: " + e.getMessage(), e);
         dispatch(new WalletAction.SyncFailed(e.getMessage()));
       } finally {
         running = false;
       }
     });
-  }
-
-  public SyncEngine(WalletStore store, HdWallet wallet, String socketPath) {
-    this.headlessStore = store;
-    this.fxStore = null;
-    this.wallet = wallet;
-    this.socketPath = socketPath;
-  }
-
-  public SyncEngine(WalletFxStore store, HdWallet wallet, String socketPath) {
-    this.headlessStore = null;
-    this.fxStore = store;
-    this.wallet = wallet;
-    this.socketPath = socketPath;
   }
 
   private void dispatch(WalletAction action) {
@@ -93,13 +107,26 @@ public final class SyncEngine {
   }
 
   private void doSync() {
-    System.out.printf("[wallet] sync: opening connection to %s...%n", socketPath);
-    try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2)) {
-      System.out.println("[wallet] sync: connected, querying addresses...");
+    if (cancelled) return;
+    LOG.info(() -> "sync: opening connection to " + socketPath);
+    synchronized (this) {
+      if (cancelled) return;
+      try {
+        currentConnection = BeanConnection.connect(Path.of(socketPath), 2);
+      } catch (IOException e) {
+        LOG.log(Level.SEVERE, "connection failed — " + e.getMessage(), e);
+        dispatch(new WalletAction.SyncFailed(e.getMessage()));
+        return;
+      }
+    }
+    try (BeanConnection conn = currentConnection) {
+      LOG.info("sync: connected, querying addresses...");
       doSyncWith(conn);
     } catch (IOException e) {
-      System.err.println("[wallet] sync: connection failed — " + e.getMessage());
+      LOG.log(Level.SEVERE, "connection failed — " + e.getMessage(), e);
       dispatch(new WalletAction.SyncFailed(e.getMessage()));
+    } finally {
+      synchronized (this) { currentConnection = null; }
     }
   }
 
@@ -110,20 +137,25 @@ public final class SyncEngine {
       int extCount = discoverBatched(wallet, 0, 0, addresses, allUtxos, ADDRESS_GAP_LIMIT, qClient);
       int intCount = discoverBatched(wallet, 0, 1, addresses, allUtxos, 5, qClient);
 
-      System.out.printf("[wallet] scanned %d addresses, found %d UTxOs%n",
-          addresses.size(), allUtxos.size());
+      LOG.info(() -> String.format("scanned %d addresses, found %d UTxOs",
+          addresses.size(), allUtxos.size()));
 
       long totalLovelace = 0;
-      Set<WalletState.UtxoEntry> entries = new HashSet<>();
-      HexFormat hex = HexFormat.of();
+      Set<String> seen = new HashSet<>();
+      Set<WalletState.UtxoEntry> entries = new LinkedHashSet<>();
       for (CoinSelector.Utxo u : allUtxos) {
-        totalLovelace += u.lovelace();
-        entries.add(new WalletState.UtxoEntry(
-            hex.formatHex(u.txId()), u.index(), u.lovelace(), ""));
+        String key = HEX.formatHex(u.txId()) + "#" + u.index();
+        if (seen.add(key)) {
+          totalLovelace += u.lovelace();
+          entries.add(new WalletState.UtxoEntry(
+              HEX.formatHex(u.txId()), u.index(), u.lovelace(),
+              u.address() != null ? HEX.formatHex(u.address()) : ""));
+        }
       }
-      System.out.printf("[wallet] balance: %.6f ADA%n", totalLovelace / 1_000_000.0);
+      if (LOG.isLoggable(Level.FINE)) {
+        LOG.fine(String.format("balance %.6f ADA", totalLovelace / 1_000_000.0));
+      }
 
-      // Query tip using the same client
       long tipSlot = 0;
       try {
         byte[] tipResult = qClient.query(LocalStateQueryClient.getChainPointQuery());
@@ -134,12 +166,16 @@ public final class SyncEngine {
           }
         }
       } catch (Exception e) {
-        System.out.println("[wallet] tip query failed: " + e.getMessage());
+        LOG.warning("tip query failed: " + e.getMessage());
       }
 
-      dispatch(new WalletAction.SyncComplete(
-          totalLovelace, entries, tipSlot, extCount, intCount));
-      System.out.printf("[wallet] sync complete — slot %d, %d UTxOs%n", tipSlot, entries.size());
+      if (!cancelled) {
+        dispatch(new WalletAction.SyncComplete(
+            totalLovelace, entries, tipSlot, extCount, intCount));
+      }
+      if (LOG.isLoggable(Level.INFO)) {
+        LOG.info(String.format("sync complete — slot %d, %d UTxOs", tipSlot, entries.size()));
+      }
     }
   }
 
@@ -151,72 +187,39 @@ public final class SyncEngine {
   private int discoverBatched(HdWallet w, int acct, int role,
       List<String> addrs, List<CoinSelector.Utxo> allUtxos, int gap, int start,
       LocalStateQueryClient q) {
-    int count = 0;
+    List<String> batchAddrs = new ArrayList<>(gap);
+    List<byte[]> batchPayloads = new ArrayList<>(gap);
     for (int i = start; i < start + gap; i++) {
       byte[] pk = w.paymentKeyHash(acct, role, i);
-      addrs.add(AddressBuilder.buildEnterpriseAddress(pk, NETWORK));
-      count++;
+      String addr = AddressBuilder.buildEnterpriseAddress(pk, network);
+      Bech32.Bech32Data d = Bech32.decode(addr);
+      if (d != null) {
+        batchAddrs.add(addr);
+        batchPayloads.add(d.data());
+      }
+    }
+
+    if (batchPayloads.isEmpty()) {
+      addrs.addAll(batchAddrs);
+      return batchAddrs.size();
     }
 
     CborWriter batch = new CborWriter();
-    int valid = 0;
-    for (int i = start; i < start + gap; i++) {
-      byte[] pk = w.paymentKeyHash(acct, role, i);
-      Bech32.Bech32Data d = Bech32.decode(
-          AddressBuilder.buildEnterpriseAddress(pk, NETWORK));
-      if (d != null) valid++;
-    }
-    if (valid == 0) return count;
-    batch.writeArrayHeader(valid);
-    for (int i = start; i < start + gap; i++) {
-      byte[] pk = w.paymentKeyHash(acct, role, i);
-      Bech32.Bech32Data d = Bech32.decode(
-          AddressBuilder.buildEnterpriseAddress(pk, NETWORK));
-      if (d != null) batch.writeBytes(d.data());
-    }
+    batch.writeArrayHeader(batchPayloads.size());
+    for (byte[] payload : batchPayloads) batch.writeBytes(payload);
+
+    addrs.addAll(batchAddrs);
 
     try {
       byte[] result = q.query(LocalStateQueryClient.getUtxoByAddressQuery(batch.toByteArray()));
-      List<CoinSelector.Utxo> utxos = parseUtxos(result);
-      if (!utxos.isEmpty()) {
+      List<CoinSelector.Utxo> utxos = UtxoParser.parseUtxos(result);
+      if (!utxos.isEmpty() && !cancelled) {
         allUtxos.addAll(utxos);
-        return count + discoverBatched(w, acct, role, addrs, allUtxos, gap, start + gap, q);
+        return batchAddrs.size() + discoverBatched(w, acct, role, addrs, allUtxos, gap, start + gap, q);
       }
     } catch (Exception e) {
-      System.err.println("[wallet] batch query failed: " + e.getMessage());
+      LOG.warning("batch query failed: " + e.getMessage());
     }
-    return count;
-  }
-
-  private static List<CoinSelector.Utxo> parseUtxos(byte[] result) {
-    List<CoinSelector.Utxo> utxos = new ArrayList<>();
-    if (result.length == 0) return utxos;
-    CborReader r = new CborReader(MemorySegment.ofArray(result));
-    r.readArrayHeader();
-    long n = r.readMapHeader();
-    boolean indef = n < 0;
-    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-      r.readArrayHeader();
-      byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-      int index = (int) r.readUInt();
-      long coin = extractCoin(r);
-      utxos.add(new CoinSelector.Utxo(txId, index, coin, 60));
-    }
-    return utxos;
-  }
-
-  private static long extractCoin(CborReader r) {
-    if (r.peekMajorType() == 5) {
-      long m = r.readMapHeader();
-      boolean mindef = m < 0;
-      for (long j = 0; mindef ? !r.tryReadBreak() : j < m; j++) {
-        if (r.readUInt() == 1) return r.readUInt();
-        r.skipValue();
-      }
-      return 0;
-    }
-    r.readArrayHeader();
-    r.skipValue();
-    return r.readUInt();
+    return batchAddrs.size();
   }
 }

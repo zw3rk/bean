@@ -17,6 +17,7 @@
 package com.zw3rk.bean.wallet.core;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -61,8 +62,8 @@ public final class TxCborEncoder {
       long ttlSlot) {
 
     CborWriter w = new CborWriter();
-    int fieldCount = ttlSlot > 0 ? 3 : 3; // inputs + outputs + fee (+ ttl if set)
-    w.writeMapHeader(ttlSlot > 0 ? 4 : 3);
+    int mapSize = ttlSlot > 0 ? 4 : 3;
+    w.writeMapHeader(mapSize);
 
     // 0: inputs — array of [txid, index]
     w.writeUInt(KEY_INPUTS);
@@ -130,8 +131,28 @@ public final class TxCborEncoder {
   }
 
   /** A transaction input reference. */
-  public record TxInput(byte[] txId, int index) {}
+  public record TxInput(byte[] txId, int index) {
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof TxInput t && Arrays.equals(txId, t.txId) && index == t.index;
+    }
+    @Override
+    public int hashCode() {
+      return 31 * Arrays.hashCode(txId) + Integer.hashCode(index);
+    }
+  }
 
   /** A vkey witness. */
-  public record VkeyWitness(byte[] vkey, byte[] signature) {}
+  public record VkeyWitness(byte[] vkey, byte[] signature) {
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof VkeyWitness w
+          && Arrays.equals(vkey, w.vkey)
+          && Arrays.equals(signature, w.signature);
+    }
+    @Override
+    public int hashCode() {
+      return 31 * Arrays.hashCode(vkey) + Arrays.hashCode(signature);
+    }
+  }
 }

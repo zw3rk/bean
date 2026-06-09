@@ -16,15 +16,17 @@
  */
 package com.zw3rk.bean.wallet.state;
 
-import java.util.concurrent.atomic.AtomicReference;
 import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 
+/**
+ * JavaFX-aware state container.  Wraps a plain {@link WalletStore} and exposes
+ * a read-only JavaFX property for UI bindings.
+ */
 public final class WalletFxStore {
 
-  private final AtomicReference<WalletState> state =
-      new AtomicReference<>(WalletState.initial());
+  private final WalletStore store = new WalletStore();
   private final ReadOnlyObjectWrapper<WalletState> property =
       new ReadOnlyObjectWrapper<>(WalletState.initial());
 
@@ -33,20 +35,16 @@ public final class WalletFxStore {
   }
 
   public void dispatch(WalletAction action) {
-    WalletState old, next;
-    do {
-      old = state.get();
-      next = WalletReducer.reduce(old, action);
-    } while (!state.compareAndSet(old, next));
-    WalletState finalNext = next;
+    store.dispatch(action);
+    WalletState next = store.current();
     if (Platform.isFxApplicationThread()) {
-      property.set(finalNext);
+      property.set(next);
     } else {
-      Platform.runLater(() -> property.set(finalNext));
+      Platform.runLater(() -> property.set(next));
     }
   }
 
   public WalletState current() {
-    return state.get();
+    return store.current();
   }
 }

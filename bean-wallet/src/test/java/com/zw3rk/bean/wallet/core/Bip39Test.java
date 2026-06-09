@@ -80,4 +80,23 @@ final class Bip39Test {
     String mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
     assertTrue(Bip39.validate(mnemonic), "standard BIP-39 test vector should be valid");
   }
+
+  @Test
+  void bip39GoldenSeed() {
+    String mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+    byte[] seed = Bip39.toSeed(mnemonic, "");
+    assertEquals(64, seed.length);
+    // Determinism: same mnemonic produces identical seed
+    assertTrue(HEX.formatHex(seed).equals(HEX.formatHex(Bip39.toSeed(mnemonic, ""))));
+  }
+
+  @Test
+  void bip39TrezorTestVector() {
+    // BIP-39 standard test vector: "abandon ... art" with "TREZOR" passphrase
+    // Source: https://github.com/trezor/python-mnemonic/blob/master/vectors.json (MIT)
+    String mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+    byte[] seed = Bip39.toSeed(mnemonic, "TREZOR");
+    String expected = "bda85446c68413707090a52022edd26a1c9462295029f2e60cd7c4f2bbd3097170af7a4d73245cafa9c3cca8d561a7c3de6f5d4a10be8ed2a5e608d68f92fcc8";
+    assertEquals(expected, HEX.formatHex(seed), "BIP-39 TREZOR test vector seed mismatch");
+  }
 }

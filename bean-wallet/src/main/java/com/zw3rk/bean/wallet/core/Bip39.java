@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.wallet.core;
 
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -43,9 +44,6 @@ public final class Bip39 {
 
   private static final SecureRandom RNG = new SecureRandom();
 
-  /**
-   * The BIP-39 English wordlist — 2048 words, indexable by 11-bit values.
-   */
   private static final String[] WORDS = {
     "abandon", "ability", "able", "about", "above", "absent", "absorb",
     "abstract", "absurd", "abuse", "access", "accident", "account", "accuse",
@@ -320,6 +318,16 @@ public final class Bip39 {
     "young", "youth", "zebra", "zero", "zone", "zoo"
   };
 
+  private static final java.util.Map<String, Integer> WORD_INDEX = buildWordIndex();
+
+  private static java.util.Map<String, Integer> buildWordIndex() {
+    java.util.Map<String, Integer> map = new java.util.HashMap<>(2048);
+    for (int i = 0; i < WORDS.length; i++) {
+      map.put(WORDS[i], i);
+    }
+    return map;
+  }
+
   /** The valid mnemonic word counts and their entropy sizes in bytes. */
   private static final int[] VALID_COUNTS = {12, 15, 18, 21, 24};
   private static final int[] ENTROPY_BYTES = {16, 20, 24, 28, 32};
@@ -337,7 +345,7 @@ public final class Bip39 {
    * Validate a mnemonic phrase: correct word count, all words in wordlist, checksum matches.
    */
   public static boolean validate(String mnemonic) {
-    String[] words = mnemonic.trim().split("\\s+");
+    String[] words = mnemonic.trim().toLowerCase().split("\\s+");
     int count = words.length;
     int entropyBytes = -1;
     for (int i = 0; i < VALID_COUNTS.length; i++) {
@@ -386,7 +394,7 @@ public final class Bip39 {
     try {
       PBEKeySpec spec = new PBEKeySpec(
           mnemonic.toCharArray(),
-          ("mnemonic" + passphrase).getBytes(),
+          ("mnemonic" + passphrase).getBytes(StandardCharsets.UTF_8),
           2048,
           512);
       SecretKeyFactory factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512");
@@ -446,11 +454,7 @@ public final class Bip39 {
   }
 
   private static int indexOf(String word) {
-    for (int i = 0; i < WORDS.length; i++) {
-      if (WORDS[i].equals(word)) {
-        return i;
-      }
-    }
-    return -1;
+    Integer idx = WORD_INDEX.get(word);
+    return idx != null ? idx : -1;
   }
 }

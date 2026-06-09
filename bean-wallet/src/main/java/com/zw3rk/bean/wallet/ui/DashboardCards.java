@@ -27,13 +27,14 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ProgressBar;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
-import javafx.scene.control.cell.PropertyValueFactory;
 import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.RowConstraints;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Rectangle;
 
 /**
  * 2×2 dashboard card grid: Asset Breakdown doughnut, Staking Overview progress,
@@ -150,8 +151,8 @@ final class DashboardCards extends GridPane {
   }
 
   private HBox legendRow(String color, String label) {
-    javafx.scene.shape.Rectangle rect = new javafx.scene.shape.Rectangle(10, 10);
-    rect.setFill(javafx.scene.paint.Color.valueOf(color));
+    Rectangle rect = new Rectangle(10, 10);
+    rect.setFill(Color.valueOf(color));
     Label lbl = new Label(label);
     lbl.setStyle("-fx-font-size: 12px;");
     return new HBox(6, rect, lbl);

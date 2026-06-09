@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.wallet.core;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -28,4 +29,24 @@ public record BuiltTransaction(
     long fee,
     long totalInput,
     long change,
-    long ttlSlot) {}
+    long ttlSlot) {
+
+  @Override
+  public boolean equals(Object o) {
+    return o instanceof BuiltTransaction b
+        && Arrays.equals(bodyCbor, b.bodyCbor)
+        && fee == b.fee
+        && totalInput == b.totalInput
+        && change == b.change
+        && ttlSlot == b.ttlSlot;
+  }
+
+  @Override
+  public int hashCode() {
+    return 31 * 31 * (31 * Arrays.hashCode(bodyCbor)
+        + Long.hashCode(fee))
+        + Long.hashCode(totalInput)
+        + Long.hashCode(change)
+        + Long.hashCode(ttlSlot);
+  }
+}

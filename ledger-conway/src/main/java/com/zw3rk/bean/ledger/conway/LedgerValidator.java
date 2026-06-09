@@ -123,7 +123,10 @@ public final class LedgerValidator {
     requireMaxTxSize(blockTx.size());
     requireMinFee(
         tx, blockTx.size()); // feesOK is unconditional — the min-fee binds even when invalid (M-4)
-    if (!blockTx.valid()) {
+    // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
+    // pass until full ScriptContext construction and per-redeemer evaluation is wired.
+    Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet());
+    if (!blockTx.valid() || !phase2.valid()) {
       applyInvalid(blockTx); // phase-2-failed: collateral is consumed, not the inputs
       return;
     }
@@ -134,6 +137,12 @@ public final class LedgerValidator {
     requireNetwork(tx);
     requireBodyNetworkId(tx);
     spendAndProduce(tx);
+  }
+
+  /** M5: Evaluate phase-2 Plutus scripts. Stub — always passes (deferred-auth). */
+  private Phase2Validator.Result evaluatePhase2(
+      Transaction tx, WitnessSet witnessSet) {
+    return Phase2Validator.evaluateScripts(tx, witnessSet, pparams);
   }
 
   /**
