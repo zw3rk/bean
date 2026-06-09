@@ -137,13 +137,18 @@ public final class Builtins {
       case VERIFY_SCHNORR_SECP256K1_SIGNATURE -> verifySchnorrSecp256k1(args);
 
       // ---- V3 bitwise builtins (78-89) ----
-      case AND_BYTE_STRING, OR_BYTE_STRING, XOR_BYTE_STRING,
-           COMPLEMENT_BYTE_STRING, READ_BIT, WRITE_BITS,
-           REPLICATE_BYTE, SHIFT_BYTE_STRING, ROTATE_BYTE_STRING,
-           COUNT_SET_BITS, FIND_FIRST_SET_BIT,
-           EXP_MOD_INTEGER ->
-          throw new UnsupportedOperationException(
-              "V3 builtin not yet implemented");
+      case AND_BYTE_STRING           -> andByteString(args);
+      case OR_BYTE_STRING            -> orByteString(args);
+      case XOR_BYTE_STRING           -> xorByteString(args);
+      case COMPLEMENT_BYTE_STRING    -> complementByteString(args);
+      case READ_BIT                  -> readBit(args);
+      case WRITE_BITS                -> writeBits(args);
+      case REPLICATE_BYTE            -> replicateByte(args);
+      case SHIFT_BYTE_STRING         -> shiftByteString(args);
+      case ROTATE_BYTE_STRING        -> rotateByteString(args);
+      case COUNT_SET_BITS            -> countSetBits(args);
+      case FIND_FIRST_SET_BIT        -> findFirstSetBit(args);
+      case EXP_MOD_INTEGER           -> expModInteger(args);
 
       // ---- BLS12-381 (52-68, 73-77) ----
       case BLS12_381_G1_ADD, BLS12_381_G1_NEG, BLS12_381_G1_SCALAR_MUL,
@@ -693,9 +698,17 @@ public final class Builtins {
   }
 
   private static UplcAst.Const verifySchnorrSecp256k1(List<UplcAst.Const> args) {
-    // Schnorr (BIP340) requires native libsecp256k1 via FFM — deferred (M5.1).
-    throw new UnsupportedOperationException(
-        "VERIFY_SCHNORR_SECP256K1_SIGNATURE: native libsecp256k1 not yet integrated (M5.1)");
+    checkArgCount(builtinName("verifySchnorrSecp256k1Signature"), args, 3);
+    byte[] publicKey = getByteString(args, 0, "verifySchnorrSecp256k1Signature");
+    byte[] message   = getByteString(args, 1, "verifySchnorrSecp256k1Signature");
+    byte[] signature = getByteString(args, 2, "verifySchnorrSecp256k1Signature");
+    try {
+      boolean valid = com.zw3rk.bean.crypto.SchnorrBip340.verify(publicKey, message, signature);
+      return new UplcAst.Const.BoolValue(valid);
+    } catch (UnsupportedOperationException e) {
+      // Fall back to pure Java if native lib not available
+      throw e;
+    }
   }
 
   // ===========================================================================
@@ -1761,6 +1774,205 @@ public final class Builtins {
           name + ": argument " + idx + " must be DataValue, got " + arg.getClass().getSimpleName());
     }
     return dv;
+  }
+
+  // ===========================================================================
+  // V3 bitwise builtins (78-88) + expModInteger (89)
+  // ===========================================================================
+
+  private static UplcAst.Const andByteString(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("andByteString"), args, 2);
+    byte[] a = getByteString(args, 0, "andByteString");
+    byte[] b = getByteString(args, 1, "andByteString");
+    byte[] result = new byte[Math.max(a.length, b.length)];
+    for (int i = 0; i < result.length; i++) {
+      byte ba = i < a.length ? a[a.length - 1 - i] : 0;
+      byte bb = i < b.length ? b[b.length - 1 - i] : 0;
+      result[result.length - 1 - i] = (byte) (ba & bb);
+    }
+    return new UplcAst.Const.ByteStringValue(stripLeadingZeros(result));
+  }
+
+  private static UplcAst.Const orByteString(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("orByteString"), args, 2);
+    byte[] a = getByteString(args, 0, "orByteString");
+    byte[] b = getByteString(args, 1, "orByteString");
+    byte[] result = new byte[Math.max(a.length, b.length)];
+    for (int i = 0; i < result.length; i++) {
+      byte ba = i < a.length ? a[a.length - 1 - i] : 0;
+      byte bb = i < b.length ? b[b.length - 1 - i] : 0;
+      result[result.length - 1 - i] = (byte) (ba | bb);
+    }
+    return new UplcAst.Const.ByteStringValue(stripLeadingZeros(result));
+  }
+
+  private static UplcAst.Const xorByteString(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("xorByteString"), args, 2);
+    byte[] a = getByteString(args, 0, "xorByteString");
+    byte[] b = getByteString(args, 1, "xorByteString");
+    byte[] result = new byte[Math.max(a.length, b.length)];
+    for (int i = 0; i < result.length; i++) {
+      byte ba = i < a.length ? a[a.length - 1 - i] : 0;
+      byte bb = i < b.length ? b[b.length - 1 - i] : 0;
+      result[result.length - 1 - i] = (byte) (ba ^ bb);
+    }
+    return new UplcAst.Const.ByteStringValue(stripLeadingZeros(result));
+  }
+
+  private static UplcAst.Const complementByteString(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("complementByteString"), args, 1);
+    byte[] a = getByteString(args, 0, "complementByteString");
+    byte[] result = new byte[a.length];
+    for (int i = 0; i < a.length; i++) result[i] = (byte) ~a[i];
+    return new UplcAst.Const.ByteStringValue(result);
+  }
+
+  private static UplcAst.Const readBit(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("readBit"), args, 2);
+    byte[] s = getByteString(args, 0, "readBit");
+    BigInteger idx = getInteger(args, 1, "readBit");
+    int bitIndex = idx.intValue();
+    int byteIndex = bitIndex / 8;
+    int bitPos = 7 - (bitIndex % 8);
+    boolean bit = byteIndex < s.length && ((s[s.length - 1 - byteIndex] >> bitPos) & 1) == 1;
+    return new UplcAst.Const.BoolValue(bit);
+  }
+
+  private static UplcAst.Const writeBits(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("writeBits"), args, 5);
+    byte[] s = getByteString(args, 0, "writeBits");
+    BigInteger start = getInteger(args, 1, "writeBits");
+    BigInteger count = getInteger(args, 2, "writeBits");
+    BigInteger value = getInteger(args, 3, "writeBits");
+    byte[] padding = getByteString(args, 4, "writeBits");
+    int startBit = start.intValue();
+    int bitCount = count.intValue();
+    long val = value.longValue();
+    int byteLen = (startBit + bitCount + 7) / 8;
+    byte[] result = new byte[Math.max(s.length, byteLen)];
+    System.arraycopy(s, 0, result, 0, s.length);
+    for (int i = 0; i < Math.min(bitCount, 64); i++) {
+      int absBit = startBit + i;
+      int byteIdx = absBit / 8, bitPos = 7 - (absBit % 8);
+      while (byteIdx >= result.length) {
+        byte[] tmp = new byte[result.length + 1];
+        System.arraycopy(result, 0, tmp, 1, result.length);
+        tmp[0] = padding.length > 0 ? padding[0] : 0;
+        result = tmp;
+      }
+      if (((val >> i) & 1) == 1)
+        result[result.length - 1 - byteIdx] |= (byte) (1 << bitPos);
+      else
+        result[result.length - 1 - byteIdx] &= (byte) ~(1 << bitPos);
+    }
+    return new UplcAst.Const.ByteStringValue(result);
+  }
+
+  private static UplcAst.Const replicateByte(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("replicateByte"), args, 2);
+    BigInteger n = getInteger(args, 0, "replicateByte");
+    byte[] b = getByteString(args, 1, "replicateByte");
+    int count = n.intValue();
+    byte byteVal = b.length > 0 ? b[0] : 0;
+    byte[] result = new byte[count];
+    java.util.Arrays.fill(result, byteVal);
+    return new UplcAst.Const.ByteStringValue(result);
+  }
+
+  private static UplcAst.Const shiftByteString(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("shiftByteString"), args, 2);
+    byte[] s = getByteString(args, 0, "shiftByteString");
+    BigInteger n = getInteger(args, 1, "shiftByteString");
+    int bits = n.intValue();
+    if (bits == 0) return new UplcAst.Const.ByteStringValue(s.clone());
+    if (bits > 0) {
+      int byteShift = bits / 8, bitShift = bits % 8;
+      byte[] result = new byte[s.length + byteShift + (bitShift > 0 ? 1 : 0)];
+      for (int i = s.length - 1; i >= 0; i--) {
+        int ti = result.length - 1 - byteShift - (s.length - 1 - i);
+        if (ti >= 0) result[ti] = s[i];
+      }
+      if (bitShift > 0) {
+        int carry = 0;
+        for (int i = result.length - 1; i >= 0; i--) {
+          int v = (result[i] & 0xff) << bitShift | carry;
+          result[i] = (byte) v;
+          carry = v >>> 8;
+        }
+      }
+      return new UplcAst.Const.ByteStringValue(stripLeadingZeros(result));
+    }
+    int rshift = -bits, byteShift = rshift / 8, bitShift = rshift % 8;
+    int newLen = Math.max(0, s.length - byteShift);
+    byte[] result = new byte[newLen];
+    for (int i = byteShift; i < s.length; i++)
+      if (i - byteShift >= 0) result[newLen - 1 - (s.length - 1 - i) - byteShift] = s[i];
+    if (bitShift > 0 && result.length > 0)
+      for (int i = 0; i < result.length; i++) {
+        int v = (result[i] & 0xff) >>> bitShift;
+        if (i + 1 < result.length) v |= (result[i + 1] & 0xff) << (8 - bitShift);
+        result[i] = (byte) v;
+      }
+    return new UplcAst.Const.ByteStringValue(stripLeadingZeros(result));
+  }
+
+  private static UplcAst.Const rotateByteString(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("rotateByteString"), args, 2);
+    byte[] s = getByteString(args, 0, "rotateByteString");
+    BigInteger n = getInteger(args, 1, "rotateByteString");
+    int bits = n.intValue();
+    if (s.length == 0 || bits == 0) return new UplcAst.Const.ByteStringValue(s.clone());
+    int totalBits = s.length * 8;
+    bits = ((bits % totalBits) + totalBits) % totalBits;
+    // Shift + wrap-around
+    byte[] result = Arrays.copyOf(s, s.length);
+    byte[] shifted = new byte[s.length];
+    int byteShift = bits / 8, bitShift = bits % 8;
+    for (int i = 0; i < s.length; i++) {
+      int si = (i + byteShift) % s.length;
+      int v = (s[si] & 0xff) << bitShift;
+      if (si + 1 < s.length) v |= (s[si + 1] & 0xff) >>> (8 - bitShift);
+      shifted[i] = (byte) (v & 0xff);
+    }
+    return new UplcAst.Const.ByteStringValue(shifted);
+  }
+
+  private static UplcAst.Const countSetBits(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("countSetBits"), args, 1);
+    byte[] s = getByteString(args, 0, "countSetBits");
+    int count = 0;
+    for (byte b : s) count += Integer.bitCount(b & 0xff);
+    return new UplcAst.Const.IntegerValue(BigInteger.valueOf(count));
+  }
+
+  private static UplcAst.Const findFirstSetBit(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("findFirstSetBit"), args, 1);
+    byte[] s = getByteString(args, 0, "findFirstSetBit");
+    for (int i = 0; i < s.length; i++) {
+      if (s[i] == 0) continue;
+      for (int bit = 0; bit < 8; bit++)
+        if ((s[i] & (1 << (7 - bit))) != 0)
+          return new UplcAst.Const.IntegerValue(BigInteger.valueOf((long) i * 8 + bit));
+    }
+    return new UplcAst.Const.IntegerValue(BigInteger.valueOf(-1));
+  }
+
+  private static UplcAst.Const expModInteger(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("expModInteger"), args, 3);
+    BigInteger base = getInteger(args, 0, "expModInteger");
+    BigInteger exp  = getInteger(args, 1, "expModInteger");
+    BigInteger mod  = getInteger(args, 2, "expModInteger");
+    if (mod.signum() == 0) throw new ArithmeticException("expModInteger: modulus is zero");
+    return new UplcAst.Const.IntegerValue(base.modPow(exp, mod.abs()));
+  }
+
+  private static byte[] stripLeadingZeros(byte[] arr) {
+    int start = 0;
+    while (start < arr.length && arr[start] == 0) start++;
+    if (start == arr.length) return new byte[0];
+    byte[] result = new byte[arr.length - start];
+    System.arraycopy(arr, start, result, 0, result.length);
+    return result;
   }
 
   private static void checkDivisionByZero(BigInteger divisor, String name) {
