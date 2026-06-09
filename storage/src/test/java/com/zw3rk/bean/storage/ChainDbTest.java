@@ -134,4 +134,96 @@ final class ChainDbTest {
       assertEquals(4, db.tip().orElseThrow().blockNo(), "tip unchanged after a refused rollback");
     }
   }
+
+  @Test
+  void rollbackWithEmptyVolatileFragment(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 1)) {
+      db.addBlock(block(0)); // block 0 settles immediately (k=1)
+      // The volatile fragment is empty, and we try to roll back to an unknown hash.
+      assertFalse(db.rollbackTo(hash(99)), "unknown hash with empty volatile fails");
+      // The settled tip is still intact.
+      assertEquals(0, db.tip().orElseThrow().blockNo());
+    }
+  }
+
+  @Test
+  void rollbackToUnknownHash(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 3)) {
+      db.addBlock(block(0));
+      db.addBlock(block(1));
+      // hash(99) is neither in volatile nor settled.
+      assertFalse(db.rollbackTo(hash(99)));
+      assertEquals(1, db.tip().orElseThrow().blockNo());
+    }
+  }
+
+  @Test
+  void rollbackToSettledTipClearsVolatile(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 2)) {
+      for (int i = 0; i < 4; i++) {
+        db.addBlock(block(i));
+      }
+      // Volatile: 2,3 (k=2, blocks 0,1 settled). Roll back to hash(1), which is the settled tip.
+      assertTrue(db.rollbackTo(hash(1)), "rollback to settled tip clears volatile");
+      assertEquals(1, db.tip().orElseThrow().blockNo());
+      assertEquals(2, db.size()); // only settled blocks 0,1
+    }
+  }
+
+  @Test
+  void concurrentAppendAndRead(@TempDir Path dir) throws Exception {
+    try (ChainDb db = open(dir, 5)) {
+      int n = 100;
+      java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean(false);
+      java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+
+      // Writer thread appends blocks.
+      Thread writer =
+          new Thread(
+              () -> {
+                try {
+                  for (int i = 0; i < n; i++) {
+                    db.addBlock(block(i));
+                  }
+                } catch (Throwable e) {
+                  failure.set(e);
+                } finally {
+                  done.set(true);
+                }
+              });
+      writer.start();
+
+      // Reader threads continuously read the tip while appending.
+      Thread[] readers = new Thread[3];
+      for (int r = 0; r < readers.length; r++) {
+        readers[r] =
+            new Thread(
+                () -> {
+                  try {
+                    while (!done.get()) {
+                      db.tip().ifPresent(tip -> {
+                        // Verify the block can be read back by hash.
+                        assertTrue(db.get(tip.hash()).isPresent(), "tip must be readable by hash");
+                      });
+                    }
+                  } catch (Throwable e) {
+                    failure.compareAndSet(null, e);
+                  }
+                });
+        readers[r].start();
+      }
+
+      writer.join();
+      for (Thread reader : readers) {
+        reader.join();
+      }
+
+      if (failure.get() != null) {
+        throw new AssertionError("concurrent access failed", failure.get());
+      }
+
+      assertEquals(n, db.size());
+      assertEquals(n - 1, db.tip().orElseThrow().blockNo());
+    }
+  }
 }

@@ -78,4 +78,122 @@ final class VolatileDbTest {
       assertArrayEquals(b42, reopened.get(42).orElseThrow());
     }
   }
+
+  @Test
+  void truncatedTailRecovery(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("volatile.dat");
+    byte[] b = block(200, 0xAA);
+    try (VolatileDb db = new VolatileDb(file)) {
+      db.put(10, b);
+    }
+    // Truncate the file mid-record to simulate a crash.
+    long fullSize = java.nio.file.Files.size(file);
+    try (var ch =
+        java.nio.channels.FileChannel.open(
+            file, java.nio.file.StandardOpenOption.WRITE)) {
+      ch.truncate(fullSize - 5);
+    }
+    // Reopen: the truncated tail should be dropped.
+    try (VolatileDb reopened = new VolatileDb(file)) {
+      assertEquals(0, reopened.size(), "truncated tail dropped, store is empty");
+      assertTrue(reopened.get(10).isEmpty());
+    }
+  }
+
+  @Test
+  void largeBlockNumbers(@TempDir Path dir) {
+    Path file = dir.resolve("volatile.dat");
+    byte[] b = block(128, 0x1A);
+    try (VolatileDb db = new VolatileDb(file)) {
+      assertTrue(db.put(Long.MAX_VALUE - 1, b));
+      assertEquals(1, db.size());
+      assertArrayEquals(b, db.get(Long.MAX_VALUE - 1).orElseThrow());
+    }
+  }
+
+  @Test
+  void zeroLengthBlock(@TempDir Path dir) {
+    Path file = dir.resolve("volatile.dat");
+    try (VolatileDb db = new VolatileDb(file)) {
+      assertTrue(db.put(1, new byte[0]));
+      assertEquals(1, db.size());
+      byte[] got = db.get(1).orElseThrow();
+      assertEquals(0, got.length);
+    }
+    // Survives reopen with zero-length block
+    try (VolatileDb reopened = new VolatileDb(file)) {
+      assertEquals(1, reopened.size());
+      assertEquals(0, reopened.get(1).orElseThrow().length);
+    }
+  }
+
+  @Test
+  void getOnEmptyStoreReturnsEmpty(@TempDir Path dir) {
+    try (VolatileDb db = new VolatileDb(dir.resolve("volatile.dat"))) {
+      assertTrue(db.get(0).isEmpty());
+      assertTrue(db.get(42).isEmpty());
+    }
+  }
+
+  @Test
+  void sizeOnEmptyStoreIsZero(@TempDir Path dir) {
+    try (VolatileDb db = new VolatileDb(dir.resolve("volatile.dat"))) {
+      assertEquals(0, db.size());
+    }
+  }
+
+  @Test
+  void concurrentAccess(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("volatile.dat");
+    int n = 200;
+    java.util.concurrent.atomic.AtomicBoolean done =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+        new java.util.concurrent.atomic.AtomicReference<>();
+
+    try (VolatileDb db = new VolatileDb(file)) {
+      Thread writer =
+          new Thread(
+              () -> {
+                try {
+                  for (int i = 0; i < n; i++) {
+                    db.put(i, block(64, i));
+                  }
+                } catch (Throwable e) {
+                  failure.set(e);
+                } finally {
+                  done.set(true);
+                }
+              });
+      writer.start();
+
+      Thread[] readers = new Thread[2];
+      for (int r = 0; r < readers.length; r++) {
+        readers[r] =
+            new Thread(
+                () -> {
+                  try {
+                    while (!done.get()) {
+                      db.get((long) (Math.random() * n))
+                          .ifPresent(
+                              block -> assertEquals(64, block.length));
+                    }
+                  } catch (Throwable e) {
+                    failure.compareAndSet(null, e);
+                  }
+                });
+        readers[r].start();
+      }
+
+      writer.join();
+      for (Thread reader : readers) {
+        reader.join();
+      }
+
+      if (failure.get() != null) {
+        throw new AssertionError("concurrent access failed", failure.get());
+      }
+      assertEquals(n, db.size());
+    }
+  }
 }

@@ -171,7 +171,9 @@ public final class ChainDb implements AutoCloseable {
     return recent.peekLast();
   }
 
+  private static final java.util.HexFormat HEX = java.util.HexFormat.of();
+
   private static String key(byte[] hash) {
-    return java.util.HexFormat.of().formatHex(hash);
+    return HEX.formatHex(hash);
   }
 }

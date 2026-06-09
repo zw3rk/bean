@@ -66,6 +66,11 @@ public final class ImmutableDb implements AutoCloseable {
   private static final int RECORD_PREFIX =
       Long.BYTES + Long.BYTES + Integer.BYTES; // blockNo+slotNo+hashLen
 
+  /** Maximum allowed header/body length to prevent OOM on corrupt files. */
+  private static final int MAX_BLOCK_LEN = 100_000_000; // 100 MB
+
+  private static final HexFormat HEX = HexFormat.of();
+
   private final FileChannel channel;
   private final ConcurrentHashMap<String, Entry> byHash = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Long, Entry> byNumber = new ConcurrentHashMap<>();
@@ -91,6 +96,9 @@ public final class ImmutableDb implements AutoCloseable {
    */
   public synchronized void append(
       long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {
+    if (blockNo < 0) {
+      throw new StorageException("negative block number: " + blockNo);
+    }
     Entry current = tip;
     if (current != null && blockNo != current.blockNo() + 1) {
       throw new StorageException(
@@ -118,7 +126,7 @@ public final class ImmutableDb implements AutoCloseable {
 
   /** Look a block up by its header hash, reading its bytes back from disk. */
   public Optional<StoredBlock> get(byte[] hash) {
-    return read(byHash.get(HexFormat.of().formatHex(hash)));
+    return read(byHash.get(HEX.formatHex(hash)));
   }
 
   /**
@@ -130,7 +138,7 @@ public final class ImmutableDb implements AutoCloseable {
     if (afterHash == null) {
       return tip == null ? Optional.empty() : read(byNumber.get(firstNumber));
     }
-    Entry from = byHash.get(HexFormat.of().formatHex(afterHash));
+    Entry from = byHash.get(HEX.formatHex(afterHash));
     return from == null ? Optional.empty() : read(byNumber.get(from.blockNo() + 1));
   }
 
@@ -138,7 +146,7 @@ public final class ImmutableDb implements AutoCloseable {
   public Optional<byte[]> findIntersect(List<byte[]> candidates) {
     Entry best = null;
     for (byte[] candidate : candidates) {
-      Entry block = byHash.get(HexFormat.of().formatHex(candidate));
+      Entry block = byHash.get(HEX.formatHex(candidate));
       if (block != null && (best == null || block.blockNo() > best.blockNo())) {
         best = block;
       }
@@ -193,7 +201,7 @@ public final class ImmutableDb implements AutoCloseable {
     if (tip == null) {
       firstNumber = block.blockNo();
     }
-    byHash.put(HexFormat.of().formatHex(block.hash()), block);
+    byHash.put(HEX.formatHex(block.hash()), block);
     byNumber.put(block.blockNo(), block);
     tip = block;
   }
@@ -209,20 +217,20 @@ public final class ImmutableDb implements AutoCloseable {
       long slotNo = prefix.getLong();
       int hashLen = prefix.getInt();
       long hashAt = pos + RECORD_PREFIX;
-      if (hashLen < 0 || hashAt + hashLen + Integer.BYTES > fileSize) {
-        break; // truncated tail
+      if (hashLen < 0 || hashLen > MAX_BLOCK_LEN || hashAt + hashLen + Integer.BYTES > fileSize) {
+        break; // truncated or corrupt tail
       }
       ByteBuffer hashBuf = ByteBuffer.allocate(hashLen);
       readFullyAt(hashBuf, hashAt);
       int headerLen = readInt(hashAt + hashLen);
       long headerAt = hashAt + hashLen + Integer.BYTES;
-      if (headerLen < 0 || headerAt + headerLen + Integer.BYTES > fileSize) {
-        break; // truncated tail
+      if (headerLen < 0 || headerLen > MAX_BLOCK_LEN || headerAt + headerLen + Integer.BYTES > fileSize) {
+        break; // truncated or corrupt tail
       }
       int bodyLen = readInt(headerAt + headerLen);
       long bodyAt = headerAt + headerLen + Integer.BYTES;
-      if (bodyLen < 0 || bodyAt + bodyLen > fileSize) {
-        break; // truncated tail
+      if (bodyLen < 0 || bodyLen > MAX_BLOCK_LEN || bodyAt + bodyLen > fileSize) {
+        break; // truncated or corrupt tail
       }
       indexBlock(new Entry(blockNo, slotNo, hashBuf.array(), headerAt, headerLen, bodyAt, bodyLen));
       pos = bodyAt + bodyLen;

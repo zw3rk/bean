@@ -218,4 +218,34 @@ final class ImmutableDbTest {
       assertFalse(db.get(hash(1)).isPresent());
     }
   }
+
+  @Test
+  void emptyHeaderAndBody(@TempDir Path dir) {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
+      db.append(0, 100, hash(0), new byte[0], new byte[0]);
+      assertEquals(1, db.size());
+      ImmutableDb.StoredBlock got = db.get(hash(0)).orElseThrow();
+      assertEquals(0, got.header().length);
+      assertEquals(0, got.body().length);
+      assertEquals(0, got.blockNo());
+    }
+  }
+
+  @Test
+  void veryLargeBlockNumber(@TempDir Path dir) {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
+      db.append(Long.MAX_VALUE - 1, 1, hash(0), header(0), body(0));
+      assertEquals(1, db.size());
+      assertEquals(Long.MAX_VALUE - 1, db.tip().orElseThrow().blockNo());
+      assertArrayEquals(hash(0), db.tip().orElseThrow().hash());
+    }
+  }
+
+  @Test
+  void atNumberOnEmptyStore(@TempDir Path dir) {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
+      assertTrue(db.atNumber(0).isEmpty());
+      assertTrue(db.atNumber(42).isEmpty());
+    }
+  }
 }

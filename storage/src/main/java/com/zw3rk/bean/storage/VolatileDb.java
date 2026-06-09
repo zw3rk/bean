@@ -38,6 +38,9 @@ public final class VolatileDb implements AutoCloseable {
 
   private static final int RECORD_HEADER = Long.BYTES + Integer.BYTES; // 12
 
+  /** Maximum allowed block length to prevent OOM on corrupt files. */
+  private static final int MAX_BLOCK_LEN = 100_000_000; // 100 MB
+
   private final FileChannel channel;
   private final ConcurrentHashMap<Long, long[]> index = new ConcurrentHashMap<>(); // blockNo -> {offset, len}
   private long appendOffset;
@@ -120,8 +123,8 @@ public final class VolatileDb implements AutoCloseable {
       long blockNo = header.getLong();
       int length = header.getInt();
       long dataOffset = pos + RECORD_HEADER;
-      if (length < 0 || dataOffset + length > fileSize) {
-        break; // truncated tail from a crash mid-append; ignore it
+      if (length < 0 || length > MAX_BLOCK_LEN || dataOffset + length > fileSize) {
+        break; // truncated or corrupt tail from a crash mid-append; ignore it
       }
       index.put(blockNo, new long[] {dataOffset, length});
       pos = dataOffset + length;
