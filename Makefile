@@ -20,11 +20,10 @@ FORGE_FDEN    ?= 10                  # activeSlotsCoeff denominator (f = 1/FORGE
 TX_FILE       ?=                     # optional: tx CBOR hex (one/line) to forge into the first block
 N2C_SOCKET    ?= db/node.socket      # Unix socket for `n2c-serve` (cardano-cli --socket-path)
 N2C_MAGIC     ?= 2                    # network magic for `n2c-serve` (Preview)
-SNAPSHOT      ?=                     # ledger snapshot dir for `make node` (produced by `make snapshot`)
+SNAPSHOT      ?=                     # snapshot dir for `make node` (auto-discovered if unset)
 START         ?=                     # `make snapshot START=<immutable#>` ⇒ minimal (bean-only) fetch; empty ⇒ full (oracle)
 WALLET_ARGS   ?=                     # Additional args for `make wallet-cli` (e.g. "mnemonic-gen")
-WALLET_MNEMONIC ?=                   # Mnemonic for `make wallet` (24 words)
-WALLET_SOCKET ?= db/node.socket      # N2C socket path for `make wallet`
+WALLET_SOCKET ?= db/node.socket      # N2C socket path for `make wallet` — match with `make n2c-serve`
 
 NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
@@ -101,7 +100,7 @@ n2c-serve: ## 🔌 Serve the Node-to-Client socket so cardano-cli can submit (N2
 
 node: ## 🌐 Run as a full node: follow $(NETWORK), diffuse the mempool over N2N, serve N2C
 	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
-	$(GRADLE) :node-app:fullNode -PnodeArgs="--network $(NETWORK) $(if $(strip $(SNAPSHOT)),--snapshot $(strip $(SNAPSHOT)),)"
+	$(NIX) ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
 
 snapshot: ## 📦 Fetch a bean-loadable Conway snapshot via Mithril (no replay; START=<n> for a minimal fetch)
 	NET=$(NETWORK) START=$(strip $(START)) $(NIX) ./scripts/fetch-snapshot.sh
@@ -112,7 +111,7 @@ oracle: ## 🔭 Run a stock cardano-node oracle on a FULL snapshot — cross-che
 verify-n2c-cli: ## 🤝 M4.5: a stock cardano-cli submits a tx through cardano-bean (pulls cardano-cli)
 	$(NIX) ./scripts/n2c-cli-crosscheck.sh
 
-wallet: ## 👛 Launch bean-wallet GUI (WALLET_SOCKET=path to node socket)
+wallet: ## 👛 Launch bean-wallet GUI. First run `make n2c-serve` or `make node` in another terminal.
 	export WALLET_SOCKET="$(WALLET_SOCKET)"; $(GRADLE) :bean-wallet:walletGui
 
 wallet-cli: ## 👛 Run bean-wallet CLI (headless). Args passed via WALLET_ARGS="..."
