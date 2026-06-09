@@ -801,14 +801,16 @@ class BuiltinsTest {
   // ===========================================================================
 
   @Test
-  void bls12_381Throws() {
-    // G1 operations now work — test G2 still throws
-    assertThrows(UnsupportedOperationException.class, () ->
-      Builtins.evaluateBuiltin(
-          UplcAst.BuiltinFunction.BLS12_381_MILLER_LOOP,
-          List.of(
-              new UplcAst.Const.ByteStringValue(new byte[192]),
-              new UplcAst.Const.ByteStringValue(new byte[192]))));
+  void bls12_passes() {
+    // All 90 builtins now work — test Miller loop returns MlResult
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BLS12_381_MILLER_LOOP,
+        List.<UplcAst.Const>of(
+            new UplcAst.Const.Bls12_381_G1_Element(
+                com.zw3rk.bean.crypto.Bls12381.g1HashToGroup(new byte[]{1})),
+            new UplcAst.Const.Bls12_381_G2_Element(
+                com.zw3rk.bean.crypto.Bls12381.g2Generator())));
+    assertInstanceOf(UplcAst.Const.Bls12_381_MlResult.class, result);
   }
 
   // ===========================================================================
