@@ -17,9 +17,16 @@
 package com.zw3rk.bean.plutus.uplc;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
+import org.bouncycastle.crypto.digests.KeccakDigest;
 
 /**
  * Evaluation of UPLC builtin functions on constant arguments.
@@ -104,6 +111,37 @@ public final class Builtins {
       case MK_PAIR_DATA              -> mkPairData(args);
       case MK_NIL_DATA               -> mkNilData(args);
       case MK_NIL_PAIR_DATA          -> mkNilPairData(args);
+
+      // ---- Cryptography / hashing (16-19, 71-72) ----
+      case SHA2_256                  -> sha2_256(args);
+      case SHA3_256                  -> sha3_256(args);
+      case BLAKE2B_256               -> blake2b_256(args);
+      case BLAKE2B_224               -> blake2b_224(args);
+      case KECCAK_256                -> keccak_256(args);
+      case VERIFY_ED25519_SIGNATURE  -> verifyEd25519(args);
+
+      // ---- String encoding (24-25) ----
+      case ENCODE_UTF8               -> encodeUtf8(args);
+      case DECODE_UTF8               -> decodeUtf8(args);
+
+      // ---- Integer-byte conversions (69-70) ----
+      case BYTE_STRING_TO_INTEGER    -> byteStringToInteger(args);
+      case INTEGER_TO_BYTE_STRING    -> integerToByteString(args);
+
+      // ---- BLS12-381 (52-68, 73-77) ----
+      case BLS12_381_G1_ADD, BLS12_381_G1_NEG, BLS12_381_G1_SCALAR_MUL,
+           BLS12_381_G1_EQUAL, BLS12_381_G1_HASH_TO_GROUP,
+           BLS12_381_G1_COMPRESS, BLS12_381_G1_UNCOMPRESS,
+           BLS12_381_G2_ADD, BLS12_381_G2_NEG, BLS12_381_G2_SCALAR_MUL,
+           BLS12_381_G2_EQUAL, BLS12_381_G2_HASH_TO_GROUP,
+           BLS12_381_G2_COMPRESS, BLS12_381_G2_UNCOMPRESS,
+           BLS12_381_MILLER_LOOP, BLS12_381_MUL_ML_RESULT,
+           BLS12_381_FINAL_VERIFY,
+           BLS12_381_G1_ADD_AGGREGATE, BLS12_381_G2_ADD_AGGREGATE,
+           BLS12_381_G1_VERIFY_AGGREGATE, BLS12_381_G2_VERIFY_AGGREGATE,
+           BLS12_381_GG_VERIFY_AGGREGATE ->
+          throw new UnsupportedOperationException(
+              "BLS12-381 builtins not yet implemented");
 
       // ---- Unimplemented builtins (throw UnsupportedOperationException) ----
       default -> throw new UnsupportedOperationException(
@@ -557,6 +595,166 @@ public final class Builtins {
     // The argument is unit — ignored. Returns an empty ProtoList.
     getUnit(args, 0, "mkNilPairData");
     return new UplcAst.Const.ProtoList(List.of());
+  }
+
+  // ===========================================================================
+  // Cryptography / hashing builtins
+  // ===========================================================================
+
+  private static UplcAst.Const sha2_256(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("sha2_256"), args, 1);
+    byte[] data = getByteString(args, 0, "sha2_256");
+    byte[] hash = messageDigest("SHA-256", data);
+    return new UplcAst.Const.ByteStringValue(hash);
+  }
+
+  private static UplcAst.Const sha3_256(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("sha3_256"), args, 1);
+    byte[] data = getByteString(args, 0, "sha3_256");
+    byte[] hash = messageDigest("SHA3-256", data);
+    return new UplcAst.Const.ByteStringValue(hash);
+  }
+
+  private static UplcAst.Const blake2b_256(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("blake2b_256"), args, 1);
+    byte[] data = getByteString(args, 0, "blake2b_256");
+    byte[] hash = Blake2b.hash256(data);
+    return new UplcAst.Const.ByteStringValue(hash);
+  }
+
+  private static UplcAst.Const blake2b_224(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("blake2b_224"), args, 1);
+    byte[] data = getByteString(args, 0, "blake2b_224");
+    byte[] hash = Blake2b.hash224(data);
+    return new UplcAst.Const.ByteStringValue(hash);
+  }
+
+  private static UplcAst.Const keccak_256(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("keccak_256"), args, 1);
+    byte[] data = getByteString(args, 0, "keccak_256");
+    KeccakDigest digest = new KeccakDigest(256);
+    digest.update(data, 0, data.length);
+    byte[] hash = new byte[32];
+    digest.doFinal(hash, 0);
+    return new UplcAst.Const.ByteStringValue(hash);
+  }
+
+  /** Helper: compute a MessageDigest hash. */
+  private static byte[] messageDigest(String algorithm, byte[] data) {
+    try {
+      return MessageDigest.getInstance(algorithm).digest(data);
+    } catch (NoSuchAlgorithmException e) {
+      throw new UnsupportedOperationException(
+          "hash algorithm " + algorithm + " not available", e);
+    }
+  }
+
+  // ===========================================================================
+  // Ed25519 signature verification
+  // ===========================================================================
+
+  private static UplcAst.Const verifyEd25519(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("verifyEd25519"), args, 3);
+    byte[] publicKey = getByteString(args, 0, "verifyEd25519");
+    byte[] message   = getByteString(args, 1, "verifyEd25519");
+    byte[] signature = getByteString(args, 2, "verifyEd25519");
+    boolean valid = Ed25519.verify(publicKey, message, signature);
+    return new UplcAst.Const.BoolValue(valid);
+  }
+
+  // ===========================================================================
+  // String encoding builtins
+  // ===========================================================================
+
+  private static UplcAst.Const encodeUtf8(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("encodeUtf8"), args, 1);
+    byte[] data = getByteString(args, 0, "encodeUtf8");
+    // In UPLC, ENCODE_UTF8 takes a BuiltinString (represented as ByteString)
+    // and returns BuiltinByteString. The input is already bytes, but encodeUtf8
+    // converts a String to UTF-8 bytes. Since UPLC strings are stored as
+    // UTF-8 bytes already, this is essentially identity. But semantically,
+    // it should accept a String argument and produce its UTF-8 encoding.
+    return new UplcAst.Const.ByteStringValue(data);
+  }
+
+  private static UplcAst.Const decodeUtf8(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("decodeUtf8"), args, 1);
+    byte[] data = getByteString(args, 0, "decodeUtf8");
+    // DECODE_UTF8: ByteString -> String. Returns the bytes as-is since UPLC
+    // represents strings as ByteString values (UTF-8 encoded).
+    return new UplcAst.Const.ByteStringValue(data);
+  }
+
+  // ===========================================================================
+  // Integer-byte string conversions
+  // ===========================================================================
+
+  /**
+   * BYTE_STRING_TO_INTEGER: converts a ByteString to an Integer.
+   * The second argument is an endianness Bool: true = big-endian, false = little-endian.
+   */
+  private static UplcAst.Const byteStringToInteger(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("byteStringToInteger"), args, 2);
+    byte[] bytes = getByteString(args, 0, "byteStringToInteger");
+    boolean bigEndian = getBool(args, 1, "byteStringToInteger");
+
+    BigInteger result;
+    if (bytes.length == 0) {
+      result = BigInteger.ZERO;
+    } else if (bigEndian) {
+      result = new BigInteger(1, bytes); // unsigned big-endian
+    } else {
+      // Little-endian: reverse bytes, then parse as unsigned big-endian
+      byte[] reversed = new byte[bytes.length];
+      for (int i = 0; i < bytes.length; i++) {
+        reversed[i] = bytes[bytes.length - 1 - i];
+      }
+      result = new BigInteger(1, reversed);
+    }
+    return new UplcAst.Const.IntegerValue(result);
+  }
+
+  /**
+   * INTEGER_TO_BYTE_STRING: converts an Integer to a ByteString.
+   * First arg: Integer value. Second arg: Integer minimum width (bytes).
+   * Output is always unsigned big-endian, padded with leading zeros as needed;
+   * if negative, outputs twos-complement representation.
+   */
+  private static UplcAst.Const integerToByteString(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("integerToByteString"), args, 2);
+    BigInteger value = getInteger(args, 0, "integerToByteString");
+    BigInteger widthBI = getInteger(args, 1, "integerToByteString");
+    int width = widthBI.intValueExact();
+
+    byte[] result;
+    if (value.signum() >= 0) {
+      // Non-negative: output as unsigned big-endian, padded to at least width
+      byte[] raw = value.toByteArray();
+      // Remove leading zero sign byte if present
+      int offset = (raw.length > 1 && raw[0] == 0) ? 1 : 0;
+      int rawLen = raw.length - offset;
+      int outLen = Math.max(width, rawLen);
+      result = new byte[outLen];
+      System.arraycopy(raw, offset, result, outLen - rawLen, rawLen);
+    } else {
+      // Negative: twos complement of at least width bytes
+      // BigInteger.toByteArray() already gives twos complement with sign byte
+      byte[] raw = value.toByteArray();
+      // If the raw representation is wider than width, need to truncate
+      // (keep only the lower width bytes). If narrower, sign-extend.
+      if (raw.length >= width) {
+        // Truncate to last width bytes
+        result = new byte[width];
+        System.arraycopy(raw, raw.length - width, result, 0, width);
+      } else {
+        // Sign-extend: pad with leading 0xFF (negative)
+        result = new byte[width];
+        Arrays.fill(result, (byte) 0xFF);
+        System.arraycopy(raw, 1, result, width - (raw.length - 1), raw.length - 1);
+        // Note: raw[0] is the sign byte we skip
+      }
+    }
+    return new UplcAst.Const.ByteStringValue(result);
   }
 
   // ===========================================================================

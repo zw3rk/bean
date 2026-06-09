@@ -174,6 +174,15 @@ public final class CekMachine {
         record Halted(CekValue result) implements CekState {}
     }
 
+    // ── Result with budget ──────────────────────────────────────────────────
+
+    /**
+     * The result of evaluating a term with cost tracking.
+     * Bundles the computed CEK value together with the accumulated
+     * execution budget.
+     */
+    public record EvalResult(CekValue value, ExBudget budget) {}
+
     // ── Evaluation ──────────────────────────────────────────────────────────
 
     /**
@@ -187,7 +196,7 @@ public final class CekMachine {
      * @throws CekException if the term cannot be evaluated (error, type mismatch, etc.)
      */
     public static CekValue evaluate(UplcAst.Term term) {
-        return evaluate(term, CekEnvironment.EMPTY);
+        return evaluate(term, CekEnvironment.EMPTY, null);
     }
 
     /**
@@ -195,12 +204,43 @@ public final class CekMachine {
      * The term is expected to be in de Bruijn form.
      */
     public static CekValue evaluate(UplcAst.Term term, CekEnvironment initialEnv) {
+        return evaluate(term, initialEnv, null);
+    }
+
+    /**
+     * Evaluate a UPLC term with cost tracking, returning both the result
+     * value and the accumulated execution budget.
+     *
+     * @param term the UPLC term to evaluate
+     * @return an {@link EvalResult} containing the value and budget
+     * @throws CekException on evaluation error
+     */
+    public static EvalResult evaluateWithBudget(UplcAst.Term term) {
+        CostModel cost = new CostModel();
+        CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
+        return new EvalResult(val, cost.total());
+    }
+
+    /**
+     * Evaluate a UPLC term with an initial environment and optional cost tracking.
+     *
+     * @param term       the UPLC term to evaluate
+     * @param initialEnv the initial CEK environment (may be {@link CekEnvironment#EMPTY})
+     * @param costModel  optional cost model for tracking execution units;
+     *                   pass {@code null} to skip cost tracking
+     * @return the CEK value result
+     * @throws CekException on error
+     */
+    static CekValue evaluate(UplcAst.Term term, CekEnvironment initialEnv, CostModel costModel) {
         CekState state = new CekState.Computing(term, initialEnv);
         List<CekFrame> stack = new ArrayList<>();
 
         while (true) {
             state = switch (state) {
                 case CekState.Computing(UplcAst.Term t, CekEnvironment env) -> {
+                    if (costModel != null) {
+                        costModel.addTermCost(t);
+                    }
                     yield switch (t) {
                         case UplcAst.Term.Variable(var name) -> {
                             CekValue val = env != null ? env.lookup(name.deBruijnIndex()) : null;
@@ -257,7 +297,7 @@ public final class CekMachine {
                         yield new CekState.Halted(value);
                     }
                     var frame = stack.removeLast();
-                    yield handleReturn(value, frame, stack);
+                    yield handleReturn(value, frame, stack, costModel);
                 }
 
                 case CekState.Halted _, CekState.Error _ -> state;
@@ -276,7 +316,7 @@ public final class CekMachine {
      * Handle a value being returned against the top-of-stack frame.
      */
     static CekState handleReturn(CekValue value, CekFrame frame,
-                                  List<CekFrame> stack) {
+                                  List<CekFrame> stack, CostModel costModel) {
         return switch (frame) {
             case CekFrame.ApplyFun(CekEnvironment env, UplcAst.Term arg) -> {
                 stack.add(new CekFrame.ApplyArg(env, value));
@@ -284,7 +324,7 @@ public final class CekMachine {
             }
 
             case CekFrame.ApplyArg(CekEnvironment env, CekValue fun) -> {
-                yield applyFunToArg(fun, value, env, stack);
+                yield applyFunToArg(fun, value, env, stack, costModel);
             }
 
             case CekFrame.Force() -> {
@@ -335,7 +375,7 @@ public final class CekMachine {
             }
 
             case CekFrame.AppValue(CekValue arg) -> {
-                yield applyFunToArg(value, arg, CekEnvironment.EMPTY, stack);
+                yield applyFunToArg(value, arg, CekEnvironment.EMPTY, stack, costModel);
             }
         };
     }
@@ -348,7 +388,8 @@ public final class CekMachine {
      */
     static CekState applyFunToArg(CekValue fun, CekValue arg,
                                     CekEnvironment callEnv,
-                                    List<CekFrame> stack) {
+                                    List<CekFrame> stack,
+                                    CostModel costModel) {
         return switch (fun) {
             case CekValue.Delayed(UplcAst.Term body, CekEnvironment closureEnv) -> {
                 yield switch (body) {
@@ -368,7 +409,7 @@ public final class CekMachine {
                 if (saturated.args().size() == builtin.arity()) {
                     try {
                         yield new CekState.Returning(
-                            evalBuiltin(builtin, saturated.args()));
+                            evalBuiltin(builtin, saturated.args(), costModel));
                     } catch (UnsupportedOperationException e) {
                         yield new CekState.Error(
                             "Builtin not implemented: " + builtin.name());
@@ -392,7 +433,8 @@ public final class CekMachine {
      * {@link Builtins#evaluateBuiltin}.
      */
     static CekValue evalBuiltin(UplcAst.BuiltinFunction builtin,
-                                  List<CekValue> args) {
+                                  List<CekValue> args,
+                                  CostModel costModel) {
         List<UplcAst.Const> constArgs = new ArrayList<>(args.size());
         for (CekValue arg : args) {
             if (!(arg instanceof CekValue.Con(var c))) {
@@ -402,6 +444,9 @@ public final class CekMachine {
             constArgs.add(c);
         }
         UplcAst.Const result = Builtins.evaluateBuiltin(builtin, constArgs);
+        if (costModel != null) {
+            costModel.addBuiltinCost(builtin, constArgs);
+        }
         return new CekValue.Con(result);
     }
 

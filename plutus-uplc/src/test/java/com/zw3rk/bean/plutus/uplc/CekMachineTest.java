@@ -131,7 +131,7 @@ class CekMachineTest {
                         yield new CekMachine.CekState.Halted(value);
                     }
                     var frame = stack.removeLast();
-                    yield CekMachine.handleReturn(value, frame, stack);
+                    yield CekMachine.handleReturn(value, frame, stack, null);
                 }
                 case CekMachine.CekState.Halted _, CekMachine.CekState.Error _ ->
                     state; // terminal, break loop
@@ -332,5 +332,49 @@ class CekMachineTest {
     void evaluateOrThrowOnError() {
         assertThrows(CekMachine.CekException.class,
             () -> CekMachine.evaluateOrThrow(error()));
+    }
+
+    // ── Cost/Budget tracking ───────────────────────────────────────────────
+
+    @Test
+    @DisplayName("evaluateWithBudget produces non-zero budget for simple builtin program")
+    void evaluateWithBudgetBuiltin() {
+        // [(builtin addInteger) (con integer 2) (con integer 3)]
+        var term = app(
+            app(new UplcAst.Term.Builtin(0), conInt(2)),
+            conInt(3));
+        var result = CekMachine.evaluateWithBudget(term);
+        var budget = result.budget();
+
+        // Value should be 5
+        assertEquals(BigInteger.valueOf(5),
+            ((UplcAst.Const.IntegerValue) ((CekMachine.CekValue.Con) result.value()).value()).value());
+
+        // Budget must be non-zero
+        assertTrue(budget.cpu() > 0, "Expected CPU budget > 0, got " + budget.cpu());
+        assertTrue(budget.memory() > 0, "Expected memory budget > 0, got " + budget.memory());
+
+        // At minimum: 2x APPLY + 1x BUILTIN + 2x CONSTANT + 1 builtin op
+        // = 5 term costs (5000 CPU, 500 mem) + builtin op (10000 CPU, 100 mem)
+        // = 15000 CPU, 600 mem
+        assertTrue(budget.cpu() >= 15000,
+            "Expected CPU >= 15000, got " + budget.cpu());
+        assertTrue(budget.memory() >= 600,
+            "Expected memory >= 600, got " + budget.memory());
+    }
+
+    @Test
+    @DisplayName("evaluateWithBudget for identity application")
+    void evaluateWithBudgetIdentity() {
+        // [(lam x x) 42]
+        var term = app(lam("x", var(1)), conInt(42));
+        var result = CekMachine.evaluateWithBudget(term);
+
+        assertEquals(BigInteger.valueOf(42),
+            ((UplcAst.Const.IntegerValue) ((CekMachine.CekValue.Con) result.value()).value()).value());
+
+        var budget = result.budget();
+        assertTrue(budget.cpu() > 0);
+        assertTrue(budget.memory() > 0);
     }
 }

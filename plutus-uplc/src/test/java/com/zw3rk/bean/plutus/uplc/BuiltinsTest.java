@@ -19,6 +19,8 @@ package com.zw3rk.bean.plutus.uplc;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.zw3rk.bean.crypto.Ed25519;
+
 import java.math.BigInteger;
 import java.util.List;
 
@@ -573,5 +575,252 @@ class BuiltinsTest {
         UplcAst.BuiltinFunction.NULL_LIST,
         List.of(new UplcAst.Const.ProtoList(List.of(
             new UplcAst.Const.IntegerValue(BigInteger.valueOf(1))))));
+    assertEquals(new UplcAst.Const.BoolValue(false), result);
+  }
+
+  // ===========================================================================
+  // Cryptography / hashing builtins
+  // ===========================================================================
+
+  @Test
+  void sha2_256() {
+    // SHA-256 of "abc" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+    byte[] data = new byte[] {0x61, 0x62, 0x63}; // "abc"
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.SHA2_256,
+        List.of(new UplcAst.Const.ByteStringValue(data)));
+    byte[] expected = hexToBytes(
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assertArrayEquals(expected, ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  @Test
+  void sha2_256Empty() {
+    // SHA-256 of empty = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    byte[] data = new byte[0];
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.SHA2_256,
+        List.of(new UplcAst.Const.ByteStringValue(data)));
+    byte[] expected = hexToBytes(
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assertArrayEquals(expected, ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  @Test
+  void sha3_256() {
+    // SHA3-256 of "abc" = 3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532
+    byte[] data = new byte[] {0x61, 0x62, 0x63}; // "abc"
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.SHA3_256,
+        List.of(new UplcAst.Const.ByteStringValue(data)));
+    byte[] expected = hexToBytes(
+        "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532");
+    assertArrayEquals(expected, ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  @Test
+  void blake2b_256() {
+    // Blake2b-256 of empty = 0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8
+    byte[] data = new byte[0];
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BLAKE2B_256,
+        List.of(new UplcAst.Const.ByteStringValue(data)));
+    byte[] expected = hexToBytes(
+        "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8");
+    assertArrayEquals(expected, ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  @Test
+  void blake2b_224() {
+    // Blake2b-224 produces 28-byte output
+    byte[] data = new byte[0];
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BLAKE2B_224,
+        List.of(new UplcAst.Const.ByteStringValue(data)));
+    byte[] hash = ((UplcAst.Const.ByteStringValue) result).bytes();
+    assertEquals(28, hash.length, "Blake2b-224 must produce 28 bytes");
+    // Verify consistency: same input → same output
+    var result2 = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BLAKE2B_224,
+        List.of(new UplcAst.Const.ByteStringValue(data)));
+    assertArrayEquals(hash, ((UplcAst.Const.ByteStringValue) result2).bytes());
+  }
+
+  @Test
+  void keccak_256() {
+    // Keccak-256 of empty = c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470
+    byte[] data = new byte[0];
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.KECCAK_256,
+        List.of(new UplcAst.Const.ByteStringValue(data)));
+    byte[] expected = hexToBytes(
+        "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470");
+    assertArrayEquals(expected, ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  // ===========================================================================
+  // Ed25519 signature verification (RFC 8032 test vectors)
+  // ===========================================================================
+
+  /** Test vector from RFC 8032, section 7.1 (TEST 3). */
+  @Test
+  void verifyEd25519Valid() {
+    // RFC 8032 Test 3 private key (sk):
+    byte[] sk = hexToBytes(
+        "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7");
+    // Derive public key
+    byte[] pk = Ed25519.derivePublicKey(sk);
+    // Message
+    byte[] msg = new byte[] {(byte) 0xaf, 0x00};
+    // Sign
+    byte[] sig = Ed25519.sign(sk, msg);
+
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.VERIFY_ED25519_SIGNATURE,
+        List.of(
+            new UplcAst.Const.ByteStringValue(pk),
+            new UplcAst.Const.ByteStringValue(msg),
+            new UplcAst.Const.ByteStringValue(sig)));
+    assertEquals(new UplcAst.Const.BoolValue(true), result);
+  }
+
+  @Test
+  void verifyEd25519Invalid() {
+    // Public key with wrong length returns false (Ed25519.verify handles gracefully)
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.VERIFY_ED25519_SIGNATURE,
+        List.of(
+            new UplcAst.Const.ByteStringValue(new byte[16]),  // too short
+            new UplcAst.Const.ByteStringValue(new byte[]{0x01, 0x02}),
+            new UplcAst.Const.ByteStringValue(new byte[64])));
+    assertEquals(new UplcAst.Const.BoolValue(false), result);
+  }
+
+  // ===========================================================================
+  // String encoding builtins
+  // ===========================================================================
+
+  @Test
+  void encodeUtf8() {
+    // "hello" in UTF-8
+    byte[] utf8Bytes = new byte[] {0x68, 0x65, 0x6c, 0x6c, 0x6f};
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.ENCODE_UTF8,
+        List.of(new UplcAst.Const.ByteStringValue(utf8Bytes)));
+    assertArrayEquals(utf8Bytes,
+        ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  @Test
+  void decodeUtf8() {
+    byte[] utf8Bytes = new byte[] {0x68, 0x65, 0x6c, 0x6c, 0x6f};
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.DECODE_UTF8,
+        List.of(new UplcAst.Const.ByteStringValue(utf8Bytes)));
+    assertArrayEquals(utf8Bytes,
+        ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  // ===========================================================================
+  // Integer-byte string conversions
+  // ===========================================================================
+
+  @Test
+  void byteStringToIntegerBigEndian() {
+    // 0x0102 = 258 (big-endian)
+    byte[] data = new byte[] {0x01, 0x02};
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BYTE_STRING_TO_INTEGER,
+        List.of(
+            new UplcAst.Const.ByteStringValue(data),
+            new UplcAst.Const.BoolValue(true)));  // big-endian
+    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(258)), result);
+  }
+
+  @Test
+  void byteStringToIntegerLittleEndian() {
+    // 0x0102 = 513 (little-endian: LSB first => 0x0201 = 513)
+    byte[] data = new byte[] {0x01, 0x02};
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BYTE_STRING_TO_INTEGER,
+        List.of(
+            new UplcAst.Const.ByteStringValue(data),
+            new UplcAst.Const.BoolValue(false)));  // little-endian
+    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(513)), result);
+  }
+
+  @Test
+  void byteStringToIntegerEmpty() {
+    byte[] data = new byte[0];
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BYTE_STRING_TO_INTEGER,
+        List.of(
+            new UplcAst.Const.ByteStringValue(data),
+            new UplcAst.Const.BoolValue(true)));
+    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.ZERO), result);
+  }
+
+  @Test
+  void integerToByteStringPositive() {
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.INTEGER_TO_BYTE_STRING,
+        List.of(
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(258)),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(2))));
+    assertArrayEquals(new byte[] {0x01, 0x02},
+        ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  @Test
+  void integerToByteStringPadding() {
+    // 255 in 4 bytes => 0x000000ff
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.INTEGER_TO_BYTE_STRING,
+        List.of(
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(255)),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(4))));
+    assertArrayEquals(new byte[] {0x00, 0x00, 0x00, (byte) 0xff},
+        ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  @Test
+  void integerToByteStringNegative() {
+    // -1 in 4 bytes (twos complement): 0xffffffff
+    var result = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.INTEGER_TO_BYTE_STRING,
+        List.of(
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(-1)),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(4))));
+    byte[] expected = new byte[] {(byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff};
+    assertArrayEquals(expected,
+        ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  // ===========================================================================
+  // BLS12-381 builtins (all throw UnsupportedOperationException)
+  // ===========================================================================
+
+  @Test
+  void bls12_381Throws() {
+    // All BLS12-381 builtins should throw UnsupportedOperationException
+    assertThrows(UnsupportedOperationException.class, () -> {
+      Builtins.evaluateBuiltin(
+          UplcAst.BuiltinFunction.BLS12_381_G1_ADD,
+          List.of(
+              new UplcAst.Const.ByteStringValue(new byte[48]),
+              new UplcAst.Const.ByteStringValue(new byte[48])));
+    });
+  }
+
+  // ===========================================================================
+  // Helper: convert hex string to byte array
+  // ===========================================================================
+
+  private static byte[] hexToBytes(String hex) {
+    byte[] result = new byte[hex.length() / 2];
+    for (int i = 0; i < hex.length(); i += 2) {
+      result[i / 2] = (byte) Integer.parseInt(hex.substring(i, i + 2), 16);
+    }
+    return result;
   }
 }
