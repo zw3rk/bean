@@ -23,6 +23,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -121,6 +122,7 @@ public final class SodiumVrf {
 
   /** Deterministically derive a VRF key pair from a 32-byte seed. */
   public static KeyPair keypairFromSeed(byte[] seed) {
+    Objects.requireNonNull(seed, "seed must not be null");
     require(seed.length == SEED_SIZE, "seed must be " + SEED_SIZE + " bytes");
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment pk = arena.allocate(PUBLIC_KEY_SIZE);
@@ -141,6 +143,8 @@ public final class SodiumVrf {
    * (deterministic).
    */
   public static byte[] prove(byte[] secretKey, byte[] message) {
+    Objects.requireNonNull(secretKey, "secretKey must not be null");
+    Objects.requireNonNull(message, "message must not be null");
     require(
         secretKey.length == SECRET_KEY_SIZE, "secret key must be " + SECRET_KEY_SIZE + " bytes");
     try (Arena arena = Arena.ofConfined()) {
@@ -162,6 +166,9 @@ public final class SodiumVrf {
    * VRF output if (and only if) it is valid.
    */
   public static Optional<byte[]> verify(byte[] verificationKey, byte[] message, byte[] proof) {
+    if (verificationKey == null || message == null || proof == null) {
+      return Optional.empty();
+    }
     if (verificationKey.length != PUBLIC_KEY_SIZE || proof.length != PROOF_SIZE) {
       return Optional.empty();
     }
@@ -228,6 +235,12 @@ public final class SodiumVrf {
     return linker.downcallHandle(symbol, descriptor);
   }
 
+  /**
+   * Copy {@code bytes} into an arena-allocated {@link MemorySegment}. Uses
+   * {@code Math.max(1, bytes.length)} because the FFM API on some JDK versions rejects
+   * {@code arena.allocate(0)}, so zero-length arrays get a 1-byte allocation whose first
+   * byte is never read — the {@code MemorySegment.copy} length is {@code bytes.length} (0).
+   */
   private static MemorySegment copyIn(Arena arena, byte[] bytes) {
     MemorySegment segment = arena.allocate(Math.max(1, bytes.length));
     MemorySegment.copy(bytes, 0, segment, ValueLayout.JAVA_BYTE, 0, bytes.length);

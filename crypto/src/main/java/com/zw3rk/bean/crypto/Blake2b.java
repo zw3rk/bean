@@ -18,6 +18,7 @@ package com.zw3rk.bean.crypto;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.Objects;
 import org.bouncycastle.crypto.digests.Blake2bDigest;
 
 /**
@@ -31,17 +32,26 @@ public final class Blake2b {
 
   /** Blake2b-256 (32-byte) digest. */
   public static byte[] hash256(byte[] data) {
+    Objects.requireNonNull(data, "data must not be null");
     return hash(data, 256);
   }
 
   /** Blake2b-224 (28-byte) digest. */
   public static byte[] hash224(byte[] data) {
+    Objects.requireNonNull(data, "data must not be null");
     return hash(data, 224);
   }
 
   /** Blake2b-256 over a memory segment (copies into a byte[] for the digest). */
   public static byte[] hash256(MemorySegment data) {
+    Objects.requireNonNull(data, "data must not be null");
     return hash256(data.toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  /** Blake2b-224 over a memory segment (copies into a byte[] for the digest). */
+  public static byte[] hash224(MemorySegment data) {
+    Objects.requireNonNull(data, "data must not be null");
+    return hash224(data.toArray(ValueLayout.JAVA_BYTE));
   }
 
   private static byte[] hash(byte[] data, int bits) {

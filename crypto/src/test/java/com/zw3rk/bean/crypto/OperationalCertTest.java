@@ -118,15 +118,15 @@ final class OperationalCertTest {
   @Test
   void kesPeriodPlusMaxEvolutionsOverflow() {
     // When kesPeriod is near Long.MAX_VALUE, kesPeriod + maxEvolutions overflows long.
-    // The withinWindow method computes kesPeriod + maxEvolutions, which wraps to a negative
-    // number, making the upper-bound check always fail for valid positive periods.
+    // withinWindow uses Math.addExact with a fallback: overflow means the window extends
+    // past the representable range, so any blockKesPeriod >= kesPeriod is in-window.
     OperationalCert cert =
         new OperationalCert(bytes(0, 32), 0, Long.MAX_VALUE, new byte[0]);
-    // Long.MAX_VALUE + 64 overflows to Long.MIN_VALUE + 63 (negative).
-    // So Long.MAX_VALUE < Long.MIN_VALUE + 63 is false — the window is effectively empty.
-    assertFalse(cert.withinWindow(Long.MAX_VALUE, Sum6Kes.PERIODS),
-        "overflow causes the upper-bound check to fail for the start period itself");
-    // A slightly lower kesPeriod works fine.
+    // Long.MAX_VALUE + 64 overflows — the overflow path returns true for any
+    // blockKesPeriod >= kesPeriod.
+    assertTrue(cert.withinWindow(Long.MAX_VALUE, Sum6Kes.PERIODS),
+        "start period is in-window when overflow is saturated");
+    // A slightly lower kesPeriod works fine without overflow.
     OperationalCert cert2 =
         new OperationalCert(bytes(0, 32), 0, Long.MAX_VALUE - 64, new byte[0]);
     assertTrue(cert2.withinWindow(Long.MAX_VALUE - 64, Sum6Kes.PERIODS));

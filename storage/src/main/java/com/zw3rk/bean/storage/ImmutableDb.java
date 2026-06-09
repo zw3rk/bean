@@ -69,6 +69,9 @@ public final class ImmutableDb implements AutoCloseable {
   /** Maximum allowed header/body length to prevent OOM on corrupt files. */
   private static final int MAX_BLOCK_LEN = 100_000_000; // 100 MB
 
+  /** Maximum allowed hash length (Blake2b-256 is 32 bytes; allow generous margin). */
+  private static final int MAX_HASH_LEN = 128;
+
   private static final HexFormat HEX = HexFormat.of();
 
   private final FileChannel channel;
@@ -217,7 +220,7 @@ public final class ImmutableDb implements AutoCloseable {
       long slotNo = prefix.getLong();
       int hashLen = prefix.getInt();
       long hashAt = pos + RECORD_PREFIX;
-      if (hashLen < 0 || hashLen > MAX_BLOCK_LEN || hashAt + hashLen + Integer.BYTES > fileSize) {
+      if (hashLen < 0 || hashLen > MAX_HASH_LEN || hashAt + hashLen + Integer.BYTES > fileSize) {
         break; // truncated or corrupt tail
       }
       ByteBuffer hashBuf = ByteBuffer.allocate(hashLen);

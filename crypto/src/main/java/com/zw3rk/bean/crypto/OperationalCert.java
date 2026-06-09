@@ -63,7 +63,18 @@ public record OperationalCert(
    * True iff a block at {@code blockKesPeriod} falls within this certificate's evolution window.
    */
   public boolean withinWindow(long blockKesPeriod, int maxEvolutions) {
-    return blockKesPeriod >= kesPeriod && blockKesPeriod < kesPeriod + maxEvolutions;
+    if (blockKesPeriod < kesPeriod) {
+      return false;
+    }
+    long end;
+    try {
+      end = Math.addExact(kesPeriod, maxEvolutions);
+    } catch (ArithmeticException overflow) {
+      // When kesPeriod + maxEvolutions overflows, the window extends past the
+      // representable long range; any period >= kesPeriod is in-window.
+      return true;
+    }
+    return blockKesPeriod < end;
   }
 
   /** Issue a certificate: the cold key signs the authorization of {@code hotKesVKey}. */
