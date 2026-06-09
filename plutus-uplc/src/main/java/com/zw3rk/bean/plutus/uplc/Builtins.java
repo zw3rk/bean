@@ -1771,6 +1771,15 @@ public final class Builtins {
     return dv.cbor();
   }
 
+
+  private static byte[] getBlsG1Element(List<UplcAst.Const> args, int idx, String name) {
+    var arg = args.get(idx);
+    if (arg instanceof UplcAst.Const.Bls12_381_G1_Element g1) return g1.compressed();
+    if (arg instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new IllegalArgumentException(
+        name + ": argument " + idx + " must be Bls12_381_G1_Element or ByteStringValue, got " + arg.getClass().getSimpleName());
+  }
+
   private static UplcAst.Const.DataValue getDataValue(List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.DataValue dv)) {
@@ -2009,8 +2018,8 @@ public final class Builtins {
 
   private static UplcAst.Const blsG1Equal(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_equal"), args, 2);
-    byte[] a = getByteString(args, 0, "bls12_381_G1_equal");
-    byte[] b = getByteString(args, 1, "bls12_381_G1_equal");
+    byte[] a = getBlsG1Element(args, 0, "bls12_381_G1_equal");
+    byte[] b = getBlsG1Element(args, 1, "bls12_381_G1_equal");
     return new UplcAst.Const.BoolValue(
         com.zw3rk.bean.crypto.Bls12381.g1Equal(a, b));
   }
@@ -2024,7 +2033,7 @@ public final class Builtins {
 
   private static UplcAst.Const blsG1Compress(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_compress"), args, 1);
-    byte[] p = getByteString(args, 0, "bls12_381_G1_compress");
+    byte[] p = getBlsG1Element(args, 0, "bls12_381_G1_compress");
     return new UplcAst.Const.ByteStringValue(
         com.zw3rk.bean.crypto.Bls12381.g1Compress(p));
   }

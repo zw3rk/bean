@@ -66,7 +66,7 @@ public final class Bls12381 {
   // ---- G1 Operations --------------------------------------------------------
 
   public static byte[] g1Compress(byte[] point) {
-    return decodeG1(point).getEncoded(true);
+    return encodeG1Compressed(decodeG1(point));
   }
 
   public static byte[] g1Uncompress(byte[] compressed) {
@@ -98,7 +98,31 @@ public final class Bls12381 {
   // ---- Helpers --------------------------------------------------------------
 
   private static ECPoint decodeG1(byte[] bytes) {
+    // BLS12-381 compressed format: MSB = y-bit, next bit = infinity flag
+    // SEC1 compressed format: 0x02 (even y) or 0x03 (odd y) followed by x
+    if (bytes.length == 48) {
+      // Compressed: extract y-bit and convert to SEC1
+      byte yBit = (byte) ((bytes[0] >> 7) & 1);
+      byte[] sec1 = new byte[49]; // 0x02/0x03 + 48 bytes x
+      sec1[0] = (byte) (yBit == 0 ? 0x02 : 0x03);
+      // Clear the y-bit from the first byte of x, copy the rest
+      sec1[1] = (byte) (bytes[0] & 0x1f); // keep lower 5 bits of first x-byte
+      System.arraycopy(bytes, 1, sec1, 2, 47);
+      return CURVE.decodePoint(sec1);
+    }
     return CURVE.decodePoint(bytes);
+  }
+
+  /** Encode a G1 point in BLS12-381 compressed format (48 bytes). */
+  private static byte[] encodeG1Compressed(ECPoint p) {
+    // Get SEC1 compressed (0x02/0x03 + 48 bytes = 49 bytes)
+    byte[] sec1 = p.getEncoded(true);
+    // Convert to BLS format: remove the 0x02/0x03 prefix, put y-bit in MSB
+    byte[] bls = new byte[48];
+    byte yBit = (byte) ((sec1[0] & 1) << 7); // 0x02 → 0x00, 0x03 → 0x80
+    bls[0] = (byte) (yBit | (sec1[1] & 0x1f));
+    System.arraycopy(sec1, 2, bls, 1, 47);
+    return bls;
   }
 
   // ---- G2 / Pairing stubs (require Fp² arithmetic) -------------------------
