@@ -335,7 +335,7 @@ class BuiltinsTest {
 
   @Test
   void consByteStringByteOutOfRange() {
-    assertThrows(IllegalArgumentException.class, () -> {
+    assertThrows(UnsupportedOperationException.class, () -> {
       Builtins.evaluateBuiltin(
           UplcAst.BuiltinFunction.CONS_BYTESTRING,
           List.of(
@@ -540,7 +540,7 @@ class BuiltinsTest {
 
   @Test
   void headListEmpty() {
-    assertThrows(IllegalArgumentException.class, () -> {
+    assertThrows(UnsupportedOperationException.class, () -> {
       Builtins.evaluateBuiltin(
           UplcAst.BuiltinFunction.HEAD_LIST,
           List.of(new UplcAst.Const.ProtoList(List.of())));
@@ -686,14 +686,14 @@ class BuiltinsTest {
 
   @Test
   void verifyEd25519Invalid() {
-    // Public key with wrong length returns false (Ed25519.verify handles gracefully)
-    var result = Builtins.evaluateBuiltin(
-        UplcAst.BuiltinFunction.VERIFY_ED25519_SIGNATURE,
-        List.of(
-            new UplcAst.Const.ByteStringValue(new byte[16]),  // too short
-            new UplcAst.Const.ByteStringValue(new byte[]{0x01, 0x02}),
-            new UplcAst.Const.ByteStringValue(new byte[64])));
-    assertEquals(new UplcAst.Const.BoolValue(false), result);
+    // Short public key throws (PluC compliance: malformed inputs cause evaluation failure)
+    assertThrows(IllegalArgumentException.class, () ->
+        Builtins.evaluateBuiltin(
+            UplcAst.BuiltinFunction.VERIFY_ED25519_SIGNATURE,
+            List.of(
+                new UplcAst.Const.ByteStringValue(new byte[16]),  // too short
+                new UplcAst.Const.ByteStringValue(new byte[]{0x01, 0x02}),
+                new UplcAst.Const.ByteStringValue(new byte[64]))));
   }
 
   // ===========================================================================
