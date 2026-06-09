@@ -38,7 +38,6 @@ tasks.register<JavaExec>("walletGui") {
     mainClass.set("com.zw3rk.bean.wallet.App")
     classpath = sourceSets["main"].runtimeClasspath
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    // Always launch GUI mode. WalletUiApp handles mnemonic prompt.
     val socket = project.findProperty("WALLET_SOCKET") as? String
         ?: System.getProperty("wallet.socket")
         ?: System.getenv("WALLET_SOCKET")
