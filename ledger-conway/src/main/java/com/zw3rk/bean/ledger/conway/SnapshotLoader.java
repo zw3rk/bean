@@ -73,6 +73,28 @@ public final class SnapshotLoader {
     enterAndSkipTo(r, 1); // shelleyLedgerState -> NewEpochState (skip the ledger tip)
   }
 
+  /**
+   * Enter a stored stake {@code SnapShot} (ssStakeMark = 0, ssStakeSet = 1, ssStakeGo = 2): walk
+   * NewEpochState -&gt; EpochState -&gt; Snapshots[snapshotIndex] and read that SnapShot's array
+   * header, leaving the reader at its first field. Shared by {@link #loadStakeSnapshot} and {@link
+   * #loadPoolParameters} (which then read field 0 / field 1).
+   */
+  private static void walkToSnapshot(CborReader r, int snapshotIndex) {
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    r.skipValue(); // nesEL
+    r.skipValue(); // nesBprev
+    r.skipValue(); // nesBcur
+    r.readArrayHeader(); // EpochState
+    r.skipValue(); // AccountState
+    r.skipValue(); // LedgerState
+    r.readArrayHeader(); // Snapshots = [mark, set, go, fee]
+    for (int i = 0; i < snapshotIndex; i++) {
+      r.skipValue(); // skip the snapshots before the chosen one
+    }
+    r.readArrayHeader(); // the chosen SnapShot = [stakeAndDelegation, poolParams]
+  }
+
   /** Position the reader at the Conway {@code PParams} array within the snapshot {@code state}. */
   private static void walkToPParams(CborReader r) {
     walkToNewEpochState(r);
@@ -297,7 +319,7 @@ public final class SnapshotLoader {
     long withOrigin = r.readArrayHeader(); // WithOrigin AnnTip: 0 = Origin, 1 = At
     if (withOrigin <= 0) {
       return null; // at-origin (empty array) — or an indefinite array (-1); no chain point to
-                   // follow
+      // follow
     }
     r.readArrayHeader(); // [eraIndex, annTip]
     r.readUInt(); // era index (Conway = 6)
@@ -447,19 +469,7 @@ public final class SnapshotLoader {
   /** {@code ssStakeMark} = 0, {@code ssStakeSet} = 1, {@code ssStakeGo} = 2. */
   public static StakeSnapshot loadStakeSnapshot(byte[] stateBytes, int snapshotIndex) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    r.readArrayHeader(); // NewEpochState
-    r.skipValue(); // nesEL
-    r.skipValue(); // nesBprev
-    r.skipValue(); // nesBcur
-    r.readArrayHeader(); // EpochState
-    r.skipValue(); // AccountState
-    r.skipValue(); // LedgerState
-    r.readArrayHeader(); // Snapshots = [mark, set, go, fee]
-    for (int i = 0; i < snapshotIndex; i++) {
-      r.skipValue(); // skip the snapshots before the chosen one
-    }
-    r.readArrayHeader(); // the chosen SnapShot = [stakeAndDelegation, poolParams]
+    walkToSnapshot(r, snapshotIndex); // -> the SnapShot = [stakeAndDelegation, poolParams]
 
     Map<Credential, Long> stake = new HashMap<>();
     Map<Credential, byte[]> delegations = new HashMap<>();
@@ -487,19 +497,7 @@ public final class SnapshotLoader {
   public static Map<String, PoolParameters> loadPoolParameters(
       byte[] stateBytes, int snapshotIndex) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    r.readArrayHeader(); // NewEpochState
-    r.skipValue(); // nesEL
-    r.skipValue(); // nesBprev
-    r.skipValue(); // nesBcur
-    r.readArrayHeader(); // EpochState
-    r.skipValue(); // AccountState
-    r.skipValue(); // LedgerState
-    r.readArrayHeader(); // Snapshots = [mark, set, go, fee]
-    for (int i = 0; i < snapshotIndex; i++) {
-      r.skipValue();
-    }
-    r.readArrayHeader(); // SnapShot = [combinedStakeDelegation, poolParams]
+    walkToSnapshot(r, snapshotIndex); // -> the SnapShot = [combinedStakeDelegation, poolParams]
     r.skipValue(); // field 0: the combined stake+delegation map
 
     HexFormat hex = HexFormat.of();

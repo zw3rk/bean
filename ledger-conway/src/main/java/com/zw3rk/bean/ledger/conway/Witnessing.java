@@ -27,25 +27,25 @@ import java.util.Set;
  * The cryptographic core of the Conway UTXOW rule:
  *
  * <ul>
- *   <li><b>validity</b> — every vkey witness must be a valid Ed25519 signature,
- *       by its vkey, over the transaction id (the Blake2b-256 of the tx body);
- *   <li><b>completeness</b> — every required signer (the key-hash payment
- *       credentials of the spent inputs plus the explicit required_signers) must
- *       have a corresponding vkey witness present, i.e. some witnessed vkey
- *       whose Blake2b-224 hash equals the required key-hash.
+ *   <li><b>validity</b> — every vkey witness must be a valid Ed25519 signature, by its vkey, over
+ *       the transaction id (the Blake2b-256 of the tx body);
+ *   <li><b>completeness</b> — every required signer (the key-hash payment credentials of the spent
+ *       inputs plus the explicit required_signers) must have a corresponding vkey witness present,
+ *       i.e. some witnessed vkey whose Blake2b-224 hash equals the required key-hash.
  * </ul>
  *
- * Witnesses required by scripts (script-locked inputs), withdrawals and
- * certificates are handled by their own rules and are not part of this set yet.
+ * Witnesses required by scripts (script-locked inputs), withdrawals and certificates are handled by
+ * their own rules and are not part of this set yet.
  */
 public final class Witnessing {
+
+  private static final HexFormat HEX = HexFormat.of(); // reused on the witness-validation path
 
   private Witnessing() {}
 
   /**
-   * True iff every vkey witness in {@code witnessSet} is a valid Ed25519
-   * signature, by its vkey, over {@code tx}'s id. An empty witness set is
-   * vacuously valid (there are no invalid witnesses).
+   * True iff every vkey witness in {@code witnessSet} is a valid Ed25519 signature, by its vkey,
+   * over {@code tx}'s id. An empty witness set is vacuously valid (there are no invalid witnesses).
    */
   public static boolean vkeyWitnessesValid(Transaction tx, WitnessSet witnessSet) {
     for (WitnessSet.VkeyWitness witness : witnessSet.vkeyWitnesses()) {
@@ -58,7 +58,7 @@ public final class Witnessing {
 
   /** The hex-encoded Blake2b-224 hashes of the vkeys present as witnesses (the signers). */
   public static Set<String> presentKeyHashHexes(WitnessSet witnessSet) {
-    HexFormat hex = HexFormat.of();
+    HexFormat hex = HEX;
     Set<String> present = new HashSet<>();
     for (WitnessSet.VkeyWitness witness : witnessSet.vkeyWitnesses()) {
       present.add(hex.formatHex(Blake2b.hash224(witness.vkey())));
@@ -67,12 +67,13 @@ public final class Witnessing {
   }
 
   /**
-   * The first required key-hash absent from {@code presentKeyHashHexes}, or
-   * {@code null} if all required signers are present. A witness matches a
-   * required key-hash when {@code Blake2b-224(vkey)} equals it.
+   * The first required key-hash absent from {@code presentKeyHashHexes}, or {@code null} if all
+   * required signers are present. A witness matches a required key-hash when {@code
+   * Blake2b-224(vkey)} equals it.
    */
-  public static byte[] firstMissingKeyHash(Set<String> presentKeyHashHexes, List<byte[]> requiredKeyHashes) {
-    HexFormat hex = HexFormat.of();
+  public static byte[] firstMissingKeyHash(
+      Set<String> presentKeyHashHexes, List<byte[]> requiredKeyHashes) {
+    HexFormat hex = HEX;
     for (byte[] required : requiredKeyHashes) {
       if (!presentKeyHashHexes.contains(hex.formatHex(required))) {
         return required;

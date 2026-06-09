@@ -29,18 +29,18 @@ import java.util.Set;
 
 /**
  * A transaction mempool: the ordered set of transactions valid against the current chain tip
- * <em>plus</em> the transactions already in the mempool (so dependent transactions chain correctly).
- * It is the shared sink for transactions arriving over N2N {@code TxSubmission2} (peers' mempools)
- * and N2C {@code LocalTxSubmission} (a local client such as {@code cardano-cli}), and the source the
- * block forge and the TxSubmission2 provider draw from.
+ * <em>plus</em> the transactions already in the mempool (so dependent transactions chain
+ * correctly). It is the shared sink for transactions arriving over N2N {@code TxSubmission2}
+ * (peers' mempools) and N2C {@code LocalTxSubmission} (a local client such as {@code cardano-cli}),
+ * and the source the block forge and the TxSubmission2 provider draw from.
  *
  * <p>Admission depends on how much ledger state the node holds:
  *
  * <ul>
- *   <li><b>Full</b> (constructed with a tip UTxO): each candidate passes Conway phase-1
- *       ({@link LedgerValidator#applyTransaction}) against the tip-plus-mempool working UTxO. Since
- *       {@code applyTransaction} runs all checks before mutating, a rejected candidate leaves the
- *       state untouched; on a tip change {@link #revalidate} rebuilds, dropping transactions that no
+ *   <li><b>Full</b> (constructed with a tip UTxO): each candidate passes Conway phase-1 ({@link
+ *       LedgerValidator#applyTransaction}) against the tip-plus-mempool working UTxO. Since {@code
+ *       applyTransaction} runs all checks before mutating, a rejected candidate leaves the state
+ *       untouched; on a tip change {@link #revalidate} rebuilds, dropping transactions that no
  *       longer apply.
  *   <li><b>Relaxed</b> ({@link #witnessesValid}): the transaction decodes and every present vkey
  *       witness is a valid signature over its id — the floor with no ledger loaded (a forge/devnet
@@ -52,6 +52,8 @@ import java.util.Set;
  * overlay over the tip avoids copying the whole set and is the intended optimization.
  */
 public final class Mempool {
+
+  private static final HexFormat HEX = HexFormat.of(); // reused on the admit/add/has hot path
 
   /**
    * A mempool transaction: the decoded body + witnesses (for validation) and the raw CBOR of each
@@ -96,9 +98,9 @@ public final class Mempool {
 
     /**
      * Reassemble the standalone Conway tx CBOR for serving over TxSubmission2, or empty for a
-     * validation-only tx (no raw bytes). A standalone transaction is the 4-element
-     * {@code [body, witness_set, is_valid, auxiliary_data / null]} (the auxiliary slot is always
-     * present — {@code null} when absent), as {@link ConwayTx#decodeTransaction} expects.
+     * validation-only tx (no raw bytes). A standalone transaction is the 4-element {@code [body,
+     * witness_set, is_valid, auxiliary_data / null]} (the auxiliary slot is always present — {@code
+     * null} when absent), as {@link ConwayTx#decodeTransaction} expects.
      */
     public Optional<byte[]> standaloneCbor() {
       if (rawBody == null) {
@@ -167,8 +169,8 @@ public final class Mempool {
 
   /**
    * Admit a standalone Conway transaction CBOR ({@code [body, wits, is_valid, aux/null]}). Returns
-   * {@link Accepted} (also, idempotently, for a transaction already held) or {@link Rejected} with a
-   * human-readable reason (malformed, failed validation, mempool full).
+   * {@link Accepted} (also, idempotently, for a transaction already held) or {@link Rejected} with
+   * a human-readable reason (malformed, failed validation, mempool full).
    */
   public synchronized Result admit(byte[] standaloneTxCbor) {
     Tx tx;
@@ -178,7 +180,7 @@ public final class Mempool {
       return new Rejected("malformed transaction: " + e.getMessage());
     }
     byte[] txId = tx.transaction().txId();
-    if (acceptedIds.contains(HexFormat.of().formatHex(txId))) {
+    if (acceptedIds.contains(HEX.formatHex(txId))) {
       return new Accepted(txId); // already held — accept idempotently
     }
     if (bytes + tx.size() > maxBytes) {
@@ -198,7 +200,7 @@ public final class Mempool {
    */
   public synchronized boolean add(Tx tx) {
     byte[] txId = tx.transaction().txId();
-    if (acceptedIds.contains(HexFormat.of().formatHex(txId)) || bytes + tx.size() > maxBytes) {
+    if (acceptedIds.contains(HEX.formatHex(txId)) || bytes + tx.size() > maxBytes) {
       return false;
     }
     if (validate(tx).isPresent()) {
@@ -210,7 +212,7 @@ public final class Mempool {
 
   /** Whether a transaction with this id (Blake2b-256 of the body) is already held. */
   public synchronized boolean hasTx(byte[] txId) {
-    return acceptedIds.contains(HexFormat.of().formatHex(txId));
+    return acceptedIds.contains(HEX.formatHex(txId));
   }
 
   /**
@@ -234,7 +236,7 @@ public final class Mempool {
 
   /** Drop the given transactions (e.g. once they have landed in an adopted block). */
   public synchronized void remove(Collection<byte[]> ids) {
-    HexFormat hex = HexFormat.of();
+    HexFormat hex = HEX;
     Set<String> drop = new LinkedHashSet<>();
     for (byte[] id : ids) {
       drop.add(hex.formatHex(id));
@@ -265,7 +267,9 @@ public final class Mempool {
     return out;
   }
 
-  /** The held transactions' ids, in arrival order (for the TxSubmission2 provider's announcements). */
+  /**
+   * The held transactions' ids, in arrival order (for the TxSubmission2 provider's announcements).
+   */
   public synchronized List<byte[]> txIds() {
     List<byte[]> out = new ArrayList<>(accepted.size());
     for (Tx tx : accepted) {
@@ -306,7 +310,7 @@ public final class Mempool {
 
   private void store(Tx tx, byte[] txId) {
     accepted.add(tx);
-    acceptedIds.add(HexFormat.of().formatHex(txId));
+    acceptedIds.add(HEX.formatHex(txId));
     bytes += tx.size();
   }
 

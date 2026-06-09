@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import java.util.ArrayList;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -26,38 +26,36 @@ import java.util.OptionalLong;
 import java.util.Set;
 
 /**
- * Applies transactions forward against a UTxO ({@code TxIn -> coin}), enforcing
- * the Conway phase-1 checks implemented so far:
+ * Applies transactions forward against a UTxO ({@code TxIn -> coin}), enforcing the Conway phase-1
+ * checks implemented so far:
  *
  * <ul>
  *   <li><b>inputs exist</b> — every input is in the UTxO;
- *   <li><b>witnesses (UTXOW)</b> — every vkey witness verifies over the tx id;
- *       every required signer (key-locked inputs' payment credentials plus the
- *       explicit required_signers) has a matching witness; and every native
- *       script locking a spent input is satisfied (Plutus/reference scripts are
- *       deferred);
- *   <li><b>value conservation</b> — ADA ({@code Σ input coin + withdrawals +
- *       cert refunds == Σ output coin + fee + cert deposits + donation},
- *       including stake-key and explicit Conway certificate deposits) and native
- *       assets ({@code Σ output − Σ input == mint} per asset);
+ *   <li><b>witnesses (UTXOW)</b> — every vkey witness verifies over the tx id; every required
+ *       signer (key-locked inputs' payment credentials plus the explicit required_signers) has a
+ *       matching witness; and every native script locking a spent input is satisfied
+ *       (Plutus/reference scripts are deferred);
+ *   <li><b>value conservation</b> — ADA ({@code Σ input coin + withdrawals + cert refunds == Σ
+ *       output coin + fee + cert deposits + donation}, including stake-key and explicit Conway
+ *       certificate deposits) and native assets ({@code Σ output − Σ input == mint} per asset);
  *   <li><b>min-fee</b> — {@code fee >= txSize*minFeeA + minFeeB} (when PParams given);
  *   <li><b>max size</b> — {@code txSize <= maxTxSize} (when PParams given);
- *   <li><b>min-UTxO</b> — each output holds {@code >= (160 + serializedSize) *
- *       coinsPerUTxOByte} (when PParams given);
+ *   <li><b>min-UTxO</b> — each output holds {@code >= (160 + serializedSize) * coinsPerUTxOByte}
+ *       (when PParams given);
  *   <li><b>network id</b> — output addresses are on the expected network (when configured);
- *   <li><b>validity interval</b> — the containing block's slot lies within
- *       {@code [invalid_before, invalid_hereafter)} (when a slot is supplied).
+ *   <li><b>validity interval</b> — the containing block's slot lies within {@code [invalid_before,
+ *       invalid_hereafter)} (when a slot is supplied).
  * </ul>
  *
- * On success the inputs are spent and the outputs added, so a later transaction
- * in the same block can spend an earlier one's output. A transaction marked
- * invalid (phase-2-failed) instead consumes its collateral and produces its
- * collateral return, keeping the UTxO consistent. A tx carrying a pool
- * registration is excluded from the <em>ADA</em> conservation check, because its
- * deposit depends on registered-pool state we do not track (asset conservation
- * still applies).
+ * On success the inputs are spent and the outputs added, so a later transaction in the same block
+ * can spend an earlier one's output. A transaction marked invalid (phase-2-failed) instead consumes
+ * its collateral and produces its collateral return, keeping the UTxO consistent. A tx carrying a
+ * pool registration is excluded from the <em>ADA</em> conservation check, because its deposit
+ * depends on registered-pool state we do not track (asset conservation still applies).
  */
 public final class LedgerValidator {
+
+  private static final HexFormat HEX = HexFormat.of(); // reused on the validation path
 
   private final Map<Transaction.Input, UtxoEntry> utxo;
   private final ProtocolParams pparams; // null => skip the fee/size/min-UTxO checks
@@ -74,17 +72,20 @@ public final class LedgerValidator {
     this(utxo, pparams, -1);
   }
 
-  /** As above, also requiring output addresses to be on {@code networkId} (0 testnet, 1 mainnet). */
-  public LedgerValidator(Map<Transaction.Input, UtxoEntry> utxo, ProtocolParams pparams, int networkId) {
+  /**
+   * As above, also requiring output addresses to be on {@code networkId} (0 testnet, 1 mainnet).
+   */
+  public LedgerValidator(
+      Map<Transaction.Input, UtxoEntry> utxo, ProtocolParams pparams, int networkId) {
     this.utxo = utxo;
     this.pparams = pparams;
     this.networkId = networkId;
   }
 
   /**
-   * Start recording the net {@link LedgerDiff} for a block. Subsequent
-   * apply-transaction calls accumulate their UTxO changes (an output created and
-   * re-spent within the block nets out); {@link #endBlock} returns the diff.
+   * Start recording the net {@link LedgerDiff} for a block. Subsequent apply-transaction calls
+   * accumulate their UTxO changes (an output created and re-spent within the block nets out);
+   * {@link #endBlock} returns the diff.
    */
   public void beginBlock() {
     recorder = new BlockDiff();
@@ -112,7 +113,8 @@ public final class LedgerValidator {
     // These hold regardless of the phase-2 outcome (checked in UTXO, before scripts).
     requireValidityInterval(tx, slot);
     requireMaxTxSize(blockTx.size());
-    requireMinFee(tx, blockTx.size()); // feesOK is unconditional — the min-fee binds even when invalid (M-4)
+    requireMinFee(
+        tx, blockTx.size()); // feesOK is unconditional — the min-fee binds even when invalid (M-4)
     if (!blockTx.valid()) {
       applyInvalid(blockTx); // phase-2-failed: collateral is consumed, not the inputs
       return;
@@ -127,12 +129,11 @@ public final class LedgerValidator {
   }
 
   /**
-   * Apply a phase-2-failed (invalid) transaction. The script validation failed,
-   * so the regular inputs/outputs are <em>not</em> applied; instead the
-   * collateral inputs are consumed and the collateral return (if any) is
-   * produced at {@code TxIx = number of regular outputs} (Babbage {@code
-   * collOuts}). When a total-collateral coin is declared we also check the
-   * collateral balance {@code Σ collateral inputs == collateral return + total}.
+   * Apply a phase-2-failed (invalid) transaction. The script validation failed, so the regular
+   * inputs/outputs are <em>not</em> applied; instead the collateral inputs are consumed and the
+   * collateral return (if any) is produced at {@code TxIx = number of regular outputs} (Babbage
+   * {@code collOuts}). When a total-collateral coin is declared we also check the collateral
+   * balance {@code Σ collateral inputs == collateral return + total}.
    */
   private void applyInvalid(ConwayBlockBody.BlockTransaction blockTx) {
     Transaction tx = blockTx.tx();
@@ -149,7 +150,8 @@ public final class LedgerValidator {
       if (!entry.assets().isEmpty()) {
         // Collateral must be ada-only (feesOK / validateScriptsNotPaidUTxO): a multi-asset
         // collateral input cannot be collected cleanly (M-4).
-        throw new ValidationException("collateral input is not ada-only: " + input + " in tx " + id(tx));
+        throw new ValidationException(
+            "collateral input is not ada-only: " + input + " in tx " + id(tx));
       }
       collateralIn += entry.coin();
     }
@@ -157,7 +159,8 @@ public final class LedgerValidator {
     if (collateral.returnOutput() != null && collateral.returnOutput().value().hasMultiAsset()) {
       throw new ValidationException("collateral return output is not ada-only in tx " + id(tx));
     }
-    long returned = collateral.returnOutput() == null ? 0 : collateral.returnOutput().value().coin();
+    long returned =
+        collateral.returnOutput() == null ? 0 : collateral.returnOutput().value().coin();
     if (collateral.total() != 0 && collateralIn != returned + collateral.total()) {
       throw new ValidationException(
           "collateral not balanced (inputs "
@@ -169,7 +172,8 @@ public final class LedgerValidator {
               + ") in tx "
               + id(tx));
     }
-    // Collateral must cover minFee * collateralPercentage% (feesOK / validateInsufficientCollateral,
+    // Collateral must cover minFee * collateralPercentage% (feesOK /
+    // validateInsufficientCollateral,
     // M-4). Compared without division: collected * 100 >= minFee * collateralPercentage.
     if (pparams != null && pparams.collateralPercentage() > 0) {
       long collected = collateralIn - returned;
@@ -190,7 +194,9 @@ public final class LedgerValidator {
       spend(input);
     }
     if (collateral.returnOutput() != null) {
-      produce(new Transaction.Input(tx.txId(), tx.outputs().size()), entryOf(collateral.returnOutput()));
+      produce(
+          new Transaction.Input(tx.txId(), tx.outputs().size()),
+          entryOf(collateral.returnOutput()));
     }
   }
 
@@ -206,9 +212,8 @@ public final class LedgerValidator {
   }
 
   /**
-   * Each output must hold at least the minimum coin for its serialized size:
-   * {@code coin >= (160 + serializedSize) * coinsPerUTxOByte}. Skipped without
-   * protocol parameters (the bare test path).
+   * Each output must hold at least the minimum coin for its serialized size: {@code coin >= (160 +
+   * serializedSize) * coinsPerUTxOByte}. Skipped without protocol parameters (the bare test path).
    */
   private void requireMinUtxo(Transaction tx) {
     if (pparams == null || pparams.coinsPerUtxoByte() <= 0) {
@@ -218,7 +223,12 @@ public final class LedgerValidator {
       long minCoin = pparams.minUtxo(output.serializedSize());
       if (output.value().coin() < minCoin) {
         throw new ValidationException(
-            "output below min-UTxO (" + output.value().coin() + " < " + minCoin + ") in tx " + id(tx));
+            "output below min-UTxO ("
+                + output.value().coin()
+                + " < "
+                + minCoin
+                + ") in tx "
+                + id(tx));
       }
     }
   }
@@ -258,14 +268,15 @@ public final class LedgerValidator {
       return;
     }
     if (size > pparams.maxTxSize()) {
-      throw new ValidationException("tx size " + size + " exceeds maxTxSize " + pparams.maxTxSize());
+      throw new ValidationException(
+          "tx size " + size + " exceeds maxTxSize " + pparams.maxTxSize());
     }
   }
 
   /**
-   * The containing block's slot must lie within the transaction's validity
-   * interval: {@code invalid_before <= slot < invalid_hereafter}. Skipped when no
-   * slot context is supplied (bare unit-test path).
+   * The containing block's slot must lie within the transaction's validity interval: {@code
+   * invalid_before <= slot < invalid_hereafter}. Skipped when no slot context is supplied (bare
+   * unit-test path).
    */
   private void requireValidityInterval(Transaction tx, OptionalLong slot) {
     if (slot.isEmpty()) {
@@ -275,11 +286,21 @@ public final class LedgerValidator {
     Transaction.ValidityInterval interval = tx.validityInterval();
     if (interval.start().isPresent() && at < interval.start().getAsLong()) {
       throw new ValidationException(
-          "tx not yet valid (slot " + at + " < invalid_before " + interval.start().getAsLong() + ") in tx " + id(tx));
+          "tx not yet valid (slot "
+              + at
+              + " < invalid_before "
+              + interval.start().getAsLong()
+              + ") in tx "
+              + id(tx));
     }
     if (interval.end().isPresent() && at >= interval.end().getAsLong()) {
       throw new ValidationException(
-          "tx expired (slot " + at + " >= invalid_hereafter " + interval.end().getAsLong() + ") in tx " + id(tx));
+          "tx expired (slot "
+              + at
+              + " >= invalid_hereafter "
+              + interval.end().getAsLong()
+              + ") in tx "
+              + id(tx));
     }
   }
 
@@ -308,20 +329,19 @@ public final class LedgerValidator {
   }
 
   /**
-   * Enforce the UTXOW rule's witness checks. Every present vkey witness must be
-   * a valid signature over the tx id. Every key-locked spent input and explicit
-   * required_signer must have a matching witness ({@code Blake2b-224(vkey)} ==
-   * the key-hash). Every script-locked spent input whose script is a native
-   * script provided in the witness set must have that script satisfied (by the
-   * signers and the validity interval); script-locked inputs without a matching
-   * native script (Plutus or reference scripts) are deferred, not rejected.
+   * Enforce the UTXOW rule's witness checks. Every present vkey witness must be a valid signature
+   * over the tx id. Every key-locked spent input and explicit required_signer must have a matching
+   * witness ({@code Blake2b-224(vkey)} == the key-hash). Every script-locked spent input whose
+   * script is a native script provided in the witness set must have that script satisfied (by the
+   * signers and the validity interval); script-locked inputs without a matching native script
+   * (Plutus or reference scripts) are deferred, not rejected.
    */
   private void requireWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
     if (!Witnessing.vkeyWitnessesValid(tx, witnessSet)) {
       throw new ValidationException("invalid vkey witness in tx " + id(tx));
     }
-    HexFormat hex = HexFormat.of();
+    HexFormat hex = HEX;
     Set<String> signers = Witnessing.presentKeyHashHexes(witnessSet);
     Map<String, NativeScript> nativeByHash = new HashMap<>();
     for (WitnessSet.NativeScriptWitness nsw : witnessSet.nativeScripts()) {
@@ -344,7 +364,8 @@ public final class LedgerValidator {
         if (script != null
             && !script.satisfied(
                 signers, tx.validityInterval().start(), tx.validityInterval().end())) {
-          throw new ValidationException("native script not satisfied for input " + input + " in tx " + id(tx));
+          throw new ValidationException(
+              "native script not satisfied for input " + input + " in tx " + id(tx));
         }
         // else: Plutus / reference script — deferred, not rejected.
       }
@@ -363,16 +384,15 @@ public final class LedgerValidator {
   }
 
   /**
-   * ADA value conservation: {@code Σ input coin + withdrawals + cert refunds ==
-   * Σ output coin + fee + cert deposits + donation}.
+   * ADA value conservation: {@code Σ input coin + withdrawals + cert refunds == Σ output coin + fee
+   * + cert deposits + donation}.
    *
-   * <p>Conway reg/unreg/DRep certificates carry an <em>explicit</em> deposit
-   * coin, so they are always accounted. Stake key registration/deregistration
-   * move the {@code keyDeposit} protocol parameter (deterministic for a valid
-   * tx); they are accounted when PParams are available, else the tx is skipped.
-   * Pool registration only charges {@code poolDeposit} on the first registration
-   * (a re-registration charges nothing), which depends on the registered-pool
-   * set we do not track — so a tx carrying a pool registration is excluded.
+   * <p>Conway reg/unreg/DRep certificates carry an <em>explicit</em> deposit coin, so they are
+   * always accounted. Stake key registration/deregistration move the {@code keyDeposit} protocol
+   * parameter (deterministic for a valid tx); they are accounted when PParams are available, else
+   * the tx is skipped. Pool registration only charges {@code poolDeposit} on the first registration
+   * (a re-registration charges nothing), which depends on the registered-pool set we do not track —
+   * so a tx carrying a pool registration is excluded.
    */
   private void requireValueConservation(Transaction tx) {
     requireAssetConservation(tx); // native assets are independent of ADA deposits
@@ -397,14 +417,19 @@ public final class LedgerValidator {
     }
     if (consumed != produced) {
       throw new ValidationException(
-          "value not conserved (consumed " + consumed + " != produced " + produced + ") in tx " + id(tx));
+          "value not conserved (consumed "
+              + consumed
+              + " != produced "
+              + produced
+              + ") in tx "
+              + id(tx));
     }
   }
 
   /**
-   * Native-asset conservation: for every asset, {@code Σ output quantity − Σ
-   * input quantity == mint quantity} (mint may be negative — a burn). Computed as
-   * a single net map that must be all-zero. Independent of ADA deposits.
+   * Native-asset conservation: for every asset, {@code Σ output quantity − Σ input quantity == mint
+   * quantity} (mint may be negative — a burn). Computed as a single net map that must be all-zero.
+   * Independent of ADA deposits.
    */
   private void requireAssetConservation(Transaction tx) {
     Map<AssetId, BigInteger> net = new HashMap<>();
@@ -462,14 +487,14 @@ public final class LedgerValidator {
   }
 
   private static String id(Transaction tx) {
-    return HexFormat.of().formatHex(tx.txId());
+    return HEX.formatHex(tx.txId());
   }
 
   /**
-   * Accumulates the net UTxO change of a block. An input produced earlier in the
-   * same block and then spent nets out (removed from {@code produced}, not added
-   * to {@code consumed}); a spent input that pre-existed the block is recorded in
-   * {@code consumed} with the entry it held, so the diff is reversible.
+   * Accumulates the net UTxO change of a block. An input produced earlier in the same block and
+   * then spent nets out (removed from {@code produced}, not added to {@code consumed}); a spent
+   * input that pre-existed the block is recorded in {@code consumed} with the entry it held, so the
+   * diff is reversible.
    */
   private static final class BlockDiff {
     private final Map<Transaction.Input, UtxoEntry> consumed = new HashMap<>();

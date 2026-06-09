@@ -500,3 +500,33 @@ Each finding was verified by one or more of:
 The user notes that the reference repos may be stale. The Nonce CBOR encoding
 (`BaseTypes.hs:469-480`) is a very old, stable part of the codebase — no changes
 are expected.
+
+---
+
+## Resolution (2026-06-09)
+
+All findings addressed:
+
+- **#1 [DOC]** — corrected the Nonce CBOR docs to `[0]` / `[1, bstr32]` (cited
+  `BaseTypes.hs`) in `Nonce.java` (×2), `SnapshotLoader.java`, and `praos-nonce.md`.
+- **#2 [FIX]** — `SnapshotUtxo.rollbackTo` now uses full-point equality + a known guard
+  (base or a block in the diff window), mirroring `LedgerDb`; an unknown target is declined.
+- **#3 [FIX]** — `SnapshotUtxo.loadOverlay` validates the base by full point (`base.equals`).
+- **#4 [GAP]** — `NodeFollower` handles ChainSync `Done` (break the loop and reconnect).
+- **#5/#6 [GAP]** — `Mux` ingress and `RelayServer` log a one-line teardown trace.
+- **#7 [GAP]** — relaxed-mode witness completeness: **accepted** as documented (the intentional
+  no-ledger floor; full validation runs once a ledger snapshot is loaded).
+- **#8 [STYLE]** — `HeaderValidator` uses `Math.floorDiv` for the KES period (matches `ForgeLoop`).
+- **#9 [STYLE]** — `private static final HexFormat HEX` in `Mempool`, `LedgerValidator`,
+  `Witnessing` (the hot/validation paths the review named); the remaining `toString`/diagnostic
+  sites are not hot and are left as-is.
+- **#10 [DRY]** — extracted `SnapshotLoader.walkToSnapshot`, shared by `loadStakeSnapshot` and
+  `loadPoolParameters`. (`loadPots` reads the AccountState, so it keeps its own prefix.)
+- **#11 [OBS]** — `SnapshotLoader` noted; a per-domain split is a future refactor (still <1000 lines).
+- **#12 [GAP]** — `loadChainPoint` guards an indefinite-length `WithOrigin` array (`withOrigin <= 0`).
+- **#13** — already fixed: `CborReader.readInt` throws on `arg < 0` (≥ 2^63) — prior H-1 work.
+- **#14** — already fixed: asset quantities decode as `BigInteger` (`readBigInteger`) — prior H-1 work.
+
+Also (separate from this review): N2C now serves Conway block-query **tag 10**
+(`GetFilteredDelegationsAndRewardAccounts`, answered empty = unregistered), which unblocks
+`cardano-cli transaction build` of stake/pool-registration transactions.
