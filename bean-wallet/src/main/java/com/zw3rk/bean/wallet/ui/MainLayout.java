@@ -61,10 +61,7 @@ final class MainLayout extends BorderPane {
   }
 
   private void onSidebarSelect(SidebarView.SidebarNode node) {
-    switch (node) {
-      case SidebarView.SidebarNode.GlobalPortfolio g -> setView(null);
-      case SidebarView.SidebarNode.WalletNode w -> setView(null);
-      case SidebarView.SidebarNode.AccountNode a -> setView(null);
-    }
+    // SidebarView already dispatches state changes (SwitchWallet, etc.).
+    // The center viewport is bound to the state and updates reactively.
   }
 }

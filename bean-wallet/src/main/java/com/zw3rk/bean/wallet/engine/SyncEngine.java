@@ -93,11 +93,12 @@ public final class SyncEngine {
   }
 
   private void doSync() {
+    System.out.printf("[wallet] sync: opening connection to %s...%n", socketPath);
     try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2)) {
-      System.out.println("[wallet] scanning addresses...");
+      System.out.println("[wallet] sync: connected, querying addresses...");
       doSyncWith(conn);
     } catch (IOException e) {
-      System.err.println("[wallet] connection failed: " + e.getMessage());
+      System.err.println("[wallet] sync: connection failed — " + e.getMessage());
       dispatch(new WalletAction.SyncFailed(e.getMessage()));
     }
   }

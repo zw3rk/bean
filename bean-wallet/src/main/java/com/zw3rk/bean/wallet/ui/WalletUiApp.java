@@ -90,24 +90,10 @@ public final class WalletUiApp extends Application {
     Stylesheets.load(scene.getRoot());
     stage.show();
 
-    // Auto-connect or prompt
+    // Auto-connect if mnemonic provided on CLI; sidebar "+ Add/Import" button handles GUI flow
     if (sInitialMnemonic != null && !sInitialMnemonic.isEmpty()) {
       Thread.startVirtualThread(() -> initWallet(sInitialMnemonic));
-    } else {
-      promptMnemonic();
     }
-  }
-
-  private void promptMnemonic() {
-    Platform.runLater(() -> {
-      javafx.scene.control.TextInputDialog dialog = new javafx.scene.control.TextInputDialog();
-      dialog.setTitle("bean-wallet");
-      dialog.setHeaderText("Enter your 24-word recovery phrase");
-      dialog.setContentText("Mnemonic:");
-      dialog.setGraphic(null);
-      dialog.getDialogPane().setMinWidth(500);
-      dialog.showAndWait().ifPresent(words -> initWallet(words));
-    });
   }
 
   private void initWallet(String mnemonic) {

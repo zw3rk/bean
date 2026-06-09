@@ -27,6 +27,7 @@ import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.Channels;
 import java.nio.channels.SocketChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
@@ -65,13 +66,15 @@ public final class BeanConnection implements AutoCloseable {
    * Connect to a cardano-bean node at the given Unix socket path.
    */
   public static BeanConnection connect(Path socketPath, long networkMagic) throws IOException {
-    System.out.printf("[wallet] connecting to %s...%n", socketPath);
+    System.out.printf("[wallet] connect: socket=%s magic=%d%n", socketPath, networkMagic);
+    if (!Files.exists(socketPath)) {
+      System.out.printf("[wallet] connect: socket file does not exist at %s%n", socketPath.toAbsolutePath());
+      throw new IOException("No such file or directory");
+    }
     UnixDomainSocketAddress address = UnixDomainSocketAddress.of(socketPath);
-    System.out.println("[wallet] address resolved, opening socket...");
     SocketChannel socketChannel = SocketChannel.open(StandardProtocolFamily.UNIX);
-    System.out.println("[wallet] socket opened, connecting...");
     socketChannel.connect(address);
-    System.out.println("[wallet] socket connected");
+    System.out.println("[wallet] socket connected, starting mux...");
     StreamBearer bearer = new StreamBearer(
         Channels.newInputStream(socketChannel),
         Channels.newOutputStream(socketChannel));
@@ -85,7 +88,7 @@ public final class BeanConnection implements AutoCloseable {
       mux.close();
       throw new ProtocolException("N2C handshake refused: " + result.refuseReason());
     }
-    System.out.printf("[wallet] connected (version %d)%n", result.version());
+    System.out.printf("[wallet] connected (version %d, magic %d)%n", result.version(), networkMagic);
     return new BeanConnection(mux, networkMagic, result.version());
   }
 
