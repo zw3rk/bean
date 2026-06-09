@@ -142,7 +142,21 @@ public final class Mux implements AutoCloseable {
           bearer.readFully(payload, 0, sdu.length());
         }
         // The M-bit marks the sender's role; we receive it on our opposite-direction channel.
-        channelFor(sdu.protocolId(), !sdu.responder()).deliver(payload, 0, payload.length);
+        int protocolId = sdu.protocolId();
+        boolean responder = sdu.responder();
+        MuxChannel target = channelFor(protocolId, !responder);
+        try {
+          target.deliver(payload, 0, payload.length);
+        } catch (RuntimeException deliveryError) {
+          // Close only the offending channel, not all channels.
+          System.err.println(
+              "mux deliver failed for protocol "
+                  + protocolId
+                  + ": "
+                  + deliveryError.getMessage());
+          target.closeChannel();
+          channels.remove(key(protocolId, !responder));
+        }
       }
     } catch (RuntimeException terminated) {
       // Bearer closed or errored: tear everything down (below). One-line trace — the only
@@ -164,7 +178,7 @@ public final class Mux implements AutoCloseable {
       int remaining = len;
       do {
         int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
-        int timestamp = (int) (System.nanoTime() / 1000L);
+        int timestamp = (int) ((System.nanoTime() / 1000L) & 0xFFFF_FFFFL);
         byte[] header = new SduHeader(timestamp, protocolId, responder, chunk).encode();
         bearer.writeFully(header, 0, SduHeader.SIZE);
         if (chunk > 0) {

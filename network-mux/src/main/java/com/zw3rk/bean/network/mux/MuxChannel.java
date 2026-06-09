@@ -48,6 +48,14 @@ public final class MuxChannel {
    */
   public static final int MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 
+  /**
+   * Threshold for compacting the reassembly buffer: when readPos exceeds this value after a
+   * successful decode, shift the unconsumed bytes to the start of the buffer to keep the active
+   * window compact. Chosen at 65536 (64 KiB) — large enough to avoid excessive copying, small
+   * enough to bound the working set.
+   */
+  private static final int COMPACT_THRESHOLD = 65536;
+
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition more = lock.newCondition();
   private byte[] buf = new byte[4096];
@@ -181,7 +189,7 @@ public final class MuxChannel {
     if (readPos == writePos) {
       readPos = 0;
       writePos = 0;
-    } else if (readPos > 0xFFFF) {
+    } else if (readPos >= COMPACT_THRESHOLD) {
       System.arraycopy(buf, readPos, buf, 0, writePos - readPos);
       writePos -= readPos;
       readPos = 0;
