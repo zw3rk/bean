@@ -297,6 +297,18 @@ class UplcParserTest {
                 case BLS12_381_G1_VERIFY_AGGREGATE -> "bls12_381_G1_verify_aggregate";
                 case BLS12_381_G2_VERIFY_AGGREGATE -> "bls12_381_G2_verify_aggregate";
                 case BLS12_381_GG_VERIFY_AGGREGATE -> "bls12_381_GG_verify_aggregate";
+                case AND_BYTE_STRING            -> "andByteString";
+                case OR_BYTE_STRING             -> "orByteString";
+                case XOR_BYTE_STRING            -> "xorByteString";
+                case COMPLEMENT_BYTE_STRING     -> "complementByteString";
+                case READ_BIT                   -> "readBit";
+                case WRITE_BITS                 -> "writeBits";
+                case REPLICATE_BYTE             -> "replicateByte";
+                case SHIFT_BYTE_STRING          -> "shiftByteString";
+                case ROTATE_BYTE_STRING         -> "rotateByteString";
+                case COUNT_SET_BITS             -> "countSetBits";
+                case FIND_FIRST_SET_BIT         -> "findFirstSetBit";
+                case EXP_MOD_INTEGER            -> "expModInteger";
             };
         }
     }

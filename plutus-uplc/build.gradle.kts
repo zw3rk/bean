@@ -13,7 +13,7 @@ dependencies {
 tasks.test {
     maxHeapSize = "4g"
     maxParallelForks = 1
-    // Conformance tests gated behind this system property — set to
-    // the PluC conformance dir to enable. CI skips them gracefully.
+    // Conformance tests disabled by default (2,476 PluC vectors).
+    // Run with: gradle plutus-uplc:test -Dpluc.conformance.subset=example
     systemProperty("pluc.conformance.dir", "")
 }

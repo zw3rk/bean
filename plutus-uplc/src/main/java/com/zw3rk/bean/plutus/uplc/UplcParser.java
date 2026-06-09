@@ -156,6 +156,18 @@ final class UplcParser {
             case BLS12_381_G1_VERIFY_AGGREGATE -> "bls12_381_G1_verify_aggregate";
             case BLS12_381_G2_VERIFY_AGGREGATE -> "bls12_381_G2_verify_aggregate";
             case BLS12_381_GG_VERIFY_AGGREGATE -> "bls12_381_GG_verify_aggregate";
+            case AND_BYTE_STRING            -> "andByteString";
+            case OR_BYTE_STRING             -> "orByteString";
+            case XOR_BYTE_STRING            -> "xorByteString";
+            case COMPLEMENT_BYTE_STRING     -> "complementByteString";
+            case READ_BIT                   -> "readBit";
+            case WRITE_BITS                 -> "writeBits";
+            case REPLICATE_BYTE             -> "replicateByte";
+            case SHIFT_BYTE_STRING          -> "shiftByteString";
+            case ROTATE_BYTE_STRING         -> "rotateByteString";
+            case COUNT_SET_BITS             -> "countSetBits";
+            case FIND_FIRST_SET_BIT         -> "findFirstSetBit";
+            case EXP_MOD_INTEGER            -> "expModInteger";
         };
     }
 
@@ -235,8 +247,7 @@ final class UplcParser {
                         pos++; col++;
                     }
                     String hex = input.substring(hexStart, pos);
-                    if (hex.isEmpty()) throw error("empty bytestring literal");
-                    if (hex.length() % 2 != 0) throw error("hex literal must have even number of digits: " + hex);
+                    if (!hex.isEmpty() && hex.length() % 2 != 0) throw error("hex literal must have even number of digits: " + hex);
                     current = new Token(TokenType.BYTESTRING_LITERAL, hex, start);
                 }
 
@@ -622,5 +633,41 @@ final class UplcParser {
                 return new UplcAst.Term.Variable(UplcAst.Name.text(tok.text));
             }
         }
+    }
+
+    // --- De Bruijn conversion -------------------------------------------------
+
+    /** Convert a program with textual names to de Bruijn indices. */
+    public static UplcAst.Program toDeBruijn(UplcAst.Program program) {
+        return new UplcAst.Program(
+            program.version(),
+            toDeBruijn(program.term(), java.util.List.of()));
+    }
+
+    private static UplcAst.Term toDeBruijn(UplcAst.Term term, java.util.List<String> env) {
+        return switch (term) {
+            case UplcAst.Term.Variable(var name) -> {
+                if (name.isDeBruijn()) yield term;
+                int idx = env.indexOf(name.text());
+                if (idx < 0) throw new IllegalArgumentException(
+                    "Unbound variable: " + name.text());
+                yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(idx + 1));
+            }
+            case UplcAst.Term.Lambda(var name, var body) -> {
+                var newEnv = new java.util.ArrayList<>(env);
+                newEnv.addFirst(name.text());
+                yield new UplcAst.Term.Lambda(name, toDeBruijn(body, newEnv));
+            }
+            case UplcAst.Term.Apply(var fn, var arg) ->
+                new UplcAst.Term.Apply(toDeBruijn(fn, env), toDeBruijn(arg, env));
+            case UplcAst.Term.Delay(var body) ->
+                new UplcAst.Term.Delay(toDeBruijn(body, env));
+            case UplcAst.Term.Force(var body) ->
+                new UplcAst.Term.Force(toDeBruijn(body, env));
+            case UplcAst.Term.Constr(int tag, var fields) ->
+                new UplcAst.Term.Constr(tag, fields.stream()
+                    .map(f -> toDeBruijn(f, env)).toList());
+            default -> term;
+        };
     }
 }
