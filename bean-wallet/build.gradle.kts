@@ -27,6 +27,7 @@ tasks.register<JavaExec>("walletCli") {
     mainClass.set("com.zw3rk.bean.wallet.App")
     classpath = sourceSets["main"].runtimeClasspath
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    workingDir = rootProject.projectDir
     if (project.hasProperty("walletArgs")) {
         args((project.property("walletArgs") as String).split(" "))
     }
