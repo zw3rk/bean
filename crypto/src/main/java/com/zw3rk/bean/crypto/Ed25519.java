@@ -35,6 +35,7 @@ public final class Ed25519 {
 
   /** Derive the 32-byte public key from a 32-byte secret-key seed. */
   public static byte[] derivePublicKey(byte[] secretKey) {
+    java.util.Objects.requireNonNull(secretKey, "secretKey must not be null");
     if (secretKey.length != SECRET_KEY_SIZE) {
       throw new IllegalArgumentException("secret key must be " + SECRET_KEY_SIZE + " bytes");
     }
@@ -45,6 +46,8 @@ public final class Ed25519 {
 
   /** Sign {@code message} with a 32-byte secret-key seed (used for tests and M3 forging). */
   public static byte[] sign(byte[] secretKey, byte[] message) {
+    java.util.Objects.requireNonNull(secretKey, "secretKey must not be null");
+    java.util.Objects.requireNonNull(message, "message must not be null");
     if (secretKey.length != SECRET_KEY_SIZE) {
       throw new IllegalArgumentException("secret key must be " + SECRET_KEY_SIZE + " bytes");
     }
@@ -56,9 +59,12 @@ public final class Ed25519 {
 
   /**
    * Verify {@code signature} of {@code message} under {@code publicKey}. Returns
-   * false (rather than throwing) for malformed key/signature lengths.
+   * false (rather than throwing) for malformed key/signature lengths or null inputs.
    */
   public static boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
+    if (publicKey == null || message == null || signature == null) {
+      return false;
+    }
     if (publicKey.length != PUBLIC_KEY_SIZE || signature.length != SIGNATURE_SIZE) {
       return false;
     }

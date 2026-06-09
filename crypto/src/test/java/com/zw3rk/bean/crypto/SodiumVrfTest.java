@@ -19,6 +19,7 @@ package com.zw3rk.bean.crypto;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Optional;
@@ -87,5 +88,66 @@ final class SodiumVrfTest {
     assertArrayEquals(
         SodiumVrf.keypairFromSeed(seed(5)).verificationKey(),
         SodiumVrf.keypairFromSeed(seed(5)).verificationKey());
+  }
+
+  @Test
+  void keypairFromSeedRejectsWrongSizeSeed() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SodiumVrf.keypairFromSeed(new byte[16]));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SodiumVrf.keypairFromSeed(new byte[64]));
+  }
+
+  @Test
+  void proveRejectsWrongSizeSecretKey() {
+    byte[] msg = "test".getBytes();
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SodiumVrf.prove(new byte[32], msg));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SodiumVrf.prove(new byte[128], msg));
+  }
+
+  @Test
+  void verifyRejectsWrongSizeProof() {
+    SodiumVrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(3));
+    byte[] msg = "test".getBytes();
+    assertTrue(SodiumVrf.verify(keys.verificationKey(), msg, new byte[79]).isEmpty(),
+        "wrong-size proof rejected");
+    assertTrue(SodiumVrf.verify(keys.verificationKey(), msg, new byte[81]).isEmpty(),
+        "wrong-size proof rejected");
+  }
+
+  @Test
+  void verifyRejectsWrongSizeVerificationKey() {
+    byte[] proof = new byte[SodiumVrf.PROOF_SIZE];
+    byte[] msg = "test".getBytes();
+    assertTrue(SodiumVrf.verify(new byte[31], msg, proof).isEmpty(),
+        "wrong-size verification key rejected");
+  }
+
+  @Test
+  void verifyAcceptsEmptyMessage() {
+    SodiumVrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(7));
+    byte[] proof = SodiumVrf.prove(keys.secretKey(), new byte[0]);
+    Optional<byte[]> output = SodiumVrf.verify(keys.verificationKey(), new byte[0], proof);
+    assertTrue(output.isPresent(), "empty message proof verifies");
+    assertEquals(SodiumVrf.OUTPUT_SIZE, output.get().length);
+  }
+
+  @Test
+  void proveAndVerifyLargeMessage() {
+    // Message > 4KB
+    byte[] largeMsg = new byte[5000];
+    for (int i = 0; i < largeMsg.length; i++) {
+      largeMsg[i] = (byte) (i & 0xFF);
+    }
+    SodiumVrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(9));
+    byte[] proof = SodiumVrf.prove(keys.secretKey(), largeMsg);
+    assertEquals(SodiumVrf.PROOF_SIZE, proof.length);
+    assertTrue(SodiumVrf.verify(keys.verificationKey(), largeMsg, proof).isPresent());
   }
 }

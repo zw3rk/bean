@@ -62,13 +62,28 @@ public final class Sum6Kes {
   public static final int SIGNING_KEY_SIZE =
       SEED_SIZE + LEVEL * (SEED_SIZE + 2 * VERIFICATION_KEY_SIZE);
 
-  /** An opaque KES signing key, positioned at some period. */
+  /**
+   * An opaque KES signing key, positioned at some period.
+   *
+   * <p><b>Important:</b> Byte arrays returned by record accessors ({@code secretKey()},
+   * {@code rightSeed()}, {@code vk0()}, {@code vk1()}) are <em>internal references</em> and
+   * <b>MUST NOT be modified by callers</b>. Forward security depends on in-place zeroization
+   * of spent material — any external mutation corrupts this guarantee and may let a spent
+   * key produce valid signatures. Callers that need to inspect these arrays should
+   * {@code .clone()} them first.
+   */
   public sealed interface SignKey permits Leaf, Node {}
 
-  /** A single-period leaf: the Ed25519 secret key (the period's key). */
+  /**
+   * A single-period leaf: the Ed25519 secret key (the period's key). The returned
+   * {@code secretKey()} array is an internal reference — do not modify it.
+   */
   private record Leaf(byte[] secretKey) implements SignKey {}
 
-  /** A sum node: the active subtree key, the right subtree's seed, and both child vkeys. */
+  /**
+   * A sum node: the active subtree key, the right subtree's seed, and both child vkeys.
+   * The returned arrays are internal references — do not modify them.
+   */
   private record Node(SignKey sub, byte[] rightSeed, byte[] vk0, byte[] vk1) implements SignKey {}
 
   /** Generate a fresh {@code Sum6} key (at period 0) from a 32-byte seed. */
@@ -246,7 +261,13 @@ public final class Sum6Kes {
       return new Node(right, new byte[SEED_SIZE], node.vk0(), node.vk1());
     }
     SignKey sub = update(level - 1, node.sub(), t < half ? t : t - half);
-    return sub == null ? null : new Node(sub, node.rightSeed(), node.vk0(), node.vk1());
+    return sub == null
+        ? null
+        : new Node(
+            sub,
+            node.rightSeed().clone(),
+            node.vk0().clone(),
+            node.vk1().clone());
   }
 
   /**

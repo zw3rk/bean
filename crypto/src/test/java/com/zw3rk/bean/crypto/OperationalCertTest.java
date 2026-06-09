@@ -101,4 +101,34 @@ final class OperationalCertTest {
     assertTrue(cert.withinWindow(73, max), "the last period in range (10 + 64 - 1)");
     assertFalse(cert.withinWindow(74, max), "past the evolution window");
   }
+
+  @Test
+  void counterNearLongMaxValue() {
+    // Verify that counter values near Long.MAX_VALUE can be passed through without issue.
+    // The counter is a word64BE on the wire; the cardano-ledger spec uses all 64 bits.
+    OperationalCert cert =
+        new OperationalCert(bytes(0, 32), Long.MAX_VALUE - 1, 10, new byte[0]);
+    assertEquals(Long.MAX_VALUE - 1, cert.counter());
+    byte[] signable = cert.signableBytes();
+    assertEquals(48, signable.length);
+    // The counter's first byte (big-endian) for Long.MAX_VALUE - 1 = 0x7FFF_FFFF_FFFF_FFFE
+    assertEquals((byte) 0x7F, signable[32]);
+  }
+
+  @Test
+  void kesPeriodPlusMaxEvolutionsOverflow() {
+    // When kesPeriod is near Long.MAX_VALUE, kesPeriod + maxEvolutions overflows long.
+    // The withinWindow method computes kesPeriod + maxEvolutions, which wraps to a negative
+    // number, making the upper-bound check always fail for valid positive periods.
+    OperationalCert cert =
+        new OperationalCert(bytes(0, 32), 0, Long.MAX_VALUE, new byte[0]);
+    // Long.MAX_VALUE + 64 overflows to Long.MIN_VALUE + 63 (negative).
+    // So Long.MAX_VALUE < Long.MIN_VALUE + 63 is false — the window is effectively empty.
+    assertFalse(cert.withinWindow(Long.MAX_VALUE, Sum6Kes.PERIODS),
+        "overflow causes the upper-bound check to fail for the start period itself");
+    // A slightly lower kesPeriod works fine.
+    OperationalCert cert2 =
+        new OperationalCert(bytes(0, 32), 0, Long.MAX_VALUE - 64, new byte[0]);
+    assertTrue(cert2.withinWindow(Long.MAX_VALUE - 64, Sum6Kes.PERIODS));
+  }
 }

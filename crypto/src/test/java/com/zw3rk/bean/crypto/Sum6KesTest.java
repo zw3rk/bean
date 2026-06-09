@@ -152,4 +152,40 @@ final class Sum6KesTest {
     org.junit.jupiter.api.Assertions.assertThrows(
         IllegalArgumentException.class, () -> Sum6Kes.deserialize(new byte[100]));
   }
+
+  @Test
+  void verifyRejectsWrongSizeSignature() {
+    byte[] verKey = Sum6Kes.verificationKey(Sum6Kes.genKey(seed(7)));
+    byte[] message = "test".getBytes();
+    // 447-byte signature (one byte short of the 448-byte Sum6)
+    byte[] badSig = new byte[447];
+    assertFalse(Sum6Kes.verify(verKey, 0, message, badSig));
+  }
+
+  @Test
+  void verifyRejectsOutOfRangePeriod() {
+    byte[] verKey = Sum6Kes.verificationKey(Sum6Kes.genKey(seed(7)));
+    byte[] message = "test".getBytes();
+    byte[] sig = new byte[Sum6Kes.SIGNATURE_SIZE];
+    assertFalse(Sum6Kes.verify(verKey, -1, message, sig));
+    assertFalse(Sum6Kes.verify(verKey, 64, message, sig));
+  }
+
+  @Test
+  void signWithMismatchedPeriodProducesInvalidSignature() {
+    Sum6Kes.SignKey key = Sum6Kes.genKey(seed(7));
+    byte[] verKey = Sum6Kes.verificationKey(key);
+    byte[] message = "test".getBytes();
+
+    // Sign at period 0, but verify at period 1 — should fail.
+    byte[] sig0 = Sum6Kes.sign(key, 0, message);
+    assertTrue(Sum6Kes.verify(verKey, 0, message, sig0));
+    assertFalse(Sum6Kes.verify(verKey, 1, message, sig0));
+
+    // Evolve to period 1, then sign at period 1 — verify at period 0 should fail.
+    key = Sum6Kes.update(key, 0);
+    byte[] sig1 = Sum6Kes.sign(key, 1, message);
+    assertTrue(Sum6Kes.verify(verKey, 1, message, sig1));
+    assertFalse(Sum6Kes.verify(verKey, 0, message, sig1));
+  }
 }
