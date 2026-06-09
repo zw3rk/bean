@@ -260,8 +260,15 @@ public final class CekMachine {
                     yield handleReturn(value, frame, stack);
                 }
 
-                case CekState.Halted _, CekState.Error _ -> state; // terminal
+                case CekState.Halted _, CekState.Error _ -> state;
             };
+
+            if (state instanceof CekState.Halted(var result)) {
+                return result;
+            }
+            if (state instanceof CekState.Error(var message)) {
+                throw new CekException(message);
+            }
         }
     }
 
@@ -352,26 +359,25 @@ public final class CekMachine {
                         yield new CekState.Computing(lambdaBody, newEnv);
                     }
                     default ->
-                        new CekState.Error("Cannot apply non-function value");
+                        new CekState.Error("Cannot apply non-function delayed value");
                 };
             }
 
             case CekValue.BuiltinApp(var builtin, var args) -> {
-                var newBuiltin = fun; // need to copy
-                if (fun instanceof CekValue.BuiltinApp ba) {
-                    newBuiltin = ba.withArg(arg);
-                }
-                var ba = (CekValue.BuiltinApp) newBuiltin;
-                if (ba.args().size() == builtin.arity()) {
+                var saturated = new CekValue.BuiltinApp(builtin, args).withArg(arg);
+                if (saturated.args().size() == builtin.arity()) {
                     try {
                         yield new CekState.Returning(
-                            evalBuiltin(builtin, ba.args()));
+                            evalBuiltin(builtin, saturated.args()));
                     } catch (UnsupportedOperationException e) {
                         yield new CekState.Error(
                             "Builtin not implemented: " + builtin.name());
+                    } catch (RuntimeException e) {
+                        yield new CekState.Error(
+                            "Builtin " + builtin.name() + " failed: " + e.getMessage());
                     }
                 }
-                yield new CekState.Returning(ba);
+                yield new CekState.Returning(saturated);
             }
 
             default ->
@@ -381,14 +387,22 @@ public final class CekMachine {
     }
 
     /**
-     * Evaluate a builtin function with its arguments.
-     * For now, throws UnsupportedOperationException — builtins will be
-     * implemented in a subsequent step.
+     * Evaluate a builtin function with its CEK value arguments.
+     * Unwraps each CekValue.Con to its underlying Const and delegates to
+     * {@link Builtins#evaluateBuiltin}.
      */
     static CekValue evalBuiltin(UplcAst.BuiltinFunction builtin,
                                   List<CekValue> args) {
-        throw new UnsupportedOperationException(
-            "Builtin not implemented: " + builtin.name());
+        List<UplcAst.Const> constArgs = new ArrayList<>(args.size());
+        for (CekValue arg : args) {
+            if (!(arg instanceof CekValue.Con(var c))) {
+                throw new CekException(
+                    "Builtin argument must be a constant, got " + arg.getClass().getSimpleName());
+            }
+            constArgs.add(c);
+        }
+        UplcAst.Const result = Builtins.evaluateBuiltin(builtin, constArgs);
+        return new CekValue.Con(result);
     }
 
     // ── Exception ───────────────────────────────────────────────────────────
@@ -405,74 +419,6 @@ public final class CekMachine {
      * for callers that prefer exceptions over checking the state.
      */
     public static CekValue evaluateOrThrow(UplcAst.Term term) {
-        CekState state = new CekState.Computing(term, CekEnvironment.EMPTY);
-        List<CekFrame> stack = new ArrayList<>();
-
-        while (true) {
-            if (state instanceof CekState.Halted(var result)) {
-                return result;
-            }
-            if (state instanceof CekState.Error(var msg)) {
-                throw new CekException(msg);
-            }
-            state = transition(state, stack);
-        }
-    }
-
-    /** Single step transition helper for evaluateOrThrow. */
-    private static CekState transition(CekState state, List<CekFrame> stack) {
-        return switch (state) {
-            case CekState.Computing(UplcAst.Term t, CekEnvironment env) -> {
-                yield switch (t) {
-                    case UplcAst.Term.Variable(var name) -> {
-                        CekValue val = env != null ? env.lookup(name.deBruijnIndex()) : null;
-                        if (val == null) {
-                            yield new CekState.Error(
-                                "Unbound variable at de Bruijn index " + name.deBruijnIndex());
-                        }
-                        yield new CekState.Returning(val);
-                    }
-                    case UplcAst.Term.Lambda(var name, var body) ->
-                        new CekState.Returning(new CekValue.Delayed(t, env));
-                    case UplcAst.Term.Apply(var fn, var arg) -> {
-                        stack.add(new CekFrame.ApplyFun(env, arg));
-                        yield new CekState.Computing(fn, env);
-                    }
-                    case UplcAst.Term.Constant(var constVal) ->
-                        new CekState.Returning(new CekValue.Con(constVal));
-                    case UplcAst.Term.Builtin(int index, var forceTypes) -> {
-                        var builtin = UplcAst.BuiltinFunction.byIndex(index);
-                        yield new CekState.Returning(
-                            new CekValue.BuiltinApp(builtin, List.of()));
-                    }
-                    case UplcAst.Term.Delay(var body) ->
-                        new CekState.Returning(new CekValue.Delayed(body, env));
-                    case UplcAst.Term.Force(var body) -> {
-                        stack.add(new CekFrame.Force());
-                        yield new CekState.Computing(body, env);
-                    }
-                    case UplcAst.Term.Error() ->
-                        new CekState.Error("Encountered error term");
-                    case UplcAst.Term.Constr(int tag, var fields) -> {
-                        if (fields.isEmpty()) {
-                            yield new CekState.Returning(
-                                new CekValue.ConstrApp(tag, List.of()));
-                        }
-                        var remaining = new ArrayList<>(fields);
-                        var first = remaining.removeFirst();
-                        stack.add(new CekFrame.ConstrArg(env, tag, List.of(), remaining));
-                        yield new CekState.Computing(first, env);
-                    }
-                };
-            }
-            case CekState.Returning(CekValue value) -> {
-                if (stack.isEmpty()) {
-                    yield new CekState.Halted(value);
-                }
-                var frame = stack.removeLast();
-                yield handleReturn(value, frame, stack);
-            }
-            case CekState.Halted _, CekState.Error _ -> state;
-        };
+        return evaluate(term, CekEnvironment.EMPTY);
     }
 }

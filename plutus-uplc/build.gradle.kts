@@ -9,3 +9,10 @@ dependencies {
     implementation(project(":crypto"))
     testImplementation(project(":testkit"))
 }
+
+tasks.test {
+    maxHeapSize = "4g"
+    maxParallelForks = 1
+    // Avoid loading conformance test vectors during unit tests (OOM risk)
+    systemProperty("pluc.conformance.dir", "")
+}

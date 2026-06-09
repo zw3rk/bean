@@ -841,7 +841,7 @@ public final class Builtins {
     int initial = cbor[pos] & 0xFF;
     int majorType = initial >> 5;
     int additional = initial & 0x1F;
-    pos++;
+    posRef[0] = pos + 1;
 
     if (majorType == 0) {
       // Positive integer
