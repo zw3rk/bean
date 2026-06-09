@@ -223,6 +223,10 @@ public final class NodeFollower {
     if (ledger != null) {
       ledger.applyBlock(new LedgerPoint(header.slot(), header.headerHash()), blocks.get(0));
     }
+    // A visible trace of the chain we follow (one line per adopted Conway block).
+    System.out.printf(
+        "⛓  followed block %d at slot %d (%d bytes)%n",
+        header.blockNo(), header.slot(), blocks.get(0).length);
   }
 
   /**
