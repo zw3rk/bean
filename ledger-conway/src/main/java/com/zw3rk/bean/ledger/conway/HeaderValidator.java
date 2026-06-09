@@ -69,8 +69,11 @@ public final class HeaderValidator {
     h.readArrayHeader(); // 10-field header_body
     h.readUInt(); // 0 block_number
     long slot = h.readUInt(); // 1 slot
+    if (slot < 0) {
+      return false; // slot must be non-negative
+    }
     if (h.peekMajorType() == 7) {
-      h.skipValue(); // 2 prev_hash = null (genesis)
+      h.readNull(); // 2 prev_hash = null (genesis)
     } else {
       h.readByteString(); // 2 prev_hash
     }
@@ -100,7 +103,7 @@ public final class HeaderValidator {
     if (!ocert.withinWindow(blockKesPeriod, Sum6Kes.PERIODS)) {
       return false;
     }
-    int keyPeriod = (int) (blockKesPeriod - ocertKesPeriod);
+    int keyPeriod = Math.toIntExact(blockKesPeriod - ocertKesPeriod);
     if (!Sum6Kes.verify(hotKesVkey, keyPeriod, headerBody, kesSignature)) {
       return false;
     }

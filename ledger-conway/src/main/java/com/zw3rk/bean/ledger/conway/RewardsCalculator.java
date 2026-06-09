@@ -96,7 +96,8 @@ public final class RewardsCalculator {
       long stake = poolStake.getOrDefault(poolId, 0L);
       long ownerStake = ownerStake(pp, poolId, stakeDist, hex);
       // beta = blocksN / max(1, blocksTotal) (mkApparentPerformance): the max(1, …) both matches the
-      // ledger and keeps a zero-block epoch from dividing by zero.
+      // ledger and keeps a zero-block epoch from dividing by zero. The same guard strategy is used
+      // consistently across the calculator.
       Ratio blocksRatio =
           Ratio.of(blocksByPool.getOrDefault(poolId, 0L), Math.max(1, blocksCount));
       Ratio apparent = Rewards.apparentPerformance(blocksRatio, activeStake, stake);

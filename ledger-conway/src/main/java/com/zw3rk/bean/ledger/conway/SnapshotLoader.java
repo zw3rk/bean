@@ -589,8 +589,9 @@ public final class SnapshotLoader {
       MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
       CborReader r = new CborReader(segment);
       r.readArrayHeader(); // array(1) wrapping the map
-      Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>(1 << 21);
       long entries = r.readMapHeader();
+      Map<Transaction.Input, UtxoEntry> utxo =
+          new HashMap<>(entries >= 0 ? (int) (entries / 0.75) + 1 : 1 << 22);
       if (entries < 0) {
         while (!r.tryReadBreak()) {
           addEntry(r, utxo);

@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -80,5 +81,22 @@ public final class Witnessing {
       }
     }
     return null;
+  }
+
+  /**
+   * All required key-hashes absent from {@code presentKeyHashHexes}, as formatted hex strings.
+   * Returns an empty list when all required signers are present.
+   */
+  public static List<String> missingKeyHashHexes(
+      Set<String> presentKeyHashHexes, List<byte[]> requiredKeyHashes) {
+    HexFormat hex = HEX;
+    List<String> missing = new ArrayList<>();
+    for (byte[] required : requiredKeyHashes) {
+      String h = hex.formatHex(required);
+      if (!presentKeyHashHexes.contains(h)) {
+        missing.add(h);
+      }
+    }
+    return missing;
   }
 }

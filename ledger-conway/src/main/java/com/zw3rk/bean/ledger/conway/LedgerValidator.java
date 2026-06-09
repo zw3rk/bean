@@ -52,6 +52,11 @@ import java.util.Set;
  * its collateral and produces its collateral return, keeping the UTxO consistent. A tx carrying a
  * pool registration is excluded from the <em>ADA</em> conservation check, because its deposit
  * depends on registered-pool state we do not track (asset conservation still applies).
+ *
+ * <p><b>Thread safety:</b> The UTxO map passed to this validator is <em>shared mutable state</em>.
+ * Callers must either synchronize externally (e.g. the {@code synchronized} blocks in {@link
+ * Mempool}) or provide a snapshot/copy of the UTxO when concurrent access is possible. This class
+ * performs no internal synchronization.
  */
 public final class LedgerValidator {
 
@@ -93,7 +98,10 @@ public final class LedgerValidator {
 
   /** Finish recording and return the block's net diff (empty if recording was not started). */
   public LedgerDiff endBlock() {
-    LedgerDiff diff = recorder == null ? LedgerDiff.EMPTY : recorder.toDiff();
+    if (recorder == null) {
+      throw new IllegalStateException("endBlock() called without a matching beginBlock()");
+    }
+    LedgerDiff diff = recorder.toDiff();
     recorder = null;
     return diff;
   }
@@ -376,10 +384,13 @@ public final class LedgerValidator {
     // carry those signatures. Script-credential authorizers are excluded at decode (script-locked,
     // deferred like script inputs).
     requiredKeys.addAll(tx.requiredKeyWitnesses());
-    byte[] missing = Witnessing.firstMissingKeyHash(signers, requiredKeys);
-    if (missing != null) {
+    List<String> missing = Witnessing.missingKeyHashHexes(signers, requiredKeys);
+    if (!missing.isEmpty()) {
       throw new ValidationException(
-          "missing required vkey witness " + hex.formatHex(missing) + " in tx " + id(tx));
+          "missing required vkey witness(es) "
+              + String.join(", ", missing)
+              + " in tx "
+              + id(tx));
     }
   }
 
@@ -397,9 +408,6 @@ public final class LedgerValidator {
   private void requireValueConservation(Transaction tx) {
     requireAssetConservation(tx); // native assets are independent of ADA deposits
     Certificates certs = tx.certificates();
-    if (certs.poolRegistration()) {
-      return; // pool deposit is conditional on untracked registration state
-    }
     long consumed = tx.withdrawals() + certs.explicitRefunds();
     for (Transaction.Input input : tx.inputs()) {
       consumed += utxo.get(input).coin(); // present: requireInputs ran first
@@ -408,7 +416,10 @@ public final class LedgerValidator {
     for (Transaction.Output output : tx.outputs()) {
       produced += output.value().coin();
     }
-    if (certs.keyRegistrations() != 0 || certs.keyDeregistrations() != 0) {
+    if (certs.poolRegistration()) {
+      // pool deposit is conditional on untracked registration state, so we skip adding it,
+      // but still enforce ADA input/output balance, key deposits, etc.
+    } else if (certs.keyRegistrations() != 0 || certs.keyDeregistrations() != 0) {
       if (pparams == null) {
         return; // key deposits need the keyDeposit protocol parameter
       }
@@ -448,7 +459,7 @@ public final class LedgerValidator {
                 + " (net "
                 + entry.getValue()
                 + ") in tx "
-                + id(tx));
+                + HEX.formatHex(tx.txId()));
       }
     }
   }

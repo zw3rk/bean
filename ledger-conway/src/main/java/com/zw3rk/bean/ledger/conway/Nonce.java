@@ -40,7 +40,8 @@ import java.util.HexFormat;
  */
 public record Nonce(byte[] value) {
 
-  /** The neutral nonce (empty value): the identity of {@link #combine}. */
+  /** The neutral nonce (empty value): the identity of {@link #combine}.
+   * <p>Immutable; the empty array is shared and must never be mutated. */
   public static final Nonce NEUTRAL = new Nonce(new byte[0]);
 
   private static final byte NONCE_PREFIX = 0x4E; // 'N'
@@ -76,7 +77,10 @@ public record Nonce(byte[] value) {
 
   /** Decode a {@code Nonce} from its CBOR ({@code [0]} neutral / {@code [1, bstr32]} a value). */
   public static Nonce decode(CborReader r) {
-    r.readArrayHeader();
+    long arity = r.readArrayHeader();
+    if (arity != 1 && arity != 2) {
+      throw new IllegalArgumentException("expected array of length 1 or 2 for Nonce, got " + arity);
+    }
     long tag = r.readUInt();
     if (tag == 0) {
       return NEUTRAL;

@@ -131,9 +131,10 @@ public final class Mempool {
   private final ProtocolParams pparams; // null => skip fee/size/min-UTxO checks
   private final int networkId;
   private final long maxBytes;
-  private final boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
+  private boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
   private final List<Tx> accepted = new ArrayList<>();
   private final Set<String> acceptedIds = new LinkedHashSet<>(); // tx-id hexes, for dedup / hasTx
+  private final Map<String, Tx> acceptedById = new HashMap<>(); // tx-id hex -> Tx, for O(1) removal
   private Map<Transaction.Input, UtxoEntry> working;
   private LedgerValidator validator;
   private long bytes;
@@ -159,12 +160,36 @@ public final class Mempool {
   }
 
   /**
-   * A relaxed mempool that admits any transaction that decodes and whose vkey witnesses are valid
+  /** A relaxed mempool that admits any transaction that decodes and whose vkey witnesses are valid
    * signatures — for a node with no ledger state loaded (e.g. a forge/devnet node), so a local
    * client can still get its transactions accepted, forged and diffused.
    */
   public static Mempool witnessesValid(long maxBytes) {
     return new Mempool(maxBytes);
+  }
+
+  /**
+   * Upgrade from relaxed (witness-only) to full Conway phase-1 validation
+   * against the given tip UTxO and protocol parameters. Existing admitted
+   * transactions are re-validated; any that now fail are dropped.
+   */
+  public synchronized void setFullValidation(
+      Map<Transaction.Input, UtxoEntry> tipUtxo, ProtocolParams pparams, int networkId) {
+    this.working = new HashMap<>(tipUtxo);
+    this.validator =
+        pparams == null
+            ? new LedgerValidator(working)
+            : new LedgerValidator(working, pparams, networkId);
+    this.validator.beginBlock();
+    this.fullValidation = true;
+    List<Tx> previous = List.copyOf(accepted);
+    accepted.clear();
+    acceptedIds.clear();
+    acceptedById.clear();
+    bytes = 0;
+    for (Tx tx : previous) {
+      add(tx);
+    }
   }
 
   /**
@@ -186,9 +211,13 @@ public final class Mempool {
     if (bytes + tx.size() > maxBytes) {
       return new Rejected("mempool byte budget exceeded (" + maxBytes + ")");
     }
-    Optional<String> reason = validate(tx);
-    if (reason.isPresent()) {
-      return new Rejected(reason.get());
+    try {
+      Optional<String> reason = validate(tx);
+      if (reason.isPresent()) {
+        return new Rejected(reason.get());
+      }
+    } catch (RuntimeException e) {
+      return new Rejected("internal validation error: " + e.getMessage());
     }
     store(tx, txId);
     return new Accepted(txId);
@@ -227,6 +256,7 @@ public final class Mempool {
     } else {
       accepted.clear();
       acceptedIds.clear();
+      acceptedById.clear();
       bytes = 0;
     }
     for (Tx tx : previous) {
@@ -237,15 +267,14 @@ public final class Mempool {
   /** Drop the given transactions (e.g. once they have landed in an adopted block). */
   public synchronized void remove(Collection<byte[]> ids) {
     HexFormat hex = HEX;
-    Set<String> drop = new LinkedHashSet<>();
     for (byte[] id : ids) {
-      drop.add(hex.formatHex(id));
-    }
-    accepted.removeIf(tx -> drop.contains(hex.formatHex(tx.transaction().txId())));
-    acceptedIds.removeAll(drop);
-    bytes = 0;
-    for (Tx tx : accepted) {
-      bytes += tx.size();
+      String idHex = hex.formatHex(id);
+      Tx tx = acceptedById.remove(idHex);
+      if (tx != null) {
+        accepted.remove(tx);
+        acceptedIds.remove(idHex);
+        bytes -= tx.size();
+      }
     }
   }
 
@@ -310,7 +339,9 @@ public final class Mempool {
 
   private void store(Tx tx, byte[] txId) {
     accepted.add(tx);
-    acceptedIds.add(HEX.formatHex(txId));
+    String idHex = HEX.formatHex(txId);
+    acceptedIds.add(idHex);
+    acceptedById.put(idHex, tx);
     bytes += tx.size();
   }
 
@@ -323,6 +354,7 @@ public final class Mempool {
     this.validator.beginBlock(); // accumulate applied transactions into the working UTxO
     this.accepted.clear();
     this.acceptedIds.clear();
+    this.acceptedById.clear();
     this.bytes = 0;
   }
 }
