@@ -151,10 +151,14 @@ public final class Builtins {
       case EXP_MOD_INTEGER           -> expModInteger(args);
 
       // ---- BLS12-381 (52-68, 73-77) ----
-      case BLS12_381_G1_ADD, BLS12_381_G1_NEG, BLS12_381_G1_SCALAR_MUL,
-           BLS12_381_G1_EQUAL, BLS12_381_G1_HASH_TO_GROUP,
-           BLS12_381_G1_COMPRESS, BLS12_381_G1_UNCOMPRESS,
-           BLS12_381_G2_ADD, BLS12_381_G2_NEG, BLS12_381_G2_SCALAR_MUL,
+      case BLS12_381_G1_ADD            -> blsG1Add(args);
+      case BLS12_381_G1_NEG            -> blsG1Neg(args);
+      case BLS12_381_G1_SCALAR_MUL     -> blsG1ScalarMul(args);
+      case BLS12_381_G1_EQUAL          -> blsG1Equal(args);
+      case BLS12_381_G1_HASH_TO_GROUP  -> blsG1HashToGroup(args);
+      case BLS12_381_G1_COMPRESS       -> blsG1Compress(args);
+      case BLS12_381_G1_UNCOMPRESS     -> blsG1Uncompress(args);
+      case BLS12_381_G2_ADD, BLS12_381_G2_NEG, BLS12_381_G2_SCALAR_MUL,
            BLS12_381_G2_EQUAL, BLS12_381_G2_HASH_TO_GROUP,
            BLS12_381_G2_COMPRESS, BLS12_381_G2_UNCOMPRESS,
            BLS12_381_MILLER_LOOP, BLS12_381_MUL_ML_RESULT,
@@ -163,7 +167,7 @@ public final class Builtins {
            BLS12_381_G1_VERIFY_AGGREGATE, BLS12_381_G2_VERIFY_AGGREGATE,
            BLS12_381_GG_VERIFY_AGGREGATE ->
           throw new UnsupportedOperationException(
-              "BLS12-381 builtins not yet implemented");
+              "BLS12-381 G2/pairing requires native blst library");
 
       // ---- Unimplemented builtins (throw UnsupportedOperationException) ----
       default -> throw new UnsupportedOperationException(
@@ -1973,6 +1977,63 @@ public final class Builtins {
     byte[] result = new byte[arr.length - start];
     System.arraycopy(arr, start, result, 0, result.length);
     return result;
+  }
+
+
+  // ===========================================================================
+  // BLS12-381 G1 operations (via Bls12381 custom curve)
+  // ===========================================================================
+
+  private static UplcAst.Const blsG1Add(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G1_add"), args, 2);
+    byte[] a = getByteString(args, 0, "bls12_381_G1_add");
+    byte[] b = getByteString(args, 1, "bls12_381_G1_add");
+    return new UplcAst.Const.Bls12_381_G1_Element(
+        com.zw3rk.bean.crypto.Bls12381.g1Add(a, b));
+  }
+
+  private static UplcAst.Const blsG1Neg(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G1_neg"), args, 1);
+    byte[] a = getByteString(args, 0, "bls12_381_G1_neg");
+    return new UplcAst.Const.Bls12_381_G1_Element(
+        com.zw3rk.bean.crypto.Bls12381.g1Neg(a));
+  }
+
+  private static UplcAst.Const blsG1ScalarMul(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G1_scalarMul"), args, 2);
+    byte[] a = getByteString(args, 0, "bls12_381_G1_scalarMul");
+    BigInteger s = getInteger(args, 1, "bls12_381_G1_scalarMul");
+    return new UplcAst.Const.Bls12_381_G1_Element(
+        com.zw3rk.bean.crypto.Bls12381.g1ScalarMul(a, s));
+  }
+
+  private static UplcAst.Const blsG1Equal(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G1_equal"), args, 2);
+    byte[] a = getByteString(args, 0, "bls12_381_G1_equal");
+    byte[] b = getByteString(args, 1, "bls12_381_G1_equal");
+    return new UplcAst.Const.BoolValue(
+        com.zw3rk.bean.crypto.Bls12381.g1Equal(a, b));
+  }
+
+  private static UplcAst.Const blsG1HashToGroup(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G1_hashToGroup"), args, 1);
+    byte[] msg = getByteString(args, 0, "bls12_381_G1_hashToGroup");
+    return new UplcAst.Const.Bls12_381_G1_Element(
+        com.zw3rk.bean.crypto.Bls12381.g1HashToGroup(msg));
+  }
+
+  private static UplcAst.Const blsG1Compress(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G1_compress"), args, 1);
+    byte[] p = getByteString(args, 0, "bls12_381_G1_compress");
+    return new UplcAst.Const.ByteStringValue(
+        com.zw3rk.bean.crypto.Bls12381.g1Compress(p));
+  }
+
+  private static UplcAst.Const blsG1Uncompress(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G1_uncompress"), args, 1);
+    byte[] c = getByteString(args, 0, "bls12_381_G1_uncompress");
+    return new UplcAst.Const.Bls12_381_G1_Element(
+        com.zw3rk.bean.crypto.Bls12381.g1Uncompress(c));
   }
 
   private static void checkDivisionByZero(BigInteger divisor, String name) {
