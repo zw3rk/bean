@@ -805,10 +805,10 @@ class BuiltinsTest {
     // G1 operations now work — test G2 still throws
     assertThrows(UnsupportedOperationException.class, () ->
       Builtins.evaluateBuiltin(
-          UplcAst.BuiltinFunction.BLS12_381_G2_ADD,
+          UplcAst.BuiltinFunction.BLS12_381_MILLER_LOOP,
           List.of(
-              new UplcAst.Const.ByteStringValue(new byte[96]),
-              new UplcAst.Const.ByteStringValue(new byte[96]))));
+              new UplcAst.Const.ByteStringValue(new byte[192]),
+              new UplcAst.Const.ByteStringValue(new byte[192]))));
   }
 
   // ===========================================================================

@@ -158,10 +158,14 @@ public final class Builtins {
       case BLS12_381_G1_HASH_TO_GROUP  -> blsG1HashToGroup(args);
       case BLS12_381_G1_COMPRESS       -> blsG1Compress(args);
       case BLS12_381_G1_UNCOMPRESS     -> blsG1Uncompress(args);
-      case BLS12_381_G2_ADD, BLS12_381_G2_NEG, BLS12_381_G2_SCALAR_MUL,
-           BLS12_381_G2_EQUAL, BLS12_381_G2_HASH_TO_GROUP,
-           BLS12_381_G2_COMPRESS, BLS12_381_G2_UNCOMPRESS,
-           BLS12_381_MILLER_LOOP, BLS12_381_MUL_ML_RESULT,
+      case BLS12_381_G2_ADD            -> blsG2Add(args);
+      case BLS12_381_G2_NEG            -> blsG2Neg(args);
+      case BLS12_381_G2_SCALAR_MUL     -> blsG2ScalarMul(args);
+      case BLS12_381_G2_EQUAL          -> blsG2Equal(args);
+      case BLS12_381_G2_HASH_TO_GROUP  -> blsG2HashToGroup(args);
+      case BLS12_381_G2_COMPRESS       -> blsG2Compress(args);
+      case BLS12_381_G2_UNCOMPRESS     -> blsG2Uncompress(args);
+      case BLS12_381_MILLER_LOOP, BLS12_381_MUL_ML_RESULT,
            BLS12_381_FINAL_VERIFY,
            BLS12_381_G1_ADD_AGGREGATE, BLS12_381_G2_ADD_AGGREGATE,
            BLS12_381_G1_VERIFY_AGGREGATE, BLS12_381_G2_VERIFY_AGGREGATE,
@@ -2043,6 +2047,53 @@ public final class Builtins {
     byte[] c = getByteString(args, 0, "bls12_381_G1_uncompress");
     return new UplcAst.Const.Bls12_381_G1_Element(
         com.zw3rk.bean.crypto.Bls12381.g1Uncompress(c));
+  }
+
+  private static UplcAst.Const blsG2Add(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G2_add"), args, 2);
+    return new UplcAst.Const.Bls12_381_G2_Element(
+        com.zw3rk.bean.crypto.Bls12381.g2Add(g2Elem(args, 0), g2Elem(args, 1)));
+  }
+  private static UplcAst.Const blsG2Neg(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G2_neg"), args, 1);
+    return new UplcAst.Const.Bls12_381_G2_Element(
+        com.zw3rk.bean.crypto.Bls12381.g2Neg(g2Elem(args, 0)));
+  }
+  private static UplcAst.Const blsG2ScalarMul(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G2_scalarMul"), args, 2);
+    return new UplcAst.Const.Bls12_381_G2_Element(
+        com.zw3rk.bean.crypto.Bls12381.g2ScalarMul(g2Elem(args, 0),
+            getInteger(args, 1, "bls12_381_G2_scalarMul")));
+  }
+  private static UplcAst.Const blsG2Equal(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G2_equal"), args, 2);
+    return new UplcAst.Const.BoolValue(
+        com.zw3rk.bean.crypto.Bls12381.g2Equal(g2Elem(args, 0), g2Elem(args, 1)));
+  }
+  private static UplcAst.Const blsG2HashToGroup(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G2_hashToGroup"), args, 1);
+    return new UplcAst.Const.Bls12_381_G2_Element(
+        com.zw3rk.bean.crypto.Bls12381.g2HashToGroup(
+            getByteString(args, 0, "bls12_381_G2_hashToGroup")));
+  }
+  private static UplcAst.Const blsG2Compress(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G2_compress"), args, 1);
+    return new UplcAst.Const.ByteStringValue(
+        com.zw3rk.bean.crypto.Bls12381.g2Compress(g2Elem(args, 0)));
+  }
+  private static UplcAst.Const blsG2Uncompress(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G2_uncompress"), args, 1);
+    return new UplcAst.Const.Bls12_381_G2_Element(
+        com.zw3rk.bean.crypto.Bls12381.g2Uncompress(
+            getByteString(args, 0, "bls12_381_G2_uncompress")));
+  }
+
+  private static byte[] g2Elem(List<UplcAst.Const> args, int idx) {
+    var a = args.get(idx);
+    if (a instanceof UplcAst.Const.Bls12_381_G2_Element g2) return g2.compressed();
+    if (a instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new IllegalArgumentException(
+        "arg " + idx + " must be G2 element or bytestring, got " + a.getClass().getSimpleName());
   }
 
   private static void checkDivisionByZero(BigInteger divisor, String name) {
