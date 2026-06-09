@@ -38,11 +38,11 @@ public final class ChainSyncClient {
   public ChainSyncMessage findIntersect(List<Point> points) {
     channel.send(ChainSync.findIntersect(points));
     ChainSyncMessage reply = channel.receive(ChainSync::decode);
-    if (reply instanceof ChainSyncMessage.IntersectFound
-        || reply instanceof ChainSyncMessage.IntersectNotFound) {
-      return reply;
-    }
-    throw new ProtocolException("expected intersect reply, got " + reply);
+    return switch (reply) {
+      case ChainSyncMessage.IntersectFound f -> f;
+      case ChainSyncMessage.IntersectNotFound n -> n;
+      default -> throw new ProtocolException("expected intersect reply, got " + reply);
+    };
   }
 
   /**
@@ -60,6 +60,12 @@ public final class ChainSyncClient {
     if (message instanceof ChainSyncMessage.AwaitReply) {
       message = channel.receive(ChainSync::decode);
     }
-    return message;
+    return switch (message) {
+      case ChainSyncMessage.RollForward f -> f;
+      case ChainSyncMessage.RollBackward b -> b;
+      default ->
+          throw new ProtocolException(
+              "expected RollForward or RollBackward after requestNext, got " + message);
+    };
   }
 }

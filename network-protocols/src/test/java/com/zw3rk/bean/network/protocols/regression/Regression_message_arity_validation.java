@@ -20,9 +20,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetch;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSync;
 import com.zw3rk.bean.network.protocols.handshake.Handshake;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeException;
+import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import java.lang.foreign.MemorySegment;
 import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
@@ -39,17 +42,172 @@ final class Regression_message_arity_validation {
     return new CborReader(MemorySegment.ofArray(HexFormat.of().parseHex(hex.replace(" ", ""))));
   }
 
+  // ----- ChainSync -----
+
   @Test
   void readPointRejectsArityOtherThanZeroOrTwo() {
-    // [uint, bstr, uint] — a 3-element "point": must reject, not read 2 and leave the third.
     assertThrows(ProtocolException.class, () -> ChainSync.readPoint(reader("83 00 40 00")));
   }
 
   @Test
   void readTipRejectsWrongArity() {
-    // RollBackward [3, origin, tip] where tip is a 3-element array [origin, blockNo, extra].
     assertThrows(ProtocolException.class, () -> ChainSync.decode(reader("83 03 80 83 80 00 00")));
   }
+
+  @Test
+  void decodeRequestRequestNextRejectsWrongArity() {
+    // [0, extra] — RequestNext with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> ChainSync.decodeRequest(reader("82 00 00")));
+  }
+
+  @Test
+  void decodeRequestFindIntersectRejectsWrongArity() {
+    // [4, [...], extra] — FindIntersect with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> ChainSync.decodeRequest(reader("83 04 80 00")));
+  }
+
+  @Test
+  void decodeRequestClientDoneRejectsWrongArity() {
+    // [7, extra] — ClientDone with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> ChainSync.decodeRequest(reader("82 07 00")));
+  }
+
+  @Test
+  void decodeAwaitReplyRejectsWrongArity() {
+    // [1, extra] — AwaitReply with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> ChainSync.decode(reader("82 01 00")));
+  }
+
+  @Test
+  void decodeRollForwardRejectsWrongArity() {
+    // [2, raw, extra] — RollForward with arity 4 instead of 3 (raw = empty bstr)
+    assertThrows(ProtocolException.class, () -> ChainSync.decode(reader("84 02 40 80 00 00")));
+  }
+
+  @Test
+  void decodeRollBackwardRejectsWrongArity() {
+    // [3, point] — RollBackward with arity 2 instead of 3 (point = origin)
+    assertThrows(ProtocolException.class, () -> ChainSync.decode(reader("82 03 80")));
+  }
+
+  @Test
+  void decodeIntersectFoundRejectsWrongArity() {
+    // [5, point] — IntersectFound with arity 2 instead of 3 (point = origin)
+    assertThrows(ProtocolException.class, () -> ChainSync.decode(reader("82 05 80")));
+  }
+
+  @Test
+  void decodeIntersectNotFoundRejectsWrongArity() {
+    // [6, tip, extra] — IntersectNotFound with arity 3 instead of 2 (tip = [origin, 0])
+    assertThrows(ProtocolException.class, () -> ChainSync.decode(reader("83 06 82 80 00 00")));
+  }
+
+  @Test
+  void decodeDoneRejectsWrongArity() {
+    // [7, extra] — Done with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> ChainSync.decode(reader("82 07 00")));
+  }
+
+  // ----- BlockFetch -----
+
+  @Test
+  void decodeRequestRequestRangeRejectsWrongArity() {
+    // [0, point] — RequestRange with arity 2 instead of 3 (point = origin)
+    assertThrows(ProtocolException.class, () -> BlockFetch.decodeRequest(reader("82 00 80")));
+  }
+
+  @Test
+  void decodeRequestClientDoneBlockFetchRejectsWrongArity() {
+    // [1, extra] — ClientDone with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> BlockFetch.decodeRequest(reader("82 01 00")));
+  }
+
+  @Test
+  void decodeStartBatchRejectsWrongArity() {
+    // [2, extra] — StartBatch with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> BlockFetch.decode(reader("82 02 00")));
+  }
+
+  @Test
+  void decodeNoBlocksRejectsWrongArity() {
+    // [3, extra] — NoBlocks with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> BlockFetch.decode(reader("82 03 00")));
+  }
+
+  @Test
+  void decodeBlockRejectsWrongArity() {
+    // [4] — Block with arity 1 instead of 2
+    assertThrows(ProtocolException.class, () -> BlockFetch.decode(reader("81 04")));
+  }
+
+  @Test
+  void decodeBatchDoneRejectsWrongArity() {
+    // [5, extra] — BatchDone with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> BlockFetch.decode(reader("82 05 00")));
+  }
+
+  // ----- TxSubmission2 -----
+
+  @Test
+  void decodeInitRejectsWrongArity() {
+    // [6, extra] — Init with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader("82 06 00")));
+  }
+
+  @Test
+  void decodeDoneTxRejectsWrongArity() {
+    // [4, extra] — Done with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader("82 04 00")));
+  }
+
+  @Test
+  void decodeRequestTxIdsRejectsWrongArity() {
+    // [0, bool, uint] — RequestTxIds with arity 3 instead of 4
+    assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader("83 00 f5 00")));
+  }
+
+  @Test
+  void decodeReplyTxIdsRejectsWrongArity() {
+    // [1, extra, extra] — ReplyTxIds with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader("83 01 00 00")));
+  }
+
+  @Test
+  void decodeRequestTxsRejectsWrongArity() {
+    // [2, extra, extra] — RequestTxs with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader("83 02 00 00")));
+  }
+
+  @Test
+  void decodeReplyTxsRejectsWrongArity() {
+    // [3, extra, extra] — ReplyTxs with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader("83 03 00 00")));
+  }
+
+  // ----- NodeToClientHandshake -----
+
+  @Test
+  void decodeProposalN2cRejectsWrongArity() {
+    // [0, {}, extra] — MsgProposeVersions with arity 3 instead of 2
+    assertThrows(
+        HandshakeException.class, () -> NodeToClientHandshake.decodeProposal(reader("83 00 a0 00")));
+  }
+
+  @Test
+  void decodeResponseAcceptRejectsWrongArity() {
+    // [1, version] — MsgAcceptVersion with arity 2 instead of 3
+    assertThrows(
+        HandshakeException.class, () -> NodeToClientHandshake.decodeResponse(reader("82 01 0d")));
+  }
+
+  @Test
+  void decodeResponseRefuseRejectsWrongArity() {
+    // [2, reason, extra] — MsgRefuse with arity 3 instead of 2
+    assertThrows(
+        HandshakeException.class, () -> NodeToClientHandshake.decodeResponse(reader("83 02 00 00")));
+  }
+
+  // ----- Handshake (N2N) -----
 
   @Test
   void decodeProposalRejectsWrongArity() {
@@ -61,5 +219,11 @@ final class Regression_message_arity_validation {
   void decodeAcceptRejectsWrongArity() {
     // [1, 13] — MsgAcceptVersion with arity 2 (missing versionData; should be 3).
     assertThrows(HandshakeException.class, () -> Handshake.decodeResponse(reader("82 01 0d")));
+  }
+
+  @Test
+  void decodeVersionDataRejectsWrongArity() {
+    // versionData with arity 3 (should be 2 or 4) — outer array [1, version, [3 fields]]
+    assertThrows(HandshakeException.class, () -> Handshake.decodeResponse(reader("83 01 0d 83 00 f5 00")));
   }
 }

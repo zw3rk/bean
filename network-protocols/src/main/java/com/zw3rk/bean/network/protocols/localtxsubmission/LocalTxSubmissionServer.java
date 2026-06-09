@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.localtxsubmission;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 
 /**
@@ -41,8 +42,11 @@ public final class LocalTxSubmissionServer {
       LocalTxSubmissionMessage message;
       try {
         message = channel.receive(LocalTxSubmission::decode);
-      } catch (RuntimeException closed) {
+      } catch (MuxException closed) {
         return; // the client disconnected (the mux closed the channel)
+      } catch (RuntimeException unexpected) {
+        System.err.println("LocalTxSubmissionServer: unexpected error: " + unexpected.getMessage());
+        throw unexpected;
       }
       switch (message) {
         case LocalTxSubmissionMessage.SubmitTx submit -> {

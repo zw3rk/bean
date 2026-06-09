@@ -22,7 +22,6 @@ import java.util.List;
  * Supplies the mempool snapshot a {@link LocalTxMonitorServer} serves. The node implements it over
  * its {@code Mempool}; the server stays generic over the era-wrapping of transactions and ids.
  */
-@FunctionalInterface
 public interface LocalTxMonitorHandler {
 
   /** Take a consistent snapshot of the current mempool. */

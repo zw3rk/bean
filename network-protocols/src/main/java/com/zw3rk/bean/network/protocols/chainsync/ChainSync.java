@@ -117,11 +117,17 @@ public final class ChainSync {
   // ----- decode (initiator requests, when we are the server) -----
 
   public static ChainSyncRequest decodeRequest(CborReader r) {
-    r.readArrayHeader();
+    long arity = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 0 -> new ChainSyncRequest.RequestNext();
+      case 0 -> {
+        if (arity != 1) throw new ProtocolException(
+            "RequestNext: expected arity 1, got " + arity);
+        yield new ChainSyncRequest.RequestNext();
+      }
       case 4 -> {
+        if (arity != 2) throw new ProtocolException(
+            "FindIntersect: expected arity 2, got " + arity);
         // The points are a list of Point; a real node encodes it as an indefinite-length array
         // (0x9f … 0xff), so handle both that and the definite form.
         List<Point> points = new ArrayList<>();
@@ -137,7 +143,11 @@ public final class ChainSync {
         }
         yield new ChainSyncRequest.FindIntersect(points);
       }
-      case 7 -> new ChainSyncRequest.ClientDone();
+      case 7 -> {
+        if (arity != 1) throw new ProtocolException(
+            "ClientDone: expected arity 1, got " + arity);
+        yield new ChainSyncRequest.ClientDone();
+      }
       default -> throw new ProtocolException("unexpected ChainSync request tag " + tag);
     };
   }
@@ -145,20 +155,42 @@ public final class ChainSync {
   // ----- decode (server messages) -----
 
   public static ChainSyncMessage decode(CborReader r) {
-    r.readArrayHeader();
+    long arity = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 1 -> new ChainSyncMessage.AwaitReply();
+      case 1 -> {
+        if (arity != 1) throw new ProtocolException(
+            "AwaitReply: expected arity 1, got " + arity);
+        yield new ChainSyncMessage.AwaitReply();
+      }
       case 2 -> {
+        if (arity != 3) throw new ProtocolException(
+            "RollForward: expected arity 3, got " + arity);
         // Capture the header item verbatim (it may be a bare [eraIdx, header]
         // array or a tag-24-wrapped form); BlockHeader.decode peels it.
         byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
         yield new ChainSyncMessage.RollForward(header, readTip(r));
       }
-      case 3 -> new ChainSyncMessage.RollBackward(readPoint(r), readTip(r));
-      case 5 -> new ChainSyncMessage.IntersectFound(readPoint(r), readTip(r));
-      case 6 -> new ChainSyncMessage.IntersectNotFound(readTip(r));
-      case 7 -> new ChainSyncMessage.Done();
+      case 3 -> {
+        if (arity != 3) throw new ProtocolException(
+            "RollBackward: expected arity 3, got " + arity);
+        yield new ChainSyncMessage.RollBackward(readPoint(r), readTip(r));
+      }
+      case 5 -> {
+        if (arity != 3) throw new ProtocolException(
+            "IntersectFound: expected arity 3, got " + arity);
+        yield new ChainSyncMessage.IntersectFound(readPoint(r), readTip(r));
+      }
+      case 6 -> {
+        if (arity != 2) throw new ProtocolException(
+            "IntersectNotFound: expected arity 2, got " + arity);
+        yield new ChainSyncMessage.IntersectNotFound(readTip(r));
+      }
+      case 7 -> {
+        if (arity != 1) throw new ProtocolException(
+            "Done: expected arity 1, got " + arity);
+        yield new ChainSyncMessage.Done();
+      }
       default -> throw new ProtocolException("unexpected ChainSync message tag " + tag);
     };
   }

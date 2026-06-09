@@ -25,6 +25,11 @@ import java.util.Optional;
  * #nextHeader headers} forward from a cursor, BlockFetch serves whole {@linkplain #block blocks}.
  * Decoupled from the storage layer (an adapter wires it over the ChainDB) so the protocol servers
  * stay free of a storage dependency.
+ *
+ * <p><b>Thread-safety:</b> Implementations <em>must</em> be thread-safe. The methods {@link #tip},
+ * {@link #block}, and {@link #nextHeader} are called concurrently by different virtual threads
+ * serving different peers, so any shared mutable state (e.g. a volatile tip cache) must use
+ * appropriate synchronization.
  */
 public interface ChainReader {
 

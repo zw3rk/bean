@@ -132,7 +132,9 @@ public final class NodeToClientHandshake {
 
   /** Decode {@code MsgProposeVersions}: {@code version (flag stripped) => networkMagic}. */
   public static NavigableMap<Integer, Long> decodeProposal(CborReader r) {
-    r.readArrayHeader(); // [0, versionTable]
+    long outerArity = r.readArrayHeader(); // [0, versionTable]
+    if (outerArity != 2) throw new HandshakeException(
+        "MsgProposeVersions: expected outer arity 2, got " + outerArity);
     long tag = r.readUInt();
     if (tag != 0) {
       throw new HandshakeException("expected N2C MsgProposeVersions (0), got " + tag);
@@ -142,7 +144,9 @@ public final class NodeToClientHandshake {
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       int versionNumber = (int) r.readUInt();
-      r.readArrayHeader(); // [networkMagic, query]
+      long innerArity = r.readArrayHeader(); // [networkMagic, query]
+      if (innerArity != 2) throw new HandshakeException(
+          "versionData: expected arity 2, got " + innerArity);
       long magic = r.readUInt();
       r.readBool(); // query
       versions.put(versionNumber & ~VERSION_FLAG, magic);
@@ -152,18 +156,30 @@ public final class NodeToClientHandshake {
 
   /** Decode {@code MsgAcceptVersion} / {@code MsgRefuse} / {@code MsgQueryReply}. */
   public static Result decodeResponse(CborReader r) {
-    r.readArrayHeader();
+    long arity = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
       case 1 -> {
+        if (arity != 3) throw new HandshakeException(
+            "MsgAcceptVersion: expected arity 3, got " + arity);
         int version = (int) r.readUInt() & ~VERSION_FLAG;
-        r.readArrayHeader(); // [networkMagic, query]
+        long innerArity = r.readArrayHeader(); // [networkMagic, query]
+        if (innerArity != 2) throw new HandshakeException(
+            "versionData: expected arity 2, got " + innerArity);
         long magic = r.readUInt();
         r.readBool();
         yield Result.accepted(version, magic);
       }
-      case 2 -> Result.refused("peer refused the handshake");
-      case 3 -> Result.refused("peer replied to a version query (msg 3)");
+      case 2 -> {
+        if (arity != 2) throw new HandshakeException(
+            "MsgRefuse: expected arity 2, got " + arity);
+        yield Result.refused("peer refused the handshake");
+      }
+      case 3 -> {
+        if (arity != 2) throw new HandshakeException(
+            "MsgQueryReply: expected arity 2, got " + arity);
+        yield Result.refused("peer replied to a version query (msg 3)");
+      }
       default -> throw new HandshakeException("unknown N2C handshake message tag " + tag);
     };
   }

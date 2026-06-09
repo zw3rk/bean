@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.localstatequery;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 
 /**
@@ -51,8 +52,11 @@ public final class LocalStateQueryServer {
       LocalStateQueryMessage message;
       try {
         message = channel.receive(LocalStateQuery::decode);
-      } catch (RuntimeException closed) {
+      } catch (MuxException closed) {
         return; // the client disconnected (the mux closed the channel)
+      } catch (RuntimeException unexpected) {
+        System.err.println("LocalStateQueryServer: unexpected error: " + unexpected.getMessage());
+        throw unexpected;
       }
       try {
         switch (message) {
@@ -82,7 +86,8 @@ public final class LocalStateQueryServer {
               throw new ProtocolException("client must not send MsgResult");
         }
       } catch (RuntimeException sendFailed) {
-        return; // client disconnected during send (broken pipe) — clean exit
+        System.err.println("LocalStateQueryServer: send failed: " + sendFailed.getMessage());
+        throw sendFailed;
       }
     }
   }

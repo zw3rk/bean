@@ -94,25 +94,47 @@ public final class TxSubmission2 {
   // ----- decode -----
 
   public static TxSubmission2Message decode(CborReader r) {
-    r.readArrayHeader();
+    long arity = r.readArrayHeader();
     int tag = (int) r.readUInt();
     return switch (tag) {
-      case 6 -> new TxSubmission2Message.Init();
-      case 4 -> new TxSubmission2Message.Done();
-      case 0 ->
-          new TxSubmission2Message.RequestTxIds(
-              r.readBool(), (int) r.readUInt(), (int) r.readUInt());
-      case 1 ->
-          new TxSubmission2Message.ReplyTxIds(
-              readList(
-                  r,
-                  rr -> {
-                    rr.readArrayHeader(); // [txId, size]
-                    byte[] txId = readTxId(rr);
-                    return new TxSubmission2Message.TxIdAndSize(txId, rr.readUInt());
-                  }));
-      case 2 -> new TxSubmission2Message.RequestTxs(readList(r, TxSubmission2::readTxId));
-      case 3 -> new TxSubmission2Message.ReplyTxs(readList(r, TxSubmission2::readTx));
+      case 6 -> {
+        if (arity != 1) throw new ProtocolException(
+            "Init: expected arity 1, got " + arity);
+        yield new TxSubmission2Message.Init();
+      }
+      case 4 -> {
+        if (arity != 1) throw new ProtocolException(
+            "Done: expected arity 1, got " + arity);
+        yield new TxSubmission2Message.Done();
+      }
+      case 0 -> {
+        if (arity != 4) throw new ProtocolException(
+            "RequestTxIds: expected arity 4, got " + arity);
+        yield new TxSubmission2Message.RequestTxIds(
+            r.readBool(), (int) r.readUInt(), (int) r.readUInt());
+      }
+      case 1 -> {
+        if (arity != 2) throw new ProtocolException(
+            "ReplyTxIds: expected arity 2, got " + arity);
+        yield new TxSubmission2Message.ReplyTxIds(
+            readList(
+                r,
+                rr -> {
+                  rr.readArrayHeader(); // [txId, size]
+                  byte[] txId = readTxId(rr);
+                  return new TxSubmission2Message.TxIdAndSize(txId, rr.readUInt());
+                }));
+      }
+      case 2 -> {
+        if (arity != 2) throw new ProtocolException(
+            "RequestTxs: expected arity 2, got " + arity);
+        yield new TxSubmission2Message.RequestTxs(readList(r, TxSubmission2::readTxId));
+      }
+      case 3 -> {
+        if (arity != 2) throw new ProtocolException(
+            "ReplyTxs: expected arity 2, got " + arity);
+        yield new TxSubmission2Message.ReplyTxs(readList(r, TxSubmission2::readTx));
+      }
       default -> throw new ProtocolException("unexpected TxSubmission2 message tag " + tag);
     };
   }

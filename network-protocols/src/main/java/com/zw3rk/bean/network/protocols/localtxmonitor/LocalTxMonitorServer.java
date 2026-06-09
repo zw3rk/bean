@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.localtxmonitor;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.util.Arrays;
 
@@ -44,8 +45,11 @@ public final class LocalTxMonitorServer {
       LocalTxMonitorMessage message;
       try {
         message = channel.receive(LocalTxMonitor::decode);
-      } catch (RuntimeException closed) {
+      } catch (MuxException closed) {
         return; // the client disconnected (the mux closed the channel)
+      } catch (RuntimeException unexpected) {
+        System.err.println("LocalTxMonitorServer: unexpected error: " + unexpected.getMessage());
+        throw unexpected;
       }
       switch (message) {
         case LocalTxMonitorMessage.Acquire ignored -> {

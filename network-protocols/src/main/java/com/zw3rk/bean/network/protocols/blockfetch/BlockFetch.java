@@ -73,24 +73,47 @@ public final class BlockFetch {
   // ----- decode (initiator requests, when we are the server) -----
 
   public static BlockFetchRequest decodeRequest(CborReader r) {
-    r.readArrayHeader();
+    long arity = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 0 -> new BlockFetchRequest.RequestRange(ChainSync.readPoint(r), ChainSync.readPoint(r));
-      case 1 -> new BlockFetchRequest.ClientDone();
+      case 0 -> {
+        if (arity != 3) throw new ProtocolException(
+            "RequestRange: expected arity 3, got " + arity);
+        yield new BlockFetchRequest.RequestRange(ChainSync.readPoint(r), ChainSync.readPoint(r));
+      }
+      case 1 -> {
+        if (arity != 1) throw new ProtocolException(
+            "ClientDone: expected arity 1, got " + arity);
+        yield new BlockFetchRequest.ClientDone();
+      }
       default -> throw new ProtocolException("unexpected BlockFetch request tag " + tag);
     };
   }
 
   public static BlockFetchMessage decode(CborReader r) {
-    r.readArrayHeader();
+    long arity = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 2 -> new BlockFetchMessage.StartBatch();
-      case 3 -> new BlockFetchMessage.NoBlocks();
-      // Capture the block item verbatim (may be tag-24-wrapped or bare).
-      case 4 -> new BlockFetchMessage.Block(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      case 5 -> new BlockFetchMessage.BatchDone();
+      case 2 -> {
+        if (arity != 1) throw new ProtocolException(
+            "StartBatch: expected arity 1, got " + arity);
+        yield new BlockFetchMessage.StartBatch();
+      }
+      case 3 -> {
+        if (arity != 1) throw new ProtocolException(
+            "NoBlocks: expected arity 1, got " + arity);
+        yield new BlockFetchMessage.NoBlocks();
+      }
+      case 4 -> {
+        if (arity != 2) throw new ProtocolException(
+            "Block: expected arity 2, got " + arity);
+        yield new BlockFetchMessage.Block(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+      case 5 -> {
+        if (arity != 1) throw new ProtocolException(
+            "BatchDone: expected arity 1, got " + arity);
+        yield new BlockFetchMessage.BatchDone();
+      }
       default -> throw new ProtocolException("unexpected BlockFetch message tag " + tag);
     };
   }

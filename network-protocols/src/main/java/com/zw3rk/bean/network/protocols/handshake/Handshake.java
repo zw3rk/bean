@@ -147,6 +147,9 @@ public final class Handshake {
 
   private static VersionData decodeVersionData(CborReader r) {
     long arity = r.readArrayHeader();
+    if (arity != 2 && arity != 4) {
+      throw new HandshakeException("versionData: expected arity 2 or 4, got " + arity);
+    }
     long magic = r.readUInt();
     boolean initiatorOnly = r.readBool();
     int peerSharing = 0;

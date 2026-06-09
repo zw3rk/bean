@@ -31,6 +31,12 @@ import com.zw3rk.bean.network.protocols.Point;
  * pending" flag: chain-sync requires that the first requestNext after a findIntersect rolls the
  * peer back to the intersection point before any roll-forward. Run {@link #run} on its own
  * (virtual) thread; it returns when the peer says it is done or the channel closes.
+ *
+ * <p>TODO(S18): This class and {@link com.zw3rk.bean.network.protocols.localchainsync.LocalChainSyncServer}
+ * share the same chain-sync state machine. The only difference is that N2N ChainSync sends the
+ * header bytes directly in RollForward (CBOR-in-CBOR wrapping is handled by the codec), while
+ * LocalChainSync wraps the whole <em>block</em> in CBOR-in-CBOR. Extract the common logic (the
+ * handler state machine) so both servers reuse it.
  */
 public final class ChainSyncServer {
 

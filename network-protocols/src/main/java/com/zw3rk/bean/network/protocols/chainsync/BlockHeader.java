@@ -43,6 +43,9 @@ public record BlockHeader(
   /** Conway's index in the ns8 era union (see base.cddl). */
   public static final int CONWAY_ERA = 6;
 
+  /** An empty hash, used for the genesis successor's null prev_hash. */
+  private static final byte[] EMPTY_HASH = new byte[0];
+
   public boolean isConway() {
     return eraIndex == CONWAY_ERA;
   }
@@ -71,7 +74,7 @@ public record BlockHeader(
     r.readArrayHeader(); // [eraIndex, eraHeader]
     int era = (int) r.readUInt();
     if (era != CONWAY_ERA) {
-      return new BlockHeader(era, -1, -1, new byte[0], -1, new byte[0], ns8HeaderBytes);
+      return new BlockHeader(era, -1, -1, EMPTY_HASH, -1, EMPTY_HASH, ns8HeaderBytes);
     }
 
     // ChainSync sends the era header as a bare array; the "Serialised" form used
@@ -120,7 +123,7 @@ public record BlockHeader(
   private static byte[] readPrevHash(CborReader h) {
     if (h.peekMajorType() == 7) {
       h.readNull();
-      return new byte[0];
+      return EMPTY_HASH;
     }
     return h.readByteString().toArray(ValueLayout.JAVA_BYTE);
   }
