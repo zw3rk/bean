@@ -50,10 +50,15 @@ public final class WalletUiApp extends Application {
   private WalletFxStore store;
   private SyncEngine syncEngine;
   private MainLayout mainLayout;
+  private HeroBanner heroBanner;
+  private DashboardCards dashboardCards;
+  private SendPanel sendPanel;
+  private VBox receiveView;
+  private TransactionHistoryPanel historyPanel;
   private Label balanceLabel;
   private ProgressIndicator spinner;
   private Label syncLabel;
-  private SendPanel sendPanel;
+  private VBox centerContent;
 
   public static void launch(String mnemonic, String socketPath) {
     sInitialMnemonic = mnemonic;
@@ -68,19 +73,12 @@ public final class WalletUiApp extends Application {
     // Status bar
     HBox statusBar = buildStatusBar();
 
-    // Main content area with tabs
-    TabPane tabs = buildTabPane();
-
-    // Check for node
-    Path socketPath = Paths.get(sSocketPath);
-    if (!Files.exists(socketPath)) {
-      syncLabel.setText("Offline — no node at " + sSocketPath);
-      syncLabel.setStyle("-fx-text-fill: #c80; -fx-font-size: 11px;");
-    }
+    // Main content area with portfolio dashboard
+    centerContent = buildPortfolioView();
 
     // Sidebar in main layout
     mainLayout = new MainLayout(store, this::showImportDialog);
-    mainLayout.setView(tabs);
+    mainLayout.setView(centerContent);
 
     // Status bar on top, main layout below
     BorderPane root = new BorderPane();
@@ -157,52 +155,51 @@ public final class WalletUiApp extends Application {
     return bar;
   }
 
-  private TabPane buildTabPane() {
-    TabPane tabs = new TabPane();
-    tabs.setStyle("-fx-background-color: #f4f4f6;");
-    tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+  private VBox buildPortfolioView() {
+    VBox box = new VBox();
+    box.setFillWidth(true);
+    box.setStyle("-fx-background-color: #f4f4f6;");
 
-    Tab dashTab = new Tab("Dashboard");
-    dashTab.setContent(buildDashboardContent());
-    tabs.getTabs().add(dashTab);
+    // Hero banner
+    heroBanner = new HeroBanner();
+    store.stateProperty().addListener((obs, old, s) ->
+        heroBanner.updateBalance(s.lovelaceBalance()));
+    box.getChildren().add(heroBanner);
 
-    Tab sendTab = new Tab("Send");
+    // Pill tab bar
+    PillTabBar tabBar = new PillTabBar(
+        new String[]{"Dashboard", "Send", "Receive", "Transactions"},
+        index -> switchTab(index));
+    box.getChildren().add(tabBar);
+
+    // Dashboard cards (default view)
+    dashboardCards = new DashboardCards(store);
+    box.getChildren().add(dashboardCards);
+
+    // Send panel (hidden initially)
     sendPanel = new SendPanel(store,
         () -> store.current().activeHdWallet(), sSocketPath);
-    sendTab.setContent(sendPanel.build());
-    tabs.getTabs().add(sendTab);
 
-    Tab receiveTab = new Tab("Receive");
-    receiveTab.setContent(buildReceiveContent());
-    tabs.getTabs().add(receiveTab);
+    // Receive view
+    receiveView = buildReceiveContent();
 
-    Tab historyTab = new Tab("History");
-    historyTab.setContent(new TransactionHistoryPanel(store).build());
-    tabs.getTabs().add(historyTab);
+    // History
+    historyPanel = new TransactionHistoryPanel(store);
 
-    return tabs;
+    return box;
   }
 
-  private VBox buildDashboardContent() {
-    VBox box = new VBox(16);
-    box.setStyle("-fx-padding: 24; -fx-background-color: #f4f4f6;");
-
-    Label title = new Label("Dashboard");
-    title.setStyle("-fx-font-size: 18px; -fx-font-weight: bold;");
-
-    Label balance = new Label("0.000000 ADA");
-    balance.setStyle("-fx-font-size: 36px; -fx-font-weight: bold;");
-
-    Label utxoCount = new Label("0 UTxOs");
-    utxoCount.setStyle("-fx-font-size: 13px; -fx-text-fill: #60606a;");
-
-    store.stateProperty().addListener((obs, old, s) -> {
-      balance.setText(s.adaBalanceDisplay());
-      utxoCount.setText(s.utxos().size() + " UTxOs");
-    });
-
-    box.getChildren().addAll(title, balance, utxoCount);
-    return box;
+  private void switchTab(int index) {
+    // Remove everything below the tab bar
+    while (centerContent.getChildren().size() > 2) {
+      centerContent.getChildren().remove(2);
+    }
+    switch (index) {
+      case 0 -> centerContent.getChildren().add(dashboardCards);
+      case 1 -> centerContent.getChildren().add(sendPanel.build());
+      case 2 -> centerContent.getChildren().add(receiveView);
+      case 3 -> centerContent.getChildren().add(historyPanel.build());
+    }
   }
 
   private VBox buildReceiveContent() {
