@@ -34,11 +34,20 @@ public final class KeepAlive {
 
   private KeepAlive() {}
 
+  /**
+   * Encode a MsgKeepAlive (tag 0) with the given {@code cookie}.
+   * The cookie is truncated to 16 bits ({@code cookie & 0xFFFF}) to match the
+   * on-the-wire word16 representation defined by the Ouroboros protocol.
+   */
   public static byte[] keepAlive(int cookie) {
     return new CborWriter().writeArrayHeader(2).writeUInt(0).writeUInt(cookie & 0xFFFF).toByteArray();
   }
 
-  /** Encode MsgKeepAliveResponse echoing {@code cookie} (responder side). */
+  /**
+   * Encode MsgKeepAliveResponse (tag 1) echoing {@code cookie} (responder side).
+   * The cookie is truncated to 16 bits ({@code cookie & 0xFFFF}) to match the
+   * on-the-wire word16 representation.
+   */
   public static byte[] response(int cookie) {
     return new CborWriter().writeArrayHeader(2).writeUInt(1).writeUInt(cookie & 0xFFFF).toByteArray();
   }

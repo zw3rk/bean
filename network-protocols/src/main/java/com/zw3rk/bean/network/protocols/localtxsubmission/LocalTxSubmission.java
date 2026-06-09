@@ -48,13 +48,25 @@ public final class LocalTxSubmission {
 
   /** Decode one message. */
   public static LocalTxSubmissionMessage decode(CborReader r) {
-    r.readArrayHeader();
+    long arity = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 0 -> new LocalTxSubmissionMessage.SubmitTx(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      case 1 -> new LocalTxSubmissionMessage.AcceptTx();
-      case 2 -> new LocalTxSubmissionMessage.RejectTx(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      case 3 -> new LocalTxSubmissionMessage.Done();
+      case 0 -> {
+        if (arity != 2) throw new ProtocolException("SubmitTx expected arity 2, got " + arity);
+        yield new LocalTxSubmissionMessage.SubmitTx(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+      case 1 -> {
+        if (arity != 1) throw new ProtocolException("AcceptTx expected arity 1, got " + arity);
+        yield new LocalTxSubmissionMessage.AcceptTx();
+      }
+      case 2 -> {
+        if (arity != 2) throw new ProtocolException("RejectTx expected arity 2, got " + arity);
+        yield new LocalTxSubmissionMessage.RejectTx(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+      case 3 -> {
+        if (arity != 1) throw new ProtocolException("Done expected arity 1, got " + arity);
+        yield new LocalTxSubmissionMessage.Done();
+      }
       default -> throw new ProtocolException("unknown LocalTxSubmission message tag " + tag);
     };
   }

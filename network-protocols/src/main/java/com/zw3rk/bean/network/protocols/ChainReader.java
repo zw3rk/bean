@@ -54,6 +54,11 @@ public interface ChainReader {
    * Empty if {@code from} is not on our chain. The default walks forward with {@link #nextHeader}
    * from {@code from} to {@code to} (or the tip); an adapter may override it with a direct store
    * scan.
+   *
+   * <p><b>Note:</b> Blocks where {@link #block(Point)} returns empty are silently skipped.
+   * The caller must ensure data integrity — if a point is reachable via {@link #nextHeader}
+   * but its block is missing, the returned list will contain fewer entries than the range
+   * implies.
    */
   default List<byte[]> blockRange(Point from, Point to) {
     List<byte[]> batch = new ArrayList<>();

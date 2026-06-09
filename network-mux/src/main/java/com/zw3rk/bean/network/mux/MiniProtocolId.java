@@ -23,10 +23,15 @@ package com.zw3rk.bean.network.mux;
  */
 public enum MiniProtocolId {
   HANDSHAKE(0),
+  // 1 = TxSubmission (Node-to-Client)
   CHAIN_SYNC(2),
   BLOCK_FETCH(3),
   TX_SUBMISSION2(4),
+  // 5 = LocalChainSync (Node-to-Client)
+  // 6 = LocalTxSubmission (Node-to-Client)
+  // 7 = LocalStateQuery (Node-to-Client)
   KEEP_ALIVE(8);
+  // 9 = LocalTxMonitor (Node-to-Client)
 
   private final int number;
 

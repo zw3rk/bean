@@ -25,6 +25,9 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSync;
 import com.zw3rk.bean.network.protocols.handshake.Handshake;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeException;
 import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
+import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmission;
+import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQuery;
+import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitor;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import java.lang.foreign.MemorySegment;
 import java.util.HexFormat;
@@ -225,5 +228,155 @@ final class Regression_message_arity_validation {
   void decodeVersionDataRejectsWrongArity() {
     // versionData with arity 3 (should be 2 or 4) — outer array [1, version, [3 fields]]
     assertThrows(HandshakeException.class, () -> Handshake.decodeResponse(reader("83 01 0d 83 00 f5 00")));
+  }
+
+  // ----- LocalTxSubmission (N2C) -----
+
+  @Test
+  void decodeSubmitTxRejectsWrongArity() {
+    // [0, tx, extra] — SubmitTx with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> LocalTxSubmission.decode(reader("83 00 40 00")));
+  }
+
+  @Test
+  void decodeAcceptTxRejectsWrongArity() {
+    // [1, extra] — AcceptTx with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalTxSubmission.decode(reader("82 01 00")));
+  }
+
+  @Test
+  void decodeRejectTxRejectsWrongArity() {
+    // [2, reason, extra] — RejectTx with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> LocalTxSubmission.decode(reader("83 02 40 00")));
+  }
+
+  @Test
+  void decodeDoneTxSubmissionRejectsWrongArity() {
+    // [3, extra] — Done with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalTxSubmission.decode(reader("82 03 00")));
+  }
+
+  // ----- LocalStateQuery (N2C) -----
+
+  @Test
+  void decodeAcquireRejectsWrongArity() {
+    // [0, point, extra] — Acquire with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> LocalStateQuery.decode(reader("83 00 80 00")));
+  }
+
+  @Test
+  void decodeAcquireVolatileTipRejectsWrongArity() {
+    // [8, extra] — Acquire volatile tip with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalStateQuery.decode(reader("82 08 00")));
+  }
+
+  @Test
+  void decodeAcquiredRejectsWrongArity() {
+    // [1, extra] — Acquired with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalStateQuery.decode(reader("82 01 00")));
+  }
+
+  @Test
+  void decodeFailureRejectsWrongArity() {
+    // [2, code, extra] — Failure with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> LocalStateQuery.decode(reader("83 02 00 00")));
+  }
+
+  @Test
+  void decodeQueryRejectsWrongArity() {
+    // [3, query, extra] — Query with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> LocalStateQuery.decode(reader("83 03 40 00")));
+  }
+
+  @Test
+  void decodeResultRejectsWrongArity() {
+    // [4, result, extra] — Result with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> LocalStateQuery.decode(reader("83 04 40 00")));
+  }
+
+  @Test
+  void decodeReleaseRejectsWrongArity() {
+    // [5, extra] — Release with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalStateQuery.decode(reader("82 05 00")));
+  }
+
+  @Test
+  void decodeReAcquireRejectsWrongArity() {
+    // [6, point, extra] — ReAcquire with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> LocalStateQuery.decode(reader("83 06 80 00")));
+  }
+
+  @Test
+  void decodeReAcquireVolatileTipRejectsWrongArity() {
+    // [9, extra] — ReAcquire volatile tip with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalStateQuery.decode(reader("82 09 00")));
+  }
+
+  @Test
+  void decodeDoneStateQueryRejectsWrongArity() {
+    // [7, extra] — Done with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalStateQuery.decode(reader("82 07 00")));
+  }
+
+  // ----- LocalTxMonitor (N2C) -----
+
+  @Test
+  void decodeDoneTxMonitorRejectsWrongArity() {
+    // [0, extra] — Done with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalTxMonitor.decode(reader("82 00 00")));
+  }
+
+  @Test
+  void decodeAcquireTxMonitorRejectsWrongArity() {
+    // [1, extra] — Acquire with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalTxMonitor.decode(reader("82 01 00")));
+  }
+
+  @Test
+  void decodeAcquiredTxMonitorRejectsWrongArity() {
+    // [2, slotNo, extra] — Acquired with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> LocalTxMonitor.decode(reader("83 02 00 00")));
+  }
+
+  @Test
+  void decodeReleaseTxMonitorRejectsWrongArity() {
+    // [3, extra] — Release with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalTxMonitor.decode(reader("82 03 00")));
+  }
+
+  @Test
+  void decodeNextTxRejectsWrongArity() {
+    // [5, extra] — NextTx with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalTxMonitor.decode(reader("82 05 00")));
+  }
+
+  @Test
+  void decodeReplyNextTxRejectsWrongArity() {
+    // [6, tx, extra] — ReplyNextTx with arity 3 (neither 1 nor 2)
+    assertThrows(ProtocolException.class, () -> LocalTxMonitor.decode(reader("83 06 40 00")));
+  }
+
+  @Test
+  void decodeHasTxRejectsWrongArity() {
+    // [7, txId, extra] — HasTx with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> LocalTxMonitor.decode(reader("83 07 40 00")));
+  }
+
+  @Test
+  void decodeReplyHasTxRejectsWrongArity() {
+    // [8, bool, extra] — ReplyHasTx with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> LocalTxMonitor.decode(reader("83 08 f5 00")));
+  }
+
+  @Test
+  void decodeGetSizesRejectsWrongArity() {
+    // [9, extra] — GetSizes with arity 2 instead of 1
+    assertThrows(ProtocolException.class, () -> LocalTxMonitor.decode(reader("82 09 00")));
+  }
+
+  @Test
+  void decodeReplyGetSizesRejectsWrongArity() {
+    // [10, [...], extra] — ReplyGetSizes with arity 3 instead of 2
+    assertThrows(ProtocolException.class, () -> LocalTxMonitor.decode(reader("83 0a 83 00 00 00 00")));
   }
 }

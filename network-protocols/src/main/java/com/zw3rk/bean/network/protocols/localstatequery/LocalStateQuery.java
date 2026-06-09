@@ -78,19 +78,49 @@ public final class LocalStateQuery {
 
   /** Decode one message. */
   public static LocalStateQueryMessage decode(CborReader r) {
-    r.readArrayHeader();
+    long arity = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 0 -> new LocalStateQueryMessage.Acquire(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      case 8 -> new LocalStateQueryMessage.Acquire(null); // [8] = acquire volatile tip
-      case 1 -> new LocalStateQueryMessage.Acquired();
-      case 2 -> new LocalStateQueryMessage.Failure((int) r.readUInt());
-      case 3 -> new LocalStateQueryMessage.Query(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      case 4 -> new LocalStateQueryMessage.Result(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      case 5 -> new LocalStateQueryMessage.Release();
-      case 6 -> new LocalStateQueryMessage.ReAcquire(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      case 9 -> new LocalStateQueryMessage.ReAcquire(null); // [9] = re-acquire volatile tip
-      case 7 -> new LocalStateQueryMessage.Done();
+      case 0 -> {
+        if (arity != 2) throw new ProtocolException("Acquire expected arity 2, got " + arity);
+        yield new LocalStateQueryMessage.Acquire(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+      case 8 -> {
+        if (arity != 1) throw new ProtocolException("Acquire volatile tip expected arity 1, got " + arity);
+        yield new LocalStateQueryMessage.Acquire(null); // [8] = acquire volatile tip
+      }
+      case 1 -> {
+        if (arity != 1) throw new ProtocolException("Acquired expected arity 1, got " + arity);
+        yield new LocalStateQueryMessage.Acquired();
+      }
+      case 2 -> {
+        if (arity != 2) throw new ProtocolException("Failure expected arity 2, got " + arity);
+        yield new LocalStateQueryMessage.Failure((int) r.readUInt());
+      }
+      case 3 -> {
+        if (arity != 2) throw new ProtocolException("Query expected arity 2, got " + arity);
+        yield new LocalStateQueryMessage.Query(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+      case 4 -> {
+        if (arity != 2) throw new ProtocolException("Result expected arity 2, got " + arity);
+        yield new LocalStateQueryMessage.Result(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+      case 5 -> {
+        if (arity != 1) throw new ProtocolException("Release expected arity 1, got " + arity);
+        yield new LocalStateQueryMessage.Release();
+      }
+      case 6 -> {
+        if (arity != 2) throw new ProtocolException("ReAcquire expected arity 2, got " + arity);
+        yield new LocalStateQueryMessage.ReAcquire(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+      case 9 -> {
+        if (arity != 1) throw new ProtocolException("ReAcquire volatile tip expected arity 1, got " + arity);
+        yield new LocalStateQueryMessage.ReAcquire(null); // [9] = re-acquire volatile tip
+      }
+      case 7 -> {
+        if (arity != 1) throw new ProtocolException("Done expected arity 1, got " + arity);
+        yield new LocalStateQueryMessage.Done();
+      }
       default -> throw new ProtocolException("unknown LocalStateQuery message tag " + tag);
     };
   }

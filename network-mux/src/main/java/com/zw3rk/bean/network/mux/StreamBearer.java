@@ -58,7 +58,8 @@ public final class StreamBearer implements MuxBearer {
       int remaining = len;
       int position = off;
       while (remaining > 0) {
-        int written = out.write(src, position, remaining);
+        out.write(src, position, remaining);
+        int written = remaining; // OutputStream.write writes all bytes or throws
         if (written <= 0) {
           throw new MuxException("bearer write returned " + written + " (output stream exhausted)");
         }

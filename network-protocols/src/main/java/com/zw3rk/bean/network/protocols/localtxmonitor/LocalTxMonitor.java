@@ -93,20 +93,47 @@ public final class LocalTxMonitor {
     long len = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 0 -> new LocalTxMonitorMessage.Done();
-      case 1 -> new LocalTxMonitorMessage.Acquire();
-      case 2 -> new LocalTxMonitorMessage.Acquired(r.readUInt());
-      case 3 -> new LocalTxMonitorMessage.Release();
-      case 5 -> new LocalTxMonitorMessage.NextTx();
-      case 6 ->
-          len == 1
-              ? new LocalTxMonitorMessage.ReplyNextTx(null) // [6] = snapshot exhausted
-              : new LocalTxMonitorMessage.ReplyNextTx(
-                  r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      case 7 -> new LocalTxMonitorMessage.HasTx(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      case 8 -> new LocalTxMonitorMessage.ReplyHasTx(r.readBool());
-      case 9 -> new LocalTxMonitorMessage.GetSizes();
+      case 0 -> {
+        if (len != 1) throw new ProtocolException("Done expected arity 1, got " + len);
+        yield new LocalTxMonitorMessage.Done();
+      }
+      case 1 -> {
+        if (len != 1) throw new ProtocolException("Acquire expected arity 1, got " + len);
+        yield new LocalTxMonitorMessage.Acquire();
+      }
+      case 2 -> {
+        if (len != 2) throw new ProtocolException("Acquired expected arity 2, got " + len);
+        yield new LocalTxMonitorMessage.Acquired(r.readUInt());
+      }
+      case 3 -> {
+        if (len != 1) throw new ProtocolException("Release expected arity 1, got " + len);
+        yield new LocalTxMonitorMessage.Release();
+      }
+      case 5 -> {
+        if (len != 1) throw new ProtocolException("NextTx expected arity 1, got " + len);
+        yield new LocalTxMonitorMessage.NextTx();
+      }
+      case 6 -> {
+        if (len != 1 && len != 2) throw new ProtocolException("ReplyNextTx expected arity 1 or 2, got " + len);
+        yield len == 1
+            ? new LocalTxMonitorMessage.ReplyNextTx(null) // [6] = snapshot exhausted
+            : new LocalTxMonitorMessage.ReplyNextTx(
+                r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+      case 7 -> {
+        if (len != 2) throw new ProtocolException("HasTx expected arity 2, got " + len);
+        yield new LocalTxMonitorMessage.HasTx(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+      case 8 -> {
+        if (len != 2) throw new ProtocolException("ReplyHasTx expected arity 2, got " + len);
+        yield new LocalTxMonitorMessage.ReplyHasTx(r.readBool());
+      }
+      case 9 -> {
+        if (len != 1) throw new ProtocolException("GetSizes expected arity 1, got " + len);
+        yield new LocalTxMonitorMessage.GetSizes();
+      }
       case 10 -> {
+        if (len != 2) throw new ProtocolException("ReplyGetSizes expected arity 2, got " + len);
         r.readArrayHeader(); // [capacity, size, numberOfTxs]
         yield new LocalTxMonitorMessage.ReplyGetSizes(r.readUInt(), r.readUInt(), r.readUInt());
       }

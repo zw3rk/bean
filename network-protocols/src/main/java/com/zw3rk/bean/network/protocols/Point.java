@@ -29,8 +29,11 @@ public record Point(long slotNo, byte[] hash) {
   /** The chain origin (before any block). */
   public static final Point ORIGIN = new Point(-1L, new byte[0]);
 
-  /** Compact constructor: defensive copy of hash. */
+  /** Compact constructor: defensive copy of hash, validates sentinel. */
   public Point {
+    if (slotNo < 0 && hash.length > 0) {
+      throw new IllegalArgumentException("negative slot with non-empty hash is not a valid point");
+    }
     hash = hash.clone();
   }
 
