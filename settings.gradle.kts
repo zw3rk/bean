@@ -11,4 +11,5 @@ include(
     "storage",
     "node-app",
     "testkit",
+    "bean-wallet",
 )

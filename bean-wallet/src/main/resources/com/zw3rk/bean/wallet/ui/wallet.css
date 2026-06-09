@@ -1,0 +1,228 @@
+/* Cardano Multi-Wallet Manager — theme tokens */
+
+.root {
+    -fx-bg-main: #ffffff;
+    -fx-bg-desktop: #f4f4f6;
+    -fx-bg-sidebar: #ffffff;
+    -fx-text-primary: #1e1e24;
+    -fx-text-muted: #60606a;
+    -fx-accent: #0033ad;
+    -fx-accent-teal: #0f4c3a;
+    -fx-accent-dark: #0a1931;
+    -fx-success: #02a359;
+    -fx-success-bright: #10b981;
+    -fx-warning: #f59e0b;
+    -fx-border-subtle: #e0e0e4;
+    -fx-border-input: #cbd5e1;
+    -fx-bg-card: #ffffff;
+    -fx-bg-hover: #f8fafc;
+    -fx-pill-active-bg: #164e63;
+    -fx-pill-inactive-border: #e2e8f0;
+    -fx-text-white: #ffffff;
+}
+
+.sidebar {
+    -fx-background-color: -fx-bg-sidebar;
+}
+
+.sidebar-border {
+    -fx-border-color: -fx-border-subtle;
+    -fx-border-width: 0 1 0 0;
+}
+
+.sidebar-header-label {
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+    -fx-text-fill: -fx-text-primary;
+}
+
+.sidebar-global-portfolio {
+    -fx-background-color: linear-gradient(to right, -fx-accent, -fx-accent-teal);
+    -fx-background-radius: 0 4 4 0;
+}
+
+.sidebar-global-portfolio-label {
+    -fx-font-size: 13px;
+    -fx-font-weight: 500;
+    -fx-text-fill: -fx-text-white;
+}
+
+.sidebar-tree {
+    -fx-background-color: transparent;
+    -fx-padding: 10 0 10 0;
+}
+
+.sidebar-tree .tree-cell {
+    -fx-background-color: transparent;
+    -fx-padding: 8 16 8 20;
+}
+
+.sidebar-tree .tree-cell:selected {
+    -fx-background-color: -fx-bg-hover;
+    -fx-border-color: -fx-accent;
+    -fx-border-width: 0 0 0 3;
+}
+
+.sidebar-wallet-name {
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-text-fill: -fx-text-primary;
+}
+
+.sidebar-wallet-desc {
+    -fx-font-size: 11px;
+    -fx-text-fill: -fx-text-muted;
+}
+
+.sidebar-account-name {
+    -fx-font-size: 12px;
+    -fx-text-fill: -fx-text-primary;
+}
+
+.sidebar-footer-btn {
+    -fx-background-color: -fx-accent;
+    -fx-text-fill: -fx-text-white;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-padding: 12 16;
+    -fx-background-radius: 6;
+    -fx-max-width: infinity;
+}
+
+.sidebar-footer-btn:hover {
+    -fx-background-color: derive(-fx-accent, 15%);
+}
+
+/* Hero banner */
+.hero-banner {
+    -fx-background-color: linear-gradient(to bottom right, -fx-accent-dark, -fx-accent-teal);
+    -fx-background-radius: 8;
+}
+
+.hero-title {
+    -fx-font-size: 20px;
+    -fx-font-weight: bold;
+    -fx-text-fill: -fx-text-white;
+}
+
+.hero-subtitle {
+    -fx-font-size: 12px;
+    -fx-text-fill: #cbd5e1;
+}
+
+.hero-balance-label {
+    -fx-font-size: 11px;
+    -fx-font-weight: 500;
+    -fx-text-fill: #94a3b8;
+}
+
+.hero-balance-ada {
+    -fx-font-size: 28px;
+    -fx-font-weight: 900;
+    -fx-text-fill: -fx-text-white;
+}
+
+.hero-balance-usd {
+    -fx-font-size: 12px;
+    -fx-text-fill: #cbd5e1;
+}
+
+/* Pill tab bar */
+.pill-tab-active {
+    -fx-background-color: -fx-pill-active-bg;
+    -fx-text-fill: -fx-text-white;
+    -fx-font-size: 13px;
+    -fx-padding: 8 16;
+    -fx-background-radius: 20;
+}
+
+.pill-tab-inactive {
+    -fx-background-color: transparent;
+    -fx-text-fill: -fx-text-primary;
+    -fx-font-size: 13px;
+    -fx-padding: 8 16;
+    -fx-background-radius: 20;
+    -fx-border-color: -fx-pill-inactive-border;
+    -fx-border-width: 1;
+    -fx-border-radius: 20;
+}
+
+/* Dashboard cards */
+.dashboard-card {
+    -fx-background-color: -fx-bg-card;
+    -fx-border-color: -fx-pill-inactive-border;
+    -fx-border-width: 1;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+}
+
+.card-title {
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+    -fx-text-fill: -fx-text-primary;
+}
+
+/* Transaction table */
+.tx-type-receive {
+    -fx-text-fill: -fx-success;
+}
+
+.tx-type-send {
+    -fx-text-fill: -fx-warning;
+}
+
+.tx-amount-positive {
+    -fx-text-fill: -fx-success-bright;
+}
+
+.tx-amount-negative {
+    -fx-text-fill: -fx-warning;
+}
+
+.tx-status-confirmed {
+    -fx-text-fill: -fx-success;
+}
+
+/* Import modal */
+.import-modal-bg {
+    -fx-background-color: -fx-bg-main;
+    -fx-background-radius: 12;
+}
+
+.import-section-title {
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+    -fx-text-fill: -fx-text-primary;
+}
+
+.import-instruction {
+    -fx-font-size: 12px;
+    -fx-text-fill: -fx-text-muted;
+}
+
+.import-text-area {
+    -fx-border-color: -fx-border-input;
+    -fx-border-radius: 4;
+    -fx-background-radius: 4;
+}
+
+.import-text-field {
+    -fx-border-color: -fx-border-input;
+    -fx-border-radius: 4;
+    -fx-background-radius: 4;
+}
+
+.import-btn {
+    -fx-background-color: -fx-accent;
+    -fx-text-fill: -fx-text-white;
+    -fx-font-weight: bold;
+    -fx-background-radius: 4;
+}
+
+.status-dot-active {
+    -fx-fill: -fx-success;
+}
+
+.status-dot-inactive {
+    -fx-fill: #94a3b8;
+}

@@ -22,6 +22,9 @@ N2C_SOCKET    ?= db/node.socket      # Unix socket for `n2c-serve` (cardano-cli 
 N2C_MAGIC     ?= 2                    # network magic for `n2c-serve` (Preview)
 SNAPSHOT      ?=                     # ledger snapshot dir for `make node` (produced by `make snapshot`)
 START         ?=                     # `make snapshot START=<immutable#>` ⇒ minimal (bean-only) fetch; empty ⇒ full (oracle)
+WALLET_ARGS   ?=                     # Additional args for `make wallet-cli` (e.g. "mnemonic-gen")
+WALLET_MNEMONIC ?=                   # Mnemonic for `make wallet` (24 words)
+WALLET_SOCKET ?= db/node.socket      # N2C socket path for `make wallet`
 
 NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
@@ -36,7 +39,8 @@ C_CY  := \033[36m
 
 .PHONY: help env build test test-unit test-property test-integration test-watch \
         lint format jextract run forge-serve clean docs docs-check notebook \
-        repo-init ci-local tech-debt-check license-check commit-check verify-rules
+        repo-init ci-local tech-debt-check license-check commit-check verify-rules \
+        wallet wallet-cli wallet-test
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -107,6 +111,15 @@ oracle: ## 🔭 Run a stock cardano-node oracle on a FULL snapshot — cross-che
 
 verify-n2c-cli: ## 🤝 M4.5: a stock cardano-cli submits a tx through cardano-bean (pulls cardano-cli)
 	$(NIX) ./scripts/n2c-cli-crosscheck.sh
+
+wallet: ## 👛 Launch bean-wallet GUI (WALLET_SOCKET=path to node socket)
+	export WALLET_SOCKET="$(WALLET_SOCKET)"; $(GRADLE) :bean-wallet:walletGui
+
+wallet-cli: ## 👛 Run bean-wallet CLI (headless). Args passed via WALLET_ARGS="..."
+	$(GRADLE) :bean-wallet:walletCli $(if $(strip $(WALLET_ARGS)),-PwalletArgs="$(strip $(WALLET_ARGS))",)
+
+wallet-test: ## 🧪 Run bean-wallet unit + integration tests
+	$(GRADLE) :bean-wallet:test
 
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices
