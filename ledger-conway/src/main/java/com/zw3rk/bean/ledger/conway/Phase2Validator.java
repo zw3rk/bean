@@ -157,10 +157,12 @@ public final class Phase2Validator {
   /** Build the ScriptContext for a redeemer's purpose. */
   private static byte[] buildContext(WitnessSet.Redeemer redeemer, Transaction tx) {
     return switch (redeemer.tag()) {
-      case SPEND -> ScriptDataBuilder.buildSpendingContext(
-          tx.inputs().isEmpty()
-              ? new Transaction.Input(new byte[32], 0)
-              : tx.inputs().get(Math.min(redeemer.index(), tx.inputs().size() - 1)));
+      case SPEND -> {
+        Transaction.Input spentInput = tx.inputs().isEmpty()
+            ? new Transaction.Input(new byte[32], 0)
+            : tx.inputs().get(Math.min(redeemer.index(), tx.inputs().size() - 1));
+        yield ScriptDataBuilder.buildSpendingContext(spentInput, tx);
+      }
       default -> ScriptDataBuilder.buildEmptyContext();
     };
   }

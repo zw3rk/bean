@@ -133,10 +133,8 @@ public final class Builtins {
       case INTEGER_TO_BYTE_STRING    -> integerToByteString(args);
 
       // ---- secp256k1 signatures (20-21) ----
-      case VERIFY_ECDSA_SECP256K1_SIGNATURE,
-           VERIFY_SCHNORR_SECP256K1_SIGNATURE ->
-          throw new UnsupportedOperationException(
-              "secp256k1 builtins not yet implemented (M5.1)");
+      case VERIFY_ECDSA_SECP256K1_SIGNATURE -> verifyEcdsaSecp256k1(args);
+      case VERIFY_SCHNORR_SECP256K1_SIGNATURE -> verifySchnorrSecp256k1(args);
 
       // ---- V3 bitwise builtins (78-89) ----
       case AND_BYTE_STRING, OR_BYTE_STRING, XOR_BYTE_STRING,
@@ -679,6 +677,25 @@ public final class Builtins {
     byte[] signature = getByteString(args, 2, "verifyEd25519");
     boolean valid = Ed25519.verify(publicKey, message, signature);
     return new UplcAst.Const.BoolValue(valid);
+  }
+
+  // ===========================================================================
+  // secp256k1 ECDSA
+  // ===========================================================================
+
+  private static UplcAst.Const verifyEcdsaSecp256k1(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("verifyEcdsaSecp256k1Signature"), args, 3);
+    byte[] publicKey = getByteString(args, 0, "verifyEcdsaSecp256k1Signature");
+    byte[] message   = getByteString(args, 1, "verifyEcdsaSecp256k1Signature");
+    byte[] signature = getByteString(args, 2, "verifyEcdsaSecp256k1Signature");
+    boolean valid = com.zw3rk.bean.crypto.Secp256k1.verify(publicKey, message, signature);
+    return new UplcAst.Const.BoolValue(valid);
+  }
+
+  private static UplcAst.Const verifySchnorrSecp256k1(List<UplcAst.Const> args) {
+    // Schnorr (BIP340) requires native libsecp256k1 via FFM — deferred (M5.1).
+    throw new UnsupportedOperationException(
+        "VERIFY_SCHNORR_SECP256K1_SIGNATURE: native libsecp256k1 not yet integrated (M5.1)");
   }
 
   // ===========================================================================

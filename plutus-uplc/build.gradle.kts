@@ -8,6 +8,7 @@ dependencies {
     // Non-crypto builtins use Blake2b from BouncyCastle.
     implementation(project(":crypto"))
     testImplementation(project(":testkit"))
+    testImplementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 }
 
 tasks.test {

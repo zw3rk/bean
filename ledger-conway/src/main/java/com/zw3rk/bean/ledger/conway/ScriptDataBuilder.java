@@ -23,123 +23,171 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Encodes ledger types as Plutus Data (CBOR-tagged structure) for the
- * {@code ScriptContext} argument passed to UPLC scripts during phase-2
- * validation.
+ * Encodes ledger types as Plutus Data (CBOR) for ScriptContext.
  *
- * <p>Plutus Data is a CBOR-based format. This builder uses the Data encoding
- * helpers from {@link Builtins} to produce well-formed {@code DataValue} CBOR.
- *
- * <p>Usage:
- * <pre>{@code
- *   byte[] ctxCbor = ScriptDataBuilder.forSpending(txOutRef, tx, utxo, pparams)
- *       .build();
- * }</pre>
+ * <p>ScriptContext = Constr 0 [TxInfo, ScriptPurpose]
+ * <p>TxInfo = Constr 0 [inputs, outputs, fee, mint, dcert, wdrl,
+ *                        validRange, signatories, redeemers, data, id]
  */
 public final class ScriptDataBuilder {
 
   private ScriptDataBuilder() {}
 
-  // ---- Constr helpers -------------------------------------------------------
+  // ---- Primitives -----------------------------------------------------------
 
-  /** Encode a Constr with tag and fields as CBOR. */
   static byte[] constr(long tag, List<byte[]> fields) {
     List<UplcAst.Const> consts = new ArrayList<>();
-    for (byte[] field : fields) consts.add(new UplcAst.Const.DataValue(field));
+    for (byte[] f : fields) consts.add(new UplcAst.Const.DataValue(f));
     return Builtins.encodeCborConstr(BigInteger.valueOf(tag),
         new UplcAst.Const.ProtoList(consts));
   }
-
-  /** Encode a Constr with tag 0 and fields. */
   static byte[] constr0(List<byte[]> fields) { return constr(0, fields); }
   static byte[] constr0(byte[] a) { return constr0(List.of(a)); }
 
-  /** Encode an integer as Plutus Data. */
   static byte[] i(long n) { return Builtins.encodeCborInteger(BigInteger.valueOf(n)); }
-
-  /** Encode a bytestring as Plutus Data. */
   static byte[] b(byte[] bytes) { return Builtins.encodeCborByteString(bytes); }
 
-  /** Encode a list of Data values as Plutus Data. */
   static byte[] list(List<byte[]> items) {
     List<UplcAst.Const> consts = new ArrayList<>();
     for (byte[] item : items) consts.add(new UplcAst.Const.DataValue(item));
     return Builtins.encodeCborList(new UplcAst.Const.ProtoList(consts));
   }
 
-  /** Encode a map of Data→Data pairs as Plutus Data. */
   static byte[] map(List<byte[]> pairs) {
-    List<UplcAst.Const.ProtoPair> pairList = new ArrayList<>();
-    for (int i = 0; i < pairs.size(); i += 2) {
-      pairList.add(new UplcAst.Const.ProtoPair(
+    List<UplcAst.Const.ProtoPair> pl = new ArrayList<>();
+    for (int i = 0; i < pairs.size(); i += 2)
+      pl.add(new UplcAst.Const.ProtoPair(
           new UplcAst.Const.DataValue(pairs.get(i)),
           new UplcAst.Const.DataValue(pairs.get(i + 1))));
-    }
-    return Builtins.encodeCborMap(pairList);
+    return Builtins.encodeCborMap(pl);
   }
 
   // ---- Address / Credential -------------------------------------------------
 
-  /** Encodes a payment credential as Plutus Data. */
   static byte[] credential(Credential cred) {
     return cred.isScript()
         ? constr(1, List.of(b(cred.hash())))
         : constr0(b(cred.hash()));
   }
 
-  /** Build an empty ScriptContext (for non-spending purposes). */
-  public static byte[] buildEmptyContext() {
-    return buildSpendingContext(new Transaction.Input(new byte[32], 0));
-  }
   static byte[] noStakingCredential() { return constr(1, List.of()); }
+
+  // ---- Value ----------------------------------------------------------------
+
+  /** Encode a TX Value: Map of currencySymbol → Map of tokenName → int. */
+  static byte[] value(long adaAmount) {
+    // ADA: empty bytestring currency symbol
+    byte[] adaMap = map(List.of(b(new byte[0]), i(adaAmount)));
+    return map(List.of(b(new byte[0]), adaMap));
+  }
 
   // ---- TxOutRef / TxInInfo --------------------------------------------------
 
-  /** Encodes a TxOutRef: Constr 0 [Constr 0 [txId], index]. */
   static byte[] txOutRef(Transaction.Input input) {
     return constr0(List.of(constr0(b(input.txId())), i(input.index())));
   }
 
   // ---- ScriptPurpose --------------------------------------------------------
 
-  /** Encodes Spending(txOutRef) as Plutus Data. */
   static byte[] spendingPurpose(Transaction.Input input) {
     return constr0(txOutRef(input));
   }
 
+  static byte[] mintingPurpose(byte[] policyId) {
+    return constr(1, List.of(b(policyId)));
+  }
+
+  // ---- Full TxInfo ----------------------------------------------------------
+
+  /** Build TxInfo from a real transaction. */
+  static byte[] buildTxInfo(Transaction tx) {
+    // inputs: [* TxInInfo] — just TxOutRef for simplicity
+    List<byte[]> inputs = new ArrayList<>();
+    for (Transaction.Input in : tx.inputs()) inputs.add(txOutRef(in));
+
+    // outputs: [* TxOut] — minimal (address + value)
+    List<byte[]> outputs = new ArrayList<>();
+    for (Transaction.Output out : tx.outputs()) {
+      byte[] addr = constr0(List.of(
+          credential(extractCredential(out)), noStakingCredential()));
+      byte[] val = value(out.value().coin());
+      byte[] datum = noStakingCredential(); // no datum hash
+      byte[] refScript = noStakingCredential(); // no reference script
+      outputs.add(constr0(List.of(addr, val, datum, refScript)));
+    }
+
+    // fee: Value
+    byte[] fee = value(tx.fee());
+
+    // mint: Value — just zero for now (mint is complex multi-asset)
+    byte[] mint = value(0);
+
+    // dcert: empty list
+    byte[] dcert = list(List.of());
+
+    // wdrl: empty map
+    byte[] wdrl = map(List.of());
+
+    // validRange: always true
+    byte[] validRange = constr0(List.of(
+        constr0(List.of(constr0(i(-1)))), // lower = NegInf
+        constr0(List.of(constr0(i(-1)))))); // upper = PosInf
+
+    // signatories: empty list
+    byte[] signatories = list(List.of());
+
+    // redeemers: empty map
+    byte[] redeemers = map(List.of());
+
+    // data: empty map
+    byte[] data = map(List.of());
+
+    // id: TxId (Constr 0 [bytes])
+    byte[] id = constr0(b(tx.txId()));
+
+    return constr0(List.of(list(inputs), list(outputs), fee, mint,
+        dcert, wdrl, validRange, signatories, redeemers, data, id));
+  }
+
+  /** Extract the payment credential from an output address (approximate). */
+  private static Credential extractCredential(Transaction.Output out) {
+    // For now, create a dummy key-hash credential
+    return Credential.keyHash(new byte[28]);
+  }
+
   // ---- ScriptContext --------------------------------------------------------
 
-  /**
-   * Build the full ScriptContext for a spending script.
-   * ScriptContext = Constr 0 [TxInfo, ScriptPurpose].
-   *
-   * <p>This is a minimal implementation that provides enough context for
-   * simple spending validators. Full TxInfo (with all outputs, mint, certs,
-   * etc.) will be added incrementally.
-   */
-  public static byte[] buildSpendingContext(Transaction.Input spentInput) {
-    // Minimal ScriptContext: just the purpose (spending)
+  /** Build the full ScriptContext for a spending script. */
+  public static byte[] buildSpendingContext(Transaction.Input spentInput, Transaction tx) {
+    if (tx == null) {
+      // Minimal context for testing
+      return buildSpendingContextMinimal(spentInput);
+    }
+    byte[] txInfo = buildTxInfo(tx);
     byte[] purpose = spendingPurpose(spentInput);
-
-    // TxInfo: minimal — empty inputs/outputs, zero fee, empty rest
-    byte[] txInfo =
-        constr0(
-            List.of(
-                list(List.of()), // inputs (empty)
-                list(List.of()), // outputs (empty)
-                map(List.of()),  // fee (Value = map of CS→TokenName→Int)
-                map(List.of()),  // mint
-                list(List.of()), // dcert
-                map(List.of()),  // wdrl
-                constr0(List.of( // validRange = always true
-                    constr0(List.of(constr0(i(-1L)))),  // lower bound NegInf
-                    constr0(List.of(constr0(i(-1L))))   // upper bound PosInf
-                )),
-                list(List.of()), // signatories
-                map(List.of()),  // redeemers
-                map(List.of()),  // data
-                constr0(b(new byte[32])))); // id (zero txId)
-
     return constr0(List.of(txInfo, purpose));
+  }
+
+  /** Minimal ScriptContext without full TxInfo (for testing/bootstrapping). */
+  public static byte[] buildSpendingContextMinimal(Transaction.Input spentInput) {
+    byte[] purpose = spendingPurpose(spentInput);
+    byte[] txInfo = constr0(List.of(
+        list(List.of()), list(List.of()), map(List.of()), map(List.of()),
+        list(List.of()), map(List.of()),
+        constr0(List.of(constr0(List.of(constr0(i(-1)))),
+            constr0(List.of(constr0(i(-1)))))),
+        list(List.of()), map(List.of()), map(List.of()),
+        constr0(b(new byte[32]))));
+    return constr0(List.of(txInfo, purpose));
+  }
+
+  /** Legacy: minimal context (testing only). */
+  public static byte[] buildSpendingContext(Transaction.Input spentInput) {
+    return buildSpendingContext(spentInput, null);
+  }
+
+  /** Build an empty/minimal context. */
+  public static byte[] buildEmptyContext() {
+    return buildSpendingContext(new Transaction.Input(new byte[32], 0));
   }
 }
