@@ -123,10 +123,10 @@ public final class SyncEngine {
       }
       System.out.printf("[wallet] balance: %.6f ADA%n", totalLovelace / 1_000_000.0);
 
-      // Query tip
+      // Query tip using the same client
       long tipSlot = 0;
-      try (LocalStateQueryClient tipClient = new LocalStateQueryClient(conn.queryChannel())) {
-        byte[] tipResult = tipClient.query(LocalStateQueryClient.getChainPointQuery());
+      try {
+        byte[] tipResult = qClient.query(LocalStateQueryClient.getChainPointQuery());
         if (tipResult.length > 0) {
           CborReader r = new CborReader(MemorySegment.ofArray(tipResult));
           if (r.peekMajorType() == 4 && r.readArrayHeader() == 2) {

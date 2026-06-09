@@ -54,8 +54,11 @@ public final class LocalStateQueryClient implements AutoCloseable {
    * Re-acquires automatically if we were released.
    */
   public byte[] query(byte[] queryCbor) {
+    System.out.printf("[wallet] LocalStateQuery: sending query (%d bytes)...%n", queryCbor.length);
     channel.send(LocalStateQuery.query(queryCbor));
+    System.out.println("[wallet] LocalStateQuery: waiting for result...");
     LocalStateQueryMessage msg = channel.receive(LocalStateQuery::decode);
+    System.out.printf("[wallet] LocalStateQuery: got %s%n", msg.getClass().getSimpleName());
     if (msg instanceof LocalStateQueryMessage.Failure f) {
       throw new ProtocolException("query failed: " + f.code());
     }
@@ -63,11 +66,12 @@ public final class LocalStateQueryClient implements AutoCloseable {
       throw new ProtocolException("expected Result, got " + msg);
     }
     byte[] resultCbor = r.resultCbor();
+    System.out.printf("[wallet] LocalStateQuery: result %d bytes, releasing...%n", resultCbor.length);
 
-    // Release to go back to Idle, then re-acquire for the next query
     channel.send(LocalStateQuery.release());
-    channel.receive(LocalStateQuery::decode); // consume the server's reply to Release
-    acquire(); // ready for the next query
+    // Server does NOT reply to Release (goes back to Idle silently)
+    System.out.println("[wallet] LocalStateQuery: released, re-acquiring...");
+    acquire();
     return resultCbor;
   }
 
