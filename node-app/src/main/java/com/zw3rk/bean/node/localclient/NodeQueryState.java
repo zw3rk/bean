@@ -61,4 +61,15 @@ public interface NodeQueryState {
   default byte[] utxoByTxInCbor(byte[] txInSetCbor) {
     return null;
   }
+
+  /**
+   * The {@code GetFilteredDelegationsAndRewardAccounts} result ({@code [delegations,
+   * rewardAccounts]} CBOR) for the queried stake credentials, or {@code null} to answer
+   * <em>empty</em> — i.e. none of them are registered. Empty is correct for a fresh registration
+   * (what {@code transaction build} needs); a node that tracks the delegation/reward state can
+   * return the real maps.
+   */
+  default byte[] delegationsAndRewardsCbor(byte[] stakeCredSetCbor) {
+    return null;
+  }
 }

@@ -239,7 +239,8 @@ public final class SnapshotLoader {
    *                             epoch, prevEpoch, lab, lastEpochBlock ]]
    * </pre>
    *
-   * Each nonce is {@code [1,0]} (neutral) or {@code [2,1,bstr32]} (a value).
+   * Each nonce is {@code [0]} (neutral) or {@code [1, bstr32]} (a value) — cardano-ledger {@code
+   * BaseTypes.hs} {@code ToCBOR Nonce}.
    */
   public static PraosNonces loadNonces(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -294,8 +295,9 @@ public final class SnapshotLoader {
     r.skipValue(); // ledgerState
     r.readArrayHeader(); // headerState = [tip, chainDep]
     long withOrigin = r.readArrayHeader(); // WithOrigin AnnTip: 0 = Origin, 1 = At
-    if (withOrigin == 0) {
-      return null; // at-origin (genesis) snapshot — follow from origin
+    if (withOrigin <= 0) {
+      return null; // at-origin (empty array) — or an indefinite array (-1); no chain point to
+                   // follow
     }
     r.readArrayHeader(); // [eraIndex, annTip]
     r.readUInt(); // era index (Conway = 6)

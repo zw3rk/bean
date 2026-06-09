@@ -99,7 +99,9 @@ public final class Mux implements AutoCloseable {
     return channelFor(protocolId, false);
   }
 
-  /** The responder channel for a mini-protocol addressed by its raw number (e.g. Node-to-Client). */
+  /**
+   * The responder channel for a mini-protocol addressed by its raw number (e.g. Node-to-Client).
+   */
   public MuxChannel responderChannel(int protocolId) {
     return channelFor(protocolId, true);
   }
@@ -143,7 +145,11 @@ public final class Mux implements AutoCloseable {
         channelFor(sdu.protocolId(), !sdu.responder()).deliver(payload, 0, payload.length);
       }
     } catch (RuntimeException terminated) {
-      // Bearer closed or errored: fall through to tear everything down.
+      // Bearer closed or errored: tear everything down (below). One-line trace — the only
+      // diagnostic
+      // of *why* (e.g. a malformed SDU header or an unexpected close), which interop debugging
+      // needs.
+      System.err.println("mux ingress loop terminated: " + terminated.getMessage());
     } finally {
       running = false;
       closed = true;

@@ -113,4 +113,13 @@ final class LocalStateQueryDispatcherTest {
     // Result = current-era envelope [1, <empty UTxO map>] = 81 a0.
     assertArrayEquals(hex("81 a0"), preview.answer(hex("82 00 82 00 82 06 82 06 80")));
   }
+
+  @Test
+  void delegationsAndRewardsAreEmptyForUnregisteredCreds() {
+    // … era 6 → GetFilteredDelegationsAndRewardAccounts [2,10,creds(empty)]. With no delegation
+    // state the result is [delegations, rewardAccounts] = [{}, {}], wrapped → 81 82 a0 a0. This is
+    // what `transaction build` needs to learn the stake credentials are unregistered (size
+    // deposit).
+    assertArrayEquals(hex("81 82 a0 a0"), preview.answer(hex("82 00 82 00 82 06 82 0a 80")));
+  }
 }

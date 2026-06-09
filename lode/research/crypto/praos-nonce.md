@@ -10,8 +10,9 @@ leader election (M3) and epoch randomness. Implemented in `Nonce`,
 - `Nonce` = a 32-byte Blake2b-256 hash, or `NeutralNonce` (identity).
 - Combine `⭒`: `Nonce a ⭒ Nonce b = Nonce(Blake2b256(bytes(a) ‖ bytes(b)))`
   (raw concat, no CBOR); neutral is the two-sided identity.
-- CBOR: `NeutralNonce → [1, 0]`; `Nonce h → [2, 1, bstr(h)]` (the bstr is the
-  32 raw hash bytes, `0x58 0x20 …`).
+- CBOR: `NeutralNonce → [0]`; `Nonce h → [1, bstr(h)]` (cardano-ledger `BaseTypes.hs` `ToCBOR
+  Nonce`: `encodeListLen 1 <> 0` / `encodeListLen 2 <> 1 <> bstr`; the bstr is the 32 raw hash
+  bytes, `0x58 0x20 …`).
 
 ## Per-block evolving nonce (Conway/Praos — ONE VRF)
 

@@ -233,7 +233,19 @@ public final class SnapshotUtxo implements BlockSink {
 
   @Override
   public synchronized void rollbackTo(LedgerPoint point) {
-    while (!history.isEmpty() && history.peekLast().point().slot() > point.slot()) {
+    // Full-point equality with a known guard, mirroring LedgerDb.rollbackTo — a slot-only compare
+    // could stop at a same-slot-different-hash block. The target must be the snapshot base or a
+    // block
+    // in our diff window; a reorg deeper than that window (never in honest Praos, where each slot
+    // has
+    // one block) is declined rather than rolling back too far (the overlay is a secondary mirror).
+    boolean known =
+        (basePoint != null && point.equals(basePoint))
+            || history.stream().anyMatch(d -> d.point().equals(point));
+    if (!known) {
+      return;
+    }
+    while (!history.isEmpty() && !history.peekLast().point().equals(point)) {
       BlockDiff d = history.removeLast();
       for (Transaction.Input k : d.addedCreated()) {
         created.remove(k);
@@ -296,8 +308,8 @@ public final class SnapshotUtxo implements BlockSink {
       r.readUInt(); // version
       LedgerPoint base = readPoint(r);
       LedgerPoint current = readPoint(r);
-      if (base.slot() != basePoint.slot()) {
-        return; // built on a different snapshot — ignore, rebuild from basePoint
+      if (!base.equals(basePoint)) {
+        return; // a different snapshot (full point, not slot-only) — ignore, rebuild from basePoint
       }
       long n = r.readMapHeader();
       for (long i = 0; i < n; i++) {

@@ -34,10 +34,10 @@ import java.net.Socket;
 /**
  * A Node-to-Node relay: it listens for inbound peers and serves each our chain. Per accepted
  * connection it muxes the socket, runs the handshake responder, and — once a version is agreed —
- * serves ChainSync and BlockFetch from the shared {@link ChainReader} and (when a {@link TxConsumer}
- * is configured) pulls the peer's mempool via the TxSubmission2 consumer (each protocol on its own
- * virtual thread). The connection is dropped when the peer disconnects (the mux closes its channels)
- * or the handshake is refused.
+ * serves ChainSync and BlockFetch from the shared {@link ChainReader} and (when a {@link
+ * TxConsumer} is configured) pulls the peer's mempool via the TxSubmission2 consumer (each protocol
+ * on its own virtual thread). The connection is dropped when the peer disconnects (the mux closes
+ * its channels) or the handshake is refused.
  *
  * <p>Each connection is its own mux, so a peer that purely initiates and a relay that purely
  * responds route correctly by mini-protocol id; full bidirectional (M-bit) operation on a single
@@ -138,7 +138,9 @@ public final class RelayServer implements AutoCloseable {
       Thread.currentThread().interrupt(); // shutdown signal: preserve the interrupt status
     } catch (IOException e) {
       // A peer connection error (typically the peer disconnecting) — drop just this connection;
-      // the finally closes the mux + socket. Do not interrupt this serving thread.
+      // the finally closes the mux + socket. Do not interrupt this serving thread. A one-line trace
+      // distinguishes a genuine I/O fault (e.g. a malformed message) from a clean disconnect.
+      System.err.println("relay peer connection dropped: " + e.getMessage());
     } finally {
       if (mux != null) {
         mux.close();

@@ -130,7 +130,8 @@ final class SnapshotUtxoTest {
 
   @Test
   void appliedBlockSpendsAndCreatesThenRollsBack(@TempDir Path dir) throws Exception {
-    SnapshotUtxo utxo = new SnapshotUtxo(writeTables(dir), 0);
+    LedgerPoint base = new LedgerPoint(50, new byte[32]); // snapshot base — a known rollback anchor
+    SnapshotUtxo utxo = new SnapshotUtxo(writeTables(dir), 0, dir.resolve("rb-overlay"), base);
     byte[] txidA = Arrays.copyOf(txInKey(0xAA, 0), 32); // snapshot entry A
 
     // A block that spends entry A and creates a new ada output to addrCC.
@@ -173,9 +174,17 @@ final class SnapshotUtxoTest {
     assertEquals(1, mapSize(utxo.byTxIn(txInQuery(newTxId, 0))), "new output present by txin");
     assertEquals(1, mapSize(utxo.byAddress(addrQuery(addrCC))), "new output present by address");
 
-    utxo.rollbackTo(new LedgerPoint(99, new byte[32]));
+    // An unknown target (not the base, not a block we applied) is declined — overlay untouched.
+    utxo.rollbackTo(new LedgerPoint(75, new byte[] {1}));
+    assertEquals(
+        0,
+        mapSize(utxo.byTxIn(txInQuery(txidA, 0))),
+        "unknown rollback is a no-op — A still spent");
 
-    assertEquals(1, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A restored after rollback");
+    // Rolling back to the known base undoes the block (full-point match, not slot-only).
+    utxo.rollbackTo(base);
+
+    assertEquals(1, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A restored after rollback to base");
     assertEquals(0, mapSize(utxo.byTxIn(txInQuery(newTxId, 0))), "new output gone after rollback");
   }
 
@@ -236,9 +245,13 @@ final class SnapshotUtxoTest {
     assertEquals(
         1, mapSize(u2.byTxIn(txInQuery(newTxId, 0))), "created output restored after reload");
 
-    // A node built on a different snapshot discards the (incompatible) overlay.
-    SnapshotUtxo u3 = new SnapshotUtxo(tables, 0, overlay, new LedgerPoint(999, new byte[32]));
-    assertEquals(999, u3.currentPoint().slot(), "mismatched base → overlay discarded");
+    // A node built on a different snapshot discards the overlay — including a SAME-slot, different-
+    // hash base (the full-point check; a slot-only check would have wrongly loaded it).
+    byte[] otherHash = new byte[32];
+    Arrays.fill(otherHash, (byte) 0xEE);
+    SnapshotUtxo u3 = new SnapshotUtxo(tables, 0, overlay, new LedgerPoint(50, otherHash));
+    assertEquals(
+        50, u3.currentPoint().slot(), "mismatched base (same slot, diff hash) → discarded");
     assertEquals(1, mapSize(u3.byTxIn(txInQuery(txidA, 0))), "A present again (overlay discarded)");
   }
 

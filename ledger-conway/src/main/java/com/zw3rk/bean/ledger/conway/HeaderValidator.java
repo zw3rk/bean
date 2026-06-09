@@ -93,8 +93,10 @@ public final class HeaderValidator {
     if (!ocert.verify(issuerVkey)) {
       return false;
     }
-    // 2. KES period window + signature over the header_body.
-    long blockKesPeriod = slot / slotsPerKesPeriod;
+    // 2. KES period window + signature over the header_body. floorDiv (not /) to match ForgeLoop's
+    // period math — identical for slot >= 0, but consistent at the boundary if a slot were
+    // negative.
+    long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
     if (!ocert.withinWindow(blockKesPeriod, Sum6Kes.PERIODS)) {
       return false;
     }

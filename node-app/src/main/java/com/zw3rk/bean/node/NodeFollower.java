@@ -183,6 +183,8 @@ public final class NodeFollower {
             } else {
               cursorPositioned = true; // initial cursor positioning at our own tip
             }
+          } else if (update instanceof ChainSyncMessage.Done) {
+            break; // server terminated ChainSync cleanly — leave the loop and reconnect
           }
         }
       } catch (RuntimeException disconnect) {

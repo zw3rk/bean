@@ -23,19 +23,19 @@ import java.util.Arrays;
 import java.util.HexFormat;
 
 /**
- * A Praos randomness nonce: either a 32-byte value or the {@link #NEUTRAL}
- * identity. Drives VRF leader election (the epoch nonce seeds {@code
- * mkInputVRF}) and evolves block-by-block. Verified against cardano-ledger
- * {@code Cardano.Ledger.BaseTypes} and ouroboros-consensus {@code
+ * A Praos randomness nonce: either a 32-byte value or the {@link #NEUTRAL} identity. Drives VRF
+ * leader election (the epoch nonce seeds {@code mkInputVRF}) and evolves block-by-block. Verified
+ * against cardano-ledger {@code Cardano.Ledger.BaseTypes} and ouroboros-consensus {@code
  * Ouroboros.Consensus.Protocol.Praos}; see lode/research/crypto/.
  *
  * <ul>
- *   <li><b>combine</b> ({@code ⭒}): {@code Nonce(a) ⭒ Nonce(b) =
- *       Nonce(Blake2b-256(a ‖ b))}; NEUTRAL is the two-sided identity.
- *   <li><b>fromVrfOutput</b>: a block's contribution is {@code
- *       Nonce(Blake2b-256(Blake2b-256("N" ‖ vrfOutput)))} — a <em>double</em>
- *       hash over the 64-byte VRF output (range-extension, then nonce).
- *   <li><b>CBOR</b>: {@code [1, 0]} = NEUTRAL, {@code [2, 1, bstr32]} = a value.
+ *   <li><b>combine</b> ({@code ⭒}): {@code Nonce(a) ⭒ Nonce(b) = Nonce(Blake2b-256(a ‖ b))};
+ *       NEUTRAL is the two-sided identity.
+ *   <li><b>fromVrfOutput</b>: a block's contribution is {@code Nonce(Blake2b-256(Blake2b-256("N" ‖
+ *       vrfOutput)))} — a <em>double</em> hash over the 64-byte VRF output (range-extension, then
+ *       nonce).
+ *   <li><b>CBOR</b>: {@code [0]} = NEUTRAL, {@code [1, bstr32]} = a value (cardano-ledger {@code
+ *       BaseTypes.hs} {@code ToCBOR Nonce}: listLen 1 + 0 / listLen 2 + 1 + bstr).
  * </ul>
  */
 public record Nonce(byte[] value) {
@@ -63,7 +63,10 @@ public record Nonce(byte[] value) {
     return new Nonce(Blake2b.hash256(concat));
   }
 
-  /** A block's nonce contribution from its VRF output: {@code Blake2b-256(Blake2b-256("N" ‖ output))}. */
+  /**
+   * A block's nonce contribution from its VRF output: {@code Blake2b-256(Blake2b-256("N" ‖
+   * output))}.
+   */
   public static Nonce fromVrfOutput(byte[] vrfOutput) {
     byte[] prefixed = new byte[1 + vrfOutput.length];
     prefixed[0] = NONCE_PREFIX;
@@ -71,7 +74,7 @@ public record Nonce(byte[] value) {
     return new Nonce(Blake2b.hash256(Blake2b.hash256(prefixed)));
   }
 
-  /** Decode a {@code Nonce} from its CBOR ({@code [1,0]} neutral / {@code [2,1,bstr]}). */
+  /** Decode a {@code Nonce} from its CBOR ({@code [0]} neutral / {@code [1, bstr32]} a value). */
   public static Nonce decode(CborReader r) {
     r.readArrayHeader();
     long tag = r.readUInt();
