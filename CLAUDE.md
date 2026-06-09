@@ -243,13 +243,15 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
     (served by `NodeToClientServer` when the node follows a chain). **Full node** — `make node`
     (`FullNodeMain`) follows the chain, **diffuses the mempool over N2N TxSubmission2** (so a tx
     submitted over N2C reaches the network), and serves all of N2C.
-  - **M4.5 gate** — register the Preview pool **through cardano-bean's socket**
-    (the inverse of M3.5: a stock `cardano-cli` drives our node). The *submit* half is proven (M4.2)
-    and `query tip`/`utxo`/`protocol-parameters` answer with the **real synced ledger**, verified vs
-    a cardano-node oracle (M4.3) — so `cardano-cli transaction build` can resolve + balance against
-    bean's UTxO. The one remaining step is purely operational/owner-gated: faucet ADA to the payment
-    address, then `build → sign → submit` through bean (which diffuses it). See the Preview SPO
-    runbook.
+  - **M4.5 gate — PASSED ✓** *(2026-06-09)*: a stock `cardano-cli 10.15.1` registered the **BEAN
+    stake pool** on Preview by submitting a Conway pool-registration tx **through cardano-bean's
+    socket** (the inverse of M3.5). Bean admitted it (witness-only mempool), diffused it over N2N
+    TxSubmission2, it landed on-chain (~90s), and the pool is registered — verified vs a cardano-node
+    oracle (`query stake-pools` + `pool-state`); bean's own `query utxo` reflects the change. Built
+    with **`build-raw`**: `transaction build` of a registration tx needs block-query tag 10
+    (GetFilteredDelegationsAndRewardAccounts) to size the stake deposit, which bean doesn't serve (it
+    tracks the UTxO, not the deleg/reward state) — bean rejected that one query but kept serving. See
+    `lode/runbooks/preview-spo-production.md`.
 - **M5 — Plutus phase-2**: secp256k1 + UPLC/CEK + cost models.
 - **M6 — Preprod → Mainnet**.
 
