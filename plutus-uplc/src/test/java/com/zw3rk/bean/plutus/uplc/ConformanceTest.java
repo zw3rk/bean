@@ -95,7 +95,7 @@ class ConformanceTest {
       termStart = thirdParen;
     }
     termEnd = findMatchingClose(s, termStart);
-    return s.substring(termStart, termEnd + 1).trim();
+    return s.substring(termStart, termEnd + 1).replaceAll("\\s+", " ").trim();
   }
 
   private static int findMatchingClose(String s, int openIdx) {
