@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.plutus.uplc.CekMachine;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
+import com.zw3rk.bean.plutus.uplc.UplcFlatDecoder;
 import com.zw3rk.bean.plutus.uplc.UplcParser;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -84,9 +85,16 @@ public final class Phase2Validator {
       }
 
       try {
-        // Parse and evaluate the script
-        UplcAst.Program program = UplcParser.parse(new String(script.cbor()));
-        program = UplcParser.toDeBruijn(program);
+        // Parse and evaluate: try flat format first (on-chain), then textual
+        UplcAst.Program program;
+        byte[] scriptCbor = script.cbor();
+        try {
+          program = UplcFlatDecoder.decode(scriptCbor);
+        } catch (Exception flatErr) {
+          // Fall back to textual UPLC (for test scripts)
+          program = UplcParser.parse(new String(scriptCbor));
+          program = UplcParser.toDeBruijn(program);
+        }
 
         // Build the ScriptContext for this redeemer's purpose
         byte[] contextCbor = buildContext(redeemer, tx);
