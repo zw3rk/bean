@@ -803,7 +803,7 @@ public final class Builtins {
    * Uses the smallest representation: 0-23 as single byte, otherwise
    * bignum tag 2/3 for large values.
    */
-  static byte[] encodeCborInteger(BigInteger n) {
+  public static byte[] encodeCborInteger(BigInteger n) {
     // Plutus Core iData encodes integers as raw CBOR integers
     // For values 0-23: single byte
     // For values -1 to -24: single byte
@@ -907,7 +907,7 @@ public final class Builtins {
     return cbor;
   }
 
-  static byte[] encodeCborByteString(byte[] bs) {
+  public static byte[] encodeCborByteString(byte[] bs) {
     byte[] cbor = new byte[headerSize(bs.length) + bs.length];
     int pos = encodeCborByteStringHeader(cbor, 0, bs.length);
     System.arraycopy(bs, 0, cbor, pos, bs.length);
@@ -960,7 +960,7 @@ public final class Builtins {
     return 9;
   }
 
-  static byte[] encodeCborConstr(BigInteger tag, UplcAst.Const.ProtoList args) {
+  public static byte[] encodeCborConstr(BigInteger tag, UplcAst.Const.ProtoList args) {
     long t = tag.longValue();
     if (t < 0) {
       throw new IllegalArgumentException("constrData: negative tag not allowed");
@@ -1020,7 +1020,7 @@ public final class Builtins {
     }
   }
 
-  static byte[] encodeCborMap(List<UplcAst.Const.ProtoPair> pairs) {
+  public static byte[] encodeCborMap(List<UplcAst.Const.ProtoPair> pairs) {
     // Map is CBOR major type 5
     int totalLen = 0;
     for (var pair : pairs) {
@@ -1041,7 +1041,7 @@ public final class Builtins {
     return cbor;
   }
 
-  static byte[] encodeCborList(UplcAst.Const.ProtoList list) {
+  public static byte[] encodeCborList(UplcAst.Const.ProtoList list) {
     // List data uses indefinite-length array: 0x9f ... 0xff
     int totalLen = 0;
     for (var elem : list.elements()) {

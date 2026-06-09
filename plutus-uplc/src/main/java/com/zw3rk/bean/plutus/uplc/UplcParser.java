@@ -51,7 +51,7 @@ import java.util.Map;
  * <p>Application {@code [f x y]} is left-associative: {@code Apply(Apply(f, x), y)}.
  * C-style {@code --} line comments are skipped.
  */
-final class UplcParser {
+public final class UplcParser {
 
     private UplcParser() {}
 
