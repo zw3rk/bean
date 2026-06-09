@@ -21,20 +21,15 @@ import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.engine.SyncEngine;
 import com.zw3rk.bean.wallet.state.WalletAction;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import javafx.application.Application;
 import javafx.application.Platform;
+import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Alert.AlertType;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressIndicator;
-import javafx.scene.control.Tab;
-import javafx.scene.control.TabPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
@@ -116,7 +111,7 @@ public final class WalletUiApp extends Application {
   private HBox buildStatusBar() {
     HBox bar = new HBox(10);
     bar.setStyle("-fx-background-color: #0a1931; -fx-padding: 6 16;");
-    bar.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+    bar.setAlignment(Pos.CENTER_LEFT);
 
     spinner = new ProgressIndicator(0);
     spinner.setMaxSize(16, 16);
@@ -219,13 +214,22 @@ public final class WalletUiApp extends Application {
       var w = store.current().activeHdWallet();
       if (w != null) {
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 3; i++) {
           var pkHash = w.paymentKeyHash(0, 0, i);
           var addr = com.zw3rk.bean.wallet.core.AddressBuilder.buildEnterpriseAddress(
               pkHash, com.zw3rk.bean.wallet.core.AddressBuilder.NETWORK_TESTNET);
           sb.append(addr).append("\n");
         }
-        addrArea.setText(sb.toString().trim());
+        String firstAddr = sb.toString().lines().findFirst().orElse("");
+        addrArea.setText(firstAddr);
+        // Generate QR code for the first address
+        var qrImg = QrCode.generate(firstAddr, 150);
+        var qrView = new javafx.scene.image.ImageView(qrImg);
+        if (box.getChildren().size() > 3) {
+          box.getChildren().set(3, qrView);
+        } else {
+          box.getChildren().add(qrView);
+        }
       }
     });
 

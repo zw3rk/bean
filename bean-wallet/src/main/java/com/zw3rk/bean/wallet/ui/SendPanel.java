@@ -68,8 +68,9 @@ final class SendPanel {
   }
 
   VBox build() {
-    VBox box = new VBox(10);
-    box.setPadding(new Insets(10));
+    VBox box = new VBox(12);
+    box.setPadding(new Insets(24));
+    box.setStyle("-fx-background-color: #f4f4f6;");
 
     Label title = new Label("Send");
     title.setStyle("-fx-font-size: 18px; -fx-font-weight: bold;");
