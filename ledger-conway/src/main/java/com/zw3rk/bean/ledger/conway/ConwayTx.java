@@ -528,40 +528,81 @@ public final class ConwayTx {
   private static WitnessSet decodeWitnessSet(CborReader r) {
     List<WitnessSet.VkeyWitness> vkeyWitnesses = new ArrayList<>();
     List<WitnessSet.NativeScriptWitness> nativeScripts = new ArrayList<>();
+    List<WitnessSet.PlutusScript> plutusV1 = new ArrayList<>();
+    List<WitnessSet.PlutusScript> plutusV2 = new ArrayList<>();
+    List<WitnessSet.PlutusScript> plutusV3 = new ArrayList<>();
+    List<byte[]> plutusDatums = new ArrayList<>();
+    List<WitnessSet.Redeemer> redeemers = new ArrayList<>();
     forEachMapEntry(
         r,
         key -> {
           switch (key) {
-            case 0 -> { // vkey witnesses: set<[vkey, signature]> (tag 258) or array
-              if (r.peekMajorType() == 6) {
-                r.readTag(); // optional set tag (258)
-              }
-              forEachItem(
-                  r,
-                  () -> {
-                    r.readArrayHeader(); // [vkey, signature]
+            case 0 -> { // vkey witnesses
+              if (r.peekMajorType() == 6) r.readTag();
+              forEachItem(r, () -> {
+                    r.readArrayHeader();
                     byte[] vkey = bytes(r.readByteString());
                     byte[] signature = bytes(r.readByteString());
                     vkeyWitnesses.add(new WitnessSet.VkeyWitness(vkey, signature));
                   });
             }
-            case 1 -> { // native_scripts: set/array of native_script
-              if (r.peekMajorType() == 6) {
-                r.readTag(); // optional set tag (258)
-              }
-              forEachItem(
-                  r,
-                  () -> {
-                    byte[] raw = bytes(r.readRawItem()); // hash over the original bytes
+            case 1 -> { // native_scripts
+              if (r.peekMajorType() == 6) r.readTag();
+              forEachItem(r, () -> {
+                    byte[] raw = bytes(r.readRawItem());
                     nativeScripts.add(
                         new WitnessSet.NativeScriptWitness(
                             NativeScript.hashOf(raw), NativeScript.decode(raw)));
                   });
             }
+            case 2 -> { // plutus_v1_script
+              if (r.peekMajorType() == 6) r.readTag();
+              forEachItem(r, () ->
+                  plutusV1.add(new WitnessSet.PlutusScript(
+                      WitnessSet.PlutusScript.Language.V1, bytes(r.readByteString()))));
+            }
+            case 3 -> { // plutus_data
+              if (r.peekMajorType() == 6) r.readTag();
+              forEachItem(r, () -> plutusDatums.add(bytes(r.readRawItem())));
+            }
+            case 4 -> { // redeemers
+              if (r.peekMajorType() == 6) r.readTag();
+              forEachItem(r, () -> {
+                    r.readArrayHeader(); // [tag, index, datum, redeemer, exUnits]
+                    int tag = (int) r.readUInt();
+                    int index = (int) r.readUInt();
+                    byte[] datum = bytes(r.readRawItem());
+                    byte[] redeemerCbor = bytes(r.readRawItem());
+                    r.readArrayHeader(); // ex_units: [mem, steps]
+                    long mem = r.readUInt();
+                    long steps = r.readUInt();
+                    redeemers.add(new WitnessSet.Redeemer(
+                        switch (tag) {
+                          case 0 -> WitnessSet.Redeemer.Tag.SPEND;
+                          case 1 -> WitnessSet.Redeemer.Tag.MINT;
+                          case 2 -> WitnessSet.Redeemer.Tag.CERT;
+                          case 3 -> WitnessSet.Redeemer.Tag.REWARD;
+                          default -> throw new IllegalStateException("unknown redeemer tag " + tag);
+                        }, index, datum, redeemerCbor, mem, steps));
+                  });
+            }
+            case 5 -> { // plutus_v2_script
+              if (r.peekMajorType() == 6) r.readTag();
+              forEachItem(r, () ->
+                  plutusV2.add(new WitnessSet.PlutusScript(
+                      WitnessSet.PlutusScript.Language.V2, bytes(r.readByteString()))));
+            }
+            case 6 -> { // plutus_v3_script
+              if (r.peekMajorType() == 6) r.readTag();
+              forEachItem(r, () ->
+                  plutusV3.add(new WitnessSet.PlutusScript(
+                      WitnessSet.PlutusScript.Language.V3, bytes(r.readByteString()))));
+            }
             default -> r.skipValue();
           }
         });
-    return new WitnessSet(vkeyWitnesses, nativeScripts);
+    return new WitnessSet(vkeyWitnesses, nativeScripts, plutusV1, plutusV2, plutusV3,
+        plutusDatums, redeemers);
   }
 
   private static byte[] bytes(MemorySegment segment) {

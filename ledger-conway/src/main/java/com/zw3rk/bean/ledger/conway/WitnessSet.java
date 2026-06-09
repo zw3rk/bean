@@ -19,20 +19,73 @@ package com.zw3rk.bean.ledger.conway;
 import java.util.List;
 
 /**
- * A Conway transaction witness set: the vkey witnesses (key 0) and the native
- * scripts (key 1), each paired with its script hash. Bootstrap and Plutus
- * witnesses (phase-2) are not yet modelled.
+ * A Conway transaction witness set, covering all witness types per the CDDL:
+ *
+ * <pre>
+ *   transaction_witness_set =
+ *     { 0: [* vkeywitness]
+ *     , 1: [* native_script]
+ *     , 2: [* plutus_v1_script]
+ *     , 3: [* plutus_data]
+ *     , 4: [* redeemer]
+ *     , 5: [* plutus_v2_script]
+ *     , 6: [* plutus_v3_script]
+ *     , ... }
+ * </pre>
  */
-public record WitnessSet(List<VkeyWitness> vkeyWitnesses, List<NativeScriptWitness> nativeScripts) {
+public record WitnessSet(
+    List<VkeyWitness> vkeyWitnesses,
+    List<NativeScriptWitness> nativeScripts,
+    List<PlutusScript> plutusV1Scripts,
+    List<PlutusScript> plutusV2Scripts,
+    List<PlutusScript> plutusV3Scripts,
+    List<byte[]> plutusDatums,    // raw CBOR of Plutus Data values
+    List<Redeemer> redeemers) {
 
   /** Convenience: a witness set with only vkey witnesses. */
   public WitnessSet(List<VkeyWitness> vkeyWitnesses) {
-    this(vkeyWitnesses, List.of());
+    this(vkeyWitnesses, List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
   }
+
+  /** Convenience: vkey + native scripts, no Plutus. */
+  public WitnessSet(List<VkeyWitness> vkeyWitnesses, List<NativeScriptWitness> nativeScripts) {
+    this(vkeyWitnesses, nativeScripts, List.of(), List.of(), List.of(), List.of(), List.of());
+  }
+
+  // ---- Sub-types -----------------------------------------------------------
 
   /** A vkey witness: an Ed25519 public key (32B) and signature (64B). */
   public record VkeyWitness(byte[] vkey, byte[] signature) {}
 
   /** A native script paired with its (consensus) script hash, for credential matching. */
   public record NativeScriptWitness(byte[] scriptHash, NativeScript script) {}
+
+  /**
+   * A Plutus script (V1, V2, or V3). Carries the raw UPLC program bytes.
+   * The script hash (its address credential) is {@code Blake2b-224(languageTag ‖ scriptCbor)}.
+   */
+  public record PlutusScript(Language language, byte[] cbor) {
+    public enum Language { V1, V2, V3 }
+
+    /** Compute the script hash (Blake2b-224 prefixed with the language tag). */
+    public byte[] scriptHash() {
+      byte tag = switch (language) {
+        case V1 -> 1;
+        case V2 -> 2;
+        case V3 -> 3;
+      };
+      byte[] tagged = new byte[cbor.length + 1];
+      tagged[0] = tag;
+      System.arraycopy(cbor, 0, tagged, 1, cbor.length);
+      return com.zw3rk.bean.crypto.Blake2b.hash224(tagged);
+    }
+  }
+
+  /**
+   * A redeemer: the index of the input/mint/cert/withdrawal this redeems,
+   * the execution-unit budget, and its tag (spend/mint/cert/reward).
+   */
+  public record Redeemer(Tag tag, int index, byte[] datum, byte[] redeemerCbor, long exUnitsMem, long exUnitsSteps) {
+    public enum Tag { SPEND, MINT, CERT, REWARD }
+  }
 }

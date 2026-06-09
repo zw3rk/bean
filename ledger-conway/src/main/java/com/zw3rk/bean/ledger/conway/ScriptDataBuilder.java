@@ -87,7 +87,10 @@ public final class ScriptDataBuilder {
         : constr0(b(cred.hash()));
   }
 
-  /** Encodes Nothing for staking credential (no staking part). */
+  /** Build an empty ScriptContext (for non-spending purposes). */
+  public static byte[] buildEmptyContext() {
+    return buildSpendingContext(new Transaction.Input(new byte[32], 0));
+  }
   static byte[] noStakingCredential() { return constr(1, List.of()); }
 
   // ---- TxOutRef / TxInInfo --------------------------------------------------
