@@ -27,6 +27,7 @@ result-*
 /db/
 /snapshots/
 /.cache/
+/wallet/
 *.socket
 
 # Claude Code runtime
