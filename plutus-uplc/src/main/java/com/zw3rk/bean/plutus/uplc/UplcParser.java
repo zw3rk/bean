@@ -1,0 +1,626 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.plutus.uplc;
+
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Recursive-descent parser for the textual UPLC format.
+ *
+ * <p>Grammar:
+ * <pre>{@code
+ *   program    = "(" "program" version term ")"
+ *   term       = "(" ( "lam" name term
+ *                    | "con" type-name literal
+ *                    | "builtin" name
+ *                    | "delay" term
+ *                    | "force" term
+ *                    | "error" ")"
+ *                    | "constr" integer term* ")"
+ *                    | "case" term term* ")" )
+ *              | "[" term+ "]"
+ *              | name
+ *              | integer-literal        (de Bruijn index)
+ *   version    = integer "." integer "." integer
+ *   type-name  = "integer" | "bytestring" | "string" | "bool" | "unit"
+ *              | "data" | "list" | "pair"
+ *              | "bls12_381_G1_element" | "bls12_381_G2_element"
+ *              | "bls12_381_MlResult"
+ *   literal    = integer | "#" hex | "\"" chars "\"" | "True" | "False" | "()"
+ *   name       = alpha (alpha | digit | "_" | "'" | "-")*
+ * }</pre>
+ *
+ * <p>Application {@code [f x y]} is left-associative: {@code Apply(Apply(f, x), y)}.
+ * C-style {@code --} line comments are skipped.
+ */
+final class UplcParser {
+
+    private UplcParser() {}
+
+    // ---- Token types ---------------------------------------------------------
+    private enum TokenType {
+        LPAREN, RPAREN, LBRACKET, RBRACKET,
+        PROGRAM, LAM, CON, BUILTIN, DELAY, FORCE, ERROR, CONSTR, CASE,
+        INTEGER_LITERAL, BYTESTRING_LITERAL, STRING_LITERAL,
+        BOOL_LITERAL, UNIT_LITERAL, VERSION, NAME, EOF
+    }
+
+    private record Token(TokenType type, String text, int position) {
+        boolean is(TokenType t) { return type == t; }
+    }
+
+    // ---- Builtin name → index map --------------------------------------------
+    private static final Map<String, Integer> BUILTIN_INDEX = new HashMap<>();
+
+    static {
+        for (UplcAst.BuiltinFunction b : UplcAst.BuiltinFunction.values()) {
+            BUILTIN_INDEX.put(builtinName(b), b.index());
+        }
+    }
+
+    private static String builtinName(UplcAst.BuiltinFunction b) {
+        return switch (b) {
+            case ADD_INTEGER                -> "addInteger";
+            case SUBTRACT_INTEGER           -> "subtractInteger";
+            case MULTIPLY_INTEGER           -> "multiplyInteger";
+            case DIVIDE_INTEGER             -> "divideInteger";
+            case QUOTIENT_INTEGER           -> "quotientInteger";
+            case REMAINDER_INTEGER          -> "remainderInteger";
+            case MOD_INTEGER                -> "modInteger";
+            case EQUALS_INTEGER             -> "equalsInteger";
+            case LESS_THAN_INTEGER          -> "lessThanInteger";
+            case LESS_THAN_EQUALS_INTEGER   -> "lessThanEqualsInteger";
+            case APPEND_BYTESTRING          -> "appendByteString";
+            case CONS_BYTESTRING            -> "consByteString";
+            case SLICE_BYTESTRING           -> "sliceByteString";
+            case LENGTH_OF_BYTESTRING       -> "lengthOfByteString";
+            case INDEX_BYTESTRING           -> "indexByteString";
+            case EQUALS_BYTESTRING          -> "equalsByteString";
+            case SHA2_256                   -> "sha2_256";
+            case SHA3_256                   -> "sha3_256";
+            case BLAKE2B_256                -> "blake2b_256";
+            case VERIFY_ED25519_SIGNATURE    -> "verifyEd25519Signature";
+            case VERIFY_ECDSA_SECP256K1_SIGNATURE -> "verifyEcdsaSecp256k1Signature";
+            case VERIFY_SCHNORR_SECP256K1_SIGNATURE -> "verifySchnorrSecp256k1Signature";
+            case APPEND_STRING              -> "appendString";
+            case EQUALS_STRING              -> "equalsString";
+            case ENCODE_UTF8                -> "encodeUtf8";
+            case DECODE_UTF8                -> "decodeUtf8";
+            case IF_THEN_ELSE               -> "ifThenElse";
+            case CHOOSE_UNIT                -> "chooseUnit";
+            case TRACE                      -> "trace";
+            case FST_PAIR                   -> "fstPair";
+            case SND_PAIR                   -> "sndPair";
+            case CHOOSE_LIST                -> "chooseList";
+            case MK_CONS                    -> "mkCons";
+            case HEAD_LIST                  -> "headList";
+            case TAIL_LIST                  -> "tailList";
+            case NULL_LIST                  -> "nullList";
+            case CHOOSE_DATA                -> "chooseData";
+            case CONSTR_DATA                -> "constrData";
+            case MAP_DATA                   -> "mapData";
+            case LIST_DATA                  -> "listData";
+            case I_DATA                     -> "iData";
+            case B_DATA                     -> "bData";
+            case UN_CONSTR_DATA             -> "unConstrData";
+            case UN_MAP_DATA                -> "unMapData";
+            case UN_LIST_DATA               -> "unListData";
+            case UN_I_DATA                  -> "unIData";
+            case UN_B_DATA                  -> "unBData";
+            case EQUALS_DATA                -> "equalsData";
+            case SERIALISE_DATA             -> "serialiseData";
+            case MK_PAIR_DATA               -> "mkPairData";
+            case MK_NIL_DATA                -> "mkNilData";
+            case MK_NIL_PAIR_DATA           -> "mkNilPairData";
+            case BLS12_381_G1_ADD           -> "bls12_381_G1_add";
+            case BLS12_381_G1_NEG           -> "bls12_381_G1_neg";
+            case BLS12_381_G1_SCALAR_MUL    -> "bls12_381_G1_scalarMul";
+            case BLS12_381_G1_EQUAL         -> "bls12_381_G1_equal";
+            case BLS12_381_G1_HASH_TO_GROUP -> "bls12_381_G1_hashToGroup";
+            case BLS12_381_G1_COMPRESS      -> "bls12_381_G1_compress";
+            case BLS12_381_G1_UNCOMPRESS    -> "bls12_381_G1_uncompress";
+            case BLS12_381_G2_ADD           -> "bls12_381_G2_add";
+            case BLS12_381_G2_NEG           -> "bls12_381_G2_neg";
+            case BLS12_381_G2_SCALAR_MUL    -> "bls12_381_G2_scalarMul";
+            case BLS12_381_G2_EQUAL         -> "bls12_381_G2_equal";
+            case BLS12_381_G2_HASH_TO_GROUP -> "bls12_381_G2_hashToGroup";
+            case BLS12_381_G2_COMPRESS      -> "bls12_381_G2_compress";
+            case BLS12_381_G2_UNCOMPRESS    -> "bls12_381_G2_uncompress";
+            case BLS12_381_MILLER_LOOP      -> "bls12_381_millerLoop";
+            case BLS12_381_MUL_ML_RESULT    -> "bls12_381_mulMlResult";
+            case BLS12_381_FINAL_VERIFY     -> "bls12_381_finalVerify";
+            case BYTE_STRING_TO_INTEGER     -> "byteStringToInteger";
+            case INTEGER_TO_BYTE_STRING     -> "integerToByteString";
+            case KECCAK_256                 -> "keccak_256";
+            case BLAKE2B_224                -> "blake2b_224";
+            case BLS12_381_G1_ADD_AGGREGATE -> "bls12_381_G1_add_aggregate";
+            case BLS12_381_G2_ADD_AGGREGATE -> "bls12_381_G2_add_aggregate";
+            case BLS12_381_G1_VERIFY_AGGREGATE -> "bls12_381_G1_verify_aggregate";
+            case BLS12_381_G2_VERIFY_AGGREGATE -> "bls12_381_G2_verify_aggregate";
+            case BLS12_381_GG_VERIFY_AGGREGATE -> "bls12_381_GG_verify_aggregate";
+        };
+    }
+
+    // ---- Public API ----------------------------------------------------------
+
+    /**
+     * Parse a textual UPLC program string into an {@link UplcAst.Program}.
+     *
+     * @param text the source text
+     * @return the parsed program
+     * @throws IllegalArgumentException on parse error with position info
+     */
+    public static UplcAst.Program parse(String text) {
+        var parser = new State(text);
+        var program = parser.parseProgram();
+        parser.expect(TokenType.EOF);
+        return program;
+    }
+
+    // ---- Parser state --------------------------------------------------------
+
+    private static final class State {
+        private final String input;
+        private int pos;
+        private int line = 1;
+        private int col = 1;
+        private Token current;
+
+        State(String input) {
+            this.input = input;
+            advance(); // prime first token
+        }
+
+        // ---- Tokenizer -------------------------------------------------------
+
+        private void advance() {
+            skipWhitespaceAndComments();
+            if (pos >= input.length()) {
+                current = new Token(TokenType.EOF, "", pos);
+                return;
+            }
+            int start = pos;
+            char c = input.charAt(pos);
+
+            switch (c) {
+                case '(' -> {
+                    pos++; col++;
+                    if (pos < input.length() && input.charAt(pos) == ')') {
+                        pos++; col++;
+                        current = new Token(TokenType.UNIT_LITERAL, "()", start);
+                    } else {
+                        current = new Token(TokenType.LPAREN, "(", start);
+                    }
+                }
+                case ')' -> { pos++; col++; current = new Token(TokenType.RPAREN, ")", start); }
+                case '[' -> { pos++; col++; current = new Token(TokenType.LBRACKET, "[", start); }
+                case ']' -> { pos++; col++; current = new Token(TokenType.RBRACKET, "]", start); }
+
+                case '"' -> {
+                    pos++; col++;
+                    int stringStart = pos;
+                    while (pos < input.length() && input.charAt(pos) != '"') {
+                        char ch = input.charAt(pos);
+                        if (ch == '\\' && pos + 1 < input.length()) pos++;
+                        pos++; col++;
+                    }
+                    if (pos >= input.length()) throw error("unterminated string literal");
+                    String str = unescape(input.substring(stringStart, pos));
+                    pos++; col++; // closing quote
+                    current = new Token(TokenType.STRING_LITERAL, str, start);
+                }
+
+                case '#' -> {
+                    pos++; col++;
+                    int hexStart = pos;
+                    while (pos < input.length() && isHexDigit(input.charAt(pos))) {
+                        pos++; col++;
+                    }
+                    String hex = input.substring(hexStart, pos);
+                    if (hex.isEmpty()) throw error("empty bytestring literal");
+                    if (hex.length() % 2 != 0) throw error("hex literal must have even number of digits: " + hex);
+                    current = new Token(TokenType.BYTESTRING_LITERAL, hex, start);
+                }
+
+                case '0' -> {
+                    if (pos + 1 < input.length() && input.charAt(pos + 1) == 'x') {
+                        pos += 2; col += 2;
+                        int hexStart = pos;
+                        while (pos < input.length() && isHexDigit(input.charAt(pos))) {
+                            pos++; col++;
+                        }
+                        String hex = input.substring(hexStart, pos);
+                        if (hex.isEmpty()) throw error("empty hex literal after 0x");
+                        if (hex.length() % 2 != 0) throw error("hex literal must have even digits: " + hex);
+                        current = new Token(TokenType.BYTESTRING_LITERAL, hex, start);
+                    } else {
+                        readNumberOrVersion(start);
+                    }
+                }
+
+                default -> {
+                    if (isDigit(c) || (c == '-' && pos + 1 < input.length() && isDigit(input.charAt(pos + 1)))) {
+                        readNumberOrVersion(start);
+                    } else if (isNameStart(c) || c == '-') {
+                        readNameOrKeyword(start);
+                    } else {
+                        throw error("unexpected character '" + c + "'");
+                    }
+                }
+            }
+        }
+
+        private void skipWhitespaceAndComments() {
+            while (pos < input.length()) {
+                char c = input.charAt(pos);
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                    if (c == '\n') { line++; col = 1; }
+                    else col++;
+                    pos++;
+                } else if (c == '-' && pos + 1 < input.length() && input.charAt(pos + 1) == '-') {
+                    pos += 2; col += 2;
+                    while (pos < input.length() && input.charAt(pos) != '\n') {
+                        pos++; col++;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        private void readNumberOrVersion(int start) {
+            int numStart = pos;
+            if (pos < input.length() && input.charAt(pos) == '-') {
+                pos++; col++;
+            }
+            while (pos < input.length() && isDigit(input.charAt(pos))) {
+                pos++; col++;
+            }
+            // Try version: digits.digits.digits
+            int savedPos = pos, savedLine = line, savedCol = col;
+            if (pos < input.length() && input.charAt(pos) == '.') {
+                pos++; col++;
+                if (pos < input.length() && isDigit(input.charAt(pos))) {
+                    while (pos < input.length() && isDigit(input.charAt(pos))) { pos++; col++; }
+                    if (pos < input.length() && input.charAt(pos) == '.') {
+                        pos++; col++;
+                        if (pos < input.length() && isDigit(input.charAt(pos))) {
+                            while (pos < input.length() && isDigit(input.charAt(pos))) { pos++; col++; }
+                            current = new Token(TokenType.VERSION, input.substring(start, pos), start);
+                            return;
+                        }
+                    }
+                }
+                // Not a version, backtrack
+                pos = savedPos; line = savedLine; col = savedCol;
+            }
+            current = new Token(TokenType.INTEGER_LITERAL, input.substring(start, pos), start);
+        }
+
+        private void readNameOrKeyword(int start) {
+            // Read full name: alpha (alpha|digit|_|'|-)*
+            // The first character is already confirmed (or we start with '-')
+            if (pos < input.length() && input.charAt(pos) == '-') {
+                pos++; col++;
+            }
+            while (pos < input.length() && isNameChar(input.charAt(pos))) {
+                pos++; col++;
+            }
+            String text = input.substring(start, pos);
+            TokenType type = keywordType(text);
+            current = new Token(type, text, start);
+        }
+
+        private static TokenType keywordType(String text) {
+            return switch (text) {
+                case "program"  -> TokenType.PROGRAM;
+                case "lam"      -> TokenType.LAM;
+                case "con"      -> TokenType.CON;
+                case "builtin"  -> TokenType.BUILTIN;
+                case "delay"    -> TokenType.DELAY;
+                case "force"    -> TokenType.FORCE;
+                case "error"    -> TokenType.ERROR;
+                case "constr"   -> TokenType.CONSTR;
+                case "case"     -> TokenType.CASE;
+                case "True"     -> TokenType.BOOL_LITERAL;
+                case "False"    -> TokenType.BOOL_LITERAL;
+                default         -> TokenType.NAME;
+            };
+        }
+
+        // ---- Char classification ----------------------------------------------
+
+        private static boolean isDigit(char c) { return c >= '0' && c <= '9'; }
+
+        private static boolean isHexDigit(char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        }
+
+        private static boolean isNameStart(char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+        }
+
+        private static boolean isNameChar(char c) {
+            return isNameStart(c) || isDigit(c) || c == '\'' || c == '-';
+        }
+
+        // ---- String helpers ---------------------------------------------------
+
+        private static String unescape(String s) {
+            if (!s.contains("\\")) return s;
+            var sb = new StringBuilder(s.length());
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c == '\\' && i + 1 < s.length()) {
+                    i++;
+                    sb.append(switch (s.charAt(i)) {
+                        case 'n' -> '\n'; case 'r' -> '\r'; case 't' -> '\t';
+                        case '"' -> '"'; case '\\' -> '\\';
+                        default -> s.charAt(i);
+                    });
+                } else {
+                    sb.append(c);
+                }
+            }
+            return sb.toString();
+        }
+
+        private static byte[] hexToBytes(String hex) {
+            int len = hex.length();
+            byte[] bytes = new byte[len / 2];
+            for (int i = 0; i < len; i += 2) {
+                bytes[i / 2] = (byte) ((Character.digit(hex.charAt(i), 16) << 4)
+                                     + Character.digit(hex.charAt(i + 1), 16));
+            }
+            return bytes;
+        }
+
+        // ---- Error reporting --------------------------------------------------
+
+        private IllegalArgumentException error(String msg) {
+            return new IllegalArgumentException(
+                String.format("at line %d, column %d (pos %d): %s", line, col, pos, msg));
+        }
+
+        // ---- Parser helpers ---------------------------------------------------
+
+        void expect(TokenType type) {
+            if (current.type != type) {
+                throw error("expected " + type + " but found " + current.type
+                    + (current.text.isEmpty() ? "" : " '" + current.text + "'"));
+            }
+            advance();
+        }
+
+        boolean accept(TokenType type) {
+            if (current.type == type) {
+                advance();
+                return true;
+            }
+            return false;
+        }
+
+        // ---- Recursive-descent parser ------------------------------------------
+
+        UplcAst.Program parseProgram() {
+            expect(TokenType.LPAREN);
+            expect(TokenType.PROGRAM);
+            Token verTok = current;
+            expect(TokenType.VERSION);
+            UplcAst.Version version = parseVersion(verTok.text);
+            UplcAst.Term term = parseTerm();
+            expect(TokenType.RPAREN);
+            return new UplcAst.Program(version, term);
+        }
+
+        private static UplcAst.Version parseVersion(String text) {
+            String[] parts = text.split("\\.");
+            if (parts.length != 3) throw new IllegalArgumentException("invalid version: " + text);
+            return new UplcAst.Version(
+                Integer.parseInt(parts[0]),
+                Integer.parseInt(parts[1]),
+                Integer.parseInt(parts[2]));
+        }
+
+        UplcAst.Term parseTerm() {
+            return switch (current.type) {
+                case LPAREN   -> parseParenTerm();
+                case LBRACKET -> parseApplication();
+                case NAME, BOOL_LITERAL, UNIT_LITERAL,
+                     INTEGER_LITERAL, BYTESTRING_LITERAL, STRING_LITERAL -> parseVariable();
+                default -> throw error("unexpected token: " + current.type);
+            };
+        }
+
+        private UplcAst.Term parseParenTerm() {
+            expect(TokenType.LPAREN);
+            return switch (current.type) {
+                case LAM     -> parseLambda();
+                case CON     -> parseConstant();
+                case BUILTIN -> parseBuiltin();
+                case DELAY   -> parseDelay();
+                case FORCE   -> parseForce();
+                case ERROR   -> parseError();
+                case CONSTR  -> parseConstr();
+                case CASE    -> parseCase();
+                case NAME    -> {
+                    // Could be type-name used directly: (integer 42)
+                    if (isTypeKeyword(current.text)) {
+                        yield parseConstant();
+                    }
+                    throw error("unexpected name in parenthesized term: " + current.text);
+                }
+                default      -> throw error("unexpected token in parenthesized term: " + current.type);
+            };
+        }
+
+        private static boolean isTypeKeyword(String s) {
+            return switch (s) {
+                case "integer", "bytestring", "string", "bool", "unit",
+                     "data", "list", "pair",
+                     "bls12_381_G1_element", "bls12_381_G2_element",
+                     "bls12_381_MlResult" -> true;
+                default -> false;
+            };
+        }
+
+        private UplcAst.Term parseLambda() {
+            expect(TokenType.LAM);
+            Token nameTok = current;
+            expect(TokenType.NAME);
+            UplcAst.Name name = UplcAst.Name.text(nameTok.text);
+            UplcAst.Term body = parseTerm();
+            expect(TokenType.RPAREN);
+            return new UplcAst.Term.Lambda(name, body);
+        }
+
+        private UplcAst.Term parseConstant() {
+            // Either (con <type> <value>) or a type keyword used in place of 'con'
+            if (current.is(TokenType.CON)) {
+                advance();
+            }
+            // Now the current token is the type name
+            Token typeTok = current;
+            if (!current.is(TokenType.NAME) && !current.is(TokenType.INTEGER_LITERAL)
+                && !current.is(TokenType.BOOL_LITERAL) && !current.is(TokenType.STRING_LITERAL)
+                && !current.is(TokenType.BYTESTRING_LITERAL) && !current.is(TokenType.UNIT_LITERAL)) {
+                throw error("expected type name but got " + current.type);
+            }
+            String typeName = typeTok.text;
+            advance();
+
+            UplcAst.Const value = switch (typeName) {
+                case "integer" -> {
+                    Token lit = current;
+                    expect(TokenType.INTEGER_LITERAL);
+                    yield new UplcAst.Const.IntegerValue(new BigInteger(lit.text));
+                }
+                case "bytestring" -> {
+                    Token lit = current;
+                    expect(TokenType.BYTESTRING_LITERAL);
+                    yield new UplcAst.Const.ByteStringValue(hexToBytes(lit.text));
+                }
+                case "string" -> {
+                    Token lit = current;
+                    expect(TokenType.STRING_LITERAL);
+                    yield new UplcAst.Const.StringValue(lit.text);
+                }
+                case "bool" -> {
+                    Token lit = current;
+                    expect(TokenType.BOOL_LITERAL);
+                    yield new UplcAst.Const.BoolValue("True".equals(lit.text));
+                }
+                case "unit" -> {
+                    expect(TokenType.UNIT_LITERAL);
+                    yield new UplcAst.Const.UnitValue();
+                }
+                default -> throw error("unsupported constant type: " + typeName);
+            };
+            expect(TokenType.RPAREN);
+            return new UplcAst.Term.Constant(value);
+        }
+
+        private UplcAst.Term parseBuiltin() {
+            expect(TokenType.BUILTIN);
+            Token nameTok = current;
+            expect(TokenType.NAME);
+            Integer index = BUILTIN_INDEX.get(nameTok.text);
+            if (index == null) {
+                throw error("unknown builtin: " + nameTok.text);
+            }
+            expect(TokenType.RPAREN);
+            return new UplcAst.Term.Builtin(index);
+        }
+
+        private UplcAst.Term parseDelay() {
+            expect(TokenType.DELAY);
+            UplcAst.Term term = parseTerm();
+            expect(TokenType.RPAREN);
+            return new UplcAst.Term.Delay(term);
+        }
+
+        private UplcAst.Term parseForce() {
+            expect(TokenType.FORCE);
+            UplcAst.Term term = parseTerm();
+            expect(TokenType.RPAREN);
+            return new UplcAst.Term.Force(term);
+        }
+
+        private UplcAst.Term parseError() {
+            expect(TokenType.ERROR);
+            expect(TokenType.RPAREN);
+            return new UplcAst.Term.Error();
+        }
+
+        private UplcAst.Term parseConstr() {
+            expect(TokenType.CONSTR);
+            Token tagTok = current;
+            expect(TokenType.INTEGER_LITERAL);
+            int tag = Integer.parseInt(tagTok.text);
+            if (tag < 0) throw error("constructor tag must be non-negative");
+            List<UplcAst.Term> fields = new ArrayList<>();
+            while (!accept(TokenType.RPAREN)) {
+                fields.add(parseTerm());
+            }
+            return new UplcAst.Term.Constr(tag, List.copyOf(fields));
+        }
+
+        private UplcAst.Term parseCase() {
+            expect(TokenType.CASE);
+            UplcAst.Term scrutinee = parseTerm();
+            List<UplcAst.Term> branches = new ArrayList<>();
+            while (!accept(TokenType.RPAREN)) {
+                branches.add(parseTerm());
+            }
+            // 'case' is desugared to use constr with Scott encoding.
+            // Since our AST doesn't have a Case node, we wrap as a
+            // standard application chain pattern.
+            // For now, throw an informative error — 'case' requires
+            // evaluation support (M5.2 scope).
+            throw error(
+                "'case' is not supported as a standalone AST node. " +
+                "It is handled during evaluation (M5.2 planned). " +
+                branches.size() + " branch(es) parsed.");
+        }
+
+        private UplcAst.Term parseApplication() {
+            expect(TokenType.LBRACKET);
+            UplcAst.Term result = parseTerm();
+            while (!accept(TokenType.RBRACKET)) {
+                UplcAst.Term arg = parseTerm();
+                result = new UplcAst.Term.Apply(result, arg);
+            }
+            return result;
+        }
+
+        private UplcAst.Term parseVariable() {
+            Token tok = current;
+            advance(); // consume it
+            // Try to parse as de Bruijn index
+            try {
+                int index = Integer.parseInt(tok.text);
+                return new UplcAst.Term.Variable(UplcAst.Name.deBruijn(index));
+            } catch (NumberFormatException e) {
+                return new UplcAst.Term.Variable(UplcAst.Name.text(tok.text));
+            }
+        }
+    }
+}
