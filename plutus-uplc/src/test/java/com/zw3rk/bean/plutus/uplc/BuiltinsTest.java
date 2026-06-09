@@ -802,14 +802,13 @@ class BuiltinsTest {
 
   @Test
   void bls12_381Throws() {
-    // All BLS12-381 builtins should throw UnsupportedOperationException
-    assertThrows(RuntimeException.class, () -> { // accepts both IllegalArgumentException and UnsupportedOperationException
+    // G1 operations now work — test G2 still throws
+    assertThrows(UnsupportedOperationException.class, () ->
       Builtins.evaluateBuiltin(
-          UplcAst.BuiltinFunction.BLS12_381_G1_ADD,
+          UplcAst.BuiltinFunction.BLS12_381_G2_ADD,
           List.of(
-              new UplcAst.Const.ByteStringValue(new byte[48]),
-              new UplcAst.Const.ByteStringValue(new byte[48])));
-    });
+              new UplcAst.Const.ByteStringValue(new byte[96]),
+              new UplcAst.Const.ByteStringValue(new byte[96]))));
   }
 
   // ===========================================================================
