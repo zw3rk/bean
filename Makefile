@@ -112,7 +112,7 @@ verify-n2c-cli: ## 🤝 M4.5: a stock cardano-cli submits a tx through cardano-b
 	$(NIX) ./scripts/n2c-cli-crosscheck.sh
 
 wallet: ## 👛 Launch bean-wallet GUI. First run `make n2c-serve` or `make node` in another terminal.
-	export WALLET_SOCKET="$(WALLET_SOCKET)"; $(GRADLE) :bean-wallet:walletGui
+	export WALLET_SOCKET="$(strip $(WALLET_SOCKET))"; $(GRADLE) :bean-wallet:walletGui
 
 wallet-cli: ## 👛 Run bean-wallet CLI (headless). Args passed via WALLET_ARGS="..."
 	$(GRADLE) :bean-wallet:walletCli $(if $(strip $(WALLET_ARGS)),-PwalletArgs="$(strip $(WALLET_ARGS))",)

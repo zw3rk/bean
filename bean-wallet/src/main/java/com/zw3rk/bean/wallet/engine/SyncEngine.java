@@ -56,9 +56,8 @@ public final class SyncEngine {
 
   public synchronized void triggerSync() {
     if (running) return;
-    // Backoff: don't retry faster than every 2 seconds
     long now = System.currentTimeMillis();
-    if (now - lastAttempt < 2000) return;
+    if (now - lastAttempt < 5000) return; // 5s backoff
     lastAttempt = now;
     running = true;
     dispatch(new WalletAction.InitiateSync());
