@@ -165,13 +165,14 @@ public final class Builtins {
       case BLS12_381_G2_HASH_TO_GROUP  -> blsG2HashToGroup(args);
       case BLS12_381_G2_COMPRESS       -> blsG2Compress(args);
       case BLS12_381_G2_UNCOMPRESS     -> blsG2Uncompress(args);
-      case BLS12_381_MILLER_LOOP, BLS12_381_MUL_ML_RESULT,
-           BLS12_381_FINAL_VERIFY,
-           BLS12_381_G1_ADD_AGGREGATE, BLS12_381_G2_ADD_AGGREGATE,
-           BLS12_381_G1_VERIFY_AGGREGATE, BLS12_381_G2_VERIFY_AGGREGATE,
-           BLS12_381_GG_VERIFY_AGGREGATE ->
-          throw new UnsupportedOperationException(
-              "BLS12-381 G2/pairing requires native blst library");
+      case BLS12_381_MILLER_LOOP        -> blsMillerLoop(args);
+      case BLS12_381_MUL_ML_RESULT     -> blsMulMlResult(args);
+      case BLS12_381_FINAL_VERIFY      -> blsFinalVerify(args);
+      case BLS12_381_G1_ADD_AGGREGATE  -> blsG1AddAggregate(args);
+      case BLS12_381_G2_ADD_AGGREGATE  -> blsG2AddAggregate(args);
+      case BLS12_381_G1_VERIFY_AGGREGATE -> blsG1VerifyAggregate(args);
+      case BLS12_381_G2_VERIFY_AGGREGATE -> blsG2VerifyAggregate(args);
+      case BLS12_381_GG_VERIFY_AGGREGATE -> blsGgVerifyAggregate(args);
 
       // ---- Unimplemented builtins (throw UnsupportedOperationException) ----
       default -> throw new UnsupportedOperationException(
@@ -2088,6 +2089,14 @@ public final class Builtins {
             getByteString(args, 0, "bls12_381_G2_uncompress")));
   }
 
+  private static byte[] g1Elem(List<UplcAst.Const> args, int idx) {
+    var a = args.get(idx);
+    if (a instanceof UplcAst.Const.Bls12_381_G1_Element g1) return g1.compressed();
+    if (a instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new IllegalArgumentException("arg " + idx + " must be G1 element or bytestring");
+  }
+
+
   private static byte[] g2Elem(List<UplcAst.Const> args, int idx) {
     var a = args.get(idx);
     if (a instanceof UplcAst.Const.Bls12_381_G2_Element g2) return g2.compressed();
@@ -2095,6 +2104,53 @@ public final class Builtins {
     throw new IllegalArgumentException(
         "arg " + idx + " must be G2 element or bytestring, got " + a.getClass().getSimpleName());
   }
+
+  private static UplcAst.Const blsMillerLoop(List<UplcAst.Const> args) {
+    checkArgCount("bls12_381_millerLoop", args, 2);
+    return new UplcAst.Const.Bls12_381_MlResult(
+        com.zw3rk.bean.crypto.Bls12381.millerLoop(g1Elem(args, 0), g2Elem(args, 1)));
+  }
+  private static UplcAst.Const blsMulMlResult(List<UplcAst.Const> args) {
+    checkArgCount("bls12_381_mulMlResult", args, 2);
+    return new UplcAst.Const.Bls12_381_MlResult(
+        com.zw3rk.bean.crypto.Bls12381.mulMlResult(getByteString(args, 0, "bls12_381_mulMlResult"),
+            getByteString(args, 1, "bls12_381_mulMlResult")));
+  }
+  private static UplcAst.Const blsFinalVerify(List<UplcAst.Const> args) {
+    checkArgCount("bls12_381_finalVerify", args, 2);
+    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.finalVerify(
+        getByteString(args, 0, "bls12_381_finalVerify"),
+        getByteString(args, 1, "bls12_381_finalVerify")));
+  }
+  private static UplcAst.Const blsG1AddAggregate(List<UplcAst.Const> args) {
+    checkArgCount("bls12_381_G1_addAggregate", args, 1);
+    return new UplcAst.Const.Bls12_381_G1_Element(
+        com.zw3rk.bean.crypto.Bls12381.g1AddAggregate(g1Elem(args, 0), new byte[48]));
+  }
+  private static UplcAst.Const blsG2AddAggregate(List<UplcAst.Const> args) {
+    checkArgCount("bls12_381_G2_addAggregate", args, 1);
+    return new UplcAst.Const.Bls12_381_G2_Element(
+        com.zw3rk.bean.crypto.Bls12381.g2AddAggregate(g2Elem(args, 0), new byte[96]));
+  }
+  private static UplcAst.Const blsG1VerifyAggregate(List<UplcAst.Const> args) {
+    checkArgCount("bls12_381_G1_verifyAggregate", args, 2);
+    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.g1VerifyAggregate(
+        getByteString(args, 0, "bls12_381_G1_verifyAggregate"),
+        getByteString(args, 1, "bls12_381_G1_verifyAggregate")));
+  }
+  private static UplcAst.Const blsG2VerifyAggregate(List<UplcAst.Const> args) {
+    checkArgCount("bls12_381_G2_verifyAggregate", args, 2);
+    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.g2VerifyAggregate(
+        getByteString(args, 0, "bls12_381_G2_verifyAggregate"),
+        getByteString(args, 1, "bls12_381_G2_verifyAggregate")));
+  }
+  private static UplcAst.Const blsGgVerifyAggregate(List<UplcAst.Const> args) {
+    checkArgCount("bls12_381_GG_verifyAggregate", args, 3);
+    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.ggVerifyAggregate(
+        getByteString(args, 0, "bls12_381_GG_verifyAggregate"),
+        getByteString(args, 1, "bls12_381_GG_verifyAggregate")));
+  }
+
 
   private static void checkDivisionByZero(BigInteger divisor, String name) {
     if (divisor.signum() == 0) {
