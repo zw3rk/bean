@@ -120,6 +120,10 @@ public final class Builtins {
       case KECCAK_256                -> keccak_256(args);
       case VERIFY_ED25519_SIGNATURE  -> verifyEd25519(args);
 
+      // ---- String operations (22-23) ----
+      case APPEND_STRING             -> appendString(args);
+      case EQUALS_STRING             -> equalsString(args);
+
       // ---- String encoding (24-25) ----
       case ENCODE_UTF8               -> encodeUtf8(args);
       case DECODE_UTF8               -> decodeUtf8(args);
@@ -127,6 +131,21 @@ public final class Builtins {
       // ---- Integer-byte conversions (69-70) ----
       case BYTE_STRING_TO_INTEGER    -> byteStringToInteger(args);
       case INTEGER_TO_BYTE_STRING    -> integerToByteString(args);
+
+      // ---- secp256k1 signatures (20-21) ----
+      case VERIFY_ECDSA_SECP256K1_SIGNATURE,
+           VERIFY_SCHNORR_SECP256K1_SIGNATURE ->
+          throw new UnsupportedOperationException(
+              "secp256k1 builtins not yet implemented (M5.1)");
+
+      // ---- V3 bitwise builtins (78-89) ----
+      case AND_BYTE_STRING, OR_BYTE_STRING, XOR_BYTE_STRING,
+           COMPLEMENT_BYTE_STRING, READ_BIT, WRITE_BITS,
+           REPLICATE_BYTE, SHIFT_BYTE_STRING, ROTATE_BYTE_STRING,
+           COUNT_SET_BITS, FIND_FIRST_SET_BIT,
+           EXP_MOD_INTEGER ->
+          throw new UnsupportedOperationException(
+              "V3 builtin not yet implemented");
 
       // ---- BLS12-381 (52-68, 73-77) ----
       case BLS12_381_G1_ADD, BLS12_381_G1_NEG, BLS12_381_G1_SCALAR_MUL,
@@ -683,6 +702,24 @@ public final class Builtins {
     // DECODE_UTF8: ByteString -> String. Returns the bytes as-is since UPLC
     // represents strings as ByteString values (UTF-8 encoded).
     return new UplcAst.Const.ByteStringValue(data);
+  }
+
+  // ===========================================================================
+  // String operations builtins
+  // ===========================================================================
+
+  private static UplcAst.Const appendString(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("appendString"), args, 2);
+    String a = getString(args, 0, "appendString");
+    String b = getString(args, 1, "appendString");
+    return new UplcAst.Const.StringValue(a + b);
+  }
+
+  private static UplcAst.Const equalsString(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("equalsString"), args, 2);
+    String a = getString(args, 0, "equalsString");
+    String b = getString(args, 1, "equalsString");
+    return new UplcAst.Const.BoolValue(a.equals(b));
   }
 
   // ===========================================================================
@@ -1646,6 +1683,15 @@ public final class Builtins {
           name + ": argument " + idx + " must be BoolValue, got " + arg.getClass().getSimpleName());
     }
     return bv.value();
+  }
+
+  private static String getString(List<UplcAst.Const> args, int idx, String name) {
+    var arg = args.get(idx);
+    if (!(arg instanceof UplcAst.Const.StringValue sv)) {
+      throw new IllegalArgumentException(
+          name + ": argument " + idx + " must be StringValue, got " + arg.getClass().getSimpleName());
+    }
+    return sv.value();
   }
 
   private static void getUnit(List<UplcAst.Const> args, int idx, String name) {

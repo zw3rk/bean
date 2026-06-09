@@ -508,6 +508,18 @@ final class UplcParser {
             if (current.is(TokenType.CON)) {
                 advance();
             }
+            // Handle compound type annotations like (con (list (pair bool string)) ...)
+            // or (con (array integer) [...])
+            if (current.is(TokenType.LPAREN)) {
+                // Skip the compound type annotation
+                skipCompoundType();
+                // Fall through to parse the value with the type already consumed
+                // The type annotation is skipped; we parse the value based on what follows.
+                // If the type was "list"/"array", we expect a list literal.
+                // If the type was "pair", we expect a pair.
+                // For other compound types, we infer from the value itself.
+                return parseTypedValue();
+            }
             // Now the current token is the type name
             Token typeTok = current;
             if (!current.is(TokenType.NAME) && !current.is(TokenType.INTEGER_LITERAL)
@@ -543,10 +555,282 @@ final class UplcParser {
                     expect(TokenType.UNIT_LITERAL);
                     yield new UplcAst.Const.UnitValue();
                 }
+                case "data" -> {
+                    yield parseDataValue();
+                }
                 default -> throw error("unsupported constant type: " + typeName);
             };
             expect(TokenType.RPAREN);
             return new UplcAst.Term.Constant(value);
+        }
+
+        /** Skip a compound type annotation like (list (pair bool string)) or (array integer).
+         *  Enters with current pointing at the LPAREN that starts the type.
+         *  Returns with current pointing at the first token after the type's closing paren. */
+        private void skipCompoundType() {
+            expect(TokenType.LPAREN); // opening paren of compound type
+            int depth = 1;
+            while (depth > 0 && !current.is(TokenType.EOF)) {
+                if (current.is(TokenType.LPAREN)) {
+                    depth++;
+                    advance();
+                } else if (current.is(TokenType.RPAREN)) {
+                    depth--;
+                    if (depth > 0) advance();
+                } else {
+                    advance();
+                }
+            }
+            // Now we've consumed the closing paren of the compound type
+            // The next token is either LPAREN (for (con (...type...) (...value...)))
+            // or another token for the value
+            // But we already consumed the outer LPAREN in parseParenTerm, and CON was consumed.
+            // We consumed the compound type's LPAREN here. Now current is past the RPAREN.
+            // However, the conformance format is (con (type) value), so the type's RPAREN
+            // consumed by the while loop above is also the closing paren for the type.
+            // We need to advance past that RPAREN since the while loop stopped at depth==0
+            // but didn't advance past the RPAREN.
+            advance(); // consume the RPAREN that closed the compound type
+        }
+
+        /** Parse a typed value when the type annotation was compound (skipped).
+         *  Returns a pair of (Const value) parsed from the remaining tokens. */
+        private UplcAst.Term parseTypedValue() {
+            // The value can be either a simple literal or a compound value like a list or pair
+            // We peek at the current token to decide
+            UplcAst.Const value;
+            if (current.is(TokenType.LBRACKET)) {
+                // List literal: [elem1, elem2, ...]
+                value = parseListLiteral();
+            } else if (current.is(TokenType.LPAREN)) {
+                // Could be a pair or another compound value
+                value = parseCompoundLiteral();
+            } else if (current.is(TokenType.INTEGER_LITERAL)) {
+                Token lit = current;
+                advance();
+                value = new UplcAst.Const.IntegerValue(new BigInteger(lit.text));
+            } else if (current.is(TokenType.BOOL_LITERAL)) {
+                Token lit = current;
+                advance();
+                value = new UplcAst.Const.BoolValue("True".equals(lit.text));
+            } else if (current.is(TokenType.STRING_LITERAL)) {
+                Token lit = current;
+                advance();
+                value = new UplcAst.Const.StringValue(lit.text);
+            } else if (current.is(TokenType.BYTESTRING_LITERAL)) {
+                Token lit = current;
+                advance();
+                value = new UplcAst.Const.ByteStringValue(hexToBytes(lit.text));
+            } else if (current.is(TokenType.UNIT_LITERAL)) {
+                advance();
+                value = new UplcAst.Const.UnitValue();
+            } else {
+                throw error("expected value but got " + current.type);
+            }
+            expect(TokenType.RPAREN);
+            return new UplcAst.Term.Constant(value);
+        }
+
+        /** Parse a list literal: [elem1 elem2 ...] — space-separated, no commas. */
+        private UplcAst.Const parseListLiteral() {
+            expect(TokenType.LBRACKET);
+            if (accept(TokenType.RBRACKET)) {
+                return new UplcAst.Const.ProtoList(List.of());
+            }
+            List<UplcAst.Const> elements = new ArrayList<>();
+            while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                elements.add(parseConstLiteral());
+            }
+            expect(TokenType.RBRACKET);
+            return new UplcAst.Const.ProtoList(elements);
+        }
+
+        /** Parse a compound literal — a pair: (value1 value2) or just a single value in parens. */
+        private UplcAst.Const parseCompoundLiteral() {
+            expect(TokenType.LPAREN);
+            UplcAst.Const first = parseConstLiteral();
+            if (accept(TokenType.RPAREN)) {
+                return first;
+            }
+            // In conformance format, pairs use space: (val1 val2), not comma
+            UplcAst.Const second = parseConstLiteral();
+            expect(TokenType.RPAREN);
+            return new UplcAst.Const.ProtoPair(first, second);
+        }
+
+        /** Parse a single constant literal value. */
+        private UplcAst.Const parseConstLiteral() {
+            return switch (current.type) {
+                case INTEGER_LITERAL -> {
+                    Token lit = current;
+                    advance();
+                    yield new UplcAst.Const.IntegerValue(new BigInteger(lit.text));
+                }
+                case BOOL_LITERAL -> {
+                    Token lit = current;
+                    advance();
+                    yield new UplcAst.Const.BoolValue("True".equals(lit.text));
+                }
+                case STRING_LITERAL -> {
+                    Token lit = current;
+                    advance();
+                    yield new UplcAst.Const.StringValue(lit.text);
+                }
+                case BYTESTRING_LITERAL -> {
+                    Token lit = current;
+                    advance();
+                    yield new UplcAst.Const.ByteStringValue(hexToBytes(lit.text));
+                }
+                case UNIT_LITERAL -> {
+                    advance();
+                    yield new UplcAst.Const.UnitValue();
+                }
+                case LPAREN -> {
+                    yield parseCompoundLiteral();
+                }
+                case LBRACKET -> {
+                    yield parseListLiteral();
+                }
+                default -> throw error("expected constant literal but got " + current.type);
+            };
+        }
+
+        /** Parse a data value: either hex bytes #hex or a constructor form (I n), (B #hex),
+         *  (Constr tag [fields...]), (Map [(k,v)...]), (List [...]).
+         *  Called from parseConstant when type is "data".
+         *  Does NOT consume the outer RPAREN — caller does that. */
+        private UplcAst.Const parseDataValue() {
+            // Hex format: (con data #hex)
+            if (current.is(TokenType.BYTESTRING_LITERAL)) {
+                Token lit = current;
+                advance();
+                return new UplcAst.Const.DataValue(hexToBytes(lit.text));
+            }
+            // Constructor format: (con data (Constr ...)) etc.
+            expect(TokenType.LPAREN);
+            // Current is the data constructor name
+            if (!current.is(TokenType.NAME)) {
+                throw error("expected data constructor name but got " + current.type);
+            }
+            String dataCtor = current.text;
+            advance(); // consume constructor name
+
+            return switch (dataCtor) {
+                case "I" -> {
+                    Token lit = current;
+                    expect(TokenType.INTEGER_LITERAL);
+                    expect(TokenType.RPAREN);
+                    byte[] cbor = Builtins.encodeCborInteger(new BigInteger(lit.text));
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                case "B" -> {
+                    Token lit = current;
+                    expect(TokenType.BYTESTRING_LITERAL);
+                    expect(TokenType.RPAREN);
+                    byte[] cbor = Builtins.encodeCborByteString(hexToBytes(lit.text));
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                case "Constr" -> {
+                    Token tagTok = current;
+                    expect(TokenType.INTEGER_LITERAL);
+                    BigInteger tag = new BigInteger(tagTok.text);
+                    // Parse the fields list: [field1 field2 ...]
+                    expect(TokenType.LBRACKET);
+                    List<UplcAst.Const> fields = new ArrayList<>();
+                    while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                        // Each field is a data value like (I 42) — wrapped in parens
+                        expect(TokenType.LPAREN);
+                        fields.add(parseDataConstructor());
+                    }
+                    expect(TokenType.RBRACKET);
+                    expect(TokenType.RPAREN);
+                    var protoList = new UplcAst.Const.ProtoList(fields);
+                    byte[] cbor = Builtins.encodeCborConstr(tag, protoList);
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                case "Map" -> {
+                    // (Map [((k1) (v1)) ((k2) (v2)) ...])
+                    expect(TokenType.LBRACKET);
+                    List<UplcAst.Const.ProtoPair> pairs = new ArrayList<>();
+                    while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                        // Each pair is ((key) (value))
+                        expect(TokenType.LPAREN);
+                        UplcAst.Const key = parseDataConstructor();
+                        UplcAst.Const val = parseDataConstructor();
+                        expect(TokenType.RPAREN); // close the pair
+                        if (!(key instanceof UplcAst.Const.DataValue dvKey)) {
+                            throw error("Map key must be DataValue");
+                        }
+                        if (!(val instanceof UplcAst.Const.DataValue dvVal)) {
+                            throw error("Map value must be DataValue");
+                        }
+                        pairs.add(new UplcAst.Const.ProtoPair(dvKey, dvVal));
+                    }
+                    expect(TokenType.RBRACKET);
+                    expect(TokenType.RPAREN);
+                    byte[] cbor = Builtins.encodeCborMap(pairs);
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                case "List" -> {
+                    // (List [(elem1) (elem2) ...])
+                    expect(TokenType.LBRACKET);
+                    List<UplcAst.Const> elems = new ArrayList<>();
+                    while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                        expect(TokenType.LPAREN);
+                        elems.add(parseDataConstructor());
+                    }
+                    expect(TokenType.RBRACKET);
+                    expect(TokenType.RPAREN);
+                    var protoList = new UplcAst.Const.ProtoList(elems);
+                    byte[] cbor = Builtins.encodeCborList(protoList);
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                default -> throw error("unknown data constructor: " + dataCtor);
+            };
+        }
+
+        /** Parse a data constructor term like (I 42) or (B #01). Consumes LPAREN, the ctor,
+         *  its argument, and RPAREN. Returns the DataValue. */
+        private UplcAst.Const.DataValue parseDataConstructor() {
+            if (!current.is(TokenType.NAME)) {
+                throw error("expected data constructor name (I, B, Constr, Map, List) but got " + current.type);
+            }
+            String dataCtor = current.text;
+            advance(); // consume constructor name
+
+            return switch (dataCtor) {
+                case "I" -> {
+                    Token lit = current;
+                    expect(TokenType.INTEGER_LITERAL);
+                    expect(TokenType.RPAREN);
+                    byte[] cbor = Builtins.encodeCborInteger(new BigInteger(lit.text));
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                case "B" -> {
+                    Token lit = current;
+                    expect(TokenType.BYTESTRING_LITERAL);
+                    expect(TokenType.RPAREN);
+                    byte[] cbor = Builtins.encodeCborByteString(hexToBytes(lit.text));
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                case "Constr" -> {
+                    Token tagTok = current;
+                    expect(TokenType.INTEGER_LITERAL);
+                    BigInteger tag = new BigInteger(tagTok.text);
+                    expect(TokenType.LBRACKET);
+                    List<UplcAst.Const> fields = new ArrayList<>();
+                    while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                        expect(TokenType.LPAREN);
+                        fields.add(parseDataConstructor());
+                    }
+                    expect(TokenType.RBRACKET);
+                    expect(TokenType.RPAREN);
+                    var protoList = new UplcAst.Const.ProtoList(fields);
+                    byte[] cbor = Builtins.encodeCborConstr(tag, protoList);
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                default -> throw error("expected simple data constructor (I, B) but got " + dataCtor);
+            };
         }
 
         private UplcAst.Term parseBuiltin() {

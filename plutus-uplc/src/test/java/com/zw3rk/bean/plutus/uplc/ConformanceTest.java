@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
-import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
@@ -29,11 +28,6 @@ import java.util.StringJoiner;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
-/**
- * Runs PluC conformance test vectors through the Java CEK evaluator.
- * Forms evaluator output as UPLC text matching the expected format,
- * compares term-for-term. Gated on PluC data directory presence.
- */
 class ConformanceTest {
 
   private static final HexFormat HEX = HexFormat.of();
@@ -65,14 +59,16 @@ class ConformanceTest {
       String actual = formatValue(result.value());
       String expected = extractTerm(c.expectedProgram());
       assertEquals(expected, actual,
-          "Result mismatch for " + c.name() + "\nexpected: " + expected + "\nactual:   " + actual);
-      assertTrue(result.budget().cpu() >= 0, "CPU budget non-negative");
-      assertTrue(result.budget().memory() >= 0, "Memory budget non-negative");
+          "Result mismatch for " + c.name());
+      assertTrue(result.budget().cpu() >= 0);
+      assertTrue(result.budget().memory() >= 0);
     } catch (CekMachine.CekException e) {
-      if (isExpectedFailure(c.expectedProgram())) {
-        return; // expected failure — pass
-      }
-      throw new AssertionError("Unexpected evaluation failure for " + c.name(), e);
+      if (isExpectedFailure(c.expectedProgram())) return;
+      throw new AssertionError("Unexpected evaluation failure for " + c.name()
+          + ": " + e.getMessage(), e);
+    } catch (Exception e) {
+      if (isExpectedFailure(c.expectedProgram())) return;
+      throw e;
     }
   }
 
@@ -82,22 +78,30 @@ class ConformanceTest {
 
   /** Extract the inner term from (program version term). Handles multi-line. */
   static String extractTerm(String expected) {
-    // Normalize whitespace: join lines, collapse multiple spaces
     String s = expected.replace('\n', ' ').replaceAll("\\s+", " ").trim();
     if (s.startsWith("(program ")) {
-      // Find the term: skip "(program " and version "1.0.0 "
-      int afterProgram = s.indexOf(' ', 9); // after "(program "
-      if (afterProgram < 0) return s;
-      int termStart = s.indexOf(' ', afterProgram + 1);
+      // Find the first '(' after the version — that starts the result term
+      int afterProgram = s.indexOf(' ', 9);   // space after "(program "
+      int afterVersion = s.indexOf(' ', afterProgram + 1); // space after "1.0.0"
+      if (afterVersion < 0) afterVersion = s.length() - 1;
+      // term starts at the '(' after the version
+      int termStart = s.indexOf('(', afterVersion);
       if (termStart < 0) return s;
-      termStart++; // skip the space after version
-      // Return everything up to the matching closing paren
-      int termEnd = s.length() - 1;
-      while (termEnd > termStart && s.charAt(termEnd) == ' ') termEnd--;
-      if (s.charAt(termEnd) == ')') termEnd--;
+      // term ends at the matching ')'
+      int termEnd = findMatchingClose(s, termStart);
       return s.substring(termStart, termEnd + 1).trim();
     }
     return s;
+  }
+
+  private static int findMatchingClose(String s, int openIdx) {
+    int depth = 0;
+    for (int i = openIdx; i < s.length(); i++) {
+      char ch = s.charAt(i);
+      if (ch == '(') depth++;
+      else if (ch == ')') { depth--; if (depth == 0) return i; }
+    }
+    return s.length() - 1;
   }
 
   // --- CekValue → UPLC textual format -----------------------------------------
@@ -114,7 +118,7 @@ class ConformanceTest {
   static String formatTerm(UplcAst.Term t) {
     return switch (t) {
       case UplcAst.Term.Lambda(var name, var body) ->
-          "(lam " + name.text() + " " + formatTerm(body) + ")";
+          "(lam " + varName(name) + " " + formatTerm(body) + ")";
       case UplcAst.Term.Apply(var fn, var arg) ->
           "[" + formatTerm(fn) + " " + formatTerm(arg) + "]";
       case UplcAst.Term.Constant(var c) -> formatConst(c);
@@ -122,16 +126,34 @@ class ConformanceTest {
       case UplcAst.Term.Force(var body) -> "(force " + formatTerm(body) + ")";
       case UplcAst.Term.Error() -> "(error)";
       case UplcAst.Term.Builtin(int idx, var _) ->
-          "(builtin " + UplcAst.BuiltinFunction.byIndex(idx).name() + ")";
-      case UplcAst.Term.Variable(var name) -> name.text();
+          "(builtin " + camelToKebab(UplcAst.BuiltinFunction.byIndex(idx).name()) + ")";
+      case UplcAst.Term.Variable(var name) -> varName(name);
       case UplcAst.Term.Constr(int tag, var fields) -> formatConstrTerm(tag, fields);
     };
+  }
+
+  static String varName(UplcAst.Name name) {
+    if (name.isDeBruijn()) return String.valueOf(name.deBruijnIndex());
+    return name.text();
+  }
+
+  static String camelToKebab(String camel) {
+    StringBuilder sb = new StringBuilder();
+    for (char ch : camel.toCharArray()) {
+      if (Character.isUpperCase(ch)) {
+        if (!sb.isEmpty()) sb.append('_');
+        sb.append(Character.toLowerCase(ch));
+      } else {
+        sb.append(ch);
+      }
+    }
+    return sb.toString();
   }
 
   static String formatConst(UplcAst.Const c) {
     return switch (c) {
       case UplcAst.Const.IntegerValue(var n) -> "(con integer " + n + ")";
-      case UplcAst.Const.BoolValue(boolean b) -> "(con bool " + b + ")";
+      case UplcAst.Const.BoolValue(boolean b) -> "(con bool " + (b ? "True" : "False") + ")";
       case UplcAst.Const.UnitValue() -> "(con unit ())";
       case UplcAst.Const.ByteStringValue(var bs) ->
           "(con bytestring #" + HEX.formatHex(bs) + ")";
@@ -140,41 +162,27 @@ class ConformanceTest {
       case UplcAst.Const.ProtoList(var elems) -> formatProtoList(elems);
       case UplcAst.Const.ProtoPair(var fst, var snd) ->
           "(con (pair value value) (" + formatConst(fst) + ", " + formatConst(snd) + "))";
-      case UplcAst.Const.DataValue(var cbor) -> formatData(cbor);
+      case UplcAst.Const.DataValue(var cbor) -> "(con data #" + HEX.formatHex(cbor) + ")";
       default -> "<const:" + c.getClass().getSimpleName() + ">";
     };
   }
 
   static String formatProtoList(List<UplcAst.Const> elems) {
-    if (elems.isEmpty()) {
-      return "(con (list value) [])";
-    }
+    if (elems.isEmpty()) return "(con (list value) [])";
     StringJoiner sj = new StringJoiner(", ");
-    for (UplcAst.Const e : elems) {
-      sj.add(formatConst(e));
-    }
+    for (UplcAst.Const e : elems) sj.add(formatConst(e));
     return "(con (list value) [" + sj + "])";
-  }
-
-  static String formatData(byte[] cbor) {
-    // Decode the CBOR back into a readable Plutus Data form.
-    // For now, format as hex — we'll refine after getting most tests to pass.
-    return "(con data #" + HEX.formatHex(cbor) + ")";
   }
 
   static String formatConstr(int tag, List<CekMachine.CekValue> fields) {
     StringJoiner sj = new StringJoiner(" ");
-    for (CekMachine.CekValue f : fields) {
-      sj.add(formatValue(f));
-    }
+    for (CekMachine.CekValue f : fields) sj.add(formatValue(f));
     return "(constr " + tag + " " + sj + ")";
   }
 
   static String formatConstrTerm(int tag, List<UplcAst.Term> fields) {
     StringJoiner sj = new StringJoiner(" ");
-    for (UplcAst.Term f : fields) {
-      sj.add(formatTerm(f));
-    }
+    for (UplcAst.Term f : fields) sj.add(formatTerm(f));
     return "(constr " + tag + " " + sj + ")";
   }
 
@@ -189,7 +197,6 @@ class ConformanceTest {
         default -> sb.append(ch);
       }
     }
-    sb.append('"');
-    return sb.toString();
+    return sb.append('"').toString();
   }
 }

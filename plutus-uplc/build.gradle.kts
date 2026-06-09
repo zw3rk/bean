@@ -13,7 +13,7 @@ dependencies {
 tasks.test {
     maxHeapSize = "4g"
     maxParallelForks = 1
-    // Conformance tests disabled by default (2,476 PluC vectors).
-    // Run with: gradle plutus-uplc:test -Dpluc.conformance.subset=example
+    // Conformance tests disabled by default.
+    // Enable: remove this line and set pluc.conformance.subset=...
     systemProperty("pluc.conformance.dir", "")
 }
