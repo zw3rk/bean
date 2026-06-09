@@ -140,7 +140,7 @@ public final class RelayServer implements AutoCloseable {
       // A peer connection error (typically the peer disconnecting) — drop just this connection;
       // the finally closes the mux + socket. Do not interrupt this serving thread. A one-line trace
       // distinguishes a genuine I/O fault (e.g. a malformed message) from a clean disconnect.
-      System.err.println("relay peer connection dropped: " + e.getMessage());
+      System.err.println("relay peer connection dropped: " + (e.getMessage() != null ? e.getMessage() : e.toString()));
     } finally {
       if (mux != null) {
         mux.close();

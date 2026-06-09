@@ -151,6 +151,11 @@ public final class SnapshotUtxo implements BlockSink {
 
   /**
    * {@code GetUTxOByAddress}: the outputs paying any of the queried addresses ({@code Set Addr}).
+   *
+   * <p><b>Performance:</b> This performs an O(n) full table scan of the snapshot UTxO map
+   * (millions of entries). For the Preview network (~12M UTxOs), this is acceptable for a
+   * local N2C query but not suitable for high-frequency serving.
+   * TODO: Build an address index to enable sub-linear lookup.
    */
   public byte[] byAddress(byte[] addressSetCbor) {
     Set<AddrKey> wanted = decodeAddressSet(addressSetCbor);

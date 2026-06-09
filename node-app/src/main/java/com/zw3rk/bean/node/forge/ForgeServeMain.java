@@ -149,19 +149,23 @@ public final class ForgeServeMain {
         // drift across the slot boundary (M-8).
         Instant now = Instant.now();
         Clock clock = Clock.fixed(now, ZoneOffset.UTC);
-        service
-            .tick(clock, epochNonce, sigma, f)
-            .ifPresent(
-                b -> {
-                  List<Mempool.Tx> included = forged.get();
-                  // Drain exactly the transactions this block carried, so they are not re-forged.
-                  mempool.remove(included.stream().map(t -> t.transaction().txId()).toList());
-                  System.out.printf(
-                      "forged block %d at slot %d (%d tx), hash %s%n",
-                      b.blockNo(), b.slot(), included.size(), HexFormat.of().formatHex(b.hash()));
-                });
+        // Acquire the mempool lock across the forge+drain window so the snapshot
+        // used to forge is exactly the set drained afterwards.
+        synchronized (mempool) {
+          service
+              .tick(clock, epochNonce, sigma, f)
+              .ifPresent(
+                  b -> {
+                    List<Mempool.Tx> included = forged.get();
+                    // Drain exactly the transactions this block carried, so they are not re-forged.
+                    mempool.remove(included.stream().map(t -> t.transaction().txId()).toList());
+                    System.out.printf(
+                        "forged block %d at slot %d (%d tx), hash %s%n",
+                        b.blockNo(), b.slot(), included.size(), HexFormat.of().formatHex(b.hash()));
+                  });
+        }
         long slot = slotClock.currentSlot(clock);
-        long sleepMs = Math.max(50, Duration.between(now, slotClock.startOf(slot + 1)).toMillis());
+        long sleepMs = Math.max(1, Duration.between(now, slotClock.startOf(slot + 1)).toMillis());
         Thread.sleep(sleepMs);
       }
     }

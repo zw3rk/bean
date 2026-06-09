@@ -18,7 +18,10 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -32,6 +35,7 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -48,18 +52,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class FullNodeMain {
 
-  private record NetworkTarget(String host, int port, long magic) {}
-
   private FullNodeMain() {}
-
-  private static NetworkTarget resolve(String network) {
-    return switch (network) {
-      case "preview" -> new NetworkTarget("preview-node.play.dev.cardano.org", 3001, 2L);
-      case "preprod" -> new NetworkTarget("preprod-node.play.dev.cardano.org", 3001, 1L);
-      case "mainnet" -> new NetworkTarget("backbone.cardano.iog.io", 3001, 764824073L);
-      default -> throw new IllegalArgumentException("unknown network: " + network);
-    };
-  }
 
   public static void main(String[] args) throws Exception {
     String network = "preview";
@@ -74,7 +67,7 @@ public final class FullNodeMain {
       }
     }
 
-    NetworkTarget target = resolve(network);
+    NetworkTarget target = NetworkTarget.resolve(network);
     Path dbDir = Path.of("db", network);
     Files.createDirectories(dbDir);
     if (socket == null) {
@@ -106,7 +99,8 @@ public final class FullNodeMain {
           (dir ? snapshotState : snapshotState.getParent()) == null
               ? null
               : (dir ? snapshotState : snapshotState.getParent()).resolve("tables");
-      if (siblingTables != null && Files.isRegularFile(siblingTables)) {
+      if (siblingTables != null
+          && (Files.isRegularFile(siblingTables) || Files.isDirectory(siblingTables))) {
         tablesFile = siblingTables;
       }
       basePoint = SnapshotLoader.loadChainPoint(snapshotStateBytes);
@@ -115,6 +109,13 @@ public final class FullNodeMain {
       }
     }
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
+    // After a snapshot is loaded, upgrade the mempool from relaxed (witness-only) to full Conway
+    // phase-1 validation so admitted transactions are checked against the real ledger state.
+    if (snapshotStateBytes != null && tablesFile != null) {
+      ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
+      Map<Transaction.Input, UtxoEntry> tipUtxo = SnapshotLoader.loadUtxo(tablesFile);
+      mempool.setFullValidation(tipUtxo, pparams, networkId);
+    }
     // The node's live UTxO: the snapshot's table kept current by the blocks we follow (shared with
     // the follow loop, which applies each block into it). Its overlay (post-snapshot
     // creates/spents)
@@ -129,7 +130,8 @@ public final class FullNodeMain {
     if (snapshotUtxo != null
         && basePoint != null
         && snapshotUtxo.currentPoint() != null
-        && snapshotUtxo.currentPoint().slot() > basePoint.slot()) {
+        && snapshotUtxo.currentPoint().slot() > basePoint.slot()
+        && !snapshotUtxo.currentPoint().equals(basePoint)) { // full point comparison (slot + hash)
       LedgerPoint resume = snapshotUtxo.currentPoint();
       var tip = chainDb.tip();
       boolean aligned =

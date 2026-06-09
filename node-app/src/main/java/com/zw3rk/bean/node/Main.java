@@ -26,18 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Entry point for {@code make run NETWORK=preview}: connect and follow the tip. */
 public final class Main {
 
-  private record NetworkTarget(String host, int port, long magic) {}
-
   private Main() {}
-
-  private static NetworkTarget resolve(String network) {
-    return switch (network) {
-      case "preview" -> new NetworkTarget("preview-node.play.dev.cardano.org", 3001, 2L);
-      case "preprod" -> new NetworkTarget("preprod-node.play.dev.cardano.org", 3001, 1L);
-      case "mainnet" -> new NetworkTarget("backbone.cardano.iog.io", 3001, 764824073L);
-      default -> throw new IllegalArgumentException("unknown network: " + network);
-    };
-  }
 
   public static void main(String[] args) throws Exception {
     String network = "preview";
@@ -50,7 +39,7 @@ public final class Main {
       }
     }
 
-    NetworkTarget target = resolve(network);
+    NetworkTarget target = NetworkTarget.resolve(network);
     Path dbDir = Path.of("db", network);
     Files.createDirectories(dbDir);
 

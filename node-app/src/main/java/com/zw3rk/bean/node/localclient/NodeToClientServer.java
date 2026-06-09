@@ -182,6 +182,8 @@ public final class NodeToClientServer implements AutoCloseable {
       }
     } catch (RuntimeException dropped) {
       // a client error / disconnect: drop just this connection (the finally cleans up)
+      System.err.println("n2c: client connection dropped: " + dropped);
+      dropped.printStackTrace(System.err);
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt(); // shutdown signal: preserve the interrupt status
     } finally {

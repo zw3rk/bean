@@ -191,6 +191,12 @@ public final class NodeFollower {
         if (!running.getAsBoolean()) {
           return; // graceful shutdown
         }
+        System.err.println(
+            "node follower error (reconnecting in "
+                + reconnectBackoffMillis
+                + "ms): "
+                + disconnect);
+        disconnect.printStackTrace(System.err);
         sleep(reconnectBackoffMillis); // transient failure: reconnect after a backoff
       }
     }

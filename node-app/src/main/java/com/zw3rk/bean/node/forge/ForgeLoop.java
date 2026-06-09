@@ -64,8 +64,8 @@ public final class ForgeLoop {
 
   // Forward-secure KES state: the key currently signs at internal period `kesKeyPeriod`, where
   // internal period 0 corresponds to the absolute opcert.kesPeriod(). Evolution is monotonic.
-  private Sum6Kes.SignKey kesKey;
-  private int kesKeyPeriod;
+  private volatile Sum6Kes.SignKey kesKey;
+  private volatile int kesKeyPeriod;
 
   /**
    * @param initialKesKey the hot KES key at its first period (internal period 0, i.e. absolute
@@ -172,6 +172,8 @@ public final class ForgeLoop {
         new CborWriter().writeArrayHeader(2).writeUInt(7).writeEncoded(block).toByteArray();
     // ChainDB links on prevHash == tip.hash(); at genesis (no tip) any value is accepted, so a
     // zero hash stands in for the absent predecessor.
+    // Genesis blocks use a zero-hash predecessor. A real block hash being all-zeros is
+    // cryptographically infeasible with Blake2b-256 (2^-256 probability).
     byte[] chainDbPrev = parentHash != null ? parentHash : new byte[32];
     if (!chainDb.addBlock(
         new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock))) {
