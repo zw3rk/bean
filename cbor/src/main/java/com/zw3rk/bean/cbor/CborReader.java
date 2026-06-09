@@ -66,7 +66,11 @@ public final class CborReader {
     return (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) >>> 5;
   }
 
-  /** Read an unsigned integer (major type 0). */
+  /**
+   * Read an unsigned integer (major type 0). Note that values &ge; 2<sup>63</sup> appear as
+   * negative {@code long}s because Java's {@code long} is signed; use
+   * {@link #readBigInteger()} if the full unsigned 64-bit range is needed.
+   */
   public long readUInt() {
     int initial = readRawByte() & 0xFF;
     int major = initial >>> 5;
@@ -125,7 +129,12 @@ public final class CborReader {
     return src.asSlice(start, len);
   }
 
-  /** Read a definite-length UTF-8 text string. */
+  /**
+   * Read a definite-length UTF-8 text string.
+   * <p>Unlike {@link #readByteString()} which is zero-copy, this method copies the bytes into a
+   * {@code byte[]} for charset decoding because BouncyCastle's CBOR UTF-8 decoding requires a
+   * {@code byte[]} input.
+   */
   public String readTextString() {
     long len = readLength(3);
     long start = pos;

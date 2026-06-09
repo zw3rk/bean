@@ -172,4 +172,36 @@ final class CborCodecTest {
     // 0x5f = indefinite-length byte string (unsupported).
     assertThrows(CborException.class, () -> reader(hex("5f")).readByteString());
   }
+
+  @Test
+  void readRawItemRoundtrip() {
+    // Write a complex nested structure, capture it with readRawItem, decode the captured
+    // bytes, and verify the decoded values match.
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(3)
+        .writeUInt(42)
+        .writeText("hello")
+        .writeMapHeader(1)
+        .writeUInt(99)
+        .writeArrayHeader(2)
+        .writeInt(-5)
+        .writeBool(true);
+    byte[] encoded = w.toByteArray();
+
+    CborReader r = reader(encoded);
+    MemorySegment raw = r.readRawItem();
+    assertFalse(r.hasRemaining(), "readRawItem consumed the entire input");
+
+    // Decode the captured bytes and verify they roundtrip.
+    CborReader r2 = new CborReader(raw);
+    assertEquals(3, r2.readArrayHeader());
+    assertEquals(42, r2.readUInt());
+    assertEquals("hello", r2.readTextString());
+    assertEquals(1, r2.readMapHeader());
+    assertEquals(99, r2.readUInt());
+    assertEquals(2, r2.readArrayHeader());
+    assertEquals(-5, r2.readInt());
+    assertTrue(r2.readBool());
+    assertFalse(r2.hasRemaining(), "all items decoded from captured bytes");
+  }
 }

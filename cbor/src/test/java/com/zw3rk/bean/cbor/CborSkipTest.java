@@ -83,4 +83,74 @@ final class CborSkipTest {
     byte[] truncated = new CborWriter().writeArrayHeader(3).writeUInt(1).toByteArray();
     assertThrows(CborUnderflowException.class, () -> reader(truncated).skipValue());
   }
+
+  @Test
+  void skipsIndefiniteLengthMap() {
+    byte[] indefMap =
+        new CborWriter()
+            .beginIndefiniteMap()
+            .writeUInt(1)
+            .writeUInt(2)
+            .writeUInt(3)
+            .writeUInt(4)
+            .writeBreak()
+            .toByteArray();
+    skipThenExpectSentinel(indefMap);
+  }
+
+  @Test
+  void skipsTagWrappedContainers() {
+    // tag(42) [1, 2, 3]
+    byte[] tagged =
+        new CborWriter()
+            .writeTag(42)
+            .writeArrayHeader(3)
+            .writeUInt(1)
+            .writeUInt(2)
+            .writeUInt(3)
+            .toByteArray();
+    skipThenExpectSentinel(tagged);
+
+    // tag(1) "hello"
+    byte[] taggedText =
+        new CborWriter().writeTag(1).writeText("hello").toByteArray();
+    skipThenExpectSentinel(taggedText);
+  }
+
+  @Test
+  void skipsFloatValues() {
+    // f16 1.0
+    byte[] f16 = new byte[] {(byte) 0xF9, 0x3C, 0x00};
+    skipThenExpectSentinel(f16);
+
+    // f32 1.0
+    byte[] f32 = new byte[] {(byte) 0xFA, 0x3F, (byte) 0x80, 0x00, 0x00};
+    skipThenExpectSentinel(f32);
+
+    // f64 1.0
+    byte[] f64 =
+        new byte[] {
+          (byte) 0xFB,
+          0x3F,
+          (byte) 0xF0,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00
+        };
+    skipThenExpectSentinel(f64);
+  }
+
+  @Test
+  void skipsDeeplyNestedArray() {
+    // 100 levels deep: [[[...[1]...]]]
+    CborWriter w = new CborWriter();
+    for (int i = 0; i < 100; i++) {
+      w.writeArrayHeader(1);
+    }
+    w.writeUInt(1);
+    skipThenExpectSentinel(w.toByteArray());
+  }
 }

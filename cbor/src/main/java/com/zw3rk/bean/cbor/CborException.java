@@ -29,4 +29,8 @@ public sealed class CborException extends RuntimeException permits CborUnderflow
   public CborException(String message) {
     super(message);
   }
+
+  public CborException(String message, Throwable cause) {
+    super(message, cause);
+  }
 }

@@ -70,7 +70,12 @@ public final class CborWriter {
 
   /** Write a byte string (major type 2) from a memory segment (copied straight into the buffer). */
   public CborWriter writeBytes(MemorySegment segment) {
-    int n = Math.toIntExact(segment.byteSize());
+    int n;
+    try {
+      n = Math.toIntExact(segment.byteSize());
+    } catch (ArithmeticException e) {
+      throw new CborException("byte string segment too large");
+    }
     writeTypeAndArgument(2, n);
     ensure(n);
     MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, 0, buf, len, n); // no intermediate array
@@ -199,12 +204,10 @@ public final class CborWriter {
       throw new CborException("CBOR buffer would exceed " + Integer.MAX_VALUE + " bytes");
     }
     if (required > buf.length) {
-      int cap = buf.length;
-      // Double, but clamp before the shift so a large capacity cannot overflow to negative.
-      while (cap < required) {
-        cap = cap > (Integer.MAX_VALUE >> 1) ? Integer.MAX_VALUE : cap << 1;
-      }
-      buf = Arrays.copyOf(buf, cap);
+      if (required > Integer.MAX_VALUE - 8) throw new OutOfMemoryError("CBOR buffer overflow");
+      int newCap = (int) Math.min(Integer.MAX_VALUE, Math.max(required, (long) buf.length * 2));
+      if (newCap < 0) newCap = Integer.MAX_VALUE;
+      buf = Arrays.copyOf(buf, newCap);
     }
   }
 
