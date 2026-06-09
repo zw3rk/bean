@@ -680,7 +680,7 @@ public final class Builtins {
     byte[] publicKey = getByteString(args, 0, "verifyEd25519");
     byte[] message   = getByteString(args, 1, "verifyEd25519");
     byte[] signature = getByteString(args, 2, "verifyEd25519");
-    boolean valid = Ed25519.verify(publicKey, message, signature);
+    boolean valid = Ed25519.verifyOrThrow(publicKey, message, signature);
     return new UplcAst.Const.BoolValue(valid);
   }
 
@@ -693,7 +693,7 @@ public final class Builtins {
     byte[] publicKey = getByteString(args, 0, "verifyEcdsaSecp256k1Signature");
     byte[] message   = getByteString(args, 1, "verifyEcdsaSecp256k1Signature");
     byte[] signature = getByteString(args, 2, "verifyEcdsaSecp256k1Signature");
-    boolean valid = com.zw3rk.bean.crypto.Secp256k1.verify(publicKey, message, signature);
+    boolean valid = com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, signature);
     return new UplcAst.Const.BoolValue(valid);
   }
 

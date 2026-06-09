@@ -56,6 +56,17 @@ public final class Secp256k1 {
    */
   public static boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
     try {
+      return verifyOrThrow(publicKey, message, signature);
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  /**
+   * Verify with full validation — throws on malformed inputs.
+   */
+  public static boolean verifyOrThrow(byte[] publicKey, byte[] message, byte[] signature) {
+    try {
       // Parse public key
       ECPoint q = DOMAIN.getCurve().decodePoint(ensureUncompressed(publicKey));
       ECPublicKeyParameters pubKey = new ECPublicKeyParameters(q, DOMAIN);

@@ -71,4 +71,22 @@ public final class Ed25519 {
     return org.bouncycastle.math.ec.rfc8032.Ed25519.verify(
         signature, 0, publicKey, 0, message, 0, message.length);
   }
+
+  /**
+   * Verify with validation — throws on malformed inputs (matching PluC's
+   * behavior where invalid crypto inputs cause evaluation failure).
+   */
+  public static boolean verifyOrThrow(byte[] publicKey, byte[] message, byte[] signature) {
+    if (publicKey == null || publicKey.length != PUBLIC_KEY_SIZE) {
+      throw new IllegalArgumentException(
+          "Ed25519 public key must be " + PUBLIC_KEY_SIZE + " bytes, got "
+              + (publicKey == null ? "null" : publicKey.length));
+    }
+    if (signature == null || signature.length != SIGNATURE_SIZE) {
+      throw new IllegalArgumentException(
+          "Ed25519 signature must be " + SIGNATURE_SIZE + " bytes, got "
+              + (signature == null ? "null" : signature.length));
+    }
+    return verify(publicKey, message, signature);
+  }
 }
