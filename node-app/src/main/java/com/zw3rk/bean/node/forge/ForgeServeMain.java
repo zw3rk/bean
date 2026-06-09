@@ -61,6 +61,12 @@ public final class ForgeServeMain {
 
   private ForgeServeMain() {}
 
+  /** The security parameter k — the maximum rollback depth (Praos). */
+  private static final int SECURITY_PARAM_K = 2160;
+
+  /** Default mempool byte budget (4 MiB). */
+  private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
+
   public static void main(String[] args) throws Exception {
     if (args.length < 2) {
       System.err.println(
@@ -80,7 +86,7 @@ public final class ForgeServeMain {
     // fed by N2N TxSubmission2 (peers) and N2C LocalTxSubmission (cardano-cli), and drained by the
     // forge. A genesis-successor/devnet node has no ledger loaded, so it admits on decode + witness
     // validity.
-    Mempool mempool = Mempool.witnessesValid(4 << 20);
+    Mempool mempool = Mempool.witnessesValid(DEFAULT_MEMPOOL_BYTES);
     seedMempool(mempool, args.length > 5 ? args[5] : null);
     Path n2cSocket = Path.of(args.length > 6 ? args[6] : "db/node.socket");
 
@@ -88,7 +94,7 @@ public final class ForgeServeMain {
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
 
     Path dbDir = Files.createTempDirectory("cardano-bean-forge-serve");
-    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), 2160);
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), SECURITY_PARAM_K);
     // The forge loop below runs forever, so on a graceful shutdown (SIGTERM/SIGINT) close
     // (flush + fsync) the chain DB (C-2) and delete the temp DB directory (which we would
     // otherwise leak, M-8).

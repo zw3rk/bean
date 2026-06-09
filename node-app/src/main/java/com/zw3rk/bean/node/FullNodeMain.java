@@ -54,6 +54,12 @@ public final class FullNodeMain {
 
   private FullNodeMain() {}
 
+  /** The security parameter k — the maximum rollback depth (Praos). */
+  private static final int SECURITY_PARAM_K = 2160;
+
+  /** Default mempool byte budget (4 MiB), matching cardano-node's default. */
+  private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
+
   public static void main(String[] args) throws Exception {
     String network = "preview";
     Path socket = null;
@@ -77,11 +83,11 @@ public final class FullNodeMain {
       Files.createDirectories(socket.getParent());
     }
 
-    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), 2160);
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), SECURITY_PARAM_K);
     // Relaxed mempool (witness-only) — admits a self-contained signed tx with no ledger loaded, so
     // a
     // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
-    Mempool mempool = Mempool.witnessesValid(4L << 20);
+    Mempool mempool = Mempool.witnessesValid(DEFAULT_MEMPOOL_BYTES);
     ChainDbChainReader reader = new ChainDbChainReader(chainDb);
     // A snapshot may be given as its directory (containing state + tables) or the state file. Load
     // the ledger state (for real pparams over N2C) and its chain point — the place to start

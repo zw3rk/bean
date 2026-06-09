@@ -40,6 +40,9 @@ public final class LocalNodeMain {
 
   private LocalNodeMain() {}
 
+  /** Default mempool byte budget (4 MiB), matching cardano-node's default. */
+  private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
+
   public static void main(String[] args) throws Exception {
     Path socket = Path.of("db/node.socket");
     long magic = 2L; // Preview
@@ -56,7 +59,7 @@ public final class LocalNodeMain {
 
     // A relaxed mempool: no ledger state, admit any decodable transaction with valid vkey witnesses
     // — enough for a local client to get a transaction accepted (then forged / diffused).
-    Mempool mempool = Mempool.witnessesValid(4L << 20);
+    Mempool mempool = Mempool.witnessesValid(DEFAULT_MEMPOOL_BYTES);
 
     // LocalStateQuery dispatcher: answer the node-level queries (system-start, era, tip) a fresh
     // node can serve from genesis; ledger-backed queries (pparams, UTxO) are added with a snapshot.

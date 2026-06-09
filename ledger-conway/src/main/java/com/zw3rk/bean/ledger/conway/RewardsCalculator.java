@@ -141,7 +141,11 @@ public final class RewardsCalculator {
       }
     }
 
-    long deltaReserves = incentives + sum(rewards.values()) - availableRewards;
+    // deltaReserves = -(totalRewardsPaid - availableRewards); reserves cover what fees don't.
+    // The rewards paid come from two sources: fees (incentives) and reserves.
+    long totalRewardsPaid = sum(rewards.values());
+    long fromReserves = totalRewardsPaid - availableRewards;
+    long deltaReserves = -fromReserves;
     return new Result(rewards, treasuryTax, deltaReserves);
   }
 

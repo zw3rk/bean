@@ -36,9 +36,13 @@ import org.junit.jupiter.api.Timeout;
  */
 final class SnapshotLoaderIT {
 
+  // NOTE: this path is machine-specific — override with -Dsnapshot.state=/path/to/state.
+  // The default points to a local checkout of the cardano-bean repository's snapshot directory.
   private static final String DEFAULT_STATE =
-      "/Users/angerman/Projects/iohk/cardano-bean/snapshots/preview/"
-          + "55900798.fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f/state";
+      System.getProperty(
+          "snapshot.state.default",
+          "/Users/angerman/Projects/iohk/cardano-bean/snapshots/preview/"
+              + "55900798.fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f/state");
 
   @Test
   @Timeout(60)
@@ -255,22 +259,22 @@ final class SnapshotLoaderIT {
 
     // The reward update rewards the epoch whose blocks are in nesBprev (the epoch
     // that completed before the calculation began). Locking to that block count:
-    // treasury tax equals the oracle's deltaTreasury, and the reserve depletion
-    // (incentives + effective - available) equals |deltaReserves| — both bit-exact.
+    // treasury tax equals the oracle's deltaTreasury, and the reserve delta
+    // (-(effective - available)) must match deltaReserves — both bit-exact and sign-correct.
     Ratio eff = Rewards.efficiency(Math.max(1, blocksPrev), slotCoeffInverse, epochLength);
     long incentives = Rewards.incentives(eff, rp.rho(), pots.reserves());
     long total = incentives + pots.fees();
     long treasuryTax = Rewards.treasuryTax(rp.tau(), total);
     long available = total - treasuryTax;
-    long deltaReserves = incentives + effective - available;
+    long deltaReserves = -(effective - available);   // reserves cover what fees don't
     assertEquals(
-        Math.abs(ru.deltaTreasury()),
+        ru.deltaTreasury(),
         treasuryTax,
         "treasury tax must equal the oracle deltaTreasury");
     assertEquals(
-        Math.abs(ru.deltaReserves()),
+        ru.deltaReserves(),
         deltaReserves,
-        "reserve depletion must equal the oracle deltaReserves");
+        "reserve delta must match the oracle deltaReserves");
     assertTrue(
         maxSupply - pots.reserves() > 0, "total stake (maxSupply - reserves) must be positive");
   }
@@ -336,11 +340,11 @@ final class SnapshotLoaderIT {
     assertEquals(expected.size(), matches, "every credential's reward must match the node oracle");
     assertEquals(0, extra, "no credentials beyond the oracle's set");
     assertEquals(
-        Math.abs(ru.deltaTreasury()),
+        ru.deltaTreasury(),
         result.deltaTreasury(),
         "deltaTreasury must match the oracle");
     assertEquals(
-        Math.abs(ru.deltaReserves()),
+        ru.deltaReserves(),
         result.deltaReserves(),
         "deltaReserves must match the oracle");
   }

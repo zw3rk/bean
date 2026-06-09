@@ -128,8 +128,8 @@ public final class Mempool {
 
   public record Rejected(String reason) implements Result {}
 
-  private final ProtocolParams pparams; // null => skip fee/size/min-UTxO checks
-  private final int networkId;
+  private ProtocolParams pparams; // null => skip fee/size/min-UTxO checks
+  private int networkId;
   private final long maxBytes;
   private boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
   private final List<Tx> accepted = new ArrayList<>();
@@ -175,6 +175,8 @@ public final class Mempool {
    */
   public synchronized void setFullValidation(
       Map<Transaction.Input, UtxoEntry> tipUtxo, ProtocolParams pparams, int networkId) {
+    this.pparams = pparams;
+    this.networkId = networkId;
     this.working = new HashMap<>(tipUtxo);
     this.validator =
         pparams == null
@@ -351,6 +353,9 @@ public final class Mempool {
         pparams == null
             ? new LedgerValidator(working)
             : new LedgerValidator(working, pparams, networkId);
+    // NOTE: beginBlock starts a BlockDiff recorder that is never ended — harmless but wasteful.
+    // The validator's beginBlock/endBlock are designed for per-block usage; setTip re-validates
+    // individual txs which each call applyTransaction (which does NOT use the block recorder).
     this.validator.beginBlock(); // accumulate applied transactions into the working UTxO
     this.accepted.clear();
     this.acceptedIds.clear();

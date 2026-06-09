@@ -39,6 +39,10 @@ import java.util.HexFormat;
  * </ul>
  */
 public record Nonce(byte[] value) {
+  /** Defensive copy: the caller's array is not shared. */
+  public Nonce {
+    value = value.clone();
+  }
 
   /** The neutral nonce (empty value): the identity of {@link #combine}.
    * <p>Immutable; the empty array is shared and must never be mutated. */

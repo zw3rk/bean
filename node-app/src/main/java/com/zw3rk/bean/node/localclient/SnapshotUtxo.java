@@ -64,6 +64,9 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class SnapshotUtxo implements BlockSink {
 
+  /** The security parameter k — the maximum rollback depth (Praos). */
+  private static final int SECURITY_PARAM_K = 2160;
+
   private final Path tables;
   private final int networkId;
   private final Path overlayFile; // null disables persistence (tests / no snapshot)
@@ -92,7 +95,7 @@ public final class SnapshotUtxo implements BlockSink {
       List<Transaction.Input> addedSpent) {}
 
   public SnapshotUtxo(Path tables, int networkId) {
-    this(tables, networkId, null, null, 2160); // no persistence (tests)
+    this(tables, networkId, null, null, SECURITY_PARAM_K); // no persistence (tests)
   }
 
   public SnapshotUtxo(Path tables, int networkId, int maxHistory) {
@@ -101,7 +104,7 @@ public final class SnapshotUtxo implements BlockSink {
 
   /** With persistence: reload any saved overlay built on {@code basePoint} and resume from it. */
   public SnapshotUtxo(Path tables, int networkId, Path overlayFile, LedgerPoint basePoint) {
-    this(tables, networkId, overlayFile, basePoint, 2160);
+    this(tables, networkId, overlayFile, basePoint, SECURITY_PARAM_K);
   }
 
   public SnapshotUtxo(

@@ -28,6 +28,9 @@ public final class Main {
 
   private Main() {}
 
+  /** The security parameter k — the maximum rollback depth (Praos). */
+  private static final int SECURITY_PARAM_K = 2160;
+
   public static void main(String[] args) throws Exception {
     String network = "preview";
     boolean once = false;
@@ -68,7 +71,7 @@ public final class Main {
     // Durable follow: persist every block, roll the store back on a reorg, reconnect on a drop, and
     // run until interrupted (Ctrl-C / SIGTERM). The shutdown hook stops the loop and flushes +
     // fsyncs the chain DB (H-6, and C-2 for durability).
-    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), 2160);
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), SECURITY_PARAM_K);
     AtomicBoolean running = new AtomicBoolean(true);
     Runtime.getRuntime()
         .addShutdownHook(

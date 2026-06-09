@@ -152,7 +152,14 @@ public final class MemPackTxOut {
           assets.forEach(
               (name, amount) -> {
                 w.writeBytes(name);
-                w.writeUInt(amount.longValue()); // CBOR 8-byte uint spans the full unsigned range
+                if (amount.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
+                  // Amount exceeds uint64 range for writeUInt — encode as positive bignum (tag 2).
+                  byte[] bigEndian = amount.toByteArray();
+                  w.writeTag(2);
+                  w.writeBytes(bigEndian);
+                } else {
+                  w.writeUInt(amount.longValue());
+                }
               });
         });
   }

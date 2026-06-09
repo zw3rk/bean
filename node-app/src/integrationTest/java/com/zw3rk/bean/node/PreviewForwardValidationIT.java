@@ -66,11 +66,15 @@ final class PreviewForwardValidationIT {
   private static final long SNAPSHOT_SLOT = 55_900_798L;
   private static final String SNAPSHOT_HASH =
       "fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f";
+  // NOTE: this path is machine-specific — override with -Dsnapshot.dir=/path/to/snapshot.
+  // The default points to a local checkout of the cardano-bean repository's snapshot directory.
   private static final String SNAPSHOT_DIR =
-      "/Users/angerman/Projects/iohk/cardano-bean/snapshots/preview/"
-          + SNAPSHOT_SLOT
-          + "."
-          + SNAPSHOT_HASH;
+      System.getProperty(
+          "snapshot.dir.default",
+          "/Users/angerman/Projects/iohk/cardano-bean/snapshots/preview/"
+              + SNAPSHOT_SLOT
+              + "."
+              + SNAPSHOT_HASH);
 
   /** How many blocks to walk forward from the snapshot point. */
   private static final int FORWARD_BLOCKS = Integer.getInteger("forward.blocks", 256);

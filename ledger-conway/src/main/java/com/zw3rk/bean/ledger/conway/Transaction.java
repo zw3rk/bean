@@ -52,6 +52,10 @@ public record Transaction(
     int networkId,
     long currentTreasuryValue,
     List<byte[]> requiredKeyWitnesses) {
+  /** Defensive copy: the caller's txId array is not shared. */
+  public Transaction {
+    txId = txId.clone();
+  }
 
   /** Convenience for tests: a transaction with no withdrawals/donation/certs. */
   public Transaction(byte[] txId, List<Input> inputs, List<Output> outputs, long fee) {

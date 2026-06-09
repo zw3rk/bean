@@ -590,8 +590,10 @@ public final class SnapshotLoader {
       CborReader r = new CborReader(segment);
       r.readArrayHeader(); // array(1) wrapping the map
       long entries = r.readMapHeader();
-      Map<Transaction.Input, UtxoEntry> utxo =
-          new HashMap<>(entries >= 0 ? (int) (entries / 0.75) + 1 : 1 << 22);
+      int capacity = entries >= 0
+          ? (int) Math.min((long) (entries / 0.75) + 1, Integer.MAX_VALUE - 8)
+          : 1 << 22;
+      Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>(capacity);
       if (entries < 0) {
         while (!r.tryReadBreak()) {
           addEntry(r, utxo);
