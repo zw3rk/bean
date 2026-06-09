@@ -31,7 +31,9 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -64,6 +66,8 @@ public final class SnapshotUtxo implements BlockSink {
 
   private final Path tables;
   private final int networkId;
+  private final Path overlayFile; // null disables persistence (tests / no snapshot)
+  private final LedgerPoint basePoint; // the snapshot point this overlay extends (null if none)
 
   /** Post-snapshot outputs (txid#ix → raw Conway TxOut CBOR) and spent base/older inputs. */
   private final Map<Transaction.Input, byte[]> created = new ConcurrentHashMap<>();
@@ -75,6 +79,12 @@ public final class SnapshotUtxo implements BlockSink {
 
   private final int maxHistory;
 
+  /** The chain point the overlay is current at — checkpointed so a restart resumes here. */
+  private volatile LedgerPoint currentPoint;
+
+  private int sincePersist;
+  private static final int PERSIST_EVERY = 200; // blocks between overlay checkpoints
+
   private record BlockDiff(
       LedgerPoint point,
       List<Transaction.Input> addedCreated,
@@ -82,13 +92,29 @@ public final class SnapshotUtxo implements BlockSink {
       List<Transaction.Input> addedSpent) {}
 
   public SnapshotUtxo(Path tables, int networkId) {
-    this(tables, networkId, 2160); // Preview/Praos security parameter k
+    this(tables, networkId, null, null, 2160); // no persistence (tests)
   }
 
   public SnapshotUtxo(Path tables, int networkId, int maxHistory) {
+    this(tables, networkId, null, null, maxHistory);
+  }
+
+  /** With persistence: reload any saved overlay built on {@code basePoint} and resume from it. */
+  public SnapshotUtxo(Path tables, int networkId, Path overlayFile, LedgerPoint basePoint) {
+    this(tables, networkId, overlayFile, basePoint, 2160);
+  }
+
+  public SnapshotUtxo(
+      Path tables, int networkId, Path overlayFile, LedgerPoint basePoint, int maxHistory) {
     this.tables = tables;
     this.networkId = networkId;
+    this.overlayFile = overlayFile;
+    this.basePoint = basePoint;
+    this.currentPoint = basePoint;
     this.maxHistory = maxHistory;
+    if (overlayFile != null && basePoint != null && Files.isRegularFile(overlayFile)) {
+      loadOverlay();
+    }
   }
 
   // ------------------------------------------------------------------ serving
@@ -198,6 +224,11 @@ public final class SnapshotUtxo implements BlockSink {
     while (history.size() > maxHistory) {
       history.removeFirst(); // beyond k — settled, never rolled back
     }
+    currentPoint = point;
+    if (overlayFile != null && ++sincePersist >= PERSIST_EVERY) {
+      writeOverlay(); // periodic checkpoint so a restart resumes near here, not at the snapshot
+      sincePersist = 0;
+    }
   }
 
   @Override
@@ -212,6 +243,95 @@ public final class SnapshotUtxo implements BlockSink {
         spent.remove(k);
       }
     }
+    currentPoint = point;
+  }
+
+  /** The chain point the overlay is current at — where a restart resumes following. */
+  public LedgerPoint currentPoint() {
+    return currentPoint;
+  }
+
+  /** Checkpoint the overlay to disk now (call on shutdown). No-op without persistence. */
+  public synchronized void persist() {
+    if (overlayFile != null) {
+      writeOverlay();
+    }
+  }
+
+  /** Discard the overlay and reset to {@code base} (when a checkpoint can't be reconciled). */
+  public synchronized void reset(LedgerPoint base) {
+    created.clear();
+    spent.clear();
+    history.clear();
+    currentPoint = base;
+  }
+
+  /** Write {@code [version, base, current, created, spent]} atomically (temp file + rename). */
+  private void writeOverlay() {
+    CborWriter w = new CborWriter().writeArrayHeader(5);
+    w.writeUInt(1); // format version
+    writePoint(w, basePoint);
+    writePoint(w, currentPoint == null ? basePoint : currentPoint);
+    w.writeMapHeader(created.size());
+    created.forEach((in, out) -> writeInput(w, in).writeBytes(out));
+    w.writeArrayHeader(spent.size());
+    for (Transaction.Input in : spent) {
+      writeInput(w, in);
+    }
+    try {
+      Path tmp = overlayFile.resolveSibling(overlayFile.getFileName() + ".tmp");
+      Files.write(tmp, w.toByteArray());
+      Files.move(
+          tmp, overlayFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    } catch (IOException e) {
+      throw new UncheckedIOException("persisting UTxO overlay " + overlayFile + " failed", e);
+    }
+  }
+
+  /** Reload a saved overlay iff it was built on our base point (else leave it empty). */
+  private void loadOverlay() {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(Files.readAllBytes(overlayFile)));
+      r.readArrayHeader(); // [version, base, current, created, spent]
+      r.readUInt(); // version
+      LedgerPoint base = readPoint(r);
+      LedgerPoint current = readPoint(r);
+      if (base.slot() != basePoint.slot()) {
+        return; // built on a different snapshot — ignore, rebuild from basePoint
+      }
+      long n = r.readMapHeader();
+      for (long i = 0; i < n; i++) {
+        Transaction.Input in = readInput(r);
+        created.put(in, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      }
+      long s = r.readArrayHeader();
+      for (long i = 0; i < s; i++) {
+        spent.add(readInput(r));
+      }
+      currentPoint = current;
+    } catch (IOException e) {
+      // a corrupt/unreadable checkpoint just means we rebuild the overlay from the snapshot
+    }
+  }
+
+  private static CborWriter writePoint(CborWriter w, LedgerPoint p) {
+    return w.writeArrayHeader(2).writeUInt(p.slot()).writeBytes(p.hash());
+  }
+
+  private static LedgerPoint readPoint(CborReader r) {
+    r.readArrayHeader();
+    long slot = r.readUInt();
+    return new LedgerPoint(slot, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  private static CborWriter writeInput(CborWriter w, Transaction.Input in) {
+    return w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+  }
+
+  private static Transaction.Input readInput(CborReader r) {
+    r.readArrayHeader();
+    byte[] txid = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return new Transaction.Input(txid, r.readUInt());
   }
 
   /** Spend an input: drop a post-snapshot output if it was one, else mark a base input spent. */

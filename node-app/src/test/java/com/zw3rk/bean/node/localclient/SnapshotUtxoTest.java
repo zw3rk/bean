@@ -179,6 +179,69 @@ final class SnapshotUtxoTest {
     assertEquals(0, mapSize(utxo.byTxIn(txInQuery(newTxId, 0))), "new output gone after rollback");
   }
 
+  @Test
+  void overlayPersistsAndReloadsAcrossRestart(@TempDir Path dir) throws Exception {
+    Path tables = writeTables(dir);
+    Path overlay = dir.resolve("utxo-overlay");
+    LedgerPoint base = new LedgerPoint(50, new byte[32]); // the snapshot point
+    byte[] txidA = Arrays.copyOf(txInKey(0xAA, 0), 32);
+
+    byte[] addrCC = new byte[29];
+    addrCC[0] = 0x60;
+    Arrays.fill(addrCC, 1, 29, (byte) 0xCC);
+    byte[] newTxOut =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(addrCC)
+            .writeUInt(1)
+            .writeUInt(1_000_000)
+            .toByteArray();
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(txidA)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(newTxOut)
+            .toByteArray();
+    ConwayBlockBody block =
+        new ConwayBlockBody(
+            List.of(
+                new ConwayBlockBody.BlockTransaction(
+                    new Transaction(
+                        new byte[0], List.of(new Transaction.Input(txidA, 0)), List.of(), 0),
+                    body,
+                    null,
+                    null,
+                    null,
+                    true)));
+    byte[] newTxId = ConwayTx.txId(body);
+
+    // First run: apply a block (spend A, create a new output) and checkpoint to disk.
+    SnapshotUtxo u1 = new SnapshotUtxo(tables, 0, overlay, base);
+    u1.apply(new LedgerPoint(100, new byte[32]), block);
+    u1.persist();
+    assertEquals(true, Files.isRegularFile(overlay), "overlay checkpoint written");
+
+    // Restart: a fresh instance reloads the overlay and resumes from the checkpoint, not the
+    // snapshot.
+    SnapshotUtxo u2 = new SnapshotUtxo(tables, 0, overlay, base);
+    assertEquals(100, u2.currentPoint().slot(), "resumes from the checkpoint point");
+    assertEquals(0, mapSize(u2.byTxIn(txInQuery(txidA, 0))), "A still spent after reload");
+    assertEquals(
+        1, mapSize(u2.byTxIn(txInQuery(newTxId, 0))), "created output restored after reload");
+
+    // A node built on a different snapshot discards the (incompatible) overlay.
+    SnapshotUtxo u3 = new SnapshotUtxo(tables, 0, overlay, new LedgerPoint(999, new byte[32]));
+    assertEquals(999, u3.currentPoint().slot(), "mismatched base → overlay discarded");
+    assertEquals(1, mapSize(u3.byTxIn(txInQuery(txidA, 0))), "A present again (overlay discarded)");
+  }
+
   private static int mapSize(byte[] utxoMapCbor) {
     return (int) new CborReader(MemorySegment.ofArray(utxoMapCbor)).readMapHeader();
   }

@@ -31,6 +31,7 @@ import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -95,6 +96,7 @@ public final class FullNodeMain {
     byte[] snapshotStateBytes = null;
     Point snapshotPoint = null;
     Path tablesFile = null;
+    LedgerPoint basePoint = null;
     if (snapshotState != null) {
       boolean dir = Files.isDirectory(snapshotState);
       Path stateFile = dir ? snapshotState.resolve("state") : snapshotState;
@@ -107,16 +109,41 @@ public final class FullNodeMain {
       if (siblingTables != null && Files.isRegularFile(siblingTables)) {
         tablesFile = siblingTables;
       }
-      LedgerPoint lp = SnapshotLoader.loadChainPoint(snapshotStateBytes);
-      if (lp != null) {
-        snapshotPoint = Point.at(lp.slot(), lp.hash());
+      basePoint = SnapshotLoader.loadChainPoint(snapshotStateBytes);
+      if (basePoint != null) {
+        snapshotPoint = Point.at(basePoint.slot(), basePoint.hash());
       }
     }
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
     // The node's live UTxO: the snapshot's table kept current by the blocks we follow (shared with
-    // the follow loop, which applies each block into it). Serve query tip from the real followed
-    // chain; with a snapshot, its real pparams + (kept-current) UTxO.
-    SnapshotUtxo snapshotUtxo = tablesFile != null ? new SnapshotUtxo(tablesFile, networkId) : null;
+    // the follow loop, which applies each block into it). Its overlay (post-snapshot
+    // creates/spents)
+    // is checkpointed to db/<net>/utxo-overlay, so a restart resumes near the tip rather than
+    // re-following from the snapshot. Serve query tip from the followed chain; with a snapshot, its
+    // real pparams + (kept-current) UTxO.
+    Path overlayFile = dbDir.resolve("utxo-overlay");
+    SnapshotUtxo snapshotUtxo =
+        tablesFile != null ? new SnapshotUtxo(tablesFile, networkId, overlayFile, basePoint) : null;
+    // A reloaded overlay may put us past the snapshot: resume from its point and align the ChainDb
+    // to it; if the ChainDb can't be aligned, discard the overlay and rebuild from the snapshot.
+    if (snapshotUtxo != null
+        && basePoint != null
+        && snapshotUtxo.currentPoint() != null
+        && snapshotUtxo.currentPoint().slot() > basePoint.slot()) {
+      LedgerPoint resume = snapshotUtxo.currentPoint();
+      var tip = chainDb.tip();
+      boolean aligned =
+          tip.isEmpty()
+              || Arrays.equals(tip.get().hash(), resume.hash())
+              || chainDb.rollbackTo(resume.hash());
+      if (aligned) {
+        snapshotPoint = Point.at(resume.slot(), resume.hash());
+        System.out.printf("↻ resuming the live UTxO from slot %d (checkpoint)%n", resume.slot());
+      } else {
+        snapshotUtxo.reset(
+            basePoint); // ChainDb lacks the checkpoint's block → rebuild from snapshot
+      }
+    }
     NodeQueryState queryState =
         snapshotStateBytes != null
             ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)
@@ -133,6 +160,9 @@ public final class FullNodeMain {
               new Thread(
                   () -> {
                     running.set(false);
+                    if (snapshotUtxo != null) {
+                      snapshotUtxo.persist(); // checkpoint the live UTxO so the next start resumes
+                    }
                     chainDb.close();
                   },
                   "node-shutdown"));
