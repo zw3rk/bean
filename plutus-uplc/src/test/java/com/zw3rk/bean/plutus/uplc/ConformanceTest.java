@@ -79,19 +79,23 @@ class ConformanceTest {
   /** Extract the inner term from (program version term). Handles multi-line. */
   static String extractTerm(String expected) {
     String s = expected.replace('\n', ' ').replaceAll("\\s+", " ").trim();
-    if (s.startsWith("(program ")) {
-      // Find the first '(' after the version — that starts the result term
-      int afterProgram = s.indexOf(' ', 9);   // space after "(program "
-      int afterVersion = s.indexOf(' ', afterProgram + 1); // space after "1.0.0"
-      if (afterVersion < 0) afterVersion = s.length() - 1;
-      // term starts at the '(' after the version
-      int termStart = s.indexOf('(', afterVersion);
-      if (termStart < 0) return s;
-      // term ends at the matching ')'
-      int termEnd = findMatchingClose(s, termStart);
-      return s.substring(termStart, termEnd + 1).trim();
+    // Strip (program version ...) wrapper: find third '(' which starts the term
+    // Pattern: (program <version> <term>)
+    int firstParen = s.indexOf('(');
+    if (firstParen < 0) return s;
+    int secondParen = s.indexOf('(', firstParen + 1);
+    if (secondParen < 0) return s;
+    int thirdParen = s.indexOf('(', secondParen + 1);
+    int termStart, termEnd;
+    if (thirdParen < 0) {
+      // Only two paren groups: (program ... <term>) — term is at secondParen
+      termStart = secondParen;
+    } else {
+      // Three paren groups: (program (...) <inner-term>)
+      termStart = thirdParen;
     }
-    return s;
+    termEnd = findMatchingClose(s, termStart);
+    return s.substring(termStart, termEnd + 1).trim();
   }
 
   private static int findMatchingClose(String s, int openIdx) {
@@ -109,7 +113,20 @@ class ConformanceTest {
   static String formatValue(CekMachine.CekValue v) {
     return switch (v) {
       case CekMachine.CekValue.Con(var c) -> formatConst(c);
-      case CekMachine.CekValue.Delayed(UplcAst.Term body, var _) -> formatTerm(body);
+      case CekMachine.CekValue.Delayed(UplcAst.Term body, var _) -> {
+        // A program returning a lambda: Delayed(Lambda(...)) → just the lambda
+        // A program returning a delayed constant: Delayed(Constant(...)) → the constant
+        // A program returning anything else: Delayed(body) → (delay body)
+        if (body instanceof UplcAst.Term.Lambda || body instanceof UplcAst.Term.Constant) {
+          yield formatTerm(body);
+        }
+        yield "(delay " + formatTerm(body) + ")";
+      }
+      case CekMachine.CekValue.BuiltinApp(var b, var args, var f) -> {
+        String s = "(builtin " + camelToKebab(b.name()) + ")";
+        for (int i = 0; i < f; i++) s = "(force " + s + ")";
+        yield s;
+      }
       case CekMachine.CekValue.ConstrApp(int tag, var fields) -> formatConstr(tag, fields);
       default -> "<" + v.getClass().getSimpleName() + ">";
     };
@@ -139,12 +156,18 @@ class ConformanceTest {
 
   static String camelToKebab(String camel) {
     StringBuilder sb = new StringBuilder();
-    for (char ch : camel.toCharArray()) {
+    boolean prevUpper = false;
+    for (int i = 0; i < camel.length(); i++) {
+      char ch = camel.charAt(i);
       if (Character.isUpperCase(ch)) {
-        if (!sb.isEmpty()) sb.append('_');
+        if (i > 0 && !prevUpper && sb.charAt(sb.length() - 1) != '_') {
+          sb.append('_');
+        }
         sb.append(Character.toLowerCase(ch));
+        prevUpper = true;
       } else {
         sb.append(ch);
+        prevUpper = false;
       }
     }
     return sb.toString();
