@@ -108,7 +108,7 @@ mini-protocol, an era's rules) gets ≥2 independent passes reconciled in
 
 ---
 
-## Idiomatic modern Java — study, don't transliterate
+## Idiomatic modern Java — functional style, study, don't transliterate
 
 cardano-bean is a *ground-up, idiomatic Java 25* node — **not** a line-by-line
 port of any reference implementation. We mirror the reference nodes' **byte
@@ -123,6 +123,36 @@ and small immutable value types. Prefer clear, performant, JVM-idiomatic Java ov
 a faithful imitation of another language's shape. Studying the references closely
 is encouraged (rule 3); copying their *structure* is not. If a change starts to
 look like a 1:1 translation, stop and redesign it the Java way.
+
+### Functional style with immutable data — the default
+
+Prefer **immutable data** everywhere it is practical. This means:
+
+- **Records** are the default data carrier — compact constructors validate, and
+  `withX`/`copy`-style methods produce new instances rather than mutating fields.
+- **Sealed interfaces** model sum types (tagged unions). Use exhaustive
+  pattern-matching `switch` over sealed hierarchies — never `instanceof` chains.
+- **`byte[]` fields in records must be defensively copied** in the compact
+  constructor (`this.field = field.clone()`). Callers of record accessors must
+  be warned (via Javadoc) that the returned array is a reference, not a copy.
+- **Avoid mutable static state.** There is no legitimate reason for a `static`
+  mutable field in this codebase — use `static final` constants or instance state.
+- **Avoid `null`.** Return `Optional<T>` for values that may be absent. Accept
+  `null` only at external boundaries (CBOR decoding, I/O) and convert to
+  `Optional` immediately.
+- **Thread safety through immutability.** Prefer immutable data shared freely
+  across virtual threads over `synchronized` blocks or concurrent collections.
+  When mutable state is unavoidable (KES key evolution, mempool), confine it
+  behind a well-documented synchronization contract.
+- **Side-effect-free methods where possible.** A method that computes and returns
+  a value is preferred over one that mutates a parameter or internal field. The
+  `LedgerValidator` pattern (accept UTxO map, return new UTxO map) is the
+  aspiration; the current mutable-shared-state compromise is documented where
+  used.
+
+When mutable state is genuinely required (mempool, KES key evolution, chain-db
+volatile fragment), document the reason clearly and keep the mutable surface as
+small as possible.
 
 ## References (rule 3) — available locally
 
