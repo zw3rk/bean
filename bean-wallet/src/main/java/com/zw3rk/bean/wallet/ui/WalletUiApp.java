@@ -90,10 +90,23 @@ public final class WalletUiApp extends Application {
     Stylesheets.load(scene.getRoot());
     stage.show();
 
-    // Auto-connect if mnemonic provided on CLI; sidebar "+ Add/Import" button handles GUI flow
+    // Auto-connect if mnemonic provided on CLI; sidebar \"+ Add/Import\" button handles GUI flow
     if (sInitialMnemonic != null && !sInitialMnemonic.isEmpty()) {
       Thread.startVirtualThread(() -> initWallet(sInitialMnemonic));
     }
+  }
+
+  private void showSettings() {
+    javafx.scene.control.TextInputDialog dialog = new javafx.scene.control.TextInputDialog(sSocketPath);
+    dialog.setTitle("Settings");
+    dialog.setHeaderText("Node Socket Path");
+    dialog.setContentText("Socket:");
+    dialog.setGraphic(null);
+    dialog.showAndWait().ifPresent(path -> {
+      sSocketPath = path;
+      syncLabel.setText("Socket: " + path);
+      syncLabel.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
+    });
   }
 
   private void initWallet(String mnemonic) {
@@ -134,6 +147,11 @@ public final class WalletUiApp extends Application {
       if (syncEngine != null) syncEngine.triggerSync();
     });
 
+    Button settingsBtn = new Button("⚙");
+    settingsBtn.setStyle(
+        "-fx-background-color: transparent; -fx-text-fill: #94a3b8; -fx-font-size: 14px;");
+    settingsBtn.setOnAction(e -> showSettings());
+
     store.stateProperty().addListener((obs, old, s) -> {
       balanceLabel.setText(s.adaBalanceDisplay());
       spinner.setVisible(s.isSyncing());
@@ -147,7 +165,7 @@ public final class WalletUiApp extends Application {
       }
     });
 
-    bar.getChildren().addAll(spinner, balanceLabel, syncLabel, spacer, refreshBtn);
+    bar.getChildren().addAll(spinner, balanceLabel, syncLabel, spacer, settingsBtn, refreshBtn);
     return bar;
   }
 

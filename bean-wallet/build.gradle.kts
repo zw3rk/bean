@@ -38,6 +38,7 @@ tasks.register<JavaExec>("walletGui") {
     mainClass.set("com.zw3rk.bean.wallet.App")
     classpath = sourceSets["main"].runtimeClasspath
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    workingDir = rootProject.projectDir
     val socket = project.findProperty("WALLET_SOCKET") as? String
         ?: System.getProperty("wallet.socket")
         ?: System.getenv("WALLET_SOCKET")
