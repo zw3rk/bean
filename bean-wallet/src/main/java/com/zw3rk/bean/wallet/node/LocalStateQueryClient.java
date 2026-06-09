@@ -77,9 +77,11 @@ public final class LocalStateQueryClient implements AutoCloseable {
 
   @Override
   public void close() {
-    // Release the current acquire (back to Idle) but do NOT send Done.
-    // The server's LocalStateQuery handler stays alive, ready for the next Acquire.
-    // The connection-level Mux.close() will tear down everything cleanly.
+    try {
+      channel.send(LocalStateQuery.done());
+    } catch (RuntimeException e) {
+      // channel may already be closed — ignore
+    }
   }
 
   // --- Query builders ---

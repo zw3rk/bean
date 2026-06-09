@@ -54,31 +54,35 @@ public final class LocalStateQueryServer {
       } catch (RuntimeException closed) {
         return; // the client disconnected (the mux closed the channel)
       }
-      switch (message) {
-        case LocalStateQueryMessage.Acquire ignored -> {
-          channel.send(LocalStateQuery.acquired());
-          acquired = true;
-        }
-        case LocalStateQueryMessage.ReAcquire ignored -> {
-          channel.send(LocalStateQuery.acquired());
-          acquired = true;
-        }
-        case LocalStateQueryMessage.Query q -> {
-          if (!acquired) {
-            throw new ProtocolException("LocalStateQuery: Query before Acquire");
+      try {
+        switch (message) {
+          case LocalStateQueryMessage.Acquire ignored -> {
+            channel.send(LocalStateQuery.acquired());
+            acquired = true;
           }
-          channel.send(LocalStateQuery.result(handler.answer(q.queryCbor())));
+          case LocalStateQueryMessage.ReAcquire ignored -> {
+            channel.send(LocalStateQuery.acquired());
+            acquired = true;
+          }
+          case LocalStateQueryMessage.Query q -> {
+            if (!acquired) {
+              throw new ProtocolException("LocalStateQuery: Query before Acquire");
+            }
+            channel.send(LocalStateQuery.result(handler.answer(q.queryCbor())));
+          }
+          case LocalStateQueryMessage.Release ignored -> acquired = false;
+          case LocalStateQueryMessage.Done ignored -> {
+            return;
+          }
+          case LocalStateQueryMessage.Acquired ignored ->
+              throw new ProtocolException("client must not send MsgAcquired");
+          case LocalStateQueryMessage.Failure ignored ->
+              throw new ProtocolException("client must not send MsgFailure");
+          case LocalStateQueryMessage.Result ignored ->
+              throw new ProtocolException("client must not send MsgResult");
         }
-        case LocalStateQueryMessage.Release ignored -> acquired = false; // back to Idle, no reply
-        case LocalStateQueryMessage.Done ignored -> {
-          return;
-        }
-        case LocalStateQueryMessage.Acquired ignored ->
-            throw new ProtocolException("client must not send MsgAcquired");
-        case LocalStateQueryMessage.Failure ignored ->
-            throw new ProtocolException("client must not send MsgFailure");
-        case LocalStateQueryMessage.Result ignored ->
-            throw new ProtocolException("client must not send MsgResult");
+      } catch (RuntimeException sendFailed) {
+        return; // client disconnected during send (broken pipe) — clean exit
       }
     }
   }
