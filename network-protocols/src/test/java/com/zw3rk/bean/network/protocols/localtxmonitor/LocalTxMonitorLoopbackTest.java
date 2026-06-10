@@ -144,4 +144,37 @@ final class LocalTxMonitorLoopbackTest {
     ch.send(LocalTxMonitor.done());
     server.interrupt();
   }
+
+  @Test
+  @Timeout(30)
+  void clientApiAcquiresSizesAndStreamsTheSnapshot() throws IOException {
+    byte[] tx0 = {0x01};
+    byte[] tx1 = {0x02};
+    LocalTxMonitorHandler handler =
+        () -> new LocalTxMonitorHandler.Snapshot(123, List.of(tx0, tx1), List.of(), 1 << 20, 64);
+
+    connect();
+    Thread server =
+        Thread.ofVirtual()
+            .start(
+                new LocalTxMonitorServer(serverMux.responderChannel(LOCAL_TX_MONITOR), handler)
+                    ::run);
+
+    // Drive the protocol through the high-level client (the wrapper the wallet uses).
+    LocalTxMonitorClient client = new LocalTxMonitorClient(clientMux.channel(LOCAL_TX_MONITOR));
+
+    assertEquals(123, client.acquire(), "acquired at the snapshot slot");
+    LocalTxMonitorClient.Sizes sizes = client.getSizes();
+    assertEquals(2, sizes.numberOfTxs());
+    assertEquals(1 << 20, sizes.capacityBytes());
+    assertEquals(64, sizes.sizeBytes());
+
+    assertArrayEquals(tx0, client.nextTx().orElseThrow(), "first tx streamed");
+    assertArrayEquals(tx1, client.nextTx().orElseThrow(), "second tx streamed");
+    assertTrue(client.nextTx().isEmpty(), "snapshot exhausted");
+
+    client.release();
+    client.done();
+    server.interrupt();
+  }
 }
