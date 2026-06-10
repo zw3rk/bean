@@ -60,7 +60,8 @@ public final class UplcAst {
           Term.Delay,
           Term.Force,
           Term.Error,
-          Term.Constr {
+          Term.Constr,
+          Term.Case {
 
     /** A named or de-Bruijn variable reference. Index 0 = closest binder. */
     record Variable(Name name) implements Term {}
@@ -90,8 +91,14 @@ public final class UplcAst {
     /** An error term (computation that aborts). */
     record Error() implements Term {}
 
-    /** Scott-encoded constructor: {@code (constr tag fields)}. */
+    /** Data constructor: tag and fields. */
     record Constr(int tag, java.util.List<Term> fields) implements Term {}
+
+    /** A branch in a {@link Case} expression: pattern-match on constructor tag. */
+    record Branch(int constrTag, java.util.List<Name> bindings, Term body) {}
+
+    /** Pattern-matching: evaluate scrutinee, dispatch to matching branch. */
+    record Case(Term scrutinee, java.util.List<Branch> branches) implements Term {}
   }
 
   // ---- Name -------------------------------------------------------------------
