@@ -324,10 +324,10 @@ public final class WalletUiApp extends Application {
     store.stateProperty().addListener((obs, old, s) -> refreshHero(s));
     box.getChildren().add(heroBanner);
 
-    // Pill tab bar
+    // Pill tab bar (glyph-prefixed labels, matching the mockup's iconed tabs)
     PillTabBar tabBar =
         new PillTabBar(
-            new String[] {"Dashboard", "Send", "Receive", "Transactions"},
+            new String[] {"▦  Dashboard", "↗  Send", "↓  Receive", "≣  Transactions"},
             index -> switchTab(index));
     box.getChildren().add(tabBar);
 

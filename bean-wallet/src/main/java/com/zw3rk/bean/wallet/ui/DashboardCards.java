@@ -24,7 +24,6 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.chart.PieChart;
 import javafx.scene.control.Label;
-import javafx.scene.control.ProgressBar;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.layout.ColumnConstraints;
@@ -37,16 +36,19 @@ import javafx.scene.paint.Color;
 import javafx.scene.shape.Rectangle;
 
 /**
- * 2×2 dashboard card grid: Asset Breakdown doughnut, Staking Overview progress,
- * Recent Activity TableView, Native Tokens list.
+ * 2×2 dashboard for the selected account: a real asset breakdown (ADA-only — native tokens aren't
+ * tracked yet), the live unspent-output set, and "coming soon" placeholders for staking and native
+ * tokens (no on-chain reward/asset data wired yet). Cards that show real data update from the
+ * store.
  */
 final class DashboardCards extends GridPane {
 
   private final PieChart assetChart;
-  private final Label stakingCounter;
-  private final ProgressBar stakingBar;
-  private final TableView<ActivityRow> activityTable;
-  private final ObservableList<ActivityRow> activityData = FXCollections.observableArrayList();
+  private final Label adaSlice;
+  private final TableView<WalletState.UtxoEntry> utxoTable;
+  private final ObservableList<WalletState.UtxoEntry> utxoData =
+      FXCollections.observableArrayList();
+  private final Label utxoSummary;
 
   DashboardCards(WalletFxStore store) {
     setPadding(new Insets(16, 24, 24, 24));
@@ -56,87 +58,73 @@ final class DashboardCards extends GridPane {
     ColumnConstraints col = new ColumnConstraints();
     col.setPercentWidth(50);
     getColumnConstraints().addAll(col, col);
-
     RowConstraints row = new RowConstraints();
     row.setPercentHeight(50);
     getRowConstraints().addAll(row, row);
 
-    // Card 1: Asset Breakdown
-    VBox card1 = buildCard("Global Asset Breakdown");
-    assetChart = new PieChart();
-    assetChart.setData(FXCollections.observableArrayList(
-        new PieChart.Data("ADA", 70),
-        new PieChart.Data("Native Tokens", 25),
-        new PieChart.Data("Other", 5)));
+    // Card 1: Asset Breakdown — real (we hold only ADA; native tokens are not tracked yet).
+    VBox card1 = buildCard("Asset Breakdown");
+    assetChart = new PieChart(FXCollections.observableArrayList(new PieChart.Data("ADA", 100)));
     assetChart.setLabelsVisible(false);
     assetChart.setLegendVisible(false);
-    assetChart.setMaxSize(180, 180);
-
-    // Legend
+    assetChart.setMaxSize(160, 160);
     VBox legend = new VBox(6);
     legend.setAlignment(Pos.CENTER_LEFT);
-    legend.getChildren().addAll(
-        legendRow("#0033ad", "ADA: 70%"),
-        legendRow("#02a359", "Native Tokens: 25%"),
-        legendRow("#94a3b8", "Other Assets: 5%"));
+    adaSlice = new Label("ADA: 100%");
+    adaSlice.setStyle("-fx-font-size: 12px;");
+    legend.getChildren().addAll(legendRow("#0033ad", adaSlice), comingSoon("Native tokens — n/a"));
     HBox chartRow = new HBox(16, assetChart, legend);
-    chartRow.setAlignment(Pos.CENTER);
+    chartRow.setAlignment(Pos.CENTER_LEFT);
     card1.getChildren().add(chartRow);
     add(card1, 0, 0);
 
-    // Card 2: Staking Overview
+    // Card 2: Staking Overview — placeholder (no reward/pool data wired yet).
     VBox card2 = buildCard("Staking Overview");
-    stakingCounter = new Label("0 Accounts Staking");
-    stakingCounter.setStyle("-fx-font-size: 13px; -fx-font-weight: 500;");
-    stakingBar = new ProgressBar(0);
-    stakingBar.setPrefWidth(Double.MAX_VALUE);
-    stakingBar.setStyle("-fx-accent: #02a359;");
-    HBox.setHgrow(stakingBar, Priority.ALWAYS);
-    Label stakingSub = new Label("Current progress");
-    stakingSub.setStyle("-fx-font-size: 11px; -fx-text-fill: #60606a;");
-    card2.getChildren().addAll(stakingCounter, stakingBar, stakingSub);
+    card2.getChildren().add(comingSoon("Staking summary coming soon"));
     add(card2, 1, 0);
 
-    // Card 3: Recent Activity
-    VBox card3 = buildCard("Global Recent Activity");
-    activityTable = new TableView<>();
-    activityTable.setItems(activityData);
-    activityTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
-    activityTable.setPrefHeight(160);
-
-    TableColumn<ActivityRow, String> typeCol = new TableColumn<>("Type");
-    typeCol.setCellValueFactory(r -> r.getValue().typeProperty());
-    TableColumn<ActivityRow, String> amountCol = new TableColumn<>("Amount");
-    amountCol.setCellValueFactory(r -> r.getValue().amountProperty());
-    TableColumn<ActivityRow, String> statusCol = new TableColumn<>("Status");
-    statusCol.setCellValueFactory(r -> r.getValue().statusProperty());
-
-    activityTable.getColumns().addAll(typeCol, amountCol, statusCol);
-    card3.getChildren().add(activityTable);
+    // Card 3: Unspent Outputs — real, from the selected account's synced UTxO set.
+    VBox card3 = buildCard("Unspent Outputs");
+    utxoSummary = new Label("No unspent outputs");
+    utxoSummary.setStyle("-fx-font-size: 11px; -fx-text-fill: #60606a;");
+    utxoTable = new TableView<>();
+    utxoTable.setItems(utxoData);
+    utxoTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+    utxoTable.setPrefHeight(150);
+    utxoTable.setPlaceholder(new Label("No unspent outputs"));
+    TableColumn<WalletState.UtxoEntry, String> txCol = new TableColumn<>("Tx");
+    txCol.setCellValueFactory(
+        c -> {
+          String id = c.getValue().txIdHex();
+          return new javafx.beans.property.SimpleStringProperty(
+              (id.length() > 14 ? id.substring(0, 14) + "…" : id) + "#" + c.getValue().index());
+        });
+    TableColumn<WalletState.UtxoEntry, String> amtCol = new TableColumn<>("Amount");
+    amtCol.setCellValueFactory(
+        c ->
+            new javafx.beans.property.SimpleStringProperty(
+                WalletState.formatAda(c.getValue().lovelace())));
+    utxoTable.getColumns().addAll(txCol, amtCol);
+    card3.getChildren().addAll(utxoSummary, utxoTable);
     add(card3, 0, 1);
 
-    // Card 4: Native Tokens
-    VBox card4 = buildCard("Global Native Tokens");
-    Label tokenPlaceholder = new Label("No native tokens found");
-    tokenPlaceholder.setStyle("-fx-text-fill: #60606a; -fx-font-size: 12px;");
-    card4.getChildren().add(tokenPlaceholder);
+    // Card 4: Native Tokens — none held (we track ADA only for now).
+    VBox card4 = buildCard("Native Tokens");
+    card4.getChildren().add(comingSoon("No native tokens held"));
     add(card4, 1, 1);
 
-    // Bind to state
     store.stateProperty().addListener((obs, old, s) -> updateFromState(s));
   }
 
   private void updateFromState(WalletState s) {
-    // Update staking counter
-    int walletCount = s.wallets().size();
-    stakingCounter.setText(walletCount + " Accounts");
-    stakingBar.setProgress(walletCount > 0 ? 0.85 : 0);
-
-    // Update activity (placeholder)
-    activityData.clear();
-    if (!s.utxos().isEmpty()) {
-      activityData.add(new ActivityRow("Received", "+100.00 ADA", "Confirmed"));
-    }
+    utxoData.setAll(s.utxos());
+    int n = s.utxos().size();
+    utxoSummary.setText(
+        n == 0
+            ? "No unspent outputs"
+            : n
+                + (n == 1 ? " output · " : " outputs · ")
+                + WalletState.formatAda(s.lovelaceBalance()));
   }
 
   private VBox buildCard(String title) {
@@ -150,28 +138,17 @@ final class DashboardCards extends GridPane {
     return card;
   }
 
-  private HBox legendRow(String color, String label) {
+  private HBox legendRow(String color, Label label) {
     Rectangle rect = new Rectangle(10, 10);
     rect.setFill(Color.valueOf(color));
-    Label lbl = new Label(label);
-    lbl.setStyle("-fx-font-size: 12px;");
-    return new HBox(6, rect, lbl);
+    HBox r = new HBox(6, rect, label);
+    r.setAlignment(Pos.CENTER_LEFT);
+    return r;
   }
 
-  /** A row in the activity table. */
-  public static class ActivityRow {
-    private final javafx.beans.property.SimpleStringProperty type;
-    private final javafx.beans.property.SimpleStringProperty amount;
-    private final javafx.beans.property.SimpleStringProperty status;
-
-    public ActivityRow(String type, String amount, String status) {
-      this.type = new javafx.beans.property.SimpleStringProperty(type);
-      this.amount = new javafx.beans.property.SimpleStringProperty(amount);
-      this.status = new javafx.beans.property.SimpleStringProperty(status);
-    }
-
-    public javafx.beans.property.SimpleStringProperty typeProperty() { return type; }
-    public javafx.beans.property.SimpleStringProperty amountProperty() { return amount; }
-    public javafx.beans.property.SimpleStringProperty statusProperty() { return status; }
+  private Label comingSoon(String text) {
+    Label l = new Label(text);
+    l.setStyle("-fx-font-size: 12px; -fx-text-fill: #94a3b8; -fx-font-style: italic;");
+    return l;
   }
 }
