@@ -208,10 +208,10 @@ public final class SyncEngine {
       // Discover every account in ONE by-address query (not ~2 per account). The node's by-address
       // lookup is a full table scan whose cost is independent of how many addresses are queried, so
       // one combined query turns a multi-second sync (a scan per account/chain) into a single scan.
-      syncAllAccounts(qClient);
+      WalletScan scan = syncAllAccounts(qClient);
       long tipSlot = queryTipSlot(qClient);
       if (fxStore != null && !cancelled) {
-        syncMempool(conn); // read the node's mempool (Pending view); FX-store only
+        syncMempool(conn, scan); // read the node's mempool (Pending view); FX-store only
       }
       if (!cancelled) {
         dispatch(new WalletAction.SyncFinished(tipSlot));
@@ -224,7 +224,7 @@ public final class SyncEngine {
    * snapshot, read its sizes, stream every held transaction, and decode each for display. Best
    * effort — a failure here must not fail the whole sync.
    */
-  private void syncMempool(BeanConnection conn) {
+  private void syncMempool(BeanConnection conn, WalletScan scan) {
     try {
       LocalTxMonitorClient monitor = new LocalTxMonitorClient(conn.monitorChannel());
       monitor.acquire();
@@ -232,7 +232,7 @@ public final class SyncEngine {
       List<MempoolView.Entry> entries = new ArrayList<>();
       Optional<byte[]> next;
       while ((next = monitor.nextTx()).isPresent() && !cancelled) {
-        MempoolView.Entry entry = decodeMempoolEntry(next.get());
+        MempoolView.Entry entry = decodeMempoolEntry(next.get(), scan);
         if (entry != null) {
           entries.add(entry);
         }
@@ -244,17 +244,46 @@ public final class SyncEngine {
     }
   }
 
-  /** Decode an era-wrapped GenTx into a display entry (tx id, on-wire size, total output value). */
-  private static MempoolView.Entry decodeMempoolEntry(byte[] genTx) {
+  /**
+   * Decode an era-wrapped GenTx into a mempool display entry, classified against the wallet: total
+   * output value (whole tx), and — from the wallet's perspective — the net lovelace ({@code
+   * +received} or {@code -(sent+fee)}), the accounts it touches, and whether it is ours at all.
+   */
+  private static MempoolView.Entry decodeMempoolEntry(byte[] genTx, WalletScan scan) {
     try {
       byte[] standalone = unwrapGenTx(genTx);
       ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(standalone);
+      Transaction body = decoded.body();
+
       long totalOut = 0;
-      for (Transaction.Output output : decoded.body().outputs()) {
+      long myOut = 0;
+      long myIn = 0;
+      Set<Integer> accounts = new HashSet<>();
+      // Outputs paying our addresses are value coming in.
+      for (Transaction.Output output : body.outputs()) {
         totalOut += output.value().coin();
+        Integer account = scan.addrToAccount().get(HEX.formatHex(output.address()));
+        if (account != null) {
+          myOut += output.value().coin();
+          accounts.add(account);
+        }
       }
+      // Inputs that are our UTxOs are value going out.
+      for (Transaction.Input input : body.inputs()) {
+        Owned owned = scan.utxoIndex().get(HEX.formatHex(input.txId()) + "#" + input.index());
+        if (owned != null) {
+          myIn += owned.value();
+          accounts.add(owned.account());
+        }
+      }
+      boolean mine = myIn > 0 || myOut > 0;
       return new MempoolView.Entry(
-          HEX.formatHex(ConwayTx.txId(decoded.rawBody())), standalone.length, totalOut);
+          HEX.formatHex(ConwayTx.txId(decoded.rawBody())),
+          standalone.length,
+          totalOut,
+          myOut - myIn, // net: + received, - (sent + fee)
+          accounts,
+          mine);
     } catch (RuntimeException e) {
       LOG.warning("mempool tx decode failed: " + e.getMessage());
       return null;
@@ -287,7 +316,7 @@ public final class SyncEngine {
    * receive indices stay low and change is always internal index 0, so this suffices for a wallet
    * that does not leave a 20-address gap of unused addresses.
    */
-  private void syncAllAccounts(LocalStateQueryClient qClient) {
+  private WalletScan syncAllAccounts(LocalStateQueryClient qClient) {
     // Derive every candidate address, remembering which account owns it.
     Map<String, Integer> addrToAccount = new HashMap<>();
     List<byte[]> payloads = new ArrayList<>();
@@ -318,12 +347,14 @@ public final class SyncEngine {
       utxos = UtxoParser.parseUtxos(result);
     } catch (Exception e) {
       LOG.warning("address query failed: " + e.getMessage());
-      return;
+      return new WalletScan(addrToAccount, Map.of());
     }
 
-    // Attribute each UTxO back to its account (by address) and accumulate per-account balances.
+    // Attribute each UTxO back to its account (by address); accumulate balances + a UTxO index
+    // (key -> owning account + value) so mempool transactions can be classified against the wallet.
     Map<Integer, Set<WalletState.UtxoEntry>> byAccount = new HashMap<>();
     Map<Integer, Long> balanceByAccount = new HashMap<>();
+    Map<String, Owned> utxoIndex = new HashMap<>();
     Set<String> seen = new HashSet<>();
     for (CoinSelector.Utxo u : utxos) {
       String addrHex = u.address() != null ? HEX.formatHex(u.address()) : "";
@@ -340,12 +371,13 @@ public final class SyncEngine {
           .add(
               new WalletState.UtxoEntry(HEX.formatHex(u.txId()), u.index(), u.lovelace(), addrHex));
       balanceByAccount.merge(account, u.lovelace(), Long::sum);
+      utxoIndex.put(key, new Owned(account, u.lovelace()));
     }
 
     // Publish each account's snapshot — including empty ones, so a drained account resets to zero.
     for (int account = 0; account < WalletState.ACCOUNTS_PER_WALLET; account++) {
       if (cancelled) {
-        return;
+        return new WalletScan(addrToAccount, utxoIndex);
       }
       Set<WalletState.UtxoEntry> entries = byAccount.getOrDefault(account, Set.of());
       long balance = balanceByAccount.getOrDefault(account, 0L);
@@ -353,7 +385,14 @@ public final class SyncEngine {
           new WalletAction.AccountSynced(
               account, balance, entries, ADDRESS_GAP_LIMIT, ADDRESS_GAP_LIMIT));
     }
+    return new WalletScan(addrToAccount, utxoIndex);
   }
+
+  /** What a sync learned about the wallet, used to classify mempool transactions against it. */
+  private record WalletScan(Map<String, Integer> addrToAccount, Map<String, Owned> utxoIndex) {}
+
+  /** A UTxO the wallet owns: which account it belongs to and its lovelace value. */
+  private record Owned(int account, long value) {}
 
   /** Query the node's current chain tip slot (0 if unavailable). */
   private long queryTipSlot(LocalStateQueryClient qClient) {

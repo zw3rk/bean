@@ -17,6 +17,7 @@
 package com.zw3rk.bean.wallet.state;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * A snapshot of the node's mempool, as read over N2C LocalTxMonitor — the pending transactions the
@@ -29,8 +30,31 @@ public record MempoolView(long capacityBytes, long sizeBytes, List<Entry> entrie
     entries = List.copyOf(entries); // immutable snapshot
   }
 
-  /** One pending transaction: its id, on-wire size, and total output value (sum of its outputs). */
-  public record Entry(String txIdHex, int sizeBytes, long totalOutputLovelace) {}
+  /**
+   * One pending transaction in the node's mempool.
+   *
+   * @param txIdHex the transaction id (hex)
+   * @param sizeBytes the standalone transaction's on-wire size
+   * @param totalOutputLovelace the sum of all its outputs (whole-tx value, not wallet-specific)
+   * @param netLovelace the wallet's perspective: {@code +received} (paid to our addresses) or
+   *     {@code -(sent + fee)} (spends our UTxOs); {@code 0} when the tx does not touch the wallet
+   * @param accounts the wallet accounts this tx touches (for scoping the Transactions view); empty
+   *     when it does not touch the wallet
+   * @param mine whether the transaction touches the wallet (spends a UTxO of ours or pays one of
+   *     our addresses)
+   */
+  public record Entry(
+      String txIdHex,
+      int sizeBytes,
+      long totalOutputLovelace,
+      long netLovelace,
+      Set<Integer> accounts,
+      boolean mine) {
+
+    public Entry {
+      accounts = Set.copyOf(accounts);
+    }
+  }
 
   /** The empty mempool (nothing pending) — the initial view before the first sync. */
   public static final MempoolView EMPTY = new MempoolView(0, 0, List.of());

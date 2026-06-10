@@ -20,6 +20,7 @@ import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bip39;
 import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.engine.SyncEngine;
+import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.WalletAction;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
 import com.zw3rk.bean.wallet.state.WalletState;
@@ -68,6 +69,7 @@ public final class WalletUiApp extends Application {
   private TransactionHistoryPanel historyPanel;
   private ProgressIndicator spinner;
   private Label syncLabel;
+  private Label mempoolLabel;
   private Circle statusDot;
   // Footer sync-status tracking: remember the last completed-sync time + the prior syncing flag.
   private String lastSyncedAt;
@@ -323,10 +325,32 @@ public final class WalletUiApp extends Application {
         "-fx-background-color: transparent; -fx-text-fill: #64748b; -fx-font-size: 13px;");
     settingsBtn.setOnAction(e -> showSettings());
 
+    // Mempool indicator (node-wide pending count + bytes), bound to the live mempool observable.
+    mempoolLabel = new Label("⧖ 0 pending");
+    mempoolLabel.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
+    mempoolLabel.setTooltip(
+        new javafx.scene.control.Tooltip(
+            "The node's mempool: transactions pending diffusion / confirmation. See the Pending"
+                + " tab for details."));
+    store.mempoolProperty().addListener((o, old, m) -> updateMempoolFooter(m));
+    updateMempoolFooter(store.mempoolProperty().get());
+
     store.stateProperty().addListener((obs, old, s) -> updateFooter(s));
 
-    bar.getChildren().addAll(statusDot, syncLabel, spinner, spacer, refreshBtn, settingsBtn);
+    bar.getChildren()
+        .addAll(statusDot, syncLabel, spinner, spacer, mempoolLabel, refreshBtn, settingsBtn);
     return bar;
+  }
+
+  /** Reflect the node's mempool size in the footer (amber when non-empty). */
+  private void updateMempoolFooter(MempoolView m) {
+    if (m == null || m.count() == 0) {
+      mempoolLabel.setText("⧖ 0 pending");
+      mempoolLabel.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
+    } else {
+      mempoolLabel.setText(String.format("⧖ %d pending · %,d B", m.count(), m.sizeBytes()));
+      mempoolLabel.setStyle("-fx-text-fill: #b45309; -fx-font-size: 11px; -fx-font-weight: 600;");
+    }
   }
 
   /** Reflect the latest state in the footer: status colour, slot/UTxO count, sync, or error. */

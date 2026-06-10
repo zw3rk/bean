@@ -16,8 +16,11 @@
  */
 package com.zw3rk.bean.wallet.ui;
 
+import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
 import com.zw3rk.bean.wallet.state.WalletState;
+import java.util.ArrayList;
+import java.util.List;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -31,16 +34,31 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
 /**
- * Transactions view. We track the UTxO set, not a per-transaction history, so this shows the
- * selected account's unspent outputs styled as confirmed "received" rows (with a search box). A
- * note flags that full transaction history needs chain tracking. Updates live from the store.
+ * Transactions view, scoped to the current selection (one account / one wallet aggregated /
+ * global). It aggregates two things:
+ *
+ * <ul>
+ *   <li><b>Pending</b> — mempool transactions that touch this scope (decoded over LocalTxMonitor
+ *       and classified by the sync engine), shown as receiving/sending with their net value and "0
+ *       confirmations".
+ *   <li><b>Confirmed</b> — the scope's current unspent outputs (we track the UTxO set, not a full
+ *       per-transaction history yet), shown as confirmed "received" rows.
+ * </ul>
+ *
+ * Pending entries appear first and clear as the node confirms them in a block. Updates live from
+ * both the wallet state (confirmed UTxOs + scope) and the mempool observable (pending).
  */
 final class TransactionHistoryPanel {
 
   private final WalletFxStore store;
-  private final ObservableList<WalletState.UtxoEntry> all = FXCollections.observableArrayList();
-  private final ObservableList<WalletState.UtxoEntry> shown = FXCollections.observableArrayList();
+  private final ObservableList<Row> all = FXCollections.observableArrayList();
+  private final ObservableList<Row> shown = FXCollections.observableArrayList();
   private String filter = "";
+  private WalletState lastState;
+  private MempoolView lastMempool = MempoolView.EMPTY;
+
+  /** A unified transaction row: either a pending mempool tx or a confirmed unspent output. */
+  private record Row(String type, String reference, String amount, String status, String search) {}
 
   TransactionHistoryPanel(WalletFxStore store) {
     this.store = store;
@@ -54,8 +72,13 @@ final class TransactionHistoryPanel {
     Label title = new Label("Transactions");
     title.setStyle("-fx-font-size: 18px; -fx-font-weight: bold;");
 
-    Label note = new Label("Showing unspent outputs — full transaction history is coming soon.");
+    Label note =
+        new Label(
+            "Pending (mempool) and confirmed transactions for this view. Pending entries clear as"
+                + " the node confirms them. Confirmed rows are the current unspent outputs — full"
+                + " per-transaction history is coming soon.");
     note.setStyle("-fx-font-size: 11px; -fx-text-fill: #60606a;");
+    note.setWrapText(true);
 
     TextField search = new TextField();
     search.setPromptText("Search by tx id or address…");
@@ -69,36 +92,93 @@ final class TransactionHistoryPanel {
     HBox searchRow = new HBox(search);
     HBox.setHgrow(search, Priority.ALWAYS);
 
-    TableView<WalletState.UtxoEntry> table = new TableView<>();
+    TableView<Row> table = new TableView<>();
     table.setItems(shown);
     table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
-    table.setPlaceholder(new Label("No unspent outputs for this account"));
+    table.setPlaceholder(new Label("No transactions for this view"));
     VBox.setVgrow(table, Priority.ALWAYS);
 
-    TableColumn<WalletState.UtxoEntry, String> typeCol = new TableColumn<>("Type");
-    typeCol.setCellValueFactory(c -> new SimpleStringProperty("⬇ Received"));
-    TableColumn<WalletState.UtxoEntry, String> txCol = new TableColumn<>("Tx (id#ix)");
-    // Full id#ix; the table cell ellipsizes on its own only when the column is too narrow.
-    txCol.setCellValueFactory(
-        c -> new SimpleStringProperty(c.getValue().txIdHex() + "#" + c.getValue().index()));
-    TableColumn<WalletState.UtxoEntry, String> amountCol = new TableColumn<>("Amount");
-    amountCol.setCellValueFactory(
-        c -> new SimpleStringProperty("+" + WalletState.formatAda(c.getValue().lovelace())));
-    TableColumn<WalletState.UtxoEntry, String> statusCol = new TableColumn<>("Status");
-    statusCol.setCellValueFactory(c -> new SimpleStringProperty("✓ Unspent"));
-
-    table.getColumns().addAll(typeCol, txCol, amountCol, statusCol);
+    TableColumn<Row, String> typeCol = new TableColumn<>("Type");
+    typeCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().type()));
+    TableColumn<Row, String> refCol = new TableColumn<>("Transaction");
+    refCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().reference()));
+    TableColumn<Row, String> amountCol = new TableColumn<>("Amount");
+    amountCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().amount()));
+    TableColumn<Row, String> statusCol = new TableColumn<>("Status");
+    statusCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().status()));
+    table.getColumns().addAll(typeCol, refCol, amountCol, statusCol);
 
     store
         .stateProperty()
         .addListener(
             (obs, old, s) -> {
-              all.setAll(s.displayedUtxos()); // scope-aware: account or wallet/global aggregate
-              applyFilter();
+              lastState = s;
+              rebuild();
             });
+    store
+        .mempoolProperty()
+        .addListener(
+            (obs, old, m) -> {
+              lastMempool = m;
+              rebuild();
+            });
+    lastState = store.current();
+    lastMempool = store.mempoolProperty().get();
+    rebuild();
 
     box.getChildren().addAll(title, note, searchRow, table);
     return box;
+  }
+
+  /** Rebuild the merged rows (pending first, then confirmed) for the current scope. */
+  private void rebuild() {
+    if (lastState == null) {
+      return;
+    }
+    List<Row> rows = new ArrayList<>();
+    // Pending transactions that touch this scope (most recent activity, shown on top).
+    if (lastMempool != null) {
+      for (MempoolView.Entry e : lastMempool.entries()) {
+        if (!relevant(e, lastState)) {
+          continue;
+        }
+        boolean incoming = e.netLovelace() >= 0;
+        String amount = (incoming ? "+" : "-") + WalletState.formatAda(Math.abs(e.netLovelace()));
+        rows.add(
+            new Row(
+                incoming ? "⏳ Receiving" : "⏳ Sending",
+                e.txIdHex(),
+                amount,
+                "⏳ Pending · 0 conf",
+                e.txIdHex()));
+      }
+    }
+    // Confirmed unspent outputs in this scope.
+    for (WalletState.UtxoEntry u : lastState.displayedUtxos()) {
+      String addr = u.address() == null ? "" : u.address();
+      rows.add(
+          new Row(
+              "⬇ Received",
+              u.txIdHex() + "#" + u.index(),
+              "+" + WalletState.formatAda(u.lovelace()),
+              "✓ Confirmed",
+              u.txIdHex() + " " + addr));
+    }
+    all.setAll(rows);
+    applyFilter();
+  }
+
+  /** Whether a mempool transaction is relevant to the current scope (account / wallet / global). */
+  private static boolean relevant(MempoolView.Entry e, WalletState s) {
+    if (!e.mine()) {
+      return false;
+    }
+    // Account scope filters by the involved accounts; wallet/global show every tx that is ours
+    // (the mempool is classified against the active wallet).
+    if (s.scope() == WalletState.Scope.ACCOUNT) {
+      return e.accounts().contains(s.activeAccount());
+    }
+    return true;
   }
 
   private void applyFilter() {
@@ -106,12 +186,6 @@ final class TransactionHistoryPanel {
       shown.setAll(all);
       return;
     }
-    shown.setAll(
-        all.stream()
-            .filter(
-                u ->
-                    u.txIdHex().toLowerCase().contains(filter)
-                        || (u.address() != null && u.address().toLowerCase().contains(filter)))
-            .toList());
+    shown.setAll(all.stream().filter(r -> r.search().toLowerCase().contains(filter)).toList());
   }
 }
