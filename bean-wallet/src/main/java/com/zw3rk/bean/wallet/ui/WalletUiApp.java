@@ -62,6 +62,8 @@ public final class WalletUiApp extends Application {
   private final List<WalletVault.StoredWallet> storedWallets = new ArrayList<>();
   private MainLayout mainLayout;
   private HeroBanner heroBanner;
+  // True when the sidebar's "Global Portfolio Summary" is selected; false when an account is.
+  private boolean globalView = true;
   private DashboardCards dashboardCards;
   private SendPanel sendPanel;
   private VBox receiveView;
@@ -191,13 +193,20 @@ public final class WalletUiApp extends Application {
    */
   private void onSidebarSelect(SidebarView.SidebarNode node) {
     switch (node) {
-      case SidebarView.SidebarNode.AccountNode(var wallet, int accountIndex, var label) ->
-          selectAccount(accountIndex);
+      case SidebarView.SidebarNode.AccountNode(var wallet, int accountIndex, var label) -> {
+        globalView = false;
+        selectAccount(accountIndex);
+      }
       case SidebarView.SidebarNode.WalletNode(var name, var desc) -> {
+        globalView = false;
         store.dispatch(new WalletAction.SwitchWallet(name));
         selectAccount(0);
       }
-      case SidebarView.SidebarNode.GlobalPortfolio() -> selectAccount(0);
+      case SidebarView.SidebarNode.GlobalPortfolio() -> {
+        globalView = true;
+        store.dispatch(new WalletAction.SelectAccount(0));
+        refreshHero(store.current());
+      }
     }
   }
 
@@ -207,6 +216,19 @@ public final class WalletUiApp extends Application {
    */
   private void selectAccount(int accountIndex) {
     store.dispatch(new WalletAction.SelectAccount(accountIndex));
+  }
+
+  /** Reflect the current selection in the hero banner: the whole portfolio, or a single account. */
+  private void refreshHero(WalletState s) {
+    if (globalView || s.activeHdWallet() == null) {
+      heroBanner.showGlobal(s.globalLovelaceBalance(), s.accounts().size());
+    } else {
+      HdWallet w = s.activeHdWallet();
+      int account = s.activeAccount();
+      String address =
+          AddressBuilder.buildEnterpriseAddress(w.paymentKeyHash(account, 0, 0), sNetwork);
+      heroBanner.showAccount("Account " + (account + 1), address, s.lovelaceBalance());
+    }
   }
 
   private void initWallet(String mnemonic) {
@@ -297,11 +319,9 @@ public final class WalletUiApp extends Application {
     box.setFillWidth(true);
     box.setStyle("-fx-background-color: #f4f4f6;");
 
-    // Hero banner
+    // Hero banner — reflects the selected account or the whole portfolio, live.
     heroBanner = new HeroBanner();
-    store
-        .stateProperty()
-        .addListener((obs, old, s) -> heroBanner.updateBalance(s.lovelaceBalance()));
+    store.stateProperty().addListener((obs, old, s) -> refreshHero(s));
     box.getChildren().add(heroBanner);
 
     // Pill tab bar

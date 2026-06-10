@@ -127,6 +127,19 @@
     -fx-text-fill: #cbd5e1;
 }
 
+.hero-copy-btn {
+    -fx-background-color: rgba(255, 255, 255, 0.15);
+    -fx-text-fill: -fx-text-white;
+    -fx-font-size: 11px;
+    -fx-padding: 1 6;
+    -fx-background-radius: 4;
+    -fx-cursor: hand;
+}
+
+.hero-copy-btn:hover {
+    -fx-background-color: rgba(255, 255, 255, 0.30);
+}
+
 /* Pill tab bar */
 .pill-tab-active {
     -fx-background-color: -fx-pill-active-bg;
