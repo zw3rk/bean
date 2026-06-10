@@ -778,8 +778,9 @@ class BuiltinsTest {
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.INTEGER_TO_BYTE_STRING,
         List.of(
-            new UplcAst.Const.IntegerValue(BigInteger.valueOf(255)),
-            new UplcAst.Const.IntegerValue(BigInteger.valueOf(4))));
+            new UplcAst.Const.BoolValue(true),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(4)),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(255))));
     assertArrayEquals(new byte[] {0x00, 0x00, 0x00, (byte) 0xff},
         ((UplcAst.Const.ByteStringValue) result).bytes());
   }
@@ -790,8 +791,9 @@ class BuiltinsTest {
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.INTEGER_TO_BYTE_STRING,
         List.of(
-            new UplcAst.Const.IntegerValue(BigInteger.valueOf(-1)),
-            new UplcAst.Const.IntegerValue(BigInteger.valueOf(4))));
+            new UplcAst.Const.BoolValue(true),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(4)),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(-1))));
     byte[] expected = new byte[] {(byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff};
     assertArrayEquals(expected,
         ((UplcAst.Const.ByteStringValue) result).bytes());
