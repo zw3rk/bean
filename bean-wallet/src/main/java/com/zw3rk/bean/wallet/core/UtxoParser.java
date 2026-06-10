@@ -23,9 +23,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Parses UTxO query results from the LocalStateQuery protocol.
- * Extracts the txOut address alongside coin value, so callers can
- * map each UTxO back to its derivation path.
+ * Parses UTxO query results from the LocalStateQuery protocol. Extracts the txOut address alongside
+ * coin value, so callers can map each UTxO back to its derivation path.
  */
 public final class UtxoParser {
 
@@ -36,10 +35,9 @@ public final class UtxoParser {
   /**
    * Parse a UTxO query result into a list of {@link CoinSelector.Utxo} entries.
    *
-   * <p>The envelope is {@code [result]} where {@code result} is a map
-   * {@code { [txId, ix] => txOut }}. Each txOut may be in post-Alonzo
-   * map-form ({@code {0: address, 1: amount, ...}}) or older Shelley
-   * array-form ({@code [address, amount, datum?]}).
+   * <p>The envelope is {@code [result]} where {@code result} is a map {@code { [txId, ix] => txOut
+   * }}. Each txOut may be in post-Alonzo map-form ({@code {0: address, 1: amount, ...}}) or older
+   * Shelley array-form ({@code [address, amount, datum?]}).
    */
   public static List<CoinSelector.Utxo> parseUtxos(byte[] result) {
     List<CoinSelector.Utxo> utxos = new ArrayList<>();
@@ -61,12 +59,14 @@ public final class UtxoParser {
   }
 
   /**
-   * Extract lovelace and address bytes from a txOut value.
-   * Handles keys in any CBOR map order (reads key values, not positions).
+   * Extract lovelace and address bytes from a txOut value. Handles the post-Alonzo map form ({@code
+   * {0: address, 1: value, ...}}) and the legacy array form ({@code [address, value, ?
+   * datum_hash]}) — reading exactly the elements present, so a 2-element legacy output (no datum)
+   * is not over-read. In both forms {@code value} is a bare coin or {@code [coin, multiasset]}.
    */
   private static ParsedTxOut parseTxOut(CborReader r) {
     if (r.peekMajorType() == 5) {
-      // Post-Alonzo map form: {0: address, 1: amount, ...}
+      // Post-Alonzo map form: {0: address, 1: value, ...}
       long m = r.readMapHeader();
       boolean mindef = m < 0;
       long lovelace = 0;
@@ -76,20 +76,33 @@ public final class UtxoParser {
         if (key == 0) {
           address = r.readByteString().toArray(BYTE);
         } else if (key == 1) {
-          lovelace = r.readUInt();
+          lovelace = readCoin(r);
         } else {
           r.skipValue();
         }
       }
       return new ParsedTxOut(lovelace, address);
     }
-    // Shelley array form: [address, amount, datum?]
-    r.readArrayHeader();
+    // Legacy array form: [address, value, ? datum_hash]. Use the array length so we skip the
+    // optional datum_hash only when it is actually present.
+    long n = r.readArrayHeader();
     byte[] address = r.readByteString().toArray(BYTE);
-    long lovelace = r.readUInt();
-    // Skip optional datum
-    r.skipValue();
+    long lovelace = readCoin(r);
+    for (long k = 2; k < n; k++) {
+      r.skipValue(); // optional datum_hash (and any trailing fields)
+    }
     return new ParsedTxOut(lovelace, address);
+  }
+
+  /** A txOut value: either a bare coin (uint) or {@code [coin, multiasset]} — return the coin. */
+  private static long readCoin(CborReader r) {
+    if (r.peekMajorType() == 4) {
+      r.readArrayHeader(); // [coin, multiasset]
+      long coin = r.readUInt();
+      r.skipValue(); // the multiasset map
+      return coin;
+    }
+    return r.readUInt();
   }
 
   private record ParsedTxOut(long lovelace, byte[] address) {}
