@@ -124,6 +124,10 @@ class CekMachineTest {
                                 env, tag, List.of(), rem));
                             yield new CekMachine.CekState.Computing(fst, env);
                         }
+                        case UplcAst.Term.Case(var scr, var brs) -> {
+                            stack.add(new CekMachine.CekFrame.Case(env, brs));
+                            yield new CekMachine.CekState.Computing(scr, env);
+                        }
                     };
                 }
                 case CekMachine.CekState.Returning(var value) -> {

@@ -164,6 +164,18 @@ public final class UplcFlatDecoder {
         List<UplcAst.Term> fields = decodeTermList(r);
         yield new UplcAst.Term.Constr((int) constrTag, fields);
       }
+      case 9 -> { // CASE
+        UplcAst.Term scrutinee = decodeTerm(r, false);
+        long branchCount = r.readNaturalLong();
+        List<UplcAst.Term.Branch> branches = new ArrayList<>();
+        for (long i = 0; i < branchCount; i++) {
+          long tag = r.readNaturalLong();
+          List<UplcAst.Name> bindings = List.of(); // flat format: bindings decoded separately
+          UplcAst.Term body = decodeTerm(r, false);
+          branches.add(new UplcAst.Term.Branch((int) tag, bindings, body));
+        }
+        yield new UplcAst.Term.Case(scrutinee, branches);
+      }
       default ->
           throw new IllegalArgumentException("flat: unknown term tag " + tag);
     };

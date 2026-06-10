@@ -16,11 +16,16 @@
 package com.zw3rk.bean.plutus.uplc;
 
 import static org.junit.jupiter.api.Assertions.*;
+import com.zw3rk.bean.plutus.uplc.CekMachine.CekState;
 
 import java.math.BigInteger;
+import com.zw3rk.bean.plutus.uplc.CekMachine.CekState;
 import java.util.ArrayList;
+import com.zw3rk.bean.plutus.uplc.CekMachine.CekState;
 import java.util.List;
+import com.zw3rk.bean.plutus.uplc.CekMachine.CekState;
 import org.junit.jupiter.api.Test;
+import com.zw3rk.bean.plutus.uplc.CekMachine.CekState;
 
 /**
  * Adversarial input tests — malformed, edge-case, and resource-exhaustion
