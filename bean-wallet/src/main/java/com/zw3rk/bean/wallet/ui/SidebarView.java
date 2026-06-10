@@ -18,11 +18,14 @@ package com.zw3rk.bean.wallet.ui;
 
 import com.zw3rk.bean.wallet.state.WalletFxStore;
 import com.zw3rk.bean.wallet.state.WalletState;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
 import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
@@ -34,18 +37,27 @@ import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
 
-/** Left navigation sidebar with wallet/account tree and global portfolio selector. */
+/**
+ * Left navigation sidebar: a "Global Portfolio Summary" row (with the live total), a search box,
+ * and a wallet → account tree where each account shows its live balance. Selecting a row drives the
+ * rest of the UI. Balances refresh in place ({@code tree.refresh()}) so the selection is never lost
+ * during a sync; the tree is only rebuilt when the wallet set or the search filter changes.
+ */
 final class SidebarView extends VBox {
 
   private static final double WIDTH = 280;
-
-  /** CIP-1852 derivation accounts surfaced per wallet (account' indices 0..N-1). */
-  private static final int ACCOUNTS_PER_WALLET = 3;
 
   private final WalletFxStore store;
   private final TreeView<SidebarNode> tree;
   private final TreeItem<SidebarNode> rootItem;
   private final Consumer<SidebarNode> onSelect;
+  private final HBox globalRow;
+  private final Label globalBalanceLabel;
+  private final TextField searchField;
+
+  private List<String> shownWalletNames = List.of(); // structural fingerprint of the current tree
+  private String filter = "";
+  private boolean suppressSelect = false; // guards programmatic (re)selection from firing onSelect
 
   sealed interface SidebarNode
       permits SidebarNode.GlobalPortfolio, SidebarNode.WalletNode, SidebarNode.AccountNode {
@@ -65,22 +77,33 @@ final class SidebarView extends VBox {
     Stylesheets.load(this);
     setPadding(new Insets(0));
 
-    // Header
-    HBox header = buildHeader();
-    getChildren().add(header);
+    getChildren().add(buildHeader());
 
-    // Global Portfolio pseudo-node
-    HBox global = buildGlobalPortfolio();
-    getChildren().add(global);
+    globalBalanceLabel = new Label("");
+    globalBalanceLabel.getStyleClass().add("sidebar-global-balance");
+    globalRow = buildGlobalPortfolio();
+    getChildren().add(globalRow);
 
-    // TreeView
+    searchField = new TextField();
+    searchField.setPromptText("Search…");
+    searchField.getStyleClass().add("sidebar-search");
+    searchField
+        .textProperty()
+        .addListener(
+            (o, a, b) -> {
+              filter = b == null ? "" : b.trim().toLowerCase();
+              rebuildTree(store.current());
+            });
+    StackPane searchBox = new StackPane(searchField);
+    searchBox.setPadding(new Insets(8, 16, 4, 16));
+    getChildren().add(searchBox);
+
     rootItem = new TreeItem<>(null);
     rootItem.setExpanded(true);
     tree = buildTree();
     VBox.setVgrow(tree, Priority.ALWAYS);
     getChildren().add(tree);
 
-    // Footer button
     Button addBtn = new Button("+ Add/Import New Wallet");
     addBtn.getStyleClass().add("sidebar-footer-btn");
     addBtn.setOnAction(e -> onAddWallet.run());
@@ -88,8 +111,7 @@ final class SidebarView extends VBox {
     footer.setPadding(new Insets(12, 16, 20, 16));
     getChildren().add(footer);
 
-    // Listen to state changes
-    store.stateProperty().addListener((obs, old, s) -> rebuildTree(s));
+    store.stateProperty().addListener((obs, old, s) -> onState(s));
   }
 
   private HBox buildHeader() {
@@ -120,15 +142,17 @@ final class SidebarView extends VBox {
     box.getStyleClass().add("sidebar-global-portfolio");
     box.setOnMouseClicked(
         e -> {
-          onSelect.accept(new SidebarNode.GlobalPortfolio());
           tree.getSelectionModel().clearSelection();
+          onSelect.accept(new SidebarNode.GlobalPortfolio());
         });
 
     Circle chartIcon = new Circle(6, Color.WHITE);
+    VBox text = new VBox(1);
     Label label = new Label("Global Portfolio Summary");
     label.getStyleClass().add("sidebar-global-portfolio-label");
+    text.getChildren().addAll(label, globalBalanceLabel);
 
-    box.getChildren().addAll(chartIcon, label);
+    box.getChildren().addAll(chartIcon, text);
     return box;
   }
 
@@ -142,33 +166,78 @@ final class SidebarView extends VBox {
         .selectedItemProperty()
         .addListener(
             (obs, old, sel) -> {
-              if (sel != null && sel.getValue() != null) {
+              if (!suppressSelect && sel != null && sel.getValue() != null) {
                 onSelect.accept(sel.getValue());
               }
             });
-
     return tv;
   }
 
-  private void rebuildTree(WalletState s) {
-    rootItem.getChildren().clear();
-    for (var w : s.wallets()) {
-      TreeItem<SidebarNode> walletNode =
-          new TreeItem<>(new SidebarNode.WalletNode(w.name(), "Cardano wallet"));
-      walletNode.setExpanded(true);
-
-      // One node per CIP-1852 derivation account (account' index i, labelled "Account i+1").
-      for (int i = 0; i < ACCOUNTS_PER_WALLET; i++) {
-        walletNode
-            .getChildren()
-            .add(new TreeItem<>(new SidebarNode.AccountNode(w.name(), i, "Account " + (i + 1))));
-      }
-      rootItem.getChildren().add(walletNode);
+  /** State changed: refresh balances in place, or rebuild if the wallet set changed. */
+  private void onState(WalletState s) {
+    globalBalanceLabel.setText(WalletState.formatAda(s.globalLovelaceBalance()));
+    List<String> names = s.wallets().stream().map(WalletState.WalletInfo::name).toList();
+    if (!names.equals(shownWalletNames)) {
+      rebuildTree(s);
+    } else {
+      tree.refresh(); // re-render cells (live balances) without disturbing selection
     }
   }
 
-  /** Custom cell rendering for sidebar tree nodes. */
-  private static final class SidebarTreeCell extends TreeCell<SidebarNode> {
+  private void rebuildTree(WalletState s) {
+    SidebarNode previouslySelected =
+        tree.getSelectionModel().getSelectedItem() == null
+            ? null
+            : tree.getSelectionModel().getSelectedItem().getValue();
+
+    rootItem.getChildren().clear();
+    for (var w : s.wallets()) {
+      List<TreeItem<SidebarNode>> accountItems = new ArrayList<>();
+      for (int i = 0; i < WalletState.ACCOUNTS_PER_WALLET; i++) {
+        String label = "Account " + (i + 1);
+        if (matches(label) || matches(w.name())) {
+          accountItems.add(new TreeItem<>(new SidebarNode.AccountNode(w.name(), i, label)));
+        }
+      }
+      if (accountItems.isEmpty() && !matches(w.name())) {
+        continue; // filtered out entirely
+      }
+      TreeItem<SidebarNode> walletNode =
+          new TreeItem<>(new SidebarNode.WalletNode(w.name(), "Cardano wallet"));
+      walletNode.setExpanded(true);
+      walletNode.getChildren().addAll(accountItems);
+      rootItem.getChildren().add(walletNode);
+    }
+    shownWalletNames = s.wallets().stream().map(WalletState.WalletInfo::name).toList();
+    restoreSelection(previouslySelected);
+  }
+
+  /** Re-select the previously-selected node (by identity), without firing onSelect. */
+  private void restoreSelection(SidebarNode previous) {
+    if (previous == null) {
+      return;
+    }
+    suppressSelect = true;
+    try {
+      for (var walletItem : rootItem.getChildren()) {
+        for (var accountItem : walletItem.getChildren()) {
+          if (accountItem.getValue().equals(previous)) {
+            tree.getSelectionModel().select(accountItem);
+            return;
+          }
+        }
+      }
+    } finally {
+      suppressSelect = false;
+    }
+  }
+
+  private boolean matches(String text) {
+    return filter.isEmpty() || text.toLowerCase().contains(filter);
+  }
+
+  /** Custom cell rendering: wallet (name + description) or account (label + live balance). */
+  private final class SidebarTreeCell extends TreeCell<SidebarNode> {
 
     @Override
     protected void updateItem(SidebarNode node, boolean empty) {
@@ -188,13 +257,21 @@ final class SidebarView extends VBox {
           box.getChildren().addAll(nameLbl, descLbl);
           setGraphic(box);
           setText(null);
+          setPadding(new Insets(0));
         }
         case SidebarNode.AccountNode(var wName, int idx, var label) -> {
           Label lbl = new Label(label);
           lbl.getStyleClass().add("sidebar-account-name");
-          setGraphic(lbl);
+          HBox spacer = new HBox();
+          HBox.setHgrow(spacer, Priority.ALWAYS);
+          long lovelace = store.current().account(idx).lovelaceBalance();
+          Label bal = new Label(WalletState.formatAda(lovelace).replace(" ADA", ""));
+          bal.getStyleClass().add("sidebar-account-balance");
+          HBox row = new HBox(8, lbl, spacer, bal);
+          row.setAlignment(Pos.CENTER_LEFT);
+          setGraphic(row);
           setText(null);
-          setPadding(new Insets(0, 0, 0, 24));
+          setPadding(new Insets(0, 12, 0, 24));
         }
         default -> {
           setGraphic(null);

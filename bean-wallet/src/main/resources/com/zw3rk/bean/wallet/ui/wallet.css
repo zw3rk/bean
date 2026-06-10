@@ -79,6 +79,25 @@
     -fx-text-fill: -fx-text-primary;
 }
 
+.sidebar-account-balance {
+    -fx-font-size: 11px;
+    -fx-text-fill: -fx-text-muted;
+}
+
+.sidebar-global-balance {
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+    -fx-text-fill: -fx-text-white;
+}
+
+.sidebar-search {
+    -fx-background-color: -fx-bg-desktop;
+    -fx-border-color: -fx-border-input;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+    -fx-font-size: 12px;
+}
+
 .sidebar-footer-btn {
     -fx-background-color: -fx-accent;
     -fx-text-fill: -fx-text-white;
