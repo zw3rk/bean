@@ -1,8 +1,36 @@
 # ADR-0010 — UTxO/LedgerDb off-heap store via MemorySegment (FFM)
 
-- **Status:** Accepted — design. Awaiting implementation.
+- **Status:** Accepted — implementation in progress. **On-disk format revised
+  2026-06-10** (see "Format decision" below): the base store is a sorted index
+  over **raw value bytes**, not the fixed decomposed record this ADR first
+  proposed.
 - **Date:** 2026-06-10
 - **Related:** [ADR-0006](0006-off-heap-storage.md) (parent — high-level direction), [ADR-0008](0008-confine-native-access.md) (native access confined to `crypto-ffi-sodium` + `storage`)
+
+## Format decision (revised) — sorted index over raw bytes
+
+The base store is implemented as `storage/RawUtxoStore.java`: a sorted
+memory-mapped index (`utxo.idx`) over a raw value-byte segment (`utxo.dat`).
+Keys are `(txId[32], ix)`; values are the **raw Conway TxOut CBOR kept
+verbatim**. Lookup is an O(log n) binary search over the mmap'd index. This
+**supersedes** the fixed decomposed record (`coin | addr_hash | …`) sketched in
+"Architecture" below, which is kept for historical context.
+
+Why raw bytes beat the decomposed record (the metrics that decided it):
+
+| | sorted index over raw bytes (chosen) | fixed decomposed record |
+|---|---|---|
+| Index entry | `txId(32)·ix(8)·offset(8)·len(4)` = **52 B** | `txId·ix·coin·cred·off·len` ≈ **89 B** |
+| Value data | reuse the snapshot's own bytes — **0 duplication** | must keep raw bytes *and* the decomposed fields |
+| Build | one scan + sort; **no per-output decode** | decode every TxOut, then re-serialise |
+| Correctness | **byte-exact** with the node oracle (M6a zero-divergence gate) | re-encoding risks divergence unless it *also* stores the raw bytes |
+| Coupling | byte-oriented → `storage` stays a clean leaf (no `ledger-conway`) | needs ledger types to decompose |
+
+It also fixes a latent bug in the prototype `MmappedUtxo`: that class maps via
+`MappedByteBuffer`, whose `int` offsets overflow past 2 GiB — it cannot map a
+mainnet-scale index. `RawUtxoStore` maps via `MemorySegment` (64-bit offsets).
+`MmappedUtxo` (lossy — drops multi-assets, mislabels script credentials) is to
+be retired once `RawUtxoStore` backs the live UTxO.
 
 ## Context
 
@@ -75,26 +103,42 @@ loaded UTxO goes directly into the mmap'd files — no intermediate heap
 allocation. The snapshot becomes the initial state of `utxo.dat` and
 `utxo_data.dat`.
 
-## Phased implementation
+## Phased implementation (revised to the chosen format)
 
-### Stage 1: UTxO replacement (cheapest, highest impact)
-1. Create `MmappedUtxo` class implementing the same interface as the current
-   HashMap-based UTxO.
-2. On `LedgerDb` construction, mmap `utxo.dat` and `utxo_data.dat` from the
-   snapshot directory.
-3. All UTxO reads go through binary search on the mmap'd index.
-4. UTxO writes (apply block diffs) append to a write buffer; periodic
-   compaction merges the buffer into the index.
-5. Gate: unit tests pass unchanged.
+### Stage 1 — base store ✅ done
+`storage/RawUtxoStore.java`: sorted mmap index over raw value bytes;
+`build(dir, entries)` + `open(dir)` + O(log n) `get(txId, ix)`. Byte-oriented,
+no ledger types. Gate: positive/negative unit tests + a jqwik differential
+property vs a `HashMap` oracle — green.
 
-### Stage 2: LedgerDb diff persistence
-1. Extend `MmappedUtxo` with a write-ahead log for block diffs.
-2. On `rollbackTo`, replay diffs in reverse from the log.
-3. Gate: rollback tests pass with mmap'd state.
+### Stage 2 — live overlay (next)
+The base is immutable (the snapshot); the live UTxO mutates as blocks are
+followed. Layer a small overlay over the base: `created (Input → raw TxOut
+bytes)` + `spent (Set Input)` + a bounded undo log for rollback (reorg). A
+lookup is overlay-first, then `base.get`. This is exactly what node-app's
+`SnapshotUtxo` already does over an O(n) table scan — Stage 4 collapses the two
+so there is one overlay over the O(log n) base.
 
-### Stage 3: Full sync test
-1. Sync a full Preview epoch with mmap'd UTxO. Verify RSS < 1 GB (target).
-2. Gate: `make ci-local` green; memory profile shows bounded heap.
+### Stage 3 — bootstrap from the Mithril snapshot
+Build a `RawUtxoStore` from the UTxO-HD `tables` file: scan the CBOR map of
+`MemPack TxIn → MemPack TxOut`, convert each value to Conway TxOut CBOR
+(`MemPackTxOut.toConwayTxOut`, the same bytes queries return), and feed the
+entries to `build`. No full-heap copy — the heap holds only the index records
+while building. (`ledger-conway`/`node-app` own this; `storage` stays generic.)
+
+### Stage 4 — wire into queries + validation (kills the heap blocker)
+- Queries: `SnapshotUtxo` delegates by-txIn lookups (and the base-spend check)
+  to `RawUtxoStore.get` instead of `scanTable` — O(log n), one overlay impl.
+- Validation: the mempool/phase-1 path resolves `UtxoEntry` from the off-heap
+  store on demand (decode the raw TxOut bytes) instead of the heap
+  `HashMap` that `SnapshotLoader.loadUtxo` materialises today (`setFullValidation`
+  even copies it) — the ~24 GB blocker. Needs an overlay-aware `Map` view so
+  the validator's in-flight mutations don't touch the immutable base.
+
+### Stage 5 — full sync test
+1. Sync a full Preview/Preprod epoch on the off-heap UTxO. Verify RSS < 1 GB.
+2. Gate: `make ci-local` green; memory profile shows bounded heap; N2C queries
+   stay byte-exact vs the stock-node oracle.
 
 ## Consequences
 
