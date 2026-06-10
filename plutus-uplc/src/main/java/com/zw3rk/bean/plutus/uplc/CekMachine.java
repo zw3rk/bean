@@ -85,36 +85,26 @@ public final class CekMachine {
 
     /**
      * An immutable linked-list environment for de Bruijn index lookup.
-     * Uses PluC convention: index 0 is the oldest binding (head),
-     * index N-1 is the newest (tail end).  The linked list stores
-     * values from oldest to newest — the head is the oldest value,
-     * extending adds a new tail cell.
+     * De Bruijn index 1 is the head, index n is n-1 cons cells deep.
      * An empty environment is represented by {@code null}.
      */
     public record CekEnvironment(CekValue head, CekEnvironment tail) {
 
-        /** Extend the environment with a new value at the next available index. */
+        /** Extend the environment with a new value bound at de Bruijn index 1. */
         public CekEnvironment extend(CekValue value) {
-            if (this == EMPTY) return new CekEnvironment(value, EMPTY);
-            // Walk to the tail and build a new path
-            return rebuildTail(value);
-        }
-
-        private CekEnvironment rebuildTail(CekValue newValue) {
-            if (tail == EMPTY) {
-                return new CekEnvironment(head, new CekEnvironment(newValue, EMPTY));
-            }
-            return new CekEnvironment(head, tail.rebuildTail(newValue));
+            return new CekEnvironment(value, this);
         }
 
         /**
-         * Look up a value by its de Bruijn index (0-based, PluC convention).
-         * Index 0 is the head (oldest binding), index n is n cons cells deep.
+         * Look up a value by its de Bruijn index (1-based).
          * Returns {@code null} if the index is out of bounds.
          */
         public CekValue lookup(int deBruijnIndex) {
+            if (deBruijnIndex <= 0) {
+                return null;
+            }
             CekEnvironment cur = this;
-            for (int i = 0; i < deBruijnIndex && cur != null; i++) {
+            for (int i = 1; i < deBruijnIndex && cur != null; i++) {
                 cur = cur.tail();
             }
             return cur != null ? cur.head() : null;
@@ -378,14 +368,10 @@ public final class CekMachine {
             case CekFrame.Case(CekEnvironment env, List<UplcAst.Term.Branch> branches) -> {
                 yield switch (value) {
                     case CekValue.ConstrApp(int tag, List<CekValue> args) -> {
-                        // Find branch by constr tag, not by position
-                        UplcAst.Term.Branch branch = null;
-                        for (var b : branches) {
-                            if (b.constrTag() == tag) { branch = b; break; }
-                        }
-                        if (branch == null) {
+                        if (tag < 0 || tag >= branches.size()) {
                             yield new CekState.Error(
-                                "Case: no branch for constr tag " + tag);
+                                "Case tag " + tag + " out of bounds (have " +
+                                branches.size() + " branches)");
                         }
                         var branch = branches.get(tag);
                         // Push APP_VALUE frames in reverse order so they're applied left-to-right

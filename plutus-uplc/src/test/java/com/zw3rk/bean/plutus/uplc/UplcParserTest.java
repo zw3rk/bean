@@ -310,9 +310,6 @@ class UplcParserTest {
                 case FIND_FIRST_SET_BIT         -> "findFirstSetBit";
                 case EXP_MOD_INTEGER            -> "expModInteger";
                 case RIPEMD_160                 -> "ripemd_160";
-                case LESS_THAN_BYTESTRING       -> "lessThanByteString";
-                case LESS_THAN_EQUALS_BYTESTRING -> "lessThanEqualsByteString";
-                case DROP_LIST                   -> "dropList";
             };
         }
     }
