@@ -122,11 +122,13 @@ public final class ScriptDataBuilder {
   static byte[] encodeWithdrawals(long wdrl) { return map(List.of()); }
 
   /** Encode validity interval as (lower, upper) time bounds. */
-  static byte[] encodeValidityInterval(ValidityInterval vi) {
-    byte[] lower = vi.invalidBefore() < 0 ? constr0(List.of(constr0(i(-1))))
-        : constr(1, List.of(constr0(i(vi.invalidBefore()))));
-    byte[] upper = vi.invalidHereafter() < 0 ? constr0(List.of(constr0(i(-1))))
-        : constr(1, List.of(constr0(i(vi.invalidHereafter()))));
+  static byte[] encodeValidityInterval(Transaction.ValidityInterval vi) {
+    boolean hasLower = vi.start().isPresent();
+    boolean hasUpper = vi.end().isPresent();
+    byte[] lower = hasLower ? constr(1, List.of(constr0(i(vi.start().getAsLong()))))
+        : constr0(List.of(constr0(i(-1))));
+    byte[] upper = hasUpper ? constr(1, List.of(constr0(i(vi.end().getAsLong()))))
+        : constr0(List.of(constr0(i(-1))));
     return constr0(List.of(lower, upper));
   }
 
