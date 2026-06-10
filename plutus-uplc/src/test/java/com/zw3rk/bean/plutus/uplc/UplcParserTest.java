@@ -309,6 +309,7 @@ class UplcParserTest {
                 case COUNT_SET_BITS             -> "countSetBits";
                 case FIND_FIRST_SET_BIT         -> "findFirstSetBit";
                 case EXP_MOD_INTEGER            -> "expModInteger";
+                case RIPEMD_160                 -> "ripemd_160";
             };
         }
     }

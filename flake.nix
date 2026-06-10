@@ -55,9 +55,6 @@
             # The Cardano VRF libsodium fork (loaded via FFM at runtime, M3+).
             pkgs.libsodium-vrf
 
-            # secp256k1 Schnorr BIP340 via FFM (Plutus phase-2, M5+).
-            # Provided by iohk-nix crypto overlay from bitcoin-core/secp256k1 v0.3.2.
-            pkgs.libsecp256k1
 
             # VCS + project tooling.
             pkgs.git
@@ -90,7 +87,6 @@
             # FFM (Panama) resolves native libraries at runtime via dlopen().
             # Point the dynamic loader at the VRF libsodium fork (used from M3).
             export CARDANO_BEAN_LIBSODIUM="${pkgs.libsodium-vrf}/lib"
-            export CARDANO_BEAN_LIBSECP256K1="${pkgs.libsecp256k1}/lib"
           '' + (
             # macOS searches DYLD_*; Linux searches LD_LIBRARY_PATH.
             if pkgs.stdenv.isDarwin then ''
