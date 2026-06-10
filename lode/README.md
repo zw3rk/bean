@@ -65,12 +65,14 @@ Run `make docs` to regenerate the block below.
 - [research/pooltool/tip-notification.md](research/pooltool/tip-notification.md) — Native pooltool.io tip notification for cardano-bean — research
 - [research/reference-nodes/amaru-rust.md](research/reference-nodes/amaru-rust.md) — Amaru (Rust, PRAGMA) — the snapshot-bootstrap model
 - [research/reference-nodes/cardano-node-haskell.md](research/reference-nodes/cardano-node-haskell.md) — cardano-node (Haskell) — the canonical node
+- [research/reference-nodes/client-diversity-and-ai-engineering.md](research/reference-nodes/client-diversity-and-ai-engineering.md) — Cardano client diversity & AI-assisted node engineering
 - [research/reference-nodes/comparison.md](research/reference-nodes/comparison.md) — Reference node comparison
 - [research/reference-nodes/dingo-gouroboros-go.md](research/reference-nodes/dingo-gouroboros-go.md) — Dingo / gouroboros (Go, Blink Labs)
 - [research/specs/cardano-blueprint.md](research/specs/cardano-blueprint.md) — Cardano Blueprint — spec digest
 - [research/specs/REVIEW.md](research/specs/REVIEW.md) — Review — external specs research (rule 11)
 - [research/storage/chaindb-and-relay.md](research/storage/chaindb-and-relay.md) — ChainDB + relay (M2.7)
 - [research/test-fixtures/adversarial-contracts.md](research/test-fixtures/adversarial-contracts.md) — Adversarial smart-contract corpus (phase-2)
+- [research/test-fixtures/cross-client-test-inventory.md](research/test-fixtures/cross-client-test-inventory.md) — Cross-client test/golden/conformance inventory — what bean can port
 - [research/test-fixtures/fixture-sources.md](research/test-fixtures/fixture-sources.md) — Reusable test fixtures — port, don't reinvent
 - [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — Fixture provenance ledger
 - [research/wallet/bean-wallet.md](research/wallet/bean-wallet.md) — Native bean-wallet — Java HD wallet for cardano-bean
