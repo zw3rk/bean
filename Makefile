@@ -22,6 +22,8 @@ N2C_SOCKET    ?= db/node.socket      # Unix socket for `n2c-serve` (cardano-cli 
 N2C_MAGIC     ?= 2                    # network magic for `n2c-serve` (Preview)
 SNAPSHOT      ?=                     # snapshot dir for `make node` (auto-discovered if unset)
 START         ?=                     # `make snapshot START=<immutable#>` ⇒ minimal (bean-only) fetch; empty ⇒ full (oracle)
+EPOCHS        ?= 1                   # `make soak` gate: epoch boundaries with zero divergence
+INTERVAL      ?= 60                  # `make soak` seconds between tip/pparams cross-checks
 WALLET_ARGS   ?=                     # Additional args for `make wallet-cli` (e.g. "mnemonic-gen")
 WALLET_SOCKET ?= db/node.socket      # N2C socket path for `make wallet` — match with `make n2c-serve`
 
@@ -39,7 +41,7 @@ C_CY  := \033[36m
 .PHONY: help env build test test-unit test-property test-integration test-watch \
         lint format jextract run forge-serve clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules \
-        wallet wallet-cli wallet-test
+        wallet wallet-cli wallet-test soak
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -78,9 +80,10 @@ test-watch: ## 👀 Continuously re-run tests on change (TDD loop)
 
 #=== Quality ===================================================================
 lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
-	$(NIX) bash -c 'shopt -s nullglob; shellcheck scripts/*.sh scripts/hooks/*'
+	$(NIX) bash -c 'shopt -s nullglob; shellcheck scripts/*.sh scripts/test/*.sh scripts/hooks/*'
 	$(NIX) nixpkgs-fmt --check flake.nix
 	$(NIX) ./scripts/check-test-pairing.sh
+	$(NIX) bash scripts/test/json-match-test.sh
 
 format: ## 🎨 Auto-format Java (google-java-format) + nix
 	$(NIX) bash -c 'fs=$$(git ls-files "*.java"); if [ -n "$$fs" ]; then google-java-format --replace $$fs; else echo "no java files"; fi'
@@ -107,6 +110,9 @@ snapshot: ## 📦 Fetch a bean-loadable Conway snapshot via Mithril (no replay; 
 
 oracle: ## 🔭 Run a stock cardano-node oracle on a FULL snapshot — cross-check bean's N2C queries
 	NET=$(NETWORK) $(NIX) ./scripts/oracle.sh
+
+soak: ## 🩺 Babysit bean vs the cardano-node oracle; gate on $(EPOCHS) epoch(s) zero-divergence (needs `make node` + `make oracle`)
+	NET=$(NETWORK) EPOCHS=$(strip $(EPOCHS)) INTERVAL=$(strip $(INTERVAL)) $(NIX) ./scripts/soak-crosscheck.sh
 
 verify-n2c-cli: ## 🤝 M4.5: a stock cardano-cli submits a tx through cardano-bean (pulls cardano-cli)
 	$(NIX) ./scripts/n2c-cli-crosscheck.sh

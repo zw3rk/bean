@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+#
+# Copyright 2026 zw3rk pte. ltd.
+# Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# The M6 zero-divergence soak harness. Babysits cardano-bean against a stock cardano-node oracle and
+# gates on >=1 epoch of zero divergence. Because bean and the node speak the SAME N2C protocol, the
+# same `cardano-cli query` runs against both and the JSON must match (json-match.sh canonicalises).
+#
+# Prereqs — run BOTH separately, from the SAME snapshot/network:
+#   make node   NETWORK=$NET SNAPSHOT=<dir>   -> bean N2C socket  ($BEAN_SOCKET)
+#   make oracle NETWORK=$NET                  -> cardano-node N2C  ($ORACLE_SOCKET); also unpacks
+#                                                the cardano-cli the harness uses ($CARDANO_CLI)
+#
+# Cadence: tip + protocol-parameters every INTERVAL (cheap heartbeat); the WHOLE UTxO at each epoch
+# boundary (the deep check) and optionally every UTXO_EVERY seconds. The gate passes after EPOCHS
+# epoch boundaries cross with zero divergence; any divergence saves both raw outputs to ARTIFACTS
+# and (by default) stops loudly.
+#
+# Env (preview defaults):
+#   NET preview · MAGIC 2 · BEAN_SOCKET node-app/db/$NET/node.socket · ORACLE_SOCKET /tmp/oracle.socket
+#   CARDANO_CLI /tmp/cardano-tools/cardano-cli · INTERVAL 60 · UTXO_EVERY 0 (epoch-boundary only)
+#   EPOCHS 1 · ALIGN_TIMEOUT 180 · STOP_ON_DIVERGENCE 1 · ARTIFACTS artifacts/soak-$NET
+#   BEAN_RESTART_CMD "" (if set, re-run it when bean's socket goes silent)
+set -euo pipefail
+
+NET="${NET:-preview}"
+case "$NET" in
+  preview) DEF_MAGIC=2 ;;
+  preprod) DEF_MAGIC=1 ;;
+  mainnet) DEF_MAGIC=764824073 ;;
+  *) DEF_MAGIC="${MAGIC:-2}" ;;
+esac
+MAGIC="${MAGIC:-$DEF_MAGIC}"
+BEAN_SOCKET="${BEAN_SOCKET:-node-app/db/$NET/node.socket}"
+ORACLE_SOCKET="${ORACLE_SOCKET:-/tmp/oracle.socket}"
+CARDANO_CLI="${CARDANO_CLI:-/tmp/cardano-tools/cardano-cli}"
+INTERVAL="${INTERVAL:-60}"
+UTXO_EVERY="${UTXO_EVERY:-0}"
+EPOCHS="${EPOCHS:-1}"
+ALIGN_TIMEOUT="${ALIGN_TIMEOUT:-180}"
+STOP_ON_DIVERGENCE="${STOP_ON_DIVERGENCE:-1}"
+ARTIFACTS="${ARTIFACTS:-artifacts/soak-$NET}"
+BEAN_RESTART_CMD="${BEAN_RESTART_CMD:-}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ "$MAGIC" = "764824073" ]; then NETARG=(--mainnet); else NETARG=(--testnet-magic "$MAGIC"); fi
+[ -x "$CARDANO_CLI" ] || { echo "no cardano-cli at $CARDANO_CLI (run 'make oracle' first, or set CARDANO_CLI)" >&2; exit 2; }
+command -v jq >/dev/null || { echo "jq not found (use the nix dev shell)" >&2; exit 2; }
+mkdir -p "$ARTIFACTS"
+
+ts() { date -u +%H:%M:%SZ; }
+say() { printf '\033[1m[%s] %s\033[0m\n' "$(ts)" "$*"; }
+info() { printf '[%s] %s\n' "$(ts)" "$*"; }
+fail() { printf '\033[31m[%s] ✗ %s\033[0m\n' "$(ts)" "$*"; }
+
+# A query to a socket; prints JSON on stdout, non-zero (and nothing) if the node is unreachable.
+q_tip()     { "$CARDANO_CLI" query tip "${NETARG[@]}" --socket-path "$1" 2>/dev/null; }
+q_pparams() { "$CARDANO_CLI" query protocol-parameters "${NETARG[@]}" --socket-path "$1" 2>/dev/null; }
+q_utxo()    { "$CARDANO_CLI" query utxo --whole-utxo --output-json "${NETARG[@]}" --socket-path "$1" 2>/dev/null; }
+
+# Compare two JSON blobs (bean vs oracle) for a labelled aspect at a slot. On divergence: persist
+# both + the diff under ARTIFACTS and, unless STOP_ON_DIVERGENCE=0, abort the soak.
+diverged=0
+compare() {
+  local kind="$1" slot="$2" bean="$3" oracle="$4"
+  if bash "$HERE/json-match.sh" "$bean" "$oracle" "$kind@slot$slot" >"$ARTIFACTS/last-$kind.diff" 2>&1; then
+    info "  ✓ $kind matches"
+    return 0
+  fi
+  diverged=$((diverged + 1))
+  local dir="$ARTIFACTS/divergence-$kind-slot$slot"
+  mkdir -p "$dir"
+  cp "$bean" "$dir/bean.json"
+  cp "$oracle" "$dir/oracle.json"
+  cp "$ARTIFACTS/last-$kind.diff" "$dir/diff.txt"
+  fail "$kind DIVERGES at slot $slot — saved to $dir"
+  sed 's/^/    /' "$dir/diff.txt" | head -40
+  if [ "$STOP_ON_DIVERGENCE" != "0" ]; then
+    fail "stopping on divergence (set STOP_ON_DIVERGENCE=0 to keep tallying)"
+    exit 1
+  fi
+}
+
+# Wait until bean and the oracle report the SAME (slot, hash). Prints the matched tip JSON, or
+# returns 1 on timeout (one side stuck/behind). Re-queried so a comparison point is consistent.
+align_tip() {
+  local deadline=$((SECONDS + ALIGN_TIMEOUT)) bt ot bs os bh oh
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    bt="$(q_tip "$BEAN_SOCKET")" || { info "  …bean socket silent"; sleep 3; continue; }
+    ot="$(q_tip "$ORACLE_SOCKET")" || { info "  …oracle socket silent"; sleep 3; continue; }
+    bs="$(jq -r '.slot' <<<"$bt")"; os="$(jq -r '.slot' <<<"$ot")"
+    bh="$(jq -r '.hash' <<<"$bt")"; oh="$(jq -r '.hash' <<<"$ot")"
+    if [ "$bs" = "$os" ] && [ "$bh" = "$oh" ]; then
+      printf '%s' "$bt"
+      return 0
+    fi
+    info "  …aligning (bean slot $bs, oracle slot $os)"
+    sleep 3
+  done
+  return 1
+}
+
+# A whole-UTxO diff, guarded against a block arriving mid-dump: snapshot both, then re-confirm the
+# tip is unchanged; if it moved, the dump straddled a block — skip this round and try later.
+utxo_check() {
+  local slot="$1" before after
+  before="$(q_tip "$BEAN_SOCKET" | jq -r '.slot')"
+  q_utxo "$BEAN_SOCKET"   >"$ARTIFACTS/bean-utxo.json"   || { fail "bean utxo query failed"; return 1; }
+  q_utxo "$ORACLE_SOCKET" >"$ARTIFACTS/oracle-utxo.json" || { fail "oracle utxo query failed"; return 1; }
+  after="$(q_tip "$BEAN_SOCKET" | jq -r '.slot')"
+  if [ "$before" != "$after" ]; then
+    info "  …tip advanced during the UTxO dump ($before→$after); will retry next round"
+    return 1
+  fi
+  compare utxo "$slot" "$ARTIFACTS/bean-utxo.json" "$ARTIFACTS/oracle-utxo.json"
+}
+
+say "soak cross-check: bean ($BEAN_SOCKET) vs oracle ($ORACLE_SOCKET) on $NET — gate: $EPOCHS epoch(s) zero-divergence"
+
+last_epoch=""
+clean_epochs=0
+last_utxo_at=0
+did_baseline_utxo=0
+
+while true; do
+  # --- liveness / babysit ---
+  if ! q_tip "$BEAN_SOCKET" >/dev/null; then
+    fail "bean is not responding on $BEAN_SOCKET"
+    if [ -n "$BEAN_RESTART_CMD" ]; then
+      say "restarting bean: $BEAN_RESTART_CMD"
+      eval "$BEAN_RESTART_CMD" &
+    fi
+    sleep "$INTERVAL"; continue
+  fi
+  if ! q_tip "$ORACLE_SOCKET" >/dev/null; then
+    fail "oracle is not responding on $ORACLE_SOCKET (start it with 'make oracle')"
+    sleep "$INTERVAL"; continue
+  fi
+
+  # --- align both nodes to a common tip ---
+  if ! tip="$(align_tip)"; then
+    fail "could not align bean and oracle within ${ALIGN_TIMEOUT}s — one side is stuck/behind"
+    sleep "$INTERVAL"; continue
+  fi
+  slot="$(jq -r '.slot' <<<"$tip")"
+  blockno="$(jq -r '.block' <<<"$tip")"
+  epoch="$(jq -r '.epoch' <<<"$tip")"
+
+  # --- tip is equal by construction; protocol parameters must match every tick ---
+  q_pparams "$BEAN_SOCKET"   >"$ARTIFACTS/bean-pparams.json"
+  q_pparams "$ORACLE_SOCKET" >"$ARTIFACTS/oracle-pparams.json"
+  compare pparams "$slot" "$ARTIFACTS/bean-pparams.json" "$ARTIFACTS/oracle-pparams.json"
+
+  # --- whole-UTxO: once at baseline, at each epoch boundary, and every UTXO_EVERY seconds ---
+  boundary=0
+  if [ -n "$last_epoch" ] && [ "$epoch" != "$last_epoch" ]; then boundary=1; fi
+  due_periodic=0
+  if [ "$UTXO_EVERY" -gt 0 ] && [ $((SECONDS - last_utxo_at)) -ge "$UTXO_EVERY" ]; then due_periodic=1; fi
+  if [ "$did_baseline_utxo" -eq 0 ] || [ "$boundary" -eq 1 ] || [ "$due_periodic" -eq 1 ]; then
+    say "whole-UTxO cross-check at slot $slot (epoch $epoch${boundary:+, boundary=$boundary})"
+    if utxo_check "$slot"; then
+      did_baseline_utxo=1
+      last_utxo_at="$SECONDS"
+    fi
+  fi
+
+  # --- epoch-boundary gate ---
+  if [ "$boundary" -eq 1 ]; then
+    clean_epochs=$((clean_epochs + 1))
+    say "epoch boundary crossed → epoch $epoch (clean epochs: $clean_epochs/$EPOCHS)"
+    if [ "$clean_epochs" -ge "$EPOCHS" ]; then
+      printf '\033[32m[%s] ✓ SOAK PASSED: %d epoch(s) with zero divergence (tip/pparams/utxo) vs the oracle\033[0m\n' "$(ts)" "$clean_epochs"
+      exit 0
+    fi
+  fi
+  last_epoch="$epoch"
+
+  info "✓ in sync at slot $slot (block $blockno, epoch $epoch) — divergences so far: $diverged"
+  sleep "$INTERVAL"
+done
