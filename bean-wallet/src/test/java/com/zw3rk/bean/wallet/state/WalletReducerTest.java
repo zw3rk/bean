@@ -18,80 +18,87 @@ package com.zw3rk.bean.wallet.state;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.wallet.core.HdWallet;
-import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
-/** Reducer behaviour for the multi-account model that makes the sidebar account selector work. */
+/**
+ * Reducer behaviour for the multi-account model: every account is synced independently and kept in
+ * its own snapshot, and selecting an account only changes the view (it never clears funds).
+ */
 final class WalletReducerTest {
 
   private static final String MNEMONIC =
       "art forum devote street sure rather head chuckle guard poverty release quote oak craft"
           + " enemy";
 
-  /** A non-empty, already-synced state on account 0 (the "before a switch" state). */
-  private static WalletState funded() {
-    return new WalletState(
-        List.of(),
-        null,
-        5_000_000L,
-        Set.of(new WalletState.UtxoEntry("aabb", 0, 5_000_000L, "addr")),
-        100L,
-        false,
-        0,
-        0,
-        1,
-        0,
-        null,
-        0);
-  }
-
-  @Test
-  void initialStateIsOnAccountZero() {
-    assertEquals(0, WalletState.initial().activeAccount());
-  }
-
-  @Test
-  void selectAccountSwitchesIndexAndClearsThePreviousAccountsFunds() {
-    WalletState s = WalletReducer.reduce(funded(), new WalletAction.SelectAccount(2));
-
-    assertEquals(2, s.activeAccount(), "account index must follow the selection");
-    assertEquals(0L, s.lovelaceBalance(), "previous account's balance must be cleared");
-    assertTrue(s.utxos().isEmpty(), "previous account's UTxOs must be cleared");
-    assertTrue(s.isSyncing(), "selecting an account should flag a pending sync");
-    assertNull(s.errorMessage());
-    assertEquals(100L, s.tipSlot(), "chain tip is account-independent and must be preserved");
-  }
-
-  @Test
-  void syncCompletePreservesTheSelectedAccount() {
-    WalletState onAccount2 = WalletReducer.reduce(funded(), new WalletAction.SelectAccount(2));
-
-    WalletState done =
+  /** A state with one wallet and accounts 0 and 1 synced to known balances. */
+  private static WalletState twoAccountsSynced() {
+    WalletState s =
         WalletReducer.reduce(
-            onAccount2, new WalletAction.SyncComplete(7_000_000L, Set.of(), 200L, 3, 1));
-
-    assertEquals(2, done.activeAccount(), "a completed sync must not reset the selected account");
-    assertEquals(7_000_000L, done.lovelaceBalance());
-    assertEquals(200L, done.tipSlot());
-    assertFalse(done.isSyncing());
+            WalletState.initial(),
+            new WalletAction.AddWallet("Main", HdWallet.fromMnemonic(MNEMONIC)));
+    s =
+        WalletReducer.reduce(
+            s,
+            new WalletAction.AccountSynced(
+                0,
+                5_000_000L,
+                Set.of(new WalletState.UtxoEntry("aa", 0, 5_000_000L, "addr0")),
+                1,
+                0));
+    s = WalletReducer.reduce(s, new WalletAction.AccountSynced(1, 3_000_000L, Set.of(), 0, 0));
+    return s;
   }
 
   @Test
-  void switchingWalletResetsToItsFirstAccount() {
-    HdWallet wallet = HdWallet.fromMnemonic(MNEMONIC);
-    WalletState added =
-        WalletReducer.reduce(WalletState.initial(), new WalletAction.AddWallet("W", wallet));
-    WalletState onAccount2 = WalletReducer.reduce(added, new WalletAction.SelectAccount(2));
-    assertEquals(2, onAccount2.activeAccount());
+  void initialStateIsOnAccountZeroWithNoFunds() {
+    WalletState s = WalletState.initial();
+    assertEquals(0, s.activeAccount());
+    assertEquals(0L, s.globalLovelaceBalance());
+    assertTrue(s.utxos().isEmpty());
+  }
 
-    WalletState switched = WalletReducer.reduce(onAccount2, new WalletAction.SwitchWallet("W"));
+  @Test
+  void accountSyncedUpdatesOnlyThatAccountAndGlobalIsTheSum() {
+    WalletState s = twoAccountsSynced();
+    assertEquals(5_000_000L, s.account(0).lovelaceBalance());
+    assertEquals(3_000_000L, s.account(1).lovelaceBalance());
+    assertEquals(8_000_000L, s.globalLovelaceBalance(), "global is the sum of all accounts");
+    assertEquals(1, s.globalUtxoCount());
+  }
 
-    assertEquals("W", switched.activeWallet());
+  @Test
+  void selectingAnAccountSwitchesTheViewWithoutClearingAnyFunds() {
+    WalletState s = WalletReducer.reduce(twoAccountsSynced(), new WalletAction.SelectAccount(1));
+
+    assertEquals(1, s.activeAccount());
+    assertEquals(3_000_000L, s.lovelaceBalance(), "active view is account 1");
+    // The previously selected account's funds are untouched — switching back is instant.
+    assertEquals(5_000_000L, s.account(0).lovelaceBalance());
+    assertEquals(8_000_000L, s.globalLovelaceBalance());
+  }
+
+  @Test
+  void switchingWalletResetsAccountsToTheirFirst() {
+    WalletState switched =
+        WalletReducer.reduce(twoAccountsSynced(), new WalletAction.SwitchWallet("Main"));
+
     assertEquals(0, switched.activeAccount(), "switching wallet starts at its first account");
+    assertTrue(switched.accounts().isEmpty(), "a different wallet's accounts are re-synced fresh");
+  }
+
+  @Test
+  void syncStartedThenFinishedTogglesTheSyncFlagAndRecordsTheTip() {
+    WalletState started = WalletReducer.reduce(twoAccountsSynced(), new WalletAction.SyncStarted());
+    assertTrue(started.isSyncing());
+
+    WalletState finished = WalletReducer.reduce(started, new WalletAction.SyncFinished(200L));
+    assertFalse(finished.isSyncing());
+    assertEquals(200L, finished.tipSlot());
+    // Funds survive a sync cycle.
+    assertEquals(8_000_000L, finished.globalLovelaceBalance());
   }
 }

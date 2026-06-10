@@ -201,12 +201,12 @@ public final class WalletUiApp extends Application {
     }
   }
 
-  /** Select a derivation account and re-sync it (no-op until a wallet is imported). */
+  /**
+   * Select a derivation account. Every account is kept synced continuously, so this only changes
+   * the view — it updates instantly from already-synced state, with no re-sync.
+   */
   private void selectAccount(int accountIndex) {
     store.dispatch(new WalletAction.SelectAccount(accountIndex));
-    if (syncEngine != null) {
-      syncEngine.resync();
-    }
   }
 
   private void initWallet(String mnemonic) {

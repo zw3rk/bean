@@ -122,16 +122,6 @@ public final class SyncEngine {
     cancel();
   }
 
-  /**
-   * Force an immediate re-sync, aborting any in-flight one — used after an explicit user action
-   * (account switch, manual Refresh) where the rate-limit should not apply and stale results from
-   * the previous selection must not land.
-   */
-  public synchronized void resync() {
-    cancel(); // abort the in-flight sync so it won't dispatch SyncComplete for the old selection
-    triggerSync(true);
-  }
-
   /** Background-cadence sync: rate-limited, skipped if one is already running. */
   public synchronized void triggerSync() {
     triggerSync(false);
@@ -152,7 +142,7 @@ public final class SyncEngine {
     cancelled = false;
     lastAttempt = now;
     running = true;
-    dispatch(new WalletAction.InitiateSync());
+    dispatch(new WalletAction.SyncStarted());
     Thread.startVirtualThread(
         () -> {
           try {
@@ -172,11 +162,6 @@ public final class SyncEngine {
             }
           }
         });
-  }
-
-  /** The current state from whichever store backs this engine. */
-  private WalletState currentState() {
-    return fxStore != null ? fxStore.current() : headlessStore.current();
   }
 
   private void dispatch(WalletAction action) {
@@ -212,59 +197,70 @@ public final class SyncEngine {
 
   private void doSyncWith(BeanConnection conn) throws IOException {
     try (LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
-      List<String> addresses = new ArrayList<>();
-      List<CoinSelector.Utxo> allUtxos = new ArrayList<>();
-      // Sync the account currently selected in the sidebar (CIP-1852 account' index).
-      int account = currentState().activeAccount();
-      int extCount =
-          discoverBatched(wallet, account, 0, addresses, allUtxos, ADDRESS_GAP_LIMIT, qClient);
-      int intCount = discoverBatched(wallet, account, 1, addresses, allUtxos, 5, qClient);
-
-      LOG.info(
-          () ->
-              String.format(
-                  "scanned %d addresses, found %d UTxOs", addresses.size(), allUtxos.size()));
-
-      long totalLovelace = 0;
-      Set<String> seen = new HashSet<>();
-      Set<WalletState.UtxoEntry> entries = new LinkedHashSet<>();
-      for (CoinSelector.Utxo u : allUtxos) {
-        String key = HEX.formatHex(u.txId()) + "#" + u.index();
-        if (seen.add(key)) {
-          totalLovelace += u.lovelace();
-          entries.add(
-              new WalletState.UtxoEntry(
-                  HEX.formatHex(u.txId()),
-                  u.index(),
-                  u.lovelace(),
-                  u.address() != null ? HEX.formatHex(u.address()) : ""));
+      // Keep every derivation account synced, not just the selected one, so switching accounts in
+      // the sidebar is instant (the view reads already-synced data — no per-selection re-sync).
+      for (int account = 0; account < WalletState.ACCOUNTS_PER_WALLET; account++) {
+        if (cancelled) {
+          return;
         }
+        syncAccount(account, qClient);
       }
-      if (LOG.isLoggable(Level.FINE)) {
-        LOG.fine(String.format("balance %.6f ADA", totalLovelace / 1_000_000.0));
-      }
-
-      long tipSlot = 0;
-      try {
-        byte[] tipResult = qClient.query(LocalStateQueryClient.getChainPointQuery());
-        if (tipResult.length > 0) {
-          CborReader r = new CborReader(MemorySegment.ofArray(tipResult));
-          if (r.peekMajorType() == 4 && r.readArrayHeader() == 2) {
-            tipSlot = r.readUInt();
-          }
-        }
-      } catch (Exception e) {
-        LOG.warning("tip query failed: " + e.getMessage());
-      }
-
+      long tipSlot = queryTipSlot(qClient);
       if (!cancelled) {
-        dispatch(
-            new WalletAction.SyncComplete(totalLovelace, entries, tipSlot, extCount, intCount));
-      }
-      if (LOG.isLoggable(Level.INFO)) {
-        LOG.info(String.format("sync complete — slot %d, %d UTxOs", tipSlot, entries.size()));
+        dispatch(new WalletAction.SyncFinished(tipSlot));
       }
     }
+  }
+
+  /** Discover one account's UTxOs (external + internal chains) and publish its snapshot. */
+  private void syncAccount(int account, LocalStateQueryClient qClient) {
+    List<String> addresses = new ArrayList<>();
+    List<CoinSelector.Utxo> allUtxos = new ArrayList<>();
+    int extCount =
+        discoverBatched(wallet, account, 0, addresses, allUtxos, ADDRESS_GAP_LIMIT, qClient);
+    int intCount = discoverBatched(wallet, account, 1, addresses, allUtxos, 5, qClient);
+
+    long totalLovelace = 0;
+    Set<String> seen = new HashSet<>();
+    Set<WalletState.UtxoEntry> entries = new LinkedHashSet<>();
+    for (CoinSelector.Utxo u : allUtxos) {
+      String key = HEX.formatHex(u.txId()) + "#" + u.index();
+      if (seen.add(key)) {
+        totalLovelace += u.lovelace();
+        entries.add(
+            new WalletState.UtxoEntry(
+                HEX.formatHex(u.txId()),
+                u.index(),
+                u.lovelace(),
+                u.address() != null ? HEX.formatHex(u.address()) : ""));
+      }
+    }
+    long balance = totalLovelace;
+    if (LOG.isLoggable(Level.INFO)) {
+      LOG.info(
+          String.format(
+              "account %d: scanned %d addresses, %d UTxOs, %.6f ADA",
+              account, addresses.size(), entries.size(), balance / 1_000_000.0));
+    }
+    if (!cancelled) {
+      dispatch(new WalletAction.AccountSynced(account, balance, entries, extCount, intCount));
+    }
+  }
+
+  /** Query the node's current chain tip slot (0 if unavailable). */
+  private long queryTipSlot(LocalStateQueryClient qClient) {
+    try {
+      byte[] tipResult = qClient.query(LocalStateQueryClient.getChainPointQuery());
+      if (tipResult.length > 0) {
+        CborReader r = new CborReader(MemorySegment.ofArray(tipResult));
+        if (r.peekMajorType() == 4 && r.readArrayHeader() == 2) {
+          return r.readUInt();
+        }
+      }
+    } catch (Exception e) {
+      LOG.warning("tip query failed: " + e.getMessage());
+    }
+    return 0;
   }
 
   private int discoverBatched(

@@ -18,31 +18,46 @@ package com.zw3rk.bean.wallet.state;
 
 import com.zw3rk.bean.wallet.core.HdWallet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
-/** Immutable wallet state. Supports multiple named wallets. */
+/**
+ * Immutable wallet state. Every derivation account is kept synced continuously (see {@link
+ * com.zw3rk.bean.wallet.engine.SyncEngine}); selecting an account in the sidebar only changes
+ * {@link #activeAccount} — the display — and never triggers a fresh sync, so switching is instant.
+ */
 public record WalletState(
     List<WalletInfo> wallets,
     String activeWallet,
-    long lovelaceBalance,
-    Set<UtxoEntry> utxos,
+    Map<Integer, AccountSnapshot> accounts,
+    int activeAccount,
     long tipSlot,
     boolean isSyncing,
-    int addressesScanned,
-    int utxosFound,
-    int externalAddressCount,
-    int internalAddressCount,
-    String errorMessage,
-    int activeAccount) {
+    String errorMessage) {
+
+  /** Derivation accounts (CIP-1852 {@code account'}) the wallet tracks per HD wallet. */
+  public static final int ACCOUNTS_PER_WALLET = 3;
 
   /** Defensive canonical constructor — makes collections immutable. */
   public WalletState {
     wallets = List.copyOf(wallets);
-    utxos = Set.copyOf(utxos);
+    accounts = Map.copyOf(accounts);
   }
 
   public static WalletState initial() {
-    return new WalletState(List.of(), null, 0L, Set.of(), 0L, false, 0, 0, 0, 0, null, 0);
+    return new WalletState(List.of(), null, Map.of(), 0, 0L, false, null);
+  }
+
+  /** A single account's last-synced funds. */
+  public record AccountSnapshot(
+      long lovelaceBalance, Set<UtxoEntry> utxos, int externalCount, int internalCount) {
+    public AccountSnapshot {
+      utxos = Set.copyOf(utxos);
+    }
+
+    public static AccountSnapshot empty() {
+      return new AccountSnapshot(0L, Set.of(), 0, 0);
+    }
   }
 
   public record UtxoEntry(String txIdHex, int index, long lovelace, String address) {}
@@ -50,7 +65,9 @@ public record WalletState(
   public record WalletInfo(String name, HdWallet wallet) {}
 
   public HdWallet activeHdWallet() {
-    if (activeWallet == null) return null;
+    if (activeWallet == null) {
+      return null;
+    }
     return wallets.stream()
         .filter(w -> w.name().equals(activeWallet))
         .map(WalletInfo::wallet)
@@ -58,7 +75,50 @@ public record WalletState(
         .orElse(null);
   }
 
+  /** The selected account's snapshot — empty until its first sync lands. */
+  public AccountSnapshot active() {
+    return accounts.getOrDefault(activeAccount, AccountSnapshot.empty());
+  }
+
+  /** Snapshot for a specific account (empty if not yet synced). */
+  public AccountSnapshot account(int index) {
+    return accounts.getOrDefault(index, AccountSnapshot.empty());
+  }
+
+  // --- Compatibility accessors: views bind to the *active* account's funds. ---
+
+  public long lovelaceBalance() {
+    return active().lovelaceBalance();
+  }
+
+  public Set<UtxoEntry> utxos() {
+    return active().utxos();
+  }
+
+  public int externalAddressCount() {
+    return active().externalCount();
+  }
+
+  public int internalAddressCount() {
+    return active().internalCount();
+  }
+
+  /** Total across every synced account — the global portfolio balance. */
+  public long globalLovelaceBalance() {
+    return accounts.values().stream().mapToLong(AccountSnapshot::lovelaceBalance).sum();
+  }
+
+  /** Total UTxOs across every synced account. */
+  public int globalUtxoCount() {
+    return accounts.values().stream().mapToInt(a -> a.utxos().size()).sum();
+  }
+
   public String adaBalanceDisplay() {
-    return String.format("%.6f ADA", lovelaceBalance / 1_000_000.0);
+    return formatAda(lovelaceBalance());
+  }
+
+  /** Format lovelace as a 6-dp ADA string, e.g. {@code 12,500.500000 ADA}. */
+  public static String formatAda(long lovelace) {
+    return String.format("%,.6f ADA", lovelace / 1_000_000.0);
   }
 }

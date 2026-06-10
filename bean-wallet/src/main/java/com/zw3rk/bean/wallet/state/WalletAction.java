@@ -27,22 +27,23 @@ public sealed interface WalletAction {
 
   record SwitchWallet(String name) implements WalletAction {}
 
-  /** Select a derivation account (CIP-1852 {@code account'} index) within the active wallet. */
+  /** Select a derivation account (CIP-1852 {@code account'} index) — display only, no re-sync. */
   record SelectAccount(int accountIndex) implements WalletAction {}
 
-  record InitiateSync() implements WalletAction {}
+  /** A sync pass began — show the syncing indicator and clear any prior error. */
+  record SyncStarted() implements WalletAction {}
 
-  record SyncProgress(int addressesScanned, int utxosFound) implements WalletAction {}
-
-  record SyncComplete(
+  /** One account's funds were (re)synced — replace just that account's snapshot. */
+  record AccountSynced(
+      int accountIndex,
       long lovelaceBalance,
       Set<WalletState.UtxoEntry> utxos,
-      long tipSlot,
       int externalCount,
       int internalCount)
       implements WalletAction {}
 
-  record SyncFailed(String error) implements WalletAction {}
+  /** A sync pass finished — clear the syncing indicator and record the chain tip. */
+  record SyncFinished(long tipSlot) implements WalletAction {}
 
-  record TipUpdated(long newSlot) implements WalletAction {}
+  record SyncFailed(String error) implements WalletAction {}
 }

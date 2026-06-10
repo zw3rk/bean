@@ -16,9 +16,12 @@
  */
 package com.zw3rk.bean.wallet.state;
 
+import com.zw3rk.bean.wallet.state.WalletState.AccountSnapshot;
+import com.zw3rk.bean.wallet.state.WalletState.WalletInfo;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 
 public final class WalletReducer {
 
@@ -27,27 +30,17 @@ public final class WalletReducer {
   public static WalletState reduce(WalletState old, WalletAction action) {
     return switch (action) {
       case WalletAction.AddWallet(String name, var wallet) -> {
-        // Replacing a wallet with the same name is intentional (re-import).
-        List<WalletState.WalletInfo> ws = new ArrayList<>(old.wallets());
+        // Replacing a wallet with the same name is intentional (re-import). A (re)added wallet
+        // starts with no synced accounts; the next sync pass fills them in.
+        List<WalletInfo> ws = new ArrayList<>(old.wallets());
         ws.removeIf(w -> w.name().equals(name));
-        ws.add(new WalletState.WalletInfo(name, wallet));
+        ws.add(new WalletInfo(name, wallet));
         String active = old.activeWallet() != null ? old.activeWallet() : name;
         yield new WalletState(
-            ws,
-            active,
-            old.lovelaceBalance(),
-            old.utxos(),
-            old.tipSlot(),
-            old.isSyncing(),
-            old.addressesScanned(),
-            old.utxosFound(),
-            old.externalAddressCount(),
-            old.internalAddressCount(),
-            old.errorMessage(),
-            old.activeAccount());
+            ws, active, Map.of(), old.activeAccount(), old.tipSlot(), old.isSyncing(), null);
       }
       case WalletAction.RemoveWallet(String name) -> {
-        List<WalletState.WalletInfo> ws = new ArrayList<>(old.wallets());
+        List<WalletInfo> ws = new ArrayList<>(old.wallets());
         ws.removeIf(w -> w.name().equals(name));
         String active =
             name.equals(old.activeWallet())
@@ -56,122 +49,78 @@ public final class WalletReducer {
         yield new WalletState(
             ws,
             active,
-            old.lovelaceBalance(),
-            old.utxos(),
+            old.accounts(),
+            old.activeAccount(),
             old.tipSlot(),
             old.isSyncing(),
-            old.addressesScanned(),
-            old.utxosFound(),
-            old.externalAddressCount(),
-            old.internalAddressCount(),
-            old.errorMessage(),
-            old.activeAccount());
+            old.errorMessage());
       }
       case WalletAction.SwitchWallet(String name) -> {
         boolean exists = old.wallets().stream().anyMatch(w -> w.name().equals(name));
-        String active = exists ? name : old.activeWallet();
-        // Switching wallet resets to its first account; the UI re-syncs the new selection.
+        if (!exists) {
+          yield new WalletState(
+              old.wallets(),
+              old.activeWallet(),
+              old.accounts(),
+              old.activeAccount(),
+              old.tipSlot(),
+              old.isSyncing(),
+              "Wallet not found: " + name);
+        }
+        // A different wallet has different keys: reset accounts and select its first account.
         yield new WalletState(
-            old.wallets(),
-            active,
-            old.lovelaceBalance(),
-            old.utxos(),
-            old.tipSlot(),
-            old.isSyncing(),
-            old.addressesScanned(),
-            old.utxosFound(),
-            old.externalAddressCount(),
-            old.internalAddressCount(),
-            exists ? old.errorMessage() : "Wallet not found: " + name,
-            exists ? 0 : old.activeAccount());
+            old.wallets(), name, Map.of(), 0, old.tipSlot(), old.isSyncing(), null);
       }
-      // Switching account clears the previous account's balance/UTxOs (they belong to a different
-      // derivation path) and flags syncing; the forced re-sync that follows fills in the new
-      // account.
+      // Selecting an account is display-only — the account is already kept synced, so we must not
+      // clear its funds or trigger a re-sync (that switch should be instant).
       case WalletAction.SelectAccount(int accountIndex) ->
           new WalletState(
               old.wallets(),
               old.activeWallet(),
-              0L,
-              Set.of(),
+              old.accounts(),
+              accountIndex,
               old.tipSlot(),
-              true,
-              0,
-              0,
-              0,
-              0,
-              null,
-              accountIndex);
-      case WalletAction.InitiateSync() ->
+              old.isSyncing(),
+              old.errorMessage());
+      case WalletAction.SyncStarted() ->
           new WalletState(
               old.wallets(),
               old.activeWallet(),
-              old.lovelaceBalance(),
-              old.utxos(),
+              old.accounts(),
+              old.activeAccount(),
               old.tipSlot(),
               true,
-              0,
-              0,
-              old.externalAddressCount(),
-              old.internalAddressCount(),
-              null,
-              old.activeAccount());
-      case WalletAction.SyncProgress(int scanned, int found) ->
+              null);
+      case WalletAction.AccountSynced(int idx, long bal, var utxos, int ext, int internal) -> {
+        Map<Integer, AccountSnapshot> next = new HashMap<>(old.accounts());
+        next.put(idx, new AccountSnapshot(bal, utxos, ext, internal));
+        yield new WalletState(
+            old.wallets(),
+            old.activeWallet(),
+            next,
+            old.activeAccount(),
+            old.tipSlot(),
+            old.isSyncing(),
+            old.errorMessage());
+      }
+      case WalletAction.SyncFinished(long tip) ->
           new WalletState(
               old.wallets(),
               old.activeWallet(),
-              old.lovelaceBalance(),
-              old.utxos(),
-              old.tipSlot(),
-              true,
-              scanned,
-              found,
-              old.externalAddressCount(),
-              old.internalAddressCount(),
-              null,
-              old.activeAccount());
-      case WalletAction.SyncComplete(long balance, var utxos, long tip, int ext, int internal) ->
-          new WalletState(
-              old.wallets(),
-              old.activeWallet(),
-              balance,
-              utxos,
+              old.accounts(),
+              old.activeAccount(),
               tip,
               false,
-              0,
-              0,
-              ext,
-              internal,
-              null,
-              old.activeAccount());
+              old.errorMessage());
       case WalletAction.SyncFailed(String err) ->
           new WalletState(
               old.wallets(),
               old.activeWallet(),
-              old.lovelaceBalance(),
-              old.utxos(),
+              old.accounts(),
+              old.activeAccount(),
               old.tipSlot(),
               false,
-              old.addressesScanned(),
-              old.utxosFound(),
-              old.externalAddressCount(),
-              old.internalAddressCount(),
-              err,
-              old.activeAccount());
-      case WalletAction.TipUpdated(long newSlot) ->
-          new WalletState(
-              old.wallets(),
-              old.activeWallet(),
-              old.lovelaceBalance(),
-              old.utxos(),
-              newSlot,
-              old.isSyncing(),
-              old.addressesScanned(),
-              old.utxosFound(),
-              old.externalAddressCount(),
-              old.internalAddressCount(),
-              old.errorMessage(),
-              old.activeAccount());
+              err);
     };
   }
 }
