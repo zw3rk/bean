@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.BlockSink;
+import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
@@ -85,6 +86,14 @@ public final class SnapshotUtxo implements BlockSink {
   /** The chain point the overlay is current at — checkpointed so a restart resumes here. */
   private volatile LedgerPoint currentPoint;
 
+  /**
+   * Optional off-heap base index over the same snapshot UTxO (ADR-0010). When attached, a {@code
+   * byTxIn} base lookup is an O(log n) binary search instead of an O(n) {@link #scanTable}; the
+   * bytes it returns are byte-identical to the scan's (both are {@link MemPackTxOut#toConwayTxOut}
+   * output). Null falls back to the table scan. Attach once at startup before serving.
+   */
+  private volatile RawUtxoStore base;
+
   private int sincePersist;
   private static final int PERSIST_EVERY = 200; // blocks between overlay checkpoints
 
@@ -142,12 +151,20 @@ public final class SnapshotUtxo implements BlockSink {
       }
     }
     if (!fromBase.isEmpty()) {
-      scanTable(
-          (input, value) -> {
-            if (fromBase.contains(input)) {
-              result.put(input, MemPackTxOut.toConwayTxOut(value, networkId));
-            }
-          });
+      RawUtxoStore index = base;
+      if (index != null) {
+        // O(log n) per input against the off-heap index, instead of an O(n) full table scan.
+        for (Transaction.Input w : fromBase) {
+          index.get(w.txId(), w.index()).ifPresent(txOut -> result.put(w, txOut));
+        }
+      } else {
+        scanTable(
+            (input, value) -> {
+              if (fromBase.contains(input)) {
+                result.put(input, MemPackTxOut.toConwayTxOut(value, networkId));
+              }
+            });
+      }
     }
     return encodeUtxoMap(result);
   }
@@ -155,10 +172,10 @@ public final class SnapshotUtxo implements BlockSink {
   /**
    * {@code GetUTxOByAddress}: the outputs paying any of the queried addresses ({@code Set Addr}).
    *
-   * <p><b>Performance:</b> This performs an O(n) full table scan of the snapshot UTxO map
-   * (millions of entries). For the Preview network (~12M UTxOs), this is acceptable for a
-   * local N2C query but not suitable for high-frequency serving.
-   * TODO: Build an address index to enable sub-linear lookup.
+   * <p><b>Performance:</b> This performs an O(n) full table scan of the snapshot UTxO map (millions
+   * of entries). For the Preview network (~12M UTxOs), this is acceptable for a local N2C query but
+   * not suitable for high-frequency serving. TODO: Build an address index to enable sub-linear
+   * lookup.
    */
   public byte[] byAddress(byte[] addressSetCbor) {
     Set<AddrKey> wanted = decodeAddressSet(addressSetCbor);
@@ -269,6 +286,15 @@ public final class SnapshotUtxo implements BlockSink {
   /** The chain point the overlay is current at — where a restart resumes following. */
   public LedgerPoint currentPoint() {
     return currentPoint;
+  }
+
+  /**
+   * Attach an off-heap base index over this snapshot's UTxO so {@code byTxIn} base lookups are
+   * O(log n) rather than an O(n) table scan. Call once at startup before serving (the follow loop
+   * and query threads then read it). The store must have been built from the same {@code tables}.
+   */
+  public void attachBaseStore(RawUtxoStore base) {
+    this.base = base;
   }
 
   /** Checkpoint the overlay to disk now (call on shutdown). No-op without persistence. */

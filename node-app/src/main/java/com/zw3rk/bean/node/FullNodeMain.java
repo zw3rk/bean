@@ -20,22 +20,22 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
+import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
+import com.zw3rk.bean.node.localclient.RawUtxoEntryView;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotUtxo;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.RawUtxoStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -115,12 +115,36 @@ public final class FullNodeMain {
       }
     }
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
+    // Build (or reuse) the off-heap UTxO from the snapshot table once: a sorted mmap index over the
+    // raw Conway TxOut bytes (ADR-0010). It backs both full validation and query utxo without
+    // materialising the millions-strong UTxO on the heap — the M6a footprint differentiator. Cached
+    // under db/<net>/utxo; rebuilt only when the snapshot's tables file is newer than the index.
+    final RawUtxoStore rawUtxo;
+    if (tablesFile != null) {
+      Path utxoDir = dbDir.resolve("utxo");
+      Path idxFile = utxoDir.resolve("utxo.idx");
+      boolean fresh =
+          Files.isRegularFile(idxFile)
+              && Files.getLastModifiedTime(idxFile).compareTo(Files.getLastModifiedTime(tablesFile))
+                  >= 0;
+      rawUtxo =
+          fresh
+              ? RawUtxoStore.open(utxoDir)
+              : RawUtxoBootstrap.fromTables(tablesFile, networkId, utxoDir);
+      System.out.printf(
+          "%s off-heap UTxO: %d entries (%s)%n",
+          fresh ? "opened" : "built", rawUtxo.size(), utxoDir);
+    } else {
+      rawUtxo = null;
+    }
     // After a snapshot is loaded, upgrade the mempool from relaxed (witness-only) to full Conway
-    // phase-1 validation so admitted transactions are checked against the real ledger state.
-    if (snapshotStateBytes != null && tablesFile != null) {
+    // phase-1 validation over the off-heap UTxO — an OverlayUtxoMap over RawUtxoEntryView, decoding
+    // each TxOut on demand, with no heap-materialised tip map — so admitted transactions are
+    // checked
+    // against the real ledger state.
+    if (snapshotStateBytes != null && rawUtxo != null) {
       ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
-      Map<Transaction.Input, UtxoEntry> tipUtxo = SnapshotLoader.loadUtxo(tablesFile);
-      mempool.setFullValidation(tipUtxo, pparams, networkId);
+      mempool.setFullValidation(new RawUtxoEntryView(rawUtxo), pparams, networkId);
     }
     // The node's live UTxO: the snapshot's table kept current by the blocks we follow (shared with
     // the follow loop, which applies each block into it). Its overlay (post-snapshot
@@ -131,6 +155,10 @@ public final class FullNodeMain {
     Path overlayFile = dbDir.resolve("utxo-overlay");
     SnapshotUtxo snapshotUtxo =
         tablesFile != null ? new SnapshotUtxo(tablesFile, networkId, overlayFile, basePoint) : null;
+    if (snapshotUtxo != null && rawUtxo != null) {
+      // Serve query utxo's by-txin lookups from the off-heap index (O(log n)) instead of a scan.
+      snapshotUtxo.attachBaseStore(rawUtxo);
+    }
 
     // Phase 3: optional mmap-backed LedgerDb for off-heap UTxO
     Path mmapFile = dbDir.resolve("utxo.mmap");
@@ -194,6 +222,9 @@ public final class FullNodeMain {
                       } catch (Exception e) {
                         System.err.println("failed to persist mmap snapshot: " + e);
                       }
+                    }
+                    if (rawUtxo != null) {
+                      rawUtxo.close(); // release the mmap'd off-heap UTxO segments
                     }
                     chainDb.close();
                   },
