@@ -571,7 +571,12 @@ public final class ConwayTx {
                             NativeScript.hashOf(raw), NativeScript.decode(raw)));
                   });
             }
-            case 2 -> { // plutus_v1_script
+            case 2 -> { // bootstrap_witness (set) — Byron-address witnesses. Consumed (phase-1
+              // tracks the UTxO, not bootstrap witnesses) but decoded so the block parses.
+              if (r.peekMajorType() == 6) r.readTag();
+              forEachItem(r, () -> r.readRawItem());
+            }
+            case 3 -> { // plutus_v1_script (set)
               if (r.peekMajorType() == 6) r.readTag();
               forEachItem(
                   r,
@@ -580,41 +585,12 @@ public final class ConwayTx {
                           new WitnessSet.PlutusScript(
                               WitnessSet.PlutusScript.Language.V1, bytes(r.readByteString()))));
             }
-            case 3 -> { // plutus_data
+            case 4 -> { // plutus_data (set / list)
               if (r.peekMajorType() == 6) r.readTag();
               forEachItem(r, () -> plutusDatums.add(bytes(r.readRawItem())));
             }
-            case 4 -> { // redeemers
-              if (r.peekMajorType() == 6) r.readTag();
-              forEachItem(
-                  r,
-                  () -> {
-                    r.readArrayHeader(); // [tag, index, datum, redeemer, exUnits]
-                    int tag = (int) r.readUInt();
-                    int index = (int) r.readUInt();
-                    byte[] datum = bytes(r.readRawItem());
-                    byte[] redeemerCbor = bytes(r.readRawItem());
-                    r.readArrayHeader(); // ex_units: [mem, steps]
-                    long mem = r.readUInt();
-                    long steps = r.readUInt();
-                    redeemers.add(
-                        new WitnessSet.Redeemer(
-                            switch (tag) {
-                              case 0 -> WitnessSet.Redeemer.Tag.SPEND;
-                              case 1 -> WitnessSet.Redeemer.Tag.MINT;
-                              case 2 -> WitnessSet.Redeemer.Tag.CERT;
-                              case 3 -> WitnessSet.Redeemer.Tag.REWARD;
-                              default ->
-                                  throw new IllegalStateException("unknown redeemer tag " + tag);
-                            },
-                            index,
-                            datum,
-                            redeemerCbor,
-                            mem,
-                            steps));
-                  });
-            }
-            case 5 -> { // plutus_v2_script
+            case 5 -> decodeRedeemers(r, redeemers); // Conway map form or legacy array form
+            case 6 -> { // plutus_v2_script (set)
               if (r.peekMajorType() == 6) r.readTag();
               forEachItem(
                   r,
@@ -623,7 +599,7 @@ public final class ConwayTx {
                           new WitnessSet.PlutusScript(
                               WitnessSet.PlutusScript.Language.V2, bytes(r.readByteString()))));
             }
-            case 6 -> { // plutus_v3_script
+            case 7 -> { // plutus_v3_script (set)
               if (r.peekMajorType() == 6) r.readTag();
               forEachItem(
                   r,
@@ -637,6 +613,61 @@ public final class ConwayTx {
         });
     return new WitnessSet(
         vkeyWitnesses, nativeScripts, plutusV1, plutusV2, plutusV3, plutusDatums, redeemers);
+  }
+
+  /**
+   * Decode the redeemers witness (witness-set key 5). Conway encodes redeemers as a map {@code {
+   * [tag, index] => [data, ex_units] }}; earlier eras use an array {@code [ [tag, index, data,
+   * ex_units], ... ]} (optionally set-tagged). Either way each redeemer carries one plutus_data and
+   * ex_units {@code [mem, steps]}.
+   */
+  private static void decodeRedeemers(CborReader r, List<WitnessSet.Redeemer> out) {
+    if (r.peekMajorType() == 5) { // Conway map form
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+        r.readArrayHeader(); // key: [tag, index]
+        int tag = (int) r.readUInt();
+        int index = (int) r.readUInt();
+        r.readArrayHeader(); // value: [data, ex_units]
+        byte[] data = bytes(r.readRawItem());
+        r.readArrayHeader(); // ex_units: [mem, steps]
+        long mem = r.readUInt();
+        long steps = r.readUInt();
+        out.add(redeemer(tag, index, data, mem, steps));
+      }
+    } else { // legacy array form
+      if (r.peekMajorType() == 6) r.readTag();
+      forEachItem(
+          r,
+          () -> {
+            r.readArrayHeader(); // [tag, index, data, ex_units]
+            int tag = (int) r.readUInt();
+            int index = (int) r.readUInt();
+            byte[] data = bytes(r.readRawItem());
+            r.readArrayHeader(); // ex_units: [mem, steps]
+            long mem = r.readUInt();
+            long steps = r.readUInt();
+            out.add(redeemer(tag, index, data, mem, steps));
+          });
+    }
+  }
+
+  private static WitnessSet.Redeemer redeemer(
+      int tag, int index, byte[] data, long mem, long steps) {
+    WitnessSet.Redeemer.Tag t =
+        switch (tag) {
+          case 0 -> WitnessSet.Redeemer.Tag.SPEND;
+          case 1 -> WitnessSet.Redeemer.Tag.MINT;
+          case 2 -> WitnessSet.Redeemer.Tag.CERT;
+          case 3 -> WitnessSet.Redeemer.Tag.REWARD;
+          // Conway governance redeemers (4=voting, 5=proposing): mapped best-effort; the redeemer
+          // tag is not used in phase-1, and Plutus phase-2 is deferred.
+          default -> WitnessSet.Redeemer.Tag.CERT;
+        };
+    // A redeemer carries no datum of its own — the datum comes from the spent output, resolved at
+    // phase-2 time. Store the redeemer's plutus_data as the redeemer payload.
+    return new WitnessSet.Redeemer(t, index, new byte[0], data, mem, steps);
   }
 
   private static byte[] bytes(MemorySegment segment) {
