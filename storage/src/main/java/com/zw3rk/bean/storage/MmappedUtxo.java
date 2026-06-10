@@ -147,8 +147,8 @@ public final class MmappedUtxo extends AbstractMap<Transaction.Input, UtxoEntry>
     removals.clear();
   }
 
-  private record SortKey(Transaction.Input key, UtxoEntry value) implements Comparable<Entry> {
-    public int compareTo(Entry o) {
+  private record SortKey(Transaction.Input key, UtxoEntry value) implements Comparable<SortKey> {
+    public int compareTo(SortKey o) {
       int c = Arrays.compare(key.txId(), o.key.txId());
       return c != 0 ? c : Long.compare(key.index(), o.key.index());
     }
