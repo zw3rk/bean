@@ -146,6 +146,8 @@ class ConformanceTest {
           "(builtin " + camelToKebab(UplcAst.BuiltinFunction.byIndex(idx).name()) + ")";
       case UplcAst.Term.Variable(var name) -> varName(name);
       case UplcAst.Term.Constr(int tag, var fields) -> formatConstrTerm(tag, fields);
+      case UplcAst.Term.Case(var scrutinee, var branches) ->
+          "(case " + formatTerm(scrutinee) + " ... " + branches.size() + " branches)";
     };
   }
 
