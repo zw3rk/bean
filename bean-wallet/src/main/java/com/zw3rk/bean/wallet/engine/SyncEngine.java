@@ -57,6 +57,9 @@ public final class SyncEngine {
   private final String socketPath;
   private volatile boolean running;
   private volatile boolean cancelled;
+  // A forced sync requested while one was already running — coalesced and run once the current
+  // sync finishes (the trailing edge), so an account switch never gets dropped under the run guard.
+  private volatile boolean rerunRequested;
   private long lastAttempt;
   private BeanConnection currentConnection;
   // Background auto-refresh scheduler. Confined to this instance; daemon-threaded so it never holds
@@ -119,10 +122,33 @@ public final class SyncEngine {
     cancel();
   }
 
+  /**
+   * Force an immediate re-sync, aborting any in-flight one — used after an explicit user action
+   * (account switch, manual Refresh) where the rate-limit should not apply and stale results from
+   * the previous selection must not land.
+   */
+  public synchronized void resync() {
+    cancel(); // abort the in-flight sync so it won't dispatch SyncComplete for the old selection
+    triggerSync(true);
+  }
+
+  /** Background-cadence sync: rate-limited, skipped if one is already running. */
   public synchronized void triggerSync() {
-    if (running) return;
+    triggerSync(false);
+  }
+
+  /**
+   * Start a sync. When {@code force} is true the 5s rate-limit is bypassed; if a sync is already
+   * running, the request is remembered and re-run once it finishes (so a forced sync is never
+   * dropped). Concurrent syncs are still prevented by the run guard.
+   */
+  public synchronized void triggerSync(boolean force) {
+    if (running) {
+      if (force) rerunRequested = true;
+      return;
+    }
     long now = System.currentTimeMillis();
-    if (now - lastAttempt < 5000) return;
+    if (!force && now - lastAttempt < 5000) return;
     cancelled = false;
     lastAttempt = now;
     running = true;
@@ -135,9 +161,22 @@ public final class SyncEngine {
             LOG.log(Level.SEVERE, "sync failed: " + e.getMessage(), e);
             dispatch(new WalletAction.SyncFailed(e.getMessage()));
           } finally {
-            running = false;
+            boolean rerun;
+            synchronized (this) {
+              running = false;
+              rerun = rerunRequested;
+              rerunRequested = false;
+            }
+            if (rerun) {
+              triggerSync(true);
+            }
           }
         });
+  }
+
+  /** The current state from whichever store backs this engine. */
+  private WalletState currentState() {
+    return fxStore != null ? fxStore.current() : headlessStore.current();
   }
 
   private void dispatch(WalletAction action) {
@@ -175,8 +214,11 @@ public final class SyncEngine {
     try (LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
       List<String> addresses = new ArrayList<>();
       List<CoinSelector.Utxo> allUtxos = new ArrayList<>();
-      int extCount = discoverBatched(wallet, 0, 0, addresses, allUtxos, ADDRESS_GAP_LIMIT, qClient);
-      int intCount = discoverBatched(wallet, 0, 1, addresses, allUtxos, 5, qClient);
+      // Sync the account currently selected in the sidebar (CIP-1852 account' index).
+      int account = currentState().activeAccount();
+      int extCount =
+          discoverBatched(wallet, account, 0, addresses, allUtxos, ADDRESS_GAP_LIMIT, qClient);
+      int intCount = discoverBatched(wallet, account, 1, addresses, allUtxos, 5, qClient);
 
       LOG.info(
           () ->

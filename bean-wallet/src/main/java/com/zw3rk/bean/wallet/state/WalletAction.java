@@ -22,17 +22,27 @@ import java.util.Set;
 public sealed interface WalletAction {
 
   record AddWallet(String name, HdWallet wallet) implements WalletAction {}
+
   record RemoveWallet(String name) implements WalletAction {}
+
   record SwitchWallet(String name) implements WalletAction {}
 
+  /** Select a derivation account (CIP-1852 {@code account'} index) within the active wallet. */
+  record SelectAccount(int accountIndex) implements WalletAction {}
+
   record InitiateSync() implements WalletAction {}
+
   record SyncProgress(int addressesScanned, int utxosFound) implements WalletAction {}
+
   record SyncComplete(
       long lovelaceBalance,
       Set<WalletState.UtxoEntry> utxos,
       long tipSlot,
       int externalCount,
-      int internalCount) implements WalletAction {}
+      int internalCount)
+      implements WalletAction {}
+
   record SyncFailed(String error) implements WalletAction {}
+
   record TipUpdated(long newSlot) implements WalletAction {}
 }

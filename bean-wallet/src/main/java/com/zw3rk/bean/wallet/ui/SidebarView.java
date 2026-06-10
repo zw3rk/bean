@@ -34,22 +34,25 @@ import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
 
-/**
- * Left navigation sidebar with wallet/account tree and global portfolio selector.
- */
+/** Left navigation sidebar with wallet/account tree and global portfolio selector. */
 final class SidebarView extends VBox {
 
   private static final double WIDTH = 280;
+
+  /** CIP-1852 derivation accounts surfaced per wallet (account' indices 0..N-1). */
+  private static final int ACCOUNTS_PER_WALLET = 3;
 
   private final WalletFxStore store;
   private final TreeView<SidebarNode> tree;
   private final TreeItem<SidebarNode> rootItem;
   private final Consumer<SidebarNode> onSelect;
 
-  sealed interface SidebarNode permits SidebarNode.GlobalPortfolio,
-      SidebarNode.WalletNode, SidebarNode.AccountNode {
+  sealed interface SidebarNode
+      permits SidebarNode.GlobalPortfolio, SidebarNode.WalletNode, SidebarNode.AccountNode {
     record GlobalPortfolio() implements SidebarNode {}
+
     record WalletNode(String name, String description) implements SidebarNode {}
+
     record AccountNode(String walletName, int accountIndex, String label) implements SidebarNode {}
   }
 
@@ -115,10 +118,11 @@ final class SidebarView extends VBox {
     box.setPadding(new Insets(12, 16, 12, 20));
     box.setAlignment(Pos.CENTER_LEFT);
     box.getStyleClass().add("sidebar-global-portfolio");
-    box.setOnMouseClicked(e -> {
-      onSelect.accept(new SidebarNode.GlobalPortfolio());
-      tree.getSelectionModel().clearSelection();
-    });
+    box.setOnMouseClicked(
+        e -> {
+          onSelect.accept(new SidebarNode.GlobalPortfolio());
+          tree.getSelectionModel().clearSelection();
+        });
 
     Circle chartIcon = new Circle(6, Color.WHITE);
     Label label = new Label("Global Portfolio Summary");
@@ -134,11 +138,14 @@ final class SidebarView extends VBox {
     tv.getStyleClass().add("sidebar-tree");
     tv.setCellFactory(cb -> new SidebarTreeCell());
 
-    tv.getSelectionModel().selectedItemProperty().addListener((obs, old, sel) -> {
-      if (sel != null && sel.getValue() != null) {
-        onSelect.accept(sel.getValue());
-      }
-    });
+    tv.getSelectionModel()
+        .selectedItemProperty()
+        .addListener(
+            (obs, old, sel) -> {
+              if (sel != null && sel.getValue() != null) {
+                onSelect.accept(sel.getValue());
+              }
+            });
 
     return tv;
   }
@@ -146,19 +153,15 @@ final class SidebarView extends VBox {
   private void rebuildTree(WalletState s) {
     rootItem.getChildren().clear();
     for (var w : s.wallets()) {
-      TreeItem<SidebarNode> walletNode = new TreeItem<>(
-          new SidebarNode.WalletNode(w.name(), "Cardano wallet"));
+      TreeItem<SidebarNode> walletNode =
+          new TreeItem<>(new SidebarNode.WalletNode(w.name(), "Cardano wallet"));
       walletNode.setExpanded(true);
 
-      // Add account nodes (3 accounts per wallet for now)
-      for (int i = 0; i < 3; i++) {
-        String label = switch (i) {
-          case 0 -> "Account 1: Staking";
-          case 1 -> "Account 2: Long-Term ADA";
-          default -> "Account 3: Trading";
-        };
-        walletNode.getChildren().add(new TreeItem<>(
-            new SidebarNode.AccountNode(w.name(), i, label)));
+      // One node per CIP-1852 derivation account (account' index i, labelled "Account i+1").
+      for (int i = 0; i < ACCOUNTS_PER_WALLET; i++) {
+        walletNode
+            .getChildren()
+            .add(new TreeItem<>(new SidebarNode.AccountNode(w.name(), i, "Account " + (i + 1))));
       }
       rootItem.getChildren().add(walletNode);
     }

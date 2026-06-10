@@ -20,9 +20,7 @@ import com.zw3rk.bean.wallet.core.HdWallet;
 import java.util.List;
 import java.util.Set;
 
-/**
- * Immutable wallet state. Supports multiple named wallets.
- */
+/** Immutable wallet state. Supports multiple named wallets. */
 public record WalletState(
     List<WalletInfo> wallets,
     String activeWallet,
@@ -34,7 +32,8 @@ public record WalletState(
     int utxosFound,
     int externalAddressCount,
     int internalAddressCount,
-    String errorMessage) {
+    String errorMessage,
+    int activeAccount) {
 
   /** Defensive canonical constructor — makes collections immutable. */
   public WalletState {
@@ -43,7 +42,7 @@ public record WalletState(
   }
 
   public static WalletState initial() {
-    return new WalletState(List.of(), null, 0L, Set.of(), 0L, false, 0, 0, 0, 0, null);
+    return new WalletState(List.of(), null, 0L, Set.of(), 0L, false, 0, 0, 0, 0, null, 0);
   }
 
   public record UtxoEntry(String txIdHex, int index, long lovelace, String address) {}
@@ -55,7 +54,8 @@ public record WalletState(
     return wallets.stream()
         .filter(w -> w.name().equals(activeWallet))
         .map(WalletInfo::wallet)
-        .findFirst().orElse(null);
+        .findFirst()
+        .orElse(null);
   }
 
   public String adaBalanceDisplay() {

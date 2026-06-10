@@ -32,45 +32,146 @@ public final class WalletReducer {
         ws.removeIf(w -> w.name().equals(name));
         ws.add(new WalletState.WalletInfo(name, wallet));
         String active = old.activeWallet() != null ? old.activeWallet() : name;
-        yield new WalletState(ws, active, old.lovelaceBalance(), old.utxos(),
-            old.tipSlot(), old.isSyncing(), old.addressesScanned(), old.utxosFound(),
-            old.externalAddressCount(), old.internalAddressCount(), old.errorMessage());
+        yield new WalletState(
+            ws,
+            active,
+            old.lovelaceBalance(),
+            old.utxos(),
+            old.tipSlot(),
+            old.isSyncing(),
+            old.addressesScanned(),
+            old.utxosFound(),
+            old.externalAddressCount(),
+            old.internalAddressCount(),
+            old.errorMessage(),
+            old.activeAccount());
       }
       case WalletAction.RemoveWallet(String name) -> {
         List<WalletState.WalletInfo> ws = new ArrayList<>(old.wallets());
         ws.removeIf(w -> w.name().equals(name));
-        String active = name.equals(old.activeWallet()) ? (ws.isEmpty() ? null : ws.get(0).name()) : old.activeWallet();
-        yield new WalletState(ws, active, old.lovelaceBalance(), old.utxos(),
-            old.tipSlot(), old.isSyncing(), old.addressesScanned(), old.utxosFound(),
-            old.externalAddressCount(), old.internalAddressCount(), old.errorMessage());
+        String active =
+            name.equals(old.activeWallet())
+                ? (ws.isEmpty() ? null : ws.get(0).name())
+                : old.activeWallet();
+        yield new WalletState(
+            ws,
+            active,
+            old.lovelaceBalance(),
+            old.utxos(),
+            old.tipSlot(),
+            old.isSyncing(),
+            old.addressesScanned(),
+            old.utxosFound(),
+            old.externalAddressCount(),
+            old.internalAddressCount(),
+            old.errorMessage(),
+            old.activeAccount());
       }
       case WalletAction.SwitchWallet(String name) -> {
         boolean exists = old.wallets().stream().anyMatch(w -> w.name().equals(name));
         String active = exists ? name : old.activeWallet();
-        yield new WalletState(old.wallets(), active, old.lovelaceBalance(), old.utxos(),
-            old.tipSlot(), old.isSyncing(), old.addressesScanned(), old.utxosFound(),
-            old.externalAddressCount(), old.internalAddressCount(),
-            exists ? old.errorMessage() : "Wallet not found: " + name);
+        // Switching wallet resets to its first account; the UI re-syncs the new selection.
+        yield new WalletState(
+            old.wallets(),
+            active,
+            old.lovelaceBalance(),
+            old.utxos(),
+            old.tipSlot(),
+            old.isSyncing(),
+            old.addressesScanned(),
+            old.utxosFound(),
+            old.externalAddressCount(),
+            old.internalAddressCount(),
+            exists ? old.errorMessage() : "Wallet not found: " + name,
+            exists ? 0 : old.activeAccount());
       }
+      // Switching account clears the previous account's balance/UTxOs (they belong to a different
+      // derivation path) and flags syncing; the forced re-sync that follows fills in the new
+      // account.
+      case WalletAction.SelectAccount(int accountIndex) ->
+          new WalletState(
+              old.wallets(),
+              old.activeWallet(),
+              0L,
+              Set.of(),
+              old.tipSlot(),
+              true,
+              0,
+              0,
+              0,
+              0,
+              null,
+              accountIndex);
       case WalletAction.InitiateSync() ->
-          new WalletState(old.wallets(), old.activeWallet(), old.lovelaceBalance(),
-              old.utxos(), old.tipSlot(), true, 0, 0,
-              old.externalAddressCount(), old.internalAddressCount(), null);
+          new WalletState(
+              old.wallets(),
+              old.activeWallet(),
+              old.lovelaceBalance(),
+              old.utxos(),
+              old.tipSlot(),
+              true,
+              0,
+              0,
+              old.externalAddressCount(),
+              old.internalAddressCount(),
+              null,
+              old.activeAccount());
       case WalletAction.SyncProgress(int scanned, int found) ->
-          new WalletState(old.wallets(), old.activeWallet(), old.lovelaceBalance(),
-              old.utxos(), old.tipSlot(), true, scanned, found,
-              old.externalAddressCount(), old.internalAddressCount(), null);
+          new WalletState(
+              old.wallets(),
+              old.activeWallet(),
+              old.lovelaceBalance(),
+              old.utxos(),
+              old.tipSlot(),
+              true,
+              scanned,
+              found,
+              old.externalAddressCount(),
+              old.internalAddressCount(),
+              null,
+              old.activeAccount());
       case WalletAction.SyncComplete(long balance, var utxos, long tip, int ext, int internal) ->
-          new WalletState(old.wallets(), old.activeWallet(), balance, utxos,
-              tip, false, 0, 0, ext, internal, null);
+          new WalletState(
+              old.wallets(),
+              old.activeWallet(),
+              balance,
+              utxos,
+              tip,
+              false,
+              0,
+              0,
+              ext,
+              internal,
+              null,
+              old.activeAccount());
       case WalletAction.SyncFailed(String err) ->
-          new WalletState(old.wallets(), old.activeWallet(), old.lovelaceBalance(),
-              old.utxos(), old.tipSlot(), false, old.addressesScanned(), old.utxosFound(),
-              old.externalAddressCount(), old.internalAddressCount(), err);
+          new WalletState(
+              old.wallets(),
+              old.activeWallet(),
+              old.lovelaceBalance(),
+              old.utxos(),
+              old.tipSlot(),
+              false,
+              old.addressesScanned(),
+              old.utxosFound(),
+              old.externalAddressCount(),
+              old.internalAddressCount(),
+              err,
+              old.activeAccount());
       case WalletAction.TipUpdated(long newSlot) ->
-          new WalletState(old.wallets(), old.activeWallet(), old.lovelaceBalance(),
-              old.utxos(), newSlot, old.isSyncing(), old.addressesScanned(), old.utxosFound(),
-              old.externalAddressCount(), old.internalAddressCount(), old.errorMessage());
+          new WalletState(
+              old.wallets(),
+              old.activeWallet(),
+              old.lovelaceBalance(),
+              old.utxos(),
+              newSlot,
+              old.isSyncing(),
+              old.addressesScanned(),
+              old.utxosFound(),
+              old.externalAddressCount(),
+              old.internalAddressCount(),
+              old.errorMessage(),
+              old.activeAccount());
     };
   }
 }

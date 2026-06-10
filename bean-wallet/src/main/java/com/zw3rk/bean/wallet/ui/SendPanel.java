@@ -29,10 +29,10 @@ import com.zw3rk.bean.wallet.core.Signer;
 import com.zw3rk.bean.wallet.core.TransactionBuilder;
 import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
-import java.nio.file.Path;
 import java.util.function.Supplier;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -85,87 +85,146 @@ final class SendPanel {
     logArea.setPrefRowCount(6);
     logArea.setStyle("-fx-font-family: monospace; -fx-font-size: 11px;");
 
-    box.getChildren().addAll(title,
-        new Label("Recipient:"), toField,
-        new Label("Amount (ADA):"), amountField,
-        sendBtn, logArea);
+    box.getChildren()
+        .addAll(
+            title,
+            new Label("Recipient:"),
+            toField,
+            new Label("Amount (ADA):"),
+            amountField,
+            sendBtn,
+            logArea);
     return box;
   }
 
   private void send() {
     HdWallet wallet = walletSupplier.get();
-    if (wallet == null) { log("Not connected. Wait for sync to complete."); return; }
+    if (wallet == null) {
+      log("Not connected. Wait for sync to complete.");
+      return;
+    }
 
     String toAddr = toField.getText().trim();
-    if (toAddr.isEmpty()) { log("Enter a recipient address."); return; }
+    if (toAddr.isEmpty()) {
+      log("Enter a recipient address.");
+      return;
+    }
     double ada;
-    try { ada = Double.parseDouble(amountField.getText().trim()); }
-    catch (NumberFormatException e) { log("Invalid amount."); return; }
+    try {
+      ada = Double.parseDouble(amountField.getText().trim());
+    } catch (NumberFormatException e) {
+      log("Invalid amount.");
+      return;
+    }
     long lovelace = (long) (ada * 1_000_000L);
     sendBtn.setDisable(true);
     log("Building transaction...");
 
-    Thread.startVirtualThread(() -> {
-      try {
-        var toDecoded = Bech32.decode(toAddr);
-        if (toDecoded == null) {
-          Platform.runLater(() -> { log("Invalid address."); sendBtn.setDisable(false); });
-          return;
-        }
+    Thread.startVirtualThread(
+        () -> {
+          try {
+            var toDecoded = Bech32.decode(toAddr);
+            if (toDecoded == null) {
+              Platform.runLater(
+                  () -> {
+                    log("Invalid address.");
+                    sendBtn.setDisable(false);
+                  });
+              return;
+            }
 
-        List<CoinSelector.Utxo> utxos = new ArrayList<>();
-        for (var entry : store.current().utxos()) {
-          byte[] addr = (entry.address() != null && !entry.address().isEmpty())
-              ? HEX.parseHex(entry.address()) : null;
-          utxos.add(new CoinSelector.Utxo(
-              HEX.parseHex(entry.txIdHex()), entry.index(), entry.lovelace(), 60, addr));
-        }
+            List<CoinSelector.Utxo> utxos = new ArrayList<>();
+            for (var entry : store.current().utxos()) {
+              byte[] addr =
+                  (entry.address() != null && !entry.address().isEmpty())
+                      ? HEX.parseHex(entry.address())
+                      : null;
+              utxos.add(
+                  new CoinSelector.Utxo(
+                      HEX.parseHex(entry.txIdHex()), entry.index(), entry.lovelace(), 60, addr));
+            }
 
-        if (utxos.isEmpty()) {
-          Platform.runLater(() -> { log("No UTxOs available."); sendBtn.setDisable(false); });
-          return;
-        }
+            if (utxos.isEmpty()) {
+              Platform.runLater(
+                  () -> {
+                    log("No UTxOs available.");
+                    sendBtn.setDisable(false);
+                  });
+              return;
+            }
 
-        var changePkHash = wallet.paymentKeyHash(0, HdWallet.ROLE_INTERNAL, 0);
-        var changeAddr = AddressBuilder.buildEnterpriseAddress(changePkHash, NETWORK);
-        var changeAddrBytes = Bech32.decode(changeAddr).data();
+            // Change + signing use the selected account, matching the UTxOs we spend from.
+            int account = store.current().activeAccount();
+            var changePkHash = wallet.paymentKeyHash(account, HdWallet.ROLE_INTERNAL, 0);
+            var changeAddr = AddressBuilder.buildEnterpriseAddress(changePkHash, NETWORK);
+            var changeAddrBytes = Bech32.decode(changeAddr).data();
 
-        BuiltTransaction built = TransactionBuilder.build(
-            utxos, toDecoded.data(), lovelace, changeAddrBytes,
-            TransactionBuilder.DEFAULT_MIN_FEE_A, TransactionBuilder.DEFAULT_MIN_FEE_B,
-            System.currentTimeMillis() / 1000 + 7200);
+            BuiltTransaction built =
+                TransactionBuilder.build(
+                    utxos,
+                    toDecoded.data(),
+                    lovelace,
+                    changeAddrBytes,
+                    TransactionBuilder.DEFAULT_MIN_FEE_A,
+                    TransactionBuilder.DEFAULT_MIN_FEE_B,
+                    System.currentTimeMillis() / 1000 + 7200);
 
-        if (built == null) {
-          Platform.runLater(() -> { log("Insufficient funds."); sendBtn.setDisable(false); });
-          return;
-        }
+            if (built == null) {
+              Platform.runLater(
+                  () -> {
+                    log("Insufficient funds.");
+                    sendBtn.setDisable(false);
+                  });
+              return;
+            }
 
-        Platform.runLater(() -> log(String.format("Fee: %.6f ADA  Change: %.6f ADA",
-            built.fee() / 1_000_000.0, built.change() / 1_000_000.0)));
+            Platform.runLater(
+                () ->
+                    log(
+                        String.format(
+                            "Fee: %.6f ADA  Change: %.6f ADA",
+                            built.fee() / 1_000_000.0, built.change() / 1_000_000.0)));
 
-        byte[] signedTx = Signer.sign(built, wallet, 0, NETWORK);
-        byte[] txId = Blake2b.hash256(built.bodyCbor());
+            byte[] signedTx = Signer.sign(built, wallet, account, NETWORK);
+            byte[] txId = Blake2b.hash256(built.bodyCbor());
 
-        byte[] genTx = new CborWriter().writeArrayHeader(2).writeUInt(6).writeEncoded(signedTx).toByteArray();
+            byte[] genTx =
+                new CborWriter()
+                    .writeArrayHeader(2)
+                    .writeUInt(6)
+                    .writeEncoded(signedTx)
+                    .toByteArray();
 
-        try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2)) {
-          LocalTxSubmissionMessage msg = LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
-          final String txIdHex = HEX.formatHex(txId);
-          if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
-            Platform.runLater(() -> {
-              log("Submitted: " + txIdHex);
-              log("Track with: cardano-cli query utxo --tx-in " + txIdHex + "#0");
-              sendBtn.setDisable(false);
-            });
-          } else {
-            Platform.runLater(() -> { log("Rejected: " + msg); sendBtn.setDisable(false); });
+            try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2)) {
+              LocalTxSubmissionMessage msg =
+                  LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
+              final String txIdHex = HEX.formatHex(txId);
+              if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
+                Platform.runLater(
+                    () -> {
+                      log("Submitted: " + txIdHex);
+                      log("Track with: cardano-cli query utxo --tx-in " + txIdHex + "#0");
+                      sendBtn.setDisable(false);
+                    });
+              } else {
+                Platform.runLater(
+                    () -> {
+                      log("Rejected: " + msg);
+                      sendBtn.setDisable(false);
+                    });
+              }
+            }
+          } catch (Exception e) {
+            Platform.runLater(
+                () -> {
+                  log("Error: " + e.getMessage());
+                  sendBtn.setDisable(false);
+                });
           }
-        }
-      } catch (Exception e) {
-        Platform.runLater(() -> { log("Error: " + e.getMessage()); sendBtn.setDisable(false); });
-      }
-    });
+        });
   }
 
-  private void log(String message) { logArea.appendText(message + "\n"); }
+  private void log(String message) {
+    logArea.appendText(message + "\n");
+  }
 }

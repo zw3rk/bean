@@ -17,13 +17,14 @@
 package com.zw3rk.bean.wallet.ui;
 
 import com.zw3rk.bean.wallet.state.WalletFxStore;
+import java.util.function.Consumer;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
 /**
- * Main application layout: sidebar (280px fixed) + scrollable center viewport.
- * The center panel swaps between Global Portfolio and individual account views.
+ * Main application layout: sidebar (280px fixed) + scrollable center viewport. The center panel
+ * swaps between Global Portfolio and individual account views.
  */
 final class MainLayout extends BorderPane {
 
@@ -31,7 +32,8 @@ final class MainLayout extends BorderPane {
   private final SidebarView sidebar;
   private final VBox centerViewport;
 
-  MainLayout(WalletFxStore store, Runnable onAddWallet) {
+  MainLayout(
+      WalletFxStore store, Consumer<SidebarView.SidebarNode> onSelect, Runnable onAddWallet) {
     this.store = store;
     getStyleClass().add("sidebar-border");
     Stylesheets.load(this);
@@ -43,8 +45,8 @@ final class MainLayout extends BorderPane {
     centerViewport.getStyleClass().add("sidebar-border");
     setCenter(centerViewport);
 
-    // Sidebar
-    sidebar = new SidebarView(store, this::onSidebarSelect, onAddWallet);
+    // Sidebar — selection is handled by the caller (WalletUiApp), which owns the SyncEngine.
+    sidebar = new SidebarView(store, onSelect, onAddWallet);
     setLeft(sidebar);
   }
 
@@ -58,10 +60,5 @@ final class MainLayout extends BorderPane {
 
   WalletFxStore store() {
     return store;
-  }
-
-  private void onSidebarSelect(SidebarView.SidebarNode node) {
-    // SidebarView already dispatches state changes (SwitchWallet, etc.).
-    // The center viewport is bound to the state and updates reactively.
   }
 }

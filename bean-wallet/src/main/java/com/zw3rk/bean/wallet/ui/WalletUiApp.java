@@ -75,8 +75,8 @@ public final class WalletUiApp extends Application {
     // Main content area with portfolio dashboard
     centerContent = buildPortfolioView();
 
-    // Sidebar in main layout
-    mainLayout = new MainLayout(store, this::importWallet);
+    // Sidebar in main layout — WalletUiApp handles selection (it owns the SyncEngine).
+    mainLayout = new MainLayout(store, this::onSidebarSelect, this::importWallet);
     mainLayout.setView(centerContent);
 
     // Main layout fills the window; a slim footer reports slot / node status / sync below it.
@@ -120,6 +120,30 @@ public final class WalletUiApp extends Application {
               syncLabel.setText("Socket: " + path);
               syncLabel.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
             });
+  }
+
+  /**
+   * Sidebar selection: pick the wallet/account and force an immediate re-sync scoped to it, so the
+   * dashboard, send, receive and history panels (all bound to the store) reflect the new selection.
+   */
+  private void onSidebarSelect(SidebarView.SidebarNode node) {
+    switch (node) {
+      case SidebarView.SidebarNode.AccountNode(var wallet, int accountIndex, var label) ->
+          selectAccount(accountIndex);
+      case SidebarView.SidebarNode.WalletNode(var name, var desc) -> {
+        store.dispatch(new WalletAction.SwitchWallet(name));
+        selectAccount(0);
+      }
+      case SidebarView.SidebarNode.GlobalPortfolio() -> selectAccount(0);
+    }
+  }
+
+  /** Select a derivation account and re-sync it (no-op until a wallet is imported). */
+  private void selectAccount(int accountIndex) {
+    store.dispatch(new WalletAction.SelectAccount(accountIndex));
+    if (syncEngine != null) {
+      syncEngine.resync();
+    }
   }
 
   private void initWallet(String mnemonic) {
@@ -276,9 +300,10 @@ public final class WalletUiApp extends Application {
         e -> {
           var w = store.current().activeHdWallet();
           if (w != null) {
+            int account = store.current().activeAccount();
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < 3; i++) {
-              var pkHash = w.paymentKeyHash(0, 0, i);
+              var pkHash = w.paymentKeyHash(account, 0, i);
               var addr =
                   com.zw3rk.bean.wallet.core.AddressBuilder.buildEnterpriseAddress(
                       pkHash, sNetwork);
