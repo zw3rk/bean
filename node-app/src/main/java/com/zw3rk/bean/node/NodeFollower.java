@@ -36,6 +36,7 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import com.zw3rk.bean.node.relay.MempoolTxProvider;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.VolatileDb;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -175,7 +176,7 @@ public final class NodeFollower {
         while (running.getAsBoolean()) {
           ChainSyncMessage update = chainSync.requestNext(); // waits through AwaitReply at the tip
           if (update instanceof ChainSyncMessage.RollForward rollForward) {
-            persistRolledForwardBlock(chainDb, blockFetch, rollForward, ledger);
+            persistRolledForwardBlock(chainDb, blockFetch, rollForward, ledger, mempool);
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
             if (cursorPositioned) {
               rollBackTo(chainDb, rollBackward.point()); // a genuine reorg
@@ -207,12 +208,16 @@ public final class NodeFollower {
 
   /**
    * Fetch the rolled-forward block by its point and append it to the chain DB (skips non-Conway).
+   * After persisting, prune the {@code mempool} of the transactions that just landed in this block
+   * — otherwise admitted transactions would sit there forever, tombstoning their inputs so a wallet
+   * that re-selects an already-spent UTxO is told "input not found" on every retry.
    */
   private static void persistRolledForwardBlock(
       ChainDb chainDb,
       BlockFetchClient blockFetch,
       ChainSyncMessage.RollForward rollForward,
-      BlockSink ledger) {
+      BlockSink ledger,
+      Mempool mempool) {
     BlockHeader header = BlockHeader.decode(rollForward.header());
     if (!header.isConway()) {
       return; // only the Conway tip is followed (we never persist legacy eras)
@@ -232,10 +237,29 @@ public final class NodeFollower {
             raw);
     persistFollowedBlock(
         chainDb, ledger, new LedgerPoint(header.slot(), header.headerHash()), block, raw);
+    if (mempool != null) {
+      BlockView view = BlockView.decode(raw);
+      if (view.isConway()) {
+        pruneMempool(mempool, ConwayBlockBody.decode(view.bodySegments()));
+      }
+    }
     // A visible trace of the chain we follow (one line per adopted Conway block).
     System.out.printf(
         "⛓  followed block %d at slot %d (%d bytes)%n",
         header.blockNo(), header.slot(), raw.length);
+  }
+
+  /**
+   * Drop from the mempool the transactions confirmed by an adopted block (matched by tx id).
+   * Without this, admitted transactions sit in the mempool forever, tombstoning their inputs — so a
+   * wallet that re-selects an already-spent UTxO is told "input not found" on every retry.
+   */
+  static void pruneMempool(Mempool mempool, ConwayBlockBody body) {
+    List<byte[]> ids = new ArrayList<>(body.transactions().size());
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      ids.add(bt.tx().txId());
+    }
+    mempool.remove(ids);
   }
 
   /** Block-fetch retry budget for one block when the bearer returns corrupt/truncated bytes. */

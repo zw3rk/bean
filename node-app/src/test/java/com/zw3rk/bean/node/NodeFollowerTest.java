@@ -17,16 +17,23 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -98,5 +105,31 @@ final class NodeFollowerTest {
         chainDb.tip().orElseThrow().hash(),
         "tip must stay at h1; a block whose ledger apply failed must not advance the chain");
     chainDb.close();
+  }
+
+  /**
+   * Following a block must prune the mempool of the transactions it confirms. Without this, an
+   * admitted transaction sits in the mempool forever, tombstoning its inputs — so a wallet that
+   * re-selects an already-spent UTxO is told "input not found" on every retry.
+   */
+  @Test
+  void followingABlockPrunesItsTransactionsFromTheMempool() {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    byte[] txId = Blake2b.hash256(new byte[] {1});
+    Transaction tx =
+        new Transaction(txId, List.of(new Transaction.Input(filled(32, 0x0A), 0)), List.of(), 0);
+    assertTrue(mempool.add(new Mempool.Tx(tx, new WitnessSet(List.of()), 100)), "tx admitted");
+    assertEquals(1, mempool.size());
+
+    // A block that confirms this transaction (same tx id) is adopted; the mempool must drop it.
+    ConwayBlockBody block =
+        new ConwayBlockBody(
+            List.of(
+                new ConwayBlockBody.BlockTransaction(
+                    tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true)));
+    NodeFollower.pruneMempool(mempool, block);
+
+    assertEquals(0, mempool.size(), "the confirmed transaction is pruned");
+    assertFalse(mempool.hasTx(txId), "and is no longer held");
   }
 }
