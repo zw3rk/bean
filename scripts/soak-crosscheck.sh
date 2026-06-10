@@ -57,6 +57,7 @@ ALIGN_TIMEOUT="${ALIGN_TIMEOUT:-180}"
 STOP_ON_DIVERGENCE="${STOP_ON_DIVERGENCE:-1}"
 ARTIFACTS="${ARTIFACTS:-artifacts/soak-$NET}"
 BEAN_RESTART_CMD="${BEAN_RESTART_CMD:-}"
+UTXO_SAMPLE="${UTXO_SAMPLE:-500}" # tx-ins to deep-check (bean serves by-tx-in, not --whole-utxo)
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ "$MAGIC" = "764824073" ]; then NETARG=(--mainnet); else NETARG=(--testnet-magic "$MAGIC"); fi
@@ -90,7 +91,9 @@ cli_json() {
 
 q_tip() { cli_json "$1" query tip; }
 q_pparams() { cli_json "$1" query protocol-parameters; }
-q_utxo() { cli_json "$1" query utxo --whole-utxo --output-json; }
+# Whole UTxO — only the stock node serves this; bean serves by-tx-in / by-address, not GetUTxOWhole.
+# Used solely to draw a tx-in sample from the oracle (see sample_txins); the deep check is by-tx-in.
+q_utxo_whole() { cli_json "$1" query utxo --whole-utxo --output-json; }
 
 # Compare two JSON blobs (bean vs oracle) for a labelled aspect at a slot. On divergence: persist
 # both + the diff under ARTIFACTS and, unless STOP_ON_DIVERGENCE=0, abort the soak.
@@ -135,16 +138,42 @@ align_tip() {
   return 1
 }
 
-# A whole-UTxO diff, guarded against a block arriving mid-dump: snapshot both, then re-confirm the
-# tip is unchanged; if it moved, the dump straddled a block — skip this round and try later.
+# Draw a fixed sample of UTXO_SAMPLE tx-ins from the oracle's UTxO (one whole-utxo dump — the stock
+# node serves it; bean does not). Cached to ARTIFACTS/sample-txins.txt and reused across rounds: a
+# sampled entry spent later simply disappears from BOTH alike. Cleared at each epoch boundary so the
+# sample tracks fresh state. Returns 1 if the dump/sample is unavailable.
+sample_txins() {
+  local f="$ARTIFACTS/sample-txins.txt" whole="$ARTIFACTS/oracle-whole.json"
+  [ -s "$f" ] && return 0
+  say "sampling $UTXO_SAMPLE tx-ins from the oracle's UTxO (one-time whole-utxo dump)…"
+  q_utxo_whole "$ORACLE_SOCKET" >"$whole" || { fail "oracle whole-utxo dump failed"; return 1; }
+  jq -r 'keys[]' "$whole" 2>/dev/null | head -n "$UTXO_SAMPLE" >"$f"
+  rm -f "$whole"
+  [ -s "$f" ]
+}
+
+# The deep UTxO check, by tx-in sample (bean serves by-tx-in, not --whole-utxo): query the SAME
+# sample on both and diff. Both nodes are at the just-aligned tip; a tip-move during the queries
+# means the sample straddled a block, so skip and retry. A divergence here is a real UTxO mismatch.
 utxo_check() {
   local slot="$1" before after
-  before="$(q_tip "$BEAN_SOCKET" | jq -r '.slot')"
-  q_utxo "$BEAN_SOCKET"   >"$ARTIFACTS/bean-utxo.json"   || { fail "bean utxo query failed"; return 1; }
-  q_utxo "$ORACLE_SOCKET" >"$ARTIFACTS/oracle-utxo.json" || { fail "oracle utxo query failed"; return 1; }
-  after="$(q_tip "$BEAN_SOCKET" | jq -r '.slot')"
+  sample_txins || return 1
+  local args=()
+  while IFS= read -r ti; do
+    [ -n "$ti" ] && args+=(--tx-in "$ti")
+  done <"$ARTIFACTS/sample-txins.txt"
+  [ "${#args[@]}" -gt 0 ] || {
+    info "  …empty tx-in sample; skipping UTxO check"
+    return 1
+  }
+  before="$(q_tip "$BEAN_SOCKET" | jq -r '.slot' 2>/dev/null)"
+  cli_json "$BEAN_SOCKET" query utxo "${args[@]}" --output-json >"$ARTIFACTS/bean-utxo.json" \
+    || { fail "bean utxo by-tx-in query failed"; return 1; }
+  cli_json "$ORACLE_SOCKET" query utxo "${args[@]}" --output-json >"$ARTIFACTS/oracle-utxo.json" \
+    || { fail "oracle utxo by-tx-in query failed"; return 1; }
+  after="$(q_tip "$BEAN_SOCKET" | jq -r '.slot' 2>/dev/null)"
   if [ "$before" != "$after" ]; then
-    info "  …tip advanced during the UTxO dump ($before→$after); will retry next round"
+    info "  …tip advanced during the UTxO sample ($before→$after); will retry next round"
     return 1
   fi
   compare utxo "$slot" "$ARTIFACTS/bean-utxo.json" "$ARTIFACTS/oracle-utxo.json"
@@ -201,6 +230,7 @@ while true; do
 
   # --- epoch-boundary gate ---
   if [ "$boundary" -eq 1 ]; then
+    rm -f "$ARTIFACTS/sample-txins.txt" # re-sample the UTxO against fresh state next round
     clean_epochs=$((clean_epochs + 1))
     say "epoch boundary crossed → epoch $epoch (clean epochs: $clean_epochs/$EPOCHS)"
     if [ "$clean_epochs" -ge "$EPOCHS" ]; then
