@@ -51,6 +51,17 @@ public final class TransactionBuilder {
       return cmp != 0 ? cmp : Integer.compare(a.index(), b.index());
     });
 
+    // The fee is paid on the FULL signed transaction (minFeeB + minFeeA * size), not just the body.
+    // The witness set is deterministic: Ed25519 vkeys (32B) and signatures (64B) are fixed-size and
+    // Signer emits exactly one vkey witness per input, so a correctly-sized dummy witness set yields
+    // the byte-exact submitted size — no estimate and no safety margin (a margin would overpay the
+    // fee on every transaction).
+    List<TxCborEncoder.VkeyWitness> dummyWitnesses = new ArrayList<>(txIns.size());
+    for (int i = 0; i < txIns.size(); i++) {
+      dummyWitnesses.add(new TxCborEncoder.VkeyWitness(new byte[32], new byte[64]));
+    }
+    byte[] witnessSet = TxCborEncoder.encodeWitnessSet(dummyWitnesses);
+
     // Iterate fee until CBOR size stabilises (max 10 rounds).
     long fee = 0;
     long change;
@@ -62,7 +73,8 @@ public final class TransactionBuilder {
           txIns, recipientAddr, recipientAmount,
           changeAddr, change > 0 ? change : 0,
           fee, ttlSlot);
-      fee = minFeeB + body.length * minFeeA;
+      long signedSize = TxCborEncoder.encodeFullTx(body, witnessSet, true).length;
+      fee = minFeeB + signedSize * minFeeA;
       if (fee == prevFee) {
         change = selection.totalLovelace() - recipientAmount - fee;
         byte[] finalBody = TxCborEncoder.encodeTxBody(
