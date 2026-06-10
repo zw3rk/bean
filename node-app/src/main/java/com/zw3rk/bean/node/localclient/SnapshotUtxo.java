@@ -217,6 +217,12 @@ public final class SnapshotUtxo implements BlockSink {
    * Apply a decoded block to the overlay (spend inputs, create outputs), recording an undo diff.
    */
   synchronized void apply(LedgerPoint point, ConwayBlockBody body) {
+    // Idempotent per point: ignore a block at or before the point we've already applied (e.g. a
+    // re-fetch + re-apply after a transient follow failure), so a retry can't double-spend/-create.
+    LedgerPoint at = currentPoint;
+    if (at != null && point.slot() <= at.slot()) {
+      return;
+    }
     List<Transaction.Input> addedCreated = new ArrayList<>();
     Map<Transaction.Input, byte[]> removedCreated = new HashMap<>();
     List<Transaction.Input> addedSpent = new ArrayList<>();

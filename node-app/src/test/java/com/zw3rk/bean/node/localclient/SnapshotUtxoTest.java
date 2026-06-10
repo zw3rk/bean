@@ -189,6 +189,58 @@ final class SnapshotUtxoTest {
   }
 
   @Test
+  void applyingTheSameBlockTwiceIsIdempotent(@TempDir Path dir) throws Exception {
+    LedgerPoint base = new LedgerPoint(50, new byte[32]);
+    SnapshotUtxo utxo = new SnapshotUtxo(writeTables(dir), 0, dir.resolve("idem-overlay"), base);
+    byte[] txidA = Arrays.copyOf(txInKey(0xAA, 0), 32);
+
+    byte[] addrCC = new byte[29];
+    addrCC[0] = 0x60; // enterprise, testnet
+    Arrays.fill(addrCC, 1, 29, (byte) 0xCC);
+    byte[] newTxOut =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(addrCC)
+            .writeUInt(1)
+            .writeUInt(1_000_000)
+            .toByteArray();
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(txidA)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(newTxOut)
+            .toByteArray();
+    Transaction tx =
+        new Transaction(new byte[0], List.of(new Transaction.Input(txidA, 0)), List.of(), 0);
+    ConwayBlockBody block =
+        new ConwayBlockBody(
+            List.of(new ConwayBlockBody.BlockTransaction(tx, body, null, null, null, true)));
+    byte[] newTxId = ConwayTx.txId(body);
+    LedgerPoint at100 = new LedgerPoint(100, new byte[32]);
+
+    utxo.apply(at100, block);
+    // Re-applying the very same block (a re-fetch/retry after a transient follow failure) must be a
+    // no-op, never a double-spend/double-create — that's what makes apply-before-persist safe.
+    utxo.apply(at100, block);
+
+    assertEquals(0, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A spent exactly once");
+    assertEquals(1, mapSize(utxo.byTxIn(txInQuery(newTxId, 0))), "new output present exactly once");
+
+    // Undo history intact: a single rollback to base cleanly restores A (a double-apply would
+    // have left a stray diff or corrupted state).
+    utxo.rollbackTo(base);
+    assertEquals(1, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A restored after rollback to base");
+    assertEquals(0, mapSize(utxo.byTxIn(txInQuery(newTxId, 0))), "new output gone after rollback");
+  }
+
+  @Test
   void overlayPersistsAndReloadsAcrossRestart(@TempDir Path dir) throws Exception {
     Path tables = writeTables(dir);
     Path overlay = dir.resolve("utxo-overlay");

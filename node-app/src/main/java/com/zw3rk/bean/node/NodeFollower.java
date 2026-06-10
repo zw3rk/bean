@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
@@ -24,6 +25,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
@@ -34,6 +36,7 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import com.zw3rk.bean.node.relay.MempoolTxProvider;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.VolatileDb;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
@@ -215,11 +218,10 @@ public final class NodeFollower {
       return; // only the Conway tip is followed (we never persist legacy eras)
     }
     Point point = Point.at(header.slot(), header.headerHash());
-    List<byte[]> blocks = blockFetch.fetchRange(point, point);
-    if (blocks.isEmpty()) {
-      return;
+    byte[] raw = fetchValidatedBlock(blockFetch, point, header.headerHash(), BLOCK_FETCH_ATTEMPTS);
+    if (raw == null) {
+      return; // the server reports no such block
     }
-    byte[] raw = blocks.get(0);
     ChainDb.Block block =
         new ChainDb.Block(
             header.blockNo(),
@@ -236,16 +238,64 @@ public final class NodeFollower {
         header.blockNo(), header.slot(), raw.length);
   }
 
+  /** Block-fetch retry budget for one block when the bearer returns corrupt/truncated bytes. */
+  private static final int BLOCK_FETCH_ATTEMPTS = 3;
+
   /**
-   * Persist a followed block to the chain DB and apply it to the ledger (so {@code query utxo}
-   * reflects it). Visible for testing the consistency invariant.
+   * Fetch the block at {@code point} and validate it before we act on it: it must decode, be a
+   * Conway block, carry the requested header hash, and have a fully-decodable body. A flaky bearer
+   * can hand back truncated/garbled bytes, so we retry up to {@code attempts} times (a re-fetch may
+   * return clean bytes) and throw if every attempt is corrupt — the caller then reconnects and
+   * re-fetches, so a bad block never enters the ChainDb or the UTxO overlay. Returns {@code null}
+   * if the server reports it has no such block.
+   */
+  private static byte[] fetchValidatedBlock(
+      BlockFetchClient blockFetch, Point point, byte[] expectedHeaderHash, int attempts) {
+    String lastError = null;
+    for (int attempt = 1; attempt <= attempts; attempt++) {
+      List<byte[]> blocks = blockFetch.fetchRange(point, point);
+      if (blocks.isEmpty()) {
+        return null;
+      }
+      byte[] raw = blocks.get(0);
+      try {
+        BlockView view = BlockView.decode(raw);
+        if (!view.isConway()) {
+          throw new ProtocolException("block-fetch returned a non-Conway block at " + point);
+        }
+        if (!Arrays.equals(view.headerHash(), expectedHeaderHash)) {
+          throw new ProtocolException("block-fetch returned the wrong block at " + point);
+        }
+        ConwayBlockBody.decode(view.bodySegments()); // reject a truncated/garbled body
+        return raw;
+      } catch (RuntimeException corrupt) {
+        lastError = corrupt.getMessage(); // transient corruption — re-fetch and try again
+      }
+    }
+    throw new ProtocolException(
+        "block-fetch returned a corrupt block at "
+            + point
+            + " on all "
+            + attempts
+            + " attempts: "
+            + lastError);
+  }
+
+  /**
+   * Apply a followed block to the ledger, then persist it — in that order, so the ChainDb tip never
+   * advances past a block whose UTxO application failed (which would permanently drop the block's
+   * outputs from {@code query utxo}). {@code applyBlock} decodes the body before mutating, so a bad
+   * block throws here with no partial state, the block is not persisted, and the follower
+   * re-fetches and re-applies it on reconnect. Re-application is idempotent per point in the ledger
+   * sink, so a retry of an already-applied block is a no-op. Visible for testing the consistency
+   * invariant.
    */
   static void persistFollowedBlock(
       ChainDb chainDb, BlockSink ledger, LedgerPoint point, ChainDb.Block block, byte[] raw) {
-    chainDb.addBlock(block);
     if (ledger != null) {
       ledger.applyBlock(point, raw);
     }
+    chainDb.addBlock(block);
   }
 
   /**
