@@ -286,7 +286,7 @@ public final class UplcParser {
         private void skipWhitespaceAndComments() {
             while (pos < input.length()) {
                 char c = input.charAt(pos);
-                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',') {
                     if (c == '\n') { line++; col = 1; }
                     else col++;
                     pos++;
@@ -742,9 +742,13 @@ public final class UplcParser {
                     expect(TokenType.LBRACKET);
                     List<UplcAst.Const> fields = new ArrayList<>();
                     while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
-                        // Each field is a data value like (I 42) — wrapped in parens
-                        expect(TokenType.LPAREN);
-                        fields.add(parseDataConstructor());
+                        if (current.is(TokenType.LPAREN)) {
+                            fields.add(parseDataConstructor());
+                        } else if (current.is(TokenType.NAME)) {
+                            fields.add(parseBareDataConstructor());
+                        } else {
+                            throw error("expected data element or ']', got " + current.type);
+                        }
                     }
                     expect(TokenType.RBRACKET);
                     expect(TokenType.RPAREN);
@@ -776,12 +780,19 @@ public final class UplcParser {
                     yield new UplcAst.Const.DataValue(cbor);
                 }
                 case "List" -> {
-                    // (List [(elem1) (elem2) ...])
+                    // (List [I 0, I 1, ...]) — elements may be bare data constructors
                     expect(TokenType.LBRACKET);
                     List<UplcAst.Const> elems = new ArrayList<>();
                     while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
-                        expect(TokenType.LPAREN);
-                        elems.add(parseDataConstructor());
+                        if (current.is(TokenType.LPAREN)) {
+                            // Parenthesized element: (I 0)
+                            elems.add(parseDataConstructor());
+                        } else if (current.is(TokenType.NAME)) {
+                            // Bare data constructor: I 0
+                            elems.add(parseBareDataConstructor());
+                        } else {
+                            throw error("expected data element or ']', got " + current.type);
+                        }
                     }
                     expect(TokenType.RBRACKET);
                     expect(TokenType.RPAREN);
@@ -795,6 +806,32 @@ public final class UplcParser {
 
         /** Parse a data constructor term like (I 42) or (B #01). Consumes LPAREN, the ctor,
          *  its argument, and RPAREN. Returns the DataValue. */
+        private UplcAst.Const.DataValue parseBareDataConstructor() {
+            // Called when we see a NAME outside an LPAREN in a data list.
+            // Reads I <int> or B <bytes> without expecting a trailing RPAREN.
+            if (!current.is(TokenType.NAME)) {
+                throw error("expected bare data constructor name, got " + current.type);
+            }
+            String dataCtor = current.text;
+            advance();
+            return switch (dataCtor) {
+                case "I" -> {
+                    Token lit = current;
+                    expect(TokenType.INTEGER_LITERAL);
+                    byte[] cbor = Builtins.encodeCborInteger(new BigInteger(lit.text));
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                case "B" -> {
+                    Token lit = current;
+                    expect(TokenType.BYTESTRING_LITERAL);
+                    byte[] cbor = Builtins.encodeCborByteString(hexToBytes(lit.text));
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                default ->
+                    throw error("unsupported bare data constructor: " + dataCtor);
+            };
+        }
+
         private UplcAst.Const.DataValue parseDataConstructor() {
             if (!current.is(TokenType.NAME)) {
                 throw error("expected data constructor name (I, B, Constr, Map, List) but got " + current.type);
