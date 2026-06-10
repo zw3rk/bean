@@ -16,24 +16,23 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerDb;
 import com.zw3rk.bean.ledger.conway.LedgerDiff;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
- * A {@link BlockSink} backed by a {@link LedgerDb} with an off-heap
- * {@link com.zw3rk.bean.storage.MmappedUtxo}. Decodes each Conway
- * block, extracts spends/creates, builds a {@link LedgerDiff}, and applies
- * it — keeping the live UTxO current for queries and mempool validation.
+ * A {@link BlockSink} backed by a {@link LedgerDb} with an off-heap {@link
+ * com.zw3rk.bean.storage.MmappedUtxo}. Decodes each Conway block, extracts spends/creates,
+ * builds a {@link LedgerDiff}, and applies it — keeping the live UTxO current for queries and
+ * mempool validation.
  */
 public final class LedgerDbBlockSink implements BlockSink {
 
@@ -60,12 +59,17 @@ public final class LedgerDbBlockSink implements BlockSink {
           UtxoEntry entry = db.get(in);
           if (entry != null) consumed.put(in, entry);
         }
-        int idx = 0;
-        for (var out : bt.tx().outputs()) {
-          Transaction.Input utxoRef = new Transaction.Input(txId, idx++);
-          produced.put(utxoRef, new UtxoEntry(out.value().coin(),
-              com.zw3rk.bean.ledger.conway.Addresses.paymentCredentialOf(out.address()),
-              out.value().multiAsset()));
+        var outs = bt.tx().outputs();
+        for (int i = 0; i < outs.size(); i++) {
+          var out = outs.get(i);
+          // The UTxO index of an output is its position in the transaction's output list.
+          Transaction.Input utxoRef = new Transaction.Input(txId, i);
+          produced.put(
+              utxoRef,
+              new UtxoEntry(
+                  out.value().coin(),
+                  Addresses.paymentCredentialOf(out.address()),
+                  out.value().multiAsset()));
         }
       }
     }
@@ -81,5 +85,7 @@ public final class LedgerDbBlockSink implements BlockSink {
   }
 
   /** The underlying LedgerDb (for shutdown persistence). */
-  public LedgerDb db() { return db; }
+  public LedgerDb db() {
+    return db;
+  }
 }

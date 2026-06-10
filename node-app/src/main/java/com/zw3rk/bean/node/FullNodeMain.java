@@ -23,8 +23,6 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.Point;
-import com.zw3rk.bean.node.CompositeBlockSink;
-import com.zw3rk.bean.node.LedgerDbBlockSink;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
@@ -136,12 +134,17 @@ public final class FullNodeMain {
 
     // Phase 3: optional mmap-backed LedgerDb for off-heap UTxO
     Path mmapFile = dbDir.resolve("utxo.mmap");
-    LedgerDbBlockSink[] mmapSink = {null};
+    // Single assignment on every path → effectively final, so the shutdown-hook lambda can capture
+    // it.
+    final LedgerDbBlockSink mmapSink;
     if (snapshotUtxo != null && Files.exists(mmapFile)) {
-      var mmapDb = com.zw3rk.bean.storage.MmappedUtxo.createLedgerDb(
-          mmapFile, 10_000_000L, basePoint, SECURITY_PARAM_K);
-      mmapSink[0] = new LedgerDbBlockSink(mmapDb);
+      var mmapDb =
+          com.zw3rk.bean.storage.MmappedUtxo.createLedgerDb(
+              mmapFile, 10_000_000L, basePoint, SECURITY_PARAM_K);
+      mmapSink = new LedgerDbBlockSink(mmapDb);
       System.out.println("using mmap-backed UTxO (" + mmapFile + ")");
+    } else {
+      mmapSink = null;
     }
     // A reloaded overlay may put us past the snapshot: resume from its point and align the ChainDb
     // to it; if the ChainDb can't be aligned, discard the overlay and rebuild from the snapshot.
@@ -184,10 +187,10 @@ public final class FullNodeMain {
                       snapshotUtxo.persist(); // checkpoint the live UTxO so the next start resumes
                     }
                     // Phase 3: persist mmap-backed LedgerDb as full snapshot
-                    if (mmapSink[0] != null) {
+                    if (mmapSink != null) {
                       try {
                         var snapshot = dbDir.resolve("snapshot");
-                        Files.write(snapshot, mmapSink[0].db().writeSnapshot());
+                        Files.write(snapshot, mmapSink.db().writeSnapshot());
                       } catch (Exception e) {
                         System.err.println("failed to persist mmap snapshot: " + e);
                       }
@@ -217,8 +220,8 @@ public final class FullNodeMain {
           5_000,
           mempool,
           snapshotPoint,
-          mmapSink[0] != null
-              ? new CompositeBlockSink(java.util.List.of(snapshotUtxo, mmapSink[0]))
+          mmapSink != null
+              ? new CompositeBlockSink(java.util.List.of(snapshotUtxo, mmapSink))
               : snapshotUtxo);
     }
   }
