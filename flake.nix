@@ -28,7 +28,7 @@
       let
         pkgs = import nixpkgs {
           inherit system;
-          # -> pkgs.libsodium-vrf (+ libblst, secp256k1) for later milestones.
+          # -> pkgs.libsodium-vrf (+ libblst, secp256k1) for M5 Plutus phase-2.
           overlays = [ iohkNix.overlays.crypto ];
         };
 
@@ -54,6 +54,10 @@
             pkgs.jextract
             # The Cardano VRF libsodium fork (loaded via FFM at runtime, M3+).
             pkgs.libsodium-vrf
+
+            # secp256k1 Schnorr BIP340 via FFM (Plutus phase-2, M5+).
+            # Provided by iohk-nix crypto overlay from bitcoin-core/secp256k1 v0.3.2.
+            pkgs.libsecp256k1
 
             # VCS + project tooling.
             pkgs.git
@@ -86,12 +90,13 @@
             # FFM (Panama) resolves native libraries at runtime via dlopen().
             # Point the dynamic loader at the VRF libsodium fork (used from M3).
             export CARDANO_BEAN_LIBSODIUM="${pkgs.libsodium-vrf}/lib"
+            export CARDANO_BEAN_LIBSECP256K1="${pkgs.libsecp256k1}/lib"
           '' + (
             # macOS searches DYLD_*; Linux searches LD_LIBRARY_PATH.
             if pkgs.stdenv.isDarwin then ''
-              export DYLD_FALLBACK_LIBRARY_PATH="$CARDANO_BEAN_LIBSODIUM''${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+              export DYLD_FALLBACK_LIBRARY_PATH="$CARDANO_BEAN_LIBSODIUM:$CARDANO_BEAN_LIBSECP256K1''${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
             '' else ''
-              export LD_LIBRARY_PATH="$CARDANO_BEAN_LIBSODIUM''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              export LD_LIBRARY_PATH="$CARDANO_BEAN_LIBSODIUM:$CARDANO_BEAN_LIBSECP256K1''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             ''
           ) + ''
             echo "🫘 cardano-bean  ·  $(java -version 2>&1 | head -1)  ·  $(gradle --version 2>/dev/null | sed -n 's/^Gradle //p' | head -1 | xargs echo Gradle)"
