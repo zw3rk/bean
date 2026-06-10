@@ -56,8 +56,8 @@ class ConformanceTest {
       UplcAst.Program program = UplcParser.parse(c.program());
       program = UplcParser.toDeBruijn(program);
       CekMachine.EvalResult result = CekMachine.evaluateWithBudget(program.term());
-      String actual = formatValue(result.value());
-      String expected = extractTerm(c.expectedProgram());
+      String actual = normalize(formatValue(result.value()));
+      String expected = normalize(extractTerm(c.expectedProgram()));
       assertEquals(expected, actual,
           "Result mismatch for " + c.name());
       assertTrue(result.budget().cpu() >= 0);
@@ -72,15 +72,23 @@ class ConformanceTest {
     }
   }
 
+  /** Normalize both sides for comparison: de Bruijn, unit, whitespace. */
+  static String normalize(String s) {
+    return s.replaceAll("\\s+", " ")
+            .replaceAll("\\b[a-z][a-z0-9_]*-(\\d+)\\b", "$1")  // z-0 → 0
+            .replaceAll("\\(\\)", "(con unit ())")               // () ↔ (con unit ())
+            .trim();
+  }
+
   private boolean isExpectedFailure(String expected) {
     return expected.strip().startsWith("evaluation failure");
   }
-
-  /** Extract the inner term from (program version term). Handles multi-line. */
+  /** Normalize the PluC expected output to match our de Bruijn convention.
+   *  PluC uses "name-index" format for bound variables; we use just "index".
+   *  Strip the "name-" prefix so both sides compare using pure de Bruijn. */
   static String extractTerm(String expected) {
     String s = expected.replace('\n', ' ').replaceAll("\\s+", " ").trim();
-    // Strip (program version ...) wrapper: find third '(' which starts the term
-    // Pattern: (program <version> <term>)
+    // Strip (program version ...) wrapper
     int firstParen = s.indexOf('(');
     if (firstParen < 0) return s;
     int secondParen = s.indexOf('(', firstParen + 1);
@@ -88,14 +96,16 @@ class ConformanceTest {
     int thirdParen = s.indexOf('(', secondParen + 1);
     int termStart, termEnd;
     if (thirdParen < 0) {
-      // Only two paren groups: (program ... <term>) — term is at secondParen
       termStart = secondParen;
     } else {
-      // Three paren groups: (program (...) <inner-term>)
       termStart = thirdParen;
     }
     termEnd = findMatchingClose(s, termStart);
-    return s.substring(termStart, termEnd + 1).replaceAll("\\s+", " ").trim();
+    String result = s.substring(termStart, termEnd + 1).replaceAll("\\s+", " ").trim();
+    // Normalize de Bruijn names: "z-0" → "0", "f-1" → "1"
+    // Pattern: a lowercase letter or sequence of letters followed by "-" and digits
+    result = result.replaceAll("\\b[a-z][a-z0-9_]*-(\\d+)\\b", "$1");
+    return result;
   }
 
   private static int findMatchingClose(String s, int openIdx) {
