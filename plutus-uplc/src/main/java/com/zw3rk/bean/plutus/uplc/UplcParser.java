@@ -57,7 +57,7 @@ public final class UplcParser {
 
     // ---- Token types ---------------------------------------------------------
     private enum TokenType {
-        LPAREN, RPAREN, LBRACKET, RBRACKET,
+        LPAREN, RPAREN, LBRACKET, RBRACKET, COMMA,
         PROGRAM, LAM, CON, BUILTIN, DELAY, FORCE, ERROR, CONSTR, CASE,
         INTEGER_LITERAL, BYTESTRING_LITERAL, STRING_LITERAL,
         BOOL_LITERAL, UNIT_LITERAL, VERSION, NAME, EOF
@@ -226,6 +226,7 @@ public final class UplcParser {
                 case ')' -> { pos++; col++; current = new Token(TokenType.RPAREN, ")", start); }
                 case '[' -> { pos++; col++; current = new Token(TokenType.LBRACKET, "[", start); }
                 case ']' -> { pos++; col++; current = new Token(TokenType.RBRACKET, "]", start); }
+                case ',' -> { pos++; col++; current = new Token(TokenType.COMMA, ",", start); }
 
                 case '"' -> {
                     pos++; col++;
@@ -632,7 +633,7 @@ public final class UplcParser {
             return new UplcAst.Term.Constant(value);
         }
 
-        /** Parse a list literal: [elem1 elem2 ...] — space-separated, no commas. */
+        /** Parse a list literal: [elem1 elem2 ...] — space or comma separated. */
         private UplcAst.Const parseListLiteral() {
             expect(TokenType.LBRACKET);
             if (accept(TokenType.RBRACKET)) {
@@ -641,19 +642,22 @@ public final class UplcParser {
             List<UplcAst.Const> elements = new ArrayList<>();
             while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
                 elements.add(parseConstLiteral());
+                accept(TokenType.COMMA); // skip optional comma separator
             }
             expect(TokenType.RBRACKET);
             return new UplcAst.Const.ProtoList(elements);
         }
 
-        /** Parse a compound literal — a pair: (value1 value2) or just a single value in parens. */
+        /** Parse a compound literal — a pair: (value1 value2) or just a single value in parens.
+         *  Values may be separated by comma. */
         private UplcAst.Const parseCompoundLiteral() {
             expect(TokenType.LPAREN);
             UplcAst.Const first = parseConstLiteral();
             if (accept(TokenType.RPAREN)) {
                 return first;
             }
-            // In conformance format, pairs use space: (val1 val2), not comma
+            accept(TokenType.COMMA); // skip optional comma separator
+            // In conformance format, pairs use space or comma: (val1 val2) or (val1, val2)
             UplcAst.Const second = parseConstLiteral();
             expect(TokenType.RPAREN);
             return new UplcAst.Const.ProtoPair(first, second);
@@ -883,25 +887,58 @@ public final class UplcParser {
             expect(TokenType.CASE);
             UplcAst.Term scrutinee = parseTerm();
             List<UplcAst.Term.Branch> branches = new ArrayList<>();
+            int tag = 0;
             while (!accept(TokenType.RPAREN)) {
-                expect(TokenType.LPAREN);
-                // constr tag — an integer-like NAME token
-                if (current.type != TokenType.NAME) throw error("expected branch tag");
-                int constrTag = Integer.parseInt(current.text);
-                advance();
-                // Bindings — lowercase names before the body
-                List<UplcAst.Name> bindings = new ArrayList<>();
-                while (current.type == TokenType.NAME
-                    && !current.text.isEmpty()
-                    && Character.isLowerCase(current.text.charAt(0))) {
-                    bindings.add(new UplcAst.Name(current.text, -1));
-                    advance();
+                // Each branch is a term; tags are assigned positionally.
+                // Optionally, branches may be wrapped in parens with explicit tags
+                // and binder names: (tag binding... body).
+                if (current.is(TokenType.LPAREN)) {
+                    // Peek ahead to see if this is an explicit-tag branch
+                    int savedPos = pos, savedLine = line, savedCol = col;
+                    Token savedCurrent = current;
+                    advance(); // consume LPAREN
+                    // Check if next token is an integer NAMED tag
+                    if (current.is(TokenType.NAME) && isIntegerString(current.text)) {
+                        int explicitTag = Integer.parseInt(current.text);
+                        advance();
+                        // Bindings — lowercase names before the body
+                        List<UplcAst.Name> bindings = new ArrayList<>();
+                        while (current.type == TokenType.NAME
+                            && !current.text.isEmpty()
+                            && Character.isLowerCase(current.text.charAt(0))) {
+                            bindings.add(new UplcAst.Name(current.text, -1));
+                            advance();
+                        }
+                        UplcAst.Term body = parseTerm();
+                        expect(TokenType.RPAREN);
+                        branches.add(new UplcAst.Term.Branch(explicitTag, bindings, body));
+                    } else {
+                        // Not an explicit-tag branch; backtrack and parse as plain term
+                        pos = savedPos; line = savedLine; col = savedCol;
+                        current = savedCurrent;
+                        UplcAst.Term body = parseTerm();
+                        branches.add(new UplcAst.Term.Branch(tag, List.of(), body));
+                    }
+                } else {
+                    UplcAst.Term body = parseTerm();
+                    branches.add(new UplcAst.Term.Branch(tag, List.of(), body));
                 }
-                UplcAst.Term body = parseTerm();
-                expect(TokenType.RPAREN);
-                branches.add(new UplcAst.Term.Branch(constrTag, bindings, body));
+                tag++;
             }
             return new UplcAst.Term.Case(scrutinee, branches);
+        }
+
+        private static boolean isIntegerString(String s) {
+            if (s.isEmpty()) return false;
+            int start = 0;
+            if (s.charAt(0) == '-') {
+                if (s.length() == 1) return false;
+                start = 1;
+            }
+            for (int i = start; i < s.length(); i++) {
+                if (s.charAt(i) < '0' || s.charAt(i) > '9') return false;
+            }
+            return true;
         }
 
         private UplcAst.Term parseApplication() {

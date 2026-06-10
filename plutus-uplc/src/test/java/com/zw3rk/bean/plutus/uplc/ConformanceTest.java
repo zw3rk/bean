@@ -81,7 +81,8 @@ class ConformanceTest {
   }
 
   private boolean isExpectedFailure(String expected) {
-    return expected.strip().startsWith("evaluation failure");
+    String s = expected.strip();
+    return s.startsWith("evaluation failure") || s.startsWith("parse error");
   }
   /** Normalize the PluC expected output to match our de Bruijn convention.
    *  PluC uses "name-index" format for bound variables; we use just "index".
@@ -210,12 +211,14 @@ class ConformanceTest {
   }
 
   static String formatConstr(int tag, List<CekMachine.CekValue> fields) {
+    if (fields.isEmpty()) return "(constr " + tag + ")";
     StringJoiner sj = new StringJoiner(" ");
     for (CekMachine.CekValue f : fields) sj.add(formatValue(f));
     return "(constr " + tag + " " + sj + ")";
   }
 
   static String formatConstrTerm(int tag, List<UplcAst.Term> fields) {
+    if (fields.isEmpty()) return "(constr " + tag + ")";
     StringJoiner sj = new StringJoiner(" ");
     for (UplcAst.Term f : fields) sj.add(formatTerm(f));
     return "(constr " + tag + " " + sj + ")";
