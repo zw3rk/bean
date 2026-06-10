@@ -152,6 +152,9 @@ public final class UplcParser {
             case KECCAK_256                 -> "keccak_256";
             case BLAKE2B_224                -> "blake2b_224";
             case RIPEMD_160                 -> "ripemd_160";
+            case LESS_THAN_BYTESTRING       -> "lessThanByteString";
+            case LESS_THAN_EQUALS_BYTESTRING -> "lessThanEqualsByteString";
+            case DROP_LIST                   -> "dropList";
             case BLS12_381_G1_ADD_AGGREGATE -> "bls12_381_G1_add_aggregate";
             case BLS12_381_G2_ADD_AGGREGATE -> "bls12_381_G2_add_aggregate";
             case BLS12_381_G1_VERIFY_AGGREGATE -> "bls12_381_G1_verify_aggregate";

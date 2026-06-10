@@ -78,6 +78,8 @@ public final class Builtins {
       case LENGTH_OF_BYTESTRING      -> lengthOfByteString(args);
       case INDEX_BYTESTRING          -> indexByteString(args);
       case EQUALS_BYTESTRING         -> equalsByteString(args);
+      case LESS_THAN_BYTESTRING       -> lessThanByteString(args);
+      case LESS_THAN_EQUALS_BYTESTRING -> lessThanEqualsByteString(args);
 
       // ---- Bool (26) ----
       case IF_THEN_ELSE              -> ifThenElse(args);
@@ -93,6 +95,7 @@ public final class Builtins {
       case HEAD_LIST                 -> headList(args);
       case TAIL_LIST                 -> tailList(args);
       case NULL_LIST                 -> nullList(args);
+      case DROP_LIST                 -> dropList(args);
 
       // ---- Data (36-51) ----
       case CHOOSE_DATA               -> chooseData(args);
@@ -2173,5 +2176,28 @@ public final class Builtins {
 
   private static String builtinName(String name) {
     return name;
+  }
+
+  private static UplcAst.Const lessThanByteString(List<UplcAst.Const> args) {
+    checkArgCount("lessThanByteString", args, 2);
+    byte[] a = getByteString(args, 0, "lessThanByteString");
+    byte[] b = getByteString(args, 1, "lessThanByteString");
+    return new UplcAst.Const.BoolValue(java.util.Arrays.compareUnsigned(a, b) < 0);
+  }
+
+  private static UplcAst.Const lessThanEqualsByteString(List<UplcAst.Const> args) {
+    checkArgCount("lessThanEqualsByteString", args, 2);
+    byte[] a = getByteString(args, 0, "lessThanEqualsByteString");
+    byte[] b = getByteString(args, 1, "lessThanEqualsByteString");
+    return new UplcAst.Const.BoolValue(java.util.Arrays.compareUnsigned(a, b) <= 0);
+  }
+
+  private static UplcAst.Const dropList(List<UplcAst.Const> args) {
+    checkArgCount("dropList", args, 2);
+    long n = getInteger(args, 0, "dropList").longValueExact();
+    var list = getProtoList(args, 1, "dropList");
+    if (n <= 0) return new UplcAst.Const.DataValue(encodeCborList(new UplcAst.Const.ProtoList(list.elements())));
+    var kept = list.elements().stream().skip(n).toList();
+    return new UplcAst.Const.DataValue(encodeCborList(new UplcAst.Const.ProtoList(new java.util.ArrayList<>(kept))));
   }
 }

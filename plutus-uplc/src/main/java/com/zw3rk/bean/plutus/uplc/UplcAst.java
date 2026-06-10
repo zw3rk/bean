@@ -311,7 +311,10 @@ public final class UplcAst {
 
     // --- Integer (V3+) ---
     EXP_MOD_INTEGER(89, 3),
-    RIPEMD_160(90, 1);
+    RIPEMD_160(90, 1),
+    LESS_THAN_BYTESTRING(91, 2),
+    LESS_THAN_EQUALS_BYTESTRING(92, 2),
+    DROP_LIST(93, 2);
 
     private final int index;
     private final int arity;

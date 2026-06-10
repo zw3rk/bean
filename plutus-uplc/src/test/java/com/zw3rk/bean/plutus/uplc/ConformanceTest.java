@@ -199,6 +199,12 @@ class ConformanceTest {
       case UplcAst.Const.ProtoPair(var fst, var snd) ->
           "(con (pair value value) (" + formatConst(fst) + ", " + formatConst(snd) + "))";
       case UplcAst.Const.DataValue(var cbor) -> "(con data #" + HEX.formatHex(cbor) + ")";
+      case UplcAst.Const.Bls12_381_G1_Element(var bs) ->
+          "(con bls12_381_G1_element 0x" + HEX.formatHex(bs) + ")";
+      case UplcAst.Const.Bls12_381_G2_Element(var bs) ->
+          "(con bls12_381_G2_element 0x" + HEX.formatHex(bs) + ")";
+      case UplcAst.Const.Bls12_381_MlResult(var bs) ->
+          "(con bls12_381_MlResult 0x" + HEX.formatHex(bs) + ")";
       default -> "<const:" + c.getClass().getSimpleName() + ">";
     };
   }
