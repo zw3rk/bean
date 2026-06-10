@@ -49,22 +49,6 @@ public final class CostModel {
     // Flat costs from Plutus Core specification. ProtocolParams wiring (slope +
     // intercept per argument) is future work — these are the baseline costs.
 
-    private static final ExBudget COST_INT_ADD       = new ExBudget(85638, 100);
-    private static final ExBudget COST_VERIFY_ED25519 = new ExBudget(53384111, 100);
-    private static final ExBudget COST_VERIFY_ECDSA   = new ExBudget(57996947, 100);
-    private static final ExBudget COST_VERIFY_SCHNORR = new ExBudget(57996947, 100);
-    private static final ExBudget COST_HASH_FAST      = new ExBudget(201921, 100);
-    private static final ExBudget COST_HASH_MEDIUM    = new ExBudget(806990, 100);
-    private static final ExBudget COST_HASH_SLOW      = new ExBudget(1927926, 100);
-    private static final ExBudget COST_SERIALISE_DATA = new ExBudget(1159724, 200);
-    private static final ExBudget COST_BLS_G1_ADD     = new ExBudget(525380, 100);
-    private static final ExBudget COST_BLS_G1_MUL     = new ExBudget(23228849, 100);
-    private static final ExBudget COST_BLS_G2_ADD     = new ExBudget(525380, 100);
-    private static final ExBudget COST_BLS_G2_MUL     = new ExBudget(23228849, 100);
-    private static final ExBudget COST_PAIRING        = new ExBudget(233620349, 100);
-    private static final ExBudget COST_FAST           = new ExBudget(50000, 100);
-    private static final ExBudget COST_MEDIUM         = new ExBudget(200000, 100);
-    private static final ExBudget COST_EXPENSIVE      = new ExBudget(1000000, 100);
 
     /** Look up the per-builtin cost from the Plutus Core cost model. */
     private static ExBudget costOfBuiltin(UplcAst.BuiltinFunction fn, int argCount) {
