@@ -5,6 +5,7 @@ rootProject.name = "cardano-bean"
 include(
     "cbor",
     "crypto",
+    "crypto-ffi-sodium",
     "network-mux",
     "network-protocols",
     "ledger-conway",

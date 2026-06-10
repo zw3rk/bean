@@ -24,7 +24,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
-import com.zw3rk.bean.crypto.SodiumVrf;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;

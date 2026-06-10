@@ -60,7 +60,6 @@ listOf("propertyTest", "integrationTest").forEach { suite ->
 // FFM (Panama) is finalized in JDK 25; enabling native access pre-empts the
 // runtime restriction warnings for the modules that call libsodium-vrf.
 tasks.withType<Test>().configureEach {
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
     // Headroom for loading a snapshot UTxO set into memory (integration tests).
     maxHeapSize = "2g"
     // Forward opt-in integration-test overrides (host / magic / epoch nonce) from the Gradle CLI
