@@ -893,7 +893,7 @@ public final class UplcParser {
                 while (current.type == TokenType.NAME
                     && !current.text.isEmpty()
                     && Character.isLowerCase(current.text.charAt(0))) {
-                    bindings.add(new UplcAst.Name(current.text));
+                    bindings.add(new UplcAst.Name(current.text, -1));
                     advance();
                 }
                 UplcAst.Term body = parseTerm();

@@ -374,7 +374,7 @@ public final class CekMachine {
                         for (int i = args.size() - 1; i >= 0; i--) {
                             stack.add(new CekFrame.AppValue(args.get(i)));
                         }
-                        yield new CekState.Computing(branch, env);
+                        yield new CekState.Computing(branch.body(), env);
                     }
                     default ->
                         new CekState.Error(
