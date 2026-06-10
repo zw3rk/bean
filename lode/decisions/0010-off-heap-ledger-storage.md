@@ -121,26 +121,33 @@ utxo kept current by followed blocks). It currently layers over the O(n) table
 scan; **Stage 4** repoints its base lookups at `RawUtxoStore.get` so there is one
 overlay over the O(log n) base. No second overlay is built.
 
-### Stage 3 — bootstrap from the Mithril snapshot (next)
-Build a `RawUtxoStore` from the UTxO-HD `tables` file: scan the CBOR map of
-`MemPack TxIn → MemPack TxOut`, convert each value to Conway TxOut CBOR
-(`MemPackTxOut.toConwayTxOut`, the same bytes queries return), and feed the
-entries to `build`. No full-heap copy — the heap holds only the index records
-while building. (`ledger-conway`/`node-app` own this; `storage` stays generic.)
+### Stage 3 — bootstrap from the Mithril snapshot ✅ done
+`node-app/.../RawUtxoBootstrap.fromTables`: scans the UTxO-HD `tables` CBOR map
+of `MemPack TxIn → MemPack TxOut`, converts each value to Conway TxOut CBOR
+(`MemPackTxOut.toConwayTxOut`, the same bytes queries return) via a lazy
+iterator (only the current value on the heap), and feeds `RawUtxoStore.build`.
+`storage` stays byte-oriented; the MemPack knowledge lives in node-app.
 
-### Stage 4 — wire into queries + validation (kills the heap blocker)
-- Queries: `SnapshotUtxo` delegates by-txIn lookups (and the base-spend check)
-  to `RawUtxoStore.get` instead of `scanTable` — O(log n), one overlay impl.
-- Validation: the mempool/phase-1 path resolves `UtxoEntry` from the off-heap
-  store on demand (decode the raw TxOut bytes) instead of the heap
-  `HashMap` that `SnapshotLoader.loadUtxo` materialises today (`setFullValidation`
-  even copies it) — the ~24 GB blocker. Needs an overlay-aware `Map` view so
-  the validator's in-flight mutations don't touch the immutable base.
+### Stage 4 — wire into queries + validation ✅ done (kills the heap blocker)
+- **Validation:** `OverlayUtxoMap` (ledger-conway) layers the validator's
+  mutations over an immutable base it never copies; `Mempool.setFullValidation`/
+  `setTip` wrap the tip in it instead of `new HashMap<>(tipUtxo)`. The base is a
+  `RawUtxoEntryView` (node-app) — a `Map<TxIn,UtxoEntry>` over `RawUtxoStore`
+  that decodes each TxOut on demand (`ConwayTx.decodeTxOutEntry`). `FullNodeMain`
+  hands that to the mempool instead of `SnapshotLoader.loadUtxo`'s heap map —
+  the ~24 GB blocker is gone.
+- **Queries:** `SnapshotUtxo.attachBaseStore` points by-txIn base lookups at
+  `RawUtxoStore.get` (O(log n)) instead of the O(n) table scan; by-address still
+  scans (no address index yet). Bytes returned are byte-identical to the scan.
+- `FullNodeMain` builds the store once (cached under `db/<net>/utxo`, rebuilt
+  only when `tables` is newer) and uses it for both paths.
 
-### Stage 5 — full sync test
+### Stage 5 — full sync test (next; live)
 1. Sync a full Preview/Preprod epoch on the off-heap UTxO. Verify RSS < 1 GB.
 2. Gate: `make ci-local` green; memory profile shows bounded heap; N2C queries
-   stay byte-exact vs the stock-node oracle.
+   stay byte-exact vs the stock-node oracle. The gated `OffHeapUtxoCrossCheckIT`
+   already proves the bootstrap+decode is byte-exact vs `loadUtxo` on a real
+   snapshot; Stage 5 adds the live RSS + multi-epoch divergence run.
 
 ## Consequences
 
