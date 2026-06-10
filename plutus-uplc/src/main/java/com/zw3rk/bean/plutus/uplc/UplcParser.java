@@ -152,6 +152,9 @@ public final class UplcParser {
             case KECCAK_256                 -> "keccak_256";
             case BLAKE2B_224                -> "blake2b_224";
             case RIPEMD_160                 -> "ripemd_160";
+            case LESS_THAN_BYTESTRING       -> "lessThanByteString";
+            case LESS_THAN_EQUALS_BYTESTRING -> "lessThanEqualsByteString";
+            case DROP_LIST                   -> "dropList";
             case BLS12_381_G1_ADD_AGGREGATE -> "bls12_381_G1_add_aggregate";
             case BLS12_381_G2_ADD_AGGREGATE -> "bls12_381_G2_add_aggregate";
             case BLS12_381_G1_VERIFY_AGGREGATE -> "bls12_381_G1_verify_aggregate";
@@ -883,25 +886,48 @@ public final class UplcParser {
             expect(TokenType.CASE);
             UplcAst.Term scrutinee = parseTerm();
             List<UplcAst.Term.Branch> branches = new ArrayList<>();
+            int positionalTag = 0;
             while (!accept(TokenType.RPAREN)) {
-                expect(TokenType.LPAREN);
-                // constr tag — an integer-like NAME token
-                if (current.type != TokenType.NAME) throw error("expected branch tag");
-                int constrTag = Integer.parseInt(current.text);
-                advance();
-                // Bindings — lowercase names before the body
-                List<UplcAst.Name> bindings = new ArrayList<>();
-                while (current.type == TokenType.NAME
-                    && !current.text.isEmpty()
-                    && Character.isLowerCase(current.text.charAt(0))) {
-                    bindings.add(new UplcAst.Name(current.text, -1));
-                    advance();
+                if (current.type == TokenType.LPAREN) {
+                    expect(TokenType.LPAREN);
+                    // Check for explicit tag: integer followed by more content
+                    if (current.type == TokenType.NAME && isIntegerString(current.text)) {
+                        int constrTag = Integer.parseInt(current.text);
+                        advance();
+                        List<UplcAst.Name> bindings = new ArrayList<>();
+                        while (current.type == TokenType.NAME
+                            && !current.text.isEmpty()
+                            && Character.isLowerCase(current.text.charAt(0))) {
+                            bindings.add(new UplcAst.Name(current.text, -1));
+                            advance();
+                        }
+                        UplcAst.Term body = parseTerm();
+                        expect(TokenType.RPAREN);
+                        branches.add(new UplcAst.Term.Branch(constrTag, bindings, body));
+                    } else {
+                        // Positional branch: just a body term
+                        UplcAst.Term body = parseTerm();
+                        expect(TokenType.RPAREN);
+                        branches.add(new UplcAst.Term.Branch(positionalTag++, List.of(), body));
+                    }
+                } else {
+                    // Bare positional branch (no parens)
+                    UplcAst.Term body = parseTerm();
+                    branches.add(new UplcAst.Term.Branch(positionalTag++, List.of(), body));
                 }
-                UplcAst.Term body = parseTerm();
-                expect(TokenType.RPAREN);
-                branches.add(new UplcAst.Term.Branch(constrTag, bindings, body));
             }
             return new UplcAst.Term.Case(scrutinee, branches);
+        }
+
+        /** Returns true if s is a valid integer string (decimal). */
+        private static boolean isIntegerString(String s) {
+            if (s == null || s.isEmpty()) return false;
+            int start = s.charAt(0) == '-' ? 1 : 0;
+            if (start >= s.length()) return false;
+            for (int i = start; i < s.length(); i++) {
+                if (!Character.isDigit(s.charAt(i))) return false;
+            }
+            return true;
         }
 
         private UplcAst.Term parseApplication() {
