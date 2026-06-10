@@ -51,7 +51,13 @@ public final class ImmutableDb implements AutoCloseable {
    * header (as ChainSync delivered it) and {@code body} the whole block, so the relay re-serves
    * both byte-for-byte. Materialised on demand from an {@link Entry} by reading the file.
    */
-  public record StoredBlock(long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {}
+  public record StoredBlock(long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {
+    public StoredBlock {
+      hash = hash.clone();
+      header = header.clone();
+      body = body.clone();
+    }
+  }
 
   /** The heap-resident index entry: chain position + file offsets, never the header/body bytes. */
   private record Entry(
@@ -101,6 +107,9 @@ public final class ImmutableDb implements AutoCloseable {
       long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {
     if (blockNo < 0) {
       throw new StorageException("negative block number: " + blockNo);
+    }
+    if (hash == null || header == null || body == null) {
+      throw new StorageException("null argument: hash=" + (hash == null) + " header=" + (header == null) + " body=" + (body == null));
     }
     Entry current = tip;
     if (current != null && blockNo != current.blockNo() + 1) {

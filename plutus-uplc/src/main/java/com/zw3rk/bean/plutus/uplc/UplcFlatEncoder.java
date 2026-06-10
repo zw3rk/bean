@@ -63,9 +63,10 @@ public final class UplcFlatEncoder {
         return;
       }
       List<Byte> chunks = new ArrayList<>();
+      BigInteger mask = BigInteger.valueOf(127);
       while (n.signum() > 0) {
-        chunks.add((byte) (n.mod(BigInteger.valueOf(128)).intValue()));
-        n = n.divide(BigInteger.valueOf(128));
+        chunks.add((byte) n.and(mask).intValue());
+        n = n.shiftRight(7);
       }
       for (int i = 0; i < chunks.size(); i++) {
         boolean more = i < chunks.size() - 1;

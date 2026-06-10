@@ -26,6 +26,11 @@ import java.util.HexFormat;
  */
 public record AssetId(byte[] policyId, byte[] assetName) {
 
+  public AssetId {
+    policyId = policyId.clone();
+    assetName = assetName.clone();
+  }
+
   @Override
   public boolean equals(Object o) {
     return o instanceof AssetId a

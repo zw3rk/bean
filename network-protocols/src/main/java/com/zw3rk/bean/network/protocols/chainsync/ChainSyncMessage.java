@@ -40,7 +40,11 @@ public sealed interface ChainSyncMessage
    * (the {@code ns8} bytes from inside the outer tag-24 wrapper); decode it with
    * {@link BlockHeader#decode}.
    */
-  record RollForward(byte[] header, Tip tip) implements ChainSyncMessage {}
+  record RollForward(byte[] header, Tip tip) implements ChainSyncMessage {
+    public RollForward {
+      header = header.clone();
+    }
+  }
 
   /** Roll our chain back to {@code point}. */
   record RollBackward(Point point, Tip tip) implements ChainSyncMessage {}

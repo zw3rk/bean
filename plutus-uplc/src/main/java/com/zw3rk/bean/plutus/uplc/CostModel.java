@@ -46,7 +46,7 @@ public final class CostModel {
     private static final ExBudget CASE_COST      = new ExBudget(1000, 100);
 
     // ── Default builtin cost (placeholder until M5.3 proper cost models) ───
-
+    // TODO: Wire per-builtin cost models from protocol parameters (M5.3).
     private static final ExBudget DEFAULT_BUILTIN_OP_COST =
         new ExBudget(10000, 100);
 

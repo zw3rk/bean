@@ -47,7 +47,7 @@ public final class Mux implements AutoCloseable {
   private final Object egressLock = new Object();
   private volatile boolean running;
   private volatile boolean closed;
-  private Thread ingress;
+  private volatile Thread ingress;
 
   public Mux(MuxBearer bearer) {
     this.bearer = bearer;

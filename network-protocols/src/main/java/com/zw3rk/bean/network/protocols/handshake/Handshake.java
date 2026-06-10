@@ -44,6 +44,17 @@ public final class Handshake {
   /** The version at and above which version data gains peerSharing + query. */
   private static final int PEER_SHARING_FROM = 11;
 
+  /**
+   * Sentinel values for the handshake message tags, per handshake-node-to-node.cddl:
+   * 0 = MsgProposeVersions, 1 = MsgAcceptVersion, 2 = MsgRefuse, 3 = MsgQueryReply.
+   * These serve as discriminators throughout encode/decode; using named constants
+   * makes the wire-format intent explicit.
+   */
+  private static final int TAG_PROPOSE = 0;
+  private static final int TAG_ACCEPT = 1;
+  private static final int TAG_REFUSE = 2;
+  private static final int TAG_QUERY_REPLY = 3;
+
   private Handshake() {}
 
   /**
@@ -55,7 +66,7 @@ public final class Handshake {
       throw new IllegalArgumentException("invalid version range " + minVersion + ".." + maxVersion);
     }
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(2).writeUInt(0); // MsgProposeVersions tag
+    w.writeArrayHeader(2).writeUInt(TAG_PROPOSE); // MsgProposeVersions tag
     w.writeMapHeader(maxVersion - minVersion + 1);
     for (int v = minVersion; v <= maxVersion; v++) { // ascending => canonical map keys
       w.writeUInt(v);
@@ -83,7 +94,7 @@ public final class Handshake {
   public static NavigableMap<Integer, VersionData> decodeProposal(CborReader r) {
     expectArity(r.readArrayHeader(), 2, "MsgProposeVersions [0, map]");
     long tag = r.readUInt();
-    if (tag != 0) {
+    if (tag != TAG_PROPOSE) {
       throw new HandshakeException("expected MsgProposeVersions (0), got " + tag);
     }
     long n = r.readMapHeader();
@@ -99,7 +110,7 @@ public final class Handshake {
   /** Encode {@code MsgAcceptVersion} for the negotiated version. */
   public static byte[] acceptVersion(int version, VersionData data) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(3).writeUInt(1).writeUInt(version);
+    w.writeArrayHeader(3).writeUInt(TAG_ACCEPT).writeUInt(version);
     writeVersionData(w, version, data);
     return w.toByteArray();
   }
@@ -107,7 +118,7 @@ public final class Handshake {
   /** Encode {@code MsgRefuse} with a {@code VersionMismatch} listing the versions we support. */
   public static byte[] refuseVersionMismatch(Collection<Integer> supportedVersions) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(2).writeUInt(2); // MsgRefuse
+    w.writeArrayHeader(2).writeUInt(TAG_REFUSE); // MsgRefuse
     w.writeArrayHeader(2).writeUInt(0); // refuseReason = [0, [versions]] (VersionMismatch)
     w.writeArrayHeader(supportedVersions.size());
     for (int v : supportedVersions) {
@@ -121,16 +132,16 @@ public final class Handshake {
     long arity = r.readArrayHeader(); // outer array; the count depends on the tag below
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 1 -> {
+      case TAG_ACCEPT -> {
         expectArity(arity, 3, "MsgAcceptVersion [1, version, data]");
         int version = (int) r.readUInt();
         yield new HandshakeResult.Accepted(version, decodeVersionData(r));
       }
-      case 2 -> {
+      case TAG_REFUSE -> {
         expectArity(arity, 2, "MsgRefuse [2, reason]");
         yield new HandshakeResult.Refused(decodeRefuseReason(r));
       }
-      case 3 -> {
+      case TAG_QUERY_REPLY -> {
         expectArity(arity, 2, "MsgQueryReply [3, table]");
         yield new HandshakeResult.Refused("peer replied to a version query (msg 3)");
       }

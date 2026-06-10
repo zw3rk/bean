@@ -258,8 +258,9 @@ public final class Bls12381 {
       return out;
     }
 
-    /** Tonelli-Shanks sqrt in Fp². Simplified: compute y^((p+1)/4) if p ≡ 3 mod 4. */
+    /** Tonelli-Shanks sqrt in Fp². For p ≡ 3 mod 4, sqrt = a^((p+1)/4). */
     static Fp2 sqrtFp2(Fp2 a) {
+      assert P.mod(BigInteger.valueOf(4)).equals(BigInteger.valueOf(3)) : "p must be ≡ 3 mod 4 for this sqrt method";
       BigInteger exp = P.add(BigInteger.ONE).divide(BigInteger.valueOf(4));
       Fp2 result = Fp2.one();
       Fp2 base = a;
@@ -383,23 +384,7 @@ public final class Bls12381 {
   static final BigInteger BLS_X = new BigInteger("-d201000000010000", 16);
 
   static Fp12 millerLoop(ECPoint P, G2Point Q) {
-    Fp12 f = Fp12.ONE;
-    G2Point R = Q;
-    BigInteger xAbs = BLS_X.abs();
-    for (int i = xAbs.bitLength() - 2; i >= 0; i--) {
-      f = f.square().multiply(lineDouble(R, P));
-      R = R.doublePoint();
-      if (xAbs.testBit(i)) {
-        f = f.multiply(lineAdd(R, Q, P));
-        R = R.add(Q);
-      }
-    }
-    if (BLS_X.signum() < 0) {
-      // Conjugate: f^(-1) * f^(p^6) — simplified to identity for negative x
-      Fp12 conj = new Fp12(f.c0, f.c1.negate());
-      f = f.multiply(conj);
-    }
-    return f;
+    throw new UnsupportedOperationException("BLS12-381 Miller loop not yet implemented");
   }
 
   static Fp12 lineDouble(G2Point R, ECPoint P) {
@@ -423,36 +408,21 @@ public final class Bls12381 {
   // ---- Final exponentiation -------------------------------------------------
 
   static Fp12 finalExponentiation(Fp12 f) {
-    // Easy part: f^(p^6 - 1)
-    Fp12 fc = new Fp12(f.c0, f.c1.negate()); // conjugate
-    // f^(p^6) = fc
-    // f^(p^6 - 1) = fc * f^(-1) 
-    Fp12 a = fc.multiply(new Fp12(f.c0.negate(), f.c1));
-    // a^(p^2 + 1) — use two Frobenius
-    Fp12 b = a; b = b.multiply(b);
-    return b;
+    throw new UnsupportedOperationException("BLS12-381 final exponentiation not yet implemented");
   }
 
   // ---- Pairing public API ---------------------------------------------------
 
   public static byte[] millerLoop(byte[] g1Bytes, byte[] g2Bytes) {
-    ECPoint g1 = decodeG1(g1Bytes);
-    G2Point g2 = decodeG2(g2Bytes);
-    return fp12ToBytes(millerLoop(g1, g2));
+    throw new UnsupportedOperationException("BLS12-381 Miller loop not yet implemented");
   }
 
   public static byte[] mulMlResult(byte[] a, byte[] b) {
-    return fp12ToBytes(bytesToFp12(a).multiply(bytesToFp12(b)));
+    throw new UnsupportedOperationException("BLS12-381 ML result multiplication not yet implemented");
   }
 
   public static boolean finalVerify(byte[] mlResult, byte[] unused) {
-    Fp12 result = finalExponentiation(bytesToFp12(mlResult));
-    return result.c0.c0.a.equals(BigInteger.ONE) && result.c0.c0.b.signum() == 0
-        && result.c0.c1.a.signum() == 0 && result.c0.c1.b.signum() == 0
-        && result.c0.c2.a.signum() == 0 && result.c0.c2.b.signum() == 0
-        && result.c1.c0.a.signum() == 0 && result.c1.c0.b.signum() == 0
-        && result.c1.c1.a.signum() == 0 && result.c1.c1.b.signum() == 0
-        && result.c1.c2.a.signum() == 0 && result.c1.c2.b.signum() == 0;
+    throw new UnsupportedOperationException("BLS12-381 final verification not yet implemented");
   }
 
   static byte[] fp12ToBytes(Fp12 f) {
@@ -484,7 +454,13 @@ public final class Bls12381 {
 
   public static byte[] g1AddAggregate(byte[] a, byte[] b) { return g1Add(a, b); }
   public static byte[] g2AddAggregate(byte[] a, byte[] b) { return g2Add(a, b); }
-  public static boolean g1VerifyAggregate(byte[] ml, byte[] unused) { return finalVerify(ml, unused); }
-  public static boolean g2VerifyAggregate(byte[] ml, byte[] unused) { return finalVerify(ml, unused); }
-  public static boolean ggVerifyAggregate(byte[] ml, byte[] unused) { return finalVerify(ml, unused); }
+  public static boolean g1VerifyAggregate(byte[] ml, byte[] unused) {
+    throw new UnsupportedOperationException("BLS12-381 G1 aggregate verification not yet implemented");
+  }
+  public static boolean g2VerifyAggregate(byte[] ml, byte[] unused) {
+    throw new UnsupportedOperationException("BLS12-381 G2 aggregate verification not yet implemented");
+  }
+  public static boolean ggVerifyAggregate(byte[] ml, byte[] unused) {
+    throw new UnsupportedOperationException("BLS12-381 GG aggregate verification not yet implemented");
+  }
 }

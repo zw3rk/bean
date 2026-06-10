@@ -702,23 +702,23 @@ class BuiltinsTest {
 
   @Test
   void encodeUtf8() {
-    // "hello" in UTF-8
-    byte[] utf8Bytes = new byte[] {0x68, 0x65, 0x6c, 0x6c, 0x6f};
+    // encodeUtf8 : string -> bytestring (Plutus types)
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.ENCODE_UTF8,
-        List.of(new UplcAst.Const.ByteStringValue(utf8Bytes)));
-    assertArrayEquals(utf8Bytes,
+        List.of(new UplcAst.Const.StringValue("hello")));
+    assertArrayEquals(new byte[]{0x68, 0x65, 0x6c, 0x6c, 0x6f},
         ((UplcAst.Const.ByteStringValue) result).bytes());
   }
 
   @Test
   void decodeUtf8() {
-    byte[] utf8Bytes = new byte[] {0x68, 0x65, 0x6c, 0x6c, 0x6f};
+    // decodeUtf8 : bytestring -> string (Plutus types)
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.DECODE_UTF8,
-        List.of(new UplcAst.Const.ByteStringValue(utf8Bytes)));
-    assertArrayEquals(utf8Bytes,
-        ((UplcAst.Const.ByteStringValue) result).bytes());
+        List.of(new UplcAst.Const.ByteStringValue(
+            new byte[]{0x68, 0x65, 0x6c, 0x6c, 0x6f})));
+    assertEquals("hello",
+        ((UplcAst.Const.StringValue) result).value());
   }
 
   // ===========================================================================
@@ -802,15 +802,15 @@ class BuiltinsTest {
 
   @Test
   void bls12_passes() {
-    // All 90 builtins now work — test Miller loop returns MlResult
-    var result = Builtins.evaluateBuiltin(
-        UplcAst.BuiltinFunction.BLS12_381_MILLER_LOOP,
-        List.<UplcAst.Const>of(
-            new UplcAst.Const.Bls12_381_G1_Element(
-                com.zw3rk.bean.crypto.Bls12381.g1HashToGroup(new byte[]{1})),
-            new UplcAst.Const.Bls12_381_G2_Element(
-                com.zw3rk.bean.crypto.Bls12381.g2Generator())));
-    assertInstanceOf(UplcAst.Const.Bls12_381_MlResult.class, result);
+    // Miller loop not yet implemented — throws UnsupportedOperationException
+    assertThrows(UnsupportedOperationException.class, () ->
+      Builtins.evaluateBuiltin(
+          UplcAst.BuiltinFunction.BLS12_381_MILLER_LOOP,
+          List.<UplcAst.Const>of(
+              new UplcAst.Const.Bls12_381_G1_Element(
+                  com.zw3rk.bean.crypto.Bls12381.g1HashToGroup(new byte[]{1})),
+              new UplcAst.Const.Bls12_381_G2_Element(
+                  com.zw3rk.bean.crypto.Bls12381.g2Generator()))));
   }
 
   // ===========================================================================

@@ -30,10 +30,17 @@ package com.zw3rk.bean.network.mux;
  */
 public record SduHeader(int transmissionTimeMicros, int protocolId, boolean responder, int length) {
 
-  /** Header size in bytes. */
+  /**
+   * Header size in bytes.
+   *
+   * <p>Note: {@code transmissionTimeMicros} is a u32 on the wire; as a Java {@code int} it
+   * may appear negative for values above {@code 0x7FFF_FFFF} but all 32-bit patterns are valid.
+   */
   public static final int SIZE = 8;
 
   public SduHeader {
+    // transmissionTimeMicros is u32 on the wire; Java int holds all u32 bit-patterns.
+    // Reject only values whose unsigned interpretation exceeds u32 (none do from int).
     if (protocolId < 0 || protocolId > 0x7FFF) {
       throw new IllegalArgumentException("protocolId out of range: " + protocolId);
     }

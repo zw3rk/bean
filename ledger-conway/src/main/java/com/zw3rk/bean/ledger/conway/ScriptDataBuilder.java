@@ -149,10 +149,10 @@ public final class ScriptDataBuilder {
         dcert, wdrl, validRange, signatories, redeemers, data, id));
   }
 
-  /** Extract the payment credential from an output address (approximate). */
+  /** Extract the payment credential from an output address. */
   private static Credential extractCredential(Transaction.Output out) {
-    // For now, create a dummy key-hash credential
-    return Credential.keyHash(new byte[28]);
+    Credential cred = Addresses.paymentCredentialOf(out.address());
+    return cred != null ? cred : Credential.keyHash(new byte[28]);
   }
 
   // ---- ScriptContext --------------------------------------------------------

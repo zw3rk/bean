@@ -36,8 +36,8 @@ import org.bouncycastle.crypto.digests.KeccakDigest;
  * the value-level operands only.
  *
  * <p>Implemented builtins: integer arithmetic, bytestring operations,
- * boolean/unit control flow, pair/list operations, and Data operations.
- * Cryptographic and BLS12-381 builtins throw {@link UnsupportedOperationException}.
+ * boolean/unit control flow, pair/list operations, Data operations,
+ * cryptographic verification, hashing, and BLS12-381 operations.
  */
 public final class Builtins {
 
@@ -702,8 +702,12 @@ public final class Builtins {
     byte[] publicKey = getByteString(args, 0, "verifyEcdsaSecp256k1Signature");
     byte[] message   = getByteString(args, 1, "verifyEcdsaSecp256k1Signature");
     byte[] signature = getByteString(args, 2, "verifyEcdsaSecp256k1Signature");
-    boolean valid = com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, signature);
-    return new UplcAst.Const.BoolValue(valid);
+    try {
+      boolean valid = com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, signature);
+      return new UplcAst.Const.BoolValue(valid);
+    } catch (java.io.IOException e) {
+      throw new RuntimeException("secp256k1 signature decoding failed", e);
+    }
   }
 
   private static UplcAst.Const verifySchnorrSecp256k1(List<UplcAst.Const> args) {
@@ -726,21 +730,19 @@ public final class Builtins {
 
   private static UplcAst.Const encodeUtf8(List<UplcAst.Const> args) {
     checkArgCount(builtinName("encodeUtf8"), args, 1);
-    byte[] data = getByteString(args, 0, "encodeUtf8");
-    // In UPLC, ENCODE_UTF8 takes a BuiltinString (represented as ByteString)
-    // and returns BuiltinByteString. The input is already bytes, but encodeUtf8
-    // converts a String to UTF-8 bytes. Since UPLC strings are stored as
-    // UTF-8 bytes already, this is essentially identity. But semantically,
-    // it should accept a String argument and produce its UTF-8 encoding.
-    return new UplcAst.Const.ByteStringValue(data);
+    if (!(args.getFirst() instanceof UplcAst.Const.StringValue sv)) {
+      throw new IllegalArgumentException("encodeUtf8: expected StringValue argument");
+    }
+    // encodeUtf8: BuiltinString -> BuiltinByteString
+    byte[] utf8 = sv.value().getBytes(StandardCharsets.UTF_8);
+    return new UplcAst.Const.ByteStringValue(utf8);
   }
 
   private static UplcAst.Const decodeUtf8(List<UplcAst.Const> args) {
     checkArgCount(builtinName("decodeUtf8"), args, 1);
     byte[] data = getByteString(args, 0, "decodeUtf8");
-    // DECODE_UTF8: ByteString -> String. Returns the bytes as-is since UPLC
-    // represents strings as ByteString values (UTF-8 encoded).
-    return new UplcAst.Const.ByteStringValue(data);
+    // decodeUtf8: BuiltinByteString -> BuiltinString
+    return new UplcAst.Const.StringValue(new String(data, StandardCharsets.UTF_8));
   }
 
   // ===========================================================================

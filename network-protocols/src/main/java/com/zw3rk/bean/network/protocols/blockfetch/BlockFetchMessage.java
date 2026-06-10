@@ -33,7 +33,11 @@ public sealed interface BlockFetchMessage
   record NoBlocks() implements BlockFetchMessage {}
 
   /** One block of the batch; {@code raw} is the era-tagged block bytes. */
-  record Block(byte[] raw) implements BlockFetchMessage {}
+  record Block(byte[] raw) implements BlockFetchMessage {
+    public Block {
+      raw = raw.clone();
+    }
+  }
 
   /** The batch is complete. */
   record BatchDone() implements BlockFetchMessage {}

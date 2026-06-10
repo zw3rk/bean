@@ -84,6 +84,9 @@ public record WitnessSet(
   /**
    * A redeemer: the index of the input/mint/cert/withdrawal this redeems,
    * the execution-unit budget, and its tag (spend/mint/cert/reward).
+   *
+   * <p>Positional field ordering matches the CDDL redeemer specification:
+   * {@code redeemer = [tag, index, datum, redeemerCbor, exUnitsMem, exUnitsSteps]}.
    */
   public record Redeemer(Tag tag, int index, byte[] datum, byte[] redeemerCbor, long exUnitsMem, long exUnitsSteps) {
     public enum Tag { SPEND, MINT, CERT, REWARD }

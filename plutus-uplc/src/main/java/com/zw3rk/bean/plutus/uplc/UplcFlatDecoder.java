@@ -129,8 +129,8 @@ public final class UplcFlatDecoder {
     try {
       tag = r.readBits(4);
     } catch (IllegalArgumentException e) {
-      // End of stream in list context
-      return null;
+      // End of stream in list context — malformed input
+      throw new IllegalArgumentException("flat: unexpected end of stream in term list", e);
     }
 
     return switch (tag) {

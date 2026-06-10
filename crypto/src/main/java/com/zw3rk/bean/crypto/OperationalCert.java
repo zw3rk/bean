@@ -43,6 +43,8 @@ public record OperationalCert(
           "operational certificate hot KES vkey must be 32 bytes, got "
               + (hotKesVKey == null ? "null" : hotKesVKey.length));
     }
+    hotKesVKey = hotKesVKey.clone();
+    coldSignature = coldSignature.clone();
   }
 
   /** The bytes the cold key signs: {@code hotKesVKey ‖ word64BE(counter) ‖ word64BE(kesPeriod)}. */

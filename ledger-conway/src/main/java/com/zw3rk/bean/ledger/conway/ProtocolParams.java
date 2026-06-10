@@ -23,6 +23,9 @@ package com.zw3rk.bean.ledger.conway;
  * transaction size (idx 3), the stake-key / pool deposits (idx 5/6),
  * coins-per-UTxO-byte (idx 14), and the reference-script cost per byte (idx 30,
  * the last Conway field).
+ *
+ * <p>Consider using a Builder pattern in the future to avoid constructor
+ * explosion as more parameters are added.
  */
 public record ProtocolParams(
     long minFeeA,

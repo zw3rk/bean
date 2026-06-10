@@ -22,8 +22,10 @@ import com.zw3rk.bean.plutus.uplc.UplcAst;
 import com.zw3rk.bean.plutus.uplc.UplcFlatDecoder;
 import com.zw3rk.bean.plutus.uplc.UplcParser;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Bridge between the ledger and the UPLC evaluator for phase-2 script validation.
@@ -47,7 +49,8 @@ public final class Phase2Validator {
   public static Result evaluateScripts(
       Transaction tx,
       WitnessSet witnessSet,
-      ProtocolParams pparams) {
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> utxo) {
 
     // Collect all Plutus scripts
     List<WitnessSet.PlutusScript> allScripts = new ArrayList<>();
@@ -76,7 +79,7 @@ public final class Phase2Validator {
       WitnessSet.Redeemer redeemer = redeemers.get(i);
 
       // Find the script for this redeemer
-      WitnessSet.PlutusScript script = findScript(redeemer, tx, allScripts);
+      WitnessSet.PlutusScript script = findScript(redeemer, tx, allScripts, utxo);
       if (script == null) {
         errors.add("no Plutus script found for redeemer " + i);
         failed.set(i);
@@ -85,13 +88,18 @@ public final class Phase2Validator {
       }
 
       try {
-        // Parse and evaluate: try flat format first (on-chain), then textual
+        // Parse and evaluate: detect format before parsing.
+        // Flat-encoded UPLC has small version naturals as first bytes (≤ 8 for typical
+        // versions), while textual UPLC starts with '(' (0x28) or higher bytes.
         UplcAst.Program program;
         byte[] scriptCbor = script.cbor();
-        try {
+        boolean looksFlat = scriptCbor.length >= 3
+            && (scriptCbor[0] & 0xFF) <= 8
+            && (scriptCbor[1] & 0xFF) <= 8
+            && (scriptCbor[2] & 0xFF) <= 8;
+        if (looksFlat) {
           program = UplcFlatDecoder.decode(scriptCbor);
-        } catch (Exception flatErr) {
-          // Fall back to textual UPLC (for test scripts)
+        } else {
           program = UplcParser.parse(new String(scriptCbor));
           program = UplcParser.toDeBruijn(program);
         }
@@ -133,24 +141,45 @@ public final class Phase2Validator {
     return new Result(allValid, errors, new ExBudget(totalCpu, totalMem), failed);
   }
 
-  /** Find the Plutus script for a redeemer based on its tag and index. */
+  /** Find the Plutus script for a redeemer based on its tag and index,
+   *  matching by credential hash (Blake2b-224(languageTag || scriptCbor)). */
   private static WitnessSet.PlutusScript findScript(
-      WitnessSet.Redeemer redeemer, Transaction tx, List<WitnessSet.PlutusScript> allScripts) {
+      WitnessSet.Redeemer redeemer, Transaction tx,
+      List<WitnessSet.PlutusScript> allScripts,
+      Map<Transaction.Input, UtxoEntry> utxo) {
 
     return switch (redeemer.tag()) {
       case SPEND -> {
-        // Find the input at redeemer.index() and its address credential
-        if (redeemer.index() < tx.inputs().size()) {
-          // Script address: the credential hash matches the script hash
-          yield allScripts.isEmpty() ? null : allScripts.getFirst();
+        // Find the input at redeemer.index() and extract its payment credential
+        if (redeemer.index() < tx.inputs().size() && utxo != null) {
+          Transaction.Input input = tx.inputs().get(redeemer.index());
+          UtxoEntry entry = utxo.get(input);
+          if (entry != null && entry.paymentCredential() != null) {
+            byte[] targetHash = entry.paymentCredential().hash();
+            for (WitnessSet.PlutusScript s : allScripts) {
+              if (Arrays.equals(s.scriptHash(), targetHash)) {
+                yield s;
+              }
+            }
+          }
         }
         yield null;
       }
       case MINT -> {
-        // Mint redeemer: policy ID
+        // Mint redeemer: match by policy ID in the mint bundle
+        for (WitnessSet.PlutusScript s : allScripts) {
+          for (AssetId aid : tx.mint().quantities().keySet()) {
+            if (Arrays.equals(s.scriptHash(), aid.policyId())) {
+              yield s;
+            }
+          }
+        }
+        yield null;
+      }
+      case CERT, REWARD -> {
+        // For cert/reward, match by first script (common case: single script)
         yield allScripts.isEmpty() ? null : allScripts.getFirst();
       }
-      case CERT, REWARD -> allScripts.isEmpty() ? null : allScripts.getFirst();
     };
   }
 

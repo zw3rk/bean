@@ -83,7 +83,8 @@ public record Ratio(BigInteger numerator, BigInteger denominator) {
     return compareTo(o) <= 0 ? this : o;
   }
 
-  /** Floor to a {@code long} lovelace. Defined for non-negative ratios (all reward terms are). */
+  /** Floor to a {@code long} lovelace. Defined for non-negative ratios (all reward terms are).
+   *  BigInteger division truncates toward zero, which equals floor for non-negative values. */
   public long floorToLong() {
     return numerator.divide(denominator).longValueExact();
   }

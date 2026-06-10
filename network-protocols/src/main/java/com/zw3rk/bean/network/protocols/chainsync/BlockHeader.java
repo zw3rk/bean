@@ -40,6 +40,12 @@ public record BlockHeader(
     byte[] bodyHash,
     byte[] rawHeader) {
 
+  public BlockHeader {
+    prevHash = prevHash.clone();
+    bodyHash = bodyHash.clone();
+    rawHeader = rawHeader.clone();
+  }
+
   /** Conway's index in the ns8 era union (see base.cddl). */
   public static final int CONWAY_ERA = 6;
 

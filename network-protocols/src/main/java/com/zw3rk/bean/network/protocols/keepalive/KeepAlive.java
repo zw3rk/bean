@@ -82,7 +82,11 @@ public final class KeepAlive {
         if (n != 2) {
           throw new ProtocolException("MsgKeepAlive expected arity 2, got " + n);
         }
-        yield new Request.Probe((int) r.readUInt());
+        long cookieVal = r.readUInt();
+        if (cookieVal > 0xFFFF) {
+          throw new ProtocolException("MsgKeepAlive cookie out of word16 range: " + cookieVal);
+        }
+        yield new Request.Probe((int) cookieVal);
       }
       case 2 -> {
         if (n != 1) {

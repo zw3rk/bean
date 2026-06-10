@@ -131,9 +131,9 @@ public final class CborReader {
 
   /**
    * Read a definite-length UTF-8 text string.
-   * <p>Unlike {@link #readByteString()} which is zero-copy, this method copies the bytes into a
-   * {@code byte[]} for charset decoding because BouncyCastle's CBOR UTF-8 decoding requires a
-   * {@code byte[]} input.
+   * <p>Copies bytes into a {@code byte[]} for charset decoding — unlike
+   * {@link #readByteString()}, zero-copy via {@link MemorySegment#asSlice} is not used here
+   * because {@link String} construction requires a {@code byte[]} (or equivalent) input.
    */
   public String readTextString() {
     long len = readLength(3);

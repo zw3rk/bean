@@ -142,7 +142,7 @@ public final class LedgerValidator {
   /** M5: Evaluate phase-2 Plutus scripts. Stub — always passes (deferred-auth). */
   private Phase2Validator.Result evaluatePhase2(
       Transaction tx, WitnessSet witnessSet) {
-    return Phase2Validator.evaluateScripts(tx, witnessSet, pparams);
+    return Phase2Validator.evaluateScripts(tx, witnessSet, pparams, utxo);
   }
 
   /**
@@ -429,11 +429,12 @@ public final class LedgerValidator {
       // pool deposit is conditional on untracked registration state, so we skip adding it,
       // but still enforce ADA input/output balance, key deposits, etc.
     } else if (certs.keyRegistrations() != 0 || certs.keyDeregistrations() != 0) {
-      if (pparams == null) {
-        return; // key deposits need the keyDeposit protocol parameter
+      // Key deposits depend on pparams; when unavailable, skip deposit adjustments
+      // but still enforce the basic ADA conservation check.
+      if (pparams != null) {
+        produced += (long) certs.keyRegistrations() * pparams.keyDeposit();
+        consumed += (long) certs.keyDeregistrations() * pparams.keyDeposit();
       }
-      produced += (long) certs.keyRegistrations() * pparams.keyDeposit();
-      consumed += (long) certs.keyDeregistrations() * pparams.keyDeposit();
     }
     if (consumed != produced) {
       throw new ValidationException(

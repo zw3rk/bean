@@ -38,6 +38,12 @@ import java.util.List;
 public record BlockView(
     int eraIndex, BlockHeader header, byte[] headerCbor, List<byte[]> bodySegments, byte[] raw) {
 
+  public BlockView {
+    headerCbor = headerCbor.clone();
+    bodySegments = bodySegments.stream().map(byte[]::clone).toList();
+    raw = raw.clone();
+  }
+
   /** Conway's arm in the cardanoBlock union (block-fetch/block.cddl). */
   public static final int CONWAY_BLOCK = 7;
 
@@ -66,6 +72,8 @@ public record BlockView(
     r.readArrayHeader(); // cardanoBlock = [eraIdx, eraBlock]
     int era = (int) r.readUInt();
     if (era != CONWAY_BLOCK) {
+      // Non-Conway block: header is null (no decoded header available), empty headerCbor,
+      // no body segments — a follower can recognise and skip this era.
       return new BlockView(era, null, new byte[0], List.of(), blockBytes);
     }
     long elements = r.readArrayHeader(); // conway.block = [header, ...4 body segments]

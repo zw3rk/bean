@@ -90,7 +90,7 @@ public final class VolatileDb implements AutoCloseable {
       return Optional.empty();
     }
     try {
-      ByteBuffer buffer = ByteBuffer.allocate((int) location[1]);
+      ByteBuffer buffer = ByteBuffer.allocate(Math.toIntExact(location[1]));
       readFullyAt(buffer, location[0]);
       return Optional.of(buffer.array());
     } catch (IOException e) {

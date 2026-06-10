@@ -65,31 +65,28 @@ public final class Secp256k1 {
   /**
    * Verify with full validation — throws on malformed inputs.
    */
-  public static boolean verifyOrThrow(byte[] publicKey, byte[] message, byte[] signature) {
-    try {
-      // Parse public key
-      ECPoint q = DOMAIN.getCurve().decodePoint(ensureUncompressed(publicKey));
-      ECPublicKeyParameters pubKey = new ECPublicKeyParameters(q, DOMAIN);
+  public static boolean verifyOrThrow(byte[] publicKey, byte[] message, byte[] signature)
+      throws java.io.IOException {
+    // Parse public key
+    ECPoint q = DOMAIN.getCurve().decodePoint(ensureUncompressed(publicKey));
+    ECPublicKeyParameters pubKey = new ECPublicKeyParameters(q, DOMAIN);
 
-      // Parse signature
-      BigInteger r, s;
-      if (signature.length == 64) {
-        // Compact format: 32 bytes r, 32 bytes s
-        r = new BigInteger(1, Arrays.copyOfRange(signature, 0, 32));
-        s = new BigInteger(1, Arrays.copyOfRange(signature, 32, 64));
-      } else {
-        // DER format
-        DERSequence seq = (DERSequence) DERSequence.fromByteArray(signature);
-        r = ((ASN1Integer) seq.getObjectAt(0)).getValue();
-        s = ((ASN1Integer) seq.getObjectAt(1)).getValue();
-      }
-
-      ECDSASigner signer = new ECDSASigner();
-      signer.init(false, pubKey);
-      return signer.verifySignature(message, r, s);
-    } catch (Exception e) {
-      return false;
+    // Parse signature
+    BigInteger r, s;
+    if (signature.length == 64) {
+      // Compact format: 32 bytes r, 32 bytes s
+      r = new BigInteger(1, Arrays.copyOfRange(signature, 0, 32));
+      s = new BigInteger(1, Arrays.copyOfRange(signature, 32, 64));
+    } else {
+      // DER format
+      DERSequence seq = (DERSequence) DERSequence.fromByteArray(signature);
+      r = ((ASN1Integer) seq.getObjectAt(0)).getValue();
+      s = ((ASN1Integer) seq.getObjectAt(1)).getValue();
     }
+
+    ECDSASigner signer = new ECDSASigner();
+    signer.init(false, pubKey);
+    return signer.verifySignature(message, r, s);
   }
 
   /** Ensure the public key is in uncompressed format (04 ‖ x ‖ y). */

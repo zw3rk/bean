@@ -24,7 +24,7 @@ package com.zw3rk.bean.cbor;
  *
  * <p>Subclassed by {@link CborUnderflowException} for the incomplete-input case.
  */
-public sealed class CborException extends RuntimeException permits CborUnderflowException {
+public class CborException extends RuntimeException {
 
   public CborException(String message) {
     super(message);

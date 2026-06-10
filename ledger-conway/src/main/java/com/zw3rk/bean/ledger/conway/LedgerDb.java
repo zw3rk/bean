@@ -121,8 +121,8 @@ public final class LedgerDb {
     }
     while (!history.isEmpty() && !history.peekLast().point().equals(point)) {
       LedgerDiff diff = history.removeLast().diff();
-      diff.produced().keySet().forEach(utxo::remove); // remove what the block produced
-      utxo.putAll(diff.consumed()); // restore what it consumed
+      diff.produced().keySet().forEach(utxo::remove);
+      utxo.putAll(diff.consumed());
     }
     tip = point;
   }

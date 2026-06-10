@@ -55,17 +55,7 @@ public final class StreamBearer implements MuxBearer {
   @Override
   public void writeFully(byte[] src, int off, int len) {
     try {
-      int remaining = len;
-      int position = off;
-      while (remaining > 0) {
-        out.write(src, position, remaining);
-        int written = remaining; // OutputStream.write writes all bytes or throws
-        if (written <= 0) {
-          throw new MuxException("bearer write returned " + written + " (output stream exhausted)");
-        }
-        position += written;
-        remaining -= written;
-      }
+      out.write(src, off, len);
       out.flush();
     } catch (IOException e) {
       throw new MuxException("bearer write failed", e);

@@ -64,6 +64,9 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     }
   }
 
+  private static final byte[] EMPTY_WITNESS_SET_BYTES =
+      new CborWriter().writeMapHeader(0).toByteArray();
+
   /** Decode the four body segments into paired, validity-tagged transactions. */
   public static ConwayBlockBody decode(List<byte[]> segments) {
     List<byte[]> bodies = ConwayTx.rawItems(segments.get(0));
@@ -71,11 +74,10 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     Map<Integer, byte[]> auxByIndex = ConwayTx.decodeAuxiliaryDataSet(segments.get(2));
     Set<Integer> invalid = ConwayTx.decodeInvalidTransactions(segments.get(3));
 
-    byte[] emptyWitnessSet = new CborWriter().writeMapHeader(0).toByteArray();
     List<BlockTransaction> transactions = new ArrayList<>(bodies.size());
     for (int i = 0; i < bodies.size(); i++) {
       Transaction tx = ConwayTx.decodeBody(bodies.get(i));
-      byte[] rawWitness = i < witnessBytes.size() ? witnessBytes.get(i) : emptyWitnessSet;
+      byte[] rawWitness = i < witnessBytes.size() ? witnessBytes.get(i) : EMPTY_WITNESS_SET_BYTES;
       WitnessSet witnessSet = ConwayTx.decodeWitnessSet(rawWitness);
       transactions.add(
           new BlockTransaction(

@@ -39,7 +39,11 @@ package com.zw3rk.bean.network.protocols.localstatequery;
 public sealed interface LocalStateQueryMessage {
 
   /** {@code [0, point]} (acquire a specific point) or {@code [8]} when {@code pointCbor} is null. */
-  record Acquire(byte[] pointCbor) implements LocalStateQueryMessage {}
+  record Acquire(byte[] pointCbor) implements LocalStateQueryMessage {
+    public Acquire {
+      if (pointCbor != null) pointCbor = pointCbor.clone();
+    }
+  }
 
   /** {@code [1]} — the state was acquired. */
   record Acquired() implements LocalStateQueryMessage {}
@@ -48,16 +52,28 @@ public sealed interface LocalStateQueryMessage {
   record Failure(int code) implements LocalStateQueryMessage {}
 
   /** {@code [3, query]} — a query, opaque CBOR for the handler to interpret. */
-  record Query(byte[] queryCbor) implements LocalStateQueryMessage {}
+  record Query(byte[] queryCbor) implements LocalStateQueryMessage {
+    public Query {
+      queryCbor = queryCbor.clone();
+    }
+  }
 
   /** {@code [4, result]} — the query result, opaque CBOR. */
-  record Result(byte[] resultCbor) implements LocalStateQueryMessage {}
+  record Result(byte[] resultCbor) implements LocalStateQueryMessage {
+    public Result {
+      resultCbor = resultCbor.clone();
+    }
+  }
 
   /** {@code [5]} — release the acquired state (back to idle, still connected). */
   record Release() implements LocalStateQueryMessage {}
 
   /** {@code [6, point]} (re-acquire a specific point) or {@code [9]} when {@code pointCbor} is null. */
-  record ReAcquire(byte[] pointCbor) implements LocalStateQueryMessage {}
+  record ReAcquire(byte[] pointCbor) implements LocalStateQueryMessage {
+    public ReAcquire {
+      if (pointCbor != null) pointCbor = pointCbor.clone();
+    }
+  }
 
   /** {@code [7]} — close the protocol. */
   record Done() implements LocalStateQueryMessage {}

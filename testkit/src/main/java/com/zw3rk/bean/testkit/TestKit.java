@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.testkit;
 
+import java.util.HexFormat;
+
 /**
  * Common test support utilities shared across modules.
  *
@@ -26,4 +28,17 @@ package com.zw3rk.bean.testkit;
 public final class TestKit {
 
   private TestKit() {}
+
+  /** Shared {@link HexFormat} instance for test usage — avoids repeated {@code HexFormat.of()}. */
+  public static final HexFormat HEX = HexFormat.of();
+
+  /** Format bytes as a hex string. */
+  public static String hex(byte[] bytes) {
+    return HEX.formatHex(bytes);
+  }
+
+  /** Parse a hex string to bytes. */
+  public static byte[] fromHex(String s) {
+    return HEX.parseHex(s);
+  }
 }

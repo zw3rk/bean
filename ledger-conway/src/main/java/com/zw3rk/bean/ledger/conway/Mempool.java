@@ -182,7 +182,8 @@ public final class Mempool {
         pparams == null
             ? new LedgerValidator(working)
             : new LedgerValidator(working, pparams, networkId);
-    this.validator.beginBlock();
+    // Block-level diff recording is not needed — individual transactions are each
+    // validated via applyTransaction (which doesn't use beginBlock/endBlock).
     this.fullValidation = true;
     List<Tx> previous = List.copyOf(accepted);
     accepted.clear();
@@ -353,10 +354,8 @@ public final class Mempool {
         pparams == null
             ? new LedgerValidator(working)
             : new LedgerValidator(working, pparams, networkId);
-    // NOTE: beginBlock starts a BlockDiff recorder that is never ended — harmless but wasteful.
-    // The validator's beginBlock/endBlock are designed for per-block usage; setTip re-validates
-    // individual txs which each call applyTransaction (which does NOT use the block recorder).
-    this.validator.beginBlock(); // accumulate applied transactions into the working UTxO
+    // Individual transactions are validated via applyTransaction which does not use the
+    // block-diff recorder, so beginBlock/endBlock are unnecessary for the setTip path.
     this.accepted.clear();
     this.acceptedIds.clear();
     this.acceptedById.clear();

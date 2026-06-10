@@ -161,7 +161,7 @@ public final class CborWriter {
    * argument is treated as an unsigned 64-bit value (so {@code -1L} encodes as
    * 2^64-1). Shared by every major type.
    */
-  void writeTypeAndArgument(int major, long arg) {
+  private void writeTypeAndArgument(int major, long arg) {
     int hi = major << 5;
     if (Long.compareUnsigned(arg, 24L) < 0) {
       put((byte) (hi | (int) arg));
@@ -204,9 +204,7 @@ public final class CborWriter {
       throw new CborException("CBOR buffer would exceed " + Integer.MAX_VALUE + " bytes");
     }
     if (required > buf.length) {
-      if (required > Integer.MAX_VALUE - 8) throw new OutOfMemoryError("CBOR buffer overflow");
       int newCap = (int) Math.min(Integer.MAX_VALUE, Math.max(required, (long) buf.length * 2));
-      if (newCap < 0) newCap = Integer.MAX_VALUE;
       buf = Arrays.copyOf(buf, newCap);
     }
   }

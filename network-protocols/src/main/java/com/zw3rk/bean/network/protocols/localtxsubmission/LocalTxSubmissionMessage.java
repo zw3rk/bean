@@ -33,13 +33,21 @@ package com.zw3rk.bean.network.protocols.localtxsubmission;
 public sealed interface LocalTxSubmissionMessage {
 
   /** A submitted transaction (the era-wrapped GenTx CBOR, verbatim). */
-  record SubmitTx(byte[] tx) implements LocalTxSubmissionMessage {}
+  record SubmitTx(byte[] tx) implements LocalTxSubmissionMessage {
+    public SubmitTx {
+      tx = tx.clone();
+    }
+  }
 
   /** The server accepted the transaction into its mempool. */
   record AcceptTx() implements LocalTxSubmissionMessage {}
 
   /** The server rejected the transaction; {@code reason} is the raw CBOR of the era error. */
-  record RejectTx(byte[] reason) implements LocalTxSubmissionMessage {}
+  record RejectTx(byte[] reason) implements LocalTxSubmissionMessage {
+    public RejectTx {
+      reason = reason.clone();
+    }
+  }
 
   /** The client is done submitting and closes the protocol. */
   record Done() implements LocalTxSubmissionMessage {}

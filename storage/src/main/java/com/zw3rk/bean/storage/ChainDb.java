@@ -43,7 +43,14 @@ public final class ChainDb implements AutoCloseable {
    * bytes (the relay re-serves header and body byte-for-byte).
    */
   public record Block(
-      long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] header, byte[] body) {}
+      long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] header, byte[] body) {
+    public Block {
+      hash = hash.clone();
+      prevHash = prevHash.clone();
+      header = header.clone();
+      body = body.clone();
+    }
+  }
 
   private final ImmutableDb immutable;
   private final int k;

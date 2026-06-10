@@ -54,10 +54,18 @@ public sealed interface LocalTxMonitorMessage {
   record NextTx() implements LocalTxMonitorMessage {}
 
   /** {@code [6, tx]} (the era-wrapped GenTx) or {@code [6]} when the snapshot is exhausted. */
-  record ReplyNextTx(byte[] txCbor) implements LocalTxMonitorMessage {}
+  record ReplyNextTx(byte[] txCbor) implements LocalTxMonitorMessage {
+    public ReplyNextTx {
+      if (txCbor != null) txCbor = txCbor.clone();
+    }
+  }
 
   /** {@code [7, txId]} — is this (era-wrapped) GenTxId in the snapshot? */
-  record HasTx(byte[] txIdCbor) implements LocalTxMonitorMessage {}
+  record HasTx(byte[] txIdCbor) implements LocalTxMonitorMessage {
+    public HasTx {
+      txIdCbor = txIdCbor.clone();
+    }
+  }
 
   /** {@code [8, bool]} — presence answer. */
   record ReplyHasTx(boolean present) implements LocalTxMonitorMessage {}

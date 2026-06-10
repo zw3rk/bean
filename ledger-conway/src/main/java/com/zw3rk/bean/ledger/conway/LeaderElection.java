@@ -75,8 +75,8 @@ public final class LeaderElection {
     if (f.compareTo(Ratio.ONE) >= 0) {
       return true;
     }
-    // c = ln(1 − f) < 0; x = −σ·c > 0; recip_q = certNatMax / (certNatMax − leaderValue). A pool
-    // leads iff recip_q < e^x — the BELOW case of taylorExpCmp 3 — all in the ledger's FixedPoint.
+    // c = ln(1 − f) < 0. Safe because f < 1 (enforced by early return at line 76).
+    // x = −σ·c > 0 (σ > 0 enforced by early return at line 72).
     FixedPoint c = NonIntegral.ln(FixedPoint.ONE.subtract(FixedPoint.ofRational(f.numerator(), f.denominator())));
     FixedPoint x = FixedPoint.ofRational(sigma.numerator(), sigma.denominator()).negate().multiply(c);
     FixedPoint recipQ = FixedPoint.ofRational(CERT_NAT_MAX, CERT_NAT_MAX.subtract(leaderValue));

@@ -42,12 +42,14 @@ public final class SchnorrBip340 {
   private static final ECCurve CURVE;
   private static final BigInteger P;
   private static final BigInteger N;
+  private static final ECPoint G;
 
   static {
     var spec = ECNamedCurveTable.getParameterSpec("secp256k1");
     CURVE = spec.getCurve();
     P = CURVE.getField().getCharacteristic();
     N = spec.getN();
+    G = spec.getG();
   }
 
   /**
@@ -59,6 +61,7 @@ public final class SchnorrBip340 {
    * @return true if valid
    */
   public static boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
+    if (publicKey == null || message == null || signature == null) return false;
     if (publicKey.length != 32 || message.length != 32 || signature.length != 64) {
       return false;
     }
@@ -92,7 +95,7 @@ public final class SchnorrBip340 {
       BigInteger e = new BigInteger(1, taggedHash("BIP0340/challenge", challengeInput)).mod(N);
 
       // Verify: s·G = R + e·Pk
-      ECPoint sG = ECNamedCurveTable.getParameterSpec("secp256k1").getG().multiply(s);
+      ECPoint sG = G.multiply(s);
       ECPoint ePk = Pk.multiply(e);
       ECPoint R = rBytesToPoint(rBytes);
       if (R == null) return false;

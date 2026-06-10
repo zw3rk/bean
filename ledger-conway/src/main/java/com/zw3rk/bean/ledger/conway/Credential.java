@@ -31,6 +31,7 @@ public record Credential(boolean isScript, byte[] hash) {
     if (hash.length != 28) {
       throw new IllegalArgumentException("credential hash must be 28 bytes, was " + hash.length);
     }
+    hash = hash.clone();
   }
 
   public static Credential keyHash(byte[] hash) {
