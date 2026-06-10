@@ -987,7 +987,7 @@ public final class UplcParser {
             }
             case UplcAst.Term.Lambda(var name, var body) -> {
                 var newEnv = new java.util.ArrayList<>(env);
-                newEnv.addFirst(name.text());
+                newEnv.add(name.text());
                 yield new UplcAst.Term.Lambda(UplcAst.Name.deBruijn(0), toDeBruijn(body, newEnv));
             }
             case UplcAst.Term.Apply(var fn, var arg) ->

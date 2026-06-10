@@ -91,19 +91,15 @@ class ConformanceTest {
    *  Strip the "name-" prefix so both sides compare using pure de Bruijn. */
   static String extractTerm(String expected) {
     String s = expected.replace('\n', ' ').replaceAll("\\s+", " ").trim();
-    // Strip (program version ...) wrapper
+    // Strip (program version ...) wrapper.
+    // Format: (program 1.0.0 TERM) — version is a dot-separated triple without parens.
+    // Find the second '(' which opens the term.
     int firstParen = s.indexOf('(');
     if (firstParen < 0) return s;
     int secondParen = s.indexOf('(', firstParen + 1);
     if (secondParen < 0) return s;
-    int thirdParen = s.indexOf('(', secondParen + 1);
-    int termStart, termEnd;
-    if (thirdParen < 0) {
-      termStart = secondParen;
-    } else {
-      termStart = thirdParen;
-    }
-    termEnd = findMatchingClose(s, termStart);
+    int termStart = secondParen;
+    int termEnd = findMatchingClose(s, termStart);
     String result = s.substring(termStart, termEnd + 1).replaceAll("\\s+", " ").trim();
     // Normalize de Bruijn names: "z-0" → "0", "f-1" → "1"
     // Pattern: a lowercase letter or sequence of letters followed by "-" and digits

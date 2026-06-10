@@ -85,19 +85,31 @@ public final class CekMachine {
 
     /**
      * An immutable linked-list environment for de Bruijn index lookup.
-     * De Bruijn index 1 is the head, index n is n-1 cons cells deep.
+     * Uses PluC convention: index 0 is the oldest binding (head),
+     * index N-1 is the newest (tail end).  The linked list stores
+     * values from oldest to newest — the head is the oldest value,
+     * extending adds a new tail cell.
      * An empty environment is represented by {@code null}.
      */
     public record CekEnvironment(CekValue head, CekEnvironment tail) {
 
-        /** Extend the environment with a new value bound at de Bruijn index 1. */
+        /** Extend the environment with a new value at the next available index. */
         public CekEnvironment extend(CekValue value) {
-            return new CekEnvironment(value, this);
+            if (this == EMPTY) return new CekEnvironment(value, EMPTY);
+            // Walk to the tail and build a new path
+            return rebuildTail(value);
+        }
+
+        private CekEnvironment rebuildTail(CekValue newValue) {
+            if (tail == EMPTY) {
+                return new CekEnvironment(head, new CekEnvironment(newValue, EMPTY));
+            }
+            return new CekEnvironment(head, tail.rebuildTail(newValue));
         }
 
         /**
-         * Look up a value by its de Bruijn index (0-based).
-         * Index 0 is the head (closest binder), index n is n cons cells deep.
+         * Look up a value by its de Bruijn index (0-based, PluC convention).
+         * Index 0 is the head (oldest binding), index n is n cons cells deep.
          * Returns {@code null} if the index is out of bounds.
          */
         public CekValue lookup(int deBruijnIndex) {
