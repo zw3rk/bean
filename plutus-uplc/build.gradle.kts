@@ -7,6 +7,8 @@ dependencies {
     implementation(project(":cbor"))
     // Non-crypto builtins use Blake2b from BouncyCastle.
     implementation(project(":crypto"))
+    // Native Schnorr BIP340 via libsecp256k1 FFM (production verification).
+    implementation(project(":crypto-ffi-sodium"))
     testImplementation(project(":testkit"))
     testImplementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 }
