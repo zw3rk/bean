@@ -18,5 +18,5 @@ tasks.test {
     maxParallelForks = 1
     // Conformance tests disabled by default.
     // Enable: remove this line and set pluc.conformance.subset=...
-    systemProperty("pluc.conformance.subset", "example/all")
+    systemProperty("pluc.conformance.dir", System.getProperty("user.home") + "/Projects/zw3rk/pluc-claude-code/data/conformance-tests/uplc/evaluation")
 }
