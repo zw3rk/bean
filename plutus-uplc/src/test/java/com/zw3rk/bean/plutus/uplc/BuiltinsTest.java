@@ -732,8 +732,8 @@ class BuiltinsTest {
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.BYTE_STRING_TO_INTEGER,
         List.of(
-            new UplcAst.Const.ByteStringValue(data),
-            new UplcAst.Const.BoolValue(true)));  // big-endian
+            new UplcAst.Const.BoolValue(true),
+            new UplcAst.Const.ByteStringValue(data)));  // big-endian
     assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(258)), result);
   }
 
@@ -744,8 +744,8 @@ class BuiltinsTest {
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.BYTE_STRING_TO_INTEGER,
         List.of(
-            new UplcAst.Const.ByteStringValue(data),
-            new UplcAst.Const.BoolValue(false)));  // little-endian
+            new UplcAst.Const.BoolValue(false),
+            new UplcAst.Const.ByteStringValue(data)));  // little-endian
     assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(513)), result);
   }
 
@@ -755,8 +755,8 @@ class BuiltinsTest {
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.BYTE_STRING_TO_INTEGER,
         List.of(
-            new UplcAst.Const.ByteStringValue(data),
-            new UplcAst.Const.BoolValue(true)));
+            new UplcAst.Const.BoolValue(true),
+            new UplcAst.Const.ByteStringValue(data)));
     assertEquals(new UplcAst.Const.IntegerValue(BigInteger.ZERO), result);
   }
 
@@ -765,8 +765,9 @@ class BuiltinsTest {
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.INTEGER_TO_BYTE_STRING,
         List.of(
-            new UplcAst.Const.IntegerValue(BigInteger.valueOf(258)),
-            new UplcAst.Const.IntegerValue(BigInteger.valueOf(2))));
+            new UplcAst.Const.BoolValue(true),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(2)),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(258))));
     assertArrayEquals(new byte[] {0x01, 0x02},
         ((UplcAst.Const.ByteStringValue) result).bytes());
   }
