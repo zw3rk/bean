@@ -64,18 +64,19 @@ final class Regression_tx_fee_covers_full_signed_size {
             1_000_000L);
     assertNotNull(built, "the transaction builds");
 
-    // The exact submitted size: the body, a one-vkey witness set (Signer emits one witness per
-    // input — vkey 32B, signature 64B, both fixed-size), and the [body, wits, is_valid, aux]
-    // framing. This is byte-for-byte the size of what is submitted, so no margin is needed.
+    // The exact min-fee size: the body + a one-vkey witness set (Signer emits one witness per
+    // input — vkey 32B, signature 64B, both fixed-size), in the 3-element [body, wits, is_valid]
+    // form the node charges the fee against (the trailing null-aux byte is excluded). This is the
+    // exact minimum — no margin, no overpay.
     byte[] witnessSet =
         TxCborEncoder.encodeWitnessSet(
             List.of(new TxCborEncoder.VkeyWitness(new byte[32], new byte[64])));
-    long signedSize = TxCborEncoder.encodeFullTx(built.bodyCbor(), witnessSet, true).length;
+    long minFeeSize = TxCborEncoder.minFeeSize(built.bodyCbor(), witnessSet);
     long expectedFee =
-        TransactionBuilder.DEFAULT_MIN_FEE_B + signedSize * TransactionBuilder.DEFAULT_MIN_FEE_A;
+        TransactionBuilder.DEFAULT_MIN_FEE_B + minFeeSize * TransactionBuilder.DEFAULT_MIN_FEE_A;
 
     assertEquals(
-        expectedFee, built.fee(), "fee is exactly minFeeB + minFeeA * full signed tx size");
+        expectedFee, built.fee(), "fee is exactly minFeeB + minFeeA * min-fee tx size (no margin)");
 
     long bodyOnlyFee =
         TransactionBuilder.DEFAULT_MIN_FEE_B
@@ -83,5 +84,12 @@ final class Regression_tx_fee_covers_full_signed_size {
     assertTrue(
         built.fee() > bodyOnlyFee,
         "fee accounts for the witness set, not only the body (the bug underpaid here)");
+    // ...but it must NOT pay for the 4-element wire form's extra null-aux byte (that would
+    // overpay).
+    long fourElementFee =
+        TransactionBuilder.DEFAULT_MIN_FEE_B
+            + TxCborEncoder.encodeFullTx(built.bodyCbor(), witnessSet, true).length
+                * TransactionBuilder.DEFAULT_MIN_FEE_A;
+    assertTrue(built.fee() < fourElementFee, "fee does not overpay for the null-aux byte");
   }
 }
