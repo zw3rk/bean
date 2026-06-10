@@ -47,6 +47,9 @@ public final class SyncEngine {
   private static final HexFormat HEX = HexFormat.of();
   private static final Logger LOG = Logger.getLogger(SyncEngine.class.getName());
 
+  /** Default cadence for background auto-refresh; matches a few Cardano slots of latency. */
+  public static final java.time.Duration AUTO_SYNC_INTERVAL = java.time.Duration.ofSeconds(15);
+
   private final int network;
   private final WalletStore headlessStore;
   private final WalletFxStore fxStore;
@@ -56,6 +59,9 @@ public final class SyncEngine {
   private volatile boolean cancelled;
   private long lastAttempt;
   private BeanConnection currentConnection;
+  // Background auto-refresh scheduler. Confined to this instance; daemon-threaded so it never holds
+  // the JVM open. Null until startAutoSync() is called.
+  private java.util.concurrent.ScheduledExecutorService scheduler;
 
   public SyncEngine(WalletStore store, HdWallet wallet, String socketPath, int network) {
     this.headlessStore = store;
@@ -76,9 +82,41 @@ public final class SyncEngine {
   public synchronized void cancel() {
     cancelled = true;
     if (currentConnection != null) {
-      try { currentConnection.close(); } catch (Exception ignored) {}
+      try {
+        currentConnection.close();
+      } catch (Exception ignored) {
+      }
       currentConnection = null;
     }
+  }
+
+  /**
+   * Begin background auto-refresh: sync now, then every {@link #AUTO_SYNC_INTERVAL}. Idempotent — a
+   * second call is a no-op. Uses {@code scheduleWithFixedDelay} so a slow sync never piles up, and
+   * {@link #triggerSync()} already dedups overlapping runs. Stop with {@link #stop()}.
+   */
+  public synchronized void startAutoSync() {
+    triggerSync(); // an immediate first refresh, so the UI isn't blank until the first tick
+    if (scheduler != null) return;
+    scheduler =
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
+            r -> {
+              Thread t = new Thread(r, "wallet-auto-sync");
+              t.setDaemon(true);
+              return t;
+            });
+    long secs = AUTO_SYNC_INTERVAL.toSeconds();
+    scheduler.scheduleWithFixedDelay(
+        this::triggerSync, secs, secs, java.util.concurrent.TimeUnit.SECONDS);
+  }
+
+  /** Stop auto-refresh and cancel any in-flight sync. Safe to call when not started. */
+  public synchronized void stop() {
+    if (scheduler != null) {
+      scheduler.shutdownNow();
+      scheduler = null;
+    }
+    cancel();
   }
 
   public synchronized void triggerSync() {
@@ -89,16 +127,17 @@ public final class SyncEngine {
     lastAttempt = now;
     running = true;
     dispatch(new WalletAction.InitiateSync());
-    Thread.startVirtualThread(() -> {
-      try {
-        doSync();
-      } catch (Exception e) {
-        LOG.log(Level.SEVERE, "sync failed: " + e.getMessage(), e);
-        dispatch(new WalletAction.SyncFailed(e.getMessage()));
-      } finally {
-        running = false;
-      }
-    });
+    Thread.startVirtualThread(
+        () -> {
+          try {
+            doSync();
+          } catch (Exception e) {
+            LOG.log(Level.SEVERE, "sync failed: " + e.getMessage(), e);
+            dispatch(new WalletAction.SyncFailed(e.getMessage()));
+          } finally {
+            running = false;
+          }
+        });
   }
 
   private void dispatch(WalletAction action) {
@@ -126,7 +165,9 @@ public final class SyncEngine {
       LOG.log(Level.SEVERE, "connection failed — " + e.getMessage(), e);
       dispatch(new WalletAction.SyncFailed(e.getMessage()));
     } finally {
-      synchronized (this) { currentConnection = null; }
+      synchronized (this) {
+        currentConnection = null;
+      }
     }
   }
 
@@ -137,8 +178,10 @@ public final class SyncEngine {
       int extCount = discoverBatched(wallet, 0, 0, addresses, allUtxos, ADDRESS_GAP_LIMIT, qClient);
       int intCount = discoverBatched(wallet, 0, 1, addresses, allUtxos, 5, qClient);
 
-      LOG.info(() -> String.format("scanned %d addresses, found %d UTxOs",
-          addresses.size(), allUtxos.size()));
+      LOG.info(
+          () ->
+              String.format(
+                  "scanned %d addresses, found %d UTxOs", addresses.size(), allUtxos.size()));
 
       long totalLovelace = 0;
       Set<String> seen = new HashSet<>();
@@ -147,9 +190,12 @@ public final class SyncEngine {
         String key = HEX.formatHex(u.txId()) + "#" + u.index();
         if (seen.add(key)) {
           totalLovelace += u.lovelace();
-          entries.add(new WalletState.UtxoEntry(
-              HEX.formatHex(u.txId()), u.index(), u.lovelace(),
-              u.address() != null ? HEX.formatHex(u.address()) : ""));
+          entries.add(
+              new WalletState.UtxoEntry(
+                  HEX.formatHex(u.txId()),
+                  u.index(),
+                  u.lovelace(),
+                  u.address() != null ? HEX.formatHex(u.address()) : ""));
         }
       }
       if (LOG.isLoggable(Level.FINE)) {
@@ -170,8 +216,8 @@ public final class SyncEngine {
       }
 
       if (!cancelled) {
-        dispatch(new WalletAction.SyncComplete(
-            totalLovelace, entries, tipSlot, extCount, intCount));
+        dispatch(
+            new WalletAction.SyncComplete(totalLovelace, entries, tipSlot, extCount, intCount));
       }
       if (LOG.isLoggable(Level.INFO)) {
         LOG.info(String.format("sync complete — slot %d, %d UTxOs", tipSlot, entries.size()));
@@ -179,13 +225,25 @@ public final class SyncEngine {
     }
   }
 
-  private int discoverBatched(HdWallet w, int acct, int role,
-      List<String> addrs, List<CoinSelector.Utxo> allUtxos, int gap, LocalStateQueryClient q) {
+  private int discoverBatched(
+      HdWallet w,
+      int acct,
+      int role,
+      List<String> addrs,
+      List<CoinSelector.Utxo> allUtxos,
+      int gap,
+      LocalStateQueryClient q) {
     return discoverBatched(w, acct, role, addrs, allUtxos, gap, 0, q);
   }
 
-  private int discoverBatched(HdWallet w, int acct, int role,
-      List<String> addrs, List<CoinSelector.Utxo> allUtxos, int gap, int start,
+  private int discoverBatched(
+      HdWallet w,
+      int acct,
+      int role,
+      List<String> addrs,
+      List<CoinSelector.Utxo> allUtxos,
+      int gap,
+      int start,
       LocalStateQueryClient q) {
     List<String> batchAddrs = new ArrayList<>(gap);
     List<byte[]> batchPayloads = new ArrayList<>(gap);
@@ -215,7 +273,8 @@ public final class SyncEngine {
       List<CoinSelector.Utxo> utxos = UtxoParser.parseUtxos(result);
       if (!utxos.isEmpty() && !cancelled) {
         allUtxos.addAll(utxos);
-        return batchAddrs.size() + discoverBatched(w, acct, role, addrs, allUtxos, gap, start + gap, q);
+        return batchAddrs.size()
+            + discoverBatched(w, acct, role, addrs, allUtxos, gap, start + gap, q);
       }
     } catch (Exception e) {
       LOG.warning("batch query failed: " + e.getMessage());

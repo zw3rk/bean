@@ -16,12 +16,13 @@
  */
 package com.zw3rk.bean.wallet.ui;
 
-import com.zw3rk.bean.wallet.core.Bip39;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
+import com.zw3rk.bean.wallet.core.Bip39;
 import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.engine.SyncEngine;
 import com.zw3rk.bean.wallet.state.WalletAction;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
+import com.zw3rk.bean.wallet.state.WalletState;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.geometry.Pos;
@@ -37,6 +38,8 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Circle;
 import javafx.stage.Stage;
 
 public final class WalletUiApp extends Application {
@@ -53,9 +56,9 @@ public final class WalletUiApp extends Application {
   private SendPanel sendPanel;
   private VBox receiveView;
   private TransactionHistoryPanel historyPanel;
-  private Label balanceLabel;
   private ProgressIndicator spinner;
   private Label syncLabel;
+  private Circle statusDot;
   private VBox centerContent;
   private StackPane tabContent;
 
@@ -69,9 +72,6 @@ public final class WalletUiApp extends Application {
   public void start(Stage stage) {
     store = new WalletFxStore();
 
-    // Status bar
-    HBox statusBar = buildStatusBar();
-
     // Main content area with portfolio dashboard
     centerContent = buildPortfolioView();
 
@@ -79,17 +79,22 @@ public final class WalletUiApp extends Application {
     mainLayout = new MainLayout(store, this::importWallet);
     mainLayout.setView(centerContent);
 
-    // Status bar on top, main layout below
+    // Main layout fills the window; a slim footer reports slot / node status / sync below it.
+    HBox footer = buildFooterBar();
     BorderPane root = new BorderPane();
-    root.setTop(statusBar);
     root.setCenter(mainLayout);
+    root.setBottom(footer);
 
     Scene scene = new Scene(root, 1200, 720);
     stage.setMinWidth(1024);
     stage.setMinHeight(640);
     stage.setTitle("Cardano Multi-Wallet Manager");
     stage.setScene(scene);
-    stage.setOnCloseRequest(e -> Platform.exit());
+    stage.setOnCloseRequest(
+        e -> {
+          if (syncEngine != null) syncEngine.stop();
+          Platform.exit();
+        });
 
     Stylesheets.load(scene.getRoot());
     stage.show();
@@ -101,76 +106,103 @@ public final class WalletUiApp extends Application {
   }
 
   private void showSettings() {
-    javafx.scene.control.TextInputDialog dialog = new javafx.scene.control.TextInputDialog(sSocketPath);
+    javafx.scene.control.TextInputDialog dialog =
+        new javafx.scene.control.TextInputDialog(sSocketPath);
     dialog.setTitle("Settings");
     dialog.setHeaderText("Node Socket Path");
     dialog.setContentText("Socket:");
     dialog.setGraphic(null);
-    dialog.showAndWait().ifPresent(path -> {
-      sSocketPath = path;
-      syncLabel.setText("Socket: " + path);
-      syncLabel.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
-    });
+    dialog
+        .showAndWait()
+        .ifPresent(
+            path -> {
+              sSocketPath = path;
+              syncLabel.setText("Socket: " + path);
+              syncLabel.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
+            });
   }
 
   private void initWallet(String mnemonic) {
     if (syncEngine != null) return; // already initialised
     if (!Bip39.validate(mnemonic)) {
-      Platform.runLater(() -> showError("Invalid mnemonic",
-          "The recovery phrase is not valid. Check the words and try again."));
+      Platform.runLater(
+          () ->
+              showError(
+                  "Invalid mnemonic",
+                  "The recovery phrase is not valid. Check the words and try again."));
       return;
     }
     HdWallet wallet = HdWallet.fromMnemonic(mnemonic);
     store.dispatch(new WalletAction.AddWallet("Main Wallet", wallet));
     syncEngine = new SyncEngine(store, wallet, sSocketPath, sNetwork);
-    syncEngine.triggerSync();
+    syncEngine.startAutoSync();
   }
 
-  private HBox buildStatusBar() {
-    HBox bar = new HBox(10);
-    bar.setStyle("-fx-background-color: #0a1931; -fx-padding: 6 16;");
+  /**
+   * Slim footer status bar: a colour-coded node-status dot, the current slot / UTxO count (or sync
+   * state / error), an activity spinner, and secondary Refresh + Settings affordances. Sync is
+   * automatic (see {@link SyncEngine#startAutoSync()}); Refresh is only a manual nudge.
+   */
+  private HBox buildFooterBar() {
+    HBox bar = new HBox(8);
+    bar.setStyle(
+        "-fx-background-color: #eef0f4; -fx-border-color: #d6dae2; -fx-border-width: 1 0 0 0;"
+            + " -fx-padding: 5 14;");
     bar.setAlignment(Pos.CENTER_LEFT);
 
-    spinner = new ProgressIndicator(0);
-    spinner.setMaxSize(16, 16);
+    statusDot = new Circle(5, Color.web("#94a3b8")); // grey = idle until the first sync
+
+    syncLabel = new Label("Not connected");
+    syncLabel.setStyle("-fx-text-fill: #475569; -fx-font-size: 11px;");
+
+    spinner = new ProgressIndicator(-1); // indeterminate
+    spinner.setMaxSize(13, 13);
     spinner.setVisible(false);
-
-    balanceLabel = new Label("0.000000 ADA");
-    balanceLabel.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #ffffff;");
-
-    syncLabel = new Label("");
-    syncLabel.setStyle("-fx-font-size: 11px; -fx-text-fill: #94a3b8;");
 
     HBox spacer = new HBox();
     HBox.setHgrow(spacer, Priority.ALWAYS);
 
-    Button refreshBtn = new Button("Refresh");
+    Button refreshBtn = new Button("⟳ Refresh");
     refreshBtn.setStyle(
-        "-fx-background-color: transparent; -fx-text-fill: #ffffff; -fx-border-color: #334155; -fx-border-radius: 4; -fx-font-size: 11px;");
-    refreshBtn.setOnAction(e -> {
-      if (syncEngine != null) syncEngine.triggerSync();
-    });
+        "-fx-background-color: transparent; -fx-text-fill: #475569; -fx-border-color: #cbd5e1;"
+            + " -fx-border-radius: 4; -fx-background-radius: 4; -fx-font-size: 11px; -fx-padding: 2"
+            + " 8;");
+    refreshBtn.setTooltip(new javafx.scene.control.Tooltip("Sync now (auto-syncs every 15s)"));
+    refreshBtn.setOnAction(
+        e -> {
+          if (syncEngine != null) syncEngine.triggerSync();
+        });
 
     Button settingsBtn = new Button("⚙");
     settingsBtn.setStyle(
-        "-fx-background-color: transparent; -fx-text-fill: #94a3b8; -fx-font-size: 14px;");
+        "-fx-background-color: transparent; -fx-text-fill: #64748b; -fx-font-size: 13px;");
     settingsBtn.setOnAction(e -> showSettings());
 
-    store.stateProperty().addListener((obs, old, s) -> {
-      balanceLabel.setText(s.adaBalanceDisplay());
-      spinner.setVisible(s.isSyncing());
-      if (s.errorMessage() != null) {
-        syncLabel.setText(s.errorMessage());
-        syncLabel.setStyle("-fx-text-fill: #f87171; -fx-font-size: 11px;");
-      } else if (s.isSyncing()) {
-        syncLabel.setText("Syncing...");
-      } else if (s.tipSlot() > 0) {
-        syncLabel.setText("Slot " + s.tipSlot() + " · " + s.utxos().size() + " UTxOs");
-      }
-    });
+    store.stateProperty().addListener((obs, old, s) -> updateFooter(s));
 
-    bar.getChildren().addAll(spinner, balanceLabel, syncLabel, spacer, settingsBtn, refreshBtn);
+    bar.getChildren().addAll(statusDot, syncLabel, spinner, spacer, refreshBtn, settingsBtn);
     return bar;
+  }
+
+  /** Reflect the latest state in the footer: status colour, slot/UTxO count, sync, or error. */
+  private void updateFooter(WalletState s) {
+    spinner.setVisible(s.isSyncing());
+    if (s.errorMessage() != null) {
+      statusDot.setFill(Color.web("#ef4444")); // red — error
+      syncLabel.setText(s.errorMessage());
+    } else if (s.isSyncing()) {
+      statusDot.setFill(Color.web("#f59e0b")); // amber — syncing
+      syncLabel.setText("Syncing…");
+    } else if (s.tipSlot() > 0) {
+      statusDot.setFill(Color.web("#22c55e")); // green — synced
+      syncLabel.setText(
+          String.format(
+              "Slot %,d · %d UTxO%s",
+              s.tipSlot(), s.utxos().size(), s.utxos().size() == 1 ? "" : "s"));
+    } else {
+      statusDot.setFill(Color.web("#94a3b8")); // grey — idle / not connected
+      syncLabel.setText("Not connected");
+    }
   }
 
   private VBox buildPortfolioView() {
@@ -180,14 +212,16 @@ public final class WalletUiApp extends Application {
 
     // Hero banner
     heroBanner = new HeroBanner();
-    store.stateProperty().addListener((obs, old, s) ->
-        heroBanner.updateBalance(s.lovelaceBalance()));
+    store
+        .stateProperty()
+        .addListener((obs, old, s) -> heroBanner.updateBalance(s.lovelaceBalance()));
     box.getChildren().add(heroBanner);
 
     // Pill tab bar
-    PillTabBar tabBar = new PillTabBar(
-        new String[]{"Dashboard", "Send", "Receive", "Transactions"},
-        index -> switchTab(index));
+    PillTabBar tabBar =
+        new PillTabBar(
+            new String[] {"Dashboard", "Send", "Receive", "Transactions"},
+            index -> switchTab(index));
     box.getChildren().add(tabBar);
 
     // Tab content — visibility-toggled children in a StackPane
@@ -199,8 +233,7 @@ public final class WalletUiApp extends Application {
     dashboardCards.setVisible(true);
     tabContent.getChildren().add(dashboardCards);
 
-    sendPanel = new SendPanel(store,
-        () -> store.current().activeHdWallet(), sSocketPath);
+    sendPanel = new SendPanel(store, () -> store.current().activeHdWallet(), sSocketPath);
     var sendView = sendPanel.build();
     sendView.setVisible(false);
     tabContent.getChildren().add(sendView);
@@ -239,30 +272,33 @@ public final class WalletUiApp extends Application {
     addrArea.setStyle("-fx-font-family: monospace; -fx-font-size: 11px;");
 
     Button showBtn = new Button("Show Addresses");
-    showBtn.setOnAction(e -> {
-      var w = store.current().activeHdWallet();
-      if (w != null) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 3; i++) {
-          var pkHash = w.paymentKeyHash(0, 0, i);
-          var addr = com.zw3rk.bean.wallet.core.AddressBuilder.buildEnterpriseAddress(
-              pkHash, sNetwork);
-          sb.append(addr).append("\n");
-        }
-        String firstAddr = sb.toString().lines().findFirst().orElse("");
-        addrArea.setText(firstAddr);
-      }
-    });
+    showBtn.setOnAction(
+        e -> {
+          var w = store.current().activeHdWallet();
+          if (w != null) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 3; i++) {
+              var pkHash = w.paymentKeyHash(0, 0, i);
+              var addr =
+                  com.zw3rk.bean.wallet.core.AddressBuilder.buildEnterpriseAddress(
+                      pkHash, sNetwork);
+              sb.append(addr).append("\n");
+            }
+            String firstAddr = sb.toString().lines().findFirst().orElse("");
+            addrArea.setText(firstAddr);
+          }
+        });
 
     Button copyBtn = new Button("Copy");
-    copyBtn.setOnAction(e -> {
-      String text = addrArea.getText();
-      if (!text.isEmpty()) {
-        var content = new javafx.scene.input.ClipboardContent();
-        content.putString(text.lines().findFirst().orElse(""));
-        javafx.scene.input.Clipboard.getSystemClipboard().setContent(content);
-      }
-    });
+    copyBtn.setOnAction(
+        e -> {
+          String text = addrArea.getText();
+          if (!text.isEmpty()) {
+            var content = new javafx.scene.input.ClipboardContent();
+            content.putString(text.lines().findFirst().orElse(""));
+            javafx.scene.input.Clipboard.getSystemClipboard().setContent(content);
+          }
+        });
 
     HBox btns = new HBox(8, showBtn, copyBtn);
     box.getChildren().addAll(title, btns, addrArea);
@@ -271,19 +307,25 @@ public final class WalletUiApp extends Application {
 
   private void importWallet() {
     var dialog = new ImportWalletDialog(store);
-    dialog.showAndWait().ifPresent(wallet -> {
-      syncEngine = new SyncEngine(store, wallet, sSocketPath, sNetwork);
-      syncEngine.triggerSync();
-    });
+    dialog
+        .showAndWait()
+        .ifPresent(
+            wallet -> {
+              if (syncEngine != null)
+                syncEngine.stop(); // replace any prior engine (and its auto-sync)
+              syncEngine = new SyncEngine(store, wallet, sSocketPath, sNetwork);
+              syncEngine.startAutoSync();
+            });
   }
 
   private static void showError(String title, String message) {
-    Platform.runLater(() -> {
-      Alert alert = new Alert(AlertType.ERROR);
-      alert.setTitle(title);
-      alert.setHeaderText(null);
-      alert.setContentText(message);
-      alert.showAndWait();
-    });
+    Platform.runLater(
+        () -> {
+          Alert alert = new Alert(AlertType.ERROR);
+          alert.setTitle(title);
+          alert.setHeaderText(null);
+          alert.setContentText(message);
+          alert.showAndWait();
+        });
   }
 }
