@@ -117,6 +117,7 @@ public final class Builtins {
       case SHA3_256                  -> sha3_256(args);
       case BLAKE2B_256               -> blake2b_256(args);
       case BLAKE2B_224               -> blake2b_224(args);
+      case RIPEMD_160                -> ripemd160(args);
       case KECCAK_256                -> keccak_256(args);
       case VERIFY_ED25519_SIGNATURE  -> verifyEd25519(args);
 
@@ -657,6 +658,16 @@ public final class Builtins {
     checkArgCount(builtinName("blake2b_224"), args, 1);
     byte[] data = getByteString(args, 0, "blake2b_224");
     byte[] hash = Blake2b.hash224(data);
+    return new UplcAst.Const.ByteStringValue(hash);
+  }
+
+  private static UplcAst.Const ripemd160(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("ripemd160"), args, 1);
+    byte[] data = getByteString(args, 0, "ripemd160");
+    var digest = new org.bouncycastle.crypto.digests.RIPEMD160Digest();
+    byte[] hash = new byte[digest.getDigestSize()];
+    digest.update(data, 0, data.length);
+    digest.doFinal(hash, 0);
     return new UplcAst.Const.ByteStringValue(hash);
   }
 

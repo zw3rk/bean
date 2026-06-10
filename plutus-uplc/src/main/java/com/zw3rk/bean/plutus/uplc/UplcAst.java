@@ -310,7 +310,8 @@ public final class UplcAst {
     FIND_FIRST_SET_BIT(88, 1),
 
     // --- Integer (V3+) ---
-    EXP_MOD_INTEGER(89, 3);
+    EXP_MOD_INTEGER(89, 3),
+    RIPEMD_160(90, 1);
 
     private final int index;
     private final int arity;

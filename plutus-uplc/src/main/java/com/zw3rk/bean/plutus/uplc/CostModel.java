@@ -70,7 +70,7 @@ public final class CostModel {
             // Hashing — moderate CPU, minor memory
             case SHA2_256 -> new CostParams(806990, 0, 1, 1);
             case SHA3_256 -> new CostParams(1927926, 0, 1, 1);
-            case BLAKE2B_256, KECCAK_256, BLAKE2B_224 -> new CostParams(201921, 0, 1, 1);
+            case BLAKE2B_256, KECCAK_256, BLAKE2B_224, RIPEMD_160 -> new CostParams(201921, 0, 1, 1);
             case RIPEMD_160 -> new CostParams(201921, 0, 1, 1);
             // Data serialisation — scales with data size
             case SERIALISE_DATA -> new CostParams(1159724, 0, 100, 1);
