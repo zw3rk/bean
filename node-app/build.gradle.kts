@@ -10,6 +10,8 @@ dependencies {
     implementation(project(":consensus"))
     implementation(project(":crypto")) // KES/Ed25519/Blake2b
     implementation(project(":crypto-ffi-sodium")) // VRF via FFM
+
+    testImplementation("com.tngtech.archunit:archunit:1.3.0")
 }
 
 application {

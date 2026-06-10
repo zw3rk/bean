@@ -62,6 +62,14 @@ listOf("propertyTest", "integrationTest").forEach { suite ->
 tasks.withType<Test>().configureEach {
     // Headroom for loading a snapshot UTxO set into memory (integration tests).
     maxHeapSize = "2g"
+    jvmArgs(
+        // Harden: deny native access unless explicitly enabled per-module (ADR-0008).
+        "--illegal-native-access=deny",
+        // Crash on OOM rather than limping with partial state.
+        "-XX:+ExitOnOutOfMemoryError",
+        // Stack size for virtual threads carrying mini-protocols.
+        "-Xss4m"
+    )
     // Forward opt-in integration-test overrides (host / magic / epoch nonce) from the Gradle CLI
     // (-Dkey=value) into the forked test JVM, which otherwise does not inherit them.
     for (key in listOf(
