@@ -38,7 +38,6 @@ import javafx.scene.control.Alert.AlertType;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressIndicator;
-import javafx.scene.control.TextArea;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -345,7 +344,7 @@ public final class WalletUiApp extends Application {
     sendView.setVisible(false);
     tabContent.getChildren().add(sendView);
 
-    receiveView = buildReceiveContent();
+    receiveView = new ReceivePanel(store, sNetwork).build();
     receiveView.setVisible(false);
     tabContent.getChildren().add(receiveView);
 
@@ -364,53 +363,6 @@ public final class WalletUiApp extends Application {
     if (index >= 0 && index < tabContent.getChildren().size()) {
       tabContent.getChildren().get(index).setVisible(true);
     }
-  }
-
-  private VBox buildReceiveContent() {
-    VBox box = new VBox(12);
-    box.setStyle("-fx-padding: 24; -fx-background-color: #f4f4f6;");
-
-    Label title = new Label("Receive");
-    title.setStyle("-fx-font-size: 18px; -fx-font-weight: bold;");
-
-    TextArea addrArea = new TextArea();
-    addrArea.setEditable(false);
-    addrArea.setPrefRowCount(3);
-    addrArea.setStyle("-fx-font-family: monospace; -fx-font-size: 11px;");
-
-    Button showBtn = new Button("Show Addresses");
-    showBtn.setOnAction(
-        e -> {
-          var w = store.current().activeHdWallet();
-          if (w != null) {
-            int account = store.current().activeAccount();
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < 3; i++) {
-              var pkHash = w.paymentKeyHash(account, 0, i);
-              var addr =
-                  com.zw3rk.bean.wallet.core.AddressBuilder.buildEnterpriseAddress(
-                      pkHash, sNetwork);
-              sb.append(addr).append("\n");
-            }
-            String firstAddr = sb.toString().lines().findFirst().orElse("");
-            addrArea.setText(firstAddr);
-          }
-        });
-
-    Button copyBtn = new Button("Copy");
-    copyBtn.setOnAction(
-        e -> {
-          String text = addrArea.getText();
-          if (!text.isEmpty()) {
-            var content = new javafx.scene.input.ClipboardContent();
-            content.putString(text.lines().findFirst().orElse(""));
-            javafx.scene.input.Clipboard.getSystemClipboard().setContent(content);
-          }
-        });
-
-    HBox btns = new HBox(8, showBtn, copyBtn);
-    box.getChildren().addAll(title, btns, addrArea);
-    return box;
   }
 
   private void importWallet() {
