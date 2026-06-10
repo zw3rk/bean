@@ -25,14 +25,22 @@ import javafx.geometry.Insets;
 import javafx.scene.control.Label;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
+import javafx.scene.control.TextField;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
 /**
- * Displays the wallet's UTxO set as a table.
+ * Transactions view. We track the UTxO set, not a per-transaction history, so this shows the
+ * selected account's unspent outputs styled as confirmed "received" rows (with a search box). A
+ * note flags that full transaction history needs chain tracking. Updates live from the store.
  */
 final class TransactionHistoryPanel {
 
   private final WalletFxStore store;
+  private final ObservableList<WalletState.UtxoEntry> all = FXCollections.observableArrayList();
+  private final ObservableList<WalletState.UtxoEntry> shown = FXCollections.observableArrayList();
+  private String filter = "";
 
   TransactionHistoryPanel(WalletFxStore store) {
     this.store = store;
@@ -46,32 +54,67 @@ final class TransactionHistoryPanel {
     Label title = new Label("Transactions");
     title.setStyle("-fx-font-size: 18px; -fx-font-weight: bold;");
 
+    Label note = new Label("Showing unspent outputs — full transaction history is coming soon.");
+    note.setStyle("-fx-font-size: 11px; -fx-text-fill: #60606a;");
+
+    TextField search = new TextField();
+    search.setPromptText("Search by tx id or address…");
+    search
+        .textProperty()
+        .addListener(
+            (o, a, b) -> {
+              filter = b == null ? "" : b.trim().toLowerCase();
+              applyFilter();
+            });
+    HBox searchRow = new HBox(search);
+    HBox.setHgrow(search, Priority.ALWAYS);
+
     TableView<WalletState.UtxoEntry> table = new TableView<>();
+    table.setItems(shown);
     table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
-    ObservableList<WalletState.UtxoEntry> items = FXCollections.observableArrayList();
-    table.setItems(items);
+    table.setPlaceholder(new Label("No unspent outputs for this account"));
+    VBox.setVgrow(table, Priority.ALWAYS);
 
-    TableColumn<WalletState.UtxoEntry, String> txIdCol = new TableColumn<>("Tx ID");
-    txIdCol.setCellValueFactory(c -> {
-      String id = c.getValue().txIdHex();
-      String shortId = id.length() > 12 ? id.substring(0, 12) + "..." : id;
-      return new SimpleStringProperty(shortId);
-    });
-
-    TableColumn<WalletState.UtxoEntry, String> idxCol = new TableColumn<>("#");
-    idxCol.setCellValueFactory(c -> new SimpleStringProperty(String.valueOf(c.getValue().index())));
-
+    TableColumn<WalletState.UtxoEntry, String> typeCol = new TableColumn<>("Type");
+    typeCol.setCellValueFactory(c -> new SimpleStringProperty("⬇ Received"));
+    TableColumn<WalletState.UtxoEntry, String> txCol = new TableColumn<>("Tx (id#ix)");
+    txCol.setCellValueFactory(
+        c -> {
+          String id = c.getValue().txIdHex();
+          return new SimpleStringProperty(
+              (id.length() > 16 ? id.substring(0, 16) + "…" : id) + "#" + c.getValue().index());
+        });
     TableColumn<WalletState.UtxoEntry, String> amountCol = new TableColumn<>("Amount");
-    amountCol.setCellValueFactory(c ->
-        new SimpleStringProperty(String.format("%.6f ADA", c.getValue().lovelace() / 1_000_000.0)));
+    amountCol.setCellValueFactory(
+        c -> new SimpleStringProperty("+" + WalletState.formatAda(c.getValue().lovelace())));
+    TableColumn<WalletState.UtxoEntry, String> statusCol = new TableColumn<>("Status");
+    statusCol.setCellValueFactory(c -> new SimpleStringProperty("✓ Unspent"));
 
-    table.getColumns().addAll(txIdCol, idxCol, amountCol);
+    table.getColumns().addAll(typeCol, txCol, amountCol, statusCol);
 
-    store.stateProperty().addListener((obs, old, s) -> {
-      items.setAll(s.utxos());
-    });
+    store
+        .stateProperty()
+        .addListener(
+            (obs, old, s) -> {
+              all.setAll(s.utxos());
+              applyFilter();
+            });
 
-    box.getChildren().addAll(title, table);
+    box.getChildren().addAll(title, note, searchRow, table);
     return box;
+  }
+
+  private void applyFilter() {
+    if (filter.isEmpty()) {
+      shown.setAll(all);
+      return;
+    }
+    shown.setAll(
+        all.stream()
+            .filter(
+                u ->
+                    u.txIdHex().toLowerCase().contains(filter)
+                        || (u.address() != null && u.address().toLowerCase().contains(filter)))
+            .toList());
   }
 }

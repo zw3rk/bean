@@ -36,10 +36,13 @@ import java.util.List;
 import java.util.function.Supplier;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
 final class SendPanel {
@@ -52,9 +55,14 @@ final class SendPanel {
   private TextField amountField;
   private TextArea logArea;
   private Button sendBtn;
+  private Label fromAccountLabel;
+  private Label feeLabel;
+  private Label newBalanceLabel;
 
   private static final HexFormat HEX = HexFormat.of();
   private static final int NETWORK = AddressBuilder.NETWORK_TESTNET;
+  // Display-only fee estimate (~0.174 ADA); the real fee is computed when the tx is built.
+  private static final long ESTIMATED_FEE_LOVELACE = 174_000;
 
   SendPanel(WalletFxStore store, Supplier<HdWallet> walletSupplier, String socketPath) {
     this.store = store;
@@ -63,38 +71,132 @@ final class SendPanel {
   }
 
   VBox build() {
-    VBox box = new VBox(12);
+    VBox box = new VBox(14);
     box.setPadding(new Insets(24));
     box.setStyle("-fx-background-color: #f4f4f6;");
+    box.setMaxWidth(620);
 
-    Label title = new Label("Send");
+    Label title = new Label("Send Funds");
     title.setStyle("-fx-font-size: 18px; -fx-font-weight: bold;");
 
+    fromAccountLabel = new Label("—");
+    fromAccountLabel.setStyle("-fx-font-size: 13px; -fx-font-weight: 600;");
+
     toField = new TextField();
-    toField.setPromptText("Recipient address (addr_test1...)");
+    toField.setPromptText("addr_test1…");
 
     amountField = new TextField();
-    amountField.setPromptText("Amount in ADA");
+    amountField.setPromptText("0.000000");
+    amountField.textProperty().addListener((o, a, b) -> updateSummary());
+    HBox.setHgrow(amountField, Priority.ALWAYS);
+    Button maxBtn = new Button("MAX");
+    maxBtn.setOnAction(
+        e -> setAmount(Math.max(0, store.current().lovelaceBalance() - ESTIMATED_FEE_LOVELACE)));
+    Button minBtn = new Button("Min");
+    minBtn.setOnAction(e -> setAmount(1_000_000)); // 1 ADA — a safe minimum UTxO value
+    HBox amountRow = new HBox(8, amountField, maxBtn, minBtn);
 
-    sendBtn = new Button("Send");
-    sendBtn.setStyle("-fx-background-color: #4a90d9; -fx-text-fill: white; -fx-font-weight: bold;");
+    TextArea messageArea = new TextArea();
+    messageArea.setPromptText("Message (optional)");
+    messageArea.setPrefRowCount(2);
+
+    feeLabel = new Label("Network Fee\n—");
+    newBalanceLabel = new Label("New Balance (est.)\n—");
+    HBox summary = new HBox(12, summaryCell(feeLabel), summaryCell(newBalanceLabel));
+
+    sendBtn = new Button("Review & Send Transaction");
+    sendBtn.setMaxWidth(Double.MAX_VALUE);
+    sendBtn.getStyleClass().add("send-primary-btn");
     sendBtn.setOnAction(e -> send());
+
+    Label feeNote =
+        new Label("ⓘ Fee is an estimate until the tx is built; the message is not attached yet.");
+    feeNote.setStyle("-fx-font-size: 11px; -fx-text-fill: #60606a;");
 
     logArea = new TextArea();
     logArea.setEditable(false);
-    logArea.setPrefRowCount(6);
+    logArea.setPrefRowCount(4);
     logArea.setStyle("-fx-font-family: monospace; -fx-font-size: 11px;");
 
     box.getChildren()
         .addAll(
             title,
-            new Label("Recipient:"),
-            toField,
-            new Label("Amount (ADA):"),
-            amountField,
+            labeled("Send From", fromAccountLabel),
+            labeled("To (Address)", toField),
+            labeled("Amount (ADA)", amountRow),
+            labeled("Message (Optional)", messageArea),
+            labeled("Transaction Summary", summary),
             sendBtn,
+            feeNote,
             logArea);
+
+    store
+        .stateProperty()
+        .addListener(
+            (obs, old, s) -> {
+              updateFrom(s);
+              updateSummary();
+            });
+    updateFrom(store.current());
+    updateSummary();
     return box;
+  }
+
+  /** A caption above a control, as a small vertical group. */
+  private VBox labeled(String caption, javafx.scene.Node control) {
+    Label c = new Label(caption);
+    c.setStyle("-fx-font-size: 12px; -fx-font-weight: 600; -fx-text-fill: #475569;");
+    VBox v = new VBox(4, c, control);
+    return v;
+  }
+
+  /** A bordered summary cell holding a two-line label. */
+  private HBox summaryCell(Label label) {
+    label.setStyle("-fx-font-size: 12px;");
+    HBox cell = new HBox(label);
+    cell.setAlignment(Pos.CENTER_LEFT);
+    cell.setPadding(new Insets(10, 14, 10, 14));
+    cell.setStyle(
+        "-fx-background-color: white; -fx-background-radius: 6; -fx-border-color: #e2e8f0;"
+            + " -fx-border-radius: 6;");
+    HBox.setHgrow(cell, Priority.ALWAYS);
+    cell.setMaxWidth(Double.MAX_VALUE);
+    return cell;
+  }
+
+  private void setAmount(long lovelace) {
+    amountField.setText(String.format("%.6f", lovelace / 1_000_000.0));
+  }
+
+  private void updateFrom(com.zw3rk.bean.wallet.state.WalletState s) {
+    if (s.activeHdWallet() == null) {
+      fromAccountLabel.setText("No wallet — import one first");
+    } else {
+      fromAccountLabel.setText(
+          "Account "
+              + (s.activeAccount() + 1)
+              + "  ·  balance "
+              + com.zw3rk.bean.wallet.state.WalletState.formatAda(s.lovelaceBalance()));
+    }
+  }
+
+  private void updateSummary() {
+    long balance = store.current().lovelaceBalance();
+    feeLabel.setText(
+        "Network Fee\n~"
+            + com.zw3rk.bean.wallet.state.WalletState.formatAda(ESTIMATED_FEE_LOVELACE));
+    long sendLovelace;
+    try {
+      sendLovelace = (long) (Double.parseDouble(amountField.getText().trim()) * 1_000_000L);
+    } catch (NumberFormatException e) {
+      newBalanceLabel.setText("New Balance (est.)\n—");
+      return;
+    }
+    long remaining = balance - sendLovelace - ESTIMATED_FEE_LOVELACE;
+    newBalanceLabel.setText(
+        "New Balance (est.)\n"
+            + com.zw3rk.bean.wallet.state.WalletState.formatAda(Math.max(0, remaining))
+            + (remaining < 0 ? "  (insufficient)" : ""));
   }
 
   private void send() {

@@ -179,6 +179,20 @@
     -fx-border-radius: 20;
 }
 
+/* Send panel */
+.send-primary-btn {
+    -fx-background-color: -fx-accent;
+    -fx-text-fill: -fx-text-white;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-padding: 12 16;
+    -fx-background-radius: 6;
+}
+
+.send-primary-btn:hover {
+    -fx-background-color: derive(-fx-accent, 15%);
+}
+
 /* Dashboard cards */
 .dashboard-card {
     -fx-background-color: -fx-bg-card;
