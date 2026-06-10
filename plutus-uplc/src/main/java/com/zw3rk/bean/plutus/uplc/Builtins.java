@@ -783,12 +783,14 @@ public final class Builtins {
 
   /**
    * BYTE_STRING_TO_INTEGER: converts a ByteString to an Integer.
-   * The second argument is an endianness Bool: true = big-endian, false = little-endian.
+   * Signature: bool -> bytestring -> integer
+   * Arg 0: Bool endianness (true = big-endian, false = little-endian).
+   * Arg 1: ByteString to convert.
    */
   private static UplcAst.Const byteStringToInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("byteStringToInteger"), args, 2);
-    byte[] bytes = getByteString(args, 0, "byteStringToInteger");
-    boolean bigEndian = getBool(args, 1, "byteStringToInteger");
+    boolean bigEndian = getBool(args, 0, "byteStringToInteger");
+    byte[] bytes = getByteString(args, 1, "byteStringToInteger");
 
     BigInteger result;
     if (bytes.length == 0) {
@@ -808,42 +810,69 @@ public final class Builtins {
 
   /**
    * INTEGER_TO_BYTE_STRING: converts an Integer to a ByteString.
-   * First arg: Integer value. Second arg: Integer minimum width (bytes).
-   * Output is always unsigned big-endian, padded with leading zeros as needed;
-   * if negative, outputs twos-complement representation.
+   * Signature: bool -> integer -> integer -> bytestring
+   * Arg 0: Bool (endianness; true = big-endian)
+   * Arg 1: integer minimum width (bytes; 0 = fit exactly)
+   * Arg 2: Integer value to convert
    */
   private static UplcAst.Const integerToByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("integerToByteString"), args, 2);
-    BigInteger value = getInteger(args, 0, "integerToByteString");
+    checkArgCount(builtinName("integerToByteString"), args, 3);
+    boolean bigEndian = getBool(args, 0, "integerToByteString");
     BigInteger widthBI = getInteger(args, 1, "integerToByteString");
     int width = widthBI.intValueExact();
+    BigInteger value = getInteger(args, 2, "integerToByteString");
 
     byte[] result;
-    if (value.signum() >= 0) {
-      // Non-negative: output as unsigned big-endian, padded to at least width
-      byte[] raw = value.toByteArray();
-      // Remove leading zero sign byte if present
-      int offset = (raw.length > 1 && raw[0] == 0) ? 1 : 0;
-      int rawLen = raw.length - offset;
-      int outLen = Math.max(width, rawLen);
-      result = new byte[outLen];
-      System.arraycopy(raw, offset, result, outLen - rawLen, rawLen);
-    } else {
-      // Negative: twos complement of at least width bytes
-      // BigInteger.toByteArray() already gives twos complement with sign byte
-      byte[] raw = value.toByteArray();
-      // If the raw representation is wider than width, need to truncate
-      // (keep only the lower width bytes). If narrower, sign-extend.
-      if (raw.length >= width) {
-        // Truncate to last width bytes
-        result = new byte[width];
-        System.arraycopy(raw, raw.length - width, result, 0, width);
+    if (bigEndian) {
+      // Original sign-magnitude / twos-complement handling
+      if (value.signum() >= 0) {
+        // Non-negative: output as unsigned big-endian, padded to at least width
+        byte[] raw = value.toByteArray();
+        // Remove leading zero sign byte if present
+        int offset = (raw.length > 1 && raw[0] == 0) ? 1 : 0;
+        int rawLen = raw.length - offset;
+        int outLen = Math.max(width, rawLen);
+        result = new byte[outLen];
+        System.arraycopy(raw, offset, result, outLen - rawLen, rawLen);
       } else {
-        // Sign-extend: pad with leading 0xFF (negative)
-        result = new byte[width];
-        Arrays.fill(result, (byte) 0xFF);
-        System.arraycopy(raw, 1, result, width - (raw.length - 1), raw.length - 1);
-        // Note: raw[0] is the sign byte we skip
+        // Negative: twos complement of at least width bytes
+        byte[] raw = value.toByteArray();
+        if (raw.length >= width) {
+          // Truncate to last width bytes
+          result = new byte[width];
+          System.arraycopy(raw, raw.length - width, result, 0, width);
+        } else {
+          // Sign-extend: pad with leading 0xFF (negative)
+          result = new byte[width];
+          Arrays.fill(result, (byte) 0xFF);
+          System.arraycopy(raw, 1, result, width - (raw.length - 1), raw.length - 1);
+        }
+      }
+    } else {
+      // Little-endian: convert to big-endian unsigned bytes, then reverse
+      byte[] beBytes;
+      if (value.signum() >= 0) {
+        byte[] raw = value.toByteArray();
+        int offset = (raw.length > 1 && raw[0] == 0) ? 1 : 0;
+        int rawLen = raw.length - offset;
+        int outLen = Math.max(width, rawLen);
+        beBytes = new byte[outLen];
+        System.arraycopy(raw, offset, beBytes, outLen - rawLen, rawLen);
+      } else {
+        byte[] raw = value.toByteArray();
+        if (raw.length >= width) {
+          beBytes = new byte[width];
+          System.arraycopy(raw, raw.length - width, beBytes, 0, width);
+        } else {
+          beBytes = new byte[width];
+          Arrays.fill(beBytes, (byte) 0xFF);
+          System.arraycopy(raw, 1, beBytes, width - (raw.length - 1), raw.length - 1);
+        }
+      }
+      // Reverse for little-endian
+      result = new byte[beBytes.length];
+      for (int i = 0; i < beBytes.length; i++) {
+        result[i] = beBytes[beBytes.length - 1 - i];
       }
     }
     return new UplcAst.Const.ByteStringValue(result);
