@@ -66,10 +66,28 @@ say() { printf '\033[1m[%s] %s\033[0m\n' "$(ts)" "$*"; }
 info() { printf '[%s] %s\n' "$(ts)" "$*"; }
 fail() { printf '\033[31m[%s] ✗ %s\033[0m\n' "$(ts)" "$*"; }
 
-# A query to a socket; prints JSON on stdout, non-zero (and nothing) if the node is unreachable.
-q_tip()     { "$CARDANO_CLI" query tip "${NETARG[@]}" --socket-path "$1" 2>/dev/null; }
-q_pparams() { "$CARDANO_CLI" query protocol-parameters "${NETARG[@]}" --socket-path "$1" 2>/dev/null; }
-q_utxo()    { "$CARDANO_CLI" query utxo --whole-utxo --output-json "${NETARG[@]}" --socket-path "$1" 2>/dev/null; }
+# Run a cardano-cli query against a socket and return its output ONLY if it parses as JSON, retrying
+# a few times otherwise. A live node queried in rapid succession can occasionally return a partial /
+# non-JSON response; without this the bare `jq` downstream would crash the whole soak under `set -e`.
+# Usage: cli_json <socket> <query args…>   ·  prints JSON + returns 0, or returns 1 after retries.
+cli_json() {
+  local sock="$1"
+  shift
+  local out
+  for _ in 1 2 3 4 5; do
+    if out=$("$CARDANO_CLI" "$@" "${NETARG[@]}" --socket-path "$sock" 2>/dev/null) \
+        && printf '%s' "$out" | jq -e . >/dev/null 2>&1; then
+      printf '%s' "$out"
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+q_tip() { cli_json "$1" query tip; }
+q_pparams() { cli_json "$1" query protocol-parameters; }
+q_utxo() { cli_json "$1" query utxo --whole-utxo --output-json; }
 
 # Compare two JSON blobs (bean vs oracle) for a labelled aspect at a slot. On divergence: persist
 # both + the diff under ARTIFACTS and, unless STOP_ON_DIVERGENCE=0, abort the soak.
