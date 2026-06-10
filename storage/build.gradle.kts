@@ -2,7 +2,5 @@ plugins {
     id("cardano-bean.java-conventions")
 }
 
-dependencies {
-    implementation(project(":ledger-conway"))
-    testImplementation(project(":testkit"))
-}
+// On-disk storage. For M1 a minimal append-only VolatileDb for raw blocks; the
+// full mmap/FFM ImmutableDB + LedgerDB land in M2. See lode/research/.
