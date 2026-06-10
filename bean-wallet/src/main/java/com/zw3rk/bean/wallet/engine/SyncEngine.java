@@ -38,10 +38,12 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.logging.Level;
@@ -203,14 +205,10 @@ public final class SyncEngine {
 
   private void doSyncWith(BeanConnection conn) throws IOException {
     try (LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
-      // Keep every derivation account synced, not just the selected one, so switching accounts in
-      // the sidebar is instant (the view reads already-synced data — no per-selection re-sync).
-      for (int account = 0; account < WalletState.ACCOUNTS_PER_WALLET; account++) {
-        if (cancelled) {
-          return;
-        }
-        syncAccount(account, qClient);
-      }
+      // Discover every account in ONE by-address query (not ~2 per account). The node's by-address
+      // lookup is a full table scan whose cost is independent of how many addresses are queried, so
+      // one combined query turns a multi-second sync (a scan per account/chain) into a single scan.
+      syncAllAccounts(qClient);
       long tipSlot = queryTipSlot(qClient);
       if (fxStore != null && !cancelled) {
         syncMempool(conn); // read the node's mempool (Pending view); FX-store only
@@ -280,38 +278,80 @@ public final class SyncEngine {
     return genTx;
   }
 
-  /** Discover one account's UTxOs (external + internal chains) and publish its snapshot. */
-  private void syncAccount(int account, LocalStateQueryClient qClient) {
-    List<String> addresses = new ArrayList<>();
-    List<CoinSelector.Utxo> allUtxos = new ArrayList<>();
-    int extCount =
-        discoverBatched(wallet, account, 0, addresses, allUtxos, ADDRESS_GAP_LIMIT, qClient);
-    int intCount = discoverBatched(wallet, account, 1, addresses, allUtxos, 5, qClient);
-
-    long totalLovelace = 0;
-    Set<String> seen = new HashSet<>();
-    Set<WalletState.UtxoEntry> entries = new LinkedHashSet<>();
-    for (CoinSelector.Utxo u : allUtxos) {
-      String key = HEX.formatHex(u.txId()) + "#" + u.index();
-      if (seen.add(key)) {
-        totalLovelace += u.lovelace();
-        entries.add(
-            new WalletState.UtxoEntry(
-                HEX.formatHex(u.txId()),
-                u.index(),
-                u.lovelace(),
-                u.address() != null ? HEX.formatHex(u.address()) : ""));
+  /**
+   * Discover every account's UTxOs (external + internal chains) in ONE GetUTxOByAddress query and
+   * publish each account's snapshot. The node serves by-address with a full table scan whose cost
+   * is independent of the number of queried addresses, so batching all accounts and both chains
+   * into a single query replaces ~2 scans per account (plus gap-recursion) with one scan — the fix
+   * for multi-second syncs. Covers the BIP44 gap-20 window per chain ({@link #ADDRESS_GAP_LIMIT});
+   * receive indices stay low and change is always internal index 0, so this suffices for a wallet
+   * that does not leave a 20-address gap of unused addresses.
+   */
+  private void syncAllAccounts(LocalStateQueryClient qClient) {
+    // Derive every candidate address, remembering which account owns it.
+    Map<String, Integer> addrToAccount = new HashMap<>();
+    List<byte[]> payloads = new ArrayList<>();
+    for (int account = 0; account < WalletState.ACCOUNTS_PER_WALLET; account++) {
+      for (int role = 0; role <= 1; role++) {
+        for (int i = 0; i < ADDRESS_GAP_LIMIT; i++) {
+          Bech32.Bech32Data d =
+              Bech32.decode(
+                  AddressBuilder.buildEnterpriseAddress(
+                      wallet.paymentKeyHash(account, role, i), network));
+          if (d != null) {
+            addrToAccount.putIfAbsent(HEX.formatHex(d.data()), account);
+            payloads.add(d.data());
+          }
+        }
       }
     }
-    long balance = totalLovelace;
-    if (LOG.isLoggable(Level.INFO)) {
-      LOG.info(
-          String.format(
-              "account %d: scanned %d addresses, %d UTxOs, %.6f ADA",
-              account, addresses.size(), entries.size(), balance / 1_000_000.0));
+
+    // One query for all addresses → one node table scan.
+    List<CoinSelector.Utxo> utxos;
+    try {
+      CborWriter batch = new CborWriter().writeArrayHeader(payloads.size());
+      for (byte[] p : payloads) {
+        batch.writeBytes(p);
+      }
+      byte[] result =
+          qClient.query(LocalStateQueryClient.getUtxoByAddressQuery(batch.toByteArray()));
+      utxos = UtxoParser.parseUtxos(result);
+    } catch (Exception e) {
+      LOG.warning("address query failed: " + e.getMessage());
+      return;
     }
-    if (!cancelled) {
-      dispatch(new WalletAction.AccountSynced(account, balance, entries, extCount, intCount));
+
+    // Attribute each UTxO back to its account (by address) and accumulate per-account balances.
+    Map<Integer, Set<WalletState.UtxoEntry>> byAccount = new HashMap<>();
+    Map<Integer, Long> balanceByAccount = new HashMap<>();
+    Set<String> seen = new HashSet<>();
+    for (CoinSelector.Utxo u : utxos) {
+      String addrHex = u.address() != null ? HEX.formatHex(u.address()) : "";
+      Integer account = addrToAccount.get(addrHex);
+      if (account == null) {
+        continue; // not one of our addresses (defensive — the node only returns queried addresses)
+      }
+      String key = HEX.formatHex(u.txId()) + "#" + u.index();
+      if (!seen.add(key)) {
+        continue;
+      }
+      byAccount
+          .computeIfAbsent(account, k -> new LinkedHashSet<>())
+          .add(
+              new WalletState.UtxoEntry(HEX.formatHex(u.txId()), u.index(), u.lovelace(), addrHex));
+      balanceByAccount.merge(account, u.lovelace(), Long::sum);
+    }
+
+    // Publish each account's snapshot — including empty ones, so a drained account resets to zero.
+    for (int account = 0; account < WalletState.ACCOUNTS_PER_WALLET; account++) {
+      if (cancelled) {
+        return;
+      }
+      Set<WalletState.UtxoEntry> entries = byAccount.getOrDefault(account, Set.of());
+      long balance = balanceByAccount.getOrDefault(account, 0L);
+      dispatch(
+          new WalletAction.AccountSynced(
+              account, balance, entries, ADDRESS_GAP_LIMIT, ADDRESS_GAP_LIMIT));
     }
   }
 
@@ -329,62 +369,5 @@ public final class SyncEngine {
       LOG.warning("tip query failed: " + e.getMessage());
     }
     return 0;
-  }
-
-  private int discoverBatched(
-      HdWallet w,
-      int acct,
-      int role,
-      List<String> addrs,
-      List<CoinSelector.Utxo> allUtxos,
-      int gap,
-      LocalStateQueryClient q) {
-    return discoverBatched(w, acct, role, addrs, allUtxos, gap, 0, q);
-  }
-
-  private int discoverBatched(
-      HdWallet w,
-      int acct,
-      int role,
-      List<String> addrs,
-      List<CoinSelector.Utxo> allUtxos,
-      int gap,
-      int start,
-      LocalStateQueryClient q) {
-    List<String> batchAddrs = new ArrayList<>(gap);
-    List<byte[]> batchPayloads = new ArrayList<>(gap);
-    for (int i = start; i < start + gap; i++) {
-      byte[] pk = w.paymentKeyHash(acct, role, i);
-      String addr = AddressBuilder.buildEnterpriseAddress(pk, network);
-      Bech32.Bech32Data d = Bech32.decode(addr);
-      if (d != null) {
-        batchAddrs.add(addr);
-        batchPayloads.add(d.data());
-      }
-    }
-
-    if (batchPayloads.isEmpty()) {
-      addrs.addAll(batchAddrs);
-      return batchAddrs.size();
-    }
-
-    CborWriter batch = new CborWriter();
-    batch.writeArrayHeader(batchPayloads.size());
-    for (byte[] payload : batchPayloads) batch.writeBytes(payload);
-
-    addrs.addAll(batchAddrs);
-
-    try {
-      byte[] result = q.query(LocalStateQueryClient.getUtxoByAddressQuery(batch.toByteArray()));
-      List<CoinSelector.Utxo> utxos = UtxoParser.parseUtxos(result);
-      if (!utxos.isEmpty() && !cancelled) {
-        allUtxos.addAll(utxos);
-        return batchAddrs.size()
-            + discoverBatched(w, acct, role, addrs, allUtxos, gap, start + gap, q);
-      }
-    } catch (Exception e) {
-      LOG.warning("batch query failed: " + e.getMessage());
-    }
-    return batchAddrs.size();
   }
 }
