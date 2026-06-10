@@ -169,10 +169,10 @@ public final class UplcFlatDecoder {
         long branchCount = r.readNaturalLong();
         List<UplcAst.Term.Branch> branches = new ArrayList<>();
         for (long i = 0; i < branchCount; i++) {
-          long tag = r.readNaturalLong();
+          long branchTag = r.readNaturalLong();
           List<UplcAst.Name> bindings = List.of(); // flat format: bindings decoded separately
           UplcAst.Term body = decodeTerm(r, false);
-          branches.add(new UplcAst.Term.Branch((int) tag, bindings, body));
+          branches.add(new UplcAst.Term.Branch((int) branchTag, bindings, body));
         }
         yield new UplcAst.Term.Case(scrutinee, branches);
       }
