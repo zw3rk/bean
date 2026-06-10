@@ -49,6 +49,61 @@ final class MemPackTxOutTest {
           "02015691d68ad87582fc89b9ac43fd0227cfa4108efb791b9987b290a9ba"
               + "85b06c5a4edd9c1b857a1b55106ee40191bb091025984a9d01000000f68597d600c99f00");
 
+  /** A real tag-1 output (datum HASH): {@code [01][addr][value]} then a 32-byte data hash. */
+  private static final byte[] TAG1_DH =
+      HEX.parseHex(
+          "011d70c1649d5aaf546e9095318ed799e94df0c5fe2e6aa1c3e5007431ba2200"
+              + "d6a7ae40b9bf1bd610bcfb528b4abb71e9c7324c15e094a29c41fe35397e633fdc52d1f4");
+
+  /**
+   * A real tag-4 output (INLINE datum): {@code [04][addr][value]} then VarLen + plutus_data CBOR.
+   */
+  private static final byte[] TAG4_INLINE =
+      HEX.parseHex(
+          "041d70bbaf8ca900440d2bf53afe3697d041392cb3cac4bc509ada17b8f8da01d8b1600148"
+              + "01000000000000000c002800e3865ada8b457dcf10524e600158d6a1a15a8f3d51c117f4fbbf"
+              + "6b816cfb0d04d2c8cd2e094e06e1416d9516de43f2f297d7c2070a190774667720662258"
+              + "20cc54e3d1fa5cccde13ea321d7170d8f1a4c7946d2ee8389a542d1d673e714280");
+
+  /** Read the value at the given key (asserting the key) and skip it, to reach the next entry. */
+  private static void skipEntry(CborReader r, long key) {
+    assertEquals(key, r.readUInt());
+    r.skipValue();
+  }
+
+  @Test
+  void tag1PreservesDatumHash() {
+    byte[] expected =
+        HEX.parseHex("b9bf1bd610bcfb528b4abb71e9c7324c15e094a29c41fe35397e633fdc52d1f4");
+    byte[] cbor = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG1_DH), 0);
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(3, r.readMapHeader()); // {0: addr, 1: value, 2: datum_option}
+    skipEntry(r, 0);
+    skipEntry(r, 1);
+    assertEquals(2, r.readUInt());
+    assertEquals(2, r.readArrayHeader()); // datum_option = [0, $hash32]
+    assertEquals(0, r.readUInt());
+    assertArrayEquals(expected, r.readByteString().toArray(JAVA_BYTE));
+  }
+
+  @Test
+  void tag4PreservesInlineDatum() {
+    // The plutus_data CBOR the node returns as inlineDatumRaw (a 32-byte bytestring datum here).
+    byte[] datum =
+        HEX.parseHex("5820cc54e3d1fa5cccde13ea321d7170d8f1a4c7946d2ee8389a542d1d673e714280");
+    byte[] cbor = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG4_INLINE), 0);
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(3, r.readMapHeader());
+    skipEntry(r, 0);
+    skipEntry(r, 1);
+    assertEquals(2, r.readUInt());
+    assertEquals(2, r.readArrayHeader()); // datum_option = [1, #6.24(bstr)]
+    assertEquals(1, r.readUInt());
+    assertEquals(6, r.peekMajorType()); // CBOR tag
+    assertEquals(24, r.readTag());
+    assertArrayEquals(datum, r.readByteString().toArray(JAVA_BYTE));
+  }
+
   @Test
   void tag0EnterpriseReEncodesAddressAndCoinExactly() {
     MemorySegment v = MemorySegment.ofArray(TAG0);

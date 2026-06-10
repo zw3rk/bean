@@ -39,11 +39,11 @@ import java.util.TreeMap;
  *       Coin}; tag 3 also a datum hash.
  * </ul>
  *
- * <p>The address and value are reproduced exactly; datum/script options (tags 1/3/4/5) are
- * <b>omitted</b> — enough for {@code query utxo} display and balancing non-script {@code
- * transaction build} inputs (the pool-registration path), not for spending a script output. The
- * {@code networkId} (0 testnet / 1 mainnet) fills the reconstructed base-address header for tags
- * 2/3, whose compact form drops it.
+ * <p>The address and value are reproduced exactly. The datum option (Conway TxOut key 2) is also
+ * preserved: a datum hash (tags 1/3) and an inline datum (tag 4). The tag-5 <b>reference script</b>
+ * (key 3) is not yet re-encoded — those outputs fall through with no datum/script. The {@code
+ * networkId} (0 testnet / 1 mainnet) fills the reconstructed base-address header for tags 2/3,
+ * whose compact form drops it.
  */
 public final class MemPackTxOut {
 
@@ -72,7 +72,9 @@ public final class MemPackTxOut {
     };
   }
 
-  /** Re-encode a MemPack TxOut as a Conway CBOR {@code {0: address, 1: value}} item. */
+  /**
+   * Re-encode a MemPack TxOut as a Conway CBOR {@code {0: address, 1: value, ? 2: datum_option}}.
+   */
   public static byte[] toConwayTxOut(MemorySegment v, int networkId) {
     long[] pos = {0};
     int tag = u8(v, pos);
@@ -83,7 +85,7 @@ public final class MemPackTxOut {
         long addrLen = varLen(v, pos);
         address = slice(v, pos[0], (int) addrLen);
         pos[0] += addrLen;
-        value = MaryCompactValue.decodeValue(v, pos);
+        value = MaryCompactValue.decodeValue(v, pos); // advances pos to the datum/script appendix
       }
       case 2, 3 -> {
         address =
@@ -93,12 +95,54 @@ public final class MemPackTxOut {
       }
       default -> throw new IllegalStateException("unknown MemPack TxOut tag " + tag);
     }
+    // The datum option (Conway TxOut key 2) follows the value in the MemPack appendix. Layouts
+    // reverse-engineered against a live cardano-node (the soak cross-check): tags 1/3 carry a
+    // 32-byte
+    // datum hash; tag 4 an inline datum (a VarLen-prefixed BinaryData = the plutus_data CBOR). Tag
+    // 5
+    // (datum + reference script) is not re-encoded yet — its reference-script (key 3) decode is
+    // still
+    // pending, so it falls through with no datum/script (a known, characterised remainder).
+    byte[] datumOption =
+        switch (tag) {
+          case 1, 3 -> datumHashOption(slice(v, pos[0], 32));
+          case 4 -> inlineDatumOption(readBinaryData(v, pos));
+          default -> null;
+        };
     CborWriter w = new CborWriter();
-    w.writeMapHeader(2);
+    w.writeMapHeader(datumOption != null ? 3 : 2);
     w.writeUInt(0).writeBytes(address);
     w.writeUInt(1);
     writeValue(w, value);
+    if (datumOption != null) {
+      w.writeUInt(2).writeEncoded(datumOption);
+    }
     return w.toByteArray();
+  }
+
+  /**
+   * A MemPack {@code BinaryData}: a VarLen length then that many raw bytes (the plutus_data CBOR).
+   */
+  private static byte[] readBinaryData(MemorySegment v, long[] pos) {
+    long len = varLen(v, pos);
+    byte[] data = slice(v, pos[0], (int) len);
+    pos[0] += len;
+    return data;
+  }
+
+  /** {@code datum_option = [0, $hash32]} — a datum hash. */
+  private static byte[] datumHashOption(byte[] hash32) {
+    return new CborWriter().writeArrayHeader(2).writeUInt(0).writeBytes(hash32).toByteArray();
+  }
+
+  /** {@code datum_option = [1, #6.24(bstr .cbor plutus_data)]} — an inline datum. */
+  private static byte[] inlineDatumOption(byte[] plutusDataCbor) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeTag(24)
+        .writeBytes(plutusDataCbor)
+        .toByteArray();
   }
 
   /**
