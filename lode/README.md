@@ -44,6 +44,7 @@ Run `make docs` to regenerate the block below.
 - [decisions/0010-off-heap-ledger-storage.md](decisions/0010-off-heap-ledger-storage.md) — ADR-0010 — UTxO/LedgerDb off-heap store via MemorySegment (FFM)
 - [glossary.md](glossary.md) — Glossary
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
+- [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
