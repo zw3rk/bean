@@ -159,6 +159,14 @@ public final class UplcFlatEncoder {
         w.writeNatural(tag);
         encodeTermList(w, fields);
       }
+      case UplcAst.Term.Case(var scrutinee, var branches) -> {
+        w.writeBits(9, 4);
+        encodeTerm(w, scrutinee);
+        w.writeNatural(branches.size());
+        for (var branch : branches) {
+          encodeTerm(w, branch.body());
+        }
+      }
     };
   }
 
