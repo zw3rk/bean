@@ -151,7 +151,7 @@ public final class CekMachine {
          * Once the scrutinee evaluates to a constructor,
          * we dispatch to the matching branch.
          */
-        record Case(CekEnvironment env, List<UplcAst.Term> branches) implements CekFrame {}
+        record Case(CekEnvironment env, List<UplcAst.Term.Branch> branches) implements CekFrame {}
 
         /**
          * Apply a pre-evaluated argument to a function. Used by case dispatch
@@ -361,7 +361,7 @@ public final class CekMachine {
                 yield new CekState.Computing(next, env);
             }
 
-            case CekFrame.Case(CekEnvironment env, List<UplcAst.Term> branches) -> {
+            case CekFrame.Case(CekEnvironment env, List<UplcAst.Term.Branch> branches) -> {
                 yield switch (value) {
                     case CekValue.ConstrApp(int tag, List<CekValue> args) -> {
                         if (tag < 0 || tag >= branches.size()) {

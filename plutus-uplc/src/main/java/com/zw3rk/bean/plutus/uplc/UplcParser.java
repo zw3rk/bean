@@ -881,19 +881,26 @@ public final class UplcParser {
         private UplcAst.Term parseCase() {
             expect(TokenType.CASE);
             UplcAst.Term scrutinee = parseTerm();
-            List<UplcAst.Term> branches = new ArrayList<>();
+            List<UplcAst.Term.Branch> branches = new ArrayList<>();
             while (!accept(TokenType.RPAREN)) {
-                branches.add(parseTerm());
+                expect(TokenType.LPAREN);
+                // constr tag — an integer-like NAME token
+                if (current.type != TokenType.NAME) throw error("expected branch tag");
+                int constrTag = Integer.parseInt(current.text);
+                advance();
+                // Bindings — lowercase names before the body
+                List<UplcAst.Name> bindings = new ArrayList<>();
+                while (current.type == TokenType.NAME
+                    && !current.text.isEmpty()
+                    && Character.isLowerCase(current.text.charAt(0))) {
+                    bindings.add(new UplcAst.Name(current.text));
+                    advance();
+                }
+                UplcAst.Term body = parseTerm();
+                expect(TokenType.RPAREN);
+                branches.add(new UplcAst.Term.Branch(constrTag, bindings, body));
             }
-            // 'case' is desugared to use constr with Scott encoding.
-            // Since our AST doesn't have a Case node, we wrap as a
-            // standard application chain pattern.
-            // For now, throw an informative error — 'case' requires
-            // evaluation support (M5.2 scope).
-            throw error(
-                "'case' is not supported as a standalone AST node. " +
-                "It is handled during evaluation (M5.2 planned). " +
-                branches.size() + " branch(es) parsed.");
+            return new UplcAst.Term.Case(scrutinee, branches);
         }
 
         private UplcAst.Term parseApplication() {

@@ -138,6 +138,7 @@ public final class CostModel {
             case UplcAst.Term.Force _    -> FORCE_COST;
             case UplcAst.Term.Error _    -> ERROR_COST;
             case UplcAst.Term.Constr _   -> CONSTR_COST;
+            case UplcAst.Term.Case _     -> CASE_COST;
         };
         budget = budget.add(cost);
     }
@@ -161,6 +162,7 @@ public final class CostModel {
             case UplcAst.Term.Force _    -> FORCE_COST;
             case UplcAst.Term.Error _    -> ERROR_COST;
             case UplcAst.Term.Constr _   -> CONSTR_COST;
+            case UplcAst.Term.Case _     -> CASE_COST;
         };
     }
 
