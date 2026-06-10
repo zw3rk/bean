@@ -169,15 +169,7 @@ public final class FullNodeMain {
                   () -> {
                     running.set(false);
                     if (snapshotUtxo != null) {
-                      snapshotUtxo.persist();
-                      // Phase 3 Stage 2: write full UTxO snapshot so next start
-                      // does not need a Mithril snapshot.
-                      try {
-                        Files.write(snapshotFile, snapshotUtxo.toLedgerSnapshot());
-                        System.out.println("persisted full UTxO snapshot to " + snapshotFile);
-                      } catch (Exception e) {
-                        System.err.println("failed to persist full snapshot: " + e);
-                      }
+                      snapshotUtxo.persist(); // checkpoint the live UTxO so the next start resumes
                     }
                     chainDb.close();
                   },
