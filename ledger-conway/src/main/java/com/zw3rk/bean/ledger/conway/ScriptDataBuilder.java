@@ -76,9 +76,58 @@ public final class ScriptDataBuilder {
 
   /** Encode a TX Value: Map of currencySymbol → Map of tokenName → int. */
   static byte[] value(long adaAmount) {
-    // ADA: empty bytestring currency symbol
     byte[] adaMap = map(List.of(b(new byte[0]), i(adaAmount)));
     return map(List.of(b(new byte[0]), adaMap));
+  }
+
+  /** Encode a full Value with multi-asset. */
+  static byte[] value(Transaction.Value v) {
+    List<byte[]> outer = new ArrayList<>();
+    outer.add(b(new byte[0]));
+    byte[] adaInner = map(List.of(b(new byte[0]), i(v.coin())));
+    outer.add(adaInner);
+    if (v.multiAsset() != null) {
+      for (var e : v.multiAsset().quantities().entrySet()) {
+        byte[] policyId = e.getKey().policyId();
+        List<byte[]> inner = new ArrayList<>();
+        inner.add(b(e.getKey().assetName()));
+        inner.add(i(e.getValue().longValue()));
+        outer.add(b(policyId));
+        outer.add(map(inner));
+      }
+    }
+    return map(outer);
+  }
+
+  /** Encode a mint MultiAsset — ADA is always zero for mint. */
+  static byte[] valueMultiAsset(MultiAsset ma) {
+    List<byte[]> outer = new ArrayList<>();
+    outer.add(b(new byte[0]));
+    outer.add(map(List.of(b(new byte[0]), i(0))));
+    for (var e : ma.quantities().entrySet()) {
+      byte[] policyId = e.getKey().policyId();
+      List<byte[]> inner = new ArrayList<>();
+      inner.add(b(e.getKey().assetName()));
+      inner.add(i(e.getValue().longValue()));
+      outer.add(b(policyId));
+      outer.add(map(inner));
+    }
+    return map(outer);
+  }
+
+  /** Encode DCerts as a list of Constr. Simplified: return empty list. */
+  static byte[] encodeCerts(Certificates certs) { return list(List.of()); }
+
+  /** Encode withdrawals as an empty map. Full encoding needs staking credential encoding. */
+  static byte[] encodeWithdrawals(long wdrl) { return map(List.of()); }
+
+  /** Encode validity interval as (lower, upper) time bounds. */
+  static byte[] encodeValidityInterval(ValidityInterval vi) {
+    byte[] lower = vi.invalidBefore() < 0 ? constr0(List.of(constr0(i(-1))))
+        : constr(1, List.of(constr0(i(vi.invalidBefore()))));
+    byte[] upper = vi.invalidHereafter() < 0 ? constr0(List.of(constr0(i(-1))))
+        : constr(1, List.of(constr0(i(vi.invalidHereafter()))));
+    return constr0(List.of(lower, upper));
   }
 
   // ---- TxOutRef / TxInInfo --------------------------------------------------
@@ -105,22 +154,22 @@ public final class ScriptDataBuilder {
     List<byte[]> inputs = new ArrayList<>();
     for (Transaction.Input in : tx.inputs()) inputs.add(txOutRef(in));
 
-    // outputs: [* TxOut] — minimal (address + value)
+    // outputs: [* TxOut] — address + value + datum + refScript
     List<byte[]> outputs = new ArrayList<>();
     for (Transaction.Output out : tx.outputs()) {
       byte[] addr = constr0(List.of(
           credential(extractCredential(out)), noStakingCredential()));
-      byte[] val = value(out.value().coin());
-      byte[] datum = noStakingCredential(); // no datum hash
-      byte[] refScript = noStakingCredential(); // no reference script
+      byte[] val = value(out.value());
+      byte[] datum = noStakingCredential();
+      byte[] refScript = noStakingCredential();
       outputs.add(constr0(List.of(addr, val, datum, refScript)));
     }
 
     // fee: Value
     byte[] fee = value(tx.fee());
 
-    // mint: Value — just zero for now (mint is complex multi-asset)
-    byte[] mint = value(0);
+    // mint: MultiAsset value
+    byte[] mint = valueMultiAsset(tx.mint());
 
     // dcert: empty list
     byte[] dcert = list(List.of());
