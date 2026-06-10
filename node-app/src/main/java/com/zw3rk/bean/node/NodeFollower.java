@@ -219,22 +219,33 @@ public final class NodeFollower {
     if (blocks.isEmpty()) {
       return;
     }
-    chainDb.addBlock(
+    byte[] raw = blocks.get(0);
+    ChainDb.Block block =
         new ChainDb.Block(
             header.blockNo(),
             header.slot(),
             header.headerHash(),
             header.prevHash(),
             rollForward.header(),
-            blocks.get(0)));
-    // Keep the live UTxO current: apply this block's spends/creates so query utxo reflects it.
-    if (ledger != null) {
-      ledger.applyBlock(new LedgerPoint(header.slot(), header.headerHash()), blocks.get(0));
-    }
+            raw);
+    persistFollowedBlock(
+        chainDb, ledger, new LedgerPoint(header.slot(), header.headerHash()), block, raw);
     // A visible trace of the chain we follow (one line per adopted Conway block).
     System.out.printf(
         "⛓  followed block %d at slot %d (%d bytes)%n",
-        header.blockNo(), header.slot(), blocks.get(0).length);
+        header.blockNo(), header.slot(), raw.length);
+  }
+
+  /**
+   * Persist a followed block to the chain DB and apply it to the ledger (so {@code query utxo}
+   * reflects it). Visible for testing the consistency invariant.
+   */
+  static void persistFollowedBlock(
+      ChainDb chainDb, BlockSink ledger, LedgerPoint point, ChainDb.Block block, byte[] raw) {
+    chainDb.addBlock(block);
+    if (ledger != null) {
+      ledger.applyBlock(point, raw);
+    }
   }
 
   /**
