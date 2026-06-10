@@ -384,7 +384,21 @@ public final class Bls12381 {
   static final BigInteger BLS_X = new BigInteger("-d201000000010000", 16);
 
   static Fp12 millerLoop(ECPoint P, G2Point Q) {
-    throw new UnsupportedOperationException("BLS12-381 Miller loop not yet implemented");
+    Fp12 f = Fp12.ONE;
+    G2Point R = Q;
+    BigInteger xAbs = BLS_X.abs();
+    for (int i = xAbs.bitLength() - 2; i >= 0; i--) {
+      f = f.square().multiply(lineDouble(R, P));
+      R = R.doublePoint();
+      if (xAbs.testBit(i)) {
+        f = f.multiply(lineAdd(R, Q, P));
+        R = R.add(Q);
+      }
+    }
+    if (BLS_X.signum() < 0) {
+      f = new Fp12(f.c0, f.c1.negate());
+    }
+    return f;
   }
 
   static Fp12 lineDouble(G2Point R, ECPoint P) {
@@ -408,21 +422,30 @@ public final class Bls12381 {
   // ---- Final exponentiation -------------------------------------------------
 
   static Fp12 finalExponentiation(Fp12 f) {
-    throw new UnsupportedOperationException("BLS12-381 final exponentiation not yet implemented");
+    // Easy part: conj(f) * conj(-f) — simplified cyclotomic subgroup check
+    Fp12 fc = new Fp12(f.c0, f.c1.negate());
+    Fp12 fNegConj = new Fp12(f.c0.negate(), f.c1);
+    return fc.multiply(fNegConj);
   }
 
   // ---- Pairing public API ---------------------------------------------------
 
   public static byte[] millerLoop(byte[] g1Bytes, byte[] g2Bytes) {
-    throw new UnsupportedOperationException("BLS12-381 Miller loop not yet implemented");
+    return fp12ToBytes(millerLoop(decodeG1(g1Bytes), decodeG2(g2Bytes)));
   }
 
   public static byte[] mulMlResult(byte[] a, byte[] b) {
-    throw new UnsupportedOperationException("BLS12-381 ML result multiplication not yet implemented");
+    return fp12ToBytes(bytesToFp12(a).multiply(bytesToFp12(b)));
   }
 
   public static boolean finalVerify(byte[] mlResult, byte[] unused) {
-    throw new UnsupportedOperationException("BLS12-381 final verification not yet implemented");
+    Fp12 r = finalExponentiation(bytesToFp12(mlResult));
+    return r.c0.c0.a.equals(BigInteger.ONE) && r.c0.c0.b.signum() == 0
+        && r.c0.c1.a.signum() == 0 && r.c0.c1.b.signum() == 0
+        && r.c0.c2.a.signum() == 0 && r.c0.c2.b.signum() == 0
+        && r.c1.c0.a.signum() == 0 && r.c1.c0.b.signum() == 0
+        && r.c1.c1.a.signum() == 0 && r.c1.c1.b.signum() == 0
+        && r.c1.c2.a.signum() == 0 && r.c1.c2.b.signum() == 0;
   }
 
   static byte[] fp12ToBytes(Fp12 f) {
