@@ -17,7 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.network.protocols.BlockView;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerDb;
 import com.zw3rk.bean.ledger.conway.LedgerDiff;
@@ -60,8 +60,9 @@ public final class LedgerDbBlockSink implements BlockSink {
           UtxoEntry entry = db.get(in);
           if (entry != null) consumed.put(in, entry);
         }
+        int idx = 0;
         for (var out : bt.tx().outputs()) {
-          Transaction.Input utxoRef = new Transaction.Input(txId, out.index());
+          Transaction.Input utxoRef = new Transaction.Input(txId, idx++);
           produced.put(utxoRef, new UtxoEntry(out.value().coin(),
               com.zw3rk.bean.ledger.conway.Addresses.paymentCredentialOf(out.address()),
               out.value().multiAsset()));
