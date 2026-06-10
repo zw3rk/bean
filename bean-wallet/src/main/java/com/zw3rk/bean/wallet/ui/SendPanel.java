@@ -36,6 +36,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Supplier;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -197,17 +198,72 @@ final class SendPanel {
   }
 
   private void updateSummary() {
-    long balance = store.current().lovelaceBalance();
-    feeLabel.setText("~" + ada(ESTIMATED_FEE_LOVELACE));
     long sendLovelace;
     try {
       sendLovelace = (long) (Double.parseDouble(amountField.getText().trim()) * 1_000_000L);
     } catch (NumberFormatException e) {
+      feeLabel.setText("~" + ada(ESTIMATED_FEE_LOVELACE));
       newBalanceLabel.setText("—");
       return;
     }
-    long remaining = balance - sendLovelace - ESTIMATED_FEE_LOVELACE;
+    // Once the form is complete enough to build the real transaction, show its EXACT fee and new
+    // balance — the same figures Review will confirm — so the summary never disagrees with Review.
+    // Until a valid recipient is entered we can't size the tx, so fall back to the flat estimate.
+    int account = store.current().activeAccount();
+    Optional<BuiltTransaction> built = buildForCurrentForm();
+    if (built.isPresent()) {
+      long balance = store.current().account(account).lovelaceBalance();
+      long newBalance = Math.max(0, balance - sendLovelace - built.get().fee());
+      feeLabel.setText(ada(built.get().fee()));
+      newBalanceLabel.setText(ada(newBalance));
+      return;
+    }
+    feeLabel.setText("~" + ada(ESTIMATED_FEE_LOVELACE));
+    long remaining = store.current().lovelaceBalance() - sendLovelace - ESTIMATED_FEE_LOVELACE;
     newBalanceLabel.setText(remaining < 0 ? "insufficient" : "~" + ada(remaining));
+  }
+
+  /**
+   * Build the transaction for the current form fields locally (no network), or empty when it can't
+   * be built yet: no wallet, no/invalid recipient, a non-positive or unparsable amount, no UTxOs,
+   * or insufficient funds. Shared by the live summary and Review so both show the identical real
+   * fee.
+   */
+  private Optional<BuiltTransaction> buildForCurrentForm() {
+    HdWallet wallet = walletSupplier.get();
+    if (wallet == null) {
+      return Optional.empty();
+    }
+    var toDecoded = Bech32.decode(toField.getText().trim());
+    if (toDecoded == null) {
+      return Optional.empty();
+    }
+    long lovelace;
+    try {
+      lovelace = (long) (Double.parseDouble(amountField.getText().trim()) * 1_000_000L);
+    } catch (NumberFormatException e) {
+      return Optional.empty();
+    }
+    if (lovelace <= 0) {
+      return Optional.empty();
+    }
+    int account = store.current().activeAccount();
+    List<CoinSelector.Utxo> utxos = collectUtxos(account);
+    if (utxos.isEmpty()) {
+      return Optional.empty();
+    }
+    var changePkHash = wallet.paymentKeyHash(account, HdWallet.ROLE_INTERNAL, 0);
+    byte[] changeAddrBytes =
+        Bech32.decode(AddressBuilder.buildEnterpriseAddress(changePkHash, NETWORK)).data();
+    return Optional.ofNullable(
+        TransactionBuilder.build(
+            utxos,
+            toDecoded.data(),
+            lovelace,
+            changeAddrBytes,
+            TransactionBuilder.DEFAULT_MIN_FEE_A,
+            TransactionBuilder.DEFAULT_MIN_FEE_B,
+            System.currentTimeMillis() / 1000 + 7200));
   }
 
   /**
@@ -244,30 +300,20 @@ final class SendPanel {
     }
 
     int account = store.current().activeAccount();
-    List<CoinSelector.Utxo> utxos = collectUtxos(account);
-    if (utxos.isEmpty()) {
+    if (collectUtxos(account).isEmpty()) {
       log("No UTxOs available in Account " + (account + 1) + ".");
       return;
     }
 
-    var changePkHash = wallet.paymentKeyHash(account, HdWallet.ROLE_INTERNAL, 0);
-    byte[] changeAddrBytes =
-        Bech32.decode(AddressBuilder.buildEnterpriseAddress(changePkHash, NETWORK)).data();
-    BuiltTransaction built =
-        TransactionBuilder.build(
-            utxos,
-            toDecoded.data(),
-            lovelace,
-            changeAddrBytes,
-            TransactionBuilder.DEFAULT_MIN_FEE_A,
-            TransactionBuilder.DEFAULT_MIN_FEE_B,
-            System.currentTimeMillis() / 1000 + 7200);
-    if (built == null) {
+    // Build the same way the live summary does, so the confirmed fee matches what was shown.
+    Optional<BuiltTransaction> maybe = buildForCurrentForm();
+    if (maybe.isEmpty()) {
       feeLabel.setText("—");
       newBalanceLabel.setText("insufficient");
       log("Insufficient funds for that amount plus the network fee.");
       return;
     }
+    BuiltTransaction built = maybe.get();
 
     long balance = store.current().account(account).lovelaceBalance();
     long newBalance = Math.max(0, balance - lovelace - built.fee());
