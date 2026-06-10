@@ -37,7 +37,10 @@ import java.util.function.Supplier;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.ButtonType;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
@@ -104,19 +107,24 @@ final class SendPanel {
     newBalanceLabel = new Label("New Balance (est.)\n—");
     HBox summary = new HBox(12, summaryCell(feeLabel), summaryCell(newBalanceLabel));
 
-    sendBtn = new Button("Review & Send Transaction");
+    sendBtn = new Button("Review Transaction");
     sendBtn.setMaxWidth(Double.MAX_VALUE);
     sendBtn.getStyleClass().add("send-primary-btn");
-    sendBtn.setOnAction(e -> send());
+    sendBtn.setOnAction(e -> reviewTransaction());
 
     Label feeNote =
-        new Label("ⓘ Fee is an estimate until the tx is built; the message is not attached yet.");
+        new Label(
+            "ⓘ The summary fee is an estimate; Review builds the tx to show the exact fee before"
+                + " you confirm. The message is not attached yet.");
     feeNote.setStyle("-fx-font-size: 11px; -fx-text-fill: #60606a;");
+    feeNote.setWrapText(true);
 
     logArea = new TextArea();
     logArea.setEditable(false);
-    logArea.setPrefRowCount(4);
+    logArea.setPrefRowCount(7);
+    logArea.setWrapText(true);
     logArea.setStyle("-fx-font-family: monospace; -fx-font-size: 11px;");
+    VBox.setVgrow(logArea, Priority.ALWAYS);
 
     box.getChildren()
         .addAll(
@@ -199,131 +207,170 @@ final class SendPanel {
             + (remaining < 0 ? "  (insufficient)" : ""));
   }
 
-  private void send() {
+  /**
+   * Build the transaction locally (no network) to compute the exact fee + change, reflect those in
+   * the summary, and show a review dialog. The transaction is only signed and submitted if the user
+   * confirms — Review never sends on its own.
+   */
+  private void reviewTransaction() {
     HdWallet wallet = walletSupplier.get();
     if (wallet == null) {
-      log("Not connected. Wait for sync to complete.");
+      log("Not connected. Import or unlock a wallet first.");
       return;
     }
-
     String toAddr = toField.getText().trim();
     if (toAddr.isEmpty()) {
       log("Enter a recipient address.");
       return;
     }
-    double ada;
+    var toDecoded = Bech32.decode(toAddr);
+    if (toDecoded == null) {
+      log("Invalid recipient address.");
+      return;
+    }
+    long lovelace;
     try {
-      ada = Double.parseDouble(amountField.getText().trim());
+      lovelace = (long) (Double.parseDouble(amountField.getText().trim()) * 1_000_000L);
     } catch (NumberFormatException e) {
       log("Invalid amount.");
       return;
     }
-    long lovelace = (long) (ada * 1_000_000L);
-    sendBtn.setDisable(true);
-    log("Building transaction...");
+    if (lovelace <= 0) {
+      log("Amount must be greater than zero.");
+      return;
+    }
 
+    int account = store.current().activeAccount();
+    List<CoinSelector.Utxo> utxos = collectUtxos(account);
+    if (utxos.isEmpty()) {
+      log("No UTxOs available in Account " + (account + 1) + ".");
+      return;
+    }
+
+    var changePkHash = wallet.paymentKeyHash(account, HdWallet.ROLE_INTERNAL, 0);
+    byte[] changeAddrBytes =
+        Bech32.decode(AddressBuilder.buildEnterpriseAddress(changePkHash, NETWORK)).data();
+    BuiltTransaction built =
+        TransactionBuilder.build(
+            utxos,
+            toDecoded.data(),
+            lovelace,
+            changeAddrBytes,
+            TransactionBuilder.DEFAULT_MIN_FEE_A,
+            TransactionBuilder.DEFAULT_MIN_FEE_B,
+            System.currentTimeMillis() / 1000 + 7200);
+    if (built == null) {
+      feeLabel.setText("Network Fee\n—");
+      newBalanceLabel.setText("New Balance\ninsufficient funds");
+      log("Insufficient funds for that amount plus the network fee.");
+      return;
+    }
+
+    long balance = store.current().account(account).lovelaceBalance();
+    long newBalance = Math.max(0, balance - lovelace - built.fee());
+    // Reflect the REAL fee + balance in the summary (no longer just the estimate).
+    feeLabel.setText("Network Fee\n" + ada(built.fee()));
+    newBalanceLabel.setText("New Balance\n" + ada(newBalance));
+
+    Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
+    confirm.setTitle("Review Transaction");
+    confirm.setHeaderText("Send " + ada(lovelace) + " from Account " + (account + 1) + "?");
+    confirm.setContentText(
+        "To:\n"
+            + toAddr
+            + "\n\nAmount:        "
+            + ada(lovelace)
+            + "\nNetwork fee:   "
+            + ada(built.fee())
+            + "\nNew balance:   "
+            + ada(newBalance));
+    confirm.getDialogPane().setMinWidth(540);
+    ButtonType sendType = new ButtonType("Confirm & Send", ButtonBar.ButtonData.OK_DONE);
+    confirm.getButtonTypes().setAll(sendType, ButtonType.CANCEL);
+    var choice = confirm.showAndWait();
+    if (choice.isPresent() && choice.get() == sendType) {
+      submit(built, wallet, account, toAddr, lovelace);
+    } else {
+      log("Cancelled — nothing sent.");
+    }
+  }
+
+  /** Sign and submit a reviewed transaction (network I/O on a virtual thread). */
+  private void submit(
+      BuiltTransaction built, HdWallet wallet, int account, String toAddr, long lovelace) {
+    sendBtn.setDisable(true);
+    log("Submitting…");
     Thread.startVirtualThread(
         () -> {
           try {
-            var toDecoded = Bech32.decode(toAddr);
-            if (toDecoded == null) {
-              Platform.runLater(
-                  () -> {
-                    log("Invalid address.");
-                    sendBtn.setDisable(false);
-                  });
-              return;
-            }
-
-            List<CoinSelector.Utxo> utxos = new ArrayList<>();
-            for (var entry : store.current().utxos()) {
-              byte[] addr =
-                  (entry.address() != null && !entry.address().isEmpty())
-                      ? HEX.parseHex(entry.address())
-                      : null;
-              utxos.add(
-                  new CoinSelector.Utxo(
-                      HEX.parseHex(entry.txIdHex()), entry.index(), entry.lovelace(), 60, addr));
-            }
-
-            if (utxos.isEmpty()) {
-              Platform.runLater(
-                  () -> {
-                    log("No UTxOs available.");
-                    sendBtn.setDisable(false);
-                  });
-              return;
-            }
-
-            // Change + signing use the selected account, matching the UTxOs we spend from.
-            int account = store.current().activeAccount();
-            var changePkHash = wallet.paymentKeyHash(account, HdWallet.ROLE_INTERNAL, 0);
-            var changeAddr = AddressBuilder.buildEnterpriseAddress(changePkHash, NETWORK);
-            var changeAddrBytes = Bech32.decode(changeAddr).data();
-
-            BuiltTransaction built =
-                TransactionBuilder.build(
-                    utxos,
-                    toDecoded.data(),
-                    lovelace,
-                    changeAddrBytes,
-                    TransactionBuilder.DEFAULT_MIN_FEE_A,
-                    TransactionBuilder.DEFAULT_MIN_FEE_B,
-                    System.currentTimeMillis() / 1000 + 7200);
-
-            if (built == null) {
-              Platform.runLater(
-                  () -> {
-                    log("Insufficient funds.");
-                    sendBtn.setDisable(false);
-                  });
-              return;
-            }
-
-            Platform.runLater(
-                () ->
-                    log(
-                        String.format(
-                            "Fee: %.6f ADA  Change: %.6f ADA",
-                            built.fee() / 1_000_000.0, built.change() / 1_000_000.0)));
-
             byte[] signedTx = Signer.sign(built, wallet, account, NETWORK);
             byte[] txId = Blake2b.hash256(built.bodyCbor());
-
             byte[] genTx =
                 new CborWriter()
                     .writeArrayHeader(2)
                     .writeUInt(6)
                     .writeEncoded(signedTx)
                     .toByteArray();
-
             try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2)) {
               LocalTxSubmissionMessage msg =
                   LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
-              final String txIdHex = HEX.formatHex(txId);
-              if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
-                Platform.runLater(
-                    () -> {
-                      log("Submitted: " + txIdHex);
-                      log("Track with: cardano-cli query utxo --tx-in " + txIdHex + "#0");
-                      sendBtn.setDisable(false);
-                    });
-              } else {
-                Platform.runLater(
-                    () -> {
+              String txIdHex = HEX.formatHex(txId);
+              Platform.runLater(
+                  () -> {
+                    sendBtn.setDisable(false);
+                    if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
+                      log("Submitted " + ada(lovelace) + " → " + toAddr);
+                      log("Tx id: " + txIdHex);
+                      showResult(
+                          "Transaction submitted",
+                          "Sent " + ada(lovelace) + " to:\n" + toAddr + "\n\nTx id:\n" + txIdHex);
+                    } else {
                       log("Rejected: " + msg);
-                      sendBtn.setDisable(false);
-                    });
-              }
+                      showResult("Transaction rejected", String.valueOf(msg));
+                    }
+                  });
             }
           } catch (Exception e) {
             Platform.runLater(
                 () -> {
-                  log("Error: " + e.getMessage());
                   sendBtn.setDisable(false);
+                  log("Error: " + e.getMessage());
+                  showResult("Send failed", String.valueOf(e.getMessage()));
                 });
           }
         });
+  }
+
+  private List<CoinSelector.Utxo> collectUtxos(int account) {
+    List<CoinSelector.Utxo> utxos = new ArrayList<>();
+    for (var entry : store.current().account(account).utxos()) {
+      byte[] addr =
+          (entry.address() != null && !entry.address().isEmpty())
+              ? HEX.parseHex(entry.address())
+              : null;
+      utxos.add(
+          new CoinSelector.Utxo(
+              HEX.parseHex(entry.txIdHex()), entry.index(), entry.lovelace(), 60, addr));
+    }
+    return utxos;
+  }
+
+  /** A readable, copyable result dialog (the txid is selectable, unlike the small log). */
+  private void showResult(String title, String body) {
+    Alert alert = new Alert(Alert.AlertType.INFORMATION);
+    alert.setTitle(title);
+    alert.setHeaderText(title);
+    TextArea ta = new TextArea(body);
+    ta.setEditable(false);
+    ta.setWrapText(true);
+    ta.setPrefRowCount(4);
+    alert.getDialogPane().setContent(ta);
+    alert.getDialogPane().setMinWidth(540);
+    alert.showAndWait();
+  }
+
+  private static String ada(long lovelace) {
+    return com.zw3rk.bean.wallet.state.WalletState.formatAda(lovelace);
   }
 
   private void log(String message) {
