@@ -368,12 +368,15 @@ public final class CekMachine {
             case CekFrame.Case(CekEnvironment env, List<UplcAst.Term.Branch> branches) -> {
                 yield switch (value) {
                     case CekValue.ConstrApp(int tag, List<CekValue> args) -> {
-                        if (tag < 0 || tag >= branches.size()) {
-                            yield new CekState.Error(
-                                "Case tag " + tag + " out of bounds (have " +
-                                branches.size() + " branches)");
+                        // Find branch by constrTag, not by list index
+                        UplcAst.Term.Branch branch = null;
+                        for (var b : branches) {
+                            if (b.constrTag() == tag) { branch = b; break; }
                         }
-                        var branch = branches.get(tag);
+                        if (branch == null) {
+                            yield new CekState.Error(
+                                "Case: no branch for constr tag " + tag);
+                        }
                         // Push APP_VALUE frames in reverse order so they're applied left-to-right
                         for (int i = args.size() - 1; i >= 0; i--) {
                             stack.add(new CekFrame.AppValue(args.get(i)));
