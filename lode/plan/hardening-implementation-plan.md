@@ -1,232 +1,239 @@
-# Hardening Implementation Plan — cardano-bean
+# Hardening implementation plan — for the engineers building it
 
-**Status**: Active  
-**Kickoff**: 2026-06-10  
-**Branch**: `master` (commit `0605e66`)  
-
----
-
-## §1 — Setup (Day 0)
-
-### Per-person worktree (never share a tree)
-
-```bash
-git worktree add ../bean-<task> -b work/<task> master
-cd ../bean-<task>
-```
-
-Each person works in their own worktree. Sharing a worktree caused the
-last team's phantom "Gradle hangs" — lockfiles and incremental compilation
-collide when two processes touch the same build directory.
-
-### Warm the build (cold is slow, not hung)
-
-The first Gradle invocation downloads dependencies and resolves the module
-graph. Give it 5 minutes:
-
-```bash
-nix develop -c gradle build --offline   # once deps are cached
-nix develop -c gradle build             # first time (fetches deps)
-```
-
-After the warm-up, incremental compilation is fast (~10s).
-
-### cardano-cli (for live gates only)
-
-```bash
-nix develop -c make verify-n2c-cli   # fetches cardano-tools, extracts cardano-cli
-# cardano-cli 10.15.1.0 lands in /tmp/cardano-tools/cardano-cli
-```
-
-The binary comes bundled with `cardano-node` inside the `cardano-tools` zip
-from the IOG Hydra. See `scripts/oracle.sh` for the nix build recipe.
+> **Who this is for.** Eager engineers, newer to this codebase, implementing the
+> findings of our three research docs. You will not break anything: you work in
+> your own worktree, and mechanical gates catch mistakes before they reach
+> master. Follow the structure and you cannot go far wrong.
+>
+> **What you are implementing** (the *what* lives in these docs — read your task's
+> doc section before starting; this plan is the *how to execute it safely*):
+> - UPLC evaluator hardening — [../research/plutus/uplc-evaluator-resilience.md](../research/plutus/uplc-evaluator-resilience.md)
+> - Network resilience — [../research/ouroboros-network/network-resilience-and-hardening.md](../research/ouroboros-network/network-resilience-and-hardening.md)
+> - Test-fixture reuse — [../research/test-fixtures/cross-client-test-inventory.md](../research/test-fixtures/cross-client-test-inventory.md)
+>
+> **The one rule above all:** a ported vector or a negative test encodes the
+> *correct* behaviour. **If it fails, the bug is in our code — never edit the test
+> or the expected value to make it pass.** If you believe a vector is genuinely
+> wrong, *stop and ask a senior* (see §6 Escalation). This is the single most
+> important habit on this project (CLAUDE.md "Testing").
 
 ---
 
-## §2 — Working Agreement
+## 1. Setup — get unblocked before you touch code (15 minutes)
 
-1. **Test/vector first; never edit a test or expected value to make it
-   pass** — escalate instead. The test defines correct behaviour.
-2. **The oracle defines "correct"** — canonical PluC, cardano-base,
-   ouroboros-network, and the Cardano Blueprint are authoritative.
-   Vibe-coded expected values from other nodes are not truth.
-3. **Own worktree per person** — avoids branch-thrash and phantom build
-   failures.
-4. **🔴 tasks are senior-paired** — crypto, consensus, budget, and
-   cost-model semantics must be reviewed before merge.
-5. **Log every vendored fixture** in `SOURCES.md` (pinned SHA + license)
-   before committing. The audit trail is part of the deliverable.
+Two teams hit avoidable blockers here; do this first.
 
----
-
-## §3 — The Four Gates
-
-Every change passes four gates before merge:
-
-| Gate | What | Command |
-|------|------|---------|
-| **Red** | A failing test exists that demands the new behaviour | Write the test, run `nix develop -c gradle :<module>:test --tests "<test>" --offline`, confirm FAILED |
-| **Green** | Minimal code passes the test | Implement, run test, confirm PASSED |
-| **Verify** | Full suite + rule checks pass | `nix develop -c make test && nix develop -c make verify-rules` |
-| **Milestone** | Conformance, live gate, or cross-check validated | Depends on workstream — see §4 exemplars |
-
----
-
-## §4 — Ordered Workstreams
-
-### Workstream 0 — Rails (1 person, senior, Day 1)
-
-**Prerequisite for all other workstreams.**
-
-| ID | Task | Effort |
-|----|------|--------|
-| **R1** | ArchUnit tests encoding ADR-0008 (native confine) — build-breaking test that `storage` and `crypto-ffi-sodium` are the only modules with `--enable-native-access` | 2h |
-| **R2** | ArchUnit test encoding ADR-0009 (consensus) — build-breaking test that `ledger-conway` does not depend on `consensus` | 1h |
-| **R3** | JVM hardening flags: `--illegal-native-access=deny`, `-Xmx+ExitOnOutOfMemoryError`, `-Xss4m` in convention plugin | 1h |
-| **R4** | Gradle dependency-verification enabled (checksum lock for BouncyCastle) | 1h |
-| **R5** | JaCoCo code-coverage floor: 70% line coverage, build-breaks on regression | 2h |
-
-**Output**: `buildSrc/.../HardeningPlugin.java`, verified by `make verify-rules`.
-
-### Workstream A — Fixtures (1 junior, after Rails)
-
-**Goal**: Vendor all reference test fixtures, light up the conformance corpus.
-
-| ID | Task | Fixture source |
-|----|------|---------------|
-| **A1** | Wire `plutus-conformance` corpus — conformance vectors from PluC | `~/Projects/zw3rk/pluc-claude-code/data/` |
-| **A2** | Vendor handshake test vectors from Blueprint CDDL | `lode/research/specs/cardano-blueprint.md` |
-| **A3** | Vendor crypto golden vectors (KES, VRF, Ed25519) from cardano-base | `/Users/angerman/Projects/iohk/cardano-base` |
-| **A4** | Vendor snapshot conformance fixtures (Mithril Conway) | `lode/research/ledger/snapshot-format.md` |
-| **A5** | `SOURCES.md` — pinned SHA, license, provenance for each fixture | lode/research/test-fixtures/ |
-
-### Workstream B — UPLC Hardening (junior + senior pairing for 🔴)
-
-**Goal**: Make the evaluator bullet-proof: conformance, budget, security.
-
-| ID | Task | 🔴? |
-|----|------|-----|
-| **B1** | Fix evaluation failure sentinel — `CekException` with location info, never `null` returns | 🔴 |
-| **B2** | Budget overflow guards — `ExBudget` multiplication/addition overflow detection | 🔴 |
-| **B3** | Per-builtin slope+intercept cost models from protocol parameters | 🔴 |
-| **B4** | `case` statement parser support (largest conformance gap, ~120 failures) | |
-| **B5** | Fuzz harness: random UPLC programs → compare budget + result against PluC | |
-| **B6** | De Bruijn convention correctness — conformance alignment | |
-| **B7** | Adversarial input: truncated flat encoding, huge integers, nested delays, deep recursion | |
-
-### Workstream C — Network Hardening
-
-**Goal**: Resilient multi-protocol node — SDU, mux, mini-protocols.
-
-| ID | Task |
-|----|------|
-| **C1** | SDU reassembly buffer overflow protection |
-| **C2** | Multiple CBOR messages in a single SDU — decode and handle correctly |
-| **C3** | Protocol timeouts: BlockFetch timeout, ChainSync AwaitReply timeout |
-| **C4** | KeepAlive cookie validation (16-bit truncation) |
-| **C5** | Tx-policy: full Conway phase-1 validation in mempool admission | 🔴 |
-| **C6** | Concurrent peer disconnection — clean up mux resources without data-race |
-
-### Workstream D — P2P (deferred, senior-owned only)
-
-Not in scope for the hardening sprint. Requires Ouroboros mini-protocol
-version negotiation and peer discovery — separate design ADR needed.
+1. **Work in your own worktree** (never share a working tree — branch-thrash
+   causes phantom "it won't compile / state is weird" failures):
+   ```bash
+   git worktree add ../bean-<yourtask> -b work/<yourtask> master
+   cd ../bean-<yourtask>
+   ```
+2. **The dev shell + build/test** — everything runs through nix + make/gradle:
+   ```bash
+   nix develop -c make            # the menu
+   nix develop -c gradle :plutus-uplc:test --offline --console=plain
+   ```
+   - **Gradle is NOT hung if the first build is slow.** A *cold* build (fresh
+     shell + full configuration) can exceed a 2-minute command timeout; a *warm*
+     one is ~10–20s. Give the first build a long timeout (or run it once to warm
+     the daemon), then use `--offline` (the dep cache is warm: ~61 jars).
+3. **cardano-cli** (for the live M4.5/M5.5 gates) **is bundled inside the
+   `cardano-tools` zip — there is no standalone `cardano-cli` artifact.** Get it:
+   ```bash
+   nix develop -c make verify-n2c-cli         # fetches it + runs the cross-check
+   # or directly:
+   TOOLS=$(nix build "github:input-output-hk/haskell-nix-example/7a5a76bc28bfa43c402e82e0c18f6089a3f13324#cardano-tools" --no-link --print-out-paths)
+   unzip -o "$TOOLS"/*.zip -d /tmp/ct && /tmp/ct/cardano-cli --version
+   ```
+4. **Where the oracles/fixtures live** (read-only; cite paths in commits):
+   - canonical Plutus: `/Users/angerman/Projects/iohk/plutus` (conformance corpus + cost-model JSON)
+   - crypto KATs: `/Users/angerman/Projects/iohk/cardano-base/cardano-crypto-tests`
+   - Conway golden + CDDL: `/Users/angerman/Projects/iohk/ouroboros-consensus`, `…/cardano-ledger`
+   - **PluC** (local UPLC oracle, result+budget): `/Users/angerman/Projects/zw3rk/pluc-claude-code` — run `pluc script.flat` → result on stdout, `({cpu: X | mem: Y})` on stderr.
 
 ---
 
-## §5 — Task Card Template
+## 2. The working agreement (non-negotiable)
 
-```markdown
-### Task: [ID] — [Title]
+| # | Rule |
+|---|---|
+| TDD | **Red → Green → Refactor.** Commit the failing test *first* (it appears before the impl in `git log`). |
+| +/− | Every component gets **positive AND negative** tests before implementation (rules 4/8; `scripts/check-test-pairing.sh`). |
+| Oracle | Expected values come from the **oracle** (plutus / ouroboros-network source / PluC / cardano-base). **Never invent or retype constants from memory** — copy them from the cited source. |
+| Vibe-coded | Dugite/Stretto are *vibe-coded*: use their **inputs, threat IDs, and caps**, but **never their expected values** as truth — anchor expected on plutus/PluC/cardano-node. |
+| License | Before committing a vendored fixture, add a row to [../research/test-fixtures/SOURCES.md](../research/test-fixtures/SOURCES.md) (our path · upstream repo · **pinned SHA** · license). Only Apache-2.0/MIT/BSD/CC0. **Never** vendor unlicensed material (e.g. gerolamo). |
+| Commits | Small, single-purpose, imperative subject ≤72 chars. **No** `Co-authored-by`/`Signed-off-by`/"generated by" trailers (the commit-msg hook rejects them). Never `--force` push. |
+| Scope | Don't transliterate Haskell/Rust line-for-line — mirror byte formats & semantics, write idiomatic Java (CLAUDE.md). Don't roll your own crypto. Don't commit `wallet/` keys. |
+| Files | Keep files < ~1000 lines; split if needed. |
 
-- **Owner**: [name]
-- **Worktree**: `work/[task-id]`
-- **Gate 1 (Red)**: [test name] — `gradle :<module>:test --tests "<test>" --offline`
-  - Failing commit: `[sha]`
-- **Gate 2 (Green)**: [fix description]
-  - Passing commit: `[sha]`
-- **Gate 3 (Verify)**: `nix develop -c make test` — `BUILD SUCCESSFUL` ✓
-- **Gate 4 (Milestone)**: [conformance/cross-check result]
-- **Fixture sources** (if applicable): `lode/research/test-fixtures/SOURCES.md`
-- **Escalation**: [why, if blocked]
+## 3. Quality-control gates (checklist every task passes)
+
+- **Gate R (Red, at start):** the failing test is committed first, names its
+  oracle/source, and (if vendoring) a SOURCES.md row exists. *Do not write
+  production code before R.*
+- **Gate G (Green, task done):** `nix develop -c gradle :<module>:test --offline`
+  is green; positive **and** negative tests present; file < 1000 lines; **zero new
+  compiler warnings**; you did **not** modify any pre-existing passing test.
+- **Gate V (Verify, before merge/PR):** `nix develop -c make verify-rules test`
+  green (license headers, no banned trailers, lode links, tech-debt); the diff is
+  single-purpose. **Senior review is required** when the task is flagged 🔴 below
+  (crypto/consensus/budget/cost-model semantics, or any edit to an existing test).
+- **Gate M (Milestone, per workstream):** the workstream's **named acceptance
+  criterion** is met and **cross-checked against the oracle** (see each §4 block).
+
+> If you cannot pass a gate, that is *information, not failure* — record what you
+> see and escalate (§6). Never disable, `@Disabled`, or weaken a test to pass a gate.
+
+## 4. The workstreams
+
+**Difficulty:** 🟢 mechanical · 🟡 moderate · 🔴 senior-paired (design/semantics).
+Do **Workstream A first** — it lays the test nets the others turn green. Then **B
+and C run in parallel** (different modules → different worktrees → no collisions).
+**D is deferred** (seniors only). The arc is deliberately TDD: A makes many tests
+go *red*; B and C make them *green*.
+
+### Workstream A — Fixture & harness foundation (do first; high value, low risk)
+
+Acceptance (Gate M): the plutus-conformance corpus and the crypto KATs run inside
+`make test`; every negative asserts failure; all sources logged in SOURCES.md.
+
+| ID | Task (files) | Oracle / source (license) | Sr? |
+|----|--------------|---------------------------|-----|
+| **A1** | Wire the **plutus-conformance** corpus into `plutus-uplc` tests + fix the harness sentinel (see exemplar below). `ConformanceTest(s).java` | IntersectMBO/plutus `plutus-conformance/test-cases/uplc/evaluation/` (Apache-2.0) | 🟢 |
+| **A2** | Vendor the **cost-model JSON** (V1/V2/V3) as test resources. | plutus `plutus-core/cost-model/data/*.json` (Apache-2.0) | 🟢 |
+| **A3** | Port **VRF ver03** KATs + **KES** `.bin` KATs into `crypto`/`crypto-ffi-sodium` tests. | cardano-base `vrf_ver03_*`; pallas `kes/data/*.bin` (Apache-2.0) | 🟡 |
+| **A4** | Vendor Conway **golden** (wire+disk) + **CDDL** specs; add `cddl`+`diag2cbor.rb` to the nix shell. | ouroboros-consensus `golden/`, `cddl/` (Apache-2.0) | 🟡 |
+| **A5** | A shared fixture **loader** in `testkit` (hex-text reader, conformance walker, KAT parser) so other tasks reuse it. | — (our code) | 🟡 |
+
+### Workstream B — UPLC evaluator hardening (#1 security item)
+
+Context: bean's evaluator today **does not enforce the budget** and uses a **flat
+cost model**, so a malicious script can CPU/memory-runaway (see the research doc's
+verified gap matrix). Files: `plutus-uplc/.../{ExBudget,CostModel,CekMachine,Builtins,UplcFlatDecoder}.java`,
+`ledger-conway/.../{Phase2Validator,ScriptDataBuilder,ProtocolParams}.java`.
+
+Acceptance (Gate M): with A1+A2 in place, **all plutus-conformance negatives fail
+as expected, all successes match result + budget within tolerance, and a
+non-terminating script is halted by budget exhaustion** — cross-checked against
+**PluC** (result + budget) on a sample. No script can allocate unbounded memory.
+
+| ID | Task | Doc ref / source | Sr? |
+|----|------|------------------|-----|
+| **B1** | `ExBudget.spend(cost)` + a **Restricting** spender that throws `OutOfBudget` when cpu/mem < 0, and a Counting spender (tally-only). `CekMachine` spends per step + per builtin and **halts**. | research §4.1; pattern from Scalus `RestrictingBudgetSpender` / aiken `spend_budget` / Plutus `RestrictingSt` | 🔴 |
+| **B2** | Wire the **starting budget** from the redeemer's `ExUnits` + protocol-param `maxTxExUnits`/`maxBlockExUnits`; `Phase2Validator` enforces per-tx and per-block. Add the pparams fields. | research §4.1, §2 | 🔴 |
+| **B3** | **Size-aware cost model** from the JSON (A2): `ExMemoryUsage` for Integer (`⌈log2│n│/64⌉+1`), ByteString (`⌈len/8⌉`), Data (`4+Σchildren`) + the costing-function model types. Retire the flat stub. | research §4.2; plutus `ExMemoryUsage.hs`, `BuiltinCostModel.hs` | 🔴 |
+| **B4** | **Builtin hard caps** (`integerToByteString` width cap, `replicateByte`, shifts) + **decoder caps** (flat term depth, Data depth, list/Constr counts, reject `length>2^31`). Copy exact constants from the source. | research §4.3–4.4; plutus `Convert.hs`; Dugite `DESIGN.md` (`FLAT_MAX_DEPTH=4096`, Data depth 256) | 🟡 |
+| **B5** | Make the corpus (A1) **budget-parity** assert (CPU+mem match `.budget.expected`) and the **size-bomb negatives** pass (`replicateByte 8193`, `integerToByteString 2^65536`, `expModInteger mod-zero`). | research §5 (Tier 1) | 🟡 |
+| **B6** | **PluC differential-oracle** harness: out-of-process diff of bean's result **and** budget vs `pluc`. | research §5 (oracle) | 🟡 |
+| **B7** | **jqwik fuzz** (decoder never throws unchecked / never OOMs on ≤N-byte input; bignum > 8 bytes errors) + the 80 `.flat` budget-stress programs. | research §5 (Tier 2); Dugite fuzz methodology; HarmonicLabs `.flat` | 🟡 |
+
+### Workstream C — Network resilience hardening
+
+Context: bean's mux is partially hardened but lacks timeouts, per-protocol limits,
+and inbound connection limits. Files: `network-mux/.../{Mux,StreamBearer,MuxChannel,SduHeader}.java`,
+`network-protocols/.../<protocol>/*`, `node-app/.../relay/RelayServer.java`.
+
+Acceptance (Gate M): a slow-loris peer is timed out; an over-budget ingress stream
+tears the connection down; the RelayServer survives a connection-flood; the
+adversarial codec matrix (malformed/oversized/depth) throws typed errors, never
+hangs or crashes. Constants match the cited ouroboros-network values.
+
+| ID | Task | Doc ref / source | Sr? |
+|----|------|------------------|-----|
+| **C1** | **Bearer read/idle timeout** (10s handshake / 30s post-handshake) on `StreamBearer`. | research §3, §7; ouroboros-network `limits.tex` | 🟡 |
+| **C2** | **Per-mini-protocol ingress byte caps** (replace the single 16 MiB) + overrun→teardown test. | research §3 (the `maximumIngressQueue` table) | 🟡 |
+| **C3** | **Per-protocol-state time/size limits** in the typed state machines (`shortWait`/`longWait`/`smallByteLimit`/`largeByteLimit`). | research §3; ouroboros-network `Protocol/Limits.hs` | 🟡 |
+| **C4** | **`RelayServer` connection limit** (soft backoff + hard cap) + **per-IP rate limit** (IPv6 masked to /64). | research §7; Dingo `connmanager/ip_rate_limit.go` | 🟡 |
+| **C5** | **TxSubmission2** ack-window / inflight enforcement (`maxUnackedTxIds=10`, …). | research §3; ouroboros-network `TxSubmission/.../Policy.hs` | 🔴 |
+| **C6** | **Adversarial codec matrix** (jqwik): CBOR depth-bomb cap, unknown protocol-id, `MAX_INTERSECT_POINTS=100`, wrong-message-in-state. | research §5 (Tier 2); Dugite threat IDs; gouroboros `message_fuzz_test.go` | 🟡 |
+| **C7** | **CDDL conformance gate** (depends on A4): run `cddl validate`/`generate` against bean's codecs; wire into `make`. | research §5 (Tier 1) | 🟡 |
+
+### Workstream D — P2P stack (DEFERRED — seniors only)
+Connection manager, peer-selection governor, PeerSharing(10), ledger peers, churn.
+**Not for juniors.** M-class feature; design from Amaru ADR-024. Listed for
+completeness; do not start without a senior owning it.
+
+## 5. The task card template (use for every task)
+
+Copy this into your task's tracking note / PR description:
+
+```
+Task: <ID> — <title>
+Why:  <link to the research doc § it implements>
+Oracle/source: <repo + path + pinned SHA + license>   [SOURCES.md row added? Y/N]
+Files: <files you will touch>
+Gate R — failing test first:
+  <the exact test + the vector/case it loads; commit hash of the red test>
+Implementation:
+  <1–3 sentence sketch; cite the upstream function/constant you mirror>
+Gate G — done when:
+  :<module>:test --offline green · +/− present · <1000 lines · 0 new warnings
+Senior review (🔴)? <Y/N — required for crypto/consensus/budget/cost-model semantics>
+Depends on: <task IDs>
+ASK A SENIOR IF: <the specific uncertainty that should stop you>
 ```
 
----
+### Exemplar (fully worked) — A1: wire the conformance corpus + fix the sentinel
+- **Gate R:** add a `@ParameterizedTest` that walks
+  `plutus-conformance/test-cases/uplc/evaluation/**`, loads each `.uplc` +
+  `.uplc.expected` (+ `.uplc.budget.expected`). Today `ConformanceTests.java`
+  `Long.parseLong`s the budget unconditionally → it **crashes** on the literal
+  `evaluation failure`. That crash *is* your red.
+- **Implementation:** if `.uplc.expected` equals `evaluation failure` → assert the
+  evaluator **throws** (`CekException`/`OutOfBudget`); else parse the expected term
+  + budget and assert equality. **No evaluator change in this task** — only the
+  harness.
+- **Gate G:** the corpus runs; the *successes* pass; the *negatives* are now
+  visible as failing (they go green later via B4/B1 — that is expected and correct,
+  it is the test net for Workstream B). Do **not** make negatives pass by editing
+  them.
+- **Senior?** 🟢 no. **Depends on:** nothing.
 
-## §6 — Two Fully-Worked Exemplars
+### Exemplar (fully worked) — C1: bearer read timeout
+- **Gate R:** a JUnit test where a fake bearer delivers one byte then stalls;
+  assert the connection is torn down within the timeout (not blocked forever).
+- **Implementation:** add a read/idle deadline to `StreamBearer` reads — 10s during
+  handshake, 30s after (copy the values from the research doc / `limits.tex`; do
+  not guess).
+- **Gate G:** the slow-loris test goes green; existing `MuxLoopbackTest` still green.
+- **Senior?** 🟡 (touches the bearer; quick review).
 
-### Exemplar 1: Wire plutus-conformance corpus + fix evaluation failure sentinel (A1 + B1)
+## 6. Escalation — when to STOP and ask a senior
 
-**Gate 1 (Red)**:
-```java
-// plutus-uplc/src/test/.../ConformanceTest.java
-@Test void conformanceVectorsPass() {
-    // This test FAILS: 824 tests, ~481 failures
-    // Expected: all pass after fixing the sentinel + format issues
-    ConformanceTest.runAll();
-}
+Stop and ask (don't guess, don't work around) if:
+- a **ported conformance/golden vector fails** and you believe the vector is wrong;
+- a **budget or cost value** disagrees with PluC / `.budget.expected` and you can't
+  see why (cost-model semantics are subtle);
+- the task touches **consensus, crypto, or budget/cost-model semantics** (🔴) —
+  these get a senior pair from the start;
+- you feel the urge to **edit an existing passing test**, add `@Disabled`, widen a
+  tolerance, or change an expected value to go green;
+- a fixture's **license** is unclear or missing.
+
+## 7. Common pitfalls (learned the hard way)
+
+- **"Gradle hangs"** — almost always a cold-build exceeding a short command
+  timeout, or a *real compile error* misread as a hang. Read the compiler output;
+  give cold builds time; use `--offline` when the cache is warm.
+- **cardano-cli "not found"** — it's *inside* the `cardano-tools` zip (§1).
+- **Shared working tree** — causes branch-thrash and phantom build failures. One
+  worktree per engineer (§1).
+- **Vibe-coded expected values** — never an oracle; anchor on plutus/PluC/cardano-node.
+- **Retyping constants from memory** — copy them from the cited source; a wrong
+  cost constant silently under-charges (a security bug).
+
+## 8. Sequencing summary & Definition of Done
+
+```
+Week 0 : §1 setup · A1 (corpus red-net) · A2 (cost JSON)
+Then   : A3–A5  ─┬─►  B1→B2→B3→B4→B5→B6→B7   (UPLC, one worktree)
+                 └─►  C1→C2→C3→C4→C5→C6 · A4→C7  (network, another worktree)
+Later  : D (seniors)
 ```
 
-**Gate 2 (Green)**:
-```java
-// plutus-uplc/src/main/.../CekMachine.java
-// Before: return null on evaluation failure
-// After: throw new CekException("evaluation failure at <location>", term, stack)
-// Conformance tests now match: null return → CekException caught and compared
-```
-
-**Gate 3 (Verify)**: `nix develop -c make test` — all conformance tests match PluC ± format diffs.
-
-**Gate 4 (Milestone)**: Conformance pass rate improves from 42% → target 80%.
-
-### Exemplar 2: ArchUnit ADR-0008 guardrail (R1)
-
-**Gate 1 (Red)**:
-```java
-// buildSrc/src/test/.../ArchitectureTest.java
-@Test void onlyStorageAndCryptoFfiHaveNativeAccess() {
-    // Reads module build.gradle.kts files, fails because all modules
-    // currently inherit --enable-native-access from convention plugin
-    var modulesWithNative = scanForNativeAccessFlag();
-    assertThat(modulesWithNative).containsExactly("crypto-ffi-sodium", "storage");
-}
-```
-
-**Gate 2 (Green)**:
-```java
-// buildSrc/.../cardano-bean.java-conventions.gradle.kts
-// Remove: jvmArgs("--enable-native-access=ALL-UNNAMED")
-//
-// crypto-ffi-sodium/build.gradle.kts
-// Keep: jvmArgs("--enable-native-access=ALL-UNNAMED") (test task only)
-//
-// storage/build.gradle.kts
-// Add: jvmArgs("--enable-native-access=ALL-UNNAMED") (test task only)
-```
-
-**Gate 3 (Verify)**: Architecture test passes. `make test` — all existing tests green.
-
-**Gate 4 (Milestone)**: ADR-0008 is mechanically enforced. Any PR that adds `--enable-native-access` to another module breaks the build.
-
----
-
-## §7 — Pitfalls the Last Team Hit
-
-| Pitfall | Fix |
-|---------|-----|
-| **Gradle "hangs"** — sharing worktrees causes lockfile collisions | Per-person worktree (§1) |
-| **Editing expected values** — test said `(con bool True)` but evaluator returned `(con bool False)`, so someone changed the test to expect `False` | §2 rule 1: escalate, don't edit |
-| **Vibe-coded correctness** — copied expected values from a Go node that had known bugs, made our evaluator match the bugs | §2 rule 2: PluC/Blueprint is the oracle |
-| **Circular imports** — `ledger-conway` imported `consensus` in a test, breaking the module boundary | ArchUnit guardrails (R2) catch this at build time |
-| **`out.index()` doesn't exist** — Transaction.Output is a record without an `index` field; use loop counter for UTxO refs | Read the record definition before coding against it |
-| **`BlockView` package drift** — lives in `...blockfetch.BlockView`, not `...network.protocols.BlockView` | Use IDE navigation or `find -name` |
-
----
-
-## §8 — Escalation Rules
-
-1. **Blocked >30 min** → post in team channel with: task ID, what you tried, the exact error.
-2. **Test vs. oracle mismatch** → flag to senior; do not edit the test.
-3. **Design ambiguity** (e.g., "should the budget overflow return Error or saturate?") → check PluC source, then escalate if still unclear.
-4. **Native code / FFM issues** → senior-only; do not touch `SodiumVrf` or `libsodium` without pairing.
-5. **`make verify-rules` fails after your change** → your PR is blocked. Fix it before asking for review.
+**Definition of Done (overall):** Workstreams A, B, C complete — each Gate M met
+and oracle-cross-checked; `make verify-rules test` green; every vendored fixture
+logged in SOURCES.md; the research docs' gap matrices show ✅ on the items in
+scope. No behaviour regressions (the M3.5/M4.5 live gates still pass). D remains a
+documented future milestone.
