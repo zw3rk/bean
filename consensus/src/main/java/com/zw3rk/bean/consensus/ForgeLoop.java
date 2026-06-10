@@ -14,16 +14,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.forge;
+package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.ledger.conway.BlockForge;
-import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.BlockBody;
 import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.List;
@@ -138,7 +138,7 @@ public final class ForgeLoop {
 
     // 4. Body from the supplied transactions (empty list ⇒ empty block); BlockForge.body assembles
     //    the four parallel segments byte-exactly from each tx's preserved raw CBOR.
-    BlockForge.BlockBody body = BlockForge.body(bodyTxs);
+    BlockBody body = BlockForge.body(bodyTxs);
     byte[] bodyHash = BlockForge.bodyHash(body);
 
     // 5. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.

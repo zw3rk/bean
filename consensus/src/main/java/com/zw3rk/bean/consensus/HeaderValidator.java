@@ -14,16 +14,32 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.ledger.conway;
+package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import java.lang.foreign.MemorySegment;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import java.lang.foreign.ValueLayout;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import java.util.Arrays;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import java.util.Optional;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 
 /**
  * Praos block-header validation — the verify side that pairs with {@link BlockForge}. Given a

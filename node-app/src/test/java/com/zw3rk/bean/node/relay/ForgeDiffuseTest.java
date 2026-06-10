@@ -26,7 +26,7 @@ import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.ledger.conway.BlockForge;
+import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;

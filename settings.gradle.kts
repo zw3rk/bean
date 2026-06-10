@@ -9,6 +9,7 @@ include(
     "network-mux",
     "network-protocols",
     "ledger-conway",
+    "consensus",
     "storage",
     "node-app",
     "testkit",

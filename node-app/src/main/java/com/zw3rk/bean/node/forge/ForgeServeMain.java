@@ -17,7 +17,9 @@
 package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
-import com.zw3rk.bean.ledger.conway.BlockForge;
+import com.zw3rk.bean.consensus.BlockForge;
+import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;

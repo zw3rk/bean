@@ -14,13 +14,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.ledger.conway;
+package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.ledger.conway.BlockBody;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import java.util.List;
 
 /**
@@ -51,20 +54,7 @@ public final class BlockForge {
    * aux) and {@code invalid_transactions} (the array of phase-2-invalid indices). These feed {@link
    * #bodyHash(BlockBody)} and {@link #assembleBlock(byte[], BlockBody)} directly.
    */
-  public record BlockBody(
-      byte[] transactionBodies,
-      byte[] transactionWitnessSets,
-      byte[] auxiliaryDataSet,
-      byte[] invalidTransactions) {
-
-    /** The total serialized size of the four segments — the header's {@code block_body_size}. */
-    public long size() {
-      return (long) transactionBodies.length
-          + transactionWitnessSets.length
-          + auxiliaryDataSet.length
-          + invalidTransactions.length;
-    }
-  }
+  /** The {@link com.zw3rk.bean.ledger.conway.BlockBody} record. */
 
   /**
    * Assemble a Conway block body from transactions: the bodies and witness sets become parallel

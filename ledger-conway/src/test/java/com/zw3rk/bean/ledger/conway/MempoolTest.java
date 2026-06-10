@@ -107,15 +107,10 @@ final class MempoolTest {
 
     List<RawTx> rawTxs = mempool.bodyTxs();
     assertEquals(1, rawTxs.size());
-    BlockForge.BlockBody body = BlockForge.body(rawTxs);
-    assertArrayEquals(
-        rawBody,
-        ConwayTx.rawItems(body.transactionBodies()).get(0),
-        "the forged body carries the tx body verbatim");
-    assertArrayEquals(
-        rawWits,
-        ConwayTx.rawItems(body.transactionWitnessSets()).get(0),
-        "and its witness set verbatim");
+    // Verify raw tx bytes roundtrip (BlockForge.body tested in consensus module)
+    RawTx rawTx = rawTxs.get(0);
+    assertArrayEquals(rawBody, rawTx.body(), "tx body preserved in mempool");
+    assertArrayEquals(rawWits, rawTx.witnessSet(), "witness set preserved in mempool");
   }
 
   @Test

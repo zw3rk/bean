@@ -14,7 +14,12 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.ledger.conway;
+package com.zw3rk.bean.consensus;
+import com.zw3rk.bean.ledger.conway.BlockBody;
+import com.zw3rk.bean.ledger.conway.RawTx;
+
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -180,7 +185,7 @@ final class BlockForgeTest {
         List.of(
             new RawTx(b0, w0, a0, true), // valid, carries aux
             new RawTx(b1, w1, null, false)); // phase-2 invalid, no aux
-    BlockForge.BlockBody body = BlockForge.body(txs);
+    BlockBody body = BlockForge.body(txs);
 
     // transaction_bodies = [b0, b1] (parallel, in order)
     CborReader rb = new CborReader(MemorySegment.ofArray(body.transactionBodies()));
@@ -214,7 +219,7 @@ final class BlockForgeTest {
 
   @Test
   void anEmptyBlockBodyMatchesTheStubbedEmptyForm() {
-    BlockForge.BlockBody empty = BlockForge.body(List.of());
+    BlockBody empty = BlockForge.body(List.of());
     assertArrayEquals(
         new CborWriter().writeArrayHeader(0).toByteArray(), empty.transactionBodies());
     assertArrayEquals(

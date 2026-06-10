@@ -7,6 +7,7 @@ dependencies {
     implementation(project(":network-protocols")) // api-exposes network-mux + cbor
     implementation(project(":storage"))
     implementation(project(":ledger-conway"))
+    implementation(project(":consensus"))
     implementation(project(":crypto")) // KES/Ed25519/Blake2b
     implementation(project(":crypto-ffi-sodium")) // VRF via FFM
 }

@@ -14,11 +14,17 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.ledger.conway;
+package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import java.math.BigInteger;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import java.nio.ByteBuffer;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Ratio;
 
 /**
  * Praos slot-leadership: turn a slot's VRF output into a leader value and decide whether a pool

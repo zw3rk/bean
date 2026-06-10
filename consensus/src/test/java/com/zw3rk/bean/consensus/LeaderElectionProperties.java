@@ -14,7 +14,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.ledger.conway;
+package com.zw3rk.bean.consensus;
+import com.zw3rk.bean.ledger.conway.Ratio;
 
 import java.math.BigInteger;
 import net.jqwik.api.Arbitraries;

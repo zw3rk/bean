@@ -19,7 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.HeaderValidator;
+import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
