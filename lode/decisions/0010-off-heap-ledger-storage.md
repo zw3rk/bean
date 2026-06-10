@@ -111,15 +111,17 @@ allocation. The snapshot becomes the initial state of `utxo.dat` and
 no ledger types. Gate: positive/negative unit tests + a jqwik differential
 property vs a `HashMap` oracle — green.
 
-### Stage 2 — live overlay (next)
+### Stage 2 — live overlay ✅ done (no new code)
 The base is immutable (the snapshot); the live UTxO mutates as blocks are
-followed. Layer a small overlay over the base: `created (Input → raw TxOut
-bytes)` + `spent (Set Input)` + a bounded undo log for rollback (reorg). A
-lookup is overlay-first, then `base.get`. This is exactly what node-app's
-`SnapshotUtxo` already does over an O(n) table scan — Stage 4 collapses the two
-so there is one overlay over the O(log n) base.
+followed. The overlay over the base is `created (Input → raw TxOut bytes)` +
+`spent (Set Input)` + a bounded undo log for rollback (reorg); a lookup is
+overlay-first, then the base. This mechanism **already exists** as node-app's
+`SnapshotUtxo` and is proven against a stock-node oracle on Preview (M4.3 — query
+utxo kept current by followed blocks). It currently layers over the O(n) table
+scan; **Stage 4** repoints its base lookups at `RawUtxoStore.get` so there is one
+overlay over the O(log n) base. No second overlay is built.
 
-### Stage 3 — bootstrap from the Mithril snapshot
+### Stage 3 — bootstrap from the Mithril snapshot (next)
 Build a `RawUtxoStore` from the UTxO-HD `tables` file: scan the CBOR map of
 `MemPack TxIn → MemPack TxOut`, convert each value to Conway TxOut CBOR
 (`MemPackTxOut.toConwayTxOut`, the same bytes queries return), and feed the
