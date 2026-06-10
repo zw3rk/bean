@@ -160,24 +160,27 @@ public final class Mempool {
   }
 
   /**
-  /** A relaxed mempool that admits any transaction that decodes and whose vkey witnesses are valid
-   * signatures — for a node with no ledger state loaded (e.g. a forge/devnet node), so a local
-   * client can still get its transactions accepted, forged and diffused.
+   * /** A relaxed mempool that admits any transaction that decodes and whose vkey witnesses are
+   * valid signatures — for a node with no ledger state loaded (e.g. a forge/devnet node), so a
+   * local client can still get its transactions accepted, forged and diffused.
    */
   public static Mempool witnessesValid(long maxBytes) {
     return new Mempool(maxBytes);
   }
 
   /**
-   * Upgrade from relaxed (witness-only) to full Conway phase-1 validation
-   * against the given tip UTxO and protocol parameters. Existing admitted
-   * transactions are re-validated; any that now fail are dropped.
+   * Upgrade from relaxed (witness-only) to full Conway phase-1 validation against the given tip
+   * UTxO and protocol parameters. Existing admitted transactions are re-validated; any that now
+   * fail are dropped.
    */
   public synchronized void setFullValidation(
       Map<Transaction.Input, UtxoEntry> tipUtxo, ProtocolParams pparams, int networkId) {
     this.pparams = pparams;
     this.networkId = networkId;
-    this.working = new HashMap<>(tipUtxo);
+    // Layer a heap overlay over the tip UTxO instead of copying it (the validator mutates the
+    // overlay; the base is never written). The base may be an off-heap, decode-on-demand view of
+    // the snapshot UTxO, so the resident set does not scale with the UTxO size.
+    this.working = new OverlayUtxoMap(tipUtxo);
     this.validator =
         pparams == null
             ? new LedgerValidator(working)
@@ -349,7 +352,9 @@ public final class Mempool {
   }
 
   private void setTip(Map<Transaction.Input, UtxoEntry> tipUtxo) {
-    this.working = new HashMap<>(tipUtxo); // the validator mutates this; keep the tip's map intact
+    // Overlay over the tip rather than copying it — the validator mutates the overlay, the base
+    // (possibly an off-heap view) is never written. See setFullValidation.
+    this.working = new OverlayUtxoMap(tipUtxo);
     this.validator =
         pparams == null
             ? new LedgerValidator(working)

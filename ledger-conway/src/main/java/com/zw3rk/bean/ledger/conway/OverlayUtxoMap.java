@@ -1,0 +1,107 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import java.util.AbstractMap;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * A mutable UTxO map that layers a small heap overlay over an <b>immutable base</b> map, which it
+ * never mutates. Reads fall through overlay → base; writes (put/remove) touch only the overlay (a
+ * tombstone set hides a removed base entry). This is a drop-in for {@code new HashMap<>(base)} that
+ * does <b>not copy the base</b> — so the base can be an off-heap, decode-on-demand view of the
+ * snapshot UTxO ({@code RawUtxoEntryView}) and the resident set stays bounded by the mutations made
+ * while validating, not by the UTxO size.
+ *
+ * <p>It supports exactly the operations {@link LedgerValidator} performs on its working UTxO —
+ * {@code get}, {@code containsKey}, {@code put}, {@code remove}, {@code size} — with the standard
+ * {@link Map} return-value contracts ({@code remove} returns the prior value, which the validator's
+ * undo recorder relies on). Iteration ({@link #entrySet}) is deliberately unsupported:
+ * materialising an off-heap base would defeat the purpose, and it guards against an accidental
+ * {@code new HashMap<>(thisMap)} re-copy.
+ */
+public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEntry> {
+
+  private final Map<Transaction.Input, UtxoEntry> base; // immutable; never written
+  private final Map<Transaction.Input, UtxoEntry> overlay = new HashMap<>();
+  private final Set<Transaction.Input> tombstones = new HashSet<>(); // base keys hidden by a remove
+  private int delta; // size() == base.size() + delta (entries added minus removed, net of base)
+
+  public OverlayUtxoMap(Map<Transaction.Input, UtxoEntry> base) {
+    this.base = base;
+  }
+
+  @Override
+  public UtxoEntry get(Object key) {
+    if (tombstones.contains(key)) {
+      return null;
+    }
+    UtxoEntry inOverlay = overlay.get(key);
+    return inOverlay != null ? inOverlay : base.get(key); // values are never null
+  }
+
+  @Override
+  public boolean containsKey(Object key) {
+    return get(key) != null;
+  }
+
+  @Override
+  public UtxoEntry put(Transaction.Input key, UtxoEntry value) {
+    UtxoEntry prior = get(key);
+    tombstones.remove(key);
+    overlay.put(key, value);
+    if (prior == null) {
+      delta++; // a new key (absent from both overlay and base)
+    }
+    return prior;
+  }
+
+  @Override
+  public UtxoEntry remove(Object key) {
+    UtxoEntry prior = get(key);
+    if (prior == null) {
+      return null; // already absent — nothing to remove, size unchanged
+    }
+    overlay.remove(key);
+    if (base.containsKey(key)) {
+      tombstones.add(
+          (Transaction.Input) key); // hide the base entry (key is an Input — prior != null)
+    }
+    delta--;
+    return prior;
+  }
+
+  @Override
+  public int size() {
+    return base.size() + delta;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return size() == 0;
+  }
+
+  @Override
+  public Set<Entry<Transaction.Input, UtxoEntry>> entrySet() {
+    throw new UnsupportedOperationException(
+        "OverlayUtxoMap is not iterable — the base may be off-heap; use"
+            + " get/containsKey/put/remove");
+  }
+}
