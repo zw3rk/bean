@@ -295,6 +295,10 @@ public final class CekMachine {
                             stack.add(new CekFrame.ConstrArg(env, tag, List.of(), remaining));
                             yield new CekState.Computing(first, env);
                         }
+                        case UplcAst.Term.Case(var scrutinee, var branches) -> {
+                            stack.add(new CekFrame.Case(env, branches));
+                            yield new CekState.Computing(scrutinee, env);
+                        }
                     };
                 }
 
@@ -525,11 +529,15 @@ public final class CekMachine {
             }
             case UplcAst.Term.Error() -> new CekState.Error("error term");
             case UplcAst.Term.Constr(int tag, var fields) -> {
-                if (fields.isEmpty()) yield new CekState.Returning(new CekValue.ConstrApp(tag, List.of()));
-                var rem = new ArrayList<>(fields);
-                var fst = rem.removeFirst();
-                stack.add(new CekFrame.ConstrArg(env, tag, List.of(), rem));
-                yield new CekState.Computing(fst, env);
+                if (fields.isEmpty()) return new CekState.Returning(new CekValue.ConstrApp(tag, List.of()));
+                var remaining = new ArrayList<>(fields);
+                var first = remaining.removeFirst();
+                stack.add(new CekFrame.ConstrArg(env, tag, List.of(), remaining));
+                return new CekState.Computing(first, env);
+            }
+            case UplcAst.Term.Case(var scrutinee, var branches) -> {
+                stack.add(new CekFrame.Case(env, branches));
+                return new CekState.Computing(scrutinee, env);
             }
         };
     }
