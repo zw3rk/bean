@@ -67,55 +67,74 @@ public final class CostModel {
     private static final ExBudget COST_EXPENSIVE      = new ExBudget(1000000, 100);
 
     /** Look up the per-builtin cost from the Plutus Core cost model. */
-    private static ExBudget costOfBuiltin(UplcAst.BuiltinFunction fn) {
+    private static ExBudget costOfBuiltin(UplcAst.BuiltinFunction fn, int argCount) {
+        var params = costParams(fn);
+        long cpu = params.cpuSlope() * argCount + params.cpuIntercept();
+        long mem = params.memSlope() * argCount + params.memIntercept();
+        return new ExBudget(Math.max(cpu, 1L), Math.max(mem, 1L));
+    }
+
+    /** Cost parameters for a builtin: slope × argCount + intercept. */
+    private record CostParams(long cpuSlope, long cpuIntercept, long memSlope, long memIntercept) {}
+
+    private static CostParams costParams(UplcAst.BuiltinFunction fn) {
         return switch (fn) {
-            // Crypto verify — very expensive
-            case VERIFY_ED25519_SIGNATURE -> COST_VERIFY_ED25519;
-            case VERIFY_ECDSA_SECP256K1_SIGNATURE -> COST_VERIFY_ECDSA;
-            case VERIFY_SCHNORR_SECP256K1_SIGNATURE -> COST_VERIFY_SCHNORR;
-            // Hashing
-            case SHA2_256 -> COST_HASH_MEDIUM;
-            case SHA3_256 -> COST_HASH_SLOW;
-            case BLAKE2B_256, KECCAK_256, BLAKE2B_224 -> COST_HASH_FAST;
-            // Data serialisation
-            case SERIALISE_DATA -> COST_SERIALISE_DATA;
-            // BLS G1
-            case BLS12_381_G1_ADD -> COST_BLS_G1_ADD;
-            case BLS12_381_G1_SCALAR_MUL -> COST_BLS_G1_MUL;
+            // Crypto verify — CPU-heavy, no memory cost per arg
+            case VERIFY_ED25519_SIGNATURE -> new CostParams(53384111L, 0, 1, 1);
+            case VERIFY_ECDSA_SECP256K1_SIGNATURE -> new CostParams(57996947L, 0, 1, 1);
+            case VERIFY_SCHNORR_SECP256K1_SIGNATURE -> new CostParams(57996947L, 0, 1, 1);
+            // Hashing — moderate CPU, minor memory
+            case SHA2_256 -> new CostParams(806990, 0, 1, 1);
+            case SHA3_256 -> new CostParams(1927926, 0, 1, 1);
+            case BLAKE2B_256, KECCAK_256, BLAKE2B_224 -> new CostParams(201921, 0, 1, 1);
+            case RIPEMD_160 -> new CostParams(201921, 0, 1, 1);
+            // Data serialisation — scales with data size
+            case SERIALISE_DATA -> new CostParams(1159724, 0, 100, 1);
+            // BLS G1 operations
+            case BLS12_381_G1_ADD -> new CostParams(525380, 0, 1, 1);
+            case BLS12_381_G1_SCALAR_MUL -> new CostParams(23228849L, 0, 1, 1);
             case BLS12_381_G1_NEG, BLS12_381_G1_EQUAL,
                  BLS12_381_G1_COMPRESS, BLS12_381_G1_UNCOMPRESS,
-                 BLS12_381_G1_HASH_TO_GROUP -> COST_FAST;
-            // BLS G2
-            case BLS12_381_G2_ADD -> COST_BLS_G2_ADD;
-            case BLS12_381_G2_SCALAR_MUL -> COST_BLS_G2_MUL;
+                 BLS12_381_G1_HASH_TO_GROUP -> new CostParams(52538, 0, 1, 1);
+            // BLS G2 operations
+            case BLS12_381_G2_ADD -> new CostParams(525380, 0, 1, 1);
+            case BLS12_381_G2_SCALAR_MUL -> new CostParams(23228849L, 0, 1, 1);
             case BLS12_381_G2_NEG, BLS12_381_G2_EQUAL,
                  BLS12_381_G2_COMPRESS, BLS12_381_G2_UNCOMPRESS,
-                 BLS12_381_G2_HASH_TO_GROUP -> COST_FAST;
+                 BLS12_381_G2_HASH_TO_GROUP -> new CostParams(52538, 0, 1, 1);
             // BLS pairing
-            case BLS12_381_MILLER_LOOP -> COST_PAIRING;
+            case BLS12_381_MILLER_LOOP -> new CostParams(233620349L, 0, 1, 1);
             case BLS12_381_MUL_ML_RESULT, BLS12_381_FINAL_VERIFY,
                  BLS12_381_G1_VERIFY_AGGREGATE, BLS12_381_G2_VERIFY_AGGREGATE,
-                 BLS12_381_GG_VERIFY_AGGREGATE -> COST_FAST;
-            case BLS12_381_G1_ADD_AGGREGATE, BLS12_381_G2_ADD_AGGREGATE -> COST_FAST;
-            // V3 expensive operations
-            case EXP_MOD_INTEGER -> COST_EXPENSIVE;
-            case AND_BYTE_STRING, OR_BYTE_STRING, XOR_BYTE_STRING,
+                 BLS12_381_GG_VERIFY_AGGREGATE,
+                 BLS12_381_G1_ADD_AGGREGATE, BLS12_381_G2_ADD_AGGREGATE
+                 -> new CostParams(52538, 0, 1, 1);
+            // V3 expensive (bitwise, expmod)
+            case EXP_MOD_INTEGER,
+                 AND_BYTE_STRING, OR_BYTE_STRING, XOR_BYTE_STRING,
                  COMPLEMENT_BYTE_STRING, READ_BIT, WRITE_BITS,
                  REPLICATE_BYTE, SHIFT_BYTE_STRING, ROTATE_BYTE_STRING,
-                 COUNT_SET_BITS, FIND_FIRST_SET_BIT -> COST_EXPENSIVE;
-            // Medium operations
+                 COUNT_SET_BITS, FIND_FIRST_SET_BIT
+                 -> new CostParams(1000000, 0, 100, 1);
+            // Medium (bytestring, data, strings)
             case APPEND_BYTESTRING, CONS_BYTESTRING, SLICE_BYTESTRING,
-                 LENGTH_OF_BYTESTRING, INDEX_BYTESTRING, EQUALS_BYTESTRING,
                  APPEND_STRING, EQUALS_STRING, ENCODE_UTF8, DECODE_UTF8,
-                 FST_PAIR, SND_PAIR, MK_PAIR_DATA, MK_NIL_DATA, MK_CONS,
+                 MK_PAIR_DATA, MK_NIL_DATA, MK_CONS, MK_NIL_PAIR_DATA,
                  HEAD_LIST, TAIL_LIST, NULL_LIST, CHOOSE_LIST, CHOOSE_UNIT,
                  CHOOSE_DATA, CONSTR_DATA, MAP_DATA,
                  LIST_DATA, I_DATA, B_DATA, UN_CONSTR_DATA, UN_MAP_DATA,
                  UN_LIST_DATA, UN_I_DATA, UN_B_DATA, EQUALS_DATA,
-                 MK_NIL_PAIR_DATA -> COST_MEDIUM;
-            // Fast operations (arithmetic, comparisons)
-            default -> COST_FAST;
+                 FST_PAIR, SND_PAIR,
+                 LENGTH_OF_BYTESTRING, INDEX_BYTESTRING, EQUALS_BYTESTRING
+                 -> new CostParams(200000, 0, 100, 1);
+            // Fast (arithmetic)
+            default -> new CostParams(50000, 0, 1, 1);
         };
+    }
+
+    /** Look up the per-builtin cost from the Plutus Core cost model. */
+    private static ExBudget costOfBuiltin(UplcAst.BuiltinFunction fn) {
+        return costOfBuiltin(fn, 0);
     }
 
     // ── Accumulator ─────────────────────────────────────────────────────────
@@ -174,7 +193,7 @@ public final class CostModel {
     public void addBuiltinCost(
             UplcAst.BuiltinFunction builtin,
             List<UplcAst.Const> args) {
-        budget = budget.add(costOfBuiltin(builtin));
+        budget = budget.add(costOfBuiltin(builtin, args.size()));
     }
 
     /** The total accumulated execution budget so far. */
