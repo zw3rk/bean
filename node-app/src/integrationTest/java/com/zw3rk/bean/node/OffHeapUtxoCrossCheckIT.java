@@ -49,15 +49,15 @@ final class OffHeapUtxoCrossCheckIT {
   @Test
   @Timeout(600)
   void offHeapStoreMatchesHeapLoaderEntryForEntry(@TempDir Path tmp) throws Exception {
-    Path tvar = findTvar();
-    Assumptions.assumeTrue(tvar != null, "no snapshot tables/tvar present (run `make snapshot`)");
+    Path tables = findTablesFile();
+    Assumptions.assumeTrue(tables != null, "no snapshot tables file present (run `make snapshot`)");
 
     // The trusted oracle: the heap UTxO decoded straight from MemPack.
-    Map<Transaction.Input, UtxoEntry> heap = SnapshotLoader.loadUtxo(tvar);
+    Map<Transaction.Input, UtxoEntry> heap = SnapshotLoader.loadUtxo(tables);
 
     // The off-heap store built from the same file, viewed as UtxoEntry on demand.
     try (RawUtxoStore store =
-        RawUtxoBootstrap.fromTables(tvar, /* testnet */ 0, tmp.resolve("u"))) {
+        RawUtxoBootstrap.fromTables(tables, /* testnet */ 0, tmp.resolve("u"))) {
       assertEquals(heap.size(), store.size(), "entry count must match the heap loader");
 
       var view = new RawUtxoEntryView(store);
@@ -80,27 +80,35 @@ final class OffHeapUtxoCrossCheckIT {
   }
 
   /**
-   * Locate the snapshot UTxO file: {@code -Dsnapshot.tvar}, else the newest {@code tables/tvar}.
+   * Locate the snapshot UTxO file: {@code -Dsnapshot.tables}, else the largest {@code tables} or
+   * {@code tvar} file under {@code db/} (the UTxO table dwarfs {@code meta}/{@code state}, so the
+   * largest match is the right snapshot's UTxO across layout variants).
    */
-  private static Path findTvar() throws Exception {
-    String override = System.getProperty("snapshot.tvar");
+  private static Path findTablesFile() throws Exception {
+    String override = System.getProperty("snapshot.tables", System.getProperty("snapshot.tvar"));
     if (override != null) {
       Path p = Path.of(override);
       return Files.isRegularFile(p) ? p : null;
     }
+    Path best = null;
+    long bestSize = -1;
     for (Path root : new Path[] {Path.of("db"), Path.of("..", "db"), Path.of("..", "..", "db")}) {
       if (!Files.isDirectory(root)) {
         continue;
       }
       try (var walk = Files.walk(root, 8)) {
-        var found =
-            walk.filter(p -> p.getFileName().toString().equals("tvar") && Files.isRegularFile(p))
-                .findFirst();
-        if (found.isPresent()) {
-          return found.get();
+        for (Path p : (Iterable<Path>) walk::iterator) {
+          String name = p.getFileName().toString();
+          if ((name.equals("tables") || name.equals("tvar")) && Files.isRegularFile(p)) {
+            long size = Files.size(p);
+            if (size > bestSize) {
+              bestSize = size;
+              best = p;
+            }
+          }
         }
       }
     }
-    return null;
+    return best;
   }
 }
