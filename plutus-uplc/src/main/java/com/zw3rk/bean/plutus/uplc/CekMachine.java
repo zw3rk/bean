@@ -96,15 +96,13 @@ public final class CekMachine {
         }
 
         /**
-         * Look up a value by its de Bruijn index (1-based).
+         * Look up a value by its de Bruijn index (0-based).
+         * Index 0 is the head (closest binder), index n is n cons cells deep.
          * Returns {@code null} if the index is out of bounds.
          */
         public CekValue lookup(int deBruijnIndex) {
-            if (deBruijnIndex <= 0) {
-                return null;
-            }
             CekEnvironment cur = this;
-            for (int i = 1; i < deBruijnIndex && cur != null; i++) {
+            for (int i = 0; i < deBruijnIndex && cur != null; i++) {
                 cur = cur.tail();
             }
             return cur != null ? cur.head() : null;

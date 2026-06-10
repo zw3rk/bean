@@ -980,12 +980,12 @@ public final class UplcParser {
                 int idx = env.indexOf(name.text());
                 if (idx < 0) throw new IllegalArgumentException(
                     "Unbound variable: " + name.text());
-                yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(idx + 1));
+                yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(idx));
             }
             case UplcAst.Term.Lambda(var name, var body) -> {
                 var newEnv = new java.util.ArrayList<>(env);
                 newEnv.addFirst(name.text());
-                yield new UplcAst.Term.Lambda(name, toDeBruijn(body, newEnv));
+                yield new UplcAst.Term.Lambda(UplcAst.Name.deBruijn(0), toDeBruijn(body, newEnv));
             }
             case UplcAst.Term.Apply(var fn, var arg) ->
                 new UplcAst.Term.Apply(toDeBruijn(fn, env), toDeBruijn(arg, env));
