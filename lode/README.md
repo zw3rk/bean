@@ -79,6 +79,7 @@ Run `make docs` to regenerate the block below.
 - [research/test-fixtures/cross-client-test-inventory.md](research/test-fixtures/cross-client-test-inventory.md) — Cross-client test/golden/conformance inventory — what bean can port
 - [research/test-fixtures/fixture-sources.md](research/test-fixtures/fixture-sources.md) — Reusable test fixtures — port, don't reinvent
 - [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — Fixture provenance ledger
+- [research/tooling/java-hardening-toolchain.md](research/tooling/java-hardening-toolchain.md) — Java code-hardening toolchain — the ASan/UBSan analogues, and what to deploy
 - [research/wallet/bean-wallet.md](research/wallet/bean-wallet.md) — Native bean-wallet — Java HD wallet for cardano-bean
 - [review/2026-06-08_1_full-codebase-review.md](review/2026-06-08_1_full-codebase-review.md) — Full codebase review — cardano-bean (M3.5 state)
 - [review/2026-06-09_2_full-codebase-review.md](review/2026-06-09_2_full-codebase-review.md) — Full codebase review — cardano-bean (M4.x state, follow-up)
