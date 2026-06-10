@@ -784,8 +784,8 @@ public final class Builtins {
    */
   private static UplcAst.Const byteStringToInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("byteStringToInteger"), args, 2);
-    boolean bigEndian = getBool(args, 0, "byteStringToInteger");
-    byte[] bytes = getByteString(args, 1, "byteStringToInteger");
+    byte[] bytes = getByteString(args, 0, "byteStringToInteger");
+    boolean bigEndian = getBool(args, 1, "byteStringToInteger");
 
     BigInteger result;
     if (bytes.length == 0) {
@@ -810,13 +810,10 @@ public final class Builtins {
    * if negative, outputs twos-complement representation.
    */
   private static UplcAst.Const integerToByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("integerToByteString"), args, 3);
-    boolean bigEndian = getBool(args, 0, "integerToByteString");
+    checkArgCount(builtinName("integerToByteString"), args, 2);
+    BigInteger value = getInteger(args, 0, "integerToByteString");
     BigInteger widthBI = getInteger(args, 1, "integerToByteString");
-    if (widthBI.signum() < 0) throw new CekMachine.CekException("integerToByteString: negative width");
     int width = widthBI.intValueExact();
-    if (width > 8192) throw new CekMachine.CekException("integerToByteString: width too large");
-    BigInteger value = getInteger(args, 2, "integerToByteString");
 
     byte[] result;
     if (value.signum() >= 0) {
