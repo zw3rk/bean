@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.BlockForge;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.HeaderValidator;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
@@ -137,8 +138,8 @@ final class ForgeLoopTest {
     byte[] w0 = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] b1 = new CborWriter().writeUInt(222).toByteArray();
     byte[] w1 = new CborWriter().writeMapHeader(0).toByteArray();
-    List<BlockForge.RawTx> txs =
-        List.of(new BlockForge.RawTx(b0, w0, null, true), new BlockForge.RawTx(b1, w1, null, true));
+    List<RawTx> txs =
+        List.of(new RawTx(b0, w0, null, true), new RawTx(b1, w1, null, true));
 
     ForgeLoop.Forged forged = loop.forgeSlot(100, nonce, sigma, f, txs).orElseThrow();
 

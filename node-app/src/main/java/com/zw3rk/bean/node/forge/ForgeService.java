@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.ledger.conway.BlockForge;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RawTx;
 import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
@@ -43,7 +44,7 @@ public final class ForgeService {
 
   private final ForgeLoop loop;
   private final SlotClock slotClock;
-  private final Supplier<List<BlockForge.RawTx>> pendingTxs;
+  private final Supplier<List<RawTx>> pendingTxs;
   private long lastSlot = -1; // the most recent slot already handled (forged or skipped)
 
   /** Forge empty blocks (no transaction source). */
@@ -58,7 +59,7 @@ public final class ForgeService {
    * (ordering, eviction); this driver only splices whatever it returns.
    */
   public ForgeService(
-      ForgeLoop loop, SlotClock slotClock, Supplier<List<BlockForge.RawTx>> pendingTxs) {
+      ForgeLoop loop, SlotClock slotClock, Supplier<List<RawTx>> pendingTxs) {
     this.loop = loop;
     this.slotClock = slotClock;
     this.pendingTxs = pendingTxs;

@@ -45,14 +45,6 @@ public final class BlockForge {
   public record VrfCert(byte[] output, byte[] proof) {}
 
   /**
-   * A transaction ready for block inclusion, as the raw CBOR of its three parts plus its phase-2
-   * validity flag. The forge splices these bytes verbatim — it never re-encodes — so a block body
-   * is byte-exact regardless of how the transaction was decoded for validation. {@code
-   * auxiliaryData} is {@code null} when the transaction carries none.
-   */
-  public record RawTx(byte[] body, byte[] witnessSet, byte[] auxiliaryData, boolean valid) {}
-
-  /**
    * The four parallel segments of a Conway block body, each already CBOR-encoded: {@code
    * transaction_bodies} and {@code transaction_witness_sets} (arrays, one entry per transaction in
    * order), {@code auxiliary_data_set} (a map {@code index → aux} for the transactions that carry

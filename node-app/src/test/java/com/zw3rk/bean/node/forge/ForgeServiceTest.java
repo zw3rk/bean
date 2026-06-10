@@ -30,6 +30,7 @@ import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.ledger.conway.BlockForge;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
@@ -116,8 +117,8 @@ final class ForgeServiceTest {
     // placeholder body/witness item is enough to assert the service consults its tx source.
     byte[] body = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] wits = new CborWriter().writeMapHeader(0).toByteArray();
-    List<BlockForge.RawTx> pending =
-        new ArrayList<>(List.of(new BlockForge.RawTx(body, wits, null, true)));
+    List<RawTx> pending =
+        new ArrayList<>(List.of(new RawTx(body, wits, null, true)));
     ForgeService service = new ForgeService(loop, SLOT_CLOCK, () -> pending);
 
     // Slot 5: the supplier offers one tx, so the forged block carries it.

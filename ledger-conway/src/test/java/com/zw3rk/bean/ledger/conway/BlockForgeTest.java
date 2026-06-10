@@ -176,10 +176,10 @@ final class BlockForgeTest {
     byte[] b1 = new CborWriter().writeUInt(200).toByteArray();
     byte[] w1 = new CborWriter().writeUInt(201).toByteArray();
 
-    List<BlockForge.RawTx> txs =
+    List<RawTx> txs =
         List.of(
-            new BlockForge.RawTx(b0, w0, a0, true), // valid, carries aux
-            new BlockForge.RawTx(b1, w1, null, false)); // phase-2 invalid, no aux
+            new RawTx(b0, w0, a0, true), // valid, carries aux
+            new RawTx(b1, w1, null, false)); // phase-2 invalid, no aux
     BlockForge.BlockBody body = BlockForge.body(txs);
 
     // transaction_bodies = [b0, b1] (parallel, in order)

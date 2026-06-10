@@ -90,10 +90,10 @@ public final class Mempool {
     }
 
     /** This tx as a forge input, or empty when it carries no raw bytes (validation-only). */
-    public Optional<BlockForge.RawTx> toRawTx() {
+    public Optional<RawTx> toRawTx() {
       return rawBody == null
           ? Optional.empty()
-          : Optional.of(new BlockForge.RawTx(rawBody, rawWitnessSet, rawAuxiliaryData, valid));
+          : Optional.of(new RawTx(rawBody, rawWitnessSet, rawAuxiliaryData, valid));
     }
 
     /**
@@ -291,8 +291,8 @@ public final class Mempool {
    * feed straight to {@link BlockForge#body}. Validation-only transactions (no raw bytes) are
    * skipped.
    */
-  public synchronized List<BlockForge.RawTx> bodyTxs() {
-    List<BlockForge.RawTx> out = new ArrayList<>();
+  public synchronized List<RawTx> bodyTxs() {
+    List<RawTx> out = new ArrayList<>();
     for (Tx tx : accepted) {
       tx.toRawTx().ifPresent(out::add);
     }

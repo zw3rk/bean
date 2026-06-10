@@ -23,6 +23,7 @@ import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.ledger.conway.BlockForge;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.List;
@@ -113,7 +114,7 @@ public final class ForgeLoop {
       byte[] epochNonce,
       Ratio sigma,
       Ratio activeSlotCoeff,
-      List<BlockForge.RawTx> bodyTxs) {
+      List<RawTx> bodyTxs) {
     // 1. Leadership: evaluate the slot VRF and test the leader value against the stake threshold.
     BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, epochNonce, vrf.secretKey());
     if (!BlockForge.isLeader(cert, sigma, activeSlotCoeff)) {

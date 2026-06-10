@@ -105,7 +105,7 @@ final class MempoolTest {
     Mempool.Tx tx = Mempool.Tx.decode(txCbor);
     assertTrue(mempool.add(tx), "the decoded transaction validates against the tip");
 
-    List<BlockForge.RawTx> rawTxs = mempool.bodyTxs();
+    List<RawTx> rawTxs = mempool.bodyTxs();
     assertEquals(1, rawTxs.size());
     BlockForge.BlockBody body = BlockForge.body(rawTxs);
     assertArrayEquals(
