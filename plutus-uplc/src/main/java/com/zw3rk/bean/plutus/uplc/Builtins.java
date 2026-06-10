@@ -817,9 +817,12 @@ public final class Builtins {
    */
   private static UplcAst.Const integerToByteString(List<UplcAst.Const> args) {
     checkArgCount(builtinName("integerToByteString"), args, 3);
-    boolean bigEndian = getBool(args, 0, "integerToByteString");
     BigInteger widthBI = getInteger(args, 1, "integerToByteString");
+    if (widthBI.signum() < 0) throw new CekMachine.CekException("integerToByteString: negative width");
+    if (!widthBI.equals(BigInteger.valueOf(widthBI.intValueExact()))) throw new CekMachine.CekException("integerToByteString: width too large");
     int width = widthBI.intValueExact();
+    if (width > 8192) throw new CekMachine.CekException("integerToByteString: width too large");
+    boolean bigEndian = getBool(args, 0, "integerToByteString");
     BigInteger value = getInteger(args, 2, "integerToByteString");
 
     byte[] result;

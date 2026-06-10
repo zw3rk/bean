@@ -132,7 +132,7 @@ class ConformanceTest {
         yield "(delay " + formatTerm(body) + ")";
       }
       case CekMachine.CekValue.BuiltinApp(var b, var args, var f) -> {
-        String s = "(builtin " + camelToKebab(b.name()) + ")";
+        String s = "(builtin " + snakeToCamel(camelToKebab(b.name())) + ")";
         for (int i = 0; i < f; i++) s = "(force " + s + ")";
         yield s;
       }
