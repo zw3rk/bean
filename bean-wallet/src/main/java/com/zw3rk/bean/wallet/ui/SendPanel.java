@@ -492,5 +492,8 @@ final class SendPanel {
 
   private void log(String message) {
     logArea.appendText(message + "\n");
+    // Mirror the send log to the console too, so the submit lifecycle (tx id, accept/reject reason)
+    // is visible in the wallet's stdout for debugging, not only in the in-app log pane.
+    System.out.println("[send] " + message);
   }
 }
