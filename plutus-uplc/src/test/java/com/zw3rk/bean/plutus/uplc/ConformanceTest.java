@@ -76,7 +76,9 @@ class ConformanceTest {
   static String normalize(String s) {
     return s.replaceAll("\\s+", " ")
             .replaceAll("\\b[a-z][a-z0-9_]*-(\\d+)\\b", "$1")  // z-0 → 0
-            .replaceAll("\\(\\)", "(con unit ())")               // () ↔ (con unit ())
+            .replaceAll(" +[)]", ")")                            // remove space before closing paren
+            .replaceAll("(?<!\\(con unit )\\(\\)", "(con unit ())") // () → (con unit ()) unless already wrapped
+            .replaceAll("\\(con unit \\)", "(con unit ())")         // (con unit ) → (con unit ())
             .trim();
   }
 
