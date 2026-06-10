@@ -75,6 +75,7 @@ public final class FullNodeMain {
 
     NetworkTarget target = NetworkTarget.resolve(network);
     Path dbDir = Path.of("db", network);
+    Path snapshotFile = dbDir.resolve("snapshot");
     Files.createDirectories(dbDir);
     if (socket == null) {
       socket = dbDir.resolve("node.socket");
@@ -100,7 +101,6 @@ public final class FullNodeMain {
       boolean dir = Files.isDirectory(snapshotState);
       Path stateFile = dir ? snapshotState.resolve("state") : snapshotState;
       snapshotStateBytes = Files.readAllBytes(stateFile);
-      // The UTxO table sits beside the state file (UTxO-HD `tables`) — serve query utxo from it.
       Path siblingTables =
           (dir ? snapshotState : snapshotState.getParent()) == null
               ? null
@@ -113,6 +113,18 @@ public final class FullNodeMain {
       if (basePoint != null) {
         snapshotPoint = Point.at(basePoint.slot(), basePoint.hash());
       }
+    } else if (Files.isRegularFile(snapshotFile)) {
+      // Phase 3 Stage 2: load persisted full UTxO snapshot from previous run
+      byte[] persisted = Files.readAllBytes(snapshotFile);
+      var loaded = com.zw3rk.bean.ledger.conway.LedgerSnapshot.decode(persisted);
+      snapshotStateBytes = persisted;
+      basePoint = loaded.tip();
+      if (basePoint != null) {
+        snapshotPoint = Point.at(basePoint.slot(), basePoint.hash());
+      }
+      System.out.println("loaded persisted UTxO snapshot from " + snapshotFile
+          + " (slot " + basePoint.slot() + ")");
+      // Use the loaded UTxO directly — no Mithril tables needed
     }
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
     // After a snapshot is loaded, upgrade the mempool from relaxed (witness-only) to full Conway
@@ -121,6 +133,10 @@ public final class FullNodeMain {
       ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
       Map<Transaction.Input, UtxoEntry> tipUtxo = SnapshotLoader.loadUtxo(tablesFile);
       mempool.setFullValidation(tipUtxo, pparams, networkId);
+    } else if (snapshotStateBytes != null && Files.isRegularFile(snapshotFile)) {
+      // Persisted snapshot: use the loaded UTxO directly (no Mithril tables)
+      var loaded = com.zw3rk.bean.ledger.conway.LedgerSnapshot.decode(snapshotStateBytes);
+      mempool.setFullValidation(loaded.utxo(), null, networkId);
     }
     // The node's live UTxO: the snapshot's table kept current by the blocks we follow (shared with
     // the follow loop, which applies each block into it). Its overlay (post-snapshot
