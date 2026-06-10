@@ -27,8 +27,8 @@ import java.util.List;
 /**
  * Initiator side of TxSubmission2 — the tx <em>provider</em>: we offer our mempool to a peer that
  * pulls from it. Sends {@link TxSubmission2Message.Init} first, then answers each request the
- * consumer ({@link TxSubmission2Server}) drives: acknowledge the oldest announced txids, announce up
- * to {@code reqNo} fresh ones from the {@link TxProvider}, and serve the full transactions on
+ * consumer ({@link TxSubmission2Server}) drives: acknowledge the oldest announced txids, announce
+ * up to {@code reqNo} fresh ones from the {@link TxProvider}, and serve the full transactions on
  * demand.
  *
  * <p>Per-peer state is the mempool cursor (how far we have announced) and a FIFO of
@@ -93,6 +93,14 @@ public final class TxSubmission2Client {
     }
     List<TxProvider.Entry> fresh = provider.entriesFrom(cursor, request.reqNo());
     if (request.blocking() && fresh.isEmpty()) {
+      // Debug: the peer is willing to pull but our mempool has nothing new — we end the protocol
+      // (a production provider would instead hold the reply open until the mempool grows).
+      System.out.println(
+          "[txsub] peer RequestTxIds(ack="
+              + request.ackNo()
+              + " req="
+              + request.reqNo()
+              + " blocking) — nothing new to offer → Done");
       channel.send(TxSubmission2.encode(new TxSubmission2Message.Done()));
       return false;
     }
@@ -101,6 +109,19 @@ public final class TxSubmission2Client {
       cursor++;
       outstanding.put(key(e.txId()), e);
       announced.add(new TxSubmission2Message.TxIdAndSize(e.txId(), e.size()));
+    }
+    if (!announced.isEmpty()) {
+      // Debug: the peer pulled tx ids and we announced our mempool tx(s) for diffusion.
+      System.out.println(
+          "[txsub] peer RequestTxIds(ack="
+              + request.ackNo()
+              + " req="
+              + request.reqNo()
+              + (request.blocking() ? " blocking" : "")
+              + ") → announcing "
+              + announced.size()
+              + ":"
+              + idList(announced.stream().map(TxSubmission2Message.TxIdAndSize::txId).toList()));
     }
     channel.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(announced)));
     return true;
@@ -114,7 +135,24 @@ public final class TxSubmission2Client {
         txs.add(e.tx()); // a tx we no longer hold is simply omitted (allowed)
       }
     }
+    // Debug: the peer requested the full transaction bytes — the definitive diffusion hand-off.
+    System.out.println(
+        "[txsub] peer RequestTxs("
+            + request.txIds().size()
+            + ") → serving "
+            + txs.size()
+            + ":"
+            + idList(request.txIds()));
     channel.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(txs)));
+  }
+
+  /** Render a list of tx ids as space-separated hex, for the diffusion debug log. */
+  private static String idList(List<byte[]> txIds) {
+    StringBuilder sb = new StringBuilder();
+    for (byte[] id : txIds) {
+      sb.append(' ').append(key(id));
+    }
+    return sb.toString();
   }
 
   private static String key(byte[] txId) {
