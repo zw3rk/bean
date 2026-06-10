@@ -251,7 +251,8 @@ public final class NodeFollower {
    */
   private static byte[] fetchValidatedBlock(
       BlockFetchClient blockFetch, Point point, byte[] expectedHeaderHash, int attempts) {
-    String lastError = null;
+    RuntimeException lastError = null;
+    byte[] lastRaw = null;
     for (int attempt = 1; attempt <= attempts; attempt++) {
       List<byte[]> blocks = blockFetch.fetchRange(point, point);
       if (blocks.isEmpty()) {
@@ -269,8 +270,16 @@ public final class NodeFollower {
         ConwayBlockBody.decode(view.bodySegments()); // reject a truncated/garbled body
         return raw;
       } catch (RuntimeException corrupt) {
-        lastError = corrupt.getMessage(); // transient corruption — re-fetch and try again
+        lastError = corrupt; // could not decode — re-fetch and try again
+        lastRaw = raw;
       }
+    }
+    // Preserve the decode stack (and dump the block bytes) so a deterministic decoder gap — vs a
+    // transient truncation that a re-fetch would fix — is diagnosable instead of an opaque retry.
+    if (lastError != null) {
+      System.err.println("block decode failed for " + point + " after " + attempts + " attempts:");
+      lastError.printStackTrace(System.err);
+      dumpBadBlock(point, lastRaw);
     }
     throw new ProtocolException(
         "block-fetch returned a corrupt block at "
@@ -278,7 +287,21 @@ public final class NodeFollower {
             + " on all "
             + attempts
             + " attempts: "
-            + lastError);
+            + (lastError != null ? lastError.getMessage() : "unknown"));
+  }
+
+  /** Dump a block we could not decode to {@code db/bad-block-<slot>.hex} for offline diagnosis. */
+  private static void dumpBadBlock(Point point, byte[] raw) {
+    if (raw == null) {
+      return;
+    }
+    try {
+      java.nio.file.Path out = java.nio.file.Path.of("db", "bad-block-" + point.slotNo() + ".hex");
+      java.nio.file.Files.writeString(out, java.util.HexFormat.of().formatHex(raw));
+      System.err.println("  wrote " + raw.length + " bytes to " + out + " for diagnosis");
+    } catch (Exception ignored) {
+      // diagnostics only — never let a dump failure mask the original error
+    }
   }
 
   /**
