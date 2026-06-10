@@ -41,6 +41,7 @@ Run `make docs` to regenerate the block below.
 - [decisions/0007-node-to-client-interface.md](decisions/0007-node-to-client-interface.md) — ADR-0007 — Node-to-client (N2C): be the node `cardano-cli` talks to
 - [decisions/0008-confine-native-access.md](decisions/0008-confine-native-access.md) — ADR-0008: Confine native access to a `crypto-ffi-sodium` leaf module
 - [decisions/0009-extract-consensus-module.md](decisions/0009-extract-consensus-module.md) — ADR-0009: Extract a `consensus` module from `ledger-conway`
+- [decisions/0010-off-heap-ledger-storage.md](decisions/0010-off-heap-ledger-storage.md) — ADR-0010 — UTxO/LedgerDb off-heap store via MemorySegment (FFM)
 - [glossary.md](glossary.md) — Glossary
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
