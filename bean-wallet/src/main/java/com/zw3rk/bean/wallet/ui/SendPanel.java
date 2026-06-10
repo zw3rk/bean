@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.wallet.ui;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
@@ -29,6 +30,8 @@ import com.zw3rk.bean.wallet.core.Signer;
 import com.zw3rk.bean.wallet.core.TransactionBuilder;
 import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -103,9 +106,11 @@ final class SendPanel {
     messageArea.setPromptText("Message (optional)");
     messageArea.setPrefRowCount(2);
 
-    feeLabel = new Label("Network Fee\n—");
-    newBalanceLabel = new Label("New Balance (est.)\n—");
-    HBox summary = new HBox(12, summaryCell(feeLabel), summaryCell(newBalanceLabel));
+    feeLabel = new Label("—");
+    newBalanceLabel = new Label("—");
+    HBox summary =
+        new HBox(
+            12, summaryCell("Network Fee", feeLabel), summaryCell("New Balance", newBalanceLabel));
 
     sendBtn = new Button("Review Transaction");
     sendBtn.setMaxWidth(Double.MAX_VALUE);
@@ -158,10 +163,13 @@ final class SendPanel {
     return v;
   }
 
-  /** A bordered summary cell holding a two-line label. */
-  private HBox summaryCell(Label label) {
-    label.setStyle("-fx-font-size: 12px;");
-    HBox cell = new HBox(label);
+  /** A bordered summary cell stacking a caption over its value (so neither line is clipped). */
+  private HBox summaryCell(String caption, Label value) {
+    Label cap = new Label(caption);
+    cap.setStyle("-fx-font-size: 11px; -fx-text-fill: #64748b;");
+    value.setStyle("-fx-font-size: 14px; -fx-font-weight: bold;");
+    VBox content = new VBox(2, cap, value);
+    HBox cell = new HBox(content);
     cell.setAlignment(Pos.CENTER_LEFT);
     cell.setPadding(new Insets(10, 14, 10, 14));
     cell.setStyle(
@@ -190,21 +198,16 @@ final class SendPanel {
 
   private void updateSummary() {
     long balance = store.current().lovelaceBalance();
-    feeLabel.setText(
-        "Network Fee\n~"
-            + com.zw3rk.bean.wallet.state.WalletState.formatAda(ESTIMATED_FEE_LOVELACE));
+    feeLabel.setText("~" + ada(ESTIMATED_FEE_LOVELACE));
     long sendLovelace;
     try {
       sendLovelace = (long) (Double.parseDouble(amountField.getText().trim()) * 1_000_000L);
     } catch (NumberFormatException e) {
-      newBalanceLabel.setText("New Balance (est.)\n—");
+      newBalanceLabel.setText("—");
       return;
     }
     long remaining = balance - sendLovelace - ESTIMATED_FEE_LOVELACE;
-    newBalanceLabel.setText(
-        "New Balance (est.)\n"
-            + com.zw3rk.bean.wallet.state.WalletState.formatAda(Math.max(0, remaining))
-            + (remaining < 0 ? "  (insufficient)" : ""));
+    newBalanceLabel.setText(remaining < 0 ? "insufficient" : "~" + ada(remaining));
   }
 
   /**
@@ -260,8 +263,8 @@ final class SendPanel {
             TransactionBuilder.DEFAULT_MIN_FEE_B,
             System.currentTimeMillis() / 1000 + 7200);
     if (built == null) {
-      feeLabel.setText("Network Fee\n—");
-      newBalanceLabel.setText("New Balance\ninsufficient funds");
+      feeLabel.setText("—");
+      newBalanceLabel.setText("insufficient");
       log("Insufficient funds for that amount plus the network fee.");
       return;
     }
@@ -269,8 +272,8 @@ final class SendPanel {
     long balance = store.current().account(account).lovelaceBalance();
     long newBalance = Math.max(0, balance - lovelace - built.fee());
     // Reflect the REAL fee + balance in the summary (no longer just the estimate).
-    feeLabel.setText("Network Fee\n" + ada(built.fee()));
-    newBalanceLabel.setText("New Balance\n" + ada(newBalance));
+    feeLabel.setText(ada(built.fee()));
+    newBalanceLabel.setText(ada(newBalance));
 
     Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
     confirm.setTitle("Review Transaction");
@@ -324,9 +327,15 @@ final class SendPanel {
                       showResult(
                           "Transaction submitted",
                           "Sent " + ada(lovelace) + " to:\n" + toAddr + "\n\nTx id:\n" + txIdHex);
+                    } else if (msg instanceof LocalTxSubmissionMessage.RejectTx rej) {
+                      String detail = describeReject(rej.reason());
+                      log("Rejected by node.");
+                      showResult(
+                          "Transaction rejected",
+                          "The node rejected this transaction:\n\n" + detail);
                     } else {
-                      log("Rejected: " + msg);
-                      showResult("Transaction rejected", String.valueOf(msg));
+                      log("Unexpected response: " + msg);
+                      showResult("Transaction not accepted", String.valueOf(msg));
                     }
                   });
             }
@@ -371,6 +380,68 @@ final class SendPanel {
 
   private static String ada(long lovelace) {
     return com.zw3rk.bean.wallet.state.WalletState.formatAda(lovelace);
+  }
+
+  /**
+   * Render a tx-submission reject reason readably. The reason is the era error as raw CBOR; we show
+   * a CBOR diagnostic of its structure (e.g. {@code [6, [[0, ...]]]}) plus the raw hex, instead of
+   * a meaningless {@code [B@…} array toString.
+   */
+  private static String describeReject(byte[] reason) {
+    String diag;
+    try {
+      diag = cborDiagnostic(new CborReader(MemorySegment.ofArray(reason)), 0);
+    } catch (RuntimeException e) {
+      diag = "(could not decode)";
+    }
+    return diag + "\n\nraw CBOR: " + HEX.formatHex(reason);
+  }
+
+  /** A compact CBOR diagnostic walk — enough to make a structured ledger error legible. */
+  private static String cborDiagnostic(CborReader r, int depth) {
+    if (depth > 16) {
+      r.readRawItem();
+      return "…";
+    }
+    switch (r.peekMajorType()) {
+      case 0 -> {
+        return Long.toString(r.readUInt());
+      }
+      case 2 -> {
+        return "h'" + HEX.formatHex(r.readByteString().toArray(ValueLayout.JAVA_BYTE)) + "'";
+      }
+      case 3 -> {
+        return '"' + r.readTextString() + '"';
+      }
+      case 4 -> {
+        long n = r.readArrayHeader();
+        StringBuilder sb = new StringBuilder("[");
+        boolean indef = n < 0;
+        for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+          if (i > 0) sb.append(", ");
+          sb.append(cborDiagnostic(r, depth + 1));
+        }
+        return sb.append(']').toString();
+      }
+      case 5 -> {
+        long n = r.readMapHeader();
+        StringBuilder sb = new StringBuilder("{");
+        boolean indef = n < 0;
+        for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+          if (i > 0) sb.append(", ");
+          sb.append(cborDiagnostic(r, depth + 1)).append(": ").append(cborDiagnostic(r, depth + 1));
+        }
+        return sb.append('}').toString();
+      }
+      case 6 -> {
+        long tag = r.readTag();
+        return tag + "(" + cborDiagnostic(r, depth + 1) + ")";
+      }
+      default -> {
+        // negative ints, bool/null/simple, floats — show the raw bytes
+        return "0x" + HEX.formatHex(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+    }
   }
 
   private void log(String message) {

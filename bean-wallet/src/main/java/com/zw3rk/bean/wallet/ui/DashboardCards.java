@@ -94,11 +94,9 @@ final class DashboardCards extends GridPane {
     utxoTable.setPlaceholder(new Label("No unspent outputs"));
     TableColumn<WalletState.UtxoEntry, String> txCol = new TableColumn<>("Tx");
     txCol.setCellValueFactory(
-        c -> {
-          String id = c.getValue().txIdHex();
-          return new javafx.beans.property.SimpleStringProperty(
-              (id.length() > 14 ? id.substring(0, 14) + "…" : id) + "#" + c.getValue().index());
-        });
+        c ->
+            new javafx.beans.property.SimpleStringProperty(
+                c.getValue().txIdHex() + "#" + c.getValue().index()));
     TableColumn<WalletState.UtxoEntry, String> amtCol = new TableColumn<>("Amount");
     amtCol.setCellValueFactory(
         c ->

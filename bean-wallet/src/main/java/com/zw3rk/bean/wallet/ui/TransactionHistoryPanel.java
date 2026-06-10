@@ -78,12 +78,9 @@ final class TransactionHistoryPanel {
     TableColumn<WalletState.UtxoEntry, String> typeCol = new TableColumn<>("Type");
     typeCol.setCellValueFactory(c -> new SimpleStringProperty("⬇ Received"));
     TableColumn<WalletState.UtxoEntry, String> txCol = new TableColumn<>("Tx (id#ix)");
+    // Full id#ix; the table cell ellipsizes on its own only when the column is too narrow.
     txCol.setCellValueFactory(
-        c -> {
-          String id = c.getValue().txIdHex();
-          return new SimpleStringProperty(
-              (id.length() > 16 ? id.substring(0, 16) + "…" : id) + "#" + c.getValue().index());
-        });
+        c -> new SimpleStringProperty(c.getValue().txIdHex() + "#" + c.getValue().index()));
     TableColumn<WalletState.UtxoEntry, String> amountCol = new TableColumn<>("Amount");
     amountCol.setCellValueFactory(
         c -> new SimpleStringProperty("+" + WalletState.formatAda(c.getValue().lovelace())));

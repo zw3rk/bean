@@ -137,7 +137,8 @@ final class HeroBanner extends HBox {
   void showAccount(String accountName, String address, long lovelace) {
     title.setText(accountName);
     currentAddress = address;
-    addressLabel.setText(shorten(address));
+    // Show the full address; the Label ellipsizes on its own only if the window is too narrow.
+    addressLabel.setText(address);
     addressLabel.setTooltip(new Tooltip(address));
     subtitleRow.getChildren().setAll(addressLabel, copyButton);
     balanceCaption.setText("Total Balance");
@@ -160,13 +161,5 @@ final class HeroBanner extends HBox {
     ClipboardContent content = new ClipboardContent();
     content.putString(currentAddress);
     Clipboard.getSystemClipboard().setContent(content);
-  }
-
-  /** Truncate a bech32 address to {@code addr…tail} for the banner. */
-  private static String shorten(String address) {
-    if (address == null || address.length() <= 20) {
-      return address == null ? "" : address;
-    }
-    return address.substring(0, 12) + "…" + address.substring(address.length() - 6);
   }
 }
