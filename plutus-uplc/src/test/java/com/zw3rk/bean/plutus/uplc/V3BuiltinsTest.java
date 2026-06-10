@@ -28,13 +28,13 @@ class V3BuiltinsTest {
 
   @Test void andByteString() {
     var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.AND_BYTE_STRING,
-        consts(new UplcAst.Const.BoolValue(true), bs(0x0f, 0x30), bs(0x33)));
+        consts(bs(0x0f, 0x30), bs(0x33)));
     assertArrayEquals(new byte[]{0x30}, ((UplcAst.Const.ByteStringValue) r).bytes());
   }
 
   @Test void xorByteString() {
     var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.XOR_BYTE_STRING,
-        consts(new UplcAst.Const.BoolValue(true), bs(0x0f), bs(0x0a)));
+        consts(bs(0x0f), bs(0x0a)));
     assertArrayEquals(new byte[]{0x05}, ((UplcAst.Const.ByteStringValue) r).bytes());
   }
 

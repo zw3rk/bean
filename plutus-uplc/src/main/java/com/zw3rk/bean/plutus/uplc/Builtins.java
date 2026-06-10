@@ -1815,10 +1815,9 @@ public final class Builtins {
   // ===========================================================================
 
   private static UplcAst.Const andByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("andByteString"), args, 3);
-    getBool(args, 0, "andByteString"); // PE flag (unused for semantics)
-    byte[] a = getByteString(args, 1, "andByteString");
-    byte[] b = getByteString(args, 2, "andByteString");
+    checkArgCount(builtinName("andByteString"), args, 2);
+    byte[] a = getByteString(args, 0, "andByteString");
+    byte[] b = getByteString(args, 1, "andByteString");
     byte[] result = new byte[Math.max(a.length, b.length)];
     for (int i = 0; i < result.length; i++) {
       byte ba = i < a.length ? a[a.length - 1 - i] : 0;
@@ -1829,10 +1828,9 @@ public final class Builtins {
   }
 
   private static UplcAst.Const orByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("orByteString"), args, 3);
-    getBool(args, 0, "orByteString"); // PE flag (unused for semantics)
-    byte[] a = getByteString(args, 1, "orByteString");
-    byte[] b = getByteString(args, 2, "orByteString");
+    checkArgCount(builtinName("orByteString"), args, 2);
+    byte[] a = getByteString(args, 0, "orByteString");
+    byte[] b = getByteString(args, 1, "orByteString");
     byte[] result = new byte[Math.max(a.length, b.length)];
     for (int i = 0; i < result.length; i++) {
       byte ba = i < a.length ? a[a.length - 1 - i] : 0;
@@ -1843,10 +1841,9 @@ public final class Builtins {
   }
 
   private static UplcAst.Const xorByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("xorByteString"), args, 3);
-    getBool(args, 0, "xorByteString"); // PE flag (unused for semantics)
-    byte[] a = getByteString(args, 1, "xorByteString");
-    byte[] b = getByteString(args, 2, "xorByteString");
+    checkArgCount(builtinName("xorByteString"), args, 2);
+    byte[] a = getByteString(args, 0, "xorByteString");
+    byte[] b = getByteString(args, 1, "xorByteString");
     byte[] result = new byte[Math.max(a.length, b.length)];
     for (int i = 0; i < result.length; i++) {
       byte ba = i < a.length ? a[a.length - 1 - i] : 0;
