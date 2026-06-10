@@ -91,9 +91,8 @@ cli_json() {
 
 q_tip() { cli_json "$1" query tip; }
 q_pparams() { cli_json "$1" query protocol-parameters; }
-# Whole UTxO — only the stock node serves this; bean serves by-tx-in / by-address, not GetUTxOWhole.
-# Used solely to draw a tx-in sample from the oracle (see sample_txins); the deep check is by-tx-in.
-q_utxo_whole() { cli_json "$1" query utxo --whole-utxo --output-json; }
+# NB: bean serves by-tx-in / by-address, NOT GetUTxOWhole — so the deep UTxO check is a by-tx-in
+# sample (see utxo_check); only the oracle's whole-utxo is dumped, and only to draw that sample.
 
 # Compare two JSON blobs (bean vs oracle) for a labelled aspect at a slot. On divergence: persist
 # both + the diff under ARTIFACTS and, unless STOP_ON_DIVERGENCE=0, abort the soak.
@@ -146,8 +145,11 @@ sample_txins() {
   local f="$ARTIFACTS/sample-txins.txt" whole="$ARTIFACTS/oracle-whole.json"
   [ -s "$f" ] && return 0
   say "sampling $UTXO_SAMPLE tx-ins from the oracle's UTxO (one-time whole-utxo dump)…"
-  q_utxo_whole "$ORACLE_SOCKET" >"$whole" || { fail "oracle whole-utxo dump failed"; return 1; }
-  jq -r 'keys[]' "$whole" 2>/dev/null | head -n "$UTXO_SAMPLE" >"$f"
+  # Stream the (millions-strong) dump straight to a FILE — never into a shell variable (that OOMs).
+  # Pull the tx-in keys (txhash#ix) with grep|head, which stops reading after the first UTXO_SAMPLE.
+  "$CARDANO_CLI" query utxo --whole-utxo --output-json "${NETARG[@]}" --socket-path "$ORACLE_SOCKET" \
+    >"$whole" 2>/dev/null || { fail "oracle whole-utxo dump failed"; rm -f "$whole"; return 1; }
+  grep -oE '[0-9a-f]{64}#[0-9]+' "$whole" | head -n "$UTXO_SAMPLE" >"$f"
   rm -f "$whole"
   [ -s "$f" ]
 }
