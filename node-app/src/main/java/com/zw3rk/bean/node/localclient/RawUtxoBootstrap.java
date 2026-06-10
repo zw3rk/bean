@@ -1,0 +1,118 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.localclient;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.ledger.conway.MemPackTxOut;
+import com.zw3rk.bean.storage.RawUtxoStore;
+import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.NoSuchElementException;
+import java.util.function.Function;
+
+/**
+ * Build a {@link RawUtxoStore} from a UTxO-HD snapshot {@code tables} file — the Stage-3 bootstrap
+ * of the off-heap UTxO (ADR-0010).
+ *
+ * <p>The {@code tables} file is {@code array(1)} wrapping a CBOR map of {@code byteString(MemPack
+ * TxIn) => byteString(MemPack TxOut)}. We stream that map once: each MemPack {@code TxOut} is
+ * re-encoded to its Conway CBOR ({@link MemPackTxOut#toConwayTxOut} — the very bytes {@code query
+ * utxo} returns), and each MemPack {@code TxIn} key parsed to {@code (txId, ix)}. The entries feed
+ * {@link RawUtxoStore#build}, which streams the values to {@code utxo.dat} and sorts the index — so
+ * the heap holds only the small fixed index records, never the whole UTxO.
+ */
+public final class RawUtxoBootstrap {
+
+  private RawUtxoBootstrap() {}
+
+  /**
+   * Build a store at {@code dir} from {@code tables}, re-encoding each MemPack TxOut to Conway CBOR
+   * for the given {@code networkId} (0 testnet / 1 mainnet).
+   */
+  public static RawUtxoStore fromTables(Path tables, int networkId, Path dir) throws IOException {
+    return fromTables(tables, dir, v -> MemPackTxOut.toConwayTxOut(v, networkId));
+  }
+
+  /**
+   * As {@link #fromTables(Path, int, Path)} but with a caller-supplied transform of each MemPack
+   * TxOut segment to stored value bytes — a seam so tests can drive the scan/build glue with
+   * synthetic values, independent of the MemPack TxOut format.
+   */
+  static RawUtxoStore fromTables(Path tables, Path dir, Function<MemorySegment, byte[]> valueFn)
+      throws IOException {
+    try (Arena arena = Arena.ofConfined();
+        FileChannel ch = FileChannel.open(tables, StandardOpenOption.READ)) {
+      MemorySegment seg = ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size(), arena);
+      CborReader r = new CborReader(seg);
+      r.readArrayHeader(); // array(1) wrapping the map
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      // A lazy iterator over the mmap'd map: build() pulls one (key, value) at a time so only the
+      // current value is materialised — the mapped `tables` stays the backing store until build
+      // copies each value into utxo.dat. hasNext() is cached so a definite map never reads a break
+      // and an indefinite map consumes exactly one break per element.
+      Iterator<RawUtxoStore.Entry> entries =
+          new Iterator<>() {
+            private long i = 0;
+            private Boolean has;
+
+            @Override
+            public boolean hasNext() {
+              if (has == null) {
+                has = indef ? !r.tryReadBreak() : i < n;
+              }
+              return has;
+            }
+
+            @Override
+            public RawUtxoStore.Entry next() {
+              if (!hasNext()) {
+                throw new NoSuchElementException();
+              }
+              byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
+              MemorySegment value = r.readByteString(); // MemPack TxOut (mmap slice)
+              i++;
+              has = null;
+              return new RawUtxoStore.Entry(txIdOf(key), ixOf(key), valueFn.apply(value));
+            }
+          };
+      return RawUtxoStore.build(dir, entries);
+    }
+  }
+
+  // A MemPack TxIn key is the 32-byte tx id followed by the big-endian TxIx. Mirrors the parsing in
+  // SnapshotUtxo; Stage 4 collapses the two onto one store so this lives in a single place.
+
+  private static byte[] txIdOf(byte[] key) {
+    return Arrays.copyOf(key, 32);
+  }
+
+  private static long ixOf(byte[] key) {
+    long ix = 0;
+    for (int b = 32; b < key.length; b++) {
+      ix = (ix << 8) | (key[b] & 0xFF);
+    }
+    return ix;
+  }
+}
