@@ -18,6 +18,9 @@ package com.zw3rk.bean.wallet.engine;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorClient;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.CoinSelector;
@@ -25,18 +28,21 @@ import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.core.UtxoParser;
 import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
+import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.WalletAction;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
 import com.zw3rk.bean.wallet.state.WalletState;
 import com.zw3rk.bean.wallet.state.WalletStore;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -206,10 +212,72 @@ public final class SyncEngine {
         syncAccount(account, qClient);
       }
       long tipSlot = queryTipSlot(qClient);
+      if (fxStore != null && !cancelled) {
+        syncMempool(conn); // read the node's mempool (Pending view); FX-store only
+      }
       if (!cancelled) {
         dispatch(new WalletAction.SyncFinished(tipSlot));
       }
     }
+  }
+
+  /**
+   * Read the node's mempool over LocalTxMonitor and publish it for the Pending view: acquire a
+   * snapshot, read its sizes, stream every held transaction, and decode each for display. Best
+   * effort — a failure here must not fail the whole sync.
+   */
+  private void syncMempool(BeanConnection conn) {
+    try {
+      LocalTxMonitorClient monitor = new LocalTxMonitorClient(conn.monitorChannel());
+      monitor.acquire();
+      LocalTxMonitorClient.Sizes sizes = monitor.getSizes();
+      List<MempoolView.Entry> entries = new ArrayList<>();
+      Optional<byte[]> next;
+      while ((next = monitor.nextTx()).isPresent() && !cancelled) {
+        MempoolView.Entry entry = decodeMempoolEntry(next.get());
+        if (entry != null) {
+          entries.add(entry);
+        }
+      }
+      monitor.release();
+      fxStore.setMempool(new MempoolView(sizes.capacityBytes(), sizes.sizeBytes(), entries));
+    } catch (RuntimeException e) {
+      LOG.warning("mempool query failed: " + e.getMessage());
+    }
+  }
+
+  /** Decode an era-wrapped GenTx into a display entry (tx id, on-wire size, total output value). */
+  private static MempoolView.Entry decodeMempoolEntry(byte[] genTx) {
+    try {
+      byte[] standalone = unwrapGenTx(genTx);
+      ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(standalone);
+      long totalOut = 0;
+      for (Transaction.Output output : decoded.body().outputs()) {
+        totalOut += output.value().coin();
+      }
+      return new MempoolView.Entry(
+          HEX.formatHex(ConwayTx.txId(decoded.rawBody())), standalone.length, totalOut);
+    } catch (RuntimeException e) {
+      LOG.warning("mempool tx decode failed: " + e.getMessage());
+      return null;
+    }
+  }
+
+  /**
+   * Unwrap a HardFork GenTx {@code [eraIndex, innerTx]} (inner possibly CBOR-in-CBOR, tag 24) to
+   * the standalone Conway transaction; a value that is already a bare standalone tx is returned
+   * as-is.
+   */
+  private static byte[] unwrapGenTx(byte[] genTx) {
+    CborReader r = new CborReader(MemorySegment.ofArray(genTx));
+    if (r.peekMajorType() == 4 && r.readArrayHeader() == 2) {
+      r.readUInt(); // era index
+      if (r.peekMajorType() == 6) { // CBOR-in-CBOR (tag 24) inner tx
+        return r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+      }
+      return r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    }
+    return genTx;
   }
 
   /** Discover one account's UTxOs (external + internal chains) and publish its snapshot. */

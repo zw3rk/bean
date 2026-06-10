@@ -371,7 +371,7 @@ public final class WalletUiApp extends Application {
     // Pill tab bar (glyph-prefixed labels, matching the mockup's iconed tabs)
     PillTabBar tabBar =
         new PillTabBar(
-            new String[] {"▦  Dashboard", "↗  Send", "↓  Receive", "≣  Transactions"},
+            new String[] {"▦  Dashboard", "↗  Send", "↓  Receive", "≣  Transactions", "⧖  Pending"},
             index -> switchTab(index));
     box.getChildren().add(tabBar);
 
@@ -397,6 +397,11 @@ public final class WalletUiApp extends Application {
     var historyView = historyPanel.build();
     historyView.setVisible(false);
     tabContent.getChildren().add(historyView);
+
+    // Pending — the node's live mempool over LocalTxMonitor (tab index 4, matching the bar above).
+    var mempoolView = new MempoolPanel(store).build();
+    mempoolView.setVisible(false);
+    tabContent.getChildren().add(mempoolView);
 
     return box;
   }

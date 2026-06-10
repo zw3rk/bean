@@ -21,17 +21,35 @@ import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 
 /**
- * JavaFX-aware state container.  Wraps a plain {@link WalletStore} and exposes
- * a read-only JavaFX property for UI bindings.
+ * JavaFX-aware state container. Wraps a plain {@link WalletStore} and exposes a read-only JavaFX
+ * property for UI bindings.
  */
 public final class WalletFxStore {
 
   private final WalletStore store = new WalletStore();
   private final ReadOnlyObjectWrapper<WalletState> property =
       new ReadOnlyObjectWrapper<>(WalletState.initial());
+  // The node's mempool, read over LocalTxMonitor each sync. It is node state, not wallet state, so
+  // it has its own observable (no churn to WalletState / the reducer).
+  private final ReadOnlyObjectWrapper<MempoolView> mempool =
+      new ReadOnlyObjectWrapper<>(MempoolView.EMPTY);
 
   public ReadOnlyObjectProperty<WalletState> stateProperty() {
     return property.getReadOnlyProperty();
+  }
+
+  /** The node's live mempool snapshot (updated each sync) — bound by the Pending view. */
+  public ReadOnlyObjectProperty<MempoolView> mempoolProperty() {
+    return mempool.getReadOnlyProperty();
+  }
+
+  /** Publish a fresh mempool snapshot (marshalled to the FX thread, like {@link #dispatch}). */
+  public void setMempool(MempoolView view) {
+    if (Platform.isFxApplicationThread()) {
+      mempool.set(view);
+    } else {
+      Platform.runLater(() -> mempool.set(view));
+    }
   }
 
   public void dispatch(WalletAction action) {
