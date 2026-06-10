@@ -278,19 +278,6 @@ public final class SnapshotUtxo implements BlockSink {
     }
   }
 
-  /** Encode the complete current UTxO (base + overlay) as a LedgerSnapshot for persistence. */
-  public synchronized byte[] toLedgerSnapshot() {
-    Map<Transaction.Input, UtxoEntry> full = new HashMap<>();
-    scanTable((input, value) -> {
-      if (!spent.contains(input)) {
-        full.put(input, new UtxoEntry(MemPackTxOut.coinOf(value), Credential.keyHash(MemPackTxOut.paymentCredentialHashOf(value)), MultiAsset.EMPTY));
-      }
-    });
-    created.forEach((input, txOut) -> full.put(input, new UtxoEntry(MemPackTxOut.coinOf(txOut), Credential.keyHash(MemPackTxOut.paymentCredentialHashOf(txOut)), MultiAsset.EMPTY)));
-    return com.zw3rk.bean.ledger.conway.LedgerSnapshot.encode(
-        currentPoint != null ? currentPoint : basePoint, full);
-  }
-
   /** Discard the overlay and reset to {@code base} (when a checkpoint can't be reconciled). */
   public synchronized void reset(LedgerPoint base) {
     created.clear();
