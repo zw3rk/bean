@@ -353,6 +353,11 @@ final class SendPanel {
         () -> {
           try {
             byte[] signedTx = Signer.sign(built, wallet, account, NETWORK);
+            // Console-only (verbose): the full signed tx CBOR, so it can be captured and
+            // cross-checked against a stock node (`cardano-cli transaction view`) when debugging
+            // why
+            // a submitted tx is or isn't accepted by the network.
+            System.out.println("[send] signed tx (hex): " + HEX.formatHex(signedTx));
             byte[] txId = Blake2b.hash256(built.bodyCbor());
             byte[] genTx =
                 new CborWriter()
