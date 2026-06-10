@@ -281,7 +281,7 @@ public final class UplcAst {
 
     // --- ByteString to Integer conversions (V3+) ---
     BYTE_STRING_TO_INTEGER(69, 2),
-    INTEGER_TO_BYTE_STRING(70, 2),
+    INTEGER_TO_BYTE_STRING(70, 3),
 
     // --- Keccak256 (V3+) ---
     KECCAK_256(71, 1),
