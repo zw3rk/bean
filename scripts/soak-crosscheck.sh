@@ -34,7 +34,10 @@
 #   CARDANO_CLI /tmp/cardano-tools/cardano-cli · INTERVAL 60 · UTXO_EVERY 0 (epoch-boundary only)
 #   EPOCHS 1 · ALIGN_TIMEOUT 180 · STOP_ON_DIVERGENCE 1 · ARTIFACTS artifacts/soak-$NET
 #   BEAN_RESTART_CMD "" (if set, re-run it when bean's socket goes silent)
-set -euo pipefail
+# No `set -e`: this is a long-running babysitter — a transient failure (a momentary non-JSON
+# response, a flaky query) must log and retry on the next loop, never kill the monitor. Error
+# handling is explicit (the `|| continue`s, the `compare`/`json-match` exit codes).
+set -uo pipefail
 
 NET="${NET:-preview}"
 case "$NET" in
@@ -119,8 +122,9 @@ align_tip() {
   while [ "$SECONDS" -lt "$deadline" ]; do
     bt="$(q_tip "$BEAN_SOCKET")" || { info "  …bean socket silent"; sleep 3; continue; }
     ot="$(q_tip "$ORACLE_SOCKET")" || { info "  …oracle socket silent"; sleep 3; continue; }
-    bs="$(jq -r '.slot' <<<"$bt")"; os="$(jq -r '.slot' <<<"$ot")"
-    bh="$(jq -r '.hash' <<<"$bt")"; oh="$(jq -r '.hash' <<<"$ot")"
+    bs="$(jq -r '.slot' <<<"$bt" 2>/dev/null)"; os="$(jq -r '.slot' <<<"$ot" 2>/dev/null)"
+    bh="$(jq -r '.hash' <<<"$bt" 2>/dev/null)"; oh="$(jq -r '.hash' <<<"$ot" 2>/dev/null)"
+    [ -n "$bs" ] && [ -n "$os" ] || { sleep 3; continue; } # a transient non-JSON — retry
     if [ "$bs" = "$os" ] && [ "$bh" = "$oh" ]; then
       printf '%s' "$bt"
       return 0
