@@ -61,8 +61,6 @@ public final class WalletUiApp extends Application {
   private final List<WalletVault.StoredWallet> storedWallets = new ArrayList<>();
   private MainLayout mainLayout;
   private HeroBanner heroBanner;
-  // True when the sidebar's "Global Portfolio Summary" is selected; false when an account is.
-  private boolean globalView = true;
   private DashboardCards dashboardCards;
   private SendPanel sendPanel;
   private VBox receiveView;
@@ -70,6 +68,9 @@ public final class WalletUiApp extends Application {
   private ProgressIndicator spinner;
   private Label syncLabel;
   private Circle statusDot;
+  // Footer sync-status tracking: remember the last completed-sync time + the prior syncing flag.
+  private String lastSyncedAt;
+  private boolean wasSyncing;
   private VBox centerContent;
   private StackPane tabContent;
 
@@ -187,46 +188,43 @@ public final class WalletUiApp extends Application {
   }
 
   /**
-   * Sidebar selection: pick the wallet/account and force an immediate re-sync scoped to it, so the
-   * dashboard, send, receive and history panels (all bound to the store) reflect the new selection.
+   * Sidebar selection sets the view scope (global / one wallet's accounts aggregated / one
+   * account). Every account is kept synced, so this is display-only — the dashboard, hero, receive
+   * and history panels (all bound to the store) reflect the new scope instantly, with no re-sync.
    */
   private void onSidebarSelect(SidebarView.SidebarNode node) {
     switch (node) {
-      case SidebarView.SidebarNode.AccountNode(var wallet, int accountIndex, var label) -> {
-        globalView = false;
-        selectAccount(accountIndex);
-      }
+      case SidebarView.SidebarNode.AccountNode(var wallet, int accountIndex, var label) ->
+          store.dispatch(new WalletAction.SetScope(WalletState.Scope.ACCOUNT, accountIndex));
       case SidebarView.SidebarNode.WalletNode(var name, var desc) -> {
-        globalView = false;
-        store.dispatch(new WalletAction.SwitchWallet(name));
-        selectAccount(0);
+        if (!name.equals(store.current().activeWallet())) {
+          store.dispatch(new WalletAction.SwitchWallet(name));
+        }
+        store.dispatch(new WalletAction.SetScope(WalletState.Scope.WALLET, 0));
       }
-      case SidebarView.SidebarNode.GlobalPortfolio() -> {
-        globalView = true;
-        store.dispatch(new WalletAction.SelectAccount(0));
-        refreshHero(store.current());
-      }
+      case SidebarView.SidebarNode.GlobalPortfolio() ->
+          store.dispatch(new WalletAction.SetScope(WalletState.Scope.GLOBAL, 0));
     }
   }
 
-  /**
-   * Select a derivation account. Every account is kept synced continuously, so this only changes
-   * the view — it updates instantly from already-synced state, with no re-sync.
-   */
-  private void selectAccount(int accountIndex) {
-    store.dispatch(new WalletAction.SelectAccount(accountIndex));
-  }
-
-  /** Reflect the current selection in the hero banner: the whole portfolio, or a single account. */
+  /** Reflect the current view scope in the hero banner. */
   private void refreshHero(WalletState s) {
-    if (globalView || s.activeHdWallet() == null) {
-      heroBanner.showGlobal(s.globalLovelaceBalance(), s.accounts().size());
-    } else {
-      HdWallet w = s.activeHdWallet();
-      int account = s.activeAccount();
-      String address =
-          AddressBuilder.buildEnterpriseAddress(w.paymentKeyHash(account, 0, 0), sNetwork);
-      heroBanner.showAccount("Account " + (account + 1), address, s.lovelaceBalance());
+    int synced = s.accounts().size();
+    if (s.activeHdWallet() == null) {
+      heroBanner.showGlobal(0, 0);
+      return;
+    }
+    switch (s.scope()) {
+      case GLOBAL -> heroBanner.showGlobal(s.globalLovelaceBalance(), synced);
+      case WALLET -> heroBanner.showWallet(s.activeWallet(), s.globalLovelaceBalance(), synced);
+      case ACCOUNT -> {
+        int account = s.activeAccount();
+        String address =
+            AddressBuilder.buildEnterpriseAddress(
+                s.activeHdWallet().paymentKeyHash(account, 0, 0), sNetwork);
+        heroBanner.showAccount(
+            "Account " + (account + 1), address, s.account(account).lovelaceBalance());
+      }
     }
   }
 
@@ -262,6 +260,10 @@ public final class WalletUiApp extends Application {
 
     syncLabel = new Label("Not connected");
     syncLabel.setStyle("-fx-text-fill: #475569; -fx-font-size: 11px;");
+    syncLabel.setTooltip(
+        new javafx.scene.control.Tooltip(
+            "Auto-syncs every 15s: scans each account's addresses and queries the node for its"
+                + " UTxOs and chain tip."));
 
     spinner = new ProgressIndicator(-1); // indeterminate
     spinner.setMaxSize(13, 13);
@@ -295,18 +297,26 @@ public final class WalletUiApp extends Application {
   /** Reflect the latest state in the footer: status colour, slot/UTxO count, sync, or error. */
   private void updateFooter(WalletState s) {
     spinner.setVisible(s.isSyncing());
+    if (wasSyncing && !s.isSyncing() && s.errorMessage() == null) {
+      lastSyncedAt = java.time.LocalTime.now().withNano(0).toString();
+    }
+    wasSyncing = s.isSyncing();
     if (s.errorMessage() != null) {
       statusDot.setFill(Color.web("#ef4444")); // red — error
       syncLabel.setText(s.errorMessage());
     } else if (s.isSyncing()) {
       statusDot.setFill(Color.web("#f59e0b")); // amber — syncing
-      syncLabel.setText("Syncing…");
+      syncLabel.setText("Syncing accounts…");
     } else if (s.tipSlot() > 0) {
       statusDot.setFill(Color.web("#22c55e")); // green — synced
+      int n = s.globalUtxoCount();
       syncLabel.setText(
           String.format(
-              "Slot %,d · %d UTxO%s",
-              s.tipSlot(), s.utxos().size(), s.utxos().size() == 1 ? "" : "s"));
+              "Synced · slot %,d · %d UTxO%s%s",
+              s.tipSlot(),
+              n,
+              n == 1 ? "" : "s",
+              lastSyncedAt == null ? "" : " · updated " + lastSyncedAt));
     } else {
       statusDot.setFill(Color.web("#94a3b8")); // grey — idle / not connected
       syncLabel.setText("Not connected");

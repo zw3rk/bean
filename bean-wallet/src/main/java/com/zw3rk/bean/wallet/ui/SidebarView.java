@@ -26,7 +26,6 @@ import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
-import javafx.scene.control.Tooltip;
 import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeView;
@@ -122,16 +121,7 @@ final class SidebarView extends VBox {
 
     Label title = new Label("My Wallets");
     title.getStyleClass().add("sidebar-header-label");
-
-    HBox spacer = new HBox();
-    HBox.setHgrow(spacer, Priority.ALWAYS);
-
-    Label kebab = new Label("⋯");
-    kebab.getStyleClass().add("sidebar-global-portfolio-label");
-    kebab.setStyle("-fx-text-fill: #60606a; -fx-font-size: 18px;");
-    kebab.setTooltip(new Tooltip("Settings"));
-
-    bar.getChildren().addAll(title, spacer, kebab);
+    bar.getChildren().add(title);
     return bar;
   }
 

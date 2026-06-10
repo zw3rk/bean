@@ -117,14 +117,16 @@ final class DashboardCards extends GridPane {
   }
 
   private void updateFromState(WalletState s) {
-    utxoData.setAll(s.utxos());
-    int n = s.utxos().size();
+    // Scope-aware: one account's UTxOs, or the wallet/global aggregate.
+    var utxos = s.displayedUtxos();
+    utxoData.setAll(utxos);
+    int n = utxos.size();
     utxoSummary.setText(
         n == 0
             ? "No unspent outputs"
             : n
                 + (n == 1 ? " output · " : " outputs · ")
-                + WalletState.formatAda(s.lovelaceBalance()));
+                + WalletState.formatAda(s.displayedBalance()));
   }
 
   private VBox buildCard(String title) {

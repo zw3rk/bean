@@ -71,23 +71,47 @@ final class WalletReducerTest {
   }
 
   @Test
-  void selectingAnAccountSwitchesTheViewWithoutClearingAnyFunds() {
-    WalletState s = WalletReducer.reduce(twoAccountsSynced(), new WalletAction.SelectAccount(1));
+  void accountScopeShowsThatAccountWalletAndGlobalShowTheAggregate() {
+    WalletState base = twoAccountsSynced();
 
-    assertEquals(1, s.activeAccount());
-    assertEquals(3_000_000L, s.lovelaceBalance(), "active view is account 1");
-    // The previously selected account's funds are untouched — switching back is instant.
-    assertEquals(5_000_000L, s.account(0).lovelaceBalance());
-    assertEquals(8_000_000L, s.globalLovelaceBalance());
+    // ACCOUNT scope: the displayed funds are that account's.
+    WalletState acct1 =
+        WalletReducer.reduce(base, new WalletAction.SetScope(WalletState.Scope.ACCOUNT, 1));
+    assertEquals(1, acct1.activeAccount());
+    assertEquals(3_000_000L, acct1.displayedBalance(), "account scope shows account 1");
+    // Funds of the other account are untouched — switching back is instant.
+    assertEquals(5_000_000L, acct1.account(0).lovelaceBalance());
+
+    // WALLET and GLOBAL scopes both show the aggregate across accounts.
+    WalletState wallet =
+        WalletReducer.reduce(base, new WalletAction.SetScope(WalletState.Scope.WALLET, 0));
+    assertEquals(8_000_000L, wallet.displayedBalance(), "wallet scope aggregates its accounts");
+    WalletState global =
+        WalletReducer.reduce(base, new WalletAction.SetScope(WalletState.Scope.GLOBAL, 0));
+    assertEquals(8_000_000L, global.displayedBalance(), "global scope aggregates everything");
+    assertEquals(1, global.displayedUtxos().size());
   }
 
   @Test
-  void switchingWalletResetsAccountsToTheirFirst() {
-    WalletState switched =
-        WalletReducer.reduce(twoAccountsSynced(), new WalletAction.SwitchWallet("Main"));
+  void switchingToADifferentWalletResetsItsAccounts() {
+    WalletState base = twoAccountsSynced();
+    WalletState withSecond =
+        WalletReducer.reduce(
+            base, new WalletAction.AddWallet("Cold", HdWallet.fromMnemonic(MNEMONIC)));
 
+    WalletState switched = WalletReducer.reduce(withSecond, new WalletAction.SwitchWallet("Cold"));
+
+    assertEquals("Cold", switched.activeWallet());
     assertEquals(0, switched.activeAccount(), "switching wallet starts at its first account");
-    assertTrue(switched.accounts().isEmpty(), "a different wallet's accounts are re-synced fresh");
+    assertTrue(switched.accounts().isEmpty(), "the new wallet's accounts are re-synced fresh");
+  }
+
+  @Test
+  void switchingToTheAlreadyActiveWalletKeepsItsAccounts() {
+    WalletState base = twoAccountsSynced(); // "Main" is active with accounts synced
+    WalletState same = WalletReducer.reduce(base, new WalletAction.SwitchWallet("Main"));
+    assertEquals(
+        8_000_000L, same.globalLovelaceBalance(), "no reset when re-selecting active wallet");
   }
 
   @Test

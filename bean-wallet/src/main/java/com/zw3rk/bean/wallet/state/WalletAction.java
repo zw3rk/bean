@@ -27,8 +27,12 @@ public sealed interface WalletAction {
 
   record SwitchWallet(String name) implements WalletAction {}
 
-  /** Select a derivation account (CIP-1852 {@code account'} index) — display only, no re-sync. */
-  record SelectAccount(int accountIndex) implements WalletAction {}
+  /**
+   * Change what the UI shows — the whole portfolio, one wallet's accounts aggregated, or a single
+   * account. Display only (every account is kept synced), so it never triggers a re-sync. {@code
+   * accountIndex} applies when {@code scope == ACCOUNT}.
+   */
+  record SetScope(WalletState.Scope scope, int accountIndex) implements WalletAction {}
 
   /** A sync pass began — show the syncing indicator and clear any prior error. */
   record SyncStarted() implements WalletAction {}

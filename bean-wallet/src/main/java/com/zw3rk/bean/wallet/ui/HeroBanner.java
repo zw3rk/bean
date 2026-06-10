@@ -119,6 +119,20 @@ final class HeroBanner extends HBox {
     setBalance(globalLovelace);
   }
 
+  /** Show one wallet aggregated across its accounts: wallet name + total + per-account dots. */
+  void showWallet(String walletName, long lovelace, int accountsSynced) {
+    title.setText(walletName == null ? "Wallet" : walletName);
+    statusLabel.setText("All accounts");
+    subtitleRow.getChildren().setAll(statusLabel, statusDotsRow);
+    for (int i = 0; i < statusDots.length; i++) {
+      statusDots[i]
+          .getStyleClass()
+          .setAll(i < accountsSynced ? "status-dot-active" : "status-dot-inactive");
+    }
+    balanceCaption.setText("Wallet Balance");
+    setBalance(lovelace);
+  }
+
   /** Show a single account: its name, receive address (copyable), and balance. */
   void showAccount(String accountName, String address, long lovelace) {
     title.setText(accountName);

@@ -31,12 +31,20 @@ public record WalletState(
     String activeWallet,
     Map<Integer, AccountSnapshot> accounts,
     int activeAccount,
+    Scope scope,
     long tipSlot,
     boolean isSyncing,
     String errorMessage) {
 
   /** Derivation accounts (CIP-1852 {@code account'}) the wallet tracks per HD wallet. */
   public static final int ACCOUNTS_PER_WALLET = 3;
+
+  /** What the right-hand side is showing: the whole portfolio, one wallet, or one account. */
+  public enum Scope {
+    GLOBAL,
+    WALLET,
+    ACCOUNT
+  }
 
   /** Defensive canonical constructor — makes collections immutable. */
   public WalletState {
@@ -45,7 +53,7 @@ public record WalletState(
   }
 
   public static WalletState initial() {
-    return new WalletState(List.of(), null, Map.of(), 0, 0L, false, null);
+    return new WalletState(List.of(), null, Map.of(), 0, Scope.GLOBAL, 0L, false, null);
   }
 
   /** A single account's last-synced funds. */
@@ -106,6 +114,23 @@ public record WalletState(
   /** Total across every synced account — the global portfolio balance. */
   public long globalLovelaceBalance() {
     return accounts.values().stream().mapToLong(AccountSnapshot::lovelaceBalance).sum();
+  }
+
+  /** All UTxOs across every synced account (used by the global/wallet aggregate views). */
+  public Set<UtxoEntry> aggregateUtxos() {
+    java.util.LinkedHashSet<UtxoEntry> all = new java.util.LinkedHashSet<>();
+    accounts.values().forEach(a -> all.addAll(a.utxos()));
+    return all;
+  }
+
+  /** Balance for the current view scope: one account, or the aggregate (wallet/global). */
+  public long displayedBalance() {
+    return scope == Scope.ACCOUNT ? active().lovelaceBalance() : globalLovelaceBalance();
+  }
+
+  /** UTxOs for the current view scope: one account, or the aggregate (wallet/global). */
+  public Set<UtxoEntry> displayedUtxos() {
+    return scope == Scope.ACCOUNT ? active().utxos() : aggregateUtxos();
   }
 
   /** Total UTxOs across every synced account. */

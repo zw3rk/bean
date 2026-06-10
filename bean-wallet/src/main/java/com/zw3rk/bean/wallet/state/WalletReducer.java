@@ -37,7 +37,14 @@ public final class WalletReducer {
         ws.add(new WalletInfo(name, wallet));
         String active = old.activeWallet() != null ? old.activeWallet() : name;
         yield new WalletState(
-            ws, active, Map.of(), old.activeAccount(), old.tipSlot(), old.isSyncing(), null);
+            ws,
+            active,
+            Map.of(),
+            old.activeAccount(),
+            old.scope(),
+            old.tipSlot(),
+            old.isSyncing(),
+            null);
       }
       case WalletAction.RemoveWallet(String name) -> {
         List<WalletInfo> ws = new ArrayList<>(old.wallets());
@@ -51,6 +58,7 @@ public final class WalletReducer {
             active,
             old.accounts(),
             old.activeAccount(),
+            old.scope(),
             old.tipSlot(),
             old.isSyncing(),
             old.errorMessage());
@@ -63,22 +71,27 @@ public final class WalletReducer {
               old.activeWallet(),
               old.accounts(),
               old.activeAccount(),
+              old.scope(),
               old.tipSlot(),
               old.isSyncing(),
               "Wallet not found: " + name);
         }
+        if (name.equals(old.activeWallet())) {
+          yield old; // already active — no reset (avoids clearing synced accounts)
+        }
         // A different wallet has different keys: reset accounts and select its first account.
         yield new WalletState(
-            old.wallets(), name, Map.of(), 0, old.tipSlot(), old.isSyncing(), null);
+            old.wallets(), name, Map.of(), 0, old.scope(), old.tipSlot(), old.isSyncing(), null);
       }
-      // Selecting an account is display-only — the account is already kept synced, so we must not
-      // clear its funds or trigger a re-sync (that switch should be instant).
-      case WalletAction.SelectAccount(int accountIndex) ->
+      // View-scope changes are display-only — every account is kept synced, so switching is instant
+      // (no re-sync, no clearing of funds).
+      case WalletAction.SetScope(WalletState.Scope scope, int accountIndex) ->
           new WalletState(
               old.wallets(),
               old.activeWallet(),
               old.accounts(),
-              accountIndex,
+              scope == WalletState.Scope.ACCOUNT ? accountIndex : old.activeAccount(),
+              scope,
               old.tipSlot(),
               old.isSyncing(),
               old.errorMessage());
@@ -88,6 +101,7 @@ public final class WalletReducer {
               old.activeWallet(),
               old.accounts(),
               old.activeAccount(),
+              old.scope(),
               old.tipSlot(),
               true,
               null);
@@ -99,6 +113,7 @@ public final class WalletReducer {
             old.activeWallet(),
             next,
             old.activeAccount(),
+            old.scope(),
             old.tipSlot(),
             old.isSyncing(),
             old.errorMessage());
@@ -109,6 +124,7 @@ public final class WalletReducer {
               old.activeWallet(),
               old.accounts(),
               old.activeAccount(),
+              old.scope(),
               tip,
               false,
               old.errorMessage());
@@ -118,6 +134,7 @@ public final class WalletReducer {
               old.activeWallet(),
               old.accounts(),
               old.activeAccount(),
+              old.scope(),
               old.tipSlot(),
               false,
               err);

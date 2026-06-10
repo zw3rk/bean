@@ -96,7 +96,7 @@ final class TransactionHistoryPanel {
         .stateProperty()
         .addListener(
             (obs, old, s) -> {
-              all.setAll(s.utxos());
+              all.setAll(s.displayedUtxos()); // scope-aware: account or wallet/global aggregate
               applyFilter();
             });
 
