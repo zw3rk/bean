@@ -108,12 +108,21 @@ public final class MemPackTxOut {
    * key/script bit from its leading tag; the network id is supplied (the compact form omits it).
    */
   private static byte[] reconstructBaseAddress(MemorySegment v, long[] pos, int networkId) {
-    int stakeTag = u8(v, pos); // staking Credential: 0 = key hash, 1 = script hash
+    // MemPack Credential tag = the constructor index of `data Credential = ScriptHashObj |
+    // KeyHashObj` (cardano-ledger Credential.hs): 0 = ScriptHashObj (script), 1 = KeyHashObj (key)
+    // —
+    // NOT 0=key. Getting this backwards set the address's stake-script header bit (0x20) on
+    // key-stake
+    // outputs, so query utxo returned a wrong address (type 2 vs the node's type 0). Caught by the
+    // live cardano-node soak cross-check (the offline test missed it — loadUtxo skips the stake
+    // cred).
+    int stakeTag = u8(v, pos);
+    boolean stakeIsScript = stakeTag == 0;
     byte[] stakeHash = slice(v, pos[0], 28);
     pos[0] += 28;
     Credential payment = Addresses.fromAddr28Extra(v, pos[0]);
     pos[0] += 32;
-    int header = (stakeTag == 1 ? 0x20 : 0) | (payment.isScript() ? 0x10 : 0) | (networkId & 0x0F);
+    int header = (stakeIsScript ? 0x20 : 0) | (payment.isScript() ? 0x10 : 0) | (networkId & 0x0F);
     byte[] addr = new byte[BASE_ADDRESS_LEN];
     addr[0] = (byte) header;
     System.arraycopy(payment.hash(), 0, addr, 1, 28);

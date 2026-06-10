@@ -91,6 +91,10 @@ final class MemPackTxOutTest {
     assertEquals(0, address[0] & 0x0F); // network id 0 (testnet)
     assertEquals(0, address[0] & 0x80); // not Byron
     assertEquals(0, address[0] & 0x40); // is a base address
+    // Staking credential tag 01 = KeyHashObj (key), so the stake-script bit must be CLEAR. The
+    // MemPack Credential tag is 0=ScriptHashObj/1=KeyHashObj; reading it as 0=key set 0x20 here and
+    // produced a wrong (type-2) address — a regression the live cardano-node soak caught.
+    assertEquals(0, address[0] & 0x20, "key staking credential → no stake-script header bit");
     assertTrue(coin > 0);
 
     // The reconstructed payment credential equals the one decoded straight from the Addr28Extra,
@@ -102,6 +106,23 @@ final class MemPackTxOutTest {
     assertEquals(payment.isScript(), (address[0] & 0x10) != 0);
 
     assertArrayEquals(address, MemPackTxOut.addressOf(v, 0));
+  }
+
+  @Test
+  void tag2ScriptStakeSetsTheStakeScriptHeaderBit() {
+    // The real tag-2 fixture with its staking-credential tag flipped 01→00 = ScriptHashObj
+    // (script):
+    // the reconstructed address must then carry the stake-script bit (0x20, type 2).
+    byte[] scriptStake = TAG2.clone();
+    scriptStake[1] = 0x00;
+    byte[] cbor = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(scriptStake), 0);
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    r.readMapHeader();
+    r.readUInt();
+    byte[] address = r.readByteString().toArray(JAVA_BYTE);
+    assertEquals(
+        0x20, address[0] & 0x20, "script staking credential → stake-script header bit set");
+    assertEquals(0, address[0] & 0x40, "still a base address");
   }
 
   @Test
