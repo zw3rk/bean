@@ -1,0 +1,118 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Unit tests for {@link RawUtxoStore} — the off-heap UTxO store: a sorted mmap index over a raw
+ * value-byte segment. The store is byte-oriented (no ledger types): keys are {@code (txId[32], ix)}
+ * and values are opaque byte strings (the raw Conway TxOut CBOR, kept verbatim so query results
+ * stay byte-exact with the node oracle).
+ */
+class RawUtxoStoreTest {
+
+  private static byte[] txId(int n) {
+    byte[] id = new byte[32];
+    id[0] = (byte) (n >>> 8);
+    id[31] = (byte) n; // vary both ends so byte-order comparison is exercised
+    return id;
+  }
+
+  private static RawUtxoStore.Entry entry(int n, long ix, byte... value) {
+    return new RawUtxoStore.Entry(txId(n), ix, value);
+  }
+
+  @Test
+  void buildGetRoundTrip(@TempDir Path dir) throws Exception {
+    var entries =
+        List.of(
+            entry(0x0C, 0, (byte) 1, (byte) 2, (byte) 3),
+            entry(0x0A, 0, (byte) 0xAA), // out of order on input — the store must sort
+            entry(0x0B, 7, (byte) 0, (byte) 0, (byte) 9)); // embedded zeros must not confuse it
+
+    try (var store = RawUtxoStore.build(dir, entries.iterator())) {
+      assertEquals(3, store.size());
+      assertArrayEquals(new byte[] {(byte) 0xAA}, store.get(txId(0x0A), 0).orElseThrow());
+      assertArrayEquals(new byte[] {0, 0, 9}, store.get(txId(0x0B), 7).orElseThrow());
+      assertArrayEquals(new byte[] {1, 2, 3}, store.get(txId(0x0C), 0).orElseThrow());
+      assertTrue(store.get(txId(0x0B), 0).isEmpty(), "same txId, wrong ix is a different key");
+      assertTrue(store.get(txId(0xFF), 0).isEmpty(), "absent key");
+      assertTrue(store.contains(txId(0x0A), 0));
+      assertFalse(store.contains(txId(0xFF), 0));
+    }
+  }
+
+  @Test
+  void emptyStore(@TempDir Path dir) throws Exception {
+    try (var store = RawUtxoStore.build(dir, List.<RawUtxoStore.Entry>of().iterator())) {
+      assertEquals(0, store.size());
+      assertTrue(store.get(txId(1), 0).isEmpty());
+    }
+  }
+
+  @Test
+  void reopenPersisted(@TempDir Path dir) throws Exception {
+    try (var store = RawUtxoStore.build(dir, List.of(entry(5, 0, (byte) 42)).iterator())) {
+      assertArrayEquals(new byte[] {42}, store.get(txId(5), 0).orElseThrow());
+    }
+    // A fresh open() over the same directory mmaps the persisted files — no rebuild.
+    try (var store = RawUtxoStore.open(dir)) {
+      assertEquals(1, store.size());
+      assertArrayEquals(new byte[] {42}, store.get(txId(5), 0).orElseThrow());
+    }
+  }
+
+  @Test
+  void manyEntriesBinarySearch(@TempDir Path dir) throws Exception {
+    int n = 5000;
+    List<RawUtxoStore.Entry> entries = new ArrayList<>(n);
+    for (int i = 0; i < n; i++) {
+      // value length varies with i so offset/length bookkeeping is exercised
+      byte[] v = new byte[1 + (i % 37)];
+      for (int j = 0; j < v.length; j++) {
+        v[j] = (byte) (i + j);
+      }
+      entries.add(new RawUtxoStore.Entry(txId(i), i % 4, v));
+    }
+    try (var store = RawUtxoStore.build(dir, entries.iterator())) {
+      assertEquals(n, store.size());
+      for (RawUtxoStore.Entry e : entries) {
+        assertArrayEquals(e.value(), store.get(e.txId(), e.ix()).orElseThrow());
+      }
+      assertTrue(store.get(txId(n + 1), 0).isEmpty());
+    }
+  }
+
+  @Test
+  void valueIsDefensivelyCopied(@TempDir Path dir) throws Exception {
+    byte[] mutable = {1, 2, 3};
+    try (var store = RawUtxoStore.build(dir, List.of(entry(9, 0, mutable)).iterator())) {
+      mutable[0] = 99; // mutate the caller's array after build
+      assertArrayEquals(new byte[] {1, 2, 3}, store.get(txId(9), 0).orElseThrow());
+      byte[] got = store.get(txId(9), 0).orElseThrow();
+      got[0] = 77; // mutate the returned array
+      assertArrayEquals(new byte[] {1, 2, 3}, store.get(txId(9), 0).orElseThrow());
+    }
+  }
+}
