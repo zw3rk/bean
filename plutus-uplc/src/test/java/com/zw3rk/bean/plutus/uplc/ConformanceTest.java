@@ -152,7 +152,7 @@ class ConformanceTest {
       case UplcAst.Term.Force(var body) -> "(force " + formatTerm(body) + ")";
       case UplcAst.Term.Error() -> "(error)";
       case UplcAst.Term.Builtin(int idx, var _) ->
-          "(builtin " + camelToKebab(UplcAst.BuiltinFunction.byIndex(idx).name()) + ")";
+          "(builtin " + snakeToCamel(camelToKebab(UplcAst.BuiltinFunction.byIndex(idx).name())) + ")";
       case UplcAst.Term.Variable(var name) -> varName(name);
       case UplcAst.Term.Constr(int tag, var fields) -> formatConstrTerm(tag, fields);
       case UplcAst.Term.Case(var scrutinee, var branches) ->
@@ -183,6 +183,18 @@ class ConformanceTest {
     }
     return sb.toString();
   }
+  /** Convert snake_case to camelCase. */
+  static String snakeToCamel(String snake) {
+    StringBuilder sb = new StringBuilder();
+    boolean cap = false;
+    for (char c : snake.toCharArray()) {
+      if (c == '_') { cap = true; }
+      else if (cap) { sb.append(Character.toUpperCase(c)); cap = false; }
+      else { sb.append(c); }
+    }
+    return sb.toString();
+  }
+
 
   static String formatConst(UplcAst.Const c) {
     return switch (c) {
