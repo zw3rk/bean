@@ -33,11 +33,14 @@ import java.util.List;
  *
  * <p>Per-peer state is the mempool cursor (how far we have announced) and a FIFO of
  * announced-but-unacknowledged entries (keyed by txid for {@code MsgRequestTxs} lookup). On a
- * blocking request with nothing left to offer we answer {@link TxSubmission2Message.Done}; a live
- * relay would instead hold the reply open until its mempool grows. Run {@link #run} on its own
- * (virtual) thread.
+ * blocking request with nothing to offer we <em>hold the reply open</em>, polling the mempool until
+ * a transaction arrives (so a tx submitted after the peer is already waiting still diffuses) or the
+ * connection closes. Run {@link #run} on its own (virtual) thread.
  */
 public final class TxSubmission2Client {
+
+  /** How often to re-check the mempool while holding a blocking reply open. */
+  private static final long MEMPOOL_POLL_MILLIS = 200;
 
   private final MuxChannel channel;
   private final TxProvider provider;
@@ -93,16 +96,28 @@ public final class TxSubmission2Client {
     }
     List<TxProvider.Entry> fresh = provider.entriesFrom(cursor, request.reqNo());
     if (request.blocking() && fresh.isEmpty()) {
-      // Debug: the peer is willing to pull but our mempool has nothing new — we end the protocol
-      // (a production provider would instead hold the reply open until the mempool grows).
+      // A blocking request means the peer will wait for a reply. Our mempool has nothing new, so
+      // hold the reply open — the protocol-correct behavior — polling until a transaction arrives
+      // (e.g. one submitted over N2C) or the connection closes. Ending with Done here would mean a
+      // tx submitted later on this same connection is never announced (no diffusion).
       System.out.println(
           "[txsub] peer RequestTxIds(ack="
               + request.ackNo()
               + " req="
               + request.reqNo()
-              + " blocking) — nothing new to offer → Done");
-      channel.send(TxSubmission2.encode(new TxSubmission2Message.Done()));
-      return false;
+              + " blocking) — mempool empty; holding the reply open until a tx arrives");
+      while (channel.isOpen() && fresh.isEmpty()) {
+        try {
+          Thread.sleep(MEMPOOL_POLL_MILLIS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          return false;
+        }
+        fresh = provider.entriesFrom(cursor, request.reqNo());
+      }
+      if (fresh.isEmpty()) {
+        return false; // the connection closed while waiting — end quietly (a send would fail)
+      }
     }
     List<TxSubmission2Message.TxIdAndSize> announced = new ArrayList<>(fresh.size());
     for (TxProvider.Entry e : fresh) {
