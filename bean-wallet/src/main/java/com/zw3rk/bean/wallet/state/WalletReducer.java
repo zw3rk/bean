@@ -63,6 +63,25 @@ public final class WalletReducer {
             old.isSyncing(),
             old.errorMessage());
       }
+      case WalletAction.RenameWallet(String oldName, String newName) -> {
+        if (newName == null || newName.isBlank() || oldName.equals(newName)) {
+          yield old;
+        }
+        List<WalletInfo> ws = new ArrayList<>();
+        for (WalletInfo w : old.wallets()) {
+          ws.add(w.name().equals(oldName) ? new WalletInfo(newName, w.wallet()) : w);
+        }
+        String active = oldName.equals(old.activeWallet()) ? newName : old.activeWallet();
+        yield new WalletState(
+            ws,
+            active,
+            old.accounts(),
+            old.activeAccount(),
+            old.scope(),
+            old.tipSlot(),
+            old.isSyncing(),
+            old.errorMessage());
+      }
       case WalletAction.SwitchWallet(String name) -> {
         boolean exists = old.wallets().stream().anyMatch(w -> w.name().equals(name));
         if (!exists) {

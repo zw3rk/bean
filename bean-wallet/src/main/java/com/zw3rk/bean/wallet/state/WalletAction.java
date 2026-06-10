@@ -25,6 +25,9 @@ public sealed interface WalletAction {
 
   record RemoveWallet(String name) implements WalletAction {}
 
+  /** Rename a wallet in place (keeps its keys); updates the active selection if it matched. */
+  record RenameWallet(String oldName, String newName) implements WalletAction {}
+
   record SwitchWallet(String name) implements WalletAction {}
 
   /**

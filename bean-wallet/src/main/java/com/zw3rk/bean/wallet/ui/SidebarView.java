@@ -20,6 +20,7 @@ import com.zw3rk.bean.wallet.state.WalletFxStore;
 import com.zw3rk.bean.wallet.state.WalletState;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -29,6 +30,7 @@ import javafx.scene.control.TextField;
 import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeView;
+import javafx.scene.input.KeyCode;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
@@ -50,6 +52,9 @@ final class SidebarView extends VBox {
   private final TreeView<SidebarNode> tree;
   private final TreeItem<SidebarNode> rootItem;
   private final Consumer<SidebarNode> onSelect;
+  private final AccountLabels accountLabels;
+  private final BiConsumer<String, String> onRenameWallet; // (oldName, newName)
+  private final BiConsumer<Integer, String> onRenameAccount; // (accountIndex, newLabel)
   private final HBox globalRow;
   private final Label globalBalanceLabel;
   private final TextField searchField;
@@ -67,9 +72,18 @@ final class SidebarView extends VBox {
     record AccountNode(String walletName, int accountIndex, String label) implements SidebarNode {}
   }
 
-  SidebarView(WalletFxStore store, Consumer<SidebarNode> onSelect, Runnable onAddWallet) {
+  SidebarView(
+      WalletFxStore store,
+      Consumer<SidebarNode> onSelect,
+      Runnable onAddWallet,
+      AccountLabels accountLabels,
+      BiConsumer<String, String> onRenameWallet,
+      BiConsumer<Integer, String> onRenameAccount) {
     this.store = store;
     this.onSelect = onSelect;
+    this.accountLabels = accountLabels;
+    this.onRenameWallet = onRenameWallet;
+    this.onRenameAccount = onRenameAccount;
     setPrefWidth(WIDTH);
     setMinWidth(WIDTH);
     getStyleClass().add("sidebar");
@@ -149,6 +163,7 @@ final class SidebarView extends VBox {
   private TreeView<SidebarNode> buildTree() {
     TreeView<SidebarNode> tv = new TreeView<>(rootItem);
     tv.setShowRoot(false);
+    tv.setEditable(true); // double-click a wallet/account to rename it in place
     tv.getStyleClass().add("sidebar-tree");
     tv.setCellFactory(cb -> new SidebarTreeCell());
 
@@ -184,7 +199,7 @@ final class SidebarView extends VBox {
     for (var w : s.wallets()) {
       List<TreeItem<SidebarNode>> accountItems = new ArrayList<>();
       for (int i = 0; i < WalletState.ACCOUNTS_PER_WALLET; i++) {
-        String label = "Account " + (i + 1);
+        String label = accountLabels.label(i);
         if (matches(label) || matches(w.name())) {
           accountItems.add(new TreeItem<>(new SidebarNode.AccountNode(w.name(), i, label)));
         }
@@ -226,8 +241,74 @@ final class SidebarView extends VBox {
     return filter.isEmpty() || text.toLowerCase().contains(filter);
   }
 
-  /** Custom cell rendering: wallet (name + description) or account (label + live balance). */
+  /**
+   * Custom cell rendering: wallet (name + description) or account (label + live balance). Wallet
+   * and account rows are editable in place — double-click (or press Enter on a selected row) swaps
+   * in a text field; Enter commits the rename, Escape cancels.
+   */
   private final class SidebarTreeCell extends TreeCell<SidebarNode> {
+
+    private TextField editor;
+
+    SidebarTreeCell() {
+      setOnMouseClicked(
+          e -> {
+            if (e.getClickCount() == 2 && !isEmpty() && isRenameable(getItem())) {
+              startEdit();
+            }
+          });
+    }
+
+    private boolean isRenameable(SidebarNode node) {
+      return node instanceof SidebarNode.WalletNode || node instanceof SidebarNode.AccountNode;
+    }
+
+    private String currentName(SidebarNode node) {
+      return switch (node) {
+        case SidebarNode.WalletNode w -> w.name();
+        case SidebarNode.AccountNode a -> accountLabels.label(a.accountIndex());
+        default -> "";
+      };
+    }
+
+    @Override
+    public void startEdit() {
+      SidebarNode node = getItem();
+      if (node == null || !isRenameable(node)) {
+        return;
+      }
+      super.startEdit();
+      if (editor == null) {
+        editor = new TextField();
+      }
+      editor.setText(currentName(node));
+      editor.setOnAction(e -> commitRename(node, editor.getText()));
+      editor.setOnKeyReleased(
+          e -> {
+            if (e.getCode() == KeyCode.ESCAPE) {
+              cancelEdit();
+            }
+          });
+      setText(null);
+      setGraphic(editor);
+      editor.requestFocus();
+      editor.selectAll();
+    }
+
+    @Override
+    public void cancelEdit() {
+      super.cancelEdit();
+      updateItem(getItem(), isEmpty()); // restore the normal graphic
+    }
+
+    private void commitRename(SidebarNode node, String text) {
+      switch (node) {
+        case SidebarNode.WalletNode w -> onRenameWallet.accept(w.name(), text.trim());
+        case SidebarNode.AccountNode a -> onRenameAccount.accept(a.accountIndex(), text.trim());
+        default -> {}
+      }
+      cancelEdit(); // leave edit mode; the store/labels change re-renders the row
+    }
 
     @Override
     protected void updateItem(SidebarNode node, boolean empty) {
@@ -236,6 +317,9 @@ final class SidebarView extends VBox {
         setGraphic(null);
         setText(null);
         return;
+      }
+      if (isEditing()) {
+        return; // the editor is showing; don't clobber it
       }
       switch (node) {
         case SidebarNode.WalletNode(var name, var desc) -> {
@@ -250,7 +334,7 @@ final class SidebarView extends VBox {
           setPadding(new Insets(0));
         }
         case SidebarNode.AccountNode(var wName, int idx, var label) -> {
-          Label lbl = new Label(label);
+          Label lbl = new Label(accountLabels.label(idx));
           lbl.getStyleClass().add("sidebar-account-name");
           HBox spacer = new HBox();
           HBox.setHgrow(spacer, Priority.ALWAYS);

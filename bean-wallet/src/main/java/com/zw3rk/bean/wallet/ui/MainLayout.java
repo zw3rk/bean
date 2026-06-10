@@ -33,7 +33,12 @@ final class MainLayout extends BorderPane {
   private final VBox centerViewport;
 
   MainLayout(
-      WalletFxStore store, Consumer<SidebarView.SidebarNode> onSelect, Runnable onAddWallet) {
+      WalletFxStore store,
+      Consumer<SidebarView.SidebarNode> onSelect,
+      Runnable onAddWallet,
+      AccountLabels accountLabels,
+      java.util.function.BiConsumer<String, String> onRenameWallet,
+      java.util.function.BiConsumer<Integer, String> onRenameAccount) {
     this.store = store;
     getStyleClass().add("sidebar-border");
     Stylesheets.load(this);
@@ -45,8 +50,10 @@ final class MainLayout extends BorderPane {
     centerViewport.getStyleClass().add("sidebar-border");
     setCenter(centerViewport);
 
-    // Sidebar — selection is handled by the caller (WalletUiApp), which owns the SyncEngine.
-    sidebar = new SidebarView(store, onSelect, onAddWallet);
+    // Sidebar — selection + renames are handled by the caller (WalletUiApp).
+    sidebar =
+        new SidebarView(
+            store, onSelect, onAddWallet, accountLabels, onRenameWallet, onRenameAccount);
     setLeft(sidebar);
   }
 

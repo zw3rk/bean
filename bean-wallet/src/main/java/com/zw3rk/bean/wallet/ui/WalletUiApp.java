@@ -59,6 +59,7 @@ public final class WalletUiApp extends Application {
   // persisted wallet secrets. Held in memory only for the session.
   private char[] sessionPassphrase;
   private final List<WalletVault.StoredWallet> storedWallets = new ArrayList<>();
+  private AccountLabels accountLabels;
   private MainLayout mainLayout;
   private HeroBanner heroBanner;
   private DashboardCards dashboardCards;
@@ -83,12 +84,22 @@ public final class WalletUiApp extends Application {
   @Override
   public void start(Stage stage) {
     store = new WalletFxStore();
+    accountLabels =
+        new AccountLabels(
+            Path.of(System.getProperty("user.home"), ".cardano-bean", "account-labels.properties"));
 
     // Main content area with portfolio dashboard
     centerContent = buildPortfolioView();
 
-    // Sidebar in main layout — WalletUiApp handles selection (it owns the SyncEngine).
-    mainLayout = new MainLayout(store, this::onSidebarSelect, this::importWallet);
+    // Sidebar in main layout — WalletUiApp handles selection + renames (it owns the SyncEngine).
+    mainLayout =
+        new MainLayout(
+            store,
+            this::onSidebarSelect,
+            this::importWallet,
+            accountLabels,
+            this::onRenameWallet,
+            this::onRenameAccount);
     mainLayout.setView(centerContent);
 
     // Main layout fills the window; a slim footer reports slot / node status / sync below it.
@@ -207,6 +218,30 @@ public final class WalletUiApp extends Application {
     }
   }
 
+  /** Rename a wallet in place: update the store, the persisted vault entry, and re-save. */
+  private void onRenameWallet(String oldName, String newName) {
+    if (newName == null || newName.isBlank() || newName.equals(oldName)) {
+      return;
+    }
+    store.dispatch(new WalletAction.RenameWallet(oldName, newName.trim()));
+    for (int i = 0; i < storedWallets.size(); i++) {
+      WalletVault.StoredWallet w = storedWallets.get(i);
+      if (w.name().equals(oldName)) {
+        storedWallets.set(i, new WalletVault.StoredWallet(newName.trim(), w.kind(), w.secret()));
+      }
+    }
+    saveVault();
+  }
+
+  /** Rename an account label (UI metadata) and re-render the sidebar + hero. */
+  private void onRenameAccount(int accountIndex, String label) {
+    accountLabels.rename(accountIndex, label);
+    // Account labels aren't part of the reactive store; nudge the views to re-read them by
+    // re-applying the current scope (no functional change).
+    store.dispatch(
+        new WalletAction.SetScope(store.current().scope(), store.current().activeAccount()));
+  }
+
   /** Reflect the current view scope in the hero banner. */
   private void refreshHero(WalletState s) {
     int synced = s.accounts().size();
@@ -223,7 +258,7 @@ public final class WalletUiApp extends Application {
             AddressBuilder.buildEnterpriseAddress(
                 s.activeHdWallet().paymentKeyHash(account, 0, 0), sNetwork);
         heroBanner.showAccount(
-            "Account " + (account + 1), address, s.account(account).lovelaceBalance());
+            accountLabels.label(account), address, s.account(account).lovelaceBalance());
       }
     }
   }
