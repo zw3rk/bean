@@ -30,6 +30,7 @@ Run `make docs` to regenerate the block below.
 
 <!-- INDEX:BEGIN -->
 
+- [audit-2026-06-10.md](audit-2026-06-10.md) — Codebase Audit Report — cardano-bean
 - [decisions/0000-adr-template.md](decisions/0000-adr-template.md) — ADR-0000: <short title>
 - [decisions/0001-default-branch-master.md](decisions/0001-default-branch-master.md) — ADR-0001: Default branch is `master`
 - [decisions/0002-build-own-cbor-network-storage.md](decisions/0002-build-own-cbor-network-storage.md) — ADR-0002: Build our own CBOR, networking, and storage
@@ -38,7 +39,11 @@ Run `make docs` to regenerate the block below.
 - [decisions/0005-java25-gradle-toolchain.md](decisions/0005-java25-gradle-toolchain.md) — ADR-0005: Java 25 LTS + Gradle 9, provisioned by nix
 - [decisions/0006-off-heap-storage.md](decisions/0006-off-heap-storage.md) — ADR-0006 — Off-heap storage: implement, or rescope the claim
 - [decisions/0007-node-to-client-interface.md](decisions/0007-node-to-client-interface.md) — ADR-0007 — Node-to-client (N2C): be the node `cardano-cli` talks to
+- [decisions/0008-confine-native-access.md](decisions/0008-confine-native-access.md) — ADR-0008: Confine native access to a `crypto-ffi-sodium` leaf module
+- [decisions/0009-extract-consensus-module.md](decisions/0009-extract-consensus-module.md) — ADR-0009: Extract a `consensus` module from `ledger-conway`
 - [glossary.md](glossary.md) — Glossary
+- [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
+- [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/consensus/header-and-forge.md](research/consensus/header-and-forge.md) — Praos header: forge & validation (M3.5)
@@ -48,6 +53,7 @@ Run `make docs` to regenerate the block below.
 - [research/devnet/conway-devnet-and-crosscheck.md](research/devnet/conway-devnet-and-crosscheck.md) — Conway devnet & the M3 interop cross-check
 - [research/ledger/rewards.md](research/ledger/rewards.md) — Conway epoch rewards (verified bit-exact)
 - [research/ledger/snapshot-format.md](research/ledger/snapshot-format.md) — Conway ledger snapshot — format, acquisition, decode (M2)
+- [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
 - [research/ouroboros-network/handshake.md](research/ouroboros-network/handshake.md) — Handshake (N2N, mini-protocol 0)
 - [research/ouroboros-network/mini-protocols.md](research/ouroboros-network/mini-protocols.md) — Mini-protocols (N2N)
 - [research/ouroboros-network/mux-wire-format.md](research/ouroboros-network/mux-wire-format.md) — Mux wire format (SDU framing)
@@ -56,6 +62,7 @@ Run `make docs` to regenerate the block below.
 - [research/ouroboros-network/spec-digest.md](research/ouroboros-network/spec-digest.md) — Ouroboros network — spec digest
 - [research/ouroboros-network/tx-submission2.md](research/ouroboros-network/tx-submission2.md) — TxSubmission2 (N2N mini-protocol 4) — implementation digest
 - [research/plutus/phase-2.md](research/plutus/phase-2.md) — Plutus phase-2 (M5) — research scaffold
+- [research/pooltool/tip-notification.md](research/pooltool/tip-notification.md) — Native pooltool.io tip notification for cardano-bean — research
 - [research/reference-nodes/amaru-rust.md](research/reference-nodes/amaru-rust.md) — Amaru (Rust, PRAGMA) — the snapshot-bootstrap model
 - [research/reference-nodes/cardano-node-haskell.md](research/reference-nodes/cardano-node-haskell.md) — cardano-node (Haskell) — the canonical node
 - [research/reference-nodes/comparison.md](research/reference-nodes/comparison.md) — Reference node comparison
@@ -66,7 +73,9 @@ Run `make docs` to regenerate the block below.
 - [research/test-fixtures/adversarial-contracts.md](research/test-fixtures/adversarial-contracts.md) — Adversarial smart-contract corpus (phase-2)
 - [research/test-fixtures/fixture-sources.md](research/test-fixtures/fixture-sources.md) — Reusable test fixtures — port, don't reinvent
 - [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — Fixture provenance ledger
+- [research/wallet/bean-wallet.md](research/wallet/bean-wallet.md) — Native bean-wallet — Java HD wallet for cardano-bean
 - [review/2026-06-08_1_full-codebase-review.md](review/2026-06-08_1_full-codebase-review.md) — Full codebase review — cardano-bean (M3.5 state)
+- [review/2026-06-09_2_full-codebase-review.md](review/2026-06-09_2_full-codebase-review.md) — Full codebase review — cardano-bean (M4.x state, follow-up)
 - [runbooks/connect-to-preview.md](runbooks/connect-to-preview.md) — Runbook — connect to Preview
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge
 - [runbooks/tech-debt-ritual.md](runbooks/tech-debt-ritual.md) — Runbook — the 50-commit tech-debt ritual (rule 7)

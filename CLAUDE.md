@@ -218,13 +218,28 @@ Mirror these byte-for-byte; confirm against the cited files when implementing.
 
 ## Module architecture (Gradle, Kotlin DSL)
 
-Dependencies flow downward only. Only `crypto-ffi-sodium` and `storage` touch
-native code (confines `--enable-native-access`). Keep files <~1000 lines.
+Dependencies flow downward only; keep files <~1000 lines. **Current** modules:
 
-`cbor` · `crypto-spi` · `crypto-bc` · `crypto-ffi-sodium` · `crypto-kes` ·
-`network-mux` · `network-protocols` · `storage` · `ledger-core` ·
-`ledger-conway` · `consensus` · `config` · `node-app` · `testkit` ·
-`conformance-tests`. (See `lode/research/` for responsibilities.)
+`cbor` · `crypto` · `network-mux` · `network-protocols` · `storage` ·
+`ledger-conway` · `plutus-uplc` · `node-app` · `bean-wallet` · `testkit`.
+(See `lode/research/` for responsibilities.)
+
+> **Two boundaries drifted from the original design and are being restored** — a
+> pure, behaviour-preserving refactor. The 2026-06-10 audit it was gated behind
+> has landed ([lode/audit-2026-06-10.md](lode/audit-2026-06-10.md)), so the
+> structural work is now unblocked.
+> - **Native access is not confined.** `SodiumVrf` (the only native-downcall
+>   code) sits in the shared `crypto` module, and `--enable-native-access` is
+>   granted to *every* module via the buildSrc convention plugin. Target: a
+>   `crypto-ffi-sodium` leaf holds `SodiumVrf` alone and is the only module with
+>   the flag (plus `storage` once it mmaps, and the app at runtime) —
+>   [ADR-0008](lode/decisions/0008-confine-native-access.md).
+> - **Consensus lives inside `ledger-conway`.** Praos `HeaderValidator`,
+>   `LeaderElection`, `BlockForge` are mixed into the ledger module. Target: a
+>   `consensus` module depending downward on `ledger-conway` —
+>   [ADR-0009](lode/decisions/0009-extract-consensus-module.md).
+>
+> Execution handoff: [lode/plan/module-boundaries-refactor.md](lode/plan/module-boundaries-refactor.md).
 
 ## Toolchain (verified)
 
