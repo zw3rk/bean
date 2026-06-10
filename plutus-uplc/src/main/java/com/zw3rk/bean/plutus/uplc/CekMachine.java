@@ -412,8 +412,12 @@ public final class CekMachine {
                             : new CekEnvironment(arg, CekEnvironment.EMPTY));
                         yield new CekState.Computing(lambdaBody, newEnv);
                     }
-                    default ->
-                        new CekState.Error("Cannot apply non-function delayed value");
+                    default -> {
+                        // Body is not a lambda — evaluate it first, then apply the result
+                        stack.add(new CekFrame.ApplyArg(callEnv, arg));
+                        yield new CekState.Computing(body, closureEnv != null
+                            ? closureEnv : CekEnvironment.EMPTY);
+                    }
                 };
             }
 
