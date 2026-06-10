@@ -33,17 +33,20 @@ import java.util.TreeMap;
  *
  * <ul>
  *   <li>0,1,4,5 — a {@code CompactAddr} (VarLen-prefixed raw CIP-19 bytes) then a {@code
- *       CompactValue}; tag 1 also carries a datum hash, 4 an inline datum, 5 a reference script.
+ *       CompactValue}; tag 1 also carries a datum hash, 4 an inline datum, 5 a datum + reference
+ *       script.
  *   <li>2,3 — the compact ada-only base-address form: a staking {@code Credential} (1-byte tag +
  *       28-byte hash), an {@code Addr28Extra} (the packed payment hash) and a {@code CompactForm
  *       Coin}; tag 3 also a datum hash.
  * </ul>
  *
- * <p>The address and value are reproduced exactly. The datum option (Conway TxOut key 2) is also
- * preserved: a datum hash (tags 1/3) and an inline datum (tag 4). The tag-5 <b>reference script</b>
- * (key 3) is not yet re-encoded — those outputs fall through with no datum/script. The {@code
- * networkId} (0 testnet / 1 mainnet) fills the reconstructed base-address header for tags 2/3,
- * whose compact form drops it.
+ * <p>The address and value are reproduced exactly. The datum option (Conway TxOut key 2) is
+ * preserved for every form — a datum hash (tags 1/3) and an inline datum (tags 4/5) — as is the
+ * tag-5 <b>reference script</b> (key 3) for Plutus scripts (V1/V2/V3). Native (timelock) reference
+ * scripts are the one remaining gap: their recursive MemPack decode is unimplemented (and none
+ * occur in the Preview UTxO), so they alone fall through with no key 3. The {@code networkId} (0
+ * testnet / 1 mainnet) fills the reconstructed base-address header for tags 2/3, whose compact form
+ * drops it.
  */
 public final class MemPackTxOut {
 
@@ -95,29 +98,86 @@ public final class MemPackTxOut {
       }
       default -> throw new IllegalStateException("unknown MemPack TxOut tag " + tag);
     }
-    // The datum option (Conway TxOut key 2) follows the value in the MemPack appendix. Layouts
-    // reverse-engineered against a live cardano-node (the soak cross-check): tags 1/3 carry a
-    // 32-byte
-    // datum hash; tag 4 an inline datum (a VarLen-prefixed BinaryData = the plutus_data CBOR). Tag
-    // 5
-    // (datum + reference script) is not re-encoded yet — its reference-script (key 3) decode is
-    // still
-    // pending, so it falls through with no datum/script (a known, characterised remainder).
-    byte[] datumOption =
-        switch (tag) {
-          case 1, 3 -> datumHashOption(slice(v, pos[0], 32));
-          case 4 -> inlineDatumOption(readBinaryData(v, pos));
-          default -> null;
-        };
+    // The datum option (key 2) and reference script (key 3) follow the value in the MemPack
+    // appendix. Layouts reverse-engineered against a live cardano-node (the soak cross-check):
+    //   tags 1/3 — a bare 32-byte datum hash       → key 2 = [0, $hash];
+    //   tag 4    — a bare inline BinaryData         → key 2 = [1, #6.24(plutus_data)];
+    //   tag 5    — a full Datum sum then a Script   → key 2 (per the Datum tag) + key 3
+    // (script_ref).
+    // Tag 4's field is a bare BinaryData (no sum tag, the constructor already says "inline"); tag
+    // 5's is the Datum sum NoDatum(0)/DatumHash(1)/Datum-inline(2). The tag-5 Script is an
+    // AlonzoScript (see readReferenceScript).
+    byte[] datumOption;
+    byte[] scriptRef = null;
+    switch (tag) {
+      case 1, 3 -> datumOption = datumHashOption(slice(v, pos[0], 32));
+      case 4 -> datumOption = inlineDatumOption(readBinaryData(v, pos));
+      case 5 -> {
+        datumOption = readDatum(v, pos);
+        scriptRef = readReferenceScript(v, pos);
+      }
+      default -> datumOption = null;
+    }
+    int mapSize = 2 + (datumOption != null ? 1 : 0) + (scriptRef != null ? 1 : 0);
     CborWriter w = new CborWriter();
-    w.writeMapHeader(datumOption != null ? 3 : 2);
+    w.writeMapHeader(mapSize);
     w.writeUInt(0).writeBytes(address);
     w.writeUInt(1);
     writeValue(w, value);
     if (datumOption != null) {
       w.writeUInt(2).writeEncoded(datumOption);
     }
+    if (scriptRef != null) {
+      w.writeUInt(3).writeEncoded(scriptRef);
+    }
     return w.toByteArray();
+  }
+
+  /**
+   * A MemPack {@code Datum} sum — the tag-5 datum field (unlike tag 4, whose field is a bare {@code
+   * BinaryData}). {@code 0 = NoDatum} (no key 2), {@code 1 = DatumHash} (a 32-byte hash → {@code
+   * [0, $hash]}), {@code 2 = Datum} (an inline {@code BinaryData} → {@code [1,
+   * #6.24(plutus_data)]}).
+   */
+  private static byte[] readDatum(MemorySegment v, long[] pos) {
+    int datumTag = u8(v, pos);
+    return switch (datumTag) {
+      case 0 -> null;
+      case 1 -> {
+        byte[] hash = slice(v, pos[0], 32);
+        pos[0] += 32;
+        yield datumHashOption(hash);
+      }
+      case 2 -> inlineDatumOption(readBinaryData(v, pos));
+      default -> throw new IllegalStateException("unknown MemPack Datum tag " + datumTag);
+    };
+  }
+
+  /**
+   * Re-encode a tag-5 {@code AlonzoScript} reference script as a Conway {@code script_ref =
+   * #6.24(bstr .cbor [type, plutus_bytes])}. MemPack layout (verified against the live cardano-node
+   * cross-check): a constructor tag — {@code 0 = TimelockScript} (native), {@code 1 = PlutusScript}
+   * — then, for Plutus, a {@code Language} byte ({@code 0 = PlutusV1}, {@code 1 = PlutusV2}, {@code
+   * 2 = PlutusV3}) and the script body as a VarLen-prefixed {@code BinaryPlutus} (those bytes go
+   * verbatim into the wire {@code plutus_vN = bytes}). The script_ref array {@code type} is {@code
+   * language + 1} (1/2/3 for V1/V2/V3). Native (timelock) reference scripts — whose recursive
+   * MemPack decode is not yet implemented, and which do not occur in the Preview UTxO — return
+   * {@code null}, so key 3 is omitted (the prior behaviour).
+   */
+  private static byte[] readReferenceScript(MemorySegment v, long[] pos) {
+    int scriptTag = u8(v, pos);
+    if (scriptTag != 1) {
+      return null; // TimelockScript (native) — not yet decoded; absent from the sampled UTxO.
+    }
+    int language = u8(v, pos); // 0 = PlutusV1, 1 = PlutusV2, 2 = PlutusV3
+    byte[] body = readBinaryData(v, pos);
+    byte[] script =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(language + 1L)
+            .writeBytes(body)
+            .toByteArray();
+    return new CborWriter().writeTag(24).writeBytes(script).toByteArray();
   }
 
   /**

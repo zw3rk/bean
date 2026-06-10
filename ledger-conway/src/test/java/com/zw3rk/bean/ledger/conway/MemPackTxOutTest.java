@@ -65,10 +65,59 @@ final class MemPackTxOutTest {
               + "6b816cfb0d04d2c8cd2e094e06e1416d9516de43f2f297d7c2070a190774667720662258"
               + "20cc54e3d1fa5cccde13ea321d7170d8f1a4c7946d2ee8389a542d1d673e714280");
 
+  // ---- tag-5 (datum + reference script) vectors ----------------------------------------------
+  // The enterprise address + ada value are reused from TAG0 (their decode is already covered); each
+  // vector exercises the tag-5 appendix: a Datum sum then an AlonzoScript. The datum on the V2
+  // vector is the real 77-byte inline datum the node returns (inlineDatumRaw) for tx-in
+  // 000206780239c77f…#0; the script bodies are short stand-ins (the decode copies them verbatim —
+  // the full 5711-byte real script is proven by the live soak cross-check).
+  private static final String ENTERPRISE =
+      "1d60986cdecfc4f555a8605d621505a4a82c25c574f59fd0b79e2acdaf";
+  private static final String ADA_VALUE = "0200eedd01";
+  private static final String INLINE_DATUM_RAW =
+      "d8799f581c03bfc3d112f31793709713caadbe006e9e5049795c5ac4a1ef4e0393"
+          + "53436c75622066726f6d204175746f2054657374061901f41901900118641917701a66c719431a000f4240ff";
+
+  /**
+   * tag 5 ‖ addr ‖ value ‖ Datum(2=inline, VarLen 77 + datumRaw) ‖ Script(1=Plutus, 1=V2, body).
+   */
+  private static final byte[] TAG5_INLINE_V2 =
+      HEX.parseHex("05" + ENTERPRISE + ADA_VALUE + "024d" + INLINE_DATUM_RAW + "0101050102030405");
+
+  /** tag 5 with NoDatum (Datum tag 0) and a PlutusV3 (language byte 2) reference script. */
+  private static final byte[] TAG5_NODATUM_V3 =
+      HEX.parseHex("05" + ENTERPRISE + ADA_VALUE + "00" + "010203aabbcc");
+
+  /**
+   * tag 5 with a datum HASH (Datum tag 1 + 32 bytes) and a PlutusV1 (language byte 0) ref script.
+   */
+  private static final byte[] TAG5_DH_V1 =
+      HEX.parseHex(
+          "05"
+              + ENTERPRISE
+              + ADA_VALUE
+              + "01"
+              + "1111111111111111111111111111111111111111111111111111111111111111"
+              + "010004deadbeef");
+
   /** Read the value at the given key (asserting the key) and skip it, to reach the next entry. */
   private static void skipEntry(CborReader r, long key) {
     assertEquals(key, r.readUInt());
     r.skipValue();
+  }
+
+  /**
+   * Assert key 3 is {@code script_ref = #6.24(bstr .cbor [type, body])} with the given script type
+   * and body bytes.
+   */
+  private static void assertRefScript(CborReader r, long expectedType, byte[] expectedBody) {
+    assertEquals(3, r.readUInt());
+    assertEquals(24, r.readTag()); // #6.24 CBOR-in-CBOR
+    byte[] inner = r.readByteString().toArray(JAVA_BYTE);
+    CborReader s = new CborReader(MemorySegment.ofArray(inner));
+    assertEquals(2, s.readArrayHeader()); // [type, plutus_bytes]
+    assertEquals(expectedType, s.readUInt());
+    assertArrayEquals(expectedBody, s.readByteString().toArray(JAVA_BYTE));
   }
 
   @Test
@@ -102,6 +151,48 @@ final class MemPackTxOutTest {
     assertEquals(6, r.peekMajorType()); // CBOR tag
     assertEquals(24, r.readTag());
     assertArrayEquals(datum, r.readByteString().toArray(JAVA_BYTE));
+  }
+
+  @Test
+  void tag5PreservesInlineDatumAndPlutusV2RefScript() {
+    byte[] datum = HEX.parseHex(INLINE_DATUM_RAW);
+    byte[] scriptBody = HEX.parseHex("0102030405");
+    byte[] cbor = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG5_INLINE_V2), 0);
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(4, r.readMapHeader()); // {0: addr, 1: value, 2: datum_option, 3: script_ref}
+    skipEntry(r, 0);
+    skipEntry(r, 1);
+    assertEquals(2, r.readUInt());
+    assertEquals(2, r.readArrayHeader()); // datum_option = [1, #6.24(bstr)] (inline)
+    assertEquals(1, r.readUInt());
+    assertEquals(24, r.readTag());
+    assertArrayEquals(datum, r.readByteString().toArray(JAVA_BYTE));
+    assertRefScript(r, 2, scriptBody); // PlutusV2 → script_ref type 2
+  }
+
+  @Test
+  void tag5NoDatumPlutusV3RefScript() {
+    byte[] cbor = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG5_NODATUM_V3), 0);
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(3, r.readMapHeader()); // {0: addr, 1: value, 3: script_ref} — no datum
+    skipEntry(r, 0);
+    skipEntry(r, 1);
+    assertRefScript(r, 3, HEX.parseHex("aabbcc")); // PlutusV3 → script_ref type 3
+  }
+
+  @Test
+  void tag5DatumHashPlutusV1RefScript() {
+    byte[] hash = HEX.parseHex("1111111111111111111111111111111111111111111111111111111111111111");
+    byte[] cbor = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG5_DH_V1), 0);
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(4, r.readMapHeader());
+    skipEntry(r, 0);
+    skipEntry(r, 1);
+    assertEquals(2, r.readUInt());
+    assertEquals(2, r.readArrayHeader()); // datum_option = [0, $hash] (datum hash)
+    assertEquals(0, r.readUInt());
+    assertArrayEquals(hash, r.readByteString().toArray(JAVA_BYTE));
+    assertRefScript(r, 1, HEX.parseHex("deadbeef")); // PlutusV1 → script_ref type 1
   }
 
   @Test
