@@ -23,6 +23,12 @@ import com.zw3rk.bean.wallet.engine.SyncEngine;
 import com.zw3rk.bean.wallet.state.WalletAction;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
 import com.zw3rk.bean.wallet.state.WalletState;
+import com.zw3rk.bean.wallet.vault.WalletVault;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.geometry.Pos;
@@ -50,6 +56,10 @@ public final class WalletUiApp extends Application {
 
   private WalletFxStore store;
   private SyncEngine syncEngine;
+  // Encrypted-vault session state: the passphrase held after unlock/set (for re-saving), and the
+  // persisted wallet secrets. Held in memory only for the session.
+  private char[] sessionPassphrase;
+  private final List<WalletVault.StoredWallet> storedWallets = new ArrayList<>();
   private MainLayout mainLayout;
   private HeroBanner heroBanner;
   private DashboardCards dashboardCards;
@@ -99,9 +109,62 @@ public final class WalletUiApp extends Application {
     Stylesheets.load(scene.getRoot());
     stage.show();
 
-    // Auto-connect if mnemonic provided on CLI; sidebar \"+ Add/Import\" button handles GUI flow
+    // Auto-connect if a mnemonic was provided on the CLI; otherwise offer to unlock a saved vault.
+    // Failing both, the sidebar "+ Add/Import" button drives the GUI flow.
     if (sInitialMnemonic != null && !sInitialMnemonic.isEmpty()) {
       Thread.startVirtualThread(() -> initWallet(sInitialMnemonic));
+    } else if (WalletVault.exists(vaultPath())) {
+      unlockVault();
+    }
+  }
+
+  /** Location of the encrypted wallet vault — under the user's home, independent of the CWD. */
+  private static Path vaultPath() {
+    return Path.of(System.getProperty("user.home"), ".cardano-bean", "wallet.bnv");
+  }
+
+  /**
+   * Prompt for the vault passphrase and load saved wallets, retrying on a wrong passphrase. On
+   * success the wallets are added to the store and the active one starts auto-syncing.
+   */
+  private void unlockVault() {
+    while (true) {
+      Optional<char[]> entered = PassphraseDialog.unlock();
+      if (entered.isEmpty()) {
+        return; // user cancelled — start with no wallet loaded
+      }
+      char[] pass = entered.get();
+      try {
+        List<WalletVault.StoredWallet> loaded = WalletVault.load(vaultPath(), pass);
+        sessionPassphrase = pass;
+        storedWallets.clear();
+        storedWallets.addAll(loaded);
+        for (WalletVault.StoredWallet sw : loaded) {
+          store.dispatch(new WalletAction.AddWallet(sw.name(), WalletVault.toHdWallet(sw)));
+        }
+        HdWallet active = store.current().activeHdWallet();
+        if (active != null) {
+          if (syncEngine != null) syncEngine.stop();
+          syncEngine = new SyncEngine(store, active, sSocketPath, sNetwork);
+          syncEngine.startAutoSync();
+        }
+        return;
+      } catch (GeneralSecurityException wrongPassphrase) {
+        showError("Unlock failed", "Wrong passphrase. Please try again.");
+      } catch (Exception e) {
+        showError("Unlock failed", "Could not read the wallet vault: " + e.getMessage());
+        return;
+      }
+    }
+  }
+
+  /** Persist the current set of wallets to the encrypted vault under the session passphrase. */
+  private void saveVault() {
+    if (sessionPassphrase == null) return;
+    try {
+      WalletVault.save(vaultPath(), storedWallets, sessionPassphrase);
+    } catch (Exception e) {
+      showError("Save failed", "Could not save the wallet: " + e.getMessage());
     }
   }
 
@@ -335,10 +398,20 @@ public final class WalletUiApp extends Application {
     dialog
         .showAndWait()
         .ifPresent(
-            wallet -> {
+            imported -> {
+              // Offer to remember the wallet, encrypted — prompt for a passphrase the first time.
+              if (sessionPassphrase == null) {
+                PassphraseDialog.setNew().ifPresent(p -> sessionPassphrase = p);
+              }
+              if (sessionPassphrase != null) {
+                storedWallets.add(
+                    new WalletVault.StoredWallet(
+                        imported.name(), imported.kind(), imported.secret()));
+                saveVault();
+              }
               if (syncEngine != null)
                 syncEngine.stop(); // replace any prior engine (and its auto-sync)
-              syncEngine = new SyncEngine(store, wallet, sSocketPath, sNetwork);
+              syncEngine = new SyncEngine(store, imported.wallet(), sSocketPath, sNetwork);
               syncEngine.startAutoSync();
             });
   }

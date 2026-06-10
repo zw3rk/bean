@@ -20,6 +20,7 @@ import com.zw3rk.bean.wallet.core.Bip39;
 import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.state.WalletAction;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
+import com.zw3rk.bean.wallet.vault.WalletVault;
 import java.util.HexFormat;
 import java.util.Optional;
 import javafx.geometry.Insets;
@@ -39,15 +40,17 @@ import javafx.stage.Modality;
 import javafx.stage.Stage;
 
 /**
- * Modal dialog for importing wallets via recovery phrase or private key.
- * Follows the spec: notebook icon for mnemonic, key icon for private key,
- * separator line, hardware wallet checkbox footer.
+ * Modal dialog for importing wallets via recovery phrase or private key. Follows the spec: notebook
+ * icon for mnemonic, key icon for private key, separator line, hardware wallet checkbox footer.
  */
 final class ImportWalletDialog {
 
+  /** The outcome of an import: the wallet plus the secret needed to persist (encrypt) it. */
+  record Imported(String name, HdWallet wallet, WalletVault.Kind kind, String secret) {}
+
   private final WalletFxStore store;
   private final Stage stage;
-  private Optional<HdWallet> result = Optional.empty();
+  private Optional<Imported> result = Optional.empty();
   private static final HexFormat HEX = HexFormat.of();
 
   ImportWalletDialog(WalletFxStore store) {
@@ -93,7 +96,8 @@ final class ImportWalletDialog {
     // Notebook icon
     SVGPath notebook = new SVGPath();
     notebook.setContent(
-        "M4 2h12a2 2 0 012 2v16a2 2 0 01-2 2H4a2 2 0 01-2-2V4a2 2 0 012-2zm0 2v16h12V4H4zm2 3h8v2H6V7zm0 4h8v2H6v-2zm0 4h5v2H6v-2z");
+        "M4 2h12a2 2 0 012 2v16a2 2 0 01-2 2H4a2 2 0 01-2-2V4a2 2 0 012-2zm0 2v16h12V4H4zm2"
+            + " 3h8v2H6V7zm0 4h8v2H6v-2zm0 4h5v2H6v-2z");
     notebook.setFill(javafx.scene.paint.Color.valueOf("#0033ad"));
     notebook.setScaleX(4);
     notebook.setScaleY(4);
@@ -119,22 +123,23 @@ final class ImportWalletDialog {
     mnemonicError.setStyle("-fx-text-fill: #ef4444; -fx-font-size: 11px;");
     mnemonicError.setVisible(false);
 
-    restoreBtn.setOnAction(e -> {
-      String words = mnemonicArea.getText().trim();
-      mnemonicArea.setStyle("");
-      mnemonicError.setVisible(false);
-      if (Bip39.validate(words)) {
-        HdWallet wallet = HdWallet.fromMnemonic(words);
-        String name = "Wallet " + (store.current().wallets().size() + 1);
-        store.dispatch(new WalletAction.AddWallet(name, wallet));
-        result = Optional.of(wallet);
-        stage.close();
-      } else {
-        mnemonicArea.setStyle("-fx-border-color: #ef4444; -fx-border-radius: 4;");
-        mnemonicError.setText("Invalid recovery phrase. Check the words and try again.");
-        mnemonicError.setVisible(true);
-      }
-    });
+    restoreBtn.setOnAction(
+        e -> {
+          String words = mnemonicArea.getText().trim();
+          mnemonicArea.setStyle("");
+          mnemonicError.setVisible(false);
+          if (Bip39.validate(words)) {
+            HdWallet wallet = HdWallet.fromMnemonic(words);
+            String name = "Wallet " + (store.current().wallets().size() + 1);
+            store.dispatch(new WalletAction.AddWallet(name, wallet));
+            result = Optional.of(new Imported(name, wallet, WalletVault.Kind.MNEMONIC, words));
+            stage.close();
+          } else {
+            mnemonicArea.setStyle("-fx-border-color: #ef4444; -fx-border-radius: 4;");
+            mnemonicError.setText("Invalid recovery phrase. Check the words and try again.");
+            mnemonicError.setVisible(true);
+          }
+        });
 
     form.getChildren().addAll(title, instr, mnemonicArea, mnemonicError, restoreBtn);
     HBox.setHgrow(form, Priority.ALWAYS);
@@ -149,7 +154,8 @@ final class ImportWalletDialog {
     // Key icon
     SVGPath key = new SVGPath();
     key.setContent(
-        "M12 0a7 7 0 00-7 7c0 2.4 1.2 4.5 3 5.7V17l3 3v-3h3v-3h3v-3l-1.4-1.4A7 7 0 0012 0zm0 2a5 5 0 110 10A5 5 0 0112 2zm0 3a2 2 0 100 4 2 2 0 000-4z");
+        "M12 0a7 7 0 00-7 7c0 2.4 1.2 4.5 3 5.7V17l3 3v-3h3v-3h3v-3l-1.4-1.4A7 7 0 0012 0zm0 2a5 5"
+            + " 0 110 10A5 5 0 0112 2zm0 3a2 2 0 100 4 2 2 0 000-4z");
     key.setFill(javafx.scene.paint.Color.valueOf("#f59e0b"));
     key.setScaleX(1.6);
     key.setScaleY(1.6);
@@ -173,23 +179,24 @@ final class ImportWalletDialog {
     keyError.setStyle("-fx-text-fill: #ef4444; -fx-font-size: 11px;");
     keyError.setVisible(false);
 
-    importBtn.setOnAction(e -> {
-      String hex = keyField.getText().trim();
-      keyField.setStyle("");
-      keyError.setVisible(false);
-      try {
-        byte[] pk = HEX.parseHex(hex);
-        HdWallet wallet = HdWallet.fromPrivateKey(pk);
-        String name = "Imported Key";
-        store.dispatch(new WalletAction.AddWallet(name, wallet));
-        result = Optional.of(wallet);
-        stage.close();
-      } catch (Exception ex) {
-        keyField.setStyle("-fx-border-color: #ef4444; -fx-border-radius: 4;");
-        keyError.setText("Invalid hex key. Must be 64 hex characters (32 bytes).");
-        keyError.setVisible(true);
-      }
-    });
+    importBtn.setOnAction(
+        e -> {
+          String hex = keyField.getText().trim();
+          keyField.setStyle("");
+          keyError.setVisible(false);
+          try {
+            byte[] pk = HEX.parseHex(hex);
+            HdWallet wallet = HdWallet.fromPrivateKey(pk);
+            String name = "Imported Key";
+            store.dispatch(new WalletAction.AddWallet(name, wallet));
+            result = Optional.of(new Imported(name, wallet, WalletVault.Kind.PRIVATE_KEY, hex));
+            stage.close();
+          } catch (Exception ex) {
+            keyField.setStyle("-fx-border-color: #ef4444; -fx-border-radius: 4;");
+            keyError.setText("Invalid hex key. Must be 64 hex characters (32 bytes).");
+            keyError.setVisible(true);
+          }
+        });
 
     form.getChildren().addAll(title, instr, keyField, keyError, importBtn);
     HBox.setHgrow(form, Priority.ALWAYS);
@@ -197,7 +204,7 @@ final class ImportWalletDialog {
     return box;
   }
 
-  Optional<HdWallet> showAndWait() {
+  Optional<Imported> showAndWait() {
     stage.showAndWait();
     return result;
   }
