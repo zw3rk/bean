@@ -45,15 +45,22 @@ public final class App {
   private static final HexFormat HEX = HexFormat.of();
 
   public static void main(String[] args) {
-    if (args.length == 0) { printUsage(); return; }
+    if (args.length == 0) {
+      printUsage();
+      return;
+    }
     switch (args[0]) {
       case "mnemonic-gen" -> mnemonicGen();
       case "mnemonic-info" -> mnemonicInfo(shift(args));
       case "query-balance" -> queryBalance(shift(args));
+      case "query-utxo" -> queryUtxo(shift(args));
       case "send" -> send(shift(args));
       case "daemon" -> daemon(shift(args));
       case "gui" -> gui(shift(args));
-      default -> { System.err.println("unknown command: " + args[0]); printUsage(); }
+      default -> {
+        System.err.println("unknown command: " + args[0]);
+        printUsage();
+      }
     }
   }
 
@@ -63,7 +70,10 @@ public final class App {
     System.out.println("  bean-wallet mnemonic-gen");
     System.out.println("  bean-wallet mnemonic-info [--mnemonic <words>]");
     System.out.println("  bean-wallet query-balance [--socket <path>] [--mnemonic <words>]");
-    System.out.println("  bean-wallet send [--socket <path>] [--mnemonic <words>] --to <addr> --amount <lovelace>");
+    System.out.println("  bean-wallet query-utxo    [--socket <path>] --address <bech32 addr>");
+    System.out.println(
+        "  bean-wallet send [--socket <path>] [--mnemonic <words>] --to <addr> --amount"
+            + " <lovelace>");
     System.out.println("  bean-wallet daemon [--socket <path>] [--mnemonic <words>]");
     System.out.println("  bean-wallet gui [--socket <path>]");
   }
@@ -85,8 +95,14 @@ public final class App {
 
   private static void mnemonicInfo(String[] args) {
     String mnemonic = argMnemonic(args, "--mnemonic");
-    if (mnemonic == null) { System.err.println("--mnemonic <12/15/18/21/24 words> is required"); return; }
-    if (!Bip39.validate(mnemonic)) { System.err.println("Invalid mnemonic"); return; }
+    if (mnemonic == null) {
+      System.err.println("--mnemonic <12/15/18/21/24 words> is required");
+      return;
+    }
+    if (!Bip39.validate(mnemonic)) {
+      System.err.println("Invalid mnemonic");
+      return;
+    }
     HdWallet wallet = HdWallet.fromMnemonic(mnemonic);
     System.out.println("Account 0:");
     for (int i = 0; i < 5; i++) {
@@ -112,7 +128,10 @@ public final class App {
   private static String argMnemonic(String[] args, String flag) {
     int start = -1;
     for (int i = 0; i < args.length; i++) {
-      if (args[i].equals(flag)) { start = i + 1; break; }
+      if (args[i].equals(flag)) {
+        start = i + 1;
+        break;
+      }
     }
     if (start < 0 || start >= args.length) return null;
     int end = start;
@@ -120,7 +139,7 @@ public final class App {
       if (args[end].startsWith("--") && args[end].length() > 2) break;
       end++;
     }
-    for (int valid : new int[]{12, 15, 18, 21, 24}) {
+    for (int valid : new int[] {12, 15, 18, 21, 24}) {
       if (end - start == valid) return String.join(" ", Arrays.copyOfRange(args, start, end));
     }
     return null;
@@ -130,11 +149,14 @@ public final class App {
 
   private static void queryBalance(String[] args) {
     String mnemonic = argMnemonic(args, "--mnemonic");
-    if (mnemonic == null) { System.err.println("--mnemonic <12/15/18/21/24 words> is required"); return; }
+    if (mnemonic == null) {
+      System.err.println("--mnemonic <12/15/18/21/24 words> is required");
+      return;
+    }
     String socketPath = argValue(args, "--socket");
     if (socketPath == null) socketPath = "db/node.socket";
     try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2);
-         LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
+        LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
       System.out.printf("Connected to bean node at %s%n", socketPath);
       byte[] pointResult = qClient.query(LocalStateQueryClient.getChainPointQuery());
       System.out.println("Tip: " + HEX.formatHex(pointResult));
@@ -143,12 +165,52 @@ public final class App {
       addrSet.writeArrayHeader(5);
       for (int i = 0; i < 5; i++) {
         byte[] pkHash = wallet.paymentKeyHash(0, HdWallet.ROLE_EXTERNAL, i);
-        Bech32.Bech32Data decoded = Bech32.decode(AddressBuilder.buildEnterpriseAddress(pkHash, NETWORK));
+        Bech32.Bech32Data decoded =
+            Bech32.decode(AddressBuilder.buildEnterpriseAddress(pkHash, NETWORK));
         if (decoded != null) addrSet.writeBytes(decoded.data());
       }
-      byte[] utxoResult = qClient.query(LocalStateQueryClient.getUtxoByAddressQuery(addrSet.toByteArray()));
+      byte[] utxoResult =
+          qClient.query(LocalStateQueryClient.getUtxoByAddressQuery(addrSet.toByteArray()));
       System.out.println("UTxO result bytes: " + utxoResult.length);
       System.out.println("  (full UTxO parsing in M3)");
+    } catch (Exception e) {
+      System.err.println("Error: " + e.getMessage());
+      e.printStackTrace();
+    }
+  }
+
+  // --- query-utxo (any address; uses the wallet's own query + parse code) ---
+
+  private static void queryUtxo(String[] args) {
+    String socketPath = argValue(args, "--socket");
+    if (socketPath == null) socketPath = "db/node.socket";
+    String address = argValue(args, "--address");
+    if (address == null) {
+      System.err.println("--address <bech32 addr> is required");
+      return;
+    }
+    Bech32.Bech32Data decoded = Bech32.decode(address);
+    if (decoded == null) {
+      System.err.println("invalid bech32 address: " + address);
+      return;
+    }
+    try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2);
+        LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
+      System.out.printf("Connected to bean node at %s%n", socketPath);
+      CborWriter addrSet = new CborWriter();
+      addrSet.writeArrayHeader(1);
+      addrSet.writeBytes(decoded.data());
+      byte[] utxoResult =
+          qClient.query(LocalStateQueryClient.getUtxoByAddressQuery(addrSet.toByteArray()));
+      List<CoinSelector.Utxo> utxos = UtxoParser.parseUtxos(utxoResult);
+      long total = 0;
+      for (CoinSelector.Utxo u : utxos) {
+        System.out.printf(
+            "  %s#%d  %.6f ADA%n", HEX.formatHex(u.txId()), u.index(), u.lovelace() / 1_000_000.0);
+        total += u.lovelace();
+      }
+      System.out.printf(
+          "Found %d UTxO(s) at %s, total %.6f ADA%n", utxos.size(), address, total / 1_000_000.0);
     } catch (Exception e) {
       System.err.println("Error: " + e.getMessage());
       e.printStackTrace();
@@ -159,46 +221,74 @@ public final class App {
 
   private static void send(String[] args) {
     String mnemonic = argMnemonic(args, "--mnemonic");
-    if (mnemonic == null) { System.err.println("--mnemonic <12/15/18/21/24 words> is required"); return; }
+    if (mnemonic == null) {
+      System.err.println("--mnemonic <12/15/18/21/24 words> is required");
+      return;
+    }
     String socketPath = argValue(args, "--socket");
     if (socketPath == null) socketPath = "db/node.socket";
     String toAddr = argValue(args, "--to");
-    if (toAddr == null) { System.err.println("--to <address> is required"); return; }
+    if (toAddr == null) {
+      System.err.println("--to <address> is required");
+      return;
+    }
     String amountStr = argValue(args, "--amount");
-    if (amountStr == null) { System.err.println("--amount <lovelace> is required"); return; }
+    if (amountStr == null) {
+      System.err.println("--amount <lovelace> is required");
+      return;
+    }
     long amount;
-    try { amount = Long.parseLong(amountStr); }
-    catch (NumberFormatException e) { System.err.println("--amount must be a number"); return; }
+    try {
+      amount = Long.parseLong(amountStr);
+    } catch (NumberFormatException e) {
+      System.err.println("--amount must be a number");
+      return;
+    }
 
     try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2);
-         LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
+        LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
       System.out.printf("Connected to bean node at %s%n", socketPath);
       HdWallet wallet = HdWallet.fromMnemonic(mnemonic);
 
       CborWriter addrSet = new CborWriter();
       addrSet.writeArrayHeader(20);
       for (int i = 0; i < 20; i++) {
-        Bech32.Bech32Data decoded = Bech32.decode(AddressBuilder.buildEnterpriseAddress(
-            wallet.paymentKeyHash(0, HdWallet.ROLE_EXTERNAL, i), NETWORK));
+        Bech32.Bech32Data decoded =
+            Bech32.decode(
+                AddressBuilder.buildEnterpriseAddress(
+                    wallet.paymentKeyHash(0, HdWallet.ROLE_EXTERNAL, i), NETWORK));
         if (decoded != null) addrSet.writeBytes(decoded.data());
       }
-      byte[] utxoResult = qClient.query(LocalStateQueryClient.getUtxoByAddressQuery(addrSet.toByteArray()));
+      byte[] utxoResult =
+          qClient.query(LocalStateQueryClient.getUtxoByAddressQuery(addrSet.toByteArray()));
 
       List<CoinSelector.Utxo> utxos = UtxoParser.parseUtxos(utxoResult);
       System.out.printf("Found %d UTxOs%n", utxos.size());
 
       Bech32.Bech32Data toDecoded = Bech32.decode(toAddr);
-      if (toDecoded == null) { System.err.println("Invalid recipient address"); return; }
+      if (toDecoded == null) {
+        System.err.println("Invalid recipient address");
+        return;
+      }
 
-      String changeAddr = AddressBuilder.buildEnterpriseAddress(
-          wallet.paymentKeyHash(0, HdWallet.ROLE_INTERNAL, 0), NETWORK);
+      String changeAddr =
+          AddressBuilder.buildEnterpriseAddress(
+              wallet.paymentKeyHash(0, HdWallet.ROLE_INTERNAL, 0), NETWORK);
       byte[] changeAddrBytes = Bech32.decode(changeAddr).data();
 
-      BuiltTransaction built = TransactionBuilder.build(
-          utxos, toDecoded.data(), amount, changeAddrBytes,
-          TransactionBuilder.DEFAULT_MIN_FEE_A, TransactionBuilder.DEFAULT_MIN_FEE_B,
-          System.currentTimeMillis() / 1000 + 7200);
-      if (built == null) { System.err.println("Insufficient funds"); return; }
+      BuiltTransaction built =
+          TransactionBuilder.build(
+              utxos,
+              toDecoded.data(),
+              amount,
+              changeAddrBytes,
+              TransactionBuilder.DEFAULT_MIN_FEE_A,
+              TransactionBuilder.DEFAULT_MIN_FEE_B,
+              System.currentTimeMillis() / 1000 + 7200);
+      if (built == null) {
+        System.err.println("Insufficient funds");
+        return;
+      }
 
       System.out.printf("Fee: %.6f ADA%n", built.fee() / 1_000_000.0);
       System.out.printf("Change: %.6f ADA%n", built.change() / 1_000_000.0);
@@ -206,7 +296,8 @@ public final class App {
       byte[] signedTx = Signer.sign(built, wallet, 0, NETWORK);
       byte[] txId = Signer.txId(built.bodyCbor());
 
-      byte[] genTx = new CborWriter().writeArrayHeader(2).writeUInt(6).writeEncoded(signedTx).toByteArray();
+      byte[] genTx =
+          new CborWriter().writeArrayHeader(2).writeUInt(6).writeEncoded(signedTx).toByteArray();
 
       LocalTxSubmissionMessage msg = LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
       if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
@@ -224,7 +315,10 @@ public final class App {
 
   private static void daemon(String[] args) {
     String mnemonic = argMnemonic(args, "--mnemonic");
-    if (mnemonic == null) { System.err.println("--mnemonic <12/15/18/21/24 words> is required"); return; }
+    if (mnemonic == null) {
+      System.err.println("--mnemonic <12/15/18/21/24 words> is required");
+      return;
+    }
     String socketPath = argValue(args, "--socket");
     if (socketPath == null) socketPath = "db/node.socket";
 
@@ -235,10 +329,14 @@ public final class App {
 
     WalletState state = store.await(s -> !s.isSyncing());
 
-    if (state.errorMessage() != null) { System.err.println("Sync failed: " + state.errorMessage()); return; }
+    if (state.errorMessage() != null) {
+      System.err.println("Sync failed: " + state.errorMessage());
+      return;
+    }
     System.out.printf("Sync complete. Balance: %s%n", state.adaBalanceDisplay());
     System.out.printf("  UTxOs: %d  Tip slot: %d%n", state.utxos().size(), state.tipSlot());
-    System.out.printf("  External addresses: %d  Internal: %d%n",
+    System.out.printf(
+        "  External addresses: %d  Internal: %d%n",
         state.externalAddressCount(), state.internalAddressCount());
   }
 
