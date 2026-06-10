@@ -157,7 +157,9 @@ final class MempoolTest {
     assertEquals(1, mempool.size());
   }
 
-  /** A standalone Conway tx [body, wits, true, null] spending {@code input} into a script output. */
+  /**
+   * A standalone Conway tx [body, wits, true, null] spending {@code input} into a script output.
+   */
   private static byte[] standaloneTx(Transaction.Input input, long coin, byte[] rawWits) {
     byte[] rawBody =
         new CborWriter()
@@ -184,6 +186,62 @@ final class MempoolTest {
         .writeBool(true)
         .writeNull()
         .toByteArray();
+  }
+
+  /**
+   * A standalone Conway tx spending {@code input} (worth {@code inputCoin}) with an explicit fee.
+   */
+  private static byte[] standaloneTxWithFee(
+      Transaction.Input input, long inputCoin, long fee, byte[] rawWits) {
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(input.txId())
+            .writeUInt(input.index())
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x10))
+            .writeUInt(1)
+            .writeUInt(inputCoin - fee) // value conservation: input == output + fee
+            .writeUInt(2)
+            .writeUInt(fee)
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(rawBody)
+        .writeEncoded(rawWits)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  @Test
+  void fullValidationRejectsAnUnderpayingFee() {
+    // A full-validation mempool must reject a transaction paying below the min-fee — otherwise it
+    // admits (and diffuses) a transaction the network rejects, then never prunes it. The min-fee is
+    // charged over the block-tx (3-element) size, so the relevant size is computed from the raw tx.
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    long inputCoin = 10_000_000;
+    Mempool mempool =
+        new Mempool(tipWith(a, inputCoin), new ProtocolParams(44, 155_381), 0, 1 << 20);
+    byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
+
+    assertInstanceOf(
+        Mempool.Rejected.class,
+        mempool.admit(standaloneTxWithFee(a, inputCoin, 1_000, noWits)),
+        "a fee far below the min-fee is rejected");
+    assertEquals(0, mempool.size(), "a rejected tx leaves the mempool unchanged");
+
+    assertInstanceOf(
+        Mempool.Accepted.class,
+        mempool.admit(standaloneTxWithFee(a, inputCoin, 1_000_000, noWits)),
+        "a fee above the min-fee is admitted");
+    assertEquals(1, mempool.size());
   }
 
   @Test

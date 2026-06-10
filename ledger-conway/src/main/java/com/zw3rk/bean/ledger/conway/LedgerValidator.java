@@ -140,8 +140,7 @@ public final class LedgerValidator {
   }
 
   /** M5: Evaluate phase-2 Plutus scripts. Stub — always passes (deferred-auth). */
-  private Phase2Validator.Result evaluatePhase2(
-      Transaction tx, WitnessSet witnessSet) {
+  private Phase2Validator.Result evaluatePhase2(Transaction tx, WitnessSet witnessSet) {
     return Phase2Validator.evaluateScripts(tx, witnessSet, pparams, utxo);
   }
 
@@ -215,6 +214,20 @@ public final class LedgerValidator {
           new Transaction.Input(tx.txId(), tx.outputs().size()),
           entryOf(collateral.returnOutput()));
     }
+  }
+
+  /**
+   * The size-dependent admission checks that bare {@link #applyTransaction} omits — the maximum tx
+   * size and the minimum fee — for the mempool, which must not admit a transaction the network will
+   * reject. {@code size} is the block-transaction size the min-fee rule is charged against (the
+   * 3-element {@code [body, wits, is_valid]} form; see {@link
+   * ConwayBlockBody.BlockTransaction#size()}). A no-op without protocol parameters.
+   * Side-effect-free: it only validates, so call it <em>before</em> {@code applyTransaction}
+   * mutates the UTxO.
+   */
+  public void requireFeeAndSize(Transaction tx, long size) {
+    requireMaxTxSize(size);
+    requireMinFee(tx, size);
   }
 
   private void requireMinFee(Transaction tx, long size) {
@@ -396,10 +409,7 @@ public final class LedgerValidator {
     List<String> missing = Witnessing.missingKeyHashHexes(signers, requiredKeys);
     if (!missing.isEmpty()) {
       throw new ValidationException(
-          "missing required vkey witness(es) "
-              + String.join(", ", missing)
-              + " in tx "
-              + id(tx));
+          "missing required vkey witness(es) " + String.join(", ", missing) + " in tx " + id(tx));
     }
   }
 

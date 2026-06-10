@@ -336,6 +336,23 @@ public final class Mempool {
           : Optional.of("invalid vkey witness");
     }
     try {
+      // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
+      // the network will reject (and then never prune). applyTransaction omits them; enforce them
+      // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction
+      // mutates the working UTxO (so a rejection leaves the mempool state untouched). Only when the
+      // raw bytes are present to compute that size (validation-only txs carry no fee context).
+      if (tx.rawBody() != null) {
+        long minFeeSize =
+            new ConwayBlockBody.BlockTransaction(
+                    tx.transaction(),
+                    tx.rawBody(),
+                    tx.witnessSet(),
+                    tx.rawWitnessSet(),
+                    tx.rawAuxiliaryData(),
+                    tx.valid())
+                .size();
+        validator.requireFeeAndSize(tx.transaction(), minFeeSize);
+      }
       validator.applyTransaction(tx.transaction(), tx.witnessSet());
       return Optional.empty();
     } catch (ValidationException rejected) {
