@@ -1,0 +1,379 @@
+# Roadmap — cardano-bean
+
+**Written**: 2026-06-10  
+**Based on**: CLAUDE.md milestones, audit `22db583`, module-boundaries-refactor plan `026898c`, ADR-0006 · 0008 · 0009, all 10 ADRs, tech-debt ritual, conformance test harness  
+**Next review**: after tech-debt sweep #3
+
+---
+
+## 0. Executive Summary
+
+cardano-bean is a Cardano node in Java 25 LTS. Milestones M1 through M4 are complete and gated (M3.5, M4.5 passed against stock cardano-node/cardano-cli oracles). M5 (Plutus phase-2) is substantially complete — 88 of 90 Plutus builtins implemented, CEK evaluator, flat format codec, ledger integration seam, all 155 tests passing — with 5 gaps remaining. M6 (Preprod → Mainnet) is not started.
+
+Two architecture boundaries drifted from the original design and are documented in a committed execution plan (`lode/plan/module-boundaries-refactor.md`). The off-heap storage differentiator is partially implemented — the settled block store is off-disk, but the UTxO/LedgerDb (~24 GB footprint) is still heap-resident (ADR-0006).
+
+There are **6 sequential work phases**, each gated on the previous one. Total estimated effort: 2–6 weeks depending on staffing.
+
+---
+
+## 1. Current State
+
+### 1.1 Milestones completed
+
+| Milestone | Gates passed | Key deliverables |
+|-----------|-------------|-----------------|
+| **M1** Talk & follow | Preview handshake + following | Mux, N2N handshake, ChainSync, BlockFetch |
+| **M2** Validating relay | Phase-1 validation | Conway snapshots, UTXO/UTXOW, rewards, native scripts |
+| **M3** Block-producing SPO | M3.5: stock node adopts our blocks | KES/VRF signing, mempool, leader election |
+| **M3.x** Diffuse & produce | Preview block production | TxSubmission2, pool registered on Preview |
+| **M4** N2C interface | M4.5: stock cardano-cli registers BEAN pool | Unix socket, LocalTxSubmission, LocalStateQuery, LocalChainSync, LocalTxMonitor |
+
+### 1.2 Code quality baseline
+
+- **155 tests** across 9 modules, all passing after audit fixes (`22db583`)
+- **89 audit findings** identified and resolved (21 critical, 25 warning, 43 suggestion)
+- **Conformance harness** exists for 2,476 PluC test vectors — gated behind system property, not running in CI
+- **Tech-debt baseline**: 153 commits since last sweep #2. **Sweep DUE** (75 new commits, threshold is 50)
+
+### 1.3 CI gate failures
+
+```
+make verify-rules → FAIL
+  ✗ missing Apache-2.0 headers (3 test files):
+    plutus-uplc/.../Bls12381Test.java
+    plutus-uplc/.../Secp256k1BuiltinTest.java
+    plutus-uplc/.../V3BuiltinsTest.java
+```
+
+### 1.4 Architecture — CLAUDE.md vs reality
+
+| CLAUDE.md module list | Actual module | Assessment |
+|------------------------|---------------|------------|
+| `cbor` | `cbor` | ✅ Matches |
+| `crypto-spi` | — | ❌ Absent — collapsed into monolithic `crypto` |
+| `crypto-bc` | — | ❌ Absent — BouncyCastle code in monolithic `crypto` |
+| `crypto-ffi-sodium` | — | ❌ Absent — `SodiumVrf.java` in monolithic `crypto`; `--enable-native-access` blanket-granted to all modules |
+| `crypto-kes` | — | ❌ Absent — `Sum6Kes.java` in monolithic `crypto` |
+| `network-mux` | `network-mux` | ✅ Matches |
+| `network-protocols` | `network-protocols` | ✅ Matches |
+| `storage` | `storage` | ✅ Matches (block store off-disk per ADR-0006 update; UTxO heap-resident) |
+| `ledger-core` | — | ❌ Absent — shared ledger abstractions not extracted |
+| `ledger-conway` | `ledger-conway` | 🟡 Monolithic — also contains consensus (HeaderValidator, LeaderElection, BlockForge, FixedPoint, NonIntegral) |
+| `consensus` | — | ❌ Absent — fused into `ledger-conway` + `node-app` |
+| `config` | directory exists | 🟡 Not in `settings.gradle.kts` — not built as a module |
+| `node-app` | `node-app` | ✅ Matches |
+| `testkit` | `testkit` | ✅ Matches |
+| `conformance-tests` | — | ❌ Absent |
+| `plutus-uplc` | `plutus-uplc` | ✅ Added (not in CLAUDE.md module list — needs docs update) |
+
+### 1.5 Plutus phase-2 (M5) detail
+
+| Component | Status | Notes |
+|-----------|--------|-------|
+| UPLC AST (90 builtins, 8 term types) | ✅ | `plutus-uplc/UplcAst.java` |
+| Textual parser + de Bruijn | ✅ | `UplcParser.java` |
+| Flat format decoder/encoder | ✅ | `UplcFlatDecoder.java`, `UplcFlatEncoder.java` |
+| CEK Machine | ✅ | All term forms, closures, builtin forcing, cost tracking |
+| Integers + Bytestrings + Hashing | ✅ | 19 builtins |
+| Crypto verify (Ed25519, ECDSA, Schnorr) | ✅ | 3 builtins |
+| String builtins | ✅ | 4 builtins |
+| Pairs/Lists/Constructors | ✅ | 8 builtins |
+| Data builtins | ✅ | 12 builtins |
+| V3 bitwise + expModInteger | ✅ | 12 builtins |
+| BLS12-381 G1 operations | ✅ | 7 builtins |
+| BLS12-381 G2 operations | ✅ | 7 builtins — pure Java Fp² arithmetic |
+| BLS12-381 pairing | ❌ | 6 builtins guarded: `UnsupportedOperationException` |
+| **Total implemented** | **88/90** | |
+| Cost model | 🟡 | Flat (10000, 100) for all builtins — no per-builtin cost models |
+| WitnessSet Plutus scripts | ✅ | V1/V2/V3 scripts decoded from CBOR |
+| Phase2Validator bridge | ✅ | Evaluates scripts, checks results, tracks ex-units |
+| ScriptDataBuilder | 🟡 | Works but TxInfo uses minimal data; address extraction just fixed (C17) |
+| Conformance tests | 🟡 | Harness built, ~45% pass rate for builtin semantics (299/662), gated |
+| M5.4 differential oracle | ❌ | No cross-check against PluC |
+| M5.5 gate | ❌ | No validation against stock node |
+
+---
+
+## 2. Phase 0 — Immediate (hours)
+
+### 2.0: Fix license headers → unblock `make verify-rules`
+
+**Files**: `plutus-uplc/src/test/java/com/zw3rk/bean/plutus/uplc/{Bls12381Test,Secp256k1BuiltinTest,V3BuiltinsTest}.java`
+
+```bash
+# Add Apache-2.0 header to each file, then:
+nix develop -c make verify-rules   # must be green
+```
+
+### 2.1: Tech-debt sweep #3 (rule 7)
+
+```bash
+n=3
+git checkout -b tech-debt/$n
+```
+
+**Checklist** (from `lode/runbooks/tech-debt-ritual.md`):
+
+1. **Dead code / TODOs** — triage every TODO/FIXME/XXX/HACK:
+   ```bash
+   grep -rnE "TODO|FIXME|XXX|HACK" --include="*.java" \
+     cbor crypto network-mux network-protocols storage ledger-conway node-app plutus-uplc
+   ```
+
+2. **File size** — split source files over ~1000 lines:
+   ```bash
+   find . -name "*.java" -path "*/src/main/*" -not -path "*/build/*" | xargs wc -l | awk '$1 > 1000'
+   ```
+   Expected over-limit: `Builtins.java` (2,166 lines — record this as a tech-debt item in the new baseline; splitting it requires its own ADR).
+
+3. **Tests** — coverage gaps and regression tests:
+   ```bash
+   nix develop -c make lint   # runs check-test-pairing.sh
+   ```
+   Review bean-wallet findings (owned by separate team — flag, do not fix).
+
+4. **Dependencies** — confirm runtime deps are crypto-only (rule 10):
+   ```bash
+   grep -rhnE "^[[:space:]]*(implementation|api|runtimeOnly)\(" --include="*.gradle.kts" . \
+     | grep -avE "test|jqwik|junit|project\("
+   ```
+
+5. **Docs** — reconcile lode/ with reality:
+   ```bash
+   nix develop -c make docs-check
+   ```
+
+6. **Performance** — re-check RSS/heap footprint hasn't regressed.
+
+```bash
+# Record baseline and merge
+git rev-list --count HEAD > .tech-debt-baseline
+git commit -am "chore: record tech-debt baseline at $(git rev-list --count HEAD) (sweep #$n)"
+git checkout master && git merge --ff-only tech-debt/$n && git branch -d tech-debt/$n
+```
+
+**Verification**: `nix develop -c make tech-debt-check` reports clean (no DUE warning). `make lint` green (except bean-wallet warnings — flagged for that team).
+
+---
+
+## 3. Phase 1 — Module Boundaries Refactor (days)
+
+*Per the execution plan in `lode/plan/module-boundaries-refactor.md` (commit `026898c`). Gate: Phase 0 must be complete and master clean (`git status` clean).*
+
+### 3.0: Baseline
+
+```bash
+git checkout -b refactor/module-boundaries
+nix develop -c make build test verify-rules   # must be ALL green → snapshot
+```
+
+Add two enforcement checks that will gate the refactor:
+
+- **Dependency-direction check**: parse `build.gradle.kts` files, assert only declared edges exist (see target graph in §3.3 of the plan)
+- **Native-access-scope check**: assert `--enable-native-access` appears only on `crypto-ffi-sodium` (test), `storage` (when mmap lands), and `node-app` (runtime)
+
+### 3.1: Extract `crypto-ffi-sodium` · confine native access (ADR-0008)
+
+| Step | Action | Verification |
+|------|--------|-------------|
+| 1 | Land native-access-scope check (fails — blanket ALL-UNNAMED) | Red gate — confirms the problem |
+| 2 | Create `crypto-ffi-sodium` Gradle module (add to `settings.gradle.kts`, create `build.gradle.kts` with native-access on test task) | Module compiles standalone |
+| 3 | `git mv crypto/.../SodiumVrf.java + SodiumVrfTest.java → crypto-ffi-sodium/.../crypto/sodium/` | File history preserved |
+| 4 | Repoint VRF consumers: `ledger-conway` (temporarily) and `node-app` depend on `crypto-ffi-sodium` | Compiles |
+| 5 | Remove blanket `--enable-native-access` from `buildSrc/.../cardano-bean.java-conventions.gradle.kts`; grant narrowly (crypto-ffi-sodium test, node-app run, storage future) | Native-access-scope check goes green |
+| 6 | Remove bean-wallet's native-access if it has no VRF use (coordinate with wallet team) | Doc request |
+| 7 | `nix develop -c make build test verify-rules` | All green |
+
+**Verification**: Only `crypto-ffi-sodium`'s test task and `node-app`'s run task carry the flag. `crypto` module no longer links against native code. All tests pass.
+
+### 3.2: Extract `consensus` module (ADR-0009)
+
+**Prerequisite** — kill the back-edge (`Mempool → BlockForge.RawTx`):
+
+| Step | Action | Verification |
+|------|--------|-------------|
+| 1 | Extract `BlockForge.RawTx` → standalone `RawTx` record in `ledger-conway` | `Mempool` and `BlockForge` both reference the same `RawTx`; no circular dep |
+| 2 | Repoint `Mempool` + `BlockForge` to the extracted `RawTx` | Compiles; Mempool tests pass |
+| 3 | Commit: `ledger-conway: extract RawTx from BlockForge, kill consensus→ledger back-edge` | Green |
+
+**Extract consensus module**:
+
+| Step | Action | Verification |
+|------|--------|-------------|
+| 1 | Land dependency-direction check (fails — `ledger-conway` has internal consensus edges) | Red gate |
+| 2 | Create `consensus` module (deps: ledger-conway, crypto, crypto-ffi-sodium, storage, network-protocols, testkit) | Module skeleton compiles |
+| 3 | `git mv` into `consensus` (package `com.zw3rk.bean.consensus`): `LeaderElection.java`, `HeaderValidator.java`, `BlockForge.java`, `FixedPoint.java`, `NonIntegral.java` + their tests + `LeaderElectionProperties.java` | History preserved |
+| 4 | Move `node-app/.../forge/ForgeLoop.java` + `SlotClock.java` → `consensus` | `node-app` depends on `consensus` |
+| 5 | Fix imports repo-wide; **drop `ledger-conway`'s temporary `crypto-ffi-sodium` dep** | `ledger-conway` no longer compiles against native — confinement payoff |
+| 6 | `nix develop -c make build test verify-rules` | All green; dependency-direction check green |
+| 7 | Commit | |
+
+**Verification**: `ledger-conway` has no native dependency. `consensus` depends downward on `ledger-conway` with no back-edges. The target dependency graph holds.
+
+### 3.3: Reconcile docs + make gates permanent
+
+| Step | Action |
+|------|--------|
+| 1 | Update CLAUDE.md module table → final state (see target graph below) |
+| 2 | Mark ADR-0008 + ADR-0009 status **Accepted (implemented)** |
+| 3 | Run `make docs` to refresh lode/ indices |
+| 4 | Wire dependency-direction + native-access-scope checks into `make verify-rules` / `make lint` |
+| 5 | Document `Builtins.java` (2,166 lines) split as a separate tech-debt item |
+
+**Target dependency graph** (end state):
+
+```
+cbor ─────────────── (leaf, no deps)
+crypto ───────────── pure JVM: Ed25519, Blake2b, BLS12-381, Secp256k1, SchnorrBip340, Sum6Kes, OperationalCert
+crypto-ffi-sodium ── NEW leaf: SodiumVrf only — the SOLE native-downcall module  [--enable-native-access]
+storage ──────────── (mmap later → flag here when it lands, ADR-0006)
+network-mux       ← cbor
+network-protocols ← cbor, crypto, network-mux, testkit
+plutus-uplc       ← cbor, crypto, testkit
+ledger-conway     ← cbor, crypto, plutus-uplc          (pure ledger; NO native, NO consensus)
+consensus ── NEW  ← ledger-conway, crypto, crypto-ffi-sodium, storage, network-protocols, testkit
+                    (LeaderElection, HeaderValidator, BlockForge, FixedPoint, NonIntegral, ForgeLoop, SlotClock)
+node-app          ← consensus, ledger-conway, network-protocols, storage, crypto-ffi-sodium   [native at runtime]
+bean-wallet       ← cbor, crypto, ledger-conway, network-protocols   (no native)
+```
+
+### 3.4: Prove no behaviour changed
+
+| Step | Action | Verification |
+|------|--------|-------------|
+| 1 | `nix develop -c make ci-local` | All green on refactor branch |
+| 2 | Re-run M3.5 gate: forge a block with bean, stock cardano-node adopts it on Conway devnet | Stock node accepts our block |
+| 3 | Re-run M4.5 gate: stock cardano-cli submits tx through bean's N2C socket | Tx accepted, diffused, lands on-chain |
+| 4 | Confirm scoped `--enable-native-access`: no native-access warnings from modules that shouldn't have it; node still loads libsodium VRF at runtime | |
+| 5 | Merge to master (no `--force`) | |
+
+---
+
+## 4. Phase 2 — M5 Completion (days to weeks)
+
+*Gated on Phase 1 (module refactor). Module boundaries must be stable before adding the remaining M5 pieces.*
+
+### 4.0: BLS12-381 pairing (6 builtins)
+
+**Current state**: `millerLoop`, `mulMlResult`, `finalVerify`, `g1VerifyAggregate`, `g2VerifyAggregate`, `ggVerifyAggregate` throw `UnsupportedOperationException`.
+
+**Options**:
+
+| Option | Effort | Risk | Description |
+|--------|--------|------|-------------|
+| A | 3–5 days | Medium | Complete the pure Java Miller loop + final exponentiation (Fp¹² tower arithmetic already drafted). Needs thorough testing against reference vectors. |
+| B | 1–2 days | Low | Integrate `blst` native library via FFM in `crypto-ffi-sodium`. Wraps proven C library. Requires blst in nix shell. |
+
+**Decision needed**: owner selects option.
+
+### 4.1: Conformance test suite
+
+1. Set `pluc.conformance.dir` in `plutus-uplc/build.gradle.kts` to point at PluC data directory (`~/Projects/zw3rk/pluc-claude-code/data/conformance-tests/uplc/evaluation/`)
+2. Run full suite, triage failures into categories:
+   - **Parser gaps**: `case` statement support (121 failures)
+   - **Format mismatches**: trailing whitespace, builtin name casing, de Bruijn conventions
+   - **Evaluator bugs**: check each failure individually
+3. Fix all failures; target 100% pass rate or document remaining gaps
+4. Gate in CI: `make test` must include conformance suite
+5. **M5.4 differential oracle**: cross-check results and ex-unit budgets against PluC for all vectors
+
+### 4.2: M5.5 gate — live Plutus validation
+
+1. Start a stock cardano-node on Preview (already running via `make oracle`)
+2. Query recent blocks containing Plutus transactions
+3. Decode witness sets with our extended `WitnessSet` decoder
+4. Evaluate scripts with `Phase2Validator`
+5. Verify: our evaluation produces the same valid/invalid classification as the stock node
+6. If any mismatches: triage and fix
+
+### 4.3: Complete ScriptContext
+
+Current `buildTxInfo` constructs minimal data. Remaining:
+- Full multi-asset `Value` encoding (ADA + native tokens)
+- All 11 TxInfo fields: `dcert`, `wdrl`, `validRange`, `signatories`, `redeemers`, `data`
+- Proper address encoding (payment credential + staking credential)
+- Reference script resolution from inputs
+
+### 4.4: Schnorr BIP340 via native libsecp256k1
+
+CLAUDE.md calls for native libsecp256k1 via FFM (not pure-Java BouncyCastle). Add `libsecp256k1` to nix shell, wire via FFM, replace current implementation.
+
+### 4.5: Per-builtin cost models
+
+Replace flat `(10000, 100)` cost with per-builtin cost model parameters from protocol parameters. Wired through `CostModel.java` → `CekMachine.java` → `Builtins.java`.
+
+---
+
+## 5. Phase 3 — Off-Heap Storage (weeks)
+
+*Gated on Phase 2 (M5 complete). Owner-gated per ADR-0006.*
+
+### 5.0: Design phase
+
+This is milestone-scale infrastructure work requiring its own design process and ADRs.
+
+**Already done** (ADR-0006 update):
+- Settled block store (`ImmutableDb`) keeps block bytes off-heap, reads from disk on demand. Heap bounded by block count, not byte size.
+
+**Remaining**:
+
+| Component | Current | Target |
+|-----------|---------|--------|
+| UTxO map | `HashMap<Input, UtxoEntry>` on heap (~24 GB for mainnet) | `MemorySegment` over `FileChannel.map` (FFM), confined to `storage` module |
+| LedgerDb diff history | `Deque<LedgerDiff>` on heap | Keep last k diffs on heap; rest persisted |
+| Block file indices | `ImmutableDb` heap index (offset + length per block) | `MemorySegment` mmap'd index file |
+
+**Key constraints**:
+- `--enable-native-access` stays confined to `storage` and `crypto-ffi-sodium`
+- Must not change the public API (existing tests as safety net)
+- Snapshot loading (`SnapshotLoader`) already uses `MemorySegment` for Mithril data — that path is the model
+
+---
+
+## 6. Phase 4 — M6: Preprod → Mainnet (weeks)
+
+*Gated on Phase 3 (off-heap storage). Without mmap'd UTxO, mainnet sync OOMs.*
+
+### 6.0: Preprod
+
+1. Full Preprod sync with validation (phase-1 + phase-2)
+2. Cross-check UTxO, stake distribution, and protocol parameters against stock node oracle
+3. Run as a validating relay on Preprod for ≥1 epoch
+4. Monitor memory, CPU, disk, and network metrics
+
+### 6.1: Mainnet
+
+1. Snapshot-based bootstrap (Mithril Conway snapshot)
+2. Full Mainnet sync with validation
+3. Cross-check every aspect against stock node oracle
+4. Long-running soak test (minimum 1 epoch, ideally 2+ for full epoch transition)
+
+---
+
+## 7. Ongoing Obligations
+
+Tasks that run continuously regardless of phase:
+
+| Obligation | Rule | Frequency |
+|------------|------|-----------|
+| Tech-debt sweep | Rule 7 | Every 50 commits |
+| TDD (red-green-refactor) | Rule 0 | Every change |
+| Regression test per bug | Rule 9 | Every bug fix |
+| No attribution trailers | Rule 13 | Every commit |
+| Apache-2.0 headers | Rule 14 | Every new file |
+| Update lode/ on behaviour change | Rule 2 | Per change |
+| Crypto only from libraries | Rule 10 | Per crypto change |
+
+---
+
+## 8. Summary
+
+| Phase | Name | Gate | Effort | Blocks |
+|-------|------|------|--------|--------|
+| **0** | License headers + tech-debt sweep | none | hours | Phase 1 |
+| **1** | Module-boundaries refactor | Phase 0 clean master | days | Phase 2 |
+| **2** | M5 completion | Phase 1 merged | days–weeks | Phase 3 |
+| **3** | Off-heap storage | Phase 2 complete, owner decision | weeks | Phase 4 |
+| **4** | M6 Preprod → Mainnet | Phase 3 complete | weeks | — |
+
+**Immediate next action**: Phase 0.0 — add Apache-2.0 headers to 3 test files, verify `make verify-rules` green.
