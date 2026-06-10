@@ -268,9 +268,12 @@ public final class SyncEngine {
           accounts.add(account);
         }
       }
-      // Inputs that are our UTxOs are value going out.
+      // Inputs that are our UTxOs are value going out; keep all input keys for the flow graph.
+      List<String> inputs = new ArrayList<>();
       for (Transaction.Input input : body.inputs()) {
-        Owned owned = scan.utxoIndex().get(HEX.formatHex(input.txId()) + "#" + input.index());
+        String key = HEX.formatHex(input.txId()) + "#" + input.index();
+        inputs.add(key);
+        Owned owned = scan.utxoIndex().get(key);
         if (owned != null) {
           myIn += owned.value();
           accounts.add(owned.account());
@@ -283,7 +286,8 @@ public final class SyncEngine {
           totalOut,
           myOut - myIn, // net: + received, - (sent + fee)
           accounts,
-          mine);
+          mine,
+          inputs);
     } catch (RuntimeException e) {
       LOG.warning("mempool tx decode failed: " + e.getMessage());
       return null;

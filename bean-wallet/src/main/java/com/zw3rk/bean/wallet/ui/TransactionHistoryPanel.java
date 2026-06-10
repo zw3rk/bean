@@ -25,12 +25,17 @@ import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
+import javafx.scene.control.ToggleButton;
+import javafx.scene.control.ToggleGroup;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 
 /**
@@ -126,8 +131,49 @@ final class TransactionHistoryPanel {
     lastMempool = store.mempoolProperty().get();
     rebuild();
 
-    box.getChildren().addAll(title, note, searchRow, table);
+    // List content (search + table) and the alternative graph view, swapped by a header toggle.
+    VBox listContent = new VBox(12, searchRow, table);
+    VBox.setVgrow(listContent, Priority.ALWAYS);
+    ScrollPane graphContent = new UtxoGraphView(store).build();
+    graphContent.setVisible(false);
+    graphContent.setManaged(false);
+    StackPane content = new StackPane(listContent, graphContent);
+    VBox.setVgrow(content, Priority.ALWAYS);
+
+    ToggleGroup viewToggle = new ToggleGroup();
+    ToggleButton listBtn = segButton("≣ List", viewToggle);
+    ToggleButton graphBtn = segButton("⧉ Graph", viewToggle);
+    listBtn.setSelected(true);
+    viewToggle
+        .selectedToggleProperty()
+        .addListener(
+            (o, old, sel) -> {
+              if (sel == null) {
+                ((ToggleButton) old).setSelected(true); // keep exactly one view selected
+                return;
+              }
+              boolean graph = sel == graphBtn;
+              graphContent.setVisible(graph);
+              graphContent.setManaged(graph);
+              listContent.setVisible(!graph);
+              listContent.setManaged(!graph);
+            });
+
+    HBox spacer = new HBox();
+    HBox.setHgrow(spacer, Priority.ALWAYS);
+    HBox header = new HBox(8, title, spacer, listBtn, graphBtn);
+    header.setAlignment(Pos.CENTER_LEFT);
+
+    box.getChildren().addAll(header, note, content);
     return box;
+  }
+
+  /** A small segmented toggle button (List / Graph). */
+  private static ToggleButton segButton(String text, ToggleGroup group) {
+    ToggleButton b = new ToggleButton(text);
+    b.setToggleGroup(group);
+    b.setStyle("-fx-font-size: 11px; -fx-background-radius: 6; -fx-padding: 3 10;");
+    return b;
   }
 
   /** Rebuild the merged rows (pending first, then confirmed) for the current scope. */

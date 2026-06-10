@@ -42,6 +42,8 @@ public record MempoolView(long capacityBytes, long sizeBytes, List<Entry> entrie
    *     when it does not touch the wallet
    * @param mine whether the transaction touches the wallet (spends a UTxO of ours or pays one of
    *     our addresses)
+   * @param inputs the transaction's inputs as {@code "txid#ix"} keys (for the flow graph to draw an
+   *     edge from each of our UTxOs it spends)
    */
   public record Entry(
       String txIdHex,
@@ -49,10 +51,12 @@ public record MempoolView(long capacityBytes, long sizeBytes, List<Entry> entrie
       long totalOutputLovelace,
       long netLovelace,
       Set<Integer> accounts,
-      boolean mine) {
+      boolean mine,
+      List<String> inputs) {
 
     public Entry {
       accounts = Set.copyOf(accounts);
+      inputs = List.copyOf(inputs);
     }
   }
 
