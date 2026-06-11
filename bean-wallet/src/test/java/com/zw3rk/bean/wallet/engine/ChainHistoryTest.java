@@ -114,6 +114,35 @@ final class ChainHistoryTest {
   }
 
   @Test
+  void quietChainDoesNotEvictOldWalletTransactions() {
+    // The bounded window counts wallet-active blocks, not chain depth: a long run of empty blocks
+    // between two of our transactions must not push the first one out.
+    byte[] mine = addr(0x11);
+    ChainHistory history = new ChainHistory(Map.of(HEX.formatHex(mine), 0), Map.of(), 8);
+
+    Transaction first =
+        new Transaction(
+            filled(32, 1),
+            List.of(new Transaction.Input(filled(32, 0xBB), 0)),
+            List.of(new Transaction.Output(mine, Transaction.Value.ada(5_000_000))),
+            0);
+    history.applyBlock(1, 10, block(first), 1000);
+    for (int b = 2; b <= 500; b++) {
+      history.applyBlock(b, b * 10L, block(), 1000); // empty blocks advance the chain far
+    }
+    Transaction last =
+        new Transaction(
+            filled(32, 2),
+            List.of(new Transaction.Input(filled(32, 0xCC), 0)),
+            List.of(new Transaction.Output(mine, Transaction.Value.ada(7_000_000))),
+            0);
+    history.applyBlock(501, 5010, block(last), 1000);
+
+    assertEquals(
+        2, history.snapshot().txs().size(), "empty chain blocks must not evict real transactions");
+  }
+
+  @Test
   void rollbackDropsBlocksNewerThanThePoint() {
     byte[] mine = addr(0x11);
     ChainHistory history = new ChainHistory(Map.of(HEX.formatHex(mine), 0), Map.of(), 100);

@@ -55,7 +55,7 @@ import java.util.logging.Logger;
 public final class ChainFollower {
 
   private static final int ADDRESS_GAP = 20;
-  private static final int MAX_BLOCKS = 2160; // bounded rollback window (~k)
+  private static final int MAX_BLOCKS = 4096; // bounded window of wallet-active blocks of history
   private static final long RECONNECT_MS = 5000;
   private static final HexFormat HEX = HexFormat.of();
   private static final Logger LOG = Logger.getLogger(ChainFollower.class.getName());
@@ -66,6 +66,9 @@ public final class ChainFollower {
   private final int network;
 
   private final Map<String, Integer> ourAddrToAccount = new HashMap<>();
+  // Owned across reconnects: a connection drop must not wipe the accumulated history. Touched only
+  // on the single follow thread.
+  private ChainHistory history;
   private volatile boolean running;
   private volatile BeanConnection connection;
   private Thread thread;
@@ -127,7 +130,12 @@ public final class ChainFollower {
           sleep();
           continue;
         }
-        ChainHistory history = new ChainHistory(ourAddrToAccount, seedUtxoValues(), MAX_BLOCKS);
+        // Create the history once and reuse it across reconnects so a dropped connection keeps the
+        // accumulated transactions; on reconnect we re-intersect at the current tip and append (any
+        // gap during the outage is skipped — acceptable over the stable local socket).
+        if (history == null) {
+          history = new ChainHistory(ourAddrToAccount, seedUtxoValues(), MAX_BLOCKS);
+        }
         ChainSyncClient cs = new ChainSyncClient(conn.chainSyncChannel());
         if (!(cs.findIntersect(List.of(tip)) instanceof ChainSyncMessage.IntersectFound)) {
           sleep(); // the node doesn't have our tip point (rare); retry
@@ -137,7 +145,7 @@ public final class ChainFollower {
         while (running) {
           ChainSyncMessage msg = cs.requestNext();
           if (msg instanceof ChainSyncMessage.RollForward rf) {
-            onRollForward(history, rf);
+            onRollForward(rf);
           } else if (msg instanceof ChainSyncMessage.RollBackward rb) {
             if (positioned) {
               history.rollbackTo(rb.point().slotNo());
@@ -161,7 +169,7 @@ public final class ChainFollower {
     }
   }
 
-  private void onRollForward(ChainHistory history, ChainSyncMessage.RollForward rf) {
+  private void onRollForward(ChainSyncMessage.RollForward rf) {
     byte[] block = unwrapBlock(rf.header());
     BlockView view = BlockView.decode(block);
     if (!view.isConway()) {

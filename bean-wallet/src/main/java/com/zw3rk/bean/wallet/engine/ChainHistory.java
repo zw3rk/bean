@@ -49,7 +49,10 @@ final class ChainHistory {
   private final int maxBlocks;
   private final Map<String, Integer> ourAddrToAccount; // our address (hex) -> account
   private final Map<String, Long> ourUtxoValues; // our UTxO key ("txid#ix") -> lovelace
-  private final Deque<Block> blocks = new ArrayDeque<>(); // per-block, newest last
+  // Only blocks that touch the wallet are stored (newest last), so the bounded window measures
+  // wallet activity rather than chain depth — a long quiet stretch never evicts real transactions.
+  private final Deque<Block> blocks = new ArrayDeque<>();
+  private long highestBlockNo; // highest block applied (any block), for idempotency
   private long tipBlockNo;
 
   private record Block(long blockNo, long slot, List<TxHistory.Tx> txs) {}
@@ -62,11 +65,12 @@ final class ChainHistory {
 
   /** Record the wallet-relevant transactions in a rolled-forward block. */
   void applyBlock(long blockNo, long slot, ConwayBlockBody body, long tipBlockNoNow) {
-    // Idempotent per height: ignore a block at or below the newest we've recorded (a re-fetch).
-    if (!blocks.isEmpty() && blockNo <= blocks.peekLast().blockNo()) {
+    // Idempotent per height: ignore a block at or below the highest we've applied (a re-fetch).
+    if (blockNo <= highestBlockNo) {
       tipBlockNo = Math.max(tipBlockNo, tipBlockNoNow);
       return;
     }
+    highestBlockNo = blockNo;
     List<TxHistory.Tx> relevant = new ArrayList<>();
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       Transaction tx = bt.tx();
@@ -109,9 +113,12 @@ final class ChainHistory {
         }
       }
     }
-    blocks.addLast(new Block(blockNo, slot, relevant));
-    while (blocks.size() > maxBlocks) {
-      blocks.removeFirst(); // settled beyond k — never rolled back
+    // Only store blocks that touch the wallet (see the field comment).
+    if (!relevant.isEmpty()) {
+      blocks.addLast(new Block(blockNo, slot, relevant));
+      while (blocks.size() > maxBlocks) {
+        blocks.removeFirst(); // oldest activity beyond the window
+      }
     }
     tipBlockNo = Math.max(tipBlockNo, tipBlockNoNow);
   }
@@ -128,6 +135,8 @@ final class ChainHistory {
         }
       }
     }
+    // Allow the re-sent blocks of a reorg to be applied again (their height is no longer "seen").
+    highestBlockNo = blocks.isEmpty() ? 0 : blocks.peekLast().blockNo();
   }
 
   /** The history as an immutable snapshot, newest transaction first. */
@@ -136,6 +145,6 @@ final class ChainHistory {
     for (var it = blocks.descendingIterator(); it.hasNext(); ) {
       all.addAll(it.next().txs());
     }
-    return new TxHistory(tipBlockNo, all);
+    return new TxHistory(tipBlockNo, all, Map.copyOf(ourUtxoValues));
   }
 }

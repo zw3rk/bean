@@ -17,6 +17,7 @@
 package com.zw3rk.bean.wallet.state;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -25,11 +26,17 @@ import java.util.Set;
  * or spends one of our UTxOs), tagged with the block it landed in — so the Transactions view can
  * show live confirmation depth (tip block − inclusion block) and the flow graph can show multi-hop
  * chains. Node state, not wallet state, so it has its own observable. Newest transaction first.
+ *
+ * @param knownValues the lovelace value of every one of our UTxOs the follower has ever seen
+ *     (seeded with the current set, grown as outputs appear) — keyed by {@code "txid#ix"}. Lets the
+ *     flow graph draw a tx's <em>consumed</em> inputs as nodes even after they have left the
+ *     unspent set.
  */
-public record TxHistory(long tipBlockNo, List<Tx> txs) {
+public record TxHistory(long tipBlockNo, List<Tx> txs, Map<String, Long> knownValues) {
 
   public TxHistory {
     txs = List.copyOf(txs);
+    knownValues = Map.copyOf(knownValues);
   }
 
   /**
@@ -60,7 +67,7 @@ public record TxHistory(long tipBlockNo, List<Tx> txs) {
   }
 
   /** Nothing followed yet. */
-  public static final TxHistory EMPTY = new TxHistory(0, List.of());
+  public static final TxHistory EMPTY = new TxHistory(0, List.of(), Map.of());
 
   /** Confirmation depth of {@code t}: 1 at the tip, growing as the chain advances. */
   public int confirmations(Tx t) {

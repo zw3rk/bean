@@ -81,6 +81,7 @@ final class GraphLayout {
       String caption,
       boolean foreign,
       boolean pending,
+      boolean consumed,
       int col,
       double x,
       double y,
@@ -114,15 +115,19 @@ final class GraphLayout {
     String caption;
     boolean foreign;
     boolean pending;
+    boolean consumed; // a UTxO of ours that a tx in this view has already spent
     long lovelace; // utxo amount (for caption recompute)
     int col;
   }
 
   /**
    * Build and lay out the graph. {@code txs} should list history (confirmed) transactions before
-   * pending ones; a tx id present in both is treated as confirmed (it has left the mempool).
+   * pending ones; a tx id present in both is treated as confirmed (it has left the mempool). {@code
+   * knownValues} carries the lovelace of UTxOs of ours the follower has seen, so a tx's
+   * already-spent inputs can be drawn as (consumed) nodes rather than collapsing into the network
+   * source.
    */
-  static Result of(List<Utxo> currentUtxos, List<Tx> txs) {
+  static Result of(List<Utxo> currentUtxos, List<Tx> txs, Map<String, Long> knownValues) {
     LinkedHashMap<String, NB> nodes = new LinkedHashMap<>();
     List<Edge> edges = new ArrayList<>();
 
@@ -172,7 +177,9 @@ final class GraphLayout {
       nb.caption = shortId(u.key());
     }
 
-    // 3. Inputs: a known UTxO ─spent─▶ tx, otherwise the input comes from the network.
+    // 3. Inputs. A UTxO we already have a node for (a current UTxO or another tx's output) is spent
+    // straight into the tx. An input that is ours but already spent (so it left the unspent set) is
+    // materialised as a consumed node rooted at the network. Anything else is a foreign input.
     boolean needNetSrc = false;
     for (Tx t : txs) {
       String txId = "tx:" + t.txId();
@@ -181,6 +188,22 @@ final class GraphLayout {
         String uid = "utxo:" + inKey;
         if (nodes.containsKey(uid)) {
           edges.add(new Edge(uid, txId, true, nodes.get(uid).lovelace)); // spent
+          continue;
+        }
+        Long known = knownValues.get(inKey);
+        if (known != null) {
+          long value = known;
+          NB nb = new NB();
+          nb.kind = Kind.UTXO;
+          nb.fullId = inKey;
+          nb.lovelace = value;
+          nb.consumed = true;
+          nb.title = WalletState.formatAda(value);
+          nb.caption = "spent · " + shortId(inKey);
+          nodes.put(uid, nb);
+          needNetSrc = true;
+          edges.add(new Edge(NET_SRC, uid, false, value)); // its own creator was not followed
+          edges.add(new Edge(uid, txId, true, value)); // spent into this tx
         } else {
           needNetSrc = true;
           edges.add(new Edge(NET_SRC, txId, true, 0)); // foreign input (amount unknown to us)
@@ -344,6 +367,7 @@ final class GraphLayout {
                 nb.caption,
                 nb.foreign,
                 nb.pending,
+                nb.consumed,
                 c,
                 x,
                 y,

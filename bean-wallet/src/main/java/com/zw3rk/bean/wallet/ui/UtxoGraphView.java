@@ -165,7 +165,8 @@ final class UtxoGraphView {
       return;
     }
 
-    GraphLayout.Result g = GraphLayout.of(utxos, txs);
+    Map<String, Long> knownValues = lastHistory != null ? lastHistory.knownValues() : Map.of();
+    GraphLayout.Result g = GraphLayout.of(utxos, txs, knownValues);
 
     // Edges first so they paint beneath the nodes; anchor right-centre → left-centre.
     Map<String, GraphLayout.Node> byId = new HashMap<>();
@@ -256,10 +257,13 @@ final class UtxoGraphView {
     return box;
   }
 
-  /** A UTxO card: amount (bold) over a caption; orange tint when foreign. */
+  /** A UTxO card: amount (bold) over a caption; orange when foreign, dimmed/dashed when spent. */
   private static Region utxoCard(GraphLayout.Node node) {
     Label amount = new Label(node.title());
-    amount.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #0f172a;");
+    amount.setStyle(
+        "-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: "
+            + (node.consumed() ? "#94a3b8" : "#0f172a")
+            + ";");
     Label caption = new Label(node.caption());
     caption.setStyle("-fx-font-size: 10px; -fx-text-fill: #64748b; -fx-font-family: monospace;");
     VBox box = new VBox(2, amount, caption);
@@ -267,14 +271,20 @@ final class UtxoGraphView {
     box.setPadding(new Insets(6, 12, 6, 12));
     box.setPrefSize(node.w(), node.h());
     box.setMaxSize(node.w(), node.h());
+    // Spent (consumed) UTxOs are greyed with a dashed border; foreign ones tinted orange.
     String border = node.foreign() ? "#fb923c" : "#cbd5e1";
-    String bg = node.foreign() ? "#fff7ed" : "white";
+    String bg = node.consumed() ? "#f1f5f9" : node.foreign() ? "#fff7ed" : "white";
+    String dashed = node.consumed() ? " -fx-border-style: dashed;" : "";
     box.setStyle(
         "-fx-background-color: "
             + bg
             + "; -fx-background-radius: 8; -fx-border-color: "
             + border
-            + "; -fx-border-radius: 8;");
+            + "; -fx-border-radius: 8;"
+            + dashed);
+    if (node.consumed()) {
+      box.setOpacity(0.75);
+    }
     Tooltip.install(box, new Tooltip(node.fullId()));
     return box;
   }
@@ -286,7 +296,8 @@ final class UtxoGraphView {
             14,
             swatch(EDGE_CREATED, "created"),
             swatch(EDGE_SPENT, "spent"),
-            chip("#fb923c", "foreign UTxO"),
+            chip("#fff7ed", "#fb923c", false, "foreign UTxO"),
+            chip("#f1f5f9", "#cbd5e1", true, "spent UTxO"),
             tag("🌐 network = outside the wallet"));
     row.setAlignment(Pos.CENTER_LEFT);
     row.relocate(GraphLayout.MARGIN, 8);
@@ -302,13 +313,16 @@ final class UtxoGraphView {
     return h;
   }
 
-  private static HBox chip(String border, String text) {
+  private static HBox chip(String bg, String border, boolean dashed, String text) {
     Region box = new Region();
     box.setPrefSize(14, 10);
     box.setStyle(
-        "-fx-background-color: #fff7ed; -fx-border-color: "
+        "-fx-background-color: "
+            + bg
+            + "; -fx-border-color: "
             + border
-            + "; -fx-background-radius: 3; -fx-border-radius: 3;");
+            + "; -fx-background-radius: 3; -fx-border-radius: 3;"
+            + (dashed ? " -fx-border-style: dashed;" : ""));
     HBox h = new HBox(5, box, tag(text));
     h.setAlignment(Pos.CENTER_LEFT);
     return h;

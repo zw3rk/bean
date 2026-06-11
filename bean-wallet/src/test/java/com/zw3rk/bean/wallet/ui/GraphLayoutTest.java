@@ -52,7 +52,8 @@ final class GraphLayoutTest {
             List.of("aa#0"),
             List.of(out("bb#0", 4_000_000, true), out("bb#1", 800_000, false)));
     GraphLayout.Result r =
-        GraphLayout.of(List.of(new GraphLayout.Utxo("bb#0", 4_000_000)), List.of(txA, txB));
+        GraphLayout.of(
+            List.of(new GraphLayout.Utxo("bb#0", 4_000_000)), List.of(txA, txB), Map.of());
 
     Map<String, GraphLayout.Node> n = byId(r);
     // The chain marches strictly rightwards: 🌐 → txA → aa#0 → txB → bb#0.
@@ -79,9 +80,32 @@ final class GraphLayoutTest {
   }
 
   @Test
+  void aSpentInputIsDrawnAsAConsumedNodeNotCollapsedIntoTheNetwork() {
+    // A followed tx spends a UTxO of ours that has already left the unspent set; we still know its
+    // value (the follower saw it), so it must appear as a consumed node feeding the tx.
+    GraphLayout.Tx tx =
+        new GraphLayout.Tx(
+            "dd", 150_000, false, List.of("xx#0"), List.of(out("dd#0", 9_000_000, true)));
+    GraphLayout.Result r =
+        GraphLayout.of(
+            List.of(new GraphLayout.Utxo("dd#0", 9_000_000)),
+            List.of(tx),
+            Map.of("xx#0", 9_200_000L));
+    Map<String, GraphLayout.Node> n = byId(r);
+
+    GraphLayout.Node spent = n.get("utxo:xx#0");
+    assertTrue(spent != null && spent.consumed(), "the spent input is a consumed UTxO node");
+    assertEquals(1, spent.col(), "rooted at the network (its own creator was not followed)");
+    assertTrue(
+        r.edges().stream()
+            .anyMatch(e -> e.fromId().equals("utxo:xx#0") && e.toId().equals("tx:dd") && e.spent()),
+        "the consumed UTxO is spent into the tx");
+  }
+
+  @Test
   void aCurrentUtxoWithNoKnownHistoryRootsAtTheNetwork() {
     GraphLayout.Result r =
-        GraphLayout.of(List.of(new GraphLayout.Utxo("cc#0", 10_000_000)), List.of());
+        GraphLayout.of(List.of(new GraphLayout.Utxo("cc#0", 10_000_000)), List.of(), Map.of());
     Map<String, GraphLayout.Node> n = byId(r);
 
     assertEquals(0, n.get("net:src").col());
@@ -96,7 +120,7 @@ final class GraphLayoutTest {
 
   @Test
   void emptyInputProducesAnEmptyGraph() {
-    GraphLayout.Result r = GraphLayout.of(List.of(), List.of());
+    GraphLayout.Result r = GraphLayout.of(List.of(), List.of(), Map.of());
     assertTrue(r.nodes().isEmpty(), "no UTxOs and no transactions => empty graph");
   }
 }
