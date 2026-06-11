@@ -44,6 +44,9 @@ public record MempoolView(long capacityBytes, long sizeBytes, List<Entry> entrie
    *     our addresses)
    * @param inputs the transaction's inputs as {@code "txid#ix"} keys (for the flow graph to draw an
    *     edge from each of our UTxOs it spends)
+   * @param fee the transaction fee (lovelace) — labels the tx node in the flow graph
+   * @param outputs the transaction's outputs (for the flow graph: each becomes a UTxO node, ours or
+   *     foreign)
    */
   public record Entry(
       String txIdHex,
@@ -52,13 +55,21 @@ public record MempoolView(long capacityBytes, long sizeBytes, List<Entry> entrie
       long netLovelace,
       Set<Integer> accounts,
       boolean mine,
-      List<String> inputs) {
+      List<String> inputs,
+      long fee,
+      List<Out> outputs) {
 
     public Entry {
       accounts = Set.copyOf(accounts);
       inputs = List.copyOf(inputs);
+      outputs = List.copyOf(outputs);
     }
   }
+
+  /**
+   * One transaction output, as the flow graph shows it: a UTxO ref, its address, value, ownership.
+   */
+  public record Out(String key, String addressHex, long lovelace, boolean ours) {}
 
   /** The empty mempool (nothing pending) — the initial view before the first sync. */
   public static final MempoolView EMPTY = new MempoolView(0, 0, List.of());

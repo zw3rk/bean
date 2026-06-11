@@ -254,19 +254,26 @@ public final class SyncEngine {
       byte[] standalone = unwrapGenTx(genTx);
       ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(standalone);
       Transaction body = decoded.body();
+      String txId = HEX.formatHex(ConwayTx.txId(decoded.rawBody()));
 
       long totalOut = 0;
       long myOut = 0;
       long myIn = 0;
       Set<Integer> accounts = new HashSet<>();
-      // Outputs paying our addresses are value coming in.
-      for (Transaction.Output output : body.outputs()) {
+      // Outputs paying our addresses are value coming in; keep all outputs for the flow graph.
+      List<MempoolView.Out> outputs = new ArrayList<>();
+      List<Transaction.Output> txOutputs = body.outputs();
+      for (int i = 0; i < txOutputs.size(); i++) {
+        Transaction.Output output = txOutputs.get(i);
         totalOut += output.value().coin();
-        Integer account = scan.addrToAccount().get(HEX.formatHex(output.address()));
-        if (account != null) {
+        String addrHex = HEX.formatHex(output.address());
+        Integer account = scan.addrToAccount().get(addrHex);
+        boolean ours = account != null;
+        if (ours) {
           myOut += output.value().coin();
           accounts.add(account);
         }
+        outputs.add(new MempoolView.Out(txId + "#" + i, addrHex, output.value().coin(), ours));
       }
       // Inputs that are our UTxOs are value going out; keep all input keys for the flow graph.
       List<String> inputs = new ArrayList<>();
@@ -281,13 +288,15 @@ public final class SyncEngine {
       }
       boolean mine = myIn > 0 || myOut > 0;
       return new MempoolView.Entry(
-          HEX.formatHex(ConwayTx.txId(decoded.rawBody())),
+          txId,
           standalone.length,
           totalOut,
           myOut - myIn, // net: + received, - (sent + fee)
           accounts,
           mine,
-          inputs);
+          inputs,
+          body.fee(),
+          outputs);
     } catch (RuntimeException e) {
       LOG.warning("mempool tx decode failed: " + e.getMessage());
       return null;
