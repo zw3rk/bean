@@ -139,6 +139,7 @@ final class UtxoGraphView {
     }
 
     Map<String, Double> utxoY = new LinkedHashMap<>(); // our UTxO key -> vertical centre
+    List<Double> creatorMids = new ArrayList<>(); // each creating-tx node's vertical centre
     double y = TOP;
     double firstCreatorMid = -1;
     double lastCreatorMid = TOP;
@@ -151,6 +152,7 @@ final class UtxoGraphView {
         firstCreatorMid = mid;
       }
       lastCreatorMid = mid;
+      creatorMids.add(mid);
       Region creator =
           txNode("tx " + shortId(cluster.getKey()), "#2563eb", "#dbeafe", cluster.getKey());
       creator.relocate(CREATOR_X, mid - TX_H / 2);
@@ -174,11 +176,9 @@ final class UtxoGraphView {
     double netMid = (firstCreatorMid + lastCreatorMid) / 2;
     Region network = networkNode();
     network.relocate(NET_X, netMid - 20);
-    for (var cluster : byCreator.entrySet()) {
-      double mid =
-          utxoY.get(cluster.getValue().get(0).txIdHex() + "#" + cluster.getValue().get(0).index());
-      // edge into the creating-tx column, centred on its cluster
-      edge(NET_X + NET_W, netMid, CREATOR_X, mid, EDGE_CREATED);
+    for (double cm : creatorMids) {
+      // edge into the creating-tx column, arriving at the creating-tx node's own centre
+      edge(NET_X + NET_W, netMid, CREATOR_X, cm, EDGE_CREATED);
     }
     canvas.getChildren().add(network);
 
@@ -201,8 +201,20 @@ final class UtxoGraphView {
         ((Label) ((StackPane) tx).getChildren().get(0))
             .setText("⏳ " + shortId(e.txIdHex()) + "\nfee " + WalletState.formatAda(e.fee()));
         tx.setPrefHeight(40);
-        tx.relocate(PENDING_X, py);
-        double txMid = py + 20;
+        // Centre the tx on the average height of the our-UTxO inputs it spends, so the input edges
+        // run roughly horizontal; keep it monotonic so successive pending txs never overlap.
+        double inSum = 0;
+        int inN = 0;
+        for (String key : e.inputs()) {
+          Double fromY = utxoY.get(key);
+          if (fromY != null) {
+            inSum += fromY;
+            inN++;
+          }
+        }
+        double txTop = Math.max(py, (inN > 0 ? inSum / inN : py + 20) - 20);
+        tx.relocate(PENDING_X, txTop);
+        double txMid = txTop + 20;
         // Inputs: our UTxOs -> tx (amber); foreign inputs -> 🌐 -> tx.
         for (String key : e.inputs()) {
           Double fromY = utxoY.get(key);
@@ -212,8 +224,10 @@ final class UtxoGraphView {
             edge(NET_X + NET_W, netMid, PENDING_X, txMid, EDGE_SPENT); // foreign input from network
           }
         }
-        // Outputs: ours (green) / foreign (orange), tx -> output.
-        double oy = py;
+        // Outputs: ours (green) / foreign (orange), tx -> output. Centre the output stack on the tx
+        // so the output edges fan out symmetrically above and below it.
+        double stackH = e.outputs().size() * (CARD_H + V_GAP) - V_GAP;
+        double oy = Math.max(TOP, txMid - stackH / 2);
         for (MempoolView.Out out : e.outputs()) {
           Region node =
               utxoNode(
@@ -226,7 +240,7 @@ final class UtxoGraphView {
           oy += CARD_H + V_GAP;
         }
         canvas.getChildren().add(tx);
-        py = Math.max(oy, py + TX_H + V_GAP * 2);
+        py = Math.max(oy, txMid + 20 + V_GAP);
       }
       maxY = Math.max(maxY, py);
     }
