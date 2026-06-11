@@ -92,10 +92,10 @@ public final class UplcAst {
     record Error() implements Term {}
 
     /** Data constructor: tag and fields. */
-    record Constr(int tag, java.util.List<Term> fields) implements Term {}
+    record Constr(java.math.BigInteger tag, java.util.List<Term> fields) implements Term {}
 
     /** A branch in a {@link Case} expression: pattern-match on constructor tag. */
-    record Branch(int constrTag, java.util.List<Name> bindings, Term body) {}
+    record Branch(long constrTag, java.util.List<Name> bindings, Term body) {}
 
     /** Pattern-matching: evaluate scrutinee, dispatch to matching branch. */
     record Case(Term scrutinee, java.util.List<Branch> branches) implements Term {}
@@ -243,7 +243,7 @@ public final class UplcAst {
     // --- Data ---
     CHOOSE_DATA(36, 6),
     CONSTR_DATA(37, 2),
-    MAP_DATA(38, 2),
+    MAP_DATA(38, 1),
     LIST_DATA(39, 1),
     I_DATA(40, 1),
     B_DATA(41, 1),
