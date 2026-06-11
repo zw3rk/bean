@@ -28,11 +28,13 @@ import java.util.Map;
 import java.util.Set;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Pane;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
@@ -68,16 +70,31 @@ final class UtxoGraphView {
   private WalletState lastState;
   private MempoolView lastMempool = MempoolView.EMPTY;
   private TxHistory lastHistory = TxHistory.EMPTY;
+  // When on, edges are drawn as log-scaled flow ribbons (wider = more lovelace) — a Sankey look.
+  private boolean sankey = false;
 
   UtxoGraphView(WalletFxStore store) {
     this.store = store;
   }
 
-  ScrollPane build() {
+  Region build() {
     canvas.setStyle("-fx-background-color: #f4f4f6;");
     ScrollPane scroll = new ScrollPane(canvas);
     scroll.setPannable(true);
     scroll.setStyle("-fx-background: #f4f4f6; -fx-background-color: #f4f4f6;");
+    VBox.setVgrow(scroll, Priority.ALWAYS);
+
+    CheckBox sankeyToggle = new CheckBox("Sankey — edge width ∝ log(value)");
+    sankeyToggle.setStyle("-fx-font-size: 11px; -fx-text-fill: #475569;");
+    sankeyToggle
+        .selectedProperty()
+        .addListener(
+            (o, was, on) -> {
+              sankey = on;
+              rebuild();
+            });
+    HBox toolbar = new HBox(sankeyToggle);
+    toolbar.setPadding(new Insets(0, 0, 8, 2));
 
     store
         .stateProperty()
@@ -104,7 +121,7 @@ final class UtxoGraphView {
     lastMempool = store.mempoolProperty().get();
     lastHistory = store.txHistoryProperty().get();
     rebuild();
-    return scroll;
+    return new VBox(toolbar, scroll);
   }
 
   /** Gather the scoped sources, lay them out, and (re)draw the canvas. */
@@ -161,12 +178,11 @@ final class UtxoGraphView {
       if (a == null || b == null) {
         continue;
       }
-      edge(
-          a.x() + a.w(),
-          a.y() + a.h() / 2,
-          b.x(),
-          b.y() + b.h() / 2,
-          e.spent() ? EDGE_SPENT : EDGE_CREATED);
+      Color base = e.spent() ? EDGE_SPENT : EDGE_CREATED;
+      double width = sankey ? sankeyWidth(e.value()) : 1.6;
+      // Semi-transparent ribbons in Sankey mode so overlapping flows stay readable.
+      Color color = sankey ? base.deriveColor(0, 1, 1, 0.55) : base;
+      edge(a.x() + a.w(), a.y() + a.h() / 2, b.x(), b.y() + b.h() / 2, color, width);
     }
 
     // Nodes.
@@ -304,7 +320,7 @@ final class UtxoGraphView {
     return l;
   }
 
-  private void edge(double x1, double y1, double x2, double y2, Color color) {
+  private void edge(double x1, double y1, double x2, double y2, Color color, double width) {
     CubicCurve curve = new CubicCurve();
     curve.setStartX(x1);
     curve.setStartY(y1);
@@ -315,8 +331,22 @@ final class UtxoGraphView {
     curve.setEndX(x2);
     curve.setEndY(y2);
     curve.setStroke(color);
-    curve.setStrokeWidth(1.6);
+    curve.setStrokeWidth(width);
     curve.setFill(null);
     canvas.getChildren().add(curve); // added before nodes -> painted underneath
+  }
+
+  /**
+   * Log-scaled stroke width for a flow of {@code lovelace}. Logarithmic so that wallets spanning
+   * test amounts (a few ADA) and whole stakes (millions) stay legible in one view; clamped to a
+   * sensible band. An unknown amount (0) renders at the minimum width.
+   */
+  private static double sankeyWidth(long lovelace) {
+    if (lovelace <= 0) {
+      return 2.0;
+    }
+    double ada = lovelace / 1_000_000.0;
+    double w = 2.0 + 5.0 * Math.log10(1.0 + ada);
+    return Math.max(2.0, Math.min(36.0, w));
   }
 }

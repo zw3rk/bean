@@ -30,7 +30,6 @@ import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Label;
-import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
@@ -38,6 +37,7 @@ import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToggleGroup;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 
@@ -146,7 +146,7 @@ final class TransactionHistoryPanel {
     // List content (search + table) and the alternative graph view, swapped by a header toggle.
     VBox listContent = new VBox(12, searchRow, table);
     VBox.setVgrow(listContent, Priority.ALWAYS);
-    ScrollPane graphContent = new UtxoGraphView(store).build();
+    Region graphContent = new UtxoGraphView(store).build();
     graphContent.setVisible(false);
     graphContent.setManaged(false);
     StackPane content = new StackPane(listContent, graphContent);

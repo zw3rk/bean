@@ -87,8 +87,12 @@ final class GraphLayout {
       double w,
       double h) {}
 
-  /** A directed edge between two node ids; {@code spent} edges are amber, created edges blue. */
-  record Edge(String fromId, String toId, boolean spent) {}
+  /**
+   * A directed edge between two node ids; {@code spent} edges are amber, created edges blue. {@code
+   * value} is the lovelace flowing along it (0 when unknown, e.g. a foreign input amount we never
+   * observed) — used to width-scale edges in the Sankey rendering.
+   */
+  record Edge(String fromId, String toId, boolean spent, long value) {}
 
   /** The laid-out graph plus the canvas size it needs. */
   record Result(List<Node> nodes, List<Edge> edges, double width, double height) {}
@@ -152,7 +156,7 @@ final class GraphLayout {
         nb.pending = t.pending();
         nb.title = WalletState.formatAda(o.lovelace());
         nb.caption = o.ours() ? "to you" : "external";
-        edges.add(new Edge(txId, uid, false)); // created
+        edges.add(new Edge(txId, uid, false, o.lovelace())); // created
       }
     }
 
@@ -176,10 +180,10 @@ final class GraphLayout {
         consumedByTx.add(inKey);
         String uid = "utxo:" + inKey;
         if (nodes.containsKey(uid)) {
-          edges.add(new Edge(uid, txId, true)); // spent
+          edges.add(new Edge(uid, txId, true, nodes.get(uid).lovelace)); // spent
         } else {
           needNetSrc = true;
-          edges.add(new Edge(NET_SRC, txId, true)); // foreign input from the network
+          edges.add(new Edge(NET_SRC, txId, true, 0)); // foreign input (amount unknown to us)
         }
       }
     }
@@ -188,7 +192,8 @@ final class GraphLayout {
     for (Utxo u : currentUtxos) {
       if (!producedByTx.contains(u.key())) {
         needNetSrc = true;
-        edges.add(new Edge(NET_SRC, "utxo:" + u.key(), false)); // created (by the outside world)
+        edges.add(
+            new Edge(NET_SRC, "utxo:" + u.key(), false, u.lovelace())); // created by the outside
       }
     }
 
@@ -198,7 +203,7 @@ final class GraphLayout {
       NB nb = e.getValue();
       if (nb.kind == Kind.UTXO && nb.foreign && !consumedByTx.contains(nb.fullId)) {
         needNetSink = true;
-        edges.add(new Edge(e.getKey(), NET_SINK, true)); // leaves the wallet
+        edges.add(new Edge(e.getKey(), NET_SINK, true, nb.lovelace)); // leaves the wallet
       }
     }
 
