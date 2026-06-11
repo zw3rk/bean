@@ -161,8 +161,7 @@ sample_txins() {
 # sample on both and diff. Both nodes are at the just-aligned tip; a tip-move during the queries
 # means the sample straddled a block, so skip and retry. A divergence here is a real UTxO mismatch.
 utxo_check() {
-  # before/after MUST be initialised: `local before after` only declares them, and under `set -u` a
-  # declared-but-unassigned local is still "unbound" if referenced before its assignment.
+  # before/after initialised defensively (a declared-but-unassigned local is "unbound" under set -u).
   local slot="$1" before="" after=""
   sample_txins || return 1
   local args=()
@@ -180,7 +179,10 @@ utxo_check() {
     || { fail "oracle utxo by-tx-in query failed"; return 1; }
   after="$(q_tip "$BEAN_SOCKET" | jq -r '.slot' 2>/dev/null)"
   if [ "$before" != "$after" ]; then
-    info "  …tip advanced during the UTxO sample ($before→$after); will retry next round"
+    # NB: ASCII '->' not '→'. A multibyte char immediately after $before makes bash (in darwin-1's
+    # non-UTF-8 shell locale) fold the arrow's leading byte into the variable name → an undeclared
+    # name → "unbound variable" under set -u, which crashed the soak whenever the tip moved mid-sample.
+    info "  …tip advanced during the UTxO sample ($before -> $after); will retry next round"
     return 1
   fi
   compare utxo "$slot" "$ARTIFACTS/bean-utxo.json" "$ARTIFACTS/oracle-utxo.json"
