@@ -88,12 +88,13 @@ public final class ConformanceTests {
       return List.of();
     }
     try (Stream<Path> files = Files.walk(dir)) {
-      return files
+      List<Case> result = files
           .filter(p -> p.toString().endsWith(".uplc"))
           .filter(p -> !p.toString().contains(".expected"))
           .filter(p -> !p.toString().contains(".budget"))
           .map(p -> loadCase(p))
           .toList();
+      return result;
     }
   }
 
