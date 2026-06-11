@@ -25,6 +25,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -61,7 +62,7 @@ final class GraphLayout {
   static final double TX_H = 40;
   static final double NET_W = 96;
   static final double NET_H = 40;
-  static final double CIRCLE_D = 20; // collapsed history node (spent tx / spent output)
+  static final double CIRCLE_D = 14; // collapsed history tx — a small dot along the line
   // Spacing (px).
   static final double COL_GAP = 78; // horizontal gap between columns (room for edges)
   static final double ROW_H = 60; // vertical pitch between node rows
@@ -96,10 +97,12 @@ final class GraphLayout {
 
   /**
    * A directed edge between two node ids; {@code spent} edges are amber, created edges blue. {@code
-   * value} is the lovelace flowing along it (0 when unknown, e.g. a foreign input amount we never
-   * observed) — used to width-scale edges in the Sankey rendering.
+   * value} is the lovelace flowing along it (0 when unknown) — used to width-scale Sankey edges.
+   * {@code label} is the {@code "txid#ix"} of the UTxO this edge <em>represents</em> when an
+   * intermediate / foreign UTxO has been collapsed into the edge (empty otherwise) — shown on
+   * hover.
    */
-  record Edge(String fromId, String toId, boolean spent, long value) {}
+  record Edge(String fromId, String toId, boolean spent, long value, String label) {}
 
   /** The laid-out graph plus the canvas size it needs. */
   record Result(List<Node> nodes, List<Edge> edges, double width, double height) {}
@@ -136,127 +139,117 @@ final class GraphLayout {
    * source.
    */
   static Result of(List<Utxo> currentUtxos, List<Tx> txs, Map<String, Long> knownValues) {
-    LinkedHashMap<String, NB> nodes = new LinkedHashMap<>();
-    List<Edge> edges = new ArrayList<>();
+    // Per-UTxO facts: who produced it, who consumes it, its value, whether it is ours.
+    Map<String, String> producer =
+        new HashMap<>(); // utxo key -> producer node id (tx:.. / net:src)
+    Map<String, String> consumer = new HashMap<>(); // utxo key -> consuming tx node id (or absent)
+    Map<String, Long> value = new HashMap<>();
+    Map<String, Boolean> ours = new HashMap<>();
+    Set<String> producedByPending = new HashSet<>();
+    Set<String> consumedByConfirmed = new HashSet<>();
+    Set<String> currentKeys = new HashSet<>();
+    LinkedHashSet<String> keys = new LinkedHashSet<>(); // every UTxO key, in a stable order
 
-    Set<String> producedByTx = new HashSet<>(); // utxo keys created by a tx we know
-    Set<String> consumedByTx = new HashSet<>(); // utxo keys spent by a tx we know
-    Set<String> producedByPendingTx =
-        new HashSet<>(); // outputs of pending txs — pending, not anchor
-    Set<String> consumedByConfirmedTx = new HashSet<>(); // spent on-chain — mid-history, not anchor
-
-    // 1. Transaction nodes + their output UTxO nodes (tx ─created─▶ output).
     for (Tx t : txs) {
       String txId = "tx:" + t.txId();
+      for (MempoolView.Out o : t.outputs()) {
+        keys.add(o.key());
+        producer.put(o.key(), txId);
+        value.put(o.key(), o.lovelace());
+        ours.put(o.key(), o.ours());
+        if (t.pending()) {
+          producedByPending.add(o.key());
+        }
+      }
+      for (String inKey : t.inputs()) {
+        keys.add(inKey);
+        consumer.put(inKey, txId);
+        if (!t.pending()) {
+          consumedByConfirmed.add(inKey);
+        }
+      }
+    }
+    for (Utxo u : currentUtxos) {
+      keys.add(u.key());
+      currentKeys.add(u.key());
+      value.put(u.key(), u.lovelace());
+      ours.put(u.key(), true);
+    }
+    for (String k : keys) {
+      value.putIfAbsent(k, knownValues.getOrDefault(k, 0L));
+      ours.putIfAbsent(k, knownValues.containsKey(k)); // the follower's known values are our UTxOs
+      producer.putIfAbsent(k, NET_SRC); // no producing tx in view -> from the outside
+    }
+
+    // A UTxO is a CARD when it is a confirmed unspent UTxO of ours (the anchor column) or an
+    // unspent
+    // pending output of ours. Otherwise it is the EDGE between its producer and consumer — an
+    // already-spent intermediate, or a foreign output leaving the wallet — with its value on hover.
+    Set<String> cards = new HashSet<>();
+    for (String k : keys) {
+      boolean isOurs = Boolean.TRUE.equals(ours.get(k));
+      boolean confirmedUnspent = !producedByPending.contains(k) && !consumedByConfirmed.contains(k);
+      boolean pendingOutput = producedByPending.contains(k) && !consumer.containsKey(k);
+      if (isOurs && (confirmedUnspent || pendingOutput)) {
+        cards.add(k);
+      }
+    }
+
+    // Nodes: a small dot per confirmed (history) tx, a full pill per pending tx, a card per card
+    // UTxO.
+    LinkedHashMap<String, NB> nodes = new LinkedHashMap<>();
+    for (Tx t : txs) {
       nodes.computeIfAbsent(
-          txId,
-          k -> {
+          "tx:" + t.txId(),
+          x -> {
             NB nb = new NB();
             nb.kind = Kind.TX;
             nb.fullId = t.txId();
             nb.pending = t.pending();
+            nb.collapsed = !t.pending(); // confirmed history tx -> dot; pending -> full pill
             nb.title = (t.pending() ? "⏳ " : "") + "tx " + shortId(t.txId());
             nb.caption = "fee " + WalletState.formatAda(t.fee());
             return nb;
           });
-      List<MempoolView.Out> outs = t.outputs();
-      for (int i = 0; i < outs.size(); i++) {
-        MempoolView.Out o = outs.get(i);
-        String uid = "utxo:" + o.key();
-        producedByTx.add(o.key());
-        if (t.pending()) {
-          producedByPendingTx.add(o.key());
-        }
-        NB nb = nodes.computeIfAbsent(uid, k -> new NB());
-        nb.kind = Kind.UTXO;
-        nb.fullId = o.key();
-        nb.lovelace = o.lovelace();
-        nb.foreign = !o.ours();
-        nb.pending = t.pending();
-        nb.title = WalletState.formatAda(o.lovelace());
-        nb.caption = o.ours() ? "to you" : "external";
-        edges.add(new Edge(txId, uid, false, o.lovelace())); // created
-      }
     }
-
-    // 2. Current UTxOs (always ours): ensure a node and prefer the identifying txid#ix caption.
-    for (Utxo u : currentUtxos) {
-      String uid = "utxo:" + u.key();
-      NB nb = nodes.computeIfAbsent(uid, k -> new NB());
+    for (String k : keys) {
+      if (!cards.contains(k)) {
+        continue;
+      }
+      NB nb = nodes.computeIfAbsent("utxo:" + k, x -> new NB());
       nb.kind = Kind.UTXO;
-      nb.fullId = u.key();
-      nb.lovelace = u.lovelace();
+      nb.fullId = k;
+      nb.lovelace = value.get(k);
       nb.foreign = false;
-      nb.title = WalletState.formatAda(u.lovelace());
-      nb.caption = shortId(u.key());
+      nb.pending = producedByPending.contains(k);
+      nb.anchor = !producedByPending.contains(k); // confirmed unspent -> the anchor column
+      nb.title = WalletState.formatAda(value.get(k));
+      nb.caption = currentKeys.contains(k) ? shortId(k) : "to you";
     }
 
-    // 3. Inputs. A UTxO we already have a node for (a current UTxO or another tx's output) is spent
-    // straight into the tx. An input that is ours but already spent (so it left the unspent set) is
-    // materialised as a consumed node rooted at the network. Anything else is a foreign input.
+    // Edges: each UTxO links its producer to its consumer; a card keeps its node, everything else
+    // collapses into the edge (its value carried for hover + Sankey width).
+    List<Edge> edges = new ArrayList<>();
     boolean needNetSrc = false;
-    for (Tx t : txs) {
-      String txId = "tx:" + t.txId();
-      for (String inKey : t.inputs()) {
-        consumedByTx.add(inKey);
-        if (!t.pending()) {
-          consumedByConfirmedTx.add(inKey);
-        }
-        String uid = "utxo:" + inKey;
-        if (nodes.containsKey(uid)) {
-          edges.add(new Edge(uid, txId, true, nodes.get(uid).lovelace)); // spent
-          continue;
-        }
-        Long known = knownValues.get(inKey);
-        if (known != null) {
-          long value = known;
-          NB nb = new NB();
-          nb.kind = Kind.UTXO;
-          nb.fullId = inKey;
-          nb.lovelace = value;
-          nb.consumed = true;
-          nb.title = WalletState.formatAda(value);
-          nb.caption = "spent · " + shortId(inKey);
-          nodes.put(uid, nb);
-          needNetSrc = true;
-          edges.add(new Edge(NET_SRC, uid, false, value)); // its own creator was not followed
-          edges.add(new Edge(uid, txId, true, value)); // spent into this tx
-        } else {
-          needNetSrc = true;
-          edges.add(new Edge(NET_SRC, txId, true, 0)); // foreign input (amount unknown to us)
-        }
-      }
-    }
-
-    // 4. Current UTxOs whose creating tx we never followed root at the network.
-    for (Utxo u : currentUtxos) {
-      if (!producedByTx.contains(u.key())) {
-        needNetSrc = true;
-        edges.add(
-            new Edge(NET_SRC, "utxo:" + u.key(), false, u.lovelace())); // created by the outside
-      }
-    }
-
-    // 5. Foreign outputs that nothing in our view spends flow out to the network sink.
     boolean needNetSink = false;
-    for (Map.Entry<String, NB> e : nodes.entrySet()) {
-      NB nb = e.getValue();
-      if (nb.kind == Kind.UTXO && nb.foreign && !consumedByTx.contains(nb.fullId)) {
-        needNetSink = true;
-        edges.add(new Edge(e.getKey(), NET_SINK, true, nb.lovelace)); // leaves the wallet
+    for (String k : keys) {
+      String p = producer.get(k);
+      String c = consumer.get(k); // null when unspent
+      long v = value.get(k);
+      if (NET_SRC.equals(p)) {
+        needNetSrc = true;
       }
-    }
-
-    // Anchor = every CONFIRMED unspent UTxO of ours: an ours output not produced by a pending tx
-    // and not yet consumed on-chain. A pending tx spending it does NOT disqualify it (it is still
-    // confirmed-unspent) — so all such UTxOs share one column even when the node's available-UTxO
-    // query has already dropped the ones a pending tx spends. Pending outputs stay to the right.
-    for (NB nb : nodes.values()) {
-      if (nb.kind == Kind.UTXO
-          && !nb.foreign
-          && !producedByPendingTx.contains(nb.fullId)
-          && !consumedByConfirmedTx.contains(nb.fullId)) {
-        nb.anchor = true;
+      if (cards.contains(k)) {
+        String uid = "utxo:" + k;
+        edges.add(new Edge(p, uid, false, v, "")); // producer ─created─▶ card
+        if (c != null) {
+          edges.add(new Edge(uid, c, true, v, "")); // a (pending) tx spends this current UTxO
+        }
+      } else if (c != null) {
+        edges.add(new Edge(p, c, true, v, k)); // intermediate / foreign input: the UTxO IS the edge
+      } else {
+        needNetSink = true;
+        edges.add(new Edge(p, NET_SINK, true, v, k)); // a foreign output leaving the wallet
       }
     }
 
@@ -366,11 +359,7 @@ final class GraphLayout {
       maxCol = Math.max(maxCol, nb.col);
     }
 
-    // Collapse history — everything left of (or level with) the anchor that is not itself a current
-    // UTxO — into a small circle (details on hover). Network and pending nodes stay full-size.
-    for (NB nb : nodes.values()) {
-      nb.collapsed = anyAnchor && nb.kind != Kind.NETWORK && !nb.anchor && nb.col <= anchorCol;
-    }
+    // (collapsed is set in of(): confirmed history txs are dots, everything else full-size.)
 
     // Group node ids by column, preserving insertion order, then order each column by the average
     // row of its predecessors (barycenter) to reduce crossings.

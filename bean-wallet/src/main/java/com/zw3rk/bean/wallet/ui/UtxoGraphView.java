@@ -203,7 +203,10 @@ final class UtxoGraphView {
       double width = sankey ? sankeyWidth(e.value()) : 1.6;
       // Semi-transparent ribbons in Sankey mode so overlapping flows stay readable.
       Color color = sankey ? base.deriveColor(0, 1, 1, 0.55) : base;
-      edge(a.x() + a.w(), a.y() + a.h() / 2, b.x(), b.y() + b.h() / 2, color, width);
+      // A UTxO collapsed into this edge shows its id + value on hover.
+      String hover =
+          e.label().isEmpty() ? null : e.label() + "  ·  " + WalletState.formatAda(e.value());
+      edge(a.x() + a.w(), a.y() + a.h() / 2, b.x(), b.y() + b.h() / 2, color, width, hover);
     }
 
     // Nodes. History (collapsed) renders as a small circle with details on hover; the current-UTxO
@@ -387,7 +390,25 @@ final class UtxoGraphView {
     return l;
   }
 
-  private void edge(double x1, double y1, double x2, double y2, Color color, double width) {
+  private void edge(
+      double x1, double y1, double x2, double y2, Color color, double width, String hover) {
+    CubicCurve curve = cubic(x1, y1, x2, y2);
+    curve.setStroke(color);
+    curve.setStrokeWidth(width);
+    curve.setFill(null);
+    canvas.getChildren().add(curve); // added before nodes -> painted underneath
+    if (hover != null) {
+      // A wide, transparent companion curve gives the thin edge a hoverable hit area for its UTxO.
+      CubicCurve hit = cubic(x1, y1, x2, y2);
+      hit.setStroke(Color.TRANSPARENT);
+      hit.setStrokeWidth(Math.max(width, 12));
+      hit.setFill(null);
+      Tooltip.install(hit, new Tooltip(hover));
+      canvas.getChildren().add(hit);
+    }
+  }
+
+  private static CubicCurve cubic(double x1, double y1, double x2, double y2) {
     CubicCurve curve = new CubicCurve();
     curve.setStartX(x1);
     curve.setStartY(y1);
@@ -397,10 +418,7 @@ final class UtxoGraphView {
     curve.setControlY2(y2);
     curve.setEndX(x2);
     curve.setEndY(y2);
-    curve.setStroke(color);
-    curve.setStrokeWidth(width);
-    curve.setFill(null);
-    canvas.getChildren().add(curve); // added before nodes -> painted underneath
+    return curve;
   }
 
   /**
