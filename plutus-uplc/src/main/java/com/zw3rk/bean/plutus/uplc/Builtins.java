@@ -726,13 +726,8 @@ public final class Builtins {
     byte[] publicKey = getByteString(args, 0, "verifySchnorrSecp256k1Signature");
     byte[] message   = getByteString(args, 1, "verifySchnorrSecp256k1Signature");
     byte[] signature = getByteString(args, 2, "verifySchnorrSecp256k1Signature");
-    try {
-      boolean valid = com.zw3rk.bean.crypto.SchnorrBip340.verify(publicKey, message, signature);
-      return new UplcAst.Const.BoolValue(valid);
-    } catch (UnsupportedOperationException e) {
-      // Fall back to pure Java if native lib not available
-      throw e;
-    }
+    boolean valid = com.zw3rk.bean.crypto.SchnorrBip340.verifyOrThrow(publicKey, message, signature);
+    return new UplcAst.Const.BoolValue(valid);
   }
 
   // ===========================================================================
@@ -753,7 +748,16 @@ public final class Builtins {
     checkArgCount(builtinName("decodeUtf8"), args, 1);
     byte[] data = getByteString(args, 0, "decodeUtf8");
     // decodeUtf8: BuiltinByteString -> BuiltinString
-    return new UplcAst.Const.StringValue(new String(data, StandardCharsets.UTF_8));
+    // Must reject invalid UTF-8 sequences with evaluation failure
+    java.nio.charset.CharsetDecoder decoder = java.nio.charset.StandardCharsets.UTF_8.newDecoder();
+    decoder.onMalformedInput(java.nio.charset.CodingErrorAction.REPORT);
+    decoder.onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+    try {
+      String result = decoder.decode(java.nio.ByteBuffer.wrap(data)).toString();
+      return new UplcAst.Const.StringValue(result);
+    } catch (java.nio.charset.CharacterCodingException e) {
+      throw new CekMachine.CekException("decodeUtf8: invalid UTF-8 sequence");
+    }
   }
 
   // ===========================================================================
@@ -1204,7 +1208,7 @@ public final class Builtins {
     throw new IllegalArgumentException("invalid CBOR additional info: " + additional);
   }
 
-  private static byte[] decodeCborByteString(byte[] cbor) {
+  static byte[] decodeCborByteString(byte[] cbor) {
     if (cbor.length == 0) {
       throw new IllegalArgumentException("empty CBOR data for bytestring");
     }
@@ -1390,13 +1394,17 @@ public final class Builtins {
 
       // Read key
       int keyStart = pos;
-      skipCborValue(cbor, new int[]{pos}); // mutates pos
+      int[] posRef = new int[]{pos};
+      skipCborValue(cbor, posRef);
+      pos = posRef[0];
       int keyEnd = pos;
       byte[] keyCbor = java.util.Arrays.copyOfRange(cbor, keyStart, keyEnd);
 
       // Read value
       int valStart = pos;
-      skipCborValue(cbor, new int[]{pos});
+      posRef[0] = pos;
+      skipCborValue(cbor, posRef);
+      pos = posRef[0];
       int valEnd = pos;
       byte[] valCbor = java.util.Arrays.copyOfRange(cbor, valStart, valEnd);
 
@@ -1427,7 +1435,9 @@ public final class Builtins {
       elements = new ArrayList<>();
       while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
         int itemStart = pos;
-        skipCborValue(cbor, new int[]{pos});
+        int[] posRef = new int[]{pos};
+        skipCborValue(cbor, posRef);
+        pos = posRef[0];
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
         elements.add(new UplcAst.Const.DataValue(itemCbor));
       }
@@ -1461,7 +1471,9 @@ public final class Builtins {
       List<UplcAst.Const> elems = new ArrayList<>();
       while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
         int itemStart = pos;
-        skipCborValue(cbor, new int[]{pos});
+        int[] posRef = new int[]{pos};
+        skipCborValue(cbor, posRef);
+        pos = posRef[0];
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
         elems.add(new UplcAst.Const.DataValue(itemCbor));
       }
