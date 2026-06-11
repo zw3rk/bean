@@ -136,10 +136,18 @@ final class UtxoGraphView {
       return;
     }
 
-    // Current unspent outputs in this scope.
+    // Map each UTxO to its owning account (across this wallet's accounts) for colour-coding.
+    Map<String, Integer> accountByKey = new HashMap<>();
+    for (int a = 0; a < WalletState.ACCOUNTS_PER_WALLET; a++) {
+      for (WalletState.UtxoEntry u : lastState.account(a).utxos()) {
+        accountByKey.put(u.txIdHex() + "#" + u.index(), a);
+      }
+    }
+    // Current unspent outputs in this scope, tagged with their account.
     List<GraphLayout.Utxo> utxos = new ArrayList<>();
     for (WalletState.UtxoEntry u : lastState.displayedUtxos()) {
-      utxos.add(new GraphLayout.Utxo(u.txIdHex() + "#" + u.index(), u.lovelace()));
+      String key = u.txIdHex() + "#" + u.index();
+      utxos.add(new GraphLayout.Utxo(key, u.lovelace(), accountByKey.getOrDefault(key, -1)));
     }
 
     // Followed history first (confirmed), then pending mempool txs not yet confirmed.
@@ -316,10 +324,7 @@ final class UtxoGraphView {
   /** A UTxO card: amount (bold) over a caption; orange when foreign, dimmed/dashed when spent. */
   private static Region utxoCard(GraphLayout.Node node) {
     Label amount = new Label(node.title());
-    amount.setStyle(
-        "-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: "
-            + (node.consumed() ? "#94a3b8" : "#0f172a")
-            + ";");
+    amount.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #0f172a;");
     Label caption = new Label(node.caption());
     caption.setStyle("-fx-font-size: 10px; -fx-text-fill: #64748b; -fx-font-family: monospace;");
     VBox box = new VBox(2, amount, caption);
@@ -327,34 +332,45 @@ final class UtxoGraphView {
     box.setPadding(new Insets(6, 12, 6, 12));
     box.setPrefSize(node.w(), node.h());
     box.setMaxSize(node.w(), node.h());
-    // Spent (consumed) UTxOs are greyed with a dashed border; foreign ones tinted orange.
-    String border = node.foreign() ? "#fb923c" : "#cbd5e1";
-    String bg = node.consumed() ? "#f1f5f9" : node.foreign() ? "#fff7ed" : "white";
-    String dashed = node.consumed() ? " -fx-border-style: dashed;" : "";
+    // Tint each card by its owning account (procedural colour); a UTxO of unknown account is plain.
+    String bg = node.account() >= 0 ? accountColor(node.account(), 0.16, 1.0) : "white";
+    String border = node.account() >= 0 ? accountColor(node.account(), 0.5, 0.78) : "#cbd5e1";
     box.setStyle(
         "-fx-background-color: "
             + bg
             + "; -fx-background-radius: 8; -fx-border-color: "
             + border
-            + "; -fx-border-radius: 8;"
-            + dashed);
-    if (node.consumed()) {
-      box.setOpacity(0.75);
-    }
+            + "; -fx-border-radius: 8;");
     Tooltip.install(box, new Tooltip(node.fullId()));
     return box;
   }
 
+  /**
+   * A procedural per-account tint: a golden-angle hue at the given saturation/brightness, as hex.
+   */
+  private static String accountColor(int account, double saturation, double brightness) {
+    Color c = Color.hsb((account * 137.508) % 360.0, saturation, brightness);
+    return String.format(
+        "#%02x%02x%02x",
+        (int) Math.round(c.getRed() * 255),
+        (int) Math.round(c.getGreen() * 255),
+        (int) Math.round(c.getBlue() * 255));
+  }
+
   /** A compact legend in the top-left corner explaining the colours and the 🌐 node. */
   private void legend() {
-    HBox row =
-        new HBox(
-            14,
-            swatch(EDGE_CREATED, "created"),
-            swatch(EDGE_SPENT, "spent"),
-            chip("#fff7ed", "#fb923c", false, "foreign UTxO"),
-            tag("● spent history (hover for details)"),
-            tag("🌐 network = outside the wallet"));
+    HBox row = new HBox(14, swatch(EDGE_CREATED, "created"), swatch(EDGE_SPENT, "spent"));
+    for (int a = 0; a < WalletState.ACCOUNTS_PER_WALLET; a++) {
+      row.getChildren()
+          .add(
+              chip(
+                  accountColor(a, 0.16, 1.0),
+                  accountColor(a, 0.5, 0.78),
+                  false,
+                  "acct " + (a + 1)));
+    }
+    row.getChildren().add(tag("● spent history (hover)"));
+    row.getChildren().add(tag("🌐 outside the wallet"));
     row.setAlignment(Pos.CENTER_LEFT);
     row.relocate(GraphLayout.MARGIN, 8);
     canvas.getChildren().add(row);

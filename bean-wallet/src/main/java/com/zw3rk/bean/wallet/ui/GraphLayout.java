@@ -90,6 +90,7 @@ final class GraphLayout {
       boolean pending,
       boolean consumed,
       boolean collapsed,
+      int account, // owning wallet account (-1 if unknown / not a UTxO) — for colour-coding
       int col,
       double x,
       double y,
@@ -112,8 +113,8 @@ final class GraphLayout {
   record Tx(
       String txId, long fee, boolean pending, List<String> inputs, List<MempoolView.Out> outputs) {}
 
-  /** One of the wallet's current unspent outputs. */
-  record Utxo(String key, long lovelace) {}
+  /** One of the wallet's current unspent outputs ({@code account} = -1 if unknown). */
+  record Utxo(String key, long lovelace, int account) {}
 
   private GraphLayout() {}
 
@@ -129,6 +130,7 @@ final class GraphLayout {
     boolean anchor; // a current unspent UTxO — the column the whole graph is anchored on
     boolean collapsed; // history (left of the anchor): drawn as a small circle, details on hover
     long lovelace; // utxo amount (for caption recompute)
+    int account = -1; // owning account (-1 if unknown / not a current UTxO)
     int col;
   }
 
@@ -149,6 +151,7 @@ final class GraphLayout {
     Set<String> producedByPending = new HashSet<>();
     Set<String> consumedByConfirmed = new HashSet<>();
     Set<String> currentKeys = new HashSet<>();
+    Map<String, Integer> accountByKey = new HashMap<>(); // current UTxO key -> owning account
     LinkedHashSet<String> keys = new LinkedHashSet<>(); // every UTxO key, in a stable order
 
     for (Tx t : txs) {
@@ -173,6 +176,7 @@ final class GraphLayout {
     for (Utxo u : currentUtxos) {
       keys.add(u.key());
       currentKeys.add(u.key());
+      accountByKey.put(u.key(), u.account());
       value.put(u.key(), u.lovelace());
       ours.put(u.key(), true);
     }
@@ -224,6 +228,7 @@ final class GraphLayout {
       nb.foreign = false;
       nb.pending = producedByPending.contains(k);
       nb.anchor = !producedByPending.contains(k); // confirmed unspent -> the anchor column
+      nb.account = accountByKey.getOrDefault(k, -1);
       nb.title = WalletState.formatAda(value.get(k));
       nb.caption = currentKeys.contains(k) ? shortId(k) : "to you";
     }
@@ -449,6 +454,7 @@ final class GraphLayout {
                 nb.pending,
                 nb.consumed,
                 nb.collapsed,
+                nb.account,
                 c,
                 x,
                 y,

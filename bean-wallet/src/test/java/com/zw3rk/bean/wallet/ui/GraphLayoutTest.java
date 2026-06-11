@@ -65,7 +65,7 @@ final class GraphLayoutTest {
             List.of(out("bb#0", 4_000_000, true), out("bb#1", 800_000, false)));
     GraphLayout.Result r =
         GraphLayout.of(
-            List.of(new GraphLayout.Utxo("bb#0", 4_000_000)), List.of(txA, txB), Map.of());
+            List.of(new GraphLayout.Utxo("bb#0", 4_000_000, 0)), List.of(txA, txB), Map.of());
     Map<String, GraphLayout.Node> n = byId(r);
 
     // Columns march left → right to the anchor: 🌐 → txA → txB → bb#0.
@@ -103,7 +103,8 @@ final class GraphLayoutTest {
     GraphLayout.Result r =
         GraphLayout.of(
             List.of(
-                new GraphLayout.Utxo("sh#0", 5_000_000), new GraphLayout.Utxo("a2#0", 5_900_000)),
+                new GraphLayout.Utxo("sh#0", 5_000_000, 0),
+                new GraphLayout.Utxo("a2#0", 5_900_000, 1)),
             List.of(t1, t2),
             Map.of());
     Map<String, GraphLayout.Node> n = byId(r);
@@ -128,7 +129,7 @@ final class GraphLayoutTest {
             "pp", 165_985, true, List.of("h1#0"), List.of(out("pp#0", 8_800_000, true)));
     GraphLayout.Result r =
         GraphLayout.of(
-            List.of(new GraphLayout.Utxo("cur#0", 5_000_000)), List.of(h1, pp), Map.of());
+            List.of(new GraphLayout.Utxo("cur#0", 5_000_000, 0)), List.of(h1, pp), Map.of());
     Map<String, GraphLayout.Node> n = byId(r);
 
     assertTrue(n.containsKey("utxo:h1#0"), "a confirmed UTxO a pending tx spends stays a card");
@@ -152,7 +153,7 @@ final class GraphLayoutTest {
             List.of(out("pp#0", 2_000_000, false), out("pp#1", 2_800_000, true)));
     GraphLayout.Result r =
         GraphLayout.of(
-            List.of(new GraphLayout.Utxo("cur#0", 5_000_000)), List.of(pending), Map.of());
+            List.of(new GraphLayout.Utxo("cur#0", 5_000_000, 0)), List.of(pending), Map.of());
     Map<String, GraphLayout.Node> n = byId(r);
 
     int anchor = n.get("utxo:cur#0").col();
@@ -170,7 +171,7 @@ final class GraphLayoutTest {
             "dd", 150_000, false, List.of("xx#0"), List.of(out("dd#0", 9_000_000, true)));
     GraphLayout.Result r =
         GraphLayout.of(
-            List.of(new GraphLayout.Utxo("dd#0", 9_000_000)),
+            List.of(new GraphLayout.Utxo("dd#0", 9_000_000, 0)),
             List.of(tx),
             Map.of("xx#0", 9_200_000L));
     Map<String, GraphLayout.Node> n = byId(r);
@@ -192,7 +193,7 @@ final class GraphLayoutTest {
   @Test
   void aCurrentUtxoWithNoKnownHistoryRootsAtTheNetwork() {
     GraphLayout.Result r =
-        GraphLayout.of(List.of(new GraphLayout.Utxo("cc#0", 10_000_000)), List.of(), Map.of());
+        GraphLayout.of(List.of(new GraphLayout.Utxo("cc#0", 10_000_000, 0)), List.of(), Map.of());
     Map<String, GraphLayout.Node> n = byId(r);
 
     assertEquals(0, n.get("net:src").col());
