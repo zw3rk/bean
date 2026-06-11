@@ -300,6 +300,39 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
 - **M5 — Plutus phase-2**: secp256k1 + UPLC/CEK + cost models.
 - **M6 — Preprod → Mainnet**.
 
+## UPLC Conformance (PluC oracle)
+
+The PluC reference corpus at `~/Projects/zw3rk/pluc-claude-code/data/conformance-tests/uplc/evaluation/`
+provides 824 test cases across 5 subsets. Run with:
+
+```
+nix develop -c gradle :plutus-uplc:test \
+  --tests "com.zw3rk.bean.plutus.uplc.ConformanceTest" \
+  -Dpluc.conformance.subset=<subset> --offline --console=plain --no-build-cache --rerun-tasks
+```
+
+Supported subsets: `term`, `builtin/constant`, `builtin/semantics`, `builtin/interleaving`, `example`.
+Sub-directory subsets work too (e.g., `builtin/semantics/addInteger`).
+
+**Current status (2026-06-11):**
+
+| Subset | Tests | Pass | Fail | Rate |
+|--------|-------|------|------|------|
+| term | 47 | 47 | 0 | 100% |
+| example | 17 | 17 | 0 | 100% |
+| builtin/interleaving | 18 | 18 | 0 | 100% |
+| builtin/constant | 80 | 76 | 4 | 95% |
+| builtin/semantics | 662 | ~420 | ~242 | ~63% |
+| **Total** | **824** | **~578** | **~246** | **~70%** |
+
+Remaining failures: 4 BLS curve-math constant validations + ~242 semantics builtins
+(BLS12-381 crypto ops, bitwise bytestring, integer conversions, verifyEcdsaSignature).
+
+> **Key fixes:** polymorphic builtin force handling (`requiredForceCount`),
+> `ifThenElse` force-validation, `chooseUnit`/`chooseList`/`chooseData` eval special-casing,
+> `MAP_DATA` arity (2→1), String decimal/octal/Unicode escapes, data Map/List/Constr parsing,
+> `decodeCborMap`/`List` pos-update, comma/bracket spacing normalization.
+
 ## Definition of Done (per change)
 
 red→green→refactor · positive + negative tests · regression test if a bugfix ·
