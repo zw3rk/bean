@@ -50,8 +50,15 @@ public final class CekMachine {
         /**
          * A suspended computation — used for both lambda closures and delay thunks.
          * The {@code env} is the lexical environment at the point of suspension.
+         * {@code fromDelay} is true when the value was created by a {@code (delay ...)} term
+         * (should be wrapped in {@code (delay ...)} in the output), false when created by a
+         * {@code (lam ...)} term (output as just the lambda).
          */
-        record Delayed(UplcAst.Term body, CekEnvironment env) implements CekValue {}
+        record Delayed(UplcAst.Term body, CekEnvironment env, boolean fromDelay) implements CekValue {
+            public Delayed(UplcAst.Term body, CekEnvironment env) {
+                this(body, env, false);
+            }
+        }
 
         /**
          * A partially-applied builtin function. Arguments are collected until
@@ -72,7 +79,7 @@ public final class CekMachine {
         }
 
         /** A constructor value: a tag and its evaluated field values. */
-        record ConstrApp(int tag, List<CekValue> args) implements CekValue {
+        record ConstrApp(java.math.BigInteger tag, List<CekValue> args) implements CekValue {
             public ConstrApp withArg(CekValue arg) {
                 var newArgs = new ArrayList<>(args);
                 newArgs.add(arg);
@@ -96,15 +103,16 @@ public final class CekMachine {
         }
 
         /**
-         * Look up a value by its de Bruijn index (1-based).
+         * Look up a value by its de Bruijn index (0-based).
+         * Index 0 is the innermost (head of the environment).
          * Returns {@code null} if the index is out of bounds.
          */
         public CekValue lookup(int deBruijnIndex) {
-            if (deBruijnIndex <= 0) {
+            if (deBruijnIndex < 0) {
                 return null;
             }
             CekEnvironment cur = this;
-            for (int i = 1; i < deBruijnIndex && cur != null; i++) {
+            for (int i = 0; i < deBruijnIndex && cur != null; i++) {
                 cur = cur.tail();
             }
             return cur != null ? cur.head() : null;
@@ -142,7 +150,7 @@ public final class CekMachine {
          * {@code collected} are already-evaluated field values,
          * {@code remaining} are the unevaluated field terms.
          */
-        record ConstrArg(CekEnvironment env, int tag,
+        record ConstrArg(CekEnvironment env, java.math.BigInteger tag,
                          List<CekValue> collected,
                          List<UplcAst.Term> remaining) implements CekFrame {}
 
@@ -275,7 +283,7 @@ public final class CekMachine {
                         }
 
                         case UplcAst.Term.Delay(var body) ->
-                            new CekState.Returning(new CekValue.Delayed(body, env));
+                            new CekState.Returning(new CekValue.Delayed(body, env, true));
 
                         case UplcAst.Term.Force(var body) -> {
                             stack.add(new CekFrame.Force());
@@ -285,7 +293,7 @@ public final class CekMachine {
                         case UplcAst.Term.Error() ->
                             new CekState.Error("Encountered error term");
 
-                        case UplcAst.Term.Constr(int tag, var fields) -> {
+                        case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> {
                             if (fields.isEmpty()) {
                                 yield new CekState.Returning(
                                     new CekValue.ConstrApp(tag, List.of()));
@@ -339,8 +347,10 @@ public final class CekMachine {
 
             case CekFrame.Force() -> {
                 yield switch (value) {
-                    case CekValue.Delayed(UplcAst.Term body, CekEnvironment closureEnv) ->
-                        new CekState.Computing(body, closureEnv);
+                    case CekValue.Delayed(UplcAst.Term body, CekEnvironment closureEnv, boolean fromDelay) ->
+                        fromDelay
+                            ? new CekState.Computing(body, closureEnv)
+                            : new CekState.Error("Cannot force a lambda — only delayed computations can be forced");
                     case CekValue.BuiltinApp(var b, var a, var f) ->
                         new CekState.Returning(
                             new CekValue.BuiltinApp(b, a, f + 1));
@@ -350,7 +360,7 @@ public final class CekMachine {
                 };
             }
 
-            case CekFrame.ConstrArg(CekEnvironment env, int tag,
+            case CekFrame.ConstrArg(CekEnvironment env, java.math.BigInteger tag,
                                     List<CekValue> collected,
                                     List<UplcAst.Term> remaining) -> {
                 var newCollected = new ArrayList<>(collected);
@@ -367,11 +377,11 @@ public final class CekMachine {
 
             case CekFrame.Case(CekEnvironment env, List<UplcAst.Term.Branch> branches) -> {
                 yield switch (value) {
-                    case CekValue.ConstrApp(int tag, List<CekValue> args) -> {
+                    case CekValue.ConstrApp(java.math.BigInteger tag, List<CekValue> args) -> {
                         // Find branch by constrTag, not by list index
                         UplcAst.Term.Branch branch = null;
                         for (var b : branches) {
-                            if (b.constrTag() == tag) { branch = b; break; }
+                            if (b.constrTag() == tag.longValue()) { branch = b; break; }
                         }
                         if (branch == null) {
                             yield new CekState.Error(
@@ -407,7 +417,7 @@ public final class CekMachine {
                                     List<CekFrame> stack,
                                     CostModel costModel) {
         return switch (fun) {
-            case CekValue.Delayed(UplcAst.Term body, CekEnvironment closureEnv) -> {
+            case CekValue.Delayed(UplcAst.Term body, CekEnvironment closureEnv, boolean _) -> {
                 yield switch (body) {
                     case UplcAst.Term.Lambda(var name, var lambdaBody) -> {
                         var newEnv = (closureEnv != null
@@ -427,6 +437,11 @@ public final class CekMachine {
             case CekValue.BuiltinApp(var builtin, var args, var f) -> {
                 var saturated = new CekValue.BuiltinApp(builtin, args, f).withArg(arg);
                 if (saturated.args().size() == builtin.arity()) {
+                    int reqForces = requiredForceCount(builtin);
+                    if (saturated.forces() != reqForces) {
+                        yield new CekState.Error(
+                            "Builtin " + builtin.name() + " requires " + reqForces + " force(s) but got " + saturated.forces());
+                    }
                     try {
                         yield new CekState.Returning(
                             evalBuiltin(builtin, saturated.args(), costModel));
@@ -464,6 +479,43 @@ public final class CekMachine {
             };
             return cond ? args.get(1) : args.get(2);
         }
+        // chooseUnit: the second argument is returned as-is (may be non-constant)
+        if (builtin == UplcAst.BuiltinFunction.CHOOSE_UNIT) {
+            if (args.size() != 2) throw new CekException("chooseUnit expects 2 args");
+            UplcAst.Const u = forceToConst(args.get(0));
+            if (!(u instanceof UplcAst.Const.UnitValue)) throw new CekException("chooseUnit first arg must be unit");
+            return args.get(1);
+        }
+        // trace: return second argument as-is (may be non-constant)
+        if (builtin == UplcAst.BuiltinFunction.TRACE) {
+            if (args.size() != 2) throw new CekException("trace expects 2 args");
+            return args.get(1);
+        }
+        // chooseList: may have non-constant arguments
+        if (builtin == UplcAst.BuiltinFunction.CHOOSE_LIST) {
+            if (args.size() != 3) throw new CekException("chooseList expects 3 args");
+            var list = forceToConst(args.get(0));
+            if (!(list instanceof UplcAst.Const.ProtoList)) throw new CekException("chooseList first arg must be list");
+            var pList = (UplcAst.Const.ProtoList) list;
+            if (pList.elements().isEmpty()) return args.get(1); // nil case
+            return args.get(2); // cons case
+        }
+        // chooseData: may have non-constant arguments (case functions)
+        if (builtin == UplcAst.BuiltinFunction.CHOOSE_DATA) {
+            if (args.size() != 6) throw new CekException("chooseData expects 6 args");
+            var data = forceToConst(args.get(0));
+            if (data instanceof UplcAst.Const.DataValue dv) {
+                int mt = (dv.cbor().length > 0) ? (dv.cbor()[0] & 0xFF) >> 5 : -1;
+                if ((dv.cbor().length > 0 && ((dv.cbor()[0] & 0xFF) == 0xD8 || (dv.cbor()[0] & 0xFF) == 0xD9 || mt == 6)))
+                    return args.get(1); // Constr
+                if (mt == 5) return args.get(2); // Map
+                if (mt == 4) return args.get(3); // List
+                if (mt == 0 || mt == 1) return args.get(4); // Integer
+                if (mt == 2) return args.get(5); // ByteString
+                return args.get(1); // default
+            }
+            return args.get(1); // fallback
+        }
         List<UplcAst.Const> constArgs = new ArrayList<>(args.size());
         for (CekValue arg : args) {
             UplcAst.Const c = forceToConst(arg);
@@ -482,11 +534,22 @@ public final class CekMachine {
 
     /** Force a CekValue to a Const if possible. For Delayed with non-constants,
      *  force-evaluates the term to produce a constant. */
+    /** Number of force operations required before a builtin can accept arguments. */
+    static int requiredForceCount(UplcAst.BuiltinFunction b) {
+        return switch (b) {
+            case CHOOSE_LIST, FST_PAIR, SND_PAIR -> 2;
+            case IF_THEN_ELSE, CHOOSE_UNIT, CHOOSE_DATA, MK_CONS, HEAD_LIST, TAIL_LIST,
+                 NULL_LIST, TRACE, MK_NIL_DATA, MK_NIL_PAIR_DATA ->
+                1;
+            default -> 0;
+        };
+    }
+
     private static UplcAst.Const forceToConst(CekValue v) {
         return switch (v) {
             case CekValue.Con(var c) -> c;
-            case CekValue.Delayed(UplcAst.Term.Constant(var c), var _) -> c;
-            case CekValue.Delayed(var body, var env) -> {
+              case CekValue.Delayed(UplcAst.Term.Constant(var c), var _, boolean _) -> c;
+              case CekValue.Delayed(var body, var env, boolean _) -> {
                 // Force-evaluate by pushing a Force frame, then evaluating
                 var stack = new ArrayList<CekFrame>();
                 stack.add(new CekFrame.Force());
@@ -529,13 +592,13 @@ public final class CekMachine {
             case UplcAst.Term.Constant(var c) -> new CekState.Returning(new CekValue.Con(c));
             case UplcAst.Term.Builtin(int idx, var _) ->
                 new CekState.Returning(new CekValue.BuiltinApp(UplcAst.BuiltinFunction.byIndex(idx), List.of()));
-            case UplcAst.Term.Delay(var body) -> new CekState.Returning(new CekValue.Delayed(body, env));
+            case UplcAst.Term.Delay(var body) -> new CekState.Returning(new CekValue.Delayed(body, env, true));
             case UplcAst.Term.Force(var body) -> {
                 stack.add(new CekFrame.Force());
                 yield new CekState.Computing(body, env);
             }
             case UplcAst.Term.Error() -> new CekState.Error("error term");
-            case UplcAst.Term.Constr(int tag, var fields) -> {
+            case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> {
                 if (fields.isEmpty()) yield new CekState.Returning(new CekValue.ConstrApp(tag, List.of()));
                 var remaining = new ArrayList<>(fields);
                 var first = remaining.removeFirst();
