@@ -14,9 +14,13 @@ dependencies {
 }
 
 tasks.test {
-    maxHeapSize = "4g"
+    maxHeapSize = "16g"
     maxParallelForks = 1
-    // Conformance tests disabled by default.
-    // Enable: remove this line and set pluc.conformance.subset=...
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
     systemProperty("pluc.conformance.dir", System.getProperty("user.home") + "/Projects/zw3rk/pluc-claude-code/data/conformance-tests/uplc/evaluation")
+    // Forward subset property from Gradle JVM to test JVM
+    val subset = System.getProperty("pluc.conformance.subset")
+    if (subset != null) {
+        systemProperty("pluc.conformance.subset", subset)
+    }
 }

@@ -54,6 +54,7 @@
             pkgs.jextract
             # The Cardano VRF libsodium fork (loaded via FFM at runtime, M3+).
             pkgs.libsodium-vrf
+            pkgs.secp256k1
 
 
             # VCS + project tooling.
@@ -87,6 +88,7 @@
             # FFM (Panama) resolves native libraries at runtime via dlopen().
             # Point the dynamic loader at the VRF libsodium fork (used from M3).
             export CARDANO_BEAN_LIBSODIUM="${pkgs.libsodium-vrf}/lib"
+            export CARDANO_BEAN_LIBSECP256K1="${pkgs.secp256k1}/lib"
           '' + (
             # macOS searches DYLD_*; Linux searches LD_LIBRARY_PATH.
             if pkgs.stdenv.isDarwin then ''
