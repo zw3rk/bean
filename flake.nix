@@ -55,6 +55,10 @@
             # The Cardano VRF libsodium fork (loaded via FFM at runtime, M3+).
             pkgs.libsodium-vrf
             pkgs.secp256k1
+            # supranational/blst — BLS12-381 for the Plutus bls12_381_* builtins
+            # (loaded via FFM at runtime, M5). Same library Cardano + PluC use,
+            # so results are byte-identical. Ships libblst.dylib/.so (shared).
+            pkgs.blst
 
 
             # VCS + project tooling.
@@ -89,12 +93,13 @@
             # Point the dynamic loader at the VRF libsodium fork (used from M3).
             export CARDANO_BEAN_LIBSODIUM="${pkgs.libsodium-vrf}/lib"
             export CARDANO_BEAN_LIBSECP256K1="${pkgs.secp256k1}/lib"
+            export CARDANO_BEAN_LIBBLST="${pkgs.blst}/lib"
           '' + (
             # macOS searches DYLD_*; Linux searches LD_LIBRARY_PATH.
             if pkgs.stdenv.isDarwin then ''
-              export DYLD_FALLBACK_LIBRARY_PATH="$CARDANO_BEAN_LIBSODIUM:$CARDANO_BEAN_LIBSECP256K1''${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+              export DYLD_FALLBACK_LIBRARY_PATH="$CARDANO_BEAN_LIBSODIUM:$CARDANO_BEAN_LIBSECP256K1:$CARDANO_BEAN_LIBBLST''${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
             '' else ''
-              export LD_LIBRARY_PATH="$CARDANO_BEAN_LIBSODIUM:$CARDANO_BEAN_LIBSECP256K1''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              export LD_LIBRARY_PATH="$CARDANO_BEAN_LIBSODIUM:$CARDANO_BEAN_LIBSECP256K1:$CARDANO_BEAN_LIBBLST''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             ''
           ) + ''
             echo "🫘 cardano-bean  ·  $(java -version 2>&1 | head -1)  ·  $(gradle --version 2>/dev/null | sed -n 's/^Gradle //p' | head -1 | xargs echo Gradle)"

@@ -85,8 +85,12 @@ public final class SchnorrBip340 {
     if (signature == null || signature.length != 64) {
       throw new IllegalArgumentException("Schnorr signature must be 64 bytes");
     }
-    if (Secp256k1Pure.liftX(new BigInteger(1, publicKey)) == null) {
-      throw new IllegalArgumentException("Schnorr public key is not a valid point");
+    // Validate public key is on the curve by attempting to decompress it
+    try {
+      byte[] cpk = new byte[33]; cpk[0] = 0x02; System.arraycopy(publicKey, 0, cpk, 1, 32);
+      CURVE.decodePoint(cpk);
+    } catch (Exception e) {
+      throw new IllegalArgumentException("Schnorr public key is not a valid point", e);
     }
     return verify(publicKey, message, signature);
   }

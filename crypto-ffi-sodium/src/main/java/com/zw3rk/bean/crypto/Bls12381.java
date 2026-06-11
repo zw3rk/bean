@@ -1,0 +1,616 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.crypto;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.math.BigInteger;
+
+/**
+ * BLS12-381 group + pairing operations for the Plutus {@code bls12_381_*} builtins, bound to
+ * <b>supranational/blst</b> via the Foreign Function &amp; Memory API.
+ *
+ * <p>Rule 10 (crypto only from libraries, never roll our own): {@code blst} is the exact library
+ * Cardano's {@code cardano-crypto-class} and the PluC reference evaluator use, so results are
+ * byte-identical to the on-chain semantics by construction. This replaces the earlier hand-rolled
+ * pure-Java tower-field implementation, which could never match the IETF hash-to-curve suite or the
+ * optimal-ate pairing.
+ *
+ * <p>Native access is confined to {@code crypto-ffi-sodium} (ADR-0008), alongside {@link
+ * com.zw3rk.bean.crypto.sodium.SodiumVrf} and {@link SchnorrBip340Native}.
+ *
+ * <p>Encodings follow CIP-0381 / the Plutus value representation:
+ *
+ * <ul>
+ *   <li>G1 element: 48-byte ZCash compressed form.
+ *   <li>G2 element: 96-byte ZCash compressed form.
+ *   <li>Miller-loop result: the opaque 576-byte {@code blst_fp12} struct (its internal Montgomery
+ *       layout — only ever produced and consumed by blst, never serialized to a golden vector).
+ * </ul>
+ *
+ * <p>Thread-safe: handles are immutable {@code static final}; every call uses its own confined
+ * {@link Arena}.
+ */
+public final class Bls12381 {
+
+  private Bls12381() {}
+
+  // ---- BLS12-381 scalar field (group) order r -------------------------------
+
+  /** Order of the prime-order subgroups G1, G2 (and the scalar field Fr). */
+  static final BigInteger R =
+      new BigInteger("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001", 16);
+
+  // ---- blst struct sizes (bytes), from blst.h -------------------------------
+
+  private static final long FP = 48; // 384-bit field element
+  private static final long P1_AFFINE = 2 * FP; // {fp x, y}            = 96
+  private static final long P1 = 3 * FP; // {fp x, y, z}         = 144
+  private static final long P2_AFFINE = 4 * FP; // {fp2 x, y}           = 192
+  private static final long P2 = 6 * FP; // {fp2 x, y, z}        = 288
+  private static final long FP12 = 12 * FP; // {fp6 c0, c1}         = 576
+  private static final int COMP_G1 = 48;
+  private static final int COMP_G2 = 96;
+  private static final int ML_RESULT = (int) FP12;
+
+  // ---- blst BLST_ERROR codes ------------------------------------------------
+
+  private static final int BLST_SUCCESS = 0;
+
+  // ---- FFM binding ----------------------------------------------------------
+
+  private static final Linker LINKER = Linker.nativeLinker();
+  private static final SymbolLookup LOOKUP;
+
+  private static final MethodHandle P1_UNCOMPRESS,
+      P1_COMPRESS,
+      P1_AFFINE_COMPRESS,
+      P1_FROM_AFFINE,
+      P1_ADD,
+      P1_MULT,
+      P1_CNEG,
+      P1_AFFINE_IS_EQUAL,
+      P1_IN_G1,
+      HASH_TO_G1;
+  private static final MethodHandle P2_UNCOMPRESS,
+      P2_COMPRESS,
+      P2_AFFINE_COMPRESS,
+      P2_FROM_AFFINE,
+      P2_ADD,
+      P2_MULT,
+      P2_CNEG,
+      P2_AFFINE_IS_EQUAL,
+      P2_IN_G2,
+      HASH_TO_G2,
+      P2_GENERATOR;
+  private static final MethodHandle MILLER_LOOP, FP12_MUL, FP12_FINALVERIFY;
+
+  static {
+    String lib = System.getProperty("cardano.bean.libblst.path", System.mapLibraryName("blst"));
+    LOOKUP = SymbolLookup.libraryLookup(lib, Arena.global());
+    try {
+      // G1
+      P1_UNCOMPRESS =
+          bind(
+              "blst_p1_uncompress",
+              FunctionDescriptor.of(
+                  ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+      P1_COMPRESS = bindVoid("blst_p1_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P1_AFFINE_COMPRESS =
+          bindVoid("blst_p1_affine_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P1_FROM_AFFINE = bindVoid("blst_p1_from_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P1_ADD =
+          bindVoid(
+              "blst_p1_add_or_double",
+              ValueLayout.ADDRESS,
+              ValueLayout.ADDRESS,
+              ValueLayout.ADDRESS);
+      P1_MULT =
+          bindVoid(
+              "blst_p1_mult",
+              ValueLayout.ADDRESS,
+              ValueLayout.ADDRESS,
+              ValueLayout.ADDRESS,
+              ValueLayout.JAVA_LONG);
+      P1_CNEG = bindVoid("blst_p1_cneg", ValueLayout.ADDRESS, ValueLayout.JAVA_BOOLEAN);
+      P1_AFFINE_IS_EQUAL =
+          bind(
+              "blst_p1_affine_is_equal",
+              FunctionDescriptor.of(
+                  ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+      P1_IN_G1 =
+          bind(
+              "blst_p1_in_g1",
+              FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS));
+      HASH_TO_G1 =
+          bindVoid(
+              "blst_hash_to_g1",
+              ValueLayout.ADDRESS,
+              ValueLayout.ADDRESS,
+              ValueLayout.JAVA_LONG,
+              ValueLayout.ADDRESS,
+              ValueLayout.JAVA_LONG,
+              ValueLayout.ADDRESS,
+              ValueLayout.JAVA_LONG);
+      // G2
+      P2_UNCOMPRESS =
+          bind(
+              "blst_p2_uncompress",
+              FunctionDescriptor.of(
+                  ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+      P2_COMPRESS = bindVoid("blst_p2_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P2_AFFINE_COMPRESS =
+          bindVoid("blst_p2_affine_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P2_FROM_AFFINE = bindVoid("blst_p2_from_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P2_ADD =
+          bindVoid(
+              "blst_p2_add_or_double",
+              ValueLayout.ADDRESS,
+              ValueLayout.ADDRESS,
+              ValueLayout.ADDRESS);
+      P2_MULT =
+          bindVoid(
+              "blst_p2_mult",
+              ValueLayout.ADDRESS,
+              ValueLayout.ADDRESS,
+              ValueLayout.ADDRESS,
+              ValueLayout.JAVA_LONG);
+      P2_CNEG = bindVoid("blst_p2_cneg", ValueLayout.ADDRESS, ValueLayout.JAVA_BOOLEAN);
+      P2_AFFINE_IS_EQUAL =
+          bind(
+              "blst_p2_affine_is_equal",
+              FunctionDescriptor.of(
+                  ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+      P2_IN_G2 =
+          bind(
+              "blst_p2_in_g2",
+              FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS));
+      HASH_TO_G2 =
+          bindVoid(
+              "blst_hash_to_g2",
+              ValueLayout.ADDRESS,
+              ValueLayout.ADDRESS,
+              ValueLayout.JAVA_LONG,
+              ValueLayout.ADDRESS,
+              ValueLayout.JAVA_LONG,
+              ValueLayout.ADDRESS,
+              ValueLayout.JAVA_LONG);
+      P2_GENERATOR = bind("blst_p2_generator", FunctionDescriptor.of(ValueLayout.ADDRESS));
+      // Pairing
+      MILLER_LOOP =
+          bindVoid(
+              "blst_miller_loop", ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      FP12_MUL =
+          bindVoid("blst_fp12_mul", ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      FP12_FINALVERIFY =
+          bind(
+              "blst_fp12_finalverify",
+              FunctionDescriptor.of(
+                  ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+    } catch (Throwable e) {
+      throw new ExceptionInInitializerError("failed to bind libblst: " + e.getMessage());
+    }
+  }
+
+  private static MethodHandle bind(String symbol, FunctionDescriptor fd) {
+    return LINKER.downcallHandle(
+        LOOKUP
+            .find(symbol)
+            .orElseThrow(() -> new IllegalStateException("libblst missing symbol: " + symbol)),
+        fd);
+  }
+
+  private static MethodHandle bindVoid(String symbol, ValueLayout... args) {
+    return bind(symbol, FunctionDescriptor.ofVoid(args));
+  }
+
+  // ===========================================================================
+  // G1 operations
+  // ===========================================================================
+
+  public static byte[] g1Add(byte[] a, byte[] b) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment out = arena.allocate(P1);
+      add1(out, decodeG1Jac(arena, a), decodeG1Jac(arena, b));
+      return compressG1(arena, out);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_add", t);
+    }
+  }
+
+  public static byte[] g1Neg(byte[] a) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment p = decodeG1Jac(arena, a);
+      P1_CNEG.invokeExact(p, true);
+      return compressG1(arena, p);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_neg", t);
+    }
+  }
+
+  public static byte[] g1ScalarMul(byte[] a, BigInteger s) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment p = decodeG1Jac(arena, a);
+      MemorySegment scalar = scalarLE(arena, s);
+      MemorySegment out = arena.allocate(P1);
+      P1_MULT.invokeExact(out, p, scalar, 255L);
+      return compressG1(arena, out);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_scalarMul", t);
+    }
+  }
+
+  public static boolean g1Equal(byte[] a, byte[] b) {
+    try (Arena arena = Arena.ofConfined()) {
+      return (boolean)
+          P1_AFFINE_IS_EQUAL.invokeExact(decodeG1Affine(arena, a), decodeG1Affine(arena, b));
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_equal", t);
+    }
+  }
+
+  public static byte[] g1Compress(byte[] elem) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment out = arena.allocate(COMP_G1);
+      P1_AFFINE_COMPRESS.invokeExact(out, decodeG1Affine(arena, elem));
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_compress", t);
+    }
+  }
+
+  /**
+   * Decode + validate (encoding, on-curve, subgroup) a 48-byte compressed G1 point, returning the
+   * canonical compressed bytes. The subgroup check is the one the on-curve {@code uncompress} alone
+   * does not perform.
+   */
+  public static byte[] g1Uncompress(byte[] bytes) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment affine = uncompressG1(arena, bytes);
+      MemorySegment jac = arena.allocate(P1);
+      P1_FROM_AFFINE.invokeExact(jac, affine);
+      if (!(boolean) P1_IN_G1.invokeExact(jac)) {
+        throw new IllegalArgumentException("bls12_381_G1_uncompress: point not in subgroup G1");
+      }
+      MemorySegment out = arena.allocate(COMP_G1);
+      P1_AFFINE_COMPRESS.invokeExact(out, affine);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_uncompress", t);
+    }
+  }
+
+  public static byte[] g1HashToGroup(byte[] msg, byte[] dst) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment out = arena.allocate(P1);
+      MemorySegment m = optBytes(arena, msg);
+      MemorySegment d = optBytes(arena, dst);
+      HASH_TO_G1.invokeExact(out, m, (long) len(msg), d, (long) len(dst), MemorySegment.NULL, 0L);
+      return compressG1(arena, out);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_hashToGroup", t);
+    }
+  }
+
+  public static byte[] g1HashToGroup(byte[] msg) {
+    return g1HashToGroup(msg, new byte[0]);
+  }
+
+  // ===========================================================================
+  // G2 operations
+  // ===========================================================================
+
+  public static byte[] g2Add(byte[] a, byte[] b) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment out = arena.allocate(P2);
+      add2(out, decodeG2Jac(arena, a), decodeG2Jac(arena, b));
+      return compressG2(arena, out);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_add", t);
+    }
+  }
+
+  public static byte[] g2Neg(byte[] a) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment p = decodeG2Jac(arena, a);
+      P2_CNEG.invokeExact(p, true);
+      return compressG2(arena, p);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_neg", t);
+    }
+  }
+
+  public static byte[] g2ScalarMul(byte[] a, BigInteger s) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment p = decodeG2Jac(arena, a);
+      MemorySegment scalar = scalarLE(arena, s);
+      MemorySegment out = arena.allocate(P2);
+      P2_MULT.invokeExact(out, p, scalar, 255L);
+      return compressG2(arena, out);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_scalarMul", t);
+    }
+  }
+
+  public static boolean g2Equal(byte[] a, byte[] b) {
+    try (Arena arena = Arena.ofConfined()) {
+      return (boolean)
+          P2_AFFINE_IS_EQUAL.invokeExact(decodeG2Affine(arena, a), decodeG2Affine(arena, b));
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_equal", t);
+    }
+  }
+
+  public static byte[] g2Compress(byte[] elem) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment out = arena.allocate(COMP_G2);
+      P2_AFFINE_COMPRESS.invokeExact(out, decodeG2Affine(arena, elem));
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_compress", t);
+    }
+  }
+
+  public static byte[] g2Uncompress(byte[] bytes) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment affine = uncompressG2(arena, bytes);
+      MemorySegment jac = arena.allocate(P2);
+      P2_FROM_AFFINE.invokeExact(jac, affine);
+      if (!(boolean) P2_IN_G2.invokeExact(jac)) {
+        throw new IllegalArgumentException("bls12_381_G2_uncompress: point not in subgroup G2");
+      }
+      MemorySegment out = arena.allocate(COMP_G2);
+      P2_AFFINE_COMPRESS.invokeExact(out, affine);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_uncompress", t);
+    }
+  }
+
+  public static byte[] g2HashToGroup(byte[] msg, byte[] dst) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment out = arena.allocate(P2);
+      MemorySegment m = optBytes(arena, msg);
+      MemorySegment d = optBytes(arena, dst);
+      HASH_TO_G2.invokeExact(out, m, (long) len(msg), d, (long) len(dst), MemorySegment.NULL, 0L);
+      return compressG2(arena, out);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_hashToGroup", t);
+    }
+  }
+
+  public static byte[] g2HashToGroup(byte[] msg) {
+    return g2HashToGroup(msg, new byte[0]);
+  }
+
+  /** Compressed (96-byte) G2 generator — used by tests. */
+  public static byte[] g2Generator() {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment gen = (MemorySegment) P2_GENERATOR.invokeExact();
+      MemorySegment out = arena.allocate(COMP_G2);
+      P2_COMPRESS.invokeExact(out, gen);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_generator", t);
+    }
+  }
+
+  // ===========================================================================
+  // Pairing
+  // ===========================================================================
+
+  /**
+   * Optimal-ate Miller loop of a G1 and G2 element; returns the opaque {@code blst_fp12} (576
+   * bytes). blst takes (Q=G2, P=G1) — note the swap.
+   */
+  public static byte[] millerLoop(byte[] g1, byte[] g2) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment p = decodeG1Affine(arena, g1);
+      MemorySegment q = decodeG2Affine(arena, g2);
+      MemorySegment out = arena.allocate(FP12);
+      MILLER_LOOP.invokeExact(out, q, p);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_millerLoop", t);
+    }
+  }
+
+  public static byte[] mulMlResult(byte[] a, byte[] b) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment out = arena.allocate(FP12);
+      FP12_MUL.invokeExact(out, fp12(arena, a), fp12(arena, b));
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_mulMlResult", t);
+    }
+  }
+
+  /**
+   * Whether the final exponentiations of the two Miller-loop results agree — the pairing equality
+   * check {@code e(...) == e(...)}.
+   */
+  public static boolean finalVerify(byte[] a, byte[] b) {
+    try (Arena arena = Arena.ofConfined()) {
+      return (boolean) FP12_FINALVERIFY.invokeExact(fp12(arena, a), fp12(arena, b));
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_finalVerify", t);
+    }
+  }
+
+  // ===========================================================================
+  // Aggregate helpers — not Plutus builtins (no conformance coverage);
+  // retained only so the speculative dispatch arms in Builtins compile.
+  // ===========================================================================
+
+  public static byte[] g1AddAggregate(byte[] a, byte[] b) {
+    return g1Add(a, b);
+  }
+
+  public static byte[] g2AddAggregate(byte[] a, byte[] b) {
+    return g2Add(a, b);
+  }
+
+  public static boolean g1VerifyAggregate(byte[] ml, byte[] unused) {
+    throw new UnsupportedOperationException(
+        "BLS12-381 G1 aggregate verification not a Plutus builtin");
+  }
+
+  public static boolean g2VerifyAggregate(byte[] ml, byte[] unused) {
+    throw new UnsupportedOperationException(
+        "BLS12-381 G2 aggregate verification not a Plutus builtin");
+  }
+
+  public static boolean ggVerifyAggregate(byte[] ml, byte[] unused) {
+    throw new UnsupportedOperationException(
+        "BLS12-381 GG aggregate verification not a Plutus builtin");
+  }
+
+  // ===========================================================================
+  // Internal decode / encode helpers
+  // ===========================================================================
+
+  private static MemorySegment uncompressG1(Arena arena, byte[] bytes) throws Throwable {
+    MemorySegment in = bytesIn(arena, bytes, COMP_G1, "G1");
+    MemorySegment affine = arena.allocate(P1_AFFINE);
+    int err = (int) P1_UNCOMPRESS.invokeExact(affine, in);
+    if (err != BLST_SUCCESS)
+      throw new IllegalArgumentException("bls12_381 G1 uncompress failed (blst error " + err + ")");
+    return affine;
+  }
+
+  private static MemorySegment uncompressG2(Arena arena, byte[] bytes) throws Throwable {
+    MemorySegment in = bytesIn(arena, bytes, COMP_G2, "G2");
+    MemorySegment affine = arena.allocate(P2_AFFINE);
+    int err = (int) P2_UNCOMPRESS.invokeExact(affine, in);
+    if (err != BLST_SUCCESS)
+      throw new IllegalArgumentException("bls12_381 G2 uncompress failed (blst error " + err + ")");
+    return affine;
+  }
+
+  /**
+   * Affine point for the closed group ops (inputs are already valid elements, so the cheap
+   * on-curve/encoding check from uncompress suffices).
+   */
+  private static MemorySegment decodeG1Affine(Arena arena, byte[] bytes) throws Throwable {
+    return uncompressG1(arena, bytes);
+  }
+
+  private static MemorySegment decodeG2Affine(Arena arena, byte[] bytes) throws Throwable {
+    return uncompressG2(arena, bytes);
+  }
+
+  private static MemorySegment decodeG1Jac(Arena arena, byte[] bytes) throws Throwable {
+    MemorySegment jac = arena.allocate(P1);
+    P1_FROM_AFFINE.invokeExact(jac, decodeG1Affine(arena, bytes));
+    return jac;
+  }
+
+  private static MemorySegment decodeG2Jac(Arena arena, byte[] bytes) throws Throwable {
+    MemorySegment jac = arena.allocate(P2);
+    P2_FROM_AFFINE.invokeExact(jac, decodeG2Affine(arena, bytes));
+    return jac;
+  }
+
+  private static void add1(MemorySegment out, MemorySegment a, MemorySegment b) throws Throwable {
+    P1_ADD.invokeExact(out, a, b);
+  }
+
+  private static void add2(MemorySegment out, MemorySegment a, MemorySegment b) throws Throwable {
+    P2_ADD.invokeExact(out, a, b);
+  }
+
+  private static byte[] compressG1(Arena arena, MemorySegment jac) throws Throwable {
+    MemorySegment out = arena.allocate(COMP_G1);
+    P1_COMPRESS.invokeExact(out, jac);
+    return out.toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  private static byte[] compressG2(Arena arena, MemorySegment jac) throws Throwable {
+    MemorySegment out = arena.allocate(COMP_G2);
+    P2_COMPRESS.invokeExact(out, jac);
+    return out.toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  private static MemorySegment fp12(Arena arena, byte[] bytes) {
+    if (bytes == null || bytes.length != ML_RESULT) {
+      throw new IllegalArgumentException(
+          "bls12_381 MlResult must be "
+              + ML_RESULT
+              + " bytes, got "
+              + (bytes == null ? "null" : bytes.length));
+    }
+    MemorySegment seg = arena.allocate(FP12);
+    MemorySegment.copy(bytes, 0, seg, ValueLayout.JAVA_BYTE, 0, ML_RESULT);
+    return seg;
+  }
+
+  /**
+   * Reduce {@code s} mod r into a non-negative little-endian 32-byte scalar. n·P == (n mod r)·P
+   * since the subgroup has order r, so negative or oversize scalars are handled uniformly.
+   */
+  private static MemorySegment scalarLE(Arena arena, BigInteger s) {
+    BigInteger m = s.mod(R); // BigInteger.mod is always non-negative, in [0, r)
+    byte[] be = m.toByteArray(); // big-endian, possibly with a leading sign byte
+    byte[] le = new byte[32];
+    int n = Math.min(be.length, 32);
+    for (int i = 0; i < n; i++) le[i] = be[be.length - 1 - i]; // reverse to little-endian
+    MemorySegment seg = arena.allocate(32);
+    MemorySegment.copy(le, 0, seg, ValueLayout.JAVA_BYTE, 0, 32);
+    return seg;
+  }
+
+  private static MemorySegment bytesIn(Arena arena, byte[] bytes, int expected, String which) {
+    if (bytes == null || bytes.length != expected) {
+      throw new IllegalArgumentException(
+          "bls12_381 "
+              + which
+              + " element must be "
+              + expected
+              + " bytes, got "
+              + (bytes == null ? "null" : bytes.length));
+    }
+    MemorySegment seg = arena.allocate(expected);
+    MemorySegment.copy(bytes, 0, seg, ValueLayout.JAVA_BYTE, 0, expected);
+    return seg;
+  }
+
+  private static int len(byte[] b) {
+    return b == null ? 0 : b.length;
+  }
+
+  /**
+   * Copy a (possibly empty/null) byte array into native memory; empty maps to a NULL pointer,
+   * matching blst's {@code DEFNULL} parameters.
+   */
+  private static MemorySegment optBytes(Arena arena, byte[] b) {
+    if (b == null || b.length == 0) return MemorySegment.NULL;
+    MemorySegment seg = arena.allocate(b.length);
+    MemorySegment.copy(b, 0, seg, ValueLayout.JAVA_BYTE, 0, b.length);
+    return seg;
+  }
+
+  /** Surface a clean unchecked exception from the {@code invokeExact} throws. */
+  private static RuntimeException rethrow(String op, Throwable t) {
+    if (t instanceof RuntimeException re) return re;
+    return new IllegalStateException(op + ": " + t.getMessage(), t);
+  }
+}

@@ -23,4 +23,9 @@ tasks.test {
     if (subset != null) {
         systemProperty("pluc.conformance.subset", subset)
     }
+    // BLS12-381 builtins load libblst via FFM. The nix dev shell puts libblst on
+    // the loader path (DYLD/LD); allow an explicit absolute override from -D too.
+    System.getProperty("cardano.bean.libblst.path")?.let {
+        systemProperty("cardano.bean.libblst.path", it)
+    }
 }
