@@ -86,36 +86,36 @@ class BuiltinsTest {
   }
 
   @Test
-  void divideIntegerCeiling() {
-    // 10 / 3 = 4 (ceiling)
+  void divideIntegerFloor() {
+    // 10 / 3 = 3 (floor division: 3.33... → 3)
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.DIVIDE_INTEGER,
         List.of(
             new UplcAst.Const.IntegerValue(BigInteger.valueOf(10)),
             new UplcAst.Const.IntegerValue(BigInteger.valueOf(3))));
-    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(4)), result);
+    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(3)), result);
   }
 
   @Test
-  void divideIntegerNegativeCeiling() {
-    // -10 / 3 = -3 (ceiling: -3.33... → -3)
+  void divideIntegerNegativeFloor() {
+    // -10 / 3 = -4 (floor: -3.33... → -4)
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.DIVIDE_INTEGER,
         List.of(
             new UplcAst.Const.IntegerValue(BigInteger.valueOf(-10)),
             new UplcAst.Const.IntegerValue(BigInteger.valueOf(3))));
-    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(-3)), result);
+    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(-4)), result);
   }
 
   @Test
   void divideIntegerNegativeByNegative() {
-    // -10 / -3 = 4 (ceiling: 3.33... → 4)
+    // -10 / -3 = 3 (floor: 3.33... → 3)
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.DIVIDE_INTEGER,
         List.of(
             new UplcAst.Const.IntegerValue(BigInteger.valueOf(-10)),
             new UplcAst.Const.IntegerValue(BigInteger.valueOf(-3))));
-    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(4)), result);
+    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(3)), result);
   }
 
   @Test
@@ -217,13 +217,13 @@ class BuiltinsTest {
 
   @Test
   void modIntegerNegativeByNegative() {
-    // -10 mod -3 = 2 (non-negative result)
+    // -10 mod -3 = -1 (floor-compatible mod: same sign as divisor)
     var result = Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.MOD_INTEGER,
         List.of(
             new UplcAst.Const.IntegerValue(BigInteger.valueOf(-10)),
             new UplcAst.Const.IntegerValue(BigInteger.valueOf(-3))));
-    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(2)), result);
+    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.valueOf(-1)), result);
   }
 
   @Test
@@ -787,16 +787,15 @@ class BuiltinsTest {
 
   @Test
   void integerToByteStringNegative() {
-    // -1 in 4 bytes (twos complement): 0xffffffff
-    var result = Builtins.evaluateBuiltin(
-        UplcAst.BuiltinFunction.INTEGER_TO_BYTE_STRING,
-        List.of(
-            new UplcAst.Const.BoolValue(true),
-            new UplcAst.Const.IntegerValue(BigInteger.valueOf(4)),
-            new UplcAst.Const.IntegerValue(BigInteger.valueOf(-1))));
-    byte[] expected = new byte[] {(byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff};
-    assertArrayEquals(expected,
-        ((UplcAst.Const.ByteStringValue) result).bytes());
+    // Negative inputs are rejected (PluC semantics)
+    assertThrows(CekMachine.CekException.class, () -> {
+      Builtins.evaluateBuiltin(
+          UplcAst.BuiltinFunction.INTEGER_TO_BYTE_STRING,
+          List.of(
+              new UplcAst.Const.BoolValue(true),
+              new UplcAst.Const.IntegerValue(BigInteger.valueOf(4)),
+              new UplcAst.Const.IntegerValue(BigInteger.valueOf(-1))));
+    });
   }
 
   // ===========================================================================

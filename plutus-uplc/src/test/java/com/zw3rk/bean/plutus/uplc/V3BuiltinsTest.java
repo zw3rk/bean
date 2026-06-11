@@ -28,13 +28,13 @@ class V3BuiltinsTest {
 
   @Test void andByteString() {
     var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.AND_BYTE_STRING,
-        consts(bs(0x0f, 0x30), bs(0x33)));
-    assertArrayEquals(new byte[]{0x30}, ((UplcAst.Const.ByteStringValue) r).bytes());
+        consts(bool(false), bs(0x0f), bs(0x33)));
+    assertArrayEquals(new byte[]{0x03}, ((UplcAst.Const.ByteStringValue) r).bytes());
   }
 
   @Test void xorByteString() {
     var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.XOR_BYTE_STRING,
-        consts(bs(0x0f), bs(0x0a)));
+        consts(bool(false), bs(0x0f), bs(0x0a)));
     assertArrayEquals(new byte[]{0x05}, ((UplcAst.Const.ByteStringValue) r).bytes());
   }
 
@@ -45,8 +45,9 @@ class V3BuiltinsTest {
   }
 
   @Test void readBit() {
+    // LSB indexing: bit 0 is the LSB of the last byte
     var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.READ_BIT,
-        consts(bs(0x80), integer(0)));
+        consts(bs(0x01), integer(0)));
     assertTrue(((UplcAst.Const.BoolValue) r).value());
   }
 
@@ -57,14 +58,15 @@ class V3BuiltinsTest {
   }
 
   @Test void findFirstSetBit() {
+    // LSB scanning: find lowest-index set bit from the right
     var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.FIND_FIRST_SET_BIT,
-        consts(bs(0x00, 0x08)));
-    assertEquals(BigInteger.valueOf(12), ((UplcAst.Const.IntegerValue) r).value());
+        consts(bs(0x08, 0x00)));
+    assertEquals(BigInteger.valueOf(11), ((UplcAst.Const.IntegerValue) r).value());
   }
 
   @Test void replicateByte() {
     var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.REPLICATE_BYTE,
-        consts(integer(3), bs(0x42)));
+        consts(integer(3), integer(0x42)));
     assertArrayEquals(new byte[]{0x42, 0x42, 0x42},
         ((UplcAst.Const.ByteStringValue) r).bytes());
   }
@@ -84,5 +86,9 @@ class V3BuiltinsTest {
 
   private static UplcAst.Const integer(long n) {
     return new UplcAst.Const.IntegerValue(BigInteger.valueOf(n));
+  }
+
+  private static UplcAst.Const bool(boolean b) {
+    return new UplcAst.Const.BoolValue(b);
   }
 }

@@ -91,7 +91,15 @@ class Secp256k1BuiltinTest {
     var signer = new ECDSASigner();
     signer.init(true, (ECPrivateKeyParameters) kp.getPrivate());
     var sig = signer.generateSignature(msg);
-    byte[] compactSig = toCompact(sig[0], sig[1]);
+    // Plutus (like libsecp256k1) accepts only canonical low-S signatures, which
+    // the verifyEcdsaSecp256k1Signature builtin enforces. BouncyCastle's
+    // ECDSASigner does not normalize S, so map a high-S value to its canonical
+    // low-S form (s -> N - s) — exactly what a real Cardano signer produces.
+    java.math.BigInteger s = sig[1];
+    if (s.compareTo(DOMAIN.getN().shiftRight(1)) > 0) {
+        s = DOMAIN.getN().subtract(s);
+    }
+    byte[] compactSig = toCompact(sig[0], s);
 
     // Apply the builtin via CEK
     UplcAst.Term t = apply3(

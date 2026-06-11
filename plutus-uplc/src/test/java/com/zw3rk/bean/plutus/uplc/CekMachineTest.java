@@ -288,7 +288,7 @@ class CekMachineTest {
         var r = eval(new UplcAst.Term.Constr(java.math.BigInteger.ZERO, List.of()));
         assertInstanceOf(CekMachine.CekValue.ConstrApp.class, r);
         var c = (CekMachine.CekValue.ConstrApp) r;
-        assertEquals(0, c.tag());
+        assertEquals(java.math.BigInteger.ZERO, c.tag());
         assertTrue(c.args().isEmpty());
     }
 
@@ -298,7 +298,7 @@ class CekMachineTest {
         var r = eval(new UplcAst.Term.Constr(java.math.BigInteger.ONE, List.of(conInt(10), conInt(20))));
         assertInstanceOf(CekMachine.CekValue.ConstrApp.class, r);
         var c = (CekMachine.CekValue.ConstrApp) r;
-        assertEquals(1, c.tag());
+        assertEquals(java.math.BigInteger.ONE, c.tag());
         assertEquals(2, c.args().size());
         assertEquals(BigInteger.valueOf(10),
             ((UplcAst.Const.IntegerValue) ((CekMachine.CekValue.Con) c.args().get(0)).value()).value());
@@ -314,7 +314,7 @@ class CekMachineTest {
             List.of(force(delay(conInt(7))), conInt(8))));
         assertInstanceOf(CekMachine.CekValue.ConstrApp.class, r);
         var c = (CekMachine.CekValue.ConstrApp) r;
-        assertEquals(0, c.tag());
+        assertEquals(java.math.BigInteger.ZERO, c.tag());
         assertEquals(2, c.args().size());
         assertEquals(BigInteger.valueOf(7),
             ((UplcAst.Const.IntegerValue) ((CekMachine.CekValue.Con) c.args().get(0)).value()).value());

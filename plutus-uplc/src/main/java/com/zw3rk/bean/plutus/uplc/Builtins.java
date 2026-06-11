@@ -175,6 +175,16 @@ public final class Builtins {
       case BLS12_381_G2_VERIFY_AGGREGATE -> blsG2VerifyAggregate(args);
       case BLS12_381_GG_VERIFY_AGGREGATE -> blsGgVerifyAggregate(args);
 
+      // ---- ByteString comparisons (91-92) ----
+      case LESS_THAN_BYTESTRING        -> lessThanByteString(args);
+      case LESS_THAN_EQUALS_BYTESTRING -> lessThanEqualsByteString(args);
+
+      // ---- V3 list/array builtins (93-96) ----
+      case DROP_LIST          -> dropList(args);
+      case LENGTH_OF_ARRAY    -> lengthOfArray(args);
+      case LIST_TO_ARRAY      -> listToArray(args);
+      case INDEX_ARRAY        -> indexArray(args);
+
       // ---- Unimplemented builtins (throw UnsupportedOperationException) ----
       default -> throw new UnsupportedOperationException(
           "builtin " + builtin + " not yet implemented");
@@ -207,15 +217,15 @@ public final class Builtins {
   }
 
   /**
-   * Ceiling division: rounds the quotient toward positive infinity.
-   * {@code divideInteger(a, b) = ceil(a / b)}.
+   * Floor division: rounds the quotient toward negative infinity.
+   * {@code divideInteger(a, b) = floor(a / b)}.
    *
-   * <p>Matches GMP's {@code mpz_cdiv_q} (ceiling division). Examples:
+   * <p>Matches GMP's {@code mpz_fdiv_q} (floor division). Examples:
    * <ul>
-   *   <li>{@code 10 / 3 = 4} (3.33... → ceil → 4)
-   *   <li>{@code -10 / 3 = -3} (-3.33... → ceil → -3)
-   *   <li>{@code 10 / -3 = -3} (-3.33... → ceil → -3)
-   *   <li>{@code -10 / -3 = 4} (3.33... → ceil → 4)
+   *   <li>{@code 10 / 3 = 3} (3.33... → floor → 3)
+   *   <li>{@code -10 / 3 = -4} (-3.33... → floor → -4)
+   *   <li>{@code 10 / -3 = -4} (-3.33... → floor → -4)
+   *   <li>{@code -10 / -3 = 3} (3.33... → floor → 3)
    * </ul>
    */
   private static UplcAst.Const divideInteger(List<UplcAst.Const> args) {
@@ -224,16 +234,13 @@ public final class Builtins {
     var b = getInteger(args, 1, "divideInteger");
     checkDivisionByZero(b, "divideInteger");
 
-    // Ceiling division: ceil(a / b)
+    // Floor division: truncate toward zero, then adjust if signs differ
     BigInteger[] divAndRem = a.divideAndRemainder(b);
     BigInteger q = divAndRem[0];
     BigInteger r = divAndRem[1];
 
-    // For ceiling: if remainder != 0 and signs of a/b are same, add 1
-    // ceil(a/b) = floor((a + |b| - 1) / b) for b > 0
-    // But more generally: if r != 0 and sign(r) == sign(b) → q+1
-    if (r.signum() != 0 && r.signum() == b.signum()) {
-      q = q.add(BigInteger.ONE);
+    if (r.signum() != 0 && r.signum() != b.signum()) {
+      q = q.subtract(BigInteger.ONE);
     }
     return new UplcAst.Const.IntegerValue(q);
   }
@@ -267,8 +274,9 @@ public final class Builtins {
   }
 
   /**
-   * Modulo: always returns a non-negative result (or zero).
-   * {@code modInteger(a, b) = ((a % b) + |b|) % |b|}.
+   * Modulo: remainder where result has the same sign as the divisor
+   * (floor division remainder, matching GMP's mpz_mod).
+   * {@code modInteger(a, b) = a - floor(a/b) * b}.
    */
   private static UplcAst.Const modInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("modInteger"), args, 2);
@@ -276,10 +284,10 @@ public final class Builtins {
     var b = getInteger(args, 1, "modInteger");
     checkDivisionByZero(b, "modInteger");
 
-    // (a % b + |b|) % |b|  — always non-negative
-    BigInteger r = a.remainder(b);
-    if (r.signum() < 0) {
-      r = r.add(b.abs());
+    // Floor-compatible mod: result has same sign as divisor
+    BigInteger r = a.mod(b.abs());
+    if (b.signum() < 0 && r.signum() != 0) {
+      r = r.subtract(b.abs());
     }
     return new UplcAst.Const.IntegerValue(r);
   }
@@ -617,16 +625,14 @@ public final class Builtins {
 
   private static UplcAst.Const mkNilData(List<UplcAst.Const> args) {
     checkArgCount(builtinName("mkNilData"), args, 1);
-    // The argument is unit — ignored. Returns an empty ProtoList of Data.
     getUnit(args, 0, "mkNilData");
-    return new UplcAst.Const.ProtoList(List.of());
+    return new UplcAst.Const.DataValue(new byte[]{(byte)0xD8, 0x79, (byte)0x80});
   }
 
   private static UplcAst.Const mkNilPairData(List<UplcAst.Const> args) {
     checkArgCount(builtinName("mkNilPairData"), args, 1);
-    // The argument is unit — ignored. Returns an empty ProtoList.
     getUnit(args, 0, "mkNilPairData");
-    return new UplcAst.Const.ProtoList(List.of());
+    return new UplcAst.Const.DataValue(new byte[]{(byte)0xD8, 0x79, (byte)0x80});
   }
 
   // ===========================================================================
@@ -708,11 +714,27 @@ public final class Builtins {
   // secp256k1 ECDSA
   // ===========================================================================
 
+  private static final java.math.BigInteger SECP256K1_N = new java.math.BigInteger(
+      "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", 16);
+  private static final java.math.BigInteger SECP256K1_N_HALF = SECP256K1_N.shiftRight(1);
+
   private static UplcAst.Const verifyEcdsaSecp256k1(List<UplcAst.Const> args) {
     checkArgCount(builtinName("verifyEcdsaSecp256k1Signature"), args, 3);
     byte[] publicKey = getByteString(args, 0, "verifyEcdsaSecp256k1Signature");
     byte[] message   = getByteString(args, 1, "verifyEcdsaSecp256k1Signature");
     byte[] signature = getByteString(args, 2, "verifyEcdsaSecp256k1Signature");
+    if (message.length != 32)
+      throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: message must be 32 bytes");
+    if (signature.length != 64)
+      throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: signature must be 64 bytes");
+    java.math.BigInteger r = new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 0, 32));
+    java.math.BigInteger s = new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 32, 64));
+    if (r.signum() <= 0 || r.compareTo(SECP256K1_N) >= 0)
+      throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: r out of range");
+    if (s.signum() <= 0 || s.compareTo(SECP256K1_N) >= 0)
+      throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: s out of range");
+    // Reject high-S signatures (BIP62 low-S rule)
+    if (s.compareTo(SECP256K1_N_HALF) > 0) return new UplcAst.Const.BoolValue(false);
     try {
       boolean valid = com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, signature);
       return new UplcAst.Const.BoolValue(valid);
@@ -818,36 +840,32 @@ public final class Builtins {
     boolean bigEndian = getBool(args, 0, "integerToByteString");
     BigInteger widthBI = getInteger(args, 1, "integerToByteString");
     if (widthBI.signum() < 0) throw new CekMachine.CekException("integerToByteString: negative width");
-    int width = widthBI.intValueExact();
-    if (width > 8192) throw new CekMachine.CekException("integerToByteString: width too large");
+    if (widthBI.compareTo(BigInteger.valueOf(8192)) > 0)
+        throw new CekMachine.CekException("integerToByteString: width too large");
     BigInteger value = getInteger(args, 2, "integerToByteString");
+    if (value.signum() < 0) throw new CekMachine.CekException("integerToByteString: negative input not allowed");
 
-    byte[] result;
-    if (value.signum() >= 0) {
-      // Non-negative: output as unsigned big-endian, padded to at least width
-      byte[] raw = value.toByteArray();
-      // Remove leading zero sign byte if present
-      int offset = (raw.length > 1 && raw[0] == 0) ? 1 : 0;
-      int rawLen = raw.length - offset;
-      int outLen = Math.max(width, rawLen);
-      result = new byte[outLen];
-      System.arraycopy(raw, offset, result, outLen - rawLen, rawLen);
-    } else {
-      // Negative: twos complement of at least width bytes
-      // BigInteger.toByteArray() already gives twos complement with sign byte
-      byte[] raw = value.toByteArray();
-      // If the raw representation is wider than width, need to truncate
-      // (keep only the lower width bytes). If narrower, sign-extend.
-      if (raw.length >= width) {
-        // Truncate to last width bytes
-        result = new byte[width];
-        System.arraycopy(raw, raw.length - width, result, 0, width);
-      } else {
-        // Sign-extend: pad with leading 0xFF (negative)
-        result = new byte[width];
-        Arrays.fill(result, (byte) 0xFF);
-        System.arraycopy(raw, 1, result, width - (raw.length - 1), raw.length - 1);
-        // Note: raw[0] is the sign byte we skip
+    if (value.signum() == 0) {
+      // Zero: output all-zero bytes of the requested width (empty if unbounded)
+      if (widthBI.signum() == 0) return new UplcAst.Const.ByteStringValue(new byte[0]);
+      byte[] result = new byte[widthBI.intValueExact()];
+      return new UplcAst.Const.ByteStringValue(result);
+    }
+
+    byte[] raw = value.toByteArray();
+    int offset = (raw.length > 1 && raw[0] == 0) ? 1 : 0;
+    int rawLen = raw.length - offset;
+    if (widthBI.signum() > 0 && rawLen > widthBI.intValueExact())
+        throw new CekMachine.CekException("integerToByteString: value too large for width");
+    int outLen = widthBI.signum() > 0 ? widthBI.intValueExact() : rawLen;
+    if (outLen > 8192) throw new CekMachine.CekException("integerToByteString: value too large");
+    byte[] result = new byte[outLen];
+    System.arraycopy(raw, offset, result, outLen - rawLen, rawLen);
+    if (!bigEndian) {
+      for (int i = 0; i < result.length / 2; i++) {
+        byte tmp = result[i];
+        result[i] = result[result.length - 1 - i];
+        result[result.length - 1 - i] = tmp;
       }
     }
     return new UplcAst.Const.ByteStringValue(result);
@@ -1827,42 +1845,48 @@ public final class Builtins {
   // ===========================================================================
 
   private static UplcAst.Const andByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("andByteString"), args, 2);
-    byte[] a = getByteString(args, 0, "andByteString");
-    byte[] b = getByteString(args, 1, "andByteString");
-    byte[] result = new byte[Math.max(a.length, b.length)];
-    for (int i = 0; i < result.length; i++) {
-      byte ba = i < a.length ? a[a.length - 1 - i] : 0;
-      byte bb = i < b.length ? b[b.length - 1 - i] : 0;
-      result[result.length - 1 - i] = (byte) (ba & bb);
+    checkArgCount(builtinName("andByteString"), args, 3);
+    boolean pad = getBool(args, 0, "andByteString");
+    byte[] a = getByteString(args, 1, "andByteString");
+    byte[] b = getByteString(args, 2, "andByteString");
+    int resultLen = pad ? Math.max(a.length, b.length) : Math.min(a.length, b.length);
+    byte[] result = new byte[resultLen];
+    for (int i = 0; i < resultLen; i++) {
+      int ba = (i < a.length) ? (a[i] & 0xFF) : (pad ? 0xFF : 0);
+      int bb = (i < b.length) ? (b[i] & 0xFF) : (pad ? 0xFF : 0);
+      result[i] = (byte) (ba & bb);
     }
-    return new UplcAst.Const.ByteStringValue(stripLeadingZeros(result));
+    return new UplcAst.Const.ByteStringValue(result);
   }
 
   private static UplcAst.Const orByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("orByteString"), args, 2);
-    byte[] a = getByteString(args, 0, "orByteString");
-    byte[] b = getByteString(args, 1, "orByteString");
-    byte[] result = new byte[Math.max(a.length, b.length)];
-    for (int i = 0; i < result.length; i++) {
-      byte ba = i < a.length ? a[a.length - 1 - i] : 0;
-      byte bb = i < b.length ? b[b.length - 1 - i] : 0;
-      result[result.length - 1 - i] = (byte) (ba | bb);
+    checkArgCount(builtinName("orByteString"), args, 3);
+    boolean pad = getBool(args, 0, "orByteString");
+    byte[] a = getByteString(args, 1, "orByteString");
+    byte[] b = getByteString(args, 2, "orByteString");
+    int resultLen = pad ? Math.max(a.length, b.length) : Math.min(a.length, b.length);
+    byte[] result = new byte[resultLen];
+    for (int i = 0; i < resultLen; i++) {
+      byte ba = (i < a.length) ? a[i] : 0;
+      byte bb = (i < b.length) ? b[i] : 0;
+      result[i] = (byte) (ba | bb);
     }
-    return new UplcAst.Const.ByteStringValue(stripLeadingZeros(result));
+    return new UplcAst.Const.ByteStringValue(result);
   }
 
   private static UplcAst.Const xorByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("xorByteString"), args, 2);
-    byte[] a = getByteString(args, 0, "xorByteString");
-    byte[] b = getByteString(args, 1, "xorByteString");
-    byte[] result = new byte[Math.max(a.length, b.length)];
-    for (int i = 0; i < result.length; i++) {
-      byte ba = i < a.length ? a[a.length - 1 - i] : 0;
-      byte bb = i < b.length ? b[b.length - 1 - i] : 0;
-      result[result.length - 1 - i] = (byte) (ba ^ bb);
+    checkArgCount(builtinName("xorByteString"), args, 3);
+    boolean pad = getBool(args, 0, "xorByteString");
+    byte[] a = getByteString(args, 1, "xorByteString");
+    byte[] b = getByteString(args, 2, "xorByteString");
+    int resultLen = pad ? Math.max(a.length, b.length) : Math.min(a.length, b.length);
+    byte[] result = new byte[resultLen];
+    for (int i = 0; i < resultLen; i++) {
+      byte ba = (i < a.length) ? a[i] : 0;
+      byte bb = (i < b.length) ? b[i] : 0;
+      result[i] = (byte) (ba ^ bb);
     }
-    return new UplcAst.Const.ByteStringValue(stripLeadingZeros(result));
+    return new UplcAst.Const.ByteStringValue(result);
   }
 
   private static UplcAst.Const complementByteString(List<UplcAst.Const> args) {
@@ -1877,39 +1901,35 @@ public final class Builtins {
     checkArgCount(builtinName("readBit"), args, 2);
     byte[] s = getByteString(args, 0, "readBit");
     BigInteger idx = getInteger(args, 1, "readBit");
-    int bitIndex = idx.intValue();
-    int byteIndex = bitIndex / 8;
-    int bitPos = 7 - (bitIndex % 8);
-    boolean bit = byteIndex < s.length && ((s[s.length - 1 - byteIndex] >> bitPos) & 1) == 1;
+    long bitIndex = idx.longValue();
+    if (bitIndex < 0 || s.length == 0 || bitIndex / 8 >= s.length)
+      throw new CekMachine.CekException("readBit: position " + bitIndex + " out of bounds");
+    int byteIndex = s.length - 1 - (int)(bitIndex / 8);
+    int bitPos = (int)(bitIndex % 8);
+    boolean bit = ((s[byteIndex] >> bitPos) & 1) == 1;
     return new UplcAst.Const.BoolValue(bit);
   }
 
   private static UplcAst.Const writeBits(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("writeBits"), args, 5);
+    checkArgCount(builtinName("writeBits"), args, 3);
     byte[] s = getByteString(args, 0, "writeBits");
-    BigInteger start = getInteger(args, 1, "writeBits");
-    BigInteger count = getInteger(args, 2, "writeBits");
-    BigInteger value = getInteger(args, 3, "writeBits");
-    byte[] padding = getByteString(args, 4, "writeBits");
-    int startBit = start.intValue();
-    int bitCount = count.intValue();
-    long val = value.longValue();
-    int byteLen = (startBit + bitCount + 7) / 8;
-    byte[] result = new byte[Math.max(s.length, byteLen)];
+    var positions = getProtoList(args, 1, "writeBits");
+    boolean bitValue = getBool(args, 2, "writeBits");
+    byte[] result = new byte[s.length];
     System.arraycopy(s, 0, result, 0, s.length);
-    for (int i = 0; i < Math.min(bitCount, 64); i++) {
-      int absBit = startBit + i;
-      int byteIdx = absBit / 8, bitPos = 7 - (absBit % 8);
-      while (byteIdx >= result.length) {
-        byte[] tmp = new byte[result.length + 1];
-        System.arraycopy(result, 0, tmp, 1, result.length);
-        tmp[0] = padding.length > 0 ? padding[0] : 0;
-        result = tmp;
+    for (var elem : positions.elements()) {
+      if (!(elem instanceof UplcAst.Const.IntegerValue iv))
+        throw new IllegalArgumentException("writeBits: position list must contain integers");
+      long pos = iv.value().longValue();
+      if (pos < 0 || s.length == 0 || pos / 8 >= s.length)
+        throw new CekMachine.CekException("writeBits: bit position out of bounds");
+      int byteIdx = result.length - 1 - (int)(pos / 8);
+      int bitPos = (int)(pos % 8);
+      if (bitValue) {
+        result[byteIdx] |= (byte) (1 << bitPos);
+      } else {
+        result[byteIdx] &= (byte) ~(1 << bitPos);
       }
-      if (((val >> i) & 1) == 1)
-        result[result.length - 1 - byteIdx] |= (byte) (1 << bitPos);
-      else
-        result[result.length - 1 - byteIdx] &= (byte) ~(1 << bitPos);
     }
     return new UplcAst.Const.ByteStringValue(result);
   }
@@ -1917,11 +1937,15 @@ public final class Builtins {
   private static UplcAst.Const replicateByte(List<UplcAst.Const> args) {
     checkArgCount(builtinName("replicateByte"), args, 2);
     BigInteger n = getInteger(args, 0, "replicateByte");
-    byte[] b = getByteString(args, 1, "replicateByte");
-    int count = n.intValue();
-    byte byteVal = b.length > 0 ? b[0] : 0;
+    BigInteger b = getInteger(args, 1, "replicateByte");
+    if (n.signum() < 0 || n.compareTo(BigInteger.valueOf(8192)) > 0)
+        throw new CekMachine.CekException("replicateByte: count out of range 0..8192");
+    if (b.signum() < 0 || b.compareTo(BigInteger.valueOf(255)) > 0)
+        throw new CekMachine.CekException("replicateByte: byte value out of range 0..255");
+    int count = n.intValueExact();
+    int byteVal = b.intValueExact();
     byte[] result = new byte[count];
-    java.util.Arrays.fill(result, byteVal);
+    java.util.Arrays.fill(result, (byte) byteVal);
     return new UplcAst.Const.ByteStringValue(result);
   }
 
@@ -1929,58 +1953,66 @@ public final class Builtins {
     checkArgCount(builtinName("shiftByteString"), args, 2);
     byte[] s = getByteString(args, 0, "shiftByteString");
     BigInteger n = getInteger(args, 1, "shiftByteString");
-    int bits = n.intValue();
-    if (bits == 0) return new UplcAst.Const.ByteStringValue(s.clone());
-    if (bits > 0) {
-      int byteShift = bits / 8, bitShift = bits % 8;
-      byte[] result = new byte[s.length + byteShift + (bitShift > 0 ? 1 : 0)];
-      for (int i = s.length - 1; i >= 0; i--) {
-        int ti = result.length - 1 - byteShift - (s.length - 1 - i);
-        if (ti >= 0) result[ti] = s[i];
-      }
-      if (bitShift > 0) {
-        int carry = 0;
-        for (int i = result.length - 1; i >= 0; i--) {
-          int v = (result[i] & 0xff) << bitShift | carry;
-          result[i] = (byte) v;
-          carry = v >>> 8;
+    long totalBits = (long) s.length * 8;
+    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
+    // For huge shifts, clamp to total_bits (result is all zeros either way)
+    long shift;
+    try {
+      shift = n.longValueExact();
+    } catch (ArithmeticException e) {
+      // Value doesn't fit in long; if positive -> all zeros, if negative -> huge right shift = all zeros
+      shift = n.signum() > 0 ? totalBits : -totalBits;
+    }
+    if (shift > totalBits) shift = totalBits;
+    if (shift < -totalBits) shift = -totalBits;
+    byte[] result = new byte[s.length];
+    if (shift > 0) {
+      long byteShift = shift / 8;
+      long bitShift = shift % 8;
+      for (int i = (int) byteShift; i < s.length; i++) {
+        result[i - (int) byteShift] |= (byte) ((s[i] & 0xFF) << bitShift);
+        if (bitShift > 0 && i > byteShift) {
+          result[i - (int) byteShift - 1] |= (byte) ((s[i] & 0xFF) >> (8 - bitShift));
         }
       }
-      return new UplcAst.Const.ByteStringValue(stripLeadingZeros(result));
-    }
-    int rshift = -bits, byteShift = rshift / 8, bitShift = rshift % 8;
-    int newLen = Math.max(0, s.length - byteShift);
-    byte[] result = new byte[newLen];
-    for (int i = byteShift; i < s.length; i++)
-      if (i - byteShift >= 0) result[newLen - 1 - (s.length - 1 - i) - byteShift] = s[i];
-    if (bitShift > 0 && result.length > 0)
-      for (int i = 0; i < result.length; i++) {
-        int v = (result[i] & 0xff) >>> bitShift;
-        if (i + 1 < result.length) v |= (result[i + 1] & 0xff) << (8 - bitShift);
-        result[i] = (byte) v;
+    } else if (shift < 0) {
+      shift = -shift;
+      long byteShift = shift / 8;
+      long bitShift = shift % 8;
+      for (int i = 0; i < s.length; i++) {
+        if (i + byteShift < s.length) {
+          result[i + (int) byteShift] |= (byte) ((s[i] & 0xFF) >> bitShift);
+          if (bitShift > 0 && i + byteShift + 1 < s.length) {
+            result[i + (int) byteShift + 1] |= (byte) ((s[i] & 0xFF) << (8 - bitShift));
+          }
+        }
       }
-    return new UplcAst.Const.ByteStringValue(stripLeadingZeros(result));
+    } else {
+      return new UplcAst.Const.ByteStringValue(s.clone());
+    }
+    return new UplcAst.Const.ByteStringValue(result);
   }
 
   private static UplcAst.Const rotateByteString(List<UplcAst.Const> args) {
     checkArgCount(builtinName("rotateByteString"), args, 2);
     byte[] s = getByteString(args, 0, "rotateByteString");
     BigInteger n = getInteger(args, 1, "rotateByteString");
-    int bits = n.intValue();
-    if (s.length == 0 || bits == 0) return new UplcAst.Const.ByteStringValue(s.clone());
+    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
     int totalBits = s.length * 8;
-    bits = ((bits % totalBits) + totalBits) % totalBits;
-    // Shift + wrap-around
-    byte[] result = Arrays.copyOf(s, s.length);
-    byte[] shifted = new byte[s.length];
-    int byteShift = bits / 8, bitShift = bits % 8;
+    long shift = n.mod(BigInteger.valueOf(totalBits)).longValue();
+    if (shift == 0) return new UplcAst.Const.ByteStringValue(s.clone());
+    byte[] result = new byte[s.length];
+    long byteShift = shift / 8;
+    long bitShift = shift % 8;
     for (int i = 0; i < s.length; i++) {
-      int si = (i + byteShift) % s.length;
-      int v = (s[si] & 0xff) << bitShift;
-      if (si + 1 < s.length) v |= (s[si + 1] & 0xff) >>> (8 - bitShift);
-      shifted[i] = (byte) (v & 0xff);
+      int si = (int) ((i + byteShift) % s.length);
+      result[i] |= (byte) ((s[si] & 0xFF) << bitShift);
+      if (bitShift > 0) {
+        int nextSi = (int) ((si + 1) % s.length);
+        result[i] |= (byte) ((s[nextSi] & 0xFF) >> (8 - bitShift));
+      }
     }
-    return new UplcAst.Const.ByteStringValue(shifted);
+    return new UplcAst.Const.ByteStringValue(result);
   }
 
   private static UplcAst.Const countSetBits(List<UplcAst.Const> args) {
@@ -1994,11 +2026,12 @@ public final class Builtins {
   private static UplcAst.Const findFirstSetBit(List<UplcAst.Const> args) {
     checkArgCount(builtinName("findFirstSetBit"), args, 1);
     byte[] s = getByteString(args, 0, "findFirstSetBit");
-    for (int i = 0; i < s.length; i++) {
+    for (int i = s.length - 1; i >= 0; i--) {
       if (s[i] == 0) continue;
       for (int bit = 0; bit < 8; bit++)
-        if ((s[i] & (1 << (7 - bit))) != 0)
-          return new UplcAst.Const.IntegerValue(BigInteger.valueOf((long) i * 8 + bit));
+        if ((s[i] & (1 << bit)) != 0)
+          return new UplcAst.Const.IntegerValue(
+              BigInteger.valueOf((long)(s.length - 1 - i) * 8 + bit));
     }
     return new UplcAst.Const.IntegerValue(BigInteger.valueOf(-1));
   }
@@ -2008,8 +2041,14 @@ public final class Builtins {
     BigInteger base = getInteger(args, 0, "expModInteger");
     BigInteger exp  = getInteger(args, 1, "expModInteger");
     BigInteger mod  = getInteger(args, 2, "expModInteger");
-    if (mod.signum() == 0) throw new ArithmeticException("expModInteger: modulus is zero");
-    return new UplcAst.Const.IntegerValue(base.modPow(exp, mod.abs()));
+    if (mod.signum() <= 0) throw new CekMachine.CekException("expModInteger: modulus must be positive");
+    if (exp.signum() < 0) {
+      // Negative exponent: compute modular inverse
+      BigInteger invBase = base.modInverse(mod);
+      exp = exp.negate();
+      base = invBase;
+    }
+    return new UplcAst.Const.IntegerValue(base.modPow(exp, mod));
   }
 
   private static byte[] stripLeadingZeros(byte[] arr) {
@@ -2028,25 +2067,21 @@ public final class Builtins {
 
   private static UplcAst.Const blsG1Add(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_add"), args, 2);
-    byte[] a = getByteString(args, 0, "bls12_381_G1_add");
-    byte[] b = getByteString(args, 1, "bls12_381_G1_add");
     return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.Bls12381.g1Add(a, b));
+        com.zw3rk.bean.crypto.Bls12381.g1Add(g1Elem(args, 0), g1Elem(args, 1)));
   }
 
   private static UplcAst.Const blsG1Neg(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_neg"), args, 1);
-    byte[] a = getByteString(args, 0, "bls12_381_G1_neg");
     return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.Bls12381.g1Neg(a));
+        com.zw3rk.bean.crypto.Bls12381.g1Neg(g1Elem(args, 0)));
   }
 
   private static UplcAst.Const blsG1ScalarMul(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_scalarMul"), args, 2);
-    byte[] a = getByteString(args, 0, "bls12_381_G1_scalarMul");
-    BigInteger s = getInteger(args, 1, "bls12_381_G1_scalarMul");
+    BigInteger s = getInteger(args, 0, "bls12_381_G1_scalarMul");
     return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.Bls12381.g1ScalarMul(a, s));
+        com.zw3rk.bean.crypto.Bls12381.g1ScalarMul(g1Elem(args, 1), s));
   }
 
   private static UplcAst.Const blsG1Equal(List<UplcAst.Const> args) {
@@ -2058,10 +2093,13 @@ public final class Builtins {
   }
 
   private static UplcAst.Const blsG1HashToGroup(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G1_hashToGroup"), args, 1);
+    checkArgCount(builtinName("bls12_381_G1_hashToGroup"), args, 2);
     byte[] msg = getByteString(args, 0, "bls12_381_G1_hashToGroup");
+    byte[] dst = getByteString(args, 1, "bls12_381_G1_hashToGroup");
+    if (dst.length > 255)
+      throw new CekMachine.CekException("bls12_381_G1_hashToGroup: DST must be <= 255 bytes");
     return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.Bls12381.g1HashToGroup(msg));
+        com.zw3rk.bean.crypto.Bls12381.g1HashToGroup(msg, dst));
   }
 
   private static UplcAst.Const blsG1Compress(List<UplcAst.Const> args) {
@@ -2090,9 +2128,9 @@ public final class Builtins {
   }
   private static UplcAst.Const blsG2ScalarMul(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_scalarMul"), args, 2);
+    BigInteger s = getInteger(args, 0, "bls12_381_G2_scalarMul");
     return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.Bls12381.g2ScalarMul(g2Elem(args, 0),
-            getInteger(args, 1, "bls12_381_G2_scalarMul")));
+        com.zw3rk.bean.crypto.Bls12381.g2ScalarMul(g2Elem(args, 1), s));
   }
   private static UplcAst.Const blsG2Equal(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_equal"), args, 2);
@@ -2100,11 +2138,15 @@ public final class Builtins {
         com.zw3rk.bean.crypto.Bls12381.g2Equal(g2Elem(args, 0), g2Elem(args, 1)));
   }
   private static UplcAst.Const blsG2HashToGroup(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G2_hashToGroup"), args, 1);
+    checkArgCount(builtinName("bls12_381_G2_hashToGroup"), args, 2);
+    byte[] msg = getByteString(args, 0, "bls12_381_G2_hashToGroup");
+    byte[] dst = getByteString(args, 1, "bls12_381_G2_hashToGroup");
+    if (dst.length > 255)
+      throw new CekMachine.CekException("bls12_381_G2_hashToGroup: DST must be <= 255 bytes");
     return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.Bls12381.g2HashToGroup(
-            getByteString(args, 0, "bls12_381_G2_hashToGroup")));
+        com.zw3rk.bean.crypto.Bls12381.g2HashToGroup(msg, dst));
   }
+
   private static UplcAst.Const blsG2Compress(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_compress"), args, 1);
     return new UplcAst.Const.ByteStringValue(
@@ -2141,14 +2183,12 @@ public final class Builtins {
   private static UplcAst.Const blsMulMlResult(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_mulMlResult", args, 2);
     return new UplcAst.Const.Bls12_381_MlResult(
-        com.zw3rk.bean.crypto.Bls12381.mulMlResult(getByteString(args, 0, "bls12_381_mulMlResult"),
-            getByteString(args, 1, "bls12_381_mulMlResult")));
+        com.zw3rk.bean.crypto.Bls12381.mulMlResult(mlResultBytes(args, 0), mlResultBytes(args, 1)));
   }
   private static UplcAst.Const blsFinalVerify(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_finalVerify", args, 2);
     return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.finalVerify(
-        getByteString(args, 0, "bls12_381_finalVerify"),
-        getByteString(args, 1, "bls12_381_finalVerify")));
+        mlResultBytes(args, 0), mlResultBytes(args, 1)));
   }
   private static UplcAst.Const blsG1AddAggregate(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_G1_addAggregate", args, 1);
@@ -2177,6 +2217,79 @@ public final class Builtins {
     return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.ggVerifyAggregate(
         getByteString(args, 0, "bls12_381_GG_verifyAggregate"),
         getByteString(args, 1, "bls12_381_GG_verifyAggregate")));
+  }
+
+  private static byte[] mlResultBytes(List<UplcAst.Const> args, int idx) {
+    var arg = args.get(idx);
+    if (arg instanceof UplcAst.Const.Bls12_381_MlResult mr) return mr.bytes();
+    if (arg instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new IllegalArgumentException(
+        "arg " + idx + " must be MlResult or bytestring, got " + arg.getClass().getSimpleName());
+  }
+
+  // ===========================================================================
+  // ByteString comparisons (91-92)
+  // ===========================================================================
+
+  private static UplcAst.Const lessThanByteString(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("lessThanByteString"), args, 2);
+    byte[] a = getByteString(args, 0, "lessThanByteString");
+    byte[] b = getByteString(args, 1, "lessThanByteString");
+    int minLen = Math.min(a.length, b.length);
+    for (int i = 0; i < minLen; i++) {
+      int ba = a[i] & 0xFF, bb = b[i] & 0xFF;
+      if (ba != bb) return new UplcAst.Const.BoolValue(ba < bb);
+    }
+    return new UplcAst.Const.BoolValue(a.length < b.length);
+  }
+
+  private static UplcAst.Const lessThanEqualsByteString(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("lessThanEqualsByteString"), args, 2);
+    byte[] a = getByteString(args, 0, "lessThanEqualsByteString");
+    byte[] b = getByteString(args, 1, "lessThanEqualsByteString");
+    int minLen = Math.min(a.length, b.length);
+    for (int i = 0; i < minLen; i++) {
+      int ba = a[i] & 0xFF, bb = b[i] & 0xFF;
+      if (ba != bb) return new UplcAst.Const.BoolValue(ba < bb);
+    }
+    return new UplcAst.Const.BoolValue(a.length <= b.length);
+  }
+
+  // ===========================================================================
+  // V3 list/array builtins (93-96)
+  // ===========================================================================
+
+  private static UplcAst.Const dropList(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("dropList"), args, 2);
+    BigInteger n = getInteger(args, 0, "dropList");
+    var list = getProtoList(args, 1, "dropList");
+    if (n.signum() < 0) return list;
+    if (n.compareTo(BigInteger.valueOf(list.elements().size())) >= 0)
+        return new UplcAst.Const.ProtoList(List.of());
+    int dropCount = n.intValueExact();
+    return new UplcAst.Const.ProtoList(
+        list.elements().subList(dropCount, list.elements().size()));
+  }
+
+  private static UplcAst.Const lengthOfArray(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("lengthOfArray"), args, 1);
+    var list = getProtoList(args, 0, "lengthOfArray");
+    return new UplcAst.Const.IntegerValue(BigInteger.valueOf(list.elements().size()));
+  }
+
+  private static UplcAst.Const listToArray(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("listToArray"), args, 1);
+    return args.get(0); // Array is the same as list internally
+  }
+
+  private static UplcAst.Const indexArray(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("indexArray"), args, 2);
+    var list = getProtoList(args, 0, "indexArray");
+    BigInteger idx = getInteger(args, 1, "indexArray");
+    int i = idx.intValue();
+    if (i < 0 || i >= list.elements().size())
+      throw new CekMachine.CekException("indexArray: index out of bounds");
+    return list.elements().get(i);
   }
 
 

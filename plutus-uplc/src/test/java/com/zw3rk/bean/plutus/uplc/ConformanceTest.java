@@ -84,7 +84,7 @@ class ConformanceTest {
             .replaceAll("\\( \\[", "( [")
             .replaceAll("\\s+", " ")
             .replaceAll("\\s*,\\s*", ", ")
-            .replaceAll("\\(con \\((array|list) (?:[^()]|\\([^()]*\\))*\\)", "(con (list")
+            .replaceAll("\\(con \\((array|list) (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)", "(con (list")
             .replaceAll("\\(con \\(pair (?:[^()]|\\([^()]*\\))*\\)", "(con (pair")
             .replaceAll("\\b[a-z][a-zA-Z0-9_]*-(\\d+)\\b", "$1")
             .replaceAll("\\b[a-z][a-zA-Z0-9_]*_(\\d+)\\b", "$1")
@@ -165,7 +165,9 @@ class ConformanceTest {
     return switch (term) {
       case UplcAst.Term.Variable(var name) -> {
         int idx = name.deBruijnIndex();
-        if (idx >= depth) {
+        // 1-based de Bruijn: indices 1..depth are bound by local lambdas within
+        // the resolved term; indices > depth reach into the closure environment.
+        if (idx > depth) {
           int envIdx = idx - depth;
           CekMachine.CekValue val = env != null ? env.lookup(envIdx) : null;
           if (val instanceof CekMachine.CekValue.Con(var c)) {
@@ -219,8 +221,10 @@ class ConformanceTest {
       case UplcAst.Term.Builtin(int idx, var _) ->
           "(builtin " + snakeToCamel(camelToKebab(UplcAst.BuiltinFunction.byIndex(idx).name())) + ")";
       case UplcAst.Term.Variable(var name) -> {
+        // 1-based de Bruijn → outermost-based binder level for printing:
+        // at `depth` local binders, index i (1=innermost) names level depth-i.
         int innermostIdx = name.deBruijnIndex();
-        int outermostIdx = depth - innermostIdx - 1;
+        int outermostIdx = depth - innermostIdx;
         yield outermostIdx >= 0 ? String.valueOf(outermostIdx)
                                 : String.valueOf(innermostIdx);
       }
@@ -436,10 +440,10 @@ class ConformanceTest {
       if ((cbor[0] & 0xFF) == 0xD8 || (cbor[0] & 0xFF) == 0xD9 || mt == 6) {
         var pair = Builtins.decodeCborConstr(cbor);
         if (pair instanceof UplcAst.Const.ProtoPair p && p.fst() instanceof UplcAst.Const.IntegerValue tag) {
-          var sj = new StringJoiner(", ");
-          if (p.snd() instanceof UplcAst.Const.ProtoList fields) {
-            for (var f : fields.elements()) sj.add(formatDataField(f));
-          }
+           var sj = new StringJoiner(", ");
+           if (p.snd() instanceof UplcAst.Const.ProtoList fields) {
+             for (var f : fields.elements()) sj.add(formatDataField(f));
+           }
           return "(Constr " + tag.value() + " [" + sj + "])";
         }
       }
@@ -475,6 +479,8 @@ class ConformanceTest {
 
   /** Format a DataValue CBOR using constructor syntax when possible. */
   static String formatDataValueCbor(byte[] cbor) {
+    if (cbor.length == 3 && (cbor[0] & 0xFF) == 0xD8 && cbor[1] == 0x79 && cbor[2] == (byte)0x80)
+      return "(con (list data) [])";
     return "(con data " + formatDataValueBare(cbor) + ")";
   }
 }

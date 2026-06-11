@@ -313,6 +313,9 @@ class UplcParserTest {
                 case LESS_THAN_BYTESTRING       -> "lessThanByteString";
                 case LESS_THAN_EQUALS_BYTESTRING -> "lessThanEqualsByteString";
                 case DROP_LIST                   -> "dropList";
+                case LENGTH_OF_ARRAY            -> "lengthOfArray";
+                case LIST_TO_ARRAY              -> "listToArray";
+                case INDEX_ARRAY                -> "indexArray";
             };
         }
     }
@@ -325,9 +328,9 @@ class UplcParserTest {
         @DisplayName("parses constructor with two integer fields")
         void parseConstr() {
             var prog = UplcParser.parse(
-                "(program 1.0.0 (constr 0 (con integer 1) (con integer 2)))");
+                "(program 1.1.0 (constr 0 (con integer 1) (con integer 2)))");
             var constr = (UplcAst.Term.Constr) prog.term();
-            assertEquals(0, constr.tag());
+            assertEquals(java.math.BigInteger.ZERO, constr.tag());
             assertEquals(2, constr.fields().size());
             assertEquals(
                 new UplcAst.Term.Constant(new UplcAst.Const.IntegerValue(new java.math.BigInteger("1"))),
@@ -340,9 +343,9 @@ class UplcParserTest {
         @Test
         @DisplayName("parses empty constructor")
         void parseEmptyConstr() {
-            var prog = UplcParser.parse("(program 1.0.0 (constr 5))");
+            var prog = UplcParser.parse("(program 1.1.0 (constr 5))");
             var constr = (UplcAst.Term.Constr) prog.term();
-            assertEquals(5, constr.tag());
+            assertEquals(java.math.BigInteger.valueOf(5), constr.tag());
             assertTrue(constr.fields().isEmpty());
         }
     }

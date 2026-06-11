@@ -172,6 +172,9 @@ public final class UplcParser {
             case COUNT_SET_BITS             -> "countSetBits";
             case FIND_FIRST_SET_BIT         -> "findFirstSetBit";
             case EXP_MOD_INTEGER            -> "expModInteger";
+            case LENGTH_OF_ARRAY            -> "lengthOfArray";
+            case LIST_TO_ARRAY              -> "listToArray";
+            case INDEX_ARRAY                -> "indexArray";
         };
     }
 
@@ -619,7 +622,16 @@ public final class UplcParser {
                         if ((bytes[0] & 0x20) != 0) throw error("BLS12-381 G1 element: sign bit set on infinity encoding");
                         if (!isAllZero(bytes, 1)) throw error("BLS12-381 G1 element: non-zero data in infinity encoding");
                     }
-                    yield new UplcAst.Const.Bls12_381_G1_Element(bytes);
+                    // Full validation via blst (CIP-0381): the bytes must encode a
+                    // point on the curve AND in the prime-order subgroup G1. An
+                    // off-curve or out-of-subgroup literal is a parse error.
+                    byte[] g1Canonical;
+                    try {
+                        g1Canonical = com.zw3rk.bean.crypto.Bls12381.g1Uncompress(bytes);
+                    } catch (RuntimeException e) {
+                        throw error("BLS12-381 G1 element: " + e.getMessage());
+                    }
+                    yield new UplcAst.Const.Bls12_381_G1_Element(g1Canonical);
                 }
                 case "bls12_381_G2_element" -> {
                     Token lit = current;
@@ -634,7 +646,14 @@ public final class UplcParser {
                         if ((bytes[0] & 0x20) != 0) throw error("BLS12-381 G2 element: sign bit set on infinity encoding");
                         if (!isAllZero(bytes, 1)) throw error("BLS12-381 G2 element: non-zero data in infinity encoding");
                     }
-                    yield new UplcAst.Const.Bls12_381_G2_Element(bytes);
+                    // Full validation via blst (CIP-0381): on-curve AND in subgroup G2.
+                    byte[] g2Canonical;
+                    try {
+                        g2Canonical = com.zw3rk.bean.crypto.Bls12381.g2Uncompress(bytes);
+                    } catch (RuntimeException e) {
+                        throw error("BLS12-381 G2 element: " + e.getMessage());
+                    }
+                    yield new UplcAst.Const.Bls12_381_G2_Element(g2Canonical);
                 }
                 default -> throw error("unsupported constant type: " + typeName);
             };
@@ -1265,7 +1284,9 @@ public final class UplcParser {
                 int idx = env.indexOf(name.text());
                 if (idx < 0) throw new IllegalArgumentException(
                     "Unbound variable: " + name.text());
-                yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(idx));
+                // Plutus/Cardano use 1-based de Bruijn indices (innermost binder
+                // is 1); env.indexOf is 0-based, so add one.
+                yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(idx + 1));
             }
             case UplcAst.Term.Lambda(var name, var body) -> {
                 var newEnv = new java.util.ArrayList<>(env);

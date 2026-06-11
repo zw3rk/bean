@@ -92,8 +92,10 @@ public final class CekMachine {
 
     /**
      * An immutable linked-list environment for de Bruijn index lookup.
-     * De Bruijn index 1 is the head, index n is n-1 cons cells deep.
-     * An empty environment is represented by {@code null}.
+     * Plutus/Cardano use <b>1-based</b> de Bruijn indices (the same convention
+     * as the flat wire format and the PluC reference): index 1 is the head
+     * (innermost binder), index n is n-1 cons cells deep, and index 0 is a free
+     * variable (invalid). An empty environment is represented by {@code null}.
      */
     public record CekEnvironment(CekValue head, CekEnvironment tail) {
 
@@ -103,16 +105,16 @@ public final class CekMachine {
         }
 
         /**
-         * Look up a value by its de Bruijn index (0-based).
-         * Index 0 is the innermost (head of the environment).
-         * Returns {@code null} if the index is out of bounds.
+         * Look up a value by its 1-based de Bruijn index.
+         * Index 1 is the innermost (head of the environment); index 0 denotes a
+         * free variable. Returns {@code null} if the index is out of bounds.
          */
         public CekValue lookup(int deBruijnIndex) {
-            if (deBruijnIndex < 0) {
+            if (deBruijnIndex <= 0) {
                 return null;
             }
             CekEnvironment cur = this;
-            for (int i = 0; i < deBruijnIndex && cur != null; i++) {
+            for (int i = 1; i < deBruijnIndex && cur != null; i++) {
                 cur = cur.tail();
             }
             return cur != null ? cur.head() : null;
@@ -322,6 +324,14 @@ public final class CekMachine {
             };
 
             if (state instanceof CekState.Halted(var result)) {
+                if (result instanceof CekValue.BuiltinApp(var b, var args, var f)) {
+                    int req = requiredForceCount(b);
+                    if (f > req || (!args.isEmpty() && f < req)) {
+                        throw new CekException("Builtin " + b.name()
+                            + " requires " + req + " force(s) but got " + f
+                            + " with " + args.size() + " arg(s)");
+                    }
+                }
                 return result;
             }
             if (state instanceof CekState.Error(var message)) {
@@ -351,9 +361,14 @@ public final class CekMachine {
                         fromDelay
                             ? new CekState.Computing(body, closureEnv)
                             : new CekState.Error("Cannot force a lambda — only delayed computations can be forced");
-                    case CekValue.BuiltinApp(var b, var a, var f) ->
-                        new CekState.Returning(
+                    case CekValue.BuiltinApp(var b, var a, var f) -> {
+                        if (!a.isEmpty()) {
+                            yield new CekState.Error(
+                                "Cannot force a partially-applied builtin");
+                        }
+                        yield new CekState.Returning(
                             new CekValue.BuiltinApp(b, a, f + 1));
+                    }
                     default ->
                         new CekState.Error("Cannot force value of type: " +
                             value.getClass().getSimpleName());
@@ -539,7 +554,7 @@ public final class CekMachine {
         return switch (b) {
             case CHOOSE_LIST, FST_PAIR, SND_PAIR -> 2;
             case IF_THEN_ELSE, CHOOSE_UNIT, CHOOSE_DATA, MK_CONS, HEAD_LIST, TAIL_LIST,
-                 NULL_LIST, TRACE, MK_NIL_DATA, MK_NIL_PAIR_DATA ->
+                 NULL_LIST, TRACE, DROP_LIST, LENGTH_OF_ARRAY, LIST_TO_ARRAY, INDEX_ARRAY ->
                 1;
             default -> 0;
         };

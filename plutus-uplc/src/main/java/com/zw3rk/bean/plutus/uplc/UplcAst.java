@@ -297,12 +297,12 @@ public final class UplcAst {
     BLS12_381_GG_VERIFY_AGGREGATE(77, 3),
 
     // --- Bitwise logical (V3+) ---
-    AND_BYTE_STRING(78, 2),
-    OR_BYTE_STRING(79, 2),
-    XOR_BYTE_STRING(80, 2),
+    AND_BYTE_STRING(78, 3),
+    OR_BYTE_STRING(79, 3),
+    XOR_BYTE_STRING(80, 3),
     COMPLEMENT_BYTE_STRING(81, 1),
     READ_BIT(82, 2),
-    WRITE_BITS(83, 5),
+    WRITE_BITS(83, 3),
     REPLICATE_BYTE(84, 2),
     SHIFT_BYTE_STRING(85, 2),
     ROTATE_BYTE_STRING(86, 2),
@@ -314,7 +314,12 @@ public final class UplcAst {
     RIPEMD_160(90, 1),
     LESS_THAN_BYTESTRING(91, 2),
     LESS_THAN_EQUALS_BYTESTRING(92, 2),
-    DROP_LIST(93, 2);
+    DROP_LIST(93, 2),
+
+    // --- V3 Array builtins ---
+    LENGTH_OF_ARRAY(94, 1),
+    LIST_TO_ARRAY(95, 1),
+    INDEX_ARRAY(96, 2);
 
     private final int index;
     private final int arity;

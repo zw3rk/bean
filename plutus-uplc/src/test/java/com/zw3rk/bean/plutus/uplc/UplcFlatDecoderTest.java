@@ -148,7 +148,7 @@ class UplcFlatDecoderTest {
 
     assertInstanceOf(UplcAst.Term.Constr.class, decoded.term());
     UplcAst.Term.Constr c = (UplcAst.Term.Constr) decoded.term();
-    assertEquals(0, c.tag());
+    assertEquals(java.math.BigInteger.ZERO, c.tag());
     assertEquals(2, c.fields().size());
   }
 
