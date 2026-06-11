@@ -61,7 +61,7 @@ final class GraphLayout {
   static final double TX_H = 40;
   static final double NET_W = 96;
   static final double NET_H = 40;
-  static final double CIRCLE_D = 30; // collapsed history node (spent tx / spent output)
+  static final double CIRCLE_D = 20; // collapsed history node (spent tx / spent output)
   // Spacing (px).
   static final double COL_GAP = 78; // horizontal gap between columns (room for edges)
   static final double ROW_H = 60; // vertical pitch between node rows
@@ -141,6 +141,9 @@ final class GraphLayout {
 
     Set<String> producedByTx = new HashSet<>(); // utxo keys created by a tx we know
     Set<String> consumedByTx = new HashSet<>(); // utxo keys spent by a tx we know
+    Set<String> producedByPendingTx =
+        new HashSet<>(); // outputs of pending txs — pending, not anchor
+    Set<String> consumedByConfirmedTx = new HashSet<>(); // spent on-chain — mid-history, not anchor
 
     // 1. Transaction nodes + their output UTxO nodes (tx ─created─▶ output).
     for (Tx t : txs) {
@@ -161,6 +164,9 @@ final class GraphLayout {
         MempoolView.Out o = outs.get(i);
         String uid = "utxo:" + o.key();
         producedByTx.add(o.key());
+        if (t.pending()) {
+          producedByPendingTx.add(o.key());
+        }
         NB nb = nodes.computeIfAbsent(uid, k -> new NB());
         nb.kind = Kind.UTXO;
         nb.fullId = o.key();
@@ -181,7 +187,6 @@ final class GraphLayout {
       nb.fullId = u.key();
       nb.lovelace = u.lovelace();
       nb.foreign = false;
-      nb.anchor = true; // the column everything else is laid out around
       nb.title = WalletState.formatAda(u.lovelace());
       nb.caption = shortId(u.key());
     }
@@ -194,6 +199,9 @@ final class GraphLayout {
       String txId = "tx:" + t.txId();
       for (String inKey : t.inputs()) {
         consumedByTx.add(inKey);
+        if (!t.pending()) {
+          consumedByConfirmedTx.add(inKey);
+        }
         String uid = "utxo:" + inKey;
         if (nodes.containsKey(uid)) {
           edges.add(new Edge(uid, txId, true, nodes.get(uid).lovelace)); // spent
@@ -236,6 +244,19 @@ final class GraphLayout {
       if (nb.kind == Kind.UTXO && nb.foreign && !consumedByTx.contains(nb.fullId)) {
         needNetSink = true;
         edges.add(new Edge(e.getKey(), NET_SINK, true, nb.lovelace)); // leaves the wallet
+      }
+    }
+
+    // Anchor = every CONFIRMED unspent UTxO of ours: an ours output not produced by a pending tx
+    // and not yet consumed on-chain. A pending tx spending it does NOT disqualify it (it is still
+    // confirmed-unspent) — so all such UTxOs share one column even when the node's available-UTxO
+    // query has already dropped the ones a pending tx spends. Pending outputs stay to the right.
+    for (NB nb : nodes.values()) {
+      if (nb.kind == Kind.UTXO
+          && !nb.foreign
+          && !producedByPendingTx.contains(nb.fullId)
+          && !consumedByConfirmedTx.contains(nb.fullId)) {
+        nb.anchor = true;
       }
     }
 

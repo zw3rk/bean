@@ -110,6 +110,31 @@ final class GraphLayoutTest {
   }
 
   @Test
+  void aConfirmedUtxoSpentOnlyByaPendingTxStillSharesTheAnchorColumn() {
+    // h1 (confirmed) produces an ours output NOT in currentUtxos (the node's available query drops
+    // it because a pending tx spends it); pp (pending) spends it. It must still anchor — same
+    // column
+    // as a plain current UTxO — and the pending spender sits to its right.
+    GraphLayout.Tx h1 =
+        new GraphLayout.Tx("h1", 0, false, List.of("ext#0"), List.of(out("h1#0", 9_000_000, true)));
+    GraphLayout.Tx pp =
+        new GraphLayout.Tx(
+            "pp", 165_985, true, List.of("h1#0"), List.of(out("pp#0", 8_800_000, true)));
+    GraphLayout.Result r =
+        GraphLayout.of(
+            List.of(new GraphLayout.Utxo("cur#0", 5_000_000)), List.of(h1, pp), Map.of());
+    Map<String, GraphLayout.Node> n = byId(r);
+
+    assertFalse(n.get("utxo:h1#0").collapsed(), "a confirmed UTxO is a full anchor, not collapsed");
+    assertEquals(
+        n.get("utxo:cur#0").col(),
+        n.get("utxo:h1#0").col(),
+        "confirmed UTxOs share the anchor column even when a pending tx spends them");
+    assertTrue(
+        n.get("tx:pp").col() > n.get("utxo:h1#0").col(), "the pending spender is to the right");
+  }
+
+  @Test
   void pendingActivityGrowsToTheRightOfTheAnchor() {
     // A current UTxO spent by a pending tx → the pending tx + its outputs sit right of the anchor.
     GraphLayout.Tx pending =
