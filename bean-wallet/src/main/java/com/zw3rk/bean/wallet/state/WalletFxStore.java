@@ -33,6 +33,9 @@ public final class WalletFxStore {
   // it has its own observable (no churn to WalletState / the reducer).
   private final ReadOnlyObjectWrapper<MempoolView> mempool =
       new ReadOnlyObjectWrapper<>(MempoolView.EMPTY);
+  // The wallet's confirmed transaction history, built by following the chain (LocalChainSync).
+  private final ReadOnlyObjectWrapper<TxHistory> txHistory =
+      new ReadOnlyObjectWrapper<>(TxHistory.EMPTY);
 
   public ReadOnlyObjectProperty<WalletState> stateProperty() {
     return property.getReadOnlyProperty();
@@ -49,6 +52,20 @@ public final class WalletFxStore {
       mempool.set(view);
     } else {
       Platform.runLater(() -> mempool.set(view));
+    }
+  }
+
+  /** The wallet's confirmed transaction history (from the chain follower). */
+  public ReadOnlyObjectProperty<TxHistory> txHistoryProperty() {
+    return txHistory.getReadOnlyProperty();
+  }
+
+  /** Publish a fresh transaction history (marshalled to the FX thread). */
+  public void setTxHistory(TxHistory history) {
+    if (Platform.isFxApplicationThread()) {
+      txHistory.set(history);
+    } else {
+      Platform.runLater(() -> txHistory.set(history));
     }
   }
 

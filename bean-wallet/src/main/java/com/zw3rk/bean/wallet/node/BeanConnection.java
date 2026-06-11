@@ -166,6 +166,11 @@ public final class BeanConnection implements AutoCloseable {
     return mux.channel(PROTOCOL_LOCAL_TX_MONITOR);
   }
 
+  /** A mux channel for LocalChainSync (protocol 5) — stream whole blocks the node follows. */
+  public MuxChannel chainSyncChannel() {
+    return mux.channel(PROTOCOL_LOCAL_CHAIN_SYNC);
+  }
+
   @Override
   public void close() {
     mux.close();

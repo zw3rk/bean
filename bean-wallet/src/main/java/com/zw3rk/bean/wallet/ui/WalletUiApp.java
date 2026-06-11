@@ -19,6 +19,7 @@ package com.zw3rk.bean.wallet.ui;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bip39;
 import com.zw3rk.bean.wallet.core.HdWallet;
+import com.zw3rk.bean.wallet.engine.ChainFollower;
 import com.zw3rk.bean.wallet.engine.SyncEngine;
 import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.WalletAction;
@@ -56,6 +57,7 @@ public final class WalletUiApp extends Application {
 
   private WalletFxStore store;
   private SyncEngine syncEngine;
+  private ChainFollower chainFollower;
   // Encrypted-vault session state: the passphrase held after unlock/set (for re-saving), and the
   // persisted wallet secrets. Held in memory only for the session.
   private char[] sessionPassphrase;
@@ -117,7 +119,7 @@ public final class WalletUiApp extends Application {
     stage.setScene(scene);
     stage.setOnCloseRequest(
         e -> {
-          if (syncEngine != null) syncEngine.stop();
+          stopEngines();
           Platform.exit();
         });
 
@@ -159,9 +161,7 @@ public final class WalletUiApp extends Application {
         }
         HdWallet active = store.current().activeHdWallet();
         if (active != null) {
-          if (syncEngine != null) syncEngine.stop();
-          syncEngine = new SyncEngine(store, active, sSocketPath, sNetwork);
-          syncEngine.startAutoSync();
+          startEngines(active);
         }
         return;
       } catch (GeneralSecurityException wrongPassphrase) {
@@ -277,8 +277,30 @@ public final class WalletUiApp extends Application {
     }
     HdWallet wallet = HdWallet.fromMnemonic(mnemonic);
     store.dispatch(new WalletAction.AddWallet("Main Wallet", wallet));
-    syncEngine = new SyncEngine(store, wallet, sSocketPath, sNetwork);
+    startEngines(wallet);
+  }
+
+  /**
+   * (Re)start the background engines for {@code active}: the {@link SyncEngine} (UTxO/mempool
+   * polling) and the {@link ChainFollower} (LocalChainSync → confirmed tx history). Replaces any
+   * prior pair.
+   */
+  private void startEngines(HdWallet active) {
+    stopEngines();
+    syncEngine = new SyncEngine(store, active, sSocketPath, sNetwork);
     syncEngine.startAutoSync();
+    chainFollower = new ChainFollower(store, active, sSocketPath, sNetwork);
+    chainFollower.start();
+  }
+
+  /** Stop both background engines (safe when none is running). */
+  private void stopEngines() {
+    if (syncEngine != null) {
+      syncEngine.stop();
+    }
+    if (chainFollower != null) {
+      chainFollower.stop();
+    }
   }
 
   /**
@@ -455,10 +477,7 @@ public final class WalletUiApp extends Application {
                         imported.name(), imported.kind(), imported.secret()));
                 saveVault();
               }
-              if (syncEngine != null)
-                syncEngine.stop(); // replace any prior engine (and its auto-sync)
-              syncEngine = new SyncEngine(store, imported.wallet(), sSocketPath, sNetwork);
-              syncEngine.startAutoSync();
+              startEngines(imported.wallet()); // replace any prior engines (and their auto-sync)
             });
   }
 

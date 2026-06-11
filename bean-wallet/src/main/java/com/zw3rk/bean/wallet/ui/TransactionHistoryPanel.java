@@ -17,10 +17,13 @@
 package com.zw3rk.bean.wallet.ui;
 
 import com.zw3rk.bean.wallet.state.MempoolView;
+import com.zw3rk.bean.wallet.state.TxHistory;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
 import com.zw3rk.bean.wallet.state.WalletState;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -61,6 +64,7 @@ final class TransactionHistoryPanel {
   private String filter = "";
   private WalletState lastState;
   private MempoolView lastMempool = MempoolView.EMPTY;
+  private TxHistory lastHistory = TxHistory.EMPTY;
 
   /** A unified transaction row: either a pending mempool tx or a confirmed unspent output. */
   private record Row(String type, String reference, String amount, String status, String search) {}
@@ -127,8 +131,16 @@ final class TransactionHistoryPanel {
               lastMempool = m;
               rebuild();
             });
+    store
+        .txHistoryProperty()
+        .addListener(
+            (obs, old, h) -> {
+              lastHistory = h;
+              rebuild();
+            });
     lastState = store.current();
     lastMempool = store.mempoolProperty().get();
+    lastHistory = store.txHistoryProperty().get();
     rebuild();
 
     // List content (search + table) and the alternative graph view, swapped by a header toggle.
@@ -199,15 +211,31 @@ final class TransactionHistoryPanel {
                 e.txIdHex()));
       }
     }
-    // Confirmed unspent outputs in this scope.
+    // Confirmation depth per tx id we have followed on-chain (tip block − inclusion block).
+    Map<String, Integer> confByTxId = new HashMap<>();
+    if (lastHistory != null) {
+      for (TxHistory.Tx t : lastHistory.txs()) {
+        confByTxId.put(t.txId(), lastHistory.confirmations(t));
+      }
+    }
+
+    // Confirmed unspent outputs in this scope. Show the live confirmation depth for outputs whose
+    // creating transaction we have followed; older outputs (created before we started following)
+    // are
+    // just "Confirmed".
     for (WalletState.UtxoEntry u : lastState.displayedUtxos()) {
       String addr = u.address() == null ? "" : u.address();
+      Integer conf = confByTxId.get(u.txIdHex());
+      String status =
+          conf != null
+              ? "✓ " + conf + (conf == 1 ? " confirmation" : " confirmations")
+              : "✓ Confirmed";
       rows.add(
           new Row(
               "⬇ Received",
               u.txIdHex() + "#" + u.index(),
               "+" + WalletState.formatAda(u.lovelace()),
-              "✓ Confirmed",
+              status,
               u.txIdHex() + " " + addr));
     }
     all.setAll(rows);
