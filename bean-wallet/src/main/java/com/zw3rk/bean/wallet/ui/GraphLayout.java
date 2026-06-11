@@ -49,9 +49,10 @@ import java.util.Set;
  * {@code collapsed} so the renderer draws them as small circles (details on hover) instead of full
  * cards, keeping the chain compact. Columns come from a longest-path layering (every edge runs left
  * → right) with the anchors forced to a common column and pending transactions forced to its right;
- * within a column, nodes are ordered by their predecessors' average row (a barycenter pass) to
- * reduce crossings. With no current UTxO to anchor on, it falls back to a plain left → right
- * longest path. The caller ({@link UtxoGraphView}) only renders the placed nodes and edges here.
+ * within each column, rows are ordered by a few alternating barycenter sweeps (down via
+ * predecessors, up via successors), keeping the ordering with the fewest crossings. With no current
+ * UTxO to anchor on, it falls back to a plain left → right longest path. The caller ({@link
+ * UtxoGraphView}) only renders the placed nodes and edges here.
  */
 final class GraphLayout {
 
@@ -361,8 +362,7 @@ final class GraphLayout {
 
     // (collapsed is set in of(): confirmed history txs are dots, everything else full-size.)
 
-    // Group node ids by column, preserving insertion order, then order each column by the average
-    // row of its predecessors (barycenter) to reduce crossings.
+    // Group node ids by column (insertion order as the starting point).
     List<List<String>> byCol = new ArrayList<>();
     for (int c = 0; c <= maxCol; c++) {
       byCol.add(new ArrayList<>());
@@ -370,18 +370,38 @@ final class GraphLayout {
     for (String id : nodes.keySet()) {
       byCol.get(nodes.get(id).col).add(id);
     }
-    Map<String, Double> row = new HashMap<>();
-    for (int c = 0; c <= maxCol; c++) {
-      List<String> col = byCol.get(c);
-      if (c > 0) {
-        Map<String, Integer> insertion = new HashMap<>();
-        for (int i = 0; i < col.size(); i++) {
-          insertion.put(col.get(i), i);
+
+    // Reduce edge crossings: a few alternating barycenter sweeps — downward ordering each column by
+    // its predecessors' mean row, upward by its successors' — keeping the ordering that crosses the
+    // least (the Sugiyama crossing-reduction phase, just iterated both ways instead of once).
+    Map<String, Integer> nodeCol = new HashMap<>();
+    for (Map.Entry<String, NB> en : nodes.entrySet()) {
+      nodeCol.put(en.getKey(), en.getValue().col);
+    }
+    Map<String, Integer> posn = new HashMap<>();
+    reindex(byCol, posn);
+    List<List<String>> best = copyColumns(byCol);
+    int bestCrossings = countCrossings(edges, nodeCol, posn);
+    for (int round = 0; round < 8; round++) {
+      if (round % 2 == 0) {
+        for (int c = 1; c <= maxCol; c++) {
+          orderColumn(byCol.get(c), preds, posn);
         }
-        col.sort(
-            Comparator.<String>comparingDouble(id -> barycenter(id, preds.get(id), row, insertion))
-                .thenComparingInt(insertion::get));
+      } else {
+        for (int c = maxCol - 1; c >= 0; c--) {
+          orderColumn(byCol.get(c), succ, posn);
+        }
       }
+      reindex(byCol, posn);
+      int crossings = countCrossings(edges, nodeCol, posn);
+      if (crossings < bestCrossings) {
+        bestCrossings = crossings;
+        best = copyColumns(byCol);
+      }
+    }
+    byCol = best;
+    Map<String, Double> row = new HashMap<>();
+    for (List<String> col : byCol) {
       for (int i = 0; i < col.size(); i++) {
         row.put(col.get(i), (double) i);
       }
@@ -439,19 +459,71 @@ final class GraphLayout {
     return new Result(placed, List.copyOf(edges), totalW, totalH);
   }
 
-  /** Mean assigned row of a node's predecessors (those in earlier columns are already placed). */
-  private static double barycenter(
-      String id, List<String> ps, Map<String, Double> row, Map<String, Integer> insertion) {
-    double sum = 0;
-    int n = 0;
-    for (String p : ps) {
-      Double r = row.get(p);
-      if (r != null) {
-        sum += r;
-        n++;
+  /** Record each node's index within its column. */
+  private static void reindex(List<List<String>> byCol, Map<String, Integer> pos) {
+    pos.clear();
+    for (List<String> col : byCol) {
+      for (int i = 0; i < col.size(); i++) {
+        pos.put(col.get(i), i);
       }
     }
-    return n == 0 ? insertion.get(id) : sum / n;
+  }
+
+  /**
+   * Order a column by the mean index of each node's neighbours; no-neighbour nodes hold position.
+   */
+  private static void orderColumn(
+      List<String> col, Map<String, List<String>> adj, Map<String, Integer> pos) {
+    Map<String, Double> key = new HashMap<>();
+    for (String id : col) {
+      double sum = 0;
+      int n = 0;
+      for (String nb : adj.get(id)) {
+        Integer p = pos.get(nb);
+        if (p != null) {
+          sum += p;
+          n++;
+        }
+      }
+      key.put(id, n == 0 ? pos.get(id).doubleValue() : sum / n);
+    }
+    col.sort(Comparator.comparingDouble(key::get)); // stable: ties keep their relative order
+  }
+
+  /** Total crossings between adjacent columns (the count the sweeps minimise). */
+  private static int countCrossings(
+      List<Edge> edges, Map<String, Integer> nodeCol, Map<String, Integer> pos) {
+    Map<Integer, List<int[]>> byLayer = new HashMap<>();
+    for (Edge e : edges) {
+      Integer cu = nodeCol.get(e.fromId());
+      Integer cv = nodeCol.get(e.toId());
+      if (cu == null || cv == null || cv != cu + 1) {
+        continue; // only adjacent-column edges contribute to the standard crossing count
+      }
+      byLayer
+          .computeIfAbsent(cu, k -> new ArrayList<>())
+          .add(new int[] {pos.get(e.fromId()), pos.get(e.toId())});
+    }
+    int total = 0;
+    for (List<int[]> es : byLayer.values()) {
+      es.sort((a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[1], b[1]));
+      for (int i = 0; i < es.size(); i++) {
+        for (int j = i + 1; j < es.size(); j++) {
+          if (es.get(i)[1] > es.get(j)[1]) {
+            total++;
+          }
+        }
+      }
+    }
+    return total;
+  }
+
+  private static List<List<String>> copyColumns(List<List<String>> byCol) {
+    List<List<String>> copy = new ArrayList<>();
+    for (List<String> col : byCol) {
+      copy.add(new ArrayList<>(col));
+    }
+    return copy;
   }
 
   private static double width(NB nb) {
