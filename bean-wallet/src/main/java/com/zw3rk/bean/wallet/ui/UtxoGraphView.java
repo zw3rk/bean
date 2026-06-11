@@ -403,7 +403,10 @@ final class UtxoGraphView {
   }
 
   private void edgePath(double[] xs, double[] ys, Color color, double width, String hover) {
-    Path path = buildPath(xs, ys);
+    // Draw one clean curve straight from source to target (the waypoints did their job ordering the
+    // columns to cut crossings; routing the visible line through them just adds swoopy detours).
+    int n = xs.length;
+    Path path = directCurve(xs[0], ys[0], xs[n - 1], ys[n - 1]);
     path.setStroke(color);
     path.setStrokeWidth(width);
     path.setFill(null);
@@ -411,7 +414,7 @@ final class UtxoGraphView {
     canvas.getChildren().add(path); // added before nodes -> painted underneath
     if (hover != null) {
       // A wide, transparent companion path gives the thin edge a hoverable hit area for its UTxO.
-      Path hit = buildPath(xs, ys);
+      Path hit = directCurve(xs[0], ys[0], xs[n - 1], ys[n - 1]);
       hit.setStroke(Color.TRANSPARENT);
       hit.setStrokeWidth(Math.max(width, 12));
       hit.setFill(null);
@@ -420,28 +423,12 @@ final class UtxoGraphView {
     }
   }
 
-  /**
-   * A smooth Catmull-Rom path through the waypoints — flows with the slope (no flat-step waves).
-   */
-  private static Path buildPath(double[] xs, double[] ys) {
+  /** One smooth horizontal-tangent cubic from source to target (a clean flow-diagram curve). */
+  private static Path directCurve(double x1, double y1, double x2, double y2) {
     Path p = new Path();
-    int n = xs.length;
-    p.getElements().add(new MoveTo(xs[0], ys[0]));
-    for (int i = 0; i < n - 1; i++) {
-      double x0 = xs[Math.max(0, i - 1)];
-      double y0 = ys[Math.max(0, i - 1)];
-      double x1 = xs[i];
-      double y1 = ys[i];
-      double x2 = xs[i + 1];
-      double y2 = ys[i + 1];
-      double x3 = xs[Math.min(n - 1, i + 2)];
-      double y3 = ys[Math.min(n - 1, i + 2)];
-      double c1x = x1 + (x2 - x0) / 6;
-      double c1y = y1 + (y2 - y0) / 6;
-      double c2x = x2 - (x3 - x1) / 6;
-      double c2y = y2 - (y3 - y1) / 6;
-      p.getElements().add(new CubicCurveTo(c1x, c1y, c2x, c2y, x2, y2));
-    }
+    p.getElements().add(new MoveTo(x1, y1));
+    double cx = (x1 + x2) / 2;
+    p.getElements().add(new CubicCurveTo(cx, y1, cx, y2, x2, y2));
     return p;
   }
 
