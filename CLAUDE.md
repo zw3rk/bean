@@ -75,10 +75,11 @@ We **never** implement a cryptographic primitive. Allowed sources only:
 |---|---|
 | Blake2b-256 / Blake2b-224 | BouncyCastle `Blake2bDigest` |
 | Ed25519 sign/verify | BouncyCastle `Ed25519Signer` |
-| secp256k1 ECDSA | BouncyCastle (Plutus phase-2, deferred) |
+| secp256k1 ECDSA (Plutus `verifyEcdsaSecp256k1Signature`) | BouncyCastle EC composition; enforces canonical **low-S** (s ≤ N/2), matching libsecp256k1 / Cardano. Conformance-green. |
 | **VRF** ECVRF-ED25519-SHA512-Elligator2 | **libsodium-vrf via FFM** — `crypto_vrf_ietfdraft03_*` (proof **80B**, output 64B). What StandardCrypto's `PraosVRF` uses on the wire (cardano-base `Cardano.Crypto.VRF.Praos`; verified vs a live Conway node). The 128B `*_batchcompat` (draft-13) variant is a separate type, *not* on the wire. Query the size, never hard-code. Unavoidable native dep. |
 | **KES** `Sum6KES Ed25519 Blake2b_256` | **our composition** over BouncyCastle Ed25519 (documented MMM scheme — *not* a primitive; sig 448B) |
-| secp256k1 Schnorr (BIP340) | native libsecp256k1 via FFM (Plutus phase-2, deferred) |
+| secp256k1 Schnorr (BIP340) | BouncyCastle EC composition (SchnorrBip340); native libsecp256k1 binding (`SchnorrBip340Native`) available in `crypto-ffi-sodium` for future migration when pre-hashing is integrated. BC-Schnorr is a composition over a vetted library, same pattern as KES-over-BC. |
+| **BLS12-381** G1/G2 + pairing + hash-to-curve (Plutus `bls12_381_*`) | **blst via FFM** — supranational/blst (`pkgs.blst`, ships `libblst.dylib`/`.so`), the same library cardano-base (`Cardano.Crypto.EllipticCurve.BLS12_381`) and the PluC reference use, so byte-identical by construction. `Bls12381` in `crypto-ffi-sodium` (`libblst.dylib` resolved via `System.mapLibraryName` + the `CARDANO_BEAN_LIBBLST` loader path; overridable with `-Dcardano.bean.libblst.path`). `uncompress` does the explicit subgroup check (`blst_p1_in_g1`/`p2_in_g2`) blst's encoding check omits; G1 element literals are validated at parse time. Replaced an earlier hand-rolled pure-Java tower-field implementation — a rule-10 violation that could not match IETF hash-to-curve or the optimal-ate pairing. Unavoidable native dep. |
 
 We **do** build our own: CBOR codec, networking/mux, storage. The only runtime
 deps are crypto. JUnit 5 + jqwik are **test-only**. Any PR touching crypto must
@@ -314,24 +315,33 @@ nix develop -c gradle :plutus-uplc:test \
 Supported subsets: `term`, `builtin/constant`, `builtin/semantics`, `builtin/interleaving`, `example`.
 Sub-directory subsets work too (e.g., `builtin/semantics/addInteger`).
 
-**Current status (2026-06-11):**
+**Current status (2026-06-12) — 100%:**
 
 | Subset | Tests | Pass | Fail | Rate |
 |--------|-------|------|------|------|
 | term | 47 | 47 | 0 | 100% |
 | example | 17 | 17 | 0 | 100% |
 | builtin/interleaving | 18 | 18 | 0 | 100% |
-| builtin/constant | 80 | 76 | 4 | 95% |
-| builtin/semantics | 662 | ~420 | ~242 | ~63% |
-| **Total** | **824** | **~578** | **~246** | **~70%** |
+| builtin/constant | 80 | 80 | 0 | 100% |
+| builtin/semantics | 662 | 662 | 0 | 100% |
+| **Total** | **824** | **824** | **0** | **100%** |
 
-Remaining failures: 4 BLS curve-math constant validations + ~242 semantics builtins
-(BLS12-381 crypto ops, bitwise bytestring, integer conversions, verifyEcdsaSignature).
+The last 46 failures were all BLS12-381 (G1/G2 add/scalarMul, pairing/millerLoop,
+hash-to-curve, on-curve/out-of-group uncompress validation), fixed by binding
+**blst via FFM** (see Crypto policy) — replacing a hand-rolled pure-Java curve.
 
 > **Key fixes:** polymorphic builtin force handling (`requiredForceCount`),
 > `ifThenElse` force-validation, `chooseUnit`/`chooseList`/`chooseData` eval special-casing,
 > `MAP_DATA` arity (2→1), String decimal/octal/Unicode escapes, data Map/List/Constr parsing,
-> `decodeCborMap`/`List` pos-update, comma/bracket spacing normalization.
+> `decodeCborMap`/`List` pos-update, comma/bracket spacing normalization, BLS12-381 via blst FFM,
+> G1/G2 element literals validated at parse time.
+>
+> **de Bruijn convention:** indices are **1-based** end-to-end (innermost binder = 1,
+> index 0 = free var) — matching the Cardano flat wire format and the PluC reference
+> (`cek_env_lookup` rejects index 0). `toDeBruijn`, `CekEnvironment.lookup`, and the flat
+> codec all agree; a prior 0-based CEK lookup mis-resolved flat-decoded scripts (off-by-one),
+> invisible to the named-variable textual corpus. Regression:
+> `Regression_flat_debruijn_one_based_eval`.
 
 ## Definition of Done (per change)
 
