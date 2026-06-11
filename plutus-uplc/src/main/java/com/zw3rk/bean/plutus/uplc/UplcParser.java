@@ -199,6 +199,7 @@ public final class UplcParser {
         private int line = 1;
         private int col = 1;
         private Token current;
+        private UplcAst.Version programVersion;
 
         State(String input) {
             this.input = input;
@@ -272,7 +273,7 @@ public final class UplcParser {
                 }
 
                 default -> {
-                    if (isDigit(c) || (c == '-' && pos + 1 < input.length() && isDigit(input.charAt(pos + 1)))) {
+                    if (isDigit(c) || ((c == '-' || c == '+') && pos + 1 < input.length() && isDigit(input.charAt(pos + 1)))) {
                         readNumberOrVersion(start);
                     } else if (isNameStart(c) || c == '-') {
                         readNameOrKeyword(start);
@@ -303,7 +304,7 @@ public final class UplcParser {
 
         private void readNumberOrVersion(int start) {
             int numStart = pos;
-            if (pos < input.length() && input.charAt(pos) == '-') {
+            if (pos < input.length() && (input.charAt(pos) == '-' || input.charAt(pos) == '+')) {
                 pos++; col++;
             }
             while (pos < input.length() && isDigit(input.charAt(pos))) {
@@ -386,16 +387,57 @@ public final class UplcParser {
                 char c = s.charAt(i);
                 if (c == '\\' && i + 1 < s.length()) {
                     i++;
-                    sb.append(switch (s.charAt(i)) {
-                        case 'n' -> '\n'; case 'r' -> '\r'; case 't' -> '\t';
-                        case '"' -> '"'; case '\\' -> '\\';
-                        default -> s.charAt(i);
-                    });
+                    char esc = s.charAt(i);
+                    switch (esc) {
+                        case 'n' -> sb.append('\n');
+                        case 'r' -> sb.append('\r');
+                        case 't' -> sb.append('\t');
+                        case '"' -> sb.append('"');
+                        case '\\' -> sb.append('\\');
+                        case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' -> {
+                            int start = i;
+                            while (i < s.length() && isDigit(s.charAt(i))) i++;
+                            int byteVal = Integer.parseInt(s.substring(start, i));
+                            sb.appendCodePoint(byteVal & 0xFF);
+                            i--;
+                        }
+                        case 'o' -> {
+                            if (i + 1 < s.length() && isOctDigit(s.charAt(i + 1))) {
+                                i++;
+                                int start = i;
+                                while (i < s.length() && isOctDigit(s.charAt(i))) i++;
+                                int byteVal = Integer.parseInt(s.substring(start, i), 8);
+                                sb.appendCodePoint(byteVal & 0xFF);
+                                i--;
+                            } else {
+                                sb.append(esc);
+                            }
+                        }
+                        case 'x' -> {
+                            if (i + 2 < s.length()) {
+                                int cp = Integer.parseInt(s.substring(i + 1, i + 3), 16);
+                                sb.appendCodePoint(cp);
+                                i += 2;
+                            }
+                        }
+                        case 'u' -> {
+                            if (i + 4 < s.length()) {
+                                int cp = Integer.parseInt(s.substring(i + 1, i + 5), 16);
+                                sb.appendCodePoint(cp);
+                                i += 4;
+                            }
+                        }
+                        default -> sb.append(esc);
+                    }
                 } else {
                     sb.append(c);
                 }
             }
             return sb.toString();
+        }
+
+        private static boolean isOctDigit(char c) {
+            return c >= '0' && c <= '7';
         }
 
         private static byte[] hexToBytes(String hex) {
@@ -406,6 +448,13 @@ public final class UplcParser {
                                      + Character.digit(hex.charAt(i + 1), 16));
             }
             return bytes;
+        }
+
+        private static boolean isAllZero(byte[] bytes, int fromIndex) {
+            for (int i = fromIndex; i < bytes.length; i++) {
+                if (bytes[i] != 0) return false;
+            }
+            return true;
         }
 
         // ---- Error reporting --------------------------------------------------
@@ -441,6 +490,7 @@ public final class UplcParser {
             Token verTok = current;
             expect(TokenType.VERSION);
             UplcAst.Version version = parseVersion(verTok.text);
+            this.programVersion = version;
             UplcAst.Term term = parseTerm();
             expect(TokenType.RPAREN);
             return new UplcAst.Program(version, term);
@@ -515,14 +565,8 @@ public final class UplcParser {
             // Handle compound type annotations like (con (list (pair bool string)) ...)
             // or (con (array integer) [...])
             if (current.is(TokenType.LPAREN)) {
-                // Skip the compound type annotation
-                skipCompoundType();
-                // Fall through to parse the value with the type already consumed
-                // The type annotation is skipped; we parse the value based on what follows.
-                // If the type was "list"/"array", we expect a list literal.
-                // If the type was "pair", we expect a pair.
-                // For other compound types, we infer from the value itself.
-                return parseTypedValue();
+                String compoundType = parseCompoundTypeAnnotation();
+                return parseTypedValue(compoundType);
             }
             // Now the current token is the type name
             Token typeTok = current;
@@ -562,6 +606,36 @@ public final class UplcParser {
                 case "data" -> {
                     yield parseDataValue();
                 }
+                case "bls12_381_G1_element" -> {
+                    Token lit = current;
+                    expect(TokenType.BYTESTRING_LITERAL);
+                    if (input.charAt(lit.position) == '#') throw error("BLS12-381 G1 element: must use 0x prefix, not #");
+                    byte[] bytes = hexToBytes(lit.text);
+                    if (bytes.length != 48) throw error("BLS12-381 G1 element must be 48 bytes, got " + bytes.length);
+                    int topBits = bytes[0] & 0xC0;
+                    if (topBits != 0xC0 && topBits != 0x80)
+                        throw error("BLS12-381 G1 element: invalid compression/zero bits");
+                    if (topBits == 0xC0) {
+                        if ((bytes[0] & 0x20) != 0) throw error("BLS12-381 G1 element: sign bit set on infinity encoding");
+                        if (!isAllZero(bytes, 1)) throw error("BLS12-381 G1 element: non-zero data in infinity encoding");
+                    }
+                    yield new UplcAst.Const.Bls12_381_G1_Element(bytes);
+                }
+                case "bls12_381_G2_element" -> {
+                    Token lit = current;
+                    expect(TokenType.BYTESTRING_LITERAL);
+                    if (input.charAt(lit.position) == '#') throw error("BLS12-381 G2 element: must use 0x prefix, not #");
+                    byte[] bytes = hexToBytes(lit.text);
+                    if (bytes.length != 96) throw error("BLS12-381 G2 element must be 96 bytes, got " + bytes.length);
+                    int topBits = bytes[0] & 0xC0;
+                    if (topBits != 0xC0 && topBits != 0x80)
+                        throw error("BLS12-381 G2 element: invalid compression/zero bits");
+                    if (topBits == 0xC0) {
+                        if ((bytes[0] & 0x20) != 0) throw error("BLS12-381 G2 element: sign bit set on infinity encoding");
+                        if (!isAllZero(bytes, 1)) throw error("BLS12-381 G2 element: non-zero data in infinity encoding");
+                    }
+                    yield new UplcAst.Const.Bls12_381_G2_Element(bytes);
+                }
                 default -> throw error("unsupported constant type: " + typeName);
             };
             expect(TokenType.RPAREN);
@@ -572,58 +646,67 @@ public final class UplcParser {
          *  Enters with current pointing at the LPAREN that starts the type.
          *  Returns with current pointing at the first token after the type's closing paren. */
         private void skipCompoundType() {
-            expect(TokenType.LPAREN); // opening paren of compound type
+            parseCompoundTypeAnnotation(); // parse but discard
+        }
+
+        /** Parse a compound type annotation like (array bool) or (pair integer (pair bool unit)).
+         *  Returns the element type as a simple string for display purposes. */
+        private String parseCompoundTypeAnnotation() {
+            expect(TokenType.LPAREN);
+            StringBuilder sb = new StringBuilder();
             int depth = 1;
             while (depth > 0 && !current.is(TokenType.EOF)) {
                 if (current.is(TokenType.LPAREN)) {
+                    sb.append('(');
                     depth++;
                     advance();
                 } else if (current.is(TokenType.RPAREN)) {
                     depth--;
+                    if (depth > 0) sb.append(')');
                     if (depth > 0) advance();
+                } else if (current.is(TokenType.NAME)) {
+                    if (!sb.isEmpty() && sb.charAt(sb.length() - 1) != '(') sb.append(' ');
+                    sb.append(current.text);
+                    advance();
                 } else {
                     advance();
                 }
             }
-            // Now we've consumed the closing paren of the compound type
-            // The next token is either LPAREN (for (con (...type...) (...value...)))
-            // or another token for the value
-            // But we already consumed the outer LPAREN in parseParenTerm, and CON was consumed.
-            // We consumed the compound type's LPAREN here. Now current is past the RPAREN.
-            // However, the conformance format is (con (type) value), so the type's RPAREN
-            // consumed by the while loop above is also the closing paren for the type.
-            // We need to advance past that RPAREN since the while loop stopped at depth==0
-            // but didn't advance past the RPAREN.
-            advance(); // consume the RPAREN that closed the compound type
+            advance(); // consume final RPAREN
+            return sb.toString().trim();
         }
 
-        /** Parse a typed value when the type annotation was compound (skipped).
-         *  Returns a pair of (Const value) parsed from the remaining tokens. */
-        private UplcAst.Term parseTypedValue() {
-            // The value can be either a simple literal or a compound value like a list or pair
-            // We peek at the current token to decide
+        /** Parse a typed value when the type annotation was compound (parsed).
+         *  Validates element types against the compound type annotation. */
+        private UplcAst.Term parseTypedValue(String compoundType) {
             UplcAst.Const value;
             if (current.is(TokenType.LBRACKET)) {
-                // List literal: [elem1, elem2, ...]
                 value = parseListLiteral();
+                // Validate array/list element types
+                if (compoundType != null && compoundType.startsWith("array ")) {
+                    String elemType = compoundType.substring(6).trim(); // "bool" from "array bool"
+                    checkListElements(value, elemType);
+                } else if (compoundType != null && compoundType.startsWith("list ")) {
+                    String elemType = compoundType.substring(5).trim();
+                    checkListElements(value, elemType);
+                }
             } else if (current.is(TokenType.LPAREN)) {
-                // Could be a pair or another compound value
                 value = parseCompoundLiteral();
+                // Validate pair element types
+                if (compoundType != null && compoundType.startsWith("pair ")) {
+                    checkPairElements(value, compoundType);
+                }
             } else if (current.is(TokenType.INTEGER_LITERAL)) {
-                Token lit = current;
-                advance();
+                Token lit = current; advance();
                 value = new UplcAst.Const.IntegerValue(new BigInteger(lit.text));
             } else if (current.is(TokenType.BOOL_LITERAL)) {
-                Token lit = current;
-                advance();
+                Token lit = current; advance();
                 value = new UplcAst.Const.BoolValue("True".equals(lit.text));
             } else if (current.is(TokenType.STRING_LITERAL)) {
-                Token lit = current;
-                advance();
+                Token lit = current; advance();
                 value = new UplcAst.Const.StringValue(lit.text);
             } else if (current.is(TokenType.BYTESTRING_LITERAL)) {
-                Token lit = current;
-                advance();
+                Token lit = current; advance();
                 value = new UplcAst.Const.ByteStringValue(hexToBytes(lit.text));
             } else if (current.is(TokenType.UNIT_LITERAL)) {
                 advance();
@@ -633,6 +716,72 @@ public final class UplcParser {
             }
             expect(TokenType.RPAREN);
             return new UplcAst.Term.Constant(value);
+        }
+
+        /** Check that list elements match the expected element type. */
+        private void checkListElements(UplcAst.Const value, String expectedType) {
+            if (!(value instanceof UplcAst.Const.ProtoList list)) return;
+            for (var elem : list.elements()) {
+                boolean ok = switch (expectedType) {
+                    case "bool" -> elem instanceof UplcAst.Const.BoolValue;
+                    case "integer" -> elem instanceof UplcAst.Const.IntegerValue;
+                    case "bytestring" -> elem instanceof UplcAst.Const.ByteStringValue;
+                    case "string" -> elem instanceof UplcAst.Const.StringValue;
+                    case "unit" -> elem instanceof UplcAst.Const.UnitValue;
+                    case "data" -> elem instanceof UplcAst.Const.DataValue;
+                    default -> true; // assume ok for unknown types
+                };
+                if (!ok) throw error("expected element of type " + expectedType
+                    + " but got " + elem.getClass().getSimpleName().replace("$", ""));
+            }
+        }
+
+        /** Check that pair elements match the expected pair type. */
+        private void checkPairElements(UplcAst.Const value, String compoundType) {
+            if (!(value instanceof UplcAst.Const.ProtoPair pair)) return;
+            String inner = compoundType.startsWith("(") ?
+                compoundType.substring(1, compoundType.length() - 1) : compoundType.substring(5).trim();
+            inner = inner.startsWith("pair ") ? inner.substring(5).trim() : inner.trim();
+            // Parse first type and remainder
+            int parenIdx = inner.indexOf('(');
+            String firstType;
+            String rest;
+            if (parenIdx >= 0) {
+                firstType = inner.substring(0, parenIdx).trim();
+                rest = inner.substring(parenIdx);
+            } else {
+                // Simple pair: "type1 type2" — split on space
+                int spaceIdx = inner.indexOf(' ');
+                if (spaceIdx >= 0) {
+                    firstType = inner.substring(0, spaceIdx).trim();
+                    rest = inner.substring(spaceIdx + 1).trim();
+                } else {
+                    firstType = inner;
+                    rest = "";
+                }
+            }
+            // Check first element
+            checkElementType(pair.fst(), firstType);
+            // Check second element if nested pair
+            if (rest.startsWith("(pair")) {
+                checkPairElements(pair.snd(), rest);
+            } else if (!rest.isEmpty()) {
+                checkElementType(pair.snd(), rest);
+            }
+        }
+
+        private void checkElementType(UplcAst.Const elem, String expectedType) {
+            boolean ok = switch (expectedType) {
+                case "bool" -> elem instanceof UplcAst.Const.BoolValue;
+                case "integer" -> elem instanceof UplcAst.Const.IntegerValue;
+                case "bytestring" -> elem instanceof UplcAst.Const.ByteStringValue;
+                case "string" -> elem instanceof UplcAst.Const.StringValue;
+                case "unit" -> elem instanceof UplcAst.Const.UnitValue;
+                case "data" -> elem instanceof UplcAst.Const.DataValue;
+                default -> true;
+            };
+            if (!ok) throw error("expected element of type " + expectedType
+                + " but got " + elem.getClass().getSimpleName().replace("$", ""));
         }
 
         /** Parse a list literal: [elem1 elem2 ...] — space-separated, no commas. */
@@ -688,6 +837,14 @@ public final class UplcParser {
                 case UNIT_LITERAL -> {
                     advance();
                     yield new UplcAst.Const.UnitValue();
+                }
+                case NAME -> {
+                    String text = current.text;
+                    if (text.equals("I") || text.equals("B") || text.equals("Constr")
+                        || text.equals("List") || text.equals("Map")) {
+                        yield parseBareDataConstructor();
+                    }
+                    throw error("expected constant literal but got " + current.type);
                 }
                 case LPAREN -> {
                     yield parseCompoundLiteral();
@@ -757,15 +914,14 @@ public final class UplcParser {
                     yield new UplcAst.Const.DataValue(cbor);
                 }
                 case "Map" -> {
-                    // (Map [((k1) (v1)) ((k2) (v2)) ...])
+                    // (Map [(k1, v1), (k2, v2), ...]) — comma-separated pairs
                     expect(TokenType.LBRACKET);
                     List<UplcAst.Const.ProtoPair> pairs = new ArrayList<>();
                     while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
-                        // Each pair is ((key) (value))
                         expect(TokenType.LPAREN);
-                        UplcAst.Const key = parseDataConstructor();
-                        UplcAst.Const val = parseDataConstructor();
-                        expect(TokenType.RPAREN); // close the pair
+                        UplcAst.Const key = parseMapEntryValue();
+                        UplcAst.Const val = parseMapEntryValue();
+                        expect(TokenType.RPAREN);
                         if (!(key instanceof UplcAst.Const.DataValue dvKey)) {
                             throw error("Map key must be DataValue");
                         }
@@ -807,13 +963,18 @@ public final class UplcParser {
         /** Parse a data constructor term like (I 42) or (B #01). Consumes LPAREN, the ctor,
          *  its argument, and RPAREN. Returns the DataValue. */
         private UplcAst.Const.DataValue parseBareDataConstructor() {
-            // Called when we see a NAME outside an LPAREN in a data list.
-            // Reads I <int> or B <bytes> without expecting a trailing RPAREN.
+            return parseMapEntryValue();
+        }
+
+        /** Parse a map entry value: supports I, B, Constr, Map, List as constructors within a map pair.
+         *  These are bare (not wrapped in extra parens), e.g., `I 12345` or `List [I -123]`. */
+        private UplcAst.Const.DataValue parseMapEntryValue() {
             if (!current.is(TokenType.NAME)) {
-                throw error("expected bare data constructor name, got " + current.type);
+                throw error("expected data constructor in map entry, got " + current.type);
             }
             String dataCtor = current.text;
             advance();
+
             return switch (dataCtor) {
                 case "I" -> {
                     Token lit = current;
@@ -827,8 +988,65 @@ public final class UplcParser {
                     byte[] cbor = Builtins.encodeCborByteString(hexToBytes(lit.text));
                     yield new UplcAst.Const.DataValue(cbor);
                 }
-                default ->
-                    throw error("unsupported bare data constructor: " + dataCtor);
+                case "Constr" -> {
+                    Token tagTok = current;
+                    expect(TokenType.INTEGER_LITERAL);
+                    BigInteger tag = new BigInteger(tagTok.text);
+                    expect(TokenType.LBRACKET);
+                    List<UplcAst.Const> fields = new ArrayList<>();
+                    while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                        if (current.is(TokenType.NAME)) {
+                            fields.add(parseMapEntryValue());
+                        } else if (current.is(TokenType.LPAREN)) {
+                            advance();
+                            fields.add(parseMapEntryValue());
+                            expect(TokenType.RPAREN);
+                        } else {
+                            throw error("expected data element in Constr, got " + current.type);
+                        }
+                    }
+                    expect(TokenType.RBRACKET);
+                    var protoList = new UplcAst.Const.ProtoList(fields);
+                    byte[] cbor = Builtins.encodeCborConstr(tag, protoList);
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                case "List" -> {
+                    expect(TokenType.LBRACKET);
+                    List<UplcAst.Const> elems = new ArrayList<>();
+                    while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                        if (current.is(TokenType.NAME)) {
+                            elems.add(parseMapEntryValue());
+                        } else if (current.is(TokenType.LPAREN)) {
+                            advance();
+                            elems.add(parseMapEntryValue());
+                            expect(TokenType.RPAREN);
+                        } else {
+                            throw error("expected data element in List, got " + current.type);
+                        }
+                    }
+                    expect(TokenType.RBRACKET);
+                    var protoList = new UplcAst.Const.ProtoList(elems);
+                    byte[] cbor = Builtins.encodeCborList(protoList);
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                case "Map" -> {
+                    // Nested Map in a map entry
+                    expect(TokenType.LBRACKET);
+                    List<UplcAst.Const.ProtoPair> pairs = new ArrayList<>();
+                    while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                        expect(TokenType.LPAREN);
+                        UplcAst.Const key = parseMapEntryValue();
+                        UplcAst.Const val = parseMapEntryValue();
+                        expect(TokenType.RPAREN);
+                        if (!(key instanceof UplcAst.Const.DataValue dvKey)) throw error("Map key must be DataValue");
+                        if (!(val instanceof UplcAst.Const.DataValue dvVal)) throw error("Map value must be DataValue");
+                        pairs.add(new UplcAst.Const.ProtoPair(dvKey, dvVal));
+                    }
+                    expect(TokenType.RBRACKET);
+                    byte[] cbor = Builtins.encodeCborMap(pairs);
+                    yield new UplcAst.Const.DataValue(cbor);
+                }
+                default -> throw error("unknown data constructor in map entry: " + dataCtor);
             };
         }
 
@@ -907,11 +1125,21 @@ public final class UplcParser {
         }
 
         private UplcAst.Term parseConstr() {
+            // constr requires version >= 1.1.0
+            if (programVersion == null || programVersion.major() < 1 ||
+                (programVersion.major() == 1 && programVersion.minor() == 0)) {
+                throw error("constr requires UPLC version >= 1.1.0, got " + programVersion);
+            }
             expect(TokenType.CONSTR);
             Token tagTok = current;
             expect(TokenType.INTEGER_LITERAL);
-            int tag = Integer.parseInt(tagTok.text);
-            if (tag < 0) throw error("constructor tag must be non-negative");
+            java.math.BigInteger tag;
+            try {
+                tag = new java.math.BigInteger(tagTok.text);
+            } catch (NumberFormatException e) {
+                throw error("invalid constructor tag: " + tagTok.text);
+            }
+            if (tag.signum() < 0) throw error("constructor tag must be non-negative");
             List<UplcAst.Term> fields = new ArrayList<>();
             while (!accept(TokenType.RPAREN)) {
                 fields.add(parseTerm());
@@ -926,10 +1154,11 @@ public final class UplcParser {
             int positionalTag = 0;
             while (!accept(TokenType.RPAREN)) {
                 if (current.type == TokenType.LPAREN) {
-                    expect(TokenType.LPAREN);
-                    // Check for explicit tag: integer followed by more content
-                    if (current.type == TokenType.NAME && isIntegerString(current.text)) {
-                        int constrTag = Integer.parseInt(current.text);
+                    // Peek ahead: if next token is an integer followed by a name, it's an explicit-tag branch
+                    // Otherwise, it's a positional branch — let parseTerm handle the LPAREN
+                    if (isExplicitTagBranch()) {
+                        expect(TokenType.LPAREN);
+                        long constrTag = Long.parseLong(current.text);
                         advance();
                         List<UplcAst.Name> bindings = new ArrayList<>();
                         while (current.type == TokenType.NAME
@@ -942,9 +1171,8 @@ public final class UplcParser {
                         expect(TokenType.RPAREN);
                         branches.add(new UplcAst.Term.Branch(constrTag, bindings, body));
                     } else {
-                        // Positional branch: just a body term
+                        // Positional branch: let parseTerm consume the LPAREN and parse the full term
                         UplcAst.Term body = parseTerm();
-                        expect(TokenType.RPAREN);
                         branches.add(new UplcAst.Term.Branch(positionalTag++, List.of(), body));
                     }
                 } else {
@@ -954,6 +1182,37 @@ public final class UplcParser {
                 }
             }
             return new UplcAst.Term.Case(scrutinee, branches);
+        }
+
+        /** Peek ahead to check if we're at the start of an explicit-tag branch like {@code (0 x ...)}. */
+        private boolean isExplicitTagBranch() {
+            int savedPos = pos;
+            int savedLine = line;
+            int savedCol = col;
+            Token savedTok = current;
+            // Expect LPAREN is current, consume it
+            if (!accept(TokenType.LPAREN)) return false;
+            // Check for integer tag
+            if (!(current.type == TokenType.NAME && isIntegerString(current.text))) {
+                // Restore and return false
+                restoreState(savedPos, savedLine, savedCol, savedTok);
+                return false;
+            }
+            advance(); // consume tag
+            // Check for at least one binding name
+            boolean hasBinding = current.type == TokenType.NAME
+                && !current.text.isEmpty()
+                && Character.isLowerCase(current.text.charAt(0));
+            // Restore state
+            restoreState(savedPos, savedLine, savedCol, savedTok);
+            return hasBinding;
+        }
+
+        private void restoreState(int pos, int line, int col, Token tok) {
+            this.pos = pos;
+            this.line = line;
+            this.col = col;
+            this.current = tok;
         }
 
         /** Returns true if s is a valid integer string (decimal). */
@@ -1006,7 +1265,7 @@ public final class UplcParser {
                 int idx = env.indexOf(name.text());
                 if (idx < 0) throw new IllegalArgumentException(
                     "Unbound variable: " + name.text());
-                yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(idx + 1));
+                yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(idx));
             }
             case UplcAst.Term.Lambda(var name, var body) -> {
                 var newEnv = new java.util.ArrayList<>(env);
@@ -1019,9 +1278,21 @@ public final class UplcParser {
                 new UplcAst.Term.Delay(toDeBruijn(body, env));
             case UplcAst.Term.Force(var body) ->
                 new UplcAst.Term.Force(toDeBruijn(body, env));
-            case UplcAst.Term.Constr(int tag, var fields) ->
+            case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) ->
                 new UplcAst.Term.Constr(tag, fields.stream()
                     .map(f -> toDeBruijn(f, env)).toList());
+            case UplcAst.Term.Case(var scrutinee, var branches) -> {
+                var newScrutinee = toDeBruijn(scrutinee, env);
+                var newBranches = branches.stream().map(b -> {
+                    var branchEnv = new java.util.ArrayList<>(env);
+                    for (var binding : b.bindings()) {
+                        branchEnv.addFirst(binding.text());
+                    }
+                    var newBody = toDeBruijn(b.body(), branchEnv);
+                    return new UplcAst.Term.Branch(b.constrTag(), b.bindings(), newBody);
+                }).toList();
+                yield new UplcAst.Term.Case(newScrutinee, newBranches);
+            }
             default -> term;
         };
     }
