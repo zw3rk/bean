@@ -18,18 +18,19 @@ package com.zw3rk.bean.network.protocols.chainsync;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.Optional;
 
 /**
- * A partial view of a block header, decoded from the era-tagged {@code ns8}
- * header bytes carried in ChainSync's RollForward. For M1 (talk &amp; follow at
- * the Conway tip) we extract just what we need to follow and to fetch bodies:
- * the era index, block number, slot, and the body size + hash the matching
- * block must satisfy. Verified against conway.cddl {@code header_body}.
+ * A partial view of a block header, decoded from the era-tagged {@code ns8} header bytes carried in
+ * ChainSync's RollForward. For M1 (talk &amp; follow at the Conway tip) we extract just what we
+ * need to follow and to fetch bodies: the era index, block number, slot, and the body size + hash
+ * the matching block must satisfy. Verified against conway.cddl {@code header_body}.
  *
- * <p>Non-Conway eras (e.g. Byron near origin) are recognised by their index but
- * not parsed — M1 only follows the Conway tip.
+ * <p>Non-Conway eras (e.g. Byron near origin) are recognised by their index but not parsed — M1
+ * only follows the Conway tip.
  */
 public record BlockHeader(
     int eraIndex,
@@ -46,8 +47,8 @@ public record BlockHeader(
     rawHeader = rawHeader.clone();
   }
 
-  /** Conway's index in the ns8 era union (see base.cddl). */
-  public static final int CONWAY_ERA = 6;
+  /** Conway's index in the ns8 era union (see base.cddl); from the era registry. */
+  public static final int CONWAY_ERA = Era.CONWAY.telescopeIndex();
 
   /** An empty hash, used for the genesis successor's null prev_hash. */
   private static final byte[] EMPTY_HASH = new byte[0];
@@ -56,21 +57,32 @@ public record BlockHeader(
     return eraIndex == CONWAY_ERA;
   }
 
+  /** The era of this header, if it is one the registry recognises (Conway, Dijkstra, …). */
+  public Optional<Era> era() {
+    return Era.forTelescopeIndex(eraIndex);
+  }
+
   /**
-   * Fail loudly if this is not a Conway header. {@link #decode} deliberately returns a
-   * non-Conway header un-parsed (era index only) so the follower can recognise and <em>skip</em> it
-   * (we only follow the Conway tip); but the Conway-only fields/hash are meaningless then, so any
-   * code that consumes them must assert Conway first (CLAUDE.md: assert Conway, fail loudly).
+   * Fail loudly if this is not a Conway header. {@link #decode} deliberately returns a non-Conway
+   * header un-parsed (era index only) so the follower can recognise and <em>skip</em> it (we only
+   * fully parse Conway); but the Conway-only fields/hash are meaningless then, so any code that
+   * consumes them must assert Conway first (CLAUDE.md: assert Conway, fail loudly). The message
+   * names the era when the registry knows it (e.g. Dijkstra) rather than printing a bare index.
    */
   public void requireConway() {
     if (!isConway()) {
-      throw new IllegalStateException("expected a Conway header but got ns8 era index " + eraIndex);
+      throw new IllegalStateException(
+          "expected a Conway header but got "
+              + era().map(Era::displayName).orElse("an unknown era")
+              + " (ns8 era index "
+              + eraIndex
+              + ")");
     }
   }
 
   /**
-   * Decode from the {@code ns8} header bytes ({@code [eraIndex, #6.24(header)]}).
-   * Conway headers are fully parsed; other eras yield only the era index.
+   * Decode from the {@code ns8} header bytes ({@code [eraIndex, #6.24(header)]}). Conway headers
+   * are fully parsed; other eras yield only the era index.
    */
   public static BlockHeader decode(byte[] ns8HeaderBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(ns8HeaderBytes));
@@ -79,7 +91,11 @@ public record BlockHeader(
     }
     r.readArrayHeader(); // [eraIndex, eraHeader]
     int era = (int) r.readUInt();
-    if (era != CONWAY_ERA) {
+    if (Era.forTelescopeIndex(era).filter(Era::codecsImplemented).isEmpty()) {
+      // A recognised-but-not-yet-decodable era (e.g. Dijkstra, codecs pending the CDDL freeze) or
+      // an unknown one: keep the era index only, so the follower can identify and skip it. Conway
+      // is
+      // currently the only era we fully parse.
       return new BlockHeader(era, -1, -1, EMPTY_HASH, -1, EMPTY_HASH, ns8HeaderBytes);
     }
 
@@ -90,17 +106,17 @@ public record BlockHeader(
   }
 
   /**
-   * Decode a raw Conway header — {@code [header_body, body_signature]} — as it
-   * appears inside a fetched block (already era-resolved, not era-tagged).
+   * Decode a raw Conway header — {@code [header_body, body_signature]} — as it appears inside a
+   * fetched block (already era-resolved, not era-tagged).
    */
   public static BlockHeader decodeConway(byte[] conwayHeaderBytes) {
     return readConwayFields(new CborReader(MemorySegment.ofArray(conwayHeaderBytes)));
   }
 
   /**
-   * The block's identity hash: Blake2b-256 of the Conway header CBOR. Equals the
-   * chain-sync Point hash the relay uses to name this block (verified live in
-   * PreviewBlockHashIT), so it gives the Point needed to BlockFetch this block.
+   * The block's identity hash: Blake2b-256 of the Conway header CBOR. Equals the chain-sync Point
+   * hash the relay uses to name this block (verified live in PreviewBlockHashIT), so it gives the
+   * Point needed to BlockFetch this block.
    */
   public byte[] headerHash() {
     requireConway(); // a non-Conway rawHeader is the era-tagged outer bytes, not a header to hash

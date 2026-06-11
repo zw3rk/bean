@@ -23,13 +23,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.Arrays;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
- * Decoding a Conway block header from the era-tagged ns8 bytes, built to match
- * conway.cddl {@code header_body}. Confirms we pull blockNo/slot/bodySize/bodyHash
- * out of the right fields before we trust a real relay's headers.
+ * Decoding a Conway block header from the era-tagged ns8 bytes, built to match conway.cddl {@code
+ * header_body}. Confirms we pull blockNo/slot/bodySize/bodyHash out of the right fields before we
+ * trust a real relay's headers.
  */
 final class BlockHeaderTest {
 
@@ -99,6 +101,22 @@ final class BlockHeaderTest {
     // ...but Conway-only operations on it must fail loudly, not hash the era-tagged outer bytes.
     assertThrows(IllegalStateException.class, decoded::requireConway);
     assertThrows(IllegalStateException.class, decoded::headerHash);
+  }
+
+  @Test
+  void recognisesDijkstraEraAndNamesIt() {
+    // Dijkstra (ns8 index 7): recognised AND named, but not parsed — its codecs are deferred until
+    // the ledger CDDL freezes (M7.0/plan §7). The follower can identify it rather than seeing a
+    // bare
+    // index; Conway-only operations still fail loudly with the era name.
+    byte[] header = ns8(Era.DIJKSTRA.telescopeIndex(), new CborWriter().writeUInt(0).toByteArray());
+    BlockHeader decoded = BlockHeader.decode(header);
+    assertFalse(decoded.isConway());
+    assertEquals(7, decoded.eraIndex());
+    assertEquals(-1, decoded.blockNo()); // body fields left unparsed
+    assertEquals(Optional.of(Era.DIJKSTRA), decoded.era());
+    IllegalStateException ex = assertThrows(IllegalStateException.class, decoded::requireConway);
+    assertTrue(ex.getMessage().contains("Dijkstra"), ex.getMessage());
   }
 
   @Test

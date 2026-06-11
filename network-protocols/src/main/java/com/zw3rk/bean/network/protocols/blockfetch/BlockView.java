@@ -19,21 +19,22 @@ package com.zw3rk.bean.network.protocols.blockfetch;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
- * A view of a fetched block: its era, decoded header, and the raw bytes of the
- * header and the four body segments. From these we can (a) recompute the header
- * hash — which is the block's identity, matching the chain-sync Point hash — and
- * (b) recompute the {@code block_body_hash} the header commits to. Both are
- * verified against a live relay in PreviewBlockHashIT.
+ * A view of a fetched block: its era, decoded header, and the raw bytes of the header and the four
+ * body segments. From these we can (a) recompute the header hash — which is the block's identity,
+ * matching the chain-sync Point hash — and (b) recompute the {@code block_body_hash} the header
+ * commits to. Both are verified against a live relay in PreviewBlockHashIT.
  *
  * <p>Conway block = {@code [header, transaction_bodies, transaction_witness_sets,
- * auxiliary_data_set, invalid_transactions]}; era index here is the
- * {@code cardanoBlock} union arm (conway = 7, vs the header ns8's 6).
+ * auxiliary_data_set, invalid_transactions]}; era index here is the {@code cardanoBlock} union arm
+ * (conway = 7, vs the header ns8's 6).
  */
 public record BlockView(
     int eraIndex, BlockHeader header, byte[] headerCbor, List<byte[]> bodySegments, byte[] raw) {
@@ -44,22 +45,32 @@ public record BlockView(
     raw = raw.clone();
   }
 
-  /** Conway's arm in the cardanoBlock union (block-fetch/block.cddl). */
-  public static final int CONWAY_BLOCK = 7;
+  /** Conway's arm in the cardanoBlock union (block-fetch/block.cddl); from the era registry. */
+  public static final int CONWAY_BLOCK = Era.CONWAY.blockArm();
 
   public boolean isConway() {
     return eraIndex == CONWAY_BLOCK;
   }
 
+  /** The era of this block, if it is one the registry recognises (Conway, Dijkstra, …). */
+  public Optional<Era> era() {
+    return Era.forBlockArm(eraIndex);
+  }
+
   /**
-   * Fail loudly if this is not a Conway block. {@link #decode} returns a non-Conway block
-   * un-parsed (era index only, empty header/segments) so a follower can recognise and skip it; the
+   * Fail loudly if this is not a Conway block. {@link #decode} returns a non-Conway block un-parsed
+   * (era index only, empty header/segments) so a follower can recognise and skip it; the
    * header/body hashes below are meaningless then, so they assert Conway first (CLAUDE.md: assert
-   * Conway, fail loudly otherwise).
+   * Conway, fail loudly otherwise). The message names the era when the registry knows it.
    */
   public void requireConway() {
     if (!isConway()) {
-      throw new IllegalStateException("expected a Conway block but got era index " + eraIndex);
+      throw new IllegalStateException(
+          "expected a Conway block but got "
+              + era().map(Era::displayName).orElse("an unknown era")
+              + " (cardanoBlock arm "
+              + eraIndex
+              + ")");
     }
   }
 
@@ -71,9 +82,10 @@ public record BlockView(
     }
     r.readArrayHeader(); // cardanoBlock = [eraIdx, eraBlock]
     int era = (int) r.readUInt();
-    if (era != CONWAY_BLOCK) {
-      // Non-Conway block: header is null (no decoded header available), empty headerCbor,
-      // no body segments — a follower can recognise and skip this era.
+    if (Era.forBlockArm(era).filter(Era::codecsImplemented).isEmpty()) {
+      // A recognised-but-not-yet-decodable era (e.g. Dijkstra, arm 8 — codecs pending the CDDL
+      // freeze) or an unknown one: header is null, empty headerCbor, no body segments — a follower
+      // can identify and skip this era. Conway is currently the only era we fully parse.
       return new BlockView(era, null, new byte[0], List.of(), blockBytes);
     }
     long elements = r.readArrayHeader(); // conway.block = [header, ...4 body segments]
@@ -82,12 +94,13 @@ public record BlockView(
     for (long i = 1; i < elements; i++) {
       segments.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
     }
-    return new BlockView(era, BlockHeader.decodeConway(headerCbor), headerCbor, segments, blockBytes);
+    return new BlockView(
+        era, BlockHeader.decodeConway(headerCbor), headerCbor, segments, blockBytes);
   }
 
   /**
-   * The block's identity: Blake2b-256 of the (Conway) header CBOR. Equals the
-   * chain-sync Point hash the relay uses to name this block.
+   * The block's identity: Blake2b-256 of the (Conway) header CBOR. Equals the chain-sync Point hash
+   * the relay uses to name this block.
    */
   public byte[] headerHash() {
     requireConway(); // a non-Conway view has empty headerCbor — refuse to hash nothing
@@ -95,10 +108,9 @@ public record BlockView(
   }
 
   /**
-   * Recompute the {@code block_body_hash}: Blake2b-256 of the concatenation of
-   * the Blake2b-256 hashes of each body segment (tx_bodies, tx_witness_sets,
-   * auxiliary_data_set, invalid_transactions), in order. Must equal the header's
-   * declared body hash.
+   * Recompute the {@code block_body_hash}: Blake2b-256 of the concatenation of the Blake2b-256
+   * hashes of each body segment (tx_bodies, tx_witness_sets, auxiliary_data_set,
+   * invalid_transactions), in order. Must equal the header's declared body hash.
    */
   public byte[] computedBodyHash() {
     requireConway(); // a non-Conway view has no body segments — refuse to fabricate a body hash

@@ -18,7 +18,9 @@ package com.zw3rk.bean.network.protocols.blockfetch;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -27,8 +29,10 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSync;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /** BlockFetch message encoding/decoding and the era-tagged block view. */
@@ -114,7 +118,8 @@ final class BlockFetchCodecTest {
   @Test
   void decodesBlockPreservingBytes() {
     byte[] block = conwayBlock(10, 20, 0);
-    byte[] msg = new CborWriter().writeArrayHeader(2).writeUInt(4).writeEncoded(block).toByteArray();
+    byte[] msg =
+        new CborWriter().writeArrayHeader(2).writeUInt(4).writeEncoded(block).toByteArray();
     BlockFetchMessage.Block decoded =
         assertInstanceOf(BlockFetchMessage.Block.class, BlockFetch.decode(reader(msg)));
     assertArrayEquals(block, decoded.raw());
@@ -135,5 +140,25 @@ final class BlockFetchCodecTest {
     assertEquals(4, view.bodySegments().size()); // tx_bodies, tx_wits, aux, invalid
     assertEquals(32, view.headerHash().length);
     assertEquals(32, view.computedBodyHash().length);
+  }
+
+  @Test
+  void recognisesDijkstraBlockArmAndNamesIt() {
+    // Dijkstra (cardanoBlock arm 8): recognised AND named, but not parsed — its codecs are deferred
+    // until the ledger CDDL freezes (M7.0/plan §7). The follower can identify it; Conway-only
+    // operations fail loudly with the era name rather than a bare index.
+    byte[] block =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(Era.DIJKSTRA.blockArm())
+            .writeUInt(0)
+            .toByteArray();
+    BlockView view = BlockView.decode(block);
+    assertFalse(view.isConway());
+    assertEquals(8, view.eraIndex());
+    assertEquals(Optional.of(Era.DIJKSTRA), view.era());
+    assertNull(view.header(), "Dijkstra block is recognised but left unparsed");
+    IllegalStateException ex = assertThrows(IllegalStateException.class, view::requireConway);
+    assertTrue(ex.getMessage().contains("Dijkstra"), ex.getMessage());
   }
 }
