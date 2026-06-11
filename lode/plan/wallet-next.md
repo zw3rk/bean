@@ -50,7 +50,12 @@ are live — it SIGTERMs them. Build first, launch last.
 
 ---
 
-## Design item 1 — graph: anchor on the current UTxO column, collapse history
+## Design item 1 — graph: anchor on the current UTxO column, collapse history — DONE
+
+**Implemented (commit `057a25e`).** `GraphLayout` now pins all current UTxOs to one
+anchor column, lays history to the left (flagged `collapsed`), and grows pending
+to the right; `UtxoGraphView` draws collapsed nodes as circles with details on
+hover. Tests cover alignment, collapse, and pending-right. Original design below.
 
 Today `GraphLayout` grows left→right from the network with current UTxOs as
 scattered right-hand leaves, so it sprawls. Redesign:
