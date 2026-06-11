@@ -17,6 +17,7 @@
 package com.zw3rk.bean.wallet.ui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.wallet.state.MempoolView;
@@ -77,6 +78,57 @@ final class GraphLayoutTest {
                 e -> e.fromId().equals("tx:bb") && e.toId().equals("utxo:bb#0") && !e.spent()),
         "tx bb creating bb#0 is a created edge");
     assertTrue(r.width() > 0 && r.height() > 0, "canvas is sized");
+
+    // The current UTxO is a full node; its (spent) history collapses to circles.
+    assertFalse(n.get("utxo:bb#0").collapsed(), "the current UTxO stays a full node");
+    assertTrue(n.get("tx:aa").collapsed(), "an upstream spent tx collapses to a circle");
+    assertTrue(n.get("utxo:aa#0").collapsed(), "an intermediate spent UTxO collapses to a circle");
+  }
+
+  @Test
+  void allCurrentUtxosShareTheAnchorColumnRegardlessOfHistoryDepth() {
+    // One current UTxO with no history (roots at the network) and one at the end of a 2-hop chain.
+    GraphLayout.Tx t1 =
+        new GraphLayout.Tx("a1", 0, false, List.of("ext#0"), List.of(out("a1#0", 6_000_000, true)));
+    GraphLayout.Tx t2 =
+        new GraphLayout.Tx("a2", 0, false, List.of("a1#0"), List.of(out("a2#0", 5_900_000, true)));
+    GraphLayout.Result r =
+        GraphLayout.of(
+            List.of(
+                new GraphLayout.Utxo("sh#0", 5_000_000), new GraphLayout.Utxo("a2#0", 5_900_000)),
+            List.of(t1, t2),
+            Map.of());
+    Map<String, GraphLayout.Node> n = byId(r);
+
+    int deep = n.get("utxo:a2#0").col();
+    int shallow = n.get("utxo:sh#0").col();
+    assertEquals(deep, shallow, "every current UTxO sits in the same anchor column");
+    assertTrue(n.get("tx:a1").col() < deep, "history lays out to the LEFT of the anchor column");
+    assertTrue(n.get("tx:a1").collapsed() && n.get("utxo:a1#0").collapsed(), "history collapses");
+    assertFalse(n.get("utxo:a2#0").collapsed(), "current UTxOs are not collapsed");
+    assertFalse(n.get("utxo:sh#0").collapsed(), "current UTxOs are not collapsed");
+  }
+
+  @Test
+  void pendingActivityGrowsToTheRightOfTheAnchor() {
+    // A current UTxO spent by a pending tx → the pending tx + its outputs sit right of the anchor.
+    GraphLayout.Tx pending =
+        new GraphLayout.Tx(
+            "pp",
+            165_985,
+            true,
+            List.of("cur#0"),
+            List.of(out("pp#0", 2_000_000, false), out("pp#1", 2_800_000, true)));
+    GraphLayout.Result r =
+        GraphLayout.of(
+            List.of(new GraphLayout.Utxo("cur#0", 5_000_000)), List.of(pending), Map.of());
+    Map<String, GraphLayout.Node> n = byId(r);
+
+    int anchor = n.get("utxo:cur#0").col();
+    assertTrue(n.get("tx:pp").col() > anchor, "a pending tx grows to the RIGHT of the anchor");
+    assertTrue(n.get("utxo:pp#1").col() > anchor, "its outputs grow further right");
+    assertFalse(n.get("tx:pp").collapsed(), "pending nodes stay full-size, not collapsed");
+    assertFalse(n.get("utxo:pp#1").collapsed(), "pending outputs stay full-size");
   }
 
   @Test

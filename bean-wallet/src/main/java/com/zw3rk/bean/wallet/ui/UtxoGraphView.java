@@ -39,6 +39,7 @@ import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
+import javafx.scene.shape.Circle;
 import javafx.scene.shape.CubicCurve;
 import javafx.scene.shape.Rectangle;
 
@@ -205,14 +206,17 @@ final class UtxoGraphView {
       edge(a.x() + a.w(), a.y() + a.h() / 2, b.x(), b.y() + b.h() / 2, color, width);
     }
 
-    // Nodes.
+    // Nodes. History (collapsed) renders as a small circle with details on hover; the current-UTxO
+    // column and pending activity render as full cards/pills; the network as a globe.
     for (GraphLayout.Node n : g.nodes()) {
       Region r =
-          switch (n.kind()) {
-            case NETWORK -> networkNode();
-            case TX -> txPill(n);
-            case UTXO -> utxoCard(n);
-          };
+          n.collapsed()
+              ? circleNode(n)
+              : switch (n.kind()) {
+                case NETWORK -> networkNode();
+                case TX -> txPill(n);
+                case UTXO -> utxoCard(n);
+              };
       r.relocate(n.x(), n.y());
       canvas.getChildren().add(r);
     }
@@ -241,6 +245,36 @@ final class UtxoGraphView {
   }
 
   // --- node renderers -------------------------------------------------------------------------
+
+  /**
+   * A collapsed history node — a small circle (spent tx in the tx colour, spent output in the
+   * spent/foreign colour) with its full details on hover. Keeps the chain's shape and the UTxO
+   * nature visible without the cards eating horizontal space.
+   */
+  private static Region circleNode(GraphLayout.Node node) {
+    boolean tx = node.kind() == GraphLayout.Kind.TX;
+    String fill;
+    String stroke;
+    if (tx) {
+      fill = node.pending() ? "#fef3c7" : "#dbeafe";
+      stroke = node.pending() ? "#b45309" : "#2563eb";
+    } else {
+      fill = node.foreign() ? "#fff7ed" : "#f1f5f9";
+      stroke = node.foreign() ? "#fb923c" : "#94a3b8";
+    }
+    Circle dot = new Circle(GraphLayout.CIRCLE_D / 2);
+    dot.setStyle("-fx-fill: " + fill + "; -fx-stroke: " + stroke + "; -fx-stroke-width: 1.5;");
+    StackPane n = new StackPane(dot);
+    n.setPrefSize(GraphLayout.CIRCLE_D, GraphLayout.CIRCLE_D);
+    String detail =
+        (tx ? "tx " : "")
+            + node.fullId()
+            + "\n"
+            + node.title()
+            + (node.caption().isEmpty() ? "" : "  ·  " + node.caption());
+    Tooltip.install(n, new Tooltip(detail));
+    return n;
+  }
 
   /** The 🌐 network node — the outside world (foreign sources + unfollowed history). */
   private static Region networkNode() {
@@ -316,7 +350,7 @@ final class UtxoGraphView {
             swatch(EDGE_CREATED, "created"),
             swatch(EDGE_SPENT, "spent"),
             chip("#fff7ed", "#fb923c", false, "foreign UTxO"),
-            chip("#f1f5f9", "#cbd5e1", true, "spent UTxO"),
+            tag("● spent history (hover for details)"),
             tag("🌐 network = outside the wallet"));
     row.setAlignment(Pos.CENTER_LEFT);
     row.relocate(GraphLayout.MARGIN, 8);

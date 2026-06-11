@@ -42,11 +42,15 @@ import java.util.Set;
  *   🌐 ─spent───▶ [tx]                 (foreign inputs a tx spends come from 🌐)
  * </pre>
  *
- * Nodes are laid out in columns by their longest-path depth from the network source (so a real
- * multi-hop chain — UTxO → tx → UTxO → tx … — reads strictly left to right), and within each column
- * ordered by the average row of their predecessors (a barycenter pass) to reduce edge crossings.
- * Columns are centred vertically. The caller ({@link UtxoGraphView}) only renders the placed nodes
- * and edges at the geometry computed here.
+ * The layout is <b>anchored on the current UTxOs</b>: they are all pinned to one column, their
+ * (spent) history lays out to the LEFT and pending activity grows to the RIGHT. History nodes —
+ * everything left of, or level with, the anchor that is not itself a current UTxO — are flagged
+ * {@code collapsed} so the renderer draws them as small circles (details on hover) instead of full
+ * cards, keeping the chain compact. Columns come from a longest-path layering (every edge runs left
+ * → right) with the anchors forced to a common column and pending transactions forced to its right;
+ * within a column, nodes are ordered by their predecessors' average row (a barycenter pass) to
+ * reduce crossings. With no current UTxO to anchor on, it falls back to a plain left → right
+ * longest path. The caller ({@link UtxoGraphView}) only renders the placed nodes and edges here.
  */
 final class GraphLayout {
 
@@ -57,6 +61,7 @@ final class GraphLayout {
   static final double TX_H = 40;
   static final double NET_W = 96;
   static final double NET_H = 40;
+  static final double CIRCLE_D = 30; // collapsed history node (spent tx / spent output)
   // Spacing (px).
   static final double COL_GAP = 78; // horizontal gap between columns (room for edges)
   static final double ROW_H = 60; // vertical pitch between node rows
@@ -82,6 +87,7 @@ final class GraphLayout {
       boolean foreign,
       boolean pending,
       boolean consumed,
+      boolean collapsed,
       int col,
       double x,
       double y,
@@ -116,6 +122,8 @@ final class GraphLayout {
     boolean foreign;
     boolean pending;
     boolean consumed; // a UTxO of ours that a tx in this view has already spent
+    boolean anchor; // a current unspent UTxO — the column the whole graph is anchored on
+    boolean collapsed; // history (left of the anchor): drawn as a small circle, details on hover
     long lovelace; // utxo amount (for caption recompute)
     int col;
   }
@@ -173,6 +181,7 @@ final class GraphLayout {
       nb.fullId = u.key();
       nb.lovelace = u.lovelace();
       nb.foreign = false;
+      nb.anchor = true; // the column everything else is laid out around
       nb.title = WalletState.formatAda(u.lovelace());
       nb.caption = shortId(u.key());
     }
@@ -269,7 +278,8 @@ final class GraphLayout {
       indeg.merge(e.toId(), 1, Integer::sum);
     }
 
-    // Longest-path layering via Kahn's topological order: col(v) = max(col(pred) + 1).
+    // Topological order (Kahn) — the graph is a DAG by construction.
+    List<String> topo = new ArrayList<>();
     Deque<String> queue = new ArrayDeque<>();
     Map<String, Integer> remaining = new HashMap<>(indeg);
     for (String id : nodes.keySet()) {
@@ -277,28 +287,68 @@ final class GraphLayout {
         queue.add(id);
       }
     }
-    int processed = 0;
-    int maxCol = 0;
     while (!queue.isEmpty()) {
       String v = queue.poll();
-      processed++;
-      int cv = nodes.get(v).col;
+      topo.add(v);
       for (String w : succ.get(v)) {
-        NB wb = nodes.get(w);
-        if (cv + 1 > wb.col) {
-          wb.col = cv + 1;
-          maxCol = Math.max(maxCol, wb.col);
-        }
         if (remaining.merge(w, -1, Integer::sum) == 0) {
           queue.add(w);
         }
       }
     }
-    // Defensive: a cycle (should not occur) would leave nodes unprocessed — drop them downstream.
-    if (processed < nodes.size()) {
-      for (NB nb : nodes.values()) {
-        nb.col = Math.min(nb.col, maxCol);
+    for (String id : nodes.keySet()) {
+      if (!topo.contains(id)) {
+        topo.add(id); // defensive: a cycle would leave nodes out (shouldn't happen)
       }
+    }
+
+    // Longest path from the sources — a valid layering where every edge runs left → right.
+    Map<String, Integer> lp = new HashMap<>();
+    for (String id : nodes.keySet()) {
+      lp.put(id, 0);
+    }
+    for (String v : topo) {
+      for (String w : succ.get(v)) {
+        lp.put(w, Math.max(lp.get(w), lp.get(v) + 1));
+      }
+    }
+
+    // Anchor the layout on the current UTxOs: pin them all to ONE column (the deepest anchor's
+    // natural depth), so their history collapses to the LEFT and pending activity grows to the
+    // RIGHT. With no current UTxO to anchor on, fall back to the plain left → right longest path.
+    boolean anyAnchor = false;
+    int anchorCol = 0;
+    for (Map.Entry<String, NB> e : nodes.entrySet()) {
+      if (e.getValue().anchor) {
+        anyAnchor = true;
+        anchorCol = Math.max(anchorCol, lp.get(e.getKey()));
+      }
+    }
+
+    // col(v): anchors → anchorCol; otherwise a valid layering (≥ each predecessor + 1, ≥ its own
+    // longest path), with pending transactions forced to the right of the anchor column. Processed
+    // in topological order so every predecessor's column is already final.
+    int maxCol = 0;
+    for (String v : topo) {
+      NB nb = nodes.get(v);
+      int base = lp.get(v);
+      for (String u : preds.get(v)) {
+        base = Math.max(base, nodes.get(u).col + 1);
+      }
+      if (anyAnchor && nb.anchor) {
+        nb.col = anchorCol;
+      } else if (anyAnchor && nb.pending) {
+        nb.col = Math.max(base, anchorCol + 1);
+      } else {
+        nb.col = base;
+      }
+      maxCol = Math.max(maxCol, nb.col);
+    }
+
+    // Collapse history — everything left of (or level with) the anchor that is not itself a current
+    // UTxO — into a small circle (details on hover). Network and pending nodes stay full-size.
+    for (NB nb : nodes.values()) {
+      nb.collapsed = anyAnchor && nb.kind != Kind.NETWORK && !nb.anchor && nb.col <= anchorCol;
     }
 
     // Group node ids by column, preserving insertion order, then order each column by the average
@@ -333,7 +383,7 @@ final class GraphLayout {
     for (int c = 0; c <= maxCol; c++) {
       maxRows = Math.max(maxRows, byCol.get(c).size());
       for (String id : byCol.get(c)) {
-        colW[c] = Math.max(colW[c], width(nodes.get(id).kind));
+        colW[c] = Math.max(colW[c], width(nodes.get(id)));
       }
     }
     double[] colX = new double[maxCol + 1];
@@ -354,8 +404,8 @@ final class GraphLayout {
       for (int i = 0; i < n; i++) {
         String id = col.get(i);
         NB nb = nodes.get(id);
-        double w = width(nb.kind);
-        double h = height(nb.kind);
+        double w = width(nb);
+        double h = height(nb);
         double x = colX[c] + (colW[c] - w) / 2;
         double y = midY + (i - (n - 1) / 2.0) * ROW_H - h / 2;
         placed.add(
@@ -368,6 +418,7 @@ final class GraphLayout {
                 nb.foreign,
                 nb.pending,
                 nb.consumed,
+                nb.collapsed,
                 c,
                 x,
                 y,
@@ -393,16 +444,22 @@ final class GraphLayout {
     return n == 0 ? insertion.get(id) : sum / n;
   }
 
-  private static double width(Kind k) {
-    return switch (k) {
+  private static double width(NB nb) {
+    if (nb.collapsed) {
+      return CIRCLE_D;
+    }
+    return switch (nb.kind) {
       case UTXO -> UTXO_W;
       case TX -> TX_W;
       case NETWORK -> NET_W;
     };
   }
 
-  private static double height(Kind k) {
-    return switch (k) {
+  private static double height(NB nb) {
+    if (nb.collapsed) {
+      return CIRCLE_D;
+    }
+    return switch (nb.kind) {
       case UTXO -> UTXO_H;
       case TX -> TX_H;
       case NETWORK -> NET_H;
