@@ -137,7 +137,7 @@ class UplcFlatDecoderTest {
     // (program 1.0.0 (constr 0 (con integer 1) (con integer 2)))
     UplcAst.Program orig = new UplcAst.Program(
         new UplcAst.Version(1, 0, 0),
-        new UplcAst.Term.Constr(0, List.of(
+        new UplcAst.Term.Constr(java.math.BigInteger.ZERO, List.of(
             new UplcAst.Term.Constant(
                 new UplcAst.Const.IntegerValue(BigInteger.ONE)),
             new UplcAst.Term.Constant(

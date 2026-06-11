@@ -154,9 +154,9 @@ public final class UplcFlatEncoder {
         w.writeBits(7, 4);
         encodeBuiltinIndex(w, idx);
       }
-      case UplcAst.Term.Constr(int tag, var fields) -> {
+      case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> {
         w.writeBits(8, 4);
-        w.writeNatural(tag);
+        w.writeNatural(tag.longValueExact());
         encodeTermList(w, fields);
       }
       case UplcAst.Term.Case(var scrutinee, var branches) -> {

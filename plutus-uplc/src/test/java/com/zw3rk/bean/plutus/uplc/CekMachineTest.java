@@ -113,7 +113,7 @@ class CekMachineTest {
                         }
                         case UplcAst.Term.Error() ->
                             new CekMachine.CekState.Error("error term");
-                        case UplcAst.Term.Constr(int tag, var fs) -> {
+                        case UplcAst.Term.Constr(java.math.BigInteger tag, var fs) -> {
                             if (fs.isEmpty()) {
                                 yield new CekMachine.CekState.Returning(
                                     new CekMachine.CekValue.ConstrApp(tag, List.of()));
@@ -285,7 +285,7 @@ class CekMachineTest {
     @Test
     @DisplayName("Empty constructor (constr 0) → ConstrApp(0, [])")
     void emptyConstructor() {
-        var r = eval(new UplcAst.Term.Constr(0, List.of()));
+        var r = eval(new UplcAst.Term.Constr(java.math.BigInteger.ZERO, List.of()));
         assertInstanceOf(CekMachine.CekValue.ConstrApp.class, r);
         var c = (CekMachine.CekValue.ConstrApp) r;
         assertEquals(0, c.tag());
@@ -295,7 +295,7 @@ class CekMachineTest {
     @Test
     @DisplayName("Constructor with fields evaluates all fields")
     void constructorWithFields() {
-        var r = eval(new UplcAst.Term.Constr(1, List.of(conInt(10), conInt(20))));
+        var r = eval(new UplcAst.Term.Constr(java.math.BigInteger.ONE, List.of(conInt(10), conInt(20))));
         assertInstanceOf(CekMachine.CekValue.ConstrApp.class, r);
         var c = (CekMachine.CekValue.ConstrApp) r;
         assertEquals(1, c.tag());
@@ -310,7 +310,7 @@ class CekMachineTest {
     @DisplayName("Constructor with delay/force in fields")
     void constructorWithDelayFields() {
         // (constr 0 (force (delay (con integer 7))) (con integer 8))
-        var r = eval(new UplcAst.Term.Constr(0,
+        var r = eval(new UplcAst.Term.Constr(java.math.BigInteger.ZERO,
             List.of(force(delay(conInt(7))), conInt(8))));
         assertInstanceOf(CekMachine.CekValue.ConstrApp.class, r);
         var c = (CekMachine.CekValue.ConstrApp) r;

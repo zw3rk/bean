@@ -162,7 +162,7 @@ public final class UplcFlatDecoder {
       case 8 -> { // CONSTR
         long constrTag = r.readNaturalLong();
         List<UplcAst.Term> fields = decodeTermList(r);
-        yield new UplcAst.Term.Constr((int) constrTag, fields);
+        yield new UplcAst.Term.Constr(java.math.BigInteger.valueOf(constrTag), fields);
       }
       case 9 -> { // CASE
         UplcAst.Term scrutinee = decodeTerm(r, false);
@@ -172,7 +172,7 @@ public final class UplcFlatDecoder {
           long branchTag = r.readNaturalLong();
           List<UplcAst.Name> bindings = List.of(); // flat format: bindings decoded separately
           UplcAst.Term body = decodeTerm(r, false);
-          branches.add(new UplcAst.Term.Branch((int) branchTag, bindings, body));
+          branches.add(new UplcAst.Term.Branch(branchTag, bindings, body));
         }
         yield new UplcAst.Term.Case(scrutinee, branches);
       }
