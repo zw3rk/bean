@@ -21,6 +21,7 @@ import com.zw3rk.bean.wallet.state.TxHistory;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
 import com.zw3rk.bean.wallet.state.WalletState;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -28,7 +29,9 @@ import java.util.Map;
 import java.util.Set;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Cursor;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Tooltip;
@@ -76,6 +79,14 @@ final class UtxoGraphView {
   private TxHistory lastHistory = TxHistory.EMPTY;
   // When on, edges are drawn as log-scaled flow ribbons (wider = more lovelace) — a Sankey look.
   private boolean sankey = false;
+  // Layout mode. false = anchored (all current UTxOs in one column, history left, pending right);
+  // true = timeline (each leaf hangs next to its tx, so a self-send chain reads as a straight spine).
+  private boolean timeline = false;
+  // The user's hand-sorted top→bottom order of the anchor-column cards (card ids; empty = automatic).
+  // Only meaningful in anchored mode — see the drag handlers in rebuild().
+  private final List<String> manualOrder = new ArrayList<>();
+  // Scene-y where the current card drag began (only one card drags at a time).
+  private double dragStartSceneY;
   // Every UTxO of ours we have ever observed (key -> lovelace), accumulated across rebuilds and
   // never pruned. Lets a tx's already-spent input still render as a consumed node after it has left
   // the confirmed set (the follower's knownValues may not cover UTxOs created before it started).
@@ -101,7 +112,29 @@ final class UtxoGraphView {
               sankey = on;
               rebuild();
             });
-    HBox toolbar = new HBox(sankeyToggle);
+
+    // Layout mode: anchored (default) vs timeline. Drag-reorder only applies to the anchored view.
+    CheckBox layoutToggle = new CheckBox("Timeline — spine + local payment leaves");
+    layoutToggle.setStyle("-fx-font-size: 11px; -fx-text-fill: #475569;");
+    layoutToggle
+        .selectedProperty()
+        .addListener(
+            (o, was, on) -> {
+              timeline = on;
+              rebuild();
+            });
+
+    // Clears any hand-sorted anchor-column order (drag/drop) and reverts to automatic ordering.
+    Hyperlink resetOrder = new Hyperlink("reset order");
+    resetOrder.setStyle("-fx-font-size: 11px; -fx-text-fill: #64748b;");
+    resetOrder.setOnAction(
+        e -> {
+          manualOrder.clear();
+          rebuild();
+        });
+
+    HBox toolbar = new HBox(14, sankeyToggle, layoutToggle, resetOrder);
+    toolbar.setAlignment(Pos.CENTER_LEFT);
     toolbar.setPadding(new Insets(0, 0, 8, 2));
 
     store
@@ -197,7 +230,7 @@ final class UtxoGraphView {
     if (lastHistory != null) {
       knownValues.putAll(lastHistory.knownValues());
     }
-    GraphLayout.Result g = GraphLayout.of(utxos, txs, knownValues);
+    GraphLayout.Result g = GraphLayout.of(utxos, txs, knownValues, !timeline, manualOrder);
 
     // Edges first so they paint beneath the nodes; each follows its routed polyline (through any
     // virtual waypoints) so multi-column edges flow column-by-column rather than cutting across.
@@ -214,7 +247,11 @@ final class UtxoGraphView {
     }
 
     // Nodes. History (collapsed) renders as a small circle with details on hover; the current-UTxO
-    // column and pending activity render as full cards/pills; the network as a globe.
+    // column and pending activity render as full cards/pills; the network as a globe. In the anchored
+    // view the current-UTxO cards (one shared column) are drag-reorderable so the user can hand-sort
+    // them — we collect them here and wire the drag once the whole column is on the canvas.
+    List<GraphLayout.Node> anchorNodes = new ArrayList<>();
+    List<Region> anchorRegions = new ArrayList<>();
     for (GraphLayout.Node n : g.nodes()) {
       Region r =
           n.collapsed()
@@ -226,6 +263,13 @@ final class UtxoGraphView {
               };
       r.relocate(n.x(), n.y());
       canvas.getChildren().add(r);
+      boolean anchorCard =
+          !timeline && n.kind() == GraphLayout.Kind.UTXO && !n.collapsed() && !n.pending();
+      if (anchorCard) {
+        anchorNodes.add(n);
+        anchorRegions.add(r);
+        makeDraggable(r, anchorNodes, anchorRegions);
+      }
     }
 
     legend();
@@ -249,6 +293,45 @@ final class UtxoGraphView {
       return e.accounts().contains(lastState.activeAccount());
     }
     return true;
+  }
+
+  /**
+   * Make a current-UTxO card drag-reorderable within its anchor column. While dragging it just
+   * follows the cursor vertically; on release we read every anchor card's (possibly dragged)
+   * centre-y, derive the new top→bottom order, record it as {@link #manualOrder} and rebuild — so the
+   * user can hand-sort the current UTxOs to untangle the graph. {@code nodes}/{@code regions} are the
+   * live anchor-card lists for this rebuild (fully populated by the time a release fires).
+   */
+  private void makeDraggable(
+      Region card, List<GraphLayout.Node> nodes, List<Region> regions) {
+    card.setCursor(Cursor.OPEN_HAND);
+    card.setOnMousePressed(
+        e -> {
+          dragStartSceneY = e.getSceneY();
+          card.setCursor(Cursor.CLOSED_HAND);
+          card.toFront();
+        });
+    card.setOnMouseDragged(e -> card.setTranslateY(e.getSceneY() - dragStartSceneY));
+    card.setOnMouseReleased(
+        e -> {
+          card.setCursor(Cursor.OPEN_HAND);
+          if (card.getTranslateY() == 0) {
+            return; // a plain click, not a drag — leave the automatic order untouched
+          }
+          // New top→bottom order of the anchor cards by their (possibly dragged) centre-y.
+          Map<String, Double> centreY = new HashMap<>();
+          for (int i = 0; i < nodes.size(); i++) {
+            GraphLayout.Node node = nodes.get(i);
+            centreY.put(node.id(), node.y() + regions.get(i).getTranslateY() + node.h() / 2);
+          }
+          List<GraphLayout.Node> sorted = new ArrayList<>(nodes);
+          sorted.sort(Comparator.comparingDouble(node -> centreY.get(node.id())));
+          manualOrder.clear();
+          for (GraphLayout.Node node : sorted) {
+            manualOrder.add(node.id());
+          }
+          rebuild(); // re-lays out with the pinned order and re-routes the edges
+        });
   }
 
   // --- node renderers -------------------------------------------------------------------------

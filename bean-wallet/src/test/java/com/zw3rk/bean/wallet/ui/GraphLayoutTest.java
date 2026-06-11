@@ -229,6 +229,87 @@ final class GraphLayoutTest {
   }
 
   @Test
+  void timelineLayoutLeavesCurrentUtxosAtTheirNaturalColumn() {
+    // The same chain as the anchored test, but timeline mode (anchored=false): instead of pinning
+    // every current UTxO to one column, each sits at the end of its own chain — sh#0 (no history)
+    // hangs right off the network, a2#0 sits three columns deep.
+    GraphLayout.Tx t1 =
+        new GraphLayout.Tx("a1", 0, false, List.of("ext#0"), List.of(out("a1#0", 6_000_000, true)));
+    GraphLayout.Tx t2 =
+        new GraphLayout.Tx("a2", 0, false, List.of("a1#0"), List.of(out("a2#0", 5_900_000, true)));
+    GraphLayout.Result r =
+        GraphLayout.of(
+            List.of(
+                new GraphLayout.Utxo("sh#0", 5_000_000, 0),
+                new GraphLayout.Utxo("a2#0", 5_900_000, 1)),
+            List.of(t1, t2),
+            Map.of(),
+            false,
+            List.of());
+    Map<String, GraphLayout.Node> n = byId(r);
+
+    assertEquals(1, n.get("utxo:sh#0").col(), "a historyless UTxO hangs right off the network");
+    assertEquals(3, n.get("utxo:a2#0").col(), "a deep UTxO sits at the end of its chain");
+    assertTrue(
+        n.get("utxo:sh#0").col() != n.get("utxo:a2#0").col(),
+        "timeline does NOT pin every current UTxO to one column");
+  }
+
+  @Test
+  void timelineMakesEachForeignPaymentaLocalLeafNotaSharedSink() {
+    // dd pays dd#1 to someone else. In the anchored layout that foreign output is a long edge to one
+    // shared far-right 🌐 sink; in the timeline it is its own small leaf in the column next to dd.
+    GraphLayout.Tx tx =
+        new GraphLayout.Tx(
+            "dd",
+            150_000,
+            false,
+            List.of("ext#0"),
+            List.of(out("dd#0", 4_000_000, true), out("dd#1", 1_000_000, false)));
+    GraphLayout.Result r =
+        GraphLayout.of(
+            List.of(new GraphLayout.Utxo("dd#0", 4_000_000, 0)),
+            List.of(tx),
+            Map.of(),
+            false,
+            List.of());
+    Map<String, GraphLayout.Node> n = byId(r);
+
+    assertFalse(n.containsKey("net:sink"), "the timeline has no shared far-right sink");
+    assertTrue(n.containsKey("leaf:dd#1"), "the foreign payment is its own local leaf node");
+    assertEquals(
+        n.get("tx:dd").col() + 1,
+        n.get("leaf:dd#1").col(),
+        "the payment leaf sits in the column right next to its tx");
+    assertTrue(
+        n.get("leaf:dd#1").collapsed() && n.get("leaf:dd#1").foreign(),
+        "rendered as a small foreign dot, details on hover");
+  }
+
+  @Test
+  void aDraggedManualOrderPinsTheAnchorColumnOrder() {
+    // Three independent current UTxOs all land in the anchor column; a user drag-order pins their
+    // vertical order to c3, c1, c2 (top → bottom), overriding the crossing-reduction sweep.
+    GraphLayout.Result r =
+        GraphLayout.of(
+            List.of(
+                new GraphLayout.Utxo("c1", 1_000_000, 0),
+                new GraphLayout.Utxo("c2", 2_000_000, 0),
+                new GraphLayout.Utxo("c3", 3_000_000, 0)),
+            List.of(),
+            Map.of(),
+            true,
+            List.of("utxo:c3", "utxo:c1", "utxo:c2"));
+    Map<String, GraphLayout.Node> n = byId(r);
+
+    assertEquals(
+        n.get("utxo:c1").col(), n.get("utxo:c2").col(), "all current UTxOs share the anchor column");
+    assertEquals(n.get("utxo:c1").col(), n.get("utxo:c3").col());
+    assertTrue(n.get("utxo:c3").y() < n.get("utxo:c1").y(), "manual order: c3 is pinned above c1");
+    assertTrue(n.get("utxo:c1").y() < n.get("utxo:c2").y(), "manual order: c1 is pinned above c2");
+  }
+
+  @Test
   void emptyInputProducesAnEmptyGraph() {
     GraphLayout.Result r = GraphLayout.of(List.of(), List.of(), Map.of());
     assertTrue(r.nodes().isEmpty(), "no UTxOs and no transactions => empty graph");

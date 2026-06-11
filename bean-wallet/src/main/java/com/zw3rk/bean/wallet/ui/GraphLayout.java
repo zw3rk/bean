@@ -152,6 +152,21 @@ final class GraphLayout {
    * source.
    */
   static Result of(List<Utxo> currentUtxos, List<Tx> txs, Map<String, Long> knownValues) {
+    return of(currentUtxos, txs, knownValues, true, List.of());
+  }
+
+  /**
+   * @param anchored {@code true} pins all current UTxOs to one column (history left, pending right);
+   *     {@code false} is the timeline layout — leaves stay at their natural column next to their tx.
+   * @param manualOrder card ids ({@code "utxo:key"}) the user has dragged into a fixed top-to-bottom
+   *     order for the anchor column (empty = automatic ordering); only used in anchored mode.
+   */
+  static Result of(
+      List<Utxo> currentUtxos,
+      List<Tx> txs,
+      Map<String, Long> knownValues,
+      boolean anchored,
+      List<String> manualOrder) {
     // Per-UTxO facts: who produced it, who consumes it, its value, whether it is ours.
     Map<String, String> producer =
         new HashMap<>(); // utxo key -> producer node id (tx:.. / net:src)
@@ -263,9 +278,24 @@ final class GraphLayout {
         }
       } else if (c != null) {
         edges.add(new Edge(p, c, true, v, k)); // intermediate / foreign input: the UTxO IS the edge
-      } else {
+      } else if (anchored) {
         needNetSink = true;
         edges.add(new Edge(p, NET_SINK, true, v, k)); // a foreign output leaving the wallet
+      } else {
+        // Timeline mode: a foreign output is a LOCAL leaf next to its producing tx (a small dot,
+        // value + destination on hover) rather than a long edge to one shared far-right sink — that
+        // shared sink is what fans every payment across the whole graph in the anchored layout.
+        String leafId = "leaf:" + k;
+        NB leaf = new NB();
+        leaf.kind = Kind.UTXO;
+        leaf.fullId = k;
+        leaf.foreign = true;
+        leaf.collapsed = true; // small dot; details on hover
+        leaf.lovelace = v;
+        leaf.title = WalletState.formatAda(v);
+        leaf.caption = "to others";
+        nodes.put(leafId, leaf);
+        edges.add(new Edge(p, leafId, true, v, k));
       }
     }
 
@@ -279,7 +309,7 @@ final class GraphLayout {
       return new Result(List.of(), List.of(), List.of(), 0, 0);
     }
 
-    return place(nodes, edges);
+    return place(nodes, edges, anchored, manualOrder);
   }
 
   private static NB networkNB() {
@@ -292,7 +322,11 @@ final class GraphLayout {
   }
 
   /** Assign columns (longest path), order rows (barycenter), and compute pixel boxes. */
-  private static Result place(LinkedHashMap<String, NB> nodes, List<Edge> edges) {
+  private static Result place(
+      LinkedHashMap<String, NB> nodes,
+      List<Edge> edges,
+      boolean anchored,
+      List<String> manualOrder) {
     // Adjacency + indegree.
     Map<String, List<String>> succ = new HashMap<>();
     Map<String, Integer> indeg = new HashMap<>();
@@ -365,11 +399,13 @@ final class GraphLayout {
       for (String u : preds.get(v)) {
         base = Math.max(base, nodes.get(u).col + 1);
       }
-      if (anyAnchor && nb.anchor) {
+      if (anchored && anyAnchor && nb.anchor) {
         nb.col = anchorCol;
-      } else if (anyAnchor && nb.pending) {
+      } else if (anchored && anyAnchor && nb.pending) {
         nb.col = Math.max(base, anchorCol + 1);
       } else {
+        // Timeline mode (or no anchor): a node sits at its natural longest-path column — every leaf
+        // hangs right next to its producing tx, so a self-send chain reads as a straight spine.
         nb.col = base;
       }
       maxCol = Math.max(maxCol, nb.col);
@@ -458,6 +494,19 @@ final class GraphLayout {
       }
     }
     byCol = best;
+
+    // Honour a user's drag-reordered anchor column (anchored mode only): pin the listed cards to the
+    // given top-to-bottom order, overriding the crossing-reduction sweep so the user can hand-sort
+    // the current UTxOs; cards not listed keep their swept relative order, appended after.
+    if (anchored && anyAnchor && !manualOrder.isEmpty() && anchorCol <= maxCol) {
+      Map<String, Integer> rank = new HashMap<>();
+      for (int i = 0; i < manualOrder.size(); i++) {
+        rank.put(manualOrder.get(i), i);
+      }
+      byCol
+          .get(anchorCol)
+          .sort(Comparator.comparingInt(id -> rank.getOrDefault(id, Integer.MAX_VALUE)));
+    }
 
     // Column widths (per-column max) → x offsets; canvas height from the tallest column.
     double[] colW = new double[maxCol + 1];
