@@ -7,7 +7,7 @@
 > basis, the exact integration points, a staged milestone breakdown (M7.0–M7.4),
 > the cross-check strategy, and the in-flux risks.
 >
-> **Decision:** [ADR-0011](../decisions/0011-era-agnostic-architecture.md)
+> **Decision:** [ADR-0012](../decisions/0012-era-agnostic-architecture.md)
 > (era-agnostic architecture). **Today's behaviour:** bean is wired to Conway and
 > **fails loud** at a new era's blocks (it will *stall* at the boundary, not
 > corrupt) — see §1.
@@ -92,7 +92,7 @@ the **sub-transaction** machinery (CIP-118 — the headline feature).
 
 ## 3. Design decision — era as an explicit dimension
 
-(Full rationale: [ADR-0011](../decisions/0011-era-agnostic-architecture.md).)
+(Full rationale: [ADR-0012](../decisions/0012-era-agnostic-architecture.md).)
 
 Introduce an `Era` enum (`CONWAY`, `DIJKSTRA`, …) plus a small **era registry**
 that maps an era to its wire identity and its codecs:
@@ -273,7 +273,7 @@ spend it on M7.0 and on tracking the spec to freeze, not on chasing a moving CDD
 
 - **Module shape:** a new `ledger-api` abstraction module + sibling
   `ledger-dijkstra`, vs growing `ledger-conway` into a multi-era module? (Plan
-  assumes the former; confirm in ADR-0011.)
+  assumes the former; confirm in ADR-0012.)
 - **Validation depth at the fork:** is M7.1 (follow + serve, no Dijkstra phase-1)
   an acceptable "survive the fork" milestone for bean's role (relay/wallet-backend),
   deferring M7.2? (UTxO-correctness over N2C only needs M7.1.)

@@ -1,4 +1,8 @@
-# ADR-0011: Era-agnostic architecture (Conway → Dijkstra hard-fork readiness)
+# ADR-0012: Era-agnostic architecture (Conway → Dijkstra hard-fork readiness)
+
+<!-- Numbered 0012: 0011 is taken by the in-flight bean-wallet branch's
+     0011-bean-index-component.md (worktree-golden-spinning-simon). -->
+
 
 - **Status:** Proposed (planning — Dijkstra spec is pre-freeze; see plan §7)
 - **Date:** 2026-06-11
