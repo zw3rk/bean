@@ -12,10 +12,11 @@
 > **fails loud** at a new era's blocks (it will *stall* at the boundary, not
 > corrupt) — see §1.
 >
-> **Status:** Planning. The Dijkstra spec is **pre-freeze** (see §7); the mainnet
-> fork is unscheduled (community estimates ~2027). **Recommendation (§9): do M7.0
-> — the era-agnostic refactor, which carries zero spec risk — now; gate the
-> Dijkstra codecs (M7.1+) on the ledger CDDL freezing.**
+> **Status:** **M7.0 (era-agnostic foundation) — DONE** (commits 76d54f3 · b090d35 ·
+> 953b903): the `Era` model + registry, block/header decode routed through it
+> (Dijkstra now *recognised + named*), and every era constant derived from `Era`. The
+> Dijkstra spec is **pre-freeze** (see §7), the mainnet fork unscheduled (~2027), so
+> **M7.1+ (Dijkstra byte codecs) stay gated on the ledger CDDL freezing** — not started.
 
 ---
 
@@ -133,7 +134,7 @@ From the code survey (file → method → current shape → branch point):
 
 ## 5. Staged plan (M7.0 – M7.4)
 
-### M7.0 — Era-agnostic foundation *(no behaviour change; do this now)*
+### M7.0 — Era-agnostic foundation — ✅ DONE *(behaviour-preserving; 76d54f3 · b090d35 · 953b903)*
 - Add `Era` enum + registry + `EraCodec` interfaces (§3). Replace the hard-coded
   era constants with registry lookups. Thread an `Era`/codec parameter through the
   decode→follow→serve→forge seams. **Only Conway registered.**

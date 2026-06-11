@@ -4,7 +4,10 @@
      0011-bean-index-component.md (worktree-golden-spinning-simon). -->
 
 
-- **Status:** Proposed (planning — Dijkstra spec is pre-freeze; see plan §7)
+- **Status:** Accepted — **M7.0 implemented** (the `Era` model + registry, the
+  block/header decode seam, and all era constants derived from `Era`; commits
+  76d54f3, b090d35, 953b903). M7.1+ (Dijkstra byte codecs) remain deferred until the
+  Dijkstra ledger CDDL freezes (plan §7).
 - **Date:** 2026-06-11
 - **Related:** execution plan [../plan/dijkstra-hardfork.md](../plan/dijkstra-hardfork.md);
   [ADR-0004](0004-conway-snapshot-bootstrap.md) ("adding Dijkstra is a new union
