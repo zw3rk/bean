@@ -22,12 +22,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.TxHistory;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /** The chain-history core: relevance (incoming/outgoing), confirmations, and rollback. */
@@ -140,6 +142,46 @@ final class ChainHistoryTest {
 
     assertEquals(
         2, history.snapshot().txs().size(), "empty chain blocks must not evict real transactions");
+  }
+
+  @Test
+  void resumesFromAPreloadedSnapshotAndKeepsItAcrossRollback() {
+    byte[] mine = addr(0x11);
+    Map<String, Integer> ourAddrs = Map.of(HEX.formatHex(mine), 0);
+    // A persisted history: one settled tx at block 50, plus the value of the UTxO it produced.
+    TxHistory persisted =
+        new TxHistory(
+            50,
+            List.of(
+                new TxHistory.Tx(
+                    "old",
+                    50,
+                    150_000,
+                    3_000_000,
+                    Set.of(0),
+                    List.of(),
+                    List.of(new MempoolView.Out("old#0", HEX.formatHex(mine), 3_000_000, true)))),
+            Map.of("old#0", 3_000_000L));
+    ChainHistory history = new ChainHistory(ourAddrs, Map.of(), 100, persisted);
+
+    // The preloaded transaction is visible immediately.
+    assertEquals(1, history.snapshot().txs().size(), "resumed history shows at once");
+
+    // A new tx arrives this session in a later block; both are now shown (newest first).
+    Transaction fresh =
+        new Transaction(
+            filled(32, 9),
+            List.of(new Transaction.Input(filled(32, 0xEE), 0)),
+            List.of(new Transaction.Output(mine, Transaction.Value.ada(4_000_000))),
+            0);
+    history.applyBlock(100, 1000, block(fresh), 100);
+    assertEquals(2, history.snapshot().txs().size());
+
+    // A rollback past this session's block drops the fresh tx but never the settled, preloaded one.
+    history.rollbackTo(900);
+    TxHistory snap = history.snapshot();
+    assertEquals(1, snap.txs().size(), "preloaded history is settled and survives a reorg");
+    assertEquals("old", snap.txs().get(0).txId());
   }
 
   @Test

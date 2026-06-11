@@ -27,6 +27,7 @@ import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
+import com.zw3rk.bean.wallet.state.TxHistory;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
 import com.zw3rk.bean.wallet.state.WalletState;
 import java.lang.foreign.MemorySegment;
@@ -69,15 +70,25 @@ public final class ChainFollower {
   // Owned across reconnects: a connection drop must not wipe the accumulated history. Touched only
   // on the single follow thread.
   private ChainHistory history;
+  private int lastSavedTxCount = -1; // persist only when the transaction set actually changes
   private volatile boolean running;
   private volatile BeanConnection connection;
   private Thread thread;
+  // Per-wallet, per-network on-disk index, so history survives a restart (see WalletTxIndex). Keyed
+  // by the first payment key hash — stable for a given wallet seed, independent of the network.
+  private final Path indexPath;
 
   public ChainFollower(WalletFxStore store, HdWallet wallet, String socketPath, int network) {
     this.store = store;
     this.wallet = wallet;
     this.socketPath = socketPath;
     this.network = network;
+    this.indexPath =
+        Path.of(
+            System.getProperty("user.home"),
+            ".cardano-bean",
+            "wallet-index",
+            network + "-" + HEX.formatHex(wallet.paymentKeyHash(0, 0, 0)) + ".cbor");
   }
 
   /** Derive our addresses and start following on a daemon thread. Idempotent. */
@@ -132,9 +143,16 @@ public final class ChainFollower {
         }
         // Create the history once and reuse it across reconnects so a dropped connection keeps the
         // accumulated transactions; on reconnect we re-intersect at the current tip and append (any
-        // gap during the outage is skipped — acceptable over the stable local socket).
+        // gap during the outage is skipped — acceptable over the stable local socket). On first
+        // creation, resume from the persisted index so history survives a wallet restart too (the
+        // gap since the last run is skipped — to be backfilled later via the bean-index).
         if (history == null) {
-          history = new ChainHistory(ourAddrToAccount, seedUtxoValues(), MAX_BLOCKS);
+          TxHistory preloaded = WalletTxIndex.load(indexPath);
+          history = new ChainHistory(ourAddrToAccount, seedUtxoValues(), MAX_BLOCKS, preloaded);
+          lastSavedTxCount = preloaded.txs().size();
+          if (!preloaded.txs().isEmpty()) {
+            store.setTxHistory(history.snapshot()); // show the persisted history immediately
+          }
         }
         ChainSyncClient cs = new ChainSyncClient(conn.chainSyncChannel());
         if (!(cs.findIntersect(List.of(tip)) instanceof ChainSyncMessage.IntersectFound)) {
@@ -149,7 +167,9 @@ public final class ChainFollower {
           } else if (msg instanceof ChainSyncMessage.RollBackward rb) {
             if (positioned) {
               history.rollbackTo(rb.point().slotNo());
-              store.setTxHistory(history.snapshot());
+              TxHistory snap = history.snapshot();
+              store.setTxHistory(snap);
+              persistIfChanged(snap);
             } else {
               positioned = true; // initial cursor rollback to the intersection — not a reorg
             }
@@ -180,7 +200,21 @@ public final class ChainFollower {
         view.header().slot(),
         ConwayBlockBody.decode(view.bodySegments()),
         rf.tip().blockNo());
-    store.setTxHistory(history.snapshot());
+    TxHistory snap = history.snapshot();
+    store.setTxHistory(snap);
+    persistIfChanged(snap);
+  }
+
+  /**
+   * Persist the index only when the set of transactions changed (a new wallet-relevant tx, or a
+   * rollback dropping one) — not on every block, whose only change is the advancing tip. Runs on
+   * the follow thread, so the immutable snapshot is read without contention.
+   */
+  private void persistIfChanged(TxHistory snap) {
+    if (snap.txs().size() != lastSavedTxCount) {
+      WalletTxIndex.save(indexPath, snap);
+      lastSavedTxCount = snap.txs().size();
+    }
   }
 
   /** The node's current chain point, to intersect at, or {@code null} if unavailable/at origin. */

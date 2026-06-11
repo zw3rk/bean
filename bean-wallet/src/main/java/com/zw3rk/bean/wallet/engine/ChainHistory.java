@@ -52,15 +52,32 @@ final class ChainHistory {
   // Only blocks that touch the wallet are stored (newest last), so the bounded window measures
   // wallet activity rather than chain depth — a long quiet stretch never evicts real transactions.
   private final Deque<Block> blocks = new ArrayDeque<>();
+  // History loaded from disk: settled transactions, older than anything this session follows, never
+  // rolled back (a reorg only reaches this session's recent blocks). Shown beneath the live blocks.
+  private final List<TxHistory.Tx> preloadedTxs;
   private long highestBlockNo; // highest block applied (any block), for idempotency
   private long tipBlockNo;
 
   private record Block(long blockNo, long slot, List<TxHistory.Tx> txs) {}
 
   ChainHistory(Map<String, Integer> ourAddrToAccount, Map<String, Long> seedUtxos, int maxBlocks) {
+    this(ourAddrToAccount, seedUtxos, maxBlocks, TxHistory.EMPTY);
+  }
+
+  /** As above, but resuming from a persisted snapshot (its transactions + known UTxO values). */
+  ChainHistory(
+      Map<String, Integer> ourAddrToAccount,
+      Map<String, Long> seedUtxos,
+      int maxBlocks,
+      TxHistory preloaded) {
     this.ourAddrToAccount = Map.copyOf(ourAddrToAccount);
     this.ourUtxoValues = new HashMap<>(seedUtxos);
+    this.ourUtxoValues.putAll(preloaded.knownValues()); // restore values of UTxOs seen before
     this.maxBlocks = maxBlocks;
+    this.preloadedTxs = List.copyOf(preloaded.txs());
+    this.tipBlockNo = preloaded.tipBlockNo();
+    this.highestBlockNo =
+        preloaded.txs().stream().mapToLong(TxHistory.Tx::blockNo).max().orElse(0L);
   }
 
   /** Record the wallet-relevant transactions in a rolled-forward block. */
@@ -145,6 +162,7 @@ final class ChainHistory {
     for (var it = blocks.descendingIterator(); it.hasNext(); ) {
       all.addAll(it.next().txs());
     }
+    all.addAll(preloadedTxs); // older, settled history loaded from disk (already newest-first)
     return new TxHistory(tipBlockNo, all, Map.copyOf(ourUtxoValues));
   }
 }
