@@ -17,70 +17,57 @@
 package com.zw3rk.bean.wallet.ui;
 
 import com.zw3rk.bean.wallet.state.MempoolView;
+import com.zw3rk.bean.wallet.state.TxHistory;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
 import com.zw3rk.bean.wallet.state.WalletState;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Tooltip;
+import javafx.scene.layout.HBox;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.CubicCurve;
+import javafx.scene.shape.Rectangle;
 
 /**
  * A UTxO / transaction flow graph: a left-to-right node-link diagram of the selected scope's funds.
  *
- * <pre>
- *   🌐 ─created─▶ [tx] ─▶ [our UTxO] ─spent─▶ [⏳ tx: fee] ─▶ [our UTxO]
- *                                                  └────────▶ [foreign ⟶ external]
- *   🌐 ────────────────────────────────────────▶ [⏳ tx]  (foreign inputs)
- * </pre>
+ * <p>The geometry — which nodes exist, how they connect, and where they sit — is computed by the
+ * pure {@link GraphLayout}; this class is only the JavaFX renderer. It feeds the layout three
+ * sources, all scoped to the current selection:
  *
  * <ul>
- *   <li><b>🌐 Network</b> — the outside world: sources of foreign inputs, and the origin of the
- *       transactions that created our current UTxOs (their history is not loaded yet).
- *   <li><b>Creating tx → our UTxO</b> — the current unspent outputs grouped by the transaction that
- *       produced them.
- *   <li><b>Pending tx (amber, with fee)</b> — mempool transactions spending our UTxOs; an edge from
- *       each of our UTxOs it consumes (and from 🌐 for any foreign input), and an edge to each
- *       output it produces (ours in green, foreign in orange).
+ *   <li>the wallet's <b>current UTxOs</b> ({@link WalletState#displayedUtxos()});
+ *   <li>the <b>followed transaction history</b> ({@link TxHistory}) — the multi-hop chains;
+ *   <li>the <b>pending mempool</b> transactions ({@link MempoolView}).
  * </ul>
  *
- * It is an alternative to the list in the Transactions view, pans inside a scroll pane, and updates
- * live from the wallet state (UTxOs + scope) and the mempool observable (pending). Multi-hop
- * history (UTxO → tx → UTxO → tx …) arrives once the wallet follows the chain.
+ * Real chains (UTxO → tx → UTxO → tx …) read strictly left to right; a 🌐 network node is the
+ * source of inputs whose creating tx we never followed and the sink for foreign outputs. It pans
+ * inside a scroll pane and rebuilds live from all three observables.
  */
 final class UtxoGraphView {
 
-  private static final double CARD_W = 210;
-  private static final double CARD_H = 46;
-  private static final double TX_W = 150;
-  private static final double TX_H = 34;
-  private static final double NET_W = 96;
-  private static final double V_GAP = 14;
-  private static final double NET_X = 16;
-  private static final double CREATOR_X = 150;
-  private static final double UTXO_X = 350;
-  private static final double PENDING_X = 640;
-  private static final double OUT_X = 880;
-  private static final double TOP = 56;
-
-  // Palette.
-  private static final Color EDGE_CREATED = Color.web("#93c5fd"); // blue — created by
-  private static final Color EDGE_SPENT = Color.web("#f59e0b"); // amber — being spent
+  // Edge palette: blue = a UTxO was created, amber = a UTxO is being spent.
+  private static final Color EDGE_CREATED = Color.web("#93c5fd");
+  private static final Color EDGE_SPENT = Color.web("#f59e0b");
 
   private final WalletFxStore store;
   private final Pane canvas = new Pane();
   private WalletState lastState;
   private MempoolView lastMempool = MempoolView.EMPTY;
+  private TxHistory lastHistory = TxHistory.EMPTY;
 
   UtxoGraphView(WalletFxStore store) {
     this.store = store;
@@ -106,216 +93,215 @@ final class UtxoGraphView {
               lastMempool = m;
               rebuild();
             });
+    store
+        .txHistoryProperty()
+        .addListener(
+            (o, old, h) -> {
+              lastHistory = h;
+              rebuild();
+            });
     lastState = store.current();
     lastMempool = store.mempoolProperty().get();
+    lastHistory = store.txHistoryProperty().get();
     rebuild();
     return scroll;
   }
 
-  /** Recompute the node positions + edges for the current scope. */
+  /** Gather the scoped sources, lay them out, and (re)draw the canvas. */
   private void rebuild() {
     canvas.getChildren().clear();
     if (lastState == null) {
       return;
     }
-    List<WalletState.UtxoEntry> utxos = new ArrayList<>(lastState.displayedUtxos());
-    if (utxos.isEmpty()) {
+
+    // Current unspent outputs in this scope.
+    List<GraphLayout.Utxo> utxos = new ArrayList<>();
+    for (WalletState.UtxoEntry u : lastState.displayedUtxos()) {
+      utxos.add(new GraphLayout.Utxo(u.txIdHex() + "#" + u.index(), u.lovelace()));
+    }
+
+    // Followed history first (confirmed), then pending mempool txs not yet confirmed.
+    List<GraphLayout.Tx> txs = new ArrayList<>();
+    Set<String> historyIds = new HashSet<>();
+    if (lastHistory != null) {
+      for (TxHistory.Tx t : lastHistory.txs()) {
+        if (inScope(t.accounts())) {
+          historyIds.add(t.txId());
+          txs.add(new GraphLayout.Tx(t.txId(), t.fee(), false, t.inputs(), t.outputs()));
+        }
+      }
+    }
+    if (lastMempool != null) {
+      for (MempoolView.Entry e : lastMempool.entries()) {
+        if (relevant(e) && !historyIds.contains(e.txIdHex())) {
+          txs.add(new GraphLayout.Tx(e.txIdHex(), e.fee(), true, e.inputs(), e.outputs()));
+        }
+      }
+    }
+
+    if (utxos.isEmpty() && txs.isEmpty()) {
       Label empty = new Label("No unspent outputs in this view");
       empty.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 13px;");
-      empty.relocate(CREATOR_X, TOP);
+      empty.relocate(GraphLayout.MARGIN, GraphLayout.TOP);
       canvas.getChildren().add(empty);
       canvas.setPrefSize(420, 160);
       return;
     }
 
-    header("🌐 Network", NET_X);
-    header("Created by", CREATOR_X);
-    header("Your UTxOs", UTXO_X);
+    GraphLayout.Result g = GraphLayout.of(utxos, txs);
 
-    // Our current UTxOs, grouped by the transaction that created them.
-    Map<String, List<WalletState.UtxoEntry>> byCreator = new LinkedHashMap<>();
-    for (WalletState.UtxoEntry u : utxos) {
-      byCreator.computeIfAbsent(u.txIdHex(), k -> new ArrayList<>()).add(u);
+    // Edges first so they paint beneath the nodes; anchor right-centre → left-centre.
+    Map<String, GraphLayout.Node> byId = new HashMap<>();
+    for (GraphLayout.Node n : g.nodes()) {
+      byId.put(n.id(), n);
     }
-
-    Map<String, Double> utxoY = new LinkedHashMap<>(); // our UTxO key -> vertical centre
-    List<Double> creatorMids = new ArrayList<>(); // each creating-tx node's vertical centre
-    double y = TOP;
-    double firstCreatorMid = -1;
-    double lastCreatorMid = TOP;
-    for (var cluster : byCreator.entrySet()) {
-      List<WalletState.UtxoEntry> group = cluster.getValue();
-      double clusterTop = y;
-      double clusterHeight = group.size() * (CARD_H + V_GAP);
-      double mid = clusterTop + clusterHeight / 2;
-      if (firstCreatorMid < 0) {
-        firstCreatorMid = mid;
+    for (GraphLayout.Edge e : g.edges()) {
+      GraphLayout.Node a = byId.get(e.fromId());
+      GraphLayout.Node b = byId.get(e.toId());
+      if (a == null || b == null) {
+        continue;
       }
-      lastCreatorMid = mid;
-      creatorMids.add(mid);
-      Region creator =
-          txNode("tx " + shortId(cluster.getKey()), "#2563eb", "#dbeafe", cluster.getKey());
-      creator.relocate(CREATOR_X, mid - TX_H / 2);
-      // 🌐 -> creating tx (its inputs/history are not loaded; treat as from the network).
-      for (WalletState.UtxoEntry u : group) {
-        Region node =
-            utxoNode(
-                WalletState.formatAda(u.lovelace()), shortId(u.txIdHex()) + "#" + u.index(), false);
-        node.relocate(UTXO_X, y);
-        utxoY.put(u.txIdHex() + "#" + u.index(), y + CARD_H / 2);
-        edge(CREATOR_X + TX_W, mid, UTXO_X, y + CARD_H / 2, EDGE_CREATED);
-        canvas.getChildren().add(node);
-        y += CARD_H + V_GAP;
-      }
-      canvas.getChildren().add(creator);
-      y += V_GAP;
+      edge(
+          a.x() + a.w(),
+          a.y() + a.h() / 2,
+          b.x(),
+          b.y() + b.h() / 2,
+          e.spent() ? EDGE_SPENT : EDGE_CREATED);
     }
 
-    // Network node (left): the origin of the creating transactions (history not loaded) and of any
-    // foreign inputs the pending transactions spend.
-    double netMid = (firstCreatorMid + lastCreatorMid) / 2;
-    Region network = networkNode();
-    network.relocate(NET_X, netMid - 20);
-    for (double cm : creatorMids) {
-      // edge into the creating-tx column, arriving at the creating-tx node's own centre
-      edge(NET_X + NET_W, netMid, CREATOR_X, cm, EDGE_CREATED);
-    }
-    canvas.getChildren().add(network);
-
-    // Pending transactions in this scope, spending our UTxOs.
-    List<MempoolView.Entry> pending = new ArrayList<>();
-    if (lastMempool != null) {
-      for (MempoolView.Entry e : lastMempool.entries()) {
-        if (relevant(e, lastState)) {
-          pending.add(e);
-        }
-      }
-    }
-    double maxY = y;
-    if (!pending.isEmpty()) {
-      header("Pending", PENDING_X);
-      header("Outputs", OUT_X);
-      double py = TOP;
-      for (MempoolView.Entry e : pending) {
-        Region tx = txNode("⏳ " + shortId(e.txIdHex()), "#b45309", "#fef3c7", e.txIdHex());
-        ((Label) ((StackPane) tx).getChildren().get(0))
-            .setText("⏳ " + shortId(e.txIdHex()) + "\nfee " + WalletState.formatAda(e.fee()));
-        tx.setPrefHeight(40);
-        // Centre the tx on the average height of the our-UTxO inputs it spends, so the input edges
-        // run roughly horizontal; keep it monotonic so successive pending txs never overlap.
-        double inSum = 0;
-        int inN = 0;
-        for (String key : e.inputs()) {
-          Double fromY = utxoY.get(key);
-          if (fromY != null) {
-            inSum += fromY;
-            inN++;
-          }
-        }
-        double txTop = Math.max(py, (inN > 0 ? inSum / inN : py + 20) - 20);
-        tx.relocate(PENDING_X, txTop);
-        double txMid = txTop + 20;
-        // Inputs: our UTxOs -> tx (amber); foreign inputs -> 🌐 -> tx.
-        for (String key : e.inputs()) {
-          Double fromY = utxoY.get(key);
-          if (fromY != null) {
-            edge(UTXO_X + CARD_W, fromY, PENDING_X, txMid, EDGE_SPENT);
-          } else {
-            edge(NET_X + NET_W, netMid, PENDING_X, txMid, EDGE_SPENT); // foreign input from network
-          }
-        }
-        // Outputs: ours (green) / foreign (orange), tx -> output. Centre the output stack on the tx
-        // so the output edges fan out symmetrically above and below it.
-        double stackH = e.outputs().size() * (CARD_H + V_GAP) - V_GAP;
-        double oy = Math.max(TOP, txMid - stackH / 2);
-        for (MempoolView.Out out : e.outputs()) {
-          Region node =
-              utxoNode(
-                  WalletState.formatAda(out.lovelace()),
-                  out.ours() ? "to you" : "external",
-                  !out.ours());
-          node.relocate(OUT_X, oy);
-          edge(PENDING_X + TX_W, txMid, OUT_X, oy + CARD_H / 2, EDGE_SPENT);
-          canvas.getChildren().add(node);
-          oy += CARD_H + V_GAP;
-        }
-        canvas.getChildren().add(tx);
-        py = Math.max(oy, txMid + 20 + V_GAP);
-      }
-      maxY = Math.max(maxY, py);
+    // Nodes.
+    for (GraphLayout.Node n : g.nodes()) {
+      Region r =
+          switch (n.kind()) {
+            case NETWORK -> networkNode();
+            case TX -> txPill(n);
+            case UTXO -> utxoCard(n);
+          };
+      r.relocate(n.x(), n.y());
+      canvas.getChildren().add(r);
     }
 
-    canvas.setPrefSize(OUT_X + CARD_W + 40, Math.max(maxY, TOP) + 40);
+    legend();
+    canvas.setPrefSize(Math.max(g.width(), 420), Math.max(g.height(), 160));
   }
 
-  private boolean relevant(MempoolView.Entry e, WalletState s) {
-    if (!e.mine()) {
-      return false;
-    }
-    if (s.scope() == WalletState.Scope.ACCOUNT) {
-      return e.accounts().contains(s.activeAccount());
+  /** Whether a history transaction is in the current scope (account / wallet / global). */
+  private boolean inScope(Set<Integer> accounts) {
+    if (lastState.scope() == WalletState.Scope.ACCOUNT) {
+      return accounts.contains(lastState.activeAccount());
     }
     return true;
   }
 
-  private void header(String text, double x) {
-    Label h = new Label(text);
-    h.setStyle("-fx-font-size: 11px; -fx-font-weight: 700; -fx-text-fill: #64748b;");
-    h.relocate(x, 28);
-    canvas.getChildren().add(h);
+  /** Whether a mempool transaction is relevant to the current scope. */
+  private boolean relevant(MempoolView.Entry e) {
+    if (!e.mine()) {
+      return false;
+    }
+    if (lastState.scope() == WalletState.Scope.ACCOUNT) {
+      return e.accounts().contains(lastState.activeAccount());
+    }
+    return true;
   }
 
-  /** A UTxO node: amount (bold) over a small caption. {@code foreign} tints it orange. */
-  private static Region utxoNode(String amount, String caption, boolean foreign) {
-    Label a = new Label(amount);
-    a.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #0f172a;");
-    Label o = new Label(caption);
-    o.setStyle("-fx-font-size: 10px; -fx-text-fill: #64748b; -fx-font-family: monospace;");
-    VBox box = new VBox(2, a, o);
-    box.setAlignment(Pos.CENTER_LEFT);
-    box.setPadding(new Insets(6, 12, 6, 12));
-    box.setPrefSize(CARD_W, CARD_H);
-    box.setMaxSize(CARD_W, CARD_H);
-    String border = foreign ? "#fb923c" : "#cbd5e1";
-    String bg = foreign ? "#fff7ed" : "white";
-    box.setStyle(
-        "-fx-background-color: "
-            + bg
-            + "; -fx-background-radius: 8; -fx-border-color: "
-            + border
-            + "; -fx-border-radius: 8;");
-    return box;
-  }
+  // --- node renderers -------------------------------------------------------------------------
 
-  /** The 🌐 network node — the outside world (foreign sources + unloaded history). */
+  /** The 🌐 network node — the outside world (foreign sources + unfollowed history). */
   private static Region networkNode() {
     Label l = new Label("🌐\nNetwork");
     l.setStyle("-fx-font-size: 12px; -fx-text-alignment: center; -fx-text-fill: #475569;");
     StackPane n = new StackPane(l);
-    n.setPrefSize(NET_W, 40);
+    n.setPrefSize(GraphLayout.NET_W, GraphLayout.NET_H);
     n.setStyle(
         "-fx-background-color: #e2e8f0; -fx-background-radius: 10; -fx-border-color: #94a3b8;"
             + " -fx-border-radius: 10;");
     return n;
   }
 
-  /** A transaction node (creating or pending): a coloured pill labelled with its short id. */
-  private static Region txNode(String text, String border, String fill, String fullId) {
-    Label label = new Label(text);
-    label.setStyle(
-        "-fx-font-size: 11px; -fx-font-family: monospace; -fx-text-fill: #0f172a;"
-            + " -fx-text-alignment: center;");
-    StackPane pill = new StackPane(label);
-    pill.setPrefSize(TX_W, TX_H);
-    pill.setMinSize(TX_W, TX_H);
-    pill.setStyle(
+  /** A transaction pill: id line over a "fee …" line; amber when pending, blue when confirmed. */
+  private static Region txPill(GraphLayout.Node node) {
+    Label title = new Label(node.title());
+    title.setStyle("-fx-font-size: 11px; -fx-font-family: monospace; -fx-text-fill: #0f172a;");
+    Label caption = new Label(node.caption());
+    caption.setStyle("-fx-font-size: 9px; -fx-font-family: monospace; -fx-text-fill: #475569;");
+    VBox box = new VBox(1, title, caption);
+    box.setAlignment(Pos.CENTER);
+    box.setPrefSize(node.w(), node.h());
+    box.setMaxSize(node.w(), node.h());
+    String border = node.pending() ? "#b45309" : "#2563eb";
+    String fill = node.pending() ? "#fef3c7" : "#dbeafe";
+    box.setStyle(
         "-fx-background-color: "
             + fill
             + "; -fx-background-radius: 12; -fx-border-color: "
             + border
-            + "; -fx-border-radius: 12; -fx-padding: 4 8;");
-    Tooltip.install(pill, new Tooltip(fullId));
-    return pill;
+            + "; -fx-border-radius: 12; -fx-padding: 2 8;");
+    Tooltip.install(box, new Tooltip(node.fullId()));
+    return box;
+  }
+
+  /** A UTxO card: amount (bold) over a caption; orange tint when foreign. */
+  private static Region utxoCard(GraphLayout.Node node) {
+    Label amount = new Label(node.title());
+    amount.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #0f172a;");
+    Label caption = new Label(node.caption());
+    caption.setStyle("-fx-font-size: 10px; -fx-text-fill: #64748b; -fx-font-family: monospace;");
+    VBox box = new VBox(2, amount, caption);
+    box.setAlignment(Pos.CENTER_LEFT);
+    box.setPadding(new Insets(6, 12, 6, 12));
+    box.setPrefSize(node.w(), node.h());
+    box.setMaxSize(node.w(), node.h());
+    String border = node.foreign() ? "#fb923c" : "#cbd5e1";
+    String bg = node.foreign() ? "#fff7ed" : "white";
+    box.setStyle(
+        "-fx-background-color: "
+            + bg
+            + "; -fx-background-radius: 8; -fx-border-color: "
+            + border
+            + "; -fx-border-radius: 8;");
+    Tooltip.install(box, new Tooltip(node.fullId()));
+    return box;
+  }
+
+  /** A compact legend in the top-left corner explaining the colours and the 🌐 node. */
+  private void legend() {
+    HBox row =
+        new HBox(
+            14,
+            swatch(EDGE_CREATED, "created"),
+            swatch(EDGE_SPENT, "spent"),
+            chip("#fb923c", "foreign UTxO"),
+            tag("🌐 network = outside the wallet"));
+    row.setAlignment(Pos.CENTER_LEFT);
+    row.relocate(GraphLayout.MARGIN, 8);
+    canvas.getChildren().add(row);
+  }
+
+  private static HBox swatch(Color color, String text) {
+    Rectangle line = new Rectangle(18, 3, color);
+    line.setArcWidth(3);
+    line.setArcHeight(3);
+    HBox h = new HBox(5, line, tag(text));
+    h.setAlignment(Pos.CENTER_LEFT);
+    return h;
+  }
+
+  private static HBox chip(String border, String text) {
+    Region box = new Region();
+    box.setPrefSize(14, 10);
+    box.setStyle(
+        "-fx-background-color: #fff7ed; -fx-border-color: "
+            + border
+            + "; -fx-background-radius: 3; -fx-border-radius: 3;");
+    HBox h = new HBox(5, box, tag(text));
+    h.setAlignment(Pos.CENTER_LEFT);
+    return h;
+  }
+
+  private static Label tag(String text) {
+    Label l = new Label(text);
+    l.setStyle("-fx-font-size: 10px; -fx-text-fill: #64748b;");
+    return l;
   }
 
   private void edge(double x1, double y1, double x2, double y2, Color color) {
@@ -332,9 +318,5 @@ final class UtxoGraphView {
     curve.setStrokeWidth(1.6);
     curve.setFill(null);
     canvas.getChildren().add(curve); // added before nodes -> painted underneath
-  }
-
-  private static String shortId(String hex) {
-    return hex.length() <= 10 ? hex : hex.substring(0, 8) + "…";
   }
 }
