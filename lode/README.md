@@ -43,11 +43,13 @@ Run `make docs` to regenerate the block below.
 - [decisions/0009-extract-consensus-module.md](decisions/0009-extract-consensus-module.md) — ADR-0009: Extract a `consensus` module from `ledger-conway`
 - [decisions/0010-off-heap-ledger-storage.md](decisions/0010-off-heap-ledger-storage.md) — ADR-0010 — UTxO/LedgerDb off-heap store via MemorySegment (FFM)
 - [decisions/0011-bean-index-component.md](decisions/0011-bean-index-component.md) — ADR-0011: A separate `bean-index` component for transaction history
+- [decisions/0012-era-agnostic-architecture.md](decisions/0012-era-agnostic-architecture.md) — ADR-0012: Era-agnostic architecture (Conway → Dijkstra hard-fork readiness)
 - [glossary.md](glossary.md) — Glossary
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
+- [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
-- [plan/wallet-next.md](plan/wallet-next.md) — bean-wallet — checkpoint & next design (graph re-anchor; advanced send)
+- [plan/wallet-next.md](plan/wallet-next.md) — bean-wallet — checkpoint & next design
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/consensus/header-and-forge.md](research/consensus/header-and-forge.md) — Praos header: forge & validation (M3.5)
@@ -80,13 +82,14 @@ Run `make docs` to regenerate the block below.
 - [research/test-fixtures/adversarial-contracts.md](research/test-fixtures/adversarial-contracts.md) — Adversarial smart-contract corpus (phase-2)
 - [research/test-fixtures/cross-client-test-inventory.md](research/test-fixtures/cross-client-test-inventory.md) — Cross-client test/golden/conformance inventory — what bean can port
 - [research/test-fixtures/fixture-sources.md](research/test-fixtures/fixture-sources.md) — Reusable test fixtures — port, don't reinvent
-- [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — Fixture provenance ledger
+- [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — SOURCES.md — Test Fixture Provenance
 - [research/tooling/java-hardening-toolchain.md](research/tooling/java-hardening-toolchain.md) — Java code-hardening toolchain — the ASan/UBSan analogues, and what to deploy
 - [research/wallet/bean-wallet.md](research/wallet/bean-wallet.md) — Native bean-wallet — Java HD wallet for cardano-bean
 - [review/2026-06-08_1_full-codebase-review.md](review/2026-06-08_1_full-codebase-review.md) — Full codebase review — cardano-bean (M3.5 state)
 - [review/2026-06-09_2_full-codebase-review.md](review/2026-06-09_2_full-codebase-review.md) — Full codebase review — cardano-bean (M4.x state, follow-up)
 - [roadmap.md](roadmap.md) — Roadmap — cardano-bean
 - [runbooks/connect-to-preview.md](runbooks/connect-to-preview.md) — Runbook — connect to Preview
+- [runbooks/m6-soak-crosscheck.md](runbooks/m6-soak-crosscheck.md) — Runbook — M6 zero-divergence soak (`make soak`)
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge
 - [runbooks/tech-debt-ritual.md](runbooks/tech-debt-ritual.md) — Runbook — the 50-commit tech-debt ritual (rule 7)
 
