@@ -309,7 +309,9 @@ final class GraphLayout {
       return new Result(List.of(), List.of(), List.of(), 0, 0);
     }
 
-    return place(nodes, edges, anchored, manualOrder);
+    return anchored
+        ? place(nodes, edges, anchored, manualOrder)
+        : placeTimeline(nodes, edges);
   }
 
   private static NB networkNB() {
@@ -593,6 +595,183 @@ final class GraphLayout {
       routes.add(new RoutedEdge(e, xa, ya));
     }
     return new Result(placed, List.copyOf(edges), routes, totalW, totalH);
+  }
+
+  /**
+   * The timeline layout: a straight spine with local branches. The network + transaction backbone is
+   * pinned to ONE row (a single self-send chain therefore reads as one straight horizontal line),
+   * and every leaf — a current-UTxO card or a foreign-payment dot — hangs one column to the right of
+   * its producing tx, offset above/below the spine. There are no long edges (every leaf is adjacent
+   * to its producer), so nothing crosses the spine and there are no routing waypoints to braid it.
+   */
+  private static Result placeTimeline(LinkedHashMap<String, NB> nodes, List<Edge> edges) {
+    // Adjacency.
+    Map<String, List<String>> succ = new HashMap<>();
+    Map<String, List<String>> preds = new HashMap<>();
+    for (String id : nodes.keySet()) {
+      succ.put(id, new ArrayList<>());
+      preds.put(id, new ArrayList<>());
+    }
+    for (Edge e : edges) {
+      succ.get(e.fromId()).add(e.toId());
+      preds.get(e.toId()).add(e.fromId());
+    }
+
+    // Topological order (Kahn) — predecessors before successors, so a node's row can build on theirs.
+    Map<String, Integer> indeg = new HashMap<>();
+    for (String id : nodes.keySet()) {
+      indeg.put(id, preds.get(id).size());
+    }
+    List<String> topo = new ArrayList<>();
+    Deque<String> queue = new ArrayDeque<>();
+    for (String id : nodes.keySet()) {
+      if (indeg.get(id) == 0) {
+        queue.add(id);
+      }
+    }
+    while (!queue.isEmpty()) {
+      String v = queue.poll();
+      topo.add(v);
+      for (String w : succ.get(v)) {
+        if (indeg.merge(w, -1, Integer::sum) == 0) {
+          queue.add(w);
+        }
+      }
+    }
+    for (String id : nodes.keySet()) {
+      if (!topo.contains(id)) {
+        topo.add(id); // defensive: a cycle (shouldn't happen) would otherwise drop nodes
+      }
+    }
+
+    // Columns: longest path — every leaf hangs exactly one column right of its producer.
+    Map<String, Integer> col = new HashMap<>();
+    for (String id : nodes.keySet()) {
+      col.put(id, 0);
+    }
+    int maxCol = 0;
+    for (String v : topo) {
+      for (String w : succ.get(v)) {
+        col.put(w, Math.max(col.get(w), col.get(v) + 1));
+      }
+      maxCol = Math.max(maxCol, col.get(v));
+    }
+
+    // Rows. Pass 1 pins the spine (network + tx nodes): each tx inherits the row of a spine
+    // predecessor (the change it spends), so a single chain stays on one line; ties stack outward.
+    Map<String, Integer> row = new HashMap<>();
+    Map<Integer, Set<Integer>> used = new HashMap<>();
+    for (int c = 0; c <= maxCol; c++) {
+      used.put(c, new HashSet<>());
+    }
+    for (String v : topo) {
+      NB nb = nodes.get(v);
+      if (nb.kind != Kind.TX && nb.kind != Kind.NETWORK) {
+        continue;
+      }
+      int inherited = 0;
+      for (String u : preds.get(v)) {
+        NB pn = nodes.get(u);
+        if (pn.kind == Kind.TX || pn.kind == Kind.NETWORK) {
+          inherited = row.getOrDefault(u, 0);
+          break;
+        }
+      }
+      int r = nearestFreeRow(used.get(col.get(v)), inherited, true);
+      row.put(v, r);
+      used.get(col.get(v)).add(r);
+    }
+    // Pass 2: leaves hang offset from their producer's row, toward the side picked by column parity
+    // (so a chain of single leaves zig-zags evenly above and below the spine rather than piling up).
+    for (String v : topo) {
+      NB nb = nodes.get(v);
+      if (nb.kind == Kind.TX || nb.kind == Kind.NETWORK) {
+        continue;
+      }
+      int c = col.get(v);
+      int producerRow = 0;
+      for (String u : preds.get(v)) {
+        producerRow = row.getOrDefault(u, 0);
+        break;
+      }
+      int r = nearestFreeRow(used.get(c), producerRow, c % 2 == 0);
+      row.put(v, r);
+      used.get(c).add(r);
+    }
+
+    int minRow = 0;
+    int maxRow = 0;
+    for (int r : row.values()) {
+      minRow = Math.min(minRow, r);
+      maxRow = Math.max(maxRow, r);
+    }
+
+    // Column widths (per-column max) → x offsets, exactly as the anchored layout.
+    double[] colW = new double[maxCol + 1];
+    for (String id : nodes.keySet()) {
+      colW[col.get(id)] = Math.max(colW[col.get(id)], width(nodes.get(id)));
+    }
+    double[] colX = new double[maxCol + 1];
+    double cursor = MARGIN;
+    for (int c = 0; c <= maxCol; c++) {
+      colX[c] = cursor;
+      cursor += colW[c] + COL_GAP;
+    }
+    double totalW = cursor - COL_GAP + MARGIN;
+    double totalH = TOP + (maxRow - minRow + 1) * ROW_H + MARGIN;
+
+    // Position every node: centred in its column, its row mapped to a fixed y (the spine — row 0 —
+    // lands at the same centre line in every column, so edges along it are perfectly straight).
+    Map<String, double[]> box = new HashMap<>();
+    List<Node> placed = new ArrayList<>();
+    for (String id : nodes.keySet()) {
+      NB nb = nodes.get(id);
+      int c = col.get(id);
+      double w = width(nb);
+      double h = height(nb);
+      double x = colX[c] + (colW[c] - w) / 2;
+      double y = TOP + (row.get(id) - minRow) * ROW_H + (ROW_H - h) / 2;
+      box.put(id, new double[] {x, y, w, h});
+      placed.add(
+          new Node(
+              nb.kind, id, nb.fullId, nb.title, nb.caption, nb.foreign, nb.pending, nb.consumed,
+              nb.collapsed, nb.account, c, x, y, w, h));
+    }
+
+    // Routes are straight: source right-centre → target left-centre (no waypoints in the timeline).
+    List<RoutedEdge> routes = new ArrayList<>();
+    for (Edge e : edges) {
+      double[] a = box.get(e.fromId());
+      double[] b = box.get(e.toId());
+      if (a == null || b == null) {
+        continue;
+      }
+      double[] xs = {a[0] + a[2], b[0]};
+      double[] ys = {a[1] + a[3] / 2, b[1] + b[3] / 2};
+      routes.add(new RoutedEdge(e, xs, ys));
+    }
+    return new Result(placed, List.copyOf(edges), routes, totalW, totalH);
+  }
+
+  /**
+   * The free row nearest {@code start} in a column, searching outward; {@code preferAbove} tries the
+   * smaller (upper) row first at each distance. {@code start} itself is returned when free.
+   */
+  private static int nearestFreeRow(Set<Integer> used, int start, boolean preferAbove) {
+    if (!used.contains(start)) {
+      return start;
+    }
+    for (int d = 1; d < 4096; d++) {
+      int first = preferAbove ? start - d : start + d;
+      int second = preferAbove ? start + d : start - d;
+      if (!used.contains(first)) {
+        return first;
+      }
+      if (!used.contains(second)) {
+        return second;
+      }
+    }
+    return start; // unreachable for any realistic graph
   }
 
   /** Record each node's index within its column. */

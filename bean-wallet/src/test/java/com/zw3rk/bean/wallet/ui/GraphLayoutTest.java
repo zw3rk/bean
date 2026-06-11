@@ -255,6 +255,51 @@ final class GraphLayoutTest {
         "timeline does NOT pin every current UTxO to one column");
   }
 
+  private static double centreY(GraphLayout.Node node) {
+    return node.y() + node.h() / 2;
+  }
+
+  @Test
+  void timelineSpineIsaStraightLine() {
+    // A self-send chain: each tx spends the previous change and keeps a current UTxO. In the timeline
+    // the network + tx backbone must all sit on one centre line (the change UTxOs collapse to the
+    // spine edges; the kept UTxOs branch off locally), so the spine is perfectly straight.
+    GraphLayout.Tx t1 =
+        new GraphLayout.Tx(
+            "t1",
+            0,
+            false,
+            List.of("ext#0"),
+            List.of(out("a#0", 5_000_000, true), out("chg1", 4_000_000, true)));
+    GraphLayout.Tx t2 =
+        new GraphLayout.Tx(
+            "t2",
+            0,
+            false,
+            List.of("chg1"),
+            List.of(out("b#0", 2_000_000, true), out("chg2", 1_900_000, true)));
+    GraphLayout.Tx t3 =
+        new GraphLayout.Tx("t3", 0, false, List.of("chg2"), List.of(out("c#0", 1_800_000, true)));
+    GraphLayout.Result r =
+        GraphLayout.of(
+            List.of(
+                new GraphLayout.Utxo("a#0", 5_000_000, 0),
+                new GraphLayout.Utxo("b#0", 2_000_000, 0),
+                new GraphLayout.Utxo("c#0", 1_800_000, 0)),
+            List.of(t1, t2, t3),
+            Map.of(),
+            false,
+            List.of());
+    Map<String, GraphLayout.Node> n = byId(r);
+
+    double spine = centreY(n.get("net:src"));
+    assertEquals(spine, centreY(n.get("tx:t1")), 0.001, "tx1 sits on the spine centre line");
+    assertEquals(spine, centreY(n.get("tx:t2")), 0.001, "tx2 sits on the spine centre line");
+    assertEquals(
+        spine, centreY(n.get("tx:t3")), 0.001, "the whole tx backbone is one straight line");
+    assertFalse(n.containsKey("utxo:chg1"), "spent change collapses into the spine edge");
+  }
+
   @Test
   void timelineMakesEachForeignPaymentaLocalLeafNotaSharedSink() {
     // dd pays dd#1 to someone else. In the anchored layout that foreign output is a long edge to one

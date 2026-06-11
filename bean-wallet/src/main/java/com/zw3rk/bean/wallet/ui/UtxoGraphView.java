@@ -87,6 +87,9 @@ final class UtxoGraphView {
   private final List<String> manualOrder = new ArrayList<>();
   // Scene-y where the current card drag began (only one card drags at a time).
   private double dragStartSceneY;
+  // The scroll pane wrapping the canvas — panning is disabled while a card is dragged so the view
+  // does not pan out from under the gesture.
+  private ScrollPane scroll;
   // Every UTxO of ours we have ever observed (key -> lovelace), accumulated across rebuilds and
   // never pruned. Lets a tx's already-spent input still render as a consumed node after it has left
   // the confirmed set (the follower's knownValues may not cover UTxOs created before it started).
@@ -98,7 +101,7 @@ final class UtxoGraphView {
 
   Region build() {
     canvas.setStyle("-fx-background-color: #f4f4f6;");
-    ScrollPane scroll = new ScrollPane(canvas);
+    scroll = new ScrollPane(canvas);
     scroll.setPannable(true);
     scroll.setStyle("-fx-background: #f4f4f6; -fx-background-color: #f4f4f6;");
     VBox.setVgrow(scroll, Priority.ALWAYS);
@@ -232,6 +235,23 @@ final class UtxoGraphView {
     }
     GraphLayout.Result g = GraphLayout.of(utxos, txs, knownValues, !timeline, manualOrder);
 
+    // Index the placed nodes; in the anchored view the current-UTxO cards (one shared column) are
+    // drag-reorderable, so note their ids and bind the edges touching each card — dragging a card
+    // then drags its edges with it (live), and on drop we re-sort the column.
+    Map<String, GraphLayout.Node> nodeById = new HashMap<>();
+    for (GraphLayout.Node n : g.nodes()) {
+      nodeById.put(n.id(), n);
+    }
+    Set<String> anchorIds = new HashSet<>();
+    if (!timeline) {
+      for (GraphLayout.Node n : g.nodes()) {
+        if (n.kind() == GraphLayout.Kind.UTXO && !n.collapsed() && !n.pending()) {
+          anchorIds.add(n.id());
+        }
+      }
+    }
+    Map<String, List<EdgeBinding>> cardEdges = new HashMap<>();
+
     // Edges first so they paint beneath the nodes; each follows its routed polyline (through any
     // virtual waypoints) so multi-column edges flow column-by-column rather than cutting across.
     for (GraphLayout.RoutedEdge r : g.routes()) {
@@ -243,13 +263,29 @@ final class UtxoGraphView {
       // A UTxO collapsed into this edge shows its id + value on hover.
       String hover =
           e.label().isEmpty() ? null : e.label() + "  ·  " + WalletState.formatAda(e.value());
-      edgePath(r.xs(), r.ys(), color, width, hover);
+      Path path = edgePath(r.xs(), r.ys(), color, width, hover);
+      // If this edge touches a draggable anchor card, remember the card-side endpoint so the drag
+      // handler can redraw the curve live (the other end is fixed — its producer/consumer node).
+      double[] xs = r.xs();
+      double[] ys = r.ys();
+      if (anchorIds.contains(e.toId())) {
+        GraphLayout.Node card = nodeById.get(e.toId());
+        cardEdges
+            .computeIfAbsent(e.toId(), k -> new ArrayList<>())
+            .add(new EdgeBinding(path, false, xs[0], ys[0], card.x()));
+      } else if (anchorIds.contains(e.fromId())) {
+        GraphLayout.Node card = nodeById.get(e.fromId());
+        cardEdges
+            .computeIfAbsent(e.fromId(), k -> new ArrayList<>())
+            .add(
+                new EdgeBinding(
+                    path, true, xs[xs.length - 1], ys[ys.length - 1], card.x() + card.w()));
+      }
     }
 
     // Nodes. History (collapsed) renders as a small circle with details on hover; the current-UTxO
-    // column and pending activity render as full cards/pills; the network as a globe. In the anchored
-    // view the current-UTxO cards (one shared column) are drag-reorderable so the user can hand-sort
-    // them — we collect them here and wire the drag once the whole column is on the canvas.
+    // column and pending activity render as full cards/pills; the network as a globe. Anchor cards
+    // are wired draggable once the whole column is on the canvas.
     List<GraphLayout.Node> anchorNodes = new ArrayList<>();
     List<Region> anchorRegions = new ArrayList<>();
     for (GraphLayout.Node n : g.nodes()) {
@@ -263,12 +299,10 @@ final class UtxoGraphView {
               };
       r.relocate(n.x(), n.y());
       canvas.getChildren().add(r);
-      boolean anchorCard =
-          !timeline && n.kind() == GraphLayout.Kind.UTXO && !n.collapsed() && !n.pending();
-      if (anchorCard) {
+      if (anchorIds.contains(n.id())) {
         anchorNodes.add(n);
         anchorRegions.add(r);
-        makeDraggable(r, anchorNodes, anchorRegions);
+        makeDraggable(r, n, cardEdges.getOrDefault(n.id(), List.of()), anchorNodes, anchorRegions);
       }
     }
 
@@ -295,40 +329,71 @@ final class UtxoGraphView {
     return true;
   }
 
+  /** A redraw recipe for one edge touching a draggable card: the card-side endpoint moves with it. */
+  private record EdgeBinding(
+      Path path, boolean cardIsSource, double otherX, double otherY, double cardX) {}
+
   /**
-   * Make a current-UTxO card drag-reorderable within its anchor column. While dragging it just
-   * follows the cursor vertically; on release we read every anchor card's (possibly dragged)
-   * centre-y, derive the new top→bottom order, record it as {@link #manualOrder} and rebuild — so the
-   * user can hand-sort the current UTxOs to untangle the graph. {@code nodes}/{@code regions} are the
-   * live anchor-card lists for this rebuild (fully populated by the time a release fires).
+   * Make a current-UTxO card drag-reorderable within its anchor column. While dragging it follows the
+   * cursor vertically and its bound edges are redrawn live to track it (the other end of each edge is
+   * fixed); panning is suspended for the gesture and the events are consumed so the scroll pane does
+   * not pan out from under the drag. On release we read every anchor card's centre-y, derive the new
+   * top→bottom order, record it as {@link #manualOrder} and rebuild — so the user can hand-sort the
+   * current UTxOs to untangle the graph. {@code nodes}/{@code regions} are the live anchor-card lists
+   * for this rebuild (fully populated by the time a release fires).
    */
   private void makeDraggable(
-      Region card, List<GraphLayout.Node> nodes, List<Region> regions) {
+      Region card,
+      GraphLayout.Node node,
+      List<EdgeBinding> bindings,
+      List<GraphLayout.Node> nodes,
+      List<Region> regions) {
     card.setCursor(Cursor.OPEN_HAND);
     card.setOnMousePressed(
         e -> {
           dragStartSceneY = e.getSceneY();
           card.setCursor(Cursor.CLOSED_HAND);
           card.toFront();
+          if (scroll != null) {
+            scroll.setPannable(false);
+          }
+          e.consume();
         });
-    card.setOnMouseDragged(e -> card.setTranslateY(e.getSceneY() - dragStartSceneY));
+    card.setOnMouseDragged(
+        e -> {
+          double dy = e.getSceneY() - dragStartSceneY;
+          card.setTranslateY(dy);
+          double cardCentreY = node.y() + dy + node.h() / 2;
+          for (EdgeBinding b : bindings) {
+            if (b.cardIsSource()) {
+              setCurve(b.path(), b.cardX(), cardCentreY, b.otherX(), b.otherY());
+            } else {
+              setCurve(b.path(), b.otherX(), b.otherY(), b.cardX(), cardCentreY);
+            }
+          }
+          e.consume();
+        });
     card.setOnMouseReleased(
         e -> {
           card.setCursor(Cursor.OPEN_HAND);
+          if (scroll != null) {
+            scroll.setPannable(true);
+          }
+          e.consume();
           if (card.getTranslateY() == 0) {
             return; // a plain click, not a drag — leave the automatic order untouched
           }
           // New top→bottom order of the anchor cards by their (possibly dragged) centre-y.
           Map<String, Double> centreY = new HashMap<>();
           for (int i = 0; i < nodes.size(); i++) {
-            GraphLayout.Node node = nodes.get(i);
-            centreY.put(node.id(), node.y() + regions.get(i).getTranslateY() + node.h() / 2);
+            GraphLayout.Node m = nodes.get(i);
+            centreY.put(m.id(), m.y() + regions.get(i).getTranslateY() + m.h() / 2);
           }
           List<GraphLayout.Node> sorted = new ArrayList<>(nodes);
-          sorted.sort(Comparator.comparingDouble(node -> centreY.get(node.id())));
+          sorted.sort(Comparator.comparingDouble(m -> centreY.get(m.id())));
           manualOrder.clear();
-          for (GraphLayout.Node node : sorted) {
-            manualOrder.add(node.id());
+          for (GraphLayout.Node m : sorted) {
+            manualOrder.add(m.id());
           }
           rebuild(); // re-lays out with the pinned order and re-routes the edges
         });
@@ -485,7 +550,8 @@ final class UtxoGraphView {
     return l;
   }
 
-  private void edgePath(double[] xs, double[] ys, Color color, double width, String hover) {
+  /** Draws an edge and returns its visible {@link Path} (so a dragged card can redraw it live). */
+  private Path edgePath(double[] xs, double[] ys, Color color, double width, String hover) {
     // Draw one clean curve straight from source to target (the waypoints did their job ordering the
     // columns to cut crossings; routing the visible line through them just adds swoopy detours).
     int n = xs.length;
@@ -504,15 +570,20 @@ final class UtxoGraphView {
       Tooltip.install(hit, new Tooltip(hover));
       canvas.getChildren().add(hit);
     }
+    return path;
   }
 
   /** One smooth horizontal-tangent cubic from source to target (a clean flow-diagram curve). */
   private static Path directCurve(double x1, double y1, double x2, double y2) {
     Path p = new Path();
-    p.getElements().add(new MoveTo(x1, y1));
-    double cx = (x1 + x2) / 2;
-    p.getElements().add(new CubicCurveTo(cx, y1, cx, y2, x2, y2));
+    setCurve(p, x1, y1, x2, y2);
     return p;
+  }
+
+  /** (Re)set a path to a single horizontal-tangent cubic between two points — used live on drag. */
+  private static void setCurve(Path p, double x1, double y1, double x2, double y2) {
+    double cx = (x1 + x2) / 2;
+    p.getElements().setAll(new MoveTo(x1, y1), new CubicCurveTo(cx, y1, cx, y2, x2, y2));
   }
 
   /**
