@@ -117,13 +117,16 @@ compare() {
   fi
 }
 
-# Wait until bean and the oracle report the SAME (slot, hash). Prints the matched tip JSON, or
-# returns 1 on timeout (one side stuck/behind). Re-queried so a comparison point is consistent.
+# Wait until bean and the oracle report the SAME (slot, hash). Prints the matched tip JSON on
+# STDOUT — and NOTHING else — so the caller's `tip="$(align_tip)"` captures pure JSON; all progress
+# goes to stderr (still logged, but out of the capture). Routing these to stdout was a real bug: the
+# "…aligning" lines polluted $tip, `jq -r .slot` then parse-errored to empty, and an empty epoch
+# compared against last_epoch falsely tripped the boundary gate. Returns 1 on timeout.
 align_tip() {
   local deadline=$((SECONDS + ALIGN_TIMEOUT)) bt ot bs os bh oh
   while [ "$SECONDS" -lt "$deadline" ]; do
-    bt="$(q_tip "$BEAN_SOCKET")" || { info "  …bean socket silent"; sleep 3; continue; }
-    ot="$(q_tip "$ORACLE_SOCKET")" || { info "  …oracle socket silent"; sleep 3; continue; }
+    bt="$(q_tip "$BEAN_SOCKET")" || { info "  …bean socket silent" >&2; sleep 3; continue; }
+    ot="$(q_tip "$ORACLE_SOCKET")" || { info "  …oracle socket silent" >&2; sleep 3; continue; }
     bs="$(jq -r '.slot' <<<"$bt" 2>/dev/null)"; os="$(jq -r '.slot' <<<"$ot" 2>/dev/null)"
     bh="$(jq -r '.hash' <<<"$bt" 2>/dev/null)"; oh="$(jq -r '.hash' <<<"$ot" 2>/dev/null)"
     [ -n "$bs" ] && [ -n "$os" ] || { sleep 3; continue; } # a transient non-JSON — retry
@@ -131,7 +134,7 @@ align_tip() {
       printf '%s' "$bt"
       return 0
     fi
-    info "  …aligning (bean slot $bs, oracle slot $os)"
+    info "  …aligning (bean slot $bs, oracle slot $os)" >&2
     sleep 3
   done
   return 1
@@ -158,7 +161,9 @@ sample_txins() {
 # sample on both and diff. Both nodes are at the just-aligned tip; a tip-move during the queries
 # means the sample straddled a block, so skip and retry. A divergence here is a real UTxO mismatch.
 utxo_check() {
-  local slot="$1" before after
+  # before/after MUST be initialised: `local before after` only declares them, and under `set -u` a
+  # declared-but-unassigned local is still "unbound" if referenced before its assignment.
+  local slot="$1" before="" after=""
   sample_txins || return 1
   local args=()
   while IFS= read -r ti; do
@@ -208,9 +213,15 @@ while true; do
     fail "could not align bean and oracle within ${ALIGN_TIMEOUT}s — one side is stuck/behind"
     sleep "$INTERVAL"; continue
   fi
-  slot="$(jq -r '.slot' <<<"$tip")"
-  blockno="$(jq -r '.block' <<<"$tip")"
-  epoch="$(jq -r '.epoch' <<<"$tip")"
+  slot="$(jq -r '.slot' <<<"$tip" 2>/dev/null)"
+  blockno="$(jq -r '.block' <<<"$tip" 2>/dev/null)"
+  epoch="$(jq -r '.epoch' <<<"$tip" 2>/dev/null)"
+  # Defensive: never proceed on an unparsed tip. An empty epoch compared against last_epoch would
+  # falsely trip the boundary gate (and the empty slot would mislabel every artifact). Retry instead.
+  if [ -z "$slot" ] || [ "$slot" = "null" ] || [ -z "$epoch" ] || [ "$epoch" = "null" ]; then
+    info "  …tip did not parse (slot='$slot' epoch='$epoch'); retrying next tick"
+    sleep "$INTERVAL"; continue
+  fi
 
   # --- tip is equal by construction; protocol parameters must match every tick ---
   q_pparams "$BEAN_SOCKET"   >"$ARTIFACTS/bean-pparams.json"
