@@ -47,6 +47,7 @@ Run `make docs` to regenerate the block below.
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
+- [plan/wallet-next.md](plan/wallet-next.md) — bean-wallet — checkpoint & next design (graph re-anchor; advanced send)
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/consensus/header-and-forge.md](research/consensus/header-and-forge.md) — Praos header: forge & validation (M3.5)
