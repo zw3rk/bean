@@ -106,8 +106,16 @@ final class GraphLayout {
    */
   record Edge(String fromId, String toId, boolean spent, long value, String label) {}
 
+  /**
+   * An edge with its routed polyline: {@code (xs[i], ys[i])} from the source anchor, through any
+   * virtual waypoints (so a multi-column edge flows column-by-column instead of cutting across), to
+   * the target anchor. Carries the logical {@link Edge} for colour / value / hover.
+   */
+  record RoutedEdge(Edge edge, double[] xs, double[] ys) {}
+
   /** The laid-out graph plus the canvas size it needs. */
-  record Result(List<Node> nodes, List<Edge> edges, double width, double height) {}
+  record Result(
+      List<Node> nodes, List<Edge> edges, List<RoutedEdge> routes, double width, double height) {}
 
   /** A transaction in the graph: confirmed (history) or pending (mempool). */
   record Tx(
@@ -129,6 +137,7 @@ final class GraphLayout {
     boolean consumed; // a UTxO of ours that a tx in this view has already spent
     boolean anchor; // a current unspent UTxO — the column the whole graph is anchored on
     boolean collapsed; // history (left of the anchor): drawn as a small circle, details on hover
+    boolean virtual; // a routing waypoint for a multi-column edge — not rendered as a node
     long lovelace; // utxo amount (for caption recompute)
     int account = -1; // owning account (-1 if unknown / not a current UTxO)
     int col;
@@ -266,7 +275,7 @@ final class GraphLayout {
       nodes.put(NET_SINK, networkNB());
     }
     if (nodes.isEmpty()) {
-      return new Result(List.of(), List.of(), 0, 0);
+      return new Result(List.of(), List.of(), List.of(), 0, 0);
     }
 
     return place(nodes, edges);
@@ -367,7 +376,51 @@ final class GraphLayout {
 
     // (collapsed is set in of(): confirmed history txs are dots, everything else full-size.)
 
-    // Group node ids by column (insertion order as the starting point).
+    // Insert virtual waypoints for edges spanning more than one column, and build a routing graph
+    // (real + virtual nodes, every routing edge between ADJACENT columns) — so a long edge flows
+    // column-by-column instead of cutting across, and the crossing reduction below counts it
+    // exactly.
+    Map<String, List<String>> rsucc = new HashMap<>();
+    Map<String, List<String>> rpreds = new HashMap<>();
+    for (String id : nodes.keySet()) {
+      rsucc.put(id, new ArrayList<>());
+      rpreds.put(id, new ArrayList<>());
+    }
+    List<String[]> routeEdges = new ArrayList<>(); // {from, to}, all adjacent-column
+    Map<Integer, List<String>> waypoints = new HashMap<>(); // logical edge index -> virtual chain
+    for (int i = 0; i < edges.size(); i++) {
+      Edge e = edges.get(i);
+      int cu = nodes.get(e.fromId()).col;
+      int cv = nodes.get(e.toId()).col;
+      if (cv <= cu + 1) {
+        rsucc.get(e.fromId()).add(e.toId());
+        rpreds.get(e.toId()).add(e.fromId());
+        routeEdges.add(new String[] {e.fromId(), e.toId()});
+        continue;
+      }
+      String prev = e.fromId();
+      List<String> chain = new ArrayList<>();
+      for (int c = cu + 1; c < cv; c++) {
+        String vn = "vn:" + i + ":" + c;
+        NB vnb = new NB();
+        vnb.virtual = true;
+        vnb.col = c;
+        nodes.put(vn, vnb);
+        rsucc.put(vn, new ArrayList<>());
+        rpreds.put(vn, new ArrayList<>());
+        rsucc.get(prev).add(vn);
+        rpreds.get(vn).add(prev);
+        routeEdges.add(new String[] {prev, vn});
+        chain.add(vn);
+        prev = vn;
+      }
+      rsucc.get(prev).add(e.toId());
+      rpreds.get(e.toId()).add(prev);
+      routeEdges.add(new String[] {prev, e.toId()});
+      waypoints.put(i, chain);
+    }
+
+    // Group node ids (real + virtual) by column (insertion order as the starting point).
     List<List<String>> byCol = new ArrayList<>();
     for (int c = 0; c <= maxCol; c++) {
       byCol.add(new ArrayList<>());
@@ -376,9 +429,8 @@ final class GraphLayout {
       byCol.get(nodes.get(id).col).add(id);
     }
 
-    // Reduce edge crossings: a few alternating barycenter sweeps — downward ordering each column by
-    // its predecessors' mean row, upward by its successors' — keeping the ordering that crosses the
-    // least (the Sugiyama crossing-reduction phase, just iterated both ways instead of once).
+    // Crossing reduction over the routing graph: alternating barycenter sweeps (down via routing
+    // predecessors, up via successors), keeping the ordering with the fewest crossings.
     Map<String, Integer> nodeCol = new HashMap<>();
     for (Map.Entry<String, NB> en : nodes.entrySet()) {
       nodeCol.put(en.getKey(), en.getValue().col);
@@ -386,31 +438,25 @@ final class GraphLayout {
     Map<String, Integer> posn = new HashMap<>();
     reindex(byCol, posn);
     List<List<String>> best = copyColumns(byCol);
-    int bestCrossings = countCrossings(edges, nodeCol, posn);
+    int bestCrossings = countCrossings(routeEdges, nodeCol, posn);
     for (int round = 0; round < 8; round++) {
       if (round % 2 == 0) {
         for (int c = 1; c <= maxCol; c++) {
-          orderColumn(byCol.get(c), preds, posn);
+          orderColumn(byCol.get(c), rpreds, posn);
         }
       } else {
         for (int c = maxCol - 1; c >= 0; c--) {
-          orderColumn(byCol.get(c), succ, posn);
+          orderColumn(byCol.get(c), rsucc, posn);
         }
       }
       reindex(byCol, posn);
-      int crossings = countCrossings(edges, nodeCol, posn);
+      int crossings = countCrossings(routeEdges, nodeCol, posn);
       if (crossings < bestCrossings) {
         bestCrossings = crossings;
         best = copyColumns(byCol);
       }
     }
     byCol = best;
-    Map<String, Double> row = new HashMap<>();
-    for (List<String> col : byCol) {
-      for (int i = 0; i < col.size(); i++) {
-        row.put(col.get(i), (double) i);
-      }
-    }
 
     // Column widths (per-column max) → x offsets; canvas height from the tallest column.
     double[] colW = new double[maxCol + 1];
@@ -431,7 +477,9 @@ final class GraphLayout {
     double midY = TOP + maxRows * ROW_H / 2.0;
     double totalH = TOP + maxRows * ROW_H + MARGIN;
 
-    // Freeze into immutable placed nodes (centre each node in its column, each column vertically).
+    // Position every node (centred in its column, each column centred vertically). Freeze the real
+    // ones into the Node list; remember every box (incl. virtual waypoints) for edge routing.
+    Map<String, double[]> box = new HashMap<>(); // id -> {x, y, w, h}
     List<Node> placed = new ArrayList<>();
     for (int c = 0; c <= maxCol; c++) {
       List<String> col = byCol.get(c);
@@ -443,26 +491,58 @@ final class GraphLayout {
         double h = height(nb);
         double x = colX[c] + (colW[c] - w) / 2;
         double y = midY + (i - (n - 1) / 2.0) * ROW_H - h / 2;
-        placed.add(
-            new Node(
-                nb.kind,
-                id,
-                nb.fullId,
-                nb.title,
-                nb.caption,
-                nb.foreign,
-                nb.pending,
-                nb.consumed,
-                nb.collapsed,
-                nb.account,
-                c,
-                x,
-                y,
-                w,
-                h));
+        box.put(id, new double[] {x, y, w, h});
+        if (!nb.virtual) {
+          placed.add(
+              new Node(
+                  nb.kind,
+                  id,
+                  nb.fullId,
+                  nb.title,
+                  nb.caption,
+                  nb.foreign,
+                  nb.pending,
+                  nb.consumed,
+                  nb.collapsed,
+                  nb.account,
+                  c,
+                  x,
+                  y,
+                  w,
+                  h));
+        }
       }
     }
-    return new Result(placed, List.copyOf(edges), totalW, totalH);
+
+    // Route each logical edge: source right-centre → virtual waypoint centres → target left-centre.
+    List<RoutedEdge> routes = new ArrayList<>();
+    for (int i = 0; i < edges.size(); i++) {
+      Edge e = edges.get(i);
+      double[] a = box.get(e.fromId());
+      double[] b = box.get(e.toId());
+      if (a == null || b == null) {
+        continue;
+      }
+      List<Double> xs = new ArrayList<>();
+      List<Double> ys = new ArrayList<>();
+      xs.add(a[0] + a[2]);
+      ys.add(a[1] + a[3] / 2);
+      for (String vn : waypoints.getOrDefault(i, List.of())) {
+        double[] p = box.get(vn);
+        xs.add(p[0] + p[2] / 2);
+        ys.add(p[1] + p[3] / 2);
+      }
+      xs.add(b[0]);
+      ys.add(b[1] + b[3] / 2);
+      double[] xa = new double[xs.size()];
+      double[] ya = new double[ys.size()];
+      for (int k = 0; k < xs.size(); k++) {
+        xa[k] = xs.get(k);
+        ya[k] = ys.get(k);
+      }
+      routes.add(new RoutedEdge(e, xa, ya));
+    }
+    return new Result(placed, List.copyOf(edges), routes, totalW, totalH);
   }
 
   /** Record each node's index within its column. */
@@ -496,19 +576,21 @@ final class GraphLayout {
     col.sort(Comparator.comparingDouble(key::get)); // stable: ties keep their relative order
   }
 
-  /** Total crossings between adjacent columns (the count the sweeps minimise). */
+  /**
+   * Total crossings between adjacent columns of the routing graph (the count the sweeps minimise).
+   */
   private static int countCrossings(
-      List<Edge> edges, Map<String, Integer> nodeCol, Map<String, Integer> pos) {
+      List<String[]> routeEdges, Map<String, Integer> nodeCol, Map<String, Integer> pos) {
     Map<Integer, List<int[]>> byLayer = new HashMap<>();
-    for (Edge e : edges) {
-      Integer cu = nodeCol.get(e.fromId());
-      Integer cv = nodeCol.get(e.toId());
+    for (String[] e : routeEdges) {
+      Integer cu = nodeCol.get(e[0]);
+      Integer cv = nodeCol.get(e[1]);
       if (cu == null || cv == null || cv != cu + 1) {
-        continue; // only adjacent-column edges contribute to the standard crossing count
+        continue; // routing edges are adjacent by construction; guard defensively
       }
       byLayer
           .computeIfAbsent(cu, k -> new ArrayList<>())
-          .add(new int[] {pos.get(e.fromId()), pos.get(e.toId())});
+          .add(new int[] {pos.get(e[0]), pos.get(e[1])});
     }
     int total = 0;
     for (List<int[]> es : byLayer.values()) {
@@ -533,6 +615,9 @@ final class GraphLayout {
   }
 
   private static double width(NB nb) {
+    if (nb.virtual) {
+      return 0;
+    }
     if (nb.collapsed) {
       return CIRCLE_D;
     }
@@ -544,6 +629,9 @@ final class GraphLayout {
   }
 
   private static double height(NB nb) {
+    if (nb.virtual) {
+      return 0;
+    }
     if (nb.collapsed) {
       return CIRCLE_D;
     }

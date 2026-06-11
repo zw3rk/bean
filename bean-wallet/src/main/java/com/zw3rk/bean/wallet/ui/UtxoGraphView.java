@@ -40,8 +40,11 @@ import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
-import javafx.scene.shape.CubicCurve;
+import javafx.scene.shape.CubicCurveTo;
+import javafx.scene.shape.MoveTo;
+import javafx.scene.shape.Path;
 import javafx.scene.shape.Rectangle;
+import javafx.scene.shape.StrokeLineCap;
 
 /**
  * A UTxO / transaction flow graph: a left-to-right node-link diagram of the selected scope's funds.
@@ -196,17 +199,10 @@ final class UtxoGraphView {
     }
     GraphLayout.Result g = GraphLayout.of(utxos, txs, knownValues);
 
-    // Edges first so they paint beneath the nodes; anchor right-centre → left-centre.
-    Map<String, GraphLayout.Node> byId = new HashMap<>();
-    for (GraphLayout.Node n : g.nodes()) {
-      byId.put(n.id(), n);
-    }
-    for (GraphLayout.Edge e : g.edges()) {
-      GraphLayout.Node a = byId.get(e.fromId());
-      GraphLayout.Node b = byId.get(e.toId());
-      if (a == null || b == null) {
-        continue;
-      }
+    // Edges first so they paint beneath the nodes; each follows its routed polyline (through any
+    // virtual waypoints) so multi-column edges flow column-by-column rather than cutting across.
+    for (GraphLayout.RoutedEdge r : g.routes()) {
+      GraphLayout.Edge e = r.edge();
       Color base = e.spent() ? EDGE_SPENT : EDGE_CREATED;
       double width = sankey ? sankeyWidth(e.value()) : 1.6;
       // Semi-transparent ribbons in Sankey mode so overlapping flows stay readable.
@@ -214,7 +210,7 @@ final class UtxoGraphView {
       // A UTxO collapsed into this edge shows its id + value on hover.
       String hover =
           e.label().isEmpty() ? null : e.label() + "  ·  " + WalletState.formatAda(e.value());
-      edge(a.x() + a.w(), a.y() + a.h() / 2, b.x(), b.y() + b.h() / 2, color, width, hover);
+      edgePath(r.xs(), r.ys(), color, width, hover);
     }
 
     // Nodes. History (collapsed) renders as a small circle with details on hover; the current-UTxO
@@ -406,16 +402,16 @@ final class UtxoGraphView {
     return l;
   }
 
-  private void edge(
-      double x1, double y1, double x2, double y2, Color color, double width, String hover) {
-    CubicCurve curve = cubic(x1, y1, x2, y2);
-    curve.setStroke(color);
-    curve.setStrokeWidth(width);
-    curve.setFill(null);
-    canvas.getChildren().add(curve); // added before nodes -> painted underneath
+  private void edgePath(double[] xs, double[] ys, Color color, double width, String hover) {
+    Path path = buildPath(xs, ys);
+    path.setStroke(color);
+    path.setStrokeWidth(width);
+    path.setFill(null);
+    path.setStrokeLineCap(StrokeLineCap.ROUND);
+    canvas.getChildren().add(path); // added before nodes -> painted underneath
     if (hover != null) {
-      // A wide, transparent companion curve gives the thin edge a hoverable hit area for its UTxO.
-      CubicCurve hit = cubic(x1, y1, x2, y2);
+      // A wide, transparent companion path gives the thin edge a hoverable hit area for its UTxO.
+      Path hit = buildPath(xs, ys);
       hit.setStroke(Color.TRANSPARENT);
       hit.setStrokeWidth(Math.max(width, 12));
       hit.setFill(null);
@@ -424,17 +420,17 @@ final class UtxoGraphView {
     }
   }
 
-  private static CubicCurve cubic(double x1, double y1, double x2, double y2) {
-    CubicCurve curve = new CubicCurve();
-    curve.setStartX(x1);
-    curve.setStartY(y1);
-    curve.setControlX1((x1 + x2) / 2);
-    curve.setControlY1(y1);
-    curve.setControlX2((x1 + x2) / 2);
-    curve.setControlY2(y2);
-    curve.setEndX(x2);
-    curve.setEndY(y2);
-    return curve;
+  /**
+   * A smooth path through the waypoints — a horizontal-tangent cubic between each consecutive pair.
+   */
+  private static Path buildPath(double[] xs, double[] ys) {
+    Path p = new Path();
+    p.getElements().add(new MoveTo(xs[0], ys[0]));
+    for (int i = 1; i < xs.length; i++) {
+      double cx = (xs[i - 1] + xs[i]) / 2;
+      p.getElements().add(new CubicCurveTo(cx, ys[i - 1], cx, ys[i], xs[i], ys[i]));
+    }
+    return p;
   }
 
   /**

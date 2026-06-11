@@ -119,6 +119,32 @@ final class GraphLayoutTest {
   }
 
   @Test
+  void aLongEdgeIsRoutedThroughVirtualWaypoints() {
+    // sh#0 has no history (🌐 → sh#0) but the deep a2#0 chain pins the anchor column to 3, so the
+    // 🌐 → sh#0 edge spans multiple columns — it must route through intermediate waypoints.
+    GraphLayout.Tx t1 =
+        new GraphLayout.Tx("a1", 0, false, List.of("ext#0"), List.of(out("a1#0", 6_000_000, true)));
+    GraphLayout.Tx t2 =
+        new GraphLayout.Tx("a2", 0, false, List.of("a1#0"), List.of(out("a2#0", 5_900_000, true)));
+    GraphLayout.Result r =
+        GraphLayout.of(
+            List.of(
+                new GraphLayout.Utxo("sh#0", 5_000_000, 0),
+                new GraphLayout.Utxo("a2#0", 5_900_000, 1)),
+            List.of(t1, t2),
+            Map.of());
+
+    GraphLayout.RoutedEdge longEdge =
+        r.routes().stream()
+            .filter(
+                re -> re.edge().fromId().equals("net:src") && re.edge().toId().equals("utxo:sh#0"))
+            .findFirst()
+            .orElseThrow();
+    assertTrue(longEdge.xs().length > 2, "a multi-column edge routes through virtual waypoints");
+    assertEquals(longEdge.xs().length, longEdge.ys().length, "every waypoint has an x and a y");
+  }
+
+  @Test
   void aConfirmedUtxoSpentOnlyByaPendingTxStillSharesTheAnchorColumn() {
     // h1 (confirmed) produces an ours output NOT in currentUtxos (a pending tx spends it, so the
     // node's available query drops it); it must still be a card in the anchor column.
