@@ -421,14 +421,26 @@ final class UtxoGraphView {
   }
 
   /**
-   * A smooth path through the waypoints — a horizontal-tangent cubic between each consecutive pair.
+   * A smooth Catmull-Rom path through the waypoints — flows with the slope (no flat-step waves).
    */
   private static Path buildPath(double[] xs, double[] ys) {
     Path p = new Path();
+    int n = xs.length;
     p.getElements().add(new MoveTo(xs[0], ys[0]));
-    for (int i = 1; i < xs.length; i++) {
-      double cx = (xs[i - 1] + xs[i]) / 2;
-      p.getElements().add(new CubicCurveTo(cx, ys[i - 1], cx, ys[i], xs[i], ys[i]));
+    for (int i = 0; i < n - 1; i++) {
+      double x0 = xs[Math.max(0, i - 1)];
+      double y0 = ys[Math.max(0, i - 1)];
+      double x1 = xs[i];
+      double y1 = ys[i];
+      double x2 = xs[i + 1];
+      double y2 = ys[i + 1];
+      double x3 = xs[Math.min(n - 1, i + 2)];
+      double y3 = ys[Math.min(n - 1, i + 2)];
+      double c1x = x1 + (x2 - x0) / 6;
+      double c1y = y1 + (y2 - y0) / 6;
+      double c2x = x2 - (x3 - x1) / 6;
+      double c2y = y2 - (y3 - y1) / 6;
+      p.getElements().add(new CubicCurveTo(c1x, c1y, c2x, c2y, x2, y2));
     }
     return p;
   }

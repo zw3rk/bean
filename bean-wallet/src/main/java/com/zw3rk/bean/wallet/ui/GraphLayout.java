@@ -20,6 +20,7 @@ import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.WalletState;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -439,7 +440,7 @@ final class GraphLayout {
     reindex(byCol, posn);
     List<List<String>> best = copyColumns(byCol);
     int bestCrossings = countCrossings(routeEdges, nodeCol, posn);
-    for (int round = 0; round < 8; round++) {
+    for (int round = 0; round < 16; round++) {
       if (round % 2 == 0) {
         for (int c = 1; c <= maxCol; c++) {
           orderColumn(byCol.get(c), rpreds, posn);
@@ -556,22 +557,27 @@ final class GraphLayout {
   }
 
   /**
-   * Order a column by the mean index of each node's neighbours; no-neighbour nodes hold position.
+   * Order a column by the MEDIAN index of each node's neighbours (the Eades–Wormald median
+   * heuristic — fewer crossings than the mean); a node with no neighbours holds its position.
    */
   private static void orderColumn(
       List<String> col, Map<String, List<String>> adj, Map<String, Integer> pos) {
     Map<String, Double> key = new HashMap<>();
     for (String id : col) {
-      double sum = 0;
-      int n = 0;
+      List<Integer> ns = new ArrayList<>();
       for (String nb : adj.get(id)) {
         Integer p = pos.get(nb);
         if (p != null) {
-          sum += p;
-          n++;
+          ns.add(p);
         }
       }
-      key.put(id, n == 0 ? pos.get(id).doubleValue() : sum / n);
+      if (ns.isEmpty()) {
+        key.put(id, pos.get(id).doubleValue());
+        continue;
+      }
+      Collections.sort(ns);
+      int m = ns.size();
+      key.put(id, m % 2 == 1 ? ns.get(m / 2) : (ns.get(m / 2 - 1) + ns.get(m / 2)) / 2.0);
     }
     col.sort(Comparator.comparingDouble(key::get)); // stable: ties keep their relative order
   }
