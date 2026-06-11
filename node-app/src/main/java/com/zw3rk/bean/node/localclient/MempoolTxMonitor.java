@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorHandler;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +31,7 @@ import java.util.List;
  */
 public final class MempoolTxMonitor implements LocalTxMonitorHandler {
 
-  private static final int CONWAY_ERA_INDEX = 6;
+  private static final int CONWAY_ERA_INDEX = Era.CONWAY.telescopeIndex();
 
   private final Mempool mempool;
 

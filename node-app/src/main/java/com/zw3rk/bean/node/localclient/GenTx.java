@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
@@ -31,7 +32,7 @@ import java.lang.foreign.ValueLayout;
 public final class GenTx {
 
   /** Conway's index in the Cardano era telescope (Byron 0 … Conway 6). */
-  public static final int CONWAY_ERA_INDEX = 6;
+  public static final int CONWAY_ERA_INDEX = Era.CONWAY.telescopeIndex();
 
   private GenTx() {}
 

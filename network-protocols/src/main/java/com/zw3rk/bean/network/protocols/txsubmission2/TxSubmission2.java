@@ -19,7 +19,7 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
-import java.lang.foreign.MemorySegment;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
@@ -38,15 +38,19 @@ public final class TxSubmission2 {
 
   private TxSubmission2() {}
 
-  /** The CardanoBlock HardFork era index for Conway in the GenTx/GenTxId NS (header-side, not 7). */
-  public static final int CONWAY_ERA = 6;
+  /**
+   * The CardanoBlock HardFork era index for Conway in the GenTx/GenTxId NS (header-side, not 7).
+   */
+  public static final int CONWAY_ERA = Era.CONWAY.telescopeIndex();
 
   // ----- encode -----
 
   public static byte[] encode(TxSubmission2Message message) {
     return switch (message) {
-      case TxSubmission2Message.Init ignored -> new CborWriter().writeArrayHeader(1).writeUInt(6).toByteArray();
-      case TxSubmission2Message.Done ignored -> new CborWriter().writeArrayHeader(1).writeUInt(4).toByteArray();
+      case TxSubmission2Message.Init ignored ->
+          new CborWriter().writeArrayHeader(1).writeUInt(6).toByteArray();
+      case TxSubmission2Message.Done ignored ->
+          new CborWriter().writeArrayHeader(1).writeUInt(4).toByteArray();
       case TxSubmission2Message.RequestTxIds r ->
           new CborWriter()
               .writeArrayHeader(4)
@@ -98,24 +102,20 @@ public final class TxSubmission2 {
     int tag = (int) r.readUInt();
     return switch (tag) {
       case 6 -> {
-        if (arity != 1) throw new ProtocolException(
-            "Init: expected arity 1, got " + arity);
+        if (arity != 1) throw new ProtocolException("Init: expected arity 1, got " + arity);
         yield new TxSubmission2Message.Init();
       }
       case 4 -> {
-        if (arity != 1) throw new ProtocolException(
-            "Done: expected arity 1, got " + arity);
+        if (arity != 1) throw new ProtocolException("Done: expected arity 1, got " + arity);
         yield new TxSubmission2Message.Done();
       }
       case 0 -> {
-        if (arity != 4) throw new ProtocolException(
-            "RequestTxIds: expected arity 4, got " + arity);
+        if (arity != 4) throw new ProtocolException("RequestTxIds: expected arity 4, got " + arity);
         yield new TxSubmission2Message.RequestTxIds(
             r.readBool(), (int) r.readUInt(), (int) r.readUInt());
       }
       case 1 -> {
-        if (arity != 2) throw new ProtocolException(
-            "ReplyTxIds: expected arity 2, got " + arity);
+        if (arity != 2) throw new ProtocolException("ReplyTxIds: expected arity 2, got " + arity);
         yield new TxSubmission2Message.ReplyTxIds(
             readList(
                 r,
@@ -126,13 +126,11 @@ public final class TxSubmission2 {
                 }));
       }
       case 2 -> {
-        if (arity != 2) throw new ProtocolException(
-            "RequestTxs: expected arity 2, got " + arity);
+        if (arity != 2) throw new ProtocolException("RequestTxs: expected arity 2, got " + arity);
         yield new TxSubmission2Message.RequestTxs(readList(r, TxSubmission2::readTxId));
       }
       case 3 -> {
-        if (arity != 2) throw new ProtocolException(
-            "ReplyTxs: expected arity 2, got " + arity);
+        if (arity != 2) throw new ProtocolException("ReplyTxs: expected arity 2, got " + arity);
         yield new TxSubmission2Message.ReplyTxs(readList(r, TxSubmission2::readTx));
       }
       default -> throw new ProtocolException("unexpected TxSubmission2 message tag " + tag);

@@ -19,11 +19,12 @@ package com.zw3rk.bean.consensus;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.BlockBody;
-import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.List;
@@ -110,11 +111,7 @@ public final class ForgeLoop {
    * result is empty and the chain is left untouched.
    */
   public synchronized Optional<Forged> forgeSlot(
-      long slot,
-      byte[] epochNonce,
-      Ratio sigma,
-      Ratio activeSlotCoeff,
-      List<RawTx> bodyTxs) {
+      long slot, byte[] epochNonce, Ratio sigma, Ratio activeSlotCoeff, List<RawTx> bodyTxs) {
     // 1. Leadership: evaluate the slot VRF and test the leader value against the stake threshold.
     BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, epochNonce, vrf.secretKey());
     if (!BlockForge.isLeader(cert, sigma, activeSlotCoeff)) {
@@ -165,12 +162,22 @@ public final class ForgeLoop {
     // Then wrap the header for ChainSync (era arm 6, ns8) and append.
     byte[] hash = Blake2b.hash256(header);
     byte[] ns8Header =
-        new CborWriter().writeArrayHeader(2).writeUInt(6).writeCborInCbor(header).toByteArray();
-    // On the wire the block is the cardanoBlock union arm [7, conway_block] (BlockView.CONWAY_BLOCK)
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(Era.CONWAY.telescopeIndex())
+            .writeCborInCbor(header)
+            .toByteArray();
+    // On the wire the block is the cardanoBlock union arm [7, conway_block]
+    // (BlockView.CONWAY_BLOCK)
     // — the HardFork era envelope a peer's decoder expects around the era block; BlockFetch then
-    // wraps this in tag-24. (forged.block() keeps the bare conway_block for callers that splice it.)
+    // wraps this in tag-24. (forged.block() keeps the bare conway_block for callers that splice
+    // it.)
     byte[] cardanoBlock =
-        new CborWriter().writeArrayHeader(2).writeUInt(7).writeEncoded(block).toByteArray();
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(Era.CONWAY.blockArm())
+            .writeEncoded(block)
+            .toByteArray();
     // ChainDB links on prevHash == tip.hash(); at genesis (no tip) any value is accepted, so a
     // zero hash stands in for the absent predecessor.
     // Genesis blocks use a zero-hash predecessor. A real block hash being all-zeros is
