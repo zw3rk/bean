@@ -29,6 +29,8 @@ import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.core.Signer;
 import com.zw3rk.bean.wallet.core.TransactionBuilder;
 import com.zw3rk.bean.wallet.node.BeanConnection;
+import com.zw3rk.bean.wallet.state.MempoolUtxos;
+import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -98,7 +100,11 @@ final class SendPanel {
     HBox.setHgrow(amountField, Priority.ALWAYS);
     Button maxBtn = new Button("MAX");
     maxBtn.setOnAction(
-        e -> setAmount(Math.max(0, store.current().lovelaceBalance() - ESTIMATED_FEE_LOVELACE)));
+        e ->
+            setAmount(
+                Math.max(
+                    0,
+                    availableBalance(store.current().activeAccount()) - ESTIMATED_FEE_LOVELACE)));
     Button minBtn = new Button("Min");
     minBtn.setOnAction(e -> setAmount(1_000_000)); // 1 ADA — a safe minimum UTxO value
     HBox amountRow = new HBox(8, amountField, maxBtn, minBtn);
@@ -151,6 +157,9 @@ final class SendPanel {
               updateFrom(s);
               updateSummary();
             });
+    // The spendable balance + coin selection depend on the mempool (our in-flight txs), so refresh
+    // when it changes — e.g. right after a send lands in the mempool, or when one confirms/clears.
+    store.mempoolProperty().addListener((obs, old, m) -> updateSummary());
     updateFrom(store.current());
     updateSummary();
     return box;
@@ -193,7 +202,8 @@ final class SendPanel {
           "Account "
               + (s.activeAccount() + 1)
               + "  ·  balance "
-              + com.zw3rk.bean.wallet.state.WalletState.formatAda(s.lovelaceBalance()));
+              + com.zw3rk.bean.wallet.state.WalletState.formatAda(
+                  availableBalance(s.activeAccount())));
     }
   }
 
@@ -212,14 +222,14 @@ final class SendPanel {
     int account = store.current().activeAccount();
     Optional<BuiltTransaction> built = buildForCurrentForm();
     if (built.isPresent()) {
-      long balance = store.current().account(account).lovelaceBalance();
+      long balance = availableBalance(account);
       long newBalance = Math.max(0, balance - sendLovelace - built.get().fee());
       feeLabel.setText(ada(built.get().fee()));
       newBalanceLabel.setText(ada(newBalance));
       return;
     }
     feeLabel.setText("~" + ada(ESTIMATED_FEE_LOVELACE));
-    long remaining = store.current().lovelaceBalance() - sendLovelace - ESTIMATED_FEE_LOVELACE;
+    long remaining = availableBalance(account) - sendLovelace - ESTIMATED_FEE_LOVELACE;
     newBalanceLabel.setText(remaining < 0 ? "insufficient" : "~" + ada(remaining));
   }
 
@@ -315,7 +325,7 @@ final class SendPanel {
     }
     BuiltTransaction built = maybe.get();
 
-    long balance = store.current().account(account).lovelaceBalance();
+    long balance = availableBalance(account);
     long newBalance = Math.max(0, balance - lovelace - built.fee());
     // Reflect the REAL fee + balance in the summary (no longer just the estimate).
     feeLabel.setText(ada(built.fee()));
@@ -401,9 +411,16 @@ final class SendPanel {
         });
   }
 
+  /**
+   * The UTxOs coin selection may spend: the account's confirmed set reconciled with our pending
+   * mempool txs ({@link MempoolUtxos}) — minus what they already spend, plus their change — so a
+   * second send while a first is in flight neither re-spends a consumed input (the node would
+   * reject it) nor is blocked from chaining off the pending change.
+   */
   private List<CoinSelector.Utxo> collectUtxos(int account) {
     List<CoinSelector.Utxo> utxos = new ArrayList<>();
-    for (var entry : store.current().account(account).utxos()) {
+    for (var entry :
+        MempoolUtxos.spendable(store.current().account(account).utxos(), pendingFor(account))) {
       byte[] addr =
           (entry.address() != null && !entry.address().isEmpty())
               ? HEX.parseHex(entry.address())
@@ -413,6 +430,26 @@ final class SendPanel {
               HEX.parseHex(entry.txIdHex()), entry.index(), entry.lovelace(), 60, addr));
     }
     return utxos;
+  }
+
+  /** Our pending (mempool) transactions that touch {@code account} — drive the spendable view. */
+  private List<MempoolView.Entry> pendingFor(int account) {
+    MempoolView mempool = store.mempoolProperty().get();
+    if (mempool == null) {
+      return List.of();
+    }
+    List<MempoolView.Entry> mine = new ArrayList<>();
+    for (MempoolView.Entry e : mempool.entries()) {
+      if (e.mine() && e.accounts().contains(account)) {
+        mine.add(e);
+      }
+    }
+    return mine;
+  }
+
+  /** Spendable balance for an account: confirmed minus in-flight spends plus pending change. */
+  private long availableBalance(int account) {
+    return MempoolUtxos.balance(store.current().account(account).utxos(), pendingFor(account));
   }
 
   /** A readable, copyable result dialog (the txid is selectable, unlike the small log). */

@@ -72,6 +72,10 @@ final class UtxoGraphView {
   private TxHistory lastHistory = TxHistory.EMPTY;
   // When on, edges are drawn as log-scaled flow ribbons (wider = more lovelace) — a Sankey look.
   private boolean sankey = false;
+  // Every UTxO of ours we have ever observed (key -> lovelace), accumulated across rebuilds and
+  // never pruned. Lets a tx's already-spent input still render as a consumed node after it has left
+  // the confirmed set (the follower's knownValues may not cover UTxOs created before it started).
+  private final Map<String, Long> valuesSeen = new HashMap<>();
 
   UtxoGraphView(WalletFxStore store) {
     this.store = store;
@@ -165,7 +169,22 @@ final class UtxoGraphView {
       return;
     }
 
-    Map<String, Long> knownValues = lastHistory != null ? lastHistory.knownValues() : Map.of();
+    // Remember the value of every UTxO of ours we can see now (current set + our tx outputs), so a
+    // tx's already-spent inputs still render as consumed nodes once they leave the confirmed set.
+    for (GraphLayout.Utxo u : utxos) {
+      valuesSeen.put(u.key(), u.lovelace());
+    }
+    for (GraphLayout.Tx t : txs) {
+      for (MempoolView.Out o : t.outputs()) {
+        if (o.ours()) {
+          valuesSeen.put(o.key(), o.lovelace());
+        }
+      }
+    }
+    Map<String, Long> knownValues = new HashMap<>(valuesSeen);
+    if (lastHistory != null) {
+      knownValues.putAll(lastHistory.knownValues());
+    }
     GraphLayout.Result g = GraphLayout.of(utxos, txs, knownValues);
 
     // Edges first so they paint beneath the nodes; anchor right-centre → left-centre.
