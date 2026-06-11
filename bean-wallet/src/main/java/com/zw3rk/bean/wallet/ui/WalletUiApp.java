@@ -430,7 +430,18 @@ public final class WalletUiApp extends Application {
     dashboardCards.setVisible(true);
     tabContent.getChildren().add(dashboardCards);
 
-    sendPanel = new SendPanel(store, () -> store.current().activeHdWallet(), sSocketPath);
+    // After a send is accepted, force an immediate sync so the node's mempool (now holding the tx)
+    // is re-read promptly — the SyncEngine is recreated per wallet, so reference the field lazily.
+    sendPanel =
+        new SendPanel(
+            store,
+            () -> store.current().activeHdWallet(),
+            sSocketPath,
+            () -> {
+              if (syncEngine != null) {
+                syncEngine.triggerSync(true);
+              }
+            });
     var sendView = sendPanel.build();
     sendView.setVisible(false);
     tabContent.getChildren().add(sendView);

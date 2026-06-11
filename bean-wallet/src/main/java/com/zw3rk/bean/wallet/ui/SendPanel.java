@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -59,6 +60,9 @@ final class SendPanel {
   private final WalletFxStore store;
   private final Supplier<HdWallet> walletSupplier;
   private final String socketPath;
+  // Run after a tx is accepted: force an immediate sync so the node's mempool (now holding our tx)
+  // is re-read promptly — paired with the optimistic insert below to close the submit→poll window.
+  private final Runnable onSubmitted;
 
   private TextField toField;
   private TextField amountField;
@@ -73,10 +77,15 @@ final class SendPanel {
   // Display-only fee estimate (~0.174 ADA); the real fee is computed when the tx is built.
   private static final long ESTIMATED_FEE_LOVELACE = 174_000;
 
-  SendPanel(WalletFxStore store, Supplier<HdWallet> walletSupplier, String socketPath) {
+  SendPanel(
+      WalletFxStore store,
+      Supplier<HdWallet> walletSupplier,
+      String socketPath,
+      Runnable onSubmitted) {
     this.store = store;
     this.walletSupplier = walletSupplier;
     this.socketPath = socketPath;
+    this.onSubmitted = onSubmitted;
   }
 
   VBox build() {
@@ -385,6 +394,7 @@ final class SendPanel {
                     if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
                       log("Submitted " + ada(lovelace) + " → " + toAddr);
                       log("Tx id: " + txIdHex);
+                      reflectPending(built, txId, toAddr, wallet, account, lovelace);
                       showResult(
                           "Transaction submitted",
                           "Sent " + ada(lovelace) + " to:\n" + toAddr + "\n\nTx id:\n" + txIdHex);
@@ -450,6 +460,77 @@ final class SendPanel {
   /** Spendable balance for an account: confirmed minus in-flight spends plus pending change. */
   private long availableBalance(int account) {
     return MempoolUtxos.balance(store.current().account(account).utxos(), pendingFor(account));
+  }
+
+  /**
+   * Make a just-accepted transaction visible to coin selection at once. We insert it into the
+   * wallet's mempool view optimistically — so a follow-up send already excludes its inputs and can
+   * chain off its change — and then force a sync so the node's own mempool (which now holds the tx)
+   * reconciles the entry. This closes the window between submit and the next scheduled
+   * LocalTxMonitor poll. Must run on the FX thread (it touches the mempool observable).
+   */
+  private void reflectPending(
+      BuiltTransaction built,
+      byte[] txId,
+      String toAddr,
+      HdWallet wallet,
+      int account,
+      long sendLovelace) {
+    Bech32.Bech32Data recipient = Bech32.decode(toAddr);
+    if (recipient != null) {
+      byte[] changeAddr =
+          Bech32.decode(
+                  AddressBuilder.buildEnterpriseAddress(
+                      wallet.paymentKeyHash(account, HdWallet.ROLE_INTERNAL, 0), NETWORK))
+              .data();
+      MempoolView.Entry entry =
+          pendingEntry(txId, built, recipient.data(), changeAddr, account, sendLovelace);
+      MempoolView current = store.mempoolProperty().get();
+      List<MempoolView.Entry> entries =
+          new ArrayList<>(current != null ? current.entries() : List.of());
+      entries.removeIf(e -> e.txIdHex().equals(entry.txIdHex())); // idempotent with a later poll
+      entries.add(entry);
+      long capacity = current != null ? current.capacityBytes() : 0;
+      long size = (current != null ? current.sizeBytes() : 0) + entry.sizeBytes();
+      store.setMempool(new MempoolView(capacity, size, entries));
+    }
+    onSubmitted.run(); // force a sync so the node's actual mempool reconciles the entry
+  }
+
+  /**
+   * The optimistic mempool entry for a just-accepted send. Outputs follow the body's order
+   * (TxCborEncoder): the recipient at index 0 and, when present, the change back to us at index 1 —
+   * so a follow-up send can chain off {@code txid#1}. Net is {@code -(sent + fee)} from our view.
+   * Pure (no UI / store), so it is unit-testable.
+   */
+  static MempoolView.Entry pendingEntry(
+      byte[] txId,
+      BuiltTransaction built,
+      byte[] recipient,
+      byte[] changeAddr,
+      int account,
+      long sendLovelace) {
+    String txIdHex = HEX.formatHex(txId);
+    List<String> inputs = new ArrayList<>();
+    for (CoinSelector.Utxo u : built.selectedUtxos()) {
+      inputs.add(HEX.formatHex(u.txId()) + "#" + u.index());
+    }
+    List<MempoolView.Out> outputs = new ArrayList<>();
+    outputs.add(new MempoolView.Out(txIdHex + "#0", HEX.formatHex(recipient), sendLovelace, false));
+    if (built.change() > 0) {
+      outputs.add(
+          new MempoolView.Out(txIdHex + "#1", HEX.formatHex(changeAddr), built.change(), true));
+    }
+    return new MempoolView.Entry(
+        txIdHex,
+        built.bodyCbor().length,
+        sendLovelace + built.change(),
+        -(sendLovelace + built.fee()),
+        Set.of(account),
+        true,
+        inputs,
+        built.fee(),
+        outputs);
   }
 
   /** A readable, copyable result dialog (the txid is selectable, unlike the small log). */
