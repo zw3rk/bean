@@ -42,11 +42,9 @@ import java.util.TreeMap;
  *
  * <p>The address and value are reproduced exactly. The datum option (Conway TxOut key 2) is
  * preserved for every form — a datum hash (tags 1/3) and an inline datum (tags 4/5) — as is the
- * tag-5 <b>reference script</b> (key 3) for Plutus scripts (V1/V2/V3). Native (timelock) reference
- * scripts are the one remaining gap: their recursive MemPack decode is unimplemented (and none
- * occur in the Preview UTxO), so they alone fall through with no key 3. The {@code networkId} (0
- * testnet / 1 mainnet) fills the reconstructed base-address header for tags 2/3, whose compact form
- * drops it.
+ * tag-5 <b>reference script</b> (key 3): Plutus (V1/V2/V3) and native (timelock) alike. The {@code
+ * networkId} (0 testnet / 1 mainnet) fills the reconstructed base-address header for tags 2/3,
+ * whose compact form drops it.
  */
 public final class MemPackTxOut {
 
@@ -155,29 +153,48 @@ public final class MemPackTxOut {
 
   /**
    * Re-encode a tag-5 {@code AlonzoScript} reference script as a Conway {@code script_ref =
-   * #6.24(bstr .cbor [type, plutus_bytes])}. MemPack layout (verified against the live cardano-node
-   * cross-check): a constructor tag — {@code 0 = TimelockScript} (native), {@code 1 = PlutusScript}
-   * — then, for Plutus, a {@code Language} byte ({@code 0 = PlutusV1}, {@code 1 = PlutusV2}, {@code
-   * 2 = PlutusV3}) and the script body as a VarLen-prefixed {@code BinaryPlutus} (those bytes go
-   * verbatim into the wire {@code plutus_vN = bytes}). The script_ref array {@code type} is {@code
-   * language + 1} (1/2/3 for V1/V2/V3). Native (timelock) reference scripts — whose recursive
-   * MemPack decode is not yet implemented, and which do not occur in the Preview UTxO — return
-   * {@code null}, so key 3 is omitted (the prior behaviour).
+   * #6.24(bstr .cbor script)} where {@code script = [0, native_script] / [1, plutus_v1] / [2,
+   * plutus_v2] / [3, plutus_v3]}. MemPack layout (verified against the live cardano-node
+   * cross-check), constructor tag first:
+   *
+   * <ul>
+   *   <li>{@code 0 = TimelockScript} (native) — then a VarLen-prefixed blob that is the timelock's
+   *       <b>CBOR</b> ({@code native_script}) verbatim. The CDDL has {@code native_script = [...]}
+   *       (an array), so it goes into {@code script} as element 1 <b>directly</b> ({@code
+   *       writeEncoded}), not wrapped in a byte string.
+   *   <li>{@code 1 = PlutusScript} — then a {@code Language} byte ({@code 0/1/2 = V1/V2/V3}) and a
+   *       VarLen-prefixed {@code BinaryPlutus} body. The CDDL has {@code plutus_vN = bytes}, so the
+   *       body is wrapped in a CBOR byte string ({@code writeBytes}); the {@code script} type is
+   *       {@code language + 1} (1/2/3).
+   * </ul>
    */
   private static byte[] readReferenceScript(MemorySegment v, long[] pos) {
     int scriptTag = u8(v, pos);
-    if (scriptTag != 1) {
-      return null; // TimelockScript (native) — not yet decoded; absent from the sampled UTxO.
-    }
-    int language = u8(v, pos); // 0 = PlutusV1, 1 = PlutusV2, 2 = PlutusV3
-    byte[] body = readBinaryData(v, pos);
-    byte[] script =
-        new CborWriter()
-            .writeArrayHeader(2)
-            .writeUInt(language + 1L)
-            .writeBytes(body)
-            .toByteArray();
-    return new CborWriter().writeTag(24).writeBytes(script).toByteArray();
+    return switch (scriptTag) {
+      case 0 -> {
+        // native_script is already CBOR (an array) — emit it as script element 1 verbatim.
+        byte[] nativeScript = readBinaryData(v, pos);
+        byte[] script =
+            new CborWriter()
+                .writeArrayHeader(2)
+                .writeUInt(0)
+                .writeEncoded(nativeScript)
+                .toByteArray();
+        yield new CborWriter().writeTag(24).writeBytes(script).toByteArray();
+      }
+      case 1 -> {
+        int language = u8(v, pos); // 0 = PlutusV1, 1 = PlutusV2, 2 = PlutusV3
+        byte[] body = readBinaryData(v, pos); // plutus_vN bytes (verbatim into a byte string)
+        byte[] script =
+            new CborWriter()
+                .writeArrayHeader(2)
+                .writeUInt(language + 1L)
+                .writeBytes(body)
+                .toByteArray();
+        yield new CborWriter().writeTag(24).writeBytes(script).toByteArray();
+      }
+      default -> throw new IllegalStateException("unknown MemPack AlonzoScript tag " + scriptTag);
+    };
   }
 
   /**

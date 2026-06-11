@@ -100,6 +100,32 @@ final class MemPackTxOutTest {
               + "1111111111111111111111111111111111111111111111111111111111111111"
               + "010004deadbeef");
 
+  // A real NATIVE (timelock) reference script captured from a Preview snapshot — the node renders
+  // it
+  // as referenceScript.script.cborHex (type SimpleScript) for tx-in 006dbc7f…#0. It is
+  // `[3, 1, [[0, $keyhash]]]` = atLeast-1-of-[sig] (MOfN). In MemPack it is stored as the
+  // AlonzoScript Timelock ctor (00) + VarLen(36) + these 36 CBOR bytes verbatim, and emitted into
+  // script_ref as [0, native_script] with the array element 1 = these bytes (NOT byte-string
+  // wrapped).
+  private static final String NATIVE_SCRIPT =
+      "830301818200581c2fbddf6456c21871a4eba1b2e684f59e4a14a5413de5d0243ef8d0e7";
+
+  /** tag 5 with NoDatum (Datum tag 0) and a NATIVE (Timelock ctor 0) reference script. */
+  private static final byte[] TAG5_NODATUM_NATIVE =
+      HEX.parseHex("05" + ENTERPRISE + ADA_VALUE + "00" + "00" + "24" + NATIVE_SCRIPT);
+
+  /** tag 5 with a datum HASH (Datum tag 1 + 32 bytes) AND a native reference script. */
+  private static final byte[] TAG5_DH_NATIVE =
+      HEX.parseHex(
+          "05"
+              + ENTERPRISE
+              + ADA_VALUE
+              + "01" // Datum tag 1 = DatumHash
+              + "2222222222222222222222222222222222222222222222222222222222222222"
+              + "00" // AlonzoScript ctor 0 = TimelockScript
+              + "24" // VarLen 36 = native_script length
+              + NATIVE_SCRIPT);
+
   /** Read the value at the given key (asserting the key) and skip it, to reach the next entry. */
   private static void skipEntry(CborReader r, long key) {
     assertEquals(key, r.readUInt());
@@ -118,6 +144,21 @@ final class MemPackTxOutTest {
     assertEquals(2, s.readArrayHeader()); // [type, plutus_bytes]
     assertEquals(expectedType, s.readUInt());
     assertArrayEquals(expectedBody, s.readByteString().toArray(JAVA_BYTE));
+  }
+
+  /**
+   * Assert key 3 is {@code script_ref = #6.24([0, native_script])} where the native_script is the
+   * CBOR array emitted verbatim (NOT byte-string wrapped, unlike the Plutus arms).
+   */
+  private static void assertNativeRefScript(CborReader r, byte[] expectedNativeScript) {
+    assertEquals(3, r.readUInt());
+    assertEquals(24, r.readTag());
+    byte[] inner = r.readByteString().toArray(JAVA_BYTE);
+    byte[] expectedInner = new byte[2 + expectedNativeScript.length];
+    expectedInner[0] = (byte) 0x82; // array(2)
+    expectedInner[1] = (byte) 0x00; // script type 0 = native
+    System.arraycopy(expectedNativeScript, 0, expectedInner, 2, expectedNativeScript.length);
+    assertArrayEquals(expectedInner, inner); // inner = [0, native_script] verbatim
   }
 
   @Test
@@ -193,6 +234,31 @@ final class MemPackTxOutTest {
     assertEquals(0, r.readUInt());
     assertArrayEquals(hash, r.readByteString().toArray(JAVA_BYTE));
     assertRefScript(r, 1, HEX.parseHex("deadbeef")); // PlutusV1 → script_ref type 1
+  }
+
+  @Test
+  void tag5NoDatumNativeRefScript() {
+    byte[] cbor = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG5_NODATUM_NATIVE), 0);
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(3, r.readMapHeader()); // {0: addr, 1: value, 3: script_ref} — NoDatum
+    skipEntry(r, 0);
+    skipEntry(r, 1);
+    assertNativeRefScript(r, HEX.parseHex(NATIVE_SCRIPT));
+  }
+
+  @Test
+  void tag5DatumHashAndNativeRefScript() {
+    byte[] hash = HEX.parseHex("2222222222222222222222222222222222222222222222222222222222222222");
+    byte[] cbor = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG5_DH_NATIVE), 0);
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(4, r.readMapHeader()); // {0: addr, 1: value, 2: datum_option, 3: script_ref}
+    skipEntry(r, 0);
+    skipEntry(r, 1);
+    assertEquals(2, r.readUInt());
+    assertEquals(2, r.readArrayHeader()); // datum_option = [0, $hash]
+    assertEquals(0, r.readUInt());
+    assertArrayEquals(hash, r.readByteString().toArray(JAVA_BYTE));
+    assertNativeRefScript(r, HEX.parseHex(NATIVE_SCRIPT));
   }
 
   @Test
