@@ -19,7 +19,8 @@ package com.zw3rk.bean.network.protocols.blockfetch;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ChainReader;
-import java.util.List;
+import com.zw3rk.bean.network.protocols.Point;
+import java.util.Optional;
 
 /**
  * Responder side of BlockFetch (we serve blocks to a peer, acting as a relay). For each
@@ -59,14 +60,25 @@ public final class BlockFetchServer {
   }
 
   private void serveRange(BlockFetchRequest.RequestRange range) {
-    List<byte[]> batch = reader.blockRange(range.from(), range.to());
-    if (batch.isEmpty()) {
-      channel.send(BlockFetch.noBlocks());
+    // N2N-6: stream the range block-by-block (fetch one, send, release) instead of materialising
+    // the whole inclusive range in memory. A peer requesting a span up to the tip would otherwise
+    // force us to load every block on-heap at once — an asymmetric memory/disk amplification.
+    // Same wire output as before (startBatch, blocks in chain order, batchDone).
+    Optional<byte[]> first = reader.block(range.from());
+    if (first.isEmpty()) {
+      channel.send(BlockFetch.noBlocks()); // range start not on our chain
       return;
     }
     channel.send(BlockFetch.startBatch());
-    for (byte[] block : batch) {
-      channel.send(BlockFetch.block(block));
+    channel.send(BlockFetch.block(first.get()));
+    Point cursor = range.from();
+    while (!cursor.equals(range.to())) {
+      Optional<ChainReader.ServedHeader> next = reader.nextHeader(cursor);
+      if (next.isEmpty()) {
+        break; // ran off the tip before reaching `to`
+      }
+      cursor = next.get().point();
+      reader.block(cursor).ifPresent(b -> channel.send(BlockFetch.block(b)));
     }
     channel.send(BlockFetch.batchDone());
   }
