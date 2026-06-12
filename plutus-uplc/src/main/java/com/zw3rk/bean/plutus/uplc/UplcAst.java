@@ -171,7 +171,20 @@ public final class UplcAst {
         bytes = bytes.clone();
       }
     }
-    record ProtoList(List<Const> elements) implements Const {}
+    /**
+     * A built-in {@code list a}. {@code elementType} records the element type
+     * {@code a} (coarsely — {@link Type}) so that empty lists remain typed:
+     * {@code mkCons} unlifts its head AS the list's element type, so consing a
+     * mismatched head onto an empty {@code list data} (e.g. from {@code mkNilData})
+     * must fail. {@code null} means the type is unknown and is inferred from the
+     * head element (non-empty) or left permissive (empty literals).
+     */
+    record ProtoList(Type elementType, List<Const> elements) implements Const {
+      /** Untyped list — element type unknown/inferred. */
+      public ProtoList(List<Const> elements) {
+        this(null, elements);
+      }
+    }
 
     /** A built-in {@code Array a} (CIP-138, {@code DefaultUniProtoArray}) — a
      *  distinct type from {@link ProtoList} with constant-time indexing. */

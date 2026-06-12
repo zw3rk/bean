@@ -241,7 +241,7 @@ public final class UplcFlatEncoder {
       case UplcAst.Const.Bls12_381_G2_Element ignored -> tags.add(10);
       case UplcAst.Const.Bls12_381_MlResult ignored -> tags.add(11);
       case UplcAst.Const.ValueValue ignored -> tags.add(13);
-      case UplcAst.Const.ProtoList(var elems) -> {
+      case UplcAst.Const.ProtoList(var _, var elems) -> {
         tags.add(7);
         tags.add(5);
         buildTypeTags(elementOf(elems), tags);
@@ -277,7 +277,7 @@ public final class UplcFlatEncoder {
       case UplcAst.Const.Bls12_381_G1_Element(var e) -> w.writeChunkedBytes(e);
       case UplcAst.Const.Bls12_381_G2_Element(var e) -> w.writeChunkedBytes(e);
       case UplcAst.Const.Bls12_381_MlResult(var e) -> w.writeChunkedBytes(e);
-      case UplcAst.Const.ProtoList(var elems) -> encodeConstList(w, elems);
+      case UplcAst.Const.ProtoList(var _, var elems) -> encodeConstList(w, elems);
       case UplcAst.Const.ProtoArray(var elems) -> encodeConstList(w, elems);
       case UplcAst.Const.ProtoPair(var fst, var snd) -> {
         encodeConstValue(w, fst);

@@ -67,6 +67,50 @@ class BuiltinsDataTest {
     assertTrue(r instanceof UplcAst.Const.DataValue);
   }
 
+  // ── mkNilData / mkCons typed-list behaviour ───────────────────────────────
+  // `mkNilData ()` is `() -> list data` — it must produce an EMPTY LIST (of
+  // element type Data), NOT a Data value. Real on-chain validators build the
+  // ScriptContext field list with `mkCons (iData ..) (mkNilData ..)`; that must
+  // succeed, while `mkCons (con integer ..) (mkNilData ..)` is a type mismatch
+  // and must fail (conformance mkCons-fail). Regression: on-chain script 428
+  // (`BB8B4EF3E81C…`) wedged on "mkCons: argument 1 must be ProtoList".
+
+  @Test void mkNilDataIsEmptyList() {
+    var nil = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.MK_NIL_DATA,
+        List.of(new UplcAst.Const.UnitValue()));
+    assertTrue(nil instanceof UplcAst.Const.ProtoList, "mkNilData must return a list, got " + nil);
+    assertTrue(((UplcAst.Const.ProtoList) nil).elements().isEmpty());
+  }
+
+  @Test void mkConsDataOntoMkNilDataSucceeds() {
+    var nil = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.MK_NIL_DATA,
+        List.of(new UplcAst.Const.UnitValue()));
+    var d = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.I_DATA,
+        List.of(new UplcAst.Const.IntegerValue(BigInteger.valueOf(7))));
+    var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.MK_CONS, List.of(d, nil));
+    assertTrue(r instanceof UplcAst.Const.ProtoList);
+    var elems = ((UplcAst.Const.ProtoList) r).elements();
+    assertEquals(1, elems.size());
+    assertEquals(d, elems.get(0));
+  }
+
+  @Test void mkConsIntegerOntoMkNilDataFails() {
+    var nil = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.MK_NIL_DATA,
+        List.of(new UplcAst.Const.UnitValue()));
+    assertThrows(RuntimeException.class, () ->
+        Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.MK_CONS,
+            List.of(new UplcAst.Const.IntegerValue(BigInteger.valueOf(3)), nil)));
+  }
+
+  @Test void mkConsIntegerOntoIntegerListSucceeds() {
+    // mkCons-01 analogue: integer onto a non-empty integer list → ok.
+    var list = new UplcAst.Const.ProtoList(
+        List.of(new UplcAst.Const.IntegerValue(BigInteger.ONE)));
+    var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.MK_CONS,
+        List.of(new UplcAst.Const.IntegerValue(BigInteger.ZERO), list));
+    assertEquals(2, ((UplcAst.Const.ProtoList) r).elements().size());
+  }
+
   @Test void unConstrDataWorks() {
     var d = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.CONSTR_DATA,
         List.of(new UplcAst.Const.IntegerValue(BigInteger.ZERO),

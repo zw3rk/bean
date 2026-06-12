@@ -598,7 +598,7 @@ public final class CekMachine {
             case UplcAst.Const.ProtoPair(var fst, var snd) ->
                 new ConstCase(java.math.BigInteger.ZERO,
                     List.of(new CekValue.Con(fst), new CekValue.Con(snd)), 1);
-            case UplcAst.Const.ProtoList(var elems) -> elems.isEmpty()
+            case UplcAst.Const.ProtoList(var _, var elems) -> elems.isEmpty()
                 ? new ConstCase(java.math.BigInteger.ONE, List.of(), 2)
                 : new ConstCase(java.math.BigInteger.ZERO,
                     List.of(new CekValue.Con(elems.get(0)),

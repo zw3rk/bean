@@ -110,7 +110,7 @@ final class ExMemory {
             case UplcAst.Const.Bls12_381_G1_Element(var ignored) -> 18;
             case UplcAst.Const.Bls12_381_G2_Element(var ignored) -> 36;
             case UplcAst.Const.Bls12_381_MlResult(var ignored) -> 72;
-            case UplcAst.Const.ProtoList(var elems) -> elems.size();
+            case UplcAst.Const.ProtoList(var _, var elems) -> elems.size();
             case UplcAst.Const.ProtoArray(var elems) -> elems.size();
             case UplcAst.Const.ProtoPair(var f, var s) -> Long.MAX_VALUE; // pairs are constant-cost only
             case UplcAst.Const.ValueValue(var v) -> valueTotalSize(v);

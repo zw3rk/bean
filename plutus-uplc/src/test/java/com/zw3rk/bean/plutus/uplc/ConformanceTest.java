@@ -354,7 +354,7 @@ class ConformanceTest {
           "(con bytestring #" + HEX.formatHex(bs) + ")";
       case UplcAst.Const.StringValue(var s) ->
           "(con string " + escapeString(s) + ")";
-      case UplcAst.Const.ProtoList(var elems) -> formatProtoList(elems);
+      case UplcAst.Const.ProtoList(var _, var elems) -> formatProtoList(elems);
       case UplcAst.Const.ProtoArray(var elems) -> formatProtoArray(elems);
       case UplcAst.Const.ValueValue(var assets) -> formatValueConst(assets);
       case UplcAst.Const.ProtoPair(var fst, var snd) ->
@@ -409,7 +409,7 @@ class ConformanceTest {
       case UplcAst.Const.StringValue(var s) -> "\"" + escapeString2(s) + "\"";
       case UplcAst.Const.ProtoPair(var fst, var snd) ->
           "(" + formatConstElement(fst) + ", " + formatConstElement(snd) + ")";
-      case UplcAst.Const.ProtoList(var elems) -> {
+      case UplcAst.Const.ProtoList(var _, var elems) -> {
         if (elems.isEmpty()) yield "[]";
         StringJoiner sj = new StringJoiner(",");
         for (UplcAst.Const e : elems) sj.add(formatConstElement(e));

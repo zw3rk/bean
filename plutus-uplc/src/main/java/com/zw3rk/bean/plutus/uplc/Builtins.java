@@ -461,10 +461,45 @@ public final class Builtins {
     checkArgCount(builtinName("mkCons"), args, 2);
     var head = args.get(0);
     var tail = getProtoList(args, 1, "mkCons");
+    // mkCons unlifts its head AS the list's element type. We enforce this only
+    // when the list's element type is *explicitly* known — i.e. an empty typed
+    // list from mkNilData/mkNilPairData (DATA / PAIR), where there is no head to
+    // infer from. We deliberately do NOT infer the type from existing elements:
+    // bean parses some literals inconsistently (e.g. `(con (list
+    // bls12_381_G2_element) [0x..])` elements decode as bytestrings while a
+    // standalone G2 literal is a typed element), so inference would raise false
+    // mismatches. A head whose coarse type is unknown (null) is also left
+    // permissive.
+    UplcAst.Type listType = tail.elementType();
+    UplcAst.Type headType = typeOf(head);
+    if (listType != null && headType != null && headType != listType) {
+      throw new IllegalArgumentException(
+          "mkCons: element type mismatch — cannot cons " + headType
+          + " onto a list of " + listType);
+    }
     var elements = new ArrayList<UplcAst.Const>(tail.elements().size() + 1);
     elements.add(head);
     elements.addAll(tail.elements());
-    return new UplcAst.Const.ProtoList(elements);
+    return new UplcAst.Const.ProtoList(listType, elements);
+  }
+
+  /**
+   * The coarse {@link UplcAst.Type} of a constant, for {@code mkCons} element-type
+   * checking. Returns {@code null} for types not represented in {@link UplcAst.Type}
+   * (Array, BLS elements, Value) so the check stays permissive rather than wrong.
+   */
+  private static UplcAst.Type typeOf(UplcAst.Const c) {
+    return switch (c) {
+      case UplcAst.Const.IntegerValue _ -> UplcAst.Type.INTEGER;
+      case UplcAst.Const.ByteStringValue _ -> UplcAst.Type.BYTESTRING;
+      case UplcAst.Const.StringValue _ -> UplcAst.Type.STRING;
+      case UplcAst.Const.UnitValue _ -> UplcAst.Type.UNIT;
+      case UplcAst.Const.BoolValue _ -> UplcAst.Type.BOOL;
+      case UplcAst.Const.DataValue _ -> UplcAst.Type.DATA;
+      case UplcAst.Const.ProtoPair _ -> UplcAst.Type.PAIR;
+      case UplcAst.Const.ProtoList _ -> UplcAst.Type.LIST;
+      default -> null;
+    };
   }
 
   private static UplcAst.Const headList(List<UplcAst.Const> args) {
@@ -476,7 +511,9 @@ public final class Builtins {
   private static UplcAst.Const tailList(List<UplcAst.Const> args) {
     checkArgCount(builtinName("tailList"), args, 1);
     var list = getNonEmptyProtoList(args, 0, "tailList");
-    return new UplcAst.Const.ProtoList(
+    // Preserve the element type so a later mkCons onto an emptied list still
+    // unlifts its head as the right type.
+    return new UplcAst.Const.ProtoList(list.elementType(),
         list.elements().subList(1, list.elements().size()));
   }
 
@@ -695,16 +732,21 @@ public final class Builtins {
     return new UplcAst.Const.ProtoPair(fst, snd);
   }
 
+  // mkNilData : () -> list data   and   mkNilPairData : () -> list (pair data data)
+  // both yield an EMPTY LIST (not a Data value). The list is tagged with its
+  // element type so that a later `mkCons` unlifts its head as that type — consing
+  // a Data onto it succeeds, consing a mismatched value fails (conformance
+  // mkCons-fail; real validators build the ScriptContext list this way).
   private static UplcAst.Const mkNilData(List<UplcAst.Const> args) {
     checkArgCount(builtinName("mkNilData"), args, 1);
     getUnit(args, 0, "mkNilData");
-    return new UplcAst.Const.DataValue(new byte[]{(byte)0xD8, 0x79, (byte)0x80});
+    return new UplcAst.Const.ProtoList(UplcAst.Type.DATA, List.of());
   }
 
   private static UplcAst.Const mkNilPairData(List<UplcAst.Const> args) {
     checkArgCount(builtinName("mkNilPairData"), args, 1);
     getUnit(args, 0, "mkNilPairData");
-    return new UplcAst.Const.DataValue(new byte[]{(byte)0xD8, 0x79, (byte)0x80});
+    return new UplcAst.Const.ProtoList(UplcAst.Type.PAIR, List.of());
   }
 
   // ===========================================================================
