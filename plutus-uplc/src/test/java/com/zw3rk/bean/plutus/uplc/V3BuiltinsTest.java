@@ -154,6 +154,101 @@ class V3BuiltinsTest {
     assertEquals(BigInteger.valueOf(2), ((UplcAst.Const.IntegerValue) r).value());
   }
 
+  // --- Multi-asset Value / MaryEraValue (CIP-153, VanRossum/PV11) ---
+
+  /** Parse a (con value ...) literal and extract the ValueValue. */
+  private static UplcAst.Const.ValueValue value(String literal) {
+    var prog = UplcParser.parse("(program 1.0.0 (con value " + literal + "))");
+    return (UplcAst.Const.ValueValue) ((UplcAst.Term.Constant) prog.term()).value();
+  }
+
+  @Test void parsesValueLiteral() {
+    var v = value("[(#aa, [(#aa, 100)]), (#bb, [(#cc, 5)])]");
+    assertEquals(2, v.assets().size());
+    assertEquals(BigInteger.valueOf(100), v.assets().get("aa").get("aa"));
+    assertEquals(BigInteger.valueOf(5), v.assets().get("bb").get("cc"));
+  }
+
+  @Test void lookupCoin_presentAndAbsent() {
+    // upstream golden vector: lookupCoin #aa #aa [(#aa,100),(#bb,1)] = 100
+    var v = value("[(#aa, [(#aa, 100)]), (#bb, [(#aa, 1)])]");
+    assertEquals(BigInteger.valueOf(100), ((UplcAst.Const.IntegerValue)
+        Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.LOOKUP_COIN, List.of(bs(0xaa), bs(0xaa), v))).value());
+    assertEquals(BigInteger.ZERO, ((UplcAst.Const.IntegerValue)
+        Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.LOOKUP_COIN, List.of(bs(0xcc), bs(0xaa), v))).value());
+  }
+
+  @Test void insertCoin_addUpdateRemove() {
+    var v = value("[(#aa, [(#aa, 100)])]");
+    var added = (UplcAst.Const.ValueValue) Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.INSERT_COIN, List.of(bs(0xaa), bs(0xbb), integer(7), v));
+    assertEquals(BigInteger.valueOf(7), added.assets().get("aa").get("bb"));
+    var updated = (UplcAst.Const.ValueValue) Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.INSERT_COIN, List.of(bs(0xaa), bs(0xaa), integer(50), v));
+    assertEquals(BigInteger.valueOf(50), updated.assets().get("aa").get("aa"));
+    var removed = (UplcAst.Const.ValueValue) Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.INSERT_COIN, List.of(bs(0xaa), bs(0xaa), integer(0), v));
+    assertTrue(removed.assets().isEmpty()); // zero removes → empty inner → policy dropped
+  }
+
+  @Test void unionValue_sumsAndDropsZeros() {
+    var a = value("[(#aa, [(#aa, 100)])]");
+    var b = value("[(#aa, [(#aa, -100)]), (#bb, [(#cc, 5)])]");
+    var u = (UplcAst.Const.ValueValue) Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.UNION_VALUE, List.of(a, b));
+    assertNull(u.assets().get("aa")); // 100 + -100 = 0 → dropped
+    assertEquals(BigInteger.valueOf(5), u.assets().get("bb").get("cc"));
+  }
+
+  @Test void valueContains_supersetCheck() {
+    var big = value("[(#aa, [(#aa, 100)])]");
+    var small = value("[(#aa, [(#aa, 40)])]");
+    assertTrue(((UplcAst.Const.BoolValue) Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.VALUE_CONTAINS, List.of(big, small))).value());
+    assertFalse(((UplcAst.Const.BoolValue) Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.VALUE_CONTAINS, List.of(small, big))).value());
+  }
+
+  @Test void scaleValue_multipliesAndZeroEmpties() {
+    var v = value("[(#aa, [(#aa, 3)])]");
+    var s = (UplcAst.Const.ValueValue) Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.SCALE_VALUE, List.of(integer(4), v));
+    assertEquals(BigInteger.valueOf(12), s.assets().get("aa").get("aa"));
+    var z = (UplcAst.Const.ValueValue) Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.SCALE_VALUE, List.of(integer(0), v));
+    assertTrue(z.assets().isEmpty());
+  }
+
+  @Test void valueData_roundTrip() {
+    var v = value("[(#aa, [(#aa, 100)]), (#bb, [(#cc, 5)])]");
+    var d = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.VALUE_DATA, List.of(v));
+    var back = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.UN_VALUE_DATA, List.of(d));
+    assertEquals(v, back);
+  }
+
+  @Test void insertCoin_rejectsHugeQuantityAndOversizeKey() {
+    var v = value("[]");
+    var huge = new UplcAst.Const.IntegerValue(BigInteger.ONE.shiftLeft(127)); // 2^127 > max
+    assertThrows(CekMachine.CekException.class, () -> Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.INSERT_COIN, List.of(bs(0xaa), bs(0xaa), huge, v)));
+    var oversize = new UplcAst.Const.ByteStringValue(new byte[33]);
+    assertThrows(CekMachine.CekException.class, () -> Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.INSERT_COIN, List.of(oversize, bs(0xaa), integer(1), v)));
+  }
+
+  @Test void unValueData_rejectsNonCanonicalZero() {
+    // A Data map with a zero quantity is not a canonical Value.
+    var d = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.MAP_DATA, List.of(
+        new UplcAst.Const.ProtoList(List.of(new UplcAst.Const.ProtoPair(
+            Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.B_DATA, List.of(bs(0xaa))),
+            Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.MAP_DATA, List.of(
+                new UplcAst.Const.ProtoList(List.of(new UplcAst.Const.ProtoPair(
+                    Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.B_DATA, List.of(bs(0xaa))),
+                    Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.I_DATA, List.of(integer(0)))))))))))));
+    assertThrows(CekMachine.CekException.class, () ->
+        Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.UN_VALUE_DATA, List.of(d)));
+  }
+
   private static UplcAst.Const bs(int... bytes) {
     byte[] b = new byte[bytes.length];
     for (int i = 0; i < bytes.length; i++) b[i] = (byte) bytes[i];

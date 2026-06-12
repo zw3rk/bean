@@ -177,6 +177,13 @@ public final class UplcParser {
             case INDEX_ARRAY                -> "indexArray";
             case BLS12_381_G1_MULTI_SCALAR_MUL -> "bls12_381_G1_multiScalarMul";
             case BLS12_381_G2_MULTI_SCALAR_MUL -> "bls12_381_G2_multiScalarMul";
+            case INSERT_COIN                -> "insertCoin";
+            case LOOKUP_COIN                -> "lookupCoin";
+            case UNION_VALUE                -> "unionValue";
+            case VALUE_CONTAINS             -> "valueContains";
+            case VALUE_DATA                 -> "valueData";
+            case UN_VALUE_DATA              -> "unValueData";
+            case SCALE_VALUE                -> "scaleValue";
         };
     }
 
@@ -611,6 +618,9 @@ public final class UplcParser {
                 case "data" -> {
                     yield parseDataValue();
                 }
+                case "value" -> {
+                    yield parseValueLiteral();
+                }
                 case "bls12_381_G1_element" -> {
                     Token lit = current;
                     expect(TokenType.BYTESTRING_LITERAL);
@@ -808,6 +818,39 @@ public final class UplcParser {
         }
 
         /** Parse a list literal: [elem1 elem2 ...] — space-separated, no commas. */
+        /** Parse a multi-asset Value literal (CIP-153):
+         *  {@code [(#policy, [(#token, qty), ...]), ...]}. Built canonically
+         *  (sorted by hex key, zero quantities and empty inner maps dropped). */
+        private UplcAst.Const parseValueLiteral() {
+            var assets =
+                new java.util.TreeMap<String, java.util.SortedMap<String, BigInteger>>();
+            expect(TokenType.LBRACKET);
+            while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                expect(TokenType.LPAREN);
+                Token policyTok = current;
+                expect(TokenType.BYTESTRING_LITERAL);
+                String policyHex = java.util.HexFormat.of().formatHex(hexToBytes(policyTok.text));
+                var inner = new java.util.TreeMap<String, BigInteger>();
+                expect(TokenType.LBRACKET);
+                while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                    expect(TokenType.LPAREN);
+                    Token tokTok = current;
+                    expect(TokenType.BYTESTRING_LITERAL);
+                    String tokenHex = java.util.HexFormat.of().formatHex(hexToBytes(tokTok.text));
+                    Token qtyTok = current;
+                    expect(TokenType.INTEGER_LITERAL);
+                    BigInteger qty = new BigInteger(qtyTok.text);
+                    expect(TokenType.RPAREN);
+                    if (qty.signum() != 0) inner.put(tokenHex, qty); // canonical: no zero entries
+                }
+                expect(TokenType.RBRACKET);
+                expect(TokenType.RPAREN);
+                if (!inner.isEmpty()) assets.put(policyHex, inner); // canonical: no empty inner maps
+            }
+            expect(TokenType.RBRACKET);
+            return new UplcAst.Const.ValueValue(assets);
+        }
+
         private UplcAst.Const parseListLiteral() {
             expect(TokenType.LBRACKET);
             if (accept(TokenType.RBRACKET)) {

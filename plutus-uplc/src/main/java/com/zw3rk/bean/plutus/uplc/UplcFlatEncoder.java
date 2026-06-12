@@ -247,8 +247,32 @@ public final class UplcFlatEncoder {
         encodeConstant(w, fst);
         encodeConstant(w, snd);
       }
+      case UplcAst.Const.ValueValue(var assets) -> {
+        // Internal scheme: tag 15, then the value as a nested list-of-pairs
+        // constant (reuses the alignment-correct encodeConstant recursion).
+        w.writeNatural(15);
+        encodeConstant(w, valueToProtoList(assets));
+      }
       default -> throw new IllegalArgumentException(
           "flat: unsupported constant type: " + c.getClass().getSimpleName());
     };
+  }
+
+  /** Represent a Value as ProtoList[(ByteString policy, ProtoList[(ByteString token, Integer qty)])]. */
+  private static UplcAst.Const valueToProtoList(
+      java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> assets) {
+    java.util.List<UplcAst.Const> outer = new java.util.ArrayList<>();
+    for (var pe : assets.entrySet()) {
+      java.util.List<UplcAst.Const> inner = new java.util.ArrayList<>();
+      for (var te : pe.getValue().entrySet()) {
+        inner.add(new UplcAst.Const.ProtoPair(
+            new UplcAst.Const.ByteStringValue(java.util.HexFormat.of().parseHex(te.getKey())),
+            new UplcAst.Const.IntegerValue(te.getValue())));
+      }
+      outer.add(new UplcAst.Const.ProtoPair(
+          new UplcAst.Const.ByteStringValue(java.util.HexFormat.of().parseHex(pe.getKey())),
+          new UplcAst.Const.ProtoList(inner)));
+    }
+    return new UplcAst.Const.ProtoList(outer);
   }
 }

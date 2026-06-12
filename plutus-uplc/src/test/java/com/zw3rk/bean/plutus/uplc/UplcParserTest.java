@@ -318,6 +318,13 @@ class UplcParserTest {
                 case INDEX_ARRAY                -> "indexArray";
                 case BLS12_381_G1_MULTI_SCALAR_MUL -> "bls12_381_G1_multiScalarMul";
                 case BLS12_381_G2_MULTI_SCALAR_MUL -> "bls12_381_G2_multiScalarMul";
+                case INSERT_COIN                -> "insertCoin";
+                case LOOKUP_COIN                -> "lookupCoin";
+                case UNION_VALUE                -> "unionValue";
+                case VALUE_CONTAINS             -> "valueContains";
+                case VALUE_DATA                 -> "valueData";
+                case UN_VALUE_DATA              -> "unValueData";
+                case SCALE_VALUE                -> "scaleValue";
             };
         }
     }

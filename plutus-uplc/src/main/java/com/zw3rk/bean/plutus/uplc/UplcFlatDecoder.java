@@ -257,6 +257,25 @@ public final class UplcFlatDecoder {
         for (long i = 0; i < count; i++) elems.add(decodeConstant(r));
         yield new UplcAst.Const.ProtoArray(elems);
       }
+      case 15 -> { // value (CIP-153): a nested list-of-pairs constant
+        var list = (UplcAst.Const.ProtoList) decodeConstant(r);
+        var assets =
+            new java.util.TreeMap<String, java.util.SortedMap<String, BigInteger>>();
+        for (var oe : list.elements()) {
+          var op = (UplcAst.Const.ProtoPair) oe;
+          String policyHex = java.util.HexFormat.of().formatHex(
+              ((UplcAst.Const.ByteStringValue) op.fst()).bytes());
+          var inner = new java.util.TreeMap<String, BigInteger>();
+          for (var ie : ((UplcAst.Const.ProtoList) op.snd()).elements()) {
+            var ip = (UplcAst.Const.ProtoPair) ie;
+            inner.put(
+                java.util.HexFormat.of().formatHex(((UplcAst.Const.ByteStringValue) ip.fst()).bytes()),
+                ((UplcAst.Const.IntegerValue) ip.snd()).value());
+          }
+          assets.put(policyHex, inner);
+        }
+        yield new UplcAst.Const.ValueValue(assets);
+      }
       default ->
           throw new IllegalArgumentException("flat: unknown constant type tag " + typeTag);
     };

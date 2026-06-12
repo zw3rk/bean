@@ -139,7 +139,8 @@ public final class UplcAst {
           Const.Bls12_381_MlResult,
           Const.ProtoList,
           Const.ProtoArray,
-          Const.ProtoPair {
+          Const.ProtoPair,
+          Const.ValueValue {
 
     record IntegerValue(java.math.BigInteger value) implements Const {}
     record ByteStringValue(byte[] bytes) implements Const {
@@ -177,6 +178,30 @@ public final class UplcAst {
     record ProtoArray(List<Const> elements) implements Const {}
 
     record ProtoPair(Const fst, Const snd) implements Const {}
+
+    /**
+     * A built-in multi-asset {@code Value} (CIP-153, {@code DefaultUniValue}).
+     *
+     * <p>Canonical nested map {@code policyId -> tokenName -> quantity}, keyed by
+     * the <b>lowercase hex</b> of each bytestring (hex lexicographic order equals
+     * byte lexicographic order, so a {@link java.util.SortedMap} keeps the
+     * CIP-153 canonical ordering for free). Invariants — enforced where values
+     * are built: strictly-ascending unique keys at both levels, no empty inner
+     * maps, no zero quantities. The maps are made deeply immutable here.
+     */
+    record ValueValue(
+        java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> assets)
+        implements Const {
+      public ValueValue {
+        var copy =
+            new java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>>();
+        for (var e : assets.entrySet()) {
+          copy.put(e.getKey(),
+              java.util.Collections.unmodifiableSortedMap(new java.util.TreeMap<>(e.getValue())));
+        }
+        assets = java.util.Collections.unmodifiableSortedMap(copy);
+      }
+    }
   }
 
   // ---- Type (for builtin force types) -----------------------------------------
@@ -329,7 +354,16 @@ public final class UplcAst {
 
     // --- BLS12-381 multi-scalar multiplication (CIP-133, VanRossum/PV11) ---
     BLS12_381_G1_MULTI_SCALAR_MUL(97, 2),
-    BLS12_381_G2_MULTI_SCALAR_MUL(98, 2);
+    BLS12_381_G2_MULTI_SCALAR_MUL(98, 2),
+
+    // --- Multi-asset Value / MaryEraValue (CIP-153, VanRossum/PV11) ---
+    INSERT_COIN(99, 4),
+    LOOKUP_COIN(100, 3),
+    UNION_VALUE(101, 2),
+    VALUE_CONTAINS(102, 2),
+    VALUE_DATA(103, 1),
+    UN_VALUE_DATA(104, 1),
+    SCALE_VALUE(105, 2);
 
     private final int index;
     private final int arity;

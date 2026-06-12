@@ -92,6 +92,13 @@ public final class CostModel {
                  BLS12_381_GG_VERIFY_AGGREGATE,
                  BLS12_381_G1_ADD_AGGREGATE, BLS12_381_G2_ADD_AGGREGATE
                  -> new CostParams(52538, 0, 1, 1);
+            // BLS multi-scalar mul (CIP-133) — expensive, scales with #points
+            case BLS12_381_G1_MULTI_SCALAR_MUL, BLS12_381_G2_MULTI_SCALAR_MUL
+                 -> new CostParams(23228849L, 0, 100, 1);
+            // Multi-asset Value ops (CIP-153) — medium, scale with map size
+            case INSERT_COIN, LOOKUP_COIN, UNION_VALUE, VALUE_CONTAINS,
+                 VALUE_DATA, UN_VALUE_DATA, SCALE_VALUE
+                 -> new CostParams(200000, 0, 100, 1);
             // V3 expensive (bitwise, expmod)
             case EXP_MOD_INTEGER,
                  AND_BYTE_STRING, OR_BYTE_STRING, XOR_BYTE_STRING,

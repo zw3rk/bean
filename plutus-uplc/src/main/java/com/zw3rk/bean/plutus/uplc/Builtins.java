@@ -22,7 +22,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.SortedMap;
+import java.util.TreeMap;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
@@ -186,6 +189,15 @@ public final class Builtins {
       case INDEX_ARRAY        -> indexArray(args);
       case BLS12_381_G1_MULTI_SCALAR_MUL -> blsG1MultiScalarMul(args);
       case BLS12_381_G2_MULTI_SCALAR_MUL -> blsG2MultiScalarMul(args);
+
+      // ---- Multi-asset Value / MaryEraValue (CIP-153) ----
+      case INSERT_COIN        -> insertCoin(args);
+      case LOOKUP_COIN        -> lookupCoin(args);
+      case UNION_VALUE        -> unionValue(args);
+      case VALUE_CONTAINS     -> valueContains(args);
+      case VALUE_DATA         -> valueData(args);
+      case UN_VALUE_DATA      -> unValueData(args);
+      case SCALE_VALUE        -> scaleValue(args);
 
       // ---- Unimplemented builtins (throw UnsupportedOperationException) ----
       default -> throw new UnsupportedOperationException(
@@ -2365,6 +2377,175 @@ public final class Builtins {
         + a.getClass().getSimpleName());
   }
 
+
+  // ===========================================================================
+  // Multi-asset Value / MaryEraValue (CIP-153, VanRossum/PV11)
+  //
+  // A Value is a canonical nested map policyId -> tokenName -> quantity, keyed by
+  // lowercase hex (hex order == byte order). Invariants kept on every result:
+  // sorted unique keys, no empty inner maps, no zero quantities, quantity within
+  // [-2^127, 2^127-1]. valueData/unValueData convert to/from the existing on-chain
+  // Value Data encoding (Map cs (Map tn qty)).
+  // ===========================================================================
+
+  private static final BigInteger COIN_MAX = BigInteger.ONE.shiftLeft(127).subtract(BigInteger.ONE);
+  private static final BigInteger COIN_MIN = BigInteger.ONE.shiftLeft(127).negate();
+  private static final int ASSET_KEY_MAX = 32;
+  private static final HexFormat HEX = HexFormat.of();
+
+  private static UplcAst.Const.ValueValue getValue(List<UplcAst.Const> args, int idx, String name) {
+    var a = args.get(idx);
+    if (a instanceof UplcAst.Const.ValueValue v) return v;
+    throw new CekMachine.CekException(
+        name + ": expected value, got " + a.getClass().getSimpleName());
+  }
+
+  private static void checkCoinBounds(BigInteger q, String name) {
+    if (q.compareTo(COIN_MIN) < 0 || q.compareTo(COIN_MAX) > 0)
+      throw new CekMachine.CekException(name + ": quantity out of range [-2^127, 2^127-1]");
+  }
+
+  private static TreeMap<String, SortedMap<String, BigInteger>> deepCopy(
+      SortedMap<String, SortedMap<String, BigInteger>> src) {
+    var copy = new TreeMap<String, SortedMap<String, BigInteger>>();
+    for (var e : src.entrySet()) copy.put(e.getKey(), new TreeMap<>(e.getValue()));
+    return copy;
+  }
+
+  private static UplcAst.Const lookupCoin(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("lookupCoin"), args, 3);
+    byte[] cs = getByteString(args, 0, "lookupCoin");
+    byte[] tn = getByteString(args, 1, "lookupCoin");
+    var v = getValue(args, 2, "lookupCoin");
+    var inner = v.assets().get(HEX.formatHex(cs));
+    BigInteger q = inner == null ? BigInteger.ZERO : inner.getOrDefault(HEX.formatHex(tn), BigInteger.ZERO);
+    return new UplcAst.Const.IntegerValue(q);
+  }
+
+  private static UplcAst.Const insertCoin(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("insertCoin"), args, 4);
+    byte[] cs = getByteString(args, 0, "insertCoin");
+    byte[] tn = getByteString(args, 1, "insertCoin");
+    BigInteger q = getInteger(args, 2, "insertCoin");
+    var v = getValue(args, 3, "insertCoin");
+    String csHex = HEX.formatHex(cs), tnHex = HEX.formatHex(tn);
+    var assets = deepCopy(v.assets());
+    if (q.signum() == 0) {
+      var inner = assets.get(csHex);
+      if (inner != null) {
+        inner.remove(tnHex);
+        if (inner.isEmpty()) assets.remove(csHex);
+      }
+    } else {
+      if (cs.length > ASSET_KEY_MAX || tn.length > ASSET_KEY_MAX)
+        throw new CekMachine.CekException("insertCoin: currency symbol / token name exceeds 32 bytes");
+      checkCoinBounds(q, "insertCoin");
+      assets.computeIfAbsent(csHex, k -> new TreeMap<>()).put(tnHex, q);
+    }
+    return new UplcAst.Const.ValueValue(assets);
+  }
+
+  private static UplcAst.Const unionValue(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("unionValue"), args, 2);
+    var a = getValue(args, 0, "unionValue");
+    var b = getValue(args, 1, "unionValue");
+    var assets = deepCopy(a.assets());
+    for (var pe : b.assets().entrySet()) {
+      var inner = assets.computeIfAbsent(pe.getKey(), k -> new TreeMap<>());
+      for (var te : pe.getValue().entrySet()) {
+        BigInteger sum = inner.getOrDefault(te.getKey(), BigInteger.ZERO).add(te.getValue());
+        if (sum.signum() == 0) inner.remove(te.getKey());
+        else inner.put(te.getKey(), sum);
+      }
+      if (inner.isEmpty()) assets.remove(pe.getKey());
+    }
+    return new UplcAst.Const.ValueValue(assets);
+  }
+
+  private static UplcAst.Const valueContains(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("valueContains"), args, 2);
+    var a = getValue(args, 0, "valueContains");
+    var b = getValue(args, 1, "valueContains");
+    for (var pe : b.assets().entrySet()) {
+      var ai = a.assets().get(pe.getKey());
+      for (var te : pe.getValue().entrySet()) {
+        BigInteger qa = ai == null ? BigInteger.ZERO : ai.getOrDefault(te.getKey(), BigInteger.ZERO);
+        if (qa.compareTo(te.getValue()) < 0) return new UplcAst.Const.BoolValue(false);
+      }
+    }
+    return new UplcAst.Const.BoolValue(true);
+  }
+
+  private static UplcAst.Const scaleValue(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("scaleValue"), args, 2);
+    BigInteger n = getInteger(args, 0, "scaleValue");
+    var v = getValue(args, 1, "scaleValue");
+    var assets = new TreeMap<String, SortedMap<String, BigInteger>>();
+    if (n.signum() != 0) {
+      for (var pe : v.assets().entrySet()) {
+        var inner = new TreeMap<String, BigInteger>();
+        for (var te : pe.getValue().entrySet()) {
+          BigInteger scaled = te.getValue().multiply(n);
+          checkCoinBounds(scaled, "scaleValue");
+          inner.put(te.getKey(), scaled);
+        }
+        if (!inner.isEmpty()) assets.put(pe.getKey(), inner);
+      }
+    }
+    return new UplcAst.Const.ValueValue(assets);
+  }
+
+  private static UplcAst.Const valueData(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("valueData"), args, 1);
+    var v = getValue(args, 0, "valueData");
+    List<UplcAst.Const.ProtoPair> outer = new ArrayList<>();
+    for (var pe : v.assets().entrySet()) {
+      List<UplcAst.Const.ProtoPair> inner = new ArrayList<>();
+      for (var te : pe.getValue().entrySet()) {
+        inner.add(new UplcAst.Const.ProtoPair(
+            new UplcAst.Const.DataValue(encodeCborByteString(HEX.parseHex(te.getKey()))),
+            new UplcAst.Const.DataValue(encodeCborInteger(te.getValue()))));
+      }
+      outer.add(new UplcAst.Const.ProtoPair(
+          new UplcAst.Const.DataValue(encodeCborByteString(HEX.parseHex(pe.getKey()))),
+          new UplcAst.Const.DataValue(encodeCborMap(inner))));
+    }
+    return new UplcAst.Const.DataValue(encodeCborMap(outer));
+  }
+
+  private static UplcAst.Const unValueData(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("unValueData"), args, 1);
+    byte[] cbor = getData(args, 0, "unValueData");
+    var outer = decodeCborMap(cbor);
+    var assets = new TreeMap<String, SortedMap<String, BigInteger>>();
+    String prevCs = null;
+    for (var e : outer.elements()) {
+      var pair = (UplcAst.Const.ProtoPair) e;
+      String csHex = HEX.formatHex(decodeCborByteString(((UplcAst.Const.DataValue) pair.fst()).cbor()));
+      if (prevCs != null && csHex.compareTo(prevCs) <= 0)
+        throw new CekMachine.CekException("unValueData: non-canonical (currency keys not strictly ascending)");
+      prevCs = csHex;
+      var innerMap = decodeCborMap(((UplcAst.Const.DataValue) pair.snd()).cbor());
+      var inner = new TreeMap<String, BigInteger>();
+      String prevTn = null;
+      for (var ie : innerMap.elements()) {
+        var ip = (UplcAst.Const.ProtoPair) ie;
+        String tnHex = HEX.formatHex(decodeCborByteString(((UplcAst.Const.DataValue) ip.fst()).cbor()));
+        if (prevTn != null && tnHex.compareTo(prevTn) <= 0)
+          throw new CekMachine.CekException("unValueData: non-canonical (token keys not strictly ascending)");
+        prevTn = tnHex;
+        BigInteger q = decodeCborInteger(((UplcAst.Const.DataValue) ip.snd()).cbor());
+        if (q.signum() == 0)
+          throw new CekMachine.CekException("unValueData: non-canonical (zero quantity)");
+        checkCoinBounds(q, "unValueData");
+        inner.put(tnHex, q);
+      }
+      if (inner.isEmpty())
+        throw new CekMachine.CekException("unValueData: non-canonical (empty inner map)");
+      assets.put(csHex, inner);
+    }
+    return new UplcAst.Const.ValueValue(assets);
+  }
 
   private static void checkDivisionByZero(BigInteger divisor, String name) {
     if (divisor.signum() == 0) {

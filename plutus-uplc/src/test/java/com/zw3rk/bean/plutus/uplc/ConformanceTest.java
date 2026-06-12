@@ -328,6 +328,7 @@ class ConformanceTest {
           "(con string " + escapeString(s) + ")";
       case UplcAst.Const.ProtoList(var elems) -> formatProtoList(elems);
       case UplcAst.Const.ProtoArray(var elems) -> formatProtoArray(elems);
+      case UplcAst.Const.ValueValue(var assets) -> formatValueConst(assets);
       case UplcAst.Const.ProtoPair(var fst, var snd) ->
           "(con (pair value value) (" + formatConstElement(fst) + ", " + formatConstElement(snd) + "))";
       case UplcAst.Const.DataValue(var cbor) -> formatDataValueCbor(cbor);
@@ -353,6 +354,21 @@ class ConformanceTest {
     StringJoiner sj = new StringJoiner(",");
     for (UplcAst.Const e : elems) sj.add(formatConstElement(e));
     return "(con (array value) [" + sj + "])";
+  }
+
+  /** Format a multi-asset Value constant (CIP-153):
+   *  {@code (con value [(#policy, [(#token, qty), ...]), ...])}. */
+  static String formatValueConst(
+      java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> assets) {
+    StringJoiner outer = new StringJoiner(", ");
+    for (var pe : assets.entrySet()) {
+      StringJoiner inner = new StringJoiner(", ");
+      for (var te : pe.getValue().entrySet()) {
+        inner.add("(#" + te.getKey() + ", " + te.getValue() + ")");
+      }
+      outer.add("(#" + pe.getKey() + ", [" + inner + "])");
+    }
+    return "(con value [" + outer + "])";
   }
 
   /** Format a constant element without the `(con Type ...)` wrapper when possible. */
