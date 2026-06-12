@@ -1969,13 +1969,15 @@ public final class Builtins {
     BigInteger n = getInteger(args, 1, "shiftByteString");
     long totalBits = (long) s.length * 8;
     if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
-    // For huge shifts, clamp to total_bits (result is all zeros either way)
+    // The shift amount must fit a signed 64-bit integer; otherwise evaluation
+    // fails (it cannot be represented). Within range, large shifts clamp to
+    // total_bits (the result is all zeros either way).
     long shift;
     try {
       shift = n.longValueExact();
     } catch (ArithmeticException e) {
-      // Value doesn't fit in long; if positive -> all zeros, if negative -> huge right shift = all zeros
-      shift = n.signum() > 0 ? totalBits : -totalBits;
+      throw new CekMachine.CekException(
+          "shiftByteString: shift amount does not fit in a 64-bit integer");
     }
     if (shift > totalBits) shift = totalBits;
     if (shift < -totalBits) shift = -totalBits;
@@ -2012,6 +2014,13 @@ public final class Builtins {
     byte[] s = getByteString(args, 0, "rotateByteString");
     BigInteger n = getInteger(args, 1, "rotateByteString");
     if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
+    // The rotation amount must fit a signed 64-bit integer; otherwise eval fails.
+    try {
+      n.longValueExact();
+    } catch (ArithmeticException e) {
+      throw new CekMachine.CekException(
+          "rotateByteString: rotation amount does not fit in a 64-bit integer");
+    }
     int totalBits = s.length * 8;
     long shift = n.mod(BigInteger.valueOf(totalBits)).longValue();
     if (shift == 0) return new UplcAst.Const.ByteStringValue(s.clone());

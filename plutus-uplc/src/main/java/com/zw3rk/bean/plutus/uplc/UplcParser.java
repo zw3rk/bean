@@ -392,57 +392,76 @@ public final class UplcParser {
 
         // ---- String helpers ---------------------------------------------------
 
+        // Haskell named control escapes (the multi-letter abbreviations; the
+        // 0x07-0x0D codes use the single-letter \a \b \t \n \v \f \r instead).
+        private static final java.util.Map<String, Integer> NAMED_ESCAPES = namedEscapes();
+
+        private static java.util.Map<String, Integer> namedEscapes() {
+            String[] n = {"NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK",
+                null, null, null, null, null, null, null, "SO", "SI", "DLE",
+                "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM",
+                "SUB", "ESC", "FS", "GS", "RS", "US"};
+            var m = new java.util.HashMap<String, Integer>();
+            for (int i = 0; i < n.length; i++) if (n[i] != null) m.put(n[i], i);
+            m.put("DEL", 0x7F);
+            m.put("SP", 0x20);
+            return m;
+        }
+
+        /** Decode the Haskell-style escapes in a UPLC string literal: \\ \" \',
+         *  the single-letter controls \a \b \f \n \r \t \v, decimal (\NNN) / hex
+         *  (\xHH..) / octal (\o..) numeric escapes giving full Unicode codepoints,
+         *  the named controls (\NUL..\US, \DEL, \SP), and the empty separator \&. */
         private static String unescape(String s) {
             if (!s.contains("\\")) return s;
             var sb = new StringBuilder(s.length());
             for (int i = 0; i < s.length(); i++) {
                 char c = s.charAt(i);
-                if (c == '\\' && i + 1 < s.length()) {
-                    i++;
-                    char esc = s.charAt(i);
-                    switch (esc) {
-                        case 'n' -> sb.append('\n');
-                        case 'r' -> sb.append('\r');
-                        case 't' -> sb.append('\t');
-                        case '"' -> sb.append('"');
-                        case '\\' -> sb.append('\\');
-                        case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' -> {
-                            int start = i;
-                            while (i < s.length() && isDigit(s.charAt(i))) i++;
-                            int byteVal = Integer.parseInt(s.substring(start, i));
-                            sb.appendCodePoint(byteVal & 0xFF);
-                            i--;
-                        }
-                        case 'o' -> {
-                            if (i + 1 < s.length() && isOctDigit(s.charAt(i + 1))) {
-                                i++;
-                                int start = i;
-                                while (i < s.length() && isOctDigit(s.charAt(i))) i++;
-                                int byteVal = Integer.parseInt(s.substring(start, i), 8);
-                                sb.appendCodePoint(byteVal & 0xFF);
-                                i--;
-                            } else {
-                                sb.append(esc);
-                            }
-                        }
-                        case 'x' -> {
-                            if (i + 2 < s.length()) {
-                                int cp = Integer.parseInt(s.substring(i + 1, i + 3), 16);
-                                sb.appendCodePoint(cp);
-                                i += 2;
-                            }
-                        }
-                        case 'u' -> {
-                            if (i + 4 < s.length()) {
-                                int cp = Integer.parseInt(s.substring(i + 1, i + 5), 16);
-                                sb.appendCodePoint(cp);
-                                i += 4;
-                            }
-                        }
-                        default -> sb.append(esc);
+                if (c != '\\' || i + 1 >= s.length()) { sb.append(c); continue; }
+                char esc = s.charAt(++i);
+                switch (esc) {
+                    case 'n' -> sb.append('\n');
+                    case 'r' -> sb.append('\r');
+                    case 't' -> sb.append('\t');
+                    case 'a' -> sb.append('\u0007');
+                    case 'b' -> sb.append('\b');
+                    case 'f' -> sb.append('\f');
+                    case 'v' -> sb.append('\u000B');
+                    case '"' -> sb.append('"');
+                    case '\'' -> sb.append('\'');
+                    case '\\' -> sb.append('\\');
+                    case '&' -> { /* empty separator — produces nothing */ }
+                    case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' -> {
+                        int start = i;
+                        while (i < s.length() && isDigit(s.charAt(i))) i++;
+                        sb.appendCodePoint(Integer.parseInt(s.substring(start, i)));
+                        i--;
                     }
-                } else {
-                    sb.append(c);
+                    case 'x' -> {
+                        int start = i + 1, j = start;
+                        while (j < s.length() && Character.digit(s.charAt(j), 16) >= 0) j++;
+                        if (j > start) { sb.appendCodePoint(Integer.parseInt(s.substring(start, j), 16)); i = j - 1; }
+                        else sb.append(esc);
+                    }
+                    case 'o' -> {
+                        int start = i + 1, j = start;
+                        while (j < s.length() && isOctDigit(s.charAt(j))) j++;
+                        if (j > start) { sb.appendCodePoint(Integer.parseInt(s.substring(start, j), 8)); i = j - 1; }
+                        else sb.append(esc);
+                    }
+                    default -> {
+                        // Multi-letter named control escape (maximal munch: 3 then 2 chars).
+                        Integer cp = null;
+                        int len = 0;
+                        for (int l = 3; l >= 2; l--) {
+                            if (i + l <= s.length()) {
+                                Integer v = NAMED_ESCAPES.get(s.substring(i, i + l));
+                                if (v != null) { cp = v; len = l; break; }
+                            }
+                        }
+                        if (cp != null) { sb.appendCodePoint(cp); i += len - 1; }
+                        else sb.append(esc);
+                    }
                 }
             }
             return sb.toString();
@@ -1227,6 +1246,8 @@ public final class UplcParser {
                 throw error("invalid constructor tag: " + tagTok.text);
             }
             if (tag.signum() < 0) throw error("constructor tag must be non-negative");
+            // Constructor tags are Word64; a tag >= 2^64 is a parse error.
+            if (tag.bitLength() > 64) throw error("constructor tag exceeds 2^64-1: " + tag);
             List<UplcAst.Term> fields = new ArrayList<>();
             while (!accept(TokenType.RPAREN)) {
                 fields.add(parseTerm());

@@ -401,17 +401,26 @@ class ConformanceTest {
     };
   }
 
+  // Haskell-style names for the C0 control characters (0x00-0x1F), as Plutus
+  // prints them: \a \b \t \n \v \f \r for 0x07-0x0D, abbreviations otherwise.
+  private static final String[] C0_ESCAPES = {
+    "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "a", "b", "t", "n", "v", "f", "r",
+    "SO", "SI", "DLE", "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM",
+    "SUB", "ESC", "FS", "GS", "RS", "US"
+  };
+
+  /** Escape a string body the way Plutus prints it: printable characters
+   *  (including Unicode, e.g. λ, ∈, €) stay literal; {@code \} and {@code "} are
+   *  escaped; C0 controls and DEL use Haskell-style named escapes. */
   static String escapeString2(String s) {
     StringBuilder sb = new StringBuilder();
-    for (char ch : s.toCharArray()) {
-      switch (ch) {
-        case '\\' -> sb.append("\\\\");
-        case '"' -> sb.append("\\\"");
-        case '\n' -> sb.append("\\n");
-        case '\t' -> sb.append("\\t");
-        default -> sb.append(ch);
-      }
-    }
+    s.codePoints().forEach(cp -> {
+      if (cp == '\\') sb.append("\\\\");
+      else if (cp == '"') sb.append("\\\"");
+      else if (cp == 0x7F) sb.append("\\DEL");
+      else if (cp < 0x20) sb.append('\\').append(C0_ESCAPES[cp]);
+      else sb.appendCodePoint(cp);
+    });
     return sb.toString();
   }
 
@@ -488,29 +497,7 @@ class ConformanceTest {
   }
 
   static String escapeString(String s) {
-    StringBuilder sb = new StringBuilder("\"");
-    for (int i = 0; i < s.length(); i++) {
-      char ch = s.charAt(i);
-      switch (ch) {
-        case '\\' -> sb.append("\\\\");
-        case '"' -> sb.append("\\\"");
-        case '\n' -> sb.append("\\n");
-        case '\t' -> sb.append("\\t");
-        case '\r' -> sb.append("\\r");
-        default -> {
-          if (ch > 127) {
-            int cp = s.codePointAt(i);
-            sb.append('\\').append(cp);
-            if (Character.charCount(cp) > 1) i++;
-          } else if (ch < 32) {
-            sb.append(String.format("\\%03o", ch & 0xFF));
-          } else {
-            sb.append(ch);
-          }
-        }
-      }
-    }
-    return sb.append('"').toString();
+    return "\"" + escapeString2(s) + "\"";
   }
 
   /** Format a DataValue CBOR using constructor syntax when possible. */
