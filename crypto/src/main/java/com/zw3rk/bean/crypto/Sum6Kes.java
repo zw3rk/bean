@@ -32,8 +32,14 @@ import java.util.Arrays;
  * verification keys). Layout and seed expansion verified against cardano-base ({@code
  * Cardano.Crypto.KES.Sum} / {@code Single}); see lode/research/crypto/vrf-kes.md.
  *
- * <p>Keys live on the Java heap (cardano-base mlocks and zeroes them); secure erasure of spent key
- * material is a hardening left for later.
+ * <p><b>Forward-secure erasure:</b> {@link #update} and {@link #genKey} <em>do</em> zeroize spent
+ * secret material in place — the consumed left subtree and the seeds used to derive it — so an
+ * evolved key cannot reconstruct an earlier period (see {@code zeroize}). The residual gap versus
+ * cardano-base is that keys live on the <em>GC-managed Java heap</em> rather than mlocked memory, so
+ * a garbage-collector relocation may leave a copy the in-place {@code Arrays.fill} cannot reach;
+ * off-heap (MemorySegment) zeroizable storage for KES secrets is a hardening tracked for the storage
+ * milestone (CRY-7). On-disk {@code kes.skey} is loaded at period 0 and not rewritten as the
+ * in-memory key evolves, so operators must rotate KES keys per the SPO runbook.
  */
 public final class Sum6Kes {
 
