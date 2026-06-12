@@ -44,6 +44,8 @@ public final class LocalNodeMain {
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
 
   public static void main(String[] args) throws Exception {
+    com.zw3rk.bean.node.NativeCrypto
+        .installLibsodiumEd25519(); // match cardano-node Ed25519 (CRY-1)
     Path socket = Path.of("db/node.socket");
     long magic = 2L; // Preview
     for (int i = 0; i < args.length; i++) {

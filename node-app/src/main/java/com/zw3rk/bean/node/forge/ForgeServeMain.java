@@ -69,6 +69,8 @@ public final class ForgeServeMain {
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
 
   public static void main(String[] args) throws Exception {
+    com.zw3rk.bean.node.NativeCrypto
+        .installLibsodiumEd25519(); // match cardano-node Ed25519 (CRY-1)
     if (args.length < 2) {
       System.err.println(
           "usage: ForgeServeMain <pool-keys-dir> <epoch-nonce-hex> [port=4001] [magic=42]"

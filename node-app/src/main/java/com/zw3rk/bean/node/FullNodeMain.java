@@ -60,6 +60,7 @@ public final class FullNodeMain {
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
 
   public static void main(String[] args) throws Exception {
+    NativeCrypto.installLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1)
     String network = "preview";
     Path socket = null;
     Path snapshotState = null; // optional Conway snapshot `state` file → real pparams over N2C

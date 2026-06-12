@@ -17,8 +17,18 @@
 package com.zw3rk.bean.crypto;
 
 /**
- * Ed25519 signature verification (RFC 8032) via BouncyCastle (rule 10). Used to
- * check transaction vkey witnesses and operational-cert cold-key signatures.
+ * Ed25519 signature verification (RFC 8032). Verification goes through a pluggable {@link Backend}
+ * (CRY-1): the default is BouncyCastle (rule 10), but the node installs a libsodium-backed verifier
+ * at startup so the <em>accept set matches cardano-node exactly</em>. This matters for consensus:
+ * BouncyCastle 1.78 verifies <em>cofactored</em> and does not reject a small-order {@code R}, while
+ * cardano-node's libsodium ({@code crypto_sign_verify_detached}) verifies <em>cofactorless</em> and
+ * rejects small-order {@code R}; the two disagree on adversarially-crafted torsion signatures, so a
+ * crafted transaction witness could otherwise split bean from the network (see CRY-1 in
+ * lode/audit-2026-06-12-security.md). They agree on all honestly-produced signatures, so installing
+ * the libsodium backend is a no-op for normal traffic and closes the divergence on the edge cases.
+ *
+ * <p>Signing ({@link #sign}, {@link #derivePublicKey}) stays on BouncyCastle — it is producer-side
+ * and proven byte-exact against the network (M3.5).
  */
 public final class Ed25519 {
 
@@ -30,6 +40,38 @@ public final class Ed25519 {
 
   /** Secret-key seed length in bytes. */
   public static final int SECRET_KEY_SIZE = 32;
+
+  /**
+   * A verification backend. Implementations receive length-checked inputs ({@code publicKey} = 32,
+   * {@code signature} = 64 bytes) and return whether the signature is valid over {@code message}.
+   */
+  @FunctionalInterface
+  public interface Backend {
+    boolean verify(byte[] publicKey, byte[] message, byte[] signature);
+  }
+
+  /** The BouncyCastle (cofactored) backend — the rule-10 default when no native backend is set. */
+  public static final Backend BOUNCY_CASTLE =
+      (publicKey, message, signature) ->
+          org.bouncycastle.math.ec.rfc8032.Ed25519.verify(
+              signature, 0, publicKey, 0, message, 0, message.length);
+
+  /**
+   * The installed verification backend. <b>Static mutable state, deliberately:</b> this is the
+   * standard "crypto provider" pattern — a process-wide verifier selected <em>once at startup</em>
+   * (before any verification) and effectively immutable thereafter; {@code volatile} guarantees the
+   * post-init value is visible to all threads. Defaults to {@link #BOUNCY_CASTLE} so tests and any
+   * caller that does not install a native backend keep working.
+   */
+  private static volatile Backend backend = BOUNCY_CASTLE;
+
+  /**
+   * Install the verification backend (e.g. the libsodium-backed one, to match cardano-node's accept
+   * set — CRY-1). Call once at node startup before any verification runs.
+   */
+  public static void setBackend(Backend newBackend) {
+    backend = java.util.Objects.requireNonNull(newBackend, "backend must not be null");
+  }
 
   private Ed25519() {}
 
@@ -58,8 +100,8 @@ public final class Ed25519 {
   }
 
   /**
-   * Verify {@code signature} of {@code message} under {@code publicKey}. Returns
-   * false (rather than throwing) for malformed key/signature lengths or null inputs.
+   * Verify {@code signature} of {@code message} under {@code publicKey}. Returns false (rather than
+   * throwing) for malformed key/signature lengths or null inputs.
    */
   public static boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
     if (publicKey == null || message == null || signature == null) {
@@ -68,23 +110,26 @@ public final class Ed25519 {
     if (publicKey.length != PUBLIC_KEY_SIZE || signature.length != SIGNATURE_SIZE) {
       return false;
     }
-    return org.bouncycastle.math.ec.rfc8032.Ed25519.verify(
-        signature, 0, publicKey, 0, message, 0, message.length);
+    return backend.verify(publicKey, message, signature);
   }
 
   /**
-   * Verify with validation — throws on malformed inputs (matching PluC's
-   * behavior where invalid crypto inputs cause evaluation failure).
+   * Verify with validation — throws on malformed inputs (matching PluC's behavior where invalid
+   * crypto inputs cause evaluation failure).
    */
   public static boolean verifyOrThrow(byte[] publicKey, byte[] message, byte[] signature) {
     if (publicKey == null || publicKey.length != PUBLIC_KEY_SIZE) {
       throw new IllegalArgumentException(
-          "Ed25519 public key must be " + PUBLIC_KEY_SIZE + " bytes, got "
+          "Ed25519 public key must be "
+              + PUBLIC_KEY_SIZE
+              + " bytes, got "
               + (publicKey == null ? "null" : publicKey.length));
     }
     if (signature == null || signature.length != SIGNATURE_SIZE) {
       throw new IllegalArgumentException(
-          "Ed25519 signature must be " + SIGNATURE_SIZE + " bytes, got "
+          "Ed25519 signature must be "
+              + SIGNATURE_SIZE
+              + " bytes, got "
               + (signature == null ? "null" : signature.length));
     }
     return verify(publicKey, message, signature);
