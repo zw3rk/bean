@@ -107,13 +107,18 @@ pipeline.
      expiresAfter]`; `committee = StrictMaybe[members{cred=>epoch}, threshold #6.30]`;
      `StrictMaybe = []`/`[x]`; `SnapshotLoader.rawConwayGovState` reaches it (UTxOState[3]).
    - **step 4/5 REMAINING (clear path, each real-data-verifiable):**
-     (i) **DRep + committee state from the snapshot's `CertState`** (EpochState[1] →
-     LedgerState[0]) — the `DState` stake→DRep vote-delegations + `VState` registered-DReps
-     feed `DRepStakeDistribution.from(VoteDelegationState, stakeOf)` (reusing the built
-     engine; `stakeOf` from the existing stake snapshot), and the committee cold→hot
-     authorizations + resignations give `GovernanceEnactment.CommitteeState` (the votes are by
-     hot cred). Cross-check vs `query drep-stake-distribution` / `query committee-state`. SPO
-     stake bean already loads (`PoolDistribution`).
+     (i) **DRep stake distribution.** Easiest path (A): the pre-computed `psDRepDistr` lives in
+     `cgsDRepPulsingState` (ConwayGovState idx 6). Probed shape: idx 6 = `[2: PulsingSnapshot,
+     RatifyState]`; `PulsingSnapshot = [4: proposals(GovActionState array), {indefinite-map},
+     {indefinite-map}, {indefinite-map}]` — `psDRepDistr` (drep `[0,b28]/[1,b28]/[2]/[3]` →
+     coin) is one of the three indefinite maps; ground the `PulsingSnapshot` field order to pick
+     it, decode into `DRepStakeDistribution`, cross-check vs `query drep-stake-distribution`
+     (which shows `drep-alwaysAbstain`/`drep-alwaysNoConfidence` + per-keyHash amounts). Path
+     (B): derive from the snapshot `CertState` (LedgerState[0]) `DState` stake→DRep
+     vote-delegations + the existing stake snapshot via `DRepStakeDistribution.from`. The
+     committee cold→hot authorizations + resignations (for the committee tally — votes are by
+     hot cred) come from the `CertState` `VState`/`CommitteeState`; cross-check vs `query
+     committee-state`. SPO stake bean already loads (`PoolDistribution`).
      (ii) **roots→purpose order** — map the 4 decoded roots to `RatifyRules.GovRelation`
      (committee/constitution/hardfork/pparams) per the upstream `GovRelation` field order.
      (iii) **epoch trigger** — at an epoch boundary (from the followed headers' epoch), seed
