@@ -18,11 +18,14 @@
   normalize hack removed; 824/824 honest.
 - **Phase 3 (Value, CIP-153): DONE** — `Const.ValueValue` + all 7 builtins +
   `valueData`/`unValueData` (Data Map) + flat codec; unit tests + golden vector.
-- **Phase 0: PARTIAL** — the array normalize-hack removal landed (Phase 2); the new
-  builtins are covered by unit tests + the upstream `lookupCoin` golden vector. Wiring
-  the *full* upstream `plutus-conformance` corpus (MSM + Value) as a repo-local
-  conformance source, and the opt-in exact-budget assertion path, remain — both
-  blocked behind the real cost model (Phase 4).
+- **Phase 0 (test infra): DONE** — array normalize-hack removed (Phase 2); the
+  **upstream `plutus-conformance` corpus is integrated** via
+  `scripts/fetch-plutus-conformance.sh` + `make conformance-upstream`
+  (`-Dpluc.conformance.dir` override; 999 cases, same file format). All VanRossum
+  builtin subsets pass against it (G1/G2 multiScalarMul 24/24, insertCoin 15/15,
+  lookupCoin 2/2, unionValue 9/9, valueContains 12/12, valueData 6/6, unValueData
+  28/28, scaleValue 7/7, builtin/constant/value 15/15). The opt-in exact-budget
+  assertion path remains blocked behind the real cost model (Phase 4).
 - **Phase 4 (cost model): M5** — cost params for the new builtins added to the
   existing *approximate* model; the real size-based PV11 cost model (load ~200 params,
   the ~10 cost-shape functions, cost-by-argument-size, validate against
@@ -30,8 +33,20 @@
 - **Phase 5 (ledger gating): M5/M6** — needs phase-2 validation infrastructure that
   does not yet exist; deferred as scoped below.
 
-All evaluator-level VanRossum builtins/types are implemented; conformance is 824/824
-and the new builtins have dedicated +/- tests.
+All evaluator-level VanRossum builtins/types are implemented and validated against
+the authoritative upstream vectors; the PluC corpus stays 824/824.
+
+> **The upstream corpus earned its keep.** Integrating it caught five semantic bugs
+> my hand-written tests + the (inaccurate) CIP prose had missed: MSM
+> empty→identity / truncate-to-shorter / signed-4096-bit scalar bound; `unionValue`
+> overflow; `valueContains` negative-quantity rejection; `unValueData` 32-byte key
+> limit; and `parseValueLiteral` key/range validation + duplicate-key merging.
+
+> **Non-VanRossum drift (follow-up, not this work).** The full upstream corpus is
+> **999 cases vs our PluC snapshot's 824**; after the VanRossum fixes, ~18 upstream
+> cases for *existing* builtins/constants still fail (`bool/string/integer/pair/list/
+> unit/constr` constant formatting, `writeBits`, `case`) — newer than our snapshot,
+> a separate triage. `make conformance-upstream` (no `SUBSET=`) surfaces them.
 
 ## Gap summary
 
