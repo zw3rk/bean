@@ -26,7 +26,6 @@ import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
-import com.zw3rk.bean.node.localclient.RawUtxoEntryView;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotUtxo;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -137,19 +136,9 @@ public final class FullNodeMain {
     } else {
       rawUtxo = null;
     }
-    // After a snapshot is loaded, upgrade the mempool from relaxed (witness-only) to full Conway
-    // phase-1 validation over the off-heap UTxO — an OverlayUtxoMap over RawUtxoEntryView, decoding
-    // each TxOut on demand, with no heap-materialised tip map — so admitted transactions are
-    // checked
-    // against the real ledger state.
-    if (snapshotStateBytes != null && rawUtxo != null) {
-      ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
-      mempool.setFullValidation(new RawUtxoEntryView(rawUtxo), pparams, networkId);
-    }
-    // The node's live UTxO: the snapshot's table kept current by the blocks we follow (shared with
-    // the follow loop, which applies each block into it). Its overlay (post-snapshot
-    // creates/spents)
-    // is checkpointed to db/<net>/utxo-overlay, so a restart resumes near the tip rather than
+    // The node's live UTxO: the snapshot's table kept current by the blocks we follow (the follow
+    // loop applies each block into its overlay). The overlay (post-snapshot creates/spents) is
+    // checkpointed to db/<net>/utxo-overlay, so a restart resumes near the tip rather than
     // re-following from the snapshot. Serve query tip from the followed chain; with a snapshot, its
     // real pparams + (kept-current) UTxO.
     Path overlayFile = dbDir.resolve("utxo-overlay");
@@ -158,6 +147,16 @@ public final class FullNodeMain {
     if (snapshotUtxo != null && rawUtxo != null) {
       // Serve query utxo's by-txin lookups from the off-heap index (O(log n)) instead of a scan.
       snapshotUtxo.attachBaseStore(rawUtxo);
+    }
+    // After a snapshot is loaded, upgrade the mempool from relaxed (witness-only) to full Conway
+    // phase-1 validation. Validate against the SAME live view query-utxo serves — the snapshot UTxO
+    // PLUS the follow loop's post-snapshot overlay — so a transaction spending a post-snapshot UTxO
+    // is accepted, not rejected "input not found". (The submit and query UTxO views must not
+    // diverge; validating against the bare snapshot froze submit at the snapshot point — every
+    // post-snapshot UTxO was unspendable.)
+    if (snapshotStateBytes != null && snapshotUtxo != null && rawUtxo != null) {
+      ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
+      mempool.setFullValidation(snapshotUtxo.liveView(), pparams, networkId);
     }
 
     // Phase 3: optional mmap-backed LedgerDb for off-heap UTxO
