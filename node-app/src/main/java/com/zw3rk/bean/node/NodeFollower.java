@@ -209,8 +209,19 @@ public final class NodeFollower {
                 chainDb, blockFetch, rollForward, ledger, mempool, blockValidator);
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
             if (cursorPositioned) {
-              rollBackTo(chainDb, rollBackward.point()); // a genuine reorg
-              if (ledger != null && !rollBackward.point().isOrigin()) {
+              // N2N-10: roll the ledger back ONLY if the ChainDb rollback succeeded. Otherwise
+              // (a point the ChainDb refuses — unknown, or below the settled chain) the two stores
+              // would desync: ChainDb stays put while the UTxO rewinds. A refused rollback is a
+              // reorg deeper than we can serve, so reconnect and resync from a known point rather
+              // than leave the stores inconsistent.
+              boolean rolled = rollBackTo(chainDb, rollBackward.point());
+              if (!rolled && !rollBackward.point().isOrigin()) {
+                throw new ProtocolException(
+                    "peer rolled back to a point the chain DB cannot reach ("
+                        + rollBackward.point()
+                        + ") — resyncing");
+              }
+              if (rolled && ledger != null && !rollBackward.point().isOrigin()) {
                 ledger.rollbackTo(
                     new LedgerPoint(rollBackward.point().slotNo(), rollBackward.point().hash()));
               }
