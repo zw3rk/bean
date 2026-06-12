@@ -772,10 +772,16 @@ subsets TX-6-network and TX-12 are now done):**
 - **POOL-3** txid-verify + rejected-id cache — txid is already recomputed by the
   mempool (no poison-by-id); the re-fetch loop is now rate-bounded by N2N-5.
 - **STOR-2** restart UTxO gap (replay could crash startup if buggy → needs a restart
-  test), **STOR-3** read-back hashing (false-corruption errors would halt the node, or
-  a disk-format change on a live DB → needs care), **STOR-7** address index (perf
-  feature) — each touches concurrency/on-disk format and wants a live cross-check.
-  (STOR-4 by-txin and STOR-6 are now done.)
+  test), **STOR-7** address index (perf feature). (STOR-4 by-txin and STOR-6 are done.)
+- **STOR-3** read-back hashing: attempted as a serve-boundary check (re-hash the block
+  read from disk against the requested point in `ChainDbChainReader`) and reverted —
+  the relay tests (`RelayLoopbackTest`/`RelayTcpTest`/`ForgeDiffuseTest`) deliberately
+  serve <em>synthetic</em> blocks whose fake headers don't hash to their points, so the
+  check rejects them, and per CLAUDE.md those tests must not be changed to fit the code
+  without owner sign-off. Two clean paths remain, both owner decisions: (a) rewrite the
+  relay tests to forge real blocks, then add the serve-boundary verify; or (b) add a
+  storage-level per-record checksum (a disk-format addition). Verifying at the
+  apply/serve path is correct for production (real blocks hash to their points).
 - **MUX-2/6** per-protocol ingress caps — deferred deliberately: the cap is
   direction-dependent (a LocalStateQuery `query utxo` reply is large *inbound* on
   the wallet's client channel but small inbound on the server's), so a naive
