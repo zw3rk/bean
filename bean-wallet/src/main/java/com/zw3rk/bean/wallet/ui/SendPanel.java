@@ -570,7 +570,7 @@ final class SendPanel {
    * a CBOR diagnostic of its structure (e.g. {@code [6, [[0, ...]]]}) plus the raw hex, instead of
    * a meaningless {@code [B@…} array toString.
    */
-  private static String describeReject(byte[] reason) {
+  static String describeReject(byte[] reason) {
     String diag;
     try {
       diag = cborDiagnostic(new CborReader(MemorySegment.ofArray(reason)), 0);

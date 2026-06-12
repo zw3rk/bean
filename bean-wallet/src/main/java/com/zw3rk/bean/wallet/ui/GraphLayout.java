@@ -448,16 +448,26 @@ final class GraphLayout {
       producerCol.put(c, pc);
     }
     if (!manualOrder.isEmpty()) {
+      // Honour the user's drag order, top to bottom.
       Map<String, Integer> rank = new HashMap<>();
       for (int i = 0; i < manualOrder.size(); i++) {
         rank.put(manualOrder.get(i), i);
       }
       cards.sort(Comparator.comparingInt(id -> rank.getOrDefault(id, Integer.MAX_VALUE)));
+      for (int i = 0; i < cards.size(); i++) {
+        row.put(cards.get(i), i - (cards.size() - 1) / 2.0);
+      }
     } else {
-      cards.sort(Comparator.comparingInt(producerCol::get));
-    }
-    for (int i = 0; i < cards.size(); i++) {
-      row.put(cards.get(i), i - (cards.size() - 1) / 2.0);
+      // Automatic: nest the branch fan crossing-free on BOTH sides of the spine. A branch leaves the
+      // spine at its producer's column, so for the fan not to cross, the cards nearest the spine must
+      // come from the RIGHTMOST producers and the farthest from the leftmost (the network). Hence
+      // order by producer column DESCENDING and fan outward, alternating up/down from the centre.
+      // (Ordering ascending — earliest at top — nests above the spine but crosses below it.)
+      cards.sort(Comparator.comparingInt(producerCol::get).reversed());
+      for (int i = 0; i < cards.size(); i++) {
+        int step = (i + 1) / 2;
+        row.put(cards.get(i), i % 2 == 0 ? (double) step : (double) -step);
+      }
     }
 
     // Remaining nodes (a pending tx and its outputs) follow the mean row of their already-placed

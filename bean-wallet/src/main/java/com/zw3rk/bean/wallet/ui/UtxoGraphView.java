@@ -814,6 +814,10 @@ final class UtxoGraphView {
           try {
             byte[] signed = Signer.sign(built, wallet, accountByTxIn, NETWORK);
             byte[] txId = Blake2b.hash256(built.bodyCbor());
+            // Console-only (for cross-checking a reject against a stock node, e.g. `cardano-cli
+            // transaction view`): the full signed tx CBOR and the txid.
+            System.out.println("[coin-control] signed tx (hex): " + HEX.formatHex(signed));
+            System.out.println("[coin-control] tx id: " + HEX.formatHex(txId));
             byte[] genTx =
                 new CborWriter()
                     .writeArrayHeader(2)
@@ -827,6 +831,7 @@ final class UtxoGraphView {
               Platform.runLater(
                   () -> {
                     if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
+                      System.out.println("[coin-control] accepted: " + txIdHex);
                       reflectPending(built, txId, recipient, changeAddr, accounts, sent);
                       selectedKeys.clear();
                       rebuild();
@@ -834,11 +839,14 @@ final class UtxoGraphView {
                           Alert.AlertType.INFORMATION,
                           "Transaction submitted",
                           "Sent " + WalletState.formatAda(sent) + "\n\nTx id:\n" + txIdHex);
-                    } else if (msg instanceof LocalTxSubmissionMessage.RejectTx) {
+                    } else if (msg instanceof LocalTxSubmissionMessage.RejectTx rej) {
+                      // Decode the era error so the rejection is diagnosable (shared with SendPanel).
+                      String detail = SendPanel.describeReject(rej.reason());
+                      System.out.println("[coin-control] rejected: " + detail);
                       alert(
                           Alert.AlertType.ERROR,
                           "Transaction rejected",
-                          "The node rejected this transaction.");
+                          "The node rejected this transaction:\n\n" + detail);
                     } else {
                       alert(Alert.AlertType.ERROR, "Not accepted", String.valueOf(msg));
                     }

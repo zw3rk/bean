@@ -301,9 +301,10 @@ final class GraphLayoutTest {
   }
 
   @Test
-  void railroadOrdersCardsByCreatingTxColumnByDefault() {
-    // With no manual drag, cards stack top→bottom by their creating tx's position, so the branch fan
-    // is a crossing-free nest: a#0 (made by t1) above b#0 (t2) above c#0 (t3).
+  void railroadNestsTheBranchFanByCreatingTxColumn() {
+    // With no manual drag, the branch fan nests crossing-free on BOTH sides of the spine: the UTxO
+    // from the latest (rightmost) tx sits nearest the spine centre and earlier ones fan outward,
+    // alternating above/below — so no two branches cross. (Ordering all on one side crosses below.)
     GraphLayout.Tx t1 =
         new GraphLayout.Tx(
             "t1",
@@ -330,8 +331,14 @@ final class GraphLayoutTest {
             Map.of());
     Map<String, GraphLayout.Node> n = byId(r);
 
-    assertTrue(n.get("utxo:a#0").y() < n.get("utxo:b#0").y(), "earliest-made UTxO is highest");
-    assertTrue(n.get("utxo:b#0").y() < n.get("utxo:c#0").y(), "latest-made UTxO is lowest");
+    double spine = centreY(n.get("net:src"));
+    double dA = Math.abs(centreY(n.get("utxo:a#0")) - spine); // made by t1 (leftmost) → farthest
+    double dB = Math.abs(centreY(n.get("utxo:b#0")) - spine);
+    double dC = Math.abs(centreY(n.get("utxo:c#0")) - spine); // made by t3 (rightmost) → nearest
+    assertTrue(dC < dA && dC < dB, "the latest-tx UTxO sits nearest the spine centre");
+    assertTrue(
+        (centreY(n.get("utxo:a#0")) - spine) * (centreY(n.get("utxo:b#0")) - spine) < 0,
+        "the fan alternates above/below the spine");
   }
 
   @Test
