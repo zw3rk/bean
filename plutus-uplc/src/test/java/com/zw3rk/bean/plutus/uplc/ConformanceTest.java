@@ -63,8 +63,9 @@ class ConformanceTest {
       String expected = normalize(extractTerm(c.expectedProgram()));
       assertEquals(expected, actual,
           "Result mismatch for " + c.name());
-      assertTrue(result.budget().cpu() >= 0);
-      assertTrue(result.budget().memory() >= 0);
+      // Cost-model conformance: when the golden carries a numeric budget, the
+      // computed CPU + memory must match it exactly (variant-E cost model).
+      assertBudget(c, result.budget());
     } catch (CekMachine.CekException e) {
       if (isExpectedFailure(c.expectedProgram())) return;
       throw new AssertionError("Unexpected evaluation failure for " + c.name()
@@ -73,6 +74,30 @@ class ConformanceTest {
       if (isExpectedFailure(c.expectedProgram())) return;
       throw e;
     }
+  }
+
+  /** Budget golden format: {@code ({cpu: N | mem: M})} (whitespace/newline tolerant). */
+  private static final Pattern BUDGET =
+      Pattern.compile("cpu:\\s*(\\d+)\\s*\\|\\s*mem:\\s*(\\d+)");
+
+  /**
+   * Assert the computed budget matches the golden, when one is present and
+   * numeric. A blank golden (corpus without budgets) or an "evaluation failure"
+   * golden is skipped — failures are covered by the exception path above.
+   */
+  private void assertBudget(ConformanceTests.Case c, ExBudget actual) {
+    String b = c.expectedBudget();
+    if (b == null || b.isBlank() || b.contains("evaluation failure")) {
+      return;
+    }
+    var m = BUDGET.matcher(b);
+    if (!m.find()) {
+      return; // unrecognized budget format — skip rather than false-fail
+    }
+    long cpu = Long.parseLong(m.group(1));
+    long mem = Long.parseLong(m.group(2));
+    assertEquals(cpu, actual.cpu(), "CPU budget mismatch for " + c.name());
+    assertEquals(mem, actual.memory(), "Memory budget mismatch for " + c.name());
   }
 
   static String normalize(String s) {

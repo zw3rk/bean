@@ -76,7 +76,9 @@ public final class UplcParser {
         }
     }
 
-    private static String builtinName(UplcAst.BuiltinFunction b) {
+    /** The canonical UPLC textual name of a builtin (e.g. {@code addInteger},
+     *  {@code bls12_381_G1_add}) — matches the cost-model JSON keys. */
+    static String builtinName(UplcAst.BuiltinFunction b) {
         return switch (b) {
             case ADD_INTEGER                -> "addInteger";
             case SUBTRACT_INTEGER           -> "subtractInteger";

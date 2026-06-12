@@ -233,6 +233,7 @@ public final class CekMachine {
      */
     public static EvalResult evaluateWithBudget(UplcAst.Term term) {
         CostModel cost = new CostModel();
+        cost.chargeStartup(); // one-time CEK machine startup cost
         CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
         return new EvalResult(val, cost.total());
     }
@@ -509,6 +510,13 @@ public final class CekMachine {
     static CekValue evalBuiltin(UplcAst.BuiltinFunction builtin,
                                   List<CekValue> args,
                                   CostModel costModel) {
+        // The "special" builtins below may return non-constant values (a branch,
+        // a function, the second argument), so they bypass the generic
+        // const-argument path that charges builtin cost. Each is constant_cost in
+        // the cost model, so charge it here from an empty argument-size vector.
+        if (costModel != null && isSpecialBuiltin(builtin)) {
+            costModel.addBuiltinCost(builtin, List.of());
+        }
         // ifThenElse: select branch (returns Delayed, caller forces it)
         if (builtin == UplcAst.BuiltinFunction.IF_THEN_ELSE) {
             if (args.size() != 3) throw new CekException("ifThenElse expects 3 args");
@@ -597,6 +605,16 @@ public final class CekMachine {
                         new CekValue.Con(new UplcAst.Const.ProtoList(
                             elems.subList(1, elems.size())))), 2);
             default -> null;
+        };
+    }
+
+    /** Builtins that may return non-constant values and so are evaluated by a
+     *  dedicated branch in {@link #evalBuiltin} (bypassing the generic
+     *  const-argument cost path). All are {@code constant_cost} in the model. */
+    private static boolean isSpecialBuiltin(UplcAst.BuiltinFunction b) {
+        return switch (b) {
+            case IF_THEN_ELSE, CHOOSE_UNIT, TRACE, CHOOSE_LIST, CHOOSE_DATA -> true;
+            default -> false;
         };
     }
 
