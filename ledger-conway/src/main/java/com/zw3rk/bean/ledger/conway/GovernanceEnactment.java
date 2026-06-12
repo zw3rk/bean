@@ -1,0 +1,157 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import com.zw3rk.bean.ledger.conway.Governance.GovAction;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
+import com.zw3rk.bean.ledger.conway.Governance.Vote;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Predicate;
+import java.util.function.ToLongFunction;
+
+/**
+ * The epoch-boundary enactment driver — increment 6 step 5 of the live-pparams milestone ({@code
+ * lode/plan/conway-governance-pparam-enactment.md}). Given the accumulated {@link GovState} (tabled
+ * proposals + votes) and the epoch's stake/committee/threshold inputs, it assembles a {@link
+ * RatifyLoop.Proposal} for each tabled action — projecting its votes per body ({@link GovVotes})
+ * and computing the three accepted-ratios ({@link VoteTally}) — runs the {@link RatifyLoop} fold,
+ * and returns the enacted pparams + the advanced enacted-action chain. This composes the whole
+ * engine into a single "run RATIFY/ENACT for one epoch given its inputs" function.
+ *
+ * <p>Pure: every per-epoch input is supplied by the caller — the DRep stake distribution + expiry,
+ * the SPO stake + each pool's default vote, the committee membership/quorum/status, and each
+ * proposal's expiry epoch. Sourcing these from the chain + snapshot ({@code ConwayGovState} + stake
+ * snapshots) and detecting the epoch boundary in the follow path is the remaining live wiring (step
+ * 4 + the trigger). Proposals are processed in {@link GovState} insertion order (submission order),
+ * which the {@code RatifyLoop} delaying-action gate consumes; the ledger's exact ratification
+ * ordering is a refinement noted there.
+ */
+public final class GovernanceEnactment {
+
+  private GovernanceEnactment() {}
+
+  /** One active stake pool's input to the SPO tally: its id, active stake, and default vote. */
+  public record SpoStake(Credential poolId, long stake, VoteTally.DefaultVote defaultVote) {}
+
+  /**
+   * One constitutional-committee member: its hot credential (absent if it has not authorized one)
+   * and whether it currently counts (term not expired, not resigned).
+   */
+  public record CommitteeMember(Optional<Credential> hotCredential, boolean active) {}
+
+  /** The committee's membership + quorum + status for the epoch. */
+  public record CommitteeState(
+      List<CommitteeMember> members, Ratio quorum, boolean elected, boolean healthy) {}
+
+  /** The per-epoch tally inputs the engine needs, sourced from the snapshot + chain (step 4). */
+  public record Inputs(
+      DRepStakeDistribution dRepDistribution,
+      Predicate<Credential> dRepExpired,
+      List<SpoStake> spoStakes,
+      long totalActiveStake,
+      CommitteeState committee,
+      ToLongFunction<GovActionId> expiresAfter) {}
+
+  /**
+   * Ratify + enact the tabled proposals for one epoch boundary.
+   *
+   * @param govState the accumulated tabled proposals + votes
+   * @param pparams the served Conway PParams positional array entering the boundary
+   * @param enacted the per-purpose enacted-action chain entering the boundary
+   * @param currentEpoch the epoch being entered
+   * @param inputs the stake/committee/expiry inputs for this epoch
+   * @return the {@link RatifyLoop.Outcome}: new pparams, advanced chain, enacted + expired ids
+   */
+  public static RatifyLoop.Outcome enactForEpoch(
+      GovState govState, byte[] pparams, GovRelation enacted, long currentEpoch, Inputs inputs) {
+    List<RatifyLoop.Proposal> proposals = new ArrayList<>();
+    for (Map.Entry<GovActionId, ProposalProcedure> e : govState.tabledProposals().entrySet()) {
+      GovActionId id = e.getKey();
+      GovAction action = e.getValue().action();
+      GovVotes votes = GovVotes.project(govState.votesFor(id));
+      boolean noConfidence = action instanceof GovAction.NoConfidence;
+      boolean hardFork = action instanceof GovAction.HardForkInitiation;
+
+      Ratio dRepRatio =
+          VoteTally.dRepAcceptedRatio(
+              inputs.dRepDistribution(), votes.dRepVotes(), noConfidence, inputs.dRepExpired());
+      Ratio spoRatio =
+          VoteTally.spoAcceptedRatio(
+              poolVotes(inputs.spoStakes(), votes.poolVotes()),
+              inputs.totalActiveStake(),
+              hardFork,
+              noConfidence,
+              false); // bean is always post-bootstrap (PV >= 10)
+      Ratio committeeRatio =
+          VoteTally.committeeAcceptedRatio(
+              committeeVotes(inputs.committee(), votes.committeeVotes()));
+
+      proposals.add(
+          new RatifyLoop.Proposal(
+              id,
+              inputs.expiresAfter().applyAsLong(id),
+              action,
+              dRepRatio,
+              spoRatio,
+              committeeRatio));
+    }
+
+    RatifyLoop.CommitteeStatus status =
+        new RatifyLoop.CommitteeStatus(
+            inputs.committee().quorum(),
+            inputs.committee().elected(),
+            inputs.committee().healthy());
+    return RatifyLoop.ratify(
+        proposals,
+        pparams,
+        enacted,
+        currentEpoch,
+        status,
+        pp -> RatifyThresholds.decode(pp).dRep(),
+        pp -> RatifyThresholds.decode(pp).pool());
+  }
+
+  /**
+   * Build the per-pool SPO tally entries: join each pool's stake/default with its vote (if any).
+   */
+  private static List<VoteTally.PoolVote> poolVotes(
+      List<SpoStake> pools, Map<Credential, Vote> poolVotes) {
+    List<VoteTally.PoolVote> out = new ArrayList<>(pools.size());
+    for (SpoStake pool : pools) {
+      out.add(
+          new VoteTally.PoolVote(pool.stake(), poolVotes.get(pool.poolId()), pool.defaultVote()));
+    }
+    return out;
+  }
+
+  /** Build the committee tally entries: a counting member's vote is by its hot credential. */
+  private static List<VoteTally.CommitteeVote> committeeVotes(
+      CommitteeState committee, Map<Credential, Vote> committeeVotes) {
+    List<VoteTally.CommitteeVote> out = new ArrayList<>(committee.members().size());
+    for (CommitteeMember m : committee.members()) {
+      boolean counts = m.active() && m.hotCredential().isPresent();
+      Vote vote = counts ? committeeVotes.get(m.hotCredential().get()) : null;
+      out.add(new VoteTally.CommitteeVote(counts, vote));
+    }
+    return out;
+  }
+}
