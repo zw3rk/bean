@@ -260,16 +260,16 @@ public final class Bls12381 {
   }
 
   /**
-   * Multi-scalar multiplication (CIP-133): {@code Σ scalars[i]·points[i]}. The two arrays must be
-   * non-empty and of equal length (enforced by the caller). Computed as an accumulation of
-   * single scalar-mults + additions — correct and reuses the bound blst primitives; Pippenger
+   * Multi-scalar multiplication (CIP-133): {@code Σ scalars[i]·points[i]}. The arrays are equal
+   * length (the caller truncates to the shorter and bounds each scalar). An empty input yields the
+   * identity (point at infinity), so the accumulator starts there. Computed as single scalar-mults
+   * + additions — correct and reuses the bound blst primitives; Pippenger
    * ({@code blst_p1s_mult_pippenger}) is a later performance refinement.
    */
   public static byte[] g1MultiScalarMul(BigInteger[] scalars, byte[][] points) {
     try (Arena arena = Arena.ofConfined()) {
-      MemorySegment acc = arena.allocate(P1);
-      P1_MULT.invokeExact(acc, decodeG1Jac(arena, points[0]), scalarLE(arena, scalars[0]), 255L);
-      for (int i = 1; i < points.length; i++) {
+      MemorySegment acc = arena.allocate(P1); // zeroed blst_p1 == point at infinity (identity)
+      for (int i = 0; i < points.length; i++) {
         MemorySegment term = arena.allocate(P1);
         P1_MULT.invokeExact(term, decodeG1Jac(arena, points[i]), scalarLE(arena, scalars[i]), 255L);
         MemorySegment sum = arena.allocate(P1);
@@ -377,9 +377,8 @@ public final class Bls12381 {
   /** Multi-scalar multiplication over G2 (CIP-133); see {@link #g1MultiScalarMul}. */
   public static byte[] g2MultiScalarMul(BigInteger[] scalars, byte[][] points) {
     try (Arena arena = Arena.ofConfined()) {
-      MemorySegment acc = arena.allocate(P2);
-      P2_MULT.invokeExact(acc, decodeG2Jac(arena, points[0]), scalarLE(arena, scalars[0]), 255L);
-      for (int i = 1; i < points.length; i++) {
+      MemorySegment acc = arena.allocate(P2); // zeroed blst_p2 == point at infinity (identity)
+      for (int i = 0; i < points.length; i++) {
         MemorySegment term = arena.allocate(P2);
         P2_MULT.invokeExact(term, decodeG2Jac(arena, points[i]), scalarLE(arena, scalars[i]), 255L);
         MemorySegment sum = arena.allocate(P2);

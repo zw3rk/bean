@@ -2240,14 +2240,14 @@ public final class Builtins {
     checkArgCount(builtinName("bls12_381_G1_multiScalarMul"), args, 2);
     var scalars = getProtoList(args, 0, "bls12_381_G1_multiScalarMul");
     var points = getProtoList(args, 1, "bls12_381_G1_multiScalarMul");
-    int n = scalars.elements().size();
-    if (n == 0 || n != points.elements().size())
-      throw new CekMachine.CekException(
-          "bls12_381_G1_multiScalarMul: scalar and point lists must be non-empty and of equal length");
+    // CIP-133: iterate over min(len) pairs (extra entries in the longer list are
+    // ignored); empty input yields the identity (handled downstream).
+    int n = Math.min(scalars.elements().size(), points.elements().size());
     BigInteger[] s = new BigInteger[n];
     byte[][] p = new byte[n][];
     for (int i = 0; i < n; i++) {
       s[i] = constInteger(scalars.elements().get(i), "bls12_381_G1_multiScalarMul");
+      checkMsmScalarBound(s[i], "bls12_381_G1_multiScalarMul");
       p[i] = constG1(points.elements().get(i), "bls12_381_G1_multiScalarMul");
     }
     return new UplcAst.Const.Bls12_381_G1_Element(
@@ -2258,18 +2258,26 @@ public final class Builtins {
     checkArgCount(builtinName("bls12_381_G2_multiScalarMul"), args, 2);
     var scalars = getProtoList(args, 0, "bls12_381_G2_multiScalarMul");
     var points = getProtoList(args, 1, "bls12_381_G2_multiScalarMul");
-    int n = scalars.elements().size();
-    if (n == 0 || n != points.elements().size())
-      throw new CekMachine.CekException(
-          "bls12_381_G2_multiScalarMul: scalar and point lists must be non-empty and of equal length");
+    int n = Math.min(scalars.elements().size(), points.elements().size());
     BigInteger[] s = new BigInteger[n];
     byte[][] p = new byte[n][];
     for (int i = 0; i < n; i++) {
       s[i] = constInteger(scalars.elements().get(i), "bls12_381_G2_multiScalarMul");
+      checkMsmScalarBound(s[i], "bls12_381_G2_multiScalarMul");
       p[i] = constG2(points.elements().get(i), "bls12_381_G2_multiScalarMul");
     }
     return new UplcAst.Const.Bls12_381_G2_Element(
         com.zw3rk.bean.crypto.Bls12381.g2MultiScalarMul(s, p));
+  }
+
+  // CIP-133: a multi-scalar-mul scalar must fit a signed 4096-bit range,
+  // i.e. -2^4095 <= scalar <= 2^4095 - 1; out of range is an evaluation failure.
+  private static final BigInteger MSM_SCALAR_MAX = BigInteger.ONE.shiftLeft(4095).subtract(BigInteger.ONE);
+  private static final BigInteger MSM_SCALAR_MIN = BigInteger.ONE.shiftLeft(4095).negate();
+
+  private static void checkMsmScalarBound(BigInteger s, String name) {
+    if (s.compareTo(MSM_SCALAR_MAX) > 0 || s.compareTo(MSM_SCALAR_MIN) < 0)
+      throw new CekMachine.CekException(name + ": scalar out of range [-2^4095, 2^4095-1]");
   }
 
   private static BigInteger constInteger(UplcAst.Const c, String name) {
@@ -2405,6 +2413,13 @@ public final class Builtins {
       throw new CekMachine.CekException(name + ": quantity out of range [-2^127, 2^127-1]");
   }
 
+  private static void requireAllPositive(UplcAst.Const.ValueValue v, String name) {
+    for (var inner : v.assets().values())
+      for (var q : inner.values())
+        if (q.signum() < 0)
+          throw new CekMachine.CekException(name + ": negative quantity not allowed");
+  }
+
   private static TreeMap<String, SortedMap<String, BigInteger>> deepCopy(
       SortedMap<String, SortedMap<String, BigInteger>> src) {
     var copy = new TreeMap<String, SortedMap<String, BigInteger>>();
@@ -2454,8 +2469,12 @@ public final class Builtins {
       var inner = assets.computeIfAbsent(pe.getKey(), k -> new TreeMap<>());
       for (var te : pe.getValue().entrySet()) {
         BigInteger sum = inner.getOrDefault(te.getKey(), BigInteger.ZERO).add(te.getValue());
-        if (sum.signum() == 0) inner.remove(te.getKey());
-        else inner.put(te.getKey(), sum);
+        if (sum.signum() == 0) {
+          inner.remove(te.getKey());
+        } else {
+          checkCoinBounds(sum, "unionValue"); // a summed quantity must stay in range
+          inner.put(te.getKey(), sum);
+        }
       }
       if (inner.isEmpty()) assets.remove(pe.getKey());
     }
@@ -2466,6 +2485,10 @@ public final class Builtins {
     checkArgCount(builtinName("valueContains"), args, 2);
     var a = getValue(args, 0, "valueContains");
     var b = getValue(args, 1, "valueContains");
+    // CIP-153: containment requires positive amounts in both values; a negative
+    // quantity in either operand is an evaluation failure (not a false result).
+    requireAllPositive(a, "valueContains");
+    requireAllPositive(b, "valueContains");
     for (var pe : b.assets().entrySet()) {
       var ai = a.assets().get(pe.getKey());
       for (var te : pe.getValue().entrySet()) {
@@ -2521,7 +2544,10 @@ public final class Builtins {
     String prevCs = null;
     for (var e : outer.elements()) {
       var pair = (UplcAst.Const.ProtoPair) e;
-      String csHex = HEX.formatHex(decodeCborByteString(((UplcAst.Const.DataValue) pair.fst()).cbor()));
+      byte[] cs = decodeCborByteString(((UplcAst.Const.DataValue) pair.fst()).cbor());
+      if (cs.length > ASSET_KEY_MAX)
+        throw new CekMachine.CekException("unValueData: currency symbol exceeds 32 bytes");
+      String csHex = HEX.formatHex(cs);
       if (prevCs != null && csHex.compareTo(prevCs) <= 0)
         throw new CekMachine.CekException("unValueData: non-canonical (currency keys not strictly ascending)");
       prevCs = csHex;
@@ -2530,7 +2556,10 @@ public final class Builtins {
       String prevTn = null;
       for (var ie : innerMap.elements()) {
         var ip = (UplcAst.Const.ProtoPair) ie;
-        String tnHex = HEX.formatHex(decodeCborByteString(((UplcAst.Const.DataValue) ip.fst()).cbor()));
+        byte[] tn = decodeCborByteString(((UplcAst.Const.DataValue) ip.fst()).cbor());
+        if (tn.length > ASSET_KEY_MAX)
+          throw new CekMachine.CekException("unValueData: token name exceeds 32 bytes");
+        String tnHex = HEX.formatHex(tn);
         if (prevTn != null && tnHex.compareTo(prevTn) <= 0)
           throw new CekMachine.CekException("unValueData: non-canonical (token keys not strictly ascending)");
         prevTn = tnHex;

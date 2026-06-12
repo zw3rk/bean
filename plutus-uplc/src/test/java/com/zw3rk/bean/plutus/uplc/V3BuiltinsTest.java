@@ -112,19 +112,42 @@ class V3BuiltinsTest {
     assertArrayEquals(expected, ((UplcAst.Const.Bls12_381_G2_Element) r).compressed());
   }
 
-  @Test void multiScalarMul_rejectsUnequalLength() {
-    byte[] p0 = com.zw3rk.bean.crypto.Bls12381.g1HashToGroup("x".getBytes());
-    var scalars = new UplcAst.Const.ProtoList(List.of(new UplcAst.Const.IntegerValue(BigInteger.ONE)));
-    var points = new UplcAst.Const.ProtoList(List.of(
-        new UplcAst.Const.Bls12_381_G1_Element(p0), new UplcAst.Const.Bls12_381_G1_Element(p0)));
-    assertThrows(CekMachine.CekException.class, () -> Builtins.evaluateBuiltin(
-        UplcAst.BuiltinFunction.BLS12_381_G1_MULTI_SCALAR_MUL, List.of(scalars, points)));
+  @Test void multiScalarMul_truncatesToShorterList() {
+    // CIP-133: extra entries in the longer list are ignored.
+    byte[] p0 = com.zw3rk.bean.crypto.Bls12381.g1HashToGroup("a".getBytes());
+    var scalars = new UplcAst.Const.ProtoList(List.of(
+        new UplcAst.Const.IntegerValue(BigInteger.TWO),
+        new UplcAst.Const.IntegerValue(BigInteger.valueOf(3)))); // 2nd scalar ignored
+    var points = new UplcAst.Const.ProtoList(List.of(new UplcAst.Const.Bls12_381_G1_Element(p0)));
+    var r = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BLS12_381_G1_MULTI_SCALAR_MUL, List.of(scalars, points));
+    byte[] expected = com.zw3rk.bean.crypto.Bls12381.g1ScalarMul(p0, BigInteger.TWO);
+    assertArrayEquals(expected, ((UplcAst.Const.Bls12_381_G1_Element) r).compressed());
   }
 
-  @Test void multiScalarMul_rejectsEmpty() {
+  @Test void multiScalarMul_emptyYieldsIdentity() {
+    // CIP-133: empty input → the zero/identity element (not a failure).
     var empty = new UplcAst.Const.ProtoList(List.<UplcAst.Const>of());
-    assertThrows(CekMachine.CekException.class, () -> Builtins.evaluateBuiltin(
-        UplcAst.BuiltinFunction.BLS12_381_G1_MULTI_SCALAR_MUL, List.of(empty, empty)));
+    var r = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BLS12_381_G1_MULTI_SCALAR_MUL, List.of(empty, empty));
+    byte[] identity = com.zw3rk.bean.crypto.Bls12381.g1ScalarMul(
+        com.zw3rk.bean.crypto.Bls12381.g1HashToGroup("x".getBytes()), BigInteger.ZERO);
+    assertArrayEquals(identity, ((UplcAst.Const.Bls12_381_G1_Element) r).compressed());
+  }
+
+  @Test void multiScalarMul_boundsScalarToSigned4096() {
+    // CIP-133: scalar must satisfy -2^4095 <= s <= 2^4095 - 1 (signed 4096-bit).
+    byte[] p0 = com.zw3rk.bean.crypto.Bls12381.g1HashToGroup("x".getBytes());
+    var points = new UplcAst.Const.ProtoList(List.of(new UplcAst.Const.Bls12_381_G1_Element(p0)));
+    java.util.function.Consumer<BigInteger> run = sc -> Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BLS12_381_G1_MULTI_SCALAR_MUL,
+        List.of(new UplcAst.Const.ProtoList(List.of(new UplcAst.Const.IntegerValue(sc))), points));
+    BigInteger max = BigInteger.ONE.shiftLeft(4095).subtract(BigInteger.ONE); // 2^4095 - 1
+    BigInteger min = BigInteger.ONE.shiftLeft(4095).negate();                 // -2^4095
+    run.accept(max);                                              // OK
+    run.accept(min);                                              // OK
+    assertThrows(CekMachine.CekException.class, () -> run.accept(max.add(BigInteger.ONE)));      // 2^4095
+    assertThrows(CekMachine.CekException.class, () -> run.accept(min.subtract(BigInteger.ONE))); // -2^4095-1
   }
 
   // --- Array type (CIP-138, VanRossum/PV11): a distinct type from list ---
@@ -207,6 +230,25 @@ class V3BuiltinsTest {
         UplcAst.BuiltinFunction.VALUE_CONTAINS, List.of(big, small))).value());
     assertFalse(((UplcAst.Const.BoolValue) Builtins.evaluateBuiltin(
         UplcAst.BuiltinFunction.VALUE_CONTAINS, List.of(small, big))).value());
+  }
+
+  @Test void valueContains_rejectsNegativeQuantity() {
+    // CIP-153: containment requires positive amounts in both → negatives fail.
+    var pos = value("[(#aa, [(#aa, 100)])]");
+    var neg = value("[(#aa, [(#aa, -5)])]");
+    assertThrows(CekMachine.CekException.class, () -> Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.VALUE_CONTAINS, List.of(neg, pos)));
+    assertThrows(CekMachine.CekException.class, () -> Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.VALUE_CONTAINS, List.of(pos, neg)));
+  }
+
+  @Test void unionValue_overflowFails() {
+    // CIP-153: a summed quantity exceeding 2^127-1 is an evaluation failure.
+    var max = new UplcAst.Const.IntegerValue(BigInteger.ONE.shiftLeft(127).subtract(BigInteger.ONE));
+    var a = (UplcAst.Const.ValueValue) Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.INSERT_COIN, List.of(bs(0xaa), bs(0xaa), max, value("[]")));
+    assertThrows(CekMachine.CekException.class, () -> Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.UNION_VALUE, List.of(a, a))); // max + max overflows
   }
 
   @Test void scaleValue_multipliesAndZeroEmpties() {
