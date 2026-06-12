@@ -307,6 +307,47 @@ final class MempoolTest {
   }
 
   @Test
+  void rejectsAuxiliaryDataHashMismatch() {
+    // TX-12: a body declaring an auxiliary_data_hash (key 7) but carrying no auxiliary data must be
+    // rejected (the node's validateMetadata). Keys are written ascending (canonical CBOR).
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(a.txId())
+            .writeUInt(a.index())
+            .writeUInt(1) // outputs
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x10))
+            .writeUInt(1)
+            .writeUInt(1000)
+            .writeUInt(2) // fee
+            .writeUInt(0)
+            .writeUInt(7) // auxiliary_data_hash declared...
+            .writeBytes(filled(32, 0xAB))
+            .toByteArray();
+    byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] tx =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(body)
+            .writeEncoded(noWits)
+            .writeBool(true)
+            .writeNull() // ...but no auxiliary data
+            .toByteArray();
+    assertInstanceOf(
+        Mempool.Rejected.class,
+        mempool.admit(tx),
+        "declared aux hash with no aux data is rejected");
+  }
+
+  @Test
   void refusesPlutusScriptTransactions() {
     // TX-1: until phase-2 (M5), a tx carrying a redeemer (or a Plutus script) must be refused —
     // bean cannot determine its is_valid outcome, so admitting/diffusing/forging it would put a

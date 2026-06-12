@@ -90,6 +90,27 @@ public final class ConwayTx {
         valid);
   }
 
+  /**
+   * The transaction body's declared {@code auxiliary_data_hash} (tx_body key 7), or {@code null}
+   * when the body declares none — for validating it against the carried auxiliary data (TX-12): the
+   * auxiliary data must hash (Blake2b-256) to this value, and a body declaring no hash must carry
+   * no auxiliary data. A focused scan that reads only key 7 (skipping the rest).
+   */
+  public static byte[] auxDataHash(byte[] body) {
+    CborReader r = new CborReader(MemorySegment.ofArray(body));
+    byte[][] hash = {null};
+    forEachMapEntry(
+        r,
+        key -> {
+          if (key == 7) {
+            hash[0] = bytes(r.readByteString());
+          } else {
+            r.skipValue();
+          }
+        });
+    return hash[0];
+  }
+
   /** Decode the {@code transaction_bodies} block segment into transactions. */
   public static List<Transaction> decodeBodies(byte[] segment) {
     CborReader r = new CborReader(MemorySegment.ofArray(segment));

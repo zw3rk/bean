@@ -17,7 +17,9 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -407,6 +409,12 @@ public final class Mempool {
     if (tx.witnessSet().vkeyWitnesses().size() > MAX_WITNESSES) {
       return Optional.of("too many vkey witnesses (> " + MAX_WITNESSES + ")");
     }
+    // TX-12: the auxiliary data must hash to the body's declared auxiliary_data_hash (and a body
+    // with no declared hash must carry no auxiliary data) — a structural check, both modes.
+    Optional<String> auxError = checkAuxiliaryDataHash(tx);
+    if (auxError.isPresent()) {
+      return auxError;
+    }
     if (!fullValidation) {
       return Witnessing.vkeyWitnessesValid(tx.transaction(), tx.witnessSet())
           ? Optional.empty()
@@ -439,6 +447,27 @@ public final class Mempool {
     } catch (ValidationException rejected) {
       return Optional.of(rejected.getMessage());
     }
+  }
+
+  /**
+   * TX-12: validate the body's {@code auxiliary_data_hash} against the carried auxiliary data — the
+   * data must hash to the declared value, and a body declaring no hash must carry no data. Skipped
+   * for validation-only txs that have no raw body. Empty = OK, present = the reject reason.
+   */
+  private Optional<String> checkAuxiliaryDataHash(Tx tx) {
+    if (tx.rawBody() == null) {
+      return Optional.empty();
+    }
+    byte[] declared = ConwayTx.auxDataHash(tx.rawBody());
+    byte[] rawAux = tx.rawAuxiliaryData();
+    if (rawAux != null) {
+      if (declared == null || !Arrays.equals(Blake2b.hash256(rawAux), declared)) {
+        return Optional.of("auxiliary_data_hash does not match the auxiliary data");
+      }
+    } else if (declared != null) {
+      return Optional.of("auxiliary_data_hash present but the tx carries no auxiliary data");
+    }
+    return Optional.empty();
   }
 
   private void store(Tx tx, byte[] txId) {
