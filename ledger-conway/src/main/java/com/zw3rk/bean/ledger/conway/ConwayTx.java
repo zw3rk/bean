@@ -119,6 +119,8 @@ public final class ConwayTx {
     long[] currentTreasuryValue = {-1}; // current_treasury_value (key 21); -1 => not declared
     // Key-credential witnesses authorized by withdrawals/certs/pool-owners (H-2).
     List<byte[]> requiredKeyWitnesses = new ArrayList<>();
+    // The reward accounts withdrawn from (their full bytes), for the network-id check (TX-6).
+    List<byte[]> withdrawalRewardAccounts = new ArrayList<>();
     forEachMapEntry(
         r,
         key -> {
@@ -128,8 +130,8 @@ public final class ConwayTx {
             case 2 -> fee[0] = r.readUInt();
             case 3 -> validityEnd[0] = r.readUInt(); // invalid_hereafter (ttl)
             case 4 -> certificates[0] = decodeCertificates(r, requiredKeyWitnesses);
-            case 5 ->
-                withdrawals[0] = sumWithdrawals(r, requiredKeyWitnesses); // {reward_account=>coin}
+            case 5 -> // {reward_account => coin}
+                withdrawals[0] = sumWithdrawals(r, requiredKeyWitnesses, withdrawalRewardAccounts);
             case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
             case 8 -> validityStart[0] = r.readUInt(); // invalid_before
             case 9 -> mint[0] = decodeMultiAsset(r, true); // mint/burn (signed, non-zero)
@@ -178,7 +180,8 @@ public final class ConwayTx {
         referenceInputs,
         networkId[0],
         currentTreasuryValue[0],
-        requiredKeyWitnesses);
+        requiredKeyWitnesses,
+        withdrawalRewardAccounts);
   }
 
   /** Decode a {@code set<addr_keyhash>} (optional set tag 258) into 28-byte hashes. */
@@ -304,17 +307,22 @@ public final class ConwayTx {
    * account's key-credential witness (H-2): withdrawing from a key-credential reward account
    * requires that key to sign.
    */
-  private static long sumWithdrawals(CborReader r, List<byte[]> witnesses) {
+  private static long sumWithdrawals(
+      CborReader r, List<byte[]> witnesses, List<byte[]> rewardAccounts) {
     long total = 0;
     long n = r.readMapHeader();
     if (n < 0) {
       while (!r.tryReadBreak()) {
-        addRewardAccountWitness(bytes(r.readByteString()), witnesses); // reward_account
+        byte[] account = bytes(r.readByteString()); // reward_account
+        rewardAccounts.add(account);
+        addRewardAccountWitness(account, witnesses);
         total += r.readUInt(); // coin
       }
     } else {
       for (long i = 0; i < n; i++) {
-        addRewardAccountWitness(bytes(r.readByteString()), witnesses);
+        byte[] account = bytes(r.readByteString());
+        rewardAccounts.add(account);
+        addRewardAccountWitness(account, witnesses);
         total += r.readUInt();
       }
     }

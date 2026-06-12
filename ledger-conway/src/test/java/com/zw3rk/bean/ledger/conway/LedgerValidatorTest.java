@@ -181,6 +181,38 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void rejectsAWrongNetworkWithdrawalAccount() {
+    // TX-6: a withdrawal whose reward account is on the wrong network is rejected
+    // (WrongNetworkWithdrawal). networkId 0 (testnet); the reward account header's low nibble is 1
+    // (mainnet) → mismatch.
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {6});
+    byte[] mainnetRewardAccount = filled(29, 0x00);
+    mainnetRewardAccount[0] = (byte) 0xE1; // stake key-hash header, network nibble 1 (mainnet)
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(output(1_000_000)),
+            0,
+            1_000_000, // withdrawal of 1 ADA so consumed == produced
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            MultiAsset.EMPTY,
+            List.of(),
+            -1,
+            -1,
+            List.of(),
+            List.of(mainnetRewardAccount));
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000), null, 0); // testnet
+    assertThrows(
+        ValidationException.class, () -> validator.applyTransaction(tx, new WitnessSet(List.of())));
+  }
+
+  @Test
   void rejectsValueNotConserved() {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
@@ -309,6 +341,7 @@ final class LedgerValidatorTest {
             List.of(),
             1,
             -1,
+            List.of(),
             List.of());
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(
@@ -608,7 +641,8 @@ final class LedgerValidatorTest {
             List.of(),
             -1,
             -1,
-            List.of(authorizer));
+            List.of(authorizer),
+            List.of());
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(
         spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY));

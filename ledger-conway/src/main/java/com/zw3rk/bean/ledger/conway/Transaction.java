@@ -22,19 +22,16 @@ import java.util.List;
 import java.util.OptionalLong;
 
 /**
- * A Conway transaction, decoded to the fields M2 phase-1 validation needs: its
- * id (Blake2b-256 of the canonical body CBOR), inputs, outputs, fee, total
- * withdrawals, treasury donation, the certificate deposit summary, the
- * collateral (consumed only when the transaction fails phase-2), the explicit
- * required signers (key-hashes that must witness), the validity interval
- * (against which timelock scripts are evaluated), the mint/burn bundle, the
- * reference inputs (tx_body key 18 — inputs read but not spent), the optional
- * declared {@code networkId} (key 15, {@code -1} when absent), the optional
- * declared {@code currentTreasuryValue} (key 21, {@code -1} when absent), and the
- * <em>key-credential</em> hashes that must witness the tx beyond its spent inputs
- * and explicit required_signers — the reward-account, certificate and pool-owner
- * authorizers (script credentials are script-authorized and excluded here).
- * Datums are not yet modelled.
+ * A Conway transaction, decoded to the fields M2 phase-1 validation needs: its id (Blake2b-256 of
+ * the canonical body CBOR), inputs, outputs, fee, total withdrawals, treasury donation, the
+ * certificate deposit summary, the collateral (consumed only when the transaction fails phase-2),
+ * the explicit required signers (key-hashes that must witness), the validity interval (against
+ * which timelock scripts are evaluated), the mint/burn bundle, the reference inputs (tx_body key 18
+ * — inputs read but not spent), the optional declared {@code networkId} (key 15, {@code -1} when
+ * absent), the optional declared {@code currentTreasuryValue} (key 21, {@code -1} when absent), and
+ * the <em>key-credential</em> hashes that must witness the tx beyond its spent inputs and explicit
+ * required_signers — the reward-account, certificate and pool-owner authorizers (script credentials
+ * are script-authorized and excluded here). Datums are not yet modelled.
  */
 public record Transaction(
     byte[] txId,
@@ -51,7 +48,8 @@ public record Transaction(
     List<Input> referenceInputs,
     int networkId,
     long currentTreasuryValue,
-    List<byte[]> requiredKeyWitnesses) {
+    List<byte[]> requiredKeyWitnesses,
+    List<byte[]> withdrawalRewardAccounts) {
   /** Defensive copy: the caller's txId array is not shared. */
   public Transaction {
     txId = txId.clone();
@@ -143,12 +141,13 @@ public record Transaction(
         List.of(),
         -1,
         -1,
+        List.of(),
         List.of());
   }
 
   /**
-   * The validity interval {@code [start, end)} from tx_body keys 8
-   * (invalid_before) and 3 (invalid_hereafter); an absent bound is unconstrained.
+   * The validity interval {@code [start, end)} from tx_body keys 8 (invalid_before) and 3
+   * (invalid_hereafter); an absent bound is unconstrained.
    */
   public record ValidityInterval(OptionalLong start, OptionalLong end) {
     public static final ValidityInterval ALWAYS =
@@ -182,12 +181,11 @@ public record Transaction(
   }
 
   /**
-   * The collateral a transaction pledges against phase-2 script failure: the
-   * collateral {@code inputs} (tx_body key 13), an optional collateral
-   * {@code returnOutput} (key 16) for the change, and the declared
-   * {@code total} collateral coin to be collected (key 17, 0 if absent). These
-   * are consumed instead of the regular inputs/outputs only when the tx is
-   * marked invalid (phase-2-failed).
+   * The collateral a transaction pledges against phase-2 script failure: the collateral {@code
+   * inputs} (tx_body key 13), an optional collateral {@code returnOutput} (key 16) for the change,
+   * and the declared {@code total} collateral coin to be collected (key 17, 0 if absent). These are
+   * consumed instead of the regular inputs/outputs only when the tx is marked invalid
+   * (phase-2-failed).
    */
   public record Collateral(List<Input> inputs, Output returnOutput, long total) {
     public static final Collateral NONE = new Collateral(List.of(), null, 0);

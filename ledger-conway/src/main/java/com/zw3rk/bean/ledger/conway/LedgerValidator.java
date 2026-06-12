@@ -293,7 +293,11 @@ public final class LedgerValidator {
     }
   }
 
-  /** Every output address must be on the expected network (when a network is configured). */
+  /**
+   * Every output address — and every withdrawal reward account (TX-6, {@code
+   * WrongNetworkWithdrawal}) — must be on the expected network (when a network is configured). A
+   * reward account's network is the low nibble of its header byte (0 testnet, 1 mainnet).
+   */
   private void requireNetwork(Transaction tx) {
     if (networkId < 0) {
       return;
@@ -303,6 +307,17 @@ public final class LedgerValidator {
       if (net >= 0 && net != networkId) {
         throw new ValidationException(
             "output on wrong network (" + net + " != " + networkId + ") in tx " + id(tx));
+      }
+    }
+    for (byte[] account : tx.withdrawalRewardAccounts()) {
+      if (account.length > 0 && (account[0] & 0x0F) != networkId) {
+        throw new ValidationException(
+            "withdrawal reward account on wrong network ("
+                + (account[0] & 0x0F)
+                + " != "
+                + networkId
+                + ") in tx "
+                + id(tx));
       }
     }
   }
@@ -349,11 +364,15 @@ public final class LedgerValidator {
     }
   }
 
-  /** Validate (inputs, witnesses, conservation) and apply a bare transaction. */
+  /** Validate (inputs, witnesses, conservation, network) and apply a bare transaction. */
   public void applyTransaction(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
     requireWitnesses(tx, witnessSet, tx.inputs());
     requireValueConservation(tx);
+    // Network checks bind in the mempool too, not only on the block path — the node rejects a
+    // wrong-network output / withdrawal / body-network at admission (TX-6).
+    requireNetwork(tx);
+    requireBodyNetworkId(tx);
     spendAndProduce(tx);
   }
 
