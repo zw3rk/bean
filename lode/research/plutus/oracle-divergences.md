@@ -21,18 +21,31 @@ is wrong; on others bean is wrong; on one, both are wrong.
   `subprocess`/`ProcessBuilder`), so it runs cleanly only when launched from a
   shell — a blocker for wiring it into the JUnit differential as-is.
 
-### Is `uplc 1.47.0.0` current enough? (NO — pull a newer one)
+### The pinned `uplc@252301c` oracle — BUILT (2026-06-12), the definitive one
 
-It reproduces the vendored conformance corpus **exactly** for the classic
-builtins and budgets (factorial `9352174/50026`, `expModInteger`, `dropList`,
-the 14 V1/V2 divergences below), confirming its cost model is **variant E**. But
-it **errors on `bls12_381_G1/G2_multiScalarMul`** (CIP-133) and the Array/Value
-textual constants — so it predates the corpus commit
-(`252301c…`, which has all of batch6). It is a sound oracle for the V1/V2
-on-chain scripts (classic builtins), but for full current-cardano-node
-conformance, pull a newer `uplc` matching the corpus commit, e.g.
-`nix run github:IntersectMBO/plutus#uplc` pinned to `252301c…` (also fixes the
-gc'd-dep / SIP loader problem).
+Built from the corpus's exact commit (= bean's vendored cost-model commit):
+
+```
+nix build github:IntersectMBO/plutus/252301cbb76fab8b764f26338e9c0682275b05a4#uplc \
+  --accept-flake-config \
+  --extra-substituters https://cache.iog.io \
+  --extra-trusted-public-keys hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=
+```
+
+- Result: `uplc 1.65.0.0 - git rev 252301c… - 2026-06-10` at
+  **`/nix/store/d56c01zyzn5sblhalg3g9igkrifywimx-plutus-executables-exe-uplc-1.65.0.0/bin/uplc`**
+  (a real nix build, so **no `DYLD_*` hack needed** — unlike the gc'd 1.47).
+- Almost fully cached: ~760 MiB of deps (GHC + Haskell closure) fetched from
+  `cache.iog.io`; only the ~11 plutus packages (`plutus-core`/`-ir`/`-tx`/
+  `-ledger-api`/`-metatheory`/`uplc`) compiled from source (~minutes, not GHC).
+
+### Why `uplc 1.47.0.0` was off (kept for context)
+
+`1.47` reproduces the corpus **exactly** for the classic builtins/budgets, but it
+**predates `252301c`** (errors on `bls12_381_*MultiScalarMul`/Array/Value), and
+its cost model differs slightly from `252301c` — which is what produced the
+residual CPU deltas below. `252301c` is the correct oracle: it is the commit the
+cost-model goldens and the corpus are pinned to.
 
 ## ROOT CAUSE FOUND + FIXED (2026-06-12)
 
@@ -64,35 +77,39 @@ fixed:
    its head as that element type, so the conformance `mkCons-fail` case still
    fails for the *right* reason.
 
-### Post-fix status — all 12 succeed, results byte-identical to `uplc`
+### Post-fix status — ALL 12 BYTE-EXACT vs `uplc@252301c` (verified 2026-06-12)
 
-Re-evaluated against `uplc 1.47` (note: `(delay (lam 0 0))` from bean and
-`(delay (lam i-0 i-0))` from `uplc` are the *same* term — bean prints the de
-Bruijn index, `uplc` the name):
+Re-evaluated against the pinned **`uplc@252301c`** (the correct oracle). Every
+one of the 12 previously-divergent on-chain scripts is now **byte-identical** —
+result **and** CPU **and** memory:
 
-| dir | result match | CPU Δ (bean−uplc) | mem Δ |
-|----|----|----|----|
-| 407, 424, 428, 445, 461, 507 | ✓ | **0** | **0** (byte-exact) |
-| 364 | ✓ | −3343 | 0 |
-| 410 | ✓ | +7316 | 0 |
-| 473 | ✓ | +18276 | 0 |
-| 520 | ✓ | +35475 | 0 |
-| 404 | ✓ | +52326 | 0 |
-| 510 | ✓ | −4956413 | −154 |
+| dir | result | CPU (bean = uplc252) | mem | Δ |
+|----|----|----|----|----|
+| 364 | `(delay (lam))` | 256971658 | 1141270 | **0 / 0** |
+| 404 | `(delay (lam))` | 925193091 | 4641633 | **0 / 0** |
+| 407 | `(con unit ())` | 132947625 | 419219 | **0 / 0** |
+| 410 | `(delay (lam))` | 243088046 | 969088 | **0 / 0** |
+| 424 | `(con unit ())` | 141095677 | 478371 | **0 / 0** |
+| 428 | `(delay (lam))` | 403264469 | 1598040 | **0 / 0** |
+| 445 | `(con bool True)` | 735842558 | 1800449 | **0 / 0** |
+| 461 | `(con unit ())` | 92714995 | 197388 | **0 / 0** |
+| 473 | `(delay (lam))` | 353319569 | 1382138 | **0 / 0** |
+| 507 | `(con unit ())` | 26283803 | 71953 | **0 / 0** |
+| 510 | `(con unit ())` | 431277584 | 1503407 | **0 / 0** |
+| 520 | `(con unit ())` | 359883660 | 1142646 | **0 / 0** |
 
-Every result is now correct (was 11 wrong). Notably **445** — previously "both
-wrong" (bean 24.39M, PluC 24.25M) — is now byte-exact at `735842558` (the wrong
-tag had been mis-costing it).
+(`(delay (lam))` = bean's `(delay (lam 0 0))` = uplc's `(delay (lam i-0 i-0))`,
+the same term — bean prints the de Bruijn index, uplc the name.)
 
-The residual **CPU** deltas are small and **mixed-sign** with **exact memory**
-(except 510), which is the signature of a `uplc 1.47`-vs-`252301c` cost-model
-**version difference**, not a bean cost bug: bean's cost model is vendored
-verbatim from `252301c` and is **999/999 exact** against that commit's budget
-goldens (which `uplc@252301c` generates). To adjudicate definitively, re-run
-against `uplc@252301c` (`nix run github:IntersectMBO/plutus#uplc`). **510** is
-the one to watch — its memory Δ (−154) means a genuine bean-side difference
-(slightly shorter eval path to the same result), worth a closer look beyond the
-version question.
+The earlier CPU deltas (e.g. 364 −3343, 510 −4.96M + mem −154) were **measured
+against `uplc 1.47`** and were entirely a `1.47`-vs-`252301c` cost-model
+**version artifact** — they vanish against `252301c`. **510's memory Δ is gone
+too** (it was the version, not a bean path difference). bean's cost model is
+vendored verbatim from `252301c` and is 999/999 exact against that commit's
+budget goldens, so this is the expected — and now confirmed — outcome.
+
+**Conclusion: bean is byte-for-byte conformant to the canonical `uplc@252301c`
+on all 12 formerly-divergent on-chain scripts (result + CPU + memory).**
 
 ## The original 14 divergences (pre-fix; canonical `uplc` = ground truth)
 
@@ -121,7 +138,9 @@ Summary (pre-fix): **PluC wrong on 2** (507, 520 — spurious `headList: empty
 list`; bean was already right); **bean wrong on 11**; **both wrong on 445**. The
 11 bean cases all traced to the two root causes above (wrong flat tags +
 untyped `mkNilData`) and 445's mis-cost was the same wrong tag — **all 12 are now
-result-correct vs `uplc`** (see the post-fix table). Still TODO: re-base the
-on-chain differential oracle from PluC onto canonical `uplc` (so 507/520 score
-as bean-correct), pull `uplc@252301c` to confirm the residual CPU deltas are a
-version artifact, and look at 510's memory Δ.
+byte-exact (result + CPU + memory) vs `uplc@252301c`** (see the post-fix table;
+the residual `uplc 1.47` CPU deltas, incl. 510's memory Δ, were confirmed a
+version artifact and vanish vs `252301c`). Still TODO (lower priority): re-base
+the on-chain differential oracle from PluC onto the now-locally-built
+`uplc@252301c` — fixes the 507/520 mis-scoring (PluC-wrong) *and* lets the JUnit
+test assert real budgets byte-for-byte (no DYLD hack needed for the new binary).
