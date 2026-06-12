@@ -131,6 +131,16 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void rejectsTransactionWithNoInputs() {
+    // TX-13: the node rejects an empty input set (InputSetEmptyUTxO); bean must too.
+    byte[] txId = Blake2b.hash256(new byte[] {13});
+    Transaction tx = new Transaction(txId, List.of(), List.of(output(1)), 0);
+    LedgerValidator validator = new LedgerValidator(new HashMap<>());
+    assertThrows(
+        ValidationException.class, () -> validator.applyTransaction(tx, new WitnessSet(List.of())));
+  }
+
+  @Test
   void rejectsInvalidWitness() {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});

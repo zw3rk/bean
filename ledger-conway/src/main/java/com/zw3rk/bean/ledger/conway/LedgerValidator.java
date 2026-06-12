@@ -366,6 +366,12 @@ public final class LedgerValidator {
   }
 
   private void requireInputs(Transaction tx) {
+    // TX-13: the node rejects a transaction with no inputs (InputSetEmptyUTxO) — every valid tx
+    // spends at least one input (if only to pay the fee), so bean must too.
+    if (tx.inputs().isEmpty()) {
+      throw new ValidationException(
+          "transaction has no inputs (InputSetEmptyUTxO) in tx " + id(tx));
+    }
     for (Transaction.Input input : tx.inputs()) {
       if (!utxo.containsKey(input)) {
         throw new ValidationException("input not found in UTxO: " + input);

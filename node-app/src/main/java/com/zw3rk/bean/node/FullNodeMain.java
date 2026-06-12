@@ -171,17 +171,23 @@ public final class FullNodeMain {
       }
     }
 
-    // Phase 3: optional mmap-backed LedgerDb for off-heap UTxO
+    // Phase 3: optional mmap-backed LedgerDb for off-heap UTxO. STOR-9: MmappedUtxo is the
+    // documented-lossy/retired store (drops multi-assets, fragile end-of-map sentinel), so do NOT
+    // activate it merely because a stray db/<net>/utxo.mmap file exists — that could silently
+    // switch
+    // block application onto a corrupting store. Require an explicit opt-in
+    // (-Dcardano.bean.experimental.mmapUtxo=true) until it is fixed or removed.
     Path mmapFile = dbDir.resolve("utxo.mmap");
+    boolean mmapOptIn = Boolean.getBoolean("cardano.bean.experimental.mmapUtxo");
     // Single assignment on every path → effectively final, so the shutdown-hook lambda can capture
     // it.
     final LedgerDbBlockSink mmapSink;
-    if (snapshotUtxo != null && Files.exists(mmapFile)) {
+    if (snapshotUtxo != null && mmapOptIn && Files.exists(mmapFile)) {
       var mmapDb =
           com.zw3rk.bean.storage.MmappedUtxo.createLedgerDb(
               mmapFile, 10_000_000L, basePoint, SECURITY_PARAM_K);
       mmapSink = new LedgerDbBlockSink(mmapDb);
-      System.out.println("using mmap-backed UTxO (" + mmapFile + ")");
+      System.out.println("using EXPERIMENTAL mmap-backed UTxO (" + mmapFile + ") — lossy, opt-in");
     } else {
       mmapSink = null;
     }
