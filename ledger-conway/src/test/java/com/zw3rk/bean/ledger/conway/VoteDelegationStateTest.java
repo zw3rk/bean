@@ -1,0 +1,111 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
+import com.zw3rk.bean.ledger.conway.DelegationCerts.TxDelegations;
+import com.zw3rk.bean.ledger.conway.DelegationCerts.VoteDelegation;
+import java.util.Arrays;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/** Increment 3b: folding per-tx delegations into the accumulating {@link VoteDelegationState}. */
+final class VoteDelegationStateTest {
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static Credential key(int b) {
+    return Credential.keyHash(filled(28, b));
+  }
+
+  private static DRep.Credentialed drep(int b) {
+    return new DRep.Credentialed(key(b));
+  }
+
+  private static TxDelegations delegate(Credential staker, DRep target) {
+    return new TxDelegations(List.of(new VoteDelegation(staker, target)), List.of(), List.of());
+  }
+
+  @Test
+  void recordsAndOverwritesDelegation() {
+    Credential staker = key(0x11);
+    VoteDelegationState s = VoteDelegationState.EMPTY.applyTx(delegate(staker, drep(0xA1)));
+    assertEquals(drep(0xA1), s.delegationOf(staker).orElseThrow());
+
+    // A later tx redelegates the same staker — the latest wins.
+    s = s.applyTx(delegate(staker, drep(0xA2)));
+    assertEquals(drep(0xA2), s.delegationOf(staker).orElseThrow());
+    assertEquals(1, s.delegations().size());
+  }
+
+  @Test
+  void tracksRegisteredDRepSet() {
+    VoteDelegationState s =
+        VoteDelegationState.EMPTY.applyTx(
+            new TxDelegations(List.of(), List.of(key(0xB1), key(0xB2)), List.of()));
+    assertTrue(s.isRegistered(key(0xB1)));
+    assertTrue(s.isRegistered(key(0xB2)));
+
+    // Unregister one — it leaves the registered set.
+    s = s.applyTx(new TxDelegations(List.of(), List.of(), List.of(key(0xB1))));
+    assertFalse(s.isRegistered(key(0xB1)));
+    assertTrue(s.isRegistered(key(0xB2)));
+    assertEquals(1, s.registeredDReps().size());
+  }
+
+  @Test
+  void unregisterKeepsDelegationButDropsFromRegisteredSet() {
+    // A DRep registers, a staker delegates to it, then the DRep unregisters: the staker's
+    // delegation record survives (Conway does not auto-redelegate), but the DRep is no longer
+    // registered, so its delegated stake stops counting until it re-registers.
+    Credential staker = key(0x21);
+    VoteDelegationState s =
+        VoteDelegationState.EMPTY
+            .applyTx(new TxDelegations(List.of(), List.of(key(0xC1)), List.of()))
+            .applyTx(delegate(staker, drep(0xC1)))
+            .applyTx(new TxDelegations(List.of(), List.of(), List.of(key(0xC1))));
+
+    assertEquals(drep(0xC1), s.delegationOf(staker).orElseThrow());
+    assertFalse(s.isRegistered(key(0xC1)));
+  }
+
+  @Test
+  void delegationToAbstainIsRetained() {
+    Credential staker = key(0x31);
+    VoteDelegationState s = VoteDelegationState.EMPTY.applyTx(delegate(staker, new DRep.Abstain()));
+    assertInstanceOf(DRep.Abstain.class, s.delegationOf(staker).orElseThrow());
+  }
+
+  @Test
+  void applyTxIsFunctional() {
+    VoteDelegationState s0 = VoteDelegationState.EMPTY;
+    VoteDelegationState s1 = s0.applyTx(delegate(key(0x41), drep(0xD1)));
+    assertTrue(s0.delegations().isEmpty(), "original state unchanged");
+    assertEquals(1, s1.delegations().size());
+    // An empty TxDelegations is a no-op (same instance).
+    assertTrue(s1 == s1.applyTx(TxDelegations.EMPTY));
+  }
+}
