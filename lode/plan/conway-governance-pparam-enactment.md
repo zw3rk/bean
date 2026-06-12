@@ -39,13 +39,17 @@ pipeline.
 
 ## 3. Staged increments (each TDD'd, independently mergeable)
 
-> **Progress (2026-06-12).** Increments 1–3 **done**; increment 4 (tally) has all three
-> accepted-ratios done — remaining: per-action threshold selection (4d), then 5 + 6.
-> All on `master` in the `greedy-enchanting-shamir` worktree (local), each red→green→
-> commit; `:ledger-conway:test` 180/0. Commits: 1 `64afd8b`, 2 `e5d0e24`, 3a `21abc06`,
-> 3b `5e4ccc1`, 3c `b338393`, 4a `afc3d42`, 4b `e1a9902`, 4c `21cfda6`. Nothing is wired
-> into the live follow path yet (deliberate — wiring lands with increment 6; the soak is
-> the end-to-end gate).
+> **Progress (2026-06-12).** Increments **1–5 done** — the entire pure governance
+> enactment engine (decode → accumulate → DRep stake distribution → tally → threshold
+> selection → `acceptedByEveryone` → RATIFY fold → ENACT) is implemented, each rule ported
+> *verbatim* from upstream and TDD'd. **Only increment 6 (live wiring) remains.** All on
+> `master` in the `greedy-enchanting-shamir` worktree (local), each red→green→commit;
+> `:ledger-conway:test` **212/0**. Commits: 1 `64afd8b`, 2 `e5d0e24`, 3a `21abc06`, 3b
+> `5e4ccc1`, 3c `b338393`, 4a `afc3d42`, 4b `e1a9902`, 4c `21cfda6`, 4d-i `6fe81f8`
+> (`PParamGroups`), 4d-ii `b3eb55d` (`RatifyThresholds`), 5/accept `277a591` (`Ratify`),
+> 5/ENACT `e032a2e` (`Enact`), 5/guards `377ff81` (`RatifyRules`), 5/fold `7a6c542`
+> (`RatifyLoop`). Nothing is wired into the live follow path yet (deliberate — the engine
+> is pure + unit-verified; wiring is increment 6, gated end-to-end by the soak).
 
 1. **Decode governance** ✓ — `Governance.java`: `proposal_procedures`
    (`ParameterChange`/`HardForkInitiation` rich, with `gov_action_id`/prev linkage,
@@ -59,17 +63,47 @@ pipeline.
    registered set (3b); `DRepStakeDistribution.from` weights by injected stake, excluding
    unregistered DReps, aggregating the abstain/no-confidence pseudo-DReps (3c) — per
    upstream `computeDRepDistr`.
-4. **Tally + thresholds** — `VoteTally` (ported verbatim from `Conway/Rules/Ratify.hs`):
-   `dRepAcceptedRatio` ✓ (4a), `spoAcceptedRatio` ✓ (4b), `committeeAcceptedRatio` ✓ (4c),
-   `accepts(ratio, threshold)` ✓. **Remaining (4d):** per-action threshold *selection*
-   (`votingDRepThreshold`/`votingStakePoolThreshold`/`votingCommitteeThreshold` from the
-   current pparams — which of the ~10 thresholds each gov-action type uses, incl. the
-   no-vote / always-accept arms), then the Conway ratification rules (quorum, expiry,
-   one-HFI-per-epoch, ordering/delay).
-5. **ENACT** — apply ratified `ParameterChange` to the pparams and `HardForkInitiation`
-   to the protocol version, at the boundary, in spec order.
-6. **Serve live pparams** — `NodeQueryState` returns the *enacted* pparams (re-encoded)
-   rather than the static snapshot blob; `protocolVersion` reflects the chain.
+4. **Tally + thresholds** ✓ — `VoteTally` (verbatim from `Conway/Rules/Ratify.hs`):
+   `dRepAcceptedRatio` (4a), `spoAcceptedRatio` + `defaultStakePoolVote` (4b),
+   `committeeAcceptedRatio` (4c). **4d:** `PParamGroups` classifies which DRep groups +
+   Security a `protocol_param_update` touches (4d-i, from the CDDL keys + `ConwayPParams`
+   `THKD` group tags); `RatifyThresholds` does per-action threshold *selection* for all
+   three bodies + the `VotingThreshold`/`accepts` semantics (4d-ii, from
+   `votingDRepThresholdInternal`/`votingStakePoolThresholdInternal`/`votingCommitteeThresholdInternal`).
+5. **RATIFY + ENACT** ✓ — `Ratify.acceptedByEveryone` (committee ∧ SPO ∧ DRep accept);
+   `RatifyRules` (`delayingAction`, expiry, `prevActionAsExpected` + `GovRelation`);
+   `Enact` applies a ratified `ParameterChange` (overlay the update map onto the served
+   `PParams` positional array — idx 12 = non-updatable `protocolVersion`, so update keys
+   16–33 map to idx key−3) and `HardForkInitiation` (set idx 12), byte-stable for
+   unchanged fields; `RatifyLoop` is the epoch-boundary fold over ordered proposals
+   (delay/expiry/prev-chain + evolving-pparams thresholds). All verbatim from
+   `ratifyTransition`.
+6. **Serve live pparams (live wiring — REMAINING).** Drive the engine from the chain at
+   each epoch boundary and re-serve the enacted pparams. Requires bean to track, from the
+   followed blocks + snapshot, the inputs the pure engine consumes:
+   - **gov state** — fold `Governance.fromTxBody` over each followed block's txs into
+     `GovState` (seed from the snapshot's `ConwayGovState` proposals); needs each
+     proposal's `expiresAfter` epoch + the ratification order.
+   - **vote-delegations + DRep set** — fold `DelegationCerts.fromTxBody` into
+     `VoteDelegationState` (seed from the snapshot).
+   - **DRep stake** — `DRepStakeDistribution.from(state, stakeOf)` where `stakeOf` is each
+     stake credential's UTxO+rewards total at the epoch snapshot (bean has the UTxO; needs
+     the by-stake-credential aggregation, mirroring the SPO `StakeSnapshot`).
+   - **DRep expiry** — track `drepActivity` + each DRep's last-active epoch (the `isExpired`
+     predicate). *New state subsystem.*
+   - **committee state** — members, hot-cred status, terms, quorum, min-size (the
+     `CommitteeStatus` + committee ratio + `committeeElected`/`healthy`). Seed from the
+     snapshot's committee; fold `auth_committee_hot`/`resign_committee_cold`/`UpdateCommittee`.
+     *New state subsystem — bean tracks none today.*
+   - **voting thresholds** — decode `pool_voting_thresholds`/`drep_voting_thresholds` from
+     the served `PParams` array (idx 22/23) for `RatifyLoop`'s `dvtOf`/`pvtOf`.
+   - **`GovRelation` seed** — the per-purpose enacted-action-ids from the snapshot gov state.
+   - **epoch trigger** — at each epoch transition run `RatifyLoop.ratify(...)`, replace the
+     served pparams with `Outcome.pparams`, advance `GovState`/`GovRelation` (drop
+     enacted+expired), and have `SnapshotNodeQueryState` serve the new bytes.
+   The committee-state + DRep-expiry trackers are the substantial new pieces; the rest
+   composes existing bean state with the (now complete) engine. This is consensus-critical
+   integration — must be cross-checked against the oracle (the soak) before it is trusted.
 
 ## 4. Verification
 
