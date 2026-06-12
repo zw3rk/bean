@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -29,6 +30,8 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
@@ -131,5 +134,111 @@ final class NodeFollowerTest {
 
     assertEquals(0, mempool.size(), "the confirmed transaction is pruned");
     assertFalse(mempool.hasTx(txId), "and is no longer held");
+  }
+
+  // ---- CONS-3: a fetched block's body must match the header's committed block_body_hash --------
+
+  /** The four raw body segments of a minimal (empty) Conway block body. */
+  private static final List<byte[]> EMPTY_BODY =
+      List.of(
+          new byte[] {(byte) 0x80}, // transaction_bodies = []
+          new byte[] {(byte) 0x80}, // transaction_witness_sets = []
+          new byte[] {(byte) 0xA0}, // auxiliary_data_set = {}
+          new byte[] {(byte) 0x80}); // invalid_transactions = []
+
+  /** block_body_hash = Blake2b256( || Blake2b256(segment_i) ). */
+  private static byte[] bodyHashOf(List<byte[]> segments) {
+    byte[] concat = new byte[segments.size() * 32];
+    for (int i = 0; i < segments.size(); i++) {
+      System.arraycopy(Blake2b.hash256(segments.get(i)), 0, concat, i * 32, 32);
+    }
+    return Blake2b.hash256(concat);
+  }
+
+  /**
+   * A Conway header [header_body, kes_sig] with the given body-size/body-hash (other fields are
+   * plausible filler — only the body hash and the resulting header hash matter here).
+   */
+  private static byte[] conwayHeader(long slot, long bodySize, byte[] bodyHash) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeArrayHeader(10)
+        .writeUInt(1) // 0 block_number
+        .writeUInt(slot) // 1 slot
+        .writeNull() // 2 prev_hash
+        .writeBytes(filled(32, 0x11)) // 3 issuer_vkey
+        .writeBytes(filled(32, 0x22)) // 4 vrf_vkey
+        .writeArrayHeader(2)
+        .writeBytes(filled(64, 0x33))
+        .writeBytes(filled(80, 0x44)) // 5 vrf_cert
+        .writeUInt(bodySize) // 6 block_body_size
+        .writeBytes(bodyHash) // 7 block_body_hash
+        .writeArrayHeader(4)
+        .writeBytes(filled(32, 0x55))
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeBytes(filled(64, 0x66)) // 8 operational_cert
+        .writeArrayHeader(2)
+        .writeUInt(9)
+        .writeUInt(0) // 9 [protocol_version]
+        .writeBytes(filled(448, 0x77)) // body_signature
+        .toByteArray();
+  }
+
+  /** An era-tagged Conway block [7, [header, ...segments]]. */
+  private static byte[] conwayBlock(byte[] header, List<byte[]> segments) {
+    CborWriter w =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(BlockView.CONWAY_BLOCK)
+            .writeArrayHeader(1 + segments.size())
+            .writeEncoded(header);
+    for (byte[] seg : segments) {
+      w.writeEncoded(seg);
+    }
+    return w.toByteArray();
+  }
+
+  @Test
+  void acceptsABlockWhoseBodyMatchesTheHeaderBodyHash() {
+    byte[] header = conwayHeader(42, 4, bodyHashOf(EMPTY_BODY));
+    byte[] raw = conwayBlock(header, EMPTY_BODY);
+    byte[] expectedHeaderHash = Blake2b.hash256(header);
+    // Must not throw: header hash matches and the body hashes to the header's committed body hash.
+    NodeFollower.validateFetchedBlock(raw, expectedHeaderHash, Point.at(42, expectedHeaderHash));
+  }
+
+  @Test
+  void rejectsABlockWhoseBodyDoesNotMatchTheHeaderBodyHash() {
+    // The header commits to the EMPTY_BODY hash, but the block carries a *different* body
+    // (a non-empty transaction_bodies segment). A malicious peer can keep the announced header
+    // and substitute the body; the header-hash check alone would not catch it (CONS-3).
+    byte[] header = conwayHeader(42, 4, bodyHashOf(EMPTY_BODY));
+    List<byte[]> tamperedBody =
+        List.of(
+            new byte[] {(byte) 0x81, (byte) 0xA0}, // transaction_bodies = [ {} ] — different!
+            new byte[] {(byte) 0x80},
+            new byte[] {(byte) 0xA0},
+            new byte[] {(byte) 0x80});
+    byte[] raw = conwayBlock(header, tamperedBody);
+    byte[] expectedHeaderHash =
+        Blake2b.hash256(header); // header unchanged → its hash still matches
+    ProtocolException ex =
+        assertThrows(
+            ProtocolException.class,
+            () ->
+                NodeFollower.validateFetchedBlock(
+                    raw, expectedHeaderHash, Point.at(42, expectedHeaderHash)));
+    assertTrue(ex.getMessage().toLowerCase().contains("body hash"), ex.getMessage());
+  }
+
+  @Test
+  void rejectsABlockWhoseHeaderHashIsNotTheRequestedOne() {
+    byte[] header = conwayHeader(42, 4, bodyHashOf(EMPTY_BODY));
+    byte[] raw = conwayBlock(header, EMPTY_BODY);
+    byte[] wrongExpected = filled(32, 0xAB);
+    assertThrows(
+        ProtocolException.class,
+        () -> NodeFollower.validateFetchedBlock(raw, wrongExpected, Point.at(42, wrongExpected)));
   }
 }

@@ -284,14 +284,7 @@ public final class NodeFollower {
       }
       byte[] raw = blocks.get(0);
       try {
-        BlockView view = BlockView.decode(raw);
-        if (!view.isConway()) {
-          throw new ProtocolException("block-fetch returned a non-Conway block at " + point);
-        }
-        if (!Arrays.equals(view.headerHash(), expectedHeaderHash)) {
-          throw new ProtocolException("block-fetch returned the wrong block at " + point);
-        }
-        ConwayBlockBody.decode(view.bodySegments()); // reject a truncated/garbled body
+        validateFetchedBlock(raw, expectedHeaderHash, point);
         return raw;
       } catch (RuntimeException corrupt) {
         lastError = corrupt; // could not decode — re-fetch and try again
@@ -312,6 +305,30 @@ public final class NodeFollower {
             + attempts
             + " attempts: "
             + (lastError != null ? lastError.getMessage() : "unknown"));
+  }
+
+  /**
+   * Validate a fetched block before it may enter the ChainDb / UTxO. It must decode, be a Conway
+   * block, carry the requested header hash, <b>and</b> its body must hash to the {@code
+   * block_body_hash} the header commits to. The body-hash check is essential (CONS-3): the
+   * header-hash check alone proves only that the header is the announced one — a malicious peer can
+   * keep that header and serve a <em>different</em> body, which would otherwise be applied to our
+   * UTxO. Throws {@link ProtocolException} on any failure. Package-private for unit testing.
+   */
+  static void validateFetchedBlock(byte[] raw, byte[] expectedHeaderHash, Point point) {
+    BlockView view = BlockView.decode(raw);
+    if (!view.isConway()) {
+      throw new ProtocolException("block-fetch returned a non-Conway block at " + point);
+    }
+    if (!Arrays.equals(view.headerHash(), expectedHeaderHash)) {
+      throw new ProtocolException("block-fetch returned the wrong block at " + point);
+    }
+    // The body must match the header's committed block_body_hash, so a peer cannot substitute a
+    // different body under the announced header.
+    if (!Arrays.equals(view.computedBodyHash(), view.header().bodyHash())) {
+      throw new ProtocolException("block-fetch body hash mismatch at " + point);
+    }
+    ConwayBlockBody.decode(view.bodySegments()); // reject a truncated/garbled body
   }
 
   /** Dump a block we could not decode to {@code db/bad-block-<slot>.hex} for offline diagnosis. */
