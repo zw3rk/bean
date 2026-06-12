@@ -23,18 +23,28 @@ import java.util.List;
 import java.util.stream.Stream;
 
 /**
- * Loads UPLC conformance test cases from PluC's test vector directory.
- * Each test case is three files:
+ * Loads UPLC conformance test cases from a corpus directory.
+ *
+ * <p>The default corpus is the current upstream {@code IntersectMBO/plutus}
+ * evaluation corpus vendored into {@code plutus-uplc/conformance/} (see its
+ * README); {@code plutus-uplc/build.gradle.kts} supplies it via the
+ * {@code pluc.conformance.dir} system property. Override that property to run
+ * against another copy (a freshly-fetched upstream tree, or the legacy external
+ * PluC snapshot which {@link #DEFAULT_PLUC_DIR} still points at as the IDE-run
+ * fallback).
+ *
+ * <p>Each test case is two or three files:
  * <ul>
  *   <li>{@code <name>.uplc} — the UPLC program (textual format)
  *   <li>{@code <name>.uplc.expected} — the expected result (textual format)
  *   <li>{@code <name>.uplc.budget.expected} — the expected execution budget
- *       {@code ({cpu: N | mem: M})}
+ *       {@code ({cpu: N | mem: M})} — <em>optional</em> (not vendored; we do not
+ *       assert budgets until the M5 cost model).
  * </ul>
  *
- * <p>Tests are loaded lazily via {@link Stream} and gated on the PluC data
- * directory being present (an {@code Assumptions.assumeTrue} guard). This
- * means CI without PluC checked out still passes — it just skips these tests.
+ * <p>Tests are loaded lazily via {@link Stream} and gated on the corpus
+ * directory being present (an {@code Assumptions.assumeTrue} guard), so a
+ * checkout without the corpus still passes — it just skips these tests.
  *
  * <p>Usage in a JUnit 5 test:
  * <pre>{@code
@@ -51,8 +61,10 @@ public final class ConformanceTests {
   private ConformanceTests() {}
 
   /**
-   * Default path to PluC's conformance test data, relative to the bean repo.
-   * Override with system property {@code pluc.conformance.dir}.
+   * Legacy fallback corpus path (the external PluC snapshot), used only when the
+   * {@code pluc.conformance.dir} system property is unset — e.g. an ad-hoc IDE
+   * run. The Gradle build always sets that property to the vendored upstream
+   * corpus, so this fallback is not the normal default.
    */
   private static final String DEFAULT_PLUC_DIR =
       System.getProperty("user.home") + "/Projects/zw3rk/pluc-claude-code/data/conformance-tests/uplc/evaluation";
