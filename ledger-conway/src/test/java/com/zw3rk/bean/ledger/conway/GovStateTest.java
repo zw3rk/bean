@@ -1,0 +1,141 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.Governance.GovAction;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
+import com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion;
+import com.zw3rk.bean.ledger.conway.Governance.Role;
+import com.zw3rk.bean.ledger.conway.Governance.TxGovernance;
+import com.zw3rk.bean.ledger.conway.Governance.Vote;
+import com.zw3rk.bean.ledger.conway.Governance.Voter;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+/** Increment 2: folding per-tx governance into the accumulating {@link GovState}. */
+final class GovStateTest {
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static ProposalProcedure info(long deposit) {
+    return new ProposalProcedure(deposit, filled(29, 0xE0), new GovAction.InfoAction());
+  }
+
+  @Test
+  void tablesProposalsByTxIdAndIndex() {
+    byte[] txId = filled(32, 0x01);
+    ProposalProcedure p0 = info(1_000_000L);
+    ProposalProcedure p1 =
+        new ProposalProcedure(
+            2_000_000L,
+            filled(29, 0xE1),
+            new GovAction.HardForkInitiation(Optional.empty(), new ProtocolVersion(11, 0)));
+
+    GovState gs = GovState.EMPTY.applyTx(txId, new TxGovernance(List.of(p0, p1), Map.of()));
+
+    assertEquals(2, gs.tabledCount());
+    assertEquals(1_000_000L, gs.proposal(new GovActionId(txId, 0)).orElseThrow().deposit());
+    assertInstanceOf(
+        GovAction.HardForkInitiation.class,
+        gs.proposal(new GovActionId(txId, 1)).orElseThrow().action());
+  }
+
+  @Test
+  void recordsAndOverwritesVotes() {
+    byte[] txId = filled(32, 0x01);
+    GovActionId id = new GovActionId(txId, 0);
+    Voter drep = new Voter(Role.DREP_KEY, filled(28, 0xAB));
+
+    GovState gs =
+        GovState.EMPTY.applyTx(
+            txId, new TxGovernance(List.of(info(1_000_000L)), Map.of(drep, Map.of(id, Vote.YES))));
+    assertEquals(Vote.YES, gs.votesFor(id).get(drep));
+
+    // A later tx in which the same DRep changes its vote — the latest wins.
+    gs =
+        gs.applyTx(
+            filled(32, 0x02), new TxGovernance(List.of(), Map.of(drep, Map.of(id, Vote.NO))));
+    assertEquals(Vote.NO, gs.votesFor(id).get(drep));
+    assertEquals(1, gs.tabledCount()); // the second tx tabled nothing
+  }
+
+  @Test
+  void applyTxIsFunctional() {
+    GovState gs0 = GovState.EMPTY;
+    GovState gs1 = gs0.applyTx(filled(32, 0x01), new TxGovernance(List.of(info(1L)), Map.of()));
+    assertEquals(0, gs0.tabledCount(), "original GovState unchanged");
+    assertEquals(1, gs1.tabledCount());
+    // An empty TxGovernance is a no-op (same instance).
+    assertTrue(gs1 == gs1.applyTx(filled(32, 0x02), TxGovernance.EMPTY));
+  }
+
+  @Test
+  void fromTxBodyExtractsGovernanceAndSkipsOtherKeys() {
+    byte[] txId = filled(32, 0xCD);
+    // transaction_body { 0: [], 2: fee, 19: voting_procedures, 20: proposal_procedures }
+    CborWriter w =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs (skipped)
+            .writeUInt(2)
+            .writeUInt(170_000L) // fee (skipped)
+            // key 19: voting_procedures { voter => { gov_action_id => [vote, nil] } }
+            .writeUInt(19)
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(2) // DRep key voter
+            .writeBytes(filled(28, 0xAB))
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(txId)
+            .writeUInt(0) // gov_action_id
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeNull() // [Yes, nil]
+            // key 20: proposal_procedures [ [deposit, reward_account, [6], anchor] ]
+            .writeUInt(20)
+            .writeArrayHeader(1)
+            .writeArrayHeader(4)
+            .writeUInt(1_000_000L)
+            .writeBytes(filled(29, 0xE0))
+            .writeArrayHeader(1)
+            .writeUInt(6); // gov_action InfoAction
+    w.writeArrayHeader(2).writeBytes(filled(8, 1)).writeBytes(filled(32, 2)); // anchor
+
+    TxGovernance g = Governance.fromTxBody(w.toByteArray());
+    assertEquals(1, g.proposals().size());
+    assertInstanceOf(GovAction.InfoAction.class, g.proposals().get(0).action());
+    assertEquals(1, g.votes().size());
+    assertEquals(
+        Vote.YES,
+        g.votes().get(new Voter(Role.DREP_KEY, filled(28, 0xAB))).get(new GovActionId(txId, 0)));
+  }
+}

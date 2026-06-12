@@ -179,7 +179,44 @@ public final class Governance {
     }
   }
 
+  /**
+   * The governance carried by one transaction body: the proposals it tables + the votes it casts.
+   */
+  public record TxGovernance(
+      List<ProposalProcedure> proposals, Map<Voter, Map<GovActionId, Vote>> votes) {
+    public static final TxGovernance EMPTY = new TxGovernance(List.of(), Map.of());
+
+    public boolean isEmpty() {
+      return proposals.isEmpty() && votes.isEmpty();
+    }
+  }
+
   // ---- decoders ------------------------------------------------------------------------------
+
+  /**
+   * Extract the governance (proposal_procedures key 20 + voting_procedures key 19) from a raw
+   * Conway {@code transaction_body}, ignoring all other keys. The wire is preserved for hashing
+   * elsewhere; this only reads the two governance keys.
+   */
+  public static TxGovernance fromTxBody(byte[] rawTxBody) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawTxBody));
+    var acc =
+        new Object() {
+          List<ProposalProcedure> proposals = List.of();
+          Map<Voter, Map<GovActionId, Vote>> votes = Map.of();
+        };
+    forEachMapEntry(
+        r,
+        () -> {
+          long key = r.readUInt();
+          switch ((int) key) {
+            case 19 -> acc.votes = decodeVotingProcedures(r);
+            case 20 -> acc.proposals = decodeProposalProcedures(r);
+            default -> r.skipValue();
+          }
+        });
+    return new TxGovernance(acc.proposals, acc.votes);
+  }
 
   /** Decode {@code proposal_procedures = nonempty_oset<proposal_procedure>} (tx body key 20). */
   public static List<ProposalProcedure> decodeProposalProcedures(CborReader r) {
