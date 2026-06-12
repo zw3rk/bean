@@ -78,9 +78,13 @@ pipeline.
    unchanged fields; `RatifyLoop` is the epoch-boundary fold over ordered proposals
    (delay/expiry/prev-chain + evolving-pparams thresholds). All verbatim from
    `ratifyTransition`.
-6. **Serve live pparams (live wiring — REMAINING).** Drive the engine from the chain at
-   each epoch boundary and re-serve the enacted pparams. Requires bean to track, from the
-   followed blocks + snapshot, the inputs the pure engine consumes:
+6. **Serve live pparams (live wiring).** Drive the engine from the chain at each epoch
+   boundary and re-serve the enacted pparams. **6a done** (`57e270e`): `GovernanceTracker`
+   — a `BlockSink` wired into `FullNodeMain`'s follow sink (via `CompositeBlockSink`) that
+   folds each followed block's valid txs into the running `GovState` + `VoteDelegationState`
+   (idempotent per point, synchronized, defensive — never stalls the follow loop; no precise
+   rollback undo yet). **Remaining (6b–6e)** — bean must track, from the followed blocks +
+   snapshot, the rest of the inputs the engine consumes:
    - **gov state** — fold `Governance.fromTxBody` over each followed block's txs into
      `GovState` (seed from the snapshot's `ConwayGovState` proposals); needs each
      proposal's `expiresAfter` epoch + the ratification order.
