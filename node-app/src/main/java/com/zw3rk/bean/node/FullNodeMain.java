@@ -194,10 +194,12 @@ public final class FullNodeMain {
             basePoint); // ChainDb lacks the checkpoint's block → rebuild from snapshot
       }
     }
-    NodeQueryState queryState =
+    SnapshotNodeQueryState snapshotQueryState =
         snapshotStateBytes != null
             ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)
-            : new ChainNodeQueryState(reader);
+            : null;
+    NodeQueryState queryState =
+        snapshotQueryState != null ? snapshotQueryState : new ChainNodeQueryState(reader);
     LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(target.magic(), queryState);
 
     AtomicBoolean running = new AtomicBoolean(true);
@@ -247,6 +249,16 @@ public final class FullNodeMain {
       // Javadoc; both must be resolved before 6e wires it to serving.
       GovernanceTracker governanceTracker = snapshotUtxo != null ? new GovernanceTracker() : null;
 
+      // Keep the served pparams' protocol version current with the followed chain (increment 6
+      // step 3): when a followed Conway header's protocol version differs from the served one,
+      // enact
+      // the bump into the served pparams — exact, no vote tally. Only with a served snapshot state.
+      ProtocolVersionEnactor pvEnactor =
+          snapshotQueryState != null
+              ? new ProtocolVersionEnactor(
+                  snapshotQueryState::protocolParametersCbor, snapshotQueryState::enact)
+              : null;
+
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.
@@ -259,7 +271,7 @@ public final class FullNodeMain {
           5_000,
           mempool,
           snapshotPoint,
-          composeFollowSink(snapshotUtxo, mmapSink, governanceTracker));
+          composeFollowSink(snapshotUtxo, mmapSink, governanceTracker, pvEnactor));
     }
   }
 
@@ -269,7 +281,10 @@ public final class FullNodeMain {
    * null} in the M1 persist-only mode (no snapshot UTxO), preserving the prior behaviour.
    */
   private static BlockSink composeFollowSink(
-      SnapshotUtxo utxo, LedgerDbBlockSink mmap, GovernanceTracker governance) {
+      SnapshotUtxo utxo,
+      LedgerDbBlockSink mmap,
+      GovernanceTracker governance,
+      ProtocolVersionEnactor pvEnactor) {
     if (utxo == null) {
       return null; // persist-only: no stateful sink
     }
@@ -280,6 +295,9 @@ public final class FullNodeMain {
     }
     if (governance != null) {
       sinks.add(governance);
+    }
+    if (pvEnactor != null) {
+      sinks.add(pvEnactor);
     }
     return sinks.size() == 1 ? sinks.get(0) : new CompositeBlockSink(sinks);
   }

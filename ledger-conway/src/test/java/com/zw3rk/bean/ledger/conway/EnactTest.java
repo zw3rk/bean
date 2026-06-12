@@ -118,6 +118,14 @@ final class EnactTest {
   }
 
   @Test
+  void readsProtocolVersion() {
+    assertEquals(10, Enact.protocolVersionOf(pparams(10)).major());
+    assertEquals(0, Enact.protocolVersionOf(pparams(10)).minor());
+    byte[] forked = Enact.applyHardFork(pparams(10), new ProtocolVersion(11, 0));
+    assertEquals(11, Enact.protocolVersionOf(forked).major());
+  }
+
+  @Test
   void updateKeyToArrayIndexMapping() {
     // The 3-key gap (12–15, the non-updatable protocolVersion) shifts later keys down by 3.
     assertEquals(0, Enact.arrayIndexForUpdateKey(0));

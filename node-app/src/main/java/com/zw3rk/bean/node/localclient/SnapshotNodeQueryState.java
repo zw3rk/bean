@@ -37,7 +37,10 @@ import java.util.Optional;
  */
 public final class SnapshotNodeQueryState implements NodeQueryState {
 
-  private final byte[] rawPParams;
+  // The served protocol parameters. Volatile because the follow thread enacts updates (a protocol
+  // version bump observed in a header, or a ratified ParameterChange) while N2C query threads read
+  // them — the reference is replaced atomically, so a reader sees a complete old-or-new blob.
+  private volatile byte[] rawPParams;
   private final ChainReader reader;
   private final SnapshotUtxo utxo; // null when no UTxO table was supplied
 
@@ -68,6 +71,17 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   @Override
   public byte[] protocolParametersCbor() {
     return rawPParams;
+  }
+
+  /**
+   * Replace the served protocol parameters with the result of an enactment (e.g. {@link
+   * com.zw3rk.bean.ledger.conway.Enact#applyHardFork} for an observed protocol-version bump,
+   * or {@code applyParameterChange} for a ratified change). The new bytes must be the full Conway
+   * {@code PParams} positional-array CBOR, as served. Called from the follow thread; the volatile
+   * field makes it visible to query threads.
+   */
+  public void enact(byte[] newProtocolParams) {
+    this.rawPParams = newProtocolParams.clone();
   }
 
   @Override

@@ -87,6 +87,19 @@ public final class Enact {
   }
 
   /**
+   * The protocol version currently in the served PParams array (idx 12, {@code [major, minor]}).
+   */
+  public static ProtocolVersion protocolVersionOf(byte[] pparamsArray) {
+    CborReader r = new CborReader(MemorySegment.ofArray(pparamsArray));
+    r.readArrayHeader();
+    for (int i = 0; i < PROTOCOL_VERSION_INDEX; i++) {
+      r.skipValue();
+    }
+    r.readArrayHeader(); // protocol_version = [major, minor]
+    return new ProtocolVersion(r.readUInt(), r.readUInt());
+  }
+
+  /**
    * Replace the protocol version (idx 12) — the effect of enacting a {@code HardForkInitiation}.
    */
   public static byte[] applyHardFork(byte[] pparamsArray, ProtocolVersion version) {
