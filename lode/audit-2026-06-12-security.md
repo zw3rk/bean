@@ -699,8 +699,9 @@ halt) pending a live-oracle cross-check before enforcement.
 | CRY-7 | Correct the stale Sum6Kes erasure Javadoc (it does zeroize spent material) | `crypto: correct stale Sum6Kes erasure Javadoc` |
 | POOL-8, N2N-11 | LocalTxMonitor reports the real tip slot; handshake honors the query flag (MsgQueryReply) | `n2c/handshake: report real mempool slot …` |
 | N2N-6 | Stream the served BlockFetch range instead of materialising it | `blockfetch: stream the served range …` |
+| **CRY-1** | Pluggable Ed25519 backend; libsodium `crypto_sign_verify_detached` installed at startup so the accept set matches cardano-node (cofactorless + small-order-R reject); differential-tested | `crypto: match cardano-node's Ed25519 accept set …` |
 
-Tally: ~30+ finding IDs closed across 17 commits (15 code + 2 docs).
+Tally: ~30+ finding IDs closed across 18 commits (16 code + 2 docs).
 
 ### Deferred — with rationale and recommended next step
 
@@ -717,14 +718,6 @@ Tally: ~30+ finding IDs closed across 17 commits (15 code + 2 docs).
   followed blocks and at epoch boundaries, validated against a live cardano-node
   oracle before enforcement. Flip `BlockValidator` to enforce mode in the same
   milestone (the two share the "is the block legitimately produced?" guarantee).
-
-**Needs a decision + differential vectors:**
-- **CRY-1 — Ed25519 cofactored (BC 1.78.1) vs. strict (libsodium fork).** Verified
-  divergent on adversarial torsion/small-order-R vectors. *Next:* bind the
-  consensus-critical verify to libsodium `crypto_sign_verify_detached` (the
-  reference, rule-10-consistent) or replicate its exact checks over BC; add the
-  "Taming the many EdDSAs" vectors as differential tests. Adversarial-only, but
-  resolve before mainnet.
 
 **Needs ledger-state tracking (accept-divergences; bite forging more than following):**
 - **TX-5/6/7 — cert/pool/DRep/reward/governance state.** A large ledger subsystem
