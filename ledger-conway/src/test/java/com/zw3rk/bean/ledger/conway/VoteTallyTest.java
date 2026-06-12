@@ -191,4 +191,40 @@ final class VoteTallyTest {
     Ratio r = VoteTally.spoAcceptedRatio(pools, 100L, false, false, false);
     assertEquals(0, r.compareTo(Ratio.ZERO));
   }
+
+  // ---- committee accepted ratio (increment 4c) ------------------------------------------------
+
+  private static VoteTally.CommitteeVote cc(boolean counts, Vote vote) {
+    return new VoteTally.CommitteeVote(counts, vote);
+  }
+
+  @Test
+  void committeeCountsMembersAndExcludesAbstain() {
+    // Count-based (1 per member): 1 Yes, 1 No, 1 non-voter, 1 Abstain.
+    // yes = 1. total = 1 (Yes) + 1 (No) + 1 (non-voter) = 3 (Abstain removed). → 1/3.
+    var members =
+        List.of(cc(true, Vote.YES), cc(true, Vote.NO), cc(true, null), cc(true, Vote.ABSTAIN));
+    Ratio r = VoteTally.committeeAcceptedRatio(members);
+    assertEquals(0, r.compareTo(Ratio.of(1, 3)));
+  }
+
+  @Test
+  void committeeExcludesNonCountingMembers() {
+    // Expired / resigned / no-hot-credential members do not count at all.
+    var members =
+        List.of(
+            cc(true, Vote.YES),
+            cc(false, Vote.NO), // expired/resigned — ignored
+            cc(false, null));
+    // yes = 1, total = 1. → 1/1.
+    Ratio r = VoteTally.committeeAcceptedRatio(members);
+    assertEquals(0, r.compareTo(Ratio.ONE));
+  }
+
+  @Test
+  void committeeAllAbstainGivesZero() {
+    var members = List.of(cc(true, Vote.ABSTAIN), cc(true, Vote.ABSTAIN));
+    Ratio r = VoteTally.committeeAcceptedRatio(members);
+    assertEquals(0, r.compareTo(Ratio.ZERO));
+  }
 }

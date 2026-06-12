@@ -190,6 +190,50 @@ public final class VoteTally {
     return denominator <= 0 ? Ratio.ZERO : Ratio.of(yes, denominator);
   }
 
+  /**
+   * One constitutional-committee member's contribution to the committee tally. {@code counts} is
+   * false when the member does not count toward the vote at all — upstream {@code
+   * committeeAcceptedRatio} excludes a member whose term has <em>expired</em> ({@code currentEpoch
+   * > expiry}), who has <em>resigned</em>, or who has <em>no hot credential</em> registered. When
+   * it counts, {@code vote} is its hot-credential's vote on the action ({@code null} if it did not
+   * vote).
+   */
+  public record CommitteeVote(boolean counts, Vote vote) {}
+
+  /**
+   * The constitutional-committee accepted ratio {@code yes / totalExcludingAbstain}, exactly per
+   * upstream {@code committeeAcceptedRatio} (cardano-ledger {@code Conway/Rules/Ratify.hs}). The
+   * committee votes by <b>head count</b> (one per member), not by stake: a counting member's
+   * <b>Yes</b> → numerator + total, <b>No</b> or <em>did not vote</em> → total only, <b>Abstain</b>
+   * → neither; a non-counting member (expired / resigned / no hot credential) is ignored. Returns
+   * {@link Ratio#ZERO} when the total is 0.
+   */
+  public static Ratio committeeAcceptedRatio(List<CommitteeVote> members) {
+    long yes = 0;
+    long total = 0;
+    for (CommitteeVote m : members) {
+      if (!m.counts()) {
+        continue; // expired / resigned / no hot credential — ignored
+      }
+      Vote v = m.vote();
+      if (v == null) {
+        total += 1; // did not vote → counts as No (denominator only)
+      } else {
+        switch (v) {
+          case YES -> {
+            yes += 1;
+            total += 1;
+          }
+          case NO -> total += 1;
+          case ABSTAIN -> {
+            /* abstain — removed from the total */
+          }
+        }
+      }
+    }
+    return total == 0 ? Ratio.ZERO : Ratio.of(yes, total);
+  }
+
   /** Whether an accepted ratio meets a voting threshold: {@code ratio >= threshold}. */
   public static boolean accepts(Ratio acceptedRatio, Ratio threshold) {
     return acceptedRatio.compareTo(threshold) >= 0;
