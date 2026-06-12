@@ -56,6 +56,20 @@ public record EpochSchedule(
     };
   }
 
+  /** The schedule for a network magic (Preprod=1, Mainnet=764824073, else Preview). */
+  public static EpochSchedule forMagic(long networkMagic) {
+    return forNetwork(
+        networkMagic == 1 ? "preprod" : networkMagic == 764824073L ? "mainnet" : "preview");
+  }
+
+  /**
+   * Whether this network has a Byron prefix (Preview started in a Praos era; testnets/mainnet did
+   * not).
+   */
+  public boolean hasByronPrefix() {
+    return shelleyFirstSlot > 0;
+  }
+
   /** The epoch the given absolute slot falls in. */
   public long epochOf(long slot) {
     if (slot < shelleyFirstSlot) {

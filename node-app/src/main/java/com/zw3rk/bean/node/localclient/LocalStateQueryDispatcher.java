@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
+import com.zw3rk.bean.node.EpochSchedule;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.time.LocalDate;
@@ -285,34 +286,80 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
-   * {@code Interpreter} = {@code Summary} = a list of {@code EraSummary}. With no chain loaded we
-   * report a single open-ended era anchored at genesis so {@code cardano-cli} can map the (origin)
-   * tip's slot to epoch 0:
+   * {@code Interpreter} = {@code Summary} = a list of {@code EraSummary}, per-network, so {@code
+   * cardano-cli} maps the tip slot to the <b>correct epoch</b>. {@code cardano-cli} finds the era
+   * whose slot range contains the tip and computes {@code epoch = eraStartEpoch + (slot −
+   * eraStartSlot) / eraEpochSize} — so the epoch is fixed by the eras' slot/epoch bounds + epoch
+   * sizes (the {@code time} field only feeds wall-clock sync %).
+   *
+   * <p>Networks with a Byron prefix (PreProd, Mainnet) need <b>two</b> eras: Byron (21600-slot
+   * epochs of 20 s, from genesis) up to the Shelley boundary, then a Shelley-onward era (the
+   * 432000-slot, 1 s-slot Praos eras, collapsed — they share epoch size + slot length, so the slot
+   * → epoch mapping is exact). Preview has no Byron prefix, so it is a single open-ended 86400-slot
+   * era from genesis (the prior behaviour). The boundary anchors come from {@link EpochSchedule}
+   * (the same per-network slot→epoch source the governance trigger uses), so the two never drift.
    *
    * <pre>
-   *   [ [ [time=0, slot=0, epoch=0],            ; start Bound
-   *       null,                                  ; EraUnbounded
-   *       [epochSize, slotLengthMs, safeZone, genesisWindow] ] ]  ; EraParams
+   *   EraSummary [ start Bound[time,slot,epoch], EraEnd (Bound | null), EraParams ]
+   *   EraParams  [ epochSize, slotLengthMs, safeZone, genesisWindow ]
    * </pre>
    */
   private byte[] interpreter() {
-    return new CborWriter()
-        .writeArrayHeader(1) // Summary: one EraSummary
-        .writeArrayHeader(3) // EraSummary [start, end, params]
+    EpochSchedule s = EpochSchedule.forMagic(networkMagic);
+    CborWriter w = new CborWriter();
+    if (!s.hasByronPrefix()) {
+      // Preview: a single open-ended Praos era from genesis.
+      w.writeArrayHeader(1);
+      writeEraSummary(w, 0, 0, 0, null, s.shelleyEpochLength(), 1_000);
+      return w.toByteArray();
+    }
+    // PreProd / Mainnet: Byron prefix, then the Shelley-onward era. Byron slots are 20 s, so the
+    // boundary's relative time is shelleyFirstSlot × 20000 ms (kept consistent with slotLength).
+    long boundaryTimeMs = s.shelleyFirstSlot() * 20_000L;
+    long[] boundary = {boundaryTimeMs, s.shelleyFirstSlot(), s.shelleyFirstEpoch()};
+    w.writeArrayHeader(2);
+    writeEraSummary(w, 0, 0, 0, boundary, s.byronSlotsPerEpoch(), 20_000); // Byron
+    writeEraSummary(
+        w,
+        boundaryTimeMs,
+        s.shelleyFirstSlot(),
+        s.shelleyFirstEpoch(),
+        null,
+        s.shelleyEpochLength(),
+        1_000); // Shelley+
+    return w.toByteArray();
+  }
+
+  /** Append one {@code EraSummary}; {@code end == null} means {@code EraUnbounded}. */
+  private static void writeEraSummary(
+      CborWriter w,
+      long startTime,
+      long startSlot,
+      long startEpoch,
+      long[] end,
+      long epochSize,
+      long slotLengthMs) {
+    w.writeArrayHeader(3) // EraSummary [start, end, params]
         .writeArrayHeader(3) // start Bound [time, slot, epoch]
-        .writeUInt(0)
-        .writeUInt(0)
-        .writeUInt(0)
-        .writeNull() // EraEnd = EraUnbounded
-        .writeArrayHeader(4) // EraParams [epochSize, slotLength, safeZone, genesisWindow]
-        .writeUInt(86_400) // epochSize (slots)
-        .writeUInt(1_000) // slotLength (ms)
+        .writeUInt(startTime)
+        .writeUInt(startSlot)
+        .writeUInt(startEpoch);
+    if (end == null) {
+      w.writeNull(); // EraEnd = EraUnbounded
+    } else {
+      w.writeArrayHeader(3) // EraEnd = Bound [time, slot, epoch]
+          .writeUInt(end[0])
+          .writeUInt(end[1])
+          .writeUInt(end[2]);
+    }
+    w.writeArrayHeader(4) // EraParams [epochSize, slotLength, safeZone, genesisWindow]
+        .writeUInt(epochSize)
+        .writeUInt(slotLengthMs)
         .writeArrayHeader(3) // SafeZone = StandardSafeZone
         .writeUInt(0)
         .writeUInt(25_920)
         .writeArrayHeader(1)
         .writeUInt(0) // encodeSafeBeforeEpoch (legacy compat)
-        .writeUInt(129_600) // genesisWindow
-        .toByteArray();
+        .writeUInt(129_600); // genesisWindow
   }
 }
