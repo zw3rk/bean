@@ -297,6 +297,16 @@ final class MempoolTest {
   }
 
   @Test
+  void rejectsAnOversizedSubmissionBeforeDecoding() {
+    // POOL-6: a blob far larger than any valid tx is rejected pre-decode, not buffered/decoded.
+    Mempool mempool = Mempool.witnessesValid(8L << 20);
+    Mempool.Result result = mempool.admit(new byte[(1 << 20) + 1]);
+    Mempool.Rejected rejected = (Mempool.Rejected) result;
+    assertTrue(rejected.reason().contains("too large"), rejected.reason());
+    assertEquals(0, mempool.size());
+  }
+
+  @Test
   void refusesPlutusScriptTransactions() {
     // TX-1: until phase-2 (M5), a tx carrying a redeemer (or a Plutus script) must be refused —
     // bean cannot determine its is_valid outcome, so admitting/diffusing/forging it would put a

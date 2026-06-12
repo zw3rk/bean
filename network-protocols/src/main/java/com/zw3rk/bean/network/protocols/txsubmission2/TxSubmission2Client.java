@@ -18,11 +18,14 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Initiator side of TxSubmission2 — the tx <em>provider</em>: we offer our mempool to a peer that
@@ -41,6 +44,19 @@ public final class TxSubmission2Client {
 
   /** How often to re-check the mempool while holding a blocking reply open. */
   private static final long MEMPOOL_POLL_MILLIS = 200;
+
+  /**
+   * Maximum distinct txids a single {@code RequestTxs} may name (N2N-4). The consumer's in-flight
+   * window is small ({@code TxSubmission2Server.MAX_UNACKED} = 10); a request far above that is a
+   * protocol violation and a likely amplification attempt. 1024 is generous for any honest peer.
+   */
+  private static final int MAX_REQUEST_TXIDS = 1024;
+
+  /**
+   * Byte budget for one {@code ReplyTxs} (N2N-4) — bounds the amplification a hostile peer can
+   * force.
+   */
+  private static final long MAX_REPLY_BYTES = 16L * 1024 * 1024;
 
   private final MuxChannel channel;
   private final TxProvider provider;
@@ -143,11 +159,29 @@ public final class TxSubmission2Client {
   }
 
   private void serve(TxSubmission2Message.RequestTxs request) {
-    List<byte[]> txs = new ArrayList<>(request.txIds().size());
+    // N2N-4: de-duplicate the requested ids and bound the reply. A hostile consumer can otherwise
+    // repeat one known txid hundreds of thousands of times in a single RequestTxs (bounded only by
+    // the 16 MiB mux message), forcing us to materialise that many copies of the (multi-KB) tx — an
+    // amplification OOM. Serve each outstanding tx at most once, capped by a byte budget; refuse an
+    // absurdly large request outright.
+    if (request.txIds().size() > MAX_REQUEST_TXIDS) {
+      throw new ProtocolException(
+          "RequestTxs names " + request.txIds().size() + " ids, exceeding " + MAX_REQUEST_TXIDS);
+    }
+    Set<String> wanted = new LinkedHashSet<>();
     for (byte[] txId : request.txIds()) {
-      TxProvider.Entry e = outstanding.get(key(txId));
-      if (e != null) {
-        txs.add(e.tx()); // a tx we no longer hold is simply omitted (allowed)
+      wanted.add(key(txId));
+    }
+    List<byte[]> txs = new ArrayList<>(wanted.size());
+    long bytes = 0;
+    for (String k : wanted) {
+      TxProvider.Entry e = outstanding.get(k);
+      if (e != null) { // a tx we no longer hold is simply omitted (allowed)
+        bytes += e.tx().length;
+        if (bytes > MAX_REPLY_BYTES) {
+          break; // bound the reply; the consumer can re-request the remainder
+        }
+        txs.add(e.tx());
       }
     }
     // Debug: the peer requested the full transaction bytes — the definitive diffusion hand-off.

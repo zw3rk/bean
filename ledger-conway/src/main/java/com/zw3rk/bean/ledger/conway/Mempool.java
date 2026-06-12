@@ -56,6 +56,13 @@ public final class Mempool {
   private static final HexFormat HEX = HexFormat.of(); // reused on the admit/add/has hot path
 
   /**
+   * Pre-decode size ceiling for an admitted transaction (POOL-6). Far above any valid Conway tx
+   * (bounded by the {@code maxTxSize} protocol parameter, tens of KB) but well under the mux's 16
+   * MiB message cap, so a hostile oversized submission is rejected before it is decoded/validated.
+   */
+  private static final int MAX_TX_BYTES = 1 << 20; // 1 MiB
+
+  /**
    * A mempool transaction: the decoded body + witnesses (for validation) and the raw CBOR of each
    * part (so the forge can splice it into a block body byte-for-byte). {@code rawAuxiliaryData} is
    * {@code null} when there is none; the {@code valid} flag is the transaction's phase-2 validity.
@@ -212,6 +219,13 @@ public final class Mempool {
    * a human-readable reason (malformed, failed validation, mempool full).
    */
   public synchronized Result admit(byte[] standaloneTxCbor) {
+    // POOL-6: reject an oversized blob before spending decode/validation effort on it. The mux caps
+    // a single message at 16 MiB; a valid Conway tx is at most maxTxSize (tens of KB), so a 1 MiB
+    // ceiling is far above any real tx yet bounds wasted work on a hostile submission.
+    if (standaloneTxCbor.length > MAX_TX_BYTES) {
+      return new Rejected(
+          "transaction too large (" + standaloneTxCbor.length + " > " + MAX_TX_BYTES + " bytes)");
+    }
     Tx tx;
     try {
       tx = Tx.decode(standaloneTxCbor);

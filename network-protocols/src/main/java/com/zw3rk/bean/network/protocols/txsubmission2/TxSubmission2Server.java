@@ -27,24 +27,27 @@ import java.util.List;
 /**
  * Responder side of TxSubmission2 — the tx <em>consumer</em>: we pull a peer's mempool into ours.
  * After awaiting the provider's {@link TxSubmission2Message.Init}, each round acknowledges the
- * previous batch (FIFO), requests a fresh window of txids, requests the full transactions for any we
- * do not already hold, and hands them to the {@link TxConsumer}.
+ * previous batch (FIFO), requests a fresh window of txids, requests the full transactions for any
+ * we do not already hold, and hands them to the {@link TxConsumer}.
  *
- * <p>Policy: process-then-acknowledge. Each batch is fully handled (txs fetched and admitted) before
- * the next request acknowledges it, so no more than {@code MAX_UNACKED} txids are ever outstanding
- * and every request is blocking (nothing remains outstanding after the ack) — simple and
- * protocol-correct, though it does not pipeline. The provider answers a blocking request with at
- * least one txid or {@link TxSubmission2Message.Done}; on Done we return. Run {@link #run} on its
- * own (virtual) thread.
+ * <p>Policy: process-then-acknowledge. Each batch is fully handled (txs fetched and admitted)
+ * before the next request acknowledges it, so no more than {@code MAX_UNACKED} txids are ever
+ * outstanding and every request is blocking (nothing remains outstanding after the ack) — simple
+ * and protocol-correct, though it does not pipeline. The provider answers a blocking request with
+ * at least one txid or {@link TxSubmission2Message.Done}; on Done we return. Run {@link #run} on
+ * its own (virtual) thread.
  */
 public final class TxSubmission2Server {
 
-  /** Maximum unacknowledged txids in flight — matches cardano-node's {@code txSubmissionMaxUnacked}. */
+  /**
+   * Maximum unacknowledged txids in flight — matches cardano-node's {@code txSubmissionMaxUnacked}.
+   */
   public static final int MAX_UNACKED = 10;
 
   private final MuxChannel channel;
   private final TxConsumer consumer;
-  private final Deque<byte[]> outstanding = new ArrayDeque<>(); // announced txids not yet acknowledged
+  private final Deque<byte[]> outstanding =
+      new ArrayDeque<>(); // announced txids not yet acknowledged
 
   public TxSubmission2Server(MuxChannel channel, TxConsumer consumer) {
     this.channel = channel;
@@ -60,14 +63,16 @@ public final class TxSubmission2Server {
       return;
     }
     if (!(init instanceof TxSubmission2Message.Init)) {
-      throw new ProtocolException("expected TxSubmission2 MsgInit, got " + init.getClass().getSimpleName());
+      throw new ProtocolException(
+          "expected TxSubmission2 MsgInit, got " + init.getClass().getSimpleName());
     }
 
     int ackNext = 0; // txids announced last round, acknowledged on the next request
     while (true) {
       // Acknowledge last round's batch (already processed), then request a fresh window. With
       // everything acked, nothing is outstanding, so the request is blocking.
-      channel.send(TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, ackNext, MAX_UNACKED)));
+      channel.send(
+          TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, ackNext, MAX_UNACKED)));
       for (int i = 0; i < ackNext; i++) {
         outstanding.poll();
       }
@@ -86,6 +91,17 @@ public final class TxSubmission2Server {
         throw new ProtocolException(
             "expected TxSubmission2 MsgReplyTxIds, got " + reply.getClass().getSimpleName());
       }
+      // N2N-5: the provider must not exceed the window we requested. Without this it can flood us
+      // with up to ~hundreds of thousands of txids per round (bounded only by the 16 MiB mux
+      // message), forcing unbounded per-round fetch/validation work. A breach is a protocol
+      // violation → tear the connection down.
+      if (ids.txIds().size() > MAX_UNACKED) {
+        throw new ProtocolException(
+            "provider replied with "
+                + ids.txIds().size()
+                + " txids, exceeding the requested window "
+                + MAX_UNACKED);
+      }
 
       List<byte[]> toRequest = new ArrayList<>();
       for (TxSubmission2Message.TxIdAndSize e : ids.txIds()) {
@@ -100,6 +116,15 @@ public final class TxSubmission2Server {
         if (!(txsReply instanceof TxSubmission2Message.ReplyTxs txs)) {
           throw new ProtocolException(
               "expected TxSubmission2 MsgReplyTxs, got " + txsReply.getClass().getSimpleName());
+        }
+        // N2N-5: the provider must not return more transactions than we requested.
+        if (txs.txs().size() > toRequest.size()) {
+          throw new ProtocolException(
+              "provider returned "
+                  + txs.txs().size()
+                  + " txs, more than the "
+                  + toRequest.size()
+                  + " requested");
         }
         for (byte[] tx : txs.txs()) {
           consumer.receive(tx);
