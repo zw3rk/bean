@@ -30,6 +30,7 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.concurrent.Semaphore;
 
 /**
  * A Node-to-Node relay: it listens for inbound peers and serves each our chain. Per accepted
@@ -45,10 +46,19 @@ import java.net.Socket;
  */
 public final class RelayServer implements AutoCloseable {
 
+  /**
+   * Maximum simultaneous inbound connections (MUX-7). The accept loop refuses (and closes) further
+   * sockets beyond this, so a connection-flood — each connection costing an ingress thread plus
+   * per-protocol serving threads and reassembly buffers — cannot exhaust memory/threads. N2N is
+   * unauthenticated, so this is the only gate on the inbound surface.
+   */
+  private static final int MAX_CONNECTIONS = 256;
+
   private final ServerSocket serverSocket;
   private final long networkMagic;
   private final ChainReader reader;
   private final TxConsumer txConsumer; // nullable: when set, pull peers' txs via TxSubmission2
+  private final Semaphore connectionSlots = new Semaphore(MAX_CONNECTIONS);
   private volatile boolean running = true;
 
   public RelayServer(int port, long networkMagic, ChainReader reader) throws IOException {
@@ -90,6 +100,17 @@ public final class RelayServer implements AutoCloseable {
         System.err.println("relay: accept failed, continuing to listen: " + e);
         continue;
       }
+      // MUX-7: bound concurrent connections. Beyond the cap, refuse (close) the socket rather than
+      // spawning unbounded per-connection threads/buffers.
+      if (!connectionSlots.tryAcquire()) {
+        System.err.println("relay: at connection cap (" + MAX_CONNECTIONS + "), refusing peer");
+        try {
+          socket.close();
+        } catch (IOException ignored) {
+          // best-effort
+        }
+        continue;
+      }
       Thread.ofVirtual().start(() -> serve(socket));
     }
   }
@@ -97,6 +118,8 @@ public final class RelayServer implements AutoCloseable {
   private void serve(Socket socket) {
     Mux mux = null;
     try {
+      socket.setTcpNoDelay(true);
+      socket.setKeepAlive(true); // OS-level dead-peer detection (MUX-3, partial)
       mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
       mux.start();
       // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
@@ -140,7 +163,9 @@ public final class RelayServer implements AutoCloseable {
       // A peer connection error (typically the peer disconnecting) — drop just this connection;
       // the finally closes the mux + socket. Do not interrupt this serving thread. A one-line trace
       // distinguishes a genuine I/O fault (e.g. a malformed message) from a clean disconnect.
-      System.err.println("relay peer connection dropped: " + (e.getMessage() != null ? e.getMessage() : e.toString()));
+      System.err.println(
+          "relay peer connection dropped: "
+              + (e.getMessage() != null ? e.getMessage() : e.toString()));
     } finally {
       if (mux != null) {
         mux.close();
@@ -150,6 +175,7 @@ public final class RelayServer implements AutoCloseable {
       } catch (IOException ignored) {
         // already closing
       }
+      connectionSlots.release(); // free the connection slot (MUX-7)
     }
   }
 

@@ -19,8 +19,8 @@ package com.zw3rk.bean.network.protocols.handshake;
 import com.zw3rk.bean.network.mux.MuxChannel;
 
 /**
- * Drives the initiator side of the handshake: propose our supported versions
- * over the handshake mini-protocol channel and decode the peer's reply.
+ * Drives the initiator side of the handshake: propose our supported versions over the handshake
+ * mini-protocol channel and decode the peer's reply.
  */
 public final class HandshakeClient {
 
@@ -38,6 +38,40 @@ public final class HandshakeClient {
   public static HandshakeResult negotiate(
       MuxChannel handshakeChannel, long networkMagic, int minVersion, int maxVersion) {
     handshakeChannel.send(Handshake.proposeVersions(networkMagic, minVersion, maxVersion));
-    return handshakeChannel.receive(Handshake::decodeResponse);
+    HandshakeResult result = handshakeChannel.receive(Handshake::decodeResponse);
+    return validateAccepted(result, networkMagic, minVersion, maxVersion);
+  }
+
+  /**
+   * N2N-7: a peer's {@code Accepted} must name a version we actually proposed and echo the network
+   * magic we offered. A MITM or compromised relay that "accepts" an unproposed version (a downgrade
+   * lever) or a different network magic (wrong network) must be rejected per the Ouroboros
+   * handshake spec, not silently accepted. Returns a {@link HandshakeResult.Refused} in those
+   * cases; passes a valid {@code Accepted} (and any {@code Refused}) through unchanged.
+   * Package-private for testing.
+   */
+  static HandshakeResult validateAccepted(
+      HandshakeResult result, long networkMagic, int minVersion, int maxVersion) {
+    if (!(result instanceof HandshakeResult.Accepted accepted)) {
+      return result;
+    }
+    if (accepted.version() < minVersion || accepted.version() > maxVersion) {
+      return new HandshakeResult.Refused(
+          "peer accepted version "
+              + accepted.version()
+              + " outside the proposed range ["
+              + minVersion
+              + ".."
+              + maxVersion
+              + "]");
+    }
+    if (accepted.data().networkMagic() != networkMagic) {
+      return new HandshakeResult.Refused(
+          "peer echoed network magic "
+              + accepted.data().networkMagic()
+              + " != offered "
+              + networkMagic);
+    }
+    return accepted;
   }
 }

@@ -42,6 +42,17 @@ public final class Mux implements AutoCloseable {
    */
   public static final int MAX_SDU_PAYLOAD = 12288;
 
+  /**
+   * Highest valid Ouroboros mini-protocol number (PeerSharing = 10). The 15-bit conversation-id
+   * field allows 0..32767, but only 0..10 are assigned across N2N and N2C (handshake 0, N2C tx-sub
+   * 1, chain-sync 2, block-fetch 3, tx-submission2 4, local chain-sync 5, local tx-sub 6, local
+   * state-query 7, keep-alive 8, local tx-monitor 9, peer-sharing 10). The demuxer refuses an SDU
+   * naming any higher number rather than allocating a channel for it — otherwise a peer could name
+   * tens of thousands of distinct protocol ids and force us to allocate (and buffer into) a channel
+   * for each, a pre-authentication heap-exhaustion DoS (MUX-1).
+   */
+  private static final int MAX_KNOWN_PROTOCOL = 10;
+
   private final MuxBearer bearer;
   private final ConcurrentHashMap<Integer, MuxChannel> channels = new ConcurrentHashMap<>();
   private final Object egressLock = new Object();
@@ -62,6 +73,10 @@ public final class Mux implements AutoCloseable {
     try {
       socket.connect(new InetSocketAddress(host, port), timeoutMillis);
       socket.setTcpNoDelay(true);
+      // SO_KEEPALIVE: let the OS detect and drop a dead peer that stops responding without a clean
+      // FIN, so a half-open connection does not pin the mux-ingress thread forever (MUX-3,
+      // partial).
+      socket.setKeepAlive(true);
       Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
       mux.start();
       return mux;
@@ -137,26 +152,27 @@ public final class Mux implements AutoCloseable {
       while (running) {
         bearer.readFully(header, 0, SduHeader.SIZE);
         SduHeader sdu = SduHeader.decode(header, 0);
+        int protocolId = sdu.protocolId();
+        // MUX-1: refuse an SDU naming an unassigned mini-protocol rather than allocating a channel
+        // for it. A peer could otherwise name up to 32767 distinct ids and force a per-id channel
+        // (each with a buffer) — a pre-auth heap-exhaustion DoS. An unknown id is a fatal framing
+        // violation: tear the whole connection down (propagates to the outer catch / finally).
+        if (protocolId > MAX_KNOWN_PROTOCOL) {
+          throw new MuxException("SDU for unassigned mini-protocol " + protocolId);
+        }
         byte[] payload = new byte[sdu.length()];
         if (sdu.length() > 0) {
           bearer.readFully(payload, 0, sdu.length());
         }
         // The M-bit marks the sender's role; we receive it on our opposite-direction channel.
-        int protocolId = sdu.protocolId();
         boolean responder = sdu.responder();
         MuxChannel target = channelFor(protocolId, !responder);
-        try {
-          target.deliver(payload, 0, payload.length);
-        } catch (RuntimeException deliveryError) {
-          // Close only the offending channel, not all channels.
-          System.err.println(
-              "mux deliver failed for protocol "
-                  + protocolId
-                  + ": "
-                  + deliveryError.getMessage());
-          target.closeChannel();
-          channels.remove(key(protocolId, !responder));
-        }
+        // MUX-5: a deliver failure is a framing-integrity violation — most notably the per-channel
+        // reassembly-size overrun, an explicit adversarial signal. Let it propagate to the outer
+        // catch so the whole connection is torn down, rather than shedding one channel and
+        // continuing on a now-desynchronised stream (which a peer could re-seed into a zombie
+        // channel and keep buffering into).
+        target.deliver(payload, 0, payload.length);
       }
     } catch (RuntimeException terminated) {
       // Bearer closed or errored: tear everything down (below). One-line trace — the only
