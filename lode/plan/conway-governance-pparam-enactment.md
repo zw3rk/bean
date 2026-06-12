@@ -94,25 +94,34 @@ pipeline.
      (assemble `RatifyLoop.Proposal`s from `GovState` + inputs, run the fold, return enacted
      pparams). End-to-end tested: accumulated gov-state → ratified hard fork → bumped served
      PV. Thresholds via `RatifyThresholds.decode` (`c011e88`, served PParams idx 22/23).
-   - **step 4 — REMAINING: seed `GovernanceEnactment.Inputs` from the snapshot `ConwayGovState`
-     + stake snapshots, and the epoch trigger.** *Grounded layouts (2026-06-12, upstream):*
-     `ConwayGovState` is a 7-field array — idx 0 `cgsProposals`, 1 `cgsCommittee`
-     (`StrictMaybe Committee`), 2 constitution, 3 `cgsCurPParams` (what bean already serves),
-     4 prevPParams, 5 futurePParams, 6 `cgsDRepPulsingState`. `Proposals` encodes as the
-     2-tuple `(GovRelation-roots, OMap GovActionId GovActionState)` — element 0 gives the
-     `GovRelation` seed, element 1 the tabled proposals in order. `GovActionState` is a
-     7-field array: `gasId, gasCommitteeVotes, gasDRepVotes, gasStakePoolVotes,
-     gasProposalProcedure, gasProposedIn, gasExpiresAfter` (the vote maps + the expiry epoch).
-     `Committee` = `(members : Map ColdCred→EpochNo, threshold : unit_interval)`. The DRep
-     stake distribution comes from `cgsDRepPulsingState` (idx 6) or is re-derived from the
-     stake snapshot + vote-delegations; SPO stake bean already loads (`PoolDistribution`).
-     **Verification:** a snapshot-gov-state decoder is consensus-critical and can only be
-     *verified against the real e293 snapshot + the stock-node oracle* (this plan's
-     definition of done) — synthetic unit tests would only check the decoder against our own
-     understanding of the `OMap`/`GovRelation`/`StrictMaybe`/`DRepPulsingState` encodings, not
-     the real bytes. So step 4 must be done in a session with darwin-1's real snapshot + the
-     oracle, then enact via the (complete, tested) engine + the epoch trigger that calls
-     `GovernanceEnactment.enactForEpoch` and feeds `SnapshotNodeQueryState.enact`.
+   - **step 4 seed decoder ✓** (`cc5f7f0`) — `SnapshotGovStateLoader.decode` reads the
+     snapshot's `ConwayGovState` into the seed: tabled proposals + their accumulated
+     committee/DRep/pool votes (as a `GovState`), the committee (cold-cred members → term
+     epoch + quorum), each proposal's expiry epoch, and the 4 `GovRelation` roots.
+     **VERIFIED against the real PreProd e293 snapshot** (`/tmp/e293-state`) cross-checked vs
+     `cardano-cli query gov-state`: 14 script-cred committee members, threshold 2/3, and the
+     van Rossem `HardForkInitiation` to PV11 among the 2 tabled proposals (`GovStateProbeTest`,
+     data-gated). Layouts confirmed empirically: `ConwayGovState` 7-array; `proposals =
+     [roots(4×StrictMaybe GovActionId), omap(GovActionState array)]`; `GovActionState` 7-array
+     `[gasId, ccVotes, drepVotes(cred=>vote), poolVotes(keyhash=>vote), procedure, proposedIn,
+     expiresAfter]`; `committee = StrictMaybe[members{cred=>epoch}, threshold #6.30]`;
+     `StrictMaybe = []`/`[x]`; `SnapshotLoader.rawConwayGovState` reaches it (UTxOState[3]).
+   - **step 4/5 REMAINING (clear path, each real-data-verifiable):**
+     (i) **DRep + committee state from the snapshot's `CertState`** (EpochState[1] →
+     LedgerState[0]) — the `DState` stake→DRep vote-delegations + `VState` registered-DReps
+     feed `DRepStakeDistribution.from(VoteDelegationState, stakeOf)` (reusing the built
+     engine; `stakeOf` from the existing stake snapshot), and the committee cold→hot
+     authorizations + resignations give `GovernanceEnactment.CommitteeState` (the votes are by
+     hot cred). Cross-check vs `query drep-stake-distribution` / `query committee-state`. SPO
+     stake bean already loads (`PoolDistribution`).
+     (ii) **roots→purpose order** — map the 4 decoded roots to `RatifyRules.GovRelation`
+     (committee/constitution/hardfork/pparams) per the upstream `GovRelation` field order.
+     (iii) **epoch trigger** — at an epoch boundary (from the followed headers' epoch), seed
+     `GovernanceTracker` from `SnapshotGovStateLoader` once at bootstrap, call
+     `GovernanceEnactment.enactForEpoch(...)`, and feed `SnapshotNodeQueryState.enact`.
+     (iv) **redeploy + soak** — rebuild bean with all of increment 6 on darwin-1, re-follow
+     across the fork, cross-check the served pparams (incl. any cost-model `ParameterChange`)
+     vs the oracle — the milestone's definition of done.
 
 ## 4. Verification
 
