@@ -817,11 +817,15 @@ public final class UplcParser {
                 + " but got " + elem.getClass().getSimpleName().replace("$", ""));
         }
 
-        /** Parse a list literal: [elem1 elem2 ...] — space-separated, no commas. */
         /** Parse a multi-asset Value literal (CIP-153):
-         *  {@code [(#policy, [(#token, qty), ...]), ...]}. Built canonically
-         *  (sorted by hex key, zero quantities and empty inner maps dropped). */
+         *  {@code [(#policy, [(#token, qty), ...]), ...]}. Validated + canonicalized:
+         *  currency/token keys must be &le; 32 bytes and quantities must lie in
+         *  [-2^127, 2^127-1] (else a parse error); duplicate keys are merged
+         *  (quantities summed); zero quantities and empty inner maps are dropped;
+         *  keys are sorted (TreeMap). */
         private UplcAst.Const parseValueLiteral() {
+            final java.math.BigInteger qMax = java.math.BigInteger.ONE.shiftLeft(127).subtract(java.math.BigInteger.ONE);
+            final java.math.BigInteger qMin = java.math.BigInteger.ONE.shiftLeft(127).negate();
             var assets =
                 new java.util.TreeMap<String, java.util.SortedMap<String, BigInteger>>();
             expect(TokenType.LBRACKET);
@@ -829,26 +833,43 @@ public final class UplcParser {
                 expect(TokenType.LPAREN);
                 Token policyTok = current;
                 expect(TokenType.BYTESTRING_LITERAL);
-                String policyHex = java.util.HexFormat.of().formatHex(hexToBytes(policyTok.text));
-                var inner = new java.util.TreeMap<String, BigInteger>();
+                byte[] policy = hexToBytes(policyTok.text);
+                if (policy.length > 32) throw error("BLS value: currency symbol exceeds 32 bytes");
+                String policyHex = java.util.HexFormat.of().formatHex(policy);
+                var inner = assets.computeIfAbsent(policyHex, k -> new java.util.TreeMap<>());
                 expect(TokenType.LBRACKET);
                 while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
                     expect(TokenType.LPAREN);
                     Token tokTok = current;
                     expect(TokenType.BYTESTRING_LITERAL);
-                    String tokenHex = java.util.HexFormat.of().formatHex(hexToBytes(tokTok.text));
+                    byte[] token = hexToBytes(tokTok.text);
+                    if (token.length > 32) throw error("value: token name exceeds 32 bytes");
+                    String tokenHex = java.util.HexFormat.of().formatHex(token);
                     Token qtyTok = current;
                     expect(TokenType.INTEGER_LITERAL);
                     BigInteger qty = new BigInteger(qtyTok.text);
+                    if (qty.compareTo(qMax) > 0 || qty.compareTo(qMin) < 0)
+                        throw error("value: quantity out of range [-2^127, 2^127-1]");
                     expect(TokenType.RPAREN);
-                    if (qty.signum() != 0) inner.put(tokenHex, qty); // canonical: no zero entries
+                    BigInteger sum = inner.getOrDefault(tokenHex, BigInteger.ZERO).add(qty); // merge duplicates
+                    if (sum.compareTo(qMax) > 0 || sum.compareTo(qMin) < 0)
+                        throw error("value: merged quantity out of range [-2^127, 2^127-1]");
+                    inner.put(tokenHex, sum);
                 }
                 expect(TokenType.RBRACKET);
                 expect(TokenType.RPAREN);
-                if (!inner.isEmpty()) assets.put(policyHex, inner); // canonical: no empty inner maps
             }
             expect(TokenType.RBRACKET);
-            return new UplcAst.Const.ValueValue(assets);
+            // Canonicalize: drop zero quantities and then empty inner maps.
+            var canon =
+                new java.util.TreeMap<String, java.util.SortedMap<String, BigInteger>>();
+            for (var pe : assets.entrySet()) {
+                var ci = new java.util.TreeMap<String, BigInteger>();
+                for (var te : pe.getValue().entrySet())
+                    if (te.getValue().signum() != 0) ci.put(te.getKey(), te.getValue());
+                if (!ci.isEmpty()) canon.put(pe.getKey(), ci);
+            }
+            return new UplcAst.Const.ValueValue(canon);
         }
 
         private UplcAst.Const parseListLiteral() {

@@ -291,6 +291,19 @@ class V3BuiltinsTest {
         Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.UN_VALUE_DATA, List.of(d)));
   }
 
+  @Test void valueLiteral_rejectsOversizeKeyAndOutOfRangeQuantity() {
+    assertThrows(RuntimeException.class, () -> UplcParser.parse( // 33-byte currency key
+        "(program 1.0.0 (con value [(#" + "aa".repeat(33) + ", [(#, 1)])]))"));
+    assertThrows(RuntimeException.class, () -> UplcParser.parse( // quantity 2^127 (> max)
+        "(program 1.0.0 (con value [(#, [(#, 170141183460469231731687303715884105728)])]))"));
+  }
+
+  @Test void valueLiteral_mergesDuplicateKeys() {
+    // CIP-153 value literal: duplicate token keys are summed (123 + 456 = 579).
+    var v = value("[(#, [(#, 123), (#, 456)])]");
+    assertEquals(BigInteger.valueOf(579), v.assets().get("").get(""));
+  }
+
   private static UplcAst.Const bs(int... bytes) {
     byte[] b = new byte[bytes.length];
     for (int i = 0; i < bytes.length; i++) b[i] = (byte) bytes[i];
