@@ -36,6 +36,8 @@ import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.concurrent.Semaphore;
 
 /**
  * The Node-to-Client server: a local node socket (a Unix domain socket) that a local client such as
@@ -61,12 +63,20 @@ public final class NodeToClientServer implements AutoCloseable {
 
   private static final int LOCAL_CHAIN_SYNC = 5;
 
+  /**
+   * Maximum concurrent N2C connections (STOR-5). The socket is local and trusted, but a buggy or
+   * malicious local process can still open connections without limit, each pinning an ingress
+   * thread and reassembly buffers; bound it.
+   */
+  private static final int MAX_CONNECTIONS = 64;
+
   private final ServerSocketChannel serverChannel;
   private final Path socketPath;
   private final long networkMagic;
   private final Mempool mempool;
   private final LocalStateQueryHandler queryHandler;
   private final ChainReader chainReader; // null => LocalChainSync (id 5) is not offered
+  private final Semaphore connectionSlots = new Semaphore(MAX_CONNECTIONS);
   private volatile boolean running = true;
 
   /** Serve submission only; LocalStateQuery rejects every query (for a submit-only node). */
@@ -103,6 +113,21 @@ public final class NodeToClientServer implements AutoCloseable {
     Files.deleteIfExists(socketPath); // a stale socket from a previous run would block the bind
     this.serverChannel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
     serverChannel.bind(UnixDomainSocketAddress.of(socketPath));
+    restrictSocketPermissions(socketPath);
+  }
+
+  /**
+   * Restrict the socket to its owner (0600) so that, on a multi-user host, another local user
+   * cannot connect to submit transactions or run state queries (N2C is unauthenticated —
+   * STOR-5/MUX-8). Best-effort: a no-op on filesystems without POSIX permissions.
+   */
+  private static void restrictSocketPermissions(Path socketPath) {
+    try {
+      Files.setPosixFilePermissions(socketPath, PosixFilePermissions.fromString("rw-------"));
+    } catch (UnsupportedOperationException | IOException e) {
+      System.err.println(
+          "n2c: could not restrict socket permissions on " + socketPath + " (" + e + ")");
+    }
   }
 
   /** The Unix socket path clients (and {@code cardano-cli --socket-path}) connect to. */
@@ -125,6 +150,16 @@ public final class NodeToClientServer implements AutoCloseable {
           return; // intentional shutdown
         }
         System.err.println("n2c: accept failed, continuing to listen: " + e);
+        continue;
+      }
+      // STOR-5: bound concurrent connections; refuse (close) beyond the cap.
+      if (!connectionSlots.tryAcquire()) {
+        System.err.println("n2c: at connection cap (" + MAX_CONNECTIONS + "), refusing client");
+        try {
+          channel.close();
+        } catch (IOException ignored) {
+          // best-effort
+        }
         continue;
       }
       Thread.ofVirtual().start(() -> serve(channel));
@@ -181,9 +216,13 @@ public final class NodeToClientServer implements AutoCloseable {
         }
       }
     } catch (RuntimeException dropped) {
-      // a client error / disconnect: drop just this connection (the finally cleans up)
-      System.err.println("n2c: client connection dropped: " + dropped);
-      dropped.printStackTrace(System.err);
+      // A client error / disconnect: drop just this connection (the finally cleans up). One line,
+      // no
+      // stack trace — a client repeatedly connecting and sending garbage must not flood the log
+      // (STOR-13/MUX-9).
+      System.err.println(
+          "n2c: client connection dropped: "
+              + (dropped.getMessage() != null ? dropped.getMessage() : dropped));
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt(); // shutdown signal: preserve the interrupt status
     } finally {
@@ -195,12 +234,23 @@ public final class NodeToClientServer implements AutoCloseable {
       } catch (IOException ignored) {
         // already closing
       }
+      connectionSlots.release(); // free the connection slot (STOR-5)
     }
   }
 
-  /** Unwrap a submitted GenTx and admit it to the mempool, mapping the outcome to the protocol. */
+  /**
+   * Unwrap a submitted GenTx and admit it to the mempool, mapping the outcome to the protocol. A
+   * malformed GenTx envelope is rejected with {@code MsgRejectTx} (STOR-12) rather than throwing
+   * out of the protocol thread and dropping the connection.
+   */
   private LocalTxSubmitHandler.Verdict admit(byte[] genTx) {
-    byte[] standaloneTx = GenTx.extractStandaloneTx(genTx);
+    byte[] standaloneTx;
+    try {
+      standaloneTx = GenTx.extractStandaloneTx(genTx);
+    } catch (RuntimeException malformed) {
+      return LocalTxSubmitHandler.Verdict.reject(
+          new CborWriter().writeText("malformed GenTx: " + malformed.getMessage()).toByteArray());
+    }
     Mempool.Result result = mempool.admit(standaloneTx);
     if (result instanceof Mempool.Accepted) {
       return LocalTxSubmitHandler.Verdict.accept();

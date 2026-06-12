@@ -196,6 +196,22 @@ public final class RawUtxoStore implements AutoCloseable {
     long base = HEADER_BYTES + rec * RECORD_BYTES;
     long offset = index.get(LONG_BE, base + KEY_BYTES);
     int len = index.get(INT_BE, base + KEY_BYTES + 8);
+    // STOR-10: validate the (offset, len) against the data file before allocating/copying. A
+    // corrupt-but-size-valid index (garbage offset/len) would otherwise drive a huge/negative
+    // allocation or an out-of-bounds copy on a single lookup. Bounds are checked overflow-safely.
+    long dataSize = data.byteSize();
+    if (len < 0 || offset < 0 || offset > dataSize || len > dataSize - offset) {
+      throw new StorageException(
+          "corrupt UTxO index record "
+              + rec
+              + " (offset "
+              + offset
+              + ", len "
+              + len
+              + ", data "
+              + dataSize
+              + ")");
+    }
     byte[] out = new byte[len];
     MemorySegment.copy(data, ValueLayout.JAVA_BYTE, offset, out, 0, len);
     return Optional.of(out);

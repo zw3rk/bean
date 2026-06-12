@@ -385,6 +385,11 @@ public final class SnapshotUtxo implements BlockSink {
     try {
       Path tmp = overlayFile.resolveSibling(overlayFile.getFileName() + ".tmp");
       Files.write(tmp, w.toByteArray());
+      // STOR-11: fsync the temp file's data before the atomic rename, so a power loss cannot leave
+      // a present-but-zero/partial checkpoint (which STOR-8 would then have to discard on restart).
+      try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
+        ch.force(true);
+      }
       Files.move(
           tmp, overlayFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     } catch (IOException e) {
@@ -413,8 +418,14 @@ public final class SnapshotUtxo implements BlockSink {
         spent.add(readInput(r));
       }
       currentPoint = current;
-    } catch (IOException e) {
-      // a corrupt/unreadable checkpoint just means we rebuild the overlay from the snapshot
+    } catch (IOException | RuntimeException e) {
+      // STOR-8: a corrupt/unreadable checkpoint (truncated bytes → IOException, or garbled CBOR →
+      // CborException/RuntimeException from a crash mid-write) must NOT crash startup — discard any
+      // partial state and rebuild the overlay from the snapshot base. (Previously only IOException
+      // was caught, so a torn-but-readable file threw past the constructor and aborted the node.)
+      created.clear();
+      spent.clear();
+      currentPoint = basePoint;
     }
   }
 
