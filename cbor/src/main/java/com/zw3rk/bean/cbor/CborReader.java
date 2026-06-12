@@ -22,15 +22,14 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 
 /**
- * A streaming, zero-copy CBOR decoder over a {@link MemorySegment}. The segment
- * may be heap- or off-heap-backed (network/mmap), so the same reader serves wire
- * decoding and on-disk reads. Byte strings are returned as slices (no copy).
+ * A streaming, zero-copy CBOR decoder over a {@link MemorySegment}. The segment may be heap- or
+ * off-heap-backed (network/mmap), so the same reader serves wire decoding and on-disk reads. Byte
+ * strings are returned as slices (no copy).
  *
- * <p>Decoding is <em>strict</em>: integer/length arguments must use the
- * canonical shortest form (RFC 8949 §4.2.1); a longer-than-necessary encoding is
- * rejected. This matters because Cardano hashes are computed over canonical
- * bytes. Indefinite-length arrays and maps are accepted (Cardano uses them for
- * {@code seq} of 24+ elements); indefinite-length strings are not.
+ * <p>Decoding is <em>strict</em>: integer/length arguments must use the canonical shortest form
+ * (RFC 8949 §4.2.1); a longer-than-necessary encoding is rejected. This matters because Cardano
+ * hashes are computed over canonical bytes. Indefinite-length arrays and maps are accepted (Cardano
+ * uses them for {@code seq} of 24+ elements); indefinite-length strings are not.
  */
 public final class CborReader {
 
@@ -68,22 +67,22 @@ public final class CborReader {
 
   /**
    * Read an unsigned integer (major type 0). Note that values &ge; 2<sup>63</sup> appear as
-   * negative {@code long}s because Java's {@code long} is signed; use
-   * {@link #readBigInteger()} if the full unsigned 64-bit range is needed.
+   * negative {@code long}s because Java's {@code long} is signed; use {@link #readBigInteger()} if
+   * the full unsigned 64-bit range is needed.
    */
   public long readUInt() {
     int initial = readRawByte() & 0xFF;
     int major = initial >>> 5;
     if (major != 0) {
-      throw new CborException("expected unsigned integer (major type 0) but found major type " + major);
+      throw new CborException(
+          "expected unsigned integer (major type 0) but found major type " + major);
     }
     return readArgument(initial & 0x1F);
   }
 
   /**
-   * Read a signed integer: major type 0 yields {@code n}, major type 1 yields
-   * {@code -1 - n}. The value must fit in a {@code long} (bignums, tags 2/3, are
-   * not handled here).
+   * Read a signed integer: major type 0 yields {@code n}, major type 1 yields {@code -1 - n}. The
+   * value must fit in a {@code long} (bignums, tags 2/3, are not handled here).
    */
   public long readInt() {
     int initial = readRawByte() & 0xFF;
@@ -131,9 +130,10 @@ public final class CborReader {
 
   /**
    * Read a definite-length UTF-8 text string.
-   * <p>Copies bytes into a {@code byte[]} for charset decoding — unlike
-   * {@link #readByteString()}, zero-copy via {@link MemorySegment#asSlice} is not used here
-   * because {@link String} construction requires a {@code byte[]} (or equivalent) input.
+   *
+   * <p>Copies bytes into a {@code byte[]} for charset decoding — unlike {@link #readByteString()},
+   * zero-copy via {@link MemorySegment#asSlice} is not used here because {@link String}
+   * construction requires a {@code byte[]} (or equivalent) input.
    */
   public String readTextString() {
     long len = readLength(3);
@@ -182,9 +182,8 @@ public final class CborReader {
   }
 
   /**
-   * If the next byte is the break marker (0xFF), consume it and return true;
-   * otherwise leave the position unchanged and return false. Used to terminate
-   * indefinite-length arrays/maps.
+   * If the next byte is the break marker (0xFF), consume it and return true; otherwise leave the
+   * position unchanged and return false. Used to terminate indefinite-length arrays/maps.
    */
   public boolean tryReadBreak() {
     if (pos < limit && (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) == 0xFF) {
@@ -195,10 +194,9 @@ public final class CborReader {
   }
 
   /**
-   * Read a CBOR-in-CBOR item — tag 24 wrapping a byte string — and return the
-   * inner encoded bytes as a zero-copy slice. The original bytes are preserved
-   * (never re-encoded), which is essential: Cardano block/header hashes are
-   * computed over exactly these bytes.
+   * Read a CBOR-in-CBOR item — tag 24 wrapping a byte string — and return the inner encoded bytes
+   * as a zero-copy slice. The original bytes are preserved (never re-encoded), which is essential:
+   * Cardano block/header hashes are computed over exactly these bytes.
    */
   public MemorySegment readCborInCbor() {
     long tag = readTag();
@@ -209,11 +207,31 @@ public final class CborReader {
   }
 
   /**
-   * Consume exactly one CBOR item of any type (recursively, for arrays/maps/
-   * tags), advancing past it. Used to skip header/transaction fields we do not
-   * need to interpret. Throws {@link CborUnderflowException} on a truncated item.
+   * Maximum nesting depth {@link #skipValue()} will descend. A hostile peer can pack tens of
+   * thousands of array/map/tag headers into a small frame (each nesting level is one byte, e.g.
+   * {@code 0x81}); a naive recursive skip would {@code StackOverflowError}, which is an {@link
+   * Error} that escapes the {@code catch (RuntimeException)} guards in the follower/server loops
+   * and can kill the node. This bound throws a clean {@link CborException} (a protocol error →
+   * connection teardown) long before the stack is exhausted, and is far above any legitimate
+   * Cardano structure (blocks/headers/transactions nest well under 20). (CBOR-1.)
+   */
+  private static final int MAX_NESTING_DEPTH = 1024;
+
+  /**
+   * Consume exactly one CBOR item of any type (recursively, for arrays/maps/ tags), advancing past
+   * it. Used to skip header/transaction fields we do not need to interpret. Throws {@link
+   * CborUnderflowException} on a truncated item, or {@link CborException} if nesting exceeds {@link
+   * #MAX_NESTING_DEPTH}.
    */
   public void skipValue() {
+    skipValue(0);
+  }
+
+  private void skipValue(int depth) {
+    if (depth > MAX_NESTING_DEPTH) {
+      throw new CborException(
+          "CBOR nesting depth exceeds " + MAX_NESTING_DEPTH + " — refusing to recurse further");
+    }
     int initial = readRawByte() & 0xFF;
     int major = initial >>> 5;
     int ai = initial & 0x1F;
@@ -221,12 +239,12 @@ public final class CborReader {
       case 0, 1 -> readArgument(ai); // integer: consume its argument bytes
       case 6 -> {
         readArgument(ai); // tag value
-        skipValue(); // the tagged item
+        skipValue(depth + 1); // the tagged item
       }
       case 2, 3 -> { // byte / text string
         if (ai == 31) {
           while (!tryReadBreak()) {
-            skipValue();
+            skipValue(depth + 1);
           }
         } else {
           advance(readArgument(ai));
@@ -235,26 +253,26 @@ public final class CborReader {
       case 4 -> { // array
         if (ai == 31) {
           while (!tryReadBreak()) {
-            skipValue();
+            skipValue(depth + 1);
           }
         } else {
           long n = readArgument(ai);
           for (long i = 0; i < n; i++) {
-            skipValue();
+            skipValue(depth + 1);
           }
         }
       }
       case 5 -> { // map
         if (ai == 31) {
           while (!tryReadBreak()) {
-            skipValue();
-            skipValue();
+            skipValue(depth + 1);
+            skipValue(depth + 1);
           }
         } else {
           long n = readArgument(ai);
           for (long i = 0; i < n; i++) {
-            skipValue();
-            skipValue();
+            skipValue(depth + 1);
+            skipValue(depth + 1);
           }
         }
       }
@@ -278,9 +296,9 @@ public final class CborReader {
   }
 
   /**
-   * Return the raw bytes of the next complete item as a zero-copy slice, leaving
-   * the cursor just past it. Useful for capturing a sub-item (e.g. a header)
-   * verbatim without committing to its internal shape.
+   * Return the raw bytes of the next complete item as a zero-copy slice, leaving the cursor just
+   * past it. Useful for capturing a sub-item (e.g. a header) verbatim without committing to its
+   * internal shape.
    */
   public MemorySegment readRawItem() {
     long start = pos;
@@ -294,7 +312,8 @@ public final class CborReader {
     int initial = readRawByte() & 0xFF;
     int major = initial >>> 5;
     if (major != expectedMajor) {
-      throw new CborException("expected major type " + expectedMajor + " but found major type " + major);
+      throw new CborException(
+          "expected major type " + expectedMajor + " but found major type " + major);
     }
     int ai = initial & 0x1F;
     if (ai == 31) {
@@ -307,7 +326,8 @@ public final class CborReader {
     int initial = readRawByte() & 0xFF;
     int major = initial >>> 5;
     if (major != expectedMajor) {
-      throw new CborException("expected major type " + expectedMajor + " but found major type " + major);
+      throw new CborException(
+          "expected major type " + expectedMajor + " but found major type " + major);
     }
     int ai = initial & 0x1F;
     if (ai == 31) {
@@ -317,9 +337,9 @@ public final class CborReader {
   }
 
   /**
-   * Decode the argument indicated by an initial byte's 5-bit additional info,
-   * enforcing canonical shortest-form. Returned as a raw 64-bit value (callers
-   * that need unsigned semantics use {@link Long#compareUnsigned}).
+   * Decode the argument indicated by an initial byte's 5-bit additional info, enforcing canonical
+   * shortest-form. Returned as a raw 64-bit value (callers that need unsigned semantics use {@link
+   * Long#compareUnsigned}).
    */
   private long readArgument(int additionalInfo) {
     if (additionalInfo < 24) {
@@ -354,8 +374,7 @@ public final class CborReader {
         }
         return v;
       }
-      default ->
-          throw new CborException("reserved additional information " + additionalInfo);
+      default -> throw new CborException("reserved additional information " + additionalInfo);
     }
   }
 
@@ -381,7 +400,8 @@ public final class CborReader {
     // `limit - pos` is non-negative (invariant), so this cannot overflow — unlike `pos + n` for a
     // hostile near-Long.MAX_VALUE declared length.
     if (n < 0 || n > limit - pos) {
-      throw new CborUnderflowException("unexpected end of CBOR input: declared length exceeds remaining bytes");
+      throw new CborUnderflowException(
+          "unexpected end of CBOR input: declared length exceeds remaining bytes");
     }
     pos += n;
   }

@@ -18,6 +18,7 @@ package com.zw3rk.bean.cbor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.foreign.MemorySegment;
 import org.junit.jupiter.api.Test;
@@ -70,7 +71,12 @@ final class CborSkipTest {
   @Test
   void skipsIndefiniteArrayAndTaggedItem() {
     byte[] indefinite =
-        new CborWriter().beginIndefiniteArray().writeUInt(1).writeUInt(2).writeBreak().toByteArray();
+        new CborWriter()
+            .beginIndefiniteArray()
+            .writeUInt(1)
+            .writeUInt(2)
+            .writeBreak()
+            .toByteArray();
     skipThenExpectSentinel(indefinite);
 
     byte[] tagged = new CborWriter().writeCborInCbor(new byte[] {0x01}).toByteArray();
@@ -112,8 +118,7 @@ final class CborSkipTest {
     skipThenExpectSentinel(tagged);
 
     // tag(1) "hello"
-    byte[] taggedText =
-        new CborWriter().writeTag(1).writeText("hello").toByteArray();
+    byte[] taggedText = new CborWriter().writeTag(1).writeText("hello").toByteArray();
     skipThenExpectSentinel(taggedText);
   }
 
@@ -128,18 +133,7 @@ final class CborSkipTest {
     skipThenExpectSentinel(f32);
 
     // f64 1.0
-    byte[] f64 =
-        new byte[] {
-          (byte) 0xFB,
-          0x3F,
-          (byte) 0xF0,
-          0x00,
-          0x00,
-          0x00,
-          0x00,
-          0x00,
-          0x00
-        };
+    byte[] f64 = new byte[] {(byte) 0xFB, 0x3F, (byte) 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     skipThenExpectSentinel(f64);
   }
 
@@ -152,5 +146,28 @@ final class CborSkipTest {
     }
     w.writeUInt(1);
     skipThenExpectSentinel(w.toByteArray());
+  }
+
+  @Test
+  void allowsDeepButBoundedNesting() {
+    // 1000 levels — deeper than any real Cardano structure, but under the guard — still skips.
+    CborWriter w = new CborWriter();
+    for (int i = 0; i < 1000; i++) {
+      w.writeArrayHeader(1);
+    }
+    w.writeUInt(1);
+    skipThenExpectSentinel(w.toByteArray());
+  }
+
+  @Test
+  void rejectsPathologicallyDeepNestingWithoutStackOverflow() {
+    // ~200k single-element array headers (0x81): a few hundred KB — well under the mux's 16 MiB
+    // message cap — that a naive recursive skip would StackOverflowError on. The depth guard must
+    // throw a clean CborException (a protocol error → teardown), never an Error that escapes the
+    // follower/server catch(RuntimeException) and kills the node (CBOR-1).
+    byte[] bomb = new byte[200_000];
+    java.util.Arrays.fill(bomb, (byte) 0x81); // array(1), repeated
+    CborException ex = assertThrows(CborException.class, () -> reader(bomb).skipValue());
+    assertTrue(ex.getMessage().contains("nesting depth"), ex.getMessage());
   }
 }
