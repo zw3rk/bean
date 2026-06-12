@@ -16,10 +16,14 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -35,6 +39,8 @@ import com.zw3rk.bean.storage.RawUtxoStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -240,14 +246,26 @@ public final class FullNodeMain {
           servedSocket.toAbsolutePath(),
           servedSocket);
 
+      // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
+      // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
+      // failure disables governance enactment but never stops the node following.
+      GovernanceSeed govSeed =
+          snapshotStateBytes != null && snapshotQueryState != null
+              ? decodeGovernanceSeed(snapshotStateBytes, snapshotQueryState, network, basePoint)
+              : null;
+
       // Keep the on-chain governance state current with the followed chain — the live inputs for
-      // the RATIFY/ENACT engine (increment 6a). Meaningful only alongside the served snapshot UTxO;
-      // accumulation only for now — nothing serves from it yet (the epoch-boundary trigger that
-      // re-serves enacted pparams is increment 6e, which also needs the DRep-stake/expiry/committee
-      // inputs + a seed from the snapshot's ConwayGovState). The tracker is defensive (never throws
-      // out, so it cannot stall the follow loop) but has no precise rollback undo yet — see its
-      // Javadoc; both must be resolved before 6e wires it to serving.
-      GovernanceTracker governanceTracker = snapshotUtxo != null ? new GovernanceTracker() : null;
+      // the RATIFY/ENACT engine (increment 6a). Seeded from the snapshot's ConwayGovState so the
+      // proposals + votes that predate the bootstrap are present (the DRep-vote-delegation state is
+      // not needed here — the DRep stake distribution comes from the pulser snapshot, not from
+      // re-deriving delegations). The follow path folds later votes on top. Defensive (never throws
+      // out, so it cannot stall the follow loop); no precise rollback undo yet — see its Javadoc.
+      GovernanceTracker governanceTracker =
+          snapshotUtxo != null
+              ? (govSeed != null
+                  ? new GovernanceTracker(govSeed.seed().govState(), VoteDelegationState.EMPTY)
+                  : new GovernanceTracker())
+              : null;
 
       // Keep the served pparams' protocol version current with the followed chain (increment 6
       // step 3): when a followed Conway header's protocol version differs from the served one,
@@ -258,6 +276,35 @@ public final class FullNodeMain {
               ? new ProtocolVersionEnactor(
                   snapshotQueryState::protocolParametersCbor, snapshotQueryState::enact)
               : null;
+
+      // Drive RATIFY/ENACT at the first epoch boundary (increment 6 step 5/the epoch trigger): run
+      // the full vote tally over the live gov-state + the snapshot's distributions and write any
+      // enacted pparams (incl. a ratified ParameterChange's cost model) to the served state.
+      // Engaged
+      // only when the per-network epoch schedule self-checks against the snapshot; composes with
+      // the
+      // header-driven pvEnactor (both write the served pparams). See GovernanceEnactor.
+      GovernanceEnactor govEnactor =
+          govSeed != null && governanceTracker != null
+              ? new GovernanceEnactor(
+                  govSeed.epochs(),
+                  govSeed.bootstrapEpoch(),
+                  govSeed.seed(),
+                  govSeed.committeeHotAuthorizations(),
+                  govSeed.committeeMinSize(),
+                  governanceTracker::govState,
+                  snapshotQueryState::protocolParametersCbor,
+                  snapshotQueryState::enact)
+              : null;
+      if (govSeed != null) {
+        System.out.printf(
+            "⚖️  governance enactment armed for the epoch %d boundary (committee %d members,"
+                + " %d DReps, %d pools in the ratification distributions)%n",
+            govSeed.bootstrapEpoch() + 1,
+            govSeed.seed().committeeMembers().size(),
+            govSeed.seed().dRepDistribution().perDRep().size(),
+            govSeed.seed().poolStakes().size());
+      }
 
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
@@ -271,20 +318,75 @@ public final class FullNodeMain {
           5_000,
           mempool,
           snapshotPoint,
-          composeFollowSink(snapshotUtxo, mmapSink, governanceTracker, pvEnactor));
+          composeFollowSink(snapshotUtxo, mmapSink, governanceTracker, pvEnactor, govEnactor));
+    }
+  }
+
+  /**
+   * The decoded snapshot governance seed + the network epoch schedule, assembled once at bootstrap
+   * for {@link GovernanceEnactor}. {@code null} if the snapshot's governance state cannot be
+   * decoded or the epoch schedule does not match the snapshot (in which case enactment is disabled
+   * and the protocol version is still kept current by {@link ProtocolVersionEnactor}).
+   */
+  private record GovernanceSeed(
+      SnapshotGovState seed,
+      Map<Credential, Optional<Credential>> committeeHotAuthorizations,
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      long committeeMinSize) {}
+
+  /** Decode the governance seed, returning {@code null} (and logging) if anything is off. */
+  private static GovernanceSeed decodeGovernanceSeed(
+      byte[] snapshotStateBytes,
+      SnapshotNodeQueryState snapshotQueryState,
+      String network,
+      LedgerPoint basePoint) {
+    try {
+      SnapshotGovState seed =
+          SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(snapshotStateBytes));
+      Map<Credential, Optional<Credential>> committeeHotAuthorizations =
+          SnapshotGovStateLoader.decodeCommitteeAuthorizations(
+              SnapshotLoader.rawVState(snapshotStateBytes));
+      long bootstrapEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
+      long committeeMinSize =
+          SnapshotLoader.loadCommitteeMinSize(snapshotQueryState.protocolParametersCbor());
+      EpochSchedule epochs = EpochSchedule.forNetwork(network);
+      // Self-check the slot→epoch arithmetic against the snapshot; only engage if it matches.
+      if (basePoint == null || !epochs.agreesWith(basePoint.slot(), bootstrapEpoch)) {
+        System.err.printf(
+            "governance enactment disabled: epoch schedule for %s does not match the snapshot"
+                + " (slot %s -> epoch %d, expected %d)%n",
+            network,
+            basePoint == null ? "?" : basePoint.slot(),
+            basePoint == null ? -1 : epochs.epochOf(basePoint.slot()),
+            bootstrapEpoch);
+        return null;
+      }
+      return new GovernanceSeed(
+          seed, committeeHotAuthorizations, epochs, bootstrapEpoch, committeeMinSize);
+    } catch (RuntimeException e) {
+      System.err.println("governance enactment disabled: failed to decode the snapshot seed: " + e);
+      return null;
     }
   }
 
   /**
    * Compose the {@link BlockSink} the follow loop feeds: the live UTxO ({@code SnapshotUtxo}), the
-   * mmap-backed LedgerDb (when present), and the governance tracker (increment 6a). Returns {@code
-   * null} in the M1 persist-only mode (no snapshot UTxO), preserving the prior behaviour.
+   * mmap-backed LedgerDb (when present), the governance tracker (increment 6a), the
+   * protocol-version enactor (step 3), and the epoch-boundary governance enactor (the trigger).
+   * Returns {@code null} in the M1 persist-only mode (no snapshot UTxO), preserving the prior
+   * behaviour.
+   *
+   * <p>Sink order matters: the governance tracker folds a block's votes <em>before</em> the enactor
+   * runs at a boundary, and the enactor's full enactment precedes the protocol-version enactor's
+   * redundant version bump (both idempotent on the protocol-version field).
    */
   private static BlockSink composeFollowSink(
       SnapshotUtxo utxo,
       LedgerDbBlockSink mmap,
       GovernanceTracker governance,
-      ProtocolVersionEnactor pvEnactor) {
+      ProtocolVersionEnactor pvEnactor,
+      GovernanceEnactor govEnactor) {
     if (utxo == null) {
       return null; // persist-only: no stateful sink
     }
@@ -295,6 +397,9 @@ public final class FullNodeMain {
     }
     if (governance != null) {
       sinks.add(governance);
+    }
+    if (govEnactor != null) {
+      sinks.add(govEnactor);
     }
     if (pvEnactor != null) {
       sinks.add(pvEnactor);

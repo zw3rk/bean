@@ -1,0 +1,74 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+/**
+ * Converts an absolute slot to its epoch number — the per-network era schedule used to detect epoch
+ * boundaries in the follow path (so {@link GovernanceEnactor} can run RATIFY/ENACT once per
+ * boundary). A standing limitation noted in the milestone plan is that bean's N2C {@code
+ * GetEraHistory} is hard-coded to Preview ({@code epochSize 86400}); this is the correct
+ * per-network schedule for the governance trigger, separate from that hardcode.
+ *
+ * <p>Cardano slots are absolute seconds since the system start. Byron epochs are {@code 21600}
+ * slots of 20 s; the Shelley era onward uses {@code 432000}-slot epochs of 1 s (both 5 days). For a
+ * slot in the Shelley+ era the epoch is {@code shelleyFirstEpoch + (slot - shelleyFirstSlot) /
+ * shelleyEpochLength}; a slot in the Byron prefix is {@code slot / byronSlotsPerEpoch}. Preview has
+ * no Byron era (it starts in a Praos era), so its schedule is simply {@code slot / 86400}.
+ *
+ * <p>The per-network anchors below are network constants (like the network magic). They are
+ * <b>self-checked</b> against the bootstrap snapshot: {@link #agreesWith} confirms {@code
+ * epochOf(snapshotSlot) == nesEL}, and the enactment trigger only engages when it holds — so a
+ * wrong anchor degrades to "no governance enactment" (the protocol version is still kept current by
+ * the header-driven {@link ProtocolVersionEnactor}), never to a wrong epoch.
+ */
+public record EpochSchedule(
+    long byronSlotsPerEpoch,
+    long shelleyFirstSlot,
+    long shelleyFirstEpoch,
+    long shelleyEpochLength) {
+
+  /**
+   * The epoch schedule for a named network. PreProd: 4 Byron epochs (slots 0..86399), Shelley from
+   * slot 86400 = epoch 4, 432000-slot epochs — verified: this reproduces {@code nesEL = 293} at the
+   * e293 snapshot's slot 125082980. Mainnet: 208 Byron epochs, Shelley from slot 4492800 = epoch
+   * 208. Preview: no Byron, 86400-slot epochs from genesis.
+   */
+  public static EpochSchedule forNetwork(String network) {
+    return switch (network) {
+      case "preprod" -> new EpochSchedule(21_600, 86_400, 4, 432_000);
+      case "mainnet" -> new EpochSchedule(21_600, 4_492_800, 208, 432_000);
+      case "preview" -> new EpochSchedule(86_400, 0, 0, 86_400);
+      default -> throw new IllegalArgumentException("unknown network: " + network);
+    };
+  }
+
+  /** The epoch the given absolute slot falls in. */
+  public long epochOf(long slot) {
+    if (slot < shelleyFirstSlot) {
+      return slot / byronSlotsPerEpoch;
+    }
+    return shelleyFirstEpoch + (slot - shelleyFirstSlot) / shelleyEpochLength;
+  }
+
+  /**
+   * Whether this schedule agrees with the bootstrap snapshot — {@code epochOf(snapshotSlot)} equals
+   * the snapshot's stored epoch ({@code nesEL}). The trigger engages only when this holds.
+   */
+  public boolean agreesWith(long snapshotSlot, long nesEL) {
+    return epochOf(snapshotSlot) == nesEL;
+  }
+}
