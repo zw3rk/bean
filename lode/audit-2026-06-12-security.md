@@ -702,8 +702,18 @@ halt) pending a live-oracle cross-check before enforcement.
 | **CRY-1** | Pluggable Ed25519 backend; libsodium `crypto_sign_verify_detached` installed at startup so the accept set matches cardano-node (cofactorless + small-order-R reject); differential-tested | `crypto: match cardano-node's Ed25519 accept set …` |
 | TX-6 (network subset) | Check withdrawal reward-account network + run output/body-network checks on the mempool admit path | `ledger: check withdrawal reward-account + body/output network …` |
 | TX-12 | Validate `auxiliary_data_hash` against the carried metadata (state-free) | `ledger: validate auxiliary_data_hash …` |
+| STOR-4 (by-txin) | Make the `query utxo --tx-in` read an atomic snapshot vs block application | `n2c: make the by-txin UTxO query an atomic snapshot …` |
 
-Tally: ~36 finding IDs closed across 21 commits (19 code + 2 docs).
+Tally: ~37 finding IDs closed across 23 commits (20 code + 3 docs).
+
+**The remaining items are gated — each verified individually:** they require a live
+cardano-node oracle to confirm no false-reject (CONS-1/9, STOR-2/3/6, CBOR-3,
+TX-8/14), new protocol params parsed from the snapshot with reject-divergence risk
+(TX-5/7 deposits), are out of scope per the no-Byron policy (TX-17), are phase-2/M5
+(CRY-3/4/5), documented accepted-risk (CRY-6/8), perf-only (STOR-7, POOL-9), or
+largely mooted on the admit path by TX-1 (TX-3/16/18). None can be closed
+safely + correctly + test-verifiably in an unattended session without risking a
+node-halting regression on valid data.
 
 ### Deferred — with rationale and recommended next step
 
