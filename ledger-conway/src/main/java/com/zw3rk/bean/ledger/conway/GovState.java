@@ -53,6 +53,18 @@ public final class GovState {
   }
 
   /**
+   * Seed a gov-state from an existing set of tabled proposals + their votes — e.g. the proposals a
+   * bootstrap snapshot's {@code ConwayGovState} already carries (predating the followed blocks).
+   * Defensive copies are taken; subsequent {@link #applyTx} folds followed-block governance on top.
+   */
+  public static GovState seeded(
+      Map<GovActionId, ProposalProcedure> tabled, Map<GovActionId, Map<Voter, Vote>> votes) {
+    Map<GovActionId, Map<Voter, Vote>> copied = new LinkedHashMap<>();
+    votes.forEach((id, perVoter) -> copied.put(id, new LinkedHashMap<>(perVoter)));
+    return new GovState(new LinkedHashMap<>(tabled), copied);
+  }
+
+  /**
    * Fold one transaction's governance in: table each proposal under {@code (txId, index)}, and
    * record each vote (a voter's later vote on the same action overwrites the earlier one). Returns
    * a new {@code GovState}; an empty {@link TxGovernance} returns {@code this} unchanged.

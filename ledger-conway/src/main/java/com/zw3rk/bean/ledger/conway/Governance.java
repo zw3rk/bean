@@ -221,17 +221,22 @@ public final class Governance {
   /** Decode {@code proposal_procedures = nonempty_oset<proposal_procedure>} (tx body key 20). */
   public static List<ProposalProcedure> decodeProposalProcedures(CborReader r) {
     List<ProposalProcedure> out = new ArrayList<>();
-    forEachItem(
-        r,
-        () -> {
-          r.readArrayHeader(); // [deposit, reward_account, gov_action, anchor]
-          long deposit = r.readUInt();
-          byte[] rewardAccount = bytes(r.readByteString());
-          GovAction action = decodeGovAction(r);
-          skipAnchor(r); // [url, data_hash] — metadata, not enactment-relevant
-          out.add(new ProposalProcedure(deposit, rewardAccount, action));
-        });
+    forEachItem(r, () -> out.add(decodeProposalProcedure(r)));
     return out;
+  }
+
+  /**
+   * Decode a single {@code proposal_procedure = [deposit, reward_account, gov_action, anchor]} (the
+   * anchor is discarded). Reused both for a tx body's procedures and for the {@code
+   * gasProposalProcedure} field of a snapshot {@code GovActionState}.
+   */
+  public static ProposalProcedure decodeProposalProcedure(CborReader r) {
+    r.readArrayHeader(); // [deposit, reward_account, gov_action, anchor]
+    long deposit = r.readUInt();
+    byte[] rewardAccount = bytes(r.readByteString());
+    GovAction action = decodeGovAction(r);
+    skipAnchor(r); // [url, data_hash] — metadata, not enactment-relevant
+    return new ProposalProcedure(deposit, rewardAccount, action);
   }
 
   /**

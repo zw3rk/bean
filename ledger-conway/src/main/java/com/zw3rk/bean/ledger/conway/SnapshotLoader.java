@@ -117,6 +117,22 @@ public final class SnapshotLoader {
     return r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
   }
 
+  /**
+   * The raw CBOR of the Conway {@code ConwayGovState} array (UTxOState[3]) — the snapshot's
+   * governance state: {@code [proposals, committee, constitution, curPParams, prevPParams,
+   * futurePParams, dRepPulsingState]}. Used to seed the live governance/enactment engine (the
+   * tabled proposals, committee, and prev-action chain that predate the bootstrap snapshot).
+   */
+  public static byte[] rawConwayGovState(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    enterAndSkipTo(r, 1); // EpochState     -> LedgerState
+    enterAndSkipTo(r, 1); // LedgerState    -> UTxOState
+    enterAndSkipTo(r, 3); // UTxOState       -> ConwayGovState (positioned at it)
+    return r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+  }
+
   /** Extract the Conway protocol parameters from the snapshot {@code state} bytes. */
   public static ProtocolParams loadProtocolParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -590,9 +606,10 @@ public final class SnapshotLoader {
       CborReader r = new CborReader(segment);
       r.readArrayHeader(); // array(1) wrapping the map
       long entries = r.readMapHeader();
-      int capacity = entries >= 0
-          ? (int) Math.min((long) (entries / 0.75) + 1, Integer.MAX_VALUE - 8)
-          : 1 << 22;
+      int capacity =
+          entries >= 0
+              ? (int) Math.min((long) (entries / 0.75) + 1, Integer.MAX_VALUE - 8)
+              : 1 << 22;
       Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>(capacity);
       if (entries < 0) {
         while (!r.tryReadBreak()) {
