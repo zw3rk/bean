@@ -1,5 +1,22 @@
 # Increment 6 (live pparams via governance) — session handoff & continuation
 
+> **✅✅ UPDATE 2026-06-12 (SOAK PASSED — definition of done met):** deployed to darwin-1
+> (`/var/root/cardano-bean-inc6`, commit `436355c`) and followed across the **van Rossem 293→294
+> fork live**. bean's served `query protocol-parameters` is **byte-identical to the stock
+> cardano-node oracle (19563 bytes, `protocolVersion [11,0]` + the full cost models)** — the pparams
+> cross-check is **zero-divergence across the fork** (the old static build would still serve PV10).
+> Notes: the PV bump was carried by the header-driven `ProtocolVersionEnactor` (step 3); the
+> tally-driven `GovernanceEnactor` **armed live with the real distributions** (14 committee, 168
+> DReps, 465 pools) but did not fire its tally here — resuming from the prior caught-up db left the
+> `GovernanceTracker` short of the mid-epoch-293 votes, and the fork carried **no** concurrent
+> `ParameterChange` (so the full pparams matched via the PV bump alone) — the tally path is verified
+> separately (real-data `GovStateProbeTest` ratifies the HFI→PV11). **A blocker found + fixed during
+> the soak:** `ConwayTx.decodeValue` rejected an on-chain `[coin, {}]` (empty-multiasset) output and
+> wedged the follower at slot 125343500 — fixed to decode it as ada (commit `436355c`, regression
+> `d6fbb04`; the `conway-decode-leniency` class). **Separate known gap (NOT increment 6):** bean's
+> N2C era-history is Preview-hardcoded, so `query tip` reports the wrong **epoch** on preprod (1451
+> vs the oracle's 294) — `preprod-vanrossem-soak-findings` gap (a); pparams are unaffected.
+>
 > **✅ UPDATE 2026-06-12 (increment 6 code-complete):** the remaining snapshot decoders **and** the
 > epoch-boundary trigger are now **done and real-data-verified**; only the on-darwin-1 rebuild+soak
 > (§4 item 6, owner-gated on SSH access) remains. Landed this session (commits `6faef01`,
