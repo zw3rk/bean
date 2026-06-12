@@ -27,14 +27,18 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import javafx.geometry.Bounds;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Cursor;
+import javafx.scene.Group;
+import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Tooltip;
+import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.Priority;
@@ -48,6 +52,7 @@ import javafx.scene.shape.MoveTo;
 import javafx.scene.shape.Path;
 import javafx.scene.shape.Rectangle;
 import javafx.scene.shape.StrokeLineCap;
+import javafx.scene.transform.Scale;
 
 /**
  * A UTxO / transaction flow graph: a left-to-right node-link diagram of the selected scope's funds.
@@ -90,6 +95,11 @@ final class UtxoGraphView {
   // The scroll pane wrapping the canvas — panning is disabled while a card is dragged so the view
   // does not pan out from under the gesture.
   private ScrollPane scroll;
+  // Canvas zoom (pinch / Ctrl+scroll / buttons). A Scale transform pivoted at the origin so the
+  // wrapping Group reports scaled bounds and the scroll pane scrolls the zoomed content correctly.
+  private final Scale zoom = new Scale(1, 1, 0, 0);
+  private static final double MIN_ZOOM = 0.2;
+  private static final double MAX_ZOOM = 4.0;
   // Every UTxO of ours we have ever observed (key -> lovelace), accumulated across rebuilds and
   // never pruned. Lets a tx's already-spent input still render as a consumed node after it has left
   // the confirmed set (the follower's knownValues may not cover UTxOs created before it started).
@@ -101,10 +111,29 @@ final class UtxoGraphView {
 
   Region build() {
     canvas.setStyle("-fx-background-color: #f4f4f6;");
-    scroll = new ScrollPane(canvas);
+    // The canvas is scaled by `zoom`; a Group around it reports the scaled bounds so the scroll pane
+    // scrollbars track the zoomed content. (A ScrollPane sizes a Group child to the child's bounds.)
+    canvas.getTransforms().add(zoom);
+    Group zoomGroup = new Group(canvas);
+    scroll = new ScrollPane(zoomGroup);
     scroll.setPannable(true);
     scroll.setStyle("-fx-background: #f4f4f6; -fx-background-color: #f4f4f6;");
     VBox.setVgrow(scroll, Priority.ALWAYS);
+
+    // Trackpad pinch and Ctrl/Cmd+scroll zoom; plain scroll keeps panning.
+    zoomGroup.setOnZoom(
+        e -> {
+          setZoom(zoom.getX() * e.getZoomFactor());
+          e.consume();
+        });
+    scroll.addEventFilter(
+        ScrollEvent.SCROLL,
+        e -> {
+          if (e.isShortcutDown() || e.isControlDown()) {
+            setZoom(zoom.getX() * (e.getDeltaY() > 0 ? 1.1 : 1 / 1.1));
+            e.consume();
+          }
+        });
 
     CheckBox sankeyToggle = new CheckBox("Sankey — edge width ∝ log(value)");
     sankeyToggle.setStyle("-fx-font-size: 11px; -fx-text-fill: #475569;");
@@ -136,7 +165,17 @@ final class UtxoGraphView {
           rebuild();
         });
 
-    HBox toolbar = new HBox(14, sankeyToggle, layoutToggle, resetOrder);
+    // Zoom controls (also: trackpad pinch / Ctrl+scroll). Fit scales the whole graph to the window.
+    Button zoomOut = zoomButton("−", () -> setZoom(zoom.getX() / 1.25));
+    Button zoomReset = zoomButton("100%", () -> setZoom(1.0));
+    Button zoomIn = zoomButton("+", () -> setZoom(zoom.getX() * 1.25));
+    Button fit = zoomButton("Fit", this::fitToWindow);
+    HBox zoomBox = new HBox(4, zoomOut, zoomReset, zoomIn, fit);
+    zoomBox.setAlignment(Pos.CENTER_LEFT);
+
+    Region spacer = new Region();
+    HBox.setHgrow(spacer, Priority.ALWAYS);
+    HBox toolbar = new HBox(14, sankeyToggle, layoutToggle, resetOrder, spacer, zoomBox);
     toolbar.setAlignment(Pos.CENTER_LEFT);
     toolbar.setPadding(new Insets(0, 0, 8, 2));
 
@@ -166,6 +205,51 @@ final class UtxoGraphView {
     lastHistory = store.txHistoryProperty().get();
     rebuild();
     return new VBox(toolbar, scroll);
+  }
+
+  private static Button zoomButton(String text, Runnable action) {
+    Button b = new Button(text);
+    b.setStyle("-fx-font-size: 11px; -fx-padding: 1 7; -fx-background-radius: 4;");
+    b.setFocusTraversable(false);
+    b.setOnAction(e -> action.run());
+    return b;
+  }
+
+  /** Set the canvas zoom (clamped to [MIN_ZOOM, MAX_ZOOM]), keeping the viewport centre fixed. */
+  private void setZoom(double target) {
+    double s1 = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, target));
+    double s0 = zoom.getX();
+    if (Math.abs(s1 - s0) < 1e-9) {
+      return;
+    }
+    Bounds vp = scroll.getViewportBounds();
+    double contentW = canvas.getWidth();
+    double contentH = canvas.getHeight();
+    // The content point (pre-scale) currently shown at the viewport centre — kept fixed across zoom.
+    double cx =
+        (scroll.getHvalue() * Math.max(0, contentW * s0 - vp.getWidth()) + vp.getWidth() / 2) / s0;
+    double cy =
+        (scroll.getVvalue() * Math.max(0, contentH * s0 - vp.getHeight()) + vp.getHeight() / 2) / s0;
+    zoom.setX(s1);
+    zoom.setY(s1);
+    scroll.layout(); // recompute the scrollable range at the new scale before re-centring
+    double scrollableW = Math.max(1e-9, contentW * s1 - vp.getWidth());
+    double scrollableH = Math.max(1e-9, contentH * s1 - vp.getHeight());
+    scroll.setHvalue((cx * s1 - vp.getWidth() / 2) / scrollableW);
+    scroll.setVvalue((cy * s1 - vp.getHeight() / 2) / scrollableH);
+  }
+
+  /** Scale the whole graph to fit the viewport, then scroll to the top-left. */
+  private void fitToWindow() {
+    Bounds vp = scroll.getViewportBounds();
+    double contentW = canvas.getWidth();
+    double contentH = canvas.getHeight();
+    if (contentW <= 0 || contentH <= 0 || vp.getWidth() <= 0) {
+      return;
+    }
+    setZoom(Math.min(vp.getWidth() / contentW, vp.getHeight() / contentH));
+    scroll.setHvalue(0);
+    scroll.setVvalue(0);
   }
 
   /** Gather the scoped sources, lay them out, and (re)draw the canvas. */
@@ -361,7 +445,8 @@ final class UtxoGraphView {
         });
     card.setOnMouseDragged(
         e -> {
-          double dy = e.getSceneY() - dragStartSceneY;
+          // Scene pixels → canvas-local pixels (the card lives in the scaled canvas).
+          double dy = (e.getSceneY() - dragStartSceneY) / zoom.getX();
           card.setTranslateY(dy);
           double cardCentreY = node.y() + dy + node.h() / 2;
           for (EdgeBinding b : bindings) {
