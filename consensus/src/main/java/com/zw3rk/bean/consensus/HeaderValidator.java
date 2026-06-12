@@ -17,29 +17,14 @@
 package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.ledger.conway.RawTx;
-import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.crypto.OperationalCert;
-import com.zw3rk.bean.ledger.conway.RawTx;
-import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
-import com.zw3rk.bean.ledger.conway.RawTx;
-import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.lang.foreign.MemorySegment;
-import com.zw3rk.bean.ledger.conway.RawTx;
-import com.zw3rk.bean.ledger.conway.Ratio;
 import java.lang.foreign.ValueLayout;
-import com.zw3rk.bean.ledger.conway.RawTx;
-import com.zw3rk.bean.ledger.conway.Ratio;
 import java.util.Arrays;
-import com.zw3rk.bean.ledger.conway.RawTx;
-import com.zw3rk.bean.ledger.conway.Ratio;
 import java.util.Optional;
-import com.zw3rk.bean.ledger.conway.RawTx;
-import com.zw3rk.bean.ledger.conway.Ratio;
 
 /**
  * Praos block-header validation — the verify side that pairs with {@link BlockForge}. Given a
@@ -76,6 +61,24 @@ public final class HeaderValidator {
       Ratio sigma,
       Ratio activeSlotCoeff,
       long slotsPerKesPeriod) {
+    // No genesis maxKESEvolutions given: fall back to the KES scheme's structural capacity. The
+    // overload below takes the genesis bound (62) the network enforces (CONS-7).
+    return verify(header, epochNonce, sigma, activeSlotCoeff, slotsPerKesPeriod, Sum6Kes.PERIODS);
+  }
+
+  /**
+   * As {@link #verify(byte[], byte[], Ratio, Ratio, long)}, but with the genesis {@code
+   * maxKESEvolutions} (62 on Cardano mainnet/preview/preprod) bounding the operational-cert
+   * evolution window, rather than the KES scheme's structural {@code Sum6Kes.PERIODS} (64). A
+   * header at KES key-period ≥ this bound is rejected as the node does ({@code KESAfterEndOCERT}).
+   */
+  public static boolean verify(
+      byte[] header,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions) {
     CborReader r = new CborReader(MemorySegment.ofArray(header));
     r.readArrayHeader(); // [header_body, kes_signature]
     byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
@@ -116,7 +119,7 @@ public final class HeaderValidator {
     // period math — identical for slot >= 0, but consistent at the boundary if a slot were
     // negative.
     long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
-    if (!ocert.withinWindow(blockKesPeriod, Sum6Kes.PERIODS)) {
+    if (!ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS))) {
       return false;
     }
     int keyPeriod = Math.toIntExact(blockKesPeriod - ocertKesPeriod);

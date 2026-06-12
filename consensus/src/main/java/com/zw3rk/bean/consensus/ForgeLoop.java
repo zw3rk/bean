@@ -61,6 +61,7 @@ public final class ForgeLoop {
       issuerColdVkey; // the header's issuer_vkey; also the opcert's authorizing key
   private final OperationalCert opcert;
   private final long slotsPerKesPeriod;
+  private final int maxKesEvolutions;
   private final int protocolMajor;
   private final int protocolMinor;
 
@@ -82,11 +83,43 @@ public final class ForgeLoop {
       long slotsPerKesPeriod,
       int protocolMajor,
       int protocolMinor) {
+    // No genesis maxKESEvolutions given: fall back to the KES scheme's structural capacity. Prefer
+    // the constructor that takes maxKesEvolutions so the forge stops at the genesis bound (CONS-7).
+    this(
+        chainDb,
+        vrf,
+        issuerColdVkey,
+        opcert,
+        initialKesKey,
+        slotsPerKesPeriod,
+        Sum6Kes.PERIODS,
+        protocolMajor,
+        protocolMinor);
+  }
+
+  /**
+   * As above, with the genesis {@code maxKESEvolutions} (62 on Cardano mainnet/preview/preprod) —
+   * the opcert evolution window the network enforces, which is independent of and ≤ the KES
+   * scheme's structural {@code Sum6Kes.PERIODS} (64). Forging at relative KES period ≥ this bound
+   * produces a block the network rejects as {@code KESAfterEndOCERT} (CONS-7), so the loop must
+   * stop here.
+   */
+  public ForgeLoop(
+      ChainDb chainDb,
+      SodiumVrf.KeyPair vrf,
+      byte[] issuerColdVkey,
+      OperationalCert opcert,
+      Sum6Kes.SignKey initialKesKey,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions,
+      int protocolMajor,
+      int protocolMinor) {
     this.chainDb = chainDb;
     this.vrf = vrf;
     this.issuerColdVkey = issuerColdVkey;
     this.opcert = opcert;
     this.slotsPerKesPeriod = slotsPerKesPeriod;
+    this.maxKesEvolutions = Math.min(maxKesEvolutions, Sum6Kes.PERIODS);
     this.protocolMajor = protocolMajor;
     this.protocolMinor = protocolMinor;
     this.kesKey = initialKesKey;
@@ -118,11 +151,14 @@ public final class ForgeLoop {
       return Optional.empty();
     }
 
-    // 2. KES window: the slot's period must lie within the opcert's [0, PERIODS) evolution window,
-    //    and at or after the key's current period (a spent period cannot be re-signed).
+    // 2. KES window: the slot's period must lie within the opcert's evolution window — [0,
+    //    maxKesEvolutions), the genesis bound the network enforces (CONS-7), not the KES scheme's
+    //    structural [0, Sum6Kes.PERIODS) — and at or after the key's current period (a spent period
+    //    cannot be re-signed). Forging at period ≥ maxKesEvolutions would produce a block the
+    //    network rejects as KESAfterEndOCERT.
     long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
     long keyPeriod = blockKesPeriod - opcert.kesPeriod();
-    if (keyPeriod < kesKeyPeriod || keyPeriod >= Sum6Kes.PERIODS) {
+    if (keyPeriod < kesKeyPeriod || keyPeriod >= maxKesEvolutions) {
       return Optional.empty();
     }
     evolveTo((int) keyPeriod);

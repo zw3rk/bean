@@ -16,10 +16,9 @@
  */
 package com.zw3rk.bean.node.forge;
 
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
-import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
@@ -108,6 +107,11 @@ public final class ForgeServeMain {
                   deleteRecursively(dbDir);
                 },
                 "forge-shutdown"));
+    // The genesis maxKESEvolutions the network enforces on operational certificates (62 on Cardano
+    // mainnet/preview/preprod) — the forge must stop at this bound, not the KES scheme's structural
+    // 64, or it would produce a block the network rejects as KESAfterEndOCERT near KES end-of-life
+    // (CONS-7).
+    int maxKesEvolutions = 62;
     ForgeLoop loop =
         new ForgeLoop(
             chainDb,
@@ -116,6 +120,7 @@ public final class ForgeServeMain {
             keys.opcert(),
             keys.kes(),
             slotsPerKesPeriod,
+            maxKesEvolutions,
             9,
             0);
 
@@ -180,9 +185,9 @@ public final class ForgeServeMain {
   }
 
   /**
-   * Seed the mempool from a tx-file: one standalone tx CBOR (hex) per non-blank, non-{@code #}
-   * line of {@code file} (none when {@code file} is null/blank), each admitted to the mempool so it
-   * is forged like any submitted transaction.
+   * Seed the mempool from a tx-file: one standalone tx CBOR (hex) per non-blank, non-{@code #} line
+   * of {@code file} (none when {@code file} is null/blank), each admitted to the mempool so it is
+   * forged like any submitted transaction.
    */
   private static void seedMempool(Mempool mempool, String file) throws java.io.IOException {
     if (file == null || file.isBlank()) {
