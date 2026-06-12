@@ -243,12 +243,12 @@ public final class CborReader {
       }
       case 2, 3 -> { // byte / text string
         if (ai == 31) {
-          while (!tryReadBreak()) {
-            skipValue(depth + 1);
-          }
-        } else {
-          advance(readArgument(ai));
+          // Indefinite-length strings: rejected on the read path (readByteString/readTextString),
+          // so reject them here too rather than silently accepting a form Cardano never emits and
+          // whose chunk validation skipValue does not enforce (CBOR-5).
+          throw new CborException("indefinite-length strings are not supported");
         }
+        advance(readArgument(ai));
       }
       case 4 -> { // array
         if (ai == 31) {
@@ -333,7 +333,14 @@ public final class CborReader {
     if (ai == 31) {
       return -1L; // indefinite length
     }
-    return readArgument(ai);
+    long n = readArgument(ai);
+    // A definite count with the high bit set (≥ 2^63) decodes to a negative long that collides with
+    // the indefinite sentinel (-1) and is in any case absurd; reject it so callers' `== -1`
+    // indefinite test is unambiguous (CBOR-2).
+    if (n < 0) {
+      throw new CborException("container count exceeds the supported range");
+    }
+    return n;
   }
 
   private long readLength(int expectedMajor) {

@@ -160,6 +160,33 @@ final class CborSkipTest {
   }
 
   @Test
+  void rejectsIndefiniteLengthStringInSkip() {
+    // CBOR-5: indefinite-length strings are rejected on the read path; skipValue must match rather
+    // than silently accept a form Cardano never emits. 0x5F = indefinite byte string.
+    byte[] indefStr = new byte[] {(byte) 0x5F, 0x41, 0x01, (byte) 0xFF};
+    assertThrows(CborException.class, () -> reader(indefStr).skipValue());
+  }
+
+  @Test
+  void rejectsDefiniteCountWithHighBitSet() {
+    // CBOR-2: a definite array count of 2^64-1 (0x9B FF*8) collides with the indefinite sentinel
+    // and is absurd — readArrayHeader must reject it, not return -1 (indefinite).
+    byte[] huge =
+        new byte[] {
+          (byte) 0x9B,
+          (byte) 0xFF,
+          (byte) 0xFF,
+          (byte) 0xFF,
+          (byte) 0xFF,
+          (byte) 0xFF,
+          (byte) 0xFF,
+          (byte) 0xFF,
+          (byte) 0xFF
+        };
+    assertThrows(CborException.class, () -> reader(huge).readArrayHeader());
+  }
+
+  @Test
   void rejectsPathologicallyDeepNestingWithoutStackOverflow() {
     // ~200k single-element array headers (0x81): a few hundred KB — well under the mux's 16 MiB
     // message cap — that a naive recursive skip would StackOverflowError on. The depth guard must
