@@ -608,9 +608,67 @@ public final class Builtins {
     checkArgCount(builtinName("equalsData"), args, 2);
     byte[] a = getData(args, 0, "equalsData");
     byte[] b = getData(args, 1, "equalsData");
-    // Structural equality via byte-level CBOR comparison.
-    // Plutus Core Data uses canonical CBOR encoding, so byte equality is correct.
-    return new UplcAst.Const.BoolValue(Arrays.equals(a, b));
+    // Plutus `equalsData` is STRUCTURAL (derived Eq Data), not byte equality:
+    // two Data values can be semantically equal yet differ in CBOR (definite vs
+    // indefinite lengths, bignum vs not, chunked vs not). A bean-constructed Data
+    // compared against an on-chain one byte-wise would wrongly differ — so compare
+    // the decoded trees.
+    return new UplcAst.Const.BoolValue(dataStructEquals(a, b));
+  }
+
+  /** Structural equality of two CBOR-encoded Plutus {@code Data} values. */
+  private static boolean dataStructEquals(byte[] a, byte[] b) {
+    int ca = classifyData(a);
+    int cb = classifyData(b);
+    if (ca != cb) {
+      return false;
+    }
+    return switch (ca) {
+      case 4 -> decodeCborInteger(a).equals(decodeCborInteger(b));               // I
+      case 5 -> Arrays.equals(decodeCborByteString(a), decodeCborByteString(b)); // B
+      case 3 -> dataListEquals(decodeCborList(a), decodeCborList(b));            // List
+      case 1 -> { // Constr: tag + fields
+        var pa = decodeCborConstr(a);
+        var pb = decodeCborConstr(b);
+        yield ((UplcAst.Const.IntegerValue) pa.fst()).value()
+                  .equals(((UplcAst.Const.IntegerValue) pb.fst()).value())
+            && dataListEquals((UplcAst.Const.ProtoList) pa.snd(),
+                              (UplcAst.Const.ProtoList) pb.snd());
+      }
+      case 2 -> { // Map: positional list of (Data, Data) pairs
+        var ma = decodeCborMap(a).elements();
+        var mb = decodeCborMap(b).elements();
+        if (ma.size() != mb.size()) {
+          yield false;
+        }
+        for (int i = 0; i < ma.size(); i++) {
+          var pa = (UplcAst.Const.ProtoPair) ma.get(i);
+          var pb = (UplcAst.Const.ProtoPair) mb.get(i);
+          if (!dataStructEquals(dataBytes(pa.fst()), dataBytes(pb.fst()))
+              || !dataStructEquals(dataBytes(pa.snd()), dataBytes(pb.snd()))) {
+            yield false;
+          }
+        }
+        yield true;
+      }
+      default -> Arrays.equals(a, b); // unreachable; defensive
+    };
+  }
+
+  private static boolean dataListEquals(UplcAst.Const.ProtoList la, UplcAst.Const.ProtoList lb) {
+    if (la.elements().size() != lb.elements().size()) {
+      return false;
+    }
+    for (int i = 0; i < la.elements().size(); i++) {
+      if (!dataStructEquals(dataBytes(la.elements().get(i)), dataBytes(lb.elements().get(i)))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static byte[] dataBytes(UplcAst.Const c) {
+    return ((UplcAst.Const.DataValue) c).cbor();
   }
 
   private static UplcAst.Const serialiseData(List<UplcAst.Const> args) {
@@ -990,10 +1048,11 @@ public final class Builtins {
     }
     int dataLen = bytes.length - offset;
 
-    byte[] cbor = new byte[2 + headerSize(dataLen) + dataLen];
+    byte[] cbor = new byte[1 + headerSize(dataLen) + dataLen];
     int pos = 0;
     cbor[pos++] = (byte) ((byte) 0xC0 | tag); // 0xC2 or 0xC3
-    pos += encodeCborByteStringHeader(cbor, pos, dataLen);
+    // encodeCborByteStringHeader returns the NEW absolute position, not a size.
+    pos = encodeCborByteStringHeader(cbor, pos, dataLen);
     System.arraycopy(bytes, offset, cbor, pos, dataLen);
     return cbor;
   }
@@ -1178,8 +1237,9 @@ public final class Builtins {
       BigInteger n = decodeCborUintValue(cbor, posRef, additional);
       return n.negate().subtract(BigInteger.ONE);
     } else if (majorType == 6 && (additional == 2 || additional == 3)) {
-      // Tagged bignum: tag 2 = positive, tag 3 = negative
-      posRef[0] = pos;
+      // Tagged bignum: tag 2 = positive, tag 3 = negative. The 1-byte tag
+      // (0xC2/0xC3) is followed by the magnitude byte string — skip the tag.
+      posRef[0] = pos + 1;
       byte[] bytes = decodeCborByteString(cbor, posRef);
       BigInteger n = new BigInteger(1, bytes); // unsigned
       if (additional == 3) {
@@ -1258,6 +1318,22 @@ public final class Builtins {
     if (majorType != 2) {
       throw new IllegalArgumentException(
           "expected CBOR bytestring (major type 2), got " + majorType);
+    }
+
+    if (additional == 31) {
+      // Indefinite-length byte string: a run of definite-length chunks terminated
+      // by a break (0xFF). Plutus serialises Data bytestrings > 64 bytes this way.
+      java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+      while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
+        int[] chunkRef = {pos};
+        out.writeBytes(decodeCborByteString(cbor, chunkRef)); // each chunk is definite
+        pos = chunkRef[0];
+      }
+      if (pos < cbor.length && (cbor[pos] & 0xFF) == 0xFF) {
+        pos++; // consume the break
+      }
+      posRef[0] = pos;
+      return out.toByteArray();
     }
 
     long len;
@@ -1477,7 +1553,9 @@ public final class Builtins {
         pos++; // skip break
       }
     } else {
-      elements = decodeCborArrayElements(cbor, pos);
+      // decodeCborArrayElements re-reads the array header itself, so pass its
+      // position (0), not the position past it.
+      elements = decodeCborArrayElements(cbor, 0);
     }
 
     return new UplcAst.Const.ProtoList(elements);
@@ -1555,44 +1633,37 @@ public final class Builtins {
     }
     int initial = cbor[0] & 0xFF;
     int majorType = initial >> 5;
+    int additional = initial & 0x1F;
 
-    if (majorType == 6) {
-      // Tagged: check for constructor tags
-      // We need at least 2 bytes for a tag
-      if (cbor.length < 2) return 4;
-      int tag = cbor[1] & 0xFF;
-
-      if (tag >= 121 && tag <= 124 && cbor.length > 2) {
-        // Check what follows the tag
-        int nextMajor = (cbor[2] & 0xFF) >> 5;
-        if (tag == 121 && (nextMajor == 0 || nextMajor == 1)) {
-          return 4; // iData wrapper
-        } else if (tag == 122 && nextMajor == 2) {
-          return 5; // bData wrapper
-        } else if (tag == 123 && nextMajor == 4) {
-          return 3; // listData wrapper
-        } else if (tag == 124 && nextMajor == 5) {
-          return 2; // mapData wrapper
+    return switch (majorType) {
+      case 0, 1 -> 4; // integer
+      case 2 -> 5;    // bytestring
+      case 4 -> 3;    // list (array)
+      case 5 -> 2;    // map
+      case 6 -> {
+        // Read the CBOR tag value (inline for ai<24, 1-byte for 24, 2-byte for 25).
+        // Plutus Data uses: tag 2/3 = bignum integer; tags 121-127 / 1280-1400 /
+        // 102 = Constr. (There are NO "iData/bData/list/mapData wrapper" tags.)
+        long tag;
+        if (additional < 24) {
+          tag = additional;
+        } else if (additional == 24 && cbor.length > 1) {
+          tag = cbor[1] & 0xFF;
+        } else if (additional == 25 && cbor.length > 2) {
+          tag = ((long) (cbor[1] & 0xFF) << 8) | (cbor[2] & 0xFF);
+        } else {
+          yield 4; // unrecognised tag encoding
         }
-        // Otherwise it's a compact constructor
-        return 1;
-      } else if (tag >= 125 && tag <= 127) {
-        return 1; // compact constructors 4-6
-      } else if (tag == 102) {
-        return 1; // general constructor
+        if (tag == 2 || tag == 3) {
+          yield 4; // bignum → integer
+        }
+        if ((tag >= 121 && tag <= 127) || (tag >= 1280 && tag <= 1400) || tag == 102) {
+          yield 1; // Constr
+        }
+        yield 4; // unknown tag — default
       }
-    } else if (majorType == 0 || majorType == 1) {
-      return 4; // integer
-    } else if (majorType == 2) {
-      return 5; // bytestring
-    } else if (majorType == 4) {
-      return 3; // array (list)
-    } else if (majorType == 5) {
-      return 2; // map
-    }
-
-    // Default to integer
-    return 4;
+      default -> 4;
+    };
   }
 
   // ===========================================================================
@@ -1617,13 +1688,23 @@ public final class Builtins {
         // unsigned/negative int: pos was already advanced by readCborLength
         posRef[0] = pos + sizeOfAdditional(additional);
       }
-      case 2 -> {
-        // byte string: skip the bytes
-        posRef[0] = posHeaderEnd(pos, additional) + (int) len;
-      }
-      case 3 -> {
-        // text string: skip the bytes
-        posRef[0] = posHeaderEnd(pos, additional) + (int) len;
+      case 2, 3 -> {
+        // byte / text string
+        if (additional == 31) {
+          // indefinite-length: skip definite chunks until the break
+          pos = posHeaderEnd(pos, additional);
+          while (pos < data.length && (data[pos] & 0xFF) != 0xFF) {
+            posRef[0] = pos;
+            skipCborValue(data, posRef);
+            pos = posRef[0];
+          }
+          if (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
+            pos++; // skip break
+          }
+          posRef[0] = pos;
+        } else {
+          posRef[0] = posHeaderEnd(pos, additional) + (int) len;
+        }
       }
       case 4 -> {
         // array: skip each element

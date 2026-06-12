@@ -346,8 +346,11 @@ a real Plutus cost model (variant E, vendored from upstream;
   (`UplcFlatDecoder`/`UplcFlatEncoder`) was rewritten to the real format — 4-bit
   type-tag list (`apply` = 7), chunked byte strings, filler alignment — so bean
   decodes real scripts (`decodeFail=0`; regression `Regression_flat_real_wire_format`).
-  A residual **`Data`-CBOR builtin** gap remains (indefinite-length CBOR;
-  mkCons/constrData), classified as a known gap when the script uses Data builtins
+  The **`Data`-CBOR builtin** bugs the corpus surfaced are fixed (indefinite/chunked
+  CBOR, tagged bignums, `classifyData`, definite-array decode, structural
+  `equalsData`; `bothOk` 92→102, 999/999 preserved). A residual class of deep
+  per-script eval-path divergences on Data-saturated validators (+ one cost-size
+  edge) is classified as a known gap when the script uses Data builtins
   ([lode/research/plutus/onchain-differential.md](lode/research/plutus/onchain-differential.md),
   [[bean-data-cbor-gaps]]) — tracked M5 phase-2 hardening.
 - `CipReferenceVectorsTest` — 96 worked vectors transcribed verbatim from the CIPs

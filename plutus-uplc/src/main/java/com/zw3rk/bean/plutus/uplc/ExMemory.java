@@ -16,8 +16,6 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
-import com.zw3rk.bean.cbor.CborReader;
-import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.SortedMap;
 
@@ -150,6 +148,14 @@ final class ExMemory {
     }
 
     // ── Data measures ─────────────────────────────────────────────────────────
+    //
+    // These delegate to the Builtins Data decoders (classifyData /
+    // decodeCborInteger / decodeCborByteString / decodeCborList / decodeCborMap /
+    // decodeCborConstr), which handle the full on-chain Data CBOR — indefinite
+    // arrays/maps, chunked byte strings, and tagged bignums. The sub-Data of a
+    // list/map/constr come back as DataValue slices we recurse on. This is the
+    // SAME decoding the un*Data builtins use, so the cost size and the evaluated
+    // value never disagree on a Data shape.
 
     /**
      * The default {@code Data} memory usage: 4 words per node, plus the integer
@@ -157,105 +163,68 @@ final class ExMemory {
      * {@code B} leaf. ({@code equalsData}, {@code serialiseData}.)
      */
     static long dataSize(byte[] cbor) {
-        long[] acc = new long[2]; // {sizeData, nodeCount}
-        walkData(reader(cbor), acc);
-        return acc[0];
+        return switch (Builtins.classifyData(cbor)) {
+            case 4 -> 4 + memInteger(Builtins.decodeCborInteger(cbor));            // I
+            case 5 -> 4 + byteStringWords(Builtins.decodeCborByteString(cbor).length); // B
+            case 3 -> { // List
+                long s = 4;
+                for (var e : Builtins.decodeCborList(cbor).elements()) {
+                    s += dataSize(dataBytes(e));
+                }
+                yield s;
+            }
+            case 2 -> { // Map: key + value per entry
+                long s = 4;
+                for (var e : Builtins.decodeCborMap(cbor).elements()) {
+                    var p = (UplcAst.Const.ProtoPair) e;
+                    s += dataSize(dataBytes(p.fst())) + dataSize(dataBytes(p.snd()));
+                }
+                yield s;
+            }
+            case 1 -> { // Constr (the tag is not a node)
+                long s = 4;
+                var fields = (UplcAst.Const.ProtoList) Builtins.decodeCborConstr(cbor).snd();
+                for (var e : fields.elements()) {
+                    s += dataSize(dataBytes(e));
+                }
+                yield s;
+            }
+            default -> 4;
+        };
     }
 
     /** {@code DataNodeCount}: the number of {@code Data} nodes (1 per node). ({@code unValueData}.) */
     static long dataNodeCount(byte[] cbor) {
-        long[] acc = new long[2];
-        walkData(reader(cbor), acc);
-        return acc[1];
-    }
-
-    private static CborReader reader(byte[] cbor) {
-        return new CborReader(MemorySegment.ofArray(cbor));
-    }
-
-    /**
-     * Walk a Plutus {@code Data} CBOR value, accumulating {@code acc[0] += sizeData}
-     * (4 per node + leaf word sizes) and {@code acc[1] += nodeCount} (1 per node).
-     */
-    private static void walkData(CborReader r, long[] acc) {
-        int major = r.peekMajorType();
-        switch (major) {
-            case 0, 1 -> { // I — integer leaf
-                BigInteger n = r.readBigInteger();
-                acc[0] += 4 + memInteger(n);
-                acc[1] += 1;
-            }
-            case 2 -> { // B — byte string leaf (definite or indefinite chunks)
-                long len = byteStringLength(r);
-                acc[0] += 4 + byteStringWords(len);
-                acc[1] += 1;
-            }
-            case 4 -> { // List
-                acc[0] += 4;
-                acc[1] += 1;
-                long n = r.readArrayHeader();
-                if (n < 0) {
-                    while (!r.tryReadBreak()) walkData(r, acc);
-                } else {
-                    for (long k = 0; k < n; k++) walkData(r, acc);
+        return switch (Builtins.classifyData(cbor)) {
+            case 4, 5 -> 1; // I / B leaf
+            case 3 -> {
+                long n = 1;
+                for (var e : Builtins.decodeCborList(cbor).elements()) {
+                    n += dataNodeCount(dataBytes(e));
                 }
+                yield n;
             }
-            case 5 -> { // Map — each key and value is a Data child
-                acc[0] += 4;
-                acc[1] += 1;
-                long n = r.readMapHeader();
-                if (n < 0) {
-                    while (!r.tryReadBreak()) { walkData(r, acc); walkData(r, acc); }
-                } else {
-                    for (long k = 0; k < n; k++) { walkData(r, acc); walkData(r, acc); }
+            case 2 -> {
+                long n = 1;
+                for (var e : Builtins.decodeCborMap(cbor).elements()) {
+                    var p = (UplcAst.Const.ProtoPair) e;
+                    n += dataNodeCount(dataBytes(p.fst())) + dataNodeCount(dataBytes(p.snd()));
                 }
+                yield n;
             }
-            case 6 -> { // tag: bignum (2/3 → I leaf) or Constr (121-127 / 1280+ / 102)
-                long tag = r.readTag();
-                if (tag == 2 || tag == 3) {
-                    BigInteger mag = new BigInteger(1,
-                        r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
-                    BigInteger n = (tag == 3) ? BigInteger.valueOf(-1).subtract(mag) : mag;
-                    acc[0] += 4 + memInteger(n);
-                    acc[1] += 1;
-                } else {
-                    acc[0] += 4; // the Constr node
-                    acc[1] += 1;
-                    if (tag == 102) {
-                        // general form: [ constrIndex, [ fields... ] ]
-                        r.readArrayHeader(); // 2-element wrapper
-                        r.skipValue();       // the constructor index (metadata, not a Data node)
-                        walkConstrFields(r, acc);
-                    } else {
-                        // compact form (tag 121-127 / 1280+): wraps the fields array directly
-                        walkConstrFields(r, acc);
-                    }
+            case 1 -> {
+                long n = 1;
+                var fields = (UplcAst.Const.ProtoList) Builtins.decodeCborConstr(cbor).snd();
+                for (var e : fields.elements()) {
+                    n += dataNodeCount(dataBytes(e));
                 }
+                yield n;
             }
-            default -> { // defensive: count as a single node
-                r.skipValue();
-                acc[0] += 4;
-                acc[1] += 1;
-            }
-        }
+            default -> 1;
+        };
     }
 
-    /** Walk a Constr's fields array (the fields are Data nodes; the array itself is not). */
-    private static void walkConstrFields(CborReader r, long[] acc) {
-        long n = r.readArrayHeader();
-        if (n < 0) {
-            while (!r.tryReadBreak()) walkData(r, acc);
-        } else {
-            for (long k = 0; k < n; k++) walkData(r, acc);
-        }
-    }
-
-    /**
-     * Length of a {@code Data} byte-string leaf, consuming it. The cost model
-     * needs the abstract byte length; our Data encoder writes definite-length
-     * byte strings, so a direct read is exact.
-     */
-    private static long byteStringLength(CborReader r) {
-        return r.readByteString().byteSize();
+    private static byte[] dataBytes(UplcAst.Const c) {
+        return ((UplcAst.Const.DataValue) c).cbor();
     }
 }

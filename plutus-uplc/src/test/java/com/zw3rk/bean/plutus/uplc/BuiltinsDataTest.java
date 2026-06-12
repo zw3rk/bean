@@ -110,4 +110,98 @@ class BuiltinsDataTest {
     var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.SERIALISE_DATA, List.of(d));
     assertTrue(r instanceof UplcAst.Const.ByteStringValue);
   }
+
+  // ── indefinite-length (chunked) Data byte strings ─────────────────────────
+  // Plutus serialises a Data bytestring > 64 bytes as an INDEFINITE-length CBOR
+  // byte string (0x5F <64-byte chunks…> 0xFF). Real on-chain scripts carry these
+  // (addresses, hashes, datums in the ScriptContext); the conformance corpus
+  // only uses small definite-length Data, so it never exercised them.
+
+  /** Indefinite-length CBOR byte string: {@code 0x5F} ‖ 64-byte definite chunks ‖ {@code 0xFF}. */
+  private static byte[] chunkedBsCbor(byte[] data) {
+    var out = new java.io.ByteArrayOutputStream();
+    out.write(0x5F); // indefinite-length byte string
+    int off = 0;
+    while (off < data.length) {
+      int n = Math.min(64, data.length - off);
+      if (n < 24) {
+        out.write(0x40 | n);
+      } else {
+        out.write(0x58);
+        out.write(n);
+      }
+      out.write(data, off, n);
+      off += n;
+    }
+    out.write(0xFF); // break
+    return out.toByteArray();
+  }
+
+  private static byte[] repeat(int b, int n) {
+    byte[] a = new byte[n];
+    java.util.Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  @Test void unBDataChunkedByteString() {
+    byte[] big = repeat(0xAB, 70); // > 64 → chunked
+    var d = new UplcAst.Const.DataValue(chunkedBsCbor(big));
+    var back = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.UN_B_DATA, List.of(d));
+    assertArrayEquals(big, ((UplcAst.Const.ByteStringValue) back).bytes());
+  }
+
+  @Test void unListDataWithChunkedByteStringField() {
+    byte[] big = repeat(0xCD, 100);
+    // List [B big] as an indefinite array: 0x9F <chunked B> 0xFF
+    var arr = new java.io.ByteArrayOutputStream();
+    arr.write(0x9F);
+    arr.writeBytes(chunkedBsCbor(big));
+    arr.write(0xFF);
+    var list = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.UN_LIST_DATA,
+        List.of(new UplcAst.Const.DataValue(arr.toByteArray())));
+    var elems = ((UplcAst.Const.ProtoList) list).elements();
+    assertEquals(1, elems.size());
+    var back = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.UN_B_DATA, List.of(elems.get(0)));
+    assertArrayEquals(big, ((UplcAst.Const.ByteStringValue) back).bytes());
+  }
+
+  @Test void equalsDataStructuralAcrossEncodings() {
+    // List [I 1] two ways: definite array (0x81 0x01) vs indefinite (0x9F 0x01 0xFF).
+    // Byte-equal would say false; structural equalsData must say true.
+    var definite = new UplcAst.Const.DataValue(new byte[] {(byte) 0x81, 0x01});
+    var indefinite = new UplcAst.Const.DataValue(new byte[] {(byte) 0x9F, 0x01, (byte) 0xFF});
+    var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.EQUALS_DATA, List.of(definite, indefinite));
+    assertEquals(new UplcAst.Const.BoolValue(true), r);
+  }
+
+  @Test void iDataBignumRoundtrip() {
+    // 2^80 needs a CBOR bignum (tag 2) — exercises the bignum encode + decode path.
+    var big = BigInteger.TWO.pow(80).add(BigInteger.valueOf(123));
+    var d = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.I_DATA,
+        List.of(new UplcAst.Const.IntegerValue(big)));
+    var back = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.UN_I_DATA, List.of(d));
+    assertEquals(big, ((UplcAst.Const.IntegerValue) back).value());
+    var dn = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.I_DATA,
+        List.of(new UplcAst.Const.IntegerValue(big.negate())));
+    var backn = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.UN_I_DATA, List.of(dn));
+    assertEquals(big.negate(), ((UplcAst.Const.IntegerValue) backn).value());
+  }
+
+  @Test void unConstrDataWithChunkedByteStringField() {
+    byte[] big = repeat(0xEF, 200);
+    // Constr 0 [B big]: tag 121 (0xD8 0x79) wrapping an indefinite array of the chunked B
+    var c = new java.io.ByteArrayOutputStream();
+    c.write(0xD8);
+    c.write(0x79); // tag 121 = Constr 0
+    c.write(0x9F); // indefinite fields array
+    c.writeBytes(chunkedBsCbor(big));
+    c.write(0xFF); // end fields array
+    var pair = (UplcAst.Const.ProtoPair) Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.UN_CONSTR_DATA, List.of(new UplcAst.Const.DataValue(c.toByteArray())));
+    assertEquals(BigInteger.ZERO, ((UplcAst.Const.IntegerValue) pair.fst()).value());
+    var fields = ((UplcAst.Const.ProtoList) pair.snd()).elements();
+    assertEquals(1, fields.size());
+    var back = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.UN_B_DATA, List.of(fields.get(0)));
+    assertArrayEquals(big, ((UplcAst.Const.ByteStringValue) back).bytes());
+  }
 }

@@ -50,28 +50,43 @@ scripts use `equalsByteString`, variant-C≠E, so PluC's variant-C budget can't 
 compared there — `variantSkip`). A divergence on a script that does **not** use
 the Data builtins, or any decode failure, fails the test.
 
-## Findings — bean Data-handling gaps (tracked, not yet fixed)
+## bean Data-CBOR bugs the corpus surfaced — FIXED
 
-A residual class of **evaluation** divergences remains, all on Data-builtin-heavy
-scripts — real bean `Data` CBOR bugs the conformance corpus never exercised (it
-uses only small, definite-length `Data`). The test classifies a divergence as a
-known gap iff the program uses the Data builtins (`unConstrData`, `mkCons`, …):
+The corpus exposed several real `Data` bugs the conformance corpus never hit (it
+uses only small, definite-length `Data`). All now fixed (with unit coverage in
+`BuiltinsDataTest`; 999/999 conformance preserved); they took `bothOk` 92 → 102:
 
-1. **Indefinite-length / chunked CBOR in `Data`.** Real Plutus encodes `Data`
-   bytestrings >64 bytes as indefinite chunked byte strings (`0x5F…0xFF`) and
-   uses indefinite arrays/maps. `Builtins.skipCborValue` (and the bytestring
-   decode) don't handle indefinite-length **byte strings** (major 2/3, ai 31),
-   so they misalign → `unexpected break (0xFF)`, `expected major type …`,
-   `unexpected end of CBOR`, `reserved additional information`.
-2. **`mkCons` / `constrData` get `Data` where a `ProtoList` is expected** — a
-   list-vs-Data representation issue in the list/Data builtins.
-3. **Parser**: a very large `(constr …)` data literal fails (`expected data
-   element in Constr, got RPAREN`).
-4. Downstream of (1)/(2): on Data-saturated scripts bean's Data mis-handling
-   takes a different control-flow branch than PluC — surfacing as
-   `Cannot apply value of type: Con`, `mkCons`/`constrData` arg-type failures, or
-   `bean=ok` where PluC hits `headList: empty list` / an `error` term.
+1. **Indefinite-length / chunked CBOR.** Plutus encodes `Data` bytestrings >64
+   bytes as indefinite chunked byte strings (`0x5F…0xFF`). `decodeCborByteString`
+   threw on `0x5F`; `skipCborValue` cases 2/3 didn't skip the chunks → misalign.
+   Now both handle the indefinite form.
+2. **Tagged bignum decode.** `decodeCborInteger`'s tag-2/3 branch reset the
+   position to the tag byte (not past it), so `decodeCborByteString` read major 6
+   → "got 6". Now skips the 1-byte tag.
+3. **Bignum encode.** `encodeCborBignum` did `pos += <new-absolute-pos>` and
+   over-allocated by a byte → a gap byte before the magnitude. Fixed.
+4. **`classifyData` (chooseData + structural equalsData).** It invented
+   "iData/bData/list/mapData wrapper" meanings for Constr tags 121-124 and
+   mis-read 2-byte tags (Constr 7+) and bignum tags. There are no such wrappers —
+   121-127 / 1280-1400 / 102 are Constr, tag 2/3 is a bignum integer. Rewritten.
+5. **`decodeCborList` definite arrays.** The definite branch passed the
+   post-header position to `decodeCborArrayElements`, which re-reads the header —
+   so it read the first element as the array header (`expected CBOR array, got
+   major type 0`). Hidden because bean's own encoder emits indefinite arrays.
+6. **`equalsData` is structural, not byte equality.** Two Data can be
+   semantically equal yet differ in CBOR; a bean-constructed Data compared
+   byte-wise against an on-chain one wrongly differed. Now compares decoded trees.
+7. **`ExMemory.dataSize`/`dataNodeCount`** now reuse the (fixed) Builtins
+   decoders, so the cost-size and the evaluated value agree on every Data shape.
 
-Fixing these spans the core Data-CBOR path and must land with its own
-conformance coverage (indefinite-length `Data` vectors) to avoid regressing the
-999. Tracked as M5 phase-2 hardening.
+## Residual (tracked)
+
+`knownGap=14` of 120: a class of deep **evaluation-path** divergences on
+Data-saturated validators (`Cannot apply value of type: Con`, residual
+`mkCons`/`constrData` arg-type failures, `bean=ok` where PluC hits `headList:
+empty list` / an `error` term) plus one residual **Data cost-size** edge
+(`equalsData` over the 4-per-node measure off by 5 on one script — the value
+matches; only the budget differs). These need per-script tracing of complex real
+validators; tracked as M5 phase-2 hardening. The test classifies a divergence as
+a known gap iff the script uses the Data builtins, and fails on any non-Data
+divergence, decode failure, or non-Data budget mismatch.
