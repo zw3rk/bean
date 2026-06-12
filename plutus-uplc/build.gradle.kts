@@ -17,11 +17,12 @@ tasks.test {
     maxHeapSize = "16g"
     maxParallelForks = 1
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    // Conformance corpus. Defaults to the PluC reference snapshot; override with
-    // -Dpluc.conformance.dir=<path> to run against, e.g., a vendored copy of the
-    // upstream IntersectMBO/plutus plutus-conformance corpus (same file format).
+    // Conformance corpus. Defaults to the vendored current upstream
+    // plutus-conformance corpus (plutus-uplc/conformance/, see its README);
+    // override with -Dpluc.conformance.dir=<path> to run against another copy
+    // (e.g. a freshly-fetched upstream tree or the legacy PluC snapshot).
     systemProperty("pluc.conformance.dir", System.getProperty("pluc.conformance.dir")
-        ?: (System.getProperty("user.home") + "/Projects/zw3rk/pluc-claude-code/data/conformance-tests/uplc/evaluation"))
+        ?: layout.projectDirectory.dir("conformance/uplc/evaluation").asFile.absolutePath)
     // Forward subset property from Gradle JVM to test JVM
     val subset = System.getProperty("pluc.conformance.subset")
     if (subset != null) {

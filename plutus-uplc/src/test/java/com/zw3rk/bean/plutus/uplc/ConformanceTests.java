@@ -106,8 +106,10 @@ public final class ConformanceTests {
       String program = Files.readString(uplcFile);
       String expected = Files.readString(
           uplcFile.resolveSibling(name + ".uplc.expected"));
-      String budget = Files.readString(
-          uplcFile.resolveSibling(name + ".uplc.budget.expected"));
+      // The expected budget is optional — we don't assert on it yet, and the
+      // vendored corpus omits *.uplc.budget.expected (see conformance/README.md).
+      Path budgetFile = uplcFile.resolveSibling(name + ".uplc.budget.expected");
+      String budget = Files.exists(budgetFile) ? Files.readString(budgetFile) : "";
       return new Case(fullName, program, expected, budget);
     } catch (IOException e) {
       throw new RuntimeException("failed to load conformance test " + fullName, e);
