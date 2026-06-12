@@ -123,15 +123,30 @@ public final class ChainDb implements AutoCloseable {
     return false;
   }
 
+  // STOR-6: the read methods hold the instance monitor ONLY for the in-memory volatile-fragment
+  // lookup (the non-thread-safe recent* maps), then do the settled-chain read on the lock-free
+  // ImmutableDb OUTSIDE the monitor. So a query's disk I/O no longer blocks addBlock (block
+  // adoption), restoring ImmutableDb's concurrent-read design that the old blanket synchronized
+  // wrappers defeated. Correctness across the settle boundary: addBlock holds the monitor across
+  // recent.removeFirst()+immutable.append(), so a fragment miss here is followed by an immutable
+  // hit
+  // (the block has fully settled) — never a false miss.
+
   /** The current chain tip across both stores. */
-  public synchronized Optional<StoredBlock> tip() {
-    StoredBlock t = volatileTip();
+  public Optional<StoredBlock> tip() {
+    StoredBlock t;
+    synchronized (this) {
+      t = volatileTip();
+    }
     return t != null ? Optional.of(t) : immutable.tip();
   }
 
   /** Look a block up by header hash in either store. */
-  public synchronized Optional<StoredBlock> get(byte[] hash) {
-    StoredBlock v = recentByHash.get(key(hash));
+  public Optional<StoredBlock> get(byte[] hash) {
+    StoredBlock v;
+    synchronized (this) {
+      v = recentByHash.get(key(hash));
+    }
     return v != null ? Optional.of(v) : immutable.get(hash);
   }
 
@@ -139,16 +154,21 @@ public final class ChainDb implements AutoCloseable {
    * The block after {@code afterHash} (or the first block when {@code afterHash} is {@code null}),
    * spanning the volatile/immutable boundary.
    */
-  public synchronized Optional<StoredBlock> next(byte[] afterHash) {
+  public Optional<StoredBlock> next(byte[] afterHash) {
     if (afterHash == null) {
       Optional<StoredBlock> first = immutable.next(null);
-      return first.isPresent() ? first : Optional.ofNullable(recent.peekFirst());
+      if (first.isPresent()) {
+        return first;
+      }
+      synchronized (this) {
+        return Optional.ofNullable(recent.peekFirst());
+      }
     }
     return get(afterHash).flatMap(from -> atNumber(from.blockNo() + 1));
   }
 
   /** The latest of {@code candidates} present on our chain — the best intersection. */
-  public synchronized Optional<byte[]> findIntersect(List<byte[]> candidates) {
+  public Optional<byte[]> findIntersect(List<byte[]> candidates) {
     StoredBlock best = null;
     for (byte[] candidate : candidates) {
       StoredBlock block = get(candidate).orElse(null);
@@ -160,8 +180,12 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /** Total blocks across both stores. */
-  public synchronized long size() {
-    return immutable.size() + recent.size();
+  public long size() {
+    long recentSize;
+    synchronized (this) {
+      recentSize = recent.size();
+    }
+    return immutable.size() + recentSize;
   }
 
   @Override
@@ -170,7 +194,10 @@ public final class ChainDb implements AutoCloseable {
   }
 
   private Optional<StoredBlock> atNumber(long blockNo) {
-    StoredBlock v = recentByNumber.get(blockNo);
+    StoredBlock v;
+    synchronized (this) {
+      v = recentByNumber.get(blockNo);
+    }
     return v != null ? Optional.of(v) : immutable.atNumber(blockNo);
   }
 
