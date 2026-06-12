@@ -20,7 +20,6 @@ import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.WalletState;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -44,15 +43,22 @@ import java.util.Set;
  *   🌐 ─spent───▶ [tx]                 (foreign inputs a tx spends come from 🌐)
  * </pre>
  *
- * The layout is <b>anchored on the current UTxOs</b>: they are all pinned to one column, their
- * (spent) history lays out to the LEFT and pending activity grows to the RIGHT. History nodes —
- * everything left of, or level with, the anchor that is not itself a current UTxO — are flagged
- * {@code collapsed} so the renderer draws them as small circles (details on hover) instead of full
- * cards, keeping the chain compact. Columns come from a longest-path layering (every edge runs left
- * → right) with the anchors forced to a common column and pending transactions forced to its right;
- * within each column, rows are ordered by a few alternating barycenter sweeps (down via
- * predecessors, up via successors), keeping the ordering with the fewest crossings. With no current
- * UTxO to anchor on, it falls back to a plain left → right longest path. The caller ({@link
+ * Two placements share one idea — a <b>straight spine</b> (the network source + the confirmed-tx
+ * backbone pinned to one row, so a self-send chain reads as a single flat line; spent change
+ * collapses into the spine edges):
+ *
+ * <ul>
+ *   <li><b>{@link #placeRailroad} (the graph view)</b> — every current UTxO is pushed to one
+ *       far-right column, its created-edge branching out to it (the "railroad sidings"). Cards stack
+ *       centred on the spine, ordered by their creating tx's column (a crossing-free nested fan)
+ *       unless the user drag-reorders them. Pending activity grows to the right of that column.
+ *   <li><b>{@link #placeTimeline}</b> — each leaf hangs locally, one column right of its producing
+ *       tx, offset above/below the spine.
+ * </ul>
+ *
+ * History transactions are flagged {@code collapsed} so the renderer draws them as small circles
+ * (details on hover) instead of full cards. Columns come from a longest-path layering (every edge
+ * runs left → right); edges route directly (a single curve, no waypoints). The caller ({@link
  * UtxoGraphView}) only renders the placed nodes and edges here.
  */
 final class GraphLayout {
@@ -108,9 +114,9 @@ final class GraphLayout {
   record Edge(String fromId, String toId, boolean spent, long value, String label) {}
 
   /**
-   * An edge with its routed polyline: {@code (xs[i], ys[i])} from the source anchor, through any
-   * virtual waypoints (so a multi-column edge flows column-by-column instead of cutting across), to
-   * the target anchor. Carries the logical {@link Edge} for colour / value / hover.
+   * An edge with its routed polyline: {@code (xs[0], ys[0])} is the source right-centre and {@code
+   * (xs[n-1], ys[n-1])} the target left-centre (currently always a direct two-point route, which the
+   * renderer draws as one smooth curve). Carries the logical {@link Edge} for colour / value / hover.
    */
   record RoutedEdge(Edge edge, double[] xs, double[] ys) {}
 
@@ -138,7 +144,6 @@ final class GraphLayout {
     boolean consumed; // a UTxO of ours that a tx in this view has already spent
     boolean anchor; // a current unspent UTxO — the column the whole graph is anchored on
     boolean collapsed; // history (left of the anchor): drawn as a small circle, details on hover
-    boolean virtual; // a routing waypoint for a multi-column edge — not rendered as a node
     long lovelace; // utxo amount (for caption recompute)
     int account = -1; // owning account (-1 if unknown / not a current UTxO)
     int col;
@@ -310,7 +315,7 @@ final class GraphLayout {
     }
 
     return anchored
-        ? place(nodes, edges, anchored, manualOrder)
+        ? placeRailroad(nodes, edges, manualOrder)
         : placeTimeline(nodes, edges);
   }
 
@@ -323,33 +328,39 @@ final class GraphLayout {
     return nb;
   }
 
-  /** Assign columns (longest path), order rows (barycenter), and compute pixel boxes. */
-  private static Result place(
-      LinkedHashMap<String, NB> nodes,
-      List<Edge> edges,
-      boolean anchored,
-      List<String> manualOrder) {
-    // Adjacency + indegree.
+  /**
+   * The graph / railroad layout: a straight horizontal spine with the current UTxOs pushed to a
+   * single far-right column. The network source + confirmed-tx backbone is pinned to one centre row,
+   * so the spent-chain reads as one flat line (spent change collapses into the spine edges); every
+   * current UTxO is a card in the anchor column, and its created-edge branches out to it. Cards stack
+   * centred on the spine, ordered (by default) by the column of their creating tx — which nests the
+   * branch fan crossing-free; a user's drag {@code manualOrder} overrides that. Pending activity
+   * grows to the right of the card column; the foreign-output sink drops below. Edges route directly
+   * (a single smooth curve source → target), so there are no waypoints to braid the spine.
+   */
+  private static Result placeRailroad(
+      LinkedHashMap<String, NB> nodes, List<Edge> edges, List<String> manualOrder) {
+    // Adjacency.
     Map<String, List<String>> succ = new HashMap<>();
-    Map<String, Integer> indeg = new HashMap<>();
     Map<String, List<String>> preds = new HashMap<>();
     for (String id : nodes.keySet()) {
       succ.put(id, new ArrayList<>());
       preds.put(id, new ArrayList<>());
-      indeg.put(id, 0);
     }
     for (Edge e : edges) {
       succ.get(e.fromId()).add(e.toId());
       preds.get(e.toId()).add(e.fromId());
-      indeg.merge(e.toId(), 1, Integer::sum);
     }
 
-    // Topological order (Kahn) — the graph is a DAG by construction.
+    // Topological order (Kahn) — predecessors before successors.
+    Map<String, Integer> indeg = new HashMap<>();
+    for (String id : nodes.keySet()) {
+      indeg.put(id, preds.get(id).size());
+    }
     List<String> topo = new ArrayList<>();
     Deque<String> queue = new ArrayDeque<>();
-    Map<String, Integer> remaining = new HashMap<>(indeg);
     for (String id : nodes.keySet()) {
-      if (remaining.get(id) == 0) {
+      if (indeg.get(id) == 0) {
         queue.add(id);
       }
     }
@@ -357,18 +368,18 @@ final class GraphLayout {
       String v = queue.poll();
       topo.add(v);
       for (String w : succ.get(v)) {
-        if (remaining.merge(w, -1, Integer::sum) == 0) {
+        if (indeg.merge(w, -1, Integer::sum) == 0) {
           queue.add(w);
         }
       }
     }
     for (String id : nodes.keySet()) {
       if (!topo.contains(id)) {
-        topo.add(id); // defensive: a cycle would leave nodes out (shouldn't happen)
+        topo.add(id); // defensive: a cycle (shouldn't happen) would otherwise drop nodes
       }
     }
 
-    // Longest path from the sources — a valid layering where every edge runs left → right.
+    // Longest path → the deepest current UTxO fixes the single far-right card column.
     Map<String, Integer> lp = new HashMap<>();
     for (String id : nodes.keySet()) {
       lp.put(id, 0);
@@ -378,10 +389,6 @@ final class GraphLayout {
         lp.put(w, Math.max(lp.get(w), lp.get(v) + 1));
       }
     }
-
-    // Anchor the layout on the current UTxOs: pin them all to ONE column (the deepest anchor's
-    // natural depth), so their history collapses to the LEFT and pending activity grows to the
-    // RIGHT. With no current UTxO to anchor on, fall back to the plain left → right longest path.
     boolean anyAnchor = false;
     int anchorCol = 0;
     for (Map.Entry<String, NB> e : nodes.entrySet()) {
@@ -391,9 +398,8 @@ final class GraphLayout {
       }
     }
 
-    // col(v): anchors → anchorCol; otherwise a valid layering (≥ each predecessor + 1, ≥ its own
-    // longest path), with pending transactions forced to the right of the anchor column. Processed
-    // in topological order so every predecessor's column is already final.
+    // Columns: anchors (current UTxOs) → the one far-right column; pending grows to its right;
+    // everything else (the spine) sits at its longest-path depth.
     int maxCol = 0;
     for (String v : topo) {
       NB nb = nodes.get(v);
@@ -401,123 +407,95 @@ final class GraphLayout {
       for (String u : preds.get(v)) {
         base = Math.max(base, nodes.get(u).col + 1);
       }
-      if (anchored && anyAnchor && nb.anchor) {
+      if (anyAnchor && nb.anchor) {
         nb.col = anchorCol;
-      } else if (anchored && anyAnchor && nb.pending) {
+      } else if (anyAnchor && nb.pending) {
         nb.col = Math.max(base, anchorCol + 1);
       } else {
-        // Timeline mode (or no anchor): a node sits at its natural longest-path column — every leaf
-        // hangs right next to its producing tx, so a self-send chain reads as a straight spine.
         nb.col = base;
       }
       maxCol = Math.max(maxCol, nb.col);
     }
 
-    // (collapsed is set in of(): confirmed history txs are dots, everything else full-size.)
-
-    // Insert virtual waypoints for edges spanning more than one column, and build a routing graph
-    // (real + virtual nodes, every routing edge between ADJACENT columns) — so a long edge flows
-    // column-by-column instead of cutting across, and the crossing reduction below counts it
-    // exactly.
-    Map<String, List<String>> rsucc = new HashMap<>();
-    Map<String, List<String>> rpreds = new HashMap<>();
-    for (String id : nodes.keySet()) {
-      rsucc.put(id, new ArrayList<>());
-      rpreds.put(id, new ArrayList<>());
-    }
-    List<String[]> routeEdges = new ArrayList<>(); // {from, to}, all adjacent-column
-    Map<Integer, List<String>> waypoints = new HashMap<>(); // logical edge index -> virtual chain
-    for (int i = 0; i < edges.size(); i++) {
-      Edge e = edges.get(i);
-      int cu = nodes.get(e.fromId()).col;
-      int cv = nodes.get(e.toId()).col;
-      if (cv <= cu + 1) {
-        rsucc.get(e.fromId()).add(e.toId());
-        rpreds.get(e.toId()).add(e.fromId());
-        routeEdges.add(new String[] {e.fromId(), e.toId()});
-        continue;
-      }
-      String prev = e.fromId();
-      List<String> chain = new ArrayList<>();
-      for (int c = cu + 1; c < cv; c++) {
-        String vn = "vn:" + i + ":" + c;
-        NB vnb = new NB();
-        vnb.virtual = true;
-        vnb.col = c;
-        nodes.put(vn, vnb);
-        rsucc.put(vn, new ArrayList<>());
-        rpreds.put(vn, new ArrayList<>());
-        rsucc.get(prev).add(vn);
-        rpreds.get(vn).add(prev);
-        routeEdges.add(new String[] {prev, vn});
-        chain.add(vn);
-        prev = vn;
-      }
-      rsucc.get(prev).add(e.toId());
-      rpreds.get(e.toId()).add(prev);
-      routeEdges.add(new String[] {prev, e.toId()});
-      waypoints.put(i, chain);
-    }
-
-    // Group node ids (real + virtual) by column (insertion order as the starting point).
-    List<List<String>> byCol = new ArrayList<>();
-    for (int c = 0; c <= maxCol; c++) {
-      byCol.add(new ArrayList<>());
-    }
-    for (String id : nodes.keySet()) {
-      byCol.get(nodes.get(id).col).add(id);
-    }
-
-    // Crossing reduction over the routing graph: alternating barycenter sweeps (down via routing
-    // predecessors, up via successors), keeping the ordering with the fewest crossings.
-    Map<String, Integer> nodeCol = new HashMap<>();
-    for (Map.Entry<String, NB> en : nodes.entrySet()) {
-      nodeCol.put(en.getKey(), en.getValue().col);
-    }
-    Map<String, Integer> posn = new HashMap<>();
-    reindex(byCol, posn);
-    List<List<String>> best = copyColumns(byCol);
-    int bestCrossings = countCrossings(routeEdges, nodeCol, posn);
-    for (int round = 0; round < 16; round++) {
-      if (round % 2 == 0) {
-        for (int c = 1; c <= maxCol; c++) {
-          orderColumn(byCol.get(c), rpreds, posn);
-        }
-      } else {
-        for (int c = maxCol - 1; c >= 0; c--) {
-          orderColumn(byCol.get(c), rsucc, posn);
-        }
-      }
-      reindex(byCol, posn);
-      int crossings = countCrossings(routeEdges, nodeCol, posn);
-      if (crossings < bestCrossings) {
-        bestCrossings = crossings;
-        best = copyColumns(byCol);
+    // Rows. The spine — the network source plus the confirmed transactions — is pinned to row 0: a
+    // single straight horizontal line (the railroad main line).
+    Map<String, Double> row = new HashMap<>();
+    for (Map.Entry<String, NB> e : nodes.entrySet()) {
+      NB nb = e.getValue();
+      boolean spine =
+          (nb.kind == Kind.NETWORK && e.getKey().equals(NET_SRC))
+              || (nb.kind == Kind.TX && !nb.pending);
+      if (spine) {
+        row.put(e.getKey(), 0.0);
       }
     }
-    byCol = best;
 
-    // Honour a user's drag-reordered anchor column (anchored mode only): pin the listed cards to the
-    // given top-to-bottom order, overriding the crossing-reduction sweep so the user can hand-sort
-    // the current UTxOs; cards not listed keep their swept relative order, appended after.
-    if (anchored && anyAnchor && !manualOrder.isEmpty() && anchorCol <= maxCol) {
+    // Current UTxO cards (the anchor column) stack vertically, CENTRED on the spine, ordered by the
+    // column of their creating tx (a crossing-free nested fan) unless the user has dragged them.
+    List<String> cards = new ArrayList<>();
+    for (Map.Entry<String, NB> e : nodes.entrySet()) {
+      NB nb = e.getValue();
+      if (nb.kind == Kind.UTXO && !nb.pending) {
+        cards.add(e.getKey());
+      }
+    }
+    Map<String, Integer> producerCol = new HashMap<>();
+    for (String c : cards) {
+      int pc = 0;
+      for (String u : preds.get(c)) {
+        pc = nodes.get(u).col; // a card has exactly one producer
+      }
+      producerCol.put(c, pc);
+    }
+    if (!manualOrder.isEmpty()) {
       Map<String, Integer> rank = new HashMap<>();
       for (int i = 0; i < manualOrder.size(); i++) {
         rank.put(manualOrder.get(i), i);
       }
-      byCol
-          .get(anchorCol)
-          .sort(Comparator.comparingInt(id -> rank.getOrDefault(id, Integer.MAX_VALUE)));
+      cards.sort(Comparator.comparingInt(id -> rank.getOrDefault(id, Integer.MAX_VALUE)));
+    } else {
+      cards.sort(Comparator.comparingInt(producerCol::get));
+    }
+    for (int i = 0; i < cards.size(); i++) {
+      row.put(cards.get(i), i - (cards.size() - 1) / 2.0);
     }
 
-    // Column widths (per-column max) → x offsets; canvas height from the tallest column.
-    double[] colW = new double[maxCol + 1];
-    int maxRows = 0;
-    for (int c = 0; c <= maxCol; c++) {
-      maxRows = Math.max(maxRows, byCol.get(c).size());
-      for (String id : byCol.get(c)) {
-        colW[c] = Math.max(colW[c], width(nodes.get(id)));
+    // Remaining nodes (a pending tx and its outputs) follow the mean row of their already-placed
+    // inputs, in topological order; the foreign-output sink drops below everything.
+    for (String v : topo) {
+      if (row.containsKey(v) || v.equals(NET_SINK)) {
+        continue;
       }
+      double sum = 0;
+      int n = 0;
+      for (String u : preds.get(v)) {
+        Double r = row.get(u);
+        if (r != null) {
+          sum += r;
+          n++;
+        }
+      }
+      row.put(v, n == 0 ? 0.0 : sum / n);
+    }
+    if (nodes.containsKey(NET_SINK)) {
+      double max = 0;
+      for (double r : row.values()) {
+        max = Math.max(max, r);
+      }
+      row.put(NET_SINK, max + 1);
+    }
+
+    double minRow = 0;
+    double maxRow = 0;
+    for (double r : row.values()) {
+      minRow = Math.min(minRow, r);
+      maxRow = Math.max(maxRow, r);
+    }
+
+    // Column widths (per-column max) → x offsets.
+    double[] colW = new double[maxCol + 1];
+    for (String id : nodes.keySet()) {
+      colW[nodes.get(id).col] = Math.max(colW[nodes.get(id).col], width(nodes.get(id)));
     }
     double[] colX = new double[maxCol + 1];
     double cursor = MARGIN;
@@ -526,73 +504,36 @@ final class GraphLayout {
       cursor += colW[c] + COL_GAP;
     }
     double totalW = cursor - COL_GAP + MARGIN;
-    double midY = TOP + maxRows * ROW_H / 2.0;
-    double totalH = TOP + maxRows * ROW_H + MARGIN;
+    double totalH = TOP + (maxRow - minRow + 1) * ROW_H + MARGIN;
 
-    // Position every node (centred in its column, each column centred vertically). Freeze the real
-    // ones into the Node list; remember every box (incl. virtual waypoints) for edge routing.
-    Map<String, double[]> box = new HashMap<>(); // id -> {x, y, w, h}
+    // Position: centred in its column; row mapped to a fixed y so the spine (row 0) is one line.
+    Map<String, double[]> box = new HashMap<>();
     List<Node> placed = new ArrayList<>();
-    for (int c = 0; c <= maxCol; c++) {
-      List<String> col = byCol.get(c);
-      int n = col.size();
-      for (int i = 0; i < n; i++) {
-        String id = col.get(i);
-        NB nb = nodes.get(id);
-        double w = width(nb);
-        double h = height(nb);
-        double x = colX[c] + (colW[c] - w) / 2;
-        double y = midY + (i - (n - 1) / 2.0) * ROW_H - h / 2;
-        box.put(id, new double[] {x, y, w, h});
-        if (!nb.virtual) {
-          placed.add(
-              new Node(
-                  nb.kind,
-                  id,
-                  nb.fullId,
-                  nb.title,
-                  nb.caption,
-                  nb.foreign,
-                  nb.pending,
-                  nb.consumed,
-                  nb.collapsed,
-                  nb.account,
-                  c,
-                  x,
-                  y,
-                  w,
-                  h));
-        }
-      }
+    for (String id : nodes.keySet()) {
+      NB nb = nodes.get(id);
+      int c = nb.col;
+      double w = width(nb);
+      double h = height(nb);
+      double x = colX[c] + (colW[c] - w) / 2;
+      double y = TOP + (row.get(id) - minRow) * ROW_H + (ROW_H - h) / 2;
+      box.put(id, new double[] {x, y, w, h});
+      placed.add(
+          new Node(
+              nb.kind, id, nb.fullId, nb.title, nb.caption, nb.foreign, nb.pending, nb.consumed,
+              nb.collapsed, nb.account, c, x, y, w, h));
     }
 
-    // Route each logical edge: source right-centre → virtual waypoint centres → target left-centre.
+    // Routes: a direct curve from the source right-centre to the target left-centre.
     List<RoutedEdge> routes = new ArrayList<>();
-    for (int i = 0; i < edges.size(); i++) {
-      Edge e = edges.get(i);
+    for (Edge e : edges) {
       double[] a = box.get(e.fromId());
       double[] b = box.get(e.toId());
       if (a == null || b == null) {
         continue;
       }
-      List<Double> xs = new ArrayList<>();
-      List<Double> ys = new ArrayList<>();
-      xs.add(a[0] + a[2]);
-      ys.add(a[1] + a[3] / 2);
-      for (String vn : waypoints.getOrDefault(i, List.of())) {
-        double[] p = box.get(vn);
-        xs.add(p[0] + p[2] / 2);
-        ys.add(p[1] + p[3] / 2);
-      }
-      xs.add(b[0]);
-      ys.add(b[1] + b[3] / 2);
-      double[] xa = new double[xs.size()];
-      double[] ya = new double[ys.size()];
-      for (int k = 0; k < xs.size(); k++) {
-        xa[k] = xs.get(k);
-        ya[k] = ys.get(k);
-      }
-      routes.add(new RoutedEdge(e, xa, ya));
+      double[] xs = {a[0] + a[2], b[0]};
+      double[] ys = {a[1] + a[3] / 2, b[1] + b[3] / 2};
+      routes.add(new RoutedEdge(e, xs, ys));
     }
     return new Result(placed, List.copyOf(edges), routes, totalW, totalH);
   }
@@ -774,84 +715,7 @@ final class GraphLayout {
     return start; // unreachable for any realistic graph
   }
 
-  /** Record each node's index within its column. */
-  private static void reindex(List<List<String>> byCol, Map<String, Integer> pos) {
-    pos.clear();
-    for (List<String> col : byCol) {
-      for (int i = 0; i < col.size(); i++) {
-        pos.put(col.get(i), i);
-      }
-    }
-  }
-
-  /**
-   * Order a column by the MEDIAN index of each node's neighbours (the Eades–Wormald median
-   * heuristic — fewer crossings than the mean); a node with no neighbours holds its position.
-   */
-  private static void orderColumn(
-      List<String> col, Map<String, List<String>> adj, Map<String, Integer> pos) {
-    Map<String, Double> key = new HashMap<>();
-    for (String id : col) {
-      List<Integer> ns = new ArrayList<>();
-      for (String nb : adj.get(id)) {
-        Integer p = pos.get(nb);
-        if (p != null) {
-          ns.add(p);
-        }
-      }
-      if (ns.isEmpty()) {
-        key.put(id, pos.get(id).doubleValue());
-        continue;
-      }
-      Collections.sort(ns);
-      int m = ns.size();
-      key.put(id, m % 2 == 1 ? ns.get(m / 2) : (ns.get(m / 2 - 1) + ns.get(m / 2)) / 2.0);
-    }
-    col.sort(Comparator.comparingDouble(key::get)); // stable: ties keep their relative order
-  }
-
-  /**
-   * Total crossings between adjacent columns of the routing graph (the count the sweeps minimise).
-   */
-  private static int countCrossings(
-      List<String[]> routeEdges, Map<String, Integer> nodeCol, Map<String, Integer> pos) {
-    Map<Integer, List<int[]>> byLayer = new HashMap<>();
-    for (String[] e : routeEdges) {
-      Integer cu = nodeCol.get(e[0]);
-      Integer cv = nodeCol.get(e[1]);
-      if (cu == null || cv == null || cv != cu + 1) {
-        continue; // routing edges are adjacent by construction; guard defensively
-      }
-      byLayer
-          .computeIfAbsent(cu, k -> new ArrayList<>())
-          .add(new int[] {pos.get(e[0]), pos.get(e[1])});
-    }
-    int total = 0;
-    for (List<int[]> es : byLayer.values()) {
-      es.sort((a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[1], b[1]));
-      for (int i = 0; i < es.size(); i++) {
-        for (int j = i + 1; j < es.size(); j++) {
-          if (es.get(i)[1] > es.get(j)[1]) {
-            total++;
-          }
-        }
-      }
-    }
-    return total;
-  }
-
-  private static List<List<String>> copyColumns(List<List<String>> byCol) {
-    List<List<String>> copy = new ArrayList<>();
-    for (List<String> col : byCol) {
-      copy.add(new ArrayList<>(col));
-    }
-    return copy;
-  }
-
   private static double width(NB nb) {
-    if (nb.virtual) {
-      return 0;
-    }
     if (nb.collapsed) {
       return CIRCLE_D;
     }
@@ -863,9 +727,6 @@ final class GraphLayout {
   }
 
   private static double height(NB nb) {
-    if (nb.virtual) {
-      return 0;
-    }
     if (nb.collapsed) {
       return CIRCLE_D;
     }
