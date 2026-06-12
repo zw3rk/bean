@@ -79,35 +79,40 @@ pipeline.
    (delay/expiry/prev-chain + evolving-pparams thresholds). All verbatim from
    `ratifyTransition`.
 6. **Serve live pparams (live wiring).** Drive the engine from the chain at each epoch
-   boundary and re-serve the enacted pparams. **6a done** (`57e270e`): `GovernanceTracker`
-   — a `BlockSink` wired into `FullNodeMain`'s follow sink (via `CompositeBlockSink`) that
-   folds each followed block's valid txs into the running `GovState` + `VoteDelegationState`
-   (idempotent per point, synchronized, defensive — never stalls the follow loop; no precise
-   rollback undo yet). **Remaining (6b–6e)** — bean must track, from the followed blocks +
-   snapshot, the rest of the inputs the engine consumes:
-   - **gov state** — fold `Governance.fromTxBody` over each followed block's txs into
-     `GovState` (seed from the snapshot's `ConwayGovState` proposals); needs each
-     proposal's `expiresAfter` epoch + the ratification order.
-   - **vote-delegations + DRep set** — fold `DelegationCerts.fromTxBody` into
-     `VoteDelegationState` (seed from the snapshot).
-   - **DRep stake** — `DRepStakeDistribution.from(state, stakeOf)` where `stakeOf` is each
-     stake credential's UTxO+rewards total at the epoch snapshot (bean has the UTxO; needs
-     the by-stake-credential aggregation, mirroring the SPO `StakeSnapshot`).
-   - **DRep expiry** — track `drepActivity` + each DRep's last-active epoch (the `isExpired`
-     predicate). *New state subsystem.*
-   - **committee state** — members, hot-cred status, terms, quorum, min-size (the
-     `CommitteeStatus` + committee ratio + `committeeElected`/`healthy`). Seed from the
-     snapshot's committee; fold `auth_committee_hot`/`resign_committee_cold`/`UpdateCommittee`.
-     *New state subsystem — bean tracks none today.*
-   - **voting thresholds** — decode `pool_voting_thresholds`/`drep_voting_thresholds` from
-     the served `PParams` array (idx 22/23) for `RatifyLoop`'s `dvtOf`/`pvtOf`.
-   - **`GovRelation` seed** — the per-purpose enacted-action-ids from the snapshot gov state.
-   - **epoch trigger** — at each epoch transition run `RatifyLoop.ratify(...)`, replace the
-     served pparams with `Outcome.pparams`, advance `GovState`/`GovRelation` (drop
-     enacted+expired), and have `SnapshotNodeQueryState` serve the new bytes.
-   The committee-state + DRep-expiry trackers are the substantial new pieces; the rest
-   composes existing bean state with the (now complete) engine. This is consensus-critical
-   integration — must be cross-checked against the oracle (the soak) before it is trusted.
+   boundary and re-serve the enacted pparams. Worked the owner's five ordered steps:
+   - **step 1 ✓** (`934231b`) — `BlockHeader` exposes `protocolMajor`/`protocolMinor`
+     (header_body idx 9).
+   - **step 2 ✓** (`374d68a`) — `SnapshotNodeQueryState.rawPParams` is `volatile` with an
+     `enact(byte[])` updater.
+   - **step 3 ✓** (`374d68a`) — `ProtocolVersionEnactor` (a `BlockSink` in `FullNodeMain`'s
+     follow sink) enacts a followed header's protocol-version change into the served pparams
+     via `Enact.applyHardFork`. **This alone makes the soak's `protocolVersion` cross-check
+     pass across the fork, exactly, with no vote tally.**
+   - **6a ✓** (`57e270e`) — `GovernanceTracker` folds each followed block's valid txs into
+     the live `GovState` + `VoteDelegationState`.
+   - **step 5 ✓** (`2bec344`) — `GovVotes` (project votes per body) + `GovernanceEnactment`
+     (assemble `RatifyLoop.Proposal`s from `GovState` + inputs, run the fold, return enacted
+     pparams). End-to-end tested: accumulated gov-state → ratified hard fork → bumped served
+     PV. Thresholds via `RatifyThresholds.decode` (`c011e88`, served PParams idx 22/23).
+   - **step 4 — REMAINING: seed `GovernanceEnactment.Inputs` from the snapshot `ConwayGovState`
+     + stake snapshots, and the epoch trigger.** *Grounded layouts (2026-06-12, upstream):*
+     `ConwayGovState` is a 7-field array — idx 0 `cgsProposals`, 1 `cgsCommittee`
+     (`StrictMaybe Committee`), 2 constitution, 3 `cgsCurPParams` (what bean already serves),
+     4 prevPParams, 5 futurePParams, 6 `cgsDRepPulsingState`. `Proposals` encodes as the
+     2-tuple `(GovRelation-roots, OMap GovActionId GovActionState)` — element 0 gives the
+     `GovRelation` seed, element 1 the tabled proposals in order. `GovActionState` is a
+     7-field array: `gasId, gasCommitteeVotes, gasDRepVotes, gasStakePoolVotes,
+     gasProposalProcedure, gasProposedIn, gasExpiresAfter` (the vote maps + the expiry epoch).
+     `Committee` = `(members : Map ColdCred→EpochNo, threshold : unit_interval)`. The DRep
+     stake distribution comes from `cgsDRepPulsingState` (idx 6) or is re-derived from the
+     stake snapshot + vote-delegations; SPO stake bean already loads (`PoolDistribution`).
+     **Verification:** a snapshot-gov-state decoder is consensus-critical and can only be
+     *verified against the real e293 snapshot + the stock-node oracle* (this plan's
+     definition of done) — synthetic unit tests would only check the decoder against our own
+     understanding of the `OMap`/`GovRelation`/`StrictMaybe`/`DRepPulsingState` encodings, not
+     the real bytes. So step 4 must be done in a session with darwin-1's real snapshot + the
+     oracle, then enact via the (complete, tested) engine + the epoch trigger that calls
+     `GovernanceEnactment.enactForEpoch` and feeds `SnapshotNodeQueryState.enact`.
 
 ## 4. Verification
 
