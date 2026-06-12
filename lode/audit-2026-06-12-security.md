@@ -700,8 +700,10 @@ halt) pending a live-oracle cross-check before enforcement.
 | POOL-8, N2N-11 | LocalTxMonitor reports the real tip slot; handshake honors the query flag (MsgQueryReply) | `n2c/handshake: report real mempool slot …` |
 | N2N-6 | Stream the served BlockFetch range instead of materialising it | `blockfetch: stream the served range …` |
 | **CRY-1** | Pluggable Ed25519 backend; libsodium `crypto_sign_verify_detached` installed at startup so the accept set matches cardano-node (cofactorless + small-order-R reject); differential-tested | `crypto: match cardano-node's Ed25519 accept set …` |
+| TX-6 (network subset) | Check withdrawal reward-account network + run output/body-network checks on the mempool admit path | `ledger: check withdrawal reward-account + body/output network …` |
+| TX-12 | Validate `auxiliary_data_hash` against the carried metadata (state-free) | `ledger: validate auxiliary_data_hash …` |
 
-Tally: ~30+ finding IDs closed across 18 commits (16 code + 2 docs).
+Tally: ~36 finding IDs closed across 21 commits (19 code + 2 docs).
 
 ### Deferred — with rationale and recommended next step
 
@@ -718,6 +720,19 @@ Tally: ~30+ finding IDs closed across 18 commits (16 code + 2 docs).
   followed blocks and at epoch boundaries, validated against a live cardano-node
   oracle before enforcement. Flip `BlockValidator` to enforce mode in the same
   milestone (the two share the "is the block legitimately produced?" guarantee).
+
+**Needs new protocol params or ledger-state tracking (accept-divergences; the state-free
+subsets TX-6-network and TX-12 are now done):**
+- **TX-5/7 deposit checks** (reg-cert deposit == `keyDeposit`/`drepDeposit`; proposal deposit
+  == `govActionDeposit`) need `drepDeposit`/`govActionDeposit` parsed from the snapshot — a
+  reject-divergence risk if the Conway-pparams field index is wrong, so they want a live
+  cross-check. The stake-key half also needs per-cert `Certificates` enrichment.
+- **TX-3** (ref-script fee), **TX-16** (ref-input disjointness), **TX-17** (Byron bootstrap
+  witnesses), **TX-18** (collateral-return network) are largely mooted on the admit path by
+  TX-1 (bean refuses Plutus/redeemer txs), and TX-3/18 touch reference scripts / collateral
+  that only Plutus txs carry.
+- **TX-8** (`maxValSize`) and **TX-14** (input-set dedup) carry reject-divergence risk (a
+  value-size calc / uncertain node dedup behaviour) and want a live cross-check.
 
 **Needs ledger-state tracking (accept-divergences; bite forging more than following):**
 - **TX-5/6/7 — cert/pool/DRep/reward/governance state.** A large ledger subsystem
