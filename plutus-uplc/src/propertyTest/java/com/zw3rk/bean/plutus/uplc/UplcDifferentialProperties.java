@@ -59,6 +59,8 @@ class UplcDifferentialProperties {
 
     @Property(tries = 250)
     void beanAndPluCAgreeOnResultAndBudget(@ForAll long seed) {
+        assumeTrue(Boolean.getBoolean("pluc.differential"),
+            "differential tests are opt-in — run `make pluc-diff` (-Dpluc.differential=true)");
         assumeTrue(pluc != null, "PluC binary not found — skipping differential property");
 
         String program = new Gen(new Random(seed)).program();

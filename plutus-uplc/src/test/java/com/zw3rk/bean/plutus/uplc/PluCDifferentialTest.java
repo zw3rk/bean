@@ -82,6 +82,8 @@ class PluCDifferentialTest {
 
     @TestFactory
     List<DynamicTest> differentialAgainstPluC() throws IOException {
+        assumeTrue(Boolean.getBoolean("pluc.differential"),
+            "differential tests are opt-in — run `make pluc-diff` (-Dpluc.differential=true)");
         assumeTrue(PLUC != null, "PluC binary not found — set PLUC_BIN; skipping differential");
         assumeTrue(Files.isDirectory(Path.of(ConformanceTests.plucDir())),
             "conformance corpus not found — skipping");

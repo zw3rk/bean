@@ -73,6 +73,8 @@ class OnChainScriptDifferentialTest {
 
     @Test
     void beanMatchesPluCOnRealScripts() throws IOException {
+        assumeTrue(Boolean.getBoolean("pluc.differential"),
+            "differential tests are opt-in — run `make onchain-diff` (-Dpluc.differential=true)");
         assumeTrue(PLUC != null, "PluC binary not found — skipping on-chain differential");
         Path corpus = corpusRoot();
         assumeTrue(corpus != null, "on-chain script corpus not found — skipping");

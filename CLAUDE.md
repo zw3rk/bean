@@ -319,7 +319,7 @@ against a fresh upstream, `make conformance-upstream` (re-fetches + runs); the
 legacy PluC snapshot is **superseded** (it lagged current Plutus on string
 escaping, shift/rotate Int64 bounds, and case-on-constants).
 
-**Current status (2026-06-12) — 100% (999/999):**
+**Current status (2026-06-12) — 100% (999/999), value + execution budget:**
 
 | Subset | Tests | Pass | Fail | Rate |
 |--------|-------|------|------|------|
@@ -329,6 +329,24 @@ escaping, shift/rotate Int64 bounds, and case-on-constants).
 | builtin/constant | 97 | 97 | 0 | 100% |
 | builtin/semantics | 797 | 797 | 0 | 100% |
 | **Total** | **999** | **999** | **0** | **100%** |
+
+`ConformanceTest` asserts the **execution budget** (CPU + memory) against the
+`*.uplc.budget.expected` goldens on every succeeding case, not just the result —
+a real Plutus cost model (variant E, vendored from upstream;
+`CostModel`/`BuiltinCostModel`/`CostingFun`/`ExMemory`,
+[lode/research/plutus/cost-model.md](lode/research/plutus/cost-model.md)).
+
+**Cross-checks against external oracles** (gated, opt-in via `-Dpluc.differential=true`):
+- `make pluc-diff` — differential vs the **PluC** C reference: every corpus case
+  (result + budget where variant-C≡E) and **jqwik random terms** (result + budget,
+  the `propertyTest` suite).
+- `make onchain-diff` — vs PluC on **real on-chain scripts** (Plutus
+  contract-validation benchmark corpus). bean evaluates 100 real validators in
+  agreement with PluC; it surfaced bean `Data`-CBOR gaps on indefinite-length /
+  chunked encodings ([lode/research/plutus/onchain-differential.md](lode/research/plutus/onchain-differential.md),
+  [[bean-data-cbor-gaps]]) — tracked M5 phase-2 hardening.
+- `CipReferenceVectorsTest` — 96 worked vectors transcribed verbatim from the CIPs
+  (found a CIP-0122 `readBit` doc bug).
 
 Reaching 100% on the current corpus required: **blst via FFM** for all BLS12-381
 (incl. CIP-133 multi-scalar-mul); the VanRossum builtins/types (CIP-138 Array,

@@ -86,11 +86,13 @@ conformance-upstream: ## 🔬 Run UPLC conformance vs the upstream plutus-confor
 		$(if $(SUBSET),-Dpluc.conformance.subset=$(SUBSET),) --rerun-tasks --no-build-cache
 
 pluc-diff: ## 🆚 Differential the CEK evaluator vs the PluC C reference (result + budget; needs PLUC_BIN or a checkout)
-	$(GRADLE) :plutus-uplc:test --tests "com.zw3rk.bean.plutus.uplc.PluCDifferentialTest" \
+	$(GRADLE) -Dpluc.differential=true :plutus-uplc:test \
+		--tests "com.zw3rk.bean.plutus.uplc.PluCDifferentialTest" \
 		:plutus-uplc:propertyTest --rerun-tasks --no-build-cache
 
 onchain-diff: ## 🔗 Differential the evaluator vs PluC on real on-chain Plutus scripts (SAMPLE=N to widen)
-	$(GRADLE) :plutus-uplc:test --tests "com.zw3rk.bean.plutus.uplc.OnChainScriptDifferentialTest" \
+	$(GRADLE) -Dpluc.differential=true :plutus-uplc:test \
+		--tests "com.zw3rk.bean.plutus.uplc.OnChainScriptDifferentialTest" \
 		$(if $(SAMPLE),-Donchain.sample=$(SAMPLE),) --rerun-tasks --no-build-cache
 
 #=== Quality ===================================================================
