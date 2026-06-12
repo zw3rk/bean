@@ -33,4 +33,8 @@ tasks.test {
     System.getProperty("cardano.bean.libblst.path")?.let {
         systemProperty("cardano.bean.libblst.path", it)
     }
+    // Differential-test overrides (PluC binary + on-chain corpus / sample size).
+    for (key in listOf("pluc.bin", "onchain.corpus", "onchain.sample")) {
+        System.getProperty(key)?.let { systemProperty(key, it) }
+    }
 }

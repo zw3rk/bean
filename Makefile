@@ -89,6 +89,10 @@ pluc-diff: ## 🆚 Differential the CEK evaluator vs the PluC C reference (resul
 	$(GRADLE) :plutus-uplc:test --tests "com.zw3rk.bean.plutus.uplc.PluCDifferentialTest" \
 		:plutus-uplc:propertyTest --rerun-tasks --no-build-cache
 
+onchain-diff: ## 🔗 Differential the evaluator vs PluC on real on-chain Plutus scripts (SAMPLE=N to widen)
+	$(GRADLE) :plutus-uplc:test --tests "com.zw3rk.bean.plutus.uplc.OnChainScriptDifferentialTest" \
+		$(if $(SAMPLE),-Donchain.sample=$(SAMPLE),) --rerun-tasks --no-build-cache
+
 #=== Quality ===================================================================
 lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash -c 'shopt -s nullglob; shellcheck scripts/*.sh scripts/test/*.sh scripts/hooks/*'

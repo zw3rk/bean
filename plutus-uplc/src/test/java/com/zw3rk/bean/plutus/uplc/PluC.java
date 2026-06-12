@@ -40,7 +40,11 @@ final class PluC {
     private PluC() {}
 
     /** Result of one PluC evaluation. */
-    record Result(boolean failed, String result, long cpu, long mem) {}
+    record Result(boolean failed, String result, long cpu, long mem, int exit, String diag) {
+        Result(boolean failed, String result, long cpu, long mem) {
+            this(failed, result, cpu, mem, failed ? -1 : 0, "");
+        }
+    }
 
     private static final Pattern BUDGET =
         Pattern.compile("cpu:\\s*(\\d+)\\s*\\|\\s*mem:\\s*(\\d+)");
@@ -61,27 +65,70 @@ final class PluC {
         return null;
     }
 
+    /** Evaluate a flat-in-CBOR ({@code .flat.cbor}) script file directly. */
+    static Result runFlat(Path pluc, Path scriptFile) {
+        return exec(pluc, "--input-format", "flat", "--costs-stdout", scriptFile.toString());
+    }
+
+    /**
+     * Transcode a flat-in-CBOR script to textual UPLC (parse + pretty-print, no
+     * evaluation) via {@code --echo}. Returns the program text, or {@code null}
+     * if PluC could not decode it (e.g. a wrapping PluC's flat reader rejects).
+     */
+    static String transcode(Path pluc, Path scriptFile) {
+        try {
+            Process proc = new ProcessBuilder(pluc.toString(),
+                "--input-format", "flat", "--output-format", "uplc", "--echo",
+                scriptFile.toString()).start();
+            String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            proc.getErrorStream().readAllBytes(); // drain
+            if (!proc.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) {
+                proc.destroyForcibly();
+                return null;
+            }
+            return (proc.exitValue() == 0 && !out.strip().isEmpty()) ? out.strip() : null;
+        } catch (IOException e) {
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
     /** Evaluate a UPLC program text with PluC; never throws (failures → {@code failed=true}). */
     static Result run(Path pluc, String program) {
         Path tmp = null;
         try {
             tmp = Files.createTempFile("pluc-diff", ".uplc");
             Files.writeString(tmp, program, StandardCharsets.UTF_8);
-            Process proc = new ProcessBuilder(
-                pluc.toString(), "--costs-stdout", tmp.toString())
-                .redirectErrorStream(false)
-                .start();
+            return exec(pluc, "--costs-stdout", tmp.toString());
+        } catch (IOException e) {
+            return new Result(true, "", 0, 0);
+        } finally {
+            if (tmp != null) {
+                try { Files.deleteIfExists(tmp); } catch (IOException ignored) { /* best effort */ }
+            }
+        }
+    }
+
+    /** Run PluC with the given args; parse stdout. Never throws. */
+    private static Result exec(Path pluc, String... args) {
+        try {
+            String[] cmd = new String[args.length + 1];
+            cmd[0] = pluc.toString();
+            System.arraycopy(args, 0, cmd, 1, args.length);
+            Process proc = new ProcessBuilder(cmd).redirectErrorStream(false).start();
             String stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            proc.getErrorStream().readAllBytes(); // drain
-            boolean done = proc.waitFor(30, java.util.concurrent.TimeUnit.SECONDS);
+            String stderr = new String(proc.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+            boolean done = proc.waitFor(60, java.util.concurrent.TimeUnit.SECONDS);
             if (!done) {
                 proc.destroyForcibly();
-                return new Result(true, "", 0, 0);
+                return new Result(true, "", 0, 0, -2, "timeout");
             }
             int exit = proc.exitValue();
-            String trimmed = stdout.strip();
-            if (exit != 0 || trimmed.isEmpty()) {
-                return new Result(true, "", 0, 0);
+            if (exit != 0 || stdout.strip().isEmpty()) {
+                String d = stderr.strip();
+                return new Result(true, "", 0, 0, exit, d.isEmpty() ? "(empty stdout)" : d.lines().findFirst().orElse(""));
             }
             // stdout = result program, then the budget line ({cpu: N | mem: M}).
             Matcher m = BUDGET.matcher(stdout);
@@ -96,15 +143,11 @@ final class PluC {
             int marker = stdout.lastIndexOf("({");
             String result = (marker >= 0 ? stdout.substring(0, marker) : stdout).strip();
             return new Result(false, result, cpu, mem);
-        } catch (IOException | InterruptedException e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
+        } catch (IOException e) {
             return new Result(true, "", 0, 0);
-        } finally {
-            if (tmp != null) {
-                try { Files.deleteIfExists(tmp); } catch (IOException ignored) { /* best effort */ }
-            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Result(true, "", 0, 0);
         }
     }
 }
