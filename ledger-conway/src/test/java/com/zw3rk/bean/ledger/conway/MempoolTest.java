@@ -377,6 +377,39 @@ final class MempoolTest {
   }
 
   @Test
+  void admitsTxSpendingAnOutputThatAppearsInTheLiveBase() {
+    // POOL-1: the mempool validates against a LIVE base (here a mutable map standing in for
+    // SnapshotUtxo's live view). An output that arrives after startup (e.g. a post-snapshot UTxO a
+    // followed block created) becomes spendable with no re-snapshot — the reject-divergence the
+    // frozen-base wiring caused.
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
+    Mempool mempool = new Mempool(live, null, -1, 1 << 20);
+
+    assertFalse(mempool.add(tx(id(1), List.of(a), 1000, 100)), "absent input → rejected initially");
+    live.put(a, UtxoEntry.ofCoin(1000)); // a followed block created A on-chain
+    assertTrue(
+        mempool.add(tx(id(1), List.of(a), 1000, 100)),
+        "the post-snapshot output is now spendable against the live base");
+  }
+
+  @Test
+  void revalidateDropsTxsWhoseInputsLeftTheLiveBase() {
+    // POOL-1/POOL-4: when a block spends an input out from under an admitted tx, the no-arg
+    // revalidate() (re-wrapping the live base) drops it rather than holding it forever to
+    // re-diffuse.
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Map<Transaction.Input, UtxoEntry> live = tipWith(a, 1000);
+    Mempool mempool = new Mempool(live, null, -1, 1 << 20);
+    assertTrue(mempool.add(tx(id(1), List.of(a), 1000, 100)));
+    assertEquals(1, mempool.size());
+
+    live.remove(a); // a block spent A on-chain
+    mempool.revalidate(); // no-arg: re-validate the mempool against the (now-changed) live base
+    assertEquals(0, mempool.size(), "a tx whose input was spent on-chain is dropped");
+  }
+
+  @Test
   void revalidateDropsTransactionsTheNewTipInvalidates() {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);

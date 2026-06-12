@@ -26,7 +26,6 @@ import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
-import com.zw3rk.bean.node.localclient.RawUtxoEntryView;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotUtxo;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -137,19 +136,6 @@ public final class FullNodeMain {
     } else {
       rawUtxo = null;
     }
-    // After a snapshot is loaded, upgrade the mempool from relaxed (witness-only) to full Conway
-    // phase-1 validation over the off-heap UTxO — an OverlayUtxoMap over RawUtxoEntryView, decoding
-    // each TxOut on demand, with no heap-materialised tip map — so admitted transactions are
-    // checked
-    // against the real ledger state.
-    if (snapshotStateBytes != null && rawUtxo != null) {
-      ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
-      mempool.setFullValidation(new RawUtxoEntryView(rawUtxo), pparams, networkId);
-      if (basePoint != null) {
-        mempool.setCurrentSlot(
-            basePoint.slot()); // seed validity-interval admission at the snapshot
-      }
-    }
     // The node's live UTxO: the snapshot's table kept current by the blocks we follow (shared with
     // the follow loop, which applies each block into it). Its overlay (post-snapshot
     // creates/spents)
@@ -162,6 +148,21 @@ public final class FullNodeMain {
     if (snapshotUtxo != null && rawUtxo != null) {
       // Serve query utxo's by-txin lookups from the off-heap index (O(log n)) instead of a scan.
       snapshotUtxo.attachBaseStore(rawUtxo);
+    }
+    // After a snapshot is loaded, upgrade the mempool from relaxed (witness-only) to full Conway
+    // phase-1 validation. Validate against the SAME live UTxO view that serves query utxo and that
+    // the follow loop mutates (POOL-1/STOR-1) — not a frozen snapshot copy — so submit-validation,
+    // queries, and block application never diverge: a post-snapshot output is spendable, and a
+    // snapshot output already spent on-chain is correctly rejected rather than admitted and
+    // diffused
+    // forever.
+    if (snapshotStateBytes != null && snapshotUtxo != null && rawUtxo != null) {
+      ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
+      mempool.setFullValidation(snapshotUtxo.liveEntryView(), pparams, networkId);
+      if (basePoint != null) {
+        mempool.setCurrentSlot(
+            basePoint.slot()); // seed validity-interval admission at the snapshot
+      }
     }
 
     // Phase 3: optional mmap-backed LedgerDb for off-heap UTxO

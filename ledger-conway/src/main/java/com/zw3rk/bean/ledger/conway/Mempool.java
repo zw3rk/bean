@@ -147,6 +147,14 @@ public final class Mempool {
   private long bytes;
 
   /**
+   * The base UTxO the working overlay is layered over (POOL-1/POOL-4). In a full node this is the
+   * <em>live</em> view kept current by followed blocks, so re-wrapping it on {@link #revalidate()}
+   * both picks up on-chain changes and rebuilds the working overlay from scratch — bounding it to
+   * the current mempool rather than letting it grow with every tx ever admitted.
+   */
+  private Map<Transaction.Input, UtxoEntry> validationBase;
+
+  /**
    * The current slot used for validity-interval admission (TX-4); -1 until the follower reports a
    * tip. The follow loop advances it on each adopted block. Approximates cardano-node's "current
    * slot" with the tip slot — a transaction whose validity interval has already closed by the tip
@@ -192,6 +200,7 @@ public final class Mempool {
       Map<Transaction.Input, UtxoEntry> tipUtxo, ProtocolParams pparams, int networkId) {
     this.pparams = pparams;
     this.networkId = networkId;
+    this.validationBase = tipUtxo;
     // Layer a heap overlay over the tip UTxO instead of copying it (the validator mutates the
     // overlay; the base is never written). The base may be an off-heap, decode-on-demand view of
     // the snapshot UTxO, so the resident set does not scale with the UTxO size.
@@ -298,6 +307,19 @@ public final class Mempool {
     for (Tx tx : previous) {
       add(tx);
     }
+  }
+
+  /**
+   * Re-validate the mempool against its current base (POOL-1/POOL-4) — called by the follow loop on
+   * each adopted block. In full mode the base is the <em>live</em> UTxO view kept current by the
+   * blocks we follow, so re-wrapping it (a) drops transactions whose inputs were spent on-chain
+   * (otherwise admitted against a frozen snapshot and re-diffused forever), (b) lets a tx spending
+   * a post-snapshot output validate, and (c) rebuilds the working overlay from scratch so it stays
+   * bounded by the current mempool rather than growing with every tx ever admitted. A no-op in
+   * relaxed mode beyond re-running witness checks.
+   */
+  public synchronized void revalidate() {
+    revalidate(fullValidation && validationBase != null ? validationBase : Map.of());
   }
 
   /** Drop the given transactions (e.g. once they have landed in an adopted block). */
@@ -410,6 +432,7 @@ public final class Mempool {
   }
 
   private void setTip(Map<Transaction.Input, UtxoEntry> tipUtxo) {
+    this.validationBase = tipUtxo;
     // Overlay over the tip rather than copying it — the validator mutates the overlay, the base
     // (possibly an off-heap view) is never written. See setFullValidation.
     this.working = new OverlayUtxoMap(tipUtxo);

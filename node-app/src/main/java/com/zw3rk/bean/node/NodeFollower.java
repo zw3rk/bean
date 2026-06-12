@@ -245,6 +245,10 @@ public final class NodeFollower {
       if (view.isConway()) {
         pruneMempool(mempool, ConwayBlockBody.decode(view.bodySegments()));
       }
+      // Re-validate the remaining mempool against the now-advanced live UTxO (POOL-1/POOL-4): drop
+      // any tx whose inputs this block spent (so we stop re-diffusing it), and rebuild the working
+      // overlay so it stays bounded by the current mempool rather than growing per admitted tx.
+      mempool.revalidate();
     }
     // A visible trace of the chain we follow (one line per adopted Conway block).
     System.out.printf(
