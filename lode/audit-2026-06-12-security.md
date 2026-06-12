@@ -694,6 +694,13 @@ halt) pending a live-oracle cross-check before enforcement.
 | CONS-7 / CRY-2 | KES window from genesis `maxKESEvolutions` (62), not `Sum6Kes.PERIODS` (64); HeaderValidator import cleanup | `consensus: bound KES window by genesis …` |
 | CONS-2 | Phase-1-validate adopted blocks against the live UTxO — **monitor mode** (logs divergences, ready for enforce) | `node: phase-1 validate adopted blocks …` |
 | POOL-2, CBOR-4, CBOR-6 | Mempool witness-count cap; reject high-bit CBOR counts and non-canonical simple values | `harden: cap mempool witness count …` |
+| TX-13, STOR-9 | Reject empty input set; gate the lossy MmappedUtxo behind an explicit opt-in | `ledger/node: reject empty input set …` |
+| CBOR-2, CBOR-5 | Reject indefinite-length strings and high-bit container counts (skip + read) | `cbor: reject indefinite-length strings …` |
+| CRY-7 | Correct the stale Sum6Kes erasure Javadoc (it does zeroize spent material) | `crypto: correct stale Sum6Kes erasure Javadoc` |
+| POOL-8, N2N-11 | LocalTxMonitor reports the real tip slot; handshake honors the query flag (MsgQueryReply) | `n2c/handshake: report real mempool slot …` |
+| N2N-6 | Stream the served BlockFetch range instead of materialising it | `blockfetch: stream the served range …` |
+
+Tally: ~30+ finding IDs closed across 17 commits (15 code + 2 docs).
 
 ### Deferred — with rationale and recommended next step
 
@@ -741,20 +748,27 @@ halt) pending a live-oracle cross-check before enforcement.
 - **MUX-3** full idle/read timeout — SO_KEEPALIVE landed; a true idle timeout
   needs keep-alive enforcement so it doesn't kill tip-following during quiet
   inter-block periods.
-- **N2N-6** BlockFetch *server* range streaming — responder is `ForgeServeMain`
-  only (owner-gated); bounded by MUX-7. Stream block-by-block as a refinement.
 - **POOL-3** txid-verify + rejected-id cache — txid is already recomputed by the
   mempool (no poison-by-id); the re-fetch loop is now rate-bounded by N2N-5.
 - **STOR-2** restart UTxO gap, **STOR-3** read-back hashing, **STOR-4** query/apply
-  sync, **STOR-6** lock-free ChainDb reads, **STOR-7** address index, **STOR-9**
-  retire `MmappedUtxo`, **STOR-14** snapshot-point assertion — each a focused,
-  safe follow-up (STOR-9/14 are quick).
+  sync, **STOR-6** lock-free ChainDb reads, **STOR-7** address index — each a
+  focused follow-up that touches concurrency/on-disk format and so wants a live
+  cross-check (STOR-2/3 confidence was medium in the audit).
+- **MUX-2/6** per-protocol ingress caps — deferred deliberately: the cap is
+  direction-dependent (a LocalStateQuery `query utxo` reply is large *inbound* on
+  the wallet's client channel but small inbound on the server's), so a naive
+  per-protocol cap risks tearing down the wallet's large query; needs
+  per-(protocol,direction) sizing.
 
-**Phase-2 (M5) / operational / documented:**
+**Phase-2 (M5) / documented accept-risk:**
 - **CRY-3/4/5** Plutus secp256k1/BLS/Schnorr edge cases — land with phase-2 (M5).
 - **CRY-6** `-D` native-lib-path override — documented intentional feature, LOW
   (setting JVM args already implies process control); accepted-risk.
-- **CRY-7** KES heap/disk hygiene, **CRY-8** native-access build scope (ADR-0008),
-  **POOL-7** structured `ApplyTxErr`, **POOL-8/9**, **N2N-10/11/12**,
-  **CBOR-2/3/5** — minor; CBOR-3 (strict canonical reject-divergence) needs a live
-  on-wire cross-check before relaxing.
+- **CRY-8** native-access build scope (ADR-0008 tracking), **POOL-7** structured
+  `ApplyTxErr`, **POOL-9** forge lock scope, **N2N-10/12**, **TX-8/12/14/16**
+  (largely mooted on the admit path by TX-1's Plutus refusal), **CBOR-3** (strict
+  canonical reject-divergence) — minor; CBOR-3 needs a live on-wire cross-check
+  before relaxing.
+
+**Also fixed since the first status:** TX-13, STOR-9, CBOR-2, CBOR-5, CRY-7,
+POOL-8, N2N-11, N2N-6 (see the table above).
