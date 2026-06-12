@@ -17,11 +17,16 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.Role;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -29,6 +34,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
+import java.util.function.ToLongFunction;
 
 /**
  * Decodes the bootstrap snapshot's {@code ConwayGovState} into the seed the live enactment engine
@@ -50,20 +57,55 @@ import java.util.Optional;
  * (cold-credential members → term epoch + the quorum), each proposal's expiry epoch, and the
  * per-purpose enacted-action roots. The follow path then folds later votes on top (increment 6a);
  * {@link GovernanceEnactment} consumes it at the epoch boundary.
+ *
+ * <p><b>The pre-computed ratification distributions</b> (increment 6 step 4, completing the seed)
+ * are read from {@code ConwayGovState} idx 6, the {@code dRepPulsingState}. It serialises as {@code
+ * [PulsingSnapshot, RatifyState]} (the {@code DRComplete} form; upstream {@code DRepPulser.hs}
+ * {@code EncCBOR (DRepPulsingState)}), and {@code PulsingSnapshot = [psProposals, psDRepDistr,
+ * psDRepState, psPoolDistr]}. We take three: {@code psDRepDistr = {DRep => CompactForm Coin}} (the
+ * DRep stake distribution — {@code DRep = [0,kh]/[1,sh]/[2 always-abstain]/[3
+ * always-no-confidence]}), {@code psDRepState = {Credential => DRepState}} (each DRep's expiry;
+ * {@code DRepState} field 0 is {@code drepExpiry}), and {@code psPoolDistr = {KeyHash =>
+ * CompactForm Coin}} (per-pool active stake). These are exactly the distributions the ledger
+ * ratifies the <b>next</b> epoch boundary with (the pulser snapshots them at the start of the
+ * epoch), so for a node bootstrapping at epoch {@code E} they are the correct inputs for the {@code
+ * E → E+1} boundary — the alignment the van Rossem fork soak depends on. The maps are
+ * <b>indefinite-length</b> in the snapshot.
+ *
+ * <p>The constitutional-committee <b>hot-credential</b> authorisations (needed because committee
+ * votes are keyed by hot credential) live in the {@code CertState} {@code VState}, not in {@code
+ * ConwayGovState}; {@link #decodeCommitteeAuthorizations} reads them from {@link
+ * SnapshotLoader#rawVState}.
  */
 public final class SnapshotGovStateLoader {
 
   private SnapshotGovStateLoader() {}
 
   /**
-   * The decoded seed: the tabled proposals + votes, the committee, the expiry epochs, the roots.
+   * The decoded seed: the tabled proposals + votes, the committee, the expiry epochs, the roots,
+   * and the pre-computed ratification distributions (DRep stake + expiry, per-pool active stake).
    */
   public record SnapshotGovState(
       GovState govState,
       Map<Credential, Long> committeeMembers,
       Ratio committeeThreshold,
       Map<GovActionId, Long> expiresAfter,
-      List<Optional<GovActionId>> roots) {}
+      List<Optional<GovActionId>> roots,
+      DRepStakeDistribution dRepDistribution,
+      Map<Credential, Long> dRepExpiry,
+      Map<Credential, Long> poolStakes) {
+
+    /**
+     * The per-purpose enacted-action chain ({@link GovRelation}) from the 4 decoded roots. Upstream
+     * {@code GovRelation} encodes in the order {@code [grPParamUpdate, grHardFork, grCommittee,
+     * grConstitution]} (cardano-ledger {@code DRep.hs}/{@code Procedures.hs} — verified against
+     * master), so the roots list is {@code [pparams, hardFork, committee, constitution]}; bean's
+     * {@link GovRelation} constructor takes {@code (committee, constitution, hardFork, pparams)}.
+     */
+    public GovRelation govRelation() {
+      return new GovRelation(roots.get(2), roots.get(3), roots.get(1), roots.get(0));
+    }
+  }
 
   /** Decode the {@code ConwayGovState} array bytes ({@link SnapshotLoader#rawConwayGovState}). */
   public static SnapshotGovState decode(byte[] rawConwayGovState) {
@@ -87,10 +129,72 @@ public final class SnapshotGovStateLoader {
       forEachMapEntry(r, () -> members.put(decodeCredential(r), r.readUInt()));
       threshold = readUnitInterval(r);
     }
-    // idx 2..6 (constitution, curPParams, prevPParams, futurePParams, dRepPulsingState) — not read.
+
+    // idx 2..5: constitution, curPParams, prevPParams, futurePParams — skipped to reach the pulser.
+    for (int i = 2; i <= 5; i++) {
+      r.skipValue();
+    }
+    // idx 6: dRepPulsingState = [PulsingSnapshot, RatifyState]; PulsingSnapshot = [psProposals,
+    // psDRepDistr, psDRepState, psPoolDistr]. Read the three distributions; skip psProposals (we
+    // already have the live proposals from idx 0) and the trailing RatifyState.
+    r.readArrayHeader(); // dRepPulsingState (2 elements)
+    r.readArrayHeader(); // PulsingSnapshot (4 elements)
+    r.skipValue(); // psProposals
+    Map<DRep, Long> dRepDistr = new LinkedHashMap<>();
+    forEachMapEntry(r, () -> dRepDistr.put(decodeDRepKey(r), r.readUInt()));
+    Map<Credential, Long> dRepExpiry = new LinkedHashMap<>();
+    forEachMapEntry(r, () -> dRepExpiry.put(decodeCredential(r), decodeDRepStateExpiry(r)));
+    Map<Credential, Long> poolStakes = new LinkedHashMap<>();
+    forEachMapEntry(
+        r, () -> poolStakes.put(Credential.keyHash(bytes(r.readByteString())), r.readUInt()));
+    // (RatifyState — dRepPulsingState's 2nd element — is not read; its inputs we recompute.)
 
     return new SnapshotGovState(
-        GovState.seeded(tabled, votes), members, threshold, expiresAfter, roots);
+        GovState.seeded(tabled, votes),
+        members,
+        threshold,
+        expiresAfter,
+        roots,
+        new DRepStakeDistribution(dRepDistr),
+        dRepExpiry,
+        poolStakes);
+  }
+
+  /**
+   * {@code DRep} stake-distribution key: {@code [0,kh]} / {@code [1,sh]} (credentialed) / {@code
+   * [2]} (always-abstain) / {@code [3]} (always-no-confidence) — upstream {@code EncCBOR DRep}
+   * (cardano-ledger {@code DRep.hs}), the same wire as {@link DelegationCerts}'s certificate DReps.
+   */
+  private static DRep decodeDRepKey(CborReader r) {
+    long n = r.readArrayHeader();
+    int tag = (int) r.readUInt();
+    DRep drep =
+        switch (tag) {
+          case 0 -> new DRep.Credentialed(Credential.keyHash(bytes(r.readByteString())));
+          case 1 -> new DRep.Credentialed(Credential.scriptHash(bytes(r.readByteString())));
+          case 2 -> new DRep.Abstain();
+          case 3 -> new DRep.NoConfidence();
+          default -> throw new IllegalStateException("unknown drep tag " + tag);
+        };
+    int read = (tag == 0 || tag == 1) ? 2 : 1;
+    for (long i = read; i < n; i++) {
+      r.skipValue();
+    }
+    return drep;
+  }
+
+  /**
+   * Read a {@code DRepState = [drepExpiry, drepAnchor, drepDeposit, drepDelegs]} (upstream {@code
+   * DRep.hs}), returning its {@code drepExpiry} (field 0, the only field the tally needs) and
+   * skipping the rest.
+   */
+  private static long decodeDRepStateExpiry(CborReader r) {
+    long n = r.readArrayHeader();
+    long expiry = r.readUInt(); // field 0: drepExpiry
+    for (long i = 1; i < n; i++) {
+      r.skipValue(); // drepAnchor, drepDeposit, drepDelegs
+    }
+    return expiry;
   }
 
   /** roots = a 4-element array of {@code StrictMaybe GovActionId} (the GovRelation chain). */
@@ -178,6 +282,113 @@ public final class SnapshotGovStateLoader {
     r.readTag(); // 30
     r.readArrayHeader();
     return Ratio.of(r.readUInt(), r.readUInt());
+  }
+
+  /**
+   * Decode the constitutional-committee <b>hot-credential authorisations</b> from the {@code
+   * CertState} {@code VState} ({@link SnapshotLoader#rawVState}): cold credential → its active hot
+   * credential, or {@link Optional#empty()} if the member has resigned (so no hot credential
+   * currently counts). {@code VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]} (verified
+   * vs cardano-ledger {@code CertState.hs}/{@code VState.hs} master); {@code vsCommitteeState}
+   * (index 1) is the {@code CommitteeState} newtype = {@code {coldCredential =>
+   * CommitteeAuthorization}}, where {@code CommitteeAuthorization} is {@code [0, hotCredential]}
+   * (authorised) or {@code [1, anchor/nil]} (resigned).
+   *
+   * <p>Cold members not present in the map have authorised no hot credential; together with the
+   * resigned members they are absent/empty here, and {@link #buildInputs} treats both as
+   * non-counting (matching upstream {@code committeeAcceptedRatio}: a member with no hot credential
+   * or that has resigned is ignored).
+   */
+  public static Map<Credential, Optional<Credential>> decodeCommitteeAuthorizations(
+      byte[] rawVState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
+    r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]
+    r.skipValue(); // vsDReps
+    Map<Credential, Optional<Credential>> auths = new LinkedHashMap<>();
+    forEachMapEntry(
+        r,
+        () -> {
+          Credential cold = decodeCredential(r);
+          r.readArrayHeader(); // CommitteeAuthorization = [tag, payload]
+          long tag = r.readUInt();
+          if (tag == 0) { // CommitteeHotCredential hotCredential
+            auths.put(cold, Optional.of(decodeCredential(r)));
+          } else { // CommitteeMemberResigned (anchor/nil) — no active hot credential
+            r.skipValue();
+            auths.put(cold, Optional.empty());
+          }
+        });
+    return auths;
+  }
+
+  /**
+   * Assemble the per-epoch RATIFY inputs ({@link Inputs}) from the decoded snapshot seed + the
+   * committee hot-credential authorisations + the epoch being entered — the bridge from the
+   * snapshot decoders to {@link GovernanceEnactment#enactForEpoch}. Pure and unit/real-data
+   * testable; the live {@link GovState} (seed folded with followed-block votes) is passed to {@code
+   * enactForEpoch} separately.
+   *
+   * <ul>
+   *   <li>DRep stake distribution + expiry come straight from the pulser snapshot; a credentialed
+   *       DRep is expired iff {@code currentEpoch > drepExpiry} (upstream {@code
+   *       dRepAcceptedRatio}; an unknown credential is treated as expired/ignored, matching its
+   *       {@code Nothing} case).
+   *   <li>SPO stake is the per-pool active stake ({@code psPoolDistr}); the total active stake is
+   *       its sum (upstream's {@code PoolDistr} total equals the sum of the per-pool stakes). Each
+   *       pool's default vote is {@code NO} — exact for a {@code HardForkInitiation} (where a
+   *       non-voting pool always counts as No regardless of its delegation) and the conservative
+   *       choice otherwise (it can only lower the SPO ratio, never wrongly accept an action). The
+   *       per-pool default vote derived from each pool's reward-account DRep delegation is a
+   *       follow-up for full {@code ParameterChange} fidelity.
+   *   <li>The committee is active iff its term has not expired ({@code currentEpoch <= term}) and
+   *       it holds a hot credential and has not resigned; the committee is "healthy" iff the count
+   *       of such active members is at least {@code committeeMinSize} (upstream {@code
+   *       votingCommitteeThresholdInternal}).
+   *   <li>A proposal's expiry epoch comes from the seed; a proposal tabled after the snapshot (not
+   *       in the seed map) is given a far-future expiry, so it merely carries forward rather than
+   *       being wrongly expired.
+   * </ul>
+   */
+  public static Inputs buildInputs(
+      SnapshotGovState seed,
+      Map<Credential, Optional<Credential>> committeeHotAuthorizations,
+      long currentEpoch,
+      long committeeMinSize) {
+    Map<Credential, Long> dRepExpiry = seed.dRepExpiry();
+    Predicate<Credential> dRepExpired =
+        cred -> currentEpoch > dRepExpiry.getOrDefault(cred, Long.MIN_VALUE);
+
+    List<SpoStake> spoStakes = new ArrayList<>(seed.poolStakes().size());
+    long totalActiveStake = 0;
+    for (Map.Entry<Credential, Long> e : seed.poolStakes().entrySet()) {
+      spoStakes.add(new SpoStake(e.getKey(), e.getValue(), VoteTally.DefaultVote.NO));
+      totalActiveStake += e.getValue();
+    }
+
+    List<CommitteeMember> members = new ArrayList<>(seed.committeeMembers().size());
+    long activeCount = 0;
+    for (Map.Entry<Credential, Long> e : seed.committeeMembers().entrySet()) {
+      long term = e.getValue();
+      Optional<Credential> hot =
+          committeeHotAuthorizations.getOrDefault(e.getKey(), Optional.empty());
+      boolean active = currentEpoch <= term && hot.isPresent();
+      if (active) {
+        activeCount++;
+      }
+      members.add(new CommitteeMember(hot, active));
+    }
+    boolean elected = !seed.committeeMembers().isEmpty();
+    boolean healthy = elected && activeCount >= committeeMinSize;
+    GovernanceEnactment.CommitteeState committee =
+        new GovernanceEnactment.CommitteeState(
+            members, seed.committeeThreshold(), elected, healthy);
+
+    Map<GovActionId, Long> expiresAfter = seed.expiresAfter();
+    ToLongFunction<GovActionId> expiry =
+        id -> expiresAfter.getOrDefault(id, currentEpoch + 1_000_000L);
+
+    return new Inputs(
+        seed.dRepDistribution(), dRepExpired, spoStakes, totalActiveStake, committee, expiry);
   }
 
   // ---- small CBOR helpers (mirroring Governance's conventions) --------------------------------

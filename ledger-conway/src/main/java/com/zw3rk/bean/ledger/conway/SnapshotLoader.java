@@ -133,6 +133,52 @@ public final class SnapshotLoader {
     return r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
   }
 
+  /**
+   * The raw CBOR of the Conway {@code VState} — {@code CertState} index 0 ({@code CertState =
+   * [VState, PState, DState]}, {@code LedgerState[0]}). Carries the registered DReps and, in {@code
+   * vsCommitteeState}, the constitutional-committee cold→hot credential authorisations ({@link
+   * SnapshotGovStateLoader#decodeCommitteeAuthorizations}). Navigated with the same sequential walk
+   * as {@link #loadAccounts}.
+   */
+  public static byte[] rawVState(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    enterAndSkipTo(r, 1); // EpochState    -> LedgerState
+    r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
+    r.readArrayHeader(); // CertState   = [VState, PState, DState]
+    return r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // VState (index 0)
+  }
+
+  /**
+   * The epoch the snapshot is in ({@code nesEL}, NewEpochState index 0) — the bootstrap epoch.
+   * Anchors the epoch-boundary detector that drives governance enactment (and lets it self-check
+   * its slot→epoch arithmetic against the snapshot's chain point).
+   */
+  public static long loadEpoch(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    return r.readUInt(); // nesEL
+  }
+
+  /**
+   * The {@code committee_min_size} protocol parameter (Conway PParams positional array index 24) —
+   * the minimum number of <em>active</em> committee members for the committee to be able to act
+   * (governance "health"). Defaults to 0 for a pre-Conway-fee snapshot whose array stops short.
+   */
+  public static long loadCommitteeMinSize(byte[] pparamsArray) {
+    CborReader r = new CborReader(MemorySegment.ofArray(pparamsArray));
+    long fieldCount = r.readArrayHeader();
+    if (fieldCount <= 24) {
+      return 0;
+    }
+    for (int i = 0; i < 24; i++) {
+      r.skipValue();
+    }
+    return r.readUInt(); // idx 24: committeeMinSize
+  }
+
   /** Extract the Conway protocol parameters from the snapshot {@code state} bytes. */
   public static ProtocolParams loadProtocolParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
