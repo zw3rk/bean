@@ -17,11 +17,11 @@
 package com.zw3rk.bean.cbor;
 
 /**
- * Thrown when decoding runs past the end of the available input — i.e. the bytes
- * so far are a valid prefix but the item is incomplete. Distinct from a plain
- * {@link CborException} (which signals genuinely malformed or non-canonical
- * data) so the mux framing layer can tell "wait for more bytes" apart from
- * "this stream is broken".
+ * Thrown when decoding runs past the end of the available input — i.e. the bytes so far are a valid
+ * prefix but the item is incomplete. Distinct from a plain {@link CborException} (which signals
+ * genuinely malformed / ill-formed data — note the decoder accepts non-canonical-but-well-formed
+ * encodings, e.g. non-minimal integers) so the mux framing layer can tell "wait for more bytes"
+ * apart from "this stream is broken".
  */
 public final class CborUnderflowException extends CborException {
 

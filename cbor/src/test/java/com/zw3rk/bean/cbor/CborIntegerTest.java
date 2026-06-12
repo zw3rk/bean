@@ -25,9 +25,11 @@ import java.math.BigInteger;
 import org.junit.jupiter.api.Test;
 
 /**
- * Unsigned-integer encoding/decoding (CBOR major type 0), exercising the
- * canonical shortest-form rule (RFC 8949 §3.1, §4.2.1) against the Appendix A
- * test vectors. This is the foundation every other codec builds on.
+ * Unsigned-integer encoding/decoding (CBOR major type 0). Encoding is canonical shortest-form (RFC
+ * 8949 §3.1, §4.2.1) against the Appendix A test vectors; decoding is lenient and accepts
+ * non-minimal encodings, matching the Cardano wire decoder (see {@code
+ * lode/research/cbor/non-canonical-integer-leniency.md}). This is the foundation every other codec
+ * builds on.
  */
 final class CborIntegerTest {
 
@@ -77,7 +79,8 @@ final class CborIntegerTest {
     long[] values = {0, 23, 24, 255, 256, 65535, 65536, 4294967295L, 4294967296L, -1L};
     for (long v : values) {
       byte[] enc = new CborWriter().writeUInt(v).toByteArray();
-      assertEquals(v, readUInt(enc), () -> "round-trip failed for unsigned " + Long.toUnsignedString(v));
+      assertEquals(
+          v, readUInt(enc), () -> "round-trip failed for unsigned " + Long.toUnsignedString(v));
     }
   }
 
@@ -90,11 +93,13 @@ final class CborIntegerTest {
     // major 0: unsigned, so the 2^63..2^64-1 range stays positive (the H-1 fix).
     assertEquals(BigInteger.valueOf(23), readBig(hex("17")));
     assertEquals(BigInteger.valueOf(1_000_000), readBig(hex("1a000f4240")));
-    assertEquals(new BigInteger("18446744073709551615"), readBig(hex("1bffffffffffffffff"))); // 2^64-1
+    assertEquals(
+        new BigInteger("18446744073709551615"), readBig(hex("1bffffffffffffffff"))); // 2^64-1
     // major 1: negative, -1 - n.
     assertEquals(BigInteger.valueOf(-1), readBig(hex("20")));
     assertEquals(BigInteger.valueOf(-10), readBig(hex("29")));
-    assertEquals(new BigInteger("-18446744073709551616"), readBig(hex("3bffffffffffffffff"))); // -2^64
+    assertEquals(
+        new BigInteger("-18446744073709551616"), readBig(hex("3bffffffffffffffff"))); // -2^64
   }
 
   @Test
@@ -119,10 +124,12 @@ final class CborIntegerTest {
   }
 
   @Test
-  void rejectsNonCanonicalEncoding() {
-    // 10 encoded with a 1-byte argument (0x18 0x0a) instead of the direct 0x0a.
-    assertThrows(CborException.class, () -> readUInt(hex("180a")));
-    // 24 encoded as 2-byte argument (0x19 0x0018) instead of 0x18 0x18.
-    assertThrows(CborException.class, () -> readUInt(hex("190018")));
+  void acceptsNonCanonicalEncoding() {
+    // bean DECODES non-minimal integers (the Cardano wire / cborg accept them; encoding stays
+    // canonical). See lode/research/cbor/non-canonical-integer-leniency.md + the PreProd
+    // slot-125238426 regression. (Was rejectsNonCanonicalEncoding — bean was over-strict.)
+    assertEquals(10, readUInt(hex("180a"))); //   10 in a 1-byte arg (canonical 0x0a)
+    assertEquals(24, readUInt(hex("190018"))); // 24 in a 2-byte arg (canonical 0x18 0x18)
+    assertEquals(1234, readUInt(hex("1a000004d2"))); // 1234 in a 4-byte arg (canonical 19 04 d2)
   }
 }
