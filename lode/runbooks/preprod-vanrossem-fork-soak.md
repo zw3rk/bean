@@ -1,5 +1,13 @@
 # Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd
 
+> **✅ RESULT 2026-06-12 — PASSED (pparams gate).** bean (increment-6 build, commit `436355c`)
+> followed across the 293→294 fork on darwin-1 and its served `query protocol-parameters` came out
+> **byte-identical to the stock-node oracle** (19563 bytes, `protocolVersion [11,0]` + full cost
+> models). Full write-up — mechanism, the empty-multiasset blocker found+fixed mid-run, the
+> committee finding, and the open follow-ups (incl. the still-Preview-hardcoded N2C era-history that
+> makes `query tip` report the wrong *epoch* on preprod) — in
+> [../research/ledger/vanrossem-soak-result.md](../research/ledger/vanrossem-soak-result.md).
+>
 > **Goal.** Prove bean follows the PreProd chain **across the van Rossem hard-fork
 > boundary** (protocol major 10→11, epoch 293→294, ~2026-06-10) staying byte-for-byte
 > in agreement with a stock cardano-node oracle for ≥1 epoch *before* and ≥1 epoch
