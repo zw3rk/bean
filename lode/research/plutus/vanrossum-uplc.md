@@ -91,6 +91,27 @@ Further:
   port them ([../test-fixtures/](../test-fixtures/), rules 4/8).
 - **Ledger phase-2 gating** by `(ledger language, PV)` is unimplemented (M5/M6).
 
+## CIP reference-vector cross-check (`CipReferenceVectorsTest`)
+
+The bitwise / integer-bytestring / expMod builtins are cross-checked against the
+**worked vectors published in the CIPs themselves** (CIP-0121 conversions,
+CIP-0122 logical + readBit/writeBits/replicateByte, CIP-0123 shift/rotate/
+count/findFirstSetBit; CIP-0109 carries no concrete vectors, so its cases mirror
+the conformance corpus). These overlap the corpus in raw coverage (every builtin
+already has a `builtin/semantics/<b>/` directory), so the value is **independent
+provenance** — the spec authors' hand-worked edge cases (padding vs truncation,
+endianness/zero-padding, sub-byte shift/rotate, the explicit error rows).
+
+Findings:
+- **CIP-0122 documentation bug**: its example prints
+  `readBit [0xF4,0xFF] 10 => False`, but index 10 is bit 2 of the `0xF4` byte —
+  the CIP's own `readBit [0xF4] 2 => True` is the same bit, and PluC + the
+  conformance corpus (`readBit/case-15`, golden `True`) agree on **True**. Our
+  impl is correct; the test pins the correct value with a note.
+- CIP-0122's XOR "padding semantics" sub-block mislabels its rows
+  `bitwiseLogicalOr`, but the values are the correct XOR results
+  (e.g. `0x4F00 ⊕ 0xF4 (pad) = 0xBB00`).
+
 ## Sources
 
 - `plutus-ledger-api/src/PlutusLedgerApi/Common/Versions.hs` (`builtinsIntroducedIn`, `plcVersionsIntroducedIn`, `vanRossemPV`)
