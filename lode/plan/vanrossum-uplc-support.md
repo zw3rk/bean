@@ -11,6 +11,28 @@
 > the crypto policy (rule 10) — BLS work extends the blst FFM binding, never a
 > hand-rolled primitive.
 
+## Status (2026-06-12)
+
+- **Phase 1 (MSM, CIP-133): DONE** — `bls12_381_G1/G2_multiScalarMul` via blst; tests.
+- **Phase 2 (Array, CIP-138): DONE** — real `Const.ProtoArray`; the `array→list`
+  normalize hack removed; 824/824 honest.
+- **Phase 3 (Value, CIP-153): DONE** — `Const.ValueValue` + all 7 builtins +
+  `valueData`/`unValueData` (Data Map) + flat codec; unit tests + golden vector.
+- **Phase 0: PARTIAL** — the array normalize-hack removal landed (Phase 2); the new
+  builtins are covered by unit tests + the upstream `lookupCoin` golden vector. Wiring
+  the *full* upstream `plutus-conformance` corpus (MSM + Value) as a repo-local
+  conformance source, and the opt-in exact-budget assertion path, remain — both
+  blocked behind the real cost model (Phase 4).
+- **Phase 4 (cost model): M5** — cost params for the new builtins added to the
+  existing *approximate* model; the real size-based PV11 cost model (load ~200 params,
+  the ~10 cost-shape functions, cost-by-argument-size, validate against
+  `*.budget.expected`) is M5-scale, as scoped below.
+- **Phase 5 (ledger gating): M5/M6** — needs phase-2 validation infrastructure that
+  does not yet exist; deferred as scoped below.
+
+All evaluator-level VanRossum builtins/types are implemented; conformance is 824/824
+and the new builtins have dedicated +/- tests.
+
 ## Gap summary
 
 VanRossum adds PlutusV3 `batch6` (no new UPLC language version; UPLC stays 1.1.0).

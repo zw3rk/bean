@@ -73,9 +73,13 @@ VanRossum. So PV11 needs **no `Data` extension**.
 |---|---|---|
 | `expModInteger` | 109 | present (`EXP_MOD_INTEGER`) |
 | `dropList` | 132 | present (`DROP_LIST`) |
-| array trio | 138 | **faked as `ProtoList`** — `listToArray` returns the list unchanged; no real Array type. `ConformanceTest.normalize()` rewrites `(con (array …)` → `(con (list …)`, masking the gap |
-| `bls12_381_G1/G2_multiScalarMul` | 133 | **missing** |
-| 7 Value ops | 153 | **missing entirely** (no type, no builtins, no Data round-trip) |
+| array trio | 138 | **DONE** — real `Const.ProtoArray` (distinct from list); normalize hack removed |
+| `bls12_381_G1/G2_multiScalarMul` | 133 | **DONE** — via blst (`Bls12381.g1/g2MultiScalarMul`) |
+| 7 Value ops | 153 | **DONE** — `Const.ValueValue` + builtins + Data round-trip |
+
+> **Implemented 2026-06-12** ([plan/vanrossum-uplc-support.md](../../plan/vanrossum-uplc-support.md)):
+> all evaluator-level batch6 builtins/types are in (conformance 824/824 + unit tests).
+> The real PV11 cost model and phase-2 ledger gating remain M5.
 
 Further:
 - **Cost model is a placeholder** (`CostModel.java`: flat `(1000,100)` per node,
