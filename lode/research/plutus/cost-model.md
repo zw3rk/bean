@@ -87,3 +87,27 @@ truncating `divide` gives the wrong `1` — the single bug that cost the last 3 
 3. Strings cost by `utf8Bytes/4`, not character count.
 4. `dropList`'s count is the literal value, not its word size (→ saturation).
 5. `NumBytesCostedAsNumWords(0) = 0` (floor), feeding `literal_in_y_or_linear_in_z`.
+
+## Differential testing vs PluC (`make pluc-diff`)
+
+Beyond the goldens, the evaluator is differenced against **PluC** (the C
+reference CEK machine) as an independent oracle:
+
+- `PluCDifferentialTest` (src/test) runs every corpus program through bean and
+  PluC and requires identical results, plus identical budgets on the cases that
+  use neither a variant-C≠E builtin nor a builtin PluC's (older) snapshot costs
+  differently. PluC's snapshot is older than the current corpus, so on a few
+  result cases (string escaping, shift/rotate, case-on-constants) it lags — there
+  bean is the golden-validated side, so we defer rather than fail. Its **budget**
+  is a clean oracle only outside the divergent set: the five variant-C≠E
+  builtins, the string builtins (char-count → utf8/4 logic change), and the
+  batch6/PV11 builtins (Array, Value, `expModInteger`, `dropList`, MSM).
+- `UplcDifferentialProperties` (src/propertyTest, jqwik) generates random closed
+  total integer programs over a **safe subset** (lambda/apply, force/delay,
+  add/subtract/multiplyInteger, the integer comparisons, `ifThenElse`) — builtins
+  whose cost model is identical in PluC and variant E — and asserts bean and PluC
+  agree on **both result and budget to the ex-unit**. This is the fresh-input
+  oracle for the next stale-snapshot class of divergence.
+
+Both are gated on the PluC binary (`PLUC_BIN`, else a conventional checkout) and
+skip cleanly when absent.

@@ -85,6 +85,10 @@ conformance-upstream: ## 🔬 Run UPLC conformance vs the upstream plutus-confor
 		-Dpluc.conformance.dir="$(HOME)/Projects/iohk/plutus-conformance/plutus-conformance/test-cases/uplc/evaluation" \
 		$(if $(SUBSET),-Dpluc.conformance.subset=$(SUBSET),) --rerun-tasks --no-build-cache
 
+pluc-diff: ## 🆚 Differential the CEK evaluator vs the PluC C reference (result + budget; needs PLUC_BIN or a checkout)
+	$(GRADLE) :plutus-uplc:test --tests "com.zw3rk.bean.plutus.uplc.PluCDifferentialTest" \
+		:plutus-uplc:propertyTest --rerun-tasks --no-build-cache
+
 #=== Quality ===================================================================
 lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash -c 'shopt -s nullglob; shellcheck scripts/*.sh scripts/test/*.sh scripts/hooks/*'
