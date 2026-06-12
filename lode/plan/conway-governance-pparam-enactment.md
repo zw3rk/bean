@@ -39,19 +39,33 @@ pipeline.
 
 ## 3. Staged increments (each TDD'd, independently mergeable)
 
-1. **Decode governance** — replace the `skipValue()`s: parse `proposal_procedures`
-   (incl. `ParameterChange`, `HardForkInitiation`, with `gov_action_id`/prev linkage,
-   deposit, anchor) and `voting_procedures` (voter → govActionId → Yes/No/Abstain) into
-   typed records. Positive + negative golden tests from upstream Conway CDDL vectors.
-   *(Pure, low-risk foundation.)*
-2. **Gov state** — a tabled-actions store updated as blocks apply: add proposals, record
-   votes, drop on expiry/enactment. Track the enactment chain (`prevGovActionId`).
-3. **DRep stake distribution** — extend stake tracking to retain vote-delegation
-   (stake → DRep), producing a DRep stake map at the epoch snapshot (mirrors the
-   existing SPO stake snapshot).
-4. **Tally + thresholds** — at the epoch boundary, tally DRep + SPO + CC votes for each
-   action against the thresholds from the *current* pparams; apply Conway ratification
-   rules (quorum, expiry, one-HFI-per-epoch, ordering/delay).
+> **Progress (2026-06-12).** Increments 1–3 **done**; increment 4 (tally) has all three
+> accepted-ratios done — remaining: per-action threshold selection (4d), then 5 + 6.
+> All on `master` in the `greedy-enchanting-shamir` worktree (local), each red→green→
+> commit; `:ledger-conway:test` 180/0. Commits: 1 `64afd8b`, 2 `e5d0e24`, 3a `21abc06`,
+> 3b `5e4ccc1`, 3c `b338393`, 4a `afc3d42`, 4b `e1a9902`, 4c `21cfda6`. Nothing is wired
+> into the live follow path yet (deliberate — wiring lands with increment 6; the soak is
+> the end-to-end gate).
+
+1. **Decode governance** ✓ — `Governance.java`: `proposal_procedures`
+   (`ParameterChange`/`HardForkInitiation` rich, with `gov_action_id`/prev linkage,
+   deposit, anchor) + `voting_procedures` (voter → govActionId → Yes/No/Abstain). +/-
+   tests to the upstream Conway CDDL.
+2. **Gov state** ✓ — `GovState` folds each tx's `TxGovernance` (`Governance.fromTxBody`):
+   tables proposals under `(txId, index)`, records votes (latest-per-voter wins).
+   Expiry/enactment drop + `prevGovActionId` chaining land with 4d/5.
+3. **DRep stake distribution** ✓ — `DelegationCerts` decodes the vote-delegation +
+   DRep-lifecycle certs (3a); `VoteDelegationState` accumulates staker→DRep + the
+   registered set (3b); `DRepStakeDistribution.from` weights by injected stake, excluding
+   unregistered DReps, aggregating the abstain/no-confidence pseudo-DReps (3c) — per
+   upstream `computeDRepDistr`.
+4. **Tally + thresholds** — `VoteTally` (ported verbatim from `Conway/Rules/Ratify.hs`):
+   `dRepAcceptedRatio` ✓ (4a), `spoAcceptedRatio` ✓ (4b), `committeeAcceptedRatio` ✓ (4c),
+   `accepts(ratio, threshold)` ✓. **Remaining (4d):** per-action threshold *selection*
+   (`votingDRepThreshold`/`votingStakePoolThreshold`/`votingCommitteeThreshold` from the
+   current pparams — which of the ~10 thresholds each gov-action type uses, incl. the
+   no-vote / always-accept arms), then the Conway ratification rules (quorum, expiry,
+   one-HFI-per-epoch, ordering/delay).
 5. **ENACT** — apply ratified `ParameterChange` to the pparams and `HardForkInitiation`
    to the protocol version, at the boundary, in spec order.
 6. **Serve live pparams** — `NodeQueryState` returns the *enacted* pparams (re-encoded)
