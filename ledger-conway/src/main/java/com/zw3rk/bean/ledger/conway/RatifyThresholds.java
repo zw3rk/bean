@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.PParamGroups.DRepGroup;
+import java.lang.foreign.MemorySegment;
 
 /**
  * Per-governance-action voting-threshold selection + the accept rule — increment 4d of the
@@ -74,6 +76,60 @@ public final class RatifyThresholds {
       Ratio committeeNoConfidence,
       Ratio hardForkInitiation,
       Ratio ppSecurityGroup) {}
+
+  /** The current DRep + pool voting thresholds, as decoded from the served PParams. */
+  public record VotingThresholdsView(DRepVotingThresholds dRep, PoolVotingThresholds pool) {}
+
+  /**
+   * Decode the voting thresholds from the served Conway {@code PParams} positional array — the
+   * source of {@link RatifyLoop}'s {@code dvtOf}/{@code pvtOf} (so an enacted {@code
+   * ParameterChange} touching the thresholds is reflected). The array order is the {@code
+   * ConwayPParams} record order: idx 22 = {@code pool_voting_thresholds} (5 unit-intervals), idx 23
+   * = {@code drep_voting_thresholds} (10), each a {@code #6.30([num, den])} rational in CDDL order.
+   */
+  public static VotingThresholdsView decode(byte[] pparamsArray) {
+    CborReader r = new CborReader(MemorySegment.ofArray(pparamsArray));
+    r.readArrayHeader();
+    for (int i = 0; i < 22; i++) {
+      r.skipValue(); // skip idx 0..21 up to pool_voting_thresholds
+    }
+    PoolVotingThresholds pool = readPoolThresholds(r); // idx 22
+    DRepVotingThresholds dRep = readDRepThresholds(r); // idx 23
+    return new VotingThresholdsView(dRep, pool);
+  }
+
+  private static PoolVotingThresholds readPoolThresholds(CborReader r) {
+    r.readArrayHeader(); // 5 unit-intervals
+    // Java evaluates constructor arguments left-to-right, so these read in CDDL order.
+    return new PoolVotingThresholds(
+        readUnitInterval(r),
+        readUnitInterval(r),
+        readUnitInterval(r),
+        readUnitInterval(r),
+        readUnitInterval(r));
+  }
+
+  private static DRepVotingThresholds readDRepThresholds(CborReader r) {
+    r.readArrayHeader(); // 10 unit-intervals
+    return new DRepVotingThresholds(
+        readUnitInterval(r),
+        readUnitInterval(r),
+        readUnitInterval(r),
+        readUnitInterval(r),
+        readUnitInterval(r),
+        readUnitInterval(r),
+        readUnitInterval(r),
+        readUnitInterval(r),
+        readUnitInterval(r),
+        readUnitInterval(r));
+  }
+
+  /** {@code unit_interval = #6.30([uint, uint])}. */
+  private static Ratio readUnitInterval(CborReader r) {
+    r.readTag(); // 30
+    r.readArrayHeader(); // [numerator, denominator]
+    return Ratio.of(r.readUInt(), r.readUInt());
+  }
 
   /** Whether a body with the given threshold accepts an action at the given accepted-ratio. */
   public static boolean accepts(VotingThreshold threshold, Ratio acceptedRatio) {

@@ -173,6 +173,59 @@ final class RatifyThresholdsTest {
         RatifyThresholds.spoThreshold(paramChange(ppu(5, 18)), pvt(), true));
   }
 
+  // ---- decode thresholds from the served PParams positional array -----------------------------
+
+  private static void unitInterval(CborWriter w, int num, int den) {
+    w.writeTag(30).writeArrayHeader(2).writeUInt(num).writeUInt(den);
+  }
+
+  @Test
+  void decodesVotingThresholdsFromPParamsArray() {
+    // A 31-field PParams array: idx 22 = pool_voting_thresholds (5), idx 23 =
+    // drep_voting_thresholds
+    // (10); all other fields are dummy uints, except idx 12 = protocolVersion [10,0].
+    CborWriter w = new CborWriter().writeArrayHeader(31);
+    for (int i = 0; i < 22; i++) {
+      if (i == 12) {
+        w.writeArrayHeader(2).writeUInt(10).writeUInt(0);
+      } else {
+        w.writeUInt(i);
+      }
+    }
+    // idx 22: pool_voting_thresholds — 5 unit_intervals 1/100..5/100 (CDDL order).
+    w.writeArrayHeader(5);
+    for (int k = 1; k <= 5; k++) {
+      unitInterval(w, k, 100);
+    }
+    // idx 23: drep_voting_thresholds — 10 unit_intervals 11/100..20/100 (CDDL order).
+    w.writeArrayHeader(10);
+    for (int k = 11; k <= 20; k++) {
+      unitInterval(w, k, 100);
+    }
+    for (int i = 24; i < 31; i++) {
+      w.writeUInt(i);
+    }
+
+    RatifyThresholds.VotingThresholdsView v = RatifyThresholds.decode(w.toByteArray());
+    PoolVotingThresholds p = v.pool();
+    assertEquals(0, p.motionNoConfidence().compareTo(Ratio.of(1, 100)));
+    assertEquals(0, p.committeeNormal().compareTo(Ratio.of(2, 100)));
+    assertEquals(0, p.committeeNoConfidence().compareTo(Ratio.of(3, 100)));
+    assertEquals(0, p.hardForkInitiation().compareTo(Ratio.of(4, 100)));
+    assertEquals(0, p.ppSecurityGroup().compareTo(Ratio.of(5, 100)));
+    DRepVotingThresholds d = v.dRep();
+    assertEquals(0, d.motionNoConfidence().compareTo(Ratio.of(11, 100)));
+    assertEquals(0, d.committeeNormal().compareTo(Ratio.of(12, 100)));
+    assertEquals(0, d.committeeNoConfidence().compareTo(Ratio.of(13, 100)));
+    assertEquals(0, d.updateConstitution().compareTo(Ratio.of(14, 100)));
+    assertEquals(0, d.hardForkInitiation().compareTo(Ratio.of(15, 100)));
+    assertEquals(0, d.ppNetworkGroup().compareTo(Ratio.of(16, 100)));
+    assertEquals(0, d.ppEconomicGroup().compareTo(Ratio.of(17, 100)));
+    assertEquals(0, d.ppTechnicalGroup().compareTo(Ratio.of(18, 100)));
+    assertEquals(0, d.ppGovGroup().compareTo(Ratio.of(19, 100)));
+    assertEquals(0, d.treasuryWithdrawal().compareTo(Ratio.of(20, 100)));
+  }
+
   // ---- committee threshold selection ----------------------------------------------------------
 
   @Test
