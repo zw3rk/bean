@@ -319,7 +319,11 @@ public final class UplcAst {
     // --- V3 Array builtins ---
     LENGTH_OF_ARRAY(94, 1),
     LIST_TO_ARRAY(95, 1),
-    INDEX_ARRAY(96, 2);
+    INDEX_ARRAY(96, 2),
+
+    // --- BLS12-381 multi-scalar multiplication (CIP-133, VanRossum/PV11) ---
+    BLS12_381_G1_MULTI_SCALAR_MUL(97, 2),
+    BLS12_381_G2_MULTI_SCALAR_MUL(98, 2);
 
     private final int index;
     private final int arity;

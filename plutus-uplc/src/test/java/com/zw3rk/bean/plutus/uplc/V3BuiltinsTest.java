@@ -78,6 +78,55 @@ class V3BuiltinsTest {
         ((UplcAst.Const.IntegerValue) r).value());
   }
 
+  // --- BLS12-381 multi-scalar multiplication (CIP-133, VanRossum/PV11) ---
+
+  @Test void g1MultiScalarMul_matchesSumOfScalarMul() {
+    byte[] p0 = com.zw3rk.bean.crypto.Bls12381.g1HashToGroup("abc".getBytes());
+    byte[] p1 = com.zw3rk.bean.crypto.Bls12381.g1HashToGroup("def".getBytes());
+    BigInteger s0 = BigInteger.valueOf(7), s1 = BigInteger.valueOf(13);
+    var scalars = new UplcAst.Const.ProtoList(List.of(
+        new UplcAst.Const.IntegerValue(s0), new UplcAst.Const.IntegerValue(s1)));
+    var points = new UplcAst.Const.ProtoList(List.of(
+        new UplcAst.Const.Bls12_381_G1_Element(p0), new UplcAst.Const.Bls12_381_G1_Element(p1)));
+    var r = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BLS12_381_G1_MULTI_SCALAR_MUL, List.of(scalars, points));
+    byte[] expected = com.zw3rk.bean.crypto.Bls12381.g1Add(
+        com.zw3rk.bean.crypto.Bls12381.g1ScalarMul(p0, s0),
+        com.zw3rk.bean.crypto.Bls12381.g1ScalarMul(p1, s1));
+    assertArrayEquals(expected, ((UplcAst.Const.Bls12_381_G1_Element) r).compressed());
+  }
+
+  @Test void g2MultiScalarMul_matchesSumOfScalarMul() {
+    byte[] p0 = com.zw3rk.bean.crypto.Bls12381.g2HashToGroup("abc".getBytes());
+    byte[] p1 = com.zw3rk.bean.crypto.Bls12381.g2HashToGroup("def".getBytes());
+    BigInteger s0 = BigInteger.valueOf(3), s1 = BigInteger.valueOf(5);
+    var scalars = new UplcAst.Const.ProtoList(List.of(
+        new UplcAst.Const.IntegerValue(s0), new UplcAst.Const.IntegerValue(s1)));
+    var points = new UplcAst.Const.ProtoList(List.of(
+        new UplcAst.Const.Bls12_381_G2_Element(p0), new UplcAst.Const.Bls12_381_G2_Element(p1)));
+    var r = Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BLS12_381_G2_MULTI_SCALAR_MUL, List.of(scalars, points));
+    byte[] expected = com.zw3rk.bean.crypto.Bls12381.g2Add(
+        com.zw3rk.bean.crypto.Bls12381.g2ScalarMul(p0, s0),
+        com.zw3rk.bean.crypto.Bls12381.g2ScalarMul(p1, s1));
+    assertArrayEquals(expected, ((UplcAst.Const.Bls12_381_G2_Element) r).compressed());
+  }
+
+  @Test void multiScalarMul_rejectsUnequalLength() {
+    byte[] p0 = com.zw3rk.bean.crypto.Bls12381.g1HashToGroup("x".getBytes());
+    var scalars = new UplcAst.Const.ProtoList(List.of(new UplcAst.Const.IntegerValue(BigInteger.ONE)));
+    var points = new UplcAst.Const.ProtoList(List.of(
+        new UplcAst.Const.Bls12_381_G1_Element(p0), new UplcAst.Const.Bls12_381_G1_Element(p0)));
+    assertThrows(CekMachine.CekException.class, () -> Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BLS12_381_G1_MULTI_SCALAR_MUL, List.of(scalars, points)));
+  }
+
+  @Test void multiScalarMul_rejectsEmpty() {
+    var empty = new UplcAst.Const.ProtoList(List.<UplcAst.Const>of());
+    assertThrows(CekMachine.CekException.class, () -> Builtins.evaluateBuiltin(
+        UplcAst.BuiltinFunction.BLS12_381_G1_MULTI_SCALAR_MUL, List.of(empty, empty)));
+  }
+
   private static UplcAst.Const bs(int... bytes) {
     byte[] b = new byte[bytes.length];
     for (int i = 0; i < bytes.length; i++) b[i] = (byte) bytes[i];

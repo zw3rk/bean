@@ -316,6 +316,8 @@ class UplcParserTest {
                 case LENGTH_OF_ARRAY            -> "lengthOfArray";
                 case LIST_TO_ARRAY              -> "listToArray";
                 case INDEX_ARRAY                -> "indexArray";
+                case BLS12_381_G1_MULTI_SCALAR_MUL -> "bls12_381_G1_multiScalarMul";
+                case BLS12_381_G2_MULTI_SCALAR_MUL -> "bls12_381_G2_multiScalarMul";
             };
         }
     }

@@ -184,6 +184,8 @@ public final class Builtins {
       case LENGTH_OF_ARRAY    -> lengthOfArray(args);
       case LIST_TO_ARRAY      -> listToArray(args);
       case INDEX_ARRAY        -> indexArray(args);
+      case BLS12_381_G1_MULTI_SCALAR_MUL -> blsG1MultiScalarMul(args);
+      case BLS12_381_G2_MULTI_SCALAR_MUL -> blsG2MultiScalarMul(args);
 
       // ---- Unimplemented builtins (throw UnsupportedOperationException) ----
       default -> throw new UnsupportedOperationException(
@@ -2217,6 +2219,65 @@ public final class Builtins {
     return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.ggVerifyAggregate(
         getByteString(args, 0, "bls12_381_GG_verifyAggregate"),
         getByteString(args, 1, "bls12_381_GG_verifyAggregate")));
+  }
+
+  // BLS12-381 multi-scalar multiplication (CIP-133, VanRossum/PV11):
+  // [Integer] -> [G_element] -> G_element, computing Σ scalars[i]·points[i].
+  // The two lists must be non-empty and of equal length, else evaluation fails.
+  private static UplcAst.Const blsG1MultiScalarMul(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G1_multiScalarMul"), args, 2);
+    var scalars = getProtoList(args, 0, "bls12_381_G1_multiScalarMul");
+    var points = getProtoList(args, 1, "bls12_381_G1_multiScalarMul");
+    int n = scalars.elements().size();
+    if (n == 0 || n != points.elements().size())
+      throw new CekMachine.CekException(
+          "bls12_381_G1_multiScalarMul: scalar and point lists must be non-empty and of equal length");
+    BigInteger[] s = new BigInteger[n];
+    byte[][] p = new byte[n][];
+    for (int i = 0; i < n; i++) {
+      s[i] = constInteger(scalars.elements().get(i), "bls12_381_G1_multiScalarMul");
+      p[i] = constG1(points.elements().get(i), "bls12_381_G1_multiScalarMul");
+    }
+    return new UplcAst.Const.Bls12_381_G1_Element(
+        com.zw3rk.bean.crypto.Bls12381.g1MultiScalarMul(s, p));
+  }
+
+  private static UplcAst.Const blsG2MultiScalarMul(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G2_multiScalarMul"), args, 2);
+    var scalars = getProtoList(args, 0, "bls12_381_G2_multiScalarMul");
+    var points = getProtoList(args, 1, "bls12_381_G2_multiScalarMul");
+    int n = scalars.elements().size();
+    if (n == 0 || n != points.elements().size())
+      throw new CekMachine.CekException(
+          "bls12_381_G2_multiScalarMul: scalar and point lists must be non-empty and of equal length");
+    BigInteger[] s = new BigInteger[n];
+    byte[][] p = new byte[n][];
+    for (int i = 0; i < n; i++) {
+      s[i] = constInteger(scalars.elements().get(i), "bls12_381_G2_multiScalarMul");
+      p[i] = constG2(points.elements().get(i), "bls12_381_G2_multiScalarMul");
+    }
+    return new UplcAst.Const.Bls12_381_G2_Element(
+        com.zw3rk.bean.crypto.Bls12381.g2MultiScalarMul(s, p));
+  }
+
+  private static BigInteger constInteger(UplcAst.Const c, String name) {
+    if (c instanceof UplcAst.Const.IntegerValue iv) return iv.value();
+    throw new CekMachine.CekException(name + ": expected integer scalar, got "
+        + c.getClass().getSimpleName());
+  }
+
+  private static byte[] constG1(UplcAst.Const c, String name) {
+    if (c instanceof UplcAst.Const.Bls12_381_G1_Element g) return g.compressed();
+    if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new CekMachine.CekException(name + ": expected G1 element, got "
+        + c.getClass().getSimpleName());
+  }
+
+  private static byte[] constG2(UplcAst.Const c, String name) {
+    if (c instanceof UplcAst.Const.Bls12_381_G2_Element g) return g.compressed();
+    if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new CekMachine.CekException(name + ": expected G2 element, got "
+        + c.getClass().getSimpleName());
   }
 
   private static byte[] mlResultBytes(List<UplcAst.Const> args, int idx) {
