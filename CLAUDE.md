@@ -341,9 +341,14 @@ a real Plutus cost model (variant E, vendored from upstream;
   (result + budget where variant-C≡E) and **jqwik random terms** (result + budget,
   the `propertyTest` suite).
 - `make onchain-diff` — vs PluC on **real on-chain scripts** (Plutus
-  contract-validation benchmark corpus). bean evaluates 100 real validators in
-  agreement with PluC; it surfaced bean `Data`-CBOR gaps on indefinite-length /
-  chunked encodings ([lode/research/plutus/onchain-differential.md](lode/research/plutus/onchain-differential.md),
+  contract-validation benchmark corpus). bean **decodes** (real flat wire format)
+  and evaluates ~90 real validators in agreement with PluC. The flat codec
+  (`UplcFlatDecoder`/`UplcFlatEncoder`) was rewritten to the real format — 4-bit
+  type-tag list (`apply` = 7), chunked byte strings, filler alignment — so bean
+  decodes real scripts (`decodeFail=0`; regression `Regression_flat_real_wire_format`).
+  A residual **`Data`-CBOR builtin** gap remains (indefinite-length CBOR;
+  mkCons/constrData), classified as a known gap when the script uses Data builtins
+  ([lode/research/plutus/onchain-differential.md](lode/research/plutus/onchain-differential.md),
   [[bean-data-cbor-gaps]]) — tracked M5 phase-2 hardening.
 - `CipReferenceVectorsTest` — 96 worked vectors transcribed verbatim from the CIPs
   (found a CIP-0122 `readBit` doc bug).

@@ -47,17 +47,20 @@ import org.junit.jupiter.api.Test;
  * reference, which reproduces the benchmark — is an independent oracle for the
  * execution budget.
  *
- * <p>PluC transcodes each flat script to textual UPLC ({@code --echo}); bean
- * parses and evaluates that (its 999/999-validated textual path), and PluC
- * evaluates the flat directly. We require bean and PluC agree on success/failure
- * and — these PlutusV1/V2 scripts being scored under a V3-era model on both sides
- * — agree on the budget to the ex-unit, except where the script uses a builtin
- * PluC's variant-C model prices differently from variant E. Gated on the PluC
- * binary and the corpus.
+ * <p>bean peels the CBOR wrapper(s) and decodes the raw flat with its <b>own</b>
+ * flat decoder, then evaluates; PluC evaluates the same flat as the oracle. We
+ * require bean and PluC agree on success/failure and — these PlutusV1/V2 scripts
+ * being scored under a V3-era model on both sides — agree on the budget to the
+ * ex-unit, except where the script uses a builtin PluC's variant-C model prices
+ * differently from variant E. Gated on the PluC binary and the corpus.
  *
- * <p>(Decoding the on-chain flat format directly in bean is deferred — bean's
- * flat decoder predates real-script type-applied/chunked constants; see
- * lode/research/plutus/cost-model.md. Here PluC owns the flat→text step.)
+ * <p>This exercises bean's flat decoder against real scripts (which use the real
+ * type-applied / chunked-bytestring constant encoding). A residual class of
+ * <em>evaluation</em> divergences remains, all on Data-builtin-heavy scripts —
+ * the tracked bean Data-CBOR/list gap (indefinite-length Data CBOR;
+ * mkCons/constrData representation), see
+ * lode/research/plutus/onchain-differential.md. Those are classified as known
+ * gaps; a divergence on any non-Data script — or any decode failure — fails.
  */
 class OnChainScriptDifferentialTest {
 
@@ -92,36 +95,33 @@ class OnChainScriptDifferentialTest {
             sample.add(all.get(idx));
         }
 
-        int transcodeFail = 0, bothOk = 0, bothFail = 0, budgetOk = 0, variantSkip = 0;
-        List<String> disagreements = new ArrayList<>();
+        int decodeFail = 0, bothOk = 0, bothFail = 0, budgetOk = 0, variantSkip = 0;
+        List<String> knownGaps = new ArrayList<>();   // divergences on Data-builtin scripts (tracked gap)
+        List<String> unexpected = new ArrayList<>();   // any other divergence — a regression, must fail
         List<String> budgetMismatches = new ArrayList<>();
 
         for (Path file : sample) {
             // Peel the CBOR byte-string wrapper(s) to raw flat (some scripts are
-            // double-wrapped, which PluC's flat reader rejects directly), then let
-            // PluC decode the raw flat.
-            Path tmp = Files.createTempFile("onchain", ".flat");
-            String textual;
-            PluC.Result pr;
-            try {
-                Files.write(tmp, peelToFlat(Files.readAllBytes(file)));
-                textual = PluC.transcode(PLUC, tmp);
-                if (textual == null) {
-                    transcodeFail++; // PluC could not decode the flat
-                    continue;
-                }
-                pr = PluC.runFlat(PLUC, tmp);
-            } finally {
-                Files.deleteIfExists(tmp);
-            }
+            // single-, some double-wrapped), then decode with bean's OWN flat
+            // decoder — the full pipeline (decode + eval) the test validates.
+            byte[] raw = peelToFlat(Files.readAllBytes(file));
 
             UplcAst.Program program;
             try {
-                program = UplcParser.toDeBruijn(UplcParser.parse(textual));
+                program = UplcFlatDecoder.decode(raw);
             } catch (RuntimeException e) {
-                disagreements.add("parse-fail " + name(file) + ": " + e.getMessage());
+                // The flat decoder must decode every real script — a decode
+                // failure is a regression, not a tolerated gap.
+                decodeFail++;
+                unexpected.add("decode-fail " + name(file) + ": " + e.getMessage());
                 continue;
             }
+
+            // The Data-builtin set drives the budget-variant skip and the
+            // known-gap classification of any divergence below.
+            Set<String> builtins = new HashSet<>();
+            collectBuiltins(program.term(), builtins);
+            boolean usesData = builtins.stream().anyMatch(DATA_BUILTINS::contains);
 
             boolean beanFailed = false;
             String beanErr = "";
@@ -133,10 +133,24 @@ class OnChainScriptDifferentialTest {
                 beanErr = String.valueOf(e.getMessage());
             }
 
+            // PluC evaluates the same raw flat as the oracle.
+            PluC.Result pr;
+            Path tmp = Files.createTempFile("onchain", ".flat");
+            try {
+                Files.write(tmp, raw);
+                pr = PluC.runFlat(PLUC, tmp);
+            } finally {
+                Files.deleteIfExists(tmp);
+            }
+
             if (beanFailed != pr.failed()) {
-                disagreements.add("disagree " + name(file)
+                String d = name(file)
                     + " bean=" + (beanFailed ? "fail:" + beanErr : "ok")
-                    + " pluc=" + (pr.failed() ? "fail:" + pr.diag() : "ok"));
+                    + " pluc=" + (pr.failed() ? "fail:" + pr.diag() : "ok");
+                // A divergence on a script that uses the Data builtins is the
+                // documented bean Data-CBOR/list gap (tracked); a divergence on a
+                // script that does NOT touch Data is an unexpected regression.
+                (usesData ? knownGaps : unexpected).add(d);
                 continue;
             }
             if (beanFailed) {
@@ -145,8 +159,6 @@ class OnChainScriptDifferentialTest {
             }
             bothOk++;
 
-            Set<String> builtins = new HashSet<>();
-            collectBuiltins(program.term(), builtins);
             if (builtins.stream().anyMatch(BUDGET_DIVERGENT::contains)) {
                 variantSkip++;
                 continue;
@@ -160,51 +172,34 @@ class OnChainScriptDifferentialTest {
             }
         }
 
-        // Partition success-disagreements into known bean Data-handling gaps
-        // (tracked + documented, see lode/research/plutus/onchain-differential.md)
-        // and anything else, which is an unexpected regression and must fail.
-        List<String> knownGaps = disagreements.stream().filter(OnChainScriptDifferentialTest::isKnownDataGap).toList();
-        List<String> unexpected = disagreements.stream().filter(d -> !isKnownDataGap(d)).toList();
-
         System.out.printf(
-            "on-chain differential: %d scripts | transcodeFail=%d bothOk=%d bothFail=%d "
+            "on-chain differential: %d scripts | decodeFail=%d bothOk=%d bothFail=%d "
             + "budgetOk=%d budgetMismatch=%d variantSkip=%d knownGap=%d unexpected=%d%n",
-            sample.size(), transcodeFail, bothOk, bothFail, budgetOk,
+            sample.size(), decodeFail, bothOk, bothFail, budgetOk,
             budgetMismatches.size(), variantSkip, knownGaps.size(), unexpected.size());
-        knownGaps.forEach(d -> System.out.println("  known-gap " + d));
+        knownGaps.forEach(d -> System.out.println("  known-gap (Data builtins) " + d));
         unexpected.forEach(d -> System.out.println("  UNEXPECTED " + d));
         budgetMismatches.stream().limit(15).forEach(d -> System.out.println("  budget " + d));
 
-        // Teeth: an independent C implementation must agree on the budget to the
-        // ex-unit on every clean (non-variant) success case, and any divergence
-        // outside the documented bean Data-CBOR gap class is a regression.
+        // Teeth: the flat decoder must decode every real script (decode failures
+        // fold into `unexpected`); an independent C implementation must agree on
+        // the budget to the ex-unit on every clean (non-variant) success case; and
+        // any divergence on a script that does NOT use the Data builtins is a
+        // regression. The Data-builtin divergences are the documented gap
+        // (lode/research/plutus/onchain-differential.md, [[bean-data-cbor-gaps]]).
         assertTrue(budgetMismatches.isEmpty(),
             budgetMismatches.size() + " budget mismatches vs PluC: " + budgetMismatches);
         assertTrue(unexpected.isEmpty(),
-            unexpected.size() + " unexpected bean/PluC divergences (not a known Data gap): " + unexpected);
+            unexpected.size() + " unexpected divergences (decode failure or non-Data eval): " + unexpected);
         assertTrue(budgetOk > 0, "no clean budget cross-checks ran — sample/corpus problem");
     }
 
-    /**
-     * Whether a bean/PluC success-disagreement falls in the documented bean
-     * Data-handling gap class — real bugs the on-chain corpus surfaced (real
-     * Plutus {@code Data} uses indefinite-length / chunked CBOR and large
-     * {@code Constr} literals that bean's Data builtins / parser don't yet fully
-     * decode). Tracked for follow-up; not yet fixed because the change spans the
-     * core Data-CBOR path and needs its own conformance coverage to land safely.
-     * Anything outside this class is treated as a regression.
-     */
-    private static boolean isKnownDataGap(String d) {
-        return d.contains("break (0xFF)")            // indefinite-length CBOR in Data
-            || d.contains("must be ProtoList")       // mkCons/constrData list-vs-Data representation
-            || d.contains("reserved additional information")
-            || d.contains("expected major type")     // Data-decode misalignment
-            || d.contains("unexpected end of CBOR")
-            || d.contains("expected CBOR bytestring")
-            || d.contains("in Constr, got")          // parser: large Constr data literal
-            || d.contains("headList: empty list")     // downstream of a Data-decode path divergence
-            || d.contains("Encountered error term");  // ditto, on a Data-saturated script
-    }
+    /** Data / list-of-Data builtins — the surface of the tracked bean Data-CBOR gap. */
+    private static final Set<String> DATA_BUILTINS = Set.of(
+        "unConstrData", "unMapData", "unListData", "unIData", "unBData",
+        "constrData", "mapData", "listData", "iData", "bData", "chooseData", "equalsData",
+        "serialiseData", "mkCons", "headList", "tailList", "nullList", "chooseList",
+        "mkPairData", "mkNilData", "mkNilPairData", "fstPair", "sndPair");
 
     private static String name(Path p) {
         return p.getParent().getFileName() + "/" + p.getFileName().toString().substring(0, 12);

@@ -92,10 +92,32 @@ public final class UplcFlatEncoder {
       }
     }
 
-    /** Write raw bytes (byte-aligned — flush first). */
-    void writeBytes(byte[] data) {
-      flush();
-      for (byte b : data) bytes.add(b);
+    /**
+     * The flat byte-alignment filler: zeros then a terminating 1 to the next byte
+     * boundary — a full {@code 0x01} byte when already aligned. The decoder
+     * consumes exactly one byte position to match.
+     */
+    void writeFiller() {
+      while (bitCount != 7) {
+        writeBit(0);
+      }
+      writeBit(1); // completes the byte (flushes)
+    }
+
+    /**
+     * Write a byte string: the alignment filler, then a sequence of blocks
+     * (1-byte length 0–255 ‖ that many bytes) terminated by a zero-length block.
+     */
+    void writeChunkedBytes(byte[] data) {
+      writeFiller(); // align to byte boundary (filler)
+      int off = 0;
+      while (off < data.length) {
+        int chunk = Math.min(255, data.length - off);
+        bytes.add((byte) chunk);
+        for (int i = 0; i < chunk; i++) bytes.add(data[off + i]);
+        off += chunk;
+      }
+      bytes.add((byte) 0); // terminating zero-length block
     }
 
     byte[] toByteArray() {
@@ -187,75 +209,92 @@ public final class UplcFlatEncoder {
     w.writeBit(0); // end
   }
 
+  /**
+   * Encode a constant: the type (a 1-prefixed, 0-terminated list of 4-bit tags,
+   * pre-order with tag 7 = type application) followed by the value. The inverse
+   * of {@link UplcFlatDecoder}'s constant decoding.
+   */
   static void encodeConstant(Writer w, UplcAst.Const c) {
+    encodeConstType(w, c);
+    encodeConstValue(w, c);
+  }
+
+  private static void encodeConstType(Writer w, UplcAst.Const c) {
+    List<Integer> tags = new ArrayList<>();
+    buildTypeTags(c, tags);
+    for (int t : tags) {
+      w.writeBit(1);
+      w.writeBits(t, 4);
+    }
+    w.writeBit(0); // end of type list
+  }
+
+  private static void buildTypeTags(UplcAst.Const c, List<Integer> tags) {
     switch (c) {
-      case UplcAst.Const.IntegerValue(var n) -> {
-        w.writeNatural(0);
-        w.writeZigzag(n);
-      }
-      case UplcAst.Const.ByteStringValue(var bs) -> {
-        w.writeNatural(1);
-        w.writeNatural(bs.length);
-        w.writeBytes(bs);
-      }
-      case UplcAst.Const.StringValue(var s) -> {
-        w.writeNatural(2);
-        byte[] bs = s.getBytes(StandardCharsets.UTF_8);
-        w.writeNatural(bs.length);
-        w.writeBytes(bs);
-      }
-      case UplcAst.Const.UnitValue() -> w.writeNatural(3);
-      case UplcAst.Const.BoolValue(boolean b) -> {
-        w.writeNatural(4);
-        w.writeBit(b ? 1 : 0);
-      }
-      case UplcAst.Const.DataValue(var cbor) -> {
-        w.writeNatural(5);
-        w.writeNatural(cbor.length);
-        w.writeBytes(cbor);
-      }
-      case UplcAst.Const.Bls12_381_G1_Element(var e) -> {
-        w.writeNatural(8);
-        w.writeNatural(e.length);
-        w.writeBytes(e);
-      }
-      case UplcAst.Const.Bls12_381_G2_Element(var e) -> {
-        w.writeNatural(9);
-        w.writeNatural(e.length);
-        w.writeBytes(e);
-      }
-      case UplcAst.Const.Bls12_381_MlResult(var e) -> {
-        w.writeNatural(10);
-        w.writeNatural(e.length);
-        w.writeBytes(e);
-      }
+      case UplcAst.Const.IntegerValue ignored -> tags.add(0);
+      case UplcAst.Const.ByteStringValue ignored -> tags.add(1);
+      case UplcAst.Const.StringValue ignored -> tags.add(2);
+      case UplcAst.Const.UnitValue ignored -> tags.add(3);
+      case UplcAst.Const.BoolValue ignored -> tags.add(4);
+      case UplcAst.Const.DataValue ignored -> tags.add(8);
+      case UplcAst.Const.Bls12_381_G1_Element ignored -> tags.add(9);
+      case UplcAst.Const.Bls12_381_G2_Element ignored -> tags.add(10);
+      case UplcAst.Const.Bls12_381_MlResult ignored -> tags.add(11);
+      case UplcAst.Const.ValueValue ignored -> tags.add(13);
       case UplcAst.Const.ProtoList(var elems) -> {
-        w.writeNatural(12);
-        w.writeNatural(elems.size());
-        for (UplcAst.Const e : elems) encodeConstant(w, e);
+        tags.add(7);
+        tags.add(5);
+        buildTypeTags(elementOf(elems), tags);
       }
       case UplcAst.Const.ProtoArray(var elems) -> {
-        // NB: this is our internal type-tag scheme, not the upstream universe
-        // encoding — see UplcFlatDecoder (the codec is internally consistent but
-        // not yet wire-faithful for any constant type).
-        w.writeNatural(14);
-        w.writeNatural(elems.size());
-        for (UplcAst.Const e : elems) encodeConstant(w, e);
+        tags.add(7);
+        tags.add(12);
+        buildTypeTags(elementOf(elems), tags);
       }
       case UplcAst.Const.ProtoPair(var fst, var snd) -> {
-        w.writeNatural(13);
-        encodeConstant(w, fst);
-        encodeConstant(w, snd);
+        tags.add(7);
+        tags.add(7);
+        tags.add(6);
+        buildTypeTags(fst, tags);
+        buildTypeTags(snd, tags);
       }
-      case UplcAst.Const.ValueValue(var assets) -> {
-        // Internal scheme: tag 15, then the value as a nested list-of-pairs
-        // constant (reuses the alignment-correct encodeConstant recursion).
-        w.writeNatural(15);
-        encodeConstant(w, valueToProtoList(assets));
+    }
+  }
+
+  /** A representative element to read the (uniform) element type from; INTEGER for an empty list. */
+  private static UplcAst.Const elementOf(List<UplcAst.Const> elems) {
+    return elems.isEmpty() ? new UplcAst.Const.IntegerValue(BigInteger.ZERO) : elems.get(0);
+  }
+
+  private static void encodeConstValue(Writer w, UplcAst.Const c) {
+    switch (c) {
+      case UplcAst.Const.IntegerValue(var n) -> w.writeZigzag(n);
+      case UplcAst.Const.ByteStringValue(var bs) -> w.writeChunkedBytes(bs);
+      case UplcAst.Const.StringValue(var s) -> w.writeChunkedBytes(s.getBytes(StandardCharsets.UTF_8));
+      case UplcAst.Const.UnitValue ignored -> { /* no value bits */ }
+      case UplcAst.Const.BoolValue(boolean b) -> w.writeBit(b ? 1 : 0);
+      case UplcAst.Const.DataValue(var cbor) -> w.writeChunkedBytes(cbor);
+      case UplcAst.Const.Bls12_381_G1_Element(var e) -> w.writeChunkedBytes(e);
+      case UplcAst.Const.Bls12_381_G2_Element(var e) -> w.writeChunkedBytes(e);
+      case UplcAst.Const.Bls12_381_MlResult(var e) -> w.writeChunkedBytes(e);
+      case UplcAst.Const.ProtoList(var elems) -> encodeConstList(w, elems);
+      case UplcAst.Const.ProtoArray(var elems) -> encodeConstList(w, elems);
+      case UplcAst.Const.ProtoPair(var fst, var snd) -> {
+        encodeConstValue(w, fst);
+        encodeConstValue(w, snd);
       }
-      default -> throw new IllegalArgumentException(
-          "flat: unsupported constant type: " + c.getClass().getSimpleName());
-    };
+      // Value (CIP-153): encoded as a nested list-of-pairs constant (type + value).
+      case UplcAst.Const.ValueValue(var assets) -> encodeConstant(w, valueToProtoList(assets));
+    }
+  }
+
+  /** Encode list/array elements as values (1-prefixed, 0-terminated); the element type is shared. */
+  private static void encodeConstList(Writer w, List<UplcAst.Const> elems) {
+    for (UplcAst.Const e : elems) {
+      w.writeBit(1);
+      encodeConstValue(w, e);
+    }
+    w.writeBit(0);
   }
 
   /** Represent a Value as ProtoList[(ByteString policy, ProtoList[(ByteString token, Integer qty)])]. */
