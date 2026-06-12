@@ -148,6 +148,16 @@ public final class ChainFollower {
         // gap since the last run is skipped — to be backfilled later via the bean-index).
         if (history == null) {
           TxHistory preloaded = WalletTxIndex.load(indexPath);
+          LOG.info(
+              "wallet history index: path="
+                  + indexPath
+                  + " exists="
+                  + java.nio.file.Files.isRegularFile(indexPath)
+                  + " preloaded="
+                  + preloaded.txs().size()
+                  + " txs, "
+                  + preloaded.knownValues().size()
+                  + " known");
           history = new ChainHistory(ourAddrToAccount, seedUtxoValues(), MAX_BLOCKS, preloaded);
           lastSavedTxCount = preloaded.txs().size();
           if (!preloaded.txs().isEmpty()) {
