@@ -84,6 +84,9 @@ class ConformanceTest {
             .replaceAll("\\( \\[", "( [")
             .replaceAll("\\s+", " ")
             .replaceAll("\\s*,\\s*", ", ")
+            // Canonicalize "( #hex" → "(#hex": UPLC whitespace is insignificant, but
+            // upstream pretty-prints Value pairs with a space after the open paren.
+            .replaceAll("\\( +#", "(#")
             // Drop the element-type annotation but keep the container kind, so a
             // list and an array stay distinct (CIP-138 Array is its own type).
             .replaceAll("\\(con \\(array (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)", "(con (array")
