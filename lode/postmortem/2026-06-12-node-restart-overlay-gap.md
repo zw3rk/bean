@@ -110,23 +110,26 @@ the correct per-account balances; the wallet showed everything.
 
 ## Action items / safeguards
 
-- [ ] **Resume from the overlay's point, never ahead of it.** `NodeFollower.follow`
-      must start no later than the UTxO overlay's current point; if the chaindb tip is
-      ahead of the overlay, roll the chaindb back to the overlay point (or follow from
-      the overlay point and let the chaindb re-extend idempotently). The overlay (the
-      UTxO state `query utxo` serves) is the authority for the resume point.
-- [ ] **Reconcile chaindb ↔ overlay on every startup, including the overlay-at-base
-      case.** When they can't be aligned, reset *both* to the snapshot base so they
-      rebuild together — never advance one without the other.
-- [ ] **Invalidate the chaindb when the snapshot base changes.** A new `make snapshot`
-      must force a chaindb/overlay rebuild (or be refused) rather than resuming a
-      chaindb anchored to a different snapshot.
-- [ ] **Startup invariant log/guard:** log `overlay@<point>` vs `chaindb tip@<point>`
-      at boot and warn loudly if they diverge; fail closed (rebuild) rather than serve
-      a partial view.
-- [ ] **Regression test:** restart with a chaindb ahead of an at-base overlay ⇒ the
-      overlay ends up complete (no gap), asserted via a post-snapshot UTxO being
-      present after the follow.
+- [x] **Resume from the overlay's point, never ahead of it.** Done — `NodeFollower`
+      now resumes from `resumeStart(chainDbTip, overlayPoint)`, the EARLIER (by slot)
+      of the chain store's tip and the overlay's resume point, so the follow never
+      starts ahead of the overlay. A behind overlay is caught up by re-following from
+      its point: block application is idempotent on the overlay and `ChainDb.addBlock`
+      rejects blocks the store already holds. The overlay (the UTxO state `query utxo`
+      serves) is the authority for the resume point.
+- [x] **Startup invariant warning:** done — when the overlay is behind the chain store
+      at resume, the follow logs a loud stderr warning (and re-follows to catch up)
+      rather than silently serving a partial view.
+- [x] **Regression test:** done — `Regression_node_resume_overlay_gap` pins the
+      contract (store ahead + overlay at base resumes from the overlay point; the
+      aligned / empty-store / no-overlay / overlay-ahead edges hold).
+- [ ] **Invalidate the chaindb when the snapshot base changes.** *(follow-up; not
+      required for correctness now.)* A new `make snapshot` should force a
+      chaindb/overlay rebuild rather than resuming a chaindb anchored to a different
+      snapshot. With the resume fix the overlay (`query utxo`) is already correct in
+      this case — but the chain store can be left with a stale, bypassed fragment that
+      only self-heals once the follow passes its tip. Cleaning it up eagerly would
+      avoid the one-off re-follow.
 
 ## Lessons
 
