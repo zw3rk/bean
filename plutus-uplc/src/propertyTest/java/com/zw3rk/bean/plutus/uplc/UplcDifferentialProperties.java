@@ -26,7 +26,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import net.jqwik.api.ForAll;
 import net.jqwik.api.Property;
+import net.jqwik.api.lifecycle.AddLifecycleHook;
 import net.jqwik.api.lifecycle.BeforeContainer;
+import net.jqwik.api.lifecycle.LifecycleContext;
+import net.jqwik.api.lifecycle.SkipExecutionHook;
 
 /**
  * Property-based differential test: bean's CEK evaluator must agree with the
@@ -43,9 +46,31 @@ import net.jqwik.api.lifecycle.BeforeContainer;
  * the budget — not just the result — must match to the ex-unit. Every program is
  * total (type-correct, no error), so both evaluators succeed.
  *
- * <p>Gated on the PluC binary; skipped (not failed) when it is absent.
+ * <p>Opt-in (run via {@code make pluc-diff}, i.e. {@code -Dpluc.differential=true})
+ * and gated on the PluC binary — {@link DifferentialOptIn} <b>skips</b> the
+ * property cleanly when either is absent. (A jqwik {@code @Property} cannot gate
+ * itself with {@code assumeTrue}: in the body that rejects every try — reported
+ * as {@code "exhausted after N tries and N rejections"} — and in a
+ * {@code @BeforeProperty} hook a {@code TestAbortedException} surfaces as a
+ * failure. A {@link SkipExecutionHook} is the only clean skip.)
  */
+@AddLifecycleHook(UplcDifferentialProperties.DifferentialOptIn.class)
 class UplcDifferentialProperties {
+
+    /** Skip (not fail) the differential unless opted in and PluC is present. */
+    static final class DifferentialOptIn implements SkipExecutionHook {
+        @Override
+        public SkipResult shouldBeSkipped(LifecycleContext context) {
+            if (!Boolean.getBoolean("pluc.differential")) {
+                return SkipResult.skip(
+                    "differential tests are opt-in — run `make pluc-diff` (-Dpluc.differential=true)");
+            }
+            if (PluC.resolve() == null) {
+                return SkipResult.skip("PluC binary not found");
+            }
+            return SkipResult.doNotSkip();
+        }
+    }
 
     private static Path pluc;
 
@@ -59,10 +84,6 @@ class UplcDifferentialProperties {
 
     @Property(tries = 250)
     void beanAndPluCAgreeOnResultAndBudget(@ForAll long seed) {
-        assumeTrue(Boolean.getBoolean("pluc.differential"),
-            "differential tests are opt-in — run `make pluc-diff` (-Dpluc.differential=true)");
-        assumeTrue(pluc != null, "PluC binary not found — skipping differential property");
-
         String program = new Gen(new Random(seed)).program();
 
         // bean: a total integer program always succeeds with an integer result.
