@@ -2334,23 +2334,35 @@ public final class Builtins {
 
   private static UplcAst.Const lengthOfArray(List<UplcAst.Const> args) {
     checkArgCount(builtinName("lengthOfArray"), args, 1);
-    var list = getProtoList(args, 0, "lengthOfArray");
-    return new UplcAst.Const.IntegerValue(BigInteger.valueOf(list.elements().size()));
+    return new UplcAst.Const.IntegerValue(
+        BigInteger.valueOf(getArrayElements(args, 0, "lengthOfArray").size()));
   }
 
   private static UplcAst.Const listToArray(List<UplcAst.Const> args) {
     checkArgCount(builtinName("listToArray"), args, 1);
-    return args.get(0); // Array is the same as list internally
+    // CIP-138: convert a list to a distinct Array constant (constant-time index).
+    return new UplcAst.Const.ProtoArray(getProtoList(args, 0, "listToArray").elements());
   }
 
   private static UplcAst.Const indexArray(List<UplcAst.Const> args) {
     checkArgCount(builtinName("indexArray"), args, 2);
-    var list = getProtoList(args, 0, "indexArray");
+    var elems = getArrayElements(args, 0, "indexArray");
     BigInteger idx = getInteger(args, 1, "indexArray");
     int i = idx.intValue();
-    if (i < 0 || i >= list.elements().size())
+    if (idx.signum() < 0 || idx.compareTo(BigInteger.valueOf(elems.size())) >= 0)
       throw new CekMachine.CekException("indexArray: index out of bounds");
-    return list.elements().get(i);
+    return elems.get(i);
+  }
+
+  /** Elements of an Array argument (tolerating a list, since arrays are produced
+   *  from lists via listToArray and the two share an element representation). */
+  private static List<UplcAst.Const> getArrayElements(
+      List<UplcAst.Const> args, int idx, String name) {
+    var a = args.get(idx);
+    if (a instanceof UplcAst.Const.ProtoArray arr) return arr.elements();
+    if (a instanceof UplcAst.Const.ProtoList list) return list.elements();
+    throw new CekMachine.CekException(name + ": expected array, got "
+        + a.getClass().getSimpleName());
   }
 
 

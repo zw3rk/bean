@@ -153,6 +153,24 @@ class UplcFlatDecoderTest {
   }
 
   @Test
+  void roundtripArray() {
+    // (program 1.1.0 (con (array integer) [1,2,3])) — Array (CIP-138) round-trips
+    // as a distinct constant type, not collapsed to a list.
+    UplcAst.Program orig = new UplcAst.Program(
+        new UplcAst.Version(1, 1, 0),
+        new UplcAst.Term.Constant(new UplcAst.Const.ProtoArray(List.of(
+            new UplcAst.Const.IntegerValue(BigInteger.ONE),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(2)),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(3))))));
+
+    UplcAst.Program decoded = UplcFlatDecoder.decode(UplcFlatEncoder.encode(orig));
+
+    var con = (UplcAst.Term.Constant) decoded.term();
+    assertInstanceOf(UplcAst.Const.ProtoArray.class, con.value());
+    assertEquals(3, ((UplcAst.Const.ProtoArray) con.value()).elements().size());
+  }
+
+  @Test
   void roundtripBytestring() {
     // (program 1.0.0 (con bytestring #deadbeef))
     UplcAst.Program orig = new UplcAst.Program(

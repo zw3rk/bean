@@ -234,6 +234,14 @@ public final class UplcFlatEncoder {
         w.writeNatural(elems.size());
         for (UplcAst.Const e : elems) encodeConstant(w, e);
       }
+      case UplcAst.Const.ProtoArray(var elems) -> {
+        // NB: this is our internal type-tag scheme, not the upstream universe
+        // encoding — see UplcFlatDecoder (the codec is internally consistent but
+        // not yet wire-faithful for any constant type).
+        w.writeNatural(14);
+        w.writeNatural(elems.size());
+        for (UplcAst.Const e : elems) encodeConstant(w, e);
+      }
       case UplcAst.Const.ProtoPair(var fst, var snd) -> {
         w.writeNatural(13);
         encodeConstant(w, fst);

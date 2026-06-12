@@ -138,6 +138,7 @@ public final class UplcAst {
           Const.Bls12_381_G2_Element,
           Const.Bls12_381_MlResult,
           Const.ProtoList,
+          Const.ProtoArray,
           Const.ProtoPair {
 
     record IntegerValue(java.math.BigInteger value) implements Const {}
@@ -170,6 +171,11 @@ public final class UplcAst {
       }
     }
     record ProtoList(List<Const> elements) implements Const {}
+
+    /** A built-in {@code Array a} (CIP-138, {@code DefaultUniProtoArray}) — a
+     *  distinct type from {@link ProtoList} with constant-time indexing. */
+    record ProtoArray(List<Const> elements) implements Const {}
+
     record ProtoPair(Const fst, Const snd) implements Const {}
   }
 

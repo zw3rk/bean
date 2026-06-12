@@ -251,6 +251,12 @@ public final class UplcFlatDecoder {
         UplcAst.Const snd = decodeConstant(r);
         yield new UplcAst.Const.ProtoPair(fst, snd);
       }
+      case 14 -> { // proto-array (CIP-138): count ‖ [* constant]
+        long count = r.readNaturalLong();
+        List<UplcAst.Const> elems = new ArrayList<>();
+        for (long i = 0; i < count; i++) elems.add(decodeConstant(r));
+        yield new UplcAst.Const.ProtoArray(elems);
+      }
       default ->
           throw new IllegalArgumentException("flat: unknown constant type tag " + typeTag);
     };

@@ -84,7 +84,10 @@ class ConformanceTest {
             .replaceAll("\\( \\[", "( [")
             .replaceAll("\\s+", " ")
             .replaceAll("\\s*,\\s*", ", ")
-            .replaceAll("\\(con \\((array|list) (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)", "(con (list")
+            // Drop the element-type annotation but keep the container kind, so a
+            // list and an array stay distinct (CIP-138 Array is its own type).
+            .replaceAll("\\(con \\(array (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)", "(con (array")
+            .replaceAll("\\(con \\(list (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)", "(con (list")
             .replaceAll("\\(con \\(pair (?:[^()]|\\([^()]*\\))*\\)", "(con (pair")
             .replaceAll("\\b[a-z][a-zA-Z0-9_]*-(\\d+)\\b", "$1")
             .replaceAll("\\b[a-z][a-zA-Z0-9_]*_(\\d+)\\b", "$1")
@@ -324,6 +327,7 @@ class ConformanceTest {
       case UplcAst.Const.StringValue(var s) ->
           "(con string " + escapeString(s) + ")";
       case UplcAst.Const.ProtoList(var elems) -> formatProtoList(elems);
+      case UplcAst.Const.ProtoArray(var elems) -> formatProtoArray(elems);
       case UplcAst.Const.ProtoPair(var fst, var snd) ->
           "(con (pair value value) (" + formatConstElement(fst) + ", " + formatConstElement(snd) + "))";
       case UplcAst.Const.DataValue(var cbor) -> formatDataValueCbor(cbor);
@@ -344,6 +348,13 @@ class ConformanceTest {
     return "(con (list value) [" + sj + "])";
   }
 
+  static String formatProtoArray(List<UplcAst.Const> elems) {
+    if (elems.isEmpty()) return "(con (array value) [])";
+    StringJoiner sj = new StringJoiner(",");
+    for (UplcAst.Const e : elems) sj.add(formatConstElement(e));
+    return "(con (array value) [" + sj + "])";
+  }
+
   /** Format a constant element without the `(con Type ...)` wrapper when possible. */
   static String formatConstElement(UplcAst.Const c) {
     return switch (c) {
@@ -355,6 +366,12 @@ class ConformanceTest {
       case UplcAst.Const.ProtoPair(var fst, var snd) ->
           "(" + formatConstElement(fst) + ", " + formatConstElement(snd) + ")";
       case UplcAst.Const.ProtoList(var elems) -> {
+        if (elems.isEmpty()) yield "[]";
+        StringJoiner sj = new StringJoiner(",");
+        for (UplcAst.Const e : elems) sj.add(formatConstElement(e));
+        yield "[" + sj + "]";
+      }
+      case UplcAst.Const.ProtoArray(var elems) -> {
         if (elems.isEmpty()) yield "[]";
         StringJoiner sj = new StringJoiner(",");
         for (UplcAst.Const e : elems) sj.add(formatConstElement(e));

@@ -707,6 +707,8 @@ public final class UplcParser {
                 if (compoundType != null && compoundType.startsWith("array ")) {
                     String elemType = compoundType.substring(6).trim(); // "bool" from "array bool"
                     checkListElements(value, elemType);
+                    // Array (CIP-138) is a distinct constant type from list.
+                    value = new UplcAst.Const.ProtoArray(((UplcAst.Const.ProtoList) value).elements());
                 } else if (compoundType != null && compoundType.startsWith("list ")) {
                     String elemType = compoundType.substring(5).trim();
                     checkListElements(value, elemType);

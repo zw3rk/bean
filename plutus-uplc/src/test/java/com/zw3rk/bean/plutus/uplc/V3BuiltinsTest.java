@@ -127,6 +127,33 @@ class V3BuiltinsTest {
         UplcAst.BuiltinFunction.BLS12_381_G1_MULTI_SCALAR_MUL, List.of(empty, empty)));
   }
 
+  // --- Array type (CIP-138, VanRossum/PV11): a distinct type from list ---
+
+  @Test void listToArray_producesDistinctArrayType() {
+    var list = new UplcAst.Const.ProtoList(List.of(integer(11), integer(22), integer(33)));
+    var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.LIST_TO_ARRAY, List.of(list));
+    assertInstanceOf(UplcAst.Const.ProtoArray.class, r);
+    assertEquals(3, ((UplcAst.Const.ProtoArray) r).elements().size());
+  }
+
+  @Test void indexArray_reads() {
+    var arr = new UplcAst.Const.ProtoArray(List.of(integer(11), integer(22), integer(33)));
+    var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.INDEX_ARRAY, List.of(arr, integer(1)));
+    assertEquals(BigInteger.valueOf(22), ((UplcAst.Const.IntegerValue) r).value());
+  }
+
+  @Test void indexArray_outOfBoundsFails() {
+    var arr = new UplcAst.Const.ProtoArray(List.of(integer(11)));
+    assertThrows(CekMachine.CekException.class, () ->
+        Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.INDEX_ARRAY, List.of(arr, integer(5))));
+  }
+
+  @Test void lengthOfArray_counts() {
+    var arr = new UplcAst.Const.ProtoArray(List.of(integer(1), integer(2)));
+    var r = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.LENGTH_OF_ARRAY, List.of(arr));
+    assertEquals(BigInteger.valueOf(2), ((UplcAst.Const.IntegerValue) r).value());
+  }
+
   private static UplcAst.Const bs(int... bytes) {
     byte[] b = new byte[bytes.length];
     for (int i = 0; i < bytes.length; i++) b[i] = (byte) bytes[i];
