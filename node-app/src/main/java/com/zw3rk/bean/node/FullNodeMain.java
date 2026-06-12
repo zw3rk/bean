@@ -239,6 +239,15 @@ public final class FullNodeMain {
           servedSocket.toAbsolutePath(),
           servedSocket);
 
+      // Keep the on-chain governance state current with the followed chain — the live inputs for
+      // the RATIFY/ENACT engine (increment 6a). Meaningful only alongside the served snapshot UTxO;
+      // accumulation only for now — nothing serves from it yet (the epoch-boundary trigger that
+      // re-serves enacted pparams is increment 6e, which also needs the DRep-stake/expiry/committee
+      // inputs + a seed from the snapshot's ConwayGovState). The tracker is defensive (never throws
+      // out, so it cannot stall the follow loop) but has no precise rollback undo yet — see its
+      // Javadoc; both must be resolved before 6e wires it to serving.
+      GovernanceTracker governanceTracker = snapshotUtxo != null ? new GovernanceTracker() : null;
+
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.
@@ -251,9 +260,28 @@ public final class FullNodeMain {
           5_000,
           mempool,
           snapshotPoint,
-          mmapSink != null
-              ? new CompositeBlockSink(java.util.List.of(snapshotUtxo, mmapSink))
-              : snapshotUtxo);
+          composeFollowSink(snapshotUtxo, mmapSink, governanceTracker));
     }
+  }
+
+  /**
+   * Compose the {@link BlockSink} the follow loop feeds: the live UTxO ({@code SnapshotUtxo}), the
+   * mmap-backed LedgerDb (when present), and the governance tracker (increment 6a). Returns {@code
+   * null} in the M1 persist-only mode (no snapshot UTxO), preserving the prior behaviour.
+   */
+  private static BlockSink composeFollowSink(
+      SnapshotUtxo utxo, LedgerDbBlockSink mmap, GovernanceTracker governance) {
+    if (utxo == null) {
+      return null; // persist-only: no stateful sink
+    }
+    java.util.List<BlockSink> sinks = new java.util.ArrayList<>();
+    sinks.add(utxo);
+    if (mmap != null) {
+      sinks.add(mmap);
+    }
+    if (governance != null) {
+      sinks.add(governance);
+    }
+    return sinks.size() == 1 ? sinks.get(0) : new CompositeBlockSink(sinks);
   }
 }
