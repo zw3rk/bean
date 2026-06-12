@@ -39,6 +39,8 @@ public record BlockHeader(
     byte[] prevHash,
     long bodySize,
     byte[] bodyHash,
+    long protocolMajor,
+    long protocolMinor,
     byte[] rawHeader) {
 
   public BlockHeader {
@@ -96,7 +98,7 @@ public record BlockHeader(
       // an unknown one: keep the era index only, so the follower can identify and skip it. Conway
       // is
       // currently the only era we fully parse.
-      return new BlockHeader(era, -1, -1, EMPTY_HASH, -1, EMPTY_HASH, ns8HeaderBytes);
+      return new BlockHeader(era, -1, -1, EMPTY_HASH, -1, EMPTY_HASH, -1, -1, ns8HeaderBytes);
     }
 
     // ChainSync sends the era header as a bare array; the "Serialised" form used
@@ -138,7 +140,20 @@ public record BlockHeader(
     h.skipValue(); // 5 vrf_result
     long bodySize = h.readUInt(); // 6 block_body_size
     byte[] bodyHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 7 block_body_hash
-    return new BlockHeader(CONWAY_ERA, blockNo, slot, prevHash, bodySize, bodyHash, headerBytes);
+    h.skipValue(); // 8 operational_cert
+    h.readArrayHeader(); // 9 protocol_version = [major, minor]
+    long protocolMajor = h.readUInt();
+    long protocolMinor = h.readUInt();
+    return new BlockHeader(
+        CONWAY_ERA,
+        blockNo,
+        slot,
+        prevHash,
+        bodySize,
+        bodyHash,
+        protocolMajor,
+        protocolMinor,
+        headerBytes);
   }
 
   /** prev_hash is a 32-byte hash, or null for the genesis successor (then an empty array). */
