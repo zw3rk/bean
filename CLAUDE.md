@@ -348,11 +348,18 @@ a real Plutus cost model (variant E, vendored from upstream;
   decodes real scripts (`decodeFail=0`; regression `Regression_flat_real_wire_format`).
   The **`Data`-CBOR builtin** bugs the corpus surfaced are fixed (indefinite/chunked
   CBOR, tagged bignums, `classifyData`, definite-array decode, structural
-  `equalsData`; `bothOk` 92→102, 999/999 preserved). A residual class of deep
-  per-script eval-path divergences on Data-saturated validators (+ one cost-size
-  edge) is classified as a known gap when the script uses Data builtins
-  ([lode/research/plutus/onchain-differential.md](lode/research/plutus/onchain-differential.md),
-  [[bean-data-cbor-gaps]]) — tracked M5 phase-2 hardening.
+  `equalsData`; `bothOk` 92→102, 999/999 preserved). The earlier "residual deep
+  eval-path divergences" turned out to be **two** root causes, both now **fixed**:
+  (1) builtin **flat tags** diverged from the canonical `DefaultFun` `Flat` map
+  from tag 16 on (an invented scheme → real scripts decoded the wrong builtin;
+  conformance missed it because the textual corpus uses names, not tags), and
+  (2) `mkNilData`/`mkNilPairData` returned a `Data` value instead of a typed empty
+  list. **All 12 formerly-divergent on-chain scripts are now byte-exact (result +
+  CPU + memory) vs the canonical `uplc@252301c`** — built locally from the corpus
+  commit; the older `uplc 1.47` CPU deltas were a version artifact. Root cause,
+  fix, and verification: [lode/research/plutus/builtin-flat-tags.md](lode/research/plutus/builtin-flat-tags.md)
+  (+ [oracle-divergences.md](lode/research/plutus/oracle-divergences.md),
+  [onchain-differential.md](lode/research/plutus/onchain-differential.md)).
 - `CipReferenceVectorsTest` — 96 worked vectors transcribed verbatim from the CIPs
   (found a CIP-0122 `readBit` doc bug).
 

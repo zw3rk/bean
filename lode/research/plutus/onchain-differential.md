@@ -79,14 +79,23 @@ uses only small, definite-length `Data`). All now fixed (with unit coverage in
 7. **`ExMemory.dataSize`/`dataNodeCount`** now reuse the (fixed) Builtins
    decoders, so the cost-size and the evaluated value agree on every Data shape.
 
-## Residual (tracked)
+## Residual — RESOLVED (2026-06-12)
 
-`knownGap=14` of 120: a class of deep **evaluation-path** divergences on
-Data-saturated validators (`Cannot apply value of type: Con`, residual
-`mkCons`/`constrData` arg-type failures, `bean=ok` where PluC hits `headList:
-empty list` / an `error` term) plus one residual **Data cost-size** edge
-(`equalsData` over the 4-per-node measure off by 5 on one script — the value
-matches; only the budget differs). These need per-script tracing of complex real
-validators; tracked as M5 phase-2 hardening. The test classifies a divergence as
-a known gap iff the script uses the Data builtins, and fails on any non-Data
-divergence, decode failure, or non-Data budget mismatch.
+What had been logged here as `knownGap=14`/120 "deep evaluation-path divergences"
+(`Cannot apply value of type: Con`, `mkCons`/`constrData` arg-type failures) was
+**not** a class of eval bugs — it was **two** decode/builtin root causes, both now
+fixed: (1) builtin **flat tags** diverged from the canonical `DefaultFun` `Flat`
+map from tag 16 on, so real scripts decoded the *wrong builtin*; (2)
+`mkNilData`/`mkNilPairData` returned a `Data` value instead of a typed empty list.
+Full root cause, the differential-**decode** technique that found it, the fix, and
+the verification — **all 12 formerly-divergent scripts byte-exact (result + CPU +
+memory) vs `uplc@252301c`** — are in
+[builtin-flat-tags.md](builtin-flat-tags.md) and
+[oracle-divergences.md](oracle-divergences.md).
+
+The `bean=ok` cases where PluC hit `headList: empty list` / an `error` term were
+**PluC** bugs (canonical `uplc` agrees with bean) — the standing TODO is to
+re-base this test's oracle from PluC onto the now-locally-built `uplc@252301c`.
+The test still classifies a divergence as a known gap iff the script uses the Data
+builtins, and fails on any non-Data divergence, decode failure, or non-Data budget
+mismatch.
