@@ -703,8 +703,10 @@ halt) pending a live-oracle cross-check before enforcement.
 | TX-6 (network subset) | Check withdrawal reward-account network + run output/body-network checks on the mempool admit path | `ledger: check withdrawal reward-account + body/output network …` |
 | TX-12 | Validate `auxiliary_data_hash` against the carried metadata (state-free) | `ledger: validate auxiliary_data_hash …` |
 | STOR-4 (by-txin) | Make the `query utxo --tx-in` read an atomic snapshot vs block application | `n2c: make the by-txin UTxO query an atomic snapshot …` |
+| STOR-6 | ChainDb does settled-chain disk reads outside its monitor (lock-free reads restored) | `storage: don't hold the ChainDb monitor during settled-chain disk reads` |
+| POOL-9 | Forge no longer holds the mempool lock across VRF/KES/assembly | `forge: don't hold the mempool lock across VRF/KES/assembly` |
 
-Tally: ~37 finding IDs closed across 23 commits (20 code + 3 docs).
+Tally: ~39 finding IDs closed across 26 commits (23 code + 3 docs).
 
 **The remaining items are gated — each verified individually:** they require a live
 cardano-node oracle to confirm no false-reject (CONS-1/9, STOR-2/3/6, CBOR-3,
@@ -768,10 +770,11 @@ subsets TX-6-network and TX-12 are now done):**
   inter-block periods.
 - **POOL-3** txid-verify + rejected-id cache — txid is already recomputed by the
   mempool (no poison-by-id); the re-fetch loop is now rate-bounded by N2N-5.
-- **STOR-2** restart UTxO gap, **STOR-3** read-back hashing, **STOR-4** query/apply
-  sync, **STOR-6** lock-free ChainDb reads, **STOR-7** address index — each a
-  focused follow-up that touches concurrency/on-disk format and so wants a live
-  cross-check (STOR-2/3 confidence was medium in the audit).
+- **STOR-2** restart UTxO gap (replay could crash startup if buggy → needs a restart
+  test), **STOR-3** read-back hashing (false-corruption errors would halt the node, or
+  a disk-format change on a live DB → needs care), **STOR-7** address index (perf
+  feature) — each touches concurrency/on-disk format and wants a live cross-check.
+  (STOR-4 by-txin and STOR-6 are now done.)
 - **MUX-2/6** per-protocol ingress caps — deferred deliberately: the cap is
   direction-dependent (a LocalStateQuery `query utxo` reply is large *inbound* on
   the wallet's client channel but small inbound on the server's), so a naive
@@ -782,11 +785,15 @@ subsets TX-6-network and TX-12 are now done):**
 - **CRY-3/4/5** Plutus secp256k1/BLS/Schnorr edge cases — land with phase-2 (M5).
 - **CRY-6** `-D` native-lib-path override — documented intentional feature, LOW
   (setting JVM args already implies process control); accepted-risk.
-- **CRY-8** native-access build scope (ADR-0008 tracking), **POOL-7** structured
-  `ApplyTxErr`, **POOL-9** forge lock scope, **N2N-10/12**, **TX-8/12/14/16**
-  (largely mooted on the admit path by TX-1's Plutus refusal), **CBOR-3** (strict
-  canonical reject-divergence) — minor; CBOR-3 needs a live on-wire cross-check
-  before relaxing.
+- **CRY-8** native-access build scope: the audit's "remove the flag from `plutus-uplc`"
+  does **not** hold — `plutus-uplc` runs native BLS (via `crypto-ffi-sodium`), so its
+  test/run JVM needs `--enable-native-access`; removing it would break those native ops.
+  The broad grant is acceptable since native crypto runs in several modules; this is
+  INFO-level build hygiene, not an exploit (won't-fix as specified).
+- **POOL-7** structured `ApplyTxErr`, **N2N-10/12**, **TX-14/16** (TX-16 largely mooted
+  on the admit path by TX-1; TX-14 has reject-divergence risk), **TX-8** (`maxValSize`
+  value-size calc → reject-risk), **CBOR-3** (strict canonical is the safe direction;
+  relaxing needs a live on-wire cross-check) — minor/deferred. (POOL-9, TX-12 done.)
 
 **Also fixed since the first status:** TX-13, STOR-9, CBOR-2, CBOR-5, CRY-7,
 POOL-8, N2N-11, N2N-6 (see the table above).
