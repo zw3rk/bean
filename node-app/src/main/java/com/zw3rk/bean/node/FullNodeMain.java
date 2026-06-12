@@ -145,6 +145,10 @@ public final class FullNodeMain {
     if (snapshotStateBytes != null && rawUtxo != null) {
       ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
       mempool.setFullValidation(new RawUtxoEntryView(rawUtxo), pparams, networkId);
+      if (basePoint != null) {
+        mempool.setCurrentSlot(
+            basePoint.slot()); // seed validity-interval admission at the snapshot
+      }
     }
     // The node's live UTxO: the snapshot's table kept current by the blocks we follow (shared with
     // the follow loop, which applies each block into it). Its overlay (post-snapshot

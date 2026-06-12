@@ -39,7 +39,7 @@ public record WitnessSet(
     List<PlutusScript> plutusV1Scripts,
     List<PlutusScript> plutusV2Scripts,
     List<PlutusScript> plutusV3Scripts,
-    List<byte[]> plutusDatums,    // raw CBOR of Plutus Data values
+    List<byte[]> plutusDatums, // raw CBOR of Plutus Data values
     List<Redeemer> redeemers) {
 
   /** Convenience: a witness set with only vkey witnesses. */
@@ -52,6 +52,20 @@ public record WitnessSet(
     this(vkeyWitnesses, nativeScripts, List.of(), List.of(), List.of(), List.of(), List.of());
   }
 
+  /**
+   * Whether this witness set carries any Plutus-script artefact — a Plutus script (V1/V2/V3) or a
+   * redeemer. Until phase-2 (M5) is implemented and conformance-green, bean cannot determine the
+   * {@code is_valid} outcome of such a transaction, so it must refuse to admit/forge it rather than
+   * trust the declared flag (TX-1) — otherwise it would diffuse, and an SPO would forge, blocks the
+   * network rejects.
+   */
+  public boolean hasPlutus() {
+    return !plutusV1Scripts.isEmpty()
+        || !plutusV2Scripts.isEmpty()
+        || !plutusV3Scripts.isEmpty()
+        || !redeemers.isEmpty();
+  }
+
   // ---- Sub-types -----------------------------------------------------------
 
   /** A vkey witness: an Ed25519 public key (32B) and signature (64B). */
@@ -61,19 +75,24 @@ public record WitnessSet(
   public record NativeScriptWitness(byte[] scriptHash, NativeScript script) {}
 
   /**
-   * A Plutus script (V1, V2, or V3). Carries the raw UPLC program bytes.
-   * The script hash (its address credential) is {@code Blake2b-224(languageTag ‖ scriptCbor)}.
+   * A Plutus script (V1, V2, or V3). Carries the raw UPLC program bytes. The script hash (its
+   * address credential) is {@code Blake2b-224(languageTag ‖ scriptCbor)}.
    */
   public record PlutusScript(Language language, byte[] cbor) {
-    public enum Language { V1, V2, V3 }
+    public enum Language {
+      V1,
+      V2,
+      V3
+    }
 
     /** Compute the script hash (Blake2b-224 prefixed with the language tag). */
     public byte[] scriptHash() {
-      byte tag = switch (language) {
-        case V1 -> 1;
-        case V2 -> 2;
-        case V3 -> 3;
-      };
+      byte tag =
+          switch (language) {
+            case V1 -> 1;
+            case V2 -> 2;
+            case V3 -> 3;
+          };
       byte[] tagged = new byte[cbor.length + 1];
       tagged[0] = tag;
       System.arraycopy(cbor, 0, tagged, 1, cbor.length);
@@ -82,13 +101,19 @@ public record WitnessSet(
   }
 
   /**
-   * A redeemer: the index of the input/mint/cert/withdrawal this redeems,
-   * the execution-unit budget, and its tag (spend/mint/cert/reward).
+   * A redeemer: the index of the input/mint/cert/withdrawal this redeems, the execution-unit
+   * budget, and its tag (spend/mint/cert/reward).
    *
-   * <p>Positional field ordering matches the CDDL redeemer specification:
-   * {@code redeemer = [tag, index, datum, redeemerCbor, exUnitsMem, exUnitsSteps]}.
+   * <p>Positional field ordering matches the CDDL redeemer specification: {@code redeemer = [tag,
+   * index, datum, redeemerCbor, exUnitsMem, exUnitsSteps]}.
    */
-  public record Redeemer(Tag tag, int index, byte[] datum, byte[] redeemerCbor, long exUnitsMem, long exUnitsSteps) {
-    public enum Tag { SPEND, MINT, CERT, REWARD }
+  public record Redeemer(
+      Tag tag, int index, byte[] datum, byte[] redeemerCbor, long exUnitsMem, long exUnitsSteps) {
+    public enum Tag {
+      SPEND,
+      MINT,
+      CERT,
+      REWARD
+    }
   }
 }

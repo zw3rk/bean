@@ -23,9 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
@@ -71,9 +71,11 @@ final class LedgerValidatorTest {
     Transaction tx1 = new Transaction(h1, List.of(a), List.of(scriptOut), 0);
     Transaction tx2 = new Transaction(h2, List.of(b), List.of(scriptOut), 0);
     ConwayBlockBody.BlockTransaction bt1 =
-        new ConwayBlockBody.BlockTransaction(tx1, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
+        new ConwayBlockBody.BlockTransaction(
+            tx1, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
     ConwayBlockBody.BlockTransaction bt2 =
-        new ConwayBlockBody.BlockTransaction(tx2, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
+        new ConwayBlockBody.BlockTransaction(
+            tx2, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(a, UtxoEntry.ofCoin(1000));
@@ -135,11 +137,37 @@ final class LedgerValidatorTest {
     Transaction tx = new Transaction(txId, List.of(spent), List.of(), 0);
     byte[] wrongSig = Ed25519.sign(SEED, Blake2b.hash256(new byte[] {8})); // signs a different id
     WitnessSet ws =
-        new WitnessSet(List.of(new WitnessSet.VkeyWitness(Ed25519.derivePublicKey(SEED), wrongSig)));
+        new WitnessSet(
+            List.of(new WitnessSet.VkeyWitness(Ed25519.derivePublicKey(SEED), wrongSig)));
 
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000));
     assertThrows(ValidationException.class, () -> validator.applyTransaction(tx, ws));
     assertTrue(validator.contains(spent), "a rejected tx must not mutate the UTxO");
+  }
+
+  @Test
+  void poolRegistrationTxIsNotRejectedByAdaConservation() {
+    // A first-time pool registration charges the 500-ADA pool deposit, which depends on
+    // registered-pool state we do not track. cardano-node accepts the tx; bean must NOT reject it
+    // for "value not conserved" just because it cannot account that deposit (TX-11). (The M4.5
+    // pool-registration gate only passed because it used the witness-only mempool, not full
+    // validation.)
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {11});
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(output(490_000_000)),
+            2_000_000,
+            0,
+            0,
+            new Certificates(0, 0, true, 0, 0)); // poolRegistration = true
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 992_000_000));
+    // consumed 992 ADA, produced 492 ADA — the ~500 ADA gap is the unaccounted pool deposit.
+    validator.applyTransaction(tx, new WitnessSet(List.of()));
+    assertFalse(validator.contains(spent), "a pool-registration tx still spends its inputs");
+    assertTrue(validator.contains(new Transaction.Input(txId, 0)), "and produces its outputs");
   }
 
   @Test
@@ -186,7 +214,8 @@ final class LedgerValidatorTest {
         new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(900_000), 40);
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000), pp);
     validator.applyBlockTransaction(blockTx);
     assertFalse(validator.contains(spent), "output meets min-UTxO: applied");
@@ -202,7 +231,8 @@ final class LedgerValidatorTest {
         new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(500_000), 40);
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
     assertThrows(
         ValidationException.class,
         () -> new LedgerValidator(utxoWith(spent, 600_000), pp).applyBlockTransaction(blockTx));
@@ -215,7 +245,8 @@ final class LedgerValidatorTest {
     // output() uses a 0x00 header => testnet (network 0).
     Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000), null, 0);
     validator.applyBlockTransaction(blockTx);
     assertFalse(validator.contains(spent), "testnet output accepted on testnet");
@@ -229,20 +260,27 @@ final class LedgerValidatorTest {
     mainnetAddr[0] = 0x01; // header low nibble 1 => mainnet
     Transaction tx =
         new Transaction(
-            txId, List.of(spent), List.of(new Transaction.Output(mainnetAddr, Transaction.Value.ada(900_000))), 100_000);
+            txId,
+            List.of(spent),
+            List.of(new Transaction.Output(mainnetAddr, Transaction.Value.ada(900_000))),
+            100_000);
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
     // validator expects testnet (0); the output is mainnet (1).
     assertThrows(
         ValidationException.class,
-        () -> new LedgerValidator(utxoWith(spent, 1_000_000), null, 0).applyBlockTransaction(blockTx));
+        () ->
+            new LedgerValidator(utxoWith(spent, 1_000_000), null, 0)
+                .applyBlockTransaction(blockTx));
   }
 
   @Test
   void rejectsBodyDeclaredOnWrongNetwork() {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {8});
-    byte[] testnetAddr = filled(29, 0x00); // header low nibble 0 => testnet: the output itself is fine
+    byte[] testnetAddr =
+        filled(29, 0x00); // header low nibble 0 => testnet: the output itself is fine
     // Body declares network_id = mainnet (1) while the validator expects testnet (0); the
     // per-output network check passes, so this isolates the body-level network-id check (M-3).
     Transaction tx =
@@ -263,10 +301,13 @@ final class LedgerValidatorTest {
             -1,
             List.of());
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
     assertThrows(
         ValidationException.class,
-        () -> new LedgerValidator(utxoWith(spent, 1_000_000), null, 0).applyBlockTransaction(blockTx));
+        () ->
+            new LedgerValidator(utxoWith(spent, 1_000_000), null, 0)
+                .applyBlockTransaction(blockTx));
   }
 
   @Test
@@ -278,13 +319,19 @@ final class LedgerValidatorTest {
     // size = 1 + 100 + 40 + 1 = 142 > 100.
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(
-            new Transaction(txId, List.of(spent), List.of(), 0), filled(100, 0), ws, filled(40, 0), null, true);
+            new Transaction(txId, List.of(spent), List.of(), 0),
+            filled(100, 0),
+            ws,
+            filled(40, 0),
+            null,
+            true);
     assertThrows(
         ValidationException.class,
         () -> new LedgerValidator(utxoWith(spent, 0), pp).applyBlockTransaction(blockTx));
   }
 
-  private static Transaction withValidity(byte[] txId, Transaction.Input spent, OptionalLong start, OptionalLong end) {
+  private static Transaction withValidity(
+      byte[] txId, Transaction.Input spent, OptionalLong start, OptionalLong end) {
     return new Transaction(
         txId,
         List.of(spent),
@@ -305,7 +352,8 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx = withValidity(txId, spent, OptionalLong.of(50), OptionalLong.of(100));
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 0));
     validator.applyBlockTransaction(blockTx, 75); // 50 <= 75 < 100
     assertFalse(validator.contains(spent), "within interval: applied");
@@ -317,10 +365,13 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx = withValidity(txId, spent, OptionalLong.empty(), OptionalLong.of(100));
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
     assertThrows(
         ValidationException.class,
-        () -> new LedgerValidator(utxoWith(spent, 0)).applyBlockTransaction(blockTx, 100)); // slot >= end
+        () ->
+            new LedgerValidator(utxoWith(spent, 0))
+                .applyBlockTransaction(blockTx, 100)); // slot >= end
   }
 
   @Test
@@ -329,10 +380,13 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx = withValidity(txId, spent, OptionalLong.of(50), OptionalLong.empty());
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
     assertThrows(
         ValidationException.class,
-        () -> new LedgerValidator(utxoWith(spent, 0)).applyBlockTransaction(blockTx, 49)); // slot < start
+        () ->
+            new LedgerValidator(utxoWith(spent, 0))
+                .applyBlockTransaction(blockTx, 49)); // slot < start
   }
 
   @Test
@@ -413,7 +467,8 @@ final class LedgerValidatorTest {
     utxo.put(spent, new UtxoEntry(1_000_000, otherKey, MultiAsset.EMPTY));
     // witnessFor(txId) is a valid signature, but not by the input's required key.
     assertThrows(
-        ValidationException.class, () -> new LedgerValidator(utxo).applyTransaction(tx, witnessFor(txId)));
+        ValidationException.class,
+        () -> new LedgerValidator(utxo).applyTransaction(tx, witnessFor(txId)));
     assertTrue(new LedgerValidator(utxo).contains(spent), "rejected tx must not spend the input");
   }
 
@@ -454,13 +509,15 @@ final class LedgerValidatorTest {
     // input carries no credential (ofCoin), so only the required_signer drives completeness.
     assertThrows(
         ValidationException.class,
-        () -> new LedgerValidator(utxoWith(spent, 1_000_000)).applyTransaction(tx, witnessFor(txId)));
+        () ->
+            new LedgerValidator(utxoWith(spent, 1_000_000)).applyTransaction(tx, witnessFor(txId)));
   }
 
   @Test
   void evaluatesSatisfiedNativeScriptForScriptLockedInput() {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
-    NativeScript script = new NativeScript.Signature(Blake2b.hash224(vkey)); // require the witness key
+    NativeScript script =
+        new NativeScript.Signature(Blake2b.hash224(vkey)); // require the witness key
     byte[] scriptHash = filled(28, 0x33); // credential == this hash on both sides
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
@@ -507,7 +564,8 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY));
+    utxo.put(
+        spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY));
     LedgerValidator validator = new LedgerValidator(utxo);
     validator.applyBlockTransaction(
         new ConwayBlockBody.BlockTransaction(
@@ -542,11 +600,14 @@ final class LedgerValidatorTest {
             -1,
             List.of(authorizer));
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY));
+    utxo.put(
+        spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY));
 
     assertThrows(
         ValidationException.class,
-        () -> new LedgerValidator(new HashMap<>(utxo)).applyTransaction(tx, new WitnessSet(List.of())),
+        () ->
+            new LedgerValidator(new HashMap<>(utxo))
+                .applyTransaction(tx, new WitnessSet(List.of())),
         "missing the authorizer's signature must be rejected (the H-2 bypass is closed)");
 
     WitnessSet ws =
@@ -560,11 +621,15 @@ final class LedgerValidatorTest {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(100)))));
+        new Transaction.Output(
+            filled(29, 0x00),
+            new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(100)))));
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(spent, new UtxoEntry(1_000_000, null, new MultiAsset(Map.of(asset, BigInteger.valueOf(100)))));
+    utxo.put(
+        spent,
+        new UtxoEntry(1_000_000, null, new MultiAsset(Map.of(asset, BigInteger.valueOf(100)))));
     // ADA: 1_000_000 == 900_000 + 100_000; asset: out 100 - in 100 == 0 mint.
     new LedgerValidator(utxo).applyTransaction(tx, new WitnessSet(List.of()));
   }
@@ -575,7 +640,9 @@ final class LedgerValidatorTest {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(50)))));
+        new Transaction.Output(
+            filled(29, 0x00),
+            new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(50)))));
     // mint 50 of the asset: out 50 - in 0 == mint 50.
     Transaction tx =
         new Transaction(
@@ -603,7 +670,9 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     // output has 100 of the asset, but the input has none and there is no mint.
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x00), new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(100)))));
+        new Transaction.Output(
+            filled(29, 0x00),
+            new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(100)))));
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
@@ -623,9 +692,11 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {9});
     Transaction.Collateral collateral = new Transaction.Collateral(List.of(collateralIn), null, 0);
     Transaction tx =
-        new Transaction(txId, List.of(regular), List.of(), 1_000, 0, 0, Certificates.NONE, collateral);
+        new Transaction(
+            txId, List.of(regular), List.of(), 1_000, 0, 0, Certificates.NONE, collateral);
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), witnessFor(txId), filled(20, 0), null, false);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), witnessFor(txId), filled(20, 0), null, false);
     Map<Transaction.Input, UtxoEntry> utxo = utxoWith(collateralIn, 5_000_000);
     assertThrows(
         ValidationException.class,
@@ -644,9 +715,12 @@ final class LedgerValidatorTest {
     Transaction tx =
         new Transaction(txId, List.of(regular), List.of(), 0, 0, 0, Certificates.NONE, collateral);
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(collateralIn, new UtxoEntry(5_000_000, null, new MultiAsset(Map.of(asset, BigInteger.valueOf(7)))));
+    utxo.put(
+        collateralIn,
+        new UtxoEntry(5_000_000, null, new MultiAsset(Map.of(asset, BigInteger.valueOf(7)))));
     assertThrows(
         ValidationException.class,
         () -> new LedgerValidator(utxo).applyBlockTransaction(blockTx),
@@ -666,12 +740,15 @@ final class LedgerValidatorTest {
         new Transaction(
             txId, List.of(regular), List.of(), 1_000_000, 0, 0, Certificates.NONE, collateral);
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
 
     // 1_000_000 collateral covers only minFee, not 1.5 × minFee → rejected.
     assertThrows(
         ValidationException.class,
-        () -> new LedgerValidator(utxoWith(collateralIn, 1_000_000), pp).applyBlockTransaction(blockTx));
+        () ->
+            new LedgerValidator(utxoWith(collateralIn, 1_000_000), pp)
+                .applyBlockTransaction(blockTx));
     // 2_000_000 collateral (≥ 1.5 × minFee) is sufficient → applies.
     new LedgerValidator(utxoWith(collateralIn, 2_000_000), pp).applyBlockTransaction(blockTx);
   }
@@ -683,7 +760,8 @@ final class LedgerValidatorTest {
     Transaction.Input regular = new Transaction.Input(filled(32, 0x01), 0);
     Transaction.Input collateralIn = new Transaction.Input(filled(32, 0x02), 0);
     byte[] txId = Blake2b.hash256(new byte[] {9});
-    Transaction.Output colReturn = new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(3_000_000));
+    Transaction.Output colReturn =
+        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(3_000_000));
     // Σ collateral 5_000_000 == return 3_000_000 + total 2_000_000.
     Transaction.Collateral collateral =
         new Transaction.Collateral(List.of(collateralIn), colReturn, 2_000_000);
@@ -698,7 +776,8 @@ final class LedgerValidatorTest {
             Certificates.NONE,
             collateral);
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), witnessFor(txId), filled(20, 0), null, false);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), witnessFor(txId), filled(20, 0), null, false);
 
     Map<Transaction.Input, UtxoEntry> utxo = utxoWith(regular, 10_170_000);
     utxo.put(collateralIn, UtxoEntry.ofCoin(5_000_000L));
@@ -707,7 +786,8 @@ final class LedgerValidatorTest {
 
     assertFalse(validator.contains(collateralIn), "collateral input must be spent");
     assertTrue(validator.contains(regular), "regular input must be untouched on phase-2 failure");
-    assertFalse(validator.contains(new Transaction.Input(txId, 0)), "no regular output is produced");
+    assertFalse(
+        validator.contains(new Transaction.Input(txId, 0)), "no regular output is produced");
     assertTrue(
         validator.contains(new Transaction.Input(txId, 1)),
         "collateral return is produced at index = number of regular outputs");
@@ -718,7 +798,8 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {9});
     Transaction tx = new Transaction(txId, List.of(), List.of(), 0);
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
     assertThrows(
         ValidationException.class,
         () -> new LedgerValidator(new HashMap<>()).applyBlockTransaction(blockTx));
@@ -728,17 +809,19 @@ final class LedgerValidatorTest {
   void rejectsUnbalancedCollateral() {
     Transaction.Input collateralIn = new Transaction.Input(filled(32, 0x02), 0);
     byte[] txId = Blake2b.hash256(new byte[] {9});
-    Transaction.Output colReturn = new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(3_000_000));
+    Transaction.Output colReturn =
+        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(3_000_000));
     // Σ collateral 5_000_000 != return 3_000_000 + total 1_000_000.
     Transaction.Collateral collateral =
         new Transaction.Collateral(List.of(collateralIn), colReturn, 1_000_000);
     Transaction tx =
-        new Transaction(
-            txId, List.of(), List.of(), 0, 0, 0, Certificates.NONE, collateral);
+        new Transaction(txId, List.of(), List.of(), 0, 0, 0, Certificates.NONE, collateral);
     ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
     assertThrows(
         ValidationException.class,
-        () -> new LedgerValidator(utxoWith(collateralIn, 5_000_000)).applyBlockTransaction(blockTx));
+        () ->
+            new LedgerValidator(utxoWith(collateralIn, 5_000_000)).applyBlockTransaction(blockTx));
   }
 }

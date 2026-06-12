@@ -139,6 +139,14 @@ public final class Mempool {
   private LedgerValidator validator;
   private long bytes;
 
+  /**
+   * The current slot used for validity-interval admission (TX-4); -1 until the follower reports a
+   * tip. The follow loop advances it on each adopted block. Approximates cardano-node's "current
+   * slot" with the tip slot — a transaction whose validity interval has already closed by the tip
+   * is correctly rejected rather than admitted and diffused.
+   */
+  private long currentSlot = -1;
+
   /** A full-validation mempool over the current tip UTxO. */
   public Mempool(
       Map<Transaction.Input, UtxoEntry> tipUtxo,
@@ -251,6 +259,14 @@ public final class Mempool {
   }
 
   /**
+   * Advance the slot used for validity-interval admission (TX-4) — called by the follow loop as the
+   * chain tip moves. Until set, the interval check is skipped (no tip known).
+   */
+  public synchronized void setCurrentSlot(long slot) {
+    this.currentSlot = slot;
+  }
+
+  /**
    * Rebuild the mempool against a new chain tip, keeping (in order) only the transactions that
    * still apply. A no-op for the working UTxO in relaxed mode (no tip state), but it still re-runs
    * witness validation.
@@ -330,12 +346,23 @@ public final class Mempool {
 
   /** Validate a candidate; empty = admissible, present = the reject reason. */
   private Optional<String> validate(Tx tx) {
+    // TX-1: bean cannot evaluate Plutus phase-2 (deferred to M5), so it must not admit a tx
+    // carrying Plutus scripts or redeemers and then forge/diffuse it trusting the declared is_valid
+    // flag — the network re-runs phase-2 and would reject the block. Refuse such txs on both the
+    // full and relaxed paths.
+    if (tx.witnessSet().hasPlutus()) {
+      return Optional.of("Plutus scripts/redeemers are not yet supported (phase-2 deferred to M5)");
+    }
     if (!fullValidation) {
       return Witnessing.vkeyWitnessesValid(tx.transaction(), tx.witnessSet())
           ? Optional.empty()
           : Optional.of("invalid vkey witness");
     }
     try {
+      // TX-4: the tx's validity interval must contain the current slot (the network's mempool
+      // checks this; otherwise we admit and diffuse expired/not-yet-valid txs). Side-effect-free,
+      // so run before applyTransaction mutates the working UTxO.
+      validator.requireValidityInterval(tx.transaction(), currentSlot);
       // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
       // the network will reject (and then never prune). applyTransaction omits them; enforce them
       // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction

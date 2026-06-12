@@ -238,6 +238,9 @@ public final class NodeFollower {
     persistFollowedBlock(
         chainDb, ledger, new LedgerPoint(header.slot(), header.headerHash()), block, raw);
     if (mempool != null) {
+      // Advance the mempool's notion of "now" so validity-interval admission (TX-4) rejects
+      // expired transactions, then drop the transactions this block confirmed.
+      mempool.setCurrentSlot(header.slot());
       BlockView view = BlockView.decode(raw);
       if (view.isConway()) {
         pruneMempool(mempool, ConwayBlockBody.decode(view.bodySegments()));

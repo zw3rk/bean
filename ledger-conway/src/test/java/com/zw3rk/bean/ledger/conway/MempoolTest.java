@@ -29,6 +29,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -293,6 +294,76 @@ final class MempoolTest {
 
     assertInstanceOf(Mempool.Rejected.class, mempool.admit(standaloneTx(a, 1000, badWits)));
     assertEquals(0, mempool.size());
+  }
+
+  @Test
+  void refusesPlutusScriptTransactions() {
+    // TX-1: until phase-2 (M5), a tx carrying a redeemer (or a Plutus script) must be refused —
+    // bean cannot determine its is_valid outcome, so admitting/diffusing/forging it would put a
+    // block the network rejects on the wire. Refused on the relaxed path too.
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Transaction t = new Transaction(id(7), List.of(a), List.of(out(1000)), 0);
+    WitnessSet withRedeemer =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[0], 0, 0)));
+    assertFalse(
+        mempool.add(new Mempool.Tx(t, withRedeemer, 100)),
+        "a tx carrying a redeemer is refused (phase-2 deferred)");
+    assertEquals(0, mempool.size());
+  }
+
+  @Test
+  void fullValidationRejectsAnExpiredTransactionAtTheCurrentSlot() {
+    // TX-4: the network's mempool checks the validity interval against the current slot; so must
+    // bean — else it admits and diffuses expired transactions that then sit in the mempool.
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
+    mempool.setCurrentSlot(100);
+
+    Transaction expired =
+        new Transaction(
+            id(4),
+            List.of(a),
+            List.of(out(1000)),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.of(50)),
+            MultiAsset.EMPTY);
+    assertFalse(
+        mempool.add(new Mempool.Tx(expired, new WitnessSet(List.of()), 100)),
+        "invalid_hereafter 50 <= current slot 100 → expired, rejected");
+    assertEquals(0, mempool.size());
+
+    Transaction stillValid =
+        new Transaction(
+            id(5),
+            List.of(a),
+            List.of(out(1000)),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.of(200)),
+            MultiAsset.EMPTY);
+    assertTrue(
+        mempool.add(new Mempool.Tx(stillValid, new WitnessSet(List.of()), 100)),
+        "invalid_hereafter 200 > current slot 100 → still valid, admitted");
+    assertEquals(1, mempool.size());
   }
 
   @Test

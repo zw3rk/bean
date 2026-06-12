@@ -230,6 +230,21 @@ public final class LedgerValidator {
     requireMinFee(tx, size);
   }
 
+  /**
+   * Public validity-interval check for the mempool admission path (TX-4): {@code slot} must lie
+   * within the transaction's {@code [invalid_before, invalid_hereafter)}. cardano-node's mempool
+   * runs this against the current slot, so bean must too — otherwise it admits and diffuses expired
+   * (or not-yet-valid) transactions the network rejects, which then sit in the mempool. A negative
+   * {@code slot} means "unknown" and is a no-op. Side-effect-free: call before {@code
+   * applyTransaction} mutates the UTxO.
+   */
+  public void requireValidityInterval(Transaction tx, long slot) {
+    if (slot < 0) {
+      return;
+    }
+    requireValidityInterval(tx, OptionalLong.of(slot));
+  }
+
   private void requireMinFee(Transaction tx, long size) {
     if (pparams == null) {
       return;
@@ -427,6 +442,16 @@ public final class LedgerValidator {
   private void requireValueConservation(Transaction tx) {
     requireAssetConservation(tx); // native assets are independent of ADA deposits
     Certificates certs = tx.certificates();
+    if (certs.poolRegistration()) {
+      // The pool deposit (500 ADA) is charged only on the FIRST registration of a given pool; a
+      // re-registration charges nothing. Which case applies depends on the registered-pool set,
+      // which we do not track — so we cannot compute the exact ADA balance. Skip the ADA equality
+      // for pool-registration txs (asset conservation above still holds). cardano-node accepts such
+      // a tx; enforcing equality here wrongly rejects a legitimate first-time pool registration
+      // (TX-11) — a reject-divergence that, on a validating mempool/relay, censors the tx and (when
+      // wired into block adoption) would halt the node on a perfectly valid block.
+      return;
+    }
     long consumed = tx.withdrawals() + certs.explicitRefunds();
     for (Transaction.Input input : tx.inputs()) {
       consumed += utxo.get(input).coin(); // present: requireInputs ran first
@@ -435,10 +460,7 @@ public final class LedgerValidator {
     for (Transaction.Output output : tx.outputs()) {
       produced += output.value().coin();
     }
-    if (certs.poolRegistration()) {
-      // pool deposit is conditional on untracked registration state, so we skip adding it,
-      // but still enforce ADA input/output balance, key deposits, etc.
-    } else if (certs.keyRegistrations() != 0 || certs.keyDeregistrations() != 0) {
+    if (certs.keyRegistrations() != 0 || certs.keyDeregistrations() != 0) {
       // Key deposits depend on pparams; when unavailable, skip deposit adjustments
       // but still enforce the basic ADA conservation check.
       if (pparams != null) {
