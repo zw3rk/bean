@@ -705,8 +705,9 @@ halt) pending a live-oracle cross-check before enforcement.
 | STOR-4 (by-txin) | Make the `query utxo --tx-in` read an atomic snapshot vs block application | `n2c: make the by-txin UTxO query an atomic snapshot …` |
 | STOR-6 | ChainDb does settled-chain disk reads outside its monitor (lock-free reads restored) | `storage: don't hold the ChainDb monitor during settled-chain disk reads` |
 | POOL-9 | Forge no longer holds the mempool lock across VRF/KES/assembly | `forge: don't hold the mempool lock across VRF/KES/assembly` |
+| N2N-10 | Keep ChainDb and ledger consistent on a refused rollback (resync, don't desync) | `node: keep ChainDb and ledger consistent on a refused rollback` |
 
-Tally: ~39 finding IDs closed across 26 commits (23 code + 3 docs).
+Tally: ~40 finding IDs closed across 28 commits (25 code + 3 docs).
 
 **The remaining items are gated — each verified individually:** they require a live
 cardano-node oracle to confirm no false-reject (CONS-1/9, STOR-2/3/6, CBOR-3,
@@ -790,7 +791,11 @@ subsets TX-6-network and TX-12 are now done):**
   test/run JVM needs `--enable-native-access`; removing it would break those native ops.
   The broad grant is acceptable since native crypto runs in several modules; this is
   INFO-level build hygiene, not an exploit (won't-fix as specified).
-- **POOL-7** structured `ApplyTxErr`, **N2N-10/12**, **TX-14/16** (TX-16 largely mooted
+- **POOL-7** structured `ApplyTxErr` needs a live cardano-cli to confirm the error
+  CBOR decodes (producing an unverified structure risks being no better than the
+  current text reason); **N2N-12** (malformed-header reconnect spin) needs
+  multi-peer selection bean does not have (single-peer follow has no alternative to
+  switch to); **TX-14/16** (TX-16 largely mooted
   on the admit path by TX-1; TX-14 has reject-divergence risk), **TX-8** (`maxValSize`
   value-size calc → reject-risk), **CBOR-3** (strict canonical is the safe direction;
   relaxing needs a live on-wire cross-check) — minor/deferred. (POOL-9, TX-12 done.)
