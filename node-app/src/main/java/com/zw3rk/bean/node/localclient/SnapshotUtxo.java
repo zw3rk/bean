@@ -135,7 +135,13 @@ public final class SnapshotUtxo implements BlockSink {
    * {@code GetUTxOByTxIn}: the outputs at the queried inputs ({@code Set TxIn} = {@code [txid,
    * ix]}).
    */
-  public byte[] byTxIn(byte[] txInSetCbor) {
+  // synchronized (same monitor as apply/rollbackTo) so a by-txin query is an atomic snapshot of the
+  // overlay rather than observing a half-applied block (STOR-4) — e.g. an input recorded spent
+  // while
+  // its replacement output is not yet created. Bounded by the requested input count (the off-heap
+  // base lookup is O(log n) per input), so it does not block block adoption the way a full
+  // by-address scan would; that is why byAddress is left unsynchronized (documented below).
+  public synchronized byte[] byTxIn(byte[] txInSetCbor) {
     Set<Transaction.Input> wanted = decodeTxInSet(txInSetCbor);
     if (wanted.isEmpty()) {
       return encodeUtxoMap(Map.of());
