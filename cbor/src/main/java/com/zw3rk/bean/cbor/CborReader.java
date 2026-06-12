@@ -257,6 +257,9 @@ public final class CborReader {
           }
         } else {
           long n = readArgument(ai);
+          if (n < 0) { // high bit set: a count ≥ 2^63 — reject, don't silently treat as empty
+            throw new CborException("array count exceeds the supported range");
+          }
           for (long i = 0; i < n; i++) {
             skipValue(depth + 1);
           }
@@ -270,6 +273,9 @@ public final class CborReader {
           }
         } else {
           long n = readArgument(ai);
+          if (n < 0) { // high bit set: a pair count ≥ 2^63 — reject (CBOR-4)
+            throw new CborException("map count exceeds the supported range");
+          }
           for (long i = 0; i < n; i++) {
             skipValue(depth + 1);
             skipValue(depth + 1);
@@ -278,7 +284,15 @@ public final class CborReader {
       }
       case 7 -> { // simple value / float
         switch (ai) {
-          case 24 -> advance(1);
+          case 24 -> {
+            // A simple value in the following byte; RFC 8949 §3.3 requires values 0..31 to use the
+            // single initial byte, so 0xF8 followed by a byte < 32 is non-canonical/malformed
+            // (CBOR-6).
+            int simple = readRawByte() & 0xFF;
+            if (simple < 32) {
+              throw new CborException("non-canonical simple value " + simple + " (0xF8 prefix)");
+            }
+          }
           case 25 -> advance(2);
           case 26 -> advance(4);
           case 27 -> advance(8);

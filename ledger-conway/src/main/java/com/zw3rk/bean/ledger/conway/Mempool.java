@@ -63,6 +63,15 @@ public final class Mempool {
   private static final int MAX_TX_BYTES = 1 << 20; // 1 MiB
 
   /**
+   * Maximum vkey witnesses verified per transaction (POOL-2). Each costs an Ed25519 verification
+   * under the mempool lock; a tx packed with throwaway-key witnesses would otherwise force
+   * thousands of verifications (in relaxed mode, which has no maxTxSize gate). Far above any real
+   * tx — a Conway tx is bounded by maxTxSize (~16 KB ⇒ ~170 witnesses) — so this never rejects a
+   * legitimate transaction.
+   */
+  private static final int MAX_WITNESSES = 1024;
+
+  /**
    * A mempool transaction: the decoded body + witnesses (for validation) and the raw CBOR of each
    * part (so the forge can splice it into a block body byte-for-byte). {@code rawAuxiliaryData} is
    * {@code null} when there is none; the {@code valid} flag is the transaction's phase-2 validity.
@@ -388,6 +397,10 @@ public final class Mempool {
     // full and relaxed paths.
     if (tx.witnessSet().hasPlutus()) {
       return Optional.of("Plutus scripts/redeemers are not yet supported (phase-2 deferred to M5)");
+    }
+    // POOL-2: bound the per-tx Ed25519 verification work (each witness is verified under the lock).
+    if (tx.witnessSet().vkeyWitnesses().size() > MAX_WITNESSES) {
+      return Optional.of("too many vkey witnesses (> " + MAX_WITNESSES + ")");
     }
     if (!fullValidation) {
       return Witnessing.vkeyWitnessesValid(tx.transaction(), tx.witnessSet())
