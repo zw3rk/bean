@@ -1,0 +1,175 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import com.zw3rk.bean.ledger.conway.Governance.GovAction;
+import com.zw3rk.bean.ledger.conway.PParamGroups.DRepGroup;
+
+/**
+ * Per-governance-action voting-threshold selection + the accept rule — increment 4d of the
+ * live-pparams enactment milestone ({@code lode/plan/conway-governance-pparam-enactment.md}).
+ *
+ * <p>Ported verbatim from upstream {@code votingDRepThresholdInternal}, {@code
+ * votingStakePoolThresholdInternal}, {@code votingCommitteeThresholdInternal} (cardano-ledger
+ * {@code Conway/Governance/Internal.hs}) and the {@code dRepAccepted}/{@code spoAccepted}/{@code
+ * committeeAccepted} rule ({@code Conway/Rules/Ratify.hs}). Each body's threshold is one of three
+ * cases: a concrete {@link VotingThreshold.WithThreshold} (accepted iff its accepted-ratio ≥ the
+ * threshold); {@link VotingThreshold.NoVotingAllowed} (the body does not vote on this action — its
+ * gate is automatically satisfied); or {@link VotingThreshold.NoVotingThreshold} (the action cannot
+ * pass this body — e.g. {@code InfoAction}, which never ratifies, or a missing/too-small
+ * committee).
+ *
+ * <p><b>Scope:</b> these implement the deployed (post-bootstrap, protocol major ≥ 10) behaviour —
+ * bean's entire operational range (Conway from a snapshot, never the protocol-major-9 bootstrap
+ * phase where DRep/SPO thresholds are reset to zero). The bootstrap-phase reset is therefore
+ * intentionally not modelled.
+ */
+public final class RatifyThresholds {
+
+  private RatifyThresholds() {}
+
+  /** A voting body's threshold for one action (upstream {@code VotingThreshold}). */
+  public sealed interface VotingThreshold {
+    /** The body votes; accepted iff its accepted-ratio ≥ {@code threshold}. */
+    record WithThreshold(Ratio threshold) implements VotingThreshold {}
+
+    /** The body does not vote on this action; its gate is automatically satisfied (accept). */
+    record NoVotingAllowed() implements VotingThreshold {}
+
+    /** The action cannot pass this body (reject) — e.g. {@code InfoAction} or no committee. */
+    record NoVotingThreshold() implements VotingThreshold {}
+  }
+
+  /** {@code drep_voting_thresholds} — ten unit-intervals, in CDDL order. */
+  public record DRepVotingThresholds(
+      Ratio motionNoConfidence,
+      Ratio committeeNormal,
+      Ratio committeeNoConfidence,
+      Ratio updateConstitution,
+      Ratio hardForkInitiation,
+      Ratio ppNetworkGroup,
+      Ratio ppEconomicGroup,
+      Ratio ppTechnicalGroup,
+      Ratio ppGovGroup,
+      Ratio treasuryWithdrawal) {}
+
+  /** {@code pool_voting_thresholds} — five unit-intervals, in CDDL order. */
+  public record PoolVotingThresholds(
+      Ratio motionNoConfidence,
+      Ratio committeeNormal,
+      Ratio committeeNoConfidence,
+      Ratio hardForkInitiation,
+      Ratio ppSecurityGroup) {}
+
+  /** Whether a body with the given threshold accepts an action at the given accepted-ratio. */
+  public static boolean accepts(VotingThreshold threshold, Ratio acceptedRatio) {
+    return switch (threshold) {
+      case VotingThreshold.WithThreshold w -> acceptedRatio.compareTo(w.threshold()) >= 0;
+      case VotingThreshold.NoVotingAllowed a -> true;
+      case VotingThreshold.NoVotingThreshold n -> false;
+    };
+  }
+
+  /**
+   * The DRep voting threshold for {@code action}. {@code committeeElected} is whether a
+   * constitutional committee is currently elected (vs a state of no-confidence) — it selects the
+   * committee-normal vs committee-no-confidence threshold for an {@code UpdateCommittee}.
+   */
+  public static VotingThreshold dRepThreshold(
+      GovAction action, DRepVotingThresholds dvt, boolean committeeElected) {
+    return switch (action) {
+      case GovAction.NoConfidence a -> with(dvt.motionNoConfidence());
+      case GovAction.UpdateCommittee a ->
+          with(committeeElected ? dvt.committeeNormal() : dvt.committeeNoConfidence());
+      case GovAction.NewConstitution a -> with(dvt.updateConstitution());
+      case GovAction.HardForkInitiation a -> with(dvt.hardForkInitiation());
+      case GovAction.ParameterChange a ->
+          with(pparamsUpdateThreshold(dvt, a.protocolParamUpdate()));
+      case GovAction.TreasuryWithdrawals a -> with(dvt.treasuryWithdrawal());
+      case GovAction.InfoAction a -> new VotingThreshold.NoVotingThreshold();
+    };
+  }
+
+  /** The SPO voting threshold for {@code action}. */
+  public static VotingThreshold spoThreshold(
+      GovAction action, PoolVotingThresholds pvt, boolean committeeElected) {
+    return switch (action) {
+      case GovAction.NoConfidence a -> with(pvt.motionNoConfidence());
+      case GovAction.UpdateCommittee a ->
+          with(committeeElected ? pvt.committeeNormal() : pvt.committeeNoConfidence());
+      case GovAction.NewConstitution a -> new VotingThreshold.NoVotingAllowed();
+      case GovAction.HardForkInitiation a -> with(pvt.hardForkInitiation());
+      case GovAction.ParameterChange a ->
+          PParamGroups.modifiedGroups(a.protocolParamUpdate()).touchesSecurity()
+              ? with(pvt.ppSecurityGroup())
+              : new VotingThreshold.NoVotingAllowed();
+      case GovAction.TreasuryWithdrawals a -> new VotingThreshold.NoVotingAllowed();
+      case GovAction.InfoAction a -> new VotingThreshold.NoVotingThreshold();
+    };
+  }
+
+  /**
+   * The constitutional-committee voting threshold for {@code action}. {@code committeeThreshold} is
+   * the current committee's quorum; {@code committeeHealthy} is whether a committee exists and is
+   * at or above the minimum size (so it can act). The committee does not vote on actions that
+   * concern itself ({@code NoConfidence}, {@code UpdateCommittee}); for the rest it votes with its
+   * quorum when healthy, and the action cannot pass otherwise.
+   */
+  public static VotingThreshold committeeThreshold(
+      GovAction action, Ratio committeeThreshold, boolean committeeHealthy) {
+    return switch (action) {
+      case GovAction.NoConfidence a -> new VotingThreshold.NoVotingAllowed();
+      case GovAction.UpdateCommittee a -> new VotingThreshold.NoVotingAllowed();
+      case GovAction.InfoAction a -> new VotingThreshold.NoVotingThreshold();
+      case GovAction.NewConstitution a -> committeeGate(committeeThreshold, committeeHealthy);
+      case GovAction.HardForkInitiation a -> committeeGate(committeeThreshold, committeeHealthy);
+      case GovAction.ParameterChange a -> committeeGate(committeeThreshold, committeeHealthy);
+      case GovAction.TreasuryWithdrawals a -> committeeGate(committeeThreshold, committeeHealthy);
+    };
+  }
+
+  private static VotingThreshold committeeGate(Ratio committeeThreshold, boolean healthy) {
+    return healthy ? with(committeeThreshold) : new VotingThreshold.NoVotingThreshold();
+  }
+
+  /**
+   * The DRep threshold for a {@code ParameterChange}: the <em>maximum</em> threshold over the DRep
+   * groups the update touches ({@code pparamsUpdateThreshold}; an update touching no DRep group —
+   * e.g. impossible in practice — folds to zero, i.e. auto-accept).
+   */
+  private static Ratio pparamsUpdateThreshold(
+      DRepVotingThresholds dvt, byte[] rawProtocolParamUpdate) {
+    Ratio max = Ratio.ZERO;
+    for (DRepGroup g : PParamGroups.modifiedGroups(rawProtocolParamUpdate).dRepGroups()) {
+      Ratio t =
+          switch (g) {
+            case NETWORK -> dvt.ppNetworkGroup();
+            case ECONOMIC -> dvt.ppEconomicGroup();
+            case TECHNICAL -> dvt.ppTechnicalGroup();
+            case GOVERNANCE -> dvt.ppGovGroup();
+          };
+      if (t.compareTo(max) > 0) {
+        max = t;
+      }
+    }
+    return max;
+  }
+
+  private static VotingThreshold with(Ratio threshold) {
+    return new VotingThreshold.WithThreshold(threshold);
+  }
+}
