@@ -1,5 +1,9 @@
 # Deep Security Audit — cardano-bean (2026-06-12)
 
+> **Remediation in progress** — see [§Remediation status](#remediation-status-2026-06-12)
+> at the end for what has been fixed (branch `security/audit-2026-06-12-fixes`) and
+> what remains, with rationale for the deferred items.
+
 **Scope:** network exposure, transaction acceptance parity vs. cardano-node,
 block/header consensus validation, mempool/DoS, crypto/FFM, storage integrity.
 **Threat model:** adversarial remote N2N peers (the relay we dial, and inbound
@@ -662,3 +666,95 @@ POOL-, STOR-, CRY-). Where multiple passes found the same issue it is consolidat
 under one ID with cross-references. CRY-1's direction was corrected by the lead
 auditor against the pinned `input-output-hk/libsodium @ dbb48cce` source and
 BouncyCastle 1.78.1 `rfc8032.Ed25519`.*
+
+---
+
+## Remediation status (2026-06-12)
+
+Fixes landed on branch `security/audit-2026-06-12-fixes`, each as a scoped,
+test-first commit (red→green), full suite green, `verify-rules` clean. The work
+was sequenced for **safety**: the central risk in naively wiring strict
+consensus validation is turning today's *accept*-divergences into
+*reject*-divergences that **halt the node on a valid mainnet block**. So the
+validator's false-reject risks were removed first, then the live UTxO view was
+unified, then block validation was wired in **monitor mode** (detect+log, no
+halt) pending a live-oracle cross-check before enforcement.
+
+### Fixed
+
+| Finding(s) | What changed | Commit subject |
+|---|---|---|
+| CONS-3 / N2N-3 | Verify fetched block body hash == header `block_body_hash` before adoption | `node: verify fetched block body hash vs header` |
+| TX-1, TX-4, TX-11 | Refuse Plutus/redeemer txs (can't run phase-2); validity-interval at admission; stop false-rejecting first pool registration | `ledger: tx-acceptance parity …` |
+| CBOR-1 | Depth-bound `skipValue` → clean `CborException`, no `StackOverflowError` escaping the follower | `cbor: bound skipValue recursion depth …` |
+| MUX-1, MUX-5, MUX-7, MUX-3(partial), N2N-2, N2N-7 | Reject unassigned protocol-ids; teardown on reassembly overrun; inbound connection cap; SO_KEEPALIVE; BlockFetch batch bound; handshake version/magic validation | `mux/net: harden the inbound surface …` |
+| N2N-4, N2N-5, POOL-6 | TxSubmission2 provider dedup+reply cap; consumer window bound; pre-decode tx-size cap | `txsub2/mempool: bound diffusion windows …` |
+| POOL-1, STOR-1, POOL-4 | One **live** UTxO view shared by mempool-validation, query, and apply; `revalidate()` per block | `node/mempool: validate against the single live UTxO view` |
+| STOR-5, STOR-8, STOR-10, STOR-11, STOR-12, STOR-13 | N2C socket 0600 + conn cap; loadOverlay catches CBOR errors; RawUtxoStore record bounds; fsync overlay; malformed GenTx → MsgRejectTx; log hygiene | `storage/n2c: corruption + crash-safety …` |
+| CONS-7 / CRY-2 | KES window from genesis `maxKESEvolutions` (62), not `Sum6Kes.PERIODS` (64); HeaderValidator import cleanup | `consensus: bound KES window by genesis …` |
+| CONS-2 | Phase-1-validate adopted blocks against the live UTxO — **monitor mode** (logs divergences, ready for enforce) | `node: phase-1 validate adopted blocks …` |
+| POOL-2, CBOR-4, CBOR-6 | Mempool witness-count cap; reject high-bit CBOR counts and non-canonical simple values | `harden: cap mempool witness count …` |
+
+### Deferred — with rationale and recommended next step
+
+**Milestone-sized (the headline fork defense):**
+- **CONS-1 + CONS-9 + CONS-5 — Praos header validation + maintained chain state.**
+  The primary defence against a fabricated chain, but it requires a *maintained*
+  Praos state subsystem: evolving/candidate/epoch **nonces**, the per-epoch
+  operative **stake distribution** (mark/set/go), and per-pool **opcert
+  counters**. Wiring `HeaderValidator` (which exists and is unit-tested) with
+  frozen/snapshot-only state would **false-reject valid headers after an epoch
+  boundary and halt the node** — strictly worse than the current gap. CONS-3,
+  CONS-7, and the CONS-2 monitor are the de-risking groundwork. *Next:* a
+  dedicated milestone that maintains `PraosState` + stake/pool/opcert state across
+  followed blocks and at epoch boundaries, validated against a live cardano-node
+  oracle before enforcement. Flip `BlockValidator` to enforce mode in the same
+  milestone (the two share the "is the block legitimately produced?" guarantee).
+
+**Needs a decision + differential vectors:**
+- **CRY-1 — Ed25519 cofactored (BC 1.78.1) vs. strict (libsodium fork).** Verified
+  divergent on adversarial torsion/small-order-R vectors. *Next:* bind the
+  consensus-critical verify to libsodium `crypto_sign_verify_detached` (the
+  reference, rule-10-consistent) or replicate its exact checks over BC; add the
+  "Taming the many EdDSAs" vectors as differential tests. Adversarial-only, but
+  resolve before mainnet.
+
+**Needs ledger-state tracking (accept-divergences; bite forging more than following):**
+- **TX-5/6/7 — cert/pool/DRep/reward/governance state.** A large ledger subsystem
+  (registered stake creds, pools, DReps, account deposits, reward balances). Until
+  then, TX-1 (refuse scripts) + graceful-degradation conservation avoid the worst
+  forging risks, and the CONS-2 monitor surfaces any real divergence. *Next:*
+  dedicated milestone.
+- **TX-3 — reference-script fee surcharge + 200 KB cap.** Needs reference scripts
+  retained in resolved `UtxoEntry`s. Accept-divergence (bean computes a *lower*
+  min-fee), so it does not false-reject on the follow/block path; it can let an
+  under-paying tx into a forged block. *Next:* carry ref-script bytes in UTxO
+  entries; feed `tierRefScriptFee`.
+- **TX-8/12/13/14 (quick) and TX-9/10/15/16/17/18.** Mostly accept-divergences;
+  TX-8 (params), TX-12 (aux hash), TX-13 (input existence), TX-14 (input set
+  semantics) are quick and state-free — batch next. The rest pair with TX-5/6/7 or
+  phase-2 (M5).
+
+**Refinements (substantially mitigated by what landed):**
+- **MUX-2/6** per-protocol ingress caps — bounded by MUX-1 + MUX-5 + MUX-7 + the
+  16 MiB cap; per-protocol tuning is a refinement.
+- **MUX-3** full idle/read timeout — SO_KEEPALIVE landed; a true idle timeout
+  needs keep-alive enforcement so it doesn't kill tip-following during quiet
+  inter-block periods.
+- **N2N-6** BlockFetch *server* range streaming — responder is `ForgeServeMain`
+  only (owner-gated); bounded by MUX-7. Stream block-by-block as a refinement.
+- **POOL-3** txid-verify + rejected-id cache — txid is already recomputed by the
+  mempool (no poison-by-id); the re-fetch loop is now rate-bounded by N2N-5.
+- **STOR-2** restart UTxO gap, **STOR-3** read-back hashing, **STOR-4** query/apply
+  sync, **STOR-6** lock-free ChainDb reads, **STOR-7** address index, **STOR-9**
+  retire `MmappedUtxo`, **STOR-14** snapshot-point assertion — each a focused,
+  safe follow-up (STOR-9/14 are quick).
+
+**Phase-2 (M5) / operational / documented:**
+- **CRY-3/4/5** Plutus secp256k1/BLS/Schnorr edge cases — land with phase-2 (M5).
+- **CRY-6** `-D` native-lib-path override — documented intentional feature, LOW
+  (setting JVM args already implies process control); accepted-risk.
+- **CRY-7** KES heap/disk hygiene, **CRY-8** native-access build scope (ADR-0008),
+  **POOL-7** structured `ApplyTxErr`, **POOL-8/9**, **N2N-10/11/12**,
+  **CBOR-2/3/5** — minor; CBOR-3 (strict canonical reject-divergence) needs a live
+  on-wire cross-check before relaxing.
