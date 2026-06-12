@@ -45,6 +45,13 @@ public final class HandshakeServer {
     for (int version = maxVersion; version >= minVersion; version--) {
       VersionData offered = proposal.get(version);
       if (offered != null && offered.networkMagic() == networkMagic) {
+        // N2N-11: a proposal with the query flag set is a capability probe — reply with
+        // MsgQueryReply (the version table) rather than completing a handshake, per the spec.
+        if (offered.query()) {
+          handshakeChannel.send(Handshake.queryReply(networkMagic, minVersion, maxVersion));
+          return new HandshakeResult.Refused(
+              "query reply sent (peer probed versions, did not connect)");
+        }
         VersionData ours = VersionData.server(networkMagic);
         handshakeChannel.send(Handshake.acceptVersion(version, ours));
         return new HandshakeResult.Accepted(version, ours);

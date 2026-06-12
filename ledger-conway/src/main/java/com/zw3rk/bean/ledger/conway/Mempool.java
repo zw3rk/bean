@@ -298,6 +298,11 @@ public final class Mempool {
     this.currentSlot = slot;
   }
 
+  /** The slot the mempool considers current (the followed tip), or -1 before any tip is known. */
+  public synchronized long currentSlot() {
+    return currentSlot;
+  }
+
   /**
    * Rebuild the mempool against a new chain tip, keeping (in order) only the transactions that
    * still apply. A no-op for the working UTxO in relaxed mode (no tip state), but it still re-runs

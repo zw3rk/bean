@@ -45,12 +45,13 @@ public final class Handshake {
   private static final int PEER_SHARING_FROM = 11;
 
   /**
-   * Sentinel values for the handshake message tags, per handshake-node-to-node.cddl:
-   * 0 = MsgProposeVersions, 1 = MsgAcceptVersion, 2 = MsgRefuse, 3 = MsgQueryReply.
-   * These serve as discriminators throughout encode/decode; using named constants
-   * makes the wire-format intent explicit.
+   * Sentinel values for the handshake message tags, per handshake-node-to-node.cddl: 0 =
+   * MsgProposeVersions, 1 = MsgAcceptVersion, 2 = MsgRefuse, 3 = MsgQueryReply. These serve as
+   * discriminators throughout encode/decode; using named constants makes the wire-format intent
+   * explicit.
    */
   private static final int TAG_PROPOSE = 0;
+
   private static final int TAG_ACCEPT = 1;
   private static final int TAG_REFUSE = 2;
   private static final int TAG_QUERY_REPLY = 3;
@@ -112,6 +113,22 @@ public final class Handshake {
     CborWriter w = new CborWriter();
     w.writeArrayHeader(3).writeUInt(TAG_ACCEPT).writeUInt(version);
     writeVersionData(w, version, data);
+    return w.toByteArray();
+  }
+
+  /**
+   * Encode {@code MsgQueryReply} (tag 3): the version table we support, returned to a peer that
+   * proposed with the {@code query} flag set (N2N-11) instead of accepting. Same {@code {version =>
+   * data}} shape as the proposal, with our server-side version data.
+   */
+  public static byte[] queryReply(long networkMagic, int minVersion, int maxVersion) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeUInt(TAG_QUERY_REPLY);
+    w.writeMapHeader(maxVersion - minVersion + 1);
+    for (int v = minVersion; v <= maxVersion; v++) { // ascending => canonical map keys
+      w.writeUInt(v);
+      writeVersionData(w, v, VersionData.server(networkMagic));
+    }
     return w.toByteArray();
   }
 

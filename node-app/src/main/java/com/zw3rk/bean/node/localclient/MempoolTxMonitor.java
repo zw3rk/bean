@@ -57,7 +57,9 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
                         .toByteArray());
               });
     }
-    // No chain loaded => the snapshot slot is origin (0); a synced node would report its tip slot.
-    return new Snapshot(0L, genTxs, genTxIds, mempool.capacityBytes(), mempool.byteSize());
+    // Report the followed tip slot as the acquire slot (POOL-8), matching a synced node; -1 (no tip
+    // known yet) is reported as origin (0).
+    long slot = Math.max(0L, mempool.currentSlot());
+    return new Snapshot(slot, genTxs, genTxIds, mempool.capacityBytes(), mempool.byteSize());
   }
 }
