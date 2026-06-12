@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 
@@ -103,6 +104,90 @@ public final class VoteTally {
       }
     }
     return total == 0 ? Ratio.ZERO : Ratio.of(yes, total);
+  }
+
+  /**
+   * A stake pool's default vote when it does not vote on an action — derived from what its
+   * reward-account is delegated to (upstream {@code defaultStakePoolVote}): an always-no-confidence
+   * DRep ⇒ {@link #NO_CONFIDENCE}, an always-abstain DRep ⇒ {@link #ABSTAIN}, anything else ⇒
+   * {@link #NO}.
+   */
+  public enum DefaultVote {
+    NO,
+    ABSTAIN,
+    NO_CONFIDENCE
+  }
+
+  /**
+   * One pool's contribution to the SPO tally: its active {@code stake}, its explicit {@code vote}
+   * (or {@code null} if it did not vote on the action), and its {@link DefaultVote} (used only when
+   * it did not vote and the action is not a hard fork and we are past the bootstrap phase).
+   */
+  public record PoolVote(long stake, Vote vote, DefaultVote defaultVote) {}
+
+  /**
+   * The SPO accepted ratio {@code yes / (totalActiveStake - abstain)} for a governance action,
+   * exactly per upstream {@code spoAcceptedRatio} (cardano-ledger {@code Conway/Rules/Ratify.hs}):
+   *
+   * <ul>
+   *   <li>an explicit vote counts <b>Yes</b> → numerator, <b>Abstain</b> → removed from the
+   *       denominator, <b>No</b> → denominator only;
+   *   <li>a pool that did <em>not</em> vote: for a {@code HardForkInitiation} it is a No (stays in
+   *       the denominator); in the Conway bootstrap phase it abstains; otherwise it falls back to
+   *       its {@link DefaultVote} — {@code ABSTAIN} ⇒ abstain, {@code NO_CONFIDENCE} ⇒ Yes only for
+   *       a {@code NoConfidence} action (else No), {@code NO} ⇒ No.
+   * </ul>
+   *
+   * Returns {@link Ratio#ZERO} when the denominator is not positive (the {@code %?} safe division).
+   *
+   * @param pools each active pool's stake + (nullable) vote + default vote
+   * @param totalActiveStake the total active stake (the {@code PoolDistr} total)
+   * @param isHardForkInitiation whether the action is a {@code HardForkInitiation}
+   * @param isNoConfidence whether the action is a {@code NoConfidence}
+   * @param bootstrapPhase whether the protocol is still in the Conway bootstrap phase (major 9)
+   */
+  public static Ratio spoAcceptedRatio(
+      List<PoolVote> pools,
+      long totalActiveStake,
+      boolean isHardForkInitiation,
+      boolean isNoConfidence,
+      boolean bootstrapPhase) {
+    long yes = 0;
+    long abstain = 0;
+    for (PoolVote p : pools) {
+      long stake = p.stake();
+      Vote v = p.vote();
+      if (v == null) {
+        if (isHardForkInitiation) {
+          // a non-voting pool counts as No on a hard fork (stays in the denominator)
+        } else if (bootstrapPhase) {
+          abstain += stake; // bootstrap: non-voters abstain
+        } else {
+          switch (p.defaultVote()) {
+            case NO_CONFIDENCE -> {
+              if (isNoConfidence) {
+                yes += stake; // default-no-confidence backs a NoConfidence action
+              }
+              // otherwise No (denominator only)
+            }
+            case ABSTAIN -> abstain += stake;
+            case NO -> {
+              /* No (denominator only) */
+            }
+          }
+        }
+      } else {
+        switch (v) {
+          case YES -> yes += stake;
+          case ABSTAIN -> abstain += stake;
+          case NO -> {
+            /* No (denominator only) */
+          }
+        }
+      }
+    }
+    long denominator = totalActiveStake - abstain;
+    return denominator <= 0 ? Ratio.ZERO : Ratio.of(yes, denominator);
   }
 
   /** Whether an accepted ratio meets a voting threshold: {@code ratio >= threshold}. */

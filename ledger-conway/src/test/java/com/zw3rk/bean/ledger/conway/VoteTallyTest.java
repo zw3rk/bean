@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -114,5 +115,80 @@ final class VoteTallyTest {
     // ratio = 100/390. A 0.2 threshold (2/10) is met (100/390 ≈ 0.256); a 0.3 threshold is not.
     assertTrue(VoteTally.accepts(r, Ratio.of(2, 10)));
     assertFalse(VoteTally.accepts(r, Ratio.of(3, 10)));
+  }
+
+  // ---- SPO accepted ratio (increment 4b) ------------------------------------------------------
+
+  private static VoteTally.PoolVote pool(long stake, Vote vote, VoteTally.DefaultVote dflt) {
+    return new VoteTally.PoolVote(stake, vote, dflt);
+  }
+
+  @Test
+  void spoCountsYesAndExcludesAbstainFromDenominator() {
+    // yes pool 100, no pool 200, abstain pool 50. totalActive = 350.
+    // denom = 350 - 50 (abstain) = 300. yes = 100. → 100/300 = 1/3.
+    var pools =
+        List.of(
+            pool(100L, Vote.YES, VoteTally.DefaultVote.NO),
+            pool(200L, Vote.NO, VoteTally.DefaultVote.NO),
+            pool(50L, Vote.ABSTAIN, VoteTally.DefaultVote.NO));
+    Ratio r = VoteTally.spoAcceptedRatio(pools, 350L, false, false, false);
+    assertEquals(0, r.compareTo(Ratio.of(1, 3)));
+  }
+
+  @Test
+  void spoNonVoterOnHardForkCountsAsNoNotAbstain() {
+    // HardForkInitiation: a non-voting pool is a No (stays in the denominator), regardless of its
+    // default vote. yes 100, non-voter 300 (default Abstain, but ignored for HF). totalActive 400.
+    // denom = 400 - 0 = 400. → 100/400 = 1/4.
+    var pools =
+        List.of(
+            pool(100L, Vote.YES, VoteTally.DefaultVote.NO),
+            pool(300L, null, VoteTally.DefaultVote.ABSTAIN));
+    Ratio r = VoteTally.spoAcceptedRatio(pools, 400L, true, false, false);
+    assertEquals(0, r.compareTo(Ratio.of(1, 4)));
+  }
+
+  @Test
+  void spoNonVoterAppliesDefaultVoteOffHardFork() {
+    // Not a hard fork, not bootstrap. Non-voters fall back to their default vote:
+    //   default Abstain        → abstain (out of denom)
+    //   default NoConfidence   → Yes  IFF the action is NoConfidence, else No
+    //   default No             → No (denom)
+    var pools =
+        List.of(
+            pool(100L, Vote.YES, VoteTally.DefaultVote.NO),
+            pool(40L, null, VoteTally.DefaultVote.ABSTAIN),
+            pool(60L, null, VoteTally.DefaultVote.NO_CONFIDENCE),
+            pool(50L, null, VoteTally.DefaultVote.NO));
+    long total = 250L;
+    // NoConfidence action: default-NoConfidence pool (60) → yes. abstain = 40.
+    // yes = 100 + 60 = 160. denom = 250 - 40 = 210. → 160/210 = 16/21.
+    Ratio nc = VoteTally.spoAcceptedRatio(pools, total, false, true, false);
+    assertEquals(0, nc.compareTo(Ratio.of(16, 21)));
+    // Other action: default-NoConfidence pool (60) → No. yes = 100. denom = 250 - 40 = 210.
+    // → 100/210 = 10/21.
+    Ratio other = VoteTally.spoAcceptedRatio(pools, total, false, false, false);
+    assertEquals(0, other.compareTo(Ratio.of(10, 21)));
+  }
+
+  @Test
+  void spoBootstrapNonVoterAbstains() {
+    // In the Conway bootstrap phase a non-voting pool abstains (out of the denom), default ignored.
+    var pools =
+        List.of(
+            pool(100L, Vote.YES, VoteTally.DefaultVote.NO),
+            pool(300L, null, VoteTally.DefaultVote.NO_CONFIDENCE));
+    // abstain = 300. denom = 400 - 300 = 100. yes = 100. → 100/100 = 1.
+    Ratio r = VoteTally.spoAcceptedRatio(pools, 400L, false, true, true);
+    assertEquals(0, r.compareTo(Ratio.ONE));
+  }
+
+  @Test
+  void spoZeroDenominatorGivesZero() {
+    // Every pool abstains → denom 0 → ratio 0.
+    var pools = List.of(pool(100L, Vote.ABSTAIN, VoteTally.DefaultVote.NO));
+    Ratio r = VoteTally.spoAcceptedRatio(pools, 100L, false, false, false);
+    assertEquals(0, r.compareTo(Ratio.ZERO));
   }
 }
