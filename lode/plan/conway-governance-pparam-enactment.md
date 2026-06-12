@@ -106,7 +106,22 @@ pipeline.
      `[gasId, ccVotes, drepVotes(cred=>vote), poolVotes(keyhash=>vote), procedure, proposedIn,
      expiresAfter]`; `committee = StrictMaybe[members{cred=>epoch}, threshold #6.30]`;
      `StrictMaybe = []`/`[x]`; `SnapshotLoader.rawConwayGovState` reaches it (UTxOState[3]).
-   - **step 4/5 REMAINING (clear path, each real-data-verifiable):**
+   - **step 4/5 DONE** *(2026-06-12, `6faef01` + `e2bd3aa`)* — all real-data-verified vs the e293
+     snapshot in `GovStateProbeTest`, and wired live:
+     (i) **DRep stake + expiry, SPO stake, committee cold→hot** decoded via Path (A) — the pulser
+     (`ConwayGovState` idx 6 → `PulsingSnapshot [psProposals, psDRepDistr, psDRepState, psPoolDistr]`)
+     for the DRep distribution + expiry + per-pool stake (total = sum), and `CertState VState`
+     `vsCommitteeState` for the committee cold→hot authorisations. SPO per-pool default vote = `NO`
+     (exact for the HFI; reward-account derivation is a follow-up). `SnapshotGovStateLoader.buildInputs`
+     assembles `GovernanceEnactment.Inputs`.
+     (ii) **roots→GovRelation** — `SnapshotGovState.govRelation()`, **verified order `[pparams,
+     hardFork, committee, constitution]`** (the earlier note had it reversed).
+     (iii) **epoch trigger** — `node-app` `EpochSchedule` (per-network slot→epoch, snapshot
+     self-checked) + `GovernanceEnactor` (a `BlockSink` firing once at the first boundary), wired in
+     `FullNodeMain` with the `GovernanceTracker` now seeded from the snapshot's `ConwayGovState`. An
+     end-to-end test ratifies the van Rossem HFI → PV 11 with the real distributions.
+     (iv) **redeploy + soak** — the only step left, owner-gated on darwin-1 SSH; the definition of done.
+   - **step 4/5 ORIGINAL PLAN (kept for context):**
      (i) **DRep stake distribution.** Easiest path (A): the pre-computed `psDRepDistr` lives in
      `cgsDRepPulsingState` (ConwayGovState idx 6). Probed shape: idx 6 = `[2: PulsingSnapshot,
      RatifyState]`; `PulsingSnapshot = [4: proposals(GovActionState array), {indefinite-map},

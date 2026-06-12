@@ -1,9 +1,30 @@
 # Increment 6 (live pparams via governance) — session handoff & continuation
 
-> **One-line state:** the **pure governance enactment engine is complete**, and **live-wiring
-> steps 1–3 + 5 + the step-4 snapshot decoder are done and (where it counts) verified against the
-> real PreProd e293 snapshot**. What remains is the last two snapshot decodes (DRep stake,
-> committee cold→hot), wiring the epoch trigger, and a rebuild+soak on darwin-1.
+> **✅ UPDATE 2026-06-12 (increment 6 code-complete):** the remaining snapshot decoders **and** the
+> epoch-boundary trigger are now **done and real-data-verified**; only the on-darwin-1 rebuild+soak
+> (§4 item 6, owner-gated on SSH access) remains. Landed this session (commits `6faef01`,
+> `e2bd3aa`):
+> - **DRep stake + expiry, SPO stake, committee cold→hot, roots→GovRelation** —
+>   `SnapshotGovStateLoader` now decodes the pulser (`ConwayGovState` idx 6 → `PulsingSnapshot`
+>   `psDRepDistr`/`psDRepState`/`psPoolDistr`) and the committee hot-cred authorisations
+>   (`CertState` `VState`), plus `buildInputs` assembling `GovernanceEnactment.Inputs`. Verified
+>   against the real e293 snapshot in `GovStateProbeTest` (incl. an end-to-end `enactForEpoch` that
+>   ratifies the van Rossem HFI → PV 11 with the real distributions).
+> - **Epoch trigger** — `node-app` `EpochSchedule` (per-network slot→epoch, self-checked vs the
+>   snapshot) + `GovernanceEnactor` (a `BlockSink` that fires once at the first boundary), wired in
+>   `FullNodeMain` (the `GovernanceTracker` is now seeded from the snapshot's `ConwayGovState`).
+> - **Two facts in this doc were WRONG and are corrected below:** the `GovRelation` root order (§4
+>   item 4, §6) and the `PParams` prices index (§6). Use the corrected values.
+> - **SPO per-pool default vote** is `NO` (exact for the HFI, conservative otherwise); deriving it
+>   from each pool's reward-account DRep delegation is the one remaining follow-up for full
+>   `ParameterChange` fidelity. **DRep-stake re-derivation from the UTxO** (so boundaries past the
+>   first work) and **precise rollback undo** remain follow-ups (the enactor fires once, at the
+>   `E→E+1` boundary the snapshot's pulser is valid for — exactly the soak case).
+>
+> **One-line state (original):** the **pure governance enactment engine is complete**, and
+> **live-wiring steps 1–3 + 5 + the step-4 snapshot decoder are done and (where it counts) verified
+> against the real PreProd e293 snapshot**. What remains is the last two snapshot decodes (DRep
+> stake, committee cold→hot), wiring the epoch trigger, and a rebuild+soak on darwin-1.
 >
 > Read this with [conway-governance-pparam-enactment.md](conway-governance-pparam-enactment.md)
 > (the milestone plan) and [../runbooks/preprod-vanrossem-fork-soak.md](../runbooks/preprod-vanrossem-fork-soak.md)
@@ -88,11 +109,15 @@ got the running bean *across the real fork* (it had wedged 1386× on PreProd blo
 
 ## 4. Where to pick up — ordered remaining work
 
+> **Items 1–5 are DONE (see the banner at the top); only item 6 (rebuild + soak on darwin-1)
+> remains, and it is owner-gated on SSH access to the soak host.** The original plan for 1–5 is kept
+> below for context.
+
 Each piece uses the same loop that worked for the seed decoder: **probe the real bytes → ground the
 field order upstream → decode → verify against the oracle.** All injected inputs already exist; the
 work is sourcing them.
 
-1. **DRep stake distribution** → fills `GovernanceEnactment.Inputs.dRepDistribution`.
+1. **DRep stake distribution** *(done)* → fills `GovernanceEnactment.Inputs.dRepDistribution`.
    - **Path A (recommended):** decode `psDRepDistr` from `cgsDRepPulsingState` (ConwayGovState idx 6).
      Probed shape: idx 6 = `[2: PulsingSnapshot, RatifyState]`; `PulsingSnapshot = [4: proposals,
      psDRepDistr, psDRepState, psPoolDistr]` (confirm this field order in upstream
@@ -113,9 +138,12 @@ work is sourcing them.
 3. **SPO stake** → `Inputs.spoStakes` + `totalActiveStake`. bean already loads `PoolDistribution`
    (`SnapshotLoader`); each pool's `defaultVote` needs its reward-account DRep delegation
    (`defaultStakePoolVote`: always-no-confidence ⇒ NO_CONFIDENCE, always-abstain ⇒ ABSTAIN, else NO).
-4. **Roots → purpose order**: map the 4 decoded `SnapshotGovState.roots` to
-   `RatifyRules.GovRelation` (committee/constitution/hardfork/pparams) per the upstream `GovRelation`
-   field order, for `prevActionAsExpected`.
+4. **Roots → purpose order** *(done)*: map the 4 decoded `SnapshotGovState.roots` to
+   `RatifyRules.GovRelation` for `prevActionAsExpected`. **Corrected order** (verified vs
+   cardano-ledger master `DRep.hs`/`Procedures.hs` `EncCBOR GovRelation`): the encoded roots are
+   `[grPParamUpdate, grHardFork, grCommittee, grConstitution]`, i.e. **roots = [pparams, hardFork,
+   committee, constitution]** — *not* the "committee/constitution/hardfork/pparams" this doc
+   originally claimed. `SnapshotGovState.govRelation()` maps them accordingly.
 5. **Epoch trigger** (wire it together, in `FullNodeMain`/a new component):
    - At bootstrap, seed `GovernanceTracker` from `SnapshotGovStateLoader` (so pre-snapshot proposals +
      votes + committee + roots are present); the follow path folds later votes on top (6a).
@@ -131,11 +159,18 @@ work is sourcing them.
    - **Rollback:** `GovernanceTracker`/`ProtocolVersionEnactor` have **no precise undo** yet — a deep
      reorg past the volatile fragment needs re-derivation from a checkpoint. Address before trusting
      enacted pparams under reorgs (the soak's forward catch-up doesn't exercise it).
-6. **Redeploy + soak** (definition of done): rebuild bean on darwin-1 with all of increment 6 (stop
-   the tmux bean first — never rebuild while running; restart detached in tmux; resume from ChainDb).
+6. **Redeploy + soak** *(REMAINING — owner-gated on darwin-1 SSH; the definition of done)*: rebuild
+   bean on darwin-1 with all of increment 6 (stop the tmux bean first — never rebuild while running;
+   restart detached in tmux; resume from ChainDb).
    `make node NETWORK=preprod SNAPSHOT=/var/root/keep/preprod-e293-pv10/db/ledger/125082980`. Then the
    soak (`scripts/soak-crosscheck.sh`, `NET=preprod MAGIC=1 STOP_ON_DIVERGENCE=0`) cross-checks the
-   served pparams vs the oracle across the fork. **Pass = pparams zero-divergence.**
+   served pparams vs the oracle across the fork. **Pass = pparams zero-divergence.** Note: bean
+   already crossed the fork once on the CBOR-fix-only build; for a clean re-run wipe `node-app/db/preprod`
+   (the running bean writes there — memory `node-writes-under-node-app-db`) or resume per
+   `node-resume-overlay-invariant`. On boot, watch for the `⚖️  governance enactment armed for the
+   epoch 294 boundary …` line (enactor engaged) and, at the boundary, `⚖️  governance enactment at
+   epoch 294: enacted N action(s), served protocol version now 11.0`. **This session could not run
+   the soak — SSH to the darwin-1 host was not authorized (the auto-mode classifier denied it).**
 
 ## 5. Quality / check gates (must pass before "done")
 
@@ -161,9 +196,12 @@ work is sourcing them.
 ## 6. Verified CBOR layouts (reference — no re-fetch needed)
 
 - **Served PParams** = Conway `ConwayPParams` positional **array** (idx 0 minFeeA … 11 tau, **12
-  protocolVersion `[major,minor]`**, 13 minPoolCost, 14 coinsPerUTxOByte, 15 costModels, 18 prices,
-  20 collateralPercentage, **22 pool_voting_thresholds (5×unit_interval)**, **23
-  drep_voting_thresholds (10×unit_interval)**, 30 minFeeRefScriptCostPerByte).
+  protocolVersion `[major,minor]`**, 13 minPoolCost, 14 coinsPerUTxOByte, 15 costModels, **16
+  prices** *(corrected — this doc originally said 18; bean's `loadProtocolParams` confirms 16,
+  with 17 maxTxExUnits, 18 maxBlockExUnits, 19 maxValSize)*, 20 collateralPercentage, 21
+  maxCollateralInputs, **22 pool_voting_thresholds (5×unit_interval)**, **23 drep_voting_thresholds
+  (10×unit_interval)**, **24 committee_min_size**, 25 committeeMaxTermLength, 26 govActionLifetime,
+  27 govActionDeposit, 28 dRepDeposit, 29 dRepActivity, 30 minFeeRefScriptCostPerByte).
 - **protocol_param_update** map keys 0–11, 16–33 (no 12–15; no protocolVersion). Update-key→array-idx:
   `key ≤ 11 → key`, `key 16–33 → key − 3` (`Enact.arrayIndexForUpdateKey`).
 - **`drep_voting_thresholds`** order: motionNoConf, committeeNormal, committeeNoConf,
@@ -177,10 +215,23 @@ work is sourcing them.
 - **`StrictMaybe`** = CBOR array: `[]` absent, `[x]` present. **`GovActionId`** = `[txid(b32),
   index(uint)]`. **`credential`** = `[type, hash]` (0 key / 1 script). **`unit_interval`** =
   `#6.30([num,den])`. **`Committee`** = `[{cred=>epoch}, threshold]`.
-- **`dRepPulsingState`** (idx 6) = `[PulsingSnapshot, RatifyState]`;
-  `PulsingSnapshot = [proposals, psDRepDistr{drep=>coin}, psDRepState, psPoolDistr]` (confirm order).
-- **`CertState`** (snapshot LedgerState[0]) = `[VState, PState, DState]` (confirm); `DState` carries
-  stake→DRep vote-delegations, `VState`/`CommitteeState` the DRep regs + committee cold→hot.
+- **`dRepPulsingState`** (idx 6) = `[PulsingSnapshot, RatifyState]` *(verified — `DRComplete`; the
+  trailing `RatifyState` is unread)*; `PulsingSnapshot = [psProposals, psDRepDistr{DRep=>coin},
+  psDRepState{Credential=>DRepState}, psPoolDistr{KeyHash=>coin}]` *(verified vs `DRepPulser.hs`)*.
+  `DRep = [0,kh]/[1,sh]/[2 abstain]/[3 no-confidence]`; coin = `CompactForm Coin` = uint;
+  `DRepState = [drepExpiry, drepAnchor, drepDeposit, drepDelegs]` (expiry idx 0). These maps are
+  **indefinite-length**. `psPoolDistr` is per-pool `individualTotalPoolStake`; the SPO
+  `totalActiveStake` = the **sum** of those (the `PoolDistr` total equals that sum).
+- **`CertState`** (snapshot LedgerState[0]) = `[VState, PState, DState]` *(verified)*. **`VState` =
+  `[vsDReps, vsCommitteeState, vsNumDormantEpochs]`** *(verified vs `CertState.hs`/`VState.hs`)*;
+  `vsCommitteeState` (idx 1) is the `CommitteeState` newtype = `{coldCred => CommitteeAuthorization}`,
+  and `CommitteeAuthorization = [0, hotCred]` (authorised) / `[1, anchor/nil]` (resigned). A cold
+  member absent from this map (or resigned) has no active hot credential.
+- **Committee health** (upstream `votingCommitteeThresholdInternal`): a member is *active* iff `term
+  not expired (currentEpoch ≤ term) ∧ has a hot credential ∧ not resigned`; the committee is
+  *healthy* iff `#active ≥ committee_min_size`. **Real e293 finding:** of 14 elected members only 11
+  are hot-authorised, terms `[229×7, 242×4, 372×3]`, so at e294 only **3 are active** — exactly
+  `committee_min_size = 3`, the reason the van Rossem fork could ratify.
 
 ## 7. Commands
 
