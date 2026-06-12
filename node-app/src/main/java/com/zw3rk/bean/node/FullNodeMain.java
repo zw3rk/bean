@@ -156,9 +156,15 @@ public final class FullNodeMain {
     // snapshot output already spent on-chain is correctly rejected rather than admitted and
     // diffused
     // forever.
+    // CONS-2: a monitor that phase-1-validates each adopted block against the live UTxO. Monitor
+    // mode (default) logs divergences without blocking adoption, so a soak can confirm bean's
+    // phase-1 agrees with the network on real blocks before enforce mode is enabled (enforcing
+    // before that risks halting on a valid block — see BlockValidator).
+    BlockValidator blockValidator = null;
     if (snapshotStateBytes != null && snapshotUtxo != null && rawUtxo != null) {
       ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
       mempool.setFullValidation(snapshotUtxo.liveEntryView(), pparams, networkId);
+      blockValidator = new BlockValidator(snapshotUtxo.liveEntryView(), pparams, networkId);
       if (basePoint != null) {
         mempool.setCurrentSlot(
             basePoint.slot()); // seed validity-interval admission at the snapshot
@@ -258,7 +264,8 @@ public final class FullNodeMain {
           snapshotPoint,
           mmapSink != null
               ? new CompositeBlockSink(java.util.List.of(snapshotUtxo, mmapSink))
-              : snapshotUtxo);
+              : snapshotUtxo,
+          blockValidator);
     }
   }
 }

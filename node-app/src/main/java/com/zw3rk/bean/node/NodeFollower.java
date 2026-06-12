@@ -134,6 +134,35 @@ public final class NodeFollower {
       Mempool mempool,
       Point fallbackStart,
       BlockSink ledger) {
+    follow(
+        host,
+        port,
+        networkMagic,
+        chainDb,
+        running,
+        reconnectBackoffMillis,
+        mempool,
+        fallbackStart,
+        ledger,
+        null);
+  }
+
+  /**
+   * As above, with an optional {@link BlockValidator} that phase-1-validates each adopted block
+   * against the live UTxO before it is applied (CONS-2). In monitor mode it logs divergences; in
+   * enforce mode a divergence throws, so the block is not persisted and the follower re-fetches.
+   */
+  public static void follow(
+      String host,
+      int port,
+      long networkMagic,
+      ChainDb chainDb,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      Mempool mempool,
+      Point fallbackStart,
+      BlockSink ledger,
+      BlockValidator blockValidator) {
     while (running.getAsBoolean()) {
       try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
         HandshakeResult handshake =
@@ -176,7 +205,8 @@ public final class NodeFollower {
         while (running.getAsBoolean()) {
           ChainSyncMessage update = chainSync.requestNext(); // waits through AwaitReply at the tip
           if (update instanceof ChainSyncMessage.RollForward rollForward) {
-            persistRolledForwardBlock(chainDb, blockFetch, rollForward, ledger, mempool);
+            persistRolledForwardBlock(
+                chainDb, blockFetch, rollForward, ledger, mempool, blockValidator);
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
             if (cursorPositioned) {
               rollBackTo(chainDb, rollBackward.point()); // a genuine reorg
@@ -217,7 +247,8 @@ public final class NodeFollower {
       BlockFetchClient blockFetch,
       ChainSyncMessage.RollForward rollForward,
       BlockSink ledger,
-      Mempool mempool) {
+      Mempool mempool,
+      BlockValidator blockValidator) {
     BlockHeader header = BlockHeader.decode(rollForward.header());
     if (!header.isConway()) {
       return; // only the Conway tip is followed (we never persist legacy eras)
@@ -226,6 +257,16 @@ public final class NodeFollower {
     byte[] raw = fetchValidatedBlock(blockFetch, point, header.headerHash(), BLOCK_FETCH_ATTEMPTS);
     if (raw == null) {
       return; // the server reports no such block
+    }
+    // CONS-2: phase-1-validate the block against the live UTxO (state at the parent) BEFORE
+    // applying
+    // it. In monitor mode a divergence is logged and adoption proceeds; in enforce mode it throws,
+    // so the block is not persisted and the follower re-fetches.
+    if (blockValidator != null) {
+      BlockView toValidate = BlockView.decode(raw);
+      if (toValidate.isConway()) {
+        blockValidator.check(header.slot(), ConwayBlockBody.decode(toValidate.bodySegments()));
+      }
     }
     ChainDb.Block block =
         new ChainDb.Block(
