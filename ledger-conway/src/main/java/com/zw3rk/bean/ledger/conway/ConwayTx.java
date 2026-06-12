@@ -489,8 +489,10 @@ public final class ConwayTx {
     long coin = r.readUInt();
     MultiAsset multiAsset = decodeMultiAsset(r, false);
     if (multiAsset.isEmpty()) {
-      // A [coin, multiasset] value with no assets is malformed — it must be the bare-coin form.
-      throw new IllegalStateException("output value with an empty multiasset is malformed");
+      // Canonically an ada-only value is the bare coin, but some encoders emit the [coin, {}] form
+      // with an empty multiasset map — and the Haskell ledger accepts it (such outputs are on-chain,
+      // e.g. Preview slot 114551628). Decode it as ada-only rather than rejecting the whole block.
+      return Transaction.Value.ada(coin);
     }
     return new Transaction.Value(coin, multiAsset);
   }
