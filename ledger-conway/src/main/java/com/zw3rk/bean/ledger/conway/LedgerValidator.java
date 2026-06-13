@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -249,11 +250,41 @@ public final class LedgerValidator {
     if (pparams == null) {
       return;
     }
-    long minFee = pparams.minFee(size);
+    long minFee = pparams.minFee(size, totalReferenceScriptsSize(tx));
     if (tx.fee() < minFee) {
       throw new ValidationException(
           "fee " + tx.fee() + " below min-fee " + minFee + " for tx " + id(tx));
     }
+  }
+
+  /**
+   * TX-3: the total {@code originalBytes} size of the reference scripts on the resolved outputs of
+   * this tx's spending inputs ∪ reference inputs — the base for the Conway reference-script min-fee
+   * surcharge (cardano-ledger {@code txNonDistinctRefScriptsSize}). Each {@link Transaction.Input}
+   * in the union is counted once; an input not in the UTxO (a missing reference input — a separate
+   * validation concern) contributes nothing. Previously always 0 because {@link UtxoEntry} carried
+   * no reference-script size, so bean under-charged a script-referencing tx the node rejects.
+   */
+  private long totalReferenceScriptsSize(Transaction tx) {
+    long total = 0;
+    Set<Transaction.Input> counted = new HashSet<>();
+    for (Transaction.Input in : tx.inputs()) {
+      if (counted.add(in)) {
+        UtxoEntry e = utxo.get(in);
+        if (e != null) {
+          total += e.refScriptSize();
+        }
+      }
+    }
+    for (Transaction.Input in : tx.referenceInputs()) {
+      if (counted.add(in)) {
+        UtxoEntry e = utxo.get(in);
+        if (e != null) {
+          total += e.refScriptSize();
+        }
+      }
+    }
+    return total;
   }
 
   /**

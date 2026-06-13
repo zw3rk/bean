@@ -267,6 +267,49 @@ final class ConwayTxTest {
   }
 
   @Test
+  void decodesReferenceScriptSizeFromATxOut() {
+    // TX-3: a post-alonzo TxOut { 0: addr, 1: value, 3: #6.24(bstr .cbor script) } carries a
+    // reference script at key 3; its originalBytes size (the inner bytestring length) feeds the
+    // Conway reference-script min-fee surcharge. Resolve it onto the UtxoEntry.
+    byte[] script = filled(120, 0x5C); // a 120-byte reference script
+    byte[] txOut =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x00)) // address
+            .writeUInt(1)
+            .writeUInt(2_000_000) // value (ada)
+            .writeUInt(3)
+            .writeTag(24)
+            .writeBytes(script) // script_ref = #6.24(bstr)
+            .toByteArray();
+    UtxoEntry e = ConwayTx.decodeTxOutEntry(txOut);
+    assertEquals(120, e.refScriptSize(), "reference-script size = the inner bytestring length");
+    assertEquals(2_000_000, e.coin());
+  }
+
+  @Test
+  void txOutWithoutAReferenceScriptHasZeroRefScriptSize() {
+    byte[] txOut =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x00))
+            .writeUInt(1)
+            .writeUInt(2_000_000)
+            .toByteArray();
+    assertEquals(0, ConwayTx.decodeTxOutEntry(txOut).refScriptSize());
+    // a legacy array output [addr, value] likewise has no script_ref field.
+    byte[] legacy =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(filled(29, 0x01))
+            .writeUInt(2_000_000)
+            .toByteArray();
+    assertEquals(0, ConwayTx.decodeTxOutEntry(legacy).refScriptSize());
+  }
+
+  @Test
   void rejectsUnknownTransactionBodyKey() {
     // Conway's transaction_body decoder is strict; an out-of-range key is malformed, not skippable.
     byte[] body = new CborWriter().writeMapHeader(1).writeUInt(99).writeUInt(0).toByteArray();

@@ -603,7 +603,38 @@ public final class ConwayTx {
   public static UtxoEntry decodeTxOutEntry(byte[] conwayTxOut) {
     Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(conwayTxOut)));
     return new UtxoEntry(
-        o.value().coin(), Addresses.paymentCredentialOf(o.address()), o.value().multiAsset());
+        o.value().coin(),
+        Addresses.paymentCredentialOf(o.address()),
+        o.value().multiAsset(),
+        referenceScriptSize(conwayTxOut));
+  }
+
+  /**
+   * The {@code originalBytes} size of an output's reference script — the inner bytestring of the
+   * post-alonzo {@code script_ref} (map key 3 = {@code #6.24(bytes .cbor script)}) — or 0 for a
+   * legacy output or one with no reference script. This is the per-output contribution the Conway
+   * reference-script min-fee surcharge sums over a tx's resolved inputs ∪ reference inputs (TX-3,
+   * cardano-ledger {@code txNonDistinctRefScriptsSize} → {@code originalBytesSize}).
+   */
+  private static int referenceScriptSize(byte[] conwayTxOut) {
+    CborReader r = new CborReader(MemorySegment.ofArray(conwayTxOut));
+    if (r.peekMajorType() != 5) {
+      return 0; // legacy array output: there is no script_ref field
+    }
+    int[] size = {0};
+    forEachMapEntry(
+        r,
+        key -> {
+          if (key == 3) {
+            if (r.peekMajorType() == 6) {
+              r.readTag(); // CBOR-in-CBOR tag 24 wrapping the script's serialization
+            }
+            size[0] = (int) r.readByteString().byteSize();
+          } else {
+            r.skipValue();
+          }
+        });
+    return size[0];
   }
 
   /** Decode an output and record its serialized CBOR size (used by the min-UTxO check). */
@@ -647,7 +678,8 @@ public final class ConwayTx {
     MultiAsset multiAsset = decodeMultiAsset(r, false);
     if (multiAsset.isEmpty()) {
       // Canonically an ada-only value is the bare coin, but some encoders emit the [coin, {}] form
-      // with an empty multiasset map — and the Haskell ledger accepts it (such outputs are on-chain,
+      // with an empty multiasset map — and the Haskell ledger accepts it (such outputs are
+      // on-chain,
       // e.g. Preview slot 114551628). Decode it as ada-only rather than rejecting the whole block.
       return Transaction.Value.ada(coin);
     }

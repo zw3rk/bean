@@ -318,6 +318,39 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void minFeeIncludesTheReferenceScriptSurcharge() {
+    // TX-3: a tx spending an input whose output carries a reference script pays the Conway tiered
+    // reference-script surcharge (price/byte over the script size). With minFeeA=minFeeB=0 and a
+    // ref-script price of 15/byte, a 100-byte reference script costs 1500; underpaying it is
+    // rejected, paying it is accepted. Previously the surcharge was always 0 (UtxoEntry carried no
+    // reference-script size), so bean under-charged a script-referencing tx the network rejects.
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.of(15, 1));
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction.Output out =
+        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(998_500), 40);
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    // the spent input resolves to an output carrying a 100-byte reference script → surcharge 1500.
+    utxo.put(spent, new UtxoEntry(1_000_000, null, MultiAsset.EMPTY, 100));
+
+    // fee 1499 < surcharge 1500 → rejected (the min-fee check precedes value conservation).
+    Transaction under = new Transaction(txId, List.of(spent), List.of(out), 1499);
+    ConwayBlockBody.BlockTransaction underTx =
+        new ConwayBlockBody.BlockTransaction(
+            under, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(new HashMap<>(utxo), pp).applyBlockTransaction(underTx));
+
+    // fee 1500 == surcharge, and 998_500 + 1500 = 1_000_000 conserves → accepted.
+    Transaction exact = new Transaction(txId, List.of(spent), List.of(out), 1500);
+    ConwayBlockBody.BlockTransaction exactTx =
+        new ConwayBlockBody.BlockTransaction(
+            exact, filled(10, 0), witnessFor(txId), filled(10, 0), null, true);
+    new LedgerValidator(new HashMap<>(utxo), pp).applyBlockTransaction(exactTx); // must not throw
+  }
+
+  @Test
   void acceptsOutputOnExpectedNetwork() {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
