@@ -101,31 +101,77 @@ class: the Haskell ledger (`cborg`) decodes `[coin, {}]` as ada, so bean must to
 - **bean N2C socket:** `/var/root/cardano-bean-inc6/node-app/db/preprod/node.socket`.
 - The increment-6 bean is **left running** on darwin-1 in tmux session `bean-inc6`.
 
-Reproduce the cross-check:
-```
+### Turnkey reproduction (copy-paste)
+
+> Run these in **bash** (in zsh, write the `ssh` options literally — an unquoted `$SSH` variable is
+> not word-split and fails). The local ssh-agent is flaky, so use the key directly. The build **must**
+> contain the empty-multiasset `[coin, {}]` decode fix (commit `436355c`, on master) or the follower
+> wedges at slot 125343500.
+
+**Prerequisites on darwin-1:** the stock-node **oracle** on `/tmp/oracle.socket` (cardano-node ≥
+11.0.1, synced past the fork); the **cli** at `/tmp/cardano-tools/cardano-cli`; the preserved **e293
+PV10 snapshot** at `/var/root/keep/preprod-e293-pv10/db/ledger/125082980` (`state` + `tables`).
+
+```bash
+SSH="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -i $HOME/.ssh/id_rsa root@aarch64-darwin-1.lan"
+SNAP=/var/root/keep/preprod-e293-pv10/db/ledger/125082980
+DIR=/var/root/cardano-bean-inc6
 CLI=/tmp/cardano-tools/cardano-cli
-BEAN=/var/root/cardano-bean-inc6/node-app/db/preprod/node.socket
-$CLI conway query protocol-parameters --testnet-magic 1 --socket-path "$BEAN"   > pp-bean.json
-$CLI conway query protocol-parameters --testnet-magic 1 --socket-path /tmp/oracle.socket > pp-oracle.json
-python3 -c 'import json;b=json.load(open("pp-bean.json"));o=json.load(open("pp-oracle.json"));print(json.dumps(b,sort_keys=True)==json.dumps(o,sort_keys=True))'
-# -> True
+BEAN=$DIR/node-app/db/preprod/node.socket
+
+# 1. Deploy this branch to a separate checkout on the host (a self-contained git bundle).
+git bundle create /tmp/bean.bundle worktree-greedy-enchanting-shamir
+scp -i $HOME/.ssh/id_rsa /tmp/bean.bundle root@aarch64-darwin-1.lan:/tmp/bean.bundle
+$SSH "rm -rf $DIR && git clone -q --branch worktree-greedy-enchanting-shamir /tmp/bean.bundle $DIR"
+
+# 2. (OPTIONAL fast-path) Skip the ~hours clean catch-up by reusing a prior run's caught-up db —
+#    its overlay must still be in epoch 293 (before slot 125366400) so the enactor fires AT the
+#    boundary. Omit this whole step for a faithful clean run from the snapshot.
+$SSH 'O=/var/root/cardano-bean/node-app/db/preprod; N='"$DIR"'/node-app/db/preprod; \
+      rm -rf "$N"; mkdir -p "$N"; cp "$O/immutable" "$O/utxo-overlay" "$N/"; cp -R "$O/utxo" "$N/"'
+
+# 3. Start bean in tmux (resumes near the boundary if step 2 ran, else from e293).
+$SSH "tmux new-session -d -s bean-inc6 'cd $DIR && make node NETWORK=preprod SNAPSHOT=$SNAP > /tmp/bean-inc6.log 2>&1'"
+#    Boot log should show: '⚖️  governance enactment armed for the epoch 294 boundary …'
+#                          '🫘 … full node: following preprod …'
+
+# 4. Wait until bean crosses the 294 boundary (slot ≥ 125366400); repeat until it does.
+$SSH 'grep "followed block" /tmp/bean-inc6.log | tail -1'
+#    (Optional) the tally enactor firing — only with a complete vote set (clean catch-up):
+$SSH 'grep "governance enactment at epoch 294" /tmp/bean-inc6.log'
+
+# 5. THE GATE — cross-check bean vs the oracle.
+$SSH "$CLI conway query protocol-parameters --testnet-magic 1 --socket-path $BEAN"             > pp-bean.json
+$SSH "$CLI conway query protocol-parameters --testnet-magic 1 --socket-path /tmp/oracle.socket" > pp-oracle.json
+python3 -c 'import json;b=json.load(open("pp-bean.json"));o=json.load(open("pp-oracle.json"));print("pparams match:",json.dumps(b,sort_keys=True)==json.dumps(o,sort_keys=True))'
+$SSH "$CLI conway query tip --testnet-magic 1 --socket-path $BEAN"              # epoch must read 294
+$SSH "$CLI conway query tip --testnet-magic 1 --socket-path /tmp/oracle.socket" # epoch 294
+
+# 6. Clean shutdown (SIGTERM, never -9 — the shutdown hook persists the overlay near the tip so a
+#    later restart resumes fast).
+$SSH 'kill $(pgrep -f cardano.bean.node.FullNodeMain)'
 ```
+
+**PASS:** step 5 prints `pparams match: True` (19563 bytes, `protocolVersion [11,0]`) **and** bean's
+tip reads **epoch 294** matching the oracle (the era-history fix, commit `160876a`).
+
+**Alternative — the continuous babysitter:** `make soak NET=preprod MAGIC=1 STOP_ON_DIVERGENCE=0`
+(`scripts/soak-crosscheck.sh`) aligns tips and gates on an epoch of zero divergence; with the
+era-history fix it now exercises tip **and** pparams (it requires bean caught up to the oracle's live
+tip — i.e. a clean catch-up, not the step-2 shortcut).
 
 ## 5. Open follow-ups (NOT increment 6; documented for the next session)
 
-1. **N2C era-history is Preview-hardcoded → wrong epoch on preprod.** `query tip` against bean
-   reports **epoch 1451** vs the oracle's **294** (bean computes `slot / 86400`;
-   `LocalStateQueryDispatcher.interpreter()` returns a single genesis-anchored era with
-   `epochSize 86400`). **pparams + PV are unaffected** — this is purely the `query tip`/era-history
-   surface (`preprod-vanrossem-soak-findings` gap a). It is the one dimension a full `make soak`
-   tip cross-check would still flag.
-   **Fix plan:** make `interpreter()` per-network (it already has the network magic) — emit the real
-   multi-era summary. For PreProd: a Byron `EraSummary` (4 epochs of 21600 slots × 20 000 ms, slots
-   0..86399) bounded at `[time=1 728 000s, slot=86400, epoch=4]`, then a Shelley-onward `EraSummary`
-   (432000-slot epochs × 1000 ms) from that bound, open-ended. The per-network anchors already live
-   in `node-app/.../EpochSchedule` (byron epochs, shelleyFirstSlot/Epoch, epochLength) and should be
-   the single source of truth for both. Cross-check the encoded summary against the oracle's
-   `query era-history` byte-for-byte.
+1. **N2C era-history → wrong epoch on preprod — ✅ FIXED (commit `160876a`).** `query tip` against
+   bean used to report **epoch 1451** vs the oracle's 294 (bean computed `slot / 86400` from a single
+   genesis-anchored 86400-slot era — the Preview hardcode). `LocalStateQueryDispatcher.interpreter()`
+   is now per-network (driven by `EpochSchedule`): PreProd/Mainnet emit a Byron `EraSummary` (21600-slot
+   epochs of 20 s, from genesis) up to the Shelley boundary `[slot 86400, epoch 4]` then a
+   Shelley-onward 432000-slot era, open-ended; Preview stays single-era. **Verified live:** bean's
+   `query tip` now reads **epoch 294** (with correct `slotInEpoch`/`slotsToEpochEnd`/`syncProgress`),
+   matching the oracle — so tip **and** pparams now agree across the fork. This was the last soak
+   cross-check divergence (`preprod-vanrossem-soak-findings` gap a). Test:
+   `interpreterIsATwoEraSummaryWithByronPrefixForPreprod`.
 2. **SPO per-pool default vote is `NO`.** Exact for a `HardForkInitiation` (a non-voting pool always
    counts as No), conservative otherwise (it can only lower the SPO ratio, never wrongly accept).
    For full `ParameterChange` fidelity, derive each pool's default vote from its reward-account's
