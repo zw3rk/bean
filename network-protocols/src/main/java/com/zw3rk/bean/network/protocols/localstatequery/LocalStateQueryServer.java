@@ -31,9 +31,9 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
  *   Idle     --Done--&gt;                               --&gt; done
  * </pre>
  *
- * <p>We acquire the current chain tip immediately (we keep no historical states to fail against), so
- * Acquire always succeeds with {@code MsgAcquired}. A client such as {@code cardano-cli query} runs
- * Acquire, one or more Query/Result rounds, then Release and Done.
+ * <p>We acquire the current chain tip immediately (we keep no historical states to fail against),
+ * so Acquire always succeeds with {@code MsgAcquired}. A client such as {@code cardano-cli query}
+ * runs Acquire, one or more Query/Result rounds, then Release and Done.
  */
 public final class LocalStateQueryServer {
 
@@ -54,9 +54,12 @@ public final class LocalStateQueryServer {
         message = channel.receive(LocalStateQuery::decode);
       } catch (MuxException closed) {
         return; // the client disconnected (the mux closed the channel)
-      } catch (RuntimeException unexpected) {
-        System.err.println("LocalStateQueryServer: unexpected error: " + unexpected.getMessage());
-        throw unexpected;
+      } catch (RuntimeException malformed) {
+        // A malformed/undecodable LocalStateQuery message: end this protocol cleanly (one line, no
+        // stack trace — STOR-13/STOR-15). cardano-node likewise ends the protocol on an
+        // undecodable query; the other N2C mini-protocols on this connection keep serving.
+        System.err.println("n2c lsq: malformed message, ending query protocol: " + malformed);
+        return;
       }
       try {
         switch (message) {
@@ -72,7 +75,25 @@ public final class LocalStateQueryServer {
             if (!acquired) {
               throw new ProtocolException("LocalStateQuery: Query before Acquire");
             }
-            channel.send(LocalStateQuery.result(handler.answer(q.queryCbor())));
+            // A query bean cannot decode or does not serve (e.g. a query tag bean doesn't
+            // implement)
+            // is unprocessable: the protocol mandates a MsgResult after MsgQuery and there is no
+            // per-query failure message (MsgFailure is an *acquire* failure only), so — exactly as
+            // cardano-node does for an undecodable query — we end the LocalStateQuery protocol
+            // gracefully rather than fabricating a bogus result or letting the exception escape as
+            // a
+            // stack-trace flood (STOR-15). The connection's other mini-protocols
+            // (LocalTxSubmission,
+            // LocalTxMonitor, LocalChainSync) are unaffected and keep serving.
+            byte[] result;
+            try {
+              result = handler.answer(q.queryCbor());
+            } catch (RuntimeException unsupported) {
+              System.err.println(
+                  "n2c lsq: unsupported/failed query, ending query protocol: " + unsupported);
+              return;
+            }
+            channel.send(LocalStateQuery.result(result));
           }
           case LocalStateQueryMessage.Release ignored -> acquired = false;
           case LocalStateQueryMessage.Done ignored -> {
@@ -86,8 +107,9 @@ public final class LocalStateQueryServer {
               throw new ProtocolException("client must not send MsgResult");
         }
       } catch (RuntimeException sendFailed) {
-        System.err.println("LocalStateQueryServer: send failed: " + sendFailed.getMessage());
-        throw sendFailed;
+        // A send failure or a protocol-state violation by the client: end cleanly, one line.
+        System.err.println("n2c lsq: ending query protocol: " + sendFailed);
+        return;
       }
     }
   }
