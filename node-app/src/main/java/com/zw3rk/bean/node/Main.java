@@ -32,7 +32,8 @@ public final class Main {
   private static final int SECURITY_PARAM_K = 2160;
 
   public static void main(String[] args) throws Exception {
-    NativeCrypto.installLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1)
+    NativeCrypto
+        .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
     String network = "preview";
     boolean once = false;
     for (int i = 0; i < args.length; i++) {

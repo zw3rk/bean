@@ -32,16 +32,39 @@ public final class NativeCrypto {
    * Install the libsodium Ed25519 verifier so bean's signature accept set matches cardano-node's
    * exactly (CRY-1) — closing the BouncyCastle-cofactored vs. libsodium-cofactorless divergence on
    * adversarial torsion signatures. Best-effort: if libsodium cannot be loaded, log and keep the
-   * BouncyCastle default (a real node needs libsodium for VRF anyway, so this only no-ops in a
-   * degraded/test environment). Call once at startup, before any verification.
+   * BouncyCastle default. Use only on non-consensus paths (tests/tools); a node that verifies
+   * network signatures must use {@link #requireLibsodiumEd25519()} instead.
+   *
+   * @return {@code true} if the libsodium backend was installed, {@code false} on fallback.
    */
-  public static void installLibsodiumEd25519() {
+  public static boolean installLibsodiumEd25519() {
     try {
       Ed25519.setBackend(new SodiumEd25519());
       System.out.println("Ed25519 verification: libsodium (matches cardano-node accept set)");
+      return true;
     } catch (Throwable t) {
       System.err.println(
           "Ed25519 verification: libsodium unavailable, using BouncyCastle (" + t + ")");
+      return false;
+    }
+  }
+
+  /**
+   * Install the libsodium Ed25519 verifier, aborting startup if it cannot be loaded (POOLCRY-1). A
+   * node that verifies transaction/block signatures off the network <em>must</em> match
+   * cardano-node's accept set exactly; silently falling back to BouncyCastle's cofactored verify
+   * would re-open the CRY-1 divergence (BC accepts some small-order/torsion signatures libsodium
+   * rejects) — a network-split lever — and on a non-forging follower no VRF call would expose the
+   * missing native library. So fail loudly rather than run the wrong accept set. Call once at
+   * startup, before any verification.
+   */
+  public static void requireLibsodiumEd25519() {
+    if (!installLibsodiumEd25519()) {
+      throw new IllegalStateException(
+          "libsodium Ed25519 is required for consensus-correct signature verification "
+              + "(CRY-1/POOLCRY-1) but could not be loaded; refusing to run on the BouncyCastle "
+              + "fallback, whose accept set diverges from cardano-node. Ensure libsodium is on the "
+              + "native library path (the nix dev shell provides it).");
     }
   }
 }

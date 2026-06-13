@@ -45,7 +45,7 @@ public final class LocalNodeMain {
 
   public static void main(String[] args) throws Exception {
     com.zw3rk.bean.node.NativeCrypto
-        .installLibsodiumEd25519(); // match cardano-node Ed25519 (CRY-1)
+        .requireLibsodiumEd25519(); // match cardano-node Ed25519 (CRY-1/POOLCRY-1)
     Path socket = Path.of("db/node.socket");
     long magic = 2L; // Preview
     for (int i = 0; i < args.length; i++) {

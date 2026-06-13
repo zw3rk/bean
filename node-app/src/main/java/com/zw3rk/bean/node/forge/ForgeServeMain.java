@@ -70,7 +70,7 @@ public final class ForgeServeMain {
 
   public static void main(String[] args) throws Exception {
     com.zw3rk.bean.node.NativeCrypto
-        .installLibsodiumEd25519(); // match cardano-node Ed25519 (CRY-1)
+        .requireLibsodiumEd25519(); // match cardano-node Ed25519 (CRY-1/POOLCRY-1)
     if (args.length < 2) {
       System.err.println(
           "usage: ForgeServeMain <pool-keys-dir> <epoch-nonce-hex> [port=4001] [magic=42]"
