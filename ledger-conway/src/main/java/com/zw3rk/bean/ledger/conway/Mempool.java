@@ -166,12 +166,22 @@ public final class Mempool {
   private Map<Transaction.Input, UtxoEntry> validationBase;
 
   /**
-   * The current slot used for validity-interval admission (TX-4); -1 until the follower reports a
-   * tip. The follow loop advances it on each adopted block. Approximates cardano-node's "current
-   * slot" with the tip slot — a transaction whose validity interval has already closed by the tip
-   * is correctly rejected rather than admitted and diffused.
+   * The tip slot, advanced by the follow loop on each adopted block; -1 until the first tip. Used
+   * as the validity-interval slot only when no wall-clock source is wired (see {@link
+   * #wallClockSlot}).
    */
   private long currentSlot = -1;
+
+  /**
+   * A wall-clock slot source for validity-interval admission (TX-4). cardano-node's mempool ticks
+   * the ledger to the <em>current</em> (wall-clock) slot, not the chain tip, so a transaction's
+   * {@code [invalid_before, invalid_hereafter)} is judged against now — otherwise a follower
+   * lagging the tip would admit transactions already expired network-wide and reject ones whose
+   * start slot has passed in real time. When set, the effective slot is {@code max(tipSlot,
+   * wallClock)} (never below the tip, in case of clock skew). Null on paths with no reliable
+   * wall-clock-to-slot mapping (e.g. mainnet's Byron slot offset), which fall back to the tip slot.
+   */
+  private java.util.function.LongSupplier wallClockSlot;
 
   /** A full-validation mempool over the current tip UTxO. */
   public Mempool(
@@ -300,9 +310,27 @@ public final class Mempool {
     this.currentSlot = slot;
   }
 
-  /** The slot the mempool considers current (the followed tip), or -1 before any tip is known. */
+  /**
+   * Wire a wall-clock slot source for validity-interval admission (TX-4). Pass a supplier of the
+   * current slot derived from the wall clock; admission then judges validity intervals against
+   * {@code max(tipSlot, wallClock)}, matching cardano-node's mempool. Pass {@code null} to fall
+   * back to the tip slot.
+   */
+  public synchronized void setWallClockSlot(java.util.function.LongSupplier slotSource) {
+    this.wallClockSlot = slotSource;
+  }
+
+  /**
+   * The slot the mempool considers current: the wall-clock slot (clamped to be at least the tip)
+   * when a wall-clock source is wired, else the tip slot, or -1 before any tip is known.
+   */
   public synchronized long currentSlot() {
-    return currentSlot;
+    return effectiveSlot();
+  }
+
+  /** The validity-interval slot: max(tip, wall-clock) when a wall-clock source is set, else tip. */
+  private long effectiveSlot() {
+    return wallClockSlot == null ? currentSlot : Math.max(currentSlot, wallClockSlot.getAsLong());
   }
 
   /**
@@ -422,9 +450,10 @@ public final class Mempool {
     }
     try {
       // TX-4: the tx's validity interval must contain the current slot (the network's mempool
-      // checks this; otherwise we admit and diffuse expired/not-yet-valid txs). Side-effect-free,
-      // so run before applyTransaction mutates the working UTxO.
-      validator.requireValidityInterval(tx.transaction(), currentSlot);
+      // checks this against the wall-clock slot; otherwise we admit and diffuse
+      // expired/not-yet-valid
+      // txs). Side-effect-free, so run before applyTransaction mutates the working UTxO.
+      validator.requireValidityInterval(tx.transaction(), effectiveSlot());
       // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
       // the network will reject (and then never prune). applyTransaction omits them; enforce them
       // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction

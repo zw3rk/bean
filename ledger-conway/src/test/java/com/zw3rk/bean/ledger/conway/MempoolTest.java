@@ -418,6 +418,38 @@ final class MempoolTest {
   }
 
   @Test
+  void validityIntervalIsJudgedAgainstTheWallClockSlotNotTheTip() {
+    // TX-4: cardano-node's mempool ticks to the current (wall-clock) slot, not the chain tip. A
+    // follower lagging the tip must still reject a tx already expired in real time. Tip slot 50,
+    // but
+    // wall-clock slot 100: a tx with invalid_hereafter 80 is expired now (rejected) even though it
+    // would look valid against the tip alone.
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
+    mempool.setCurrentSlot(50); // the chain tip lags
+    mempool.setWallClockSlot(() -> 100L); // but real time is at slot 100
+
+    Transaction expiredNow =
+        new Transaction(
+            id(6),
+            List.of(a),
+            List.of(out(1000)),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.of(80)),
+            MultiAsset.EMPTY);
+    assertFalse(
+        mempool.add(new Mempool.Tx(expiredNow, new WitnessSet(List.of()), 100)),
+        "invalid_hereafter 80 <= wall-clock 100 → expired now, rejected (not judged against tip"
+            + " 50)");
+    assertEquals(100L, mempool.currentSlot(), "the mempool reports the wall-clock slot");
+  }
+
+  @Test
   void admitsTxSpendingAnOutputThatAppearsInTheLiveBase() {
     // POOL-1: the mempool validates against a LIVE base (here a mutable map standing in for
     // SnapshotUtxo's live view). An output that arrives after startup (e.g. a post-snapshot UTxO a

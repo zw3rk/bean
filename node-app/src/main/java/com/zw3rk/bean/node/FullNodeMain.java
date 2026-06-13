@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -34,7 +35,13 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -170,6 +177,18 @@ public final class FullNodeMain {
         mempool.setCurrentSlot(
             basePoint.slot()); // seed validity-interval admission at the snapshot
       }
+      // TX-4: judge validity intervals against the wall-clock slot (as cardano-node's mempool
+      // does),
+      // not just the chain tip — a lagging follower must still reject txs already expired in real
+      // time and admit ones whose start slot has passed. Preview/Preprod run 1-second slots from
+      // genesis so a linear SlotClock is exact; mainnet's Byron 20s-slot era breaks that mapping,
+      // so
+      // there we leave the tip-slot fallback (setWallClockSlot not called).
+      Optional<Instant> systemStart = networkSystemStart(target.magic());
+      if (systemStart.isPresent()) {
+        SlotClock slotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
+        mempool.setWallClockSlot(() -> slotClock.currentSlot(Clock.systemUTC()));
+      }
     }
 
     // Phase 3: optional mmap-backed LedgerDb for off-heap UTxO. STOR-9: MmappedUtxo is the
@@ -274,5 +293,23 @@ public final class FullNodeMain {
               : snapshotUtxo,
           blockValidator);
     }
+  }
+
+  /**
+   * The genesis system start (midnight UTC) for networks whose slots are 1 second from genesis, so
+   * a single linear {@link SlotClock} maps wall-clock time to the absolute slot exactly (TX-4).
+   * Empty for mainnet (its Byron era used 20-second slots, so the linear mapping does not hold) and
+   * any unknown network — those keep the tip-slot fallback for validity-interval admission.
+   */
+  private static Optional<Instant> networkSystemStart(long magic) {
+    return switch ((int) magic) {
+      case 1 ->
+          Optional.of(
+              LocalDate.of(2022, 6, 21).atStartOfDay(ZoneOffset.UTC).toInstant()); // Preprod
+      case 2 ->
+          Optional.of(
+              LocalDate.of(2022, 10, 25).atStartOfDay(ZoneOffset.UTC).toInstant()); // Preview
+      default -> Optional.empty(); // mainnet (Byron offset) / unknown: tip-slot fallback
+    };
   }
 }
