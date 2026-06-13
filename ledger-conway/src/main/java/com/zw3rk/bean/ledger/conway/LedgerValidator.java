@@ -364,11 +364,16 @@ public final class LedgerValidator {
     }
   }
 
-  /** Validate (inputs, witnesses, conservation, network) and apply a bare transaction. */
+  /** Validate (inputs, witnesses, conservation, min-UTxO, network) and apply a bare transaction. */
   public void applyTransaction(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
     requireWitnesses(tx, witnessSet, tx.inputs());
     requireValueConservation(tx);
+    // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
+    // path — the node rejects a below-min output (OutputTooSmallUTxO) at admission, so bean must
+    // not
+    // admit (and then diffuse) such a tx. A no-op without protocol parameters (relaxed/test path).
+    requireMinUtxo(tx);
     // Network checks bind in the mempool too, not only on the block path — the node rejects a
     // wrong-network output / withdrawal / body-network at admission (TX-6).
     requireNetwork(tx);

@@ -281,6 +281,43 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void applyTransactionRejectsOutputBelowMinUtxo() {
+    // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path (applyTransaction), not
+    // only
+    // on the block path — cardano-node rejects a below-min output at admission
+    // (OutputTooSmallUTxO),
+    // so bean must not admit (and then diffuse) such a transaction. Mirrors
+    // rejectsOutputBelowMinUtxo
+    // but via the mempool entry point.
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 4_310);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    // 500_000 < minUTxO 862_000; ADA still conserves (600_000 in = 500_000 out + 100_000 fee).
+    Transaction.Output out =
+        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(500_000), 40);
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
+    assertThrows(
+        ValidationException.class,
+        () ->
+            new LedgerValidator(utxoWith(spent, 600_000), pp)
+                .applyTransaction(tx, witnessFor(txId)));
+  }
+
+  @Test
+  void applyTransactionAcceptsOutputMeetingMinUtxo() {
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 4_310);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    // serializedSize 40 => minUTxO = (160 + 40) * 4310 = 862_000; 900_000 >= that.
+    Transaction.Output out =
+        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(900_000), 40);
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000), pp);
+    validator.applyTransaction(tx, witnessFor(txId));
+    assertFalse(validator.contains(spent), "output meets min-UTxO: applied on the mempool path");
+  }
+
+  @Test
   void acceptsOutputOnExpectedNetwork() {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
