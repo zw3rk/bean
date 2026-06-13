@@ -111,6 +111,48 @@ final class NodeFollowerTest {
   }
 
   /**
+   * Regression (N2N-10b): a block that does NOT link to our tip must not be applied to the ledger.
+   * The roll-forward path used to call {@code ledger.applyBlock} before {@code chainDb.addBlock}
+   * and discard addBlock's boolean — so a non-linking block (which a buggy or hostile peer can send
+   * as a RollForward) mutated the live UTxO while the ChainDb refused it, desyncing the two
+   * permanently. Apply must be gated on linkage.
+   */
+  @Test
+  void aNonLinkingBlockDoesNotMutateTheLedger(@TempDir Path dir) {
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    byte[] h1 = filled(32, 0x11);
+    assertTrue(
+        chainDb.addBlock(
+            new ChainDb.Block(1, 10, h1, new byte[0], filled(4, 0x01), filled(8, 0xAA))));
+
+    byte[] wrongPrev = filled(32, 0x99); // does NOT match the current tip h1
+    byte[] h2 = filled(32, 0x22);
+    ChainDb.Block nonLinking =
+        new ChainDb.Block(2, 20, h2, wrongPrev, filled(4, 0x02), filled(8, 0xBB));
+    boolean[] applied = {false};
+    BlockSink recordingLedger =
+        new BlockSink() {
+          @Override
+          public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+            applied[0] = true;
+          }
+
+          @Override
+          public void rollbackTo(LedgerPoint point) {}
+        };
+
+    NodeFollower.persistFollowedBlock(
+        chainDb, recordingLedger, new LedgerPoint(20, h2), nonLinking, filled(8, 0xBB));
+
+    assertFalse(applied[0], "a non-linking block must not be applied to the ledger");
+    assertArrayEquals(
+        h1,
+        chainDb.tip().orElseThrow().hash(),
+        "tip stays at h1; the non-linking block is dropped");
+    chainDb.close();
+  }
+
+  /**
    * Following a block must prune the mempool of the transactions it confirms. Without this, an
    * admitted transaction sits in the mempool forever, tombstoning its inputs — so a wallet that
    * re-selects an already-spent UTxO is told "input not found" on every retry.

@@ -415,10 +415,26 @@ public final class NodeFollower {
    */
   static void persistFollowedBlock(
       ChainDb chainDb, BlockSink ledger, LedgerPoint point, ChainDb.Block block, byte[] raw) {
-    if (ledger != null) {
-      ledger.applyBlock(point, raw);
+    // Add to the chain store FIRST: addBlock returns false (changing nothing) when the block does
+    // not link to our current tip, so a non-linking block — which a buggy or hostile peer can send
+    // as a RollForward — never reaches the ledger (N2N-10b). The chain store and the UTxO must
+    // advance together or not at all.
+    if (!chainDb.addBlock(block)) {
+      return; // does not extend our chain — do not touch the ledger
     }
-    chainDb.addBlock(block);
+    if (ledger != null) {
+      try {
+        ledger.applyBlock(point, raw);
+      } catch (RuntimeException applyFailed) {
+        // The block linked and was stored, but applying its UTxO effects failed (e.g. a
+        // transiently-truncated block-fetch). Roll the chain store back to the parent so the
+        // stored tip never leads the ledger; the block is then re-fetched and re-applied on
+        // reconnect (applyBlock is idempotent per point). This preserves the original
+        // apply-failure invariant under the new store-first ordering.
+        chainDb.rollbackTo(block.prevHash());
+        throw applyFailed;
+      }
+    }
   }
 
   /**
