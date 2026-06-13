@@ -550,3 +550,57 @@ grounded in cardano-ledger `master` via raw.githubusercontent.com (the local
 checkout is stale and not trusted). Load-bearing findings (CBOR-DEPTH, TX-14,
 N2N-10b) were re-verified by hand in the current source; the quoted upstream
 decoders are reproduced in §2.*
+
+---
+
+## Remediation status (2026-06-13)
+
+Worked end-to-end the same session. Each fix is TDD (failing test → fix), runs
+green across the affected module suites, and is a single focused commit. Spec
+directions were grounded in cardano-ledger `master` (not the stale local
+checkout) so no fix introduces the opposite (reject-the-node-accepts) divergence.
+
+### Fixed and verified
+
+| Finding | Sev | Commit | What landed |
+|---|---|---|---|
+| **CBOR-DEPTH** | HIGH | `6f1af87` | `CborReader.skipValue` rewritten iteratively (heap work-stack, byte-bounded); `NativeScript.decode` → iterative `NativeScriptDecoder`; `NativeScript.satisfied` → iterative post-order. Depth backstop raised to 65536 (clears the deepest `maxTxSize`/`maxBlockBodySize`-bounded structure, below the test bomb). No more reject-divergence on deep-but-valid native scripts, no StackOverflow. Regressions: 5 000-deep skip, 20 000-deep decode+eval. |
+| **N2N-10b** | HIGH | `f2c7c07` | `persistFollowedBlock` adds to the ChainDb first; the ledger apply is gated on linkage and rolled back if it throws. A non-linking RollForward can no longer mutate the UTxO. Regression: non-linking block leaves the ledger untouched. |
+| **TX-14** | HIGH | `0ec3ede` | `decodeInputs` rejects a duplicate `(tx_id, index)` (Conway sets enforce no duplicates, decoder v9+). Covers inputs/collateral/reference. |
+| **TX-21** | MED | `44b2587` | `ConwayTx.requireValidMetadata` enforces the 64-byte metadatum text/byte-leaf rule via a depth-safe walk of only the metadata map; wired into mempool admission. |
+| **TX-MINUTXO** | MED | `185f5c3` | `applyTransaction` (mempool path) now runs `requireMinUtxo` like the block path. |
+| **TX-4** | MED | `4156d7b` | Mempool validity-interval judged against the wall-clock slot (`max(tip, wallClock)`); `FullNodeMain` wires a linear `SlotClock` for Preview/Preprod (mainnet keeps the tip-slot fallback — Byron offset). |
+| **STOR-15** | MED | `e57b289` | LocalStateQuery ends gracefully (one log line) on a malformed/unsupported query instead of a stack-trace flood; the connection's other N2C protocols keep serving. (`MsgFailure` is an *acquire* failure only — not applicable to a query, so it is deliberately not used.) |
+| **POOLCRY-2** | MED | `9d73667` | TxSubmission2 provider caps the unacknowledged `outstanding` set (1024) and bounds `ackNo`/`reqNo` to Word16. |
+| **POOLCRY-1** | LOW | `60b0471` | `NativeCrypto.requireLibsodiumEd25519` aborts node startup if libsodium can't load, instead of silently running the BouncyCastle accept-set divergence; all four node mains use it. |
+
+### Deferred — with rationale (not safely fixable in a surgical pass)
+
+- **CONS-1 / CONS-5 / CONS-9 / CONS-10 [CRITICAL/HIGH] — Praos header validation
+  on the follow path.** `HeaderValidator.verify` exists and is byte-exact, but
+  enforcing it needs *maintained chain-state* bean does not track: the epoch nonce
+  **evolved across epoch boundaries**, the per-pool **stake distribution** (for the
+  leader-VRF threshold σ), and the **VRF-key registry** (issuer ⇒ registered VRF
+  key). The snapshot carries these only at its point. Wiring even a *monitor* would
+  log spurious failures the moment the follower crosses an epoch boundary (stale
+  nonce), and an unsafe enforce path would false-reject valid headers — the exact
+  split this audit exists to prevent. This is the M-scale consensus subsystem and
+  must land with the maintained Praos chain-state **and a live oracle** (per the
+  brief). It remains the single largest correctness gap. **Top of the roadmap.**
+- **TX-3 [HIGH/MED] — reference-script min-fee surcharge.** Needs reference-script
+  byte sizes plumbed onto the resolved `UtxoEntry` (the size lives in the stored
+  Conway `TxOut`'s `script_ref`, but the off-heap `RawUtxoStore`/`UtxoEntry`
+  abstraction doesn't surface it). Mostly masked today (reachable only via a
+  reference input to a script UTxO, and the surcharge is small), and the change
+  touches the off-heap decode path. Best done with **M5** reference-script support
+  rather than destabilising the off-heap store now.
+- **CONS-3 size check [LOW].** The declared `block_body_size` is not validated, but
+  the existing body-**hash** check (`validateFetchedBlock`) already guarantees
+  integrity; a wrong body-byte-boundary computation would risk a *false-reject
+  stall* (a self-inflicted split) for no integrity gain. Deliberately not added.
+- **POOLCRY-3/4, N2N-10c [LOW].** Rollback mempool re-admission, revalidate-under-
+  lock, and refused-rollback reconnect backoff — no consensus impact for a
+  non-forging follower; bounded and self-recovering. Behavioural polish, deferred.
+- **STOR-2/3/7/14, POOLCRY-6 [LOW/INFO].** Re-confirmed as owner-gated / M6a-roadmap
+  / M5-gated deferrals (crash-resume fast path, serve-read-back hashing, address
+  index, snapshot provenance, phase-2 crypto) — unchanged from the report body.
