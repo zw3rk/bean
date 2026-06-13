@@ -158,8 +158,33 @@ consistent with bean being 999/999 exact against `252301c`'s budget goldens.
 `735842558` — the wrong tag had been mis-costing it.) Full table:
 [oracle-divergences.md](oracle-divergences.md).
 
+## Independent confirmation (PluC review, 2026-06-13)
+
+A PluC-side review independently verified the current `DefaultFun` order against
+`IntersectMBO/plutus` master and landed on the **same** authoritative tags
+(`expModInteger`=87 … `indexArray`=91, then `bls12_381_G1/G2_multiScalarMul`=92/93,
+`insertCoin`…`scaleValue`=94…100; constant universe `ProtoArray`=12, `Value`=13).
+It also flagged the **pre-fix** bean enum as a cautionary example ("phantom
+`*_AGGREGATE` at 73–77, duplicate `lessThanByteString` at 91–92 pushing MSM to
+97/98 — do not copy bean's tags"); that describes the bug fixed in `0ef39e9`. Our
+post-fix enum matches the authoritative table exactly (validated below).
+Note also that the mid-2025 PluC tarball had experimental `caseList`/`caseData`
+at 92/93; those were **removed** upstream and 92/93 are now the MSM ops — bean has
+no such builtins and decodes 92/93 as MSM.
+
 ## Regression guards
 
+- **`Regression_builtin_flat_tags`** — the dedicated lock. A hard-coded
+  authoritative `tag → builtin` table (0..100, transcribed from upstream, *not*
+  derived from bean's enum) asserts `byIndex(tag)` for every canonical tag; every
+  builtin round-trips through the real flat codec; the exact historical mis-tags
+  (16↛sha2_256, 48↛serialiseData, MSM at 92/93 not 97/98) are explicitly
+  negated; tags are unique (catches a duplicate); the phantom `*_AGGREGATE`
+  helpers are asserted out-of-band (≥200, unreachable by a real tag); unknown/gap
+  tags are rejected; and `ProtoArray`(12)/`Value`(13) constants round-trip.
+  **Teeth-checked:** reintroducing `lessThanByteString` at 91 fails 4 of its
+  methods. This is the guard the original bug slipped past — conformance uses
+  names, never `byIndex`.
 - `Regression_flat_real_wire_format` + `OnChainScriptDifferentialTest`
   (`decodeFail=0`, no non-Data divergence) exercise the flat decoder on real
   scripts — the path conformance can't reach.
