@@ -144,13 +144,16 @@ public final class NodeFollower {
         mempool,
         fallbackStart,
         ledger,
+        null,
         null);
   }
 
   /**
    * As above, with an optional {@link BlockValidator} that phase-1-validates each adopted block
-   * against the live UTxO before it is applied (CONS-2). In monitor mode it logs divergences; in
-   * enforce mode a divergence throws, so the block is not persisted and the follower re-fetches.
+   * against the live UTxO before it is applied (CONS-2), and an optional {@link HeaderMonitor} that
+   * Praos-validates each followed header in monitor mode (CONS-1). The block validator logs
+   * divergences in monitor mode, or throws in enforce mode (the block is not persisted and the
+   * follower re-fetches); the header monitor only ever logs.
    */
   public static void follow(
       String host,
@@ -162,7 +165,8 @@ public final class NodeFollower {
       Mempool mempool,
       Point fallbackStart,
       BlockSink ledger,
-      BlockValidator blockValidator) {
+      BlockValidator blockValidator,
+      HeaderMonitor headerMonitor) {
     while (running.getAsBoolean()) {
       try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
         HandshakeResult handshake =
@@ -203,7 +207,8 @@ public final class NodeFollower {
             && fallbackStart.slotNo() < chainDbTip.slotNo()) {
           // Loud, non-silent recovery: a divergent restart (e.g. the snapshot was re-fetched but
           // the chain store not wiped) is caught up automatically rather than serving a partial
-          // UTxO view. Visible so the operator understands the (one-off) re-follow from the overlay.
+          // UTxO view. Visible so the operator understands the (one-off) re-follow from the
+          // overlay.
           System.err.printf(
               "⚠ resume: UTxO overlay (slot %d) is behind the chain store (slot %d); re-following"
                   + " from the overlay point to rebuild the UTxO view — no gap"
@@ -220,7 +225,7 @@ public final class NodeFollower {
           ChainSyncMessage update = chainSync.requestNext(); // waits through AwaitReply at the tip
           if (update instanceof ChainSyncMessage.RollForward rollForward) {
             persistRolledForwardBlock(
-                chainDb, blockFetch, rollForward, ledger, mempool, blockValidator);
+                chainDb, blockFetch, rollForward, ledger, mempool, blockValidator, headerMonitor);
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
             if (cursorPositioned) {
               // N2N-10: roll the ledger back ONLY if the ChainDb rollback succeeded. Otherwise
@@ -273,10 +278,16 @@ public final class NodeFollower {
       ChainSyncMessage.RollForward rollForward,
       BlockSink ledger,
       Mempool mempool,
-      BlockValidator blockValidator) {
+      BlockValidator blockValidator,
+      HeaderMonitor headerMonitor) {
     BlockHeader header = BlockHeader.decode(rollForward.header());
     if (!header.isConway()) {
       return; // only the Conway tip is followed (we never persist legacy eras)
+    }
+    // CONS-1: Praos-validate the header in monitor mode (logs divergences; never rejects). Done on
+    // the raw header before fetching the block, since header validation needs only the header.
+    if (headerMonitor != null) {
+      headerMonitor.check(rollForward.header());
     }
     Point point = Point.at(header.slot(), header.headerHash());
     byte[] raw = fetchValidatedBlock(blockFetch, point, header.headerHash(), BLOCK_FETCH_ATTEMPTS);
@@ -453,15 +464,17 @@ public final class NodeFollower {
 
   /**
    * Pick the chain-follow resume point so the follow NEVER starts ahead of the UTxO overlay. The
-   * overlay (the {@link BlockSink} the node serves {@code query utxo} from) is the authority for the
-   * resume point: were the follow to start past it, the blocks between the overlay's point and the
-   * chain store's tip would never be applied to the overlay — a silent gap in the UTxO view
-   * (postmortem {@code lode/postmortem/2026-06-12-node-restart-overlay-gap.md}). Returns the EARLIER
-   * (by slot) of the chain store's tip and the overlay's resume point, so a behind overlay is caught
-   * up by re-following from its point: block application is idempotent on the overlay (blocks at or
-   * below its point are skipped) and {@link ChainDb#addBlock} rejects blocks the store already holds.
+   * overlay (the {@link BlockSink} the node serves {@code query utxo} from) is the authority for
+   * the resume point: were the follow to start past it, the blocks between the overlay's point and
+   * the chain store's tip would never be applied to the overlay — a silent gap in the UTxO view
+   * (postmortem {@code lode/postmortem/2026-06-12-node-restart-overlay-gap.md}). Returns the
+   * EARLIER (by slot) of the chain store's tip and the overlay's resume point, so a behind overlay
+   * is caught up by re-following from its point: block application is idempotent on the overlay
+   * (blocks at or below its point are skipped) and {@link ChainDb#addBlock} rejects blocks the
+   * store already holds.
    *
-   * <p>Pure (no I/O) and so directly unit-testable — see {@code Regression_node_resume_overlay_gap}.
+   * <p>Pure (no I/O) and so directly unit-testable — see {@code
+   * Regression_node_resume_overlay_gap}.
    *
    * @param chainDbTip the chain store's tip, or {@code null} when the store is empty
    * @param overlayPoint the overlay's resume point (snapshot base or saved checkpoint), or {@code

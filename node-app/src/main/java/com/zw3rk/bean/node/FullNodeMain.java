@@ -166,12 +166,14 @@ public final class FullNodeMain {
     // phase-1 validation. Validate against the SAME live view query-utxo serves — the snapshot UTxO
     // PLUS the follow loop's post-snapshot overlay (POOL-1/STOR-1) — so submit-validation, queries
     // and block application never diverge: a post-snapshot output is spendable, and a snapshot
-    // output already spent on-chain is correctly rejected rather than admitted and diffused forever.
+    // output already spent on-chain is correctly rejected rather than admitted and diffused
+    // forever.
     // CONS-2: a monitor that phase-1-validates each adopted block against the live UTxO. Monitor
     // mode (default) logs divergences without blocking adoption, so a soak can confirm bean's
     // phase-1 agrees with the network on real blocks before enforce mode is enabled (enforcing
     // before that risks halting on a valid block — see BlockValidator).
     BlockValidator blockValidator = null;
+    HeaderMonitor headerMonitor = null;
     if (snapshotStateBytes != null && snapshotUtxo != null && rawUtxo != null) {
       ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
       mempool.setFullValidation(snapshotUtxo.liveView(), pparams, networkId);
@@ -180,15 +182,44 @@ public final class FullNodeMain {
         mempool.setCurrentSlot(
             basePoint.slot()); // seed validity-interval admission at the snapshot
       }
-      // TX-4: judge validity intervals against the wall-clock slot (as cardano-node's mempool does),
+      // TX-4: judge validity intervals against the wall-clock slot (as cardano-node's mempool
+      // does),
       // not just the chain tip — a lagging follower must still reject txs already expired in real
       // time and admit ones whose start slot has passed. Preview/Preprod run 1-second slots from
-      // genesis so a linear SlotClock is exact; mainnet's Byron 20s-slot era breaks that mapping, so
+      // genesis so a linear SlotClock is exact; mainnet's Byron 20s-slot era breaks that mapping,
+      // so
       // there we leave the tip-slot fallback (setWallClockSlot not called).
       Optional<Instant> systemStart = networkSystemStart(target.magic());
       if (systemStart.isPresent()) {
         SlotClock slotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
         mempool.setWallClockSlot(() -> slotClock.currentSlot(Clock.systemUTC()));
+      }
+      // CONS-1 (first increment): Praos header validation in MONITOR mode — validate each followed
+      // header's operational cert, KES signature, VRF certificate and leader-stake threshold
+      // against
+      // the snapshot's PraosState nonce + pool distribution, logging any divergence without ever
+      // rejecting. Gated to Preview/Preprod (where f = 1/20 and the linear epoch schedule hold);
+      // validates within the snapshot's epoch and pauses at the first boundary (nonce evolution is
+      // the next increment — see HeaderMonitor). Defensive: any decode failure disables the
+      // monitor,
+      // never the node.
+      if (systemStart.isPresent()) {
+        try {
+          headerMonitor =
+              new HeaderMonitor(
+                  SnapshotLoader.loadNonces(snapshotStateBytes).epoch().value(),
+                  SnapshotLoader.loadEpoch(snapshotStateBytes),
+                  EpochSchedule.forNetwork(network),
+                  SnapshotLoader.loadPoolDistr(snapshotStateBytes),
+                  HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+                  HeaderMonitor.SLOTS_PER_KES_PERIOD,
+                  HeaderMonitor.MAX_KES_EVOLUTIONS);
+          System.out.printf(
+              "🔎 Praos header monitor armed for epoch %d%n",
+              SnapshotLoader.loadEpoch(snapshotStateBytes));
+        } catch (RuntimeException e) {
+          System.err.println("Praos header monitor disabled: " + e);
+        }
       }
     }
 
@@ -354,7 +385,9 @@ public final class FullNodeMain {
           // master: the composed governance/UTxO sink the follow loop feeds.
           composeFollowSink(snapshotUtxo, mmapSink, governanceTracker, pvEnactor, govEnactor),
           // CONS-2: the phase-1 block monitor (logs divergences; does not block adoption).
-          blockValidator);
+          blockValidator,
+          // CONS-1: the Praos header monitor (logs header-validation divergences; never rejects).
+          headerMonitor);
     }
   }
 
