@@ -183,7 +183,7 @@ against the pinned fork:
 - **BouncyCastle 1.78.1** `rfc8032.Ed25519.implVerify` does: reject non-canonical
   R and A encodings (`decodePointVar`/`checkPointVar`), reject small-order/special
   A (`checkPointFullVar`), **no small-order-R check**, then a **cofactored** check
-  (`pointDouble` ×3 "clears the cofactor of 8" → accept iff `[8](S·B − h·A − R) =
+  (`pointDouble` ×3 "clears the cofactor of 8" → accept iff `8·(S·B − h·A − R) =
   O`).
 So bean's verifier uses a **different acceptance equation** (cofactored vs.
 strict) *and* **different pre-checks** (notably small-order R: rejected by
