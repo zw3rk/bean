@@ -386,6 +386,17 @@ public final class SyncEngine {
       balanceByAccount.merge(account, u.lovelace(), Long::sum);
       utxoIndex.put(key, new Owned(account, u.lovelace()));
     }
+    LOG.info(
+        "sync: queried "
+            + addrToAccount.size()
+            + " addresses (gap="
+            + ADDRESS_GAP_LIMIT
+            + "), node returned "
+            + utxos.size()
+            + " UTxOs, matched "
+            + utxoIndex.size()
+            + " to our addresses; per-account="
+            + balanceByAccount);
 
     // Publish each account's snapshot — including empty ones, so a drained account resets to zero.
     for (int account = 0; account < WalletState.ACCOUNTS_PER_WALLET; account++) {

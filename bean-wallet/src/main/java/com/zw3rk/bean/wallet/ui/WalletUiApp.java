@@ -450,7 +450,16 @@ public final class WalletUiApp extends Application {
     receiveView.setVisible(false);
     tabContent.getChildren().add(receiveView);
 
-    historyPanel = new TransactionHistoryPanel(store);
+    historyPanel =
+        new TransactionHistoryPanel(
+            store,
+            () -> store.current().activeHdWallet(),
+            sSocketPath,
+            () -> {
+              if (syncEngine != null) {
+                syncEngine.triggerSync(true);
+              }
+            });
     var historyView = historyPanel.build();
     historyView.setVisible(false);
     tabContent.getChildren().add(historyView);

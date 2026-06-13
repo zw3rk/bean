@@ -41,8 +41,14 @@ final class BlockHeaderTest {
     return a;
   }
 
-  /** Build a Conway header_body / header with the given salient fields. */
+  /** Build a Conway header_body / header with the given salient fields (protocol major 9). */
   private static byte[] conwayHeader(long blockNo, long slot, long bodySize, byte[] bodyHash) {
+    return conwayHeader(blockNo, slot, bodySize, bodyHash, 9);
+  }
+
+  /** Build a Conway header_body / header with an explicit protocol major version. */
+  private static byte[] conwayHeader(
+      long blockNo, long slot, long bodySize, byte[] bodyHash, long protocolMajor) {
     return new CborWriter()
         .writeArrayHeader(2) // header = [header_body, body_signature]
         .writeArrayHeader(10) // header_body
@@ -62,8 +68,8 @@ final class BlockHeaderTest {
         .writeUInt(0)
         .writeBytes(filled(64, 0x66)) // 8 operational_cert
         .writeArrayHeader(2)
-        .writeUInt(9)
-        .writeUInt(0) // 9 [protocol_version]
+        .writeUInt(protocolMajor)
+        .writeUInt(0) // 9 protocol_version = [major, minor]
         .writeBytes(filled(448, 0x77)) // body_signature (kes_signature)
         .toByteArray();
   }
@@ -88,6 +94,21 @@ final class BlockHeaderTest {
     assertEquals(987_654L, decoded.slot());
     assertEquals(4096L, decoded.bodySize());
     assertArrayEquals(bodyHash, decoded.bodyHash());
+    assertEquals(9L, decoded.protocolMajor()); // header_body idx 9 protocol_version = [9, 0]
+    assertEquals(0L, decoded.protocolMinor());
+  }
+
+  @Test
+  void decodesProtocolVersionAcrossAFork() {
+    // The protocol version a block was minted under — idx 9 of header_body. Reading it from
+    // followed headers is how the served pparams learn the enacted protocol version across a fork
+    // (e.g. van Rossem PV10 → PV11), exactly, without re-running the vote tally.
+    BlockHeader pv10 =
+        BlockHeader.decode(ns8(BlockHeader.CONWAY_ERA, conwayHeader(1, 1, 1, filled(32, 1), 10)));
+    BlockHeader pv11 =
+        BlockHeader.decode(ns8(BlockHeader.CONWAY_ERA, conwayHeader(2, 2, 1, filled(32, 2), 11)));
+    assertEquals(10L, pv10.protocolMajor());
+    assertEquals(11L, pv11.protocolMajor());
   }
 
   @Test

@@ -19,6 +19,9 @@ package com.zw3rk.bean.node.localclient;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
@@ -27,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -305,6 +309,66 @@ final class SnapshotUtxoTest {
     assertEquals(
         50, u3.currentPoint().slot(), "mismatched base (same slot, diff hash) → discarded");
     assertEquals(1, mapSize(u3.byTxIn(txInQuery(txidA, 0))), "A present again (overlay discarded)");
+  }
+
+  @Test
+  void liveViewReflectsTheOverlayForMempoolValidation(@TempDir Path dir) throws Exception {
+    // Regression: the mempool must validate submitted txs against the SAME UTxO query-utxo serves
+    // (snapshot base + the follow-loop overlay), not the frozen snapshot — otherwise every
+    // post-snapshot UTxO is "input not found" on submit and nothing the wallet shows is spendable.
+    LedgerPoint base = new LedgerPoint(50, new byte[32]);
+    SnapshotUtxo utxo = new SnapshotUtxo(writeTables(dir), 0, dir.resolve("lv-overlay"), base);
+    byte[] txidA = Arrays.copyOf(txInKey(0xAA, 0), 32);
+    Transaction.Input inputA = new Transaction.Input(txidA, 0);
+
+    assertTrue(utxo.liveView().containsKey(inputA), "a snapshot UTxO is in the live view");
+    assertNotNull(utxo.liveView().get(inputA));
+
+    // A block that spends A and creates a new post-snapshot output worth 3 ADA.
+    byte[] addrCC = new byte[29];
+    addrCC[0] = 0x60; // enterprise, testnet
+    Arrays.fill(addrCC, 1, 29, (byte) 0xCC);
+    byte[] newTxOut =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(addrCC)
+            .writeUInt(1)
+            .writeUInt(3_000_000)
+            .toByteArray();
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(txidA)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(newTxOut)
+            .toByteArray();
+    ConwayBlockBody block =
+        new ConwayBlockBody(
+            List.of(
+                new ConwayBlockBody.BlockTransaction(
+                    new Transaction(new byte[0], List.of(inputA), List.of(), 0),
+                    body,
+                    null,
+                    null,
+                    null,
+                    true)));
+    byte[] newTxId = ConwayTx.txId(body);
+    utxo.apply(new LedgerPoint(100, new byte[32]), block);
+
+    Transaction.Input createdInput = new Transaction.Input(newTxId, 0);
+    assertFalse(utxo.liveView().containsKey(inputA), "a spent input drops out of the live view");
+    assertTrue(
+        utxo.liveView().containsKey(createdInput),
+        "a post-snapshot created UTxO IS in the live view (so the mempool accepts spending it)");
+    UtxoEntry created = utxo.liveView().get(createdInput);
+    assertNotNull(created);
+    assertEquals(3_000_000, created.coin(), "the created output's value is decodable");
   }
 
   private static int mapSize(byte[] utxoMapCbor) {

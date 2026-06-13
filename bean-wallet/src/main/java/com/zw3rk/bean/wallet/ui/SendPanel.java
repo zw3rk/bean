@@ -510,6 +510,20 @@ final class SendPanel {
       byte[] changeAddr,
       int account,
       long sendLovelace) {
+    return pendingEntry(txId, built, recipient, changeAddr, Set.of(account), sendLovelace);
+  }
+
+  /**
+   * Multi-account variant used by coin control: {@code accounts} are all the accounts whose UTxOs
+   * the transaction spends, so the mempool view classifies the entry under each.
+   */
+  static MempoolView.Entry pendingEntry(
+      byte[] txId,
+      BuiltTransaction built,
+      byte[] recipient,
+      byte[] changeAddr,
+      Set<Integer> accounts,
+      long sendLovelace) {
     String txIdHex = HEX.formatHex(txId);
     List<String> inputs = new ArrayList<>();
     for (CoinSelector.Utxo u : built.selectedUtxos()) {
@@ -526,7 +540,7 @@ final class SendPanel {
         built.bodyCbor().length,
         sendLovelace + built.change(),
         -(sendLovelace + built.fee()),
-        Set.of(account),
+        Set.copyOf(accounts),
         true,
         inputs,
         built.fee(),
@@ -556,7 +570,7 @@ final class SendPanel {
    * a CBOR diagnostic of its structure (e.g. {@code [6, [[0, ...]]]}) plus the raw hex, instead of
    * a meaningless {@code [B@…} array toString.
    */
-  private static String describeReject(byte[] reason) {
+  static String describeReject(byte[] reason) {
     String diag;
     try {
       diag = cborDiagnostic(new CborReader(MemorySegment.ofArray(reason)), 0);

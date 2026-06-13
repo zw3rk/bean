@@ -76,7 +76,9 @@ public final class UplcParser {
         }
     }
 
-    private static String builtinName(UplcAst.BuiltinFunction b) {
+    /** The canonical UPLC textual name of a builtin (e.g. {@code addInteger},
+     *  {@code bls12_381_G1_add}) — matches the cost-model JSON keys. */
+    static String builtinName(UplcAst.BuiltinFunction b) {
         return switch (b) {
             case ADD_INTEGER                -> "addInteger";
             case SUBTRACT_INTEGER           -> "subtractInteger";
@@ -175,6 +177,15 @@ public final class UplcParser {
             case LENGTH_OF_ARRAY            -> "lengthOfArray";
             case LIST_TO_ARRAY              -> "listToArray";
             case INDEX_ARRAY                -> "indexArray";
+            case BLS12_381_G1_MULTI_SCALAR_MUL -> "bls12_381_G1_multiScalarMul";
+            case BLS12_381_G2_MULTI_SCALAR_MUL -> "bls12_381_G2_multiScalarMul";
+            case INSERT_COIN                -> "insertCoin";
+            case LOOKUP_COIN                -> "lookupCoin";
+            case UNION_VALUE                -> "unionValue";
+            case VALUE_CONTAINS             -> "valueContains";
+            case VALUE_DATA                 -> "valueData";
+            case UN_VALUE_DATA              -> "unValueData";
+            case SCALE_VALUE                -> "scaleValue";
         };
     }
 
@@ -383,57 +394,76 @@ public final class UplcParser {
 
         // ---- String helpers ---------------------------------------------------
 
+        // Haskell named control escapes (the multi-letter abbreviations; the
+        // 0x07-0x0D codes use the single-letter \a \b \t \n \v \f \r instead).
+        private static final java.util.Map<String, Integer> NAMED_ESCAPES = namedEscapes();
+
+        private static java.util.Map<String, Integer> namedEscapes() {
+            String[] n = {"NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK",
+                null, null, null, null, null, null, null, "SO", "SI", "DLE",
+                "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM",
+                "SUB", "ESC", "FS", "GS", "RS", "US"};
+            var m = new java.util.HashMap<String, Integer>();
+            for (int i = 0; i < n.length; i++) if (n[i] != null) m.put(n[i], i);
+            m.put("DEL", 0x7F);
+            m.put("SP", 0x20);
+            return m;
+        }
+
+        /** Decode the Haskell-style escapes in a UPLC string literal: \\ \" \',
+         *  the single-letter controls \a \b \f \n \r \t \v, decimal (\NNN) / hex
+         *  (\xHH..) / octal (\o..) numeric escapes giving full Unicode codepoints,
+         *  the named controls (\NUL..\US, \DEL, \SP), and the empty separator \&. */
         private static String unescape(String s) {
             if (!s.contains("\\")) return s;
             var sb = new StringBuilder(s.length());
             for (int i = 0; i < s.length(); i++) {
                 char c = s.charAt(i);
-                if (c == '\\' && i + 1 < s.length()) {
-                    i++;
-                    char esc = s.charAt(i);
-                    switch (esc) {
-                        case 'n' -> sb.append('\n');
-                        case 'r' -> sb.append('\r');
-                        case 't' -> sb.append('\t');
-                        case '"' -> sb.append('"');
-                        case '\\' -> sb.append('\\');
-                        case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' -> {
-                            int start = i;
-                            while (i < s.length() && isDigit(s.charAt(i))) i++;
-                            int byteVal = Integer.parseInt(s.substring(start, i));
-                            sb.appendCodePoint(byteVal & 0xFF);
-                            i--;
-                        }
-                        case 'o' -> {
-                            if (i + 1 < s.length() && isOctDigit(s.charAt(i + 1))) {
-                                i++;
-                                int start = i;
-                                while (i < s.length() && isOctDigit(s.charAt(i))) i++;
-                                int byteVal = Integer.parseInt(s.substring(start, i), 8);
-                                sb.appendCodePoint(byteVal & 0xFF);
-                                i--;
-                            } else {
-                                sb.append(esc);
-                            }
-                        }
-                        case 'x' -> {
-                            if (i + 2 < s.length()) {
-                                int cp = Integer.parseInt(s.substring(i + 1, i + 3), 16);
-                                sb.appendCodePoint(cp);
-                                i += 2;
-                            }
-                        }
-                        case 'u' -> {
-                            if (i + 4 < s.length()) {
-                                int cp = Integer.parseInt(s.substring(i + 1, i + 5), 16);
-                                sb.appendCodePoint(cp);
-                                i += 4;
-                            }
-                        }
-                        default -> sb.append(esc);
+                if (c != '\\' || i + 1 >= s.length()) { sb.append(c); continue; }
+                char esc = s.charAt(++i);
+                switch (esc) {
+                    case 'n' -> sb.append('\n');
+                    case 'r' -> sb.append('\r');
+                    case 't' -> sb.append('\t');
+                    case 'a' -> sb.append('\u0007');
+                    case 'b' -> sb.append('\b');
+                    case 'f' -> sb.append('\f');
+                    case 'v' -> sb.append('\u000B');
+                    case '"' -> sb.append('"');
+                    case '\'' -> sb.append('\'');
+                    case '\\' -> sb.append('\\');
+                    case '&' -> { /* empty separator — produces nothing */ }
+                    case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' -> {
+                        int start = i;
+                        while (i < s.length() && isDigit(s.charAt(i))) i++;
+                        sb.appendCodePoint(Integer.parseInt(s.substring(start, i)));
+                        i--;
                     }
-                } else {
-                    sb.append(c);
+                    case 'x' -> {
+                        int start = i + 1, j = start;
+                        while (j < s.length() && Character.digit(s.charAt(j), 16) >= 0) j++;
+                        if (j > start) { sb.appendCodePoint(Integer.parseInt(s.substring(start, j), 16)); i = j - 1; }
+                        else sb.append(esc);
+                    }
+                    case 'o' -> {
+                        int start = i + 1, j = start;
+                        while (j < s.length() && isOctDigit(s.charAt(j))) j++;
+                        if (j > start) { sb.appendCodePoint(Integer.parseInt(s.substring(start, j), 8)); i = j - 1; }
+                        else sb.append(esc);
+                    }
+                    default -> {
+                        // Multi-letter named control escape (maximal munch: 3 then 2 chars).
+                        Integer cp = null;
+                        int len = 0;
+                        for (int l = 3; l >= 2; l--) {
+                            if (i + l <= s.length()) {
+                                Integer v = NAMED_ESCAPES.get(s.substring(i, i + l));
+                                if (v != null) { cp = v; len = l; break; }
+                            }
+                        }
+                        if (cp != null) { sb.appendCodePoint(cp); i += len - 1; }
+                        else sb.append(esc);
+                    }
                 }
             }
             return sb.toString();
@@ -609,6 +639,9 @@ public final class UplcParser {
                 case "data" -> {
                     yield parseDataValue();
                 }
+                case "value" -> {
+                    yield parseValueLiteral();
+                }
                 case "bls12_381_G1_element" -> {
                     Token lit = current;
                     expect(TokenType.BYTESTRING_LITERAL);
@@ -705,6 +738,8 @@ public final class UplcParser {
                 if (compoundType != null && compoundType.startsWith("array ")) {
                     String elemType = compoundType.substring(6).trim(); // "bool" from "array bool"
                     checkListElements(value, elemType);
+                    // Array (CIP-138) is a distinct constant type from list.
+                    value = new UplcAst.Const.ProtoArray(((UplcAst.Const.ProtoList) value).elements());
                 } else if (compoundType != null && compoundType.startsWith("list ")) {
                     String elemType = compoundType.substring(5).trim();
                     checkListElements(value, elemType);
@@ -803,7 +838,61 @@ public final class UplcParser {
                 + " but got " + elem.getClass().getSimpleName().replace("$", ""));
         }
 
-        /** Parse a list literal: [elem1 elem2 ...] — space-separated, no commas. */
+        /** Parse a multi-asset Value literal (CIP-153):
+         *  {@code [(#policy, [(#token, qty), ...]), ...]}. Validated + canonicalized:
+         *  currency/token keys must be &le; 32 bytes and quantities must lie in
+         *  [-2^127, 2^127-1] (else a parse error); duplicate keys are merged
+         *  (quantities summed); zero quantities and empty inner maps are dropped;
+         *  keys are sorted (TreeMap). */
+        private UplcAst.Const parseValueLiteral() {
+            final java.math.BigInteger qMax = java.math.BigInteger.ONE.shiftLeft(127).subtract(java.math.BigInteger.ONE);
+            final java.math.BigInteger qMin = java.math.BigInteger.ONE.shiftLeft(127).negate();
+            var assets =
+                new java.util.TreeMap<String, java.util.SortedMap<String, BigInteger>>();
+            expect(TokenType.LBRACKET);
+            while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                expect(TokenType.LPAREN);
+                Token policyTok = current;
+                expect(TokenType.BYTESTRING_LITERAL);
+                byte[] policy = hexToBytes(policyTok.text);
+                if (policy.length > 32) throw error("BLS value: currency symbol exceeds 32 bytes");
+                String policyHex = java.util.HexFormat.of().formatHex(policy);
+                var inner = assets.computeIfAbsent(policyHex, k -> new java.util.TreeMap<>());
+                expect(TokenType.LBRACKET);
+                while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
+                    expect(TokenType.LPAREN);
+                    Token tokTok = current;
+                    expect(TokenType.BYTESTRING_LITERAL);
+                    byte[] token = hexToBytes(tokTok.text);
+                    if (token.length > 32) throw error("value: token name exceeds 32 bytes");
+                    String tokenHex = java.util.HexFormat.of().formatHex(token);
+                    Token qtyTok = current;
+                    expect(TokenType.INTEGER_LITERAL);
+                    BigInteger qty = new BigInteger(qtyTok.text);
+                    if (qty.compareTo(qMax) > 0 || qty.compareTo(qMin) < 0)
+                        throw error("value: quantity out of range [-2^127, 2^127-1]");
+                    expect(TokenType.RPAREN);
+                    BigInteger sum = inner.getOrDefault(tokenHex, BigInteger.ZERO).add(qty); // merge duplicates
+                    if (sum.compareTo(qMax) > 0 || sum.compareTo(qMin) < 0)
+                        throw error("value: merged quantity out of range [-2^127, 2^127-1]");
+                    inner.put(tokenHex, sum);
+                }
+                expect(TokenType.RBRACKET);
+                expect(TokenType.RPAREN);
+            }
+            expect(TokenType.RBRACKET);
+            // Canonicalize: drop zero quantities and then empty inner maps.
+            var canon =
+                new java.util.TreeMap<String, java.util.SortedMap<String, BigInteger>>();
+            for (var pe : assets.entrySet()) {
+                var ci = new java.util.TreeMap<String, BigInteger>();
+                for (var te : pe.getValue().entrySet())
+                    if (te.getValue().signum() != 0) ci.put(te.getKey(), te.getValue());
+                if (!ci.isEmpty()) canon.put(pe.getKey(), ci);
+            }
+            return new UplcAst.Const.ValueValue(canon);
+        }
+
         private UplcAst.Const parseListLiteral() {
             expect(TokenType.LBRACKET);
             if (accept(TokenType.RBRACKET)) {
@@ -1159,6 +1248,8 @@ public final class UplcParser {
                 throw error("invalid constructor tag: " + tagTok.text);
             }
             if (tag.signum() < 0) throw error("constructor tag must be non-negative");
+            // Constructor tags are Word64; a tag >= 2^64 is a parse error.
+            if (tag.bitLength() > 64) throw error("constructor tag exceeds 2^64-1: " + tag);
             List<UplcAst.Term> fields = new ArrayList<>();
             while (!accept(TokenType.RPAREN)) {
                 fields.add(parseTerm());

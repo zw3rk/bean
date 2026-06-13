@@ -17,9 +17,13 @@
 package com.zw3rk.bean.node.localclient;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import java.lang.foreign.MemorySegment;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -84,6 +88,65 @@ final class LocalStateQueryDispatcherTest {
     byte[] summary = preview.answer(hex("82 00 82 02 81 00"));
     // Summary(1 era) → EraSummary[start, end, params]; spot-check the structure prefix.
     assertArrayEquals(hex("81 83 83 00 00 00 f6"), java.util.Arrays.copyOf(summary, 7));
+  }
+
+  @Test
+  void interpreterIsATwoEraSummaryWithByronPrefixForPreprod() {
+    // PreProd (magic 1) has a Byron prefix, so the era history is two eras: Byron (21600-slot
+    // epochs, slots 0..86400, epochs 0..4) then the Shelley-onward era (432000-slot epochs) from
+    // the
+    // boundary, open-ended. cardano-cli maps a (post-86400) tip slot into the Shelley era:
+    // epoch = 4 + (slot − 86400) / 432000 — e.g. PreProd slot 125082980 → epoch 293 (not
+    // 86400-based
+    // 1448, the Preview hardcode bug). Decode + assert the bounds + epoch sizes that fix the
+    // mapping.
+    LocalStateQueryDispatcher preprod = new LocalStateQueryDispatcher(1);
+    CborReader r = new CborReader(MemorySegment.ofArray(preprod.answer(hex("82 00 82 02 81 00"))));
+    assertEquals(2, r.readArrayHeader(), "Summary has two eras (Byron + Shelley-onward)");
+
+    // era 0 — Byron: start [t=0, slot=0, epoch=0]; end Bound at the Shelley boundary; epochSize
+    // 21600.
+    r.readArrayHeader(); // EraSummary [start, end, params]
+    assertBound(r, 0, 0); // start: slot 0, epoch 0
+    long[] byronEnd = readBoundOrNull(r); // EraEnd Bound
+    assertEquals(86_400, byronEnd[1], "Byron→Shelley boundary slot");
+    assertEquals(4, byronEnd[2], "Byron→Shelley boundary epoch");
+    assertEquals(21_600, readEpochSize(r), "Byron epoch size");
+
+    // era 1 — Shelley-onward: start at the boundary [_, 86400, 4]; open-ended; epochSize 432000.
+    r.readArrayHeader();
+    assertBound(r, 86_400, 4); // start: slot 86400, epoch 4
+    assertNull(readBoundOrNull(r), "Shelley era is open-ended");
+    assertEquals(432_000, readEpochSize(r), "Shelley-onward epoch size — fixes the slot→epoch map");
+  }
+
+  /** Read a Bound [time, slot, epoch] and assert its slot + epoch. */
+  private static void assertBound(CborReader r, long slot, long epoch) {
+    long[] b = readBoundOrNull(r);
+    assertEquals(slot, b[1]);
+    assertEquals(epoch, b[2]);
+  }
+
+  /** Read an {@code EraEnd}: {@code null} → unbounded, else a Bound {@code [time, slot, epoch]}. */
+  private static long[] readBoundOrNull(CborReader r) {
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return null;
+    }
+    r.readArrayHeader();
+    return new long[] {r.readUInt(), r.readUInt(), r.readUInt()};
+  }
+
+  /**
+   * Read an {@code EraParams [epochSize, slotLength, safeZone, genesisWindow]}, return epochSize.
+   */
+  private static long readEpochSize(CborReader r) {
+    r.readArrayHeader();
+    long epochSize = r.readUInt();
+    r.readUInt(); // slotLength
+    r.skipValue(); // safeZone
+    r.readUInt(); // genesisWindow
+    return epochSize;
   }
 
   @Test

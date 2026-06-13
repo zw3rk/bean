@@ -138,7 +138,9 @@ public final class UplcAst {
           Const.Bls12_381_G2_Element,
           Const.Bls12_381_MlResult,
           Const.ProtoList,
-          Const.ProtoPair {
+          Const.ProtoArray,
+          Const.ProtoPair,
+          Const.ValueValue {
 
     record IntegerValue(java.math.BigInteger value) implements Const {}
     record ByteStringValue(byte[] bytes) implements Const {
@@ -169,8 +171,50 @@ public final class UplcAst {
         bytes = bytes.clone();
       }
     }
-    record ProtoList(List<Const> elements) implements Const {}
+    /**
+     * A built-in {@code list a}. {@code elementType} records the element type
+     * {@code a} (coarsely — {@link Type}) so that empty lists remain typed:
+     * {@code mkCons} unlifts its head AS the list's element type, so consing a
+     * mismatched head onto an empty {@code list data} (e.g. from {@code mkNilData})
+     * must fail. {@code null} means the type is unknown and is inferred from the
+     * head element (non-empty) or left permissive (empty literals).
+     */
+    record ProtoList(Type elementType, List<Const> elements) implements Const {
+      /** Untyped list — element type unknown/inferred. */
+      public ProtoList(List<Const> elements) {
+        this(null, elements);
+      }
+    }
+
+    /** A built-in {@code Array a} (CIP-138, {@code DefaultUniProtoArray}) — a
+     *  distinct type from {@link ProtoList} with constant-time indexing. */
+    record ProtoArray(List<Const> elements) implements Const {}
+
     record ProtoPair(Const fst, Const snd) implements Const {}
+
+    /**
+     * A built-in multi-asset {@code Value} (CIP-153, {@code DefaultUniValue}).
+     *
+     * <p>Canonical nested map {@code policyId -> tokenName -> quantity}, keyed by
+     * the <b>lowercase hex</b> of each bytestring (hex lexicographic order equals
+     * byte lexicographic order, so a {@link java.util.SortedMap} keeps the
+     * CIP-153 canonical ordering for free). Invariants — enforced where values
+     * are built: strictly-ascending unique keys at both levels, no empty inner
+     * maps, no zero quantities. The maps are made deeply immutable here.
+     */
+    record ValueValue(
+        java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> assets)
+        implements Const {
+      public ValueValue {
+        var copy =
+            new java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>>();
+        for (var e : assets.entrySet()) {
+          copy.put(e.getKey(),
+              java.util.Collections.unmodifiableSortedMap(new java.util.TreeMap<>(e.getValue())));
+        }
+        assets = java.util.Collections.unmodifiableSortedMap(copy);
+      }
+    }
   }
 
   // ---- Type (for builtin force types) -----------------------------------------
@@ -184,8 +228,23 @@ public final class UplcAst {
   // ---- Builtins ---------------------------------------------------------------
 
   /**
-   * The set of builtin functions. Each has an index, arity, and cost function.
-   * Indices must match the UPLC spec exactly — they are on the wire.
+   * The set of builtin functions. The first ctor argument is the <b>flat
+   * encoding tag</b> — it is on the wire and <b>must equal the canonical Plutus
+   * {@code DefaultFun} {@code Flat} tag exactly</b> (a fixed 7-bit field,
+   * {@code builtinTagWidth = 7}). The tags below are the upstream
+   * {@code IntersectMBO/plutus} {@code PlutusCore.Default.Builtins}
+   * {@code instance Flat DefaultFun} assignments (verified against the canonical
+   * {@code uplc} decoder); the map is append-only and never reordered, so it is
+   * stable across Plutus versions. Constants are declared in tag order.
+   *
+   * <p>{@code byIndex(tag)} resolves a tag to its builtin via the {@code index}
+   * field (not declaration ordinal), so adding/removing constants cannot silently
+   * shift the wire mapping. The five {@code *_AGGREGATE} builtins are <b>not</b>
+   * canonical {@code DefaultFun} members (no upstream Flat tag); they are given
+   * out-of-band sentinel tags (≥200) so they can never collide with a real
+   * on-chain tag while remaining addressable by name for the textual parser.
+   *
+   * <p>The second ctor argument is the builtin's arity (number of term args).
    */
   public enum BuiltinFunction {
     // --- Integers ---
@@ -207,14 +266,14 @@ public final class UplcAst {
     LENGTH_OF_BYTESTRING(13, 1),
     INDEX_BYTESTRING(14, 2),
     EQUALS_BYTESTRING(15, 2),
+    LESS_THAN_BYTESTRING(16, 2),
+    LESS_THAN_EQUALS_BYTESTRING(17, 2),
 
     // --- Cryptography / hashing ---
-    SHA2_256(16, 1),
-    SHA3_256(17, 1),
-    BLAKE2B_256(18, 1),
-    VERIFY_ED25519_SIGNATURE(19, 3),
-    VERIFY_ECDSA_SECP256K1_SIGNATURE(20, 3),   // M5.1
-    VERIFY_SCHNORR_SECP256K1_SIGNATURE(21, 3),  // M5.1
+    SHA2_256(18, 1),
+    SHA3_256(19, 1),
+    BLAKE2B_256(20, 1),
+    VERIFY_ED25519_SIGNATURE(21, 3),
 
     // --- Strings ---
     APPEND_STRING(22, 2),
@@ -234,6 +293,8 @@ public final class UplcAst {
     // --- Pairs ---
     FST_PAIR(29, 1),
     SND_PAIR(30, 1),
+
+    // --- Lists ---
     CHOOSE_LIST(31, 3),
     MK_CONS(32, 2),
     HEAD_LIST(33, 1),
@@ -253,73 +314,88 @@ public final class UplcAst {
     UN_I_DATA(45, 1),
     UN_B_DATA(46, 1),
     EQUALS_DATA(47, 2),
-    SERIALISE_DATA(48, 1),
 
-    // --- Misc ---
-    MK_PAIR_DATA(49, 2),
-    MK_NIL_DATA(50, 1),
-    MK_NIL_PAIR_DATA(51, 1),
+    // --- Misc constructors ---
+    MK_PAIR_DATA(48, 2),
+    MK_NIL_DATA(49, 1),
+    MK_NIL_PAIR_DATA(50, 1),
+    SERIALISE_DATA(51, 1),
+
+    // --- secp256k1 (M5.1) ---
+    VERIFY_ECDSA_SECP256K1_SIGNATURE(52, 3),
+    VERIFY_SCHNORR_SECP256K1_SIGNATURE(53, 3),
 
     // --- BLS12-381 (V2+) ---
-    BLS12_381_G1_ADD(52, 2),
-    BLS12_381_G1_NEG(53, 1),
-    BLS12_381_G1_SCALAR_MUL(54, 2),
-    BLS12_381_G1_EQUAL(55, 2),
-    BLS12_381_G1_HASH_TO_GROUP(56, 2),
-    BLS12_381_G1_COMPRESS(57, 1),
-    BLS12_381_G1_UNCOMPRESS(58, 1),
-    BLS12_381_G2_ADD(59, 2),
-    BLS12_381_G2_NEG(60, 1),
-    BLS12_381_G2_SCALAR_MUL(61, 2),
-    BLS12_381_G2_EQUAL(62, 2),
-    BLS12_381_G2_HASH_TO_GROUP(63, 2),
-    BLS12_381_G2_COMPRESS(64, 1),
-    BLS12_381_G2_UNCOMPRESS(65, 1),
-    BLS12_381_MILLER_LOOP(66, 2),
-    BLS12_381_MUL_ML_RESULT(67, 2),
-    BLS12_381_FINAL_VERIFY(68, 2),
+    BLS12_381_G1_ADD(54, 2),
+    BLS12_381_G1_NEG(55, 1),
+    BLS12_381_G1_SCALAR_MUL(56, 2),
+    BLS12_381_G1_EQUAL(57, 2),
+    BLS12_381_G1_COMPRESS(58, 1),
+    BLS12_381_G1_UNCOMPRESS(59, 1),
+    BLS12_381_G1_HASH_TO_GROUP(60, 2),
+    BLS12_381_G2_ADD(61, 2),
+    BLS12_381_G2_NEG(62, 1),
+    BLS12_381_G2_SCALAR_MUL(63, 2),
+    BLS12_381_G2_EQUAL(64, 2),
+    BLS12_381_G2_COMPRESS(65, 1),
+    BLS12_381_G2_UNCOMPRESS(66, 1),
+    BLS12_381_G2_HASH_TO_GROUP(67, 2),
+    BLS12_381_MILLER_LOOP(68, 2),
+    BLS12_381_MUL_ML_RESULT(69, 2),
+    BLS12_381_FINAL_VERIFY(70, 2),
 
-    // --- ByteString to Integer conversions (V3+) ---
-    BYTE_STRING_TO_INTEGER(69, 2),
-    INTEGER_TO_BYTE_STRING(70, 3),
-
-    // --- Keccak256 (V3+) ---
+    // --- Keccak256 / Blake2b-224 (V3+) ---
     KECCAK_256(71, 1),
-
-    // --- Blake2b-224 (V3+) ---
     BLAKE2B_224(72, 1),
 
-    // --- BLS12-381 aggregate (V3+) ---
-    BLS12_381_G1_ADD_AGGREGATE(73, 1),
-    BLS12_381_G2_ADD_AGGREGATE(74, 1),
-    BLS12_381_G1_VERIFY_AGGREGATE(75, 2),
-    BLS12_381_G2_VERIFY_AGGREGATE(76, 2),
-    BLS12_381_GG_VERIFY_AGGREGATE(77, 3),
+    // --- ByteString <-> Integer conversions (V3+) ---
+    INTEGER_TO_BYTE_STRING(73, 3),
+    BYTE_STRING_TO_INTEGER(74, 2),
 
     // --- Bitwise logical (V3+) ---
-    AND_BYTE_STRING(78, 3),
-    OR_BYTE_STRING(79, 3),
-    XOR_BYTE_STRING(80, 3),
-    COMPLEMENT_BYTE_STRING(81, 1),
-    READ_BIT(82, 2),
-    WRITE_BITS(83, 3),
-    REPLICATE_BYTE(84, 2),
-    SHIFT_BYTE_STRING(85, 2),
-    ROTATE_BYTE_STRING(86, 2),
-    COUNT_SET_BITS(87, 1),
-    FIND_FIRST_SET_BIT(88, 1),
+    AND_BYTE_STRING(75, 3),
+    OR_BYTE_STRING(76, 3),
+    XOR_BYTE_STRING(77, 3),
+    COMPLEMENT_BYTE_STRING(78, 1),
+    READ_BIT(79, 2),
+    WRITE_BITS(80, 3),
+    REPLICATE_BYTE(81, 2),
+    SHIFT_BYTE_STRING(82, 2),
+    ROTATE_BYTE_STRING(83, 2),
+    COUNT_SET_BITS(84, 1),
+    FIND_FIRST_SET_BIT(85, 1),
 
-    // --- Integer (V3+) ---
-    EXP_MOD_INTEGER(89, 3),
-    RIPEMD_160(90, 1),
-    LESS_THAN_BYTESTRING(91, 2),
-    LESS_THAN_EQUALS_BYTESTRING(92, 2),
-    DROP_LIST(93, 2),
+    // --- Ripemd160 / ExpMod (V3+) ---
+    RIPEMD_160(86, 1),
+    EXP_MOD_INTEGER(87, 3),
 
-    // --- V3 Array builtins ---
-    LENGTH_OF_ARRAY(94, 1),
-    LIST_TO_ARRAY(95, 1),
-    INDEX_ARRAY(96, 2);
+    // --- List / Array builtins (VanRossum/PV11) ---
+    DROP_LIST(88, 2),
+    LENGTH_OF_ARRAY(89, 1),
+    LIST_TO_ARRAY(90, 1),
+    INDEX_ARRAY(91, 2),
+
+    // --- BLS12-381 multi-scalar multiplication (CIP-133, VanRossum/PV11) ---
+    BLS12_381_G1_MULTI_SCALAR_MUL(92, 2),
+    BLS12_381_G2_MULTI_SCALAR_MUL(93, 2),
+
+    // --- Multi-asset Value / MaryEraValue (CIP-153, VanRossum/PV11) ---
+    INSERT_COIN(94, 4),
+    LOOKUP_COIN(95, 3),
+    UNION_VALUE(96, 2),
+    VALUE_CONTAINS(97, 2),
+    VALUE_DATA(98, 1),
+    UN_VALUE_DATA(99, 1),
+    SCALE_VALUE(100, 2),
+
+    // --- Non-canonical BLS aggregate helpers (no upstream Flat tag) ---
+    // Sentinel tags ≥200: addressable by name, never decodable from a real
+    // on-chain script (canonical tags only run 0..100).
+    BLS12_381_G1_ADD_AGGREGATE(200, 1),
+    BLS12_381_G2_ADD_AGGREGATE(201, 1),
+    BLS12_381_G1_VERIFY_AGGREGATE(202, 2),
+    BLS12_381_G2_VERIFY_AGGREGATE(203, 2),
+    BLS12_381_GG_VERIFY_AGGREGATE(204, 3);
 
     private final int index;
     private final int arity;
@@ -333,10 +409,25 @@ public final class UplcAst {
     public int arity() { return arity; }
     public int forceCount() { return 0; } // Most builtins are not forced
 
-    private static final BuiltinFunction[] BY_INDEX = values();
+    // Resolve by the wire tag (the `index` field), NOT by declaration ordinal,
+    // so the flat mapping is decoupled from enum order and tolerates gaps (e.g.
+    // the sentinel-tagged *_AGGREGATE builtins leave 101..199 empty).
+    private static final BuiltinFunction[] BY_INDEX = buildByIndex();
+
+    private static BuiltinFunction[] buildByIndex() {
+      int max = 0;
+      for (BuiltinFunction b : values()) {
+        max = Math.max(max, b.index);
+      }
+      BuiltinFunction[] arr = new BuiltinFunction[max + 1];
+      for (BuiltinFunction b : values()) {
+        arr[b.index] = b;
+      }
+      return arr;
+    }
 
     public static BuiltinFunction byIndex(int index) {
-      if (index < 0 || index >= BY_INDEX.length) {
+      if (index < 0 || index >= BY_INDEX.length || BY_INDEX[index] == null) {
         throw new IllegalArgumentException("unknown builtin index " + index);
       }
       return BY_INDEX[index];

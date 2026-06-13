@@ -153,6 +153,42 @@ class UplcFlatDecoderTest {
   }
 
   @Test
+  void roundtripArray() {
+    // (program 1.1.0 (con (array integer) [1,2,3])) — Array (CIP-138) round-trips
+    // as a distinct constant type, not collapsed to a list.
+    UplcAst.Program orig = new UplcAst.Program(
+        new UplcAst.Version(1, 1, 0),
+        new UplcAst.Term.Constant(new UplcAst.Const.ProtoArray(List.of(
+            new UplcAst.Const.IntegerValue(BigInteger.ONE),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(2)),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(3))))));
+
+    UplcAst.Program decoded = UplcFlatDecoder.decode(UplcFlatEncoder.encode(orig));
+
+    var con = (UplcAst.Term.Constant) decoded.term();
+    assertInstanceOf(UplcAst.Const.ProtoArray.class, con.value());
+    assertEquals(3, ((UplcAst.Const.ProtoArray) con.value()).elements().size());
+  }
+
+  @Test
+  void roundtripValue() {
+    // (con value [(#aa, [(#aa, 100)])]) — CIP-153 Value round-trips.
+    var inner = new java.util.TreeMap<String, java.util.SortedMap<String, BigInteger>>();
+    var tokens = new java.util.TreeMap<String, BigInteger>();
+    tokens.put("aa", BigInteger.valueOf(100));
+    inner.put("aa", tokens);
+    UplcAst.Program orig = new UplcAst.Program(
+        new UplcAst.Version(1, 0, 0),
+        new UplcAst.Term.Constant(new UplcAst.Const.ValueValue(inner)));
+
+    UplcAst.Program decoded = UplcFlatDecoder.decode(UplcFlatEncoder.encode(orig));
+
+    var con = (UplcAst.Term.Constant) decoded.term();
+    assertInstanceOf(UplcAst.Const.ValueValue.class, con.value());
+    assertEquals(orig.term(), decoded.term());
+  }
+
+  @Test
   void roundtripBytestring() {
     // (program 1.0.0 (con bytestring #deadbeef))
     UplcAst.Program orig = new UplcAst.Program(

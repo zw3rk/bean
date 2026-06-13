@@ -301,10 +301,11 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
 - **M5 — Plutus phase-2**: secp256k1 + UPLC/CEK + cost models.
 - **M6 — Preprod → Mainnet**.
 
-## UPLC Conformance (PluC oracle)
+## UPLC Conformance (upstream plutus-conformance)
 
-The PluC reference corpus at `~/Projects/zw3rk/pluc-claude-code/data/conformance-tests/uplc/evaluation/`
-provides 824 test cases across 5 subsets. Run with:
+The conformance corpus is **vendored from current upstream `IntersectMBO/plutus`**
+at `plutus-uplc/conformance/uplc/evaluation/` (999 cases; see that dir's README
+for the pinned commit + provenance). `ConformanceTest` defaults to it. Run with:
 
 ```
 nix develop -c gradle :plutus-uplc:test \
@@ -312,23 +313,61 @@ nix develop -c gradle :plutus-uplc:test \
   -Dpluc.conformance.subset=<subset> --offline --console=plain --no-build-cache --rerun-tasks
 ```
 
-Supported subsets: `term`, `builtin/constant`, `builtin/semantics`, `builtin/interleaving`, `example`.
-Sub-directory subsets work too (e.g., `builtin/semantics/addInteger`).
+Subsets: `term`, `builtin/constant`, `builtin/semantics`, `builtin/interleaving`,
+`example` (sub-dirs work too, e.g. `builtin/semantics/addInteger`). To re-check
+against a fresh upstream, `make conformance-upstream` (re-fetches + runs); the
+legacy PluC snapshot is **superseded** (it lagged current Plutus on string
+escaping, shift/rotate Int64 bounds, and case-on-constants).
 
-**Current status (2026-06-12) — 100%:**
+**Current status (2026-06-12) — 100% (999/999), value + execution budget:**
 
 | Subset | Tests | Pass | Fail | Rate |
 |--------|-------|------|------|------|
-| term | 47 | 47 | 0 | 100% |
+| term | 70 | 70 | 0 | 100% |
 | example | 17 | 17 | 0 | 100% |
 | builtin/interleaving | 18 | 18 | 0 | 100% |
-| builtin/constant | 80 | 80 | 0 | 100% |
-| builtin/semantics | 662 | 662 | 0 | 100% |
-| **Total** | **824** | **824** | **0** | **100%** |
+| builtin/constant | 97 | 97 | 0 | 100% |
+| builtin/semantics | 797 | 797 | 0 | 100% |
+| **Total** | **999** | **999** | **0** | **100%** |
 
-The last 46 failures were all BLS12-381 (G1/G2 add/scalarMul, pairing/millerLoop,
-hash-to-curve, on-curve/out-of-group uncompress validation), fixed by binding
-**blst via FFM** (see Crypto policy) — replacing a hand-rolled pure-Java curve.
+`ConformanceTest` asserts the **execution budget** (CPU + memory) against the
+`*.uplc.budget.expected` goldens on every succeeding case, not just the result —
+a real Plutus cost model (variant E, vendored from upstream;
+`CostModel`/`BuiltinCostModel`/`CostingFun`/`ExMemory`,
+[lode/research/plutus/cost-model.md](lode/research/plutus/cost-model.md)).
+
+**Cross-checks against external oracles** (gated, opt-in via `-Dpluc.differential=true`):
+- `make pluc-diff` — differential vs the **PluC** C reference: every corpus case
+  (result + budget where variant-C≡E) and **jqwik random terms** (result + budget,
+  the `propertyTest` suite).
+- `make onchain-diff` — vs PluC on **real on-chain scripts** (Plutus
+  contract-validation benchmark corpus). bean **decodes** (real flat wire format)
+  and evaluates ~90 real validators in agreement with PluC. The flat codec
+  (`UplcFlatDecoder`/`UplcFlatEncoder`) was rewritten to the real format — 4-bit
+  type-tag list (`apply` = 7), chunked byte strings, filler alignment — so bean
+  decodes real scripts (`decodeFail=0`; regression `Regression_flat_real_wire_format`).
+  The **`Data`-CBOR builtin** bugs the corpus surfaced are fixed (indefinite/chunked
+  CBOR, tagged bignums, `classifyData`, definite-array decode, structural
+  `equalsData`; `bothOk` 92→102, 999/999 preserved). The earlier "residual deep
+  eval-path divergences" turned out to be **two** root causes, both now **fixed**:
+  (1) builtin **flat tags** diverged from the canonical `DefaultFun` `Flat` map
+  from tag 16 on (an invented scheme → real scripts decoded the wrong builtin;
+  conformance missed it because the textual corpus uses names, not tags), and
+  (2) `mkNilData`/`mkNilPairData` returned a `Data` value instead of a typed empty
+  list. **All 12 formerly-divergent on-chain scripts are now byte-exact (result +
+  CPU + memory) vs the canonical `uplc@252301c`** — built locally from the corpus
+  commit; the older `uplc 1.47` CPU deltas were a version artifact. Root cause,
+  fix, and verification: [lode/research/plutus/builtin-flat-tags.md](lode/research/plutus/builtin-flat-tags.md)
+  (+ [oracle-divergences.md](lode/research/plutus/oracle-divergences.md),
+  [onchain-differential.md](lode/research/plutus/onchain-differential.md)).
+- `CipReferenceVectorsTest` — 96 worked vectors transcribed verbatim from the CIPs
+  (found a CIP-0122 `readBit` doc bug).
+
+Reaching 100% on the current corpus required: **blst via FFM** for all BLS12-381
+(incl. CIP-133 multi-scalar-mul); the VanRossum builtins/types (CIP-138 Array,
+CIP-153 Value); **case-on-constants** (UPLC 1.1.0); signed-Int64 shift/rotate
+bounds; Haskell-faithful string escaping (printable Unicode literal); and Word64
+constructor-tag validation.
 
 > **Key fixes:** polymorphic builtin force handling (`requiredForceCount`),
 > `ifThenElse` force-validation, `chooseUnit`/`chooseList`/`chooseData` eval special-casing,

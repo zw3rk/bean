@@ -187,15 +187,29 @@ public final class NodeFollower {
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
         BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
 
-        // Resume from our stored tip; when the store is empty start from the snapshot's chain point
-        // (catch up from the snapshot, not genesis), or origin if there is no snapshot. If the peer
-        // no longer has our start point (a deep reorg below our settled blocks), resync from
-        // origin.
-        Point start =
-            chainDb
-                .tip()
-                .map(b -> Point.at(b.slotNo(), b.hash()))
-                .orElse(fallbackStart != null ? fallbackStart : Point.ORIGIN);
+        // Resume so the follow NEVER starts ahead of the UTxO overlay (the ledger sink): the
+        // earlier (by slot) of the chain store's tip and the overlay's resume point. The overlay is
+        // what `query utxo` serves; were the follow to start past it, the blocks in between would
+        // never be applied to it — a silent gap in the UTxO view (postmortem
+        // 2026-06-12-node-restart-overlay-gap). When the overlay is behind, re-following from its
+        // point re-applies the in-between blocks (idempotent on the overlay; chainDb.addBlock
+        // rejects blocks it already stores). If the peer no longer has our start point (a deep
+        // reorg below our settled blocks), the findIntersect below resyncs from origin.
+        Point chainDbTip = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(null);
+        Point start = resumeStart(chainDbTip, fallbackStart);
+        if (chainDbTip != null
+            && fallbackStart != null
+            && !fallbackStart.isOrigin()
+            && fallbackStart.slotNo() < chainDbTip.slotNo()) {
+          // Loud, non-silent recovery: a divergent restart (e.g. the snapshot was re-fetched but
+          // the chain store not wiped) is caught up automatically rather than serving a partial
+          // UTxO view. Visible so the operator understands the (one-off) re-follow from the overlay.
+          System.err.printf(
+              "⚠ resume: UTxO overlay (slot %d) is behind the chain store (slot %d); re-following"
+                  + " from the overlay point to rebuild the UTxO view — no gap"
+                  + " (see lode/postmortem/2026-06-12-node-restart-overlay-gap.md).%n",
+              fallbackStart.slotNo(), chainDbTip.slotNo());
+        }
         if (!(chainSync.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)
             && !start.isOrigin()) {
           chainSync.findIntersect(List.of(Point.ORIGIN));
@@ -435,6 +449,36 @@ public final class NodeFollower {
         throw applyFailed;
       }
     }
+  }
+
+  /**
+   * Pick the chain-follow resume point so the follow NEVER starts ahead of the UTxO overlay. The
+   * overlay (the {@link BlockSink} the node serves {@code query utxo} from) is the authority for the
+   * resume point: were the follow to start past it, the blocks between the overlay's point and the
+   * chain store's tip would never be applied to the overlay — a silent gap in the UTxO view
+   * (postmortem {@code lode/postmortem/2026-06-12-node-restart-overlay-gap.md}). Returns the EARLIER
+   * (by slot) of the chain store's tip and the overlay's resume point, so a behind overlay is caught
+   * up by re-following from its point: block application is idempotent on the overlay (blocks at or
+   * below its point are skipped) and {@link ChainDb#addBlock} rejects blocks the store already holds.
+   *
+   * <p>Pure (no I/O) and so directly unit-testable — see {@code Regression_node_resume_overlay_gap}.
+   *
+   * @param chainDbTip the chain store's tip, or {@code null} when the store is empty
+   * @param overlayPoint the overlay's resume point (snapshot base or saved checkpoint), or {@code
+   *     null}/{@link Point#ORIGIN} when there is no overlay
+   * @return the resume point: never later than {@code chainDbTip}, never later than {@code
+   *     overlayPoint}
+   */
+  public static Point resumeStart(Point chainDbTip, Point overlayPoint) {
+    if (chainDbTip == null) {
+      // Cold store: catch up from the overlay's point (the snapshot base), or origin if no overlay.
+      return overlayPoint != null ? overlayPoint : Point.ORIGIN;
+    }
+    if (overlayPoint == null || overlayPoint.isOrigin()) {
+      return chainDbTip; // no overlay to stay behind — resume from the stored tip.
+    }
+    // Start no later than the overlay: the earlier slot wins, so a behind overlay catches up.
+    return overlayPoint.slotNo() < chainDbTip.slotNo() ? overlayPoint : chainDbTip;
   }
 
   /**

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.wallet.ui;
 
+import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.TxHistory;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
@@ -24,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -59,6 +61,9 @@ import javafx.scene.layout.VBox;
 final class TransactionHistoryPanel {
 
   private final WalletFxStore store;
+  private final Supplier<HdWallet> walletSupplier;
+  private final String socketPath;
+  private final Runnable onSubmitted;
   private final ObservableList<Row> all = FXCollections.observableArrayList();
   private final ObservableList<Row> shown = FXCollections.observableArrayList();
   private String filter = "";
@@ -69,8 +74,15 @@ final class TransactionHistoryPanel {
   /** A unified transaction row: either a pending mempool tx or a confirmed unspent output. */
   private record Row(String type, String reference, String amount, String status, String search) {}
 
-  TransactionHistoryPanel(WalletFxStore store) {
+  TransactionHistoryPanel(
+      WalletFxStore store,
+      Supplier<HdWallet> walletSupplier,
+      String socketPath,
+      Runnable onSubmitted) {
     this.store = store;
+    this.walletSupplier = walletSupplier;
+    this.socketPath = socketPath;
+    this.onSubmitted = onSubmitted;
   }
 
   VBox build() {
@@ -146,7 +158,8 @@ final class TransactionHistoryPanel {
     // List content (search + table) and the alternative graph view, swapped by a header toggle.
     VBox listContent = new VBox(12, searchRow, table);
     VBox.setVgrow(listContent, Priority.ALWAYS);
-    Region graphContent = new UtxoGraphView(store).build();
+    Region graphContent =
+        new UtxoGraphView(store, walletSupplier, socketPath, onSubmitted).build();
     graphContent.setVisible(false);
     graphContent.setManaged(false);
     StackPane content = new StackPane(listContent, graphContent);

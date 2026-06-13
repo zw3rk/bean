@@ -259,6 +259,29 @@ public final class Bls12381 {
     }
   }
 
+  /**
+   * Multi-scalar multiplication (CIP-133): {@code Σ scalars[i]·points[i]}. The arrays are equal
+   * length (the caller truncates to the shorter and bounds each scalar). An empty input yields the
+   * identity (point at infinity), so the accumulator starts there. Computed as single scalar-mults
+   * + additions — correct and reuses the bound blst primitives; Pippenger
+   * ({@code blst_p1s_mult_pippenger}) is a later performance refinement.
+   */
+  public static byte[] g1MultiScalarMul(BigInteger[] scalars, byte[][] points) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment acc = arena.allocate(P1); // zeroed blst_p1 == point at infinity (identity)
+      for (int i = 0; i < points.length; i++) {
+        MemorySegment term = arena.allocate(P1);
+        P1_MULT.invokeExact(term, decodeG1Jac(arena, points[i]), scalarLE(arena, scalars[i]), 255L);
+        MemorySegment sum = arena.allocate(P1);
+        P1_ADD.invokeExact(sum, acc, term);
+        acc = sum;
+      }
+      return compressG1(arena, acc);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_multiScalarMul", t);
+    }
+  }
+
   public static boolean g1Equal(byte[] a, byte[] b) {
     try (Arena arena = Arena.ofConfined()) {
       return (boolean)
@@ -348,6 +371,23 @@ public final class Bls12381 {
       return compressG2(arena, out);
     } catch (Throwable t) {
       throw rethrow("bls12_381_G2_scalarMul", t);
+    }
+  }
+
+  /** Multi-scalar multiplication over G2 (CIP-133); see {@link #g1MultiScalarMul}. */
+  public static byte[] g2MultiScalarMul(BigInteger[] scalars, byte[][] points) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment acc = arena.allocate(P2); // zeroed blst_p2 == point at infinity (identity)
+      for (int i = 0; i < points.length; i++) {
+        MemorySegment term = arena.allocate(P2);
+        P2_MULT.invokeExact(term, decodeG2Jac(arena, points[i]), scalarLE(arena, scalars[i]), 255L);
+        MemorySegment sum = arena.allocate(P2);
+        P2_ADD.invokeExact(sum, acc, term);
+        acc = sum;
+      }
+      return compressG2(arena, acc);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_multiScalarMul", t);
     }
   }
 

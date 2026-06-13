@@ -119,9 +119,10 @@ final class GraphLayoutTest {
   }
 
   @Test
-  void aLongEdgeIsRoutedThroughVirtualWaypoints() {
-    // sh#0 has no history (🌐 → sh#0) but the deep a2#0 chain pins the anchor column to 3, so the
-    // 🌐 → sh#0 edge spans multiple columns — it must route through intermediate waypoints.
+  void aBranchToTheFarRightColumnIsaDirectRoute() {
+    // sh#0 has no history (🌐 → sh#0) but the deep a2#0 chain pins the card column far right, so the
+    // 🌐 → sh#0 branch spans multiple columns — the railroad routes it directly (one curve), not
+    // through waypoints.
     GraphLayout.Tx t1 =
         new GraphLayout.Tx("a1", 0, false, List.of("ext#0"), List.of(out("a1#0", 6_000_000, true)));
     GraphLayout.Tx t2 =
@@ -134,14 +135,14 @@ final class GraphLayoutTest {
             List.of(t1, t2),
             Map.of());
 
-    GraphLayout.RoutedEdge longEdge =
+    GraphLayout.RoutedEdge branch =
         r.routes().stream()
             .filter(
                 re -> re.edge().fromId().equals("net:src") && re.edge().toId().equals("utxo:sh#0"))
             .findFirst()
             .orElseThrow();
-    assertTrue(longEdge.xs().length > 2, "a multi-column edge routes through virtual waypoints");
-    assertEquals(longEdge.xs().length, longEdge.ys().length, "every waypoint has an x and a y");
+    assertEquals(2, branch.xs().length, "a branch routes directly source → target (no waypoints)");
+    assertEquals(branch.xs().length, branch.ys().length, "every point has an x and a y");
   }
 
   @Test
@@ -257,6 +258,87 @@ final class GraphLayoutTest {
 
   private static double centreY(GraphLayout.Node node) {
     return node.y() + node.h() / 2;
+  }
+
+  @Test
+  void railroadSpineIsaStraightHorizontalLine() {
+    // The same self-send chain in the default (graph/railroad) layout: the network + tx backbone is
+    // one flat centre line, and every current UTxO is pushed to a single far-right column.
+    GraphLayout.Tx t1 =
+        new GraphLayout.Tx(
+            "t1",
+            0,
+            false,
+            List.of("ext#0"),
+            List.of(out("a#0", 5_000_000, true), out("chg1", 4_000_000, true)));
+    GraphLayout.Tx t2 =
+        new GraphLayout.Tx(
+            "t2",
+            0,
+            false,
+            List.of("chg1"),
+            List.of(out("b#0", 2_000_000, true), out("chg2", 1_900_000, true)));
+    GraphLayout.Tx t3 =
+        new GraphLayout.Tx("t3", 0, false, List.of("chg2"), List.of(out("c#0", 1_800_000, true)));
+    GraphLayout.Result r =
+        GraphLayout.of(
+            List.of(
+                new GraphLayout.Utxo("a#0", 5_000_000, 0),
+                new GraphLayout.Utxo("b#0", 2_000_000, 0),
+                new GraphLayout.Utxo("c#0", 1_800_000, 0)),
+            List.of(t1, t2, t3),
+            Map.of());
+    Map<String, GraphLayout.Node> n = byId(r);
+
+    double spine = centreY(n.get("net:src"));
+    assertEquals(spine, centreY(n.get("tx:t1")), 0.001, "tx1 sits on the spine centre line");
+    assertEquals(spine, centreY(n.get("tx:t2")), 0.001, "tx2 sits on the spine centre line");
+    assertEquals(spine, centreY(n.get("tx:t3")), 0.001, "the backbone is one straight line");
+    int col = n.get("utxo:a#0").col();
+    assertEquals(col, n.get("utxo:b#0").col(), "all current UTxOs share the far-right column");
+    assertEquals(col, n.get("utxo:c#0").col());
+    assertTrue(col > n.get("tx:t3").col(), "the card column is to the right of the spine");
+  }
+
+  @Test
+  void railroadNestsTheBranchFanByCreatingTxColumn() {
+    // With no manual drag, the branch fan nests crossing-free on BOTH sides of the spine: the UTxO
+    // from the latest (rightmost) tx sits nearest the spine centre and earlier ones fan outward,
+    // alternating above/below — so no two branches cross. (Ordering all on one side crosses below.)
+    GraphLayout.Tx t1 =
+        new GraphLayout.Tx(
+            "t1",
+            0,
+            false,
+            List.of("ext#0"),
+            List.of(out("a#0", 5_000_000, true), out("chg1", 4_000_000, true)));
+    GraphLayout.Tx t2 =
+        new GraphLayout.Tx(
+            "t2",
+            0,
+            false,
+            List.of("chg1"),
+            List.of(out("b#0", 2_000_000, true), out("chg2", 1_900_000, true)));
+    GraphLayout.Tx t3 =
+        new GraphLayout.Tx("t3", 0, false, List.of("chg2"), List.of(out("c#0", 1_800_000, true)));
+    GraphLayout.Result r =
+        GraphLayout.of(
+            List.of(
+                new GraphLayout.Utxo("a#0", 5_000_000, 0),
+                new GraphLayout.Utxo("b#0", 2_000_000, 0),
+                new GraphLayout.Utxo("c#0", 1_800_000, 0)),
+            List.of(t1, t2, t3),
+            Map.of());
+    Map<String, GraphLayout.Node> n = byId(r);
+
+    double spine = centreY(n.get("net:src"));
+    double dA = Math.abs(centreY(n.get("utxo:a#0")) - spine); // made by t1 (leftmost) → farthest
+    double dB = Math.abs(centreY(n.get("utxo:b#0")) - spine);
+    double dC = Math.abs(centreY(n.get("utxo:c#0")) - spine); // made by t3 (rightmost) → nearest
+    assertTrue(dC < dA && dC < dB, "the latest-tx UTxO sits nearest the spine centre");
+    assertTrue(
+        (centreY(n.get("utxo:a#0")) - spine) * (centreY(n.get("utxo:b#0")) - spine) < 0,
+        "the fan alternates above/below the spine");
   }
 
   @Test

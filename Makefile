@@ -39,6 +39,7 @@ C_DIM := \033[2m
 C_CY  := \033[36m
 
 .PHONY: help env build test test-unit test-property test-integration test-watch \
+        conformance-upstream \
         lint format jextract run forge-serve clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules \
         wallet wallet-cli wallet-test soak
@@ -77,6 +78,22 @@ test-integration: ## 🌐 Run integration tests against a live $(NETWORK) relay
 
 test-watch: ## 👀 Continuously re-run tests on change (TDD loop)
 	$(GRADLE) -t $(MOD)test
+
+conformance-upstream: ## 🔬 Run UPLC conformance vs the upstream plutus-conformance corpus (SUBSET=builtin/semantics/<b> to scope)
+	$(NIX) ./scripts/fetch-plutus-conformance.sh
+	$(GRADLE) :plutus-uplc:test --tests "com.zw3rk.bean.plutus.uplc.ConformanceTest" \
+		-Dpluc.conformance.dir="$(HOME)/Projects/iohk/plutus-conformance/plutus-conformance/test-cases/uplc/evaluation" \
+		$(if $(SUBSET),-Dpluc.conformance.subset=$(SUBSET),) --rerun-tasks --no-build-cache
+
+pluc-diff: ## 🆚 Differential the CEK evaluator vs the PluC C reference (result + budget; needs PLUC_BIN or a checkout)
+	$(GRADLE) -Dpluc.differential=true :plutus-uplc:test \
+		--tests "com.zw3rk.bean.plutus.uplc.PluCDifferentialTest" \
+		:plutus-uplc:propertyTest --rerun-tasks --no-build-cache
+
+onchain-diff: ## 🔗 Differential the evaluator vs PluC on real on-chain Plutus scripts (SAMPLE=N to widen)
+	$(GRADLE) -Dpluc.differential=true :plutus-uplc:test \
+		--tests "com.zw3rk.bean.plutus.uplc.OnChainScriptDifferentialTest" \
+		$(if $(SAMPLE),-Donchain.sample=$(SAMPLE),) --rerun-tasks --no-build-cache
 
 #=== Quality ===================================================================
 lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)

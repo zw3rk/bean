@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.BlockSink;
 import com.zw3rk.bean.storage.RawUtxoStore;
@@ -36,6 +37,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.AbstractMap;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -45,6 +47,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -173,6 +176,69 @@ public final class SnapshotUtxo implements BlockSink {
       }
     }
     return encodeUtxoMap(result);
+  }
+
+  /**
+   * A live {@code Map<Input, UtxoEntry>} view over the snapshot base PLUS this overlay's
+   * post-snapshot spends/creates — the SAME UTxO set {@link #byTxIn} serves to {@code query utxo}.
+   * The mempool validates submitted transactions against it (via {@code setFullValidation}), so a tx
+   * spending a post-snapshot UTxO is accepted rather than rejected "input not found" — the submit
+   * view must not diverge from the query view. Lookup-only ({@code get}/{@code containsKey});
+   * enumeration is unsupported (validation never iterates the whole UTxO).
+   */
+  public Map<Transaction.Input, UtxoEntry> liveView() {
+    return new AbstractMap<>() {
+      @Override
+      public UtxoEntry get(Object key) {
+        return key instanceof Transaction.Input in
+            ? rawConwayTxOut(in).map(ConwayTx::decodeTxOutEntry).orElse(null)
+            : null;
+      }
+
+      @Override
+      public boolean containsKey(Object key) {
+        return key instanceof Transaction.Input in && rawConwayTxOut(in).isPresent();
+      }
+
+      @Override
+      public int size() {
+        // Approximate — for logging only; validation uses get/containsKey, not size or enumeration.
+        long n = (base != null ? base.size() : 0) + created.size();
+        return n > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) n;
+      }
+
+      @Override
+      public Set<Entry<Transaction.Input, UtxoEntry>> entrySet() {
+        throw new UnsupportedOperationException("SnapshotUtxo.liveView is lookup-only");
+      }
+    };
+  }
+
+  /**
+   * The raw Conway TxOut bytes for an input over the live view — empty if spent or absent. Mirrors
+   * {@link #byTxIn}'s lookup for a single input: overlay {@code created} first, then the off-heap
+   * base index (O(log n)) when attached, else an O(n) table scan.
+   */
+  private Optional<byte[]> rawConwayTxOut(Transaction.Input in) {
+    if (spent.contains(in)) {
+      return Optional.empty();
+    }
+    byte[] c = created.get(in);
+    if (c != null) {
+      return Optional.of(c);
+    }
+    RawUtxoStore index = base;
+    if (index != null) {
+      return index.get(in.txId(), in.index());
+    }
+    byte[][] found = {null};
+    scanTable(
+        (input, value) -> {
+          if (found[0] == null && input.equals(in)) {
+            found[0] = MemPackTxOut.toConwayTxOut(value, networkId);
+          }
+        });
+    return Optional.ofNullable(found[0]);
   }
 
   /**

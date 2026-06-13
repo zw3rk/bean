@@ -22,7 +22,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.SortedMap;
+import java.util.TreeMap;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
@@ -184,6 +187,17 @@ public final class Builtins {
       case LENGTH_OF_ARRAY    -> lengthOfArray(args);
       case LIST_TO_ARRAY      -> listToArray(args);
       case INDEX_ARRAY        -> indexArray(args);
+      case BLS12_381_G1_MULTI_SCALAR_MUL -> blsG1MultiScalarMul(args);
+      case BLS12_381_G2_MULTI_SCALAR_MUL -> blsG2MultiScalarMul(args);
+
+      // ---- Multi-asset Value / MaryEraValue (CIP-153) ----
+      case INSERT_COIN        -> insertCoin(args);
+      case LOOKUP_COIN        -> lookupCoin(args);
+      case UNION_VALUE        -> unionValue(args);
+      case VALUE_CONTAINS     -> valueContains(args);
+      case VALUE_DATA         -> valueData(args);
+      case UN_VALUE_DATA      -> unValueData(args);
+      case SCALE_VALUE        -> scaleValue(args);
 
       // ---- Unimplemented builtins (throw UnsupportedOperationException) ----
       default -> throw new UnsupportedOperationException(
@@ -447,10 +461,45 @@ public final class Builtins {
     checkArgCount(builtinName("mkCons"), args, 2);
     var head = args.get(0);
     var tail = getProtoList(args, 1, "mkCons");
+    // mkCons unlifts its head AS the list's element type. We enforce this only
+    // when the list's element type is *explicitly* known — i.e. an empty typed
+    // list from mkNilData/mkNilPairData (DATA / PAIR), where there is no head to
+    // infer from. We deliberately do NOT infer the type from existing elements:
+    // bean parses some literals inconsistently (e.g. `(con (list
+    // bls12_381_G2_element) [0x..])` elements decode as bytestrings while a
+    // standalone G2 literal is a typed element), so inference would raise false
+    // mismatches. A head whose coarse type is unknown (null) is also left
+    // permissive.
+    UplcAst.Type listType = tail.elementType();
+    UplcAst.Type headType = typeOf(head);
+    if (listType != null && headType != null && headType != listType) {
+      throw new IllegalArgumentException(
+          "mkCons: element type mismatch — cannot cons " + headType
+          + " onto a list of " + listType);
+    }
     var elements = new ArrayList<UplcAst.Const>(tail.elements().size() + 1);
     elements.add(head);
     elements.addAll(tail.elements());
-    return new UplcAst.Const.ProtoList(elements);
+    return new UplcAst.Const.ProtoList(listType, elements);
+  }
+
+  /**
+   * The coarse {@link UplcAst.Type} of a constant, for {@code mkCons} element-type
+   * checking. Returns {@code null} for types not represented in {@link UplcAst.Type}
+   * (Array, BLS elements, Value) so the check stays permissive rather than wrong.
+   */
+  private static UplcAst.Type typeOf(UplcAst.Const c) {
+    return switch (c) {
+      case UplcAst.Const.IntegerValue _ -> UplcAst.Type.INTEGER;
+      case UplcAst.Const.ByteStringValue _ -> UplcAst.Type.BYTESTRING;
+      case UplcAst.Const.StringValue _ -> UplcAst.Type.STRING;
+      case UplcAst.Const.UnitValue _ -> UplcAst.Type.UNIT;
+      case UplcAst.Const.BoolValue _ -> UplcAst.Type.BOOL;
+      case UplcAst.Const.DataValue _ -> UplcAst.Type.DATA;
+      case UplcAst.Const.ProtoPair _ -> UplcAst.Type.PAIR;
+      case UplcAst.Const.ProtoList _ -> UplcAst.Type.LIST;
+      default -> null;
+    };
   }
 
   private static UplcAst.Const headList(List<UplcAst.Const> args) {
@@ -462,7 +511,9 @@ public final class Builtins {
   private static UplcAst.Const tailList(List<UplcAst.Const> args) {
     checkArgCount(builtinName("tailList"), args, 1);
     var list = getNonEmptyProtoList(args, 0, "tailList");
-    return new UplcAst.Const.ProtoList(
+    // Preserve the element type so a later mkCons onto an emptied list still
+    // unlifts its head as the right type.
+    return new UplcAst.Const.ProtoList(list.elementType(),
         list.elements().subList(1, list.elements().size()));
   }
 
@@ -594,9 +645,67 @@ public final class Builtins {
     checkArgCount(builtinName("equalsData"), args, 2);
     byte[] a = getData(args, 0, "equalsData");
     byte[] b = getData(args, 1, "equalsData");
-    // Structural equality via byte-level CBOR comparison.
-    // Plutus Core Data uses canonical CBOR encoding, so byte equality is correct.
-    return new UplcAst.Const.BoolValue(Arrays.equals(a, b));
+    // Plutus `equalsData` is STRUCTURAL (derived Eq Data), not byte equality:
+    // two Data values can be semantically equal yet differ in CBOR (definite vs
+    // indefinite lengths, bignum vs not, chunked vs not). A bean-constructed Data
+    // compared against an on-chain one byte-wise would wrongly differ — so compare
+    // the decoded trees.
+    return new UplcAst.Const.BoolValue(dataStructEquals(a, b));
+  }
+
+  /** Structural equality of two CBOR-encoded Plutus {@code Data} values. */
+  private static boolean dataStructEquals(byte[] a, byte[] b) {
+    int ca = classifyData(a);
+    int cb = classifyData(b);
+    if (ca != cb) {
+      return false;
+    }
+    return switch (ca) {
+      case 4 -> decodeCborInteger(a).equals(decodeCborInteger(b));               // I
+      case 5 -> Arrays.equals(decodeCborByteString(a), decodeCborByteString(b)); // B
+      case 3 -> dataListEquals(decodeCborList(a), decodeCborList(b));            // List
+      case 1 -> { // Constr: tag + fields
+        var pa = decodeCborConstr(a);
+        var pb = decodeCborConstr(b);
+        yield ((UplcAst.Const.IntegerValue) pa.fst()).value()
+                  .equals(((UplcAst.Const.IntegerValue) pb.fst()).value())
+            && dataListEquals((UplcAst.Const.ProtoList) pa.snd(),
+                              (UplcAst.Const.ProtoList) pb.snd());
+      }
+      case 2 -> { // Map: positional list of (Data, Data) pairs
+        var ma = decodeCborMap(a).elements();
+        var mb = decodeCborMap(b).elements();
+        if (ma.size() != mb.size()) {
+          yield false;
+        }
+        for (int i = 0; i < ma.size(); i++) {
+          var pa = (UplcAst.Const.ProtoPair) ma.get(i);
+          var pb = (UplcAst.Const.ProtoPair) mb.get(i);
+          if (!dataStructEquals(dataBytes(pa.fst()), dataBytes(pb.fst()))
+              || !dataStructEquals(dataBytes(pa.snd()), dataBytes(pb.snd()))) {
+            yield false;
+          }
+        }
+        yield true;
+      }
+      default -> Arrays.equals(a, b); // unreachable; defensive
+    };
+  }
+
+  private static boolean dataListEquals(UplcAst.Const.ProtoList la, UplcAst.Const.ProtoList lb) {
+    if (la.elements().size() != lb.elements().size()) {
+      return false;
+    }
+    for (int i = 0; i < la.elements().size(); i++) {
+      if (!dataStructEquals(dataBytes(la.elements().get(i)), dataBytes(lb.elements().get(i)))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static byte[] dataBytes(UplcAst.Const c) {
+    return ((UplcAst.Const.DataValue) c).cbor();
   }
 
   private static UplcAst.Const serialiseData(List<UplcAst.Const> args) {
@@ -623,16 +732,21 @@ public final class Builtins {
     return new UplcAst.Const.ProtoPair(fst, snd);
   }
 
+  // mkNilData : () -> list data   and   mkNilPairData : () -> list (pair data data)
+  // both yield an EMPTY LIST (not a Data value). The list is tagged with its
+  // element type so that a later `mkCons` unlifts its head as that type — consing
+  // a Data onto it succeeds, consing a mismatched value fails (conformance
+  // mkCons-fail; real validators build the ScriptContext list this way).
   private static UplcAst.Const mkNilData(List<UplcAst.Const> args) {
     checkArgCount(builtinName("mkNilData"), args, 1);
     getUnit(args, 0, "mkNilData");
-    return new UplcAst.Const.DataValue(new byte[]{(byte)0xD8, 0x79, (byte)0x80});
+    return new UplcAst.Const.ProtoList(UplcAst.Type.DATA, List.of());
   }
 
   private static UplcAst.Const mkNilPairData(List<UplcAst.Const> args) {
     checkArgCount(builtinName("mkNilPairData"), args, 1);
     getUnit(args, 0, "mkNilPairData");
-    return new UplcAst.Const.DataValue(new byte[]{(byte)0xD8, 0x79, (byte)0x80});
+    return new UplcAst.Const.ProtoList(UplcAst.Type.PAIR, List.of());
   }
 
   // ===========================================================================
@@ -976,10 +1090,11 @@ public final class Builtins {
     }
     int dataLen = bytes.length - offset;
 
-    byte[] cbor = new byte[2 + headerSize(dataLen) + dataLen];
+    byte[] cbor = new byte[1 + headerSize(dataLen) + dataLen];
     int pos = 0;
     cbor[pos++] = (byte) ((byte) 0xC0 | tag); // 0xC2 or 0xC3
-    pos += encodeCborByteStringHeader(cbor, pos, dataLen);
+    // encodeCborByteStringHeader returns the NEW absolute position, not a size.
+    pos = encodeCborByteStringHeader(cbor, pos, dataLen);
     System.arraycopy(bytes, offset, cbor, pos, dataLen);
     return cbor;
   }
@@ -1164,8 +1279,9 @@ public final class Builtins {
       BigInteger n = decodeCborUintValue(cbor, posRef, additional);
       return n.negate().subtract(BigInteger.ONE);
     } else if (majorType == 6 && (additional == 2 || additional == 3)) {
-      // Tagged bignum: tag 2 = positive, tag 3 = negative
-      posRef[0] = pos;
+      // Tagged bignum: tag 2 = positive, tag 3 = negative. The 1-byte tag
+      // (0xC2/0xC3) is followed by the magnitude byte string — skip the tag.
+      posRef[0] = pos + 1;
       byte[] bytes = decodeCborByteString(cbor, posRef);
       BigInteger n = new BigInteger(1, bytes); // unsigned
       if (additional == 3) {
@@ -1244,6 +1360,22 @@ public final class Builtins {
     if (majorType != 2) {
       throw new IllegalArgumentException(
           "expected CBOR bytestring (major type 2), got " + majorType);
+    }
+
+    if (additional == 31) {
+      // Indefinite-length byte string: a run of definite-length chunks terminated
+      // by a break (0xFF). Plutus serialises Data bytestrings > 64 bytes this way.
+      java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+      while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
+        int[] chunkRef = {pos};
+        out.writeBytes(decodeCborByteString(cbor, chunkRef)); // each chunk is definite
+        pos = chunkRef[0];
+      }
+      if (pos < cbor.length && (cbor[pos] & 0xFF) == 0xFF) {
+        pos++; // consume the break
+      }
+      posRef[0] = pos;
+      return out.toByteArray();
     }
 
     long len;
@@ -1463,7 +1595,9 @@ public final class Builtins {
         pos++; // skip break
       }
     } else {
-      elements = decodeCborArrayElements(cbor, pos);
+      // decodeCborArrayElements re-reads the array header itself, so pass its
+      // position (0), not the position past it.
+      elements = decodeCborArrayElements(cbor, 0);
     }
 
     return new UplcAst.Const.ProtoList(elements);
@@ -1541,44 +1675,37 @@ public final class Builtins {
     }
     int initial = cbor[0] & 0xFF;
     int majorType = initial >> 5;
+    int additional = initial & 0x1F;
 
-    if (majorType == 6) {
-      // Tagged: check for constructor tags
-      // We need at least 2 bytes for a tag
-      if (cbor.length < 2) return 4;
-      int tag = cbor[1] & 0xFF;
-
-      if (tag >= 121 && tag <= 124 && cbor.length > 2) {
-        // Check what follows the tag
-        int nextMajor = (cbor[2] & 0xFF) >> 5;
-        if (tag == 121 && (nextMajor == 0 || nextMajor == 1)) {
-          return 4; // iData wrapper
-        } else if (tag == 122 && nextMajor == 2) {
-          return 5; // bData wrapper
-        } else if (tag == 123 && nextMajor == 4) {
-          return 3; // listData wrapper
-        } else if (tag == 124 && nextMajor == 5) {
-          return 2; // mapData wrapper
+    return switch (majorType) {
+      case 0, 1 -> 4; // integer
+      case 2 -> 5;    // bytestring
+      case 4 -> 3;    // list (array)
+      case 5 -> 2;    // map
+      case 6 -> {
+        // Read the CBOR tag value (inline for ai<24, 1-byte for 24, 2-byte for 25).
+        // Plutus Data uses: tag 2/3 = bignum integer; tags 121-127 / 1280-1400 /
+        // 102 = Constr. (There are NO "iData/bData/list/mapData wrapper" tags.)
+        long tag;
+        if (additional < 24) {
+          tag = additional;
+        } else if (additional == 24 && cbor.length > 1) {
+          tag = cbor[1] & 0xFF;
+        } else if (additional == 25 && cbor.length > 2) {
+          tag = ((long) (cbor[1] & 0xFF) << 8) | (cbor[2] & 0xFF);
+        } else {
+          yield 4; // unrecognised tag encoding
         }
-        // Otherwise it's a compact constructor
-        return 1;
-      } else if (tag >= 125 && tag <= 127) {
-        return 1; // compact constructors 4-6
-      } else if (tag == 102) {
-        return 1; // general constructor
+        if (tag == 2 || tag == 3) {
+          yield 4; // bignum → integer
+        }
+        if ((tag >= 121 && tag <= 127) || (tag >= 1280 && tag <= 1400) || tag == 102) {
+          yield 1; // Constr
+        }
+        yield 4; // unknown tag — default
       }
-    } else if (majorType == 0 || majorType == 1) {
-      return 4; // integer
-    } else if (majorType == 2) {
-      return 5; // bytestring
-    } else if (majorType == 4) {
-      return 3; // array (list)
-    } else if (majorType == 5) {
-      return 2; // map
-    }
-
-    // Default to integer
-    return 4;
+      default -> 4;
+    };
   }
 
   // ===========================================================================
@@ -1603,13 +1730,23 @@ public final class Builtins {
         // unsigned/negative int: pos was already advanced by readCborLength
         posRef[0] = pos + sizeOfAdditional(additional);
       }
-      case 2 -> {
-        // byte string: skip the bytes
-        posRef[0] = posHeaderEnd(pos, additional) + (int) len;
-      }
-      case 3 -> {
-        // text string: skip the bytes
-        posRef[0] = posHeaderEnd(pos, additional) + (int) len;
+      case 2, 3 -> {
+        // byte / text string
+        if (additional == 31) {
+          // indefinite-length: skip definite chunks until the break
+          pos = posHeaderEnd(pos, additional);
+          while (pos < data.length && (data[pos] & 0xFF) != 0xFF) {
+            posRef[0] = pos;
+            skipCborValue(data, posRef);
+            pos = posRef[0];
+          }
+          if (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
+            pos++; // skip break
+          }
+          posRef[0] = pos;
+        } else {
+          posRef[0] = posHeaderEnd(pos, additional) + (int) len;
+        }
       }
       case 4 -> {
         // array: skip each element
@@ -1955,13 +2092,15 @@ public final class Builtins {
     BigInteger n = getInteger(args, 1, "shiftByteString");
     long totalBits = (long) s.length * 8;
     if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
-    // For huge shifts, clamp to total_bits (result is all zeros either way)
+    // The shift amount must fit a signed 64-bit integer; otherwise evaluation
+    // fails (it cannot be represented). Within range, large shifts clamp to
+    // total_bits (the result is all zeros either way).
     long shift;
     try {
       shift = n.longValueExact();
     } catch (ArithmeticException e) {
-      // Value doesn't fit in long; if positive -> all zeros, if negative -> huge right shift = all zeros
-      shift = n.signum() > 0 ? totalBits : -totalBits;
+      throw new CekMachine.CekException(
+          "shiftByteString: shift amount does not fit in a 64-bit integer");
     }
     if (shift > totalBits) shift = totalBits;
     if (shift < -totalBits) shift = -totalBits;
@@ -1998,6 +2137,13 @@ public final class Builtins {
     byte[] s = getByteString(args, 0, "rotateByteString");
     BigInteger n = getInteger(args, 1, "rotateByteString");
     if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
+    // The rotation amount must fit a signed 64-bit integer; otherwise eval fails.
+    try {
+      n.longValueExact();
+    } catch (ArithmeticException e) {
+      throw new CekMachine.CekException(
+          "rotateByteString: rotation amount does not fit in a 64-bit integer");
+    }
     int totalBits = s.length * 8;
     long shift = n.mod(BigInteger.valueOf(totalBits)).longValue();
     if (shift == 0) return new UplcAst.Const.ByteStringValue(s.clone());
@@ -2219,6 +2365,73 @@ public final class Builtins {
         getByteString(args, 1, "bls12_381_GG_verifyAggregate")));
   }
 
+  // BLS12-381 multi-scalar multiplication (CIP-133, VanRossum/PV11):
+  // [Integer] -> [G_element] -> G_element, computing Σ scalars[i]·points[i].
+  // The two lists must be non-empty and of equal length, else evaluation fails.
+  private static UplcAst.Const blsG1MultiScalarMul(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G1_multiScalarMul"), args, 2);
+    var scalars = getProtoList(args, 0, "bls12_381_G1_multiScalarMul");
+    var points = getProtoList(args, 1, "bls12_381_G1_multiScalarMul");
+    // CIP-133: iterate over min(len) pairs (extra entries in the longer list are
+    // ignored); empty input yields the identity (handled downstream).
+    int n = Math.min(scalars.elements().size(), points.elements().size());
+    BigInteger[] s = new BigInteger[n];
+    byte[][] p = new byte[n][];
+    for (int i = 0; i < n; i++) {
+      s[i] = constInteger(scalars.elements().get(i), "bls12_381_G1_multiScalarMul");
+      checkMsmScalarBound(s[i], "bls12_381_G1_multiScalarMul");
+      p[i] = constG1(points.elements().get(i), "bls12_381_G1_multiScalarMul");
+    }
+    return new UplcAst.Const.Bls12_381_G1_Element(
+        com.zw3rk.bean.crypto.Bls12381.g1MultiScalarMul(s, p));
+  }
+
+  private static UplcAst.Const blsG2MultiScalarMul(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("bls12_381_G2_multiScalarMul"), args, 2);
+    var scalars = getProtoList(args, 0, "bls12_381_G2_multiScalarMul");
+    var points = getProtoList(args, 1, "bls12_381_G2_multiScalarMul");
+    int n = Math.min(scalars.elements().size(), points.elements().size());
+    BigInteger[] s = new BigInteger[n];
+    byte[][] p = new byte[n][];
+    for (int i = 0; i < n; i++) {
+      s[i] = constInteger(scalars.elements().get(i), "bls12_381_G2_multiScalarMul");
+      checkMsmScalarBound(s[i], "bls12_381_G2_multiScalarMul");
+      p[i] = constG2(points.elements().get(i), "bls12_381_G2_multiScalarMul");
+    }
+    return new UplcAst.Const.Bls12_381_G2_Element(
+        com.zw3rk.bean.crypto.Bls12381.g2MultiScalarMul(s, p));
+  }
+
+  // CIP-133: a multi-scalar-mul scalar must fit a signed 4096-bit range,
+  // i.e. -2^4095 <= scalar <= 2^4095 - 1; out of range is an evaluation failure.
+  private static final BigInteger MSM_SCALAR_MAX = BigInteger.ONE.shiftLeft(4095).subtract(BigInteger.ONE);
+  private static final BigInteger MSM_SCALAR_MIN = BigInteger.ONE.shiftLeft(4095).negate();
+
+  private static void checkMsmScalarBound(BigInteger s, String name) {
+    if (s.compareTo(MSM_SCALAR_MAX) > 0 || s.compareTo(MSM_SCALAR_MIN) < 0)
+      throw new CekMachine.CekException(name + ": scalar out of range [-2^4095, 2^4095-1]");
+  }
+
+  private static BigInteger constInteger(UplcAst.Const c, String name) {
+    if (c instanceof UplcAst.Const.IntegerValue iv) return iv.value();
+    throw new CekMachine.CekException(name + ": expected integer scalar, got "
+        + c.getClass().getSimpleName());
+  }
+
+  private static byte[] constG1(UplcAst.Const c, String name) {
+    if (c instanceof UplcAst.Const.Bls12_381_G1_Element g) return g.compressed();
+    if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new CekMachine.CekException(name + ": expected G1 element, got "
+        + c.getClass().getSimpleName());
+  }
+
+  private static byte[] constG2(UplcAst.Const c, String name) {
+    if (c instanceof UplcAst.Const.Bls12_381_G2_Element g) return g.compressed();
+    if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new CekMachine.CekException(name + ": expected G2 element, got "
+        + c.getClass().getSimpleName());
+  }
+
   private static byte[] mlResultBytes(List<UplcAst.Const> args, int idx) {
     var arg = args.get(idx);
     if (arg instanceof UplcAst.Const.Bls12_381_MlResult mr) return mr.bytes();
@@ -2273,25 +2486,227 @@ public final class Builtins {
 
   private static UplcAst.Const lengthOfArray(List<UplcAst.Const> args) {
     checkArgCount(builtinName("lengthOfArray"), args, 1);
-    var list = getProtoList(args, 0, "lengthOfArray");
-    return new UplcAst.Const.IntegerValue(BigInteger.valueOf(list.elements().size()));
+    return new UplcAst.Const.IntegerValue(
+        BigInteger.valueOf(getArrayElements(args, 0, "lengthOfArray").size()));
   }
 
   private static UplcAst.Const listToArray(List<UplcAst.Const> args) {
     checkArgCount(builtinName("listToArray"), args, 1);
-    return args.get(0); // Array is the same as list internally
+    // CIP-138: convert a list to a distinct Array constant (constant-time index).
+    return new UplcAst.Const.ProtoArray(getProtoList(args, 0, "listToArray").elements());
   }
 
   private static UplcAst.Const indexArray(List<UplcAst.Const> args) {
     checkArgCount(builtinName("indexArray"), args, 2);
-    var list = getProtoList(args, 0, "indexArray");
+    var elems = getArrayElements(args, 0, "indexArray");
     BigInteger idx = getInteger(args, 1, "indexArray");
     int i = idx.intValue();
-    if (i < 0 || i >= list.elements().size())
+    if (idx.signum() < 0 || idx.compareTo(BigInteger.valueOf(elems.size())) >= 0)
       throw new CekMachine.CekException("indexArray: index out of bounds");
-    return list.elements().get(i);
+    return elems.get(i);
   }
 
+  /** Elements of an Array argument (tolerating a list, since arrays are produced
+   *  from lists via listToArray and the two share an element representation). */
+  private static List<UplcAst.Const> getArrayElements(
+      List<UplcAst.Const> args, int idx, String name) {
+    var a = args.get(idx);
+    if (a instanceof UplcAst.Const.ProtoArray arr) return arr.elements();
+    if (a instanceof UplcAst.Const.ProtoList list) return list.elements();
+    throw new CekMachine.CekException(name + ": expected array, got "
+        + a.getClass().getSimpleName());
+  }
+
+
+  // ===========================================================================
+  // Multi-asset Value / MaryEraValue (CIP-153, VanRossum/PV11)
+  //
+  // A Value is a canonical nested map policyId -> tokenName -> quantity, keyed by
+  // lowercase hex (hex order == byte order). Invariants kept on every result:
+  // sorted unique keys, no empty inner maps, no zero quantities, quantity within
+  // [-2^127, 2^127-1]. valueData/unValueData convert to/from the existing on-chain
+  // Value Data encoding (Map cs (Map tn qty)).
+  // ===========================================================================
+
+  private static final BigInteger COIN_MAX = BigInteger.ONE.shiftLeft(127).subtract(BigInteger.ONE);
+  private static final BigInteger COIN_MIN = BigInteger.ONE.shiftLeft(127).negate();
+  private static final int ASSET_KEY_MAX = 32;
+  private static final HexFormat HEX = HexFormat.of();
+
+  private static UplcAst.Const.ValueValue getValue(List<UplcAst.Const> args, int idx, String name) {
+    var a = args.get(idx);
+    if (a instanceof UplcAst.Const.ValueValue v) return v;
+    throw new CekMachine.CekException(
+        name + ": expected value, got " + a.getClass().getSimpleName());
+  }
+
+  private static void checkCoinBounds(BigInteger q, String name) {
+    if (q.compareTo(COIN_MIN) < 0 || q.compareTo(COIN_MAX) > 0)
+      throw new CekMachine.CekException(name + ": quantity out of range [-2^127, 2^127-1]");
+  }
+
+  private static void requireAllPositive(UplcAst.Const.ValueValue v, String name) {
+    for (var inner : v.assets().values())
+      for (var q : inner.values())
+        if (q.signum() < 0)
+          throw new CekMachine.CekException(name + ": negative quantity not allowed");
+  }
+
+  private static TreeMap<String, SortedMap<String, BigInteger>> deepCopy(
+      SortedMap<String, SortedMap<String, BigInteger>> src) {
+    var copy = new TreeMap<String, SortedMap<String, BigInteger>>();
+    for (var e : src.entrySet()) copy.put(e.getKey(), new TreeMap<>(e.getValue()));
+    return copy;
+  }
+
+  private static UplcAst.Const lookupCoin(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("lookupCoin"), args, 3);
+    byte[] cs = getByteString(args, 0, "lookupCoin");
+    byte[] tn = getByteString(args, 1, "lookupCoin");
+    var v = getValue(args, 2, "lookupCoin");
+    var inner = v.assets().get(HEX.formatHex(cs));
+    BigInteger q = inner == null ? BigInteger.ZERO : inner.getOrDefault(HEX.formatHex(tn), BigInteger.ZERO);
+    return new UplcAst.Const.IntegerValue(q);
+  }
+
+  private static UplcAst.Const insertCoin(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("insertCoin"), args, 4);
+    byte[] cs = getByteString(args, 0, "insertCoin");
+    byte[] tn = getByteString(args, 1, "insertCoin");
+    BigInteger q = getInteger(args, 2, "insertCoin");
+    var v = getValue(args, 3, "insertCoin");
+    String csHex = HEX.formatHex(cs), tnHex = HEX.formatHex(tn);
+    var assets = deepCopy(v.assets());
+    if (q.signum() == 0) {
+      var inner = assets.get(csHex);
+      if (inner != null) {
+        inner.remove(tnHex);
+        if (inner.isEmpty()) assets.remove(csHex);
+      }
+    } else {
+      if (cs.length > ASSET_KEY_MAX || tn.length > ASSET_KEY_MAX)
+        throw new CekMachine.CekException("insertCoin: currency symbol / token name exceeds 32 bytes");
+      checkCoinBounds(q, "insertCoin");
+      assets.computeIfAbsent(csHex, k -> new TreeMap<>()).put(tnHex, q);
+    }
+    return new UplcAst.Const.ValueValue(assets);
+  }
+
+  private static UplcAst.Const unionValue(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("unionValue"), args, 2);
+    var a = getValue(args, 0, "unionValue");
+    var b = getValue(args, 1, "unionValue");
+    var assets = deepCopy(a.assets());
+    for (var pe : b.assets().entrySet()) {
+      var inner = assets.computeIfAbsent(pe.getKey(), k -> new TreeMap<>());
+      for (var te : pe.getValue().entrySet()) {
+        BigInteger sum = inner.getOrDefault(te.getKey(), BigInteger.ZERO).add(te.getValue());
+        if (sum.signum() == 0) {
+          inner.remove(te.getKey());
+        } else {
+          checkCoinBounds(sum, "unionValue"); // a summed quantity must stay in range
+          inner.put(te.getKey(), sum);
+        }
+      }
+      if (inner.isEmpty()) assets.remove(pe.getKey());
+    }
+    return new UplcAst.Const.ValueValue(assets);
+  }
+
+  private static UplcAst.Const valueContains(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("valueContains"), args, 2);
+    var a = getValue(args, 0, "valueContains");
+    var b = getValue(args, 1, "valueContains");
+    // CIP-153: containment requires positive amounts in both values; a negative
+    // quantity in either operand is an evaluation failure (not a false result).
+    requireAllPositive(a, "valueContains");
+    requireAllPositive(b, "valueContains");
+    for (var pe : b.assets().entrySet()) {
+      var ai = a.assets().get(pe.getKey());
+      for (var te : pe.getValue().entrySet()) {
+        BigInteger qa = ai == null ? BigInteger.ZERO : ai.getOrDefault(te.getKey(), BigInteger.ZERO);
+        if (qa.compareTo(te.getValue()) < 0) return new UplcAst.Const.BoolValue(false);
+      }
+    }
+    return new UplcAst.Const.BoolValue(true);
+  }
+
+  private static UplcAst.Const scaleValue(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("scaleValue"), args, 2);
+    BigInteger n = getInteger(args, 0, "scaleValue");
+    var v = getValue(args, 1, "scaleValue");
+    var assets = new TreeMap<String, SortedMap<String, BigInteger>>();
+    if (n.signum() != 0) {
+      for (var pe : v.assets().entrySet()) {
+        var inner = new TreeMap<String, BigInteger>();
+        for (var te : pe.getValue().entrySet()) {
+          BigInteger scaled = te.getValue().multiply(n);
+          checkCoinBounds(scaled, "scaleValue");
+          inner.put(te.getKey(), scaled);
+        }
+        if (!inner.isEmpty()) assets.put(pe.getKey(), inner);
+      }
+    }
+    return new UplcAst.Const.ValueValue(assets);
+  }
+
+  private static UplcAst.Const valueData(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("valueData"), args, 1);
+    var v = getValue(args, 0, "valueData");
+    List<UplcAst.Const.ProtoPair> outer = new ArrayList<>();
+    for (var pe : v.assets().entrySet()) {
+      List<UplcAst.Const.ProtoPair> inner = new ArrayList<>();
+      for (var te : pe.getValue().entrySet()) {
+        inner.add(new UplcAst.Const.ProtoPair(
+            new UplcAst.Const.DataValue(encodeCborByteString(HEX.parseHex(te.getKey()))),
+            new UplcAst.Const.DataValue(encodeCborInteger(te.getValue()))));
+      }
+      outer.add(new UplcAst.Const.ProtoPair(
+          new UplcAst.Const.DataValue(encodeCborByteString(HEX.parseHex(pe.getKey()))),
+          new UplcAst.Const.DataValue(encodeCborMap(inner))));
+    }
+    return new UplcAst.Const.DataValue(encodeCborMap(outer));
+  }
+
+  private static UplcAst.Const unValueData(List<UplcAst.Const> args) {
+    checkArgCount(builtinName("unValueData"), args, 1);
+    byte[] cbor = getData(args, 0, "unValueData");
+    var outer = decodeCborMap(cbor);
+    var assets = new TreeMap<String, SortedMap<String, BigInteger>>();
+    String prevCs = null;
+    for (var e : outer.elements()) {
+      var pair = (UplcAst.Const.ProtoPair) e;
+      byte[] cs = decodeCborByteString(((UplcAst.Const.DataValue) pair.fst()).cbor());
+      if (cs.length > ASSET_KEY_MAX)
+        throw new CekMachine.CekException("unValueData: currency symbol exceeds 32 bytes");
+      String csHex = HEX.formatHex(cs);
+      if (prevCs != null && csHex.compareTo(prevCs) <= 0)
+        throw new CekMachine.CekException("unValueData: non-canonical (currency keys not strictly ascending)");
+      prevCs = csHex;
+      var innerMap = decodeCborMap(((UplcAst.Const.DataValue) pair.snd()).cbor());
+      var inner = new TreeMap<String, BigInteger>();
+      String prevTn = null;
+      for (var ie : innerMap.elements()) {
+        var ip = (UplcAst.Const.ProtoPair) ie;
+        byte[] tn = decodeCborByteString(((UplcAst.Const.DataValue) ip.fst()).cbor());
+        if (tn.length > ASSET_KEY_MAX)
+          throw new CekMachine.CekException("unValueData: token name exceeds 32 bytes");
+        String tnHex = HEX.formatHex(tn);
+        if (prevTn != null && tnHex.compareTo(prevTn) <= 0)
+          throw new CekMachine.CekException("unValueData: non-canonical (token keys not strictly ascending)");
+        prevTn = tnHex;
+        BigInteger q = decodeCborInteger(((UplcAst.Const.DataValue) ip.snd()).cbor());
+        if (q.signum() == 0)
+          throw new CekMachine.CekException("unValueData: non-canonical (zero quantity)");
+        checkCoinBounds(q, "unValueData");
+        inner.put(tnHex, q);
+      }
+      if (inner.isEmpty())
+        throw new CekMachine.CekException("unValueData: non-canonical (empty inner map)");
+      assets.put(csHex, inner);
+    }
+    return new UplcAst.Const.ValueValue(assets);
+  }
 
   private static void checkDivisionByZero(BigInteger divisor, String name) {
     if (divisor.signum() == 0) {

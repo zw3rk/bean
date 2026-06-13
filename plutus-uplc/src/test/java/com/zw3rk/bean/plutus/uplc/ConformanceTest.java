@@ -63,8 +63,9 @@ class ConformanceTest {
       String expected = normalize(extractTerm(c.expectedProgram()));
       assertEquals(expected, actual,
           "Result mismatch for " + c.name());
-      assertTrue(result.budget().cpu() >= 0);
-      assertTrue(result.budget().memory() >= 0);
+      // Cost-model conformance: when the golden carries a numeric budget, the
+      // computed CPU + memory must match it exactly (variant-E cost model).
+      assertBudget(c, result.budget());
     } catch (CekMachine.CekException e) {
       if (isExpectedFailure(c.expectedProgram())) return;
       throw new AssertionError("Unexpected evaluation failure for " + c.name()
@@ -73,6 +74,30 @@ class ConformanceTest {
       if (isExpectedFailure(c.expectedProgram())) return;
       throw e;
     }
+  }
+
+  /** Budget golden format: {@code ({cpu: N | mem: M})} (whitespace/newline tolerant). */
+  private static final Pattern BUDGET =
+      Pattern.compile("cpu:\\s*(\\d+)\\s*\\|\\s*mem:\\s*(\\d+)");
+
+  /**
+   * Assert the computed budget matches the golden, when one is present and
+   * numeric. A blank golden (corpus without budgets) or an "evaluation failure"
+   * golden is skipped — failures are covered by the exception path above.
+   */
+  private void assertBudget(ConformanceTests.Case c, ExBudget actual) {
+    String b = c.expectedBudget();
+    if (b == null || b.isBlank() || b.contains("evaluation failure")) {
+      return;
+    }
+    var m = BUDGET.matcher(b);
+    if (!m.find()) {
+      return; // unrecognized budget format — skip rather than false-fail
+    }
+    long cpu = Long.parseLong(m.group(1));
+    long mem = Long.parseLong(m.group(2));
+    assertEquals(cpu, actual.cpu(), "CPU budget mismatch for " + c.name());
+    assertEquals(mem, actual.memory(), "Memory budget mismatch for " + c.name());
   }
 
   static String normalize(String s) {
@@ -84,7 +109,13 @@ class ConformanceTest {
             .replaceAll("\\( \\[", "( [")
             .replaceAll("\\s+", " ")
             .replaceAll("\\s*,\\s*", ", ")
-            .replaceAll("\\(con \\((array|list) (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)", "(con (list")
+            // Canonicalize "( #hex" → "(#hex": UPLC whitespace is insignificant, but
+            // upstream pretty-prints Value pairs with a space after the open paren.
+            .replaceAll("\\( +#", "(#")
+            // Drop the element-type annotation but keep the container kind, so a
+            // list and an array stay distinct (CIP-138 Array is its own type).
+            .replaceAll("\\(con \\(array (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)", "(con (array")
+            .replaceAll("\\(con \\(list (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)", "(con (list")
             .replaceAll("\\(con \\(pair (?:[^()]|\\([^()]*\\))*\\)", "(con (pair")
             .replaceAll("\\b[a-z][a-zA-Z0-9_]*-(\\d+)\\b", "$1")
             .replaceAll("\\b[a-z][a-zA-Z0-9_]*_(\\d+)\\b", "$1")
@@ -323,7 +354,9 @@ class ConformanceTest {
           "(con bytestring #" + HEX.formatHex(bs) + ")";
       case UplcAst.Const.StringValue(var s) ->
           "(con string " + escapeString(s) + ")";
-      case UplcAst.Const.ProtoList(var elems) -> formatProtoList(elems);
+      case UplcAst.Const.ProtoList(var _, var elems) -> formatProtoList(elems);
+      case UplcAst.Const.ProtoArray(var elems) -> formatProtoArray(elems);
+      case UplcAst.Const.ValueValue(var assets) -> formatValueConst(assets);
       case UplcAst.Const.ProtoPair(var fst, var snd) ->
           "(con (pair value value) (" + formatConstElement(fst) + ", " + formatConstElement(snd) + "))";
       case UplcAst.Const.DataValue(var cbor) -> formatDataValueCbor(cbor);
@@ -344,6 +377,28 @@ class ConformanceTest {
     return "(con (list value) [" + sj + "])";
   }
 
+  static String formatProtoArray(List<UplcAst.Const> elems) {
+    if (elems.isEmpty()) return "(con (array value) [])";
+    StringJoiner sj = new StringJoiner(",");
+    for (UplcAst.Const e : elems) sj.add(formatConstElement(e));
+    return "(con (array value) [" + sj + "])";
+  }
+
+  /** Format a multi-asset Value constant (CIP-153):
+   *  {@code (con value [(#policy, [(#token, qty), ...]), ...])}. */
+  static String formatValueConst(
+      java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> assets) {
+    StringJoiner outer = new StringJoiner(", ");
+    for (var pe : assets.entrySet()) {
+      StringJoiner inner = new StringJoiner(", ");
+      for (var te : pe.getValue().entrySet()) {
+        inner.add("(#" + te.getKey() + ", " + te.getValue() + ")");
+      }
+      outer.add("(#" + pe.getKey() + ", [" + inner + "])");
+    }
+    return "(con value [" + outer + "])";
+  }
+
   /** Format a constant element without the `(con Type ...)` wrapper when possible. */
   static String formatConstElement(UplcAst.Const c) {
     return switch (c) {
@@ -354,7 +409,13 @@ class ConformanceTest {
       case UplcAst.Const.StringValue(var s) -> "\"" + escapeString2(s) + "\"";
       case UplcAst.Const.ProtoPair(var fst, var snd) ->
           "(" + formatConstElement(fst) + ", " + formatConstElement(snd) + ")";
-      case UplcAst.Const.ProtoList(var elems) -> {
+      case UplcAst.Const.ProtoList(var _, var elems) -> {
+        if (elems.isEmpty()) yield "[]";
+        StringJoiner sj = new StringJoiner(",");
+        for (UplcAst.Const e : elems) sj.add(formatConstElement(e));
+        yield "[" + sj + "]";
+      }
+      case UplcAst.Const.ProtoArray(var elems) -> {
         if (elems.isEmpty()) yield "[]";
         StringJoiner sj = new StringJoiner(",");
         for (UplcAst.Const e : elems) sj.add(formatConstElement(e));
@@ -365,17 +426,26 @@ class ConformanceTest {
     };
   }
 
+  // Haskell-style names for the C0 control characters (0x00-0x1F), as Plutus
+  // prints them: \a \b \t \n \v \f \r for 0x07-0x0D, abbreviations otherwise.
+  private static final String[] C0_ESCAPES = {
+    "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "a", "b", "t", "n", "v", "f", "r",
+    "SO", "SI", "DLE", "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM",
+    "SUB", "ESC", "FS", "GS", "RS", "US"
+  };
+
+  /** Escape a string body the way Plutus prints it: printable characters
+   *  (including Unicode, e.g. λ, ∈, €) stay literal; {@code \} and {@code "} are
+   *  escaped; C0 controls and DEL use Haskell-style named escapes. */
   static String escapeString2(String s) {
     StringBuilder sb = new StringBuilder();
-    for (char ch : s.toCharArray()) {
-      switch (ch) {
-        case '\\' -> sb.append("\\\\");
-        case '"' -> sb.append("\\\"");
-        case '\n' -> sb.append("\\n");
-        case '\t' -> sb.append("\\t");
-        default -> sb.append(ch);
-      }
-    }
+    s.codePoints().forEach(cp -> {
+      if (cp == '\\') sb.append("\\\\");
+      else if (cp == '"') sb.append("\\\"");
+      else if (cp == 0x7F) sb.append("\\DEL");
+      else if (cp < 0x20) sb.append('\\').append(C0_ESCAPES[cp]);
+      else sb.appendCodePoint(cp);
+    });
     return sb.toString();
   }
 
@@ -452,29 +522,7 @@ class ConformanceTest {
   }
 
   static String escapeString(String s) {
-    StringBuilder sb = new StringBuilder("\"");
-    for (int i = 0; i < s.length(); i++) {
-      char ch = s.charAt(i);
-      switch (ch) {
-        case '\\' -> sb.append("\\\\");
-        case '"' -> sb.append("\\\"");
-        case '\n' -> sb.append("\\n");
-        case '\t' -> sb.append("\\t");
-        case '\r' -> sb.append("\\r");
-        default -> {
-          if (ch > 127) {
-            int cp = s.codePointAt(i);
-            sb.append('\\').append(cp);
-            if (Character.charCount(cp) > 1) i++;
-          } else if (ch < 32) {
-            sb.append(String.format("\\%03o", ch & 0xFF));
-          } else {
-            sb.append(ch);
-          }
-        }
-      }
-    }
-    return sb.append('"').toString();
+    return "\"" + escapeString2(s) + "\"";
   }
 
   /** Format a DataValue CBOR using constructor syntax when possible. */

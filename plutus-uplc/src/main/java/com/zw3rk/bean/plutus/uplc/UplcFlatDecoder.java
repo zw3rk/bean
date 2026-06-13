@@ -183,77 +183,149 @@ public final class UplcFlatDecoder {
 
   // ---- Constant -------------------------------------------------------------
 
-  private static UplcAst.Const decodeConstant(FlatReader r) {
-    // Constant type is encoded as a natural number (the type tag)
-    int typeTag = (int) r.readNaturalLong();
+  // The constant-type tag-tree (the Plutus flat encoding of a `DefaultUni`):
+  // a constant is the type, encoded as a list of 4-bit tags (a pre-order
+  // traversal where tag 7 = type application), followed by the value.
+  private sealed interface CType {}
+  private enum Prim implements CType { INTEGER, BYTESTRING, STRING, UNIT, BOOL, DATA, G1, G2, MLRESULT, VALUE }
+  private record ListT(CType elem) implements CType {}
+  private record ArrayT(CType elem) implements CType {}
+  private record PairT(CType a, CType b) implements CType {}
 
-    return switch (typeTag) {
-      case 0 -> { // integer
-        // Integers are zigzag-encoded
-        BigInteger n = decodeZigzag(r);
-        yield new UplcAst.Const.IntegerValue(n);
-      }
-      case 1 -> { // bytestring
-        long len = r.readNaturalLong();
-        byte[] bs = new byte[(int) len];
-        // Bytestrings are byte-aligned: skip to next byte boundary
-        if (r.bitPos != 0) { r.bitPos = 0; r.bytePos++; }
-        System.arraycopy(r.buf, r.bytePos, bs, 0, (int) len);
-        r.bytePos += (int) len;
-        yield new UplcAst.Const.ByteStringValue(bs);
-      }
-      case 2 -> { // string
-        long len = r.readNaturalLong();
-        byte[] bs = new byte[(int) len];
-        if (r.bitPos != 0) { r.bitPos = 0; r.bytePos++; }
-        System.arraycopy(r.buf, r.bytePos, bs, 0, (int) len);
-        r.bytePos += (int) len;
-        yield new UplcAst.Const.StringValue(new String(bs, java.nio.charset.StandardCharsets.UTF_8));
-      }
-      case 3 -> // unit
-          new UplcAst.Const.UnitValue();
-      case 4 -> { // bool
-        int b = r.readBit();
-        yield new UplcAst.Const.BoolValue(b == 1);
-      }
-      case 5, 6, 7 -> { // data (Constr/Map/List/I/B)
-        // Data is encoded as CBOR, byte-aligned
-        if (r.bitPos != 0) { r.bitPos = 0; r.bytePos++; }
-        long len = r.readNaturalLong();
-        byte[] cbor = new byte[(int) len];
-        System.arraycopy(r.buf, r.bytePos, cbor, 0, (int) len);
-        r.bytePos += (int) len;
-        yield new UplcAst.Const.DataValue(cbor);
-      }
-      // BLS12-381 types (8-11)
-      case 8, 9, 10, 11 -> {
-        if (r.bitPos != 0) { r.bitPos = 0; r.bytePos++; }
-        long len = r.readNaturalLong();
-        byte[] elem = new byte[(int) len];
-        System.arraycopy(r.buf, r.bytePos, elem, 0, (int) len);
-        r.bytePos += (int) len;
-        yield switch (typeTag) {
-          case 8 -> new UplcAst.Const.Bls12_381_G1_Element(elem);
-          case 9 -> new UplcAst.Const.Bls12_381_G2_Element(elem);
-          case 10 -> new UplcAst.Const.Bls12_381_MlResult(elem);
-          default -> throw new IllegalArgumentException("flat: unknown BLS type " + typeTag);
+  private static UplcAst.Const decodeConstant(FlatReader r) {
+    return decodeConstValue(r, decodeConstType(r));
+  }
+
+  /** Decode the constant type: a flat list (1-prefixed elements, 0-terminated) of 4-bit tags. */
+  private static CType decodeConstType(FlatReader r) {
+    List<Integer> tags = new ArrayList<>();
+    while (r.readBit() == 1) {
+      tags.add(r.readBits(4));
+    }
+    int[] pos = {0};
+    CType t = parseConstType(tags, pos);
+    if (pos[0] != tags.size()) {
+      throw new IllegalArgumentException("flat: trailing constant type tags");
+    }
+    return t;
+  }
+
+  /** Parse one type from the pre-order 4-bit tag list. Tag 7 is type application. */
+  private static CType parseConstType(List<Integer> tags, int[] pos) {
+    if (pos[0] >= tags.size()) {
+      throw new IllegalArgumentException("flat: truncated constant type");
+    }
+    int tag = tags.get(pos[0]++);
+    return switch (tag) {
+      case 0 -> Prim.INTEGER;
+      case 1 -> Prim.BYTESTRING;
+      case 2 -> Prim.STRING;
+      case 3 -> Prim.UNIT;
+      case 4 -> Prim.BOOL;
+      case 8 -> Prim.DATA;
+      case 9 -> Prim.G1;
+      case 10 -> Prim.G2;
+      case 11 -> Prim.MLRESULT;
+      case 13 -> Prim.VALUE; // CIP-153 (provisional tag; absent from the V1/V2 corpus)
+      case 7 -> { // type application: (list a) = [7,5,a]; (pair a b) = [7,7,6,a,b]; (array a) = [7,12,a]
+        int ctor = tags.get(pos[0]++);
+        yield switch (ctor) {
+          case 5 -> new ListT(parseConstType(tags, pos));
+          case 12 -> new ArrayT(parseConstType(tags, pos));
+          case 7 -> {
+            int pairTag = tags.get(pos[0]++);
+            if (pairTag != 6) {
+              throw new IllegalArgumentException("flat: expected pair tag 6 but got " + pairTag);
+            }
+            yield new PairT(parseConstType(tags, pos), parseConstType(tags, pos));
+          }
+          default -> throw new IllegalArgumentException("flat: unexpected type-application tag " + ctor);
         };
       }
-      // ProtoList/Pair (12, 13)
-      case 12 -> { // proto-list: count ‖ [* constant]
-        long count = r.readNaturalLong();
-        List<UplcAst.Const> elems = new ArrayList<>();
-        for (long i = 0; i < count; i++) elems.add(decodeConstant(r));
-        yield new UplcAst.Const.ProtoList(elems);
-      }
-      case 13 -> { // proto-pair
-        UplcAst.Const fst = decodeConstant(r);
-        UplcAst.Const snd = decodeConstant(r);
-        yield new UplcAst.Const.ProtoPair(fst, snd);
-      }
-      default ->
-          throw new IllegalArgumentException("flat: unknown constant type tag " + typeTag);
+      default -> throw new IllegalArgumentException("flat: unknown constant type tag " + tag);
     };
+  }
+
+  /** Decode a constant value given its (already-decoded) type. */
+  private static UplcAst.Const decodeConstValue(FlatReader r, CType type) {
+    return switch (type) {
+      case Prim p -> switch (p) {
+        case INTEGER -> new UplcAst.Const.IntegerValue(decodeZigzag(r));
+        case BYTESTRING -> new UplcAst.Const.ByteStringValue(readChunkedBytes(r));
+        case STRING -> new UplcAst.Const.StringValue(
+            new String(readChunkedBytes(r), java.nio.charset.StandardCharsets.UTF_8));
+        case UNIT -> new UplcAst.Const.UnitValue();
+        case BOOL -> new UplcAst.Const.BoolValue(r.readBit() == 1);
+        case DATA -> new UplcAst.Const.DataValue(readChunkedBytes(r)); // CBOR bytes
+        case G1 -> new UplcAst.Const.Bls12_381_G1_Element(readChunkedBytes(r));
+        case G2 -> new UplcAst.Const.Bls12_381_G2_Element(readChunkedBytes(r));
+        case MLRESULT -> new UplcAst.Const.Bls12_381_MlResult(readChunkedBytes(r));
+        case VALUE -> valueFromProtoList(decodeConstant(r)); // nested list-of-pairs constant
+      };
+      case ListT(var elem) -> new UplcAst.Const.ProtoList(decodeConstList(r, elem));
+      case ArrayT(var elem) -> new UplcAst.Const.ProtoArray(decodeConstList(r, elem));
+      case PairT(var a, var b) ->
+          new UplcAst.Const.ProtoPair(decodeConstValue(r, a), decodeConstValue(r, b));
+    };
+  }
+
+  /** Decode a flat list of constants of the given element type (1-prefixed, 0-terminated). */
+  private static List<UplcAst.Const> decodeConstList(FlatReader r, CType elem) {
+    List<UplcAst.Const> elems = new ArrayList<>();
+    while (r.readBit() == 1) {
+      elems.add(decodeConstValue(r, elem));
+    }
+    return elems;
+  }
+
+  /**
+   * Read a byte string: align to the next byte boundary, then a sequence of
+   * blocks — each a 1-byte length (0–255) followed by that many bytes —
+   * terminated by a zero-length block. Used for bytestring / string / data /
+   * BLS-element values.
+   */
+  private static byte[] readChunkedBytes(FlatReader r) {
+    // Consume the byte-alignment filler. The flat filler is 0*1 to the next byte
+    // boundary, and a FULL byte (0x01) when already aligned — so we always
+    // advance exactly one byte position (matching the encoder's writeFiller).
+    r.bytePos++;
+    r.bitPos = 0;
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    while (true) {
+      if (r.bytePos >= r.buf.length) {
+        throw new IllegalArgumentException("flat: truncated byte-string block length");
+      }
+      int len = r.buf[r.bytePos++] & 0xFF;
+      if (len == 0) {
+        break;
+      }
+      if (r.bytePos + len > r.buf.length) {
+        throw new IllegalArgumentException("flat: truncated byte-string chunk");
+      }
+      out.write(r.buf, r.bytePos, len);
+      r.bytePos += len;
+    }
+    return out.toByteArray();
+  }
+
+  /** Reconstruct a multi-asset Value from its proto-list-of-pairs representation. */
+  private static UplcAst.Const valueFromProtoList(UplcAst.Const c) {
+    var list = (UplcAst.Const.ProtoList) c;
+    var assets = new java.util.TreeMap<String, java.util.SortedMap<String, BigInteger>>();
+    for (var oe : list.elements()) {
+      var op = (UplcAst.Const.ProtoPair) oe;
+      String policyHex = java.util.HexFormat.of().formatHex(
+          ((UplcAst.Const.ByteStringValue) op.fst()).bytes());
+      var inner = new java.util.TreeMap<String, BigInteger>();
+      for (var ie : ((UplcAst.Const.ProtoList) op.snd()).elements()) {
+        var ip = (UplcAst.Const.ProtoPair) ie;
+        inner.put(
+            java.util.HexFormat.of().formatHex(((UplcAst.Const.ByteStringValue) ip.fst()).bytes()),
+            ((UplcAst.Const.IntegerValue) ip.snd()).value());
+      }
+      assets.put(policyHex, inner);
+    }
+    return new UplcAst.Const.ValueValue(assets);
   }
 
   /** Decode a zigzag-encoded integer: positive n → 2n, negative n → -2n-1. */

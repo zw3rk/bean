@@ -27,10 +27,15 @@ import java.util.Arrays;
  * off-heap-backed (network/mmap), so the same reader serves wire decoding and on-disk reads. Byte
  * strings are returned as slices (no copy).
  *
- * <p>Decoding is <em>strict</em>: integer/length arguments must use the canonical shortest form
- * (RFC 8949 §4.2.1); a longer-than-necessary encoding is rejected. This matters because Cardano
- * hashes are computed over canonical bytes. Indefinite-length arrays and maps are accepted (Cardano
- * uses them for {@code seq} of 24+ elements); indefinite-length strings are not.
+ * <p>Decoding is <em>lenient</em> about minimal-length form: integer/length arguments encoded in a
+ * wider-than-necessary form (non-canonical, e.g. {@code 1a 00 00 04 d2} for 1234) are accepted and
+ * decoded to their value, matching Cardano's wire decoder (Haskell {@code cborg}; such encodings
+ * appear on-chain — see {@code lode/research/cbor/non-canonical-integer-leniency.md}). {@link
+ * CborWriter} still <em>encodes</em> canonically, and block/header hashes are taken over the
+ * preserved original bytes (CBOR-in-CBOR tag 24), never a re-encoding — so decode leniency never
+ * affects a computed hash. Genuinely ill-formed shapes are still rejected (reserved additional-info
+ * 28–30; indefinite-length strings). Indefinite-length arrays and maps are accepted (Cardano uses
+ * them for {@code seq} of 24+ elements).
  */
 public final class CborReader {
 
@@ -415,45 +420,34 @@ public final class CborReader {
   }
 
   /**
-   * Decode the argument indicated by an initial byte's 5-bit additional info, enforcing canonical
-   * shortest-form. Returned as a raw 64-bit value (callers that need unsigned semantics use {@link
-   * Long#compareUnsigned}).
+   * Decode the argument indicated by an initial byte's 5-bit additional info. Returned as a raw
+   * 64-bit value (callers that need unsigned semantics use {@link Long#compareUnsigned}).
+   *
+   * <p><b>Decoding is lenient about minimal-length form.</b> A non-canonical integer — one carried
+   * in a wider argument than necessary, e.g. the 16-bit value 1234 as the 4-byte {@code 1a 00 00 04
+   * d2} instead of the 2-byte {@code 19 04 d2} — is accepted and decoded to its value, matching the
+   * Cardano wire decoder (Haskell {@code cborg} does not reject non-minimal integers, and such
+   * encodings appear on-chain — see PreProd slot 125238426). {@link CborWriter} still
+   * <em>encodes</em> canonically; only decoding is lenient, and bean never hashes a re-encoding
+   * (CBOR-in-CBOR tag 24 preserves the original bytes), so leniency here cannot affect any computed
+   * hash. Rationale + the strict-mode trade-off: {@code
+   * lode/research/cbor/non-canonical-integer-leniency.md}.
+   *
+   * <p>Genuinely ill-formed argument shapes are still rejected: reserved additional info {@code
+   * 28..30} and the indefinite marker {@code 31} (handled by callers where a definite argument is
+   * required) are not merely non-canonical.
    */
   private long readArgument(int additionalInfo) {
     if (additionalInfo < 24) {
       return additionalInfo;
     }
-    switch (additionalInfo) {
-      case 24 -> {
-        long v = readRawByte() & 0xFFL;
-        if (v < 24) {
-          throw new CborException("non-canonical integer: " + v + " fits in the initial byte");
-        }
-        return v;
-      }
-      case 25 -> {
-        long v = readBytesBigEndian(2);
-        if (Long.compareUnsigned(v, 0xFFL) <= 0) {
-          throw new CborException("non-canonical integer: 16-bit argument fits in 8 bits");
-        }
-        return v;
-      }
-      case 26 -> {
-        long v = readBytesBigEndian(4);
-        if (Long.compareUnsigned(v, 0xFFFFL) <= 0) {
-          throw new CborException("non-canonical integer: 32-bit argument fits in 16 bits");
-        }
-        return v;
-      }
-      case 27 -> {
-        long v = readBytesBigEndian(8);
-        if (Long.compareUnsigned(v, 0xFFFFFFFFL) <= 0) {
-          throw new CborException("non-canonical integer: 64-bit argument fits in 32 bits");
-        }
-        return v;
-      }
+    return switch (additionalInfo) {
+      case 24 -> readRawByte() & 0xFFL;
+      case 25 -> readBytesBigEndian(2);
+      case 26 -> readBytesBigEndian(4);
+      case 27 -> readBytesBigEndian(8);
       default -> throw new CborException("reserved additional information " + additionalInfo);
-    }
+    };
   }
 
   private byte readRawByte() {

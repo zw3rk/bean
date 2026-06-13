@@ -398,19 +398,21 @@ final class ConwayTxTest {
   }
 
   @Test
-  void rejectsEmptyAssetMaps() {
+  void emptyInnerAssetMapRejectedButEmptyMultiassetDecodesAsAda() {
     byte[] policy = filled(28, 0x11);
-    // a policy mapping to an empty asset map is malformed
+    // a policy mapping to an empty asset map is malformed (Conway requires ≥1 asset per policy)
     assertThrows(
         IllegalStateException.class,
         () ->
             ConwayTx.decodeBodies(
                 txWithOutputMultiAsset(
                     w -> w.writeMapHeader(1).writeBytes(policy).writeMapHeader(0))));
-    // a [coin, multiasset] value whose multiasset is empty must instead be the bare-coin form
-    assertThrows(
-        IllegalStateException.class,
-        () -> ConwayTx.decodeBodies(txWithOutputMultiAsset(w -> w.writeMapHeader(0))));
+    // a [coin, multiasset] value whose multiasset map is empty decodes as the bare-coin (ada-only)
+    // form — some encoders emit [coin, {}] and the Haskell ledger accepts it (slot-114551628
+    // regression: rejecting it wedged the node follower).
+    Transaction tx = ConwayTx.decodeBodies(txWithOutputMultiAsset(w -> w.writeMapHeader(0))).get(0);
+    assertEquals(1_000_000, tx.outputs().get(0).value().coin());
+    assertTrue(tx.outputs().get(0).value().multiAsset().isEmpty());
   }
 
   @Test

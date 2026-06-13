@@ -71,7 +71,9 @@ tasks.withType<Test>().configureEach {
     // (-Dkey=value) into the forked test JVM, which otherwise does not inherit them.
     for (key in listOf(
         "devnet.host", "devnet.port", "devnet.magic", "devnet.epoch.nonce",
-        "preview.relay.host", "preview.relay.port")) {
+        "preview.relay.host", "preview.relay.port",
+        // PluC differential-test opt-in + binary/corpus overrides (test + propertyTest).
+        "pluc.differential", "pluc.bin", "onchain.corpus", "onchain.sample")) {
         System.getProperty(key)?.let { systemProperty(key, it) }
     }
 }

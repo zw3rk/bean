@@ -16,6 +16,18 @@
  */
 package com.zw3rk.bean.wallet.ui;
 
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
+import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
+import com.zw3rk.bean.wallet.core.AddressBuilder;
+import com.zw3rk.bean.wallet.core.Bech32;
+import com.zw3rk.bean.wallet.core.BuiltTransaction;
+import com.zw3rk.bean.wallet.core.CoinSelector;
+import com.zw3rk.bean.wallet.core.HdWallet;
+import com.zw3rk.bean.wallet.core.Signer;
+import com.zw3rk.bean.wallet.core.TransactionBuilder;
+import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.TxHistory;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
@@ -24,17 +36,33 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Supplier;
+import javafx.application.Platform;
+import javafx.geometry.Bounds;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Cursor;
+import javafx.scene.Group;
+import javafx.scene.control.Alert;
+import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.ContextMenu;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
+import javafx.scene.control.MenuItem;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TextField;
+import javafx.scene.control.TextInputDialog;
 import javafx.scene.control.Tooltip;
+import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.Priority;
@@ -48,6 +76,7 @@ import javafx.scene.shape.MoveTo;
 import javafx.scene.shape.Path;
 import javafx.scene.shape.Rectangle;
 import javafx.scene.shape.StrokeLineCap;
+import javafx.scene.transform.Scale;
 
 /**
  * A UTxO / transaction flow graph: a left-to-right node-link diagram of the selected scope's funds.
@@ -72,7 +101,15 @@ final class UtxoGraphView {
   private static final Color EDGE_CREATED = Color.web("#93c5fd");
   private static final Color EDGE_SPENT = Color.web("#f59e0b");
 
+  private static final HexFormat HEX = HexFormat.of();
+  private static final int NETWORK = AddressBuilder.NETWORK_TESTNET;
+
   private final WalletFxStore store;
+  private final Supplier<HdWallet> walletSupplier;
+  private final String socketPath;
+  // Run after a coin-control send is accepted: force an immediate sync so the node's mempool is
+  // re-read promptly (paired with the optimistic insert) — shared with SendPanel's send path.
+  private final Runnable onSubmitted;
   private final Pane canvas = new Pane();
   private WalletState lastState;
   private MempoolView lastMempool = MempoolView.EMPTY;
@@ -90,21 +127,68 @@ final class UtxoGraphView {
   // The scroll pane wrapping the canvas — panning is disabled while a card is dragged so the view
   // does not pan out from under the gesture.
   private ScrollPane scroll;
+  // Canvas zoom (pinch / Ctrl+scroll / buttons). A Scale transform pivoted at the origin so the
+  // wrapping Group reports scaled bounds and the scroll pane scrolls the zoomed content correctly.
+  private final Scale zoom = new Scale(1, 1, 0, 0);
+  private static final double MIN_ZOOM = 0.2;
+  private static final double MAX_ZOOM = 4.0;
+
+  // Coin control: the user's selected current UTxOs (keys "txid#ix"), and — refreshed each rebuild —
+  // the spendable entry + owning account for every current UTxO shown, so a selection can be turned
+  // into a transaction (manual coin selection). `selectGesture`/`cardDragged` disambiguate a
+  // Cmd/Ctrl-click (select) from a plain drag (reorder) within the shared card mouse handlers.
+  private final Set<String> selectedKeys = new LinkedHashSet<>();
+  private final Map<String, WalletState.UtxoEntry> spendableByKey = new HashMap<>();
+  private final Map<String, Integer> accountOfKey = new HashMap<>();
+  private boolean selectGesture;
+  private boolean cardDragged;
+  // The bottom action bar shown while ≥1 UTxO is selected.
+  private HBox selectionBar;
+  private Label selectionSummary;
+  private TextField ccToField;
+  private TextField ccAmountField;
+  private CheckBox ccAllChk;
   // Every UTxO of ours we have ever observed (key -> lovelace), accumulated across rebuilds and
   // never pruned. Lets a tx's already-spent input still render as a consumed node after it has left
   // the confirmed set (the follower's knownValues may not cover UTxOs created before it started).
   private final Map<String, Long> valuesSeen = new HashMap<>();
 
-  UtxoGraphView(WalletFxStore store) {
+  UtxoGraphView(
+      WalletFxStore store,
+      Supplier<HdWallet> walletSupplier,
+      String socketPath,
+      Runnable onSubmitted) {
     this.store = store;
+    this.walletSupplier = walletSupplier;
+    this.socketPath = socketPath;
+    this.onSubmitted = onSubmitted;
   }
 
   Region build() {
     canvas.setStyle("-fx-background-color: #f4f4f6;");
-    scroll = new ScrollPane(canvas);
+    // The canvas is scaled by `zoom`; a Group around it reports the scaled bounds so the scroll pane
+    // scrollbars track the zoomed content. (A ScrollPane sizes a Group child to the child's bounds.)
+    canvas.getTransforms().add(zoom);
+    Group zoomGroup = new Group(canvas);
+    scroll = new ScrollPane(zoomGroup);
     scroll.setPannable(true);
     scroll.setStyle("-fx-background: #f4f4f6; -fx-background-color: #f4f4f6;");
     VBox.setVgrow(scroll, Priority.ALWAYS);
+
+    // Trackpad pinch and Ctrl/Cmd+scroll zoom; plain scroll keeps panning.
+    zoomGroup.setOnZoom(
+        e -> {
+          setZoom(zoom.getX() * e.getZoomFactor());
+          e.consume();
+        });
+    scroll.addEventFilter(
+        ScrollEvent.SCROLL,
+        e -> {
+          if (e.isShortcutDown() || e.isControlDown()) {
+            setZoom(zoom.getX() * (e.getDeltaY() > 0 ? 1.1 : 1 / 1.1));
+            e.consume();
+          }
+        });
 
     CheckBox sankeyToggle = new CheckBox("Sankey — edge width ∝ log(value)");
     sankeyToggle.setStyle("-fx-font-size: 11px; -fx-text-fill: #475569;");
@@ -136,7 +220,17 @@ final class UtxoGraphView {
           rebuild();
         });
 
-    HBox toolbar = new HBox(14, sankeyToggle, layoutToggle, resetOrder);
+    // Zoom controls (also: trackpad pinch / Ctrl+scroll). Fit scales the whole graph to the window.
+    Button zoomOut = zoomButton("−", () -> setZoom(zoom.getX() / 1.25));
+    Button zoomReset = zoomButton("100%", () -> setZoom(1.0));
+    Button zoomIn = zoomButton("+", () -> setZoom(zoom.getX() * 1.25));
+    Button fit = zoomButton("Fit", this::fitToWindow);
+    HBox zoomBox = new HBox(4, zoomOut, zoomReset, zoomIn, fit);
+    zoomBox.setAlignment(Pos.CENTER_LEFT);
+
+    Region spacer = new Region();
+    HBox.setHgrow(spacer, Priority.ALWAYS);
+    HBox toolbar = new HBox(14, sankeyToggle, layoutToggle, resetOrder, spacer, zoomBox);
     toolbar.setAlignment(Pos.CENTER_LEFT);
     toolbar.setPadding(new Insets(0, 0, 8, 2));
 
@@ -161,11 +255,112 @@ final class UtxoGraphView {
               lastHistory = h;
               rebuild();
             });
+    // Right-click anywhere: a quick "Send selected to…" that sweeps the whole selection (− fee) to a
+    // prompted address (the bottom bar covers partial amounts). Both are coin-control triggers.
+    ContextMenu menu = new ContextMenu();
+    MenuItem sendItem = new MenuItem("Send selected to…");
+    sendItem.setOnAction(e -> promptSendSelected());
+    menu.getItems().add(sendItem);
+    canvas.setOnContextMenuRequested(
+        e -> {
+          sendItem.setDisable(selectedKeys.isEmpty());
+          menu.show(canvas, e.getScreenX(), e.getScreenY());
+        });
+
+    selectionBar = buildSelectionBar();
+
     lastState = store.current();
     lastMempool = store.mempoolProperty().get();
     lastHistory = store.txHistoryProperty().get();
     rebuild();
-    return new VBox(toolbar, scroll);
+    return new VBox(toolbar, scroll, selectionBar);
+  }
+
+  /** The bottom action bar: appears while ≥1 UTxO is selected; drives a coin-control send. */
+  private HBox buildSelectionBar() {
+    selectionSummary = new Label();
+    selectionSummary.setStyle("-fx-font-size: 12px; -fx-font-weight: 600; -fx-text-fill: #0f172a;");
+
+    ccToField = new TextField();
+    ccToField.setPromptText("addr_test1… (recipient)");
+    HBox.setHgrow(ccToField, Priority.ALWAYS);
+
+    ccAllChk = new CheckBox("entire selection (− fee)");
+    ccAllChk.setSelected(true);
+    ccAllChk.setStyle("-fx-font-size: 11px; -fx-text-fill: #475569;");
+    ccAllChk.selectedProperty().addListener((o, was, on) -> ccAmountField.setDisable(on));
+
+    ccAmountField = new TextField();
+    ccAmountField.setPromptText("ADA");
+    ccAmountField.setPrefWidth(110);
+    ccAmountField.setDisable(true);
+
+    Button send = new Button("Send selected");
+    send.getStyleClass().add("send-primary-btn");
+    send.setOnAction(e -> onSendSelected());
+
+    Hyperlink clear = new Hyperlink("clear");
+    clear.setStyle("-fx-font-size: 11px; -fx-text-fill: #64748b;");
+    clear.setOnAction(
+        e -> {
+          selectedKeys.clear();
+          rebuild();
+        });
+
+    HBox bar =
+        new HBox(12, selectionSummary, ccToField, ccAllChk, ccAmountField, send, clear);
+    bar.setAlignment(Pos.CENTER_LEFT);
+    bar.setPadding(new Insets(8, 10, 8, 10));
+    bar.setStyle(
+        "-fx-background-color: #eef2ff; -fx-border-color: #c7d2fe; -fx-border-width: 1 0 0 0;");
+    bar.setVisible(false);
+    bar.setManaged(false);
+    return bar;
+  }
+
+  private static Button zoomButton(String text, Runnable action) {
+    Button b = new Button(text);
+    b.setStyle("-fx-font-size: 11px; -fx-padding: 1 7; -fx-background-radius: 4;");
+    b.setFocusTraversable(false);
+    b.setOnAction(e -> action.run());
+    return b;
+  }
+
+  /** Set the canvas zoom (clamped to [MIN_ZOOM, MAX_ZOOM]), keeping the viewport centre fixed. */
+  private void setZoom(double target) {
+    double s1 = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, target));
+    double s0 = zoom.getX();
+    if (Math.abs(s1 - s0) < 1e-9) {
+      return;
+    }
+    Bounds vp = scroll.getViewportBounds();
+    double contentW = canvas.getWidth();
+    double contentH = canvas.getHeight();
+    // The content point (pre-scale) currently shown at the viewport centre — kept fixed across zoom.
+    double cx =
+        (scroll.getHvalue() * Math.max(0, contentW * s0 - vp.getWidth()) + vp.getWidth() / 2) / s0;
+    double cy =
+        (scroll.getVvalue() * Math.max(0, contentH * s0 - vp.getHeight()) + vp.getHeight() / 2) / s0;
+    zoom.setX(s1);
+    zoom.setY(s1);
+    scroll.layout(); // recompute the scrollable range at the new scale before re-centring
+    double scrollableW = Math.max(1e-9, contentW * s1 - vp.getWidth());
+    double scrollableH = Math.max(1e-9, contentH * s1 - vp.getHeight());
+    scroll.setHvalue((cx * s1 - vp.getWidth() / 2) / scrollableW);
+    scroll.setVvalue((cy * s1 - vp.getHeight() / 2) / scrollableH);
+  }
+
+  /** Scale the whole graph to fit the viewport, then scroll to the top-left. */
+  private void fitToWindow() {
+    Bounds vp = scroll.getViewportBounds();
+    double contentW = canvas.getWidth();
+    double contentH = canvas.getHeight();
+    if (contentW <= 0 || contentH <= 0 || vp.getWidth() <= 0) {
+      return;
+    }
+    setZoom(Math.min(vp.getWidth() / contentW, vp.getHeight() / contentH));
+    scroll.setHvalue(0);
+    scroll.setVvalue(0);
   }
 
   /** Gather the scoped sources, lay them out, and (re)draw the canvas. */
@@ -182,11 +377,16 @@ final class UtxoGraphView {
         accountByKey.put(u.txIdHex() + "#" + u.index(), a);
       }
     }
-    // Current unspent outputs in this scope, tagged with their account.
+    // Current unspent outputs in this scope, tagged with their account. Snapshot the spendable entry
+    // + owning account per key so a selection can be turned into a coin-control transaction.
     List<GraphLayout.Utxo> utxos = new ArrayList<>();
+    spendableByKey.clear();
+    accountOfKey.clear();
     for (WalletState.UtxoEntry u : lastState.displayedUtxos()) {
       String key = u.txIdHex() + "#" + u.index();
       utxos.add(new GraphLayout.Utxo(key, u.lovelace(), accountByKey.getOrDefault(key, -1)));
+      spendableByKey.put(key, u);
+      accountOfKey.put(key, accountByKey.getOrDefault(key, lastState.activeAccount()));
     }
 
     // Followed history first (confirmed), then pending mempool txs not yet confirmed.
@@ -214,6 +414,7 @@ final class UtxoGraphView {
       empty.relocate(GraphLayout.MARGIN, GraphLayout.TOP);
       canvas.getChildren().add(empty);
       canvas.setPrefSize(420, 160);
+      refreshSelectionBar();
       return;
     }
 
@@ -295,19 +496,30 @@ final class UtxoGraphView {
               : switch (n.kind()) {
                 case NETWORK -> networkNode();
                 case TX -> txPill(n);
-                case UTXO -> utxoCard(n);
+                case UTXO -> utxoCard(n, selectedKeys.contains(n.fullId()));
               };
       r.relocate(n.x(), n.y());
       canvas.getChildren().add(r);
       if (anchorIds.contains(n.id())) {
         anchorNodes.add(n);
         anchorRegions.add(r);
-        makeDraggable(r, n, cardEdges.getOrDefault(n.id(), List.of()), anchorNodes, anchorRegions);
+      }
+      // Current UTxO cards are selectable (Cmd/Ctrl-click) for coin control, and — in the anchored
+      // view — drag-reorderable; both share one set of mouse handlers to disambiguate the gestures.
+      if (spendableByKey.containsKey(n.fullId())) {
+        wireCard(
+            r,
+            n,
+            anchorIds.contains(n.id()),
+            cardEdges.getOrDefault(n.id(), List.of()),
+            anchorNodes,
+            anchorRegions);
       }
     }
 
     legend();
     canvas.setPrefSize(Math.max(g.width(), 420), Math.max(g.height(), 160));
+    refreshSelectionBar();
   }
 
   /** Whether a history transaction is in the current scope (account / wallet / global). */
@@ -334,34 +546,49 @@ final class UtxoGraphView {
       Path path, boolean cardIsSource, double otherX, double otherY, double cardX) {}
 
   /**
-   * Make a current-UTxO card drag-reorderable within its anchor column. While dragging it follows the
-   * cursor vertically and its bound edges are redrawn live to track it (the other end of each edge is
-   * fixed); panning is suspended for the gesture and the events are consumed so the scroll pane does
-   * not pan out from under the drag. On release we read every anchor card's centre-y, derive the new
-   * top→bottom order, record it as {@link #manualOrder} and rebuild — so the user can hand-sort the
-   * current UTxOs to untangle the graph. {@code nodes}/{@code regions} are the live anchor-card lists
-   * for this rebuild (fully populated by the time a release fires).
+   * Wire a current-UTxO card's mouse handlers, which serve two gestures, disambiguated on press:
+   *
+   * <ul>
+   *   <li><b>Cmd/Ctrl-click</b> toggles the card's coin-control selection; a plain click selects
+   *       only it. The selection drives the bottom action bar.
+   *   <li>When {@code draggable} (the anchored view's anchor column), a plain <b>drag</b> reorders
+   *       the column: the card follows the cursor vertically, its bound edges are redrawn live (the
+   *       far end is fixed), and on release the new top→bottom order is pinned into {@link
+   *       #manualOrder}. Panning is suspended for the gesture so the scroll pane doesn't drift.
+   * </ul>
+   *
+   * {@code nodes}/{@code regions} are the live anchor-card lists (fully populated by release time).
    */
-  private void makeDraggable(
+  private void wireCard(
       Region card,
       GraphLayout.Node node,
+      boolean draggable,
       List<EdgeBinding> bindings,
       List<GraphLayout.Node> nodes,
       List<Region> regions) {
-    card.setCursor(Cursor.OPEN_HAND);
+    card.setCursor(draggable ? Cursor.OPEN_HAND : Cursor.HAND);
     card.setOnMousePressed(
         e -> {
+          selectGesture = e.isShortcutDown() || e.isControlDown();
+          cardDragged = false;
           dragStartSceneY = e.getSceneY();
-          card.setCursor(Cursor.CLOSED_HAND);
-          card.toFront();
-          if (scroll != null) {
-            scroll.setPannable(false);
+          if (!selectGesture && draggable) {
+            card.setCursor(Cursor.CLOSED_HAND);
+            card.toFront();
+            if (scroll != null) {
+              scroll.setPannable(false);
+            }
           }
           e.consume();
         });
     card.setOnMouseDragged(
         e -> {
-          double dy = e.getSceneY() - dragStartSceneY;
+          if (selectGesture || !draggable) {
+            return; // a selection gesture (or a non-draggable card) never reorders
+          }
+          cardDragged = true;
+          // Scene pixels → canvas-local pixels (the card lives in the scaled canvas).
+          double dy = (e.getSceneY() - dragStartSceneY) / zoom.getX();
           card.setTranslateY(dy);
           double cardCentreY = node.y() + dy + node.h() / 2;
           for (EdgeBinding b : bindings) {
@@ -375,15 +602,20 @@ final class UtxoGraphView {
         });
     card.setOnMouseReleased(
         e -> {
-          card.setCursor(Cursor.OPEN_HAND);
           if (scroll != null) {
             scroll.setPannable(true);
           }
           e.consume();
-          if (card.getTranslateY() == 0) {
-            return; // a plain click, not a drag — leave the automatic order untouched
+          if (selectGesture) {
+            toggleSelected(node.fullId()); // Cmd/Ctrl-click → add/remove from the selection
+            return;
           }
-          // New top→bottom order of the anchor cards by their (possibly dragged) centre-y.
+          card.setCursor(draggable ? Cursor.OPEN_HAND : Cursor.HAND);
+          if (!draggable || !cardDragged) {
+            selectOnly(node.fullId()); // a plain click selects just this card
+            return;
+          }
+          // A drag: pin the new top→bottom order of the anchor cards by their dragged centre-y.
           Map<String, Double> centreY = new HashMap<>();
           for (int i = 0; i < nodes.size(); i++) {
             GraphLayout.Node m = nodes.get(i);
@@ -397,6 +629,264 @@ final class UtxoGraphView {
           }
           rebuild(); // re-lays out with the pinned order and re-routes the edges
         });
+  }
+
+  // --- coin control: selection → transaction --------------------------------------------------
+
+  private void toggleSelected(String key) {
+    if (!selectedKeys.add(key)) {
+      selectedKeys.remove(key);
+    }
+    rebuild();
+  }
+
+  private void selectOnly(String key) {
+    selectedKeys.clear();
+    selectedKeys.add(key);
+    rebuild();
+  }
+
+  /** Update the bottom action bar from the current selection (pruned to UTxOs still present). */
+  private void refreshSelectionBar() {
+    if (selectionBar == null) {
+      return;
+    }
+    selectedKeys.retainAll(spendableByKey.keySet()); // drop any selected UTxO that has been spent
+    boolean any = !selectedKeys.isEmpty();
+    selectionBar.setVisible(any);
+    selectionBar.setManaged(any);
+    if (!any) {
+      return;
+    }
+    long total = 0;
+    Set<Integer> accounts = new TreeSet<>();
+    for (String key : selectedKeys) {
+      total += spendableByKey.get(key).lovelace();
+      Integer a = accountOfKey.get(key);
+      if (a != null) {
+        accounts.add(a);
+      }
+    }
+    String accts =
+        accounts.size() > 1 ? "  ·  " + accounts.size() + " accounts" : "";
+    selectionSummary.setText(
+        selectedKeys.size()
+            + (selectedKeys.size() == 1 ? " UTxO" : " UTxOs")
+            + "  ·  "
+            + WalletState.formatAda(total)
+            + accts);
+  }
+
+  /** The bottom-bar Send button: validate the form, then build/sign/submit the selected inputs. */
+  private void onSendSelected() {
+    String to = ccToField.getText().trim();
+    if (to.isEmpty()) {
+      alert(Alert.AlertType.WARNING, "Enter a recipient", "Enter a recipient address first.");
+      return;
+    }
+    boolean sendAll = ccAllChk.isSelected();
+    Long amount = null;
+    if (!sendAll) {
+      try {
+        amount = (long) (Double.parseDouble(ccAmountField.getText().trim()) * 1_000_000L);
+      } catch (NumberFormatException ex) {
+        alert(Alert.AlertType.WARNING, "Invalid amount", "Enter an amount in ADA, or tick send-all.");
+        return;
+      }
+      if (amount <= 0) {
+        alert(Alert.AlertType.WARNING, "Invalid amount", "The amount must be greater than zero.");
+        return;
+      }
+    }
+    coinControlSend(to, amount, sendAll);
+  }
+
+  /** The right-click quick path: prompt for an address and sweep the whole selection (− fee) to it. */
+  private void promptSendSelected() {
+    if (selectedKeys.isEmpty()) {
+      return;
+    }
+    TextInputDialog dialog = new TextInputDialog(ccToField == null ? "" : ccToField.getText().trim());
+    dialog.setTitle("Send selected UTxOs");
+    dialog.setHeaderText(
+        "Send all " + selectedKeys.size() + " selected UTxO(s) (minus fee) to:");
+    dialog.setContentText("Address:");
+    dialog.getDialogPane().setMinWidth(520);
+    dialog.showAndWait().ifPresent(addr -> coinControlSend(addr.trim(), null, true));
+  }
+
+  /**
+   * Build a transaction spending EXACTLY the selected UTxOs (manual coin selection, possibly across
+   * accounts), confirm it, then sign + submit on a virtual thread and reflect it in the mempool.
+   * {@code amountLovelace} is ignored when {@code sendAll} (recipient gets the inputs minus fee).
+   */
+  private void coinControlSend(String toAddr, Long amountLovelace, boolean sendAll) {
+    HdWallet wallet = walletSupplier.get();
+    if (wallet == null) {
+      alert(Alert.AlertType.WARNING, "No wallet", "Import or unlock a wallet first.");
+      return;
+    }
+    Bech32.Bech32Data toDecoded = Bech32.decode(toAddr);
+    if (toDecoded == null) {
+      alert(Alert.AlertType.WARNING, "Invalid address", "That recipient address is not valid.");
+      return;
+    }
+    List<CoinSelector.Utxo> inputs = new ArrayList<>();
+    Map<String, Integer> accountByTxIn = new HashMap<>();
+    Set<Integer> accounts = new TreeSet<>();
+    for (String key : selectedKeys) {
+      WalletState.UtxoEntry u = spendableByKey.get(key);
+      if (u == null) {
+        continue;
+      }
+      byte[] addr =
+          (u.address() != null && !u.address().isEmpty()) ? HEX.parseHex(u.address()) : null;
+      inputs.add(new CoinSelector.Utxo(HEX.parseHex(u.txIdHex()), u.index(), u.lovelace(), 60, addr));
+      int acct = accountOfKey.getOrDefault(key, store.current().activeAccount());
+      accountByTxIn.put(u.txIdHex() + "#" + u.index(), acct);
+      accounts.add(acct);
+    }
+    if (inputs.isEmpty()) {
+      alert(Alert.AlertType.WARNING, "Nothing selected", "Select at least one UTxO to spend.");
+      return;
+    }
+    int changeAccount = store.current().activeAccount();
+    byte[] changeAddr =
+        Bech32.decode(
+                AddressBuilder.buildEnterpriseAddress(
+                    wallet.paymentKeyHash(changeAccount, HdWallet.ROLE_INTERNAL, 0), NETWORK))
+            .data();
+    long amount = sendAll ? 0 : amountLovelace;
+    BuiltTransaction built =
+        TransactionBuilder.buildExplicit(
+            inputs,
+            toDecoded.data(),
+            amount,
+            changeAddr,
+            sendAll,
+            TransactionBuilder.DEFAULT_MIN_FEE_A,
+            TransactionBuilder.DEFAULT_MIN_FEE_B,
+            System.currentTimeMillis() / 1000 + 7200);
+    if (built == null) {
+      alert(
+          Alert.AlertType.WARNING,
+          "Couldn't build the transaction",
+          "The selected inputs can't cover that amount plus the fee, or the change would be dust"
+              + " (below 1 ADA). Tick send-all, lower the amount, or change the selection.");
+      return;
+    }
+
+    long sent = sendAll ? built.totalInput() - built.fee() : amount;
+    Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
+    confirm.setTitle("Send selected UTxOs");
+    confirm.setHeaderText(
+        "Spend " + inputs.size() + " UTxO(s) from " + accounts.size() + " account(s)?");
+    confirm.setContentText(
+        "To:\n"
+            + toAddr
+            + "\n\nSend:          "
+            + WalletState.formatAda(sent)
+            + "\nNetwork fee:   "
+            + WalletState.formatAda(built.fee())
+            + "\nChange:        "
+            + WalletState.formatAda(built.change()));
+    confirm.getDialogPane().setMinWidth(540);
+    ButtonType sendType = new ButtonType("Confirm & Send", ButtonBar.ButtonData.OK_DONE);
+    confirm.getButtonTypes().setAll(sendType, ButtonType.CANCEL);
+    var choice = confirm.showAndWait();
+    if (choice.isEmpty() || choice.get() != sendType) {
+      return;
+    }
+    submitCoinControl(built, wallet, accountByTxIn, accounts, toDecoded.data(), changeAddr, sent);
+  }
+
+  /** Sign + submit a coin-control transaction (network I/O off the FX thread), then reflect it. */
+  private void submitCoinControl(
+      BuiltTransaction built,
+      HdWallet wallet,
+      Map<String, Integer> accountByTxIn,
+      Set<Integer> accounts,
+      byte[] recipient,
+      byte[] changeAddr,
+      long sent) {
+    Thread.startVirtualThread(
+        () -> {
+          try {
+            byte[] signed = Signer.sign(built, wallet, accountByTxIn, NETWORK);
+            byte[] txId = Blake2b.hash256(built.bodyCbor());
+            // Console-only (for cross-checking a reject against a stock node, e.g. `cardano-cli
+            // transaction view`): the full signed tx CBOR and the txid.
+            System.out.println("[coin-control] signed tx (hex): " + HEX.formatHex(signed));
+            System.out.println("[coin-control] tx id: " + HEX.formatHex(txId));
+            byte[] genTx =
+                new CborWriter()
+                    .writeArrayHeader(2)
+                    .writeUInt(6)
+                    .writeEncoded(signed)
+                    .toByteArray();
+            try (BeanConnection conn = BeanConnection.connect(java.nio.file.Path.of(socketPath), 2)) {
+              LocalTxSubmissionMessage msg =
+                  LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
+              String txIdHex = HEX.formatHex(txId);
+              Platform.runLater(
+                  () -> {
+                    if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
+                      System.out.println("[coin-control] accepted: " + txIdHex);
+                      reflectPending(built, txId, recipient, changeAddr, accounts, sent);
+                      selectedKeys.clear();
+                      rebuild();
+                      alert(
+                          Alert.AlertType.INFORMATION,
+                          "Transaction submitted",
+                          "Sent " + WalletState.formatAda(sent) + "\n\nTx id:\n" + txIdHex);
+                    } else if (msg instanceof LocalTxSubmissionMessage.RejectTx rej) {
+                      // Decode the era error so the rejection is diagnosable (shared with SendPanel).
+                      String detail = SendPanel.describeReject(rej.reason());
+                      System.out.println("[coin-control] rejected: " + detail);
+                      alert(
+                          Alert.AlertType.ERROR,
+                          "Transaction rejected",
+                          "The node rejected this transaction:\n\n" + detail);
+                    } else {
+                      alert(Alert.AlertType.ERROR, "Not accepted", String.valueOf(msg));
+                    }
+                  });
+            }
+          } catch (Exception ex) {
+            Platform.runLater(
+                () ->
+                    alert(Alert.AlertType.ERROR, "Send failed", String.valueOf(ex.getMessage())));
+          }
+        });
+  }
+
+  /** Optimistically insert the just-accepted coin-control tx into the mempool view (FX thread). */
+  private void reflectPending(
+      BuiltTransaction built,
+      byte[] txId,
+      byte[] recipient,
+      byte[] changeAddr,
+      Set<Integer> accounts,
+      long sent) {
+    MempoolView.Entry entry = SendPanel.pendingEntry(txId, built, recipient, changeAddr, accounts, sent);
+    MempoolView current = store.mempoolProperty().get();
+    List<MempoolView.Entry> entries =
+        new ArrayList<>(current != null ? current.entries() : List.of());
+    entries.removeIf(e -> e.txIdHex().equals(entry.txIdHex())); // idempotent with a later poll
+    entries.add(entry);
+    long capacity = current != null ? current.capacityBytes() : 0;
+    long size = (current != null ? current.sizeBytes() : 0) + entry.sizeBytes();
+    store.setMempool(new MempoolView(capacity, size, entries));
+    onSubmitted.run(); // force a sync so the node's actual mempool reconciles the entry
+  }
+
+  private static void alert(Alert.AlertType type, String title, String body) {
+    Alert a = new Alert(type);
+    a.setTitle(title);
+    a.setHeaderText(title);
+    a.setContentText(body);
+    a.getDialogPane().setMinWidth(520);
+    a.showAndWait();
   }
 
   // --- node renderers -------------------------------------------------------------------------
@@ -465,8 +955,11 @@ final class UtxoGraphView {
     return box;
   }
 
-  /** A UTxO card: amount (bold) over a caption; orange when foreign, dimmed/dashed when spent. */
-  private static Region utxoCard(GraphLayout.Node node) {
+  /**
+   * A UTxO card: amount (bold) over a caption, tinted by its owning account. When {@code selected}
+   * (coin control) it gets a bold indigo border so the chosen inputs stand out.
+   */
+  private static Region utxoCard(GraphLayout.Node node, boolean selected) {
     Label amount = new Label(node.title());
     amount.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #0f172a;");
     Label caption = new Label(node.caption());
@@ -478,13 +971,16 @@ final class UtxoGraphView {
     box.setMaxSize(node.w(), node.h());
     // Tint each card by its owning account (procedural colour); a UTxO of unknown account is plain.
     String bg = node.account() >= 0 ? accountColor(node.account(), 0.16, 1.0) : "white";
-    String border = node.account() >= 0 ? accountColor(node.account(), 0.5, 0.78) : "#cbd5e1";
+    String border =
+        selected ? "#4338ca" : (node.account() >= 0 ? accountColor(node.account(), 0.5, 0.78) : "#cbd5e1");
     box.setStyle(
         "-fx-background-color: "
             + bg
             + "; -fx-background-radius: 8; -fx-border-color: "
             + border
-            + "; -fx-border-radius: 8;");
+            + "; -fx-border-radius: 8; -fx-border-width: "
+            + (selected ? "2.5" : "1")
+            + ";");
     Tooltip.install(box, new Tooltip(node.fullId()));
     return box;
   }

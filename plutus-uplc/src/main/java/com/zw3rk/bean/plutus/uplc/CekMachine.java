@@ -233,6 +233,7 @@ public final class CekMachine {
      */
     public static EvalResult evaluateWithBudget(UplcAst.Term term) {
         CostModel cost = new CostModel();
+        cost.chargeStartup(); // one-time CEK machine startup cost
         CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
         return new EvalResult(val, cost.total());
     }
@@ -408,6 +409,30 @@ public final class CekMachine {
                         }
                         yield new CekState.Computing(branch.body(), env);
                     }
+                    case CekValue.Con(var c) -> {
+                        // case-on-constants (UPLC 1.1.0): reflect a builtin constant as a
+                        // constructor (tag + fields) and dispatch like a Constr.
+                        ConstCase cc = reflectConstForCase(c);
+                        if (cc == null) {
+                            yield new CekState.Error(
+                                "Case scrutinee must be a constructor, got: "
+                                + value.getClass().getSimpleName());
+                        }
+                        if (cc.maxCtors() >= 0 && branches.size() > cc.maxCtors()) {
+                            yield new CekState.Error("Case: " + branches.size()
+                                + " branches for a " + cc.maxCtors() + "-constructor type");
+                        }
+                        if (cc.tag().signum() < 0
+                            || cc.tag().compareTo(java.math.BigInteger.valueOf(branches.size())) >= 0) {
+                            yield new CekState.Error("Case: constructor tag " + cc.tag()
+                                + " out of range for " + branches.size() + " branches");
+                        }
+                        UplcAst.Term.Branch branch = branches.get(cc.tag().intValueExact());
+                        for (int i = cc.fields().size() - 1; i >= 0; i--) {
+                            stack.add(new CekFrame.AppValue(cc.fields().get(i)));
+                        }
+                        yield new CekState.Computing(branch.body(), env);
+                    }
                     default ->
                         new CekState.Error(
                             "Case scrutinee must be a constructor, got: " +
@@ -485,6 +510,13 @@ public final class CekMachine {
     static CekValue evalBuiltin(UplcAst.BuiltinFunction builtin,
                                   List<CekValue> args,
                                   CostModel costModel) {
+        // The "special" builtins below may return non-constant values (a branch,
+        // a function, the second argument), so they bypass the generic
+        // const-argument path that charges builtin cost. Each is constant_cost in
+        // the cost model, so charge it here from an empty argument-size vector.
+        if (costModel != null && isSpecialBuiltin(builtin)) {
+            costModel.addBuiltinCost(builtin, List.of());
+        }
         // ifThenElse: select branch (returns Delayed, caller forces it)
         if (builtin == UplcAst.BuiltinFunction.IF_THEN_ELSE) {
             if (args.size() != 3) throw new CekException("ifThenElse expects 3 args");
@@ -547,8 +579,45 @@ public final class CekMachine {
         return new CekValue.Con(result);
     }
 
-    /** Force a CekValue to a Const if possible. For Delayed with non-constants,
-     *  force-evaluates the term to produce a constant. */
+    /** A builtin constant reflected as a constructor for case-on-constants:
+     *  its constructor {@code tag}, the field values to apply the branch to, and
+     *  the type's constructor count ({@code -1} = unbounded, for Integer). */
+    private record ConstCase(java.math.BigInteger tag, List<CekValue> fields, int maxCtors) {}
+
+    /** Reflect a builtin constant as a constructor (UPLC 1.1.0 case-on-constants):
+     *  Bool False/True → tag 0/1; Unit → 0; Integer i → i (unbounded); a pair →
+     *  tag 0 with [fst, snd]; a list → cons (tag 0, [head, tail]) or nil (tag 1).
+     *  Other constant types are not case-able → {@code null}. */
+    private static ConstCase reflectConstForCase(UplcAst.Const c) {
+        return switch (c) {
+            case UplcAst.Const.BoolValue(boolean b) ->
+                new ConstCase(b ? java.math.BigInteger.ONE : java.math.BigInteger.ZERO, List.of(), 2);
+            case UplcAst.Const.UnitValue() ->
+                new ConstCase(java.math.BigInteger.ZERO, List.of(), 1);
+            case UplcAst.Const.IntegerValue(var n) -> new ConstCase(n, List.of(), -1);
+            case UplcAst.Const.ProtoPair(var fst, var snd) ->
+                new ConstCase(java.math.BigInteger.ZERO,
+                    List.of(new CekValue.Con(fst), new CekValue.Con(snd)), 1);
+            case UplcAst.Const.ProtoList(var _, var elems) -> elems.isEmpty()
+                ? new ConstCase(java.math.BigInteger.ONE, List.of(), 2)
+                : new ConstCase(java.math.BigInteger.ZERO,
+                    List.of(new CekValue.Con(elems.get(0)),
+                        new CekValue.Con(new UplcAst.Const.ProtoList(
+                            elems.subList(1, elems.size())))), 2);
+            default -> null;
+        };
+    }
+
+    /** Builtins that may return non-constant values and so are evaluated by a
+     *  dedicated branch in {@link #evalBuiltin} (bypassing the generic
+     *  const-argument cost path). All are {@code constant_cost} in the model. */
+    private static boolean isSpecialBuiltin(UplcAst.BuiltinFunction b) {
+        return switch (b) {
+            case IF_THEN_ELSE, CHOOSE_UNIT, TRACE, CHOOSE_LIST, CHOOSE_DATA -> true;
+            default -> false;
+        };
+    }
+
     /** Number of force operations required before a builtin can accept arguments. */
     static int requiredForceCount(UplcAst.BuiltinFunction b) {
         return switch (b) {

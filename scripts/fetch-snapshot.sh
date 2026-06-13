@@ -28,11 +28,16 @@
 #   MITHRIL_VERSION     2617.0   (the mithril-client release to use)
 #   START               <empty>  set to the latest immutable number (see `… snapshot list`) to fetch
 #                                 only the tail immutable + the ledger snapshot (≈1 GB vs the full DB)
+#   DIGEST              latest   a specific Mithril snapshot digest to download instead of `latest`
+#                                 (e.g. to fetch a PRE-hard-fork snapshot for a cross-fork soak —
+#                                 see lode/runbooks/preprod-vanrossem-fork-soak.md). Mithril prunes
+#                                 old snapshots, so pin the digest explicitly + preserve the result.
 #   DB                  db/<NET>
 set -euo pipefail
 
 NET="${NET:-preview}"
 DB="${DB:-db/$NET}"
+DIGEST="${DIGEST:-latest}"
 MITHRIL_VERSION="${MITHRIL_VERSION:-2617.0}"
 # Mithril network keyed by Cardano network (pre-release-preview tracks Preview).
 case "$NET" in
@@ -71,10 +76,10 @@ ANCILLARY="$(curl -sSL "$VKEY_BASE/ancillary.vkey")"
 [ -n "$GENESIS" ] && [ -n "$ANCILLARY" ] || { echo "could not fetch Mithril vkeys" >&2; exit 1; }
 
 # --- download the chain + ledger-state snapshot -------------------------------------------------
-say "② mithril-client: download the certified $NET ledger snapshot into $DB"
+say "② mithril-client: download the certified $NET ledger snapshot ($DIGEST) into $DB"
 mkdir -p "$DB"
 AGGREGATOR_ENDPOINT="$AGG" \
-  "$MC" cardano-db download latest \
+  "$MC" cardano-db download "$DIGEST" \
     --backend v2 \
     ${START:+--start "$START"} \
     --include-ancillary \
