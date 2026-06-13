@@ -187,6 +187,20 @@ final class CborSkipTest {
   }
 
   @Test
+  void skipsDeeplyNestedWellFormedStructureWithoutRejecting() {
+    // CBOR-DEPTH: a well-formed structure nested far deeper than the old recursive guard's 1024
+    // cap — but well within a transaction — must skip cleanly, not be rejected. cardano-ledger
+    // imposes no nesting limit (only maxTxSize bounds it), so rejecting deep-but-valid CBOR was a
+    // reject-divergence that would wedge the node on a block carrying such a structure. 5 000 deep
+    // (~5 KiB) is above the old 1024 cap and below the iterative skip's anti-runaway backstop.
+    int depth = 5_000;
+    byte[] payload = new byte[depth + 1];
+    java.util.Arrays.fill(payload, 0, depth, (byte) 0x81); // array(1), repeated
+    payload[depth] = 0x00; // innermost element: the integer 0
+    skipThenExpectSentinel(payload); // skips all depth+1 bytes; no CborException, no StackOverflow
+  }
+
+  @Test
   void rejectsPathologicallyDeepNestingWithoutStackOverflow() {
     // ~200k single-element array headers (0x81): a few hundred KB — well under the mux's 16 MiB
     // message cap — that a naive recursive skip would StackOverflowError on. The depth guard must
