@@ -195,23 +195,25 @@ public final class FullNodeMain {
         mempool.setWallClockSlot(() -> slotClock.currentSlot(Clock.systemUTC()));
       }
       // CONS-1 (first increment): Praos header validation in MONITOR mode — validate each followed
-      // header's operational cert, KES signature, VRF certificate and leader-stake threshold
-      // against
-      // the snapshot's PraosState nonce + pool distribution, logging any divergence without ever
-      // rejecting. Gated to Preview/Preprod (where f = 1/20 and the linear epoch schedule hold);
-      // validates within the snapshot's epoch and pauses at the first boundary (nonce evolution is
-      // the next increment — see HeaderMonitor). Defensive: any decode failure disables the
-      // monitor,
-      // never the node.
+      // header's operational cert, KES signature, VRF certificate and (where the issuer's stake is
+      // known) the leader-stake threshold, logging any divergence without ever rejecting. The
+      // monitor maintains the snapshot's PraosState nonce, evolving it per header and across epoch
+      // boundaries, so validation extends past the snapshot epoch (the leadership threshold is
+      // deferred there until the per-epoch stake distribution is maintained — see HeaderMonitor).
+      // Gated to Preview/Preprod (where f = 1/20 and the linear epoch schedule hold). Defensive:
+      // any
+      // decode failure disables the monitor, never the node.
       if (systemStart.isPresent()) {
         try {
           headerMonitor =
               new HeaderMonitor(
-                  SnapshotLoader.loadNonces(snapshotStateBytes).epoch().value(),
+                  SnapshotLoader.loadNonces(snapshotStateBytes),
                   SnapshotLoader.loadEpoch(snapshotStateBytes),
                   EpochSchedule.forNetwork(network),
                   SnapshotLoader.loadPoolDistr(snapshotStateBytes),
                   HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+                  HeaderMonitor.randomnessStabilisationWindow(
+                      HeaderMonitor.securityParam(target.magic())),
                   HeaderMonitor.SLOTS_PER_KES_PERIOD,
                   HeaderMonitor.MAX_KES_EVOLUTIONS);
           System.out.printf(

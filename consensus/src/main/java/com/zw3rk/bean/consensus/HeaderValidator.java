@@ -79,6 +79,28 @@ public final class HeaderValidator {
       Ratio activeSlotCoeff,
       long slotsPerKesPeriod,
       int maxKesEvolutions) {
+    return verify(
+        header, epochNonce, sigma, activeSlotCoeff, slotsPerKesPeriod, maxKesEvolutions, true);
+  }
+
+  /**
+   * As above, but {@code checkLeadership=false} stops after the operational-cert, KES-signature and
+   * VRF-certificate checks (steps 1–3) and skips the leader-stake threshold (step 4). The first
+   * three need only the header's own keys and the epoch nonce; the leadership threshold
+   * additionally needs the issuer's relative stake {@code σ}. A follower that has the evolved epoch
+   * nonce but not the per-epoch stake distribution can thus still verify a header's cryptographic
+   * forgery-resistance (the ocert/KES/VRF chain) without asserting leadership — used by the CONS-1
+   * header monitor past the snapshot epoch. {@code sigma} is ignored when {@code checkLeadership}
+   * is false.
+   */
+  public static boolean verify(
+      byte[] header,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions,
+      boolean checkLeadership) {
     CborReader r = new CborReader(MemorySegment.ofArray(header));
     r.readArrayHeader(); // [header_body, kes_signature]
     byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
@@ -132,7 +154,12 @@ public final class HeaderValidator {
     if (output.isEmpty() || !Arrays.equals(output.get(), vrfOutput)) {
       return false;
     }
-    // 4. The leader value clears the stake threshold.
+    // 4. The leader value clears the stake threshold (σ-dependent; skipped when not checking
+    // leadership — e.g. past the snapshot epoch where the per-epoch stake distribution is not yet
+    // maintained).
+    if (!checkLeadership) {
+      return true;
+    }
     return LeaderElection.isLeader(LeaderElection.leaderValue(vrfOutput), sigma, activeSlotCoeff);
   }
 }

@@ -79,6 +79,19 @@ public record EpochSchedule(
   }
 
   /**
+   * The first (absolute) slot of {@code epoch} — the inverse of {@link #epochOf} at a boundary,
+   * used to find the next epoch's start when freezing the Praos candidate nonce. A Shelley-onward
+   * epoch (all this node follows is Conway) maps linearly; a Byron-prefix epoch uses the Byron
+   * slots-per-epoch.
+   */
+  public long firstSlotOf(long epoch) {
+    if (epoch < shelleyFirstEpoch) {
+      return epoch * byronSlotsPerEpoch;
+    }
+    return shelleyFirstSlot + (epoch - shelleyFirstEpoch) * shelleyEpochLength;
+  }
+
+  /**
    * Whether this schedule agrees with the bootstrap snapshot — {@code epochOf(snapshotSlot)} equals
    * the snapshot's stored epoch ({@code nesEL}). The trigger engages only when this holds.
    */

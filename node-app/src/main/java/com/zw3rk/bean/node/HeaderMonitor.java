@@ -19,7 +19,9 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -28,45 +30,56 @@ import java.util.HexFormat;
 import java.util.Map;
 
 /**
- * Praos block-header validation wired into the follow loop in <b>monitor mode</b> (CONS-1, first
- * increment). For each followed header it runs {@link HeaderValidator#verify} — the full chain of
- * trust (operational cert, KES signature, VRF certificate, and the leader-VRF stake threshold) —
- * against the maintained Praos state, and <em>logs</em> any divergence. It never rejects: like the
- * {@link BlockValidator} CONS-2 monitor, this lets a soak confirm bean's header validation agrees
- * with the network on real headers before enforce mode is ever enabled (enforcing before that risks
- * halting on a valid header — a self-inflicted chain split).
+ * Praos block-header validation wired into the follow loop in <b>monitor mode</b> (CONS-1). For
+ * each followed header it runs {@link HeaderValidator#verify} — the chain of trust (operational
+ * cert, KES signature, VRF certificate, and, where the issuer's stake is known, the leader-VRF
+ * threshold) — against the maintained Praos state, and <em>logs</em> any divergence. It never
+ * rejects: like the {@link BlockValidator} CONS-2 monitor, this lets a soak confirm bean's header
+ * validation agrees with the network on real headers before enforce mode is ever enabled (enforcing
+ * before that risks halting on a valid header — a self-inflicted chain split).
  *
- * <p><b>Scope of this increment.</b> The epoch nonce is the one loaded from the snapshot's {@code
- * PraosState} ({@link com.zw3rk.bean.ledger.conway.SnapshotLoader#loadNonces}); it is correct
- * for every header in the snapshot's epoch (the epoch nonce is fixed at the prior boundary). The
- * relative stake {@code σ} for a header's issuer comes from the snapshot's pool distribution
- * ({@code loadPoolDistr}). We therefore validate headers <em>within the snapshot's epoch</em> and
- * <em>pause</em> (logging once) at the first epoch boundary the follower crosses: extending past it
- * needs the per-block nonce evolution ({@link com.zw3rk.bean.ledger.conway.PraosNonces},
- * whose machinery exists) plus the per-epoch pool-distribution refresh — the next increment, to be
- * exercised against the live cardano-node oracle soak (lode/runbooks/m6-soak-crosscheck.md).
- * Pausing is deliberate: a stale-nonce "validation" past the boundary would log false divergences.
+ * <p><b>Nonce evolution (increment 2).</b> The monitor maintains the {@link PraosNonces} loaded
+ * from the snapshot's {@code PraosState} and evolves them as it follows: each header folds its VRF
+ * output into the evolving/candidate nonce ({@link PraosNonces#applyBlock}, freezing the candidate
+ * a randomness-stabilisation window before the epoch end), and each epoch boundary rolls the epoch
+ * nonce ({@link PraosNonces#tickEpoch}). So the epoch nonce used to verify a header is correct
+ * across epoch boundaries, not just within the snapshot's epoch.
  *
- * <p>A header whose issuer is not in the snapshot pool distribution (e.g. a pool that registered
- * after the snapshot) is skipped — σ is unknown, so leadership cannot be checked. This is logged
- * once, not per header.
+ * <p><b>Leadership vs. crypto-only (the remaining soak-gated piece).</b> The leader-stake threshold
+ * needs the issuer's relative stake {@code σ} for <em>that</em> epoch. We have the snapshot's pool
+ * distribution, which is exact for the snapshot's epoch; for issuers known there, the monitor
+ * checks the full chain including leadership. For headers past the snapshot epoch (or issuers
+ * absent from the snapshot distribution) the per-epoch stake distribution is not yet maintained —
+ * folding the snapshot's {@code mark}/{@code set} stake snapshots into the next epochs'
+ * distributions is the next increment — so the monitor verifies the σ-independent chain (ocert +
+ * KES + VRF certificate, which need only the evolved nonce and the header's own keys) and defers
+ * the leadership threshold. That still catches a forged operational cert, KES signature or VRF
+ * proof on any followed header; only the "did this pool deserve this slot" fairness check waits on
+ * the σ refresh. All of this is validated against the live cardano-node oracle soak before enforce
+ * mode (lode/runbooks/ m6-soak-crosscheck.md).
+ *
+ * <p>Not thread-safe: {@code check} is called only from the single follow-loop thread (the same
+ * thread that drives block application), in chain order.
  */
 public final class HeaderMonitor {
 
-  private final byte[] epochNonce;
   private final long snapshotEpoch;
   private final EpochSchedule epochs;
   private final Map<String, PoolDistribution.PoolStake> stakeByPoolId;
   private final Ratio activeSlotCoeff;
+  private final long randomnessStabilisationWindow;
   private final long slotsPerKesPeriod;
   private final int maxKesEvolutions;
 
-  // One-shot log latches (avoid flooding once the follower leaves the snapshot epoch / meets an
-  // unknown issuer); divergences themselves are logged every time (they should be zero on a healthy
-  // chain, and each is worth seeing).
-  private boolean loggedPaused;
-  private boolean loggedUnknownIssuer;
-  private long checked;
+  /** The evolving Praos chain nonces (advanced per header / per epoch boundary). */
+  private PraosNonces nonces;
+
+  /** The epoch the follower is currently in (advanced as boundaries are crossed). */
+  private long currentEpoch;
+
+  private boolean loggedDeferredLeadership;
+  private long checked; // headers verified (with or without leadership)
+  private long leadershipChecked; // of those, how many included the leader-stake threshold
   private long divergences;
 
   /** Slots-per-KES-period and the genesis maxKESEvolutions Cardano networks enforce. */
@@ -77,18 +90,36 @@ public final class HeaderMonitor {
   /** The active-slot coefficient f for the public networks (0.05 = 1/20). */
   public static final Ratio MAINNET_ACTIVE_SLOT_COEFF = Ratio.of(1, 20);
 
+  /**
+   * The Praos randomness-stabilisation window {@code ⌈4k/f⌉} (cardano-ledger {@code
+   * computeRandomnessStabilisationWindow}) — the slots before an epoch end at which the candidate
+   * nonce freezes. With f = 1/20 this is {@code 80·k}: Preview (k=432) → 34560, Preprod/Mainnet
+   * (k=2160) → 172800.
+   */
+  public static long randomnessStabilisationWindow(long securityParam) {
+    return 80 * securityParam; // ceil(4k / (1/20)) = 4k·20 = 80k
+  }
+
+  /** The genesis security parameter k per network magic (Preview 432; Preprod/Mainnet 2160). */
+  public static long securityParam(long networkMagic) {
+    return networkMagic == 2 ? 432 : 2160; // Preview=2 → 432; Preprod=1 / Mainnet → 2160
+  }
+
   public HeaderMonitor(
-      byte[] epochNonce,
+      PraosNonces initialNonces,
       long snapshotEpoch,
       EpochSchedule epochs,
       PoolDistribution poolDistribution,
       Ratio activeSlotCoeff,
+      long randomnessStabilisationWindow,
       long slotsPerKesPeriod,
       int maxKesEvolutions) {
-    this.epochNonce = epochNonce.clone();
+    this.nonces = initialNonces;
+    this.currentEpoch = snapshotEpoch;
     this.snapshotEpoch = snapshotEpoch;
     this.epochs = epochs;
     this.activeSlotCoeff = activeSlotCoeff;
+    this.randomnessStabilisationWindow = randomnessStabilisationWindow;
     this.slotsPerKesPeriod = slotsPerKesPeriod;
     this.maxKesEvolutions = maxKesEvolutions;
     this.stakeByPoolId = new HashMap<>();
@@ -98,15 +129,15 @@ public final class HeaderMonitor {
   }
 
   /**
-   * Validate one followed header (the verbatim {@code [header_body, kes_signature]} CBOR) and log a
-   * divergence if it fails. Never throws and never rejects — monitor mode. Returns {@code true}
-   * when the header was validated (in-epoch, known issuer) and passed, {@code false} when it
-   * failed, was skipped (out-of-epoch / unknown issuer), or could not be decoded — callers ignore
-   * the result in monitor mode; it is returned for tests.
+   * Validate one followed header (the verbatim {@code [header_body, kes_signature]} CBOR), evolving
+   * the Praos nonces, and log a divergence if it fails. Never throws and never rejects — monitor
+   * mode. Returns the validation verdict ({@code true} = passed / {@code false} = failed or
+   * undecodable); callers ignore it in monitor mode (it is returned for tests).
    */
   public boolean check(byte[] header) {
     long slot;
     byte[] issuerVkey;
+    byte[] vrfOutput;
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(header));
       r.readArrayHeader(); // [header_body, kes_signature]
@@ -121,6 +152,9 @@ public final class HeaderMonitor {
         h.readByteString(); // 2 prev_hash
       }
       issuerVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 3 issuer cold vkey
+      h.readByteString(); // 4 vrf_vkey
+      h.readArrayHeader(); // 5 vrf_cert = [output, proof]
+      vrfOutput = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // the VRF output
     } catch (RuntimeException malformed) {
       // The follower already validated the header's hash/structure before calling us; a decode
       // failure here is unexpected, but the monitor must never disrupt the follow loop.
@@ -128,55 +162,95 @@ public final class HeaderMonitor {
       return false;
     }
 
-    if (epochs.epochOf(slot) != snapshotEpoch) {
-      if (!loggedPaused) {
-        loggedPaused = true;
-        System.out.printf(
-            "[hdrmon] paused beyond the snapshot epoch %d (slot %d → epoch %d): nonce evolution is"
-                + " the next increment; %d headers checked in-epoch, %d divergences%n",
-            snapshotEpoch, slot, epochs.epochOf(slot), checked, divergences);
-      }
-      return false;
+    // Advance the maintained nonce across any epoch boundaries this header crossed (normally one):
+    // the new epoch nonce is the previous epoch's frozen candidate ⭒ its last-block nonce.
+    long epoch = epochs.epochOf(slot);
+    while (currentEpoch < epoch) {
+      nonces = nonces.tickEpoch();
+      currentEpoch++;
     }
+    byte[] epochNonce = nonces.epoch().value();
 
-    // poolId = Blake2b-224(issuer cold vkey); σ is its relative active stake from the snapshot.
+    // Leadership (σ) is checked only where the stake distribution is exact: the snapshot's epoch,
+    // for an issuer present in the snapshot pool distribution. Elsewhere we verify the
+    // σ-independent
+    // chain (ocert + KES + VRF certificate) with the evolved nonce and defer the threshold.
     PoolDistribution.PoolStake stake =
-        stakeByPoolId.get(HexFormat.of().formatHex(Blake2b.hash224(issuerVkey)));
-    if (stake == null) {
-      if (!loggedUnknownIssuer) {
-        loggedUnknownIssuer = true;
-        System.out.println(
-            "[hdrmon] some header issuers are not in the snapshot pool distribution"
-                + " (registered after the snapshot); their leadership is not monitored");
-      }
-      return false;
-    }
-    Ratio sigma = Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
+        currentEpoch == snapshotEpoch
+            ? stakeByPoolId.get(HexFormat.of().formatHex(Blake2b.hash224(issuerVkey)))
+            : null;
 
+    boolean ok;
+    if (stake != null) {
+      Ratio sigma = Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
+      ok =
+          HeaderValidator.verify(
+              header,
+              epochNonce,
+              sigma,
+              activeSlotCoeff,
+              slotsPerKesPeriod,
+              maxKesEvolutions,
+              true);
+      leadershipChecked++;
+    } else {
+      if (currentEpoch != snapshotEpoch && !loggedDeferredLeadership) {
+        loggedDeferredLeadership = true;
+        System.out.printf(
+            "[hdrmon] past the snapshot epoch %d (now %d): verifying ocert/KES/VRF with the evolved"
+                + " nonce; leadership threshold deferred until the per-epoch stake distribution is"
+                + " maintained%n",
+            snapshotEpoch, currentEpoch);
+      }
+      ok =
+          HeaderValidator.verify(
+              header,
+              epochNonce,
+              Ratio.ZERO,
+              activeSlotCoeff,
+              slotsPerKesPeriod,
+              maxKesEvolutions,
+              false);
+    }
     checked++;
-    boolean ok =
-        HeaderValidator.verify(
-            header, epochNonce, sigma, activeSlotCoeff, slotsPerKesPeriod, maxKesEvolutions);
     if (!ok) {
       divergences++;
       System.err.printf(
-          "[hdrmon] DIVERGENCE: header at slot %d (issuer pool %s, σ=%d/%d) failed Praos header"
-              + " validation that the network accepted — investigate before enforce mode%n",
-          slot,
-          HexFormat.of().formatHex(stake.poolId()),
-          stake.stakeNumerator(),
-          stake.stakeDenominator());
+          "[hdrmon] DIVERGENCE: header at slot %d (epoch %d%s) failed Praos header validation that"
+              + " the network accepted — investigate before enforce mode%n",
+          slot, currentEpoch, stake != null ? ", leadership checked" : ", crypto-only");
     }
+
+    // Evolve: fold this header's VRF output into the evolving/candidate nonce and record its
+    // header-hash as the last-applied-block nonce. The candidate freezes a randomness-stabilisation
+    // window before the next epoch's first slot (PraosNonces.applyBlock).
+    nonces =
+        nonces.applyBlock(
+            vrfOutput,
+            new Nonce(Blake2b.hash256(header)),
+            slot,
+            epochs.firstSlotOf(currentEpoch + 1),
+            randomnessStabilisationWindow);
     return ok;
   }
 
-  /** Headers validated in-epoch so far (for tests / soak reporting). */
+  /** Headers verified so far (with or without leadership) — for tests / soak reporting. */
   public long checkedCount() {
     return checked;
+  }
+
+  /** Of those, how many included the leader-stake threshold check. */
+  public long leadershipCheckedCount() {
+    return leadershipChecked;
   }
 
   /** Header-validation divergences logged so far (should be zero on a healthy chain). */
   public long divergenceCount() {
     return divergences;
+  }
+
+  /** The epoch the monitor's maintained nonce is currently at (for tests). */
+  public long currentEpoch() {
+    return currentEpoch;
   }
 }

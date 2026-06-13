@@ -21,17 +21,22 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * The CONS-1 Praos header monitor's control flow: it validates headers only within the snapshot
- * epoch and only for issuers in the snapshot pool distribution, and surfaces a divergence when a
- * header fails Praos validation. (A header that genuinely <em>passes</em> needs real KES/VRF/ocert
- * crypto, exercised by the live-oracle soak; here we drive the deterministic monitor logic.)
+ * The CONS-1 Praos header monitor's control flow: it evolves the maintained nonce as it follows,
+ * checks the leader-stake threshold only where the issuer's stake is known (the snapshot epoch),
+ * verifies the σ-independent chain (ocert/KES/VRF) elsewhere with the evolved nonce, and surfaces a
+ * divergence when a header fails validation. (A header that genuinely <em>passes</em> needs real
+ * KES/VRF/ocert crypto, exercised by the live-oracle soak; here we drive the deterministic monitor
+ * logic — every synthetic header fails the crypto chain, so it is reported as a divergence. The
+ * nonce-transition math itself is covered by NonceTest/PraosNonces.)
  */
 final class HeaderMonitorTest {
 
@@ -78,46 +83,63 @@ final class HeaderMonitorTest {
   }
 
   private static HeaderMonitor monitor(long snapshotEpoch, PoolDistribution distr) {
+    PraosNonces nonces =
+        new PraosNonces(
+            new Nonce(filled(32, 0x0E)), // epoch
+            Nonce.NEUTRAL, // evolving
+            Nonce.NEUTRAL, // candidate
+            Nonce.NEUTRAL, // lab
+            Nonce.NEUTRAL); // lastEpochBlock
     return new HeaderMonitor(
-        filled(32, 0x0E), // epoch nonce
+        nonces,
         snapshotEpoch,
         EpochSchedule.forNetwork("preview"),
         distr,
         Ratio.of(1, 20),
+        HeaderMonitor.randomnessStabilisationWindow(432), // Preview k = 432
         129_600,
         62);
   }
 
   @Test
-  void pausesBeyondTheSnapshotEpoch() {
+  void verifiesWithLeadershipForAKnownIssuerInTheSnapshotEpoch() {
     byte[] issuer = filled(32, 0xAB);
     HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100)); // snapshot epoch 0 (Preview)
-    // slot 90000 is in epoch 1 (Preview epoch length 86400) — beyond the snapshot epoch → paused.
-    boolean ok = m.check(header(90_000, issuer));
-    assertFalse(ok, "a header beyond the snapshot epoch is not validated");
-    assertEquals(0, m.checkedCount(), "no in-epoch validation performed");
+    // slot 100 → epoch 0 (the snapshot epoch); the issuer is in the distribution → full validation
+    // including the leader-stake threshold. The synthetic header has bogus crypto → it fails.
+    boolean ok = m.check(header(100, issuer));
+    assertFalse(ok, "a header with bogus crypto fails Praos validation");
+    assertEquals(1, m.checkedCount());
+    assertEquals(1, m.leadershipCheckedCount(), "leadership checked for a known in-epoch issuer");
+    assertEquals(1, m.divergenceCount());
+    assertEquals(0, m.currentEpoch(), "still in the snapshot epoch");
   }
 
   @Test
-  void skipsHeaderWhoseIssuerIsNotInTheDistribution() {
+  void verifiesCryptoOnlyForAnUnknownIssuer() {
     byte[] knownIssuer = filled(32, 0xAB);
     byte[] otherIssuer = filled(32, 0xCD);
     HeaderMonitor m = monitor(0, distrWith(knownIssuer, 1, 100));
-    // in-epoch (slot 100 → epoch 0) but the issuer is not in the snapshot distribution → skipped.
+    // in-epoch (slot 100 → epoch 0) but the issuer is not in the snapshot distribution: the monitor
+    // still verifies the σ-independent chain (ocert/KES/VRF), without the leadership threshold.
     boolean ok = m.check(header(100, otherIssuer));
-    assertFalse(ok, "an unknown issuer's header is not validated (σ unknown)");
-    assertEquals(0, m.checkedCount());
+    assertFalse(ok);
+    assertEquals(1, m.checkedCount(), "verified (ocert/KES/VRF), just without leadership");
+    assertEquals(0, m.leadershipCheckedCount(), "no leadership without σ");
+    assertEquals(1, m.divergenceCount());
   }
 
   @Test
-  void validatesInEpochAndFlagsADivergenceForAnInvalidHeader() {
+  void evolvesAcrossTheEpochBoundaryAndVerifiesCryptoOnly() {
     byte[] issuer = filled(32, 0xAB);
     HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100));
-    // in-epoch + known issuer → the monitor runs full Praos validation. This synthetic header has a
-    // bogus operational cert / KES / VRF, so validation fails — a divergence the monitor surfaces.
-    boolean ok = m.check(header(100, issuer));
-    assertFalse(ok, "a header with bogus crypto fails Praos validation");
-    assertEquals(1, m.checkedCount(), "the header was validated in-epoch");
-    assertEquals(1, m.divergenceCount(), "and the failure was recorded as a divergence");
+    // slot 90000 is in epoch 1 (Preview epoch length 86400): the monitor ticks its nonce to epoch 1
+    // and verifies the σ-independent chain (leadership deferred past the snapshot epoch).
+    boolean ok = m.check(header(90_000, issuer));
+    assertFalse(ok, "synthetic header fails the crypto chain");
+    assertEquals(1L, m.currentEpoch(), "the monitor advanced to epoch 1");
+    assertEquals(1, m.checkedCount());
+    assertEquals(0, m.leadershipCheckedCount(), "leadership deferred past the snapshot epoch");
+    assertEquals(1, m.divergenceCount());
   }
 }
