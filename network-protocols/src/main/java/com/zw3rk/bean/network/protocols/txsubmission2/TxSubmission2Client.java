@@ -58,6 +58,21 @@ public final class TxSubmission2Client {
    */
   private static final long MAX_REPLY_BYTES = 16L * 1024 * 1024;
 
+  /**
+   * Maximum announced-but-unacknowledged entries we will hold for one peer (POOLCRY-2). The
+   * consumer controls the in-flight window and must acknowledge as it pulls; a peer that keeps
+   * requesting fresh txids without acking would otherwise grow {@code outstanding} without bound,
+   * each entry pinning a full transaction's bytes. An honest consumer's window is tiny (bean's own
+   * consumer uses 10), so 1024 is far above any legitimate exchange — exceeding it is a protocol
+   * violation (or amplification attempt) and tears the connection down.
+   */
+  private static final int MAX_OUTSTANDING = 1024;
+
+  /**
+   * {@code ackNo}/{@code reqNo} are Word16 on the wire; a larger value is malformed (POOLCRY-2).
+   */
+  private static final int MAX_WORD16 = 0xFFFF;
+
   private final MuxChannel channel;
   private final TxProvider provider;
   private int cursor; // mempool index of the next entry to announce
@@ -105,6 +120,17 @@ public final class TxSubmission2Client {
 
   /** Acknowledge then announce; returns false when we answered {@code Done} (nothing left). */
   private boolean announce(TxSubmission2Message.RequestTxIds request) {
+    // POOLCRY-2: ackNo/reqNo are Word16; an out-of-range value is malformed, not a huge request.
+    if (request.ackNo() < 0
+        || request.ackNo() > MAX_WORD16
+        || request.reqNo() < 0
+        || request.reqNo() > MAX_WORD16) {
+      throw new ProtocolException(
+          "RequestTxIds ack/req out of Word16 range: ack="
+              + request.ackNo()
+              + " req="
+              + request.reqNo());
+    }
     Iterator<String> oldest = outstanding.keySet().iterator();
     for (int i = 0; i < request.ackNo() && oldest.hasNext(); i++) {
       oldest.next();
@@ -140,6 +166,16 @@ public final class TxSubmission2Client {
       cursor++;
       outstanding.put(key(e.txId()), e);
       announced.add(new TxSubmission2Message.TxIdAndSize(e.txId(), e.size()));
+    }
+    // POOLCRY-2: the consumer must acknowledge as it pulls; if it keeps requesting fresh txids
+    // without acking, `outstanding` (each entry pinning a transaction's bytes) would grow without
+    // bound. Cap it — exceeding the window is a protocol violation that tears the connection down.
+    if (outstanding.size() > MAX_OUTSTANDING) {
+      throw new ProtocolException(
+          "peer left "
+              + outstanding.size()
+              + " txids unacknowledged, exceeding "
+              + MAX_OUTSTANDING);
     }
     if (!announced.isEmpty()) {
       // Debug: the peer pulled tx ids and we announced our mempool tx(s) for diffusion.
