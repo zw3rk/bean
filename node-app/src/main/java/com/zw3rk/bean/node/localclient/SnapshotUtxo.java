@@ -181,10 +181,10 @@ public final class SnapshotUtxo implements BlockSink {
   /**
    * A live {@code Map<Input, UtxoEntry>} view over the snapshot base PLUS this overlay's
    * post-snapshot spends/creates — the SAME UTxO set {@link #byTxIn} serves to {@code query utxo}.
-   * The mempool validates submitted transactions against it (via {@code setFullValidation}), so a tx
-   * spending a post-snapshot UTxO is accepted rather than rejected "input not found" — the submit
-   * view must not diverge from the query view. Lookup-only ({@code get}/{@code containsKey});
-   * enumeration is unsupported (validation never iterates the whole UTxO).
+   * The mempool validates submitted transactions against it (via {@code setFullValidation}), so a
+   * tx spending a post-snapshot UTxO is accepted rather than rejected "input not found" — the
+   * submit view must not diverge from the query view. Lookup-only ({@code get}/{@code
+   * containsKey}); enumeration is unsupported (validation never iterates the whole UTxO).
    */
   public Map<Transaction.Input, UtxoEntry> liveView() {
     return new AbstractMap<>() {
@@ -373,58 +373,6 @@ public final class SnapshotUtxo implements BlockSink {
    */
   public void attachBaseStore(RawUtxoStore base) {
     this.base = base;
-  }
-
-  /**
-   * The <b>single live UTxO view</b> {@code (TxIn -> UtxoEntry)} the mempool validates against
-   * (POOL-1/STOR-1): the off-heap snapshot base kept current by the blocks we follow — a created
-   * output (decoded on demand) shadows the base; a spent input is hidden. Because this is the same
-   * state {@code query utxo} reads and block adoption mutates, submit-validation, queries, and
-   * apply no longer diverge (the historic "submit≠query" bug). Read-only and not iterable (the base
-   * is off-heap); reads are concurrent against block application, so a query mid-block may observe
-   * an in-progress block (STOR-4, tracked separately). Requires {@link #attachBaseStore} first for
-   * the base to be visible.
-   */
-  public java.util.Map<Transaction.Input, com.zw3rk.bean.ledger.conway.UtxoEntry>
-      liveEntryView() {
-    return new LiveView();
-  }
-
-  private final class LiveView
-      extends java.util.AbstractMap<
-          Transaction.Input, com.zw3rk.bean.ledger.conway.UtxoEntry> {
-    @Override
-    public com.zw3rk.bean.ledger.conway.UtxoEntry get(Object key) {
-      if (!(key instanceof Transaction.Input in) || spent.contains(in)) {
-        return null;
-      }
-      byte[] createdOut = created.get(in);
-      if (createdOut != null) {
-        return ConwayTx.decodeTxOutEntry(createdOut);
-      }
-      RawUtxoStore b = base;
-      if (b == null) {
-        return null; // no base attached (overlay-only) — only post-snapshot outputs are visible
-      }
-      return b.get(in.txId(), in.index()).map(ConwayTx::decodeTxOutEntry).orElse(null);
-    }
-
-    @Override
-    public boolean containsKey(Object key) {
-      return get(key) != null;
-    }
-
-    @Override
-    public int size() {
-      RawUtxoStore b = base;
-      long n = (b == null ? 0 : b.size()) + created.size() - spent.size();
-      return n <= 0 ? 0 : (n > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) n);
-    }
-
-    @Override
-    public Set<Entry<Transaction.Input, com.zw3rk.bean.ledger.conway.UtxoEntry>> entrySet() {
-      throw new UnsupportedOperationException("SnapshotUtxo live view is off-heap; not iterable");
-    }
   }
 
   /** Checkpoint the overlay to disk now (call on shutdown). No-op without persistence. */
