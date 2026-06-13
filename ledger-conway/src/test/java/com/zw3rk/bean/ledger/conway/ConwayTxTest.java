@@ -161,18 +161,70 @@ final class ConwayTxTest {
   }
 
   @Test
+  void rejectsDuplicateTransactionInputs() {
+    // Conway (decoder v9+) decodes the input set with decodeSetEnforceNoDuplicates: a set carrying
+    // the same transaction input twice FAILS to decode, so cardano-node rejects such a transaction
+    // outright. Bean must mirror this or it would admit (and diffuse) a tx the network rejects at
+    // deserialization — an accept-divergence and a network-split lever (TX-14, audit 2026-06-13).
+    byte[] dupTxId = filled(32, 0xAB);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0) // inputs: the SAME (txId, index) twice
+            .writeTag(258)
+            .writeArrayHeader(2)
+            .writeArrayHeader(2)
+            .writeBytes(dupTxId)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeBytes(dupTxId)
+            .writeUInt(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(170_000)
+            .toByteArray();
+    assertThrows(IllegalStateException.class, () -> ConwayTx.decodeBody(body));
+  }
+
+  @Test
+  void acceptsSameTxIdDifferentIndexInputs() {
+    // Two outputs of the SAME transaction (same tx_id, different index) are DISTINCT set elements;
+    // they must decode, not be mistaken for duplicates by the TX-14 no-duplicate enforcement.
+    byte[] txId = filled(32, 0xAB);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(2)
+            .writeArrayHeader(2)
+            .writeBytes(txId)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeBytes(txId)
+            .writeUInt(1)
+            .writeUInt(1)
+            .writeArrayHeader(0)
+            .writeUInt(2)
+            .writeUInt(170_000)
+            .toByteArray();
+    Transaction tx = ConwayTx.decodeBody(body);
+    assertEquals(2, tx.inputs().size());
+  }
+
+  @Test
   void rejectsUnknownTransactionBodyKey() {
     // Conway's transaction_body decoder is strict; an out-of-range key is malformed, not skippable.
-    byte[] body =
-        new CborWriter().writeMapHeader(1).writeUInt(99).writeUInt(0).toByteArray();
+    byte[] body = new CborWriter().writeMapHeader(1).writeUInt(99).writeUInt(0).toByteArray();
     byte[] segment = new CborWriter().writeArrayHeader(1).writeEncoded(body).toByteArray();
     assertThrows(IllegalStateException.class, () -> ConwayTx.decodeBodies(segment));
   }
 
   /**
-   * A single-tx segment whose one output holds a {@code [coin, multiasset]} value; {@code multiasset}
-   * is written by {@code assets} (it must emit a complete {@code { policy => { name => amount } }}
-   * map, header included).
+   * A single-tx segment whose one output holds a {@code [coin, multiasset]} value; {@code
+   * multiasset} is written by {@code assets} (it must emit a complete {@code { policy => { name =>
+   * amount } }} map, header included).
    */
   private static byte[] txWithOutputMultiAsset(Consumer<CborWriter> assets) {
     CborWriter w =
@@ -212,8 +264,10 @@ final class ConwayTxTest {
                     .writeBytes(name)
                     .writeUInt(-1L));
     Transaction tx = ConwayTx.decodeBodies(segment).get(0);
-    BigInteger q = tx.outputs().get(0).value().multiAsset().quantities().get(new AssetId(policy, name));
-    assertEquals(new BigInteger("18446744073709551615"), q, "2^64-1 decodes as a positive quantity");
+    BigInteger q =
+        tx.outputs().get(0).value().multiAsset().quantities().get(new AssetId(policy, name));
+    assertEquals(
+        new BigInteger("18446744073709551615"), q, "2^64-1 decodes as a positive quantity");
   }
 
   @Test
@@ -434,7 +488,8 @@ final class ConwayTxTest {
 
     Transaction tx = ConwayTx.decodeBody(body);
     assertEquals(
-        BigInteger.valueOf(1000), tx.mint().quantities().get(new AssetId(policy, new byte[] {0x42})));
+        BigInteger.valueOf(1000),
+        tx.mint().quantities().get(new AssetId(policy, new byte[] {0x42})));
   }
 
   @Test

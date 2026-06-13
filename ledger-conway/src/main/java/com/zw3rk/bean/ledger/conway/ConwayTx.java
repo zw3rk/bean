@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -449,12 +450,24 @@ public final class ConwayTx {
     if (r.peekMajorType() == 6) {
       r.readTag(); // optional set tag (258)
     }
+    // Conway (decoder version 9+) decodes these `set<transaction_input>` fields with
+    // decodeSetEnforceNoDuplicates: a duplicate element FAILS to decode, so cardano-node rejects
+    // the whole transaction at deserialization. We mirror that — collect into a List but throw on
+    // a repeated (tx_id, index) — so bean does not admit/diffuse a duplicate-input transaction the
+    // network rejects (TX-14, audit 2026-06-13). Applies to inputs (key 0), collateral inputs
+    // (key 13) and reference inputs (key 18), the three set-typed input fields. (Transaction.Input
+    // is a record over a byte[]: its equals is reference-based, so we dedupe on a content key.)
+    Set<String> seen = new HashSet<>();
     forEachItem(
         r,
         () -> {
           r.readArrayHeader(); // [tx_id, index]
           byte[] txId = bytes(r.readByteString());
           long index = r.readUInt();
+          if (!seen.add(HexFormat.of().formatHex(txId) + ':' + index)) {
+            throw new IllegalStateException(
+                "duplicate transaction input in set (Conway sets enforce no duplicates)");
+          }
           inputs.add(new Transaction.Input(txId, index));
         });
     return inputs;
