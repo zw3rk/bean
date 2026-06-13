@@ -577,16 +577,21 @@ checkout) so no fix introduces the opposite (reject-the-node-accepts) divergence
 ### Deferred — with rationale (not safely fixable in a surgical pass)
 
 - **CONS-1 / CONS-5 / CONS-9 / CONS-10 [CRITICAL/HIGH] — Praos header validation
-  on the follow path.** `HeaderValidator.verify` exists and is byte-exact, but
-  enforcing it needs *maintained chain-state* bean does not track: the epoch nonce
-  **evolved across epoch boundaries**, the per-pool **stake distribution** (for the
-  leader-VRF threshold σ), and the **VRF-key registry** (issuer ⇒ registered VRF
-  key). The snapshot carries these only at its point. Wiring even a *monitor* would
-  log spurious failures the moment the follower crosses an epoch boundary (stale
-  nonce), and an unsafe enforce path would false-reject valid headers — the exact
-  split this audit exists to prevent. This is the M-scale consensus subsystem and
-  must land with the maintained Praos chain-state **and a live oracle** (per the
-  brief). It remains the single largest correctness gap. **Top of the roadmap.**
+  on the follow path.** **Monitor-mode increment landed** (`d818537`, after merging
+  master's M5/governance work, which brought the maintained state within reach):
+  a new `HeaderMonitor` runs `HeaderValidator.verify` (operational cert + KES sig +
+  VRF cert + leader-stake threshold) on each followed header and *logs* divergences,
+  never rejecting — wired into `NodeFollower`, constructed in `FullNodeMain` from the
+  snapshot's `PraosNonces` (epoch nonce) and `PoolDistribution` (per-pool σ + VRF
+  key). It validates within the snapshot's epoch (where the nonce is fixed and
+  correct) and **pauses, logging once, at the first epoch boundary** — so it never
+  logs the stale-nonce false positives the pre-merge state would have. **Remaining:**
+  (a) the per-block nonce evolution (`PraosNonces.applyBlock/tickEpoch`, already
+  implemented) + per-epoch pool-distribution refresh to validate past the boundary;
+  (b) run the monitor against the live cardano-node oracle soak (`make soak`, ≥2
+  epochs on darwin-1) to confirm zero divergences across a boundary; (c) only then
+  flip to enforce mode. Still the largest correctness gap until (c), but no longer
+  unstarted. **Top of the roadmap.**
 - **TX-3 [HIGH/MED] — reference-script min-fee surcharge.** Needs reference-script
   byte sizes plumbed onto the resolved `UtxoEntry` (the size lives in the stored
   Conway `TxOut`'s `script_ref`, but the off-heap `RawUtxoStore`/`UtxoEntry`
