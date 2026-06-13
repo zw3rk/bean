@@ -443,6 +443,13 @@ public final class Mempool {
     if (auxError.isPresent()) {
       return auxError;
     }
+    // TX-21: every transaction_metadatum text/byte-string leaf must be <= 64 bytes (the Conway
+    // .size(0..64) rule); the node rejects oversized metadata, so we must not admit/diffuse it.
+    try {
+      ConwayTx.requireValidMetadata(tx.rawAuxiliaryData());
+    } catch (RuntimeException badMetadata) {
+      return Optional.of(badMetadata.getMessage());
+    }
     if (!fullValidation) {
       return Witnessing.vkeyWitnessesValid(tx.transaction(), tx.witnessSet())
           ? Optional.empty()

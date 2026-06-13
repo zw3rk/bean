@@ -21,8 +21,11 @@ import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -110,6 +113,118 @@ public final class ConwayTx {
           }
         });
     return hash[0];
+  }
+
+  /**
+   * Maximum bytes of a single {@code transaction_metadatum} text/byte-string leaf (.size 0..64).
+   */
+  private static final int MAX_METADATUM_BYTES = 64;
+
+  /**
+   * TX-21: enforce the {@code transaction_metadatum} size rule — every text or byte-string leaf in
+   * the transaction's metadata must be at most 64 bytes ({@code text/bytes .size (0..64)} in the
+   * Conway CDDL). cardano-node rejects a transaction whose metadata exceeds this, so bean must too
+   * or it would admit (and diffuse/forge) a transaction the network rejects. Throws {@link
+   * IllegalStateException} on a violation; a no-op when there is no auxiliary data.
+   *
+   * <p>{@code rawAux} is the transaction's {@code auxiliary_data} CBOR. Only the <em>metadata</em>
+   * portion is size-bounded: the native/Plutus scripts that share the auxiliary-data structure
+   * carry legitimately larger byte strings, so we walk only the metadata map (Alonzo+ {@code
+   * #6.259({0 ==> metadata, …})}; the bare map of Shelley; element 0 of the Allegra {@code
+   * [metadata, scripts]} array). The walk is iterative (depth-safe — CBOR-DEPTH) since a metadatum
+   * may nest maps/arrays arbitrarily within the transaction size.
+   */
+  public static void requireValidMetadata(byte[] rawAux) {
+    if (rawAux == null) {
+      return;
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(rawAux));
+    switch (r.peekMajorType()) {
+      case 6 -> { // Alonzo+ : #6.259({ 0 ==> metadata, 1 ==> native, 2.. ==> plutus })
+        r.readTag();
+        if (r.peekMajorType() != 5) {
+          return; // not the expected tagged-map shape; the aux-hash check already vetted structure
+        }
+        forEachMapEntry(
+            r,
+            key -> {
+              if (key == 0) {
+                walkMetadataLeaves(r); // the metadata map — size-bounded
+              } else {
+                r.skipValue(); // native/Plutus scripts — not size-bounded
+              }
+            });
+      }
+      case 5 -> walkMetadataLeaves(r); // Shelley: the bare metadata map
+      case 4 -> { // Allegra/Mary: [ metadata, [* native_script] ]
+        long n = r.readArrayHeader();
+        if (n != 0) {
+          walkMetadataLeaves(r); // element 0 is the metadata map
+        }
+      }
+      default -> {
+        /* unknown auxiliary-data shape: nothing to size-check */
+      }
+    }
+  }
+
+  /**
+   * Walk exactly one metadata item (the {@code {label => metadatum}} map) iteratively, asserting
+   * every text/byte-string leaf — in keys and values, at any nesting depth — is at most {@link
+   * #MAX_METADATUM_BYTES} bytes. Frames track items still to read at each container level ({@code
+   * [remaining, isMap]}; {@code remaining == -1} is an indefinite container).
+   */
+  private static void walkMetadataLeaves(CborReader r) {
+    Deque<long[]> stack = new ArrayDeque<>();
+    stack.push(new long[] {1, 0}); // one top-level item: the metadata map
+    while (!stack.isEmpty()) {
+      long[] top = stack.peek();
+      if (top[0] == 0) {
+        stack.pop(); // definite container exhausted
+        continue;
+      }
+      boolean isMap = top[1] == 1;
+      if (top[0] < 0) { // indefinite container: a break ends it (at a key position for a map)
+        if (r.tryReadBreak()) {
+          stack.pop();
+          continue;
+        }
+      } else {
+        top[0]--; // consume one item (or, for a map, one key+value pair)
+      }
+      if (isMap) {
+        stack.push(new long[] {1, 0}); // the value, read after the key's subtree
+      }
+      switch (r.peekMajorType()) {
+        case 2 -> { // byte string leaf
+          long len = r.readByteString().byteSize();
+          if (len > MAX_METADATUM_BYTES) {
+            throw new IllegalStateException(
+                "metadatum byte string " + len + " > " + MAX_METADATUM_BYTES + " bytes");
+          }
+        }
+        case 3 -> { // text string leaf — bounded by its UTF-8 byte length
+          int len = r.readTextString().getBytes(StandardCharsets.UTF_8).length;
+          if (len > MAX_METADATUM_BYTES) {
+            throw new IllegalStateException(
+                "metadatum text string " + len + " > " + MAX_METADATUM_BYTES + " bytes");
+          }
+        }
+        case 4 -> { // array metadatum
+          long n = r.readArrayHeader();
+          if (n != 0) {
+            stack.push(new long[] {n, 0});
+          }
+        }
+        case 5 -> { // map metadatum
+          long n = r.readMapHeader();
+          if (n != 0) {
+            stack.push(new long[] {n, 1});
+          }
+        }
+        default -> r.skipValue(); // int (major 0/1) leaf, or anything else: consume as a scalar
+      }
+    }
   }
 
   /** Decode the {@code transaction_bodies} block segment into transactions. */

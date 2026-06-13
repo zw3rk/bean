@@ -214,6 +214,59 @@ final class ConwayTxTest {
   }
 
   @Test
+  void rejectsMetadatumTextLeafOver64Bytes() {
+    // TX-21: a transaction_metadatum text leaf > 64 bytes is invalid (Conway text .size 0..64);
+    // cardano-node rejects such a tx, so bean must reject it on the admission path too.
+    // auxiliary_data = #6.259({ 0: { 7: <65-char text> } }).
+    byte[] aux =
+        new CborWriter()
+            .writeTag(259)
+            .writeMapHeader(1)
+            .writeUInt(0) // metadata
+            .writeMapHeader(1)
+            .writeUInt(7) // metadatum label
+            .writeText("x".repeat(65)) // 65 UTF-8 bytes > 64
+            .toByteArray();
+    assertThrows(IllegalStateException.class, () -> ConwayTx.requireValidMetadata(aux));
+  }
+
+  @Test
+  void rejectsMetadatumByteLeafOver64BytesNestedInArray() {
+    // The size rule binds at any nesting depth, e.g. a bytes leaf inside an array metadatum.
+    byte[] aux =
+        new CborWriter()
+            .writeTag(259)
+            .writeMapHeader(1)
+            .writeUInt(0)
+            .writeMapHeader(1)
+            .writeUInt(1)
+            .writeArrayHeader(1) // metadatum array
+            .writeBytes(new byte[65]) // 65-byte bytes leaf
+            .toByteArray();
+    assertThrows(IllegalStateException.class, () -> ConwayTx.requireValidMetadata(aux));
+  }
+
+  @Test
+  void acceptsMetadataWithinLimitAndDoesNotSizeCheckScripts() {
+    // A 64-byte text leaf is exactly at the limit (OK). A large byte string under key 2 (a Plutus
+    // script sharing the auxiliary-data structure) must NOT be size-checked — only the metadata map
+    // (key 0) is bounded by the 64-byte rule.
+    byte[] aux =
+        new CborWriter()
+            .writeTag(259)
+            .writeMapHeader(2)
+            .writeUInt(0) // metadata
+            .writeMapHeader(1)
+            .writeUInt(7)
+            .writeText("y".repeat(64)) // exactly 64 bytes — OK
+            .writeUInt(2) // plutus_v1_script list
+            .writeArrayHeader(1)
+            .writeBytes(new byte[200]) // a 200-byte script — must not trip the metadatum rule
+            .toByteArray();
+    ConwayTx.requireValidMetadata(aux); // must not throw
+  }
+
+  @Test
   void rejectsUnknownTransactionBodyKey() {
     // Conway's transaction_body decoder is strict; an out-of-range key is malformed, not skippable.
     byte[] body = new CborWriter().writeMapHeader(1).writeUInt(99).writeUInt(0).toByteArray();
