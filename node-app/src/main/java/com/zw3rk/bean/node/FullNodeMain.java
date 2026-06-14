@@ -16,11 +16,14 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
@@ -46,6 +49,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -91,12 +95,20 @@ public final class FullNodeMain {
     // logging the divergence. OFF by default — gate it on a divergence-clean soak (see
     // BlockValidator). Settable via --enforce-validation or BEAN_ENFORCE_VALIDATION=1.
     boolean enforceValidation = isEnvTrue(System.getenv("BEAN_ENFORCE_VALIDATION"));
+    // --peers host:port,host:port (experimental): follow MULTIPLE peers and run bean's own Praos
+    // fork choice across their candidate chains (MultiPeerFollower) instead of trusting one peer
+    // (NodeFollower). OFF by default — gate it on the fork-choice soak. Requires --snapshot (the
+    // per-peer header validators are seeded from the snapshot). NOTE: this experimental path does
+    // not yet diffuse the mempool over N2N TxSubmission2 — use the single-peer default for tx
+    // relay.
+    List<String> peers = List.of();
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
         case "--socket" -> socket = Path.of(args[++i]);
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
         case "--enforce-validation" -> enforceValidation = true;
+        case "--peers" -> peers = List.of(args[++i].split(","));
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -411,26 +423,92 @@ public final class FullNodeMain {
         System.err.println("✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
       }
 
+      // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
+      BlockSink followSink =
+          composeFollowSink(
+              snapshotUtxo, mmapSink, governanceTracker, pvEnactor, govEnactor, ledgerStateTracker);
+
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.
-      NodeFollower.follow(
-          target.host(),
-          target.port(),
-          target.magic(),
-          chainDb,
-          running::get,
-          5_000,
-          mempool,
-          snapshotPoint,
-          // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
-          composeFollowSink(
-              snapshotUtxo, mmapSink, governanceTracker, pvEnactor, govEnactor, ledgerStateTracker),
-          // CONS-2: the phase-1 block monitor (logs divergences; does not block adoption).
-          blockValidator,
-          // CONS-1: the Praos header monitor (logs header-validation divergences; never rejects).
-          headerMonitor);
+      if (!peers.isEmpty()) {
+        followMultiPeer(
+            peers, target, network, chainDb, followSink, snapshotStateBytes, running::get);
+      } else {
+        NodeFollower.follow(
+            target.host(),
+            target.port(),
+            target.magic(),
+            chainDb,
+            running::get,
+            5_000,
+            mempool,
+            snapshotPoint,
+            followSink,
+            // CONS-2: the phase-1 block monitor (logs divergences; does not block adoption).
+            blockValidator,
+            // CONS-1: the Praos header monitor (logs header-validation divergences; never rejects).
+            headerMonitor);
+      }
     }
+  }
+
+  /**
+   * Experimental multi-peer follow ({@code --peers}): run bean's own Praos fork choice across N
+   * peers' candidate chains via {@link MultiPeerFollower}, each peer's headers enforce-validated by
+   * its own {@link PeerHeaderValidator} seeded from the snapshot. Requires a snapshot (the
+   * validators need its nonce/pool/opcert seed). Off the default path — gated on the fork-choice
+   * soak (F3); it does not yet diffuse the mempool over N2N (use the single-peer default for tx
+   * relay).
+   */
+  private static void followMultiPeer(
+      List<String> peers,
+      NetworkTarget target,
+      String network,
+      ChainDb chainDb,
+      BlockSink followSink,
+      byte[] snapshotStateBytes,
+      java.util.function.BooleanSupplier running) {
+    if (snapshotStateBytes == null) {
+      throw new IllegalStateException(
+          "--peers requires --snapshot: the per-peer header validators are seeded from the"
+              + " snapshot");
+    }
+    PraosNonces seedNonces = SnapshotLoader.loadNonces(snapshotStateBytes);
+    long snapshotEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
+    Map<String, Long> seedOcert = SnapshotLoader.loadOcertCounters(snapshotStateBytes);
+    PoolDistribution poolDistr = SnapshotLoader.loadPoolDistr(snapshotStateBytes);
+    EpochSchedule epochs = EpochSchedule.forNetwork(network);
+    long stabilityWindow =
+        HeaderMonitor.randomnessStabilisationWindow(HeaderMonitor.securityParam(target.magic()));
+    java.util.function.Supplier<PeerHeaderValidator> validatorFactory =
+        () ->
+            PeerHeaderValidator.forSnapshot(
+                seedNonces,
+                snapshotEpoch,
+                seedOcert,
+                snapshotEpoch,
+                poolDistr,
+                epochs,
+                HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+                stabilityWindow,
+                HeaderMonitor.SLOTS_PER_KES_PERIOD,
+                HeaderMonitor.MAX_KES_EVOLUTIONS,
+                2160);
+    MultiPeerFollower follower =
+        new MultiPeerFollower(
+            chainDb,
+            new ReorgCoordinator(chainDb, followSink),
+            new MultiPeerSelection(com.zw3rk.bean.consensus.ChainOrder.conway()),
+            validatorFactory,
+            peers.size(),
+            MultiPeerFollower.tcpFactory(target.magic()),
+            5_000);
+    System.out.printf(
+        "⛓⛓ multi-peer follow over %d peer(s) with bean's own Praos fork choice "
+            + "(experimental --peers; no N2N mempool diffusion): %s%n",
+        peers.size(), peers);
+    follower.follow(peers, running);
   }
 
   /**
