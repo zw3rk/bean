@@ -76,6 +76,7 @@ public final class LedgerDbBlockSink implements BlockSink {
                   Addresses.stakeCredentialOf(out.address()),
                   out.value().multiAsset(),
                   out.referenceScript(),
+                  out.referenceScriptHash(),
                   out.datum(),
                   out.refScriptSize()));
         }

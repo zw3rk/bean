@@ -491,7 +491,10 @@ public final class ScriptContextBuilder {
   /** V3 {@code txInfoWdrl :: Map Credential Lovelace} (key = bare {@code Credential}). */
   private static List<byte[][]> withdrawalsV3(Transaction tx) {
     List<byte[][]> out = new ArrayList<>();
-    for (Wdrl w : sortedWithdrawals(tx, true)) { // V3 wdrl: key-first (verified vs golden)
+    // V3 wdrl preserves the ledger's `Map RewardAccount` order (ledger Credential Ord =
+    // ScriptHashObj < KeyHashObj, i.e. script-first), NOT the Plutus StakingCredential Ord that
+    // V1/V2 re-sort to. Verified vs the cardano-ledger translation golden.
+    for (Wdrl w : sortedWithdrawals(tx, false)) { // V3 wdrl: script-first (ledger Credential Ord)
       out.add(new byte[][] {credential(w.cred()), i(w.coin())});
     }
     return out;
@@ -626,7 +629,7 @@ public final class ScriptContextBuilder {
         address(pay, e.stakingCredential()),
         value(e.coin(), e.assets(), true),
         outputDatumFor(e.datum()),
-        refScriptHashMaybe(e.referenceScript()));
+        refScriptHashMaybe(e.referenceScriptHash()));
   }
 
   private static List<byte[]> outputsV1(Transaction tx) {
@@ -649,7 +652,7 @@ public final class ScriptContextBuilder {
               outputAddress(o),
               value(o.value().coin(), o.value().multiAsset(), true),
               outputDatumFor(o.datum()),
-              refScriptHashMaybe(o.referenceScript())));
+              refScriptHashMaybe(o.referenceScriptHash())));
     }
     return out;
   }
@@ -673,9 +676,13 @@ public final class ScriptContextBuilder {
     return noOutputDatum();
   }
 
-  /** V2/V3 {@code TxOut} reference-script field — {@code Maybe ScriptHash}. */
-  private static byte[] refScriptHashMaybe(WitnessSet.PlutusScript refScript) {
-    return refScript != null ? just(b(refScript.scriptHash())) : nothing();
+  /**
+   * V2/V3 {@code TxOut} reference-script field — {@code Maybe ScriptHash}. The hash carries any
+   * reference-script type (native scripts too), so it is passed in pre-computed rather than derived
+   * from the typed Plutus script (which is {@code null} for a native reference script).
+   */
+  private static byte[] refScriptHashMaybe(byte[] refScriptHash) {
+    return refScriptHash != null ? just(b(refScriptHash)) : nothing();
   }
 
   /** Full {@code Address} of an output (payment + optional staking from the address bytes). */

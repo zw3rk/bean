@@ -309,13 +309,17 @@ public record Transaction(
       int serializedSize,
       int valueSize,
       WitnessSet.PlutusScript referenceScript,
+      byte[] referenceScriptHash,
       OutputDatum datum,
       int refScriptSize) {
 
     /**
-     * Back-compat convenience for callers that do not separately measure the reference-script size
-     * (0). The block-output decode path ({@code decodeSizedOutput}) uses the canonical seven-arg
-     * form so block-created outputs carry their reference script's size.
+     * Back-compat: an output without the separate reference-script hash or size. {@code
+     * referenceScriptHash} carries <em>any</em> reference-script type into the Plutus {@code
+     * ScriptContext}'s {@code Maybe ScriptHash} field (native scripts too); when only the typed
+     * Plutus {@code referenceScript} is supplied it is derived from it ({@code null} when none).
+     * {@code refScriptSize} defaults to 0 — the decode path uses the canonical 8-arg form so a
+     * block-created output carries its reference script's min-fee size.
      */
     public Output(
         byte[] address,
@@ -324,7 +328,15 @@ public record Transaction(
         int valueSize,
         WitnessSet.PlutusScript referenceScript,
         OutputDatum datum) {
-      this(address, value, serializedSize, valueSize, referenceScript, datum, 0);
+      this(
+          address,
+          value,
+          serializedSize,
+          valueSize,
+          referenceScript,
+          referenceScript == null ? null : referenceScript.scriptHash(),
+          datum,
+          0);
     }
 
     /** Convenience: a reference script (no value size / datum). */
@@ -335,17 +347,17 @@ public record Transaction(
 
     /** Convenience: whole-output + value size (TX-8), no reference script / datum. */
     public Output(byte[] address, Value value, int serializedSize, int valueSize) {
-      this(address, value, serializedSize, valueSize, null, null);
+      this(address, value, serializedSize, valueSize, null, null, null, 0);
     }
 
     /** Convenience for callers that record the whole-output size but not the value size. */
     public Output(byte[] address, Value value, int serializedSize) {
-      this(address, value, serializedSize, 0, null, null);
+      this(address, value, serializedSize, 0, null, null, null, 0);
     }
 
     /** Convenience for tests / synthetic outputs where the serialized sizes are irrelevant. */
     public Output(byte[] address, Value value) {
-      this(address, value, 0, 0, null, null);
+      this(address, value, 0, 0, null, null, null, 0);
     }
 
     /**

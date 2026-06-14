@@ -811,6 +811,7 @@ public final class ConwayTx {
         Addresses.stakeCredentialOf(o.address()),
         o.value().multiAsset(),
         o.referenceScript(),
+        o.referenceScriptHash(),
         o.datum(),
         referenceScriptSize(conwayTxOut));
   }
@@ -885,6 +886,7 @@ public final class ConwayTx {
         raw.length,
         o.valueSize(),
         o.referenceScript(),
+        o.referenceScriptHash(),
         o.datum(),
         referenceScriptSize(raw));
   }
@@ -906,32 +908,56 @@ public final class ConwayTx {
   }
 
   /**
-   * Decode a Conway TxOut reference script (key 3): {@code script_ref = #6.24(bytes .cbor [type,
-   * scriptbytes])} where {@code type} 0=native, 1=PlutusV1, 2=V2, 3=V3. Returns the Plutus script
-   * (its {@code scriptbytes} are the {@code plutus_vN} value, hashed/decoded exactly like a witness
-   * script), or {@code null} for a native (timelock) reference script — native scripts are not
-   * phase-2 validators.
+   * A decoded {@code script_ref}: the {@code plutus} script (for phase-2 — {@code null} for a
+   * native timelock, which is not a phase-2 validator) and its {@code hash} (the address
+   * credential, for <em>any</em> script type — the Plutus {@code ScriptContext}'s {@code
+   * TxOut.referenceScript} field is a {@code Maybe ScriptHash} that carries native scripts too).
+   * Both {@code null} when the {@code script_ref} could not be parsed.
    */
-  private static WitnessSet.PlutusScript decodeReferenceScript(CborReader r) {
+  private record RefScript(WitnessSet.PlutusScript plutus, byte[] hash) {
+    static final RefScript NONE = new RefScript(null, null);
+  }
+
+  /**
+   * Decode a Conway TxOut reference script (key 3): {@code script_ref = #6.24(bytes .cbor script)}
+   * where {@code script = [0, native_script] / [1, plutus_v1] / [2, plutus_v2] / [3, plutus_v3]}.
+   * Note the second element differs by type: a native script (0) is an inline CBOR <b>array</b>
+   * (its serialization IS the {@code native_script}), whereas Plutus (1-3) is a {@code bytes}
+   * holding the {@code plutus_vN} value. Returns the Plutus script (hashed/decoded exactly like a
+   * witness script) — {@code null} for a native (timelock) reference script — alongside the script
+   * hash for any type. The hash is {@code Blake2b-224(byte(type) ‖ scriptBytes)}: the {@code type}
+   * field doubles as the language/native tag, so the one formula covers native (0, over the native
+   * script's CBOR) and Plutus (1-3, over the {@code plutus_vN} bytes), matching {@link
+   * WitnessSet.PlutusScript#scriptHash()} and {@link NativeScript#scriptHash()}.
+   */
+  private static RefScript decodeReferenceScript(CborReader r) {
     // Peel tag 24 + the byte string off the reader (always consumed, so the caller stays aligned).
     CborReader sr = new CborReader(r.readCborInCbor());
     try {
       sr.readArrayHeader(); // [type, script]
       int type = (int) sr.readUInt();
+      // Native (0): the script element is the native_script CBOR array itself — hash over its raw
+      // bytes. Plutus (1-3): the element is a bytestring holding the plutus_vN value.
+      byte[] scriptBytes = type == 0 ? bytes(sr.readRawItem()) : bytes(sr.readByteString());
+      byte[] tagged = new byte[scriptBytes.length + 1];
+      tagged[0] = (byte) type; // 0=native, 1/2/3=PlutusV1/V2/V3 — the script-hash language tag
+      System.arraycopy(scriptBytes, 0, tagged, 1, scriptBytes.length);
+      byte[] hash = com.zw3rk.bean.crypto.Blake2b.hash224(tagged);
       WitnessSet.PlutusScript.Language lang =
           switch (type) {
             case 1 -> WitnessSet.PlutusScript.Language.V1;
             case 2 -> WitnessSet.PlutusScript.Language.V2;
             case 3 -> WitnessSet.PlutusScript.Language.V3;
-            default -> null; // 0 = native (timelock)
+            default -> null; // 0 = native (timelock): hash carried, no phase-2 script
           };
-      return lang == null ? null : new WitnessSet.PlutusScript(lang, bytes(sr.readByteString()));
+      return new RefScript(
+          lang == null ? null : new WitnessSet.PlutusScript(lang, scriptBytes), hash);
     } catch (RuntimeException malformed) {
       // A script_ref we cannot structurally parse as [type, script] (e.g. a non-array inner value):
       // leave it unresolved for phase-2 rather than wedge the whole tx decode. Its byte size for
       // the
       // TX-3 reference-script min-fee surcharge is computed separately (referenceScriptSize).
-      return null;
+      return RefScript.NONE;
     }
   }
 
@@ -940,7 +966,7 @@ public final class ConwayTx {
       byte[][] address = {new byte[0]};
       Transaction.Value[] value = {Transaction.Value.ada(0)};
       int[] valueSize = {0};
-      WitnessSet.PlutusScript[] refScript = {null};
+      RefScript[] refScript = {RefScript.NONE};
       Transaction.Output.OutputDatum[] datum = {null};
       forEachMapEntry(
           r,
@@ -958,7 +984,17 @@ public final class ConwayTx {
               default -> r.skipValue();
             }
           });
-      return new Transaction.Output(address[0], value[0], 0, valueSize[0], refScript[0], datum[0]);
+      // refScriptSize 0 here — the size-aware callers (decodeSizedOutput / decodeTxOutEntry)
+      // recompute it from the raw TxOut bytes via referenceScriptSize().
+      return new Transaction.Output(
+          address[0],
+          value[0],
+          0,
+          valueSize[0],
+          refScript[0].plutus(),
+          refScript[0].hash(),
+          datum[0],
+          0);
     }
     // legacy array form: [address, value, ?datum_hash] — the optional 3rd element is a datum hash.
     long len = r.readArrayHeader();
@@ -972,7 +1008,7 @@ public final class ConwayTx {
         r.skipValue();
       }
     }
-    return new Transaction.Output(address, value, 0, rawValue.length, null, datum);
+    return new Transaction.Output(address, value, 0, rawValue.length, null, null, datum, 0);
   }
 
   private static Transaction.Value decodeValue(CborReader r) {

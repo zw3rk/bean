@@ -1105,6 +1105,7 @@ public final class LedgerValidator {
         Addresses.stakeCredentialOf(output.address()),
         output.value().multiAsset(),
         output.referenceScript(),
+        output.referenceScriptHash(),
         output.datum(),
         output.refScriptSize());
   }

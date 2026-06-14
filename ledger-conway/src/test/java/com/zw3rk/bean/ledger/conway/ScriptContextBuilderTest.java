@@ -571,13 +571,16 @@ final class ScriptContextBuilderTest {
         assertInstanceOf(
             MapD.class, txInfoOf(WitnessSet.PlutusScript.Language.V3, 16).fields().get(6));
     assertEquals(2, wdrl.pairs().size());
-    // pair 0 = key credential first (Constr 0 [hash] directly — no StakingHash wrapper). For two
-    // entries of different credential type, key sorts before script (verified vs golden).
-    assertBytes(constr(wdrl.pairs().get(0)[0], 0, 1).fields().get(0), WDRL_KEY_HASH);
-    assertInt(wdrl.pairs().get(0)[1], 111);
-    // pair 1 = script credential (Constr 1 [hash]).
-    assertBytes(constr(wdrl.pairs().get(1)[0], 1, 1).fields().get(0), WDRL_SCRIPT_HASH);
-    assertInt(wdrl.pairs().get(1)[1], 222);
+    // V3 wdrl preserves the ledger `Map RewardAccount` order = ledger `Credential` Ord
+    // (ScriptHashObj < KeyHashObj, i.e. SCRIPT-first), unlike V1/V2 which re-sort to the Plutus
+    // StakingCredential Ord (key-first). cardano-ledger master:
+    // `transTxBodyWithdrawals = transMap … = unsafeFromList . map … . Map.toList` over the ledger
+    // map. So pair 0 = script credential (Constr 1 [hash]).
+    assertBytes(constr(wdrl.pairs().get(0)[0], 1, 1).fields().get(0), WDRL_SCRIPT_HASH);
+    assertInt(wdrl.pairs().get(0)[1], 222);
+    // pair 1 = key credential (Constr 0 [hash] directly — no StakingHash wrapper).
+    assertBytes(constr(wdrl.pairs().get(1)[0], 0, 1).fields().get(0), WDRL_KEY_HASH);
+    assertInt(wdrl.pairs().get(1)[1], 111);
   }
 
   @Test

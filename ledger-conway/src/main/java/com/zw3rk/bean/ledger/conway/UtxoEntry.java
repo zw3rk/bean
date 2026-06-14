@@ -42,19 +42,20 @@ public record UtxoEntry(
     Credential stakingCredential,
     MultiAsset assets,
     WitnessSet.PlutusScript referenceScript,
+    byte[] referenceScriptHash,
     Transaction.Output.OutputDatum datum,
     int refScriptSize) {
 
   /** An entry without staking/refscript/datum (the common pre-phase-2 form). */
   public UtxoEntry(long coin, Credential paymentCredential, MultiAsset assets) {
-    this(coin, paymentCredential, null, assets, null, null, 0);
+    this(coin, paymentCredential, null, assets, null, null, null, 0);
   }
 
   /**
    * An entry carrying only the reference-script SIZE (TX-3 min-fee), no resolved phase-2 fields.
    */
   public UtxoEntry(long coin, Credential paymentCredential, MultiAsset assets, int refScriptSize) {
-    this(coin, paymentCredential, null, assets, null, null, refScriptSize);
+    this(coin, paymentCredential, null, assets, null, null, null, refScriptSize);
   }
 
   /**
@@ -72,13 +73,15 @@ public record UtxoEntry(
         null,
         assets,
         referenceScript,
+        referenceScript == null ? null : referenceScript.scriptHash(),
         null,
         referenceScript == null ? 0 : referenceScript.cbor().length);
   }
 
   /**
-   * The B2 six-arg form (resolved phase-2 fields) — derives {@code refScriptSize} from the
-   * reference script's bytes when present.
+   * The B2 six-arg form (resolved phase-2 fields), without a separate reference-script hash —
+   * derives the hash from the typed Plutus {@code referenceScript} (Plutus only) and {@code
+   * refScriptSize} from its bytes when present.
    */
   public UtxoEntry(
       long coin,
@@ -93,12 +96,39 @@ public record UtxoEntry(
         stakingCredential,
         assets,
         referenceScript,
+        referenceScript == null ? null : referenceScript.scriptHash(),
         datum,
         referenceScript == null ? 0 : referenceScript.cbor().length);
   }
 
+  /**
+   * The full B2 form carrying the reference-script {@code hash} explicitly — used by the TxOut
+   * decoder so a <em>native</em> reference script (which has no Plutus {@code referenceScript})
+   * still surfaces its hash in the Plutus {@code ScriptContext}'s {@code Maybe ScriptHash} field.
+   * Derives {@code refScriptSize} from the Plutus script's bytes when present (native size is
+   * tracked separately at decode).
+   */
+  public UtxoEntry(
+      long coin,
+      Credential paymentCredential,
+      Credential stakingCredential,
+      MultiAsset assets,
+      WitnessSet.PlutusScript referenceScript,
+      byte[] referenceScriptHash,
+      Transaction.Output.OutputDatum datum,
+      int refScriptSize) {
+    this.coin = coin;
+    this.paymentCredential = paymentCredential;
+    this.stakingCredential = stakingCredential;
+    this.assets = assets;
+    this.referenceScript = referenceScript;
+    this.referenceScriptHash = referenceScriptHash;
+    this.datum = datum;
+    this.refScriptSize = refScriptSize;
+  }
+
   /** An entry with a coin but no resolved credential or assets (e.g. a synthetic test input). */
   public static UtxoEntry ofCoin(long coin) {
-    return new UtxoEntry(coin, null, null, MultiAsset.EMPTY, null, null, 0);
+    return new UtxoEntry(coin, null, null, MultiAsset.EMPTY, null, null, null, 0);
   }
 }
