@@ -46,6 +46,7 @@ Run `make docs` to regenerate the block below.
 - [decisions/0010-off-heap-ledger-storage.md](decisions/0010-off-heap-ledger-storage.md) — ADR-0010 — UTxO/LedgerDb off-heap store via MemorySegment (FFM)
 - [decisions/0011-bean-index-component.md](decisions/0011-bean-index-component.md) — ADR-0011: A separate `bean-index` component for transaction history
 - [decisions/0012-era-agnostic-architecture.md](decisions/0012-era-agnostic-architecture.md) — ADR-0012: Era-agnostic architecture (Conway → Dijkstra hard-fork readiness)
+- [decisions/0013-genesis-sync-and-bootstrap-trust.md](decisions/0013-genesis-sync-and-bootstrap-trust.md) — ADR-0013: Genesis sync vs hardening snapshot-bootstrap trust
 - [glossary.md](glossary.md) — Glossary
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
 - [plan/conway-governance-pparam-enactment.md](plan/conway-governance-pparam-enactment.md) — Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)
@@ -65,6 +66,7 @@ Run `make docs` to regenerate the block below.
 - [research/crypto/praos-nonce.md](research/crypto/praos-nonce.md) — Praos nonce evolution + snapshot headerState (source-verified)
 - [research/crypto/vrf-kes.md](research/crypto/vrf-kes.md) — VRF & KES (rule 10 reference trail)
 - [research/devnet/conway-devnet-and-crosscheck.md](research/devnet/conway-devnet-and-crosscheck.md) — Conway devnet & the M3 interop cross-check
+- [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take (Byron + TPraos + eras), and what it buys vs snapshot-bootstrap
 - [research/ledger/rewards.md](research/ledger/rewards.md) — Conway epoch rewards (verified bit-exact)
 - [research/ledger/snapshot-format.md](research/ledger/snapshot-format.md) — Conway ledger snapshot — format, acquisition, decode (M2)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
