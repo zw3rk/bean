@@ -41,9 +41,14 @@ import java.util.Set;
  * #poolDistributionForEpoch} returns real data once seeded. What is <em>not</em> yet here:
  *
  * <ul>
- *   <li><b>Pots &amp; rewards</b> — treasury/reserves and the epoch-boundary reward update +
- *       deposit refunds; the reward balance is the other half of a credential's active stake, so a
- *       {@code mark} this node freezes itself is exact only once this lands. (1c.)
+ *   <li><b>Live reward computation</b> — the pots (treasury/reserves/fees) and per-credential
+ *       reward balances are now maintained ({@link #seedPots}/{@link #seedRewards}/{@link
+ *       #accrueFees}/{@link #applyRewardUpdate}) and the reward balance is folded into the active
+ *       stake a {@code mark} freezes. What remains is computing the reward update from
+ *       <em>live</em> inputs — per-pool block counts ({@code nesBprev}) and full pool parameters —
+ *       to feed {@link RewardsCalculator} at the boundary; until then a self-frozen {@code mark}
+ *       grows only by UTxO movement + seeded reward balances. Bit-exactness is the live cross-check
+ *       (§4.3). (1c.)
  *   <li><b>Pool retirement at the boundary</b> — {@link #applyStakeCerts} records retirements but
  *       does not yet drop a retiring pool's stake at the epoch it takes effect. (Refinement, caught
  *       by the live distribution cross-check.)
@@ -88,6 +93,15 @@ public final class LedgerState {
    * the rotating mark/set/go snapshots; {@code null} until {@link #seedSnapshots} from bootstrap.
    */
   private StakeSnapshots snapshots;
+
+  /** the pots (treasury, reserves, fees); {@code null} until {@link #seedPots} from bootstrap. */
+  private Pots pots;
+
+  /** the reward formula params (ρ, τ, a0, nOpt); {@code null} until {@link #seedRewardParams}. */
+  private RewardParams rewardParams;
+
+  /** each staking credential's reward balance (the non-UTxO half of its active stake). */
+  private final Map<Credential, Long> rewardBalances = new HashMap<>();
 
   /** Start from empty state (a fresh chain). A snapshot-seeded constructor follows in 1b step 2. */
   public LedgerState() {}
@@ -206,29 +220,134 @@ public final class LedgerState {
   }
 
   /**
-   * Cross an epoch boundary: freeze a new {@code mark} from the live delegation + stake state and
-   * rotate {@code go ← set ← mark}. Requires {@link #seedSnapshots} first. The frozen {@code mark}
-   * governs leader election two epochs later. <b>Note (1c):</b> a credential's frozen stake is its
-   * UTxO stake only — the reward-balance half is added once the epoch-boundary reward update lands,
-   * so a self-frozen {@code mark} (epoch {@code E0+2} onward) is exact only after 1c.
+   * Seed the pots (treasury/reserves/fees) from the bootstrap snapshot ({@code
+   * SnapshotLoader#loadPots}).
+   */
+  public void seedPots(Pots seed) {
+    this.pots = seed;
+  }
+
+  /** Seed the reward-formula params (ρ, τ, a0, nOpt) from the bootstrap snapshot. */
+  public void seedRewardParams(RewardParams params) {
+    this.rewardParams = params;
+  }
+
+  /**
+   * Seed the per-credential reward balances from the bootstrap snapshot's accounts ({@code
+   * SnapshotLoader#loadAccounts}) — the non-UTxO half of each credential's active stake.
+   */
+  public void seedRewards(Map<Credential, Long> balances) {
+    rewardBalances.putAll(balances);
+  }
+
+  /** Accrue a block's transaction fees into the fees pot (consumed by the next reward update). */
+  public void accrueFees(long fees) {
+    if (pots != null && fees != 0) {
+      pots = new Pots(pots.treasury(), pots.reserves(), pots.fees() + fees);
+    }
+  }
+
+  /**
+   * Apply an epoch-boundary reward update ({@code nesRu}, as {@link RewardsCalculator} computes
+   * it): move the pot deltas (treasury {@code += ΔT}, reserves {@code += ΔR} with {@code ΔR ≤ 0};
+   * the fees pot is fully consumed into the reward pot, so it resets to 0) and credit each
+   * credential's reward. Sign convention verified bit-exact against {@code nesRu}
+   * (SnapshotLoaderIT).
+   */
+  public void applyRewardUpdate(RewardsCalculator.Result update) {
+    if (pots != null) {
+      pots =
+          new Pots(
+              pots.treasury() + update.deltaTreasury(),
+              pots.reserves() + update.deltaReserves(),
+              0);
+    }
+    for (Map.Entry<Credential, Long> e : update.rewards().entrySet()) {
+      rewardBalances.merge(e.getKey(), e.getValue(), Long::sum);
+    }
+  }
+
+  /** The pots (treasury/reserves/fees), or empty if not seeded. */
+  public Optional<Pots> pots() {
+    return Optional.ofNullable(pots);
+  }
+
+  /** The reward balance of {@code stakeCredential} (the non-UTxO half of its active stake). */
+  public long rewardBalanceOf(Credential stakeCredential) {
+    return rewardBalances.getOrDefault(stakeCredential, 0L);
+  }
+
+  /**
+   * Compute the epoch reward update from the maintained state, delegating to the (offline-verified)
+   * {@link RewardsCalculator}: the {@code go} snapshot is the stake distribution, the supplied
+   * {@code pools} their parameters and {@code blocksByPool} the per-pool blocks made last epoch
+   * ({@code nesBprev}), against the live pots and reward params. Empty unless the snapshots, pots
+   * and reward params are all seeded. <b>The {@code pools} and {@code blocksByPool} inputs must be
+   * maintained live</b> (full pool parameters + per-pool block counts) — until that lands, this is
+   * the dormant computation the boundary will call; bit-exactness is the live cross-check (§4.3).
+   */
+  public Optional<RewardsCalculator.Result> computeRewardUpdate(
+      Map<String, PoolParameters> pools,
+      Map<String, Long> blocksByPool,
+      long slotCoeffInverse,
+      long epochLength,
+      long maxSupply) {
+    if (snapshots == null || pots == null || rewardParams == null) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        RewardsCalculator.compute(
+            snapshots.go(),
+            pools,
+            blocksByPool,
+            pots,
+            rewardParams,
+            slotCoeffInverse,
+            epochLength,
+            maxSupply));
+  }
+
+  /**
+   * Cross an epoch boundary: freeze a new {@code mark} from the live state and rotate {@code go ←
+   * set ← mark}. Requires {@link #seedSnapshots} first. Apply the epoch's reward update
+   * <em>before</em> ticking ({@link #applyRewardUpdate}) so the frozen {@code mark} reflects the
+   * credited rewards. The frozen {@code mark} governs leader election two epochs later.
+   * <b>Remaining (1c):</b> bean does not yet compute the reward update from live inputs (per-pool
+   * blocks + full pool params), so a self-frozen {@code mark} (epoch {@code E0+2} onward) grows
+   * only by UTxO movement and seeded reward balances until that lands — bit-exactness is the live
+   * distribution cross-check (§4.3).
    */
   public void tickEpoch() {
+    tickEpoch(null);
+  }
+
+  /**
+   * Cross an epoch boundary applying {@code rewardUpdate} first (may be {@code null} when no update
+   * is available): credit rewards + move the pots, then freeze the new {@code mark} (now reflecting
+   * the credited rewards) and rotate.
+   */
+  public void tickEpoch(RewardsCalculator.Result rewardUpdate) {
     if (snapshots == null) {
       throw new IllegalStateException("snapshots not seeded; cannot tick the epoch");
+    }
+    if (rewardUpdate != null) {
+      applyRewardUpdate(rewardUpdate);
     }
     snapshots.rotate(freezeLiveSnapshot());
   }
 
   /**
    * Freeze the live delegated stake into a {@link StakeSnapshot}: every delegating credential's
-   * pool and its current UTxO stake.
+   * pool and its current <b>active</b> stake — UTxO-controlled lovelace plus its reward balance
+   * (the two halves the bootstrap snapshot's stake folds together).
    */
   private StakeSnapshot freezeLiveSnapshot() {
     Map<Credential, Long> frozenStake = new HashMap<>(delegations.size());
     Map<Credential, byte[]> frozenDelegations = new HashMap<>(delegations.size());
     for (Map.Entry<Credential, byte[]> d : delegations.entrySet()) {
-      frozenStake.put(d.getKey(), stake.stakeOf(d.getKey()));
-      frozenDelegations.put(d.getKey(), d.getValue());
+      Credential c = d.getKey();
+      frozenStake.put(c, stake.stakeOf(c) + rewardBalances.getOrDefault(c, 0L));
+      frozenDelegations.put(c, d.getValue());
     }
     return new StakeSnapshot(frozenStake, frozenDelegations);
   }

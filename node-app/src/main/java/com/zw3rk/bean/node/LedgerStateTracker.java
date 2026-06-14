@@ -115,6 +115,7 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
       Transaction tx = ConwayTx.decodeBody(bodyBytes);
       StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(bodyBytes);
       ledgerState.applyTransaction(tx);
+      ledgerState.accrueFees(tx.fee()); // fees fund the next epoch's reward pot
       if (!certs.isEmpty()) {
         ledgerState.applyStakeCerts(certs);
       }

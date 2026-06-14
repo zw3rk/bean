@@ -254,4 +254,88 @@ final class LedgerStateTest {
   void tickEpochBeforeSeedingThrows() {
     assertThrows(IllegalStateException.class, () -> new LedgerState().tickEpoch());
   }
+
+  // ---- item 1c: pots + reward balances ---------------------------------------------------------
+
+  @Test
+  void applyRewardUpdateMovesPotsAndCreditsRewards() {
+    LedgerState s = new LedgerState();
+    s.seedPots(new Pots(100L, 1000L, 50L)); // treasury, reserves, fees
+    s.applyRewardUpdate(
+        new RewardsCalculator.Result(Map.of(key(0x11), 7L), 10L, -30L)); // ΔT=+10, ΔR=-30
+    assertEquals(new Pots(110L, 970L, 0L), s.pots().orElseThrow()); // fees consumed → 0
+    assertEquals(7L, s.rewardBalanceOf(key(0x11)));
+  }
+
+  @Test
+  void accrueFeesAccumulatesIntoTheFeesPot() {
+    LedgerState s = new LedgerState();
+    s.seedPots(new Pots(0L, 0L, 0L));
+    s.accrueFees(170_000L);
+    s.accrueFees(30_000L);
+    assertEquals(200_000L, s.pots().orElseThrow().fees());
+  }
+
+  @Test
+  void potsEmptyUntilSeeded() {
+    assertTrue(new LedgerState().pots().isEmpty());
+  }
+
+  @Test
+  void freezeIncludesRewardBalanceInActiveStake() {
+    byte[] poolA = filled(28, 0xAA);
+    Credential c = key(0x55); // == Addresses.stakeCredentialOf(baseAddress(0x55))
+    LedgerState s = new LedgerState();
+    s.seedPoolVrf(vrfSeed(poolA, vrf(0x01)));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(new PoolDelegation(c, poolA)), List.of(c), List.of(), List.of(), List.of()));
+    s.seedUtxo(new Transaction.Input(filled(32, 0xA0), 0), baseAddress(0x55), 100L);
+    s.seedRewards(Map.of(c, 7L)); // the reward half of the active stake
+    s.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 300L);
+
+    s.tickEpoch(); // mark ← live {c → poolA, 100+7}
+    s.tickEpoch(); // set ← that mark
+    PoolDistribution pd = s.poolDistributionForEpoch(302L).orElseThrow();
+    assertEquals(107L, pd.pools().get(0).stakeNumerator()); // UTxO 100 + reward 7
+  }
+
+  @Test
+  void computeRewardUpdateEmptyUntilSeeded() {
+    // No go-snapshot / pots / reward-params seeded → no computation.
+    assertTrue(
+        new LedgerState()
+            .computeRewardUpdate(Map.of(), Map.of(), 20L, 432_000L, 45_000_000_000_000_000L)
+            .isEmpty());
+  }
+
+  @Test
+  void computeAndApplyRewardUpdateAtBoundary() {
+    // The math is verified elsewhere (RewardsCalculator + SnapshotLoaderIT bit-exact vs nesRu);
+    // this
+    // verifies the plumbing — the go snapshot + pots + params flow into the calculator and the
+    // result applies (fees consumed, epoch advanced).
+    byte[] poolA = filled(28, 0xAA);
+    Credential delegator = key(0x11);
+    Credential rewardAcct = key(0x99);
+    LedgerState s = new LedgerState();
+    StakeSnapshot go =
+        new StakeSnapshot(Map.of(delegator, 1_000_000_000_000L), Map.of(delegator, poolA));
+    s.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, go, 300L);
+    s.seedPots(new Pots(0L, 10_000_000_000_000L, 1_000_000L));
+    s.seedRewardParams(
+        new RewardParams(Ratio.of(3, 1000), Ratio.of(20, 100), Ratio.of(3, 10), 500));
+    Map<String, PoolParameters> pools =
+        Map.of(
+            HexFormat.of().formatHex(poolA),
+            new PoolParameters(0L, 340_000_000L, Ratio.of(0, 1), rewardAcct, List.of()));
+    Map<String, Long> blocks = Map.of(HexFormat.of().formatHex(poolA), 10L);
+
+    RewardsCalculator.Result update =
+        s.computeRewardUpdate(pools, blocks, 20L, 432_000L, 45_000_000_000_000_000L).orElseThrow();
+    s.tickEpoch(update);
+
+    assertEquals(0L, s.pots().orElseThrow().fees()); // fees consumed into the reward pot
+    assertEquals(301L, s.currentEpoch());
+  }
 }
