@@ -1,0 +1,276 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import com.zw3rk.bean.cbor.CborReader;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Conway <b>stake-side</b> certificate decoder — the {@code stake_credential → pool_keyhash}
+ * bindings, stake-key (de)registrations, and pool registration/retirement needed to maintain a
+ * live <b>stake distribution</b> for Praos leader election (plan 1b,
+ * {@code lode/plan/block-producer-readiness.md}).
+ *
+ * <p>This is the deliberate counterpart to {@link DelegationCerts}, which extracts the
+ * <em>vote</em> side ({@code stake → DRep}) and {@code skipValue()}s the {@code pool_keyhash}.
+ * Neither this pass nor that one touches {@link ConwayTx}'s consensus-critical deposit/witness
+ * certificate pass — each is a focused, independently-tested read of certificate key 4, leaving the
+ * others untouched (zero-conflict with concurrent header/phase-1/phase-2 work).
+ *
+ * <p>Grounded in the upstream Conway CDDL ({@code eras/conway/impl/cddl/data/conway.cddl}). The
+ * certificate forms that bind a stake credential to a pool, (de)register a stake credential, or
+ * register/retire a pool:
+ *
+ * <pre>
+ *   (0,  stake_credential)                                  stake_registration   (deprecated; no deposit)
+ *   (1,  stake_credential)                                  stake_deregistration (deprecated)
+ *   (2,  stake_credential, pool_keyhash)                    stake_delegation
+ *   (3,  pool_keyhash, vrf_keyhash, ...)                    pool_registration
+ *   (4,  pool_keyhash, epoch_no)                            pool_retirement
+ *   (7,  stake_credential, coin)                            reg_cert
+ *   (8,  stake_credential, coin)                            unreg_cert
+ *   (10, stake_credential, pool_keyhash, drep)              stake_vote_deleg_cert
+ *   (11, stake_credential, pool_keyhash, coin)              stake_reg_deleg_cert        (registers + delegates)
+ *   (12, stake_credential, drep, coin)                      vote_reg_deleg_cert         (registers, no pool)
+ *   (13, stake_credential, pool_keyhash, drep, coin)        stake_vote_reg_deleg_cert   (registers + delegates)
+ * </pre>
+ *
+ * Certificates 9 (vote-only), 14–18 (committee/DRep) carry no stake/pool binding and are consumed
+ * but not modelled here. {@code credential = [0, addr_keyhash // 1, script_hash]}; {@code
+ * pool_keyhash} and {@code vrf_keyhash} are bare 28-/32-byte strings. {@code pool_registration}
+ * (tag 3) carries the full {@code pool_params} array — only its first two fields (operator key hash
+ * = pool id, and VRF key hash) are read here, since those are what the leader-election hand-off
+ * needs; pledge/cost/margin/reward-account/owners/relays/metadata are consumed but not modelled
+ * (the reward account and pledge are a later increment, for deposit refunds and pledge checks).
+ */
+public final class StakeDelegationCerts {
+
+  private StakeDelegationCerts() {}
+
+  /** A {@code stake_credential → pool_keyhash} delegation cast by a certificate. */
+  public record PoolDelegation(Credential staker, byte[] poolId) {
+    public PoolDelegation {
+      poolId = poolId.clone();
+    }
+
+    /** The pool id bytes (28-byte cold-key hash). The returned array is a copy. */
+    @Override
+    public byte[] poolId() {
+      return poolId.clone();
+    }
+  }
+
+  /** A pool registration: the pool id (operator key hash) and its VRF key hash. */
+  public record PoolRegistration(byte[] poolId, byte[] vrfKeyHash) {
+    public PoolRegistration {
+      poolId = poolId.clone();
+      vrfKeyHash = vrfKeyHash.clone();
+    }
+
+    /** The pool id bytes (28-byte cold-key hash). The returned array is a copy. */
+    @Override
+    public byte[] poolId() {
+      return poolId.clone();
+    }
+
+    /** The VRF key hash bytes. The returned array is a copy. */
+    @Override
+    public byte[] vrfKeyHash() {
+      return vrfKeyHash.clone();
+    }
+  }
+
+  /** A pool retirement: the pool id and the epoch at the end of which it retires. */
+  public record PoolRetirement(byte[] poolId, long epoch) {
+    public PoolRetirement {
+      poolId = poolId.clone();
+    }
+
+    /** The pool id bytes (28-byte cold-key hash). The returned array is a copy. */
+    @Override
+    public byte[] poolId() {
+      return poolId.clone();
+    }
+  }
+
+  /**
+   * The stake/pool-relevant certificate content of one transaction body, in certificate order: the
+   * pool delegations it casts, the stake credentials it registers/deregisters, and the pool
+   * registrations/retirements it performs.
+   */
+  public record TxStakeCerts(
+      List<PoolDelegation> poolDelegations,
+      List<Credential> stakeRegistrations,
+      List<Credential> stakeDeregistrations,
+      List<PoolRegistration> poolRegistrations,
+      List<PoolRetirement> poolRetirements) {
+
+    public static final TxStakeCerts EMPTY =
+        new TxStakeCerts(List.of(), List.of(), List.of(), List.of(), List.of());
+
+    public boolean isEmpty() {
+      return poolDelegations.isEmpty()
+          && stakeRegistrations.isEmpty()
+          && stakeDeregistrations.isEmpty()
+          && poolRegistrations.isEmpty()
+          && poolRetirements.isEmpty();
+    }
+  }
+
+  // ---- decoders ------------------------------------------------------------------------------
+
+  /**
+   * Extract the stake/pool certificates (tx body key 4) from a raw Conway {@code transaction_body},
+   * ignoring all other keys. The wire is preserved for hashing elsewhere; this only reads key 4.
+   */
+  public static TxStakeCerts fromTxBody(byte[] rawTxBody) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawTxBody));
+    TxStakeCerts[] out = {TxStakeCerts.EMPTY};
+    forEachMapEntry(
+        r,
+        () -> {
+          long key = r.readUInt();
+          if (key == 4) {
+            out[0] = decodeCertificates(r);
+          } else {
+            r.skipValue();
+          }
+        });
+    return out[0];
+  }
+
+  /**
+   * Decode the {@code certificates} array (tolerating the optional set tag 258), extracting the
+   * stake/pool certificates and consuming the rest. Each certificate is a {@code [tag, ...fields]}
+   * array; after reading the fields we care about we skip any trailing fields to stay aligned.
+   */
+  public static TxStakeCerts decodeCertificates(CborReader r) {
+    List<PoolDelegation> poolDelegations = new ArrayList<>();
+    List<Credential> registrations = new ArrayList<>();
+    List<Credential> deregistrations = new ArrayList<>();
+    List<PoolRegistration> poolRegistrations = new ArrayList<>();
+    List<PoolRetirement> poolRetirements = new ArrayList<>();
+    forEachItem(
+        r,
+        () -> {
+          long n = r.readArrayHeader(); // [tag, ...fields]
+          int tag = (int) r.readUInt();
+          int read = 1; // the discriminant
+          switch (tag) {
+            case 0, 7 -> { // (0|7, stake_credential[, coin]) — register
+              registrations.add(decodeCredential(r));
+              read += 1;
+            }
+            case 1, 8 -> { // (1|8, stake_credential[, coin]) — deregister
+              deregistrations.add(decodeCredential(r));
+              read += 1;
+            }
+            case 2 -> { // (2, stake_credential, pool_keyhash) — delegate
+              Credential staker = decodeCredential(r);
+              byte[] pool = bytes(r.readByteString());
+              poolDelegations.add(new PoolDelegation(staker, pool));
+              read += 2;
+            }
+            case 10 -> { // (10, stake_credential, pool_keyhash, drep) — delegate (+vote)
+              Credential staker = decodeCredential(r);
+              byte[] pool = bytes(r.readByteString());
+              poolDelegations.add(new PoolDelegation(staker, pool));
+              read += 2; // drep consumed by the trailing skip
+            }
+            case 11, 13 -> { // (11|13, stake_credential, pool_keyhash, ...) — register + delegate
+              Credential staker = decodeCredential(r);
+              byte[] pool = bytes(r.readByteString());
+              registrations.add(staker);
+              poolDelegations.add(new PoolDelegation(staker, pool));
+              read += 2; // drep/coin consumed by the trailing skip
+            }
+            case 12 -> { // (12, stake_credential, drep, coin) — register (no pool)
+              registrations.add(decodeCredential(r));
+              read += 1; // drep + coin consumed by the trailing skip
+            }
+            case 3 -> { // (3, pool_keyhash, vrf_keyhash, ...) — pool registration
+              byte[] poolId = bytes(r.readByteString());
+              byte[] vrf = bytes(r.readByteString());
+              poolRegistrations.add(new PoolRegistration(poolId, vrf));
+              read += 2; // pledge/cost/margin/reward_account/owners/relays/metadata skipped
+            }
+            case 4 -> { // (4, pool_keyhash, epoch_no) — pool retirement
+              byte[] poolId = bytes(r.readByteString());
+              long epoch = r.readUInt();
+              poolRetirements.add(new PoolRetirement(poolId, epoch));
+              read += 2;
+            }
+            // tag 9 (vote-only) and 14–18 (committee/DRep) carry no stake/pool binding: skip whole.
+            default -> {}
+          }
+          // Consume any fields of this certificate we did not read, to leave the reader aligned.
+          for (long i = read; i < n; i++) {
+            r.skipValue();
+          }
+        });
+    return new TxStakeCerts(
+        poolDelegations, registrations, deregistrations, poolRegistrations, poolRetirements);
+  }
+
+  /** {@code credential = [0, addr_keyhash // 1, script_hash]} (0 = key, 1 = script). */
+  private static Credential decodeCredential(CborReader r) {
+    r.readArrayHeader(); // [type, hash]
+    long type = r.readUInt();
+    byte[] hash = bytes(r.readByteString());
+    return new Credential(type == 1, hash);
+  }
+
+  // ---- small CBOR helpers (mirroring DelegationCerts' private conventions) ---------------------
+
+  /** Iterate a CBOR array (definite or indefinite), tolerating an optional set tag (258). */
+  private static void forEachItem(CborReader r, Runnable item) {
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // optional set tag (258)
+    }
+    long n = r.readArrayHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        item.run();
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        item.run();
+      }
+    }
+  }
+
+  /** Iterate a CBOR map's entries (definite or indefinite); {@code entry} reads key then value. */
+  private static void forEachMapEntry(CborReader r, Runnable entry) {
+    long n = r.readMapHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        entry.run();
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        entry.run();
+      }
+    }
+  }
+
+  private static byte[] bytes(MemorySegment seg) {
+    return seg.toArray(ValueLayout.JAVA_BYTE);
+  }
+}

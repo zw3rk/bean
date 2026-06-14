@@ -1,0 +1,205 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
+import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Plan 1b ({@code lode/plan/block-producer-readiness.md}): decoding a tx body's stake-side
+ * certificates — the {@code stake_credential → pool_keyhash} bindings, (de)registrations, and pool
+ * registration/retirement that maintain a live stake distribution for leader election. Vectors are
+ * built to the upstream Conway CDDL ({@code eras/conway/impl/cddl/data/conway.cddl}); {@code
+ * credential = [0, addr_keyhash // 1, script_hash]}, and {@code pool_keyhash}/{@code vrf_keyhash}
+ * are bare byte strings.
+ */
+final class StakeDelegationCertsTest {
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static CborReader reader(byte[] b) {
+    return new CborReader(MemorySegment.ofArray(b));
+  }
+
+  /** credential = [type, hash] (0 = key, 1 = script). */
+  private static void cred(CborWriter w, int type, byte[] hash) {
+    w.writeArrayHeader(2).writeUInt(type).writeBytes(hash);
+  }
+
+  // ---- positive cases --------------------------------------------------------------------------
+
+  @Test
+  void decodesStakeDelegation() {
+    // certificates = [ (2, [0, staker], poolId) ]
+    byte[] staker = filled(28, 0x11);
+    byte[] poolId = filled(28, 0xAA);
+    CborWriter w = new CborWriter().writeArrayHeader(1).writeArrayHeader(3).writeUInt(2);
+    cred(w, 0, staker);
+    w.writeBytes(poolId);
+
+    TxStakeCerts c = StakeDelegationCerts.decodeCertificates(reader(w.toByteArray()));
+    assertEquals(1, c.poolDelegations().size());
+    PoolDelegation pd = c.poolDelegations().get(0);
+    assertEquals(Credential.keyHash(staker), pd.staker());
+    assertArrayEquals(poolId, pd.poolId());
+    assertTrue(c.stakeRegistrations().isEmpty());
+  }
+
+  @Test
+  void decodesStakeVoteDelegationSkippingDRep() {
+    // certificates = [ (10, [0, staker], poolId, [0, drep]) ] — pool extracted, drep skipped
+    byte[] staker = filled(28, 0x11);
+    byte[] poolId = filled(28, 0xAA);
+    CborWriter w = new CborWriter().writeArrayHeader(1).writeArrayHeader(4).writeUInt(10);
+    cred(w, 0, staker);
+    w.writeBytes(poolId);
+    cred(w, 0, filled(28, 0x22)); // drep credential
+
+    TxStakeCerts c = StakeDelegationCerts.decodeCertificates(reader(w.toByteArray()));
+    assertEquals(1, c.poolDelegations().size());
+    assertArrayEquals(poolId, c.poolDelegations().get(0).poolId());
+    assertTrue(c.stakeRegistrations().isEmpty());
+  }
+
+  @Test
+  void decodesRegisterAndDelegate() {
+    // certificates = [ (11, [0, staker], poolId, coin) ] — both registers and delegates
+    byte[] staker = filled(28, 0x11);
+    byte[] poolId = filled(28, 0xAA);
+    CborWriter w = new CborWriter().writeArrayHeader(1).writeArrayHeader(4).writeUInt(11);
+    cred(w, 0, staker);
+    w.writeBytes(poolId).writeUInt(2_000_000L); // deposit coin
+
+    TxStakeCerts c = StakeDelegationCerts.decodeCertificates(reader(w.toByteArray()));
+    assertEquals(1, c.poolDelegations().size());
+    assertArrayEquals(poolId, c.poolDelegations().get(0).poolId());
+    assertEquals(1, c.stakeRegistrations().size());
+    assertEquals(Credential.keyHash(staker), c.stakeRegistrations().get(0));
+  }
+
+  @Test
+  void decodesRegistrationAndDeregistrationWithKeyAndScriptCreds() {
+    // certificates = [ (7, [0, a], coin), (8, [1, b], coin) ]
+    byte[] keyCred = filled(28, 0x11);
+    byte[] scriptCred = filled(28, 0x33);
+    CborWriter w = new CborWriter().writeArrayHeader(2);
+    w.writeArrayHeader(3).writeUInt(7);
+    cred(w, 0, keyCred);
+    w.writeUInt(2_000_000L);
+    w.writeArrayHeader(3).writeUInt(8);
+    cred(w, 1, scriptCred);
+    w.writeUInt(2_000_000L);
+
+    TxStakeCerts c = StakeDelegationCerts.decodeCertificates(reader(w.toByteArray()));
+    assertEquals(1, c.stakeRegistrations().size());
+    assertEquals(Credential.keyHash(keyCred), c.stakeRegistrations().get(0));
+    assertEquals(1, c.stakeDeregistrations().size());
+    assertEquals(Credential.scriptHash(scriptCred), c.stakeDeregistrations().get(0));
+    assertTrue(c.poolDelegations().isEmpty());
+  }
+
+  @Test
+  void decodesPoolRegistrationAndRetirement() {
+    // pool_registration = (3, operator, vrf, pledge, cost, margin, reward_account, owners, relays,
+    // metadata) — 10-element array; only operator (= pool id) and vrf are read.
+    byte[] poolId = filled(28, 0xAA);
+    byte[] vrf = filled(32, 0xBB);
+    CborWriter w = new CborWriter().writeArrayHeader(2);
+    w.writeArrayHeader(10).writeUInt(3);
+    w.writeBytes(poolId).writeBytes(vrf); // operator, vrf_keyhash
+    w.writeUInt(1_000_000L).writeUInt(340L); // pledge, cost
+    w.writeArrayHeader(2).writeUInt(1).writeUInt(50); // margin (unit_interval-ish; skipped)
+    w.writeBytes(filled(29, 0x44)); // reward_account
+    w.writeArrayHeader(0); // pool_owners
+    w.writeArrayHeader(0); // relays
+    w.writeNull(); // pool_metadata
+    // pool_retirement = (4, pool_keyhash, epoch_no)
+    w.writeArrayHeader(3).writeUInt(4).writeBytes(poolId).writeUInt(500L);
+
+    TxStakeCerts c = StakeDelegationCerts.decodeCertificates(reader(w.toByteArray()));
+    assertEquals(1, c.poolRegistrations().size());
+    assertArrayEquals(poolId, c.poolRegistrations().get(0).poolId());
+    assertArrayEquals(vrf, c.poolRegistrations().get(0).vrfKeyHash());
+    assertEquals(1, c.poolRetirements().size());
+    assertArrayEquals(poolId, c.poolRetirements().get(0).poolId());
+    assertEquals(500L, c.poolRetirements().get(0).epoch());
+  }
+
+  @Test
+  void fromTxBodyReadsOnlyCertificateKey() {
+    // transaction_body = { 0: [inputs-stub], 4: certificates, 3: fee-stub } — only key 4 is read.
+    byte[] staker = filled(28, 0x11);
+    byte[] poolId = filled(28, 0xAA);
+    CborWriter w = new CborWriter().writeMapHeader(3);
+    w.writeUInt(0).writeArrayHeader(0); // inputs (skipped)
+    w.writeUInt(4).writeArrayHeader(1).writeArrayHeader(3).writeUInt(2);
+    cred(w, 0, staker);
+    w.writeBytes(poolId);
+    w.writeUInt(3).writeUInt(170_000L); // fee (skipped)
+
+    TxStakeCerts c = StakeDelegationCerts.fromTxBody(w.toByteArray());
+    assertEquals(1, c.poolDelegations().size());
+    assertArrayEquals(poolId, c.poolDelegations().get(0).poolId());
+  }
+
+  // ---- negative / robustness cases -------------------------------------------------------------
+
+  @Test
+  void emptyWhenNoCertificateKey() {
+    // transaction_body = { 0: [], 3: fee } — no key 4
+    CborWriter w = new CborWriter().writeMapHeader(2);
+    w.writeUInt(0).writeArrayHeader(0);
+    w.writeUInt(3).writeUInt(170_000L);
+    assertTrue(StakeDelegationCerts.fromTxBody(w.toByteArray()).isEmpty());
+  }
+
+  @Test
+  void emptyForVoteOnlyAndDRepCerts() {
+    // certificates = [ (9, [0, staker], [0, drep]), (16, [0, drep], coin, null) ] — neither binds a
+    // pool nor (de)registers stake, and the reader must stay aligned across both.
+    CborWriter w = new CborWriter().writeArrayHeader(2);
+    w.writeArrayHeader(3).writeUInt(9);
+    cred(w, 0, filled(28, 0x11));
+    cred(w, 0, filled(28, 0x22));
+    w.writeArrayHeader(4).writeUInt(16);
+    cred(w, 0, filled(28, 0x33));
+    w.writeUInt(500_000L).writeNull();
+
+    assertTrue(StakeDelegationCerts.decodeCertificates(reader(w.toByteArray())).isEmpty());
+  }
+
+  @Test
+  void poolIdAccessorReturnsDefensiveCopy() {
+    byte[] poolId = filled(28, 0xAA);
+    PoolDelegation pd = new PoolDelegation(Credential.keyHash(filled(28, 0x11)), poolId);
+    pd.poolId()[0] = 0x00; // mutating the returned array must not affect the record
+    assertArrayEquals(filled(28, 0xAA), pd.poolId());
+  }
+}
