@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
@@ -25,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -119,6 +121,38 @@ final class HeaderMonitorTest {
   /** The opcert-counter map keyed as the monitor derives it: hex(Blake2b-224(issuer cold vkey)). */
   private static Map<String, Long> counters(byte[] issuerVkey, long counter) {
     return Map.of(HexFormat.of().formatHex(Blake2b.hash224(issuerVkey)), counter);
+  }
+
+  @Test
+  void monitorMustReceiveTheUnwrappedConwayHeaderNotTheNs8Wrapper() {
+    // Regression: the follow loop handed HeaderMonitor the ns8-wrapped chain-sync header
+    // ([eraIndex, [header_body, kes_sig]]), but the monitor (and HeaderValidator) decode the BARE
+    // Conway header ([header_body, kes_sig]) — so the ns8 bytes failed to decode every header and
+    // CONS-1 silently validated NOTHING on the follow path (the unit tests fed bare headers, hiding
+    // it). The fix: NodeFollower passes BlockHeader.decode(ns8).rawHeader(). This pins the contract
+    // (the call-site itself is not unit-testable — BlockFetchClient is a final mux class).
+    byte[] issuer = filled(32, 0xAB);
+    byte[] bare = header(100, issuer); // slot 100 → snapshot epoch 0
+    byte[] ns8 =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(BlockHeader.CONWAY_ERA) // the ns8 era index the chain-sync header carries
+            .writeEncoded(bare)
+            .toByteArray();
+
+    // BlockHeader.decode unwraps ns8 to exactly the bare header the fix feeds the monitor.
+    assertArrayEquals(bare, BlockHeader.decode(ns8).rawHeader());
+
+    // The bug: the ns8-wrapped bytes fail to decode in the monitor → the header is never validated
+    // (checkedCount stays 0 — check() returns early before reaching the verification step).
+    HeaderMonitor buggy = monitor(0, distrWith(issuer, 1, 100));
+    buggy.check(ns8);
+    assertEquals(0, buggy.checkedCount(), "ns8-wrapped header fails to decode → CONS-1 never runs");
+
+    // The fix: the unwrapped Conway header decodes and IS validated (checkedCount advances).
+    HeaderMonitor fixed = monitor(0, distrWith(issuer, 1, 100));
+    fixed.check(BlockHeader.decode(ns8).rawHeader());
+    assertEquals(1, fixed.checkedCount(), "the unwrapped Conway header decodes and is validated");
   }
 
   @Test

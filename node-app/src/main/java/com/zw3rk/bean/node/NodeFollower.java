@@ -298,8 +298,13 @@ public final class NodeFollower {
     }
     // CONS-1: Praos-validate the header in monitor mode (logs divergences; never rejects). Done on
     // the raw header before fetching the block, since header validation needs only the header.
+    // Pass the UNWRAPPED Conway header ([header_body, kes_signature], = header.rawHeader()), NOT
+    // the
+    // ns8-wrapped chain-sync bytes ([eraIndex, eraHeader]) of rollForward.header(): HeaderMonitor /
+    // HeaderValidator decode a bare Conway header, so handing them the ns8 wrapper failed to decode
+    // every header and silently validated nothing (CONS-1 was dead on the follow path).
     if (headerMonitor != null) {
-      headerMonitor.check(rollForward.header());
+      headerMonitor.check(header.rawHeader());
     }
     Point point = Point.at(header.slot(), header.headerHash());
     // Fetch + integrity-check (CONS-3), decoding the block (view + body) exactly ONCE here. The
