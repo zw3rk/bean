@@ -41,24 +41,35 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
       boolean valid) {
 
     /**
-     * The serialized size of the standalone transaction
-     * {@code [body, wits, isValid, auxiliary_data/null]} — the size the min-fee
-     * rule is computed against. Reconstructed byte-exactly from the original
-     * component bytes.
+     * The serialized size both min-fee and {@code maxTxSize} are charged against.
+     * The ledger computes it via {@code toCBORForSizeComputation} (Alonzo
+     * {@code Tx.hs}):
+     *
+     * <pre>{@code encodeListLen 3 <> encCBOR body <> encCBOR wits
+     *                         <> encodeNullStrictMaybe encCBOR auxData}</pre>
+     *
+     * — a <b>fixed 3-element</b> {@code [body, wits, aux/null]}. Note this
+     * <b>excludes {@code is_valid}</b> (it is not part of the size encoding) and
+     * <b>always</b> carries the auxiliary slot, as CBOR {@code null} ({@code 0xf6})
+     * when the transaction has no auxiliary data. Reconstructed byte-exactly from
+     * the original component bytes.
+     *
+     * <p>For a tx without aux the trailing {@code null} byte is exactly the byte we
+     * previously (wrongly) spent on {@code is_valid}, so the two forms coincide; for
+     * a tx with aux the old form was 1 byte too large (the stray {@code is_valid}
+     * byte), which over-charged min-fee by {@code minFeeA} lovelace — a false-reject
+     * (regression {@code Regression_min_fee_size_excludes_is_valid}).
      */
     public long size() {
-      // A transaction with auxiliary data is [body, wits, isValid, aux]; without
-      // it the aux slot is omitted (3-element), not encoded as null — matching
-      // the size the node charges min-fee against (confirmed: a tx paying exactly
-      // min-fee reconciles only when the null byte is absent).
       CborWriter w =
           new CborWriter()
-              .writeArrayHeader(auxBytes != null ? 4 : 3)
+              .writeArrayHeader(3)
               .writeEncoded(bodyBytes)
-              .writeEncoded(witnessBytes)
-              .writeBool(valid);
+              .writeEncoded(witnessBytes);
       if (auxBytes != null) {
         w.writeEncoded(auxBytes);
+      } else {
+        w.writeNull();
       }
       return w.size();
     }
