@@ -576,6 +576,16 @@ public final class LedgerValidator {
         // else: Plutus / reference script — deferred, not rejected.
       }
     }
+    // TX-9: a NATIVE minting policy must be satisfied just like a script-locked input. Each
+    // distinct
+    // policy id in the mint/burn bundle is a "minting script needed" (cardano-ledger
+    // getMintingScriptsNeeded — Conway folds it into getScriptsNeeded); when its script is provided
+    // as a native script it must evaluate true against the signers and validity interval. Plutus
+    // minting policies (a Plutus script is provided, or none — a reference script) are deferred,
+    // not
+    // rejected, mirroring the script-locked-input treatment above.
+    requireNativeScriptCredentials(
+        tx, mintPolicyHashes(tx), nativeByHash, signers, "minting policy");
     requiredKeys.addAll(tx.requiredSigners());
     // Reward-account, certificate and pool-owner key-credentials must also witness (H-2): a tx that
     // withdraws rewards, deregisters/delegates a key stake credential, or registers a pool must
@@ -586,6 +596,39 @@ public final class LedgerValidator {
     if (!missing.isEmpty()) {
       throw new ValidationException(
           "missing required vkey witness(es) " + String.join(", ", missing) + " in tx " + id(tx));
+    }
+  }
+
+  /** The distinct hex-encoded policy ids (minting script hashes) in the tx's mint/burn bundle. */
+  private Set<String> mintPolicyHashes(Transaction tx) {
+    Set<String> policies = new HashSet<>();
+    for (AssetId asset : tx.mint().quantities().keySet()) {
+      policies.add(HEX.formatHex(asset.policyId()));
+    }
+    return policies;
+  }
+
+  /**
+   * TX-9: for each script hash a tx <em>needs</em> (here: minting policies; later:
+   * script-credential certificates and reward accounts), require its native script — when one is
+   * provided in the witness set — to evaluate true against the present signers and the validity
+   * interval. A hash with no matching native script is a Plutus or reference script and is
+   * deferred, not rejected (the same policy as for script-locked inputs).
+   */
+  private void requireNativeScriptCredentials(
+      Transaction tx,
+      Set<String> neededHashes,
+      Map<String, NativeScript> nativeByHash,
+      Set<String> signers,
+      String what) {
+    for (String hash : neededHashes) {
+      NativeScript script = nativeByHash.get(hash);
+      if (script != null
+          && !script.satisfied(
+              signers, tx.validityInterval().start(), tx.validityInterval().end())) {
+        throw new ValidationException(
+            "native script not satisfied for " + what + " (" + hash + ") in tx " + id(tx));
+      }
     }
   }
 

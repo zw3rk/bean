@@ -686,6 +686,115 @@ final class LedgerValidatorTest {
     assertFalse(validator.contains(spent), "deferred script input still applied");
   }
 
+  // ---- TX-9: native minting-policy script satisfaction --------------------
+
+  @Test
+  void rejectsUnsatisfiedNativeMintingPolicy() {
+    // TX-9: minting under a native policy whose script is not satisfied must be rejected, exactly
+    // as for a script-locked input. The policy id is the native script's hash.
+    byte[] policyHash = filled(28, 0x99);
+    NativeScript policy =
+        new NativeScript.Signature(filled(28, 0x66)); // requires a key never signed
+    Map<AssetId, BigInteger> mintMap = new HashMap<>();
+    mintMap.put(new AssetId(policyHash, new byte[] {'T', 'K'}), BigInteger.ONE);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(output(1_000_000)),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            new MultiAsset(mintMap));
+    WitnessSet ws =
+        new WitnessSet(List.of(), List.of(new WitnessSet.NativeScriptWitness(policyHash, policy)));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(spent, 1_000_000)).applyBlockTransaction(blockTx));
+  }
+
+  @Test
+  void acceptsSatisfiedNativeMintingPolicy() {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] policyHash = filled(28, 0x99);
+    NativeScript policy =
+        new NativeScript.Signature(Blake2b.hash224(vkey)); // satisfied by the signer
+    AssetId minted = new AssetId(policyHash, new byte[] {'T', 'K'});
+    Map<AssetId, BigInteger> mintMap = new HashMap<>();
+    mintMap.put(minted, BigInteger.ONE);
+    Map<AssetId, BigInteger> outAssets = new HashMap<>();
+    outAssets.put(minted, BigInteger.ONE); // output carries the mint so out - in == mint holds
+    Transaction.Output out =
+        new Transaction.Output(
+            filled(29, 0x10), new Transaction.Value(1_000_000, new MultiAsset(outAssets)));
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(out),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            new MultiAsset(mintMap));
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))),
+            List.of(new WitnessSet.NativeScriptWitness(policyHash, policy)));
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000));
+    validator.applyBlockTransaction(
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true));
+    assertFalse(validator.contains(spent), "satisfied minting policy: tx applied");
+  }
+
+  @Test
+  void defersMintingPolicyWithoutProvidedNativeScript() {
+    // No native script provided for the policy (it would be Plutus or a reference script): the mint
+    // authorisation is deferred, not rejected — the same leniency as a script-locked input.
+    byte[] policyHash = filled(28, 0x99);
+    AssetId minted = new AssetId(policyHash, new byte[] {'T', 'K'});
+    Map<AssetId, BigInteger> mintMap = new HashMap<>();
+    mintMap.put(minted, BigInteger.ONE);
+    Map<AssetId, BigInteger> outAssets = new HashMap<>();
+    outAssets.put(minted, BigInteger.ONE);
+    Transaction.Output out =
+        new Transaction.Output(
+            filled(29, 0x10), new Transaction.Value(1_000_000, new MultiAsset(outAssets)));
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(out),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            new MultiAsset(mintMap));
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000));
+    validator.applyBlockTransaction(
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
+    assertFalse(validator.contains(spent), "deferred minting policy still applied");
+  }
+
   @Test
   void requiresCertificateAndWithdrawalKeyWitnesses() {
     // H-2: a tx whose withdrawal/cert/pool-owner authorizer is a key credential must carry that
