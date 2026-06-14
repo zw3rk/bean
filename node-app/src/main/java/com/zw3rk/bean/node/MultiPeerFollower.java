@@ -25,11 +25,13 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.ArrayList;
@@ -68,8 +70,13 @@ public final class MultiPeerFollower {
 
     ChainSyncMessage requestNext();
 
-    /** Fetch one block's raw bytes by point, or empty if the peer cannot serve it. */
-    Optional<byte[]> fetch(Point point);
+    /**
+     * Fetch the blocks in the inclusive point range {@code [from, to]} in ONE BlockFetch
+     * round-trip, in chain order (empty / short on failure). Batching the whole adopted run into
+     * one request is what makes catch-up fast — a request per block cannot outrun a live relay's
+     * drop cadence.
+     */
+    List<byte[]> fetchRange(Point from, Point to);
 
     @Override
     void close();
@@ -99,6 +106,29 @@ public final class MultiPeerFollower {
       }
       ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
+      // Keep the connection alive across a long catch-up: the relay resets a connection whose
+      // KeepAlive timer expires (~97 s) even while ChainSync/BlockFetch are busy — KeepAlive is a
+      // separate mini-protocol with its own timer. Probe initially + periodically on a virtual
+      // thread (mirrors NodeFollower); it ends when probe() throws on the connection's drop.
+      KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+      keepAlive.probe(KEEP_ALIVE_COOKIE);
+      Thread.ofVirtual()
+          .name("keepalive-" + address)
+          .start(
+              () -> {
+                int cookie = KEEP_ALIVE_COOKIE;
+                try {
+                  while (true) {
+                    Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
+                    cookie = (cookie + 1) & 0xFFFF;
+                    keepAlive.probe(cookie);
+                  }
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                } catch (RuntimeException dropped) {
+                  // the connection dropped — the follow loop reconnects
+                }
+              });
       return new PeerSession() {
         @Override
         public ChainSyncMessage findIntersect(List<Point> points) {
@@ -111,9 +141,8 @@ public final class MultiPeerFollower {
         }
 
         @Override
-        public Optional<byte[]> fetch(Point point) {
-          List<byte[]> blocks = blockFetch.fetchRange(point, point);
-          return blocks.isEmpty() ? Optional.empty() : Optional.of(blocks.get(0));
+        public List<byte[]> fetchRange(Point from, Point to) {
+          return blockFetch.fetchRange(from, to);
         }
 
         @Override
@@ -128,8 +157,37 @@ public final class MultiPeerFollower {
   private static final SelectView GENESIS_FLOOR =
       new SelectView(-1L, -1L, new byte[0], -1L, new byte[0]);
 
-  /** One peer's candidate fragment paired with its private, rollback-able header validator. */
-  private record PeerState(CandidateFragment fragment, PeerHeaderValidator validator) {}
+  /**
+   * Validated headers buffered before triggering a select + a single batched BlockFetch of the run.
+   * Sized to flush (fetch + adopt) well within a relay's drop cadence — a too-large batch never
+   * completes before the relay resets, so the buffered run is lost and re-streamed, stalling
+   * catch-up; this is small enough to make steady progress across drops yet still amortises the
+   * body fetch + selection over the run (vs a request per block). Also &lt; {@code k}, so the
+   * fragment never overflows mid-run.
+   */
+  private static final int BATCH_HEADERS = 64;
+
+  /**
+   * KeepAlive probe cookie + interval (the relay resets a connection idle on KeepAlive past ~97 s).
+   */
+  private static final int KEEP_ALIVE_COOKIE = 0x1234;
+
+  private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
+
+  /**
+   * One peer's candidate fragment + its rollback-able validator + the count buffered since the last
+   * fetch (so a run of headers is fetched in one batched BlockFetch).
+   */
+  private static final class PeerState {
+    final CandidateFragment fragment;
+    final PeerHeaderValidator validator;
+    int pending;
+
+    PeerState(CandidateFragment fragment, PeerHeaderValidator validator) {
+      this.fragment = fragment;
+      this.validator = validator;
+    }
+  }
 
   private final ChainDb chainDb;
   private final ReorgCoordinator coordinator;
@@ -229,8 +287,15 @@ public final class MultiPeerFollower {
     // the validators are seeded at the snapshot epoch, so headers from earlier epochs could not be
     // validated and we would walk the whole chain pointlessly). resumeStart mirrors the single-peer
     // follow (the earlier of the store tip and the snapshot/overlay point).
+    // Resume from our chain-store tip (the sinks advance with it block-for-block here, so there is
+    // no overlay gap); fall back to the snapshot point only when the store is empty (a fresh
+    // start).
+    // NOT resumeStart's min(tip, snapshot): the snapshot point is FIXED, so the min would re-follow
+    // from the snapshot on every reconnect — discarding all catch-up progress (the bug a live run
+    // surfaced: bean re-streamed from the snapshot after each relay drop and never advanced).
     Point chainDbTip = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(null);
-    Point start = NodeFollower.resumeStart(chainDbTip, fallbackStart);
+    Point start =
+        chainDbTip != null ? chainDbTip : (fallbackStart != null ? fallbackStart : Point.ORIGIN);
     ChainSyncMessage intersect = session.findIntersect(List.of(start));
     byte[] anchor =
         intersect instanceof ChainSyncMessage.IntersectFound found && !found.point().isOrigin()
@@ -283,10 +348,12 @@ public final class MultiPeerFollower {
       boolean cursorPositioned) {
     switch (message) {
       case ChainSyncMessage.AwaitReply ignored -> {
-        return true; // at the peer's tip; keep waiting
+        flush(state); // peer at its tip — adopt the buffered run now (one batched fetch)
+        return true;
       }
       case ChainSyncMessage.Done ignored -> {
-        return false; // reconnect
+        flush(state); // adopt what is buffered before reconnecting
+        return false;
       }
       case ChainSyncMessage.IntersectFound ignored -> {
         return true;
@@ -300,28 +367,41 @@ public final class MultiPeerFollower {
           return true; // skip legacy eras
         }
         // The fragment's verifier IS this peer's validator, so a successful extend has already
-        // enforce-validated the header and evolved the validator's nonce/opcert state.
-        if (!state.fragment().extend(header)) {
+        // enforce-validated the header and evolved the validator's nonce/opcert state. Bodies are
+        // NOT fetched here — we buffer a run of validated headers and fetch them in one batch.
+        if (!state.fragment.extend(header)) {
           registry.ban(peer); // invalid / non-linking header
           System.err.printf(
               "[multipeer] peer %s BANNED — invalid/non-linking header at slot %d%n",
               peer, header.slot());
           return false;
         }
-        selectAndMaybeSwitch();
+        if (++state.pending >= BATCH_HEADERS) {
+          flush(state); // a full run — fetch + adopt it in one batched BlockFetch
+        }
         return true;
       }
       case ChainSyncMessage.RollBackward rollBackward -> {
         if (cursorPositioned && !rollBackward.point().isOrigin()) {
-          if (!state.fragment().rollback(rollBackward.point().hash())) {
+          if (!state.fragment.rollback(rollBackward.point().hash())) {
             return false; // below the anchor → re-intersect on reconnect
           }
           // Rewind the validator's nonce/opcert state in lock-step with the fragment.
-          state.validator().rollbackTo(rollBackward.point().slotNo());
+          state.validator.rollbackTo(rollBackward.point().slotNo());
+          state.pending = 0; // the buffered run was truncated; re-buffer from the new tip
         }
         return true;
       }
     }
+  }
+
+  /** Adopt the buffered run (if any): run the cross-peer select, which fetches it in one batch. */
+  private void flush(PeerState state) {
+    if (state.pending == 0) {
+      return;
+    }
+    state.pending = 0;
+    selectAndMaybeSwitch();
   }
 
   /**
@@ -350,43 +430,53 @@ public final class MultiPeerFollower {
         System.err.printf("[multipeer] peer %s BANNED — fork deeper than k%n", peer);
       } else if (outcome == ChainSelection.Outcome.SWITCHED) {
         adopted++;
-        if (adopted <= 5 || adopted % 50 == 0) {
-          chainDb
-              .tip()
-              .ifPresent(
-                  t ->
-                      System.out.printf(
-                          "[multipeer] adopted via %s → tip block %d at slot %d (%d total)%n",
-                          peer, t.blockNo(), t.slotNo(), adopted));
-        }
+        // One line per adopted run (each is a batch of up to BATCH_HEADERS blocks, seconds apart).
+        chainDb
+            .tip()
+            .ifPresent(
+                t ->
+                    System.out.printf(
+                        "[multipeer] adopted run via %s → tip block %d at slot %d (run #%d)%n",
+                        peer, t.blockNo(), t.slotNo(), adopted));
       }
     }
   }
 
-  /** Fetch the suffix's bodies from this peer; empty if any block is unavailable. */
+  /**
+   * Fetch the whole run's bodies from this peer in ONE batched BlockFetch (fetch-on-select), then
+   * bundle them with their validated headers. Empty (→ retry on reconnect) if the fetch came up
+   * short — e.g. the relay dropped mid-batch — or a body does not match the header that names it.
+   */
   private ChainDbReorgExecutor.BranchBuilder branchBuilderFor(PeerSession session) {
     return headers -> {
+      if (headers.isEmpty()) {
+        return Optional.of(List.of());
+      }
+      BlockHeader first = headers.get(0);
+      BlockHeader last = headers.get(headers.size() - 1);
+      List<byte[]> bodies =
+          session.fetchRange(
+              Point.at(first.slot(), first.headerHash()), Point.at(last.slot(), last.headerHash()));
+      if (bodies.size() != headers.size()) {
+        return Optional.empty(); // short/failed fetch (relay drop, gap) — leave the chain, retry
+      }
       List<ReorgCoordinator.ForkBlock> out = new ArrayList<>(headers.size());
-      for (BlockHeader h : headers) {
-        Optional<byte[]> body = session.fetch(Point.at(h.slot(), h.headerHash()));
-        if (body.isEmpty()) {
+      for (int i = 0; i < headers.size(); i++) {
+        BlockHeader h = headers.get(i);
+        byte[] body = bodies.get(i);
+        // CONS-3: the fetched body must be the block this validated header names.
+        if (!Arrays.equals(BlockView.decode(body).headerHash(), h.headerHash())) {
           return Optional.empty();
         }
-        // The ChainDb stores the ns8 era-tagged header (the form re-served to downstream clients
-        // and
+        // The ChainDb stores the ns8 era-tagged header (re-served to downstream clients and
         // re-decoded for our tip's SelectView); the block identity hash stays over the bare Conway
         // header (h.headerHash()), so re-wrapping does not change linkage.
         ChainDb.Block stored =
             new ChainDb.Block(
-                h.blockNo(),
-                h.slot(),
-                h.headerHash(),
-                h.prevHash(),
-                ns8Wrap(h.rawHeader()),
-                body.get());
+                h.blockNo(), h.slot(), h.headerHash(), h.prevHash(), ns8Wrap(h.rawHeader()), body);
         out.add(
             new ReorgCoordinator.ForkBlock(
-                stored, new LedgerPoint(h.slot(), h.headerHash()), body.get()));
+                stored, new LedgerPoint(h.slot(), h.headerHash()), body));
       }
       return Optional.of(out);
     };

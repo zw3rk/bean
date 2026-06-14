@@ -28,17 +28,18 @@ import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -99,6 +100,23 @@ final class MultiPeerFollowerTest {
     return BlockHeader.decode(ns8).headerHash();
   }
 
+  /**
+   * An era-tagged Conway block [7, [bareHeader, [], [], {}, []]] — its headerHash matches the
+   * header.
+   */
+  private static byte[] conwayBlock(byte[] bareHeader) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(BlockView.CONWAY_BLOCK)
+        .writeArrayHeader(5)
+        .writeEncoded(bareHeader)
+        .writeArrayHeader(0) // transaction_bodies
+        .writeArrayHeader(0) // transaction_witness_sets
+        .writeMapHeader(0) // auxiliary_data_set
+        .writeArrayHeader(0) // invalid_transactions
+        .toByteArray();
+  }
+
   private static ChainDb.Block toBlock(byte[] ns8) {
     BlockHeader h = BlockHeader.decode(ns8);
     return new ChainDb.Block(
@@ -109,6 +127,7 @@ final class MultiPeerFollowerTest {
   private static final class ScriptedPeer implements MultiPeerFollower.PeerSession {
     private final Point intersect;
     private final Deque<ChainSyncMessage> script = new ArrayDeque<>();
+    private final List<byte[]> streamed = new ArrayList<>(); // ns8 headers sent via RollForward
 
     ScriptedPeer(Point intersect, List<ChainSyncMessage> messages) {
       this.intersect = intersect;
@@ -122,12 +141,25 @@ final class MultiPeerFollowerTest {
 
     @Override
     public ChainSyncMessage requestNext() {
-      return script.isEmpty() ? new ChainSyncMessage.Done() : script.removeFirst();
+      ChainSyncMessage msg = script.isEmpty() ? new ChainSyncMessage.Done() : script.removeFirst();
+      if (msg instanceof ChainSyncMessage.RollForward rf) {
+        streamed.add(rf.header());
+      }
+      return msg;
     }
 
     @Override
-    public Optional<byte[]> fetch(Point point) {
-      return Optional.of(new byte[] {0x07}); // a stub body; the executor links by header
+    public List<byte[]> fetchRange(Point from, Point to) {
+      // Return the real block for each streamed header whose slot is in [from, to], in order — so
+      // the follower's CONS-3 body↔header check passes (the body's headerHash matches the header).
+      List<byte[]> out = new ArrayList<>();
+      for (byte[] ns8 : streamed) {
+        BlockHeader h = BlockHeader.decode(ns8);
+        if (h.slot() >= from.slotNo() && h.slot() <= to.slotNo()) {
+          out.add(conwayBlock(h.rawHeader()));
+        }
+      }
+      return out;
     }
 
     @Override
@@ -209,7 +241,8 @@ final class MultiPeerFollowerTest {
                 new ChainSyncMessage.RollBackward(
                     Point.at(300, tip), ANY_TIP), // cursor positioning
                 new ChainSyncMessage.RollForward(h4, ANY_TIP),
-                new ChainSyncMessage.RollForward(h5, ANY_TIP)));
+                new ChainSyncMessage.RollForward(h5, ANY_TIP),
+                new ChainSyncMessage.AwaitReply())); // peer at tip → flush the buffered run
 
     follower(db, true, peer).runPeer("peerA", () -> !peer.exhausted());
 
