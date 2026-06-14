@@ -168,7 +168,7 @@ corpus-export: ## 📼 Export a fixed block corpus from a local ImmutableDb (IMM
 	@test -n "$(strip $(IMMUTABLE))" -a -n "$(strip $(OUT))" -a -n "$(strip $(FROM_BLOCK))" || { printf "$(C_B)corpus-export needs IMMUTABLE= OUT= FROM_BLOCK= [COUNT=$(COUNT)]$(C_RST)\n"; exit 2; }
 	$(GRADLE) :node-app:corpusExport -PcorpusArgs="--immutable $(strip $(IMMUTABLE)) --out $(strip $(OUT)) --from-block $(strip $(FROM_BLOCK)) --count $(strip $(COUNT)) --network $(NETWORK)"
 
-bench-replay: ## ⏱  Replay a corpus with NO network (CORPUS= SNAPSHOT_DIR= BENCH_VALIDATE=none|monitor|enforce BENCH_RUNS= OUT=)
+bench-replay: ## ⏱  Replay a corpus with NO network (CORPUS= SNAPSHOT_DIR= BENCH_VALIDATE=none|monitor|enforce); monitor/enforce verify phase-1 + GOV (DisallowedVoters + proposal deposit/network) and log ⚠ divergences vs the on-chain blocks
 	@test -n "$(strip $(CORPUS))" -a -n "$(strip $(SNAPSHOT_DIR))" || { printf "$(C_B)bench-replay needs CORPUS= and SNAPSHOT_DIR=$(C_RST)\n"; exit 2; }
 	$(GRADLE) :node-app:replayBench -PreplayArgs="--snapshot $(strip $(SNAPSHOT_DIR)) --corpus $(strip $(CORPUS)) --validate $(strip $(BENCH_VALIDATE)) --runs $(strip $(BENCH_RUNS)) --network $(NETWORK)$(if $(strip $(OUT)), --out $(strip $(OUT)),)"
 

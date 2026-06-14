@@ -17,13 +17,18 @@
 package com.zw3rk.bean.node.bench;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.BlockSink;
 import com.zw3rk.bean.node.BlockValidator;
+import com.zw3rk.bean.node.CompositeBlockSink;
+import com.zw3rk.bean.node.GovernanceTracker;
 import com.zw3rk.bean.node.NetworkTarget;
 import com.zw3rk.bean.node.NodeFollower;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
@@ -206,6 +211,18 @@ public final class ReplayBenchmarkMain {
       String net = network != null ? network : corpus.network();
       int networkId = NetworkTarget.resolve(net).magic() == 764824073L ? 1 : 0;
       ProtocolParams pparams = SnapshotLoader.loadProtocolParams(stateBytes);
+      // GOV verification: seed the governance state (tabled proposals) from the snapshot, so the
+      // replay's CONS-2 monitor can resolve each voted action's type for the DisallowedVoters
+      // check.
+      // Defensive — a snapshot without a decodable gov-state just yields EMPTY (vote checks defer).
+      GovState seedGovState;
+      try {
+        seedGovState =
+            SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(stateBytes)).govState();
+      } catch (RuntimeException e) {
+        System.err.println("replay: no seed gov-state (vote checks will defer): " + e);
+        seedGovState = GovState.EMPTY;
+      }
 
       // Build the off-heap UTxO ONCE (expensive: a full scan of the snapshot tables); reuse it
       // read-only across runs. A fresh overlay is layered per run so each pass starts at base.
@@ -219,7 +236,15 @@ public final class ReplayBenchmarkMain {
       for (int run = 0; run < runs; run++) {
         results.add(
             oneRun(
-                corpus, tablesFile, networkId, basePoint, rawUtxo, pparams, validate, mempoolOn));
+                corpus,
+                tablesFile,
+                networkId,
+                basePoint,
+                rawUtxo,
+                pparams,
+                validate,
+                mempoolOn,
+                seedGovState));
       }
       rawUtxo.close();
       return toJson(corpusDir.getFileName().toString(), corpus, validate, mempoolOn, results);
@@ -235,7 +260,8 @@ public final class ReplayBenchmarkMain {
       RawUtxoStore rawUtxo,
       ProtocolParams pparams,
       Validate validate,
-      boolean mempoolOn)
+      boolean mempoolOn,
+      GovState seedGovState)
       throws IOException {
     Path tmp = Files.createTempDirectory("replay-run");
     try (ChainDb chainDb = new ChainDb(new ImmutableDb(tmp.resolve("immutable")), 2160)) {
@@ -249,6 +275,18 @@ public final class ReplayBenchmarkMain {
               : new BlockValidator(
                   utxo.liveView(), pparams, networkId, validate == Validate.ENFORCE);
 
+      // GOV: when validating, track the live gov-state (seeded from the snapshot, folded as blocks
+      // replay) and wire it into the monitor so DisallowedVoters resolves each voted action. The
+      // tracker joins the sink AFTER the UTxO; adoptDecodedBlock validates before feeding the sink,
+      // so at check(N) the tracker holds the parent (N-1) state the block's votes reference.
+      BlockSink sink = utxo;
+      if (validator != null) {
+        GovernanceTracker govTracker =
+            new GovernanceTracker(seedGovState, VoteDelegationState.EMPTY);
+        validator.setGovStateSource(govTracker::govState);
+        sink = new CompositeBlockSink(List.of(utxo, govTracker));
+      }
+
       Mempool mempool = null;
       if (mempoolOn) {
         mempool = new Mempool(utxo.liveView(), pparams, networkId, 1L << 24);
@@ -257,7 +295,7 @@ public final class ReplayBenchmarkMain {
 
       long gc0 = gcMillis();
       RecordingStageTimer timer = new RecordingStageTimer();
-      ReplayResult r = replayOnce(corpus, chainDb, utxo, mempool, validator, timer);
+      ReplayResult r = replayOnce(corpus, chainDb, sink, mempool, validator, timer);
       long gc = gcMillis() - gc0;
       long heap = heapUsedBytes(); // after the pass (a GC is forced inside)
       return new ReplayResult(
