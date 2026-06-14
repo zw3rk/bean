@@ -256,11 +256,14 @@ public final class ConwayTx {
     long[] currentTreasuryValue = {-1}; // current_treasury_value (key 21); -1 => not declared
     // Key-credential witnesses authorized by withdrawals/certs/pool-owners (H-2).
     List<byte[]> requiredKeyWitnesses = new ArrayList<>();
-    // Script-credential certificate authorizers (TX-9/TX-10 certifying scripts needed).
+    // Script-credential needs from certificates (certifying) plus governance voting/proposing
+    // (TX-9/TX-10): the cert authorizing credentials, committee/DRep script voters, and
+    // parameter-change/treasury-withdrawal guardrail policies.
     List<byte[]> requiredScriptWitnesses = new ArrayList<>();
-    // Whether the tx carries governance actions (voting/proposal procedures, keys 19/20) — used to
-    // defer the TX-10 extraneous-script check, whose voter/proposal script needs bean cannot yet
-    // compute.
+    // Whether the tx carries governance actions (voting/proposal procedures, keys 19/20) — a
+    // decoded
+    // property for future governance-rule validation (the script needs themselves are captured in
+    // requiredScriptWitnesses above).
     boolean[] hasGovernanceActions = {false};
     // The reward accounts withdrawn from (their full bytes), for the network-id check (TX-6).
     List<byte[]> withdrawalRewardAccounts = new ArrayList<>();
@@ -293,7 +296,7 @@ public final class ConwayTx {
               collectVotingScriptNeeds(bytes(r.readRawItem()), requiredScriptWitnesses);
             }
             case 20 -> { // proposal_procedures: parameter-change/treasury-withdrawal guardrail
-                         // policy
+              // policy
               hasGovernanceActions[0] = true;
               collectProposalScriptNeeds(bytes(r.readRawItem()), requiredScriptWitnesses);
             }
@@ -358,74 +361,75 @@ public final class ConwayTx {
    */
   /**
    * Collect the <em>script</em>-credential voters from a {@code voting_procedures} map
-   * (cardano-ledger {@code getVoterScriptHash}). {@code voter = [type, hash]} where type 1 =
-   * committee-hot script and type 3 = DRep script; both are voting scripts needed (TX-9/TX-10).
-   * Best-effort: the bytes were already consumed via {@code readRawItem} so the main decode stays
-   * aligned, and a parse miss only shrinks the needed-set (lenient/safe — the extraneous check
-   * defers for governance txs anyway).
+   * (cardano-ledger {@code getVoterScriptHash}). The Conway CDDL fixes {@code voter = [type, hash]}
+   * for types 0..4, where type 1 = committee-hot script and type 3 = DRep script; both are voting
+   * scripts needed (TX-9/TX-10). The parse is <em>strict</em>: an out-of-range voter type is a
+   * malformed body (the node rejects it too), so we throw rather than risk an incomplete needed-set
+   * — that guarantee is what lets the extraneous check enforce for governance txs. The bytes were
+   * already consumed via {@code readRawItem}, so a throw here propagates to reject the whole tx.
    */
   private static void collectVotingScriptNeeds(byte[] raw, List<byte[]> scriptWitnesses) {
-    try {
-      CborReader r = new CborReader(MemorySegment.ofArray(raw));
-      long n = r.readMapHeader();
-      Runnable entry =
-          () -> {
-            r.readArrayHeader(); // voter = [type, hash]
-            long type = r.readUInt();
-            byte[] hash = bytes(r.readByteString());
-            if (type == 1 || type == 3) {
-              scriptWitnesses.add(hash); // committee-hot script / DRep script
-            }
-            r.skipValue(); // inner { gov_action_id => voting_procedure }
-          };
-      if (n < 0) {
-        while (!r.tryReadBreak()) {
-          entry.run();
-        }
-      } else {
-        for (long i = 0; i < n; i++) {
-          entry.run();
-        }
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    long n = r.readMapHeader();
+    Runnable entry =
+        () -> {
+          r.readArrayHeader(); // voter = [type, hash]
+          long type = r.readUInt();
+          byte[] hash = bytes(r.readByteString());
+          if (type == 1 || type == 3) {
+            scriptWitnesses.add(hash); // committee-hot script / DRep script
+          } else if (type != 0 && type != 2 && type != 4) {
+            throw new IllegalStateException("unknown voter type " + type);
+          }
+          r.skipValue(); // inner { gov_action_id => voting_procedure }
+        };
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        entry.run();
       }
-    } catch (RuntimeException ignored) {
-      // best-effort enrichment — see Javadoc
+    } else {
+      for (long i = 0; i < n; i++) {
+        entry.run();
+      }
     }
   }
 
   /**
    * Collect the guardrail <em>policy</em> script hashes from a {@code proposal_procedures} set
-   * (cardano-ledger {@code getProposalScriptHash}). Only {@code parameter_change} (gov_action 0)
-   * and {@code treasury_withdrawals} (gov_action 2) carry a {@code policy_hash}, and it is the
-   * trailing element of the gov_action array. Best-effort (see {@link #collectVotingScriptNeeds}).
+   * (cardano-ledger {@code getProposalScriptHash}). {@code proposal_procedure = [deposit,
+   * reward_account, gov_action, anchor]}; only {@code parameter_change} (gov_action 0) and {@code
+   * treasury_withdrawals} (gov_action 2) carry a {@code guardrails_script_hash}, and per the Conway
+   * CDDL it is the trailing element of the gov_action array. The parse is <em>strict</em>: an
+   * out-of-range gov_action type (∉ 0..6) is a malformed body, so we throw rather than risk missing
+   * a guardrail — that guarantee is what lets the extraneous check enforce for governance txs.
    */
   private static void collectProposalScriptNeeds(byte[] raw, List<byte[]> scriptWitnesses) {
-    try {
-      CborReader r = new CborReader(MemorySegment.ofArray(raw));
-      if (r.peekMajorType() == 6) {
-        r.readTag(); // optional set tag (258)
-      }
-      forEachItem(
-          r,
-          () -> {
-            r.readArrayHeader(); // [deposit, reward_account, gov_action, anchor]
-            r.skipValue(); // deposit
-            r.skipValue(); // reward_account
-            long len = r.readArrayHeader(); // gov_action = [type, ...]
-            int type = (int) r.readUInt();
-            long rest = len - 1;
-            for (long i = 0; i < rest; i++) {
-              boolean trailingPolicy = i == rest - 1 && (type == 0 || type == 2);
-              if (trailingPolicy && r.peekMajorType() == 2) {
-                scriptWitnesses.add(bytes(r.readByteString())); // guardrail policy_hash
-              } else {
-                r.skipValue(); // gov_action_id / pparam_update / withdrawals / nil policy
-              }
-            }
-            r.skipValue(); // anchor
-          });
-    } catch (RuntimeException ignored) {
-      // best-effort enrichment — see collectVotingScriptNeeds
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // optional set tag (258)
     }
+    forEachItem(
+        r,
+        () -> {
+          r.readArrayHeader(); // [deposit, reward_account, gov_action, anchor]
+          r.skipValue(); // deposit
+          r.skipValue(); // reward_account
+          long len = r.readArrayHeader(); // gov_action = [type, ...]
+          int type = (int) r.readUInt();
+          if (type < 0 || type > 6) {
+            throw new IllegalStateException("unknown gov_action type " + type);
+          }
+          long rest = len - 1;
+          for (long i = 0; i < rest; i++) {
+            boolean trailingPolicy = i == rest - 1 && (type == 0 || type == 2);
+            if (trailingPolicy && r.peekMajorType() == 2) {
+              scriptWitnesses.add(bytes(r.readByteString())); // guardrails_script_hash
+            } else {
+              r.skipValue(); // gov_action_id / pparam_update / withdrawals / nil policy
+            }
+          }
+          r.skipValue(); // anchor
+        });
   }
 
   private static Certificates decodeCertificates(

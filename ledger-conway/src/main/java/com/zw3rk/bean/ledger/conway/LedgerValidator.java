@@ -715,18 +715,15 @@ public final class LedgerValidator {
    * TX-10 (extraneous script witnesses): every script <em>provided</em> in the witness set must be
    * needed (cardano-ledger {@code ExtraneousScriptWitnessesUTXOW}). Reference scripts are supplied
    * through the UTxO, not the witness set, so they never count as "provided" here (matching
-   * Babbage+) — this check needs no reference-script guard. It does need the <em>complete</em>
-   * needed-set, so it is deferred when the tx carries governance actions ({@code
-   * hasGovernanceActions}): bean does not yet compute the voting/proposing script needs, and
-   * counting an unneeded-looking script as extraneous there would be a false reject. The
-   * spending/minting/rewarding/certifying needs are complete, so for a non-governance tx the check
-   * is exact.
+   * Babbage+) — this check needs no reference-script guard. It needs the <em>complete</em>
+   * needed-set: all six Conway {@code getScriptsNeeded} sources are now computed — spending,
+   * minting, rewarding, certifying, and the (strictly decoded) voting/proposing governance needs —
+   * so the check is exact for every tx, governance included. A governance shape bean does not
+   * recognise is rejected at decode (the strict voter/gov_action parse throws), so it can never
+   * reach here with a silently-incomplete needed-set.
    */
   private void requireNoExtraneousScriptWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
-    if (tx.hasGovernanceActions()) {
-      return; // voter/proposal script needs are not yet computed — defer rather than over-reject
-    }
     Set<String> needed = neededScriptHashes(tx, spentInputs);
     for (String hash : providedScriptHashes(witnessSet)) {
       if (!needed.contains(hash)) {
@@ -741,12 +738,12 @@ public final class LedgerValidator {
   }
 
   /**
-   * The hex-encoded hashes of every script the tx <em>needs</em>: script-locked spent inputs
-   * (spending), minting policies (minting), and the decode-captured certifying/voting/proposing
-   * script credentials ({@link #scriptCredentialNeeds}) plus script-credential reward accounts
-   * (rewarding). The governance (voting/proposing) terms are decoded best-effort; the extraneous
-   * check additionally gates on {@link Transaction#hasGovernanceActions} as a defensive backstop
-   * against an unrecognised governance shape, so a parse miss there can never cause a false reject.
+   * The hex-encoded hashes of every script the tx <em>needs</em> — all six Conway {@code
+   * getScriptsNeeded} sources: script-locked spent inputs (spending), minting policies (minting),
+   * script-credential reward accounts (rewarding), and the decode-captured
+   * certifying/voting/proposing script credentials ({@link #scriptCredentialNeeds}). The governance
+   * (voting/proposing) terms are decoded strictly, so this set is complete for every
+   * successfully-decoded tx — which is what lets the extraneous check enforce for governance txs.
    */
   private Set<String> neededScriptHashes(Transaction tx, List<Transaction.Input> spentInputs) {
     Set<String> needed = new HashSet<>();

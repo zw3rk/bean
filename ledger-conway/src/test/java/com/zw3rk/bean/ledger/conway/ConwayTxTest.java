@@ -285,6 +285,52 @@ final class ConwayTxTest {
   }
 
   @Test
+  void rejectsUnknownVoterType() {
+    // Strict governance decode: a voter type outside the Conway range (0..4) is malformed and must
+    // be rejected at decode — this guarantees the needed-set is complete (so extraneous can
+    // enforce).
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(19) // voting_procedures = { [5, hash] => {} } — voter type 5 is undefined
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(5)
+            .writeBytes(filled(28, 0x01))
+            .writeMapHeader(0)
+            .toByteArray();
+    assertThrows(IllegalStateException.class, () -> ConwayTx.decodeBody(body));
+  }
+
+  @Test
+  void rejectsUnknownGovActionType() {
+    // Strict governance decode: a gov_action type outside the Conway range (0..6) is malformed and
+    // must be rejected at decode (it might carry an unrecognised guardrail we would otherwise
+    // miss).
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(20) // proposal_procedures = [ [deposit, reward_account, [7], anchor] ]
+            .writeArrayHeader(1)
+            .writeArrayHeader(4)
+            .writeUInt(1_000_000)
+            .writeBytes(filled(29, 0xE0))
+            .writeArrayHeader(1)
+            .writeUInt(7) // gov_action type 7 is undefined
+            .writeNull()
+            .toByteArray();
+    assertThrows(IllegalStateException.class, () -> ConwayTx.decodeBody(body));
+  }
+
+  @Test
   void rejectsMetadatumTextLeafOver64Bytes() {
     // TX-21: a transaction_metadatum text leaf > 64 bytes is invalid (Conway text .size 0..64);
     // cardano-node rejects such a tx, so bean must reject it on the admission path too.

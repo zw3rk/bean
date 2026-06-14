@@ -1032,9 +1032,9 @@ final class LedgerValidatorTest {
   }
 
   @Test
-  void defersExtraneousCheckForGovernanceTransaction() {
-    // TX-10: bean cannot yet compute voting/proposing script needs, so the extraneous check is
-    // deferred for a tx carrying governance actions — an otherwise-unneeded script is not rejected.
+  void rejectsExtraneousScriptWitnessOnGovernanceTransaction() {
+    // TX-10: the voting/proposing needs are now strictly decoded, so the extraneous check enforces
+    // for governance txs too — a script that no governance (or other) need requires is rejected.
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx =
@@ -1045,12 +1045,34 @@ final class LedgerValidatorTest {
             List.of(
                 new WitnessSet.NativeScriptWitness(
                     filled(28, 0xAA), new NativeScript.All(List.of()))));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () -> new LedgerValidator(utxoWith(spent, 1_000_000)).applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("ExtraneousScriptWitnessesUTXOW"), ex.getMessage());
+  }
+
+  @Test
+  void acceptsNeededGovernanceScriptWitness() {
+    // TX-10: a governance tx that provides exactly the script a voter/proposal needs is accepted —
+    // the strictly-decoded governance need (here modelled via requiredScriptWitnesses) makes the
+    // provided script not-extraneous.
+    byte[] voterScript = filled(28, 0xBB);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {8});
+    Transaction tx =
+        txWith(txId, List.of(spent), List.of(output(1_000_000)), 0, List.of(voterScript), true);
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(),
+            List.of(
+                new WitnessSet.NativeScriptWitness(voterScript, new NativeScript.All(List.of()))));
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000));
-    // No throw: the (otherwise extraneous) script is tolerated because governance needs are
-    // deferred.
     validator.applyBlockTransaction(
         new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true));
-    assertFalse(validator.contains(spent), "governance tx applied (extraneous check deferred)");
+    assertFalse(validator.contains(spent), "governance tx with the needed script applied");
   }
 
   @Test
