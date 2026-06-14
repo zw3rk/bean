@@ -52,15 +52,20 @@ public record Transaction(
     List<byte[]> withdrawalRewardAccounts,
     List<byte[]> requiredScriptWitnesses,
     boolean hasGovernanceActions,
-    List<Governance.ProposalProcedure> governanceProposals) {
+    Governance.TxGovernance governance) {
   /** Defensive copy: the caller's txId array is not shared. */
   public Transaction {
     txId = txId.clone();
   }
 
+  /** The decoded governance proposals this tx tables (convenience over {@link #governance()}). */
+  public List<Governance.ProposalProcedure> governanceProposals() {
+    return governance.proposals();
+  }
+
   /**
-   * The 18-field form without the decoded governance proposals (GOV) — defaults them to empty. The
-   * full decode ({@link ConwayTx}) uses the 19-arg canonical constructor.
+   * The 18-field form without the decoded governance (GOV) — defaults it to empty. The full decode
+   * ({@link ConwayTx}) uses the 19-arg canonical constructor.
    */
   public Transaction(
       byte[] txId,
@@ -100,7 +105,7 @@ public record Transaction(
         withdrawalRewardAccounts,
         requiredScriptWitnesses,
         hasGovernanceActions,
-        List.of());
+        Governance.TxGovernance.EMPTY);
   }
 
   /**

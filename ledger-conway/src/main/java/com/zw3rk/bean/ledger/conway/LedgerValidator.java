@@ -24,6 +24,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 
@@ -67,6 +68,14 @@ public final class LedgerValidator {
   private final Map<Transaction.Input, UtxoEntry> utxo;
   private final ProtocolParams pparams; // null => skip the fee/size/min-UTxO checks
   private final int networkId; // -1 => skip the network-id check
+  // GOV: resolves a referenced gov-action id to its tabled action (the live GovState), for the
+  // DisallowedVoters vote check. Defaults to "unknown" — when the action can't be resolved the
+  // check
+  // defers (lenient), so an incomplete view can never cause a false reject. Only votes on actions
+  // it
+  // positively resolves are checked.
+  private final java.util.function.Function<Governance.GovActionId, Optional<Governance.GovAction>>
+      govActionResolver;
   private BlockDiff recorder; // non-null while recording a block's net diff
 
   // T2: when an orchestrator has already verified every vkey witness in the block in one parallel
@@ -92,9 +101,24 @@ public final class LedgerValidator {
    */
   public LedgerValidator(
       Map<Transaction.Input, UtxoEntry> utxo, ProtocolParams pparams, int networkId) {
+    this(utxo, pparams, networkId, id -> Optional.empty());
+  }
+
+  /**
+   * As above, with a governance-action resolver (the live {@link GovState}) so the GOV {@code
+   * DisallowedVoters} check can look up each voted action's type. Pass {@code id ->
+   * Optional.empty()} (the default of the other constructors) to defer all vote checks.
+   */
+  public LedgerValidator(
+      Map<Transaction.Input, UtxoEntry> utxo,
+      ProtocolParams pparams,
+      int networkId,
+      java.util.function.Function<Governance.GovActionId, Optional<Governance.GovAction>>
+          govActionResolver) {
     this.utxo = utxo;
     this.pparams = pparams;
     this.networkId = networkId;
+    this.govActionResolver = govActionResolver;
   }
 
   /**
@@ -166,6 +190,7 @@ public final class LedgerValidator {
     requireNetwork(tx);
     requireBodyNetworkId(tx);
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
+    requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     spendAndProduce(tx);
   }
 
@@ -542,6 +567,54 @@ public final class LedgerValidator {
     }
   }
 
+  /**
+   * GOV {@code DisallowedVoters}: a voter may vote only on a gov action its role is permitted to
+   * vote on (cardano-ledger {@code checkVotersAreValid} / {@code voting*ThresholdInternal}). The
+   * role×action matrix is static given the action's type, so this is enforced only for votes on
+   * actions bean can <em>resolve</em> to their type via the live GovState ({@link
+   * #govActionResolver}); a vote on an unresolved action is deferred (bean does not yet make the
+   * {@code GovActionsDoNotExist} / completeness judgement), so an incomplete governance view can
+   * never cause a false reject. A no-op when the tx casts no votes or no resolver is configured.
+   */
+  private void requireDisallowedVoters(Transaction tx) {
+    for (Map.Entry<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> entry :
+        tx.governance().votes().entrySet()) {
+      Governance.Voter voter = entry.getKey();
+      for (Governance.GovActionId actionId : entry.getValue().keySet()) {
+        Optional<Governance.GovAction> action = govActionResolver.apply(actionId);
+        if (action.isPresent() && !voterMayVoteOn(voter.role(), action.get())) {
+          throw new ValidationException(
+              "voter "
+                  + voter.role()
+                  + " not allowed to vote on "
+                  + action.get().getClass().getSimpleName()
+                  + " (DisallowedVoters) in tx "
+                  + id(tx));
+        }
+      }
+    }
+  }
+
+  /**
+   * The static GOV role×action voting matrix — the cases cardano-ledger marks {@code
+   * NoVotingAllowed} (post-bootstrap): the constitutional committee may not vote on
+   * NoConfidence/UpdateCommittee, and stake pools may not vote on
+   * NewConstitution/TreasuryWithdrawals. DReps may vote on every action. (SPO ParameterChange is
+   * allowed only for security-group params; classifying that is deferred, so it is treated as
+   * allowed to avoid a false reject.)
+   */
+  private static boolean voterMayVoteOn(Governance.Role role, Governance.GovAction action) {
+    return switch (role) {
+      case CC_HOT_KEY, CC_HOT_SCRIPT ->
+          !(action instanceof Governance.GovAction.NoConfidence
+              || action instanceof Governance.GovAction.UpdateCommittee);
+      case POOL_KEY ->
+          !(action instanceof Governance.GovAction.NewConstitution
+              || action instanceof Governance.GovAction.TreasuryWithdrawals);
+      case DREP_KEY, DREP_SCRIPT -> true;
+    };
+  }
+
   /** The transaction's serialized size must not exceed the {@code maxTxSize} parameter. */
   private void requireMaxTxSize(long size) {
     if (pparams == null || pparams.maxTxSize() <= 0) {
@@ -605,6 +678,7 @@ public final class LedgerValidator {
     requireNetwork(tx);
     requireBodyNetworkId(tx);
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
+    requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     spendAndProduce(tx);
   }
 

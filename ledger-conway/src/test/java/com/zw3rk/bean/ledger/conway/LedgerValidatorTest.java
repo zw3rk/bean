@@ -1137,7 +1137,7 @@ final class LedgerValidatorTest {
         List.of(),
         List.of(),
         true,
-        proposals);
+        new Governance.TxGovernance(proposals, java.util.Map.of()));
   }
 
   @Test
@@ -1281,6 +1281,142 @@ final class LedgerValidatorTest {
         new ConwayBlockBody.BlockTransaction(
             tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
     assertFalse(validator.contains(spent), "valid treasury-withdrawal proposal applied");
+  }
+
+  // ---- GOV: DisallowedVoters (role x action, resolved via the gov-action resolver) ---------
+
+  /** A governance tx casting the given votes (hasGovernanceActions = true, no proposals). */
+  private static Transaction txWithVotes(
+      byte[] txId,
+      List<Transaction.Input> inputs,
+      List<Transaction.Output> outputs,
+      Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes) {
+    return new Transaction(
+        txId,
+        inputs,
+        outputs,
+        0,
+        0,
+        0,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        -1,
+        List.of(),
+        List.of(),
+        List.of(),
+        true,
+        new Governance.TxGovernance(List.of(), votes));
+  }
+
+  /** A resolver that maps the single {@code actionId} to {@code action} (else unknown). */
+  private static java.util.function.Function<
+          Governance.GovActionId, java.util.Optional<Governance.GovAction>>
+      resolverOf(Governance.GovActionId actionId, Governance.GovAction action) {
+    return id -> id.equals(actionId) ? java.util.Optional.of(action) : java.util.Optional.empty();
+  }
+
+  @Test
+  void rejectsDisallowedSpoVoteOnTreasuryWithdrawal() {
+    // A stake pool may not vote on a TreasuryWithdrawals action (DisallowedVoters).
+    Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
+    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0xAA));
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        txWithVotes(
+            txId,
+            List.of(spent),
+            List.of(output(1000)),
+            Map.of(spo, Map.of(actionId, Governance.Vote.YES)));
+    var resolver = resolverOf(actionId, new Governance.GovAction.TreasuryWithdrawals());
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                new LedgerValidator(utxoWith(spent, 1000), null, -1, resolver)
+                    .applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("DisallowedVoters"), ex.getMessage());
+  }
+
+  @Test
+  void rejectsDisallowedCommitteeVoteOnNoConfidence() {
+    // The constitutional committee may not vote on a NoConfidence action (DisallowedVoters).
+    Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
+    Governance.Voter cc = new Governance.Voter(Governance.Role.CC_HOT_KEY, filled(28, 0xBB));
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        txWithVotes(
+            txId,
+            List.of(spent),
+            List.of(output(1000)),
+            Map.of(cc, Map.of(actionId, Governance.Vote.NO)));
+    var resolver =
+        resolverOf(actionId, new Governance.GovAction.NoConfidence(java.util.Optional.empty()));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                new LedgerValidator(utxoWith(spent, 1000), null, -1, resolver)
+                    .applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("DisallowedVoters"), ex.getMessage());
+  }
+
+  @Test
+  void acceptsDRepVoteOnAnyResolvedAction() {
+    // DReps may vote on every action — even NoConfidence — so a resolved DRep vote is accepted.
+    Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
+    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0xCC));
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {8});
+    Transaction tx =
+        txWithVotes(
+            txId,
+            List.of(spent),
+            List.of(output(1000)),
+            Map.of(drep, Map.of(actionId, Governance.Vote.YES)));
+    var resolver =
+        resolverOf(actionId, new Governance.GovAction.NoConfidence(java.util.Optional.empty()));
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1000), null, -1, resolver);
+    validator.applyBlockTransaction(
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
+    assertFalse(validator.contains(spent), "DRep vote on any action is allowed");
+  }
+
+  @Test
+  void defersVoteOnUnresolvedAction() {
+    // A vote on an action bean cannot resolve (no resolver / not tabled) is deferred, not rejected
+    // —
+    // bean does not make the GovActionsDoNotExist judgement, so an incomplete view never
+    // false-rejects.
+    Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
+    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0xAA));
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        txWithVotes(
+            txId,
+            List.of(spent),
+            List.of(output(1000)),
+            Map.of(spo, Map.of(actionId, Governance.Vote.YES)));
+    // Default constructor: no resolver, so the action is unknown -> the vote check defers.
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1000));
+    validator.applyBlockTransaction(
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
+    assertFalse(validator.contains(spent), "vote on an unresolved action is deferred (applied)");
   }
 
   @Test
