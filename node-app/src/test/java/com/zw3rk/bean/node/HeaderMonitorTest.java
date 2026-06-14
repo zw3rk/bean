@@ -26,7 +26,9 @@ import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -46,10 +48,17 @@ final class HeaderMonitorTest {
     return a;
   }
 
-  /**
-   * A Conway header [header_body, kes_sig] with the given slot and issuer (other fields filler).
-   */
+  /** A Conway header with the given slot/issuer; opcert counter 0, protocol major 9. */
   private static byte[] header(long slot, byte[] issuerVkey) {
+    return header(slot, issuerVkey, 0, 9);
+  }
+
+  /**
+   * A Conway header [header_body, kes_sig] with the given slot, issuer, operational-cert counter
+   * and protocol major version (other fields filler).
+   */
+  private static byte[] header(
+      long slot, byte[] issuerVkey, long opcertCounter, long protocolMajor) {
     return new CborWriter()
         .writeArrayHeader(2)
         .writeArrayHeader(10)
@@ -65,12 +74,12 @@ final class HeaderMonitorTest {
         .writeBytes(filled(32, 0x55)) // 7 block_body_hash
         .writeArrayHeader(4)
         .writeBytes(filled(32, 0x66))
+        .writeUInt(opcertCounter) // 8 operational_cert: [hot_vkey, counter, kes_period, sigma]
         .writeUInt(0)
-        .writeUInt(0)
-        .writeBytes(filled(64, 0x77)) // 8 operational_cert
+        .writeBytes(filled(64, 0x77))
         .writeArrayHeader(2)
-        .writeUInt(9)
-        .writeUInt(0) // 9 [protocol_version]
+        .writeUInt(protocolMajor)
+        .writeUInt(0) // 9 [protocol_version major, minor]
         .writeBytes(filled(448, 0x88)) // body_signature (KES)
         .toByteArray();
   }
@@ -83,6 +92,11 @@ final class HeaderMonitorTest {
   }
 
   private static HeaderMonitor monitor(long snapshotEpoch, PoolDistribution distr) {
+    return monitor(snapshotEpoch, distr, Map.of());
+  }
+
+  private static HeaderMonitor monitor(
+      long snapshotEpoch, PoolDistribution distr, Map<String, Long> ocertCounters) {
     PraosNonces nonces =
         new PraosNonces(
             new Nonce(filled(32, 0x0E)), // epoch
@@ -95,10 +109,16 @@ final class HeaderMonitorTest {
         snapshotEpoch,
         EpochSchedule.forNetwork("preview"),
         distr,
+        ocertCounters,
         Ratio.of(1, 20),
         HeaderMonitor.randomnessStabilisationWindow(432), // Preview k = 432
         129_600,
         62);
+  }
+
+  /** The opcert-counter map keyed as the monitor derives it: hex(Blake2b-224(issuer cold vkey)). */
+  private static Map<String, Long> counters(byte[] issuerVkey, long counter) {
+    return Map.of(HexFormat.of().formatHex(Blake2b.hash224(issuerVkey)), counter);
   }
 
   @Test
@@ -141,5 +161,47 @@ final class HeaderMonitorTest {
     assertEquals(1, m.checkedCount());
     assertEquals(0, m.leadershipCheckedCount(), "leadership deferred past the snapshot epoch");
     assertEquals(1, m.divergenceCount());
+  }
+
+  // ---- CONS-5: operational-cert counter rule (m ≤ n ≤ m+1) ----
+
+  @Test
+  void acceptsAnInOrderOpcertCounter() {
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100), counters(issuer, 5));
+    // counter 5 vs stored 5 → 5 ∈ [5,6], in order. (The synthetic crypto still fails verify, but
+    // the
+    // opcert-counter rule is a separate, σ-independent check.)
+    m.check(header(100, issuer, 5, 9));
+    assertEquals(1, m.ocertCheckedCount());
+    assertEquals(0, m.ocertViolationCount(), "an in-order counter is not a violation");
+  }
+
+  @Test
+  void flagsAReplayedOpcertCounter() {
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100), counters(issuer, 5));
+    m.check(header(100, issuer, 3, 9)); // 3 < stored 5 → a replayed/rotated-out KES key
+    assertEquals(1, m.ocertViolationCount(), "a counter below the stored value is a violation");
+  }
+
+  @Test
+  void flagsASkippedOpcertCounter() {
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100), counters(issuer, 5));
+    m.check(header(100, issuer, 7, 9)); // 7 > stored+1 (6) → skips ahead
+    assertEquals(1, m.ocertViolationCount(), "a counter above m+1 is a violation");
+  }
+
+  // ---- CONS-10: protocol-version bump detection ----
+
+  @Test
+  void tracksAProtocolVersionBump() {
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100)); // no baseline counters
+    m.check(header(100, issuer, 0, 9)); // first header sets the seen major to 9 (no log)
+    assertEquals(9L, m.maxProtocolMajorSeen());
+    m.check(header(200, issuer, 0, 10)); // a PV 9 → 10 hard-fork bump on the followed chain
+    assertEquals(10L, m.maxProtocolMajorSeen(), "the monitor tracks the advanced protocol version");
   }
 }

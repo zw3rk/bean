@@ -358,6 +358,51 @@ public final class SnapshotLoader {
   }
 
   /**
+   * Load the per-pool <b>operational-certificate counters</b> from the snapshot's {@code
+   * PraosState} (field 2 of the praosState array — see {@link #loadNonces}). The map is {@code
+   * KeyHash 'BlockIssuer' => Word64}: the issuer's cold-key hash (= the pool id, {@code
+   * Blake2b-224(cold vkey)}) to the highest opcert counter it has issued. The OCERT rule (CONS-5)
+   * requires a new header's counter {@code n} to satisfy {@code m ≤ n ≤ m+1} against this stored
+   * {@code m} and rejects an unknown issuer ({@code NoCounterForKeyHashOCERT}); the counter
+   * advances to {@code n} as blocks are applied. Hex-keyed so it composes with the same {@code
+   * Blake2b-224(issuer)} key the header monitor derives.
+   */
+  public static Map<String, Long> loadOcertCounters(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
+    r.readUInt(); // snapshot encoding version (1)
+    r.readArrayHeader(); // [ledgerState, headerState]
+    r.skipValue(); // ledgerState
+    r.readArrayHeader(); // headerState = [tip, chainDep]
+    r.skipValue(); // tip
+    long arms = r.readArrayHeader(); // chainDep telescope: Past* then Current
+    for (long i = 0; i < arms - 1; i++) {
+      r.skipValue(); // an elapsed era (Past)
+    }
+    r.readArrayHeader(); // Current = [bound, praosState]
+    r.skipValue(); // bound
+    r.readArrayHeader(); // praosState = [version, fields]
+    r.readUInt(); // PraosState encoding version (0)
+    r.readArrayHeader(); // the 8-field array
+    r.skipValue(); // 1 lastSlot
+    Map<String, Long> counters = new HashMap<>();
+    long entries = r.readMapHeader(); // 2 operational-cert counters { keyhash => counter }
+    HexFormat hex = HexFormat.of();
+    if (entries < 0) {
+      while (!r.tryReadBreak()) {
+        byte[] keyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        counters.put(hex.formatHex(keyHash), r.readUInt());
+      }
+    } else {
+      for (long i = 0; i < entries; i++) {
+        byte[] keyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        counters.put(hex.formatHex(keyHash), r.readUInt());
+      }
+    }
+    return counters;
+  }
+
+  /**
    * Extract the snapshot's chain point — the {@code (slot, hash)} of the last applied block — from
    * the <em>headerState</em> tip, so a full node follows the network <b>from the snapshot</b>
    * rather than re-syncing from genesis. Walk (verified against a real Preview snapshot, where the

@@ -58,6 +58,14 @@ import java.util.Map;
  * the σ refresh. All of this is validated against the live cardano-node oracle soak before enforce
  * mode (lode/runbooks/ m6-soak-crosscheck.md).
  *
+ * <p><b>Operational-cert counter (CONS-5) and protocol version (CONS-10).</b> The monitor also
+ * maintains the per-issuer operational-cert counters (loaded from the snapshot's {@code PraosState}
+ * and advanced per block): a header's counter must satisfy {@code m ≤ n ≤ m+1} against the issuer's
+ * last counter, else it is a replayed/rotated-out or skipped KES key the network rejects. These
+ * checks are σ-independent, so they run across all epochs. It also tracks the chain's protocol
+ * major version and logs when it advances (an intra-era hard fork whose new rules bean's frozen
+ * validation may predate).
+ *
  * <p>Not thread-safe: {@code check} is called only from the single follow-loop thread (the same
  * thread that drives block application), in chain order.
  */
@@ -77,10 +85,24 @@ public final class HeaderMonitor {
   /** The epoch the follower is currently in (advanced as boundaries are crossed). */
   private long currentEpoch;
 
+  /**
+   * Per-issuer operational-cert counters (issuerHex → last counter), advanced per block (CONS-5).
+   */
+  private final Map<String, Long> ocertCounters;
+
+  /**
+   * Highest protocol major version seen on the followed chain; -1 before the first header
+   * (CONS-10).
+   */
+  private long maxProtocolMajor = -1;
+
   private boolean loggedDeferredLeadership;
+  private boolean loggedUnknownOcertIssuer;
   private long checked; // headers verified (with or without leadership)
   private long leadershipChecked; // of those, how many included the leader-stake threshold
   private long divergences;
+  private long ocertChecked; // headers whose opcert counter was validated against a known baseline
+  private long ocertViolations; // opcert-counter rule violations (CONS-5)
 
   /** Slots-per-KES-period and the genesis maxKESEvolutions Cardano networks enforce. */
   public static final long SLOTS_PER_KES_PERIOD = 129_600;
@@ -110,6 +132,7 @@ public final class HeaderMonitor {
       long snapshotEpoch,
       EpochSchedule epochs,
       PoolDistribution poolDistribution,
+      Map<String, Long> initialOcertCounters,
       Ratio activeSlotCoeff,
       long randomnessStabilisationWindow,
       long slotsPerKesPeriod,
@@ -126,6 +149,7 @@ public final class HeaderMonitor {
     for (PoolDistribution.PoolStake p : poolDistribution.pools()) {
       stakeByPoolId.put(HexFormat.of().formatHex(p.poolId()), p);
     }
+    this.ocertCounters = new HashMap<>(initialOcertCounters);
   }
 
   /**
@@ -138,6 +162,8 @@ public final class HeaderMonitor {
     long slot;
     byte[] issuerVkey;
     byte[] vrfOutput;
+    long opcertCounter;
+    long protocolMajor;
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(header));
       r.readArrayHeader(); // [header_body, kes_signature]
@@ -155,6 +181,16 @@ public final class HeaderMonitor {
       h.readByteString(); // 4 vrf_vkey
       h.readArrayHeader(); // 5 vrf_cert = [output, proof]
       vrfOutput = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // the VRF output
+      h.readByteString(); // 5 vrf_cert proof
+      h.readUInt(); // 6 block_body_size
+      h.readByteString(); // 7 block_body_hash
+      h.readArrayHeader(); // 8 operational_cert = [hot_vkey, counter, kes_period, sigma]
+      h.readByteString(); // hot_vkey
+      opcertCounter = h.readUInt(); // the operational-cert counter (CONS-5)
+      h.readUInt(); // kes_period
+      h.readByteString(); // sigma
+      h.readArrayHeader(); // 9 protocol_version = [major, minor]
+      protocolMajor = h.readUInt(); // the block's protocol major version (CONS-10)
     } catch (RuntimeException malformed) {
       // The follower already validated the header's hash/structure before calling us; a decode
       // failure here is unexpected, but the monitor must never disrupt the follow loop.
@@ -170,15 +206,56 @@ public final class HeaderMonitor {
       currentEpoch++;
     }
     byte[] epochNonce = nonces.epoch().value();
+    String issuerHex = HexFormat.of().formatHex(Blake2b.hash224(issuerVkey)); // poolId = hash(cold)
+
+    // CONS-10: flag when the followed chain's protocol major version increases — an (intra-era)
+    // hard fork whose new rules bean's frozen validation may predate. Logged once per new major.
+    if (protocolMajor > maxProtocolMajor) {
+      if (maxProtocolMajor >= 0) {
+        System.out.printf(
+            "[hdrmon] protocol version advanced %d → %d at slot %d — re-check bean's header/ledger"
+                + " rule coverage for the new protocol version (CONS-10)%n",
+            maxProtocolMajor, protocolMajor, slot);
+      }
+      maxProtocolMajor = protocolMajor;
+    }
+
+    // CONS-5: the operational-cert counter rule. The issuer's counter n must satisfy m ≤ n ≤ m+1
+    // against the last counter m recorded for it — a smaller n is a replayed/rotated-out KES key, a
+    // larger one skips ahead; the node rejects both (NoCounterForKeyHashOCERT / counter rule), and
+    // skipping the check weakens key revocation. Monitor mode: log a violation and do NOT advance
+    // the counter on it; advance to n on a valid header. An issuer absent from the snapshot's
+    // counter map (e.g. registered after the snapshot) has no baseline — record n and validate its
+    // subsequent headers. σ-independent, so this runs across all epochs.
+    Long m = ocertCounters.get(issuerHex);
+    if (m == null) {
+      ocertCounters.put(issuerHex, opcertCounter);
+      if (!loggedUnknownOcertIssuer) {
+        loggedUnknownOcertIssuer = true;
+        System.out.println(
+            "[hdrmon] some issuers are absent from the snapshot opcert-counter map (registered"
+                + " after the snapshot); recording their counters and validating subsequent"
+                + " headers");
+      }
+    } else {
+      ocertChecked++;
+      if (opcertCounter < m || opcertCounter > m + 1) {
+        ocertViolations++;
+        System.err.printf(
+            "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %d, expected"
+                + " %d..%d — a replayed/stale or skipped KES key the network rejects (CONS-5)%n",
+            issuerHex, slot, opcertCounter, m, m + 1);
+      } else {
+        ocertCounters.put(issuerHex, opcertCounter); // advance only on a valid counter
+      }
+    }
 
     // Leadership (σ) is checked only where the stake distribution is exact: the snapshot's epoch,
     // for an issuer present in the snapshot pool distribution. Elsewhere we verify the
     // σ-independent
     // chain (ocert + KES + VRF certificate) with the evolved nonce and defer the threshold.
     PoolDistribution.PoolStake stake =
-        currentEpoch == snapshotEpoch
-            ? stakeByPoolId.get(HexFormat.of().formatHex(Blake2b.hash224(issuerVkey)))
-            : null;
+        currentEpoch == snapshotEpoch ? stakeByPoolId.get(issuerHex) : null;
 
     boolean ok;
     if (stake != null) {
@@ -252,5 +329,20 @@ public final class HeaderMonitor {
   /** The epoch the monitor's maintained nonce is currently at (for tests). */
   public long currentEpoch() {
     return currentEpoch;
+  }
+
+  /** Headers whose operational-cert counter was checked against a known baseline (CONS-5). */
+  public long ocertCheckedCount() {
+    return ocertChecked;
+  }
+
+  /** Operational-cert counter-rule violations logged so far (CONS-5; zero on a healthy chain). */
+  public long ocertViolationCount() {
+    return ocertViolations;
+  }
+
+  /** The highest protocol major version seen on the followed chain (CONS-10; -1 before any). */
+  public long maxProtocolMajorSeen() {
+    return maxProtocolMajor;
   }
 }

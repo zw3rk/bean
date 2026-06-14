@@ -211,6 +211,7 @@ public final class FullNodeMain {
                   SnapshotLoader.loadEpoch(snapshotStateBytes),
                   EpochSchedule.forNetwork(network),
                   SnapshotLoader.loadPoolDistr(snapshotStateBytes),
+                  SnapshotLoader.loadOcertCounters(snapshotStateBytes),
                   HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
                   HeaderMonitor.randomnessStabilisationWindow(
                       HeaderMonitor.securityParam(target.magic())),
