@@ -137,13 +137,17 @@ public final class MultiPeerFollower {
   private final Supplier<PeerHeaderValidator> validatorFactory;
   private final CandidateRegistry registry;
   private final PeerSessionFactory factory;
+  private final Point fallbackStart;
   private final long reconnectBackoffMillis;
   private final Map<String, PeerSession> sessions = new ConcurrentHashMap<>();
   private final Object selectionMonitor = new Object();
+  private long adopted; // guarded by selectionMonitor; for throttled progress logging
 
   /**
    * @param validatorFactory builds a fresh per-peer {@link PeerHeaderValidator} (each peer evolves
    *     its own nonce/opcert state along its candidate chain — see that class).
+   * @param fallbackStart where to begin when our chain store is empty — the snapshot point (the
+   *     validators are seeded at the snapshot epoch, so following must begin there, not at origin).
    */
   public MultiPeerFollower(
       ChainDb chainDb,
@@ -152,6 +156,7 @@ public final class MultiPeerFollower {
       Supplier<PeerHeaderValidator> validatorFactory,
       int maxPeers,
       PeerSessionFactory factory,
+      Point fallbackStart,
       long reconnectBackoffMillis) {
     this.chainDb = chainDb;
     this.coordinator = coordinator;
@@ -159,6 +164,7 @@ public final class MultiPeerFollower {
     this.validatorFactory = validatorFactory;
     this.registry = new CandidateRegistry(maxPeers);
     this.factory = factory;
+    this.fallbackStart = fallbackStart;
     this.reconnectBackoffMillis = reconnectBackoffMillis;
   }
 
@@ -218,7 +224,13 @@ public final class MultiPeerFollower {
    * register a fragment verified by it. Returns {@code null} if registration is refused.
    */
   private PeerState openFragment(String peer, PeerSession session) {
-    Point start = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(Point.ORIGIN);
+    // Begin at our chain-store tip, or — when the store is empty — the snapshot point (never
+    // origin:
+    // the validators are seeded at the snapshot epoch, so headers from earlier epochs could not be
+    // validated and we would walk the whole chain pointlessly). resumeStart mirrors the single-peer
+    // follow (the earlier of the store tip and the snapshot/overlay point).
+    Point chainDbTip = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(null);
+    Point start = NodeFollower.resumeStart(chainDbTip, fallbackStart);
     ChainSyncMessage intersect = session.findIntersect(List.of(start));
     byte[] anchor =
         intersect instanceof ChainSyncMessage.IntersectFound found && !found.point().isOrigin()
@@ -227,7 +239,11 @@ public final class MultiPeerFollower {
     PeerHeaderValidator validator = validatorFactory.get();
     fastForwardToAnchor(validator, anchor);
     CandidateFragment fragment = new CandidateFragment(anchor, validator, 2160);
-    return registry.register(peer, fragment) ? new PeerState(fragment, validator) : null;
+    if (!registry.register(peer, fragment)) {
+      return null;
+    }
+    System.out.printf("[multipeer] peer %s connected; following from %s%n", peer, start);
+    return new PeerState(fragment, validator);
   }
 
   /**
@@ -287,6 +303,9 @@ public final class MultiPeerFollower {
         // enforce-validated the header and evolved the validator's nonce/opcert state.
         if (!state.fragment().extend(header)) {
           registry.ban(peer); // invalid / non-linking header
+          System.err.printf(
+              "[multipeer] peer %s BANNED — invalid/non-linking header at slot %d%n",
+              peer, header.slot());
           return false;
         }
         selectAndMaybeSwitch();
@@ -328,6 +347,18 @@ public final class MultiPeerFollower {
       ChainSelection.Outcome outcome = executor.execute(fragment.anchorHash(), fragment.headers());
       if (outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
         registry.ban(peer); // a >k fork honest Praos never requires
+        System.err.printf("[multipeer] peer %s BANNED — fork deeper than k%n", peer);
+      } else if (outcome == ChainSelection.Outcome.SWITCHED) {
+        adopted++;
+        if (adopted <= 3 || adopted % 500 == 0) {
+          chainDb
+              .tip()
+              .ifPresent(
+                  t ->
+                      System.out.printf(
+                          "[multipeer] adopted via %s → tip block %d at slot %d (%d total)%n",
+                          peer, t.blockNo(), t.slotNo(), adopted));
+        }
       }
     }
   }

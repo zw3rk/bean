@@ -70,7 +70,9 @@ public final class ReorgCoordinator {
       return false; // refused: chain (and therefore derived state) untouched
     }
     if (sink != null) {
-      sink.rollbackTo(commonAncestorPoint);
+      if (commonAncestorPoint != null) {
+        sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks are at the snapshot)
+      }
       for (ForkBlock fb : newBranch) {
         sink.applyBlock(fb.point(), fb.rawBlock());
       }

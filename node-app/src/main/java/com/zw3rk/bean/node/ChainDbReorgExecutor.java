@@ -58,26 +58,37 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
 
   @Override
   public ChainSelection.Outcome execute(byte[] anchorFallbackHash, List<BlockHeader> branch) {
-    // Find the TRUE common ancestor: the deepest branch header that is already on our chain. For a
+    // Bootstrap: an empty chain store (fresh from a snapshot) has no stored ancestor — the branch
+    // is
+    // the initial chain extending the snapshot anchor (anchorFallbackHash). Add it all, with no
+    // sink
+    // rollback (the sinks are already at the snapshot point) — a null ancestor point signals that.
+    boolean bootstrap = chainDb.tip().isEmpty();
+
+    // Otherwise find the TRUE common ancestor: the deepest branch header already on our chain. For
+    // a
     // linear extend it is our current tip (so we roll back nothing and just append the new tail);
     // for a reorg it is the divergence point. Using the fragment's anchor blindly would roll back
     // the whole window on every extend. The anchor is the fallback when none of the branch's
-    // headers are on our chain yet (a genuine reorg off a point below them all).
+    // headers
+    // are on our chain yet (a genuine reorg off a point below them all).
     byte[] ancestorHash = anchorFallbackHash;
     int firstNew = 0;
-    for (int i = branch.size() - 1; i >= 0; i--) {
-      if (chainDb.get(branch.get(i).headerHash()).isPresent()) {
-        ancestorHash = branch.get(i).headerHash();
-        firstNew = i + 1;
-        break;
+    LedgerPoint ancestorPoint = null; // null ⇒ bootstrap (no sink rollback)
+    if (!bootstrap) {
+      for (int i = branch.size() - 1; i >= 0; i--) {
+        if (chainDb.get(branch.get(i).headerHash()).isPresent()) {
+          ancestorHash = branch.get(i).headerHash();
+          firstNew = i + 1;
+          break;
+        }
       }
-    }
-
-    Optional<StoredBlock> ancestor = chainDb.get(ancestorHash);
-    if (ancestor.isEmpty()) {
-      // The common ancestor is no longer in our store — it settled past k. A reorg here is too
-      // deep.
-      return ChainSelection.Outcome.REJECTED_TOO_DEEP;
+      Optional<StoredBlock> ancestor = chainDb.get(ancestorHash);
+      if (ancestor.isEmpty()) {
+        // The common ancestor is no longer in our store — it settled past k; too deep.
+        return ChainSelection.Outcome.REJECTED_TOO_DEEP;
+      }
+      ancestorPoint = new LedgerPoint(ancestor.get().slotNo(), ancestorHash);
     }
 
     List<BlockHeader> suffix = branch.subList(firstNew, branch.size());
@@ -89,7 +100,6 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     if (built.isEmpty()) {
       return ChainSelection.Outcome.CANNOT_FETCH; // bodies unavailable; leave the chain as-is
     }
-    LedgerPoint ancestorPoint = new LedgerPoint(ancestor.get().slotNo(), ancestorHash);
     boolean switched = coordinator.reorg(ancestorHash, ancestorPoint, built.get());
     return switched ? ChainSelection.Outcome.SWITCHED : ChainSelection.Outcome.REJECTED_TOO_DEEP;
   }

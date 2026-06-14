@@ -147,15 +147,22 @@ public final class ChainDb implements AutoCloseable {
    * failed switch never leaves a truncated chain.
    */
   public synchronized boolean switchToFork(byte[] commonAncestorHash, List<Block> newBlocks) {
-    // The ancestor must be a valid rollback target within the volatile fragment (or the settled
-    // tip). A deeper ancestor is a >k reorg — refuse.
+    // Bootstrap: an empty chain store (a fresh start from a snapshot) has no stored block to anchor
+    // to — the ancestor is the chain's anchor point (e.g. the snapshot point), and the branch is
+    // the
+    // initial chain extending it. There is nothing to roll back; addBlock accepts the first block
+    // (no tip to link against) and the linkage pre-check below ties it to the named ancestor.
+    boolean empty = recent.isEmpty() && immutable.tip().isEmpty();
+
+    // Otherwise the ancestor must be a valid rollback target within the volatile fragment (or the
+    // settled tip). A deeper ancestor is a >k reorg — refuse.
     boolean ancestorInVolatile = recentByHash.containsKey(key(commonAncestorHash));
     boolean ancestorIsSettledTip =
         immutable
             .tip()
             .map(t -> java.util.Arrays.equals(t.hash(), commonAncestorHash))
             .orElse(false);
-    if (!ancestorInVolatile && !ancestorIsSettledTip) {
+    if (!empty && !ancestorInVolatile && !ancestorIsSettledTip) {
       return false;
     }
 
@@ -170,10 +177,13 @@ public final class ChainDb implements AutoCloseable {
     }
 
     // Snapshot the displaced suffix (the volatile blocks after the ancestor, in order) for restore.
-    List<StoredBlock> displaced = suffixAfter(commonAncestorHash, ancestorIsSettledTip);
+    List<StoredBlock> displaced =
+        empty ? List.of() : suffixAfter(commonAncestorHash, ancestorIsSettledTip);
 
     try {
-      rollbackTo(commonAncestorHash);
+      if (!empty) {
+        rollbackTo(commonAncestorHash);
+      }
       for (Block b : newBlocks) {
         if (!addBlock(b)) {
           // Unreachable after the linkage pre-check, but guard rather than corrupt the chain.
@@ -210,7 +220,13 @@ public final class ChainDb implements AutoCloseable {
    * Restore a previously-displaced suffix after a failed switch: rewind to the ancestor, re-append.
    */
   private void restoreVolatileSuffix(byte[] ancestorHash, List<StoredBlock> suffix) {
-    rollbackTo(ancestorHash); // drop any partially-applied new branch
+    if (!rollbackTo(ancestorHash)) {
+      // The ancestor is not a stored block (a bootstrap switch into an empty store) — clear the
+      // volatile fragment back to empty so a failed bootstrap leaves no partial chain.
+      recent.clear();
+      recentByHash.clear();
+      recentByNumber.clear();
+    }
     for (StoredBlock sb : suffix) {
       recent.addLast(sb);
       recentByHash.put(key(sb.hash()), sb);

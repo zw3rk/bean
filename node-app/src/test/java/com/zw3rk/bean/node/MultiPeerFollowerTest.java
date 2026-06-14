@@ -191,6 +191,7 @@ final class MultiPeerFollowerTest {
         validatorFactory(cryptoAccept),
         8,
         address -> peer,
+        Point.ORIGIN,
         0L);
   }
 

@@ -161,6 +161,20 @@ final class ChainDbForkTest {
   }
 
   @Test
+  void bootstrapsAnEmptyStoreFromTheAnchor(@TempDir java.nio.file.Path dir) {
+    // A fresh start from a snapshot: the store is empty and the branch extends the snapshot anchor,
+    // which is NOT a stored block. switchToFork must add the initial chain (no rollback target).
+    try (ChainDb db = open(dir, 100)) {
+      byte[] anchor = hash(99); // the snapshot point — not a stored block
+      ChainDb.Block b1 = forkBlock(1, 1, anchor);
+      ChainDb.Block b2 = forkBlock(2, 1, hashV(1, 1));
+      assertTrue(db.switchToFork(anchor, List.of(b1, b2)), "bootstrap from an empty store");
+      assertEquals(2, db.tip().orElseThrow().blockNo());
+      assertTrue(java.util.Arrays.equals(hashV(2, 1), db.tip().orElseThrow().hash()));
+    }
+  }
+
+  @Test
   void rejectsAFirstForkBlockThatDoesNotLinkToTheAncestor(@TempDir java.nio.file.Path dir) {
     try (ChainDb db = open(dir, 100)) {
       for (int i = 0; i <= 3; i++) {

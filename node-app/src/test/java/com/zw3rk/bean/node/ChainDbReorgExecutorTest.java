@@ -180,6 +180,22 @@ final class ChainDbReorgExecutorTest {
   }
 
   @Test
+  void bootstrapsAnEmptyChainFromTheBranch(@TempDir java.nio.file.Path dir) {
+    // The empty-store (fresh-from-snapshot) case: the branch extends the snapshot anchor (not a
+    // stored block). The executor must adopt it as the initial chain with no sink rollback.
+    try (ChainDb db = open(dir, 100)) {
+      RecordingSink sink = new RecordingSink();
+      ChainDbReorgExecutor executor =
+          new ChainDbReorgExecutor(db, new ReorgCoordinator(db, sink), REAL_BUILDER);
+      byte[] anchor = hashV(99, 9); // the snapshot point — not stored
+      List<BlockHeader> branch = forkBranch(1, anchor, 1, 2, 3);
+      assertEquals(ChainSelection.Outcome.SWITCHED, executor.execute(anchor, branch));
+      assertEquals(3, db.tip().orElseThrow().blockNo(), "the initial chain was adopted");
+      assertEquals(List.of(100L, 200L, 300L), sink.applied, "applied with no rollback (bootstrap)");
+    }
+  }
+
+  @Test
   void anAbsentAncestorIsTooDeep(@TempDir java.nio.file.Path dir) {
     try (ChainDb db = open(dir, 100)) {
       for (int n = 0; n <= 3; n++) {

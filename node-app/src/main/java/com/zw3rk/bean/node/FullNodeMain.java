@@ -433,7 +433,14 @@ public final class FullNodeMain {
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.
       if (!peers.isEmpty()) {
         followMultiPeer(
-            peers, target, network, chainDb, followSink, snapshotStateBytes, running::get);
+            peers,
+            target,
+            network,
+            chainDb,
+            followSink,
+            snapshotStateBytes,
+            snapshotPoint,
+            running::get);
       } else {
         NodeFollower.follow(
             target.host(),
@@ -468,6 +475,7 @@ public final class FullNodeMain {
       ChainDb chainDb,
       BlockSink followSink,
       byte[] snapshotStateBytes,
+      Point snapshotPoint,
       java.util.function.BooleanSupplier running) {
     if (snapshotStateBytes == null) {
       throw new IllegalStateException(
@@ -503,6 +511,7 @@ public final class FullNodeMain {
             validatorFactory,
             peers.size(),
             MultiPeerFollower.tcpFactory(target.magic()),
+            snapshotPoint,
             5_000);
     System.out.printf(
         "⛓⛓ multi-peer follow over %d peer(s) with bean's own Praos fork choice "
