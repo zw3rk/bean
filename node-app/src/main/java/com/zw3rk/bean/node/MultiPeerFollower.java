@@ -350,7 +350,7 @@ public final class MultiPeerFollower {
         System.err.printf("[multipeer] peer %s BANNED — fork deeper than k%n", peer);
       } else if (outcome == ChainSelection.Outcome.SWITCHED) {
         adopted++;
-        if (adopted <= 3 || adopted % 500 == 0) {
+        if (adopted <= 5 || adopted % 50 == 0) {
           chainDb
               .tip()
               .ifPresent(
