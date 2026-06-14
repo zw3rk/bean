@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
+import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -56,8 +57,16 @@ import java.util.Optional;
  */
 public final class LedgerStateTracker implements BlockSink, PoolDistributionSource {
 
+  /** The Praos security parameter k — the maximum rollback depth the undo log must cover. */
+  private static final int SECURITY_PARAM_K = 2160;
+
   private final LedgerState ledgerState;
   private final EpochSchedule epochs;
+  // Reward-calculation network constants (slotCoeffInverse = 1/f, epoch slot length, total ada
+  // supply); maxSupply == 0 means do not compute live rewards (tick without an update).
+  private final long slotCoeffInverse;
+  private final long epochLength;
+  private final long maxSupply;
   private LedgerPoint currentPoint;
 
   /** Start from empty state with no epoch schedule (a fresh chain / unit tests): never ticks. */
@@ -69,17 +78,31 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     this(ledgerState, null);
   }
 
-  /** The Praos security parameter k — the maximum rollback depth the undo log must cover. */
-  private static final int SECURITY_PARAM_K = 2160;
-
   /**
-   * The live constructor: an {@code epochs} schedule lets the tracker freeze + rotate the stake
-   * snapshots at each epoch boundary it crosses (the seeded-{@code ledgerState} case), and enables
-   * the bounded undo log so a reorg within {@code k} rolls back the ledger state precisely.
+   * A schedule-only constructor: freezes + rotates the snapshots at each boundary and enables the
+   * undo log, but does <em>not</em> compute live rewards (ticks without a reward update) — for
+   * tests and the schedule without the network reward constants.
    */
   public LedgerStateTracker(LedgerState ledgerState, EpochSchedule epochs) {
+    this(ledgerState, epochs, 0, 0, 0);
+  }
+
+  /**
+   * The full live constructor: the {@code epochs} schedule drives the boundary freeze + rotation (+
+   * enables the rollback undo log), and the reward constants ({@code slotCoeffInverse = 1/f}, epoch
+   * slot length, total ada supply) let it compute + apply the epoch reward update at each boundary.
+   */
+  public LedgerStateTracker(
+      LedgerState ledgerState,
+      EpochSchedule epochs,
+      long slotCoeffInverse,
+      long epochLength,
+      long maxSupply) {
     this.ledgerState = ledgerState;
     this.epochs = epochs;
+    this.slotCoeffInverse = slotCoeffInverse;
+    this.epochLength = epochLength;
+    this.maxSupply = maxSupply;
     if (epochs != null) {
       ledgerState.enableJournal(SECURITY_PARAM_K);
     }
@@ -150,7 +173,16 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     }
     long target = epochs.epochOf(slot);
     while (ledgerState.currentEpoch() < target) {
-      ledgerState.tickEpoch();
+      // Compute the epoch's reward update from the pre-tick state (go snapshot + nesBprev + pots),
+      // then tick — applying it, freezing the new mark (now reflecting credited rewards) and
+      // rotating. Without the reward constants (maxSupply == 0) we tick without an update.
+      RewardsCalculator.Result update =
+          maxSupply > 0
+              ? ledgerState
+                  .computeRewardUpdate(slotCoeffInverse, epochLength, maxSupply)
+                  .orElse(null)
+              : null;
+      ledgerState.tickEpoch(update);
     }
   }
 

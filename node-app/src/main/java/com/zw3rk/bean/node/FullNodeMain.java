@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
@@ -67,6 +68,14 @@ public final class FullNodeMain {
 
   /** The security parameter k — the maximum rollback depth (Praos). */
   private static final int SECURITY_PARAM_K = 2160;
+
+  /** Total ada supply in lovelace (45e9 ADA) — the reward calculation's {@code maxSupply}. */
+  private static final long MAX_LOVELACE_SUPPLY = 45_000_000_000_000_000L;
+
+  /**
+   * Inverse of the active-slot coefficient f = 1/20 (Preview/Preprod/mainnet) for the reward calc.
+   */
+  private static final long SLOT_COEFF_INVERSE = 20L;
 
   /** Default mempool byte budget (4 MiB), matching cardano-node's default. */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
@@ -373,6 +382,15 @@ public final class FullNodeMain {
             govSeed.seed().poolStakes().size());
       }
 
+      // Plan 1b/1c: keep the live cert/stake/pool state, per-epoch pool distribution, and
+      // pots/rewards current with the followed chain — seeded from the snapshot. This is the source
+      // the Praos leadership validation will consume past the snapshot epoch (removing the header
+      // monitor's epoch-boundary pause) and the epoch reward engine. Seeding the incremental stake
+      // scans the snapshot UTxO once (O(n)); gated to Preview/Preprod (linear epoch schedule, f =
+      // 1/20). Defensive: any seeding failure disables the tracker, never the node.
+      LedgerStateTracker ledgerStateTracker =
+          buildLedgerStateTracker(snapshotStateBytes, snapshotUtxo, network, target.magic());
+
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.
@@ -385,8 +403,9 @@ public final class FullNodeMain {
           5_000,
           mempool,
           snapshotPoint,
-          // master: the composed governance/UTxO sink the follow loop feeds.
-          composeFollowSink(snapshotUtxo, mmapSink, governanceTracker, pvEnactor, govEnactor),
+          // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
+          composeFollowSink(
+              snapshotUtxo, mmapSink, governanceTracker, pvEnactor, govEnactor, ledgerStateTracker),
           // CONS-2: the phase-1 block monitor (logs divergences; does not block adoption).
           blockValidator,
           // CONS-1: the Praos header monitor (logs header-validation divergences; never rejects).
@@ -476,7 +495,8 @@ public final class FullNodeMain {
       LedgerDbBlockSink mmap,
       GovernanceTracker governance,
       ProtocolVersionEnactor pvEnactor,
-      GovernanceEnactor govEnactor) {
+      GovernanceEnactor govEnactor,
+      LedgerStateTracker ledgerState) {
     if (utxo == null) {
       return null; // persist-only: no stateful sink
     }
@@ -494,6 +514,52 @@ public final class FullNodeMain {
     if (pvEnactor != null) {
       sinks.add(pvEnactor);
     }
+    if (ledgerState != null) {
+      sinks.add(ledgerState);
+    }
     return sinks.size() == 1 ? sinks.get(0) : new CompositeBlockSink(sinks);
+  }
+
+  /**
+   * Build + seed the live ledger-state tracker (plan 1b/1c) from the bootstrap snapshot, or {@code
+   * null} when there is no snapshot or the network is outside the Preview/Preprod gate (a linear
+   * epoch schedule with f = 1/20). Seeds the mark/set/go snapshots + per-pool VRF keys (the
+   * per-epoch distribution), the pots, reward params, pool parameters, previous-epoch block counts
+   * and reward balances, and the incremental stake from the snapshot UTxO (a one-time O(n) scan).
+   * Defensive: a seeding failure logs and returns {@code null} rather than stalling startup.
+   */
+  private static LedgerStateTracker buildLedgerStateTracker(
+      byte[] snapshotStateBytes, SnapshotUtxo snapshotUtxo, String network, long magic) {
+    if (snapshotStateBytes == null || snapshotUtxo == null || networkSystemStart(magic).isEmpty()) {
+      return null;
+    }
+    try {
+      EpochSchedule epochs = EpochSchedule.forNetwork(network);
+      long snapshotEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
+      LedgerState ls = new LedgerState();
+      ls.seedSnapshots(
+          SnapshotLoader.loadStakeSnapshot(snapshotStateBytes, 0),
+          SnapshotLoader.loadStakeSnapshot(snapshotStateBytes, 1),
+          SnapshotLoader.loadStakeSnapshot(snapshotStateBytes, 2),
+          snapshotEpoch);
+      ls.seedPoolVrf(SnapshotLoader.loadPoolDistr(snapshotStateBytes));
+      // The reward calculation uses the go snapshot (index 2) — stake + pool params,
+      // snapshot-format.md.
+      ls.seedPoolParams(SnapshotLoader.loadPoolParameters(snapshotStateBytes, 2));
+      ls.seedPots(SnapshotLoader.loadPots(snapshotStateBytes));
+      ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
+      ls.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, true));
+      java.util.Map<Credential, Long> rewardBalances = new java.util.HashMap<>();
+      SnapshotLoader.loadAccounts(snapshotStateBytes)
+          .forEach((cred, account) -> rewardBalances.put(cred, account.rewards()));
+      ls.seedRewards(rewardBalances);
+      snapshotUtxo.forEachLiveOutput(ls::seedUtxo); // incremental stake: one-time O(n) UTxO scan
+      System.out.printf("📊 live ledger-state tracker seeded at epoch %d%n", snapshotEpoch);
+      return new LedgerStateTracker(
+          ls, epochs, SLOT_COEFF_INVERSE, epochs.shelleyEpochLength(), MAX_LOVELACE_SUPPLY);
+    } catch (RuntimeException e) {
+      System.err.println("live ledger-state tracker disabled: " + e);
+      return null;
+    }
   }
 }

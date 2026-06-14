@@ -274,6 +274,36 @@ public final class SnapshotUtxo implements BlockSink {
     return encodeUtxoMap(result);
   }
 
+  /**
+   * Visits a live output's input, raw CIP-19 address bytes and ada coin (for seeding aggregates).
+   */
+  @FunctionalInterface
+  public interface LiveOutputVisitor {
+    void visit(Transaction.Input input, byte[] address, long coin);
+  }
+
+  /**
+   * Iterate every currently-unspent output — the snapshot table minus post-snapshot spends, plus
+   * post-snapshot creates — yielding its input, raw address bytes and ada coin. Used once at
+   * startup to seed a derived aggregate (the {@code LedgerState} incremental stake) so a later
+   * spend of a pre-snapshot output subtracts correctly. An O(n) scan of the snapshot UTxO (millions
+   * of entries), like {@link #byAddress}; a one-time seed, not a hot path.
+   */
+  public synchronized void forEachLiveOutput(LiveOutputVisitor visitor) {
+    scanTable(
+        (input, value) -> {
+          if (!spent.contains(input)) {
+            byte[] address = MemPackTxOut.addressOf(value, networkId);
+            long coin =
+                ConwayTx.decodeTxOutEntry(MemPackTxOut.toConwayTxOut(value, networkId)).coin();
+            visitor.visit(input, address, coin);
+          }
+        });
+    created.forEach(
+        (input, txOut) ->
+            visitor.visit(input, addressOfConway(txOut), ConwayTx.decodeTxOutEntry(txOut).coin()));
+  }
+
   // ------------------------------------------------------- block application
 
   @Override

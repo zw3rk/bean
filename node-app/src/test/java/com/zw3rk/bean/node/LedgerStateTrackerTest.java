@@ -22,9 +22,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
+import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -139,6 +144,41 @@ final class LedgerStateTrackerTest {
     LedgerStateTracker t = new LedgerStateTracker(ls, EpochSchedule.forNetwork("preview"));
     t.advanceEpochTo(2 * 86_400L); // preview: 86400-slot epochs from genesis → epoch 2
     assertEquals(2L, t.ledgerState().currentEpoch());
+  }
+
+  @Test
+  void appliesRewardUpdateAtBoundaryWithRewardConstants() {
+    // With the reward constants set, advanceEpochTo computes + applies the epoch reward update at
+    // the boundary (the compute-then-tick path), not just a bare rotation.
+    byte[] poolA = filled(28, 0xAA);
+    String poolAHex = HexFormat.of().formatHex(poolA);
+    Credential delegator = Credential.keyHash(filled(28, 0x11));
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    StakeSnapshot go =
+        new StakeSnapshot(Map.of(delegator, 1_000_000_000_000L), Map.of(delegator, poolA));
+    LedgerState ls = new LedgerState();
+    ls.seedSnapshots(empty, empty, go, 0L);
+    ls.seedPots(new Pots(0L, 10_000_000_000_000L, 1_000_000L));
+    ls.seedRewardParams(
+        new RewardParams(Ratio.of(3, 1000), Ratio.of(20, 100), Ratio.of(3, 10), 500));
+    ls.seedPoolParams(
+        Map.of(
+            poolAHex,
+            new PoolParameters(
+                0L,
+                340_000_000L,
+                Ratio.of(0, 1),
+                Credential.keyHash(filled(28, 0x99)),
+                List.of())));
+    ls.seedBlocksPrevEpoch(Map.of(poolAHex, 10L));
+
+    LedgerStateTracker t =
+        new LedgerStateTracker(
+            ls, EpochSchedule.forNetwork("preview"), 20L, 86_400L, 45_000_000_000_000_000L);
+    t.advanceEpochTo(86_400L); // cross into epoch 1
+
+    assertEquals(1L, ls.currentEpoch());
+    assertEquals(0L, ls.pots().orElseThrow().fees()); // fees consumed by the applied reward update
   }
 
   @Test
