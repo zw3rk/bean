@@ -123,6 +123,101 @@ public final class ChainDb implements AutoCloseable {
     return false;
   }
 
+  /**
+   * Atomically replace the volatile suffix after {@code commonAncestorHash} with the alternative
+   * branch {@code newBlocks} (the storage half of a reorg). The ChainDb stays a single linear chain
+   * — competing branches live header-only outside it; a switch re-applies the chosen branch's
+   * already-fetched bodies (Stage C). Returns {@code false} (changing nothing) when the switch is
+   * refused.
+   *
+   * <p>Refused when:
+   *
+   * <ul>
+   *   <li>the ancestor is not a valid rollback target — i.e. it is neither in the volatile fragment
+   *       nor the settled tip. A settled-but-not-tip ancestor means a rollback deeper than {@code
+   *       k} (a fork past the immutable chain), which honest Praos never requires — the caller
+   *       should suspect the peer.
+   *   <li>the branch does not link: {@code newBlocks[0]} must extend the ancestor and each
+   *       subsequent block its predecessor. Linkage is validated <em>before</em> any mutation, so a
+   *       malformed branch leaves the chain untouched (never truncated).
+   * </ul>
+   *
+   * <p>As defence-in-depth against an unexpected failure mid-apply (e.g. an I/O error settling a
+   * shared-prefix block), the displaced suffix is snapshotted and restored on any exception, so a
+   * failed switch never leaves a truncated chain.
+   */
+  public synchronized boolean switchToFork(byte[] commonAncestorHash, List<Block> newBlocks) {
+    // The ancestor must be a valid rollback target within the volatile fragment (or the settled
+    // tip). A deeper ancestor is a >k reorg — refuse.
+    boolean ancestorInVolatile = recentByHash.containsKey(key(commonAncestorHash));
+    boolean ancestorIsSettledTip =
+        immutable
+            .tip()
+            .map(t -> java.util.Arrays.equals(t.hash(), commonAncestorHash))
+            .orElse(false);
+    if (!ancestorInVolatile && !ancestorIsSettledTip) {
+      return false;
+    }
+
+    // Validate the whole branch links from the ancestor BEFORE mutating, so a malformed branch is a
+    // pure no-op (no partial truncation).
+    byte[] expectedPrev = commonAncestorHash;
+    for (Block b : newBlocks) {
+      if (!java.util.Arrays.equals(b.prevHash(), expectedPrev)) {
+        return false;
+      }
+      expectedPrev = b.hash();
+    }
+
+    // Snapshot the displaced suffix (the volatile blocks after the ancestor, in order) for restore.
+    List<StoredBlock> displaced = suffixAfter(commonAncestorHash, ancestorIsSettledTip);
+
+    try {
+      rollbackTo(commonAncestorHash);
+      for (Block b : newBlocks) {
+        if (!addBlock(b)) {
+          // Unreachable after the linkage pre-check, but guard rather than corrupt the chain.
+          throw new IllegalStateException("validated fork block unexpectedly failed to link");
+        }
+      }
+      return true;
+    } catch (RuntimeException failure) {
+      restoreVolatileSuffix(commonAncestorHash, displaced);
+      return false;
+    }
+  }
+
+  /** The volatile blocks strictly after {@code ancestorHash}, oldest-first. */
+  private List<StoredBlock> suffixAfter(byte[] ancestorHash, boolean ancestorIsSettledTip) {
+    List<StoredBlock> suffix = new java.util.ArrayList<>();
+    if (ancestorIsSettledTip) {
+      suffix.addAll(recent); // the whole volatile fragment is displaced
+      return suffix;
+    }
+    boolean past = false;
+    for (StoredBlock sb : recent) {
+      if (past) {
+        suffix.add(sb);
+      }
+      if (java.util.Arrays.equals(sb.hash(), ancestorHash)) {
+        past = true;
+      }
+    }
+    return suffix;
+  }
+
+  /**
+   * Restore a previously-displaced suffix after a failed switch: rewind to the ancestor, re-append.
+   */
+  private void restoreVolatileSuffix(byte[] ancestorHash, List<StoredBlock> suffix) {
+    rollbackTo(ancestorHash); // drop any partially-applied new branch
+    for (StoredBlock sb : suffix) {
+      recent.addLast(sb);
+      recentByHash.put(key(sb.hash()), sb);
+      recentByNumber.put(sb.blockNo(), sb);
+    }
+  }
+
   // STOR-6: the read methods hold the instance monitor ONLY for the in-memory volatile-fragment
   // lookup (the non-thread-safe recent* maps), then do the settled-chain read on the lock-free
   // ImmutableDb OUTSIDE the monitor. So a query's disk I/O no longer blocks addBlock (block
