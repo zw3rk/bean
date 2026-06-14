@@ -384,15 +384,17 @@ KeepAlive liveness.
   runnable. bean accepts gov txs the network rejects.
   **Partially fixed (`d50fbe05`)** — keys 19/20 are now decoded (not skipped); the
   voting/proposing **guardrail/voter script witnesses** are required + satisfied
-  (TX-9/TX-10, strict). The stateless **GOV** rule checks now run per-tx:
-  **ProposalDepositIncorrect** (deposit == govActionDeposit, idx 27) and
-  **ProposalProcedureNetworkIdMismatch** (reward-account network); value conservation
-  now accounts the locked proposal deposit. **Still deferred (state-dependent, split-
+  (TX-9/TX-10, strict). The **stateless GOV** rule checks now run per-tx:
+  **ProposalDepositIncorrect** (deposit == govActionDeposit, idx 27),
+  **ProposalProcedureNetworkIdMismatch** (reward-account network), and for
+  treasury-withdrawals **ZeroTreasuryWithdrawals** (positive sum) +
+  **TreasuryWithdrawalsNetworkIdMismatch** (`698219e4`); value conservation now
+  accounts the locked proposal deposit. **Still deferred (state-dependent, split-
   risk):** vote semantics (GovActionsDoNotExist / DisallowedVoters / VotersDoNotExist
-  / VotingOnExpiredGovAction), prev-action chaining (InvalidPrevGovActionId),
-  treasury-withdrawal account/zero checks, return-account existence — these need the
-  live GovState/committee/DRep/pool view wired into validation with completeness
-  guarantees before they can enforce without false-rejecting.
+  / VotingOnExpiredGovAction), prev-action chaining (InvalidPrevGovActionId), and
+  return-account existence — these need the live GovState/committee/DRep/pool view
+  wired into validation with completeness guarantees before they can enforce without
+  false-rejecting.
 - **TX-8 — Missing protocol params/checks:** `maxTxExUnits`, `maxValSize`
   (`OutputTooBigUTxO`), `maxCollateralInputs` (`TooManyCollateralInputs`) not
   modelled (`ProtocolParams.java:30-38`); the node enforces all three on every tx.
