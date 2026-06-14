@@ -256,22 +256,51 @@ public final class NodeFollower {
             overlayApplied.isPresent() ? "live@" : "cold@",
             overlayPoint == null ? -1 : overlayPoint.slotNo(),
             chainDbTip == null ? "empty" : "slot " + chainDbTip.slotNo());
-        if (!(chainSync.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)
-            && !start.isOrigin()) {
-          chainSync.findIntersect(List.of(Point.ORIGIN));
+        ChainSyncMessage intersect = chainSync.findIntersect(List.of(start));
+        if (!(intersect instanceof ChainSyncMessage.IntersectFound) && !start.isOrigin()) {
+          intersect = chainSync.findIntersect(List.of(Point.ORIGIN));
         }
-        // The first requestNext is the cursor RollBackward to that intersection (not a reorg).
+        // Pipelined chain-sync (perf plan T1.2): keep up to PIPELINE_DEPTH MsgRequestNext in flight
+        // so a window of headers costs ~one RTT instead of one round-trip per header — the catch-up
+        // bottleneck (~263 ms RTT/header). `received` = the highest block we have a header for
+        // (init:
+        // our resume tip); `tip` = the peer's best-known tip block number (init: from the
+        // intersect,
+        // refreshed by every RollForward). We never request past `tip`, so no request blocks on a
+        // mid-window AwaitReply; at the tip we keep exactly one request in flight to await the next
+        // block. Headers are still batch-fetched in runs (flushBatch). The first reply is the
+        // cursor
+        // RollBackward to the intersection (not a reorg).
+        long received = chainDb.tip().map(b -> b.blockNo()).orElse(-1L);
+        long tip =
+            intersect instanceof ChainSyncMessage.IntersectFound f ? f.tip().blockNo() : received;
+        int inFlight = 0;
         boolean cursorPositioned = false;
-        // Buffer rolled-forward headers and fetch their blocks in batched ranges — one BlockFetch
-        // request per run instead of one per block. This is the catch-up throughput lever once the
-        // connection stays up (the periodic keep-alive keeps it up). Flush when the run is full or
-        // we have caught up to the peer's announced tip, so the buffer is never stranded behind the
-        // blocking AwaitReply at the tip.
         List<BufferedHeader> batch = new ArrayList<>();
         while (running.getAsBoolean()) {
-          ChainSyncMessage update = chainSync.requestNext(); // waits through AwaitReply at the tip
+          // Top up the window: one request per available pre-tip block, capped at PIPELINE_DEPTH
+          // and
+          // always ≥1 in flight (to make progress, and to await the next block at the tip).
+          int target = (int) Math.max(1, Math.min(PIPELINE_DEPTH, tip - received));
+          while (inFlight < target) {
+            chainSync.sendRequestNext();
+            inFlight++;
+          }
+          ChainSyncMessage update = chainSync.receiveNext();
+          if (update instanceof ChainSyncMessage.AwaitReply) {
+            // A request reached the tip; its final Roll* still follows. Flush the buffered run and
+            // wait — do NOT count this as a reply (the request stays in flight).
+            blocksThisConnection +=
+                flushBatch(
+                    chainDb, blockFetch, batch, ledger, mempool, blockValidator, headerMonitor);
+            batch.clear();
+            continue;
+          }
+          inFlight--; // a final reply (Roll* / Done) for one in-flight request
           if (update instanceof ChainSyncMessage.RollForward rollForward) {
+            cursorPositioned = true;
             BlockHeader header = BlockHeader.decode(rollForward.header());
+            tip = Math.max(tip, rollForward.tip().blockNo());
             if (!header.isConway()) {
               // A legacy-era header (only near origin; never on a Conway-snapshot follow). Flush
               // the
@@ -282,11 +311,9 @@ public final class NodeFollower {
               batch.clear();
               continue;
             }
+            received = header.blockNo();
             batch.add(new BufferedHeader(rollForward, header));
-            // Flush a full run, or as soon as we reach the peer's announced tip (the next
-            // requestNext would block on AwaitReply — don't strand the buffer behind it).
-            if (batch.size() >= FETCH_BATCH_BLOCKS
-                || header.blockNo() >= rollForward.tip().blockNo()) {
+            if (batch.size() >= FETCH_BATCH_BLOCKS) {
               blocksThisConnection +=
                   flushBatch(
                       chainDb, blockFetch, batch, ledger, mempool, blockValidator, headerMonitor);
@@ -295,7 +322,8 @@ public final class NodeFollower {
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
             // A reorg abandons the buffered (not-yet-adopted) blocks — they were on the old fork,
             // so
-            // discard them WITHOUT adopting; only the already-stored chain is rolled back below.
+            // discard them WITHOUT adopting; the remaining in-flight requests deliver the new fork.
+            // Only the already-stored chain is rolled back.
             batch.clear();
             if (cursorPositioned) {
               // N2N-10: roll the ledger back ONLY if the ChainDb rollback succeeded. Otherwise
@@ -314,8 +342,11 @@ public final class NodeFollower {
                 ledger.rollbackTo(
                     new LedgerPoint(rollBackward.point().slotNo(), rollBackward.point().hash()));
               }
+              // Re-sync the window to the rolled-back tip so it does not request past it.
+              received = chainDb.tip().map(b -> b.blockNo()).orElse(received);
             } else {
-              cursorPositioned = true; // initial cursor positioning at our own tip
+              cursorPositioned =
+                  true; // initial cursor positioning at our resume point (not a reorg)
             }
           } else if (update instanceof ChainSyncMessage.Done) {
             // Clean termination: adopt any buffered run (validly rolled forward), then reconnect.
@@ -552,6 +583,16 @@ public final class NodeFollower {
    * batch small (a few MB of block bytes) while collapsing 32 round-trips into one.
    */
   private static final int FETCH_BATCH_BLOCKS = 32;
+
+  /**
+   * How many {@code MsgRequestNext} to keep in flight during catch-up (pipelined chain-sync, perf
+   * plan T1.2). The synchronous one-round-trip-per-header request was the catch-up bottleneck
+   * (latency-bound: ~263 ms RTT/header on Preview, not bandwidth). Sending a window ahead amortises
+   * the RTT over the window — cardano-node uses 200/300. 100 (≥ {@link #FETCH_BATCH_BLOCKS} so the
+   * pipeline stays full while runs are batch-fetched) is a conservative depth; the window is capped
+   * by the distance to the peer's tip, so it never over-requests past the tip into an AwaitReply.
+   */
+  private static final int PIPELINE_DEPTH = 100;
 
   /**
    * Validate a fetched block before it may enter the ChainDb / UTxO. It must decode, be a Conway
