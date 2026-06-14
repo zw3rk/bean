@@ -160,11 +160,15 @@ final class CborSkipTest {
   }
 
   @Test
-  void rejectsIndefiniteLengthStringInSkip() {
-    // CBOR-5: indefinite-length strings are rejected on the read path; skipValue must match rather
-    // than silently accept a form Cardano never emits. 0x5F = indefinite byte string.
-    byte[] indefStr = new byte[] {(byte) 0x5F, 0x41, 0x01, (byte) 0xFF};
-    assertThrows(CborException.class, () -> reader(indefStr).skipValue());
+  void skipsIndefiniteLengthString() {
+    // CBOR-5 reversed: indefinite-length strings ARE emitted on-chain (Preview slot 114401367),
+    // so skipValue must accept and skip them — not reject a form a chain-following node must decode
+    // (see Regression_cbor_indefinite_length_strings). 0x5F = indefinite byte string with one chunk
+    // [0x01], 0xFF break; followed by a uint-1 sentinel that skipValue must land on.
+    byte[] indefStr = new byte[] {(byte) 0x5F, 0x41, 0x01, (byte) 0xFF, 0x01};
+    CborReader r = reader(indefStr);
+    r.skipValue();
+    assertEquals(1, r.readUInt(), "skipValue consumes exactly the indefinite string");
   }
 
   @Test

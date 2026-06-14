@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.cbor;
 
+import java.io.ByteArrayOutputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
@@ -34,8 +35,11 @@ import java.util.Arrays;
  * CborWriter} still <em>encodes</em> canonically, and block/header hashes are taken over the
  * preserved original bytes (CBOR-in-CBOR tag 24), never a re-encoding — so decode leniency never
  * affects a computed hash. Genuinely ill-formed shapes are still rejected (reserved additional-info
- * 28–30; indefinite-length strings). Indefinite-length arrays and maps are accepted (Cardano uses
- * them for {@code seq} of 24+ elements).
+ * 28–30). Indefinite-length arrays, maps <em>and strings</em> are accepted: Cardano emits all three
+ * on-chain (a live Preview block at slot 114401367 carries an indefinite-length string), so a
+ * chain-following decoder must accept what {@code cborg} produces — the same leniency rationale as
+ * non-canonical integers (an earlier reject of indefinite-length strings, audit item CBOR-5, wedged
+ * the follower on that block; see {@code Regression_cbor_indefinite_length_strings}).
  */
 public final class CborReader {
 
@@ -126,8 +130,17 @@ public final class CborReader {
     return major == 0 ? n : BigInteger.valueOf(-1).subtract(n); // major 1: -1 - n
   }
 
-  /** Read a definite-length byte string as a zero-copy slice of the source. */
+  /**
+   * Read a byte string. A definite-length string is returned as a zero-copy slice of the source; an
+   * indefinite-length string ({@code 0x5F} … chunks … {@code 0xFF}) is materialised by
+   * concatenating its chunks into a fresh segment (Cardano emits these — see {@link
+   * #readIndefiniteString}).
+   */
   public MemorySegment readByteString() {
+    if (pos < limit && (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) == 0x5F) { // indefinite bstr
+      pos++; // consume the 0x5F marker
+      return MemorySegment.ofArray(readIndefiniteString(2));
+    }
     long len = readLength(2);
     long start = pos;
     advance(len);
@@ -142,6 +155,10 @@ public final class CborReader {
    * construction requires a {@code byte[]} (or equivalent) input.
    */
   public String readTextString() {
+    if (pos < limit && (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) == 0x7F) { // indefinite tstr
+      pos++; // consume the 0x7F marker
+      return new String(readIndefiniteString(3), StandardCharsets.UTF_8);
+    }
     long len = readLength(3);
     long start = pos;
     advance(len);
@@ -295,12 +312,13 @@ public final class CborReader {
         case 0, 1 -> readArgument(ai); // integer: consume its argument bytes, no children
         case 2, 3 -> { // byte / text string
           if (ai == 31) {
-            // Indefinite-length strings are rejected on the read path (readByteString/
-            // readTextString); reject them here too rather than accept a form Cardano never emits
-            // (CBOR-5).
-            throw new CborException("indefinite-length strings are not supported");
+            // Indefinite-length string: skip its definite-length chunks up to the break. Cardano
+            // emits these on-chain (Preview slot 114401367), so skipValue must match the read path
+            // and accept them (CBOR-5 reversed; Regression_cbor_indefinite_length_strings).
+            readIndefiniteString(major);
+          } else {
+            advance(readArgument(ai));
           }
-          advance(readArgument(ai));
         }
         case 6 -> { // tag: exactly one tagged item follows
           readArgument(ai);
@@ -383,6 +401,36 @@ public final class CborReader {
   }
 
   // ----- internals -----
+
+  /**
+   * Read the chunks of an indefinite-length string (major {@code 2} = byte, {@code 3} = text) up to
+   * the {@code 0xFF} break, returning their concatenation. The {@code 0x5F}/{@code 0x7F} initial
+   * byte must already be consumed. Per RFC 8949 §3.2.3 every chunk must itself be a
+   * <em>definite</em>-length string of the same major type — a chunk of a different major type, or
+   * an indefinite chunk, is rejected. {@code skipValue} calls this and discards the result (the
+   * allocation is negligible: indefinite-length strings are rare on-chain, and the verbatim bytes
+   * are still captured by {@link #readRawItem} for hashing). Throws {@link CborUnderflowException}
+   * on a truncated string (no terminating break).
+   */
+  private byte[] readIndefiniteString(int major) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    while (true) {
+      int b = readRawByte() & 0xFF;
+      if (b == 0xFF) {
+        return out.toByteArray(); // the break terminates the indefinite-length string
+      }
+      if ((b >>> 5) != major || (b & 0x1F) == 31) {
+        throw new CborException(
+            "indefinite-length string chunk must be a definite-length string of major type "
+                + major);
+      }
+      long len = readArgument(b & 0x1F);
+      long start = pos;
+      advance(len);
+      byte[] chunk = src.asSlice(start, len).toArray(ValueLayout.JAVA_BYTE);
+      out.write(chunk, 0, chunk.length);
+    }
+  }
 
   private long readContainerHeader(int expectedMajor) {
     int initial = readRawByte() & 0xFF;

@@ -757,7 +757,8 @@ halt) pending a live-oracle cross-check before enforcement.
 | CONS-2 | Phase-1-validate adopted blocks against the live UTxO — **monitor mode** (logs divergences, ready for enforce) | `node: phase-1 validate adopted blocks …` |
 | POOL-2, CBOR-4, CBOR-6 | Mempool witness-count cap; reject high-bit CBOR counts and non-canonical simple values | `harden: cap mempool witness count …` |
 | TX-13, STOR-9 | Reject empty input set; gate the lossy MmappedUtxo behind an explicit opt-in | `ledger/node: reject empty input set …` |
-| CBOR-2, CBOR-5 | Reject indefinite-length strings and high-bit container counts (skip + read) | `cbor: reject indefinite-length strings …` |
+| CBOR-2 | Reject high-bit container counts (skip + read) | `cbor: reject indefinite-length strings …` |
+| ~~CBOR-5~~ **(REVERSED 2026-06-14)** | The original fix rejected indefinite-length strings on the premise *"Cardano never emits them"* — **disproven**: a live Preview block at **slot 114401367** carries an indefinite-length string, and rejecting it wedged the follower (it threw on block-fetch decode, reconnected, and re-followed the same blocks forever). A chain-following decoder must accept what `cborg` produces, so indefinite-length strings are now **accepted** (concatenate the chunks; raw bytes still preserved for tag-24 hashing). See `Regression_cbor_indefinite_length_strings`. | `cbor: accept indefinite-length strings (reverse CBOR-5)` |
 | CRY-7 | Correct the stale Sum6Kes erasure Javadoc (it does zeroize spent material) | `crypto: correct stale Sum6Kes erasure Javadoc` |
 | POOL-8, N2N-11 | LocalTxMonitor reports the real tip slot; handshake honors the query flag (MsgQueryReply) | `n2c/handshake: report real mempool slot …` |
 | N2N-6 | Stream the served BlockFetch range instead of materialising it | `blockfetch: stream the served range …` |

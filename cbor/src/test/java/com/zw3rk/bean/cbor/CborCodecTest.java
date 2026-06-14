@@ -214,8 +214,13 @@ final class CborCodecTest {
   }
 
   @Test
-  void rejectsIndefiniteString() {
-    // 0x5f = indefinite-length byte string (unsupported).
+  void decodesIndefiniteString() {
+    // CBOR-5 reversed: indefinite-length strings DO appear on-chain (Preview slot 114401367), so
+    // the reader must decode them (concatenating the definite-length chunks), not reject them — a
+    // chain-following node must decode what cardano-node's cborg accepts. See
+    // Regression_cbor_indefinite_length_strings. 5f (indefinite bstr) | 41 01 | 42 0203 | ff.
+    assertArrayEquals(hex("010203"), bytesOf(reader(hex("5f4101420203ff")).readByteString()));
+    // A bare marker with no terminating break is still an error (unexpected end of input).
     assertThrows(CborException.class, () -> reader(hex("5f")).readByteString());
   }
 
