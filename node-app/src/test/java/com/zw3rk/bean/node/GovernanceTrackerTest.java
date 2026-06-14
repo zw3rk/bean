@@ -21,6 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
@@ -41,6 +44,14 @@ final class GovernanceTrackerTest {
 
   /** transaction_body { 0: inputs, 20: proposal_procedures [ [deposit, reward, [6], anchor] ] }. */
   private static byte[] proposalBody() {
+    return proposalBody(1_000_000L);
+  }
+
+  /**
+   * A proposal body with an explicit deposit, so different deposits yield distinct tx ids (and
+   * hence distinct {@code GovActionId}s — two identical bodies would table under the same key).
+   */
+  private static byte[] proposalBody(long deposit) {
     CborWriter w =
         new CborWriter()
             .writeMapHeader(2)
@@ -49,7 +60,7 @@ final class GovernanceTrackerTest {
             .writeUInt(20)
             .writeArrayHeader(1)
             .writeArrayHeader(4)
-            .writeUInt(1_000_000L)
+            .writeUInt(deposit)
             .writeBytes(filled(29, 0xE0))
             .writeArrayHeader(1)
             .writeUInt(6); // gov_action InfoAction
@@ -123,5 +134,84 @@ final class GovernanceTrackerTest {
     t.applyTxBody(plainBody());
     assertEquals(1, t.govState().tabledCount());
     assertEquals(1, t.delegationState().delegations().size());
+  }
+
+  private static LedgerPoint point(long slot) {
+    return new LedgerPoint(slot, filled(32, (int) slot));
+  }
+
+  // ---- Stage B2: precise rollback across a reorg ----
+
+  @Test
+  void rollbackRevertsToTheStateAsOfTheCommonAncestor() {
+    GovernanceTracker t = new GovernanceTracker();
+    // block @100 tables a proposal; block @200 records a vote-delegation.
+    t.applyTxBody(proposalBody());
+    t.commitCheckpoint(point(100));
+    t.applyTxBody(delegationBody(filled(28, 0xB1), filled(28, 0xB2)));
+    t.commitCheckpoint(point(200));
+    assertEquals(1, t.govState().tabledCount());
+    assertEquals(1, t.delegationState().delegations().size());
+
+    // Reorg to the common ancestor @100: the @200 delegation is undone, the @100 proposal remains.
+    t.rollbackTo(point(100));
+    assertEquals(1, t.govState().tabledCount(), "the proposal tabled at 100 survives");
+    assertTrue(t.delegationState().delegations().isEmpty(), "the delegation at 200 is reverted");
+  }
+
+  @Test
+  void rollbackBelowAllCheckpointsRestoresTheSeedState() {
+    GovernanceTracker t = new GovernanceTracker();
+    t.applyTxBody(proposalBody());
+    t.commitCheckpoint(point(100));
+    assertEquals(1, t.govState().tabledCount());
+
+    t.rollbackTo(point(50)); // before any applied block ⇒ back to the (empty) seed
+    assertEquals(0, t.govState().tabledCount());
+    assertTrue(t.delegationState().delegations().isEmpty());
+  }
+
+  @Test
+  void rollbackPreservesASeededFloor() {
+    // A tracker seeded from a snapshot must roll back to the SEED state, not to empty.
+    GovernanceTracker seeded = new GovernanceTracker();
+    seeded.applyTxBody(proposalBody());
+    seeded.commitCheckpoint(point(100));
+    GovState seedGov = seeded.govState(); // a state with one tabled proposal, as a "snapshot"
+
+    GovernanceTracker t = new GovernanceTracker(seedGov, VoteDelegationState.EMPTY);
+    t.applyTxBody(delegationBody(filled(28, 0xD1), filled(28, 0xD2)));
+    t.commitCheckpoint(point(200));
+    assertEquals(1, t.delegationState().delegations().size());
+
+    t.rollbackTo(point(120)); // below the only checkpoint ⇒ restore the seed (1 proposal, no deleg)
+    assertEquals(1, t.govState().tabledCount());
+    assertTrue(t.delegationState().delegations().isEmpty());
+  }
+
+  @Test
+  void reapplyingForwardAfterARollbackResumesAccumulation() {
+    GovernanceTracker t = new GovernanceTracker();
+    t.applyTxBody(proposalBody());
+    t.commitCheckpoint(point(100));
+    t.applyTxBody(delegationBody(filled(28, 0xE1), filled(28, 0xE2)));
+    t.commitCheckpoint(point(200));
+
+    t.rollbackTo(point(100)); // undo @200
+    // A different fork block @200' tables another (distinct) proposal.
+    t.applyTxBody(proposalBody(2_000_000L));
+    t.commitCheckpoint(point(200));
+    assertEquals(2, t.govState().tabledCount(), "the new branch's proposal accumulates on top");
+    assertTrue(
+        t.delegationState().delegations().isEmpty(), "the old branch's delegation stayed gone");
+  }
+
+  @Test
+  void forwardRollbackIsANoOp() {
+    GovernanceTracker t = new GovernanceTracker();
+    t.applyTxBody(proposalBody());
+    t.commitCheckpoint(point(100));
+    t.rollbackTo(point(150)); // "rollback" to a later point is not a rewind
+    assertEquals(1, t.govState().tabledCount());
   }
 }

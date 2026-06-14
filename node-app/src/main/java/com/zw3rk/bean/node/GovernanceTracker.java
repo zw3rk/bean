@@ -43,15 +43,31 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
  * idempotent per chain point — a re-fetch/re-apply after a transient follow failure (the reconnect
  * path) must not double-table a proposal or double-record a vote.
  *
- * <p><b>Accumulation only (this increment).</b> Nothing yet consumes this state to change the
- * served pparams — that is the epoch-boundary trigger (increment 6e), which also needs the DRep
- * stake (from the UTxO), DRep-expiry + committee trackers, and the seed from the snapshot's {@code
- * ConwayGovState}. <b>Limitation:</b> {@link GovState}/{@link VoteDelegationState} are forward-only
- * immutable accumulators with no undo, so {@link #rollbackTo} cannot precisely revert a reorg; a
- * deep rollback needs re-derivation from a checkpoint. This is harmless while nothing serves from
- * the state, and must be addressed before increment 6e wires it to serving.
+ * <p><b>Precise rollback (Stage B2).</b> {@link GovState}/{@link VoteDelegationState} are immutable
+ * values, so a per-block checkpoint is just a pair of references — cheap. We keep a bounded history
+ * (the last {@code maxHistory} blocks, ≥ {@code k}) of {@code (point → state-after)} checkpoints; a
+ * reorg's {@link #rollbackTo} restores the exact checkpoint at (or just before) the common
+ * ancestor, so a reorg reverts governance state precisely — the gap that previously blocked serving
+ * from this state across a reorg (plan {@code lode/plan/chain-selection-multi-peer.md} §B2). A
+ * rollback below the bounded history (a &gt; {@code k} reorg, which the {@code ChainDb}/{@code
+ * ReorgCoordinator} already refuse) restores the seed state. The DRep-stake / committee inputs to
+ * enactment come from elsewhere; this tracker owns only the governance + vote-delegation
+ * accumulators.
  */
 public final class GovernanceTracker implements BlockSink {
+
+  /**
+   * Reorgs never exceed {@code k} (2160); a history this deep always covers a coordinated reorg.
+   */
+  private static final int DEFAULT_HISTORY_DEPTH = 2160;
+
+  /** One block's worth of state, retained so a reorg can restore it exactly (immutable refs). */
+  private record Checkpoint(LedgerPoint point, GovState govState, VoteDelegationState delegation) {}
+
+  private final GovState seedGovState;
+  private final VoteDelegationState seedDelegationState;
+  private final int maxHistory;
+  private final java.util.Deque<Checkpoint> history = new java.util.ArrayDeque<>();
 
   private GovState govState;
   private VoteDelegationState delegationState;
@@ -66,8 +82,16 @@ public final class GovernanceTracker implements BlockSink {
    * Seed from a snapshot's governance state (the resume case — increment 6b will populate these).
    */
   public GovernanceTracker(GovState govState, VoteDelegationState delegationState) {
+    this(govState, delegationState, DEFAULT_HISTORY_DEPTH);
+  }
+
+  /** As above, with an explicit rollback-history depth (for tests; production uses {@code k}). */
+  GovernanceTracker(GovState govState, VoteDelegationState delegationState, int maxHistory) {
+    this.seedGovState = govState;
+    this.seedDelegationState = delegationState;
     this.govState = govState;
     this.delegationState = delegationState;
+    this.maxHistory = maxHistory;
   }
 
   @Override
@@ -85,6 +109,19 @@ public final class GovernanceTracker implements BlockSink {
       if (bt.valid()) {
         applyTxBody(bt.bodyBytes());
       }
+    }
+    commitCheckpoint(point);
+  }
+
+  /**
+   * Record the state after applying the block at {@code point} so a later reorg can restore it
+   * exactly, and advance {@code currentPoint}. Package-visible so tests can drive the
+   * fold-then-commit rhythm without assembling a full block (cf. {@code applyTxBody}).
+   */
+  synchronized void commitCheckpoint(LedgerPoint point) {
+    history.addLast(new Checkpoint(point, govState, delegationState));
+    while (history.size() > maxHistory) {
+      history.removeFirst();
     }
     currentPoint = point;
   }
@@ -120,11 +157,28 @@ public final class GovernanceTracker implements BlockSink {
 
   @Override
   public synchronized void rollbackTo(LedgerPoint point) {
-    // No precise undo for the forward-only accumulators (see the class note). Track the point so a
-    // subsequent re-apply of the rolled-back range is not skipped by the idempotency guard.
-    if (point != null && (currentPoint == null || point.slot() < currentPoint.slot())) {
-      currentPoint = point;
+    if (point == null) {
+      return;
     }
+    // Not a real rewind (forward / idempotent): leave the state and history as they are.
+    if (currentPoint != null && point.slot() >= currentPoint.slot()) {
+      return;
+    }
+    // Drop every checkpoint strictly after the target, then restore the latest surviving one — the
+    // state as of the common ancestor. If none survives (the target is at/below the seed, i.e. a
+    // reorg deeper than our bounded history — already refused upstream), restore the seed state.
+    while (!history.isEmpty() && history.peekLast().point().slot() > point.slot()) {
+      history.removeLast();
+    }
+    if (history.isEmpty()) {
+      govState = seedGovState;
+      delegationState = seedDelegationState;
+    } else {
+      Checkpoint restored = history.peekLast();
+      govState = restored.govState();
+      delegationState = restored.delegation();
+    }
+    currentPoint = point;
   }
 
   /** The governance state (tabled proposals + votes) as of the last applied block. */
