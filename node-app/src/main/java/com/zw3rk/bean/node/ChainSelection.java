@@ -54,12 +54,14 @@ public final class ChainSelection {
   }
 
   /**
-   * Executes a decided switch to {@code branch} (oldest-first) forked at {@code
-   * commonAncestorHash}.
+   * Executes a decided switch to the candidate's {@code branch} headers (oldest-first). {@code
+   * anchorFallbackHash} is the fragment's anchor — used as the common ancestor only when none of
+   * the branch's headers are already on our chain; otherwise the executor derives the true common
+   * ancestor (the deepest branch header on our chain) so a linear extend rolls back nothing.
    */
   @FunctionalInterface
   public interface ReorgExecutor {
-    Outcome execute(byte[] commonAncestorHash, List<BlockHeader> branch);
+    Outcome execute(byte[] anchorFallbackHash, List<BlockHeader> branch);
   }
 
   private final ChainOrder order;

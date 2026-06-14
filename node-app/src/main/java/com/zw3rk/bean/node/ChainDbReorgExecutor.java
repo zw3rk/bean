@@ -57,18 +57,40 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
   }
 
   @Override
-  public ChainSelection.Outcome execute(byte[] commonAncestorHash, List<BlockHeader> branch) {
-    Optional<StoredBlock> ancestor = chainDb.get(commonAncestorHash);
+  public ChainSelection.Outcome execute(byte[] anchorFallbackHash, List<BlockHeader> branch) {
+    // Find the TRUE common ancestor: the deepest branch header that is already on our chain. For a
+    // linear extend it is our current tip (so we roll back nothing and just append the new tail);
+    // for a reorg it is the divergence point. Using the fragment's anchor blindly would roll back
+    // the whole window on every extend. The anchor is the fallback when none of the branch's
+    // headers are on our chain yet (a genuine reorg off a point below them all).
+    byte[] ancestorHash = anchorFallbackHash;
+    int firstNew = 0;
+    for (int i = branch.size() - 1; i >= 0; i--) {
+      if (chainDb.get(branch.get(i).headerHash()).isPresent()) {
+        ancestorHash = branch.get(i).headerHash();
+        firstNew = i + 1;
+        break;
+      }
+    }
+
+    Optional<StoredBlock> ancestor = chainDb.get(ancestorHash);
     if (ancestor.isEmpty()) {
-      // The intersection is no longer in our store — it settled past k. A reorg here is too deep.
+      // The common ancestor is no longer in our store — it settled past k. A reorg here is too
+      // deep.
       return ChainSelection.Outcome.REJECTED_TOO_DEEP;
     }
-    Optional<List<ReorgCoordinator.ForkBlock>> built = branchBuilder.build(branch);
+
+    List<BlockHeader> suffix = branch.subList(firstNew, branch.size());
+    if (suffix.isEmpty()) {
+      return ChainSelection.Outcome.SWITCHED; // the candidate is already fully on our chain (no-op)
+    }
+
+    Optional<List<ReorgCoordinator.ForkBlock>> built = branchBuilder.build(suffix);
     if (built.isEmpty()) {
       return ChainSelection.Outcome.CANNOT_FETCH; // bodies unavailable; leave the chain as-is
     }
-    LedgerPoint ancestorPoint = new LedgerPoint(ancestor.get().slotNo(), commonAncestorHash);
-    boolean switched = coordinator.reorg(commonAncestorHash, ancestorPoint, built.get());
+    LedgerPoint ancestorPoint = new LedgerPoint(ancestor.get().slotNo(), ancestorHash);
+    boolean switched = coordinator.reorg(ancestorHash, ancestorPoint, built.get());
     return switched ? ChainSelection.Outcome.SWITCHED : ChainSelection.Outcome.REJECTED_TOO_DEEP;
   }
 }

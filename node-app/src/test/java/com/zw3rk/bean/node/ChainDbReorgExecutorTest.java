@@ -139,6 +139,47 @@ final class ChainDbReorgExecutorTest {
   }
 
   @Test
+  void extendingFromOurTipFetchesOnlyTheNewSuffix(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 100)) {
+      RecordingSink sink = new RecordingSink();
+      // Our chain IS a sequence of headers 0..3 (block hash = the header's identity hash).
+      List<BlockHeader> chain = forkBranch(0, new byte[0], 0, 1, 2, 3);
+      for (BlockHeader h : chain) {
+        db.addBlock(
+            new ChainDb.Block(
+                h.blockNo(),
+                h.slot(),
+                h.headerHash(),
+                h.prevHash(),
+                h.rawHeader(),
+                new byte[] {1}));
+        sink.applyBlock(new LedgerPoint(h.slot(), h.headerHash()), new byte[0]);
+      }
+      // The candidate fragment is the same chain extended by one block (the common, linear case).
+      List<BlockHeader> extended = new ArrayList<>(chain);
+      extended.add(forkHeader(4, 0, chain.get(3).headerHash()));
+
+      int[] fetched = {0};
+      ChainDbReorgExecutor.BranchBuilder counting =
+          headers -> {
+            fetched[0] += headers.size();
+            return REAL_BUILDER.build(headers);
+          };
+      ChainDbReorgExecutor executor =
+          new ChainDbReorgExecutor(db, new ReorgCoordinator(db, sink), counting);
+
+      // The fragment anchor (block 0) is passed as the fallback, but the executor finds our tip
+      // (block 3) as the true common ancestor and fetches ONLY block 4 — no whole-window rollback.
+      assertEquals(
+          ChainSelection.Outcome.SWITCHED, executor.execute(chain.get(0).headerHash(), extended));
+      assertEquals(4, db.tip().orElseThrow().blockNo());
+      assertEquals(1, fetched[0], "only the new block's body is fetched, not the whole chain");
+      assertEquals(
+          List.of(0L, 100L, 200L, 300L, 400L), sink.applied, "the tail was appended, no rewind");
+    }
+  }
+
+  @Test
   void anAbsentAncestorIsTooDeep(@TempDir java.nio.file.Path dir) {
     try (ChainDb db = open(dir, 100)) {
       for (int n = 0; n <= 3; n++) {
