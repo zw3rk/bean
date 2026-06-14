@@ -15,4 +15,5 @@ include(
     "testkit",
     "bean-wallet",
     "plutus-uplc",
+    "benchmark",
 )

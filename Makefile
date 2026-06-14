@@ -162,6 +162,9 @@ bench-replay: ## ⏱  Replay a corpus with NO network (CORPUS= SNAPSHOT_DIR= BEN
 	@test -n "$(strip $(CORPUS))" -a -n "$(strip $(SNAPSHOT_DIR))" || { printf "$(C_B)bench-replay needs CORPUS= and SNAPSHOT_DIR=$(C_RST)\n"; exit 2; }
 	$(GRADLE) :node-app:replayBench -PreplayArgs="--snapshot $(strip $(SNAPSHOT_DIR)) --corpus $(strip $(CORPUS)) --validate $(strip $(BENCH_VALIDATE)) --runs $(strip $(BENCH_RUNS)) --network $(NETWORK)$(if $(strip $(OUT)), --out $(strip $(OUT)),)"
 
+bench: ## ⏱  Run JMH micro-benchmarks (scope/scale with BENCH_ARGS="-f 2 -wi 5 -i 10 WitnessVerify")
+	$(GRADLE) :benchmark:jmh $(if $(strip $(BENCH_ARGS)),-PjmhArgs="$(strip $(BENCH_ARGS))",)
+
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices
 	$(NIX) ./scripts/lode-index.sh
