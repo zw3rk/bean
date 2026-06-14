@@ -424,3 +424,23 @@ so the `Maybe ScriptHash` field surfaces native reference scripts too. This is a
 `TranslationGoldenTest.valueLevelDiffPerField` is now a **regression gate**: every TxInfo field must
 be byte-exact against the golden except those 5 documented residuals. So B1, B2, B4 (cert structure),
 B5a (votes), B6 (redeemers), and V1 in full are locked byte-exact on 100 real Conway txs offline.
+
+### Update — B5b proposals byte-exact (31/36); all 7 governance-action arms
+
+`txInfoProposalProcedures` (V3 field 13) is now built and byte-exact on all **26** real Conway txs in
+the golden that carry proposals (every arm exercised: ParameterChange, HardForkInitiation,
+TreasuryWithdrawals, NoConfidence, UpdateCommittee, NewConstitution, InfoAction). The `Governance`
+model gained the full payloads (per-account treasury withdrawals, committee removed/added/quorum,
+constitution guardrail hash; the quorum/withdrawal coins use `BigInteger` — a `unit_interval`
+denominator is a full `positive_int` up to `max_word64`). The encoder (`ScriptContextBuilder
+.governanceAction` + `ScriptDataBuilder.changedParameters`) is grounded in plutus `V3/Contexts.hs`
+(Constr indices, ProposalProcedure/Constitution/Rational shapes) and cardano-ledger
+`Conway/TxInfo.hs` + `ToPlutusData`/`PParams.hs` (the per-tag `ChangedParameters` Data mapping:
+scalars→`I`, unit/nonneg intervals→ledger ratio `List[I,I]`, cost_models→`Map[(I lang, List[I…])]`,
+ex_unit_prices→`List[ratio,ratio]`, ex_units→`List[I,I]`, pool/drep thresholds→`List[ratio…]`).
+Oracle-schema notes: the golden double-newtype-wraps `ChangedParameters` (ChangedParameters →
+BuiltinData → bare Plutus-Data map); committee creds are `ColdCommitteeCredential` (newtype over
+Credential); the committee quorum is a Plutus tuple `Rational` (`Constr 0 [I,I]`) whereas ratios
+*inside* ChangedParameters are the ledger `List [I,I]` form. A golden-independent decode-back test
+(`v3ProposalProceduresCoverGovernanceActionArms`) locks the structure. Remaining residuals unchanged
+(validRange ×3, txCerts deposit, V3 wdrl order).

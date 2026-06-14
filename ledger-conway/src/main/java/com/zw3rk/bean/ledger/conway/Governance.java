@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -38,11 +39,11 @@ import java.util.Optional;
  * array whose first element is a discriminant (0 ParameterChange, 1 HardForkInitiation, 2
  * TreasuryWithdrawals, 3 NoConfidence, 4 UpdateCommittee, 5 NewConstitution, 6 InfoAction); {@code
  * voter = [tag, hash]} (0/1 = CC hot key/script, 2/3 = DRep key/script, 4 = pool key); {@code vote
- * = 0..2} (0 No, 1 Yes, 2 Abstain). The two enactment-relevant arms (ParameterChange,
- * HardForkInitiation) are decoded richly; the rest are recognised + their {@code
- * prev_gov_action_id} linkage captured, with their remaining fields consumed (to advance the
- * reader) but not modelled yet. Anchors (metadata) are consumed and discarded — they do not affect
- * enactment.
+ * = 0..2} (0 No, 1 Yes, 2 Abstain). All seven arms are decoded with their full payloads (B5b) — the
+ * per-account treasury withdrawals, the committee removed/added/quorum, and the constitution
+ * guardrail script hash — so the Plutus V3 {@code txInfoProposalProcedures} field can be built
+ * byte-exact. Anchors (metadata) are consumed and discarded — they do not affect enactment or the
+ * Plutus translation.
  */
 public final class Governance {
 
@@ -119,6 +120,19 @@ public final class Governance {
   public record ProtocolVersion(long major, long minor) {}
 
   /**
+   * A {@code unit_interval}/{@code nonnegative_interval} rational (wire: {@code #6.30([num,
+   * den])}). {@code numerator}/{@code denominator} are {@link BigInteger}: the denominator is a
+   * {@code positive_int} up to {@code max_word64}, which a signed {@code long} cannot hold.
+   */
+  public record UnitInterval(BigInteger numerator, BigInteger denominator) {}
+
+  /**
+   * A committee member added by an {@code update_committee} action: a cold credential + its
+   * term-end epoch.
+   */
+  public record CommitteeMember(Credential coldCredential, long epoch) {}
+
+  /**
    * A governance action; only the enactment-relevant arms carry their full payload (increment 1).
    */
   public sealed interface GovAction {
@@ -146,15 +160,25 @@ public final class Governance {
 
     /**
      * {@code (2, {* reward_account => coin}, guardrails_script_hash/nil)} — no prev linkage.
-     * Carries the withdrawal reward accounts (for the network check) and their total coin (for the
-     * zero-sum check, GOV {@code ZeroTreasuryWithdrawals}). The no-arg form is a convenience for
-     * callers that don't inspect the withdrawals (e.g. RATIFY threshold/rule lookups, which key
-     * only off the action type).
+     * Carries the withdrawal reward accounts (for the network check), their per-account {@code
+     * coins} (parallel to {@code rewardAccounts}, in wire order — for the byte-exact Plutus {@code
+     * Map Credential Lovelace} field, B5b), their total coin (for the zero-sum check, GOV {@code
+     * ZeroTreasuryWithdrawals}), and the optional {@code guardrailScriptHash}. The two- and no-arg
+     * forms are conveniences for callers that don't inspect the per-account withdrawals (e.g.
+     * RATIFY threshold/rule lookups, which key only off the action type).
      */
-    record TreasuryWithdrawals(List<byte[]> rewardAccounts, long totalWithdrawal)
+    record TreasuryWithdrawals(
+        List<byte[]> rewardAccounts,
+        List<Long> coins,
+        long totalWithdrawal,
+        Optional<byte[]> guardrailScriptHash)
         implements GovAction {
       public TreasuryWithdrawals() {
-        this(List.of(), 0);
+        this(List.of(), List.of(), 0, Optional.empty());
+      }
+
+      public TreasuryWithdrawals(List<byte[]> rewardAccounts, long totalWithdrawal) {
+        this(rewardAccounts, List.of(), totalWithdrawal, Optional.empty());
       }
 
       @Override
@@ -166,11 +190,35 @@ public final class Governance {
     /** {@code (3, gov_action_id/nil)}. */
     record NoConfidence(Optional<GovActionId> prevActionId) implements GovAction {}
 
-    /** {@code (4, gov_action_id/nil, …)}. */
-    record UpdateCommittee(Optional<GovActionId> prevActionId) implements GovAction {}
+    /**
+     * {@code (4, gov_action_id/nil, set<committee_cold_credential>, {* committee_cold_credential =>
+     * epoch}, unit_interval)} — the previous committee action, the cold credentials to {@code
+     * removed}, the members to {@code added} (cold credential + term-end epoch), and the new {@code
+     * quorum} threshold. {@code removed}/{@code added} are in wire order (the ledger {@code
+     * Set}/{@code Map} order). The one-arg form is a convenience for type-only callers (RATIFY).
+     */
+    record UpdateCommittee(
+        Optional<GovActionId> prevActionId,
+        List<Credential> removed,
+        List<CommitteeMember> added,
+        UnitInterval quorum)
+        implements GovAction {
+      public UpdateCommittee(Optional<GovActionId> prevActionId) {
+        this(prevActionId, List.of(), List.of(), new UnitInterval(BigInteger.ZERO, BigInteger.ONE));
+      }
+    }
 
-    /** {@code (5, gov_action_id/nil, constitution)}. */
-    record NewConstitution(Optional<GovActionId> prevActionId) implements GovAction {}
+    /**
+     * {@code (5, gov_action_id/nil, constitution)} where {@code constitution = [anchor,
+     * scripthash/nil]} — the anchor is dropped (Plutus keeps only the {@code Maybe ScriptHash}
+     * guardrail). The one-arg form is a convenience for type-only callers (RATIFY).
+     */
+    record NewConstitution(Optional<GovActionId> prevActionId, Optional<byte[]> scriptHash)
+        implements GovAction {
+      public NewConstitution(Optional<GovActionId> prevActionId) {
+        this(prevActionId, Optional.empty());
+      }
+    }
 
     /** {@code 6} — carries nothing. */
     record InfoAction() implements GovAction {
@@ -296,20 +344,35 @@ public final class Governance {
         action = new GovAction.HardForkInitiation(prev, pv);
       }
       case 2 -> {
-        action = decodeTreasuryWithdrawals(r); // {* reward_account => coin}
-        read += 1;
+        action = decodeTreasuryWithdrawals(r); // {* reward_account => coin}, then guardrail/nil
+        read += 2;
       }
       case 3 -> {
         action = new GovAction.NoConfidence(readOptGovActionId(r));
         read += 1;
       }
       case 4 -> {
-        action = new GovAction.UpdateCommittee(readOptGovActionId(r));
-        read += 1;
+        Optional<GovActionId> prev = readOptGovActionId(r);
+        List<Credential> removed = new ArrayList<>();
+        forEachItem(r, () -> removed.add(decodeCredential(r))); // set<committee_cold_credential>
+        List<CommitteeMember> added = new ArrayList<>();
+        forEachMapEntry(
+            r,
+            () -> {
+              Credential c = decodeCredential(r);
+              added.add(new CommitteeMember(c, r.readUInt())); // => epoch
+            });
+        UnitInterval quorum = readUnitInterval(r);
+        read += 4;
+        action = new GovAction.UpdateCommittee(prev, removed, added, quorum);
       }
       case 5 -> {
-        action = new GovAction.NewConstitution(readOptGovActionId(r));
-        read += 1;
+        Optional<GovActionId> prev = readOptGovActionId(r);
+        r.readArrayHeader(); // constitution = [anchor, scripthash/nil]
+        skipAnchor(r); // anchor — dropped by the Plutus translation
+        Optional<byte[]> scriptHash = readOptBytes(r);
+        read += 2;
+        action = new GovAction.NewConstitution(prev, scriptHash);
       }
       case 6 -> action = new GovAction.InfoAction();
       default -> throw new IllegalStateException("unknown gov_action discriminant " + tag);
@@ -321,23 +384,52 @@ public final class Governance {
     return action;
   }
 
-  /** Decode a {@code treasury_withdrawals_action} body's {@code {* reward_account => coin}} map. */
+  /**
+   * Decode a {@code treasury_withdrawals_action} body: its {@code {* reward_account => coin}} map
+   * (keeping per-account coins for the B5b Plutus encoding) followed by the {@code
+   * guardrails_script_hash/nil}.
+   */
   private static GovAction.TreasuryWithdrawals decodeTreasuryWithdrawals(CborReader r) {
     List<byte[]> accounts = new ArrayList<>();
+    List<Long> coins = new ArrayList<>();
     long[] total = {0};
     forEachMapEntry(
         r,
         () -> {
           accounts.add(bytes(r.readByteString())); // reward_account (key)
-          total[0] += r.readUInt(); // coin (value)
+          long coin = r.readUInt(); // coin (value)
+          coins.add(coin);
+          total[0] += coin;
         });
-    return new GovAction.TreasuryWithdrawals(accounts, total[0]);
+    Optional<byte[]> guardrail = readOptBytes(r);
+    return new GovAction.TreasuryWithdrawals(accounts, coins, total[0], guardrail);
   }
 
   private static Voter decodeVoter(CborReader r) {
     r.readArrayHeader(); // [tag, hash]
     Role role = Role.of(r.readUInt());
     return new Voter(role, bytes(r.readByteString()));
+  }
+
+  /** {@code credential = [0, addr_keyhash] / [1, script_hash]} (tag 0 = key, 1 = script). */
+  private static Credential decodeCredential(CborReader r) {
+    r.readArrayHeader(); // [tag, hash]
+    boolean isScript = r.readUInt() == 1;
+    return new Credential(isScript, bytes(r.readByteString()));
+  }
+
+  /**
+   * {@code unit_interval = #6.30([num, den])} — canonically a tag-30-wrapped 2-array (the
+   * denominator is a full uint64, so read as {@link BigInteger}). The tag is read when present but
+   * not required (mirrors the changed-parameter ratio reader's tolerance); on-chain proposals are
+   * consensus- validated before bean ever decodes them.
+   */
+  private static UnitInterval readUnitInterval(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // 30
+    }
+    r.readArrayHeader(); // [num, den]
+    return new UnitInterval(r.readBigInteger(), r.readBigInteger());
   }
 
   private static GovActionId decodeGovActionId(CborReader r) {

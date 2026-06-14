@@ -258,6 +258,41 @@ final class TranslationGoldenTest {
       GoldenTxInfoOracle.union(
           GoldenTxInfoOracle.arm(0), GoldenTxInfoOracle.arm(1), GoldenTxInfoOracle.arm(2));
 
+  // ---- governance actions (B5b) --------------------------------------------
+  private static final GoldenTxInfoOracle.Ty PROTOCOL_VERSION = GoldenTxInfoOracle.record(I, I);
+  // PlutusTx Rational (the committee quorum) — the tuple form Constr 0 [num, den].
+  private static final GoldenTxInfoOracle.Ty RATIONAL = GoldenTxInfoOracle.record(I, I);
+  // Constitution = Constr 0 [Maybe ScriptHash] (the anchor is dropped by the translation).
+  private static final GoldenTxInfoOracle.Ty CONSTITUTION =
+      GoldenTxInfoOracle.record(maybe(SCRIPTHASH));
+  // GovernanceAction: 7 arms (plutus V3 makeIsDataSchemaIndexed 0..6 == cborg-Generic ctor order).
+  // ParameterChange's ChangedParameters is the changed-params map wrapped in two cborg newtype
+  // layers
+  // on the golden side (ChangedParameters newtype → BuiltinData newtype → the bare Plutus-Data
+  // map);
+  // bean emits the bare map. The innermost is compared as Plutus DATA on both sides.
+  private static final GoldenTxInfoOracle.Ty CHANGED_PARAMS =
+      GoldenTxInfoOracle.newtype(GoldenTxInfoOracle.newtype(DATA));
+  private static final GoldenTxInfoOracle.Ty GOV_ACTION =
+      GoldenTxInfoOracle.union(
+          GoldenTxInfoOracle.arm(0, maybe(GOV_ACTION_ID), CHANGED_PARAMS, maybe(SCRIPTHASH)),
+          GoldenTxInfoOracle.arm(1, maybe(GOV_ACTION_ID), PROTOCOL_VERSION),
+          GoldenTxInfoOracle.arm(
+              2, GoldenTxInfoOracle.map(CREDENTIAL, LOVELACE), maybe(SCRIPTHASH)),
+          GoldenTxInfoOracle.arm(3, maybe(GOV_ACTION_ID)),
+          GoldenTxInfoOracle.arm(
+              4,
+              maybe(GOV_ACTION_ID),
+              GoldenTxInfoOracle.list(
+                  DREPCRED), // removed: [ColdCommitteeCredential] (newtype Cred)
+              GoldenTxInfoOracle.map(DREPCRED, I), // added: Map ColdCommitteeCredential epoch
+              RATIONAL),
+          GoldenTxInfoOracle.arm(5, maybe(GOV_ACTION_ID), CONSTITUTION),
+          GoldenTxInfoOracle.arm(6));
+  // ProposalProcedure = Constr 0 [deposit(Lovelace), returnAddr(Credential), govAction].
+  private static final GoldenTxInfoOracle.Ty PROPOSAL_PROCEDURE =
+      GoldenTxInfoOracle.record(LOVELACE, CREDENTIAL, GOV_ACTION);
+
   private static List<Field> fields(int language) {
     if (language == 2) { // V3 (16)
       return List.of(
@@ -275,7 +310,7 @@ final class TranslationGoldenTest {
           new Field("id", TXID),
           new Field(
               "votes", GoldenTxInfoOracle.map(VOTER, GoldenTxInfoOracle.map(GOV_ACTION_ID, VOTE))),
-          new Field("proposals", null), // B5b deferred — bean emits empty; skip the value compare
+          new Field("proposals", GoldenTxInfoOracle.list(PROPOSAL_PROCEDURE)), // B5b
           new Field("currentTreasury", maybe(LOVELACE)),
           new Field("donation", maybe(LOVELACE)));
     }
@@ -560,7 +595,7 @@ final class TranslationGoldenTest {
               dec.body(),
               dec.witnessSet(),
               utxo);
-      for (int[] fk : new int[][] {{0, 4}, {3, 3}, {4, 4}, {10, 5}}) { // inputs, fee, mint, data
+      for (int[] fk : new int[][] {{13, 9}}) { // proposals (B5b)
         int idx = fk[0];
         int md = fk[1];
         sb.append("=== V3 field ").append(idx).append(" GOLDEN ===\n");

@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
@@ -791,6 +792,120 @@ final class ScriptContextBuilderTest {
     // StakePool's inner map: idA -> Abstain.
     MapD poolInner = assertInstanceOf(MapD.class, v.pairs().get(3)[1]);
     constr(poolInner.pairs().get(0)[1], 2, 0); // Vote Abstain
+  }
+
+  @Test
+  void v3ProposalProceduresCoverGovernanceActionArms() {
+    byte[] keyAcct = filled(29, 0xE1); // key-credential reward account (header bit 4 clear)
+    byte[] scriptHash = filled(28, 0x55);
+    byte[] removedCold = filled(28, 0x66);
+    byte[] addedCold = filled(28, 0x77);
+    // protocol_param_update {0: 12345} (minFeeA = coin) — a one-scalar ChangedParameters.
+    byte[] ppUpdate = new byte[] {(byte) 0xA1, 0x00, 0x19, 0x30, 0x39};
+
+    List<Governance.ProposalProcedure> proposals =
+        List.of(
+            new Governance.ProposalProcedure(
+                500_000_000,
+                keyAcct,
+                new Governance.GovAction.ParameterChange(
+                    Optional.empty(), ppUpdate, Optional.empty())),
+            new Governance.ProposalProcedure(
+                111,
+                keyAcct,
+                new Governance.GovAction.TreasuryWithdrawals(
+                    List.of(keyAcct), List.of(777L), 777, Optional.empty())),
+            new Governance.ProposalProcedure(
+                222,
+                keyAcct,
+                new Governance.GovAction.UpdateCommittee(
+                    Optional.empty(),
+                    List.of(Credential.scriptHash(removedCold)),
+                    List.of(new Governance.CommitteeMember(Credential.keyHash(addedCold), 50)),
+                    new Governance.UnitInterval(BigInteger.ONE, BigInteger.TWO))),
+            new Governance.ProposalProcedure(
+                333,
+                keyAcct,
+                new Governance.GovAction.NewConstitution(
+                    Optional.empty(), Optional.of(scriptHash))),
+            new Governance.ProposalProcedure(444, keyAcct, new Governance.GovAction.InfoAction()));
+
+    Transaction base = spendingTx();
+    Transaction tx =
+        new Transaction(
+            filled(32, 0x01),
+            base.inputs(),
+            base.outputs(),
+            base.fee(),
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            base.requiredSigners(),
+            base.validityInterval(),
+            MultiAsset.EMPTY,
+            List.of(),
+            -1,
+            -1,
+            List.of(),
+            List.of(),
+            List.of(),
+            true,
+            new Governance.TxGovernance(proposals, Map.of()));
+
+    Constr txInfo =
+        constr(
+            scriptContextOf(WitnessSet.PlutusScript.Language.V3, spendRedeemer(), tx, 3)
+                .fields()
+                .get(0),
+            0,
+            16);
+    ListD props = assertInstanceOf(ListD.class, txInfo.fields().get(13)); // V3 field 13
+    assertEquals(5, props.items().size());
+
+    // 0: ParameterChange = Constr 0 [Nothing, ChangedParameters(Map), Nothing]; ProposalProcedure
+    //    = Constr 0 [deposit(I), returnAddr(PubKeyCredential), govAction].
+    Constr pc = constr(props.items().get(0), 0, 3);
+    assertInt(pc.fields().get(0), 500_000_000);
+    assertBytes(
+        constr(pc.fields().get(1), 0, 1).fields().get(0), filled(28, 0xE1)); // returnAddr key
+    Constr paramChange = constr(pc.fields().get(2), 0, 3);
+    constr(paramChange.fields().get(0), 1, 0); // prev: Maybe Nothing
+    MapD changed = assertInstanceOf(MapD.class, paramChange.fields().get(1)); // bare param map
+    assertEquals(1, changed.pairs().size());
+    assertInt(changed.pairs().get(0)[0], 0); // tag 0
+    assertInt(changed.pairs().get(0)[1], 12345); // minFeeA value
+    constr(paramChange.fields().get(2), 1, 0); // guardrail: Maybe Nothing
+
+    // 1: TreasuryWithdrawals = Constr 2 [Map Credential Lovelace, Nothing].
+    Constr tw = constr(constr(props.items().get(1), 0, 3).fields().get(2), 2, 2);
+    MapD wmap = assertInstanceOf(MapD.class, tw.fields().get(0));
+    assertBytes(constr(wmap.pairs().get(0)[0], 0, 1).fields().get(0), filled(28, 0xE1));
+    assertInt(wmap.pairs().get(0)[1], 777);
+    constr(tw.fields().get(1), 1, 0); // guardrail Nothing
+
+    // 2: UpdateCommittee = Constr 4 [Nothing, [removed cold], {added cold => epoch}, quorum].
+    Constr uc = constr(constr(props.items().get(2), 0, 3).fields().get(2), 4, 4);
+    constr(uc.fields().get(0), 1, 0); // prev Nothing
+    ListD removed = assertInstanceOf(ListD.class, uc.fields().get(1));
+    assertBytes(
+        constr(removed.items().get(0), 1, 1).fields().get(0), removedCold); // ScriptCredential
+    MapD added = assertInstanceOf(MapD.class, uc.fields().get(2));
+    assertBytes(
+        constr(added.pairs().get(0)[0], 0, 1).fields().get(0), addedCold); // PubKeyCredential
+    assertInt(added.pairs().get(0)[1], 50); // epoch
+    Constr quorum = constr(uc.fields().get(3), 0, 2); // Rational tuple Constr 0 [num, den]
+    assertInt(quorum.fields().get(0), 1);
+    assertInt(quorum.fields().get(1), 2);
+
+    // 3: NewConstitution = Constr 5 [Nothing, Constitution(Constr 0 [Just scriptHash])].
+    Constr nc = constr(constr(props.items().get(3), 0, 3).fields().get(2), 5, 2);
+    Constr constitution = constr(nc.fields().get(1), 0, 1);
+    assertBytes(
+        constr(constitution.fields().get(0), 0, 1).fields().get(0), scriptHash); // Just hash
+
+    // 4: InfoAction = Constr 6 [].
+    constr(constr(props.items().get(4), 0, 3).fields().get(2), 6, 0);
   }
 
   @Test

@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.plutus.uplc.Builtins;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
+import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
@@ -256,6 +258,130 @@ public final class ScriptDataBuilder {
   /** V3 {@code ScriptContext} = Constr 0 [TxInfo, Redeemer, ScriptInfo]. */
   static byte[] scriptContextV3(byte[] txInfo, byte[] redeemer, byte[] scriptInfo) {
     return constr(0, List.of(txInfo, redeemer, scriptInfo));
+  }
+
+  // ---- ChangedParameters (B5b — the ParameterChange gov-action arm) ---------
+
+  /**
+   * Translate a Conway {@code protocol_param_update} (the on-chain {@code {uint => value}} map)
+   * into the Plutus V3 {@code ChangedParameters} {@code Data}: a {@code Map [(I tag,
+   * value-as-Data)]} with one entry per changed parameter, in the wire's ascending-tag order (the
+   * ledger {@code eraPParams} order the translation preserves). Each value is re-encoded per the
+   * parameter's type, grounded in cardano-ledger {@code ToPlutusData} (the {@code
+   * ChangedParameters} newtype wraps this {@code BuiltinData} directly, no constructor):
+   *
+   * <ul>
+   *   <li>scalars (coin / uint / epoch_interval) → {@code I};
+   *   <li>{@code unit_interval}/{@code nonnegative_interval} (wire tag 30) → the <b>ledger ratio
+   *       form</b> {@code List [I num, I den]} (NOT the tuple {@code Constr 0 [..]} the committee
+   *       quorum uses);
+   *   <li>{@code cost_models} → {@code Map [(I lang, List [I param…])]};
+   *   <li>{@code ex_unit_prices} → {@code List [ratio, ratio]};
+   *   <li>{@code ex_units} → {@code List [I mem, I steps]};
+   *   <li>{@code pool_voting_thresholds} / {@code drep_voting_thresholds} → {@code List [ratio…]}.
+   * </ul>
+   */
+  static byte[] changedParameters(byte[] raw) {
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    List<byte[][]> entries = new ArrayList<>();
+    forEachMapEntry(
+        r,
+        () -> {
+          int tag = (int) r.readUInt(); // the parameter id (key), then dispatch its value's type
+          entries.add(new byte[][] {i(tag), paramValue(tag, r)});
+        });
+    return map(entries);
+  }
+
+  /** Re-encode one {@code protocol_param_update} value by its parameter tag's type. */
+  private static byte[] paramValue(int tag, CborReader r) {
+    return switch (tag) {
+      case 9, 10, 11, 33 -> ratioListData(r); // a0 / rho / tau / minFeeRefScriptCostPerByte
+      case 18 -> costModelsData(r); // cost_models
+      case 19 -> pricesData(r); // ex_unit_prices = [mem_price, step_price]
+      case 20, 21 -> exUnitsData(r); // max tx / max block ex_units
+      case 25 -> thresholdsData(r, 5); // pool_voting_thresholds
+      case 26 -> thresholdsData(r, 10); // drep_voting_thresholds
+      default -> iBig(r.readBigInteger()); // scalar coin / uint / epoch_interval
+    };
+  }
+
+  /**
+   * The ledger ratio form: wire {@code #6.30([num, den])} (or a bare {@code [num, den]} in some
+   * encodings) → {@code List [I num, I den]}.
+   */
+  private static byte[] ratioListData(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // 30 — present in canonical encodings, absent in some
+    }
+    r.readArrayHeader(); // [num, den]
+    return list(List.of(iBig(r.readBigInteger()), iBig(r.readBigInteger())));
+  }
+
+  /**
+   * {@code ex_unit_prices = [mem_price, step_price]} (two ratios) → {@code List [ratio, ratio]}.
+   */
+  private static byte[] pricesData(CborReader r) {
+    r.readArrayHeader(); // [mem_price, step_price]
+    return list(List.of(ratioListData(r), ratioListData(r)));
+  }
+
+  /** {@code ex_units = [mem, steps]} → {@code List [I mem, I steps]}. */
+  private static byte[] exUnitsData(CborReader r) {
+    r.readArrayHeader();
+    return list(List.of(iBig(r.readBigInteger()), iBig(r.readBigInteger())));
+  }
+
+  /** A fixed-length array of {@code unit_interval} → {@code List [ratio…]}. */
+  private static byte[] thresholdsData(CborReader r, int count) {
+    r.readArrayHeader();
+    List<byte[]> out = new ArrayList<>(count);
+    for (int k = 0; k < count; k++) {
+      out.add(ratioListData(r));
+    }
+    return list(out);
+  }
+
+  /** {@code cost_models = {lang => [int64…]}} → {@code Map [(I lang, List [I param…])]}. */
+  private static byte[] costModelsData(CborReader r) {
+    List<byte[][]> langs = new ArrayList<>();
+    forEachMapEntry(
+        r,
+        () -> {
+          long lang = r.readUInt();
+          List<byte[]> ps = new ArrayList<>();
+          forEachItem(r, () -> ps.add(iBig(r.readBigInteger()))); // int64 (may be negative)
+          langs.add(new byte[][] {i(lang), list(ps)});
+        });
+    return map(langs);
+  }
+
+  /** Iterate a CBOR map (definite/indefinite); {@code entry} reads key then value. */
+  private static void forEachMapEntry(CborReader r, Runnable entry) {
+    long n = r.readMapHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        entry.run();
+      }
+    } else {
+      for (long k = 0; k < n; k++) {
+        entry.run();
+      }
+    }
+  }
+
+  /** Iterate a CBOR array (definite/indefinite). */
+  private static void forEachItem(CborReader r, Runnable item) {
+    long n = r.readArrayHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        item.run();
+      }
+    } else {
+      for (long k = 0; k < n; k++) {
+        item.run();
+      }
+    }
   }
 
   static final byte[] EMPTY = new byte[0];

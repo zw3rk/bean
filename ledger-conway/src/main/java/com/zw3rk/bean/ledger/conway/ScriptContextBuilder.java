@@ -353,6 +353,129 @@ public final class ScriptContextBuilder {
     return out;
   }
 
+  // ---- proposals (B5b) -----------------------------------------------------
+
+  /** V3 {@code txInfoProposalProcedures :: [ProposalProcedure]} — in transaction order. */
+  private static List<byte[]> proposalsV3(Transaction tx) {
+    List<byte[]> out = new ArrayList<>();
+    for (Governance.ProposalProcedure p : tx.governanceProposals()) {
+      out.add(proposalProcedure(p));
+    }
+    return out;
+  }
+
+  /**
+   * {@code ProposalProcedure} = {@code Constr 0 [deposit(I), returnAddr(Credential), govAction]}.
+   */
+  private static byte[] proposalProcedure(Governance.ProposalProcedure p) {
+    return constr(
+        0,
+        List.of(
+            i(p.deposit()),
+            credential(accountCredential(p.rewardAccount())),
+            governanceAction(p.action())));
+  }
+
+  /** The bare stake {@link Credential} of a 29-byte reward account (header bit 4 = script). */
+  private static Credential accountCredential(byte[] account) {
+    boolean isScript = (account[0] & 0x10) != 0;
+    return new Credential(isScript, Arrays.copyOfRange(account, 1, account.length));
+  }
+
+  /**
+   * A Plutus V3 {@code GovernanceAction} (Constr 0-6), grounded in plutus {@code V3/Contexts.hs}.
+   */
+  private static byte[] governanceAction(Governance.GovAction a) {
+    return switch (a) {
+      case Governance.GovAction.ParameterChange pc ->
+          constr(
+              0,
+              List.of(
+                  maybeGovActionId(pc.prevActionId()),
+                  changedParameters(pc.protocolParamUpdate()),
+                  maybeScriptHash(pc.guardrailScriptHash())));
+      case Governance.GovAction.HardForkInitiation hf ->
+          constr(
+              1,
+              List.of(maybeGovActionId(hf.prevActionId()), protocolVersion(hf.protocolVersion())));
+      case Governance.GovAction.TreasuryWithdrawals tw ->
+          constr(
+              2,
+              List.of(map(treasuryWithdrawalsMap(tw)), maybeScriptHash(tw.guardrailScriptHash())));
+      case Governance.GovAction.NoConfidence nc ->
+          constr(3, List.of(maybeGovActionId(nc.prevActionId())));
+      case Governance.GovAction.UpdateCommittee uc ->
+          constr(
+              4,
+              List.of(
+                  maybeGovActionId(uc.prevActionId()),
+                  list(removedMembersList(uc.removed())),
+                  map(addedMembersMap(uc.added())),
+                  committeeQuorum(uc.quorum())));
+      case Governance.GovAction.NewConstitution cn ->
+          // Constitution = Constr 0 [Maybe ScriptHash] (the anchor is dropped by the translation).
+          constr(
+              5,
+              List.of(
+                  maybeGovActionId(cn.prevActionId()),
+                  constr(0, List.of(maybeScriptHash(cn.scriptHash())))));
+      case Governance.GovAction.InfoAction ia -> constr(6, List.of());
+    };
+  }
+
+  /** {@code Maybe GovernanceActionId}: {@code Just (Constr 0 [..])} / {@code Nothing}. */
+  private static byte[] maybeGovActionId(java.util.Optional<Governance.GovActionId> id) {
+    return id.isPresent() ? just(plutusGovActionId(id.get())) : nothing();
+  }
+
+  /** {@code Maybe ScriptHash}: {@code Just (B hash)} / {@code Nothing}. */
+  private static byte[] maybeScriptHash(java.util.Optional<byte[]> h) {
+    return h.isPresent() ? just(b(h.get())) : nothing();
+  }
+
+  /** Plutus {@code ProtocolVersion} = {@code Constr 0 [I major, I minor]}. */
+  private static byte[] protocolVersion(Governance.ProtocolVersion pv) {
+    return constr(0, List.of(i(pv.major()), i(pv.minor())));
+  }
+
+  /**
+   * The committee quorum: a Plutus {@code Rational} = the tuple {@code Constr 0 [I num, I den]}.
+   */
+  private static byte[] committeeQuorum(Governance.UnitInterval q) {
+    return constr(0, List.of(iBig(q.numerator()), iBig(q.denominator())));
+  }
+
+  private static List<byte[]> removedMembersList(List<Credential> removed) {
+    List<byte[]> out = new ArrayList<>(removed.size());
+    for (Credential c : removed) {
+      out.add(credential(c));
+    }
+    return out;
+  }
+
+  private static List<byte[][]> addedMembersMap(List<Governance.CommitteeMember> added) {
+    List<byte[][]> out = new ArrayList<>(added.size());
+    for (Governance.CommitteeMember m : added) {
+      out.add(new byte[][] {credential(m.coldCredential()), i(m.epoch())});
+    }
+    return out;
+  }
+
+  /**
+   * Plutus {@code Map Credential Lovelace} of treasury withdrawals (per-account, in wire order).
+   */
+  private static List<byte[][]> treasuryWithdrawalsMap(
+      Governance.GovAction.TreasuryWithdrawals tw) {
+    List<byte[][]> out = new ArrayList<>(tw.rewardAccounts().size());
+    for (int k = 0; k < tw.rewardAccounts().size(); k++) {
+      out.add(
+          new byte[][] {
+            credential(accountCredential(tw.rewardAccounts().get(k))), i(tw.coins().get(k))
+          });
+    }
+    return out;
+  }
+
   // ---- TxInfo (per version) ------------------------------------------------
 
   private static byte[] txInfoV1(
@@ -420,7 +543,7 @@ public final class ScriptContextBuilder {
             map(datumMap(ws)),
             b(tx.txId()),
             map(votesV3(tx)), // votes: Map Voter (Map GovActionId Vote)
-            list(List.of()), // proposalProcedures (B5b)
+            list(proposalsV3(tx)), // proposalProcedures (B5b)
             tx.currentTreasuryValue() < 0 ? nothing() : just(i(tx.currentTreasuryValue())),
             tx.donation() == 0 ? nothing() : just(i(tx.donation()))));
   }
