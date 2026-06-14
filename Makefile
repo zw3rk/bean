@@ -52,7 +52,7 @@ C_CY  := \033[36m
         lint format jextract run forge-serve clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules \
         wallet wallet-cli wallet-test soak \
-        corpus-export bench-replay bench bench-baseline bench-compare
+        corpus-export bench-replay bench bench-compare
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -111,6 +111,7 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) nixpkgs-fmt --check flake.nix
 	$(NIX) ./scripts/check-test-pairing.sh
 	$(NIX) bash scripts/test/json-match-test.sh
+	$(NIX) bash scripts/test/bench-compare-test.sh
 
 format: ## 🎨 Auto-format Java (google-java-format) + nix
 	$(NIX) bash -c 'fs=$$(git ls-files "*.java"); if [ -n "$$fs" ]; then google-java-format --replace $$fs; else echo "no java files"; fi'
@@ -164,6 +165,10 @@ bench-replay: ## ⏱  Replay a corpus with NO network (CORPUS= SNAPSHOT_DIR= BEN
 
 bench: ## ⏱  Run JMH micro-benchmarks (scope/scale with BENCH_ARGS="-f 2 -wi 5 -i 10 WitnessVerify")
 	$(GRADLE) :benchmark:jmh $(if $(strip $(BENCH_ARGS)),-PjmhArgs="$(strip $(BENCH_ARGS))",)
+
+bench-compare: ## 📊 Gate a candidate replay vs a baseline, noise-aware (BASE=<baseline.json> CAND=<candidate.json>)
+	@test -n "$(strip $(BASE))" -a -n "$(strip $(CAND))" || { printf "$(C_B)bench-compare needs BASE= and CAND= metrics JSON$(C_RST)\n"; exit 2; }
+	$(NIX) ./scripts/bench-compare.sh "$(strip $(BASE))" "$(strip $(CAND))"
 
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices

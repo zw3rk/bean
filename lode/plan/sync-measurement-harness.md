@@ -24,6 +24,57 @@
 
 ---
 
+## Status — built (2026-06-14)
+
+The harness is implemented and green. A few placements changed from the design
+below as the dependency graph dictated; recorded here so the doc matches the code.
+
+**What landed:**
+- **Corpus** — `node-app/.../bench/BlockCorpus.java`: binary `blocks.idx` (the
+  Java-side source of truth) + `blocks.dat`, SHA-256-verified on load, plus a
+  `manifest.json` mirror for `jq`. So Java needs only a JSON **writer** (`Json.java`),
+  no parser — lower risk. Exported by `CorpusExportMain` (`make corpus-export`).
+- **Instrumentation** — `bench/StageTimer.java` (interface + `NOOP` + thread-safe
+  `RecordingStageTimer`), no mutable static state.
+- **Decode-once seam (T1.1)** — `NodeFollower.adoptDecodedBlock` (committed
+  `d8ae580`): the follow path now decodes each block once instead of 3×;
+  behaviour-preserving (existing `NodeFollowerTest` green + new pins).
+- **Macro replay** — `bench/ReplayBenchmarkMain.java` (`make bench-replay`):
+  network-free, drives the real `adoptDecodedBlock`, toggles
+  (`--validate`/`--mempool`), per-stage + blocks/s + heap/GC metrics JSON, with a
+  correctness gate (chain reaches the corpus tip **and** the overlay advances to
+  the tip slot).
+- **Micro (JMH)** — a new `:benchmark` module: `BlockDecodeBench`,
+  `Ed25519VerifyBench` (`make bench`). First local numbers: decode ≈ 4.3 µs/op,
+  Ed25519 verify ≈ 231 µs/op (BouncyCastle) — the latter quantifying the serial
+  witness-verify cost the research flagged.
+- **Comparison gate** — `scripts/bench-compare.sh` + `scripts/test/bench-compare-test.sh`
+  (`make bench-compare`, run in `make lint`): noise-aware (max of 5% and 2×MAD),
+  refuses unlike-for-like or void runs.
+
+**Deviations from the design (and why):**
+- **Plumbing lives in `node-app`, not `testkit`.** `StageTimer`/`BlockSource` must
+  be *downstream* of the adopt path (which is in `node-app`), and `:benchmark`
+  depends on `node-app` — so a `testkit` home would invert the dependency. The
+  corpus/JSON/replay/export all sit in `node-app/.../bench/`.
+- **`:benchmark` holds the JMH micro layer only.** The macro replay is a `node-app`
+  `JavaExec` main (it reuses `node-app`'s composition and shares `BlockCorpus`).
+- **JMH is wired manually** (annotation processor + a `JavaExec` runner), not via
+  `me.champeau.jmh` — independent of Gradle-plugin churn, and benchmarks live in
+  `src/main` so the smoke test exercises them in `gradle check`.
+
+**CI coverage & what's deferred:**
+- The harness's unit-level guards (corpus round-trip/integrity, the replay driver,
+  `StageTimer`, the JMH smoke test) run in `gradle check` → already gated by CI
+  (`make verify-rules test`). The `bench-compare` gate test runs in `make lint`.
+- **Deferred (needs real data, not in CI):** a committed CI corpus + automated
+  macro regression job, a committed per-machine baseline, and the corpus-derived
+  *touched-set UTxO digest* (the current gate is tip + overlay-point equality;
+  `utxoDigest` is not yet emitted). See `baselines/README.md` under
+  [../research/performance/baselines](../research/performance/baselines/README.md).
+
+---
+
 ## 0. What "reliable, precise, comparable" actually requires
 
 The whole design follows from five non-negotiables. Each is a known way node
