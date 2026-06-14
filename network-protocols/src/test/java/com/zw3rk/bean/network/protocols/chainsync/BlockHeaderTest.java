@@ -56,8 +56,8 @@ final class BlockHeaderTest {
 
   /**
    * Build a Conway header_body / header with the consensus-salient fields explicit: the issuer cold
-   * vkey (field 3), the certified VRF output (field 5, element 0 — the chain-select tiebreak value),
-   * and the operational-cert counter (field 8, element 1 — the {@code issueNo}).
+   * vkey (field 3), the certified VRF output (field 5, element 0 — the chain-select tiebreak
+   * value), and the operational-cert counter (field 8, element 1 — the {@code issueNo}).
    */
   private static byte[] conwayHeader(
       long blockNo,

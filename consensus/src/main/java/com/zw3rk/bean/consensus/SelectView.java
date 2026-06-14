@@ -31,9 +31,9 @@ import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
  *   <li>{@code issuer} — the block producer's identity (Blake2b-224 of the cold vkey, i.e. the pool
  *       id); equal identity arms the opcert tiebreak.
  *   <li>{@code issueNo} — the operational-cert counter; the higher wins when slot+issuer match.
- *   <li>{@code tieBreakVRF} — the raw certified VRF output (header_body field 5, element 0; <b>not</b>
- *       the proof, <b>not</b> a hash, <b>not</b> the leader value); compared as an unsigned magnitude,
- *       <b>lower is preferred</b>.
+ *   <li>{@code tieBreakVRF} — the raw certified VRF output (header_body field 5, element 0;
+ *       <b>not</b> the proof, <b>not</b> a hash, <b>not</b> the leader value); compared as an
+ *       unsigned magnitude, <b>lower is preferred</b>.
  * </ul>
  *
  * <p><b>Mutability warning:</b> {@link #issuer} and {@link #tieBreakVRF} accessors return the
@@ -47,8 +47,8 @@ public record SelectView(long blockNo, long slot, byte[] issuer, long issueNo, b
   }
 
   /**
-   * Project a Conway block header into its {@link SelectView}. The header must be Conway (it carries
-   * the parsed body fields); {@link BlockHeader#requireConway} fails loudly otherwise.
+   * Project a Conway block header into its {@link SelectView}. The header must be Conway (it
+   * carries the parsed body fields); {@link BlockHeader#requireConway} fails loudly otherwise.
    */
   public static SelectView from(BlockHeader header) {
     header.requireConway();

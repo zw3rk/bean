@@ -37,8 +37,11 @@ final class SelectViewTest {
     return a;
   }
 
-  /** A Conway {@link BlockHeader} with the consensus-relevant fields set; other fields are inert. */
-  private static BlockHeader conway(long blockNo, long slot, byte[] issuer, long issueNo, byte[] vrf) {
+  /**
+   * A Conway {@link BlockHeader} with the consensus-relevant fields set; other fields are inert.
+   */
+  private static BlockHeader conway(
+      long blockNo, long slot, byte[] issuer, long issueNo, byte[] vrf) {
     return new BlockHeader(
         BlockHeader.CONWAY_ERA,
         blockNo,
@@ -71,7 +74,17 @@ final class SelectViewTest {
     // A non-Conway header carries no parsed body fields; projecting a SelectView from it is a bug.
     BlockHeader byron =
         new BlockHeader(
-            0, -1, -1, new byte[0], new byte[0], new byte[0], -1, new byte[0], -1, -1, -1,
+            0,
+            -1,
+            -1,
+            new byte[0],
+            new byte[0],
+            new byte[0],
+            -1,
+            new byte[0],
+            -1,
+            -1,
+            -1,
             new byte[] {0x00});
     assertThrows(IllegalStateException.class, () -> SelectView.from(byron));
   }
@@ -83,7 +96,8 @@ final class SelectViewTest {
     SelectView sv = new SelectView(1L, 1L, issuer, 0L, vrf);
     issuer[0] = (byte) 0xFF;
     vrf[0] = (byte) 0xFF;
-    assertEquals(0x01, sv.issuer()[0] & 0xFF); // construction cloned; the input mutation is invisible
+    assertEquals(
+        0x01, sv.issuer()[0] & 0xFF); // construction cloned; the input mutation is invisible
     assertEquals(0x02, sv.tieBreakVRF()[0] & 0xFF);
   }
 }

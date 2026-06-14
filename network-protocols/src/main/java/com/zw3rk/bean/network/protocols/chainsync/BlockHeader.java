@@ -27,8 +27,8 @@ import java.util.Optional;
  * A partial view of a block header, decoded from the era-tagged {@code ns8} header bytes carried in
  * ChainSync's RollForward. We extract what we need to follow and to fetch bodies (era index, block
  * number, slot, body size + hash) plus the Praos chain-selection tiebreak inputs (the issuer
- * identity, the certified VRF output, and the operational-cert counter — see
- * {@code consensus/SelectView}). Verified against conway.cddl {@code header_body}.
+ * identity, the certified VRF output, and the operational-cert counter — see {@code
+ * consensus/SelectView}). Verified against conway.cddl {@code header_body}.
  *
  * <p>Non-Conway eras (e.g. Byron near origin) are recognised by their index but not parsed — M1
  * only follows the Conway tip.
@@ -109,7 +109,17 @@ public record BlockHeader(
       // is
       // currently the only era we fully parse.
       return new BlockHeader(
-          era, -1, -1, EMPTY_HASH, EMPTY_HASH, EMPTY_HASH, -1, EMPTY_HASH, -1, -1, -1,
+          era,
+          -1,
+          -1,
+          EMPTY_HASH,
+          EMPTY_HASH,
+          EMPTY_HASH,
+          -1,
+          EMPTY_HASH,
+          -1,
+          -1,
+          -1,
           ns8HeaderBytes);
     }
 
