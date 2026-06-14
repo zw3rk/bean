@@ -1,0 +1,173 @@
+# Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
+
+- **Status:** Proposed (scoping; not implemented)
+- **Date:** 2026-06-15
+- **Implements:** [ADR-0013](../decisions/0013-genesis-sync-and-bootstrap-trust.md)
+  track 1 ("harden the snapshot trust in-node")
+- **Builds on:** [research/mithril/native-mithril-support.md](../research/mithril/native-mithril-support.md)
+  (the full native-client/signer study — this plan is its *verify-only* slice),
+  [research/genesis-sync/README.md](../research/genesis-sync/README.md),
+  [research/ledger/snapshot-format.md](../research/ledger/snapshot-format.md)
+
+---
+
+## Goal
+
+Make bean **verify, in-process, that the ledger snapshot it boots from is
+genuinely Mithril-certified** — *independent of how the files arrived* — and
+**fail closed** if it is not. This closes the trust gap ADR-0004 accepted
+("we depend on a trusted snapshot source") without implementing genesis sync.
+
+Non-goals (deferred to the native-Mithril research doc): native *download* of
+the snapshot, the Merkle proof over immutable files (bean doesn't load them),
+and the Mithril *signer*. This plan is verification only.
+
+---
+
+## The precise trust gap today
+
+`make snapshot` runs the external `mithril-client` binary, which *does* verify
+the certificate chain + Merkle proof + ancillary signature **at download time**,
+then discards the certificate. So bean's trust today rests on two unverified
+assumptions:
+
+1. **That the operator ran the verified download path** — bean re-loads
+   `state`+`tables` from a directory and performs only structural decode + a
+   self-consistency check (epoch agrees with slot). It never re-checks
+   certification.
+2. **That the directory was not hand-placed or tampered after download** — `make
+   node SNAPSHOT=<dir>` loads whatever bytes are at that path with **zero**
+   cryptographic verification.
+
+So a tampered or substituted ledger-state would boot bean silently — exactly the
+long-range-attack vector IOG's own Mithril advisory warns about
+([GHSA-qv97-5qr8-2266](https://github.com/input-output-hk/mithril/security/advisories/GHSA-qv97-5qr8-2266)).
+
+## What is signed (the load-bearing nuance)
+
+From the genesis-sync research, confirmed against the Mithril advisories:
+
+- The **stake-based BLS multi-signature** covers the **immutable block files**
+  (message = digest over all immutable files except the last). **bean does not
+  load these** — it follows via chain-sync from the snapshot point.
+- The **ledger-state files bean *does* load** (`state` + `tables`, the
+  "ancillary" set) are **NOT** in the multi-sig. They are protected by a
+  **separate IOG Ed25519 key** (the `ANCILLARY_VERIFICATION_KEY`, added May 2025).
+
+Therefore the two checks certify different things and must be reasoned about
+separately:
+
+| Check | Certifies | Crypto | Covers what bean loads? |
+|---|---|---|---|
+| **Ancillary Ed25519** | the `state`/`tables` bytes are IOG-signed | BouncyCastle Ed25519 (have) | **Yes — directly** |
+| **STM certificate chain** | the immutable-DB beacon is stake-majority-certified | BLS12-381 via `Bls12381` (have) | Indirectly (the beacon the ledger-state corresponds to) |
+
+This drives a two-tier plan: **Tier 1 directly certifies the bytes bean trusts**
+and is cheap; **Tier 2 adds the stake-majority chain-of-trust** and is the
+fuller guarantee.
+
+---
+
+## Tier 1 — verify the ancillary Ed25519 signature (near-term, cheap)
+
+**Directly certifies the `state`+`tables` bean loads.** Needs only BouncyCastle
+Ed25519 (already used for DSIGN) + the pinned ancillary verification key.
+
+Work:
+1. **Persist the ancillary signature + key at `make snapshot`.** Today
+   `fetch-snapshot.sh` fetches `ancillary.vkey` and passes it to the binary, then
+   throws it away. Persist alongside `state`/`tables`: the `ancillary.vkey` and
+   the ancillary **signature** (resolve where it lives — see open questions).
+2. **Verify at load** in the snapshot-load path (`SnapshotLoader` /
+   `FullNodeMain`), before `loadChainPoint`/UTxO load: reconstruct the
+   ancillary signed message (the digest the IOG key signs over the ancillary
+   file set), Ed25519-verify against the pinned `ancillary.vkey`. Fail closed.
+3. **Pin the key.** Bundle the mainnet/preprod/preview ancillary vkeys (with a
+   `--mithril-ancillary-vkey <path>` override), fetched/refreshed via
+   `make snapshot`. Bundling avoids a boot-time network dependency; document the
+   rotation procedure.
+
+Effort: **~1 week** (the crypto is free; the work is the message construction +
+the load-path wiring + persisting the artifacts).
+
+## Tier 2 — verify the STM certificate chain (fuller guarantee)
+
+**Adds the stake-majority chain-of-trust** back to the pinned genesis vkey. The
+BLS primitive **already exists** — `Bls12381` in `crypto-ffi-sodium` exposes
+G1/G2 add, scalar-mul, multi-scalar-mul, hash-to-group (G1+G2), `millerLoop`,
+`finalVerify`, and aggregate helpers (the M5 BLS12-381 work; the 2026-06-09
+research doc predates it and wrongly assumed a new `crypto-ffi-blst` module was
+needed). Mithril uses **minimal-pubkey-size BLS**: pubkey in G1 (48B compressed),
+signature in G2 (96B), message hashed to G2 — all covered by the existing surface
+(`g1Uncompress`, `g2Uncompress`, `g2HashToGroup`, `millerLoop`, `finalVerify`,
+`g1AddAggregate`/`g2AddAggregate`).
+
+Work (a verify-only subset of the native-client research doc's Phase 4):
+1. **Persist the certificate** for the snapshot at `make snapshot` (fetch
+   `GET /certificate/{hash}` + walk `previous_hash` to genesis, or persist the
+   chain). Store as JSON next to the snapshot.
+2. **STM verification (`mithril-stm` Java package, verify-only):** per
+   certificate — recompute each signer's lottery indices, BLS-verify each
+   individual signature, aggregate, verify the multi-signature against the
+   `aggregate_verification_key`, and check the `protocol_message` (incl.
+   `next_aggregate_verification_key` linking to the next cert). Walk to the
+   genesis certificate and verify its self-signature against the pinned
+   `genesis.vkey`.
+3. **Link the beacon to the loaded state.** Establish that the certified beacon
+   (epoch + immutable_file_number) corresponds to the ledger-state bean loaded —
+   so Tier 2 actually backstops Tier 1 rather than certifying an unrelated
+   artifact. (Resolve exactly how the ancillary digest ties to the cert's
+   beacon — open question.)
+
+Effort: **~2–3 weeks** (no new crypto module; the work is the STM protocol math
+— lottery/stake-threshold/aggregation — + the cert data model + chain walk).
+Validate each step against the Rust `mithril-stm` output with golden vectors.
+
+---
+
+## Where it sits / UX
+
+- **Load path:** a `MithrilVerifier` invoked from `SnapshotLoader`/`FullNodeMain`
+  *before* trusting the snapshot. **Fail closed** by default.
+- **Flags:** `--mithril-verify` (on by default once shipped), with
+  `--insecure-snapshot` to skip (devnets, hand-built snapshots, the
+  conway-devnet cross-check). The escape must log loudly.
+- **`make snapshot`:** additionally persist the certificate(s) + ancillary
+  signature + vkeys into the snapshot dir so verification needs no network at
+  boot.
+- **Reuse:** Tier 2's STM package is the same code a future native client/signer
+  (research doc) would use — build it verify-only first, extend later.
+
+---
+
+## Open questions (resolve before coding)
+
+1. **Ancillary signed-message construction** — exactly what bytes the IOG
+   ancillary Ed25519 key signs (a digest over which files, in what order?), and
+   **where the signature is carried** (in the `.tar.zst`, a sidecar, or the
+   aggregator API). Inspect a real downloaded snapshot (bean already has
+   `db/preview-stale/.../{meta,state,tables}` — check `meta`, 69 bytes) and the
+   `mithril-client` source.
+2. **Beacon ↔ ledger-state linkage** — how the ancillary digest / `meta` ties to
+   the certificate's beacon, so Tier 2 demonstrably backstops the exact bytes
+   loaded (not just "some immutable DB was certified").
+3. **Genesis & ancillary vkey provenance** — bundle vs fetch; rotation cadence;
+   per-network values. (The shell script fetches them from GitHub today.)
+4. **STM parameter source** — the `k`/`m`/`phi_f` and per-signer stake come from
+   the certificate metadata; confirm they are themselves covered (the
+   protocol-params-not-certified issue was patched —
+   [GHSA-724h-fpm5-4qvr](https://github.com/input-output-hk/mithril/security/advisories/GHSA-724h-fpm5-4qvr)).
+5. **`.tar.zst` for cert persistence** — if the ancillary signature lives inside
+   the archive, persisting it needs zstd (FFM `libzstd`, per the research doc).
+
+---
+
+## Recommendation
+
+Ship **Tier 1 first** — it directly certifies the bytes bean boots from, the
+crypto is already present (BouncyCastle Ed25519), and it closes the
+hand-placed/tampered-ledger-state hole with ~1 week of work. **Tier 2** follows
+as the stake-majority chain-of-trust, reusing the existing `Bls12381` binding
+(no new crypto module), and seeds the verify-only core of a future native
+Mithril client. Sequence both behind a fail-closed `--mithril-verify` default
+with an explicit `--insecure-snapshot` escape for devnets.

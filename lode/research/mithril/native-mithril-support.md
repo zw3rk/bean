@@ -169,6 +169,16 @@ For the signer (produce):
 
 ## The crypto dependency question: is there a Java BLS12-381 library?
 
+> **Update 2026-06-15:** Superseded by reality. Since this doc was written, the
+> M5 Plutus BLS12-381 work added **blst via FFM** as `Bls12381` in
+> `crypto-ffi-sodium` (G1/G2 add, scalar/multi-scalar-mul, hash-to-group G1+G2,
+> `millerLoop`, `finalVerify`, aggregate helpers). The proposed *new
+> `crypto-ffi-blst` module is therefore unnecessary* — the BLS primitive Mithril
+> STM needs (minimal-pubkey-size: pubkey G1, sig G2, hash-to-G2) is already
+> bound. The Tier-2 verification in
+> [../../plan/mithril-in-node-verification.md](../../plan/mithril-in-node-verification.md)
+> reuses `Bls12381` directly. The market survey below is retained for history.
+
 Maven Central was searched for BLS12-381, BLS signature, BLST, and related
 terms. Result: **no mature, maintained pure-Java BLS12-381 library exists.**
 
