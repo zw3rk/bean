@@ -66,10 +66,18 @@ public final class LedgerDbBlockSink implements BlockSink {
           Transaction.Input utxoRef = new Transaction.Input(txId, i);
           produced.put(
               utxoRef,
+              // Carry the phase-2 fields and the reference script's originalBytes size (TX-3) so a
+              // later transaction resolving a script this output deploys charges the right min-fee
+              // surcharge (mirrors ConwayTx.decodeTxOutEntry; the former coin/credential/value-only
+              // entry under-charged reference scripts deployed after the snapshot).
               new UtxoEntry(
                   out.value().coin(),
                   Addresses.paymentCredentialOf(out.address()),
-                  out.value().multiAsset()));
+                  Addresses.stakeCredentialOf(out.address()),
+                  out.value().multiAsset(),
+                  out.referenceScript(),
+                  out.datum(),
+                  out.refScriptSize()));
         }
       }
     }

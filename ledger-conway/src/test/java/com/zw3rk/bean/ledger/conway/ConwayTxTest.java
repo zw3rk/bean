@@ -450,9 +450,18 @@ final class ConwayTxTest {
   @Test
   void decodesReferenceScriptSizeFromATxOut() {
     // TX-3: a post-alonzo TxOut { 0: addr, 1: value, 3: #6.24(bstr .cbor script) } carries a
-    // reference script at key 3; its originalBytes size (the inner bytestring length) feeds the
-    // Conway reference-script min-fee surcharge. Resolve it onto the UtxoEntry.
-    byte[] script = filled(120, 0x5C); // a 120-byte reference script
+    // reference script at key 3, where script = [type, content] (type 1/2/3 = PlutusV1/V2/V3,
+    // 0 = native). Its originalBytes size — the inner CONTENT alone, EXCLUDING the [type, content]
+    // union wrapper — feeds the Conway reference-script min-fee surcharge (cardano-ledger
+    // txNonDistinctRefScriptsSize → originalBytesSize). For a Plutus script the content is the raw
+    // flat program; the [2, …] union header is not part of originalBytes.
+    byte[] flat = filled(120, 0x5C); // a 120-byte flat program (the script's originalBytes)
+    byte[] scriptUnion =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(2)
+            .writeBytes(flat)
+            .toByteArray(); // [2, h'…']
     byte[] txOut =
         new CborWriter()
             .writeMapHeader(3)
@@ -462,10 +471,11 @@ final class ConwayTxTest {
             .writeUInt(2_000_000) // value (ada)
             .writeUInt(3)
             .writeTag(24)
-            .writeBytes(script) // script_ref = #6.24(bstr)
+            .writeBytes(scriptUnion) // script_ref = #6.24(bstr .cbor [type, content])
             .toByteArray();
     UtxoEntry e = ConwayTx.decodeTxOutEntry(txOut);
-    assertEquals(120, e.refScriptSize(), "reference-script size = the inner bytestring length");
+    assertEquals(
+        120, e.refScriptSize(), "reference-script size = the flat program, not the union wrapper");
     assertEquals(2_000_000, e.coin());
   }
 

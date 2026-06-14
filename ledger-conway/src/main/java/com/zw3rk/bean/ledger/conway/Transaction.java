@@ -293,9 +293,15 @@ public record Transaction(
    * A transaction output: an address, a value, the whole output's serialized CBOR size (for
    * min-UTxO), the <em>value</em>'s serialized size (for the Conway {@code maxValueSize} check,
    * TX-8 {@code OutputTooBigUTxO}), an optional {@code referenceScript} (TxOut key 3 — supply a
-   * Plutus validator without a witness-set copy), and an optional {@code datum} (key 2). {@code
-   * valueSize} is 0 for synthetic outputs (the size check is then a no-op); {@code
-   * referenceScript}/{@code datum} are {@code null} when the output attaches none.
+   * Plutus validator without a witness-set copy), an optional {@code datum} (key 2), and the
+   * reference script's {@code originalBytes} size {@code refScriptSize} (the inner script content
+   * alone — see {@link UtxoEntry#refScriptSize} — for the Conway reference-script min-fee
+   * surcharge, TX-3). {@code valueSize} is 0 for synthetic outputs (the size check is then a
+   * no-op); {@code referenceScript}/{@code datum} are {@code null} when the output attaches none;
+   * {@code refScriptSize} is 0 when there is no reference script — and, unlike {@code
+   * referenceScript} (which is {@code null} for a native reference script, not being a phase-2
+   * validator), it is populated for <em>both</em> native and Plutus reference scripts, so a
+   * block-created output that later resolves a min-fee surcharge charges the right amount.
    */
   public record Output(
       byte[] address,
@@ -303,7 +309,23 @@ public record Transaction(
       int serializedSize,
       int valueSize,
       WitnessSet.PlutusScript referenceScript,
-      OutputDatum datum) {
+      OutputDatum datum,
+      int refScriptSize) {
+
+    /**
+     * Back-compat convenience for callers that do not separately measure the reference-script size
+     * (0). The block-output decode path ({@code decodeSizedOutput}) uses the canonical seven-arg
+     * form so block-created outputs carry their reference script's size.
+     */
+    public Output(
+        byte[] address,
+        Value value,
+        int serializedSize,
+        int valueSize,
+        WitnessSet.PlutusScript referenceScript,
+        OutputDatum datum) {
+      this(address, value, serializedSize, valueSize, referenceScript, datum, 0);
+    }
 
     /** Convenience: a reference script (no value size / datum). */
     public Output(

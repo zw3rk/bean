@@ -816,11 +816,27 @@ public final class ConwayTx {
   }
 
   /**
-   * The {@code originalBytes} size of an output's reference script — the inner bytestring of the
-   * post-alonzo {@code script_ref} (map key 3 = {@code #6.24(bytes .cbor script)}) — or 0 for a
-   * legacy output or one with no reference script. This is the per-output contribution the Conway
-   * reference-script min-fee surcharge sums over a tx's resolved inputs ∪ reference inputs (TX-3,
-   * cardano-ledger {@code txNonDistinctRefScriptsSize} → {@code originalBytesSize}).
+   * The {@code originalBytes} size of an output's reference script — the per-output contribution
+   * the Conway reference-script min-fee surcharge sums over a tx's resolved inputs ∪ reference
+   * inputs (TX-3, cardano-ledger {@code txNonDistinctRefScriptsSize} → {@code originalBytesSize}).
+   * 0 for a legacy array output or one with no reference script.
+   *
+   * <p>The {@code script_ref} (map key 3) is {@code #6.24(bytes .cbor script)} where {@code script
+   * = [type, content]} ({@code type} 0=native, 1/2/3=PlutusV1/V2/V3). The size the ledger charges
+   * is the script's {@code originalBytes} — the inner {@code content} ALONE, <em>excluding</em> the
+   * {@code [type, content]} array-union wrapper (the {@code [0,…]}/{@code [1,…]} arm exists only in
+   * {@code encodeScript}, never in {@code originalBytes} — see {@code SafeToHash (AlonzoScript)},
+   * which delegates straight to the inner script). For a Plutus script {@code content} is the raw
+   * flat program (a byte string; {@code PlutusBinary} {@code originalBytes} is its
+   * <em>payload</em>, with no length header); for a native script {@code content} is the timelock's
+   * own memoized CBOR.
+   *
+   * <p>bean previously measured the whole tag-24 byte-string payload ({@code len(CBOR([type,
+   * content]))}), over-counting every reference script by the 2-byte union header — and a Plutus
+   * script additionally by its inner length header. On Preview slot 114405980 that over-charged
+   * min-fee by {@code 2 × minFeeRefScriptCostPerByte = 30 lovelace} for a native reference script,
+   * false-rejecting the tx (regression {@code
+   * Regression_refscript_minfee_size_excludes_union_wrapper}).
    */
   private static int referenceScriptSize(byte[] conwayTxOut) {
     CborReader r = new CborReader(MemorySegment.ofArray(conwayTxOut));
@@ -832,10 +848,21 @@ public final class ConwayTx {
         r,
         key -> {
           if (key == 3) {
-            if (r.peekMajorType() == 6) {
-              r.readTag(); // CBOR-in-CBOR tag 24 wrapping the script's serialization
+            // Peel tag 24 + the byte string, then descend into [type, content] and measure the
+            // content's originalBytes — not the [type, content] union (cf. decodeReferenceScript).
+            CborReader sr = new CborReader(r.readCborInCbor());
+            try {
+              sr.readArrayHeader(); // [type, content]
+              int type = (int) sr.readUInt();
+              size[0] =
+                  type == 0
+                      ? (int) sr.readRawItem().byteSize() // native: the timelock's own CBOR
+                      : (int) sr.readByteString().byteSize(); // plutus: the flat program payload
+            } catch (RuntimeException malformed) {
+              // A script_ref we cannot parse as [type, content] (not seen on-chain) — leave it 0
+              // rather than wedge the whole TxOut decode; the script is unresolved for phase-2 too.
+              size[0] = 0;
             }
-            size[0] = (int) r.readByteString().byteSize();
           } else {
             r.skipValue();
           }
@@ -847,9 +874,19 @@ public final class ConwayTx {
   private static Transaction.Output decodeSizedOutput(CborReader r) {
     byte[] raw = bytes(r.readRawItem());
     Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(raw)));
-    // Keep the value's own size (TX-8) alongside the whole-output size + the phase-2 fields (B1).
+    // Keep the value's own size (TX-8) alongside the whole-output size + the phase-2 fields (B1),
+    // and the reference script's originalBytes size (TX-3) — measured from the raw bytes so it is
+    // present for native ref scripts too (referenceScript() is null for those). A block-created
+    // output thus carries the size needed for the Conway reference-script min-fee surcharge when a
+    // later transaction resolves it (entryOf / LedgerDbBlockSink).
     return new Transaction.Output(
-        o.address(), o.value(), raw.length, o.valueSize(), o.referenceScript(), o.datum());
+        o.address(),
+        o.value(),
+        raw.length,
+        o.valueSize(),
+        o.referenceScript(),
+        o.datum(),
+        referenceScriptSize(raw));
   }
 
   /**

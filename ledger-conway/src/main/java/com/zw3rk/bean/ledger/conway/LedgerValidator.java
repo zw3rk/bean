@@ -1093,10 +1093,20 @@ public final class LedgerValidator {
 
   /** Build a UTxO entry from a produced output (coin, payment credential, assets). */
   private static UtxoEntry entryOf(Transaction.Output output) {
+    // Carry the phase-2 fields (stake credential, reference script, datum) AND the reference
+    // script's originalBytes size (TX-3) onto the produced entry, mirroring the off-heap
+    // ConwayTx.decodeTxOutEntry. A reference script deployed by an output that a later transaction
+    // resolves must contribute to that transaction's min-fee surcharge — dropping the size here
+    // (the former coin/credential/value-only entry) under-charged a tx referencing a script
+    // produced after the snapshot.
     return new UtxoEntry(
         output.value().coin(),
         Addresses.paymentCredentialOf(output.address()),
-        output.value().multiAsset());
+        Addresses.stakeCredentialOf(output.address()),
+        output.value().multiAsset(),
+        output.referenceScript(),
+        output.datum(),
+        output.refScriptSize());
   }
 
   private static String id(Transaction tx) {
