@@ -44,14 +44,14 @@ import java.util.Set;
  * #poolDistributionForEpoch} returns real data once seeded. What is <em>not</em> yet here:
  *
  * <ul>
- *   <li><b>Live reward computation</b> — the pots (treasury/reserves/fees), per-credential reward
- *       balances, and full pool parameters are now maintained ({@link #seedPots}/{@link
- *       #seedRewards}/{@link #seedPoolParams}/{@link #accrueFees}/{@link #applyRewardUpdate}), the
- *       reward balance is folded into the active stake a {@code mark} freezes, and {@link
- *       #computeRewardUpdate} feeds {@link RewardsCalculator}. The remaining live input is the
- *       <b>per-pool block count</b> ({@code nesBprev}); until it lands a self-frozen {@code mark}
- *       grows only by UTxO movement + seeded reward balances. Bit-exactness across epochs is the
- *       live cross-check (§4.3). (1c.)
+ *   <li><b>Boundary reward wiring + verification</b> — all the reward inputs are now maintained
+ *       live: pots ({@link #accrueFees}), per-credential reward balances, full pool parameters, and
+ *       per-pool block counts ({@link #recordBlock} → {@code nesBcur}, rolled to {@code nesBprev}
+ *       at the boundary), so {@link #computeRewardUpdate} computes purely from live state and
+ *       {@link #tickEpoch} applies it. What remains is wiring the live follow path to call
+ *       compute-then-tick at each boundary (with the network reward constants) and seeding the
+ *       bootstrap state from the snapshot, then confirming cross-epoch bit-exactness against the
+ *       node (the live cross-check, §4.3). (1c.)
  *   <li><b>Pool retirement at the boundary</b> — {@link #applyStakeCerts} records retirements but
  *       does not yet drop a retiring pool's stake at the epoch it takes effect. (Refinement, caught
  *       by the live distribution cross-check.)
@@ -107,6 +107,12 @@ public final class LedgerState {
 
   /** each staking credential's reward balance (the non-UTxO half of its active stake). */
   private final Map<Credential, Long> rewardBalances = new HashMap<>();
+
+  /** blocks each pool made in the current epoch ({@code nesBcur}); pool id (hex) → count. */
+  private final Map<String, Long> blocksThisEpoch = new HashMap<>();
+
+  /** blocks each pool made in the previous epoch ({@code nesBprev}) — the reward calc input. */
+  private final Map<String, Long> blocksPrevEpoch = new HashMap<>();
 
   /**
    * The bounded per-block undo log (plan item 4): {@code 0} disables journaling (seeding / fresh
@@ -417,6 +423,39 @@ public final class LedgerState {
     }
   }
 
+  /** Count one block made by pool {@code poolIdHex} in the current epoch ({@code nesBcur}). */
+  public void recordBlock(String poolIdHex) {
+    Long prior = blocksThisEpoch.get(poolIdHex);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            blocksThisEpoch.remove(poolIdHex);
+          } else {
+            blocksThisEpoch.put(poolIdHex, prior);
+          }
+        });
+    blocksThisEpoch.merge(poolIdHex, 1L, Long::sum);
+  }
+
+  /**
+   * Seed the previous epoch's per-pool block counts ({@code nesBprev}) from the bootstrap snapshot
+   * ({@code SnapshotLoader#loadBlocks(state, true)}) — the reward calculation's block input for the
+   * first epochs after bootstrap, before the node has followed a full epoch of its own.
+   */
+  public void seedBlocksPrevEpoch(Map<String, Long> blocks) {
+    blocksPrevEpoch.putAll(blocks);
+  }
+
+  /** Blocks pool {@code poolIdHex} has made so far in the current epoch. */
+  public long blocksThisEpochOf(String poolIdHex) {
+    return blocksThisEpoch.getOrDefault(poolIdHex, 0L);
+  }
+
+  /** Blocks pool {@code poolIdHex} made in the previous epoch (the reward calc input). */
+  public long blocksPrevEpochOf(String poolIdHex) {
+    return blocksPrevEpoch.getOrDefault(poolIdHex, 0L);
+  }
+
   /**
    * Apply an epoch-boundary reward update ({@code nesRu}, as {@link RewardsCalculator} computes
    * it): move the pot deltas (treasury {@code += ΔT}, reserves {@code += ΔR} with {@code ΔR ≤ 0};
@@ -450,14 +489,14 @@ public final class LedgerState {
   /**
    * Compute the epoch reward update from the maintained state, delegating to the (offline-verified)
    * {@link RewardsCalculator}: the {@code go} snapshot is the stake distribution, the live {@link
-   * #poolParams} their parameters, and {@code blocksByPool} the per-pool blocks made last epoch
-   * ({@code nesBprev}), against the live pots and reward params. Empty unless the snapshots, pots
-   * and reward params are all seeded. The remaining live input is <b>{@code blocksByPool}</b>
-   * (per-pool block counts, the next increment); bit-exactness across epochs is the live
-   * cross-check (§4.3).
+   * #poolParams} their parameters, and the live {@link #blocksPrevEpoch} the per-pool blocks made
+   * last epoch ({@code nesBprev}), against the live pots and reward params. Empty unless the
+   * snapshots, pots and reward params are all seeded. All inputs are now maintained live; what
+   * remains is wiring the boundary to call this + apply the result on the live follow path, and
+   * confirming cross-epoch bit-exactness against the node (the live cross-check, §4.3).
    */
   public Optional<RewardsCalculator.Result> computeRewardUpdate(
-      Map<String, Long> blocksByPool, long slotCoeffInverse, long epochLength, long maxSupply) {
+      long slotCoeffInverse, long epochLength, long maxSupply) {
     if (snapshots == null || pots == null || rewardParams == null) {
       return Optional.empty();
     }
@@ -465,7 +504,7 @@ public final class LedgerState {
         RewardsCalculator.compute(
             snapshots.go(),
             poolParams,
-            blocksByPool,
+            blocksPrevEpoch,
             pots,
             rewardParams,
             slotCoeffInverse,
@@ -500,6 +539,23 @@ public final class LedgerState {
       applyRewardUpdate(rewardUpdate);
     }
     recordedRotate(freezeLiveSnapshot());
+    rotateBlocks(); // this epoch's block counts become nesBprev for the next reward calculation
+  }
+
+  /** Roll the per-pool block counts at the boundary: {@code nesBprev ← nesBcur; nesBcur ← {}}. */
+  private void rotateBlocks() {
+    Map<String, Long> priorPrev = new HashMap<>(blocksPrevEpoch);
+    Map<String, Long> priorThis = new HashMap<>(blocksThisEpoch);
+    recordUndo(
+        () -> {
+          blocksPrevEpoch.clear();
+          blocksPrevEpoch.putAll(priorPrev);
+          blocksThisEpoch.clear();
+          blocksThisEpoch.putAll(priorThis);
+        });
+    blocksPrevEpoch.clear();
+    blocksPrevEpoch.putAll(blocksThisEpoch);
+    blocksThisEpoch.clear();
   }
 
   private void recordedRotate(StakeSnapshot newMark) {

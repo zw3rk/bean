@@ -125,6 +125,23 @@ public record BlockHeader(
     return Blake2b.hash256(rawHeader);
   }
 
+  /**
+   * The block producer's pool id — Blake2b-224 of the issuer cold verification key (header_body
+   * field 3) of a Conway header. This is the key used to count the blocks a pool made in an epoch
+   * ({@code nesBcur}/{@code nesBprev}) for the reward calculation, and the same id the stake-pool
+   * distribution is keyed by. Reads only up to field 3.
+   */
+  public static byte[] issuerPoolId(byte[] conwayHeaderBytes) {
+    CborReader h = new CborReader(MemorySegment.ofArray(conwayHeaderBytes));
+    h.readArrayHeader(); // header = [header_body, body_signature]
+    h.readArrayHeader(); // header_body
+    h.readUInt(); // 0 block_number
+    h.readUInt(); // 1 slot
+    readPrevHash(h); // 2 prev_hash
+    byte[] issuerVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 3 issuer cold vkey
+    return Blake2b.hash224(issuerVkey);
+  }
+
   private static BlockHeader readConwayFields(CborReader source) {
     // Capture the [header_body, body_signature] bytes verbatim so we can hash
     // them for the block identity, then decode the fields we need from a copy.

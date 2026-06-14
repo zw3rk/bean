@@ -312,9 +312,7 @@ final class LedgerStateTest {
   void computeRewardUpdateEmptyUntilSeeded() {
     // No go-snapshot / pots / reward-params seeded → no computation.
     assertTrue(
-        new LedgerState()
-            .computeRewardUpdate(Map.of(), 20L, 432_000L, 45_000_000_000_000_000L)
-            .isEmpty());
+        new LedgerState().computeRewardUpdate(20L, 432_000L, 45_000_000_000_000_000L).isEmpty());
   }
 
   @Test
@@ -337,14 +335,32 @@ final class LedgerStateTest {
         Map.of(
             HexFormat.of().formatHex(poolA),
             new PoolParameters(0L, 340_000_000L, Ratio.of(0, 1), rewardAcct, List.of())));
-    Map<String, Long> blocks = Map.of(HexFormat.of().formatHex(poolA), 10L);
+    s.seedBlocksPrevEpoch(Map.of(HexFormat.of().formatHex(poolA), 10L)); // nesBprev
 
     RewardsCalculator.Result update =
-        s.computeRewardUpdate(blocks, 20L, 432_000L, 45_000_000_000_000_000L).orElseThrow();
+        s.computeRewardUpdate(20L, 432_000L, 45_000_000_000_000_000L).orElseThrow();
     s.tickEpoch(update);
 
     assertEquals(0L, s.pots().orElseThrow().fees()); // fees consumed into the reward pot
     assertEquals(301L, s.currentEpoch());
+  }
+
+  @Test
+  void recordBlockCountsPerPoolAndRotatesAtBoundary() {
+    LedgerState s = new LedgerState();
+    s.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 300L);
+    String poolA = hex(filled(28, 0xAA));
+    String poolB = hex(filled(28, 0xCC));
+    s.recordBlock(poolA);
+    s.recordBlock(poolA);
+    s.recordBlock(poolB);
+    assertEquals(2L, s.blocksThisEpochOf(poolA));
+    assertEquals(0L, s.blocksPrevEpochOf(poolA));
+
+    s.tickEpoch(); // nesBcur → nesBprev; nesBcur reset
+    assertEquals(0L, s.blocksThisEpochOf(poolA));
+    assertEquals(2L, s.blocksPrevEpochOf(poolA));
+    assertEquals(1L, s.blocksPrevEpochOf(poolB));
   }
 
   // ---- item 4: precise rollback (bounded per-block undo log) ------------------------------------
@@ -460,6 +476,32 @@ final class LedgerStateTest {
     s.rollbackTo(pt(0));
     assertFalse(s.isPoolRegistered(hex(poolId)));
     assertEquals(0, s.poolParameterCount());
+  }
+
+  @Test
+  void rollbackUndoesBlockCountsAndSwap() {
+    String poolA = hex(filled(28, 0xAA));
+    LedgerState s = new LedgerState();
+    s.enableJournal(10);
+    s.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 300L);
+
+    s.beginBlock(pt(100));
+    s.recordBlock(poolA);
+    s.recordBlock(poolA);
+    s.commitBlock();
+
+    s.beginBlock(pt(200));
+    s.tickEpoch(); // swap: nesBprev ← {poolA:2}; nesBcur ← {}
+    s.recordBlock(poolA); // one block in the new epoch
+    s.commitBlock();
+    assertEquals(301L, s.currentEpoch());
+    assertEquals(1L, s.blocksThisEpochOf(poolA));
+    assertEquals(2L, s.blocksPrevEpochOf(poolA));
+
+    s.rollbackTo(pt(100)); // undo the tick + the new block
+    assertEquals(300L, s.currentEpoch());
+    assertEquals(2L, s.blocksThisEpochOf(poolA));
+    assertEquals(0L, s.blocksPrevEpochOf(poolA));
   }
 
   @Test

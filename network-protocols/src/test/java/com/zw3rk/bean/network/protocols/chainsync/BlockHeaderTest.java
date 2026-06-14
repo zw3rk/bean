@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.Arrays;
 import java.util.Optional;
@@ -138,6 +139,14 @@ final class BlockHeaderTest {
     assertEquals(Optional.of(Era.DIJKSTRA), decoded.era());
     IllegalStateException ex = assertThrows(IllegalStateException.class, decoded::requireConway);
     assertTrue(ex.getMessage().contains("Dijkstra"), ex.getMessage());
+  }
+
+  @Test
+  void issuerPoolIdIsHash224OfTheColdVkey() {
+    // The block producer's pool id used to count its blocks (nesBcur) — Blake2b-224 of the issuer
+    // cold vkey (header_body field 3, which conwayHeader() fills with 0x11).
+    byte[] header = conwayHeader(1L, 1L, 1L, filled(32, 0xEE));
+    assertArrayEquals(Blake2b.hash224(filled(32, 0x11)), BlockHeader.issuerPoolId(header));
   }
 
   @Test

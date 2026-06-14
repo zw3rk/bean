@@ -25,6 +25,8 @@ import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import java.util.HexFormat;
 import java.util.Optional;
 
 /**
@@ -98,6 +100,9 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     // the transactions — all recorded into the frame so a reorg undoes the whole block precisely.
     ledgerState.beginBlock(point);
     advanceEpochTo(point.slot());
+    // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick so
+    // it lands in the epoch it belongs to. The producer's pool id is hash224(issuer cold vkey).
+    ledgerState.recordBlock(HexFormat.of().formatHex(BlockHeader.issuerPoolId(block.headerCbor())));
     ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (bt.valid()) {
