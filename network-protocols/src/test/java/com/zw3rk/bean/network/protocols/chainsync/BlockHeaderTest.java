@@ -50,24 +50,42 @@ final class BlockHeaderTest {
   /** Build a Conway header_body / header with an explicit protocol major version. */
   private static byte[] conwayHeader(
       long blockNo, long slot, long bodySize, byte[] bodyHash, long protocolMajor) {
+    return conwayHeader(
+        blockNo, slot, bodySize, bodyHash, protocolMajor, filled(32, 0x11), filled(64, 0x33), 0L);
+  }
+
+  /**
+   * Build a Conway header_body / header with the consensus-salient fields explicit: the issuer cold
+   * vkey (field 3), the certified VRF output (field 5, element 0 — the chain-select tiebreak value),
+   * and the operational-cert counter (field 8, element 1 — the {@code issueNo}).
+   */
+  private static byte[] conwayHeader(
+      long blockNo,
+      long slot,
+      long bodySize,
+      byte[] bodyHash,
+      long protocolMajor,
+      byte[] issuerVkey,
+      byte[] vrfOutput,
+      long opcertCounter) {
     return new CborWriter()
         .writeArrayHeader(2) // header = [header_body, body_signature]
         .writeArrayHeader(10) // header_body
         .writeUInt(blockNo) // 0 block_number
         .writeUInt(slot) // 1 slot
         .writeNull() // 2 prev_hash (null at genesis-of-era)
-        .writeBytes(filled(32, 0x11)) // 3 issuer_vkey
+        .writeBytes(issuerVkey) // 3 issuer_vkey
         .writeBytes(filled(32, 0x22)) // 4 vrf_vkey
         .writeArrayHeader(2)
-        .writeBytes(filled(32, 0x33))
-        .writeBytes(filled(80, 0x44)) // 5 vrf_cert = [proof?, output]
+        .writeBytes(vrfOutput) // 5 vrf_cert = [output, proof] — element 0 is the output
+        .writeBytes(filled(80, 0x44))
         .writeUInt(bodySize) // 6 block_body_size
         .writeBytes(bodyHash) // 7 block_body_hash
         .writeArrayHeader(4)
         .writeBytes(filled(32, 0x55))
+        .writeUInt(opcertCounter) // 8 operational_cert = [hot_vkey, counter, kes_period, sigma]
         .writeUInt(0)
-        .writeUInt(0)
-        .writeBytes(filled(64, 0x66)) // 8 operational_cert
+        .writeBytes(filled(64, 0x66))
         .writeArrayHeader(2)
         .writeUInt(protocolMajor)
         .writeUInt(0) // 9 protocol_version = [major, minor]
@@ -147,6 +165,24 @@ final class BlockHeaderTest {
     // cold vkey (header_body field 3, which conwayHeader() fills with 0x11).
     byte[] header = conwayHeader(1L, 1L, 1L, filled(32, 0xEE));
     assertArrayEquals(Blake2b.hash224(filled(32, 0x11)), BlockHeader.issuerPoolId(header));
+  }
+
+  @Test
+  void decodesConsensusTiebreakFields() {
+    // The Praos chain-select tiebreak inputs (Stage A2): the issuer identity (Blake2b-224 of the
+    // cold vkey, field 3), the raw certified VRF output (field 5, element 0 — NOT the proof, NOT a
+    // hash), and the operational-cert counter / issueNo (field 8, element 1).
+    byte[] issuerVkey = filled(32, 0xAB);
+    byte[] vrfOutput = filled(64, 0xCD);
+    byte[] header =
+        ns8(
+            BlockHeader.CONWAY_ERA,
+            conwayHeader(10L, 20L, 30L, filled(32, 0xEE), 9, issuerVkey, vrfOutput, 42L));
+
+    BlockHeader decoded = BlockHeader.decode(header);
+    assertArrayEquals(Blake2b.hash224(issuerVkey), decoded.issuerVkeyHash());
+    assertArrayEquals(vrfOutput, decoded.vrfOutput());
+    assertEquals(42L, decoded.opcertCounter());
   }
 
   @Test

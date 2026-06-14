@@ -25,26 +25,36 @@ import java.util.Optional;
 
 /**
  * A partial view of a block header, decoded from the era-tagged {@code ns8} header bytes carried in
- * ChainSync's RollForward. For M1 (talk &amp; follow at the Conway tip) we extract just what we
- * need to follow and to fetch bodies: the era index, block number, slot, and the body size + hash
- * the matching block must satisfy. Verified against conway.cddl {@code header_body}.
+ * ChainSync's RollForward. We extract what we need to follow and to fetch bodies (era index, block
+ * number, slot, body size + hash) plus the Praos chain-selection tiebreak inputs (the issuer
+ * identity, the certified VRF output, and the operational-cert counter — see
+ * {@code consensus/SelectView}). Verified against conway.cddl {@code header_body}.
  *
  * <p>Non-Conway eras (e.g. Byron near origin) are recognised by their index but not parsed — M1
  * only follows the Conway tip.
+ *
+ * <p><b>Mutability warning:</b> the {@code byte[]} accessors ({@link #prevHash}, {@link
+ * #issuerVkeyHash}, {@link #vrfOutput}, {@link #bodyHash}, {@link #rawHeader}) return the record's
+ * internal reference, not a copy. Do not mutate the returned arrays.
  */
 public record BlockHeader(
     int eraIndex,
     long blockNo,
     long slot,
     byte[] prevHash,
+    byte[] issuerVkeyHash,
+    byte[] vrfOutput,
     long bodySize,
     byte[] bodyHash,
+    long opcertCounter,
     long protocolMajor,
     long protocolMinor,
     byte[] rawHeader) {
 
   public BlockHeader {
     prevHash = prevHash.clone();
+    issuerVkeyHash = issuerVkeyHash.clone();
+    vrfOutput = vrfOutput.clone();
     bodyHash = bodyHash.clone();
     rawHeader = rawHeader.clone();
   }
@@ -98,7 +108,9 @@ public record BlockHeader(
       // an unknown one: keep the era index only, so the follower can identify and skip it. Conway
       // is
       // currently the only era we fully parse.
-      return new BlockHeader(era, -1, -1, EMPTY_HASH, -1, EMPTY_HASH, -1, -1, ns8HeaderBytes);
+      return new BlockHeader(
+          era, -1, -1, EMPTY_HASH, EMPTY_HASH, EMPTY_HASH, -1, EMPTY_HASH, -1, -1, -1,
+          ns8HeaderBytes);
     }
 
     // ChainSync sends the era header as a bare array; the "Serialised" form used
@@ -152,12 +164,21 @@ public record BlockHeader(
     long blockNo = h.readUInt(); // 0 block_number
     long slot = h.readUInt(); // 1 slot
     byte[] prevHash = readPrevHash(h); // 2 prev_hash ($hash32 / nil at the genesis successor)
-    h.skipValue(); // 3 issuer_vkey
+    byte[] issuerVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 3 issuer cold vkey
+    byte[] issuerVkeyHash = Blake2b.hash224(issuerVkey); // the pool id / issuer identity
     h.skipValue(); // 4 vrf_vkey
-    h.skipValue(); // 5 vrf_result
+    h.readArrayHeader(); // 5 vrf_cert = [output, proof]
+    // The certified VRF output — element 0, the raw bytes (not the proof, not a hash). This is the
+    // Praos chain-selection tiebreak value (lower is preferred); see consensus/SelectView.
+    byte[] vrfOutput = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    h.skipValue(); // the VRF proof (element 1)
     long bodySize = h.readUInt(); // 6 block_body_size
     byte[] bodyHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 7 block_body_hash
-    h.skipValue(); // 8 operational_cert
+    h.readArrayHeader(); // 8 operational_cert = [hot_vkey, counter, kes_period, sigma]
+    h.skipValue(); // hot_vkey
+    long opcertCounter = h.readUInt(); // the operational-cert counter (issueNo)
+    h.skipValue(); // kes_period
+    h.skipValue(); // sigma
     h.readArrayHeader(); // 9 protocol_version = [major, minor]
     long protocolMajor = h.readUInt();
     long protocolMinor = h.readUInt();
@@ -166,8 +187,11 @@ public record BlockHeader(
         blockNo,
         slot,
         prevHash,
+        issuerVkeyHash,
+        vrfOutput,
         bodySize,
         bodyHash,
+        opcertCounter,
         protocolMajor,
         protocolMinor,
         headerBytes);
