@@ -45,14 +45,21 @@ below as the dependency graph dictated; recorded here so the doc matches the cod
   correctness gate (chain reaches the corpus tip **and** the overlay advances to
   the tip slot).
 - **Micro (JMH)** — a new `:benchmark` module: `BlockDecodeBench`,
-  `Ed25519VerifyBench`, `WitnessVerifyBench` (`make bench`). First local numbers
-  (Apple-silicon laptop): decode ≈ 4.3 µs/op, Ed25519 verify ≈ 231 µs/op
-  (BouncyCastle); `WitnessVerifyBench` prices the whole-block witness load
-  **serial vs fork/join parallel** — 217 ms vs 54.5 ms at a busy block (1024
+  `Ed25519VerifyBench`, `WitnessVerifyBench`, `UtxoLookupBench` (`make bench`).
+  First local numbers (Apple-silicon laptop): decode ≈ 4.3 µs/op, Ed25519 verify
+  ≈ 231 µs/op (BouncyCastle); `WitnessVerifyBench` prices the whole-block witness
+  load **serial vs fork/join parallel** — 217 ms vs 54.5 ms at a busy block (1024
   witnesses), a **~4× T2 win** that grows with the witness count (2.4× @16, 3.4×
-  @256). This is the before/after that gates the T2 optimisation; see
+  @256) — the before/after that gates the T2 optimisation; `UtxoLookupBench`
+  confirms the off-heap store is *not* a bottleneck — 0.198/0.376/0.482 µs at
+  1k/100k/1M entries (O(log n), sub-µs at Preview scale). See
   [../research/performance/chain-sync-and-block-adoption.md](../research/performance/chain-sync-and-block-adoption.md)
-  §2 #3 / §6 T2.4.
+  §1 / §2 #3 / §6 T2.4.
+- **`ApplyBlockBench` is corpus-gated** (§4 table) — `BlockSink.applyBlock` only
+  does real work against a *populated* `LedgerDb` with the spent inputs present,
+  and a synthetic empty block measures ~0. It is therefore most meaningful fed
+  real corpus blocks; it lands with the macro corpus (the deferred item below),
+  whose replay already times the APPLY stage on real data.
 - **Comparison gate** — `scripts/bench-compare.sh` + `scripts/test/bench-compare-test.sh`
   (`make bench-compare`, run in `make lint`): noise-aware (max of 5% and 2×MAD),
   refuses unlike-for-like or void runs.

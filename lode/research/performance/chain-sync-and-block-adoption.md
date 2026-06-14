@@ -91,9 +91,14 @@ The off-heap `RawUtxoStore` (sorted mmap index, `(txId,ix)→raw TxOut bytes`,
 by-txin lookups; the post-snapshot overlay is a small bounded on-heap map
 ([ADR-0010](../../decisions/0010-off-heap-ledger-storage.md);
 `SnapshotUtxo.java:94-96`). This is **not** a bottleneck and is a genuine
-differentiator. The one explicit perf TODO is `byAddress`, an **O(n) full-table
-scan** (`SnapshotUtxo.java:~247`) — off the adopt path (it serves N2C `query
-utxo --address`), so out of scope here but worth an address index eventually.
+differentiator. **Now measured** (`UtxoLookupBench`, same laptop): one lookup is
+**0.198 µs @1k → 0.376 µs @100k → 0.482 µs @1M** entries — a 1000× larger store
+costs only ~2.4× the time (textbook O(log n)), sub-µs even at ≈Preview UTxO scale.
+At ~0.5 µs versus a busy block's ~217 ms of witness crypto (§2 #3), a UTxO lookup
+is ~5 orders of magnitude below the adopt-path bottleneck — storage is confirmed
+out of scope for this effort. The one explicit perf TODO is `byAddress`, an **O(n)
+full-table scan** (`SnapshotUtxo.java:~247`) — off the adopt path (it serves N2C
+`query utxo --address`), so out of scope here but worth an address index eventually.
 
 ---
 

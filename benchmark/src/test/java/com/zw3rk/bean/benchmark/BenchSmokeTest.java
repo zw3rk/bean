@@ -19,6 +19,7 @@ package com.zw3rk.bean.benchmark;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -59,5 +60,19 @@ class BenchSmokeTest {
         b.mode = "parallel";
         b.setup();
         assertTrue(b.verifyAll(), "every synthesised witness must verify in parallel mode");
+    }
+
+    @Test
+    void utxoLookupBenchmarkFindsAPresentEntry() throws IOException {
+        UtxoLookupBench b = new UtxoLookupBench();
+        b.entries = 64;
+        b.setup();
+        try {
+            // Every probe key is a synthesised entry that was built into the store, so a lookup
+            // must hit and return the (fixed) value length, never the -1 miss sentinel.
+            assertEquals(UtxoLookupBench.VALUE_BYTES, b.lookup(), "a present entry must be found");
+        } finally {
+            b.tearDown();
+        }
     }
 }
