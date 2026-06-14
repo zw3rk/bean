@@ -32,6 +32,8 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.bench.RecordingStageTimer;
+import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
@@ -282,5 +284,76 @@ final class NodeFollowerTest {
     assertThrows(
         ProtocolException.class,
         () -> NodeFollower.validateFetchedBlock(raw, wrongExpected, Point.at(42, wrongExpected)));
+  }
+
+  // ---- T1.1: decode-once seam — adoptDecodedBlock drives adoption from a pre-decoded block ------
+
+  /** A recording {@link BlockSink} that captures the single applyBlock call. */
+  private static final class RecordingSink implements BlockSink {
+    LedgerPoint appliedPoint;
+    byte[] appliedRaw;
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      this.appliedPoint = point;
+      this.appliedRaw = rawBlock;
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {}
+  }
+
+  /**
+   * The refactored adopt path consumes a block decoded <em>once</em> (a {@link
+   * NodeFollower.DecodedBlock}) and never re-decodes it: it persists, applies, and times each
+   * stage. This is both the decode-once optimisation (T1.1) and the seam the replay benchmark
+   * drives with no network. The block links as a genesis successor (null prev_hash → empty array).
+   */
+  @Test
+  void adoptDecodedBlockPersistsAppliesAndTimesEachStage(@TempDir Path dir) {
+    byte[] header = conwayHeader(7, 4, bodyHashOf(EMPTY_BODY));
+    byte[] raw = conwayBlock(header, EMPTY_BODY);
+    BlockView view = BlockView.decode(raw);
+    ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
+    NodeFollower.DecodedBlock decoded = new NodeFollower.DecodedBlock(view, body);
+
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    RecordingSink sink = new RecordingSink();
+    RecordingStageTimer timer = new RecordingStageTimer();
+
+    // No validator (CONS-2 off) and no mempool: only PERSIST + APPLY should fire.
+    NodeFollower.adoptDecodedBlock(chainDb, sink, null, null, header, decoded, timer);
+
+    assertArrayEquals(
+        view.headerHash(), chainDb.tip().orElseThrow().hash(), "the block became the chain tip");
+    assertArrayEquals(raw, sink.appliedRaw, "the ledger applied the exact raw block bytes");
+    assertEquals(7, sink.appliedPoint.slot());
+    assertArrayEquals(view.headerHash(), sink.appliedPoint.hash());
+    assertEquals(1, timer.count(StageTimer.Stage.PERSIST), "chain-store add timed once");
+    assertEquals(1, timer.count(StageTimer.Stage.APPLY), "ledger apply timed once");
+    assertEquals(
+        0, timer.count(StageTimer.Stage.WITNESS_VERIFY), "no validator → no witness-verify stage");
+    assertEquals(0, timer.count(StageTimer.Stage.MEMPOOL), "no mempool → no mempool stage");
+    chainDb.close();
+  }
+
+  /** With a mempool present, adoption advances its slot and runs the MEMPOOL stage. */
+  @Test
+  void adoptDecodedBlockMaintainsTheMempool(@TempDir Path dir) {
+    byte[] header = conwayHeader(31, 4, bodyHashOf(EMPTY_BODY));
+    byte[] raw = conwayBlock(header, EMPTY_BODY);
+    BlockView view = BlockView.decode(raw);
+    NodeFollower.DecodedBlock decoded =
+        new NodeFollower.DecodedBlock(view, ConwayBlockBody.decode(view.bodySegments()));
+
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    RecordingStageTimer timer = new RecordingStageTimer();
+
+    NodeFollower.adoptDecodedBlock(chainDb, new RecordingSink(), mempool, null, header, decoded, timer);
+
+    assertEquals(31, mempool.currentSlot(), "mempool slot advanced to the adopted block's slot");
+    assertEquals(1, timer.count(StageTimer.Stage.MEMPOOL), "mempool maintenance timed once");
+    chainDb.close();
   }
 }

@@ -33,6 +33,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
+import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.node.relay.MempoolTxProvider;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.VolatileDb;
@@ -224,8 +225,18 @@ public final class NodeFollower {
         while (running.getAsBoolean()) {
           ChainSyncMessage update = chainSync.requestNext(); // waits through AwaitReply at the tip
           if (update instanceof ChainSyncMessage.RollForward rollForward) {
+            // Production follow is not measured, so adoption runs with the no-op timer (zero
+            // overhead). The replay benchmark calls adoptDecodedBlock directly with a recording
+            // timer instead (see lode/plan/sync-measurement-harness.md).
             persistRolledForwardBlock(
-                chainDb, blockFetch, rollForward, ledger, mempool, blockValidator, headerMonitor);
+                chainDb,
+                blockFetch,
+                rollForward,
+                ledger,
+                mempool,
+                blockValidator,
+                headerMonitor,
+                StageTimer.NOOP);
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
             if (cursorPositioned) {
               // N2N-10: roll the ledger back ONLY if the ChainDb rollback succeeded. Otherwise
@@ -279,7 +290,8 @@ public final class NodeFollower {
       BlockSink ledger,
       Mempool mempool,
       BlockValidator blockValidator,
-      HeaderMonitor headerMonitor) {
+      HeaderMonitor headerMonitor,
+      StageTimer timer) {
     BlockHeader header = BlockHeader.decode(rollForward.header());
     if (!header.isConway()) {
       return; // only the Conway tip is followed (we never persist legacy eras)
@@ -290,47 +302,91 @@ public final class NodeFollower {
       headerMonitor.check(rollForward.header());
     }
     Point point = Point.at(header.slot(), header.headerHash());
-    byte[] raw = fetchValidatedBlock(blockFetch, point, header.headerHash(), BLOCK_FETCH_ATTEMPTS);
-    if (raw == null) {
+    // Fetch + integrity-check (CONS-3), decoding the block (view + body) exactly ONCE here. The
+    // adopt path below reuses that single decode for CONS-2, persistence, and mempool pruning,
+    // rather than re-decoding the same block three times as the pre-refactor path did.
+    DecodedBlock decoded =
+        fetchValidatedBlock(blockFetch, point, header.headerHash(), BLOCK_FETCH_ATTEMPTS);
+    if (decoded == null) {
       return; // the server reports no such block
     }
-    // CONS-2: phase-1-validate the block against the live UTxO (state at the parent) BEFORE
-    // applying
-    // it. In monitor mode a divergence is logged and adoption proceeds; in enforce mode it throws,
+    // The stored header is the ns8-wrapped chain-sync header (served verbatim to downstream N2N /
+    // N2C clients), not the unwrapped Conway header inside the block body.
+    adoptDecodedBlock(
+        chainDb, ledger, mempool, blockValidator, rollForward.header(), decoded, timer);
+    // A visible trace of the chain we follow (one line per adopted Conway block).
+    System.out.printf(
+        "⛓  followed block %d at slot %d (%d bytes)%n",
+        header.blockNo(), header.slot(), decoded.view().raw().length);
+  }
+
+  /**
+   * A fetched block decoded once: the era/header/segment view plus its parsed transactions. Public
+   * so the replay benchmark ({@code com.zw3rk.bean.node.bench}) can hand a corpus-decoded
+   * block to {@link #adoptDecodedBlock}.
+   */
+  public record DecodedBlock(BlockView view, ConwayBlockBody body) {}
+
+  /**
+   * Adopt an already-decoded block: phase-1-validate it (CONS-2, when a validator is present), add
+   * it to the chain store and apply it to the ledger (store-first, ledger-gated — see {@link
+   * #persistFollowedBlock}), then prune and revalidate the mempool. The block is decoded by the
+   * caller and passed in, so this path never re-decodes it. Each stage's wall-clock is attributed
+   * to {@code timer} ({@link StageTimer#NOOP} in production, a recorder in the replay benchmark).
+   *
+   * <p>{@code storedHeaderBytes} is what the chain store keeps as the block's header — the
+   * ns8-wrapped chain-sync header on the live path (served downstream verbatim). Public so the
+   * replay benchmark can drive adoption from a corpus with no network (the rule-0 measurement
+   * harness, lode/plan/sync-measurement-harness.md).
+   */
+  public static void adoptDecodedBlock(
+      ChainDb chainDb,
+      BlockSink ledger,
+      Mempool mempool,
+      BlockValidator blockValidator,
+      byte[] storedHeaderBytes,
+      DecodedBlock decoded,
+      StageTimer timer) {
+    BlockView view = decoded.view();
+    ConwayBlockBody body = decoded.body();
+    BlockHeader header = view.header();
+    long slot = header.slot();
+    // CONS-2: phase-1-validate against the live UTxO (state at the parent) BEFORE applying. In
+    // monitor mode a divergence is logged and adoption proceeds; in enforce mode check() throws,
     // so the block is not persisted and the follower re-fetches.
     if (blockValidator != null) {
-      BlockView toValidate = BlockView.decode(raw);
-      if (toValidate.isConway()) {
-        blockValidator.check(header.slot(), ConwayBlockBody.decode(toValidate.bodySegments()));
-      }
+      // Block lambda (void) so this binds the Runnable overload, not Supplier — check() returns a
+      // boolean we intentionally discard here (enforce mode signals via a thrown exception).
+      timer.time(
+          StageTimer.Stage.WITNESS_VERIFY,
+          () -> {
+            blockValidator.check(slot, body);
+          });
     }
     ChainDb.Block block =
         new ChainDb.Block(
             header.blockNo(),
-            header.slot(),
+            slot,
             header.headerHash(),
             header.prevHash(),
-            rollForward.header(),
-            raw);
+            storedHeaderBytes,
+            view.raw());
     persistFollowedBlock(
-        chainDb, ledger, new LedgerPoint(header.slot(), header.headerHash()), block, raw);
+        chainDb, ledger, new LedgerPoint(slot, header.headerHash()), block, view.raw(), timer);
     if (mempool != null) {
-      // Advance the mempool's notion of "now" so validity-interval admission (TX-4) rejects
-      // expired transactions, then drop the transactions this block confirmed.
-      mempool.setCurrentSlot(header.slot());
-      BlockView view = BlockView.decode(raw);
-      if (view.isConway()) {
-        pruneMempool(mempool, ConwayBlockBody.decode(view.bodySegments()));
-      }
-      // Re-validate the remaining mempool against the now-advanced live UTxO (POOL-1/POOL-4): drop
-      // any tx whose inputs this block spent (so we stop re-diffusing it), and rebuild the working
-      // overlay so it stays bounded by the current mempool rather than growing per admitted tx.
-      mempool.revalidate();
+      timer.time(
+          StageTimer.Stage.MEMPOOL,
+          () -> {
+            // Advance the mempool's notion of "now" so validity-interval admission (TX-4) rejects
+            // expired transactions, then drop the transactions this block confirmed.
+            mempool.setCurrentSlot(slot);
+            pruneMempool(mempool, body);
+            // Re-validate the remaining mempool against the now-advanced live UTxO (POOL-1/POOL-4):
+            // drop any tx whose inputs this block spent (so we stop re-diffusing it), and rebuild
+            // the working overlay so it stays bounded by the current mempool.
+            mempool.revalidate();
+          });
     }
-    // A visible trace of the chain we follow (one line per adopted Conway block).
-    System.out.printf(
-        "⛓  followed block %d at slot %d (%d bytes)%n",
-        header.blockNo(), header.slot(), raw.length);
   }
 
   /**
@@ -357,7 +413,7 @@ public final class NodeFollower {
    * re-fetches, so a bad block never enters the ChainDb or the UTxO overlay. Returns {@code null}
    * if the server reports it has no such block.
    */
-  private static byte[] fetchValidatedBlock(
+  private static DecodedBlock fetchValidatedBlock(
       BlockFetchClient blockFetch, Point point, byte[] expectedHeaderHash, int attempts) {
     RuntimeException lastError = null;
     byte[] lastRaw = null;
@@ -368,8 +424,7 @@ public final class NodeFollower {
       }
       byte[] raw = blocks.get(0);
       try {
-        validateFetchedBlock(raw, expectedHeaderHash, point);
-        return raw;
+        return validateFetchedBlock(raw, expectedHeaderHash, point);
       } catch (RuntimeException corrupt) {
         lastError = corrupt; // could not decode — re-fetch and try again
         lastRaw = raw;
@@ -399,7 +454,7 @@ public final class NodeFollower {
    * keep that header and serve a <em>different</em> body, which would otherwise be applied to our
    * UTxO. Throws {@link ProtocolException} on any failure. Package-private for unit testing.
    */
-  static void validateFetchedBlock(byte[] raw, byte[] expectedHeaderHash, Point point) {
+  static DecodedBlock validateFetchedBlock(byte[] raw, byte[] expectedHeaderHash, Point point) {
     BlockView view = BlockView.decode(raw);
     if (!view.isConway()) {
       throw new ProtocolException("block-fetch returned a non-Conway block at " + point);
@@ -412,7 +467,10 @@ public final class NodeFollower {
     if (!Arrays.equals(view.computedBodyHash(), view.header().bodyHash())) {
       throw new ProtocolException("block-fetch body hash mismatch at " + point);
     }
-    ConwayBlockBody.decode(view.bodySegments()); // reject a truncated/garbled body
+    // Decode the body here (also rejects a truncated/garbled body) and hand it back so the adopt
+    // path reuses this single decode rather than re-parsing the transactions.
+    ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
+    return new DecodedBlock(view, body);
   }
 
   /** Dump a block we could not decode to {@code db/bad-block-<slot>.hex} for offline diagnosis. */
@@ -440,16 +498,38 @@ public final class NodeFollower {
    */
   static void persistFollowedBlock(
       ChainDb chainDb, BlockSink ledger, LedgerPoint point, ChainDb.Block block, byte[] raw) {
+    persistFollowedBlock(chainDb, ledger, point, block, raw, StageTimer.NOOP);
+  }
+
+  /**
+   * As {@link #persistFollowedBlock(ChainDb, BlockSink, LedgerPoint, ChainDb.Block, byte[])}, but
+   * attributing the chain-store add to {@link StageTimer.Stage#PERSIST} and the ledger apply to
+   * {@link StageTimer.Stage#APPLY} (the replay benchmark passes a recorder; production passes
+   * {@link StageTimer#NOOP}).
+   */
+  static void persistFollowedBlock(
+      ChainDb chainDb,
+      BlockSink ledger,
+      LedgerPoint point,
+      ChainDb.Block block,
+      byte[] raw,
+      StageTimer timer) {
     // Add to the chain store FIRST: addBlock returns false (changing nothing) when the block does
     // not link to our current tip, so a non-linking block — which a buggy or hostile peer can send
     // as a RollForward — never reaches the ledger (N2N-10b). The chain store and the UTxO must
-    // advance together or not at all.
-    if (!chainDb.addBlock(block)) {
+    // advance together or not at all. The explicit <Boolean> witness binds the Supplier overload
+    // (so we get addBlock's result), not the void Runnable one.
+    boolean linked = timer.<Boolean>time(StageTimer.Stage.PERSIST, () -> chainDb.addBlock(block));
+    if (!linked) {
       return; // does not extend our chain — do not touch the ledger
     }
     if (ledger != null) {
       try {
-        ledger.applyBlock(point, raw);
+        timer.time(
+            StageTimer.Stage.APPLY,
+            () -> {
+              ledger.applyBlock(point, raw);
+            });
       } catch (RuntimeException applyFailed) {
         // The block linked and was stored, but applying its UTxO effects failed (e.g. a
         // transiently-truncated block-fetch). Roll the chain store back to the parent so the
