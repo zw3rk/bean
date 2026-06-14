@@ -95,6 +95,13 @@ cite the spec + reference impl in `lode/research/crypto/`.
 
 ## Integrating to master (worktree checkpoints)
 
+**All work happens in a feature worktree — never directly on `master`.** The `master`
+worktree (`/Users/angerman/Projects/iohk/cardano-bean`) is an *integration target only*:
+it holds the fast-forwarded master, not work-in-progress. Editing or committing there is
+a mistake — a `pre-commit` hook **rejects commits on `master`** (escape hatch
+`BEAN_ALLOW_MASTER_COMMIT=1` for a deliberate exception only). Start any task with its own
+worktree + branch: `git worktree add ../bean-<topic> -b <topic> master`.
+
 Keep `master` continuously current: at every milestone/checkpoint, integrate a
 feature worktree into `master` by **rebase + fast-forward** — never a merge commit,
 so master's history stays linear.
@@ -109,8 +116,11 @@ the feature trees (`-plutus`, `-m5`, `-work`, …) are *linked* worktrees, so yo
    never guess a resolution.
 4. **Re-verify after the rebase** — it replays onto master's newer code, so a clean
    *textual* rebase can still break *semantically*: `nix develop -c gradle <touched>:check`.
-5. Fast-forward master *in its own worktree*, and only when that worktree is clean:
-   `git -C /Users/angerman/Projects/iohk/cardano-bean merge --ff-only <branch>`.
+5. Fast-forward master *in its own worktree*:
+   `git -C /Users/angerman/Projects/iohk/cardano-bean merge --ff-only <branch>`. That worktree need
+   **not** be fully clean — a teammate may be editing in it. `--ff-only` rewrites only the files your
+   commits change, so unrelated uncommitted work there is left untouched; it blocks only on a real
+   overlap with the files you're integrating (`make sync-master` fails fast on that).
 6. Do **not** push unless asked (origin is outward-facing); never `--force`.
 
 ## The 50-commit tech-debt ritual (rule 7)

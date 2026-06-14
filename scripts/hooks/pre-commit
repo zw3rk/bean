@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Refuse commits made directly on master: all work happens in a feature worktree, never on master
+# (CLAUDE.md → "Integrating to master"). master is an integration target — landed via fast-forward
+# from a feature worktree (`make sync-master`), never committed to in place. This catches the easy
+# mistake of editing in the master worktree. Safe to run standalone (reads HEAD, prints, exits).
+#
+# Deliberate exception (rare — e.g. a one-off repo-admin commit): BEAN_ALLOW_MASTER_COMMIT=1 git commit …
+set -euo pipefail
+
+branch="$(git symbolic-ref --short -q HEAD || echo '(detached)')"
+
+if [ "$branch" = "master" ] && [ "${BEAN_ALLOW_MASTER_COMMIT:-}" != "1" ]; then
+  echo "✗ pre-commit: refusing to commit on master — work happens in a feature worktree." >&2
+  echo "  (CLAUDE.md → Integrating to master). master is an integration target, not a workspace." >&2
+  echo "  Move your changes onto a feature branch, then commit there, e.g.:" >&2
+  echo "      git stash && git switch -c <topic> && git stash pop" >&2
+  echo "  and land them on master from your worktree with: make sync-master" >&2
+  echo "  Deliberate exception: BEAN_ALLOW_MASTER_COMMIT=1 git commit …" >&2
+  exit 1
+fi
