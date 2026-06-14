@@ -262,23 +262,41 @@ public final class NodeFollower {
         }
         // The first requestNext is the cursor RollBackward to that intersection (not a reorg).
         boolean cursorPositioned = false;
+        // Buffer rolled-forward headers and fetch their blocks in batched ranges — one BlockFetch
+        // request per run instead of one per block. This is the catch-up throughput lever once the
+        // connection stays up (the periodic keep-alive keeps it up). Flush when the run is full or
+        // we have caught up to the peer's announced tip, so the buffer is never stranded behind the
+        // blocking AwaitReply at the tip.
+        List<BufferedHeader> batch = new ArrayList<>();
         while (running.getAsBoolean()) {
           ChainSyncMessage update = chainSync.requestNext(); // waits through AwaitReply at the tip
           if (update instanceof ChainSyncMessage.RollForward rollForward) {
-            // Production follow is not measured, so adoption runs with the no-op timer (zero
-            // overhead). The replay benchmark calls adoptDecodedBlock directly with a recording
-            // timer instead (see lode/plan/sync-measurement-harness.md).
-            persistRolledForwardBlock(
-                chainDb,
-                blockFetch,
-                rollForward,
-                ledger,
-                mempool,
-                blockValidator,
-                headerMonitor,
-                StageTimer.NOOP);
-            blocksThisConnection++;
+            BlockHeader header = BlockHeader.decode(rollForward.header());
+            if (!header.isConway()) {
+              // A legacy-era header (only near origin; never on a Conway-snapshot follow). Flush
+              // the
+              // Conway run we have and skip it, keeping each batch all-Conway.
+              blocksThisConnection +=
+                  flushBatch(
+                      chainDb, blockFetch, batch, ledger, mempool, blockValidator, headerMonitor);
+              batch.clear();
+              continue;
+            }
+            batch.add(new BufferedHeader(rollForward, header));
+            // Flush a full run, or as soon as we reach the peer's announced tip (the next
+            // requestNext would block on AwaitReply — don't strand the buffer behind it).
+            if (batch.size() >= FETCH_BATCH_BLOCKS
+                || header.blockNo() >= rollForward.tip().blockNo()) {
+              blocksThisConnection +=
+                  flushBatch(
+                      chainDb, blockFetch, batch, ledger, mempool, blockValidator, headerMonitor);
+              batch.clear();
+            }
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
+            // A reorg abandons the buffered (not-yet-adopted) blocks — they were on the old fork,
+            // so
+            // discard them WITHOUT adopting; only the already-stored chain is rolled back below.
+            batch.clear();
             if (cursorPositioned) {
               // N2N-10: roll the ledger back ONLY if the ChainDb rollback succeeded. Otherwise
               // (a point the ChainDb refuses — unknown, or below the settled chain) the two stores
@@ -300,6 +318,11 @@ public final class NodeFollower {
               cursorPositioned = true; // initial cursor positioning at our own tip
             }
           } else if (update instanceof ChainSyncMessage.Done) {
+            // Clean termination: adopt any buffered run (validly rolled forward), then reconnect.
+            blocksThisConnection +=
+                flushBatch(
+                    chainDb, blockFetch, batch, ledger, mempool, blockValidator, headerMonitor);
+            batch.clear();
             break; // server terminated ChainSync cleanly — leave the loop and reconnect
           }
         }
@@ -326,51 +349,114 @@ public final class NodeFollower {
   }
 
   /**
-   * Fetch the rolled-forward block by its point and append it to the chain DB (skips non-Conway).
-   * After persisting, prune the {@code mempool} of the transactions that just landed in this block
-   * — otherwise admitted transactions would sit there forever, tombstoning their inputs so a wallet
-   * that re-selects an already-spent UTxO is told "input not found" on every retry.
+   * A rolled-forward header buffered for a batched BlockFetch: the chain-sync message + its header.
    */
-  private static void persistRolledForwardBlock(
+  private record BufferedHeader(ChainSyncMessage.RollForward rollForward, BlockHeader header) {
+    Point point() {
+      return Point.at(header.slot(), header.headerHash());
+    }
+  }
+
+  /**
+   * Fetch a buffered run of headers' blocks in ONE BlockFetch range request, then validate and
+   * adopt each in chain order — collapsing N per-block round-trips into one (the catch-up
+   * bottleneck once the connection stays up). Returns the number of blocks adopted (0 for an empty
+   * run).
+   *
+   * <p>The whole run is fetched + integrity-checked (CONS-3) BEFORE any block is adopted, with the
+   * range re-fetched up to {@link #BLOCK_FETCH_ATTEMPTS} times on a corrupt/short reply — so a
+   * mid-run corrupt block never leaves a partially-adopted batch. Then, per block in order: CONS-1
+   * header validation (monitor; on the unwrapped {@code header.rawHeader()}), then adopt (CONS-2 +
+   * persist + apply + mempool, storing the ns8-wrapped chain-sync header verbatim). CONS-1 runs
+   * here, not while buffering, so a discarded reorg run leaves the monitor's nonce untouched. On a
+   * persistent corrupt block (dumped for diagnosis) or a count mismatch it throws — the follow loop
+   * reconnects and re-fetches (cheap, post keep-alive + resume-from-live-point).
+   */
+  private static int flushBatch(
       ChainDb chainDb,
       BlockFetchClient blockFetch,
-      ChainSyncMessage.RollForward rollForward,
+      List<BufferedHeader> batch,
       BlockSink ledger,
       Mempool mempool,
       BlockValidator blockValidator,
-      HeaderMonitor headerMonitor,
-      StageTimer timer) {
-    BlockHeader header = BlockHeader.decode(rollForward.header());
-    if (!header.isConway()) {
-      return; // only the Conway tip is followed (we never persist legacy eras)
+      HeaderMonitor headerMonitor) {
+    if (batch.isEmpty()) {
+      return 0;
     }
-    // CONS-1: Praos-validate the header in monitor mode (logs divergences; never rejects). Done on
-    // the raw header before fetching the block, since header validation needs only the header.
-    // Pass the UNWRAPPED Conway header ([header_body, kes_signature], = header.rawHeader()), NOT
-    // the
-    // ns8-wrapped chain-sync bytes ([eraIndex, eraHeader]) of rollForward.header(): HeaderMonitor /
-    // HeaderValidator decode a bare Conway header, so handing them the ns8 wrapper failed to decode
-    // every header and silently validated nothing (CONS-1 was dead on the follow path).
-    if (headerMonitor != null) {
-      headerMonitor.check(header.rawHeader());
+    Point from = batch.get(0).point();
+    Point to = batch.get(batch.size() - 1).point();
+    List<DecodedBlock> decoded = null;
+    RuntimeException lastError = null;
+    Point badPoint = null;
+    byte[] badRaw = null;
+    for (int attempt = 1; attempt <= BLOCK_FETCH_ATTEMPTS && decoded == null; attempt++) {
+      List<byte[]> blocks = blockFetch.fetchRange(from, to);
+      if (blocks.size() != batch.size()) {
+        lastError =
+            new ProtocolException(
+                "block-fetch returned "
+                    + blocks.size()
+                    + " block(s) for a range of "
+                    + batch.size()
+                    + " header(s)");
+        continue; // short/empty reply — re-fetch the range
+      }
+      List<DecodedBlock> out = new ArrayList<>(batch.size());
+      boolean clean = true;
+      for (int i = 0; i < batch.size() && clean; i++) {
+        BufferedHeader bh = batch.get(i);
+        try {
+          out.add(validateFetchedBlock(blocks.get(i), bh.header().headerHash(), bh.point()));
+        } catch (RuntimeException corrupt) {
+          lastError = corrupt; // a corrupt block in the run — re-fetch the whole range
+          badPoint = bh.point();
+          badRaw = blocks.get(i);
+          clean = false;
+        }
+      }
+      if (clean) {
+        decoded = out; // every block decoded + matched its header hash (CONS-3)
+      }
     }
-    Point point = Point.at(header.slot(), header.headerHash());
-    // Fetch + integrity-check (CONS-3), decoding the block (view + body) exactly ONCE here. The
-    // adopt path below reuses that single decode for CONS-2, persistence, and mempool pruning,
-    // rather than re-decoding the same block three times as the pre-refactor path did.
-    DecodedBlock decoded =
-        fetchValidatedBlock(blockFetch, point, header.headerHash(), BLOCK_FETCH_ATTEMPTS);
     if (decoded == null) {
-      return; // the server reports no such block
+      if (badRaw != null) { // a decode gap (not a transient short reply) — dump it for diagnosis
+        System.err.println(
+            "batch block decode failed at "
+                + badPoint
+                + " after "
+                + BLOCK_FETCH_ATTEMPTS
+                + " attempts:");
+        lastError.printStackTrace(System.err);
+        dumpBadBlock(badPoint, badRaw);
+      }
+      throw new ProtocolException(
+          "batch BlockFetch ["
+              + from
+              + ".."
+              + to
+              + "] failed after "
+              + BLOCK_FETCH_ATTEMPTS
+              + " attempts: "
+              + (lastError != null ? lastError.getMessage() : "unknown"));
     }
-    // The stored header is the ns8-wrapped chain-sync header (served verbatim to downstream N2N /
-    // N2C clients), not the unwrapped Conway header inside the block body.
-    adoptDecodedBlock(
-        chainDb, ledger, mempool, blockValidator, rollForward.header(), decoded, timer);
-    // A visible trace of the chain we follow (one line per adopted Conway block).
-    System.out.printf(
-        "⛓  followed block %d at slot %d (%d bytes)%n",
-        header.blockNo(), header.slot(), decoded.view().raw().length);
+    for (int i = 0; i < batch.size(); i++) {
+      BufferedHeader bh = batch.get(i);
+      if (headerMonitor != null) {
+        headerMonitor.check(bh.header().rawHeader()); // CONS-1, in chain order, before adopt
+      }
+      adoptDecodedBlock(
+          chainDb,
+          ledger,
+          mempool,
+          blockValidator,
+          bh.rollForward().header(),
+          decoded.get(i),
+          StageTimer.NOOP);
+      System.out.printf(
+          "⛓  followed block %d at slot %d (%d bytes)%n",
+          bh.header().blockNo(), bh.header().slot(), decoded.get(i).view().raw().length);
+    }
+    return batch.size();
   }
 
   /**
@@ -459,45 +545,13 @@ public final class NodeFollower {
   private static final int BLOCK_FETCH_ATTEMPTS = 3;
 
   /**
-   * Fetch the block at {@code point} and validate it before we act on it: it must decode, be a
-   * Conway block, carry the requested header hash, and have a fully-decodable body. A flaky bearer
-   * can hand back truncated/garbled bytes, so we retry up to {@code attempts} times (a re-fetch may
-   * return clean bytes) and throw if every attempt is corrupt — the caller then reconnects and
-   * re-fetches, so a bad block never enters the ChainDb or the UTxO overlay. Returns {@code null}
-   * if the server reports it has no such block.
+   * How many rolled-forward headers to buffer before fetching their blocks in ONE BlockFetch range
+   * request (instead of one round-trip per block). During catch-up this is the throughput lever —
+   * the point-to-point fetch was the bottleneck once the connection stayed up. At the tip a partial
+   * run is flushed immediately (no batching benefit, but no added latency). 32 keeps the in-flight
+   * batch small (a few MB of block bytes) while collapsing 32 round-trips into one.
    */
-  private static DecodedBlock fetchValidatedBlock(
-      BlockFetchClient blockFetch, Point point, byte[] expectedHeaderHash, int attempts) {
-    RuntimeException lastError = null;
-    byte[] lastRaw = null;
-    for (int attempt = 1; attempt <= attempts; attempt++) {
-      List<byte[]> blocks = blockFetch.fetchRange(point, point);
-      if (blocks.isEmpty()) {
-        return null;
-      }
-      byte[] raw = blocks.get(0);
-      try {
-        return validateFetchedBlock(raw, expectedHeaderHash, point);
-      } catch (RuntimeException corrupt) {
-        lastError = corrupt; // could not decode — re-fetch and try again
-        lastRaw = raw;
-      }
-    }
-    // Preserve the decode stack (and dump the block bytes) so a deterministic decoder gap — vs a
-    // transient truncation that a re-fetch would fix — is diagnosable instead of an opaque retry.
-    if (lastError != null) {
-      System.err.println("block decode failed for " + point + " after " + attempts + " attempts:");
-      lastError.printStackTrace(System.err);
-      dumpBadBlock(point, lastRaw);
-    }
-    throw new ProtocolException(
-        "block-fetch returned a corrupt block at "
-            + point
-            + " on all "
-            + attempts
-            + " attempts: "
-            + (lastError != null ? lastError.getMessage() : "unknown"));
-  }
+  private static final int FETCH_BATCH_BLOCKS = 32;
 
   /**
    * Validate a fetched block before it may enter the ChainDb / UTxO. It must decode, be a Conway
