@@ -1209,6 +1209,81 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void rejectsZeroTreasuryWithdrawal() {
+    // A treasury-withdrawals action whose withdrawals sum to zero is rejected
+    // (ZeroTreasuryWithdrawals).
+    ProtocolParams pp = new ProtocolParams(0, 0); // govActionDeposit unset; networkId -1 below
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Governance.ProposalProcedure proposal =
+        new Governance.ProposalProcedure(
+            0,
+            filled(29, 0xE0),
+            new Governance.GovAction.TreasuryWithdrawals(List.of(filled(29, 0xE0)), 0));
+    Transaction tx =
+        txWithProposals(txId, List.of(spent), List.of(output(1000)), 0, List.of(proposal));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () -> new LedgerValidator(utxoWith(spent, 1000), pp).applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("ZeroTreasuryWithdrawals"), ex.getMessage());
+  }
+
+  @Test
+  void rejectsTreasuryWithdrawalWrongNetwork() {
+    // On a mainnet validator, a testnet treasury-withdrawal target is rejected
+    // (TreasuryWithdrawalsNetworkIdMismatch). The proposal return account + output are mainnet so
+    // the
+    // earlier network checks pass first.
+    ProtocolParams pp = new ProtocolParams(0, 0);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction.Output mainnetOut =
+        new Transaction.Output(filled(29, 0x01), Transaction.Value.ada(1000));
+    Governance.ProposalProcedure proposal =
+        new Governance.ProposalProcedure(
+            0,
+            filled(29, 0x01), // mainnet proposal return account
+            new Governance.GovAction.TreasuryWithdrawals(
+                List.of(filled(29, 0xE0)), 1000)); // testnet
+    Transaction tx =
+        txWithProposals(txId, List.of(spent), List.of(mainnetOut), 0, List.of(proposal));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () -> new LedgerValidator(utxoWith(spent, 1000), pp, 1).applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("TreasuryWithdrawalsNetworkIdMismatch"), ex.getMessage());
+  }
+
+  @Test
+  void acceptsValidTreasuryWithdrawal() {
+    // A positive-sum, correct-network treasury withdrawal is accepted (the withdrawal amount is
+    // paid
+    // from the treasury at enactment, not from this tx, so it does not enter conservation).
+    ProtocolParams pp = new ProtocolParams(0, 0);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {8});
+    Governance.ProposalProcedure proposal =
+        new Governance.ProposalProcedure(
+            0,
+            filled(29, 0xE0),
+            new Governance.GovAction.TreasuryWithdrawals(List.of(filled(29, 0xE0)), 5_000_000));
+    Transaction tx =
+        txWithProposals(txId, List.of(spent), List.of(output(1000)), 0, List.of(proposal));
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1000), pp);
+    validator.applyBlockTransaction(
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
+    assertFalse(validator.contains(spent), "valid treasury-withdrawal proposal applied");
+  }
+
+  @Test
   void requiresCertificateAndWithdrawalKeyWitnesses() {
     // H-2: a tx whose withdrawal/cert/pool-owner authorizer is a key credential must carry that
     // signature. The spent input has no credential (no vkey of its own and no script to provide),

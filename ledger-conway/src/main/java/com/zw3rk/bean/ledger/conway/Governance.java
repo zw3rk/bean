@@ -144,8 +144,19 @@ public final class Governance {
     record HardForkInitiation(Optional<GovActionId> prevActionId, ProtocolVersion protocolVersion)
         implements GovAction {}
 
-    /** {@code (2, {* reward_account => coin}, guardrails_script_hash/nil)} — no prev linkage. */
-    record TreasuryWithdrawals() implements GovAction {
+    /**
+     * {@code (2, {* reward_account => coin}, guardrails_script_hash/nil)} — no prev linkage.
+     * Carries the withdrawal reward accounts (for the network check) and their total coin (for the
+     * zero-sum check, GOV {@code ZeroTreasuryWithdrawals}). The no-arg form is a convenience for
+     * callers that don't inspect the withdrawals (e.g. RATIFY threshold/rule lookups, which key
+     * only off the action type).
+     */
+    record TreasuryWithdrawals(List<byte[]> rewardAccounts, long totalWithdrawal)
+        implements GovAction {
+      public TreasuryWithdrawals() {
+        this(List.of(), 0);
+      }
+
       @Override
       public Optional<GovActionId> prevActionId() {
         return Optional.empty();
@@ -284,7 +295,10 @@ public final class Governance {
         read += 2;
         action = new GovAction.HardForkInitiation(prev, pv);
       }
-      case 2 -> action = new GovAction.TreasuryWithdrawals();
+      case 2 -> {
+        action = decodeTreasuryWithdrawals(r); // {* reward_account => coin}
+        read += 1;
+      }
       case 3 -> {
         action = new GovAction.NoConfidence(readOptGovActionId(r));
         read += 1;
@@ -305,6 +319,19 @@ public final class Governance {
       r.skipValue();
     }
     return action;
+  }
+
+  /** Decode a {@code treasury_withdrawals_action} body's {@code {* reward_account => coin}} map. */
+  private static GovAction.TreasuryWithdrawals decodeTreasuryWithdrawals(CborReader r) {
+    List<byte[]> accounts = new ArrayList<>();
+    long[] total = {0};
+    forEachMapEntry(
+        r,
+        () -> {
+          accounts.add(bytes(r.readByteString())); // reward_account (key)
+          total[0] += r.readUInt(); // coin (value)
+        });
+    return new GovAction.TreasuryWithdrawals(accounts, total[0]);
   }
 
   private static Voter decodeVoter(CborReader r) {

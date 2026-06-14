@@ -481,15 +481,18 @@ public final class LedgerValidator {
    *   <li>the deposit must equal the {@code govActionDeposit} parameter (cardano-ledger {@code
    *       ProposalDepositIncorrect}) — checked when the parameter is known (full validation);
    *   <li>the deposit-return reward account must be on the expected network ({@code
-   *       ProposalProcedureNetworkIdMismatch}), its network being the header's low nibble.
+   *       ProposalProcedureNetworkIdMismatch}), its network being the header's low nibble;
+   *   <li>a treasury-withdrawals action's withdrawals must sum to a positive coin ({@code
+   *       ZeroTreasuryWithdrawals}) and each target must be on the expected network ({@code
+   *       TreasuryWithdrawalsNetworkIdMismatch}).
    * </ul>
    *
-   * The <em>state-dependent</em> GOV checks are deliberately deferred — vote references to tabled
-   * actions ({@code GovActionsDoNotExist}), prev-action chaining ({@code InvalidPrevGovActionId}),
-   * voter existence ({@code VotersDoNotExist}), expiry ({@code VotingOnExpiredGovAction}), and the
-   * treasury-withdrawal account/zero checks — because bean's live governance/committee/pool view is
-   * not yet authoritative during per-tx validation, and judging against a stale view would risk a
-   * false reject (a self-inflicted split). A no-op for a tx with no proposals.
+   * The <em>state-dependent</em> GOV checks remain deferred — vote semantics ({@code
+   * GovActionsDoNotExist}, {@code DisallowedVoters}, {@code VotersDoNotExist}, {@code
+   * VotingOnExpiredGovAction}), prev-action chaining ({@code InvalidPrevGovActionId}), and
+   * return-account existence — because bean's live governance/committee/DRep/pool view is not yet
+   * authoritative during per-tx validation, and judging against a stale view would risk a false
+   * reject (a self-inflicted split). A no-op for a tx with no proposals.
    */
   private void requireGovernanceProposals(Transaction tx) {
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
@@ -513,6 +516,28 @@ public final class LedgerValidator {
                 + networkId
                 + ", ProposalProcedureNetworkIdMismatch) in tx "
                 + id(tx));
+      }
+      if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
+        // ZeroTreasuryWithdrawals: the withdrawals must sum to a positive coin (an empty or
+        // all-zero map is rejected — cardano-ledger `F.fold wdrls /= mempty`).
+        if (withdrawals.totalWithdrawal() <= 0) {
+          throw new ValidationException(
+              "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx));
+        }
+        // TreasuryWithdrawalsNetworkIdMismatch: every withdrawal target must be on this network.
+        if (networkId >= 0) {
+          for (byte[] target : withdrawals.rewardAccounts()) {
+            if (target.length > 0 && (target[0] & 0x0F) != networkId) {
+              throw new ValidationException(
+                  "treasury withdrawal account on wrong network ("
+                      + (target[0] & 0x0F)
+                      + " != "
+                      + networkId
+                      + ", TreasuryWithdrawalsNetworkIdMismatch) in tx "
+                      + id(tx));
+            }
+          }
+        }
       }
     }
   }

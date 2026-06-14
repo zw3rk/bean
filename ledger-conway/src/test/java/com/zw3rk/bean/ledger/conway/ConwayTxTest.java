@@ -361,6 +361,40 @@ final class ConwayTxTest {
   }
 
   @Test
+  void capturesTreasuryWithdrawals() {
+    // GOV: treasury_withdrawals_action [2, {reward_account => coin}, guardrail/nil] captures the
+    // withdrawal accounts + total (for the network and zero-sum checks).
+    byte[] withdrawTo = filled(29, 0xE1);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(20) // proposal_procedures
+            .writeArrayHeader(1)
+            .writeArrayHeader(4)
+            .writeUInt(1_000_000) // deposit
+            .writeBytes(filled(29, 0xE0)) // proposal return account
+            .writeArrayHeader(3) // gov_action = treasury_withdrawals
+            .writeUInt(2)
+            .writeMapHeader(1)
+            .writeBytes(withdrawTo)
+            .writeUInt(7_000_000L) // {reward_account => coin}
+            .writeNull() // guardrails_script_hash/nil
+            .writeNull() // anchor
+            .toByteArray();
+    Transaction tx = ConwayTx.decodeBody(body);
+    Governance.ProposalProcedure p = tx.governanceProposals().get(0);
+    Governance.GovAction.TreasuryWithdrawals tw =
+        (Governance.GovAction.TreasuryWithdrawals) p.action();
+    assertEquals(7_000_000L, tw.totalWithdrawal());
+    assertEquals(1, tw.rewardAccounts().size());
+    assertArrayEquals(withdrawTo, tw.rewardAccounts().get(0));
+  }
+
+  @Test
   void rejectsMetadatumTextLeafOver64Bytes() {
     // TX-21: a transaction_metadatum text leaf > 64 bytes is invalid (Conway text .size 0..64);
     // cardano-node rejects such a tx, so bean must reject it on the admission path too.
