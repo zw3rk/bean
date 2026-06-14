@@ -186,12 +186,11 @@ final class TranslationGoldenTest {
   private static final GoldenTxInfoOracle.Ty DATUMHASH = GoldenTxInfoOracle.newtype(B);
   private static final GoldenTxInfoOracle.Ty LOVELACE = GoldenTxInfoOracle.newtype(I);
   private static final GoldenTxInfoOracle.Ty POSIX = GoldenTxInfoOracle.newtype(I);
-  private static final GoldenTxInfoOracle.Ty DATUM = GoldenTxInfoOracle.newtype(DATA);
-  private static final GoldenTxInfoOracle.Ty REDEEMER = GoldenTxInfoOracle.newtype(DATA);
+  private static final GoldenTxInfoOracle.Ty DATUM = DATA; // BuiltinData = bare Plutus Data
+  private static final GoldenTxInfoOracle.Ty REDEEMER = DATA;
 
   private static GoldenTxInfoOracle.Ty maybe(GoldenTxInfoOracle.Ty a) {
-    // Just = Plutus Constr 0 / cborg ctor 1; Nothing = Plutus Constr 1 / cborg ctor 0.
-    return GoldenTxInfoOracle.union(GoldenTxInfoOracle.arm(0, 1, a), GoldenTxInfoOracle.arm(1, 0));
+    return new GoldenTxInfoOracle.TMaybe(a); // cborg Just=[x] / Nothing=[]
   }
 
   private static final GoldenTxInfoOracle.Ty CREDENTIAL =
@@ -204,7 +203,7 @@ final class TranslationGoldenTest {
   private static final GoldenTxInfoOracle.Ty ADDRESS =
       GoldenTxInfoOracle.record(CREDENTIAL, maybe(STAKING_CRED));
   private static final GoldenTxInfoOracle.Ty VALUE =
-      GoldenTxInfoOracle.map(CS, GoldenTxInfoOracle.map(TN, I));
+      GoldenTxInfoOracle.newtype(GoldenTxInfoOracle.map(CS, GoldenTxInfoOracle.map(TN, I)));
   private static final GoldenTxInfoOracle.Ty OUTPUT_DATUM =
       GoldenTxInfoOracle.union(
           GoldenTxInfoOracle.arm(0),
@@ -442,6 +441,99 @@ final class TranslationGoldenTest {
 
   private static String abbreviate(String s) {
     return s.length() > 220 ? s.substring(0, 220) + "…(" + s.length() + ")" : s;
+  }
+
+  /** A generic CBOR structure dump (major type + value + nesting) — for schema debugging. */
+  private static void dumpCbor(CborReader r, int depth, StringBuilder sb, int maxDepth) {
+    String pad = "  ".repeat(depth);
+    int m = r.peekMajorType();
+    switch (m) {
+      case 0, 1 -> sb.append(pad).append("int ").append(r.readBigInteger()).append('\n');
+      case 2 -> sb.append(pad).append("bytes(").append(r.readByteString().byteSize()).append(")\n");
+      case 3 -> sb.append(pad).append("text ").append(r.readTextString()).append('\n');
+      case 4 -> {
+        long n = r.readArrayHeader();
+        sb.append(pad).append("array[").append(n).append("]\n");
+        if (depth >= maxDepth) {
+          // consume without recursing deeper
+          if (n < 0) while (!r.tryReadBreak()) r.skipValue();
+          else for (long i = 0; i < n; i++) r.skipValue();
+        } else if (n < 0) {
+          while (!r.tryReadBreak()) dumpCbor(r, depth + 1, sb, maxDepth);
+        } else {
+          for (long i = 0; i < n; i++) dumpCbor(r, depth + 1, sb, maxDepth);
+        }
+      }
+      case 5 -> {
+        long n = r.readMapHeader();
+        sb.append(pad).append("map{").append(n).append("}\n");
+        long c = n < 0 ? Long.MAX_VALUE : n;
+        for (long i = 0; i < c; i++) {
+          if (n < 0 && r.tryReadBreak()) break;
+          if (depth >= maxDepth) {
+            r.skipValue();
+            r.skipValue();
+          } else {
+            dumpCbor(r, depth + 1, sb, maxDepth);
+            dumpCbor(r, depth + 1, sb, maxDepth);
+          }
+        }
+      }
+      case 6 -> {
+        long tag = r.readTag();
+        sb.append(pad).append("tag(").append(tag).append(")\n");
+        dumpCbor(r, depth + 1, sb, maxDepth);
+      }
+      case 7 -> {
+        sb.append(pad).append("simple/bool/null\n");
+        r.skipValue();
+      }
+      default -> sb.append(pad).append("major ").append(m).append('\n');
+    }
+  }
+
+  @org.junit.jupiter.api.Disabled(
+      "schema-debug dumper — enable to inspect golden vs bean field bytes")
+  @Test
+  void dumpFieldStructures() throws IOException {
+    byte[] all = readGolden();
+    Assumptions.assumeTrue(all != null, "golden absent");
+    CborReader r = new CborReader(MemorySegment.ofArray(all));
+    r.readArrayHeader();
+    StringBuilder sb = new StringBuilder();
+    int dumped = 0;
+    while (!r.tryReadBreak() && dumped < 1) {
+      r.readArrayHeader();
+      r.readArrayHeader();
+      r.readUInt();
+      r.readUInt();
+      int language = (int) r.readUInt();
+      byte[] utxoBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      byte[] tx = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      r.readRawItem();
+      byte[] result = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      if (language != 2) continue; // only dump a V3 record
+      dumped++;
+      ConwayTx.DecodedTransaction dec = ConwayTx.decodeTransaction(tx);
+      Map<Transaction.Input, UtxoEntry> utxo = decodeUtxo(utxoBytes);
+      byte[] ctx =
+          ScriptContextBuilder.buildContext(
+              WitnessSet.PlutusScript.Language.V3,
+              new WitnessSet.Redeemer(
+                  WitnessSet.Redeemer.Tag.SPEND, 0, null, new byte[] {0x00}, 1000, 1000),
+              dec.body(),
+              dec.witnessSet(),
+              utxo);
+      for (int[] fk : new int[][] {{0, 4}, {3, 3}, {4, 4}, {10, 5}}) { // inputs, fee, mint, data
+        int idx = fk[0];
+        int md = fk[1];
+        sb.append("=== V3 field ").append(idx).append(" GOLDEN ===\n");
+        dumpCbor(goldenField(result, idx), 0, sb, md);
+        sb.append("=== V3 field ").append(idx).append(" BEAN ===\n");
+        dumpCbor(beanField(ctx, idx), 0, sb, md);
+      }
+    }
+    java.nio.file.Files.writeString(java.nio.file.Path.of("/tmp/field-dump.txt"), sb.toString());
   }
 
   /** Decode the golden's resolved UTxO ({@code TxIn -> TxOut}) into bean's resolved-entry map. */

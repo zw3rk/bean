@@ -55,7 +55,7 @@ final class GoldenTxInfoOracle {
 
   /** A type descriptor: tells each decoder how to interpret its (differently-encoded) bytes. */
   sealed interface Ty
-      permits TInt, TBytes, TBool, TData, TList, TMap, TTuple, TNewtype, TRecord, TUnion {}
+      permits TInt, TBytes, TBool, TData, TList, TMap, TTuple, TMaybe, TNewtype, TRecord, TUnion {}
 
   /** A bare integer ({@code I} / cborg int). */
   record TInt() implements Ty {}
@@ -82,6 +82,13 @@ final class GoldenTxInfoOracle {
 
   /** A tuple {@code (f0,f1,…)} — Plutus {@code Constr 0 [..]} / cborg bare array {@code [..]}. */
   record TTuple(Ty[] fields) implements Ty {}
+
+  /**
+   * A {@code Maybe a} — Plutus {@code Just}=Constr 0 [x] / {@code Nothing}=Constr 1 []; cborg's
+   * special {@code Serialise (Maybe a)} uses {@code Just}={@code [x]} (1-elem array) / {@code
+   * Nothing}={@code []} (empty array) — NOT the Generic {@code [1,x]}/{@code [0]}.
+   */
+  record TMaybe(Ty inner) implements Ty {}
 
   /** A Haskell newtype — bare on the Plutus side, cborg-wrapped {@code [0, inner]}. */
   record TNewtype(Ty inner) implements Ty {}
@@ -152,6 +159,18 @@ final class GoldenTxInfoOracle {
         yield idx == 1 ? "true" : "false";
       }
       case TData ignored -> dataCanonBean(r);
+      case TMaybe mb -> {
+        long tag = r.readTag(); // Just=Constr 0, Nothing=Constr 1
+        int idx = tag >= 1280 ? (int) (tag - 1280 + 7) : (int) (tag - 121);
+        long n = r.readArrayHeader();
+        if (idx == 0) { // Just [x]
+          String s = beanCanon(mb.inner(), r);
+          if (n < 0) r.tryReadBreak();
+          yield "J(" + s + ")";
+        }
+        if (n < 0) r.tryReadBreak(); // Nothing
+        yield "N";
+      }
       case TNewtype nt -> beanCanon(nt.inner(), r); // bare on the Plutus side
       case TList t -> {
         StringBuilder sb = new StringBuilder("[");
@@ -233,7 +252,14 @@ final class GoldenTxInfoOracle {
         r.readArrayHeader(); // fallback: Generic nullary [idx]
         yield r.readUInt() == 1 ? "true" : "false";
       }
-      case TData ignored -> dataCanonGolden(r);
+      case TData ignored -> dataCanonBean(r); // BuiltinData is Plutus-Data CBOR in the golden too
+      case TMaybe mb -> {
+        long n = r.readArrayHeader(); // cborg Maybe: Nothing=[] (len 0), Just=[x] (len 1)
+        if (n == 0) yield "N";
+        String s = goldenCanon(mb.inner(), r);
+        if (n < 0) r.tryReadBreak();
+        yield "J(" + s + ")";
+      }
       case TNewtype nt -> {
         r.readArrayHeader(); // [0, inner]
         r.readUInt(); // ctorIdx 0
