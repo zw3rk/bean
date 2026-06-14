@@ -402,25 +402,44 @@ KeepAlive liveness.
   (`LedgerValidator.java:381-402`), not for minting policies, script-credential
   certificates, or script-credential reward accounts. A native mint policy
   satisfied by only some signers is accepted by bean.
-  **Partially fixed (`0a7d9cc`)** — minting policies now validated: each policy id
-  in the mint/burn bundle (cardano-ledger `getMintingScriptsNeeded`) has its
-  provided native script evaluated, exactly as a script-locked input (Plutus /
-  reference policies deferred). Reusable `requireNativeScriptCredentials` helper in
-  place. **Remaining:** script-credential **certificates** and **reward accounts** —
-  bean drops those authorizers at decode (`ConwayTx`: only key creds kept in
-  `requiredKeyWitnesses`), so capturing the script credentials needs a `Transaction`
-  field + decode change before the helper can be pointed at them.
+  **Mostly fixed** — native scripts now validated for **minting policies**
+  (`0a7d9cc`, `getMintingScriptsNeeded`) and **script-credential reward accounts**
+  (`14e2ef7`, `getRewardingScriptsNeeded`; hashes derived from the retained
+  `withdrawalRewardAccounts`, header bit `0x10`), each via the shared
+  `requireNativeScriptCredentials` helper — Plutus/reference scripts deferred.
+  **Remaining:** script-credential **certificates** — `Certificates` is a summary
+  record (counts, not per-cert credentials), so capturing them needs a `ConwayTx`
+  decode change to retain each cert's credential before the helper can validate
+  them.
 - **TX-10 — Missing/extraneous script witnesses not enforced**
   (`LedgerValidator.java:400`; no extraneous check). Node raises
   `MissingScriptWitnessesUTXOW`/`ExtraneousScriptWitnessesUTXOW`.
-  **Deferred — split-risk.** Both directions can *false-reject* (a self-inflicted
-  split) without two prerequisites bean lacks: (1) **reference-script resolution** —
-  a needed script may be supplied via a reference input, so "missing" can't be
-  judged until bean resolves reference scripts; (2) the **complete** Conway
-  `getScriptsNeeded` (spending+rewarding+certifying+minting+**voting+proposing**) —
-  miss any source and a legitimately-needed script looks "extraneous". Both are
-  phase-2-adjacent (greedy's active area); best landed once reference scripts +
-  governance script-needs exist.
+  **In progress — MISSING prototyped (`wip/tx10-missing-prototype`), not yet
+  integrated.** The split-safe design and what each half needs:
+  - **MISSING** *(working prototype)* — `requireScriptWitnessesPresent`: needed =
+    script-locked inputs ∪ mint policies ∪ script-cred reward accounts (all genuinely
+    required, so flagging one absent matches node; certifying/voting/proposing needs
+    bean cannot yet compute only make the set smaller = lenient = safe). Guarded by
+    `usesReferenceScripts` (any reference input, or a spent input with
+    `refScriptSize > 0`) → defer, because `UtxoEntry` carries only `refScriptSize`,
+    not the reference script's hash. The prototype works but **inverts the pre-TX-10
+    deferral contract**, so it breaks tests that used "script-locked input / unscripted
+    mint" as a no-witness shortcut — they must migrate to provide a script, use a
+    no-credential/reference input, or assert the new reject. Confirmed breakage:
+    `recordsBlockDiffWithIntraBlockNettingAndRollsBack`,
+    `defersScriptLockedInputWithoutProvidedNativeScript`,
+    `defersMintingPolicyWithoutProvidedNativeScript`,
+    `requiresCertificateAndWithdrawalKeyWitnesses`, `mintsMultiAsset`,
+    `MempoolTest.acceptsValidTransactionsAndChainsDependents` (its `tx` helper builds
+    script-locked outputs); node-app/bean-wallet not yet swept.
+  - **EXTRANEOUS** *(not started)* — needs the **complete** Conway `getScriptsNeeded`
+    incl. **certifying / voting / proposing** script credentials (keys 4/19/20 — the
+    last two are currently `skipValue`d), else a legitimately-needed script looks
+    extraneous → false-reject. Requires a `Transaction` governance-presence flag (or
+    extracted gov/cert script hashes) — a 17th canonical field rippling several
+    modules' tests.
+  Best finished as a dedicated increment: migrate the deferral-shortcut tests, land
+  MISSING, then decode cert/voting/proposing credentials and add EXTRANEOUS.
 - **TX-11 — REJECT-DIVERGENCE (bean stricter than the node):** value conservation
   rejects a valid first-time pool registration, off by `poolDeposit`
   (`LedgerValidator.java:438-448`) — the branch adds neither key nor pool deposit
