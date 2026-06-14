@@ -1,0 +1,114 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * The live <b>incremental stake</b> — each staking credential's lovelace controlled by the UTxO,
+ * accumulated as outputs are produced and consumed (plan 1b, step 2, {@code
+ * lode/plan/block-producer-readiness.md}). This is cardano-ledger's {@code IncrementalStake}: the
+ * UTxO half of the stake that the per-epoch snapshot freezes and the per-pool {@link
+ * PoolDistribution} is built from (the reward-balance half is added at snapshot time — plan 1c).
+ *
+ * <p>Stake is keyed by the <b>staking</b> credential, the bytes [29,57) of a CIP-19 base address
+ * ({@link Addresses#stakeCredentialOf}). Enterprise/pointer/reward/Byron outputs carry no inline
+ * staking credential and so contribute no stake — matching cardano-ledger, where pointer stake is
+ * no longer aggregated in Conway. Multi-asset value is irrelevant: only the lovelace (ada) coin
+ * counts toward stake.
+ *
+ * <p>To subtract on consumption we must know the spent output's staking credential and coin, which
+ * the {@link UtxoEntry} in a {@link LedgerDiff} does not retain — so this keeps its own stake-only
+ * index {@code outRef → (credential, coin)} of every stake-bearing unspent output. The index is
+ * seeded once from the bootstrap snapshot's UTxO (every output replayed through {@link #produce})
+ * and then maintained per block. Outputs with no staking credential are never indexed.
+ *
+ * <p><b>Footprint.</b> The index is O(stake-bearing UTxO) on the heap — fine for Preview/Preprod;
+ * the mainnet path resolves it off-heap (the separate M6a storage track), out of scope here.
+ *
+ * <p><b>Not thread-safe.</b> Confinement + locking are the caller's responsibility (the {@code
+ * LedgerStateTracker} holds it under its monitor), mirroring {@link LedgerDb}.
+ */
+public final class IncrementalStake {
+
+  /** A spent-output's contribution: which staking credential it stakes for, and how much ada. */
+  private record StakeRef(Credential credential, long coin) {}
+
+  /**
+   * staking credential → total controlled lovelace (the aggregate the distribution is built on).
+   */
+  private final Map<Credential, Long> byCredential = new HashMap<>();
+
+  /** stake-bearing unspent outputs: output ref → (staking credential, coin), for consumption. */
+  private final Map<Transaction.Input, StakeRef> index = new HashMap<>();
+
+  /**
+   * Record an output entering the UTxO: if its address carries a staking credential, add its coin
+   * to that credential's stake and remember the contribution so a later {@link #consume} can undo
+   * it. Outputs with no staking credential (enterprise/pointer/reward/Byron) are ignored. Also the
+   * seeding primitive: replay every snapshot UTxO output through this.
+   */
+  public void produce(Transaction.Input outRef, byte[] address, long coin) {
+    Credential stakeCred = Addresses.stakeCredentialOf(address);
+    if (stakeCred == null) {
+      return; // no inline staking credential: contributes no stake
+    }
+    byCredential.merge(stakeCred, coin, Long::sum);
+    index.put(outRef, new StakeRef(stakeCred, coin));
+  }
+
+  /**
+   * Record an output leaving the UTxO: if it was a stake-bearing output we indexed, subtract its
+   * coin from its staking credential (dropping the credential when it reaches zero). An input we
+   * never indexed (an enterprise output, or one outside the seeded set) contributes nothing and is
+   * silently ignored.
+   */
+  public void consume(Transaction.Input outRef) {
+    StakeRef ref = index.remove(outRef);
+    if (ref == null) {
+      return;
+    }
+    long remaining = byCredential.getOrDefault(ref.credential(), 0L) - ref.coin();
+    if (remaining <= 0) {
+      byCredential.remove(ref.credential());
+    } else {
+      byCredential.put(ref.credential(), remaining);
+    }
+  }
+
+  /** The lovelace controlled by {@code stakeCredential} via the UTxO (0 if none). */
+  public long stakeOf(Credential stakeCredential) {
+    return byCredential.getOrDefault(stakeCredential, 0L);
+  }
+
+  /** A read-only view of the per-credential UTxO stake. */
+  public Map<Credential, Long> byCredential() {
+    return Collections.unmodifiableMap(byCredential);
+  }
+
+  /** The number of distinct staking credentials currently controlling UTxO stake. */
+  public int credentialCount() {
+    return byCredential.size();
+  }
+
+  /** The number of stake-bearing unspent outputs currently indexed. */
+  public int indexedOutputCount() {
+    return index.size();
+  }
+}

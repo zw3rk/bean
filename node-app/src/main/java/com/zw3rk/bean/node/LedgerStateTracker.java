@@ -17,19 +17,21 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.util.Optional;
 
 /**
  * A {@link BlockSink} that keeps the live <b>cert / stake / pool state</b> ({@link LedgerState})
- * current with the followed chain — plan 1b/1c ({@code lode/plan/block-producer-readiness.md}),
- * the sibling of {@link GovernanceTracker} for the stake side. As each Conway block is applied it
- * folds every <em>valid</em> transaction's stake-side certificates ({@link
+ * current with the followed chain — plan 1b/1c ({@code lode/plan/block-producer-readiness.md}), the
+ * sibling of {@link GovernanceTracker} for the stake side. As each Conway block is applied it folds
+ * every <em>valid</em> transaction's stake-side certificates ({@link
  * StakeDelegationCerts#fromTxBody}) into the running state, so that — once the incremental-stake
  * and snapshot-rotation increments land — a per-epoch {@link PoolDistribution} can be served to the
  * Praos header validator ({@link PoolDistributionSource}, the seam that removes the header
@@ -85,22 +87,26 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
   }
 
   /**
-   * Fold one valid transaction body's stake-side certificates into the running state.
+   * Fold one valid transaction body into the running state: its input/output flow into the
+   * incremental stake, and its stake-side certificates into the delegation/registration/pool maps.
    * Package-visible for unit testing without a full block.
    *
-   * <p><b>Defensive:</b> a failure to decode one transaction's certificates is caught and skipped —
-   * it must never propagate out and stall the follow loop (cf. {@link GovernanceTracker}). The
-   * cert/stake state feeds future leader-election validation, not block validity, so a best-effort
-   * skip is safe and far preferable to wedging the follower on one surprising transaction.
+   * <p><b>Atomic + defensive:</b> both the body and the certificates are decoded <em>before</em>
+   * any mutation, so a decode failure leaves the state untouched; the failure is caught and skipped
+   * — it must never propagate out and stall the follow loop (cf. {@link GovernanceTracker}). This
+   * state feeds future leader-election validation, not block validity, so a best-effort skip is
+   * safe and far preferable to wedging the follower on one surprising transaction.
    */
   synchronized void applyTxBody(byte[] bodyBytes) {
     try {
+      Transaction tx = ConwayTx.decodeBody(bodyBytes);
       StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(bodyBytes);
+      ledgerState.applyTransaction(tx);
       if (!certs.isEmpty()) {
         ledgerState.applyStakeCerts(certs);
       }
     } catch (RuntimeException e) {
-      System.err.println("ledger-state: skipping tx whose stake certs failed to decode: " + e);
+      System.err.println("ledger-state: skipping tx whose body failed to decode: " + e);
     }
   }
 

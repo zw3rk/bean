@@ -52,6 +52,20 @@ final class LedgerStateTest {
     return Credential.keyHash(filled(28, b));
   }
 
+  /** A CIP-19 base address (testnet): header 0x00 ‖ 28 payment ‖ 28 stake. */
+  private static byte[] baseAddress(int stakeByte) {
+    byte[] a = new byte[57];
+    Arrays.fill(a, 1, 29, (byte) 0x11);
+    Arrays.fill(a, 29, 57, (byte) stakeByte);
+    return a;
+  }
+
+  private static Transaction tx(
+      byte[] txId, List<Transaction.Input> inputs, byte[] addr, long coin) {
+    return new Transaction(
+        txId, inputs, List.of(new Transaction.Output(addr, Transaction.Value.ada(coin))), 0L);
+  }
+
   @Test
   void registersDelegatesAndRegistersPool() {
     Credential staker = key(0x11);
@@ -112,10 +126,45 @@ final class LedgerStateTest {
             List.of()));
     s.applyStakeCerts(
         new TxStakeCerts(
-            List.of(new PoolDelegation(staker, poolB)), List.of(), List.of(), List.of(), List.of()));
+            List.of(new PoolDelegation(staker, poolB)),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of()));
 
     assertEquals(Optional.of(hex(poolB)), s.delegatedPool(staker));
     assertEquals(1, s.delegationCount());
+  }
+
+  @Test
+  void applyTransactionAddsOutputStakeToTheStakingCredential() {
+    LedgerState s = new LedgerState();
+    s.applyTransaction(tx(filled(32, 0xA0), List.of(), baseAddress(0x55), 100L));
+    assertEquals(100L, s.utxoStakeOf(Credential.keyHash(filled(28, 0x55))));
+    assertEquals(1, s.stakeCredentialCount());
+  }
+
+  @Test
+  void applyTransactionConsumesSpentInputStake() {
+    LedgerState s = new LedgerState();
+    byte[] producingTx = filled(32, 0xA0);
+    s.applyTransaction(tx(producingTx, List.of(), baseAddress(0x55), 100L));
+    // a later transaction spends that output (txId of the producer, index 0)
+    s.applyTransaction(
+        tx(
+            filled(32, 0xB0),
+            List.of(new Transaction.Input(producingTx, 0)),
+            baseAddress(0x66),
+            40L));
+    assertEquals(0L, s.utxoStakeOf(Credential.keyHash(filled(28, 0x55)))); // spent
+    assertEquals(40L, s.utxoStakeOf(Credential.keyHash(filled(28, 0x66)))); // new output
+  }
+
+  @Test
+  void seedUtxoSeedsStake() {
+    LedgerState s = new LedgerState();
+    s.seedUtxo(new Transaction.Input(filled(32, 0xA0), 0), baseAddress(0x55), 200L);
+    assertEquals(200L, s.utxoStakeOf(Credential.keyHash(filled(28, 0x55))));
   }
 
   @Test

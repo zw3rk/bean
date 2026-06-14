@@ -63,6 +63,32 @@ final class LedgerStateTrackerTest {
     return new CborWriter().writeMapHeader(1).writeUInt(0).writeArrayHeader(0).toByteArray();
   }
 
+  /** A CIP-19 base address (testnet): header 0x00 ‖ 28 payment ‖ 28 stake. */
+  private static byte[] baseAddress(int stakeByte) {
+    byte[] a = new byte[57];
+    Arrays.fill(a, 1, 29, (byte) 0x11);
+    Arrays.fill(a, 29, 57, (byte) stakeByte);
+    return a;
+  }
+
+  /** transaction_body { 0: inputs, 1: [ {0: addr, 1: coin} ], 2: fee } — one ada-only output. */
+  private static byte[] bodyWithOutput(byte[] address, long coin) {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(0) // inputs (empty)
+        .writeUInt(1)
+        .writeArrayHeader(1) // outputs
+        .writeMapHeader(2) // post-alonzo output {0: addr, 1: value}
+        .writeUInt(0)
+        .writeBytes(address)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .writeUInt(2)
+        .writeUInt(170_000L) // fee
+        .toByteArray();
+  }
+
   @Test
   void foldsPoolDelegationFromTransactions() {
     LedgerStateTracker t = new LedgerStateTracker();
@@ -72,6 +98,13 @@ final class LedgerStateTrackerTest {
     assertEquals(
         Optional.of(HexFormat.of().formatHex(poolId)),
         t.ledgerState().delegatedPool(Credential.keyHash(staker)));
+  }
+
+  @Test
+  void tracksUtxoStakeFromOutputs() {
+    LedgerStateTracker t = new LedgerStateTracker();
+    t.applyTxBody(bodyWithOutput(baseAddress(0x55), 100L));
+    assertEquals(100L, t.ledgerState().utxoStakeOf(Credential.keyHash(filled(28, 0x55))));
   }
 
   @Test
