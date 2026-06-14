@@ -458,17 +458,19 @@ public final class LedgerState {
 
   /**
    * Apply an epoch-boundary reward update ({@code nesRu}, as {@link RewardsCalculator} computes
-   * it): move the pot deltas (treasury {@code += ΔT}, reserves {@code += ΔR} with {@code ΔR ≤ 0};
-   * the fees pot is fully consumed into the reward pot, so it resets to 0) and credit each
-   * credential's reward. Sign convention verified bit-exact against {@code nesRu}
-   * (SnapshotLoaderIT).
+   * it), in the ledger's nesRu sign convention: the treasury <b>gains</b> {@code deltaTreasury} (a
+   * positive inflow) and the reserves <b>lose</b> {@code deltaReserves} (a positive outflow — the
+   * monetary expansion net of undistributed rewards); the fees pot is fully consumed into the
+   * reward pot, so it resets to 0. Each credential's reward is credited. The pots are conserved:
+   * {@code deltaReserves + fees == deltaTreasury + Σ rewards} (verified bit-exact against {@code
+   * nesRu} in SnapshotLoaderIT / LedgerStateCrossCheckIT).
    */
   public void applyRewardUpdate(RewardsCalculator.Result update) {
     if (pots != null) {
       setPots(
           new Pots(
               pots.treasury() + update.deltaTreasury(),
-              pots.reserves() + update.deltaReserves(),
+              pots.reserves() - update.deltaReserves(),
               0));
     }
     for (Map.Entry<Credential, Long> e : update.rewards().entrySet()) {

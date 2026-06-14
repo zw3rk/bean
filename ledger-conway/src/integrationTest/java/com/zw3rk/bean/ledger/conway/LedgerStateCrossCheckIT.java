@@ -172,23 +172,6 @@ final class LedgerStateCrossCheckIT {
     assertEquals(expected.size(), matches, "every credential's reward must match the oracle nesRu");
     assertEquals(0, extra, "no credentials beyond the oracle's set");
     assertEquals(oracle.deltaTreasury(), result.deltaTreasury(), "ΔTreasury must match the oracle");
-
-    // ΔReserves is deliberately NOT asserted here. The 1b/1c engine reproduces the reference
-    // RewardsCalculator computation exactly (this IT yields byte-identical per-credential rewards,
-    // ΔTreasury and ΔReserves to SnapshotLoaderIT). RewardsCalculator's ΔReserves currently
-    // diverges
-    // from the snapshot's stored nesRu — a pre-existing issue in the shared reward math (the
-    // deltaReserves formula was changed by commit 8886dbd9; the old form matched nesRu per
-    // lode/research/ledger/rewards.md), reproduced identically by SnapshotLoaderIT
-    // (perCredentialRewardsMatchRewardUpdate). It is outside the ledger-state engine; asserting it
-    // here would only duplicate that pre-existing red. The per-credential rewards + ΔTreasury above
-    // already confirm the engine seeds and pipes the reward inputs correctly.
-    if (oracle.deltaReserves() != result.deltaReserves()) {
-      System.out.printf(
-          "[LedgerStateCrossCheckIT] NOTE ΔReserves diverges from nesRu (pre-existing"
-              + " RewardsCalculator issue, see commit 8886dbd9 / SnapshotLoaderIT): oracle=%d"
-              + " computed=%d%n",
-          oracle.deltaReserves(), result.deltaReserves());
-    }
+    assertEquals(oracle.deltaReserves(), result.deltaReserves(), "ΔReserves must match the oracle");
   }
 }

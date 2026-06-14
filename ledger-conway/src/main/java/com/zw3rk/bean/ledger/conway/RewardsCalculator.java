@@ -35,7 +35,12 @@ public final class RewardsCalculator {
 
   private RewardsCalculator() {}
 
-  /** Per-credential rewards plus the treasury/reserve deltas for the boundary. */
+  /**
+   * Per-credential rewards plus the boundary pot deltas, in the ledger's nesRu sign convention:
+   * {@code deltaTreasury} is the positive lovelace INFLOW to the treasury, and {@code
+   * deltaReserves} is the positive lovelace OUTFLOW from the reserves (see the derivation where it
+   * is computed). Applied as {@code treasury += deltaTreasury; reserves -= deltaReserves}.
+   */
   public record Result(Map<Credential, Long> rewards, long deltaTreasury, long deltaReserves) {
     public long effectiveRewards() {
       return rewards.values().stream().mapToLong(Long::longValue).sum();
@@ -95,11 +100,11 @@ public final class RewardsCalculator {
       PoolParameters pp = e.getValue();
       long stake = poolStake.getOrDefault(poolId, 0L);
       long ownerStake = ownerStake(pp, poolId, stakeDist, hex);
-      // beta = blocksN / max(1, blocksTotal) (mkApparentPerformance): the max(1, …) both matches the
+      // beta = blocksN / max(1, blocksTotal) (mkApparentPerformance): the max(1, …) both matches
+      // the
       // ledger and keeps a zero-block epoch from dividing by zero. The same guard strategy is used
       // consistently across the calculator.
-      Ratio blocksRatio =
-          Ratio.of(blocksByPool.getOrDefault(poolId, 0L), Math.max(1, blocksCount));
+      Ratio blocksRatio = Ratio.of(blocksByPool.getOrDefault(poolId, 0L), Math.max(1, blocksCount));
       Ratio apparent = Rewards.apparentPerformance(blocksRatio, activeStake, stake);
       long optimal =
           Rewards.optimalReward(
@@ -141,11 +146,29 @@ public final class RewardsCalculator {
       }
     }
 
-    // deltaReserves = -(totalRewardsPaid - availableRewards); reserves cover what fees don't.
-    // The rewards paid come from two sources: fees (incentives) and reserves.
+    // deltaReserves — the net lovelace LEAVING the reserves this epoch, in the sign convention the
+    // ledger stores in nesRu: a POSITIVE OUTFLOW (the symmetric counterpart of deltaTreasury, a
+    // positive INFLOW). Two flows touch the reserves: the monetary expansion `incentives` is drawn
+    // OUT of them (the dominant term), and the rewards that were available but went UNDISTRIBUTED
+    // (`availableRewards - totalRewardsPaid`) flow BACK in. So the net outflow is:
+    //
+    //     deltaReserves = incentives - (availableRewards - totalRewardsPaid)
+    //                   = incentives + totalRewardsPaid - availableRewards
+    //
+    // This is bit-exact against the snapshot's stored nesRu.deltaReserves (asserted live in
+    // SnapshotLoaderIT + LedgerStateCrossCheckIT against a real Conway snapshot) and conserves the
+    // pots — Σ out == Σ in:  deltaReserves + deltaFees(= fees) == deltaTreasury + totalRewardsPaid.
+    // It is APPLIED as `reserves -= deltaReserves; treasury += deltaTreasury; fees = 0`
+    // (LedgerState.applyRewardUpdate), matching how the ledger applies nesRu.
+    //
+    // DO NOT "simplify" this to `availableRewards - totalRewardsPaid`: that silently drops the
+    // `incentives` draw — the monetary expansion, the largest term — so the result no longer
+    // matches
+    // nesRu (it diverges by exactly `incentives`). That regression was made once (commit 8886dbd9,
+    // "deltaReserves formula fixed") and caught by the snapshot cross-check; hence this note. The
+    // `incentives` term is NOT optional.
     long totalRewardsPaid = sum(rewards.values());
-    long fromReserves = totalRewardsPaid - availableRewards;
-    long deltaReserves = -fromReserves;
+    long deltaReserves = incentives + totalRewardsPaid - availableRewards;
     return new Result(rewards, treasuryTax, deltaReserves);
   }
 

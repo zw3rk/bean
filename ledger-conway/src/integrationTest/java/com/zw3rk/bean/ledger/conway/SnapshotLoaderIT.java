@@ -259,22 +259,20 @@ final class SnapshotLoaderIT {
 
     // The reward update rewards the epoch whose blocks are in nesBprev (the epoch
     // that completed before the calculation began). Locking to that block count:
-    // treasury tax equals the oracle's deltaTreasury, and the reserve delta
-    // (-(effective - available)) must match deltaReserves — both bit-exact and sign-correct.
+    // treasury tax equals the oracle's deltaTreasury, and the reserve outflow —
+    // the monetary expansion drawn out (incentives) net of the undistributed rewards
+    // that flow back (available - effective) — must match the oracle's positive deltaReserves.
     Ratio eff = Rewards.efficiency(Math.max(1, blocksPrev), slotCoeffInverse, epochLength);
     long incentives = Rewards.incentives(eff, rp.rho(), pots.reserves());
     long total = incentives + pots.fees();
     long treasuryTax = Rewards.treasuryTax(rp.tau(), total);
     long available = total - treasuryTax;
-    long deltaReserves = -(effective - available);   // reserves cover what fees don't
+    long deltaReserves =
+        incentives + effective - available; // = incentives - (available - effective)
     assertEquals(
-        ru.deltaTreasury(),
-        treasuryTax,
-        "treasury tax must equal the oracle deltaTreasury");
+        ru.deltaTreasury(), treasuryTax, "treasury tax must equal the oracle deltaTreasury");
     assertEquals(
-        ru.deltaReserves(),
-        deltaReserves,
-        "reserve delta must match the oracle deltaReserves");
+        ru.deltaReserves(), deltaReserves, "reserve delta must match the oracle deltaReserves");
     assertTrue(
         maxSupply - pots.reserves() > 0, "total stake (maxSupply - reserves) must be positive");
   }
@@ -339,14 +337,8 @@ final class SnapshotLoaderIT {
 
     assertEquals(expected.size(), matches, "every credential's reward must match the node oracle");
     assertEquals(0, extra, "no credentials beyond the oracle's set");
-    assertEquals(
-        ru.deltaTreasury(),
-        result.deltaTreasury(),
-        "deltaTreasury must match the oracle");
-    assertEquals(
-        ru.deltaReserves(),
-        result.deltaReserves(),
-        "deltaReserves must match the oracle");
+    assertEquals(ru.deltaTreasury(), result.deltaTreasury(), "deltaTreasury must match the oracle");
+    assertEquals(ru.deltaReserves(), result.deltaReserves(), "deltaReserves must match the oracle");
   }
 
   @Test
