@@ -73,6 +73,15 @@ snapshot decodes to three concrete 32-byte nonces (epoch `db1a6eb2…`, evolving
   load is structurally verified, but no absolute-value oracle is wired in.
 - ~~The candidate-freeze slot logic~~ — **done** (`PraosNonces.applyBlock` / `tickEpoch`, H-10):
   per block `candidate' = evolving'` until `slot + stabilityWindow ≥ firstSlotNextEpoch` (then
-  frozen) and `lab' = headerHash`; at the boundary `epoch' = candidate ⭒ lastEpochBlock` and
+  frozen) and `lab' = prevHashToNonce(hvPrevHash b)` — the header's **prev-hash** (the parent's
+  already-computed hash) cast DIRECTLY to a nonce (neutral at the genesis successor), per
+  ouroboros-consensus `reupdateChainDepState`; **not** a re-hash and **not** this header's own bytes
+  (matching line "Also per block" above). At the boundary `epoch' = candidate ⭒ lastEpochBlock` and
   `lastEpochBlock' = lab`. Still pending: wiring it into a full header rule, plus the reward/treasury
   update and stake-distribution snapshot (mark/set/go) — large, not block-validity-critical.
+  - **Bug fixed 2026-06-14:** `HeaderMonitor` had derived `lab` as `Blake2b256(currentHeaderBytes)`
+    — the off-by-one corrupted `lastEpochBlock` and so every self-computed epoch nonce, surfacing as
+    5879 crypto-only header divergences from the first block of epoch 1326 on a Preview epoch-1324
+    snapshot (1324/1325 read their nonces from the snapshot, so were clean). Corrected to the
+    prev-hash; verified live — the catch-up past 1326 dropped divergences 5879 → 0 over 7648 headers
+    (the chain is the oracle). Regression: `HeaderMonitorTest.labNonceIsThePrevHashNotThisHeadersOwnHash`.
