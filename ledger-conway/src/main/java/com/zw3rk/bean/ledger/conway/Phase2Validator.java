@@ -16,11 +16,13 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.plutus.uplc.CekMachine;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
 import com.zw3rk.bean.plutus.uplc.UplcFlatDecoder;
-import com.zw3rk.bean.plutus.uplc.UplcParser;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -30,12 +32,12 @@ import java.util.Map;
 /**
  * Bridge between the ledger and the UPLC evaluator for phase-2 script validation.
  *
- * <p>Evaluates Plutus scripts (V1/V2/V3) from the transaction's witness set
- * against their redeemers. Each redeemer identifies which script to run
- * (by input index for spending, by policy ID index for minting, etc.).
+ * <p>Evaluates Plutus scripts (V1/V2/V3) from the transaction's witness set against their
+ * redeemers. Each redeemer identifies which script to run (by input index for spending, by policy
+ * ID index for minting, etc.).
  *
- * <p>Scripts that fail evaluation are marked in the result's failedRedeemers
- * bit set. The overall validity is true only if all redeemers pass.
+ * <p>Scripts that fail evaluation are marked in the result's failedRedeemers bit set. The overall
+ * validity is true only if all redeemers pass.
  */
 public final class Phase2Validator {
 
@@ -52,17 +54,14 @@ public final class Phase2Validator {
       ProtocolParams pparams,
       Map<Transaction.Input, UtxoEntry> utxo) {
 
-    // Collect all Plutus scripts
+    // Collect the witness-set Plutus scripts. (A redeemer's validator may instead be a *reference*
+    // script resolved from the UTxO, so allScripts being empty does NOT mean "no phase-2".)
     List<WitnessSet.PlutusScript> allScripts = new ArrayList<>();
     allScripts.addAll(witnessSet.plutusV1Scripts());
     allScripts.addAll(witnessSet.plutusV2Scripts());
     allScripts.addAll(witnessSet.plutusV3Scripts());
 
-    // No Plutus scripts → deferred-authorized (always passes)
-    if (allScripts.isEmpty()) {
-      return new Result(true, List.of(), ExBudget.ZERO, new BitSet());
-    }
-
+    // No redeemers → no phase-2 scripts to run (deferred-authorized).
     List<WitnessSet.Redeemer> redeemers = witnessSet.redeemers();
     if (redeemers.isEmpty()) {
       return new Result(true, List.of(), ExBudget.ZERO, new BitSet());
@@ -88,49 +87,27 @@ public final class Phase2Validator {
       }
 
       try {
-        // Parse and evaluate: detect format before parsing.
-        // Flat-encoded UPLC has small version naturals as first bytes (≤ 8 for typical
-        // versions), while textual UPLC starts with '(' (0x28) or higher bytes.
-        UplcAst.Program program;
-        byte[] scriptCbor = script.cbor();
-        boolean looksFlat = scriptCbor.length >= 3
-            && (scriptCbor[0] & 0xFF) <= 8
-            && (scriptCbor[1] & 0xFF) <= 8
-            && (scriptCbor[2] & 0xFF) <= 8;
-        if (looksFlat) {
-          program = UplcFlatDecoder.decode(scriptCbor);
-        } else {
-          program = UplcParser.parse(new String(scriptCbor));
-          program = UplcParser.toDeBruijn(program);
-        }
+        // Real on-chain scripts are flat-encoded, frequently inside one or more CBOR byte-string
+        // wrappers (single- AND double-wrapped both occur on-chain). Peel to raw flat, then
+        // flat-decode. (The old "looks flat" heuristic — first bytes ≤ 8 — mis-routed wrapped
+        // scripts, whose first byte is a CBOR byte-string header (0x58/0x59/0x5a), to the textual
+        // parser; that was the dominant live phase-2 divergence — see phase2-live-differential.md.)
+        UplcAst.Program program = UplcFlatDecoder.decode(peelToFlat(script.cbor()));
 
-        // Build the ScriptContext for this redeemer's purpose
-        byte[] contextCbor = buildContext(redeemer, tx);
-        UplcAst.Const.DataValue contextData = new UplcAst.Const.DataValue(contextCbor);
-
-        // Apply the script to datum, redeemer, and context
+        // Build the ScriptContext and apply it under the language's calling convention
+        // (V1/V2 spend = 3 args, mint/cert/reward = 2; V3 = 1). See ScriptContextBuilder.
         UplcAst.Term applied =
-            new UplcAst.Term.Apply(
-                new UplcAst.Term.Apply(
-                    new UplcAst.Term.Apply(
-                        program.term(),
-                        new UplcAst.Term.Constant(
-                            new UplcAst.Const.DataValue(redeemer.datum()))),
-                    new UplcAst.Term.Constant(
-                        new UplcAst.Const.DataValue(redeemer.redeemerCbor()))),
-                new UplcAst.Term.Constant(contextData));
+            ScriptContextBuilder.apply(program, script.language(), redeemer, tx, witnessSet, utxo);
 
-        CekMachine.EvalResult result = CekMachine.evaluateWithBudget(applied);
-
-        // Check the result: scripts must return True
-        if (!isTrue(result.value())) {
-          errors.add("redeemer " + i + ": script returned false");
-          failed.set(i);
-          allValid = false;
-        } else {
-          totalCpu += result.budget().cpu();
-          totalMem += result.budget().memory();
-        }
+        // Evaluate within the redeemer's DECLARED budget (restricting mode): a script that
+        // overruns its declared exUnits aborts (BudgetExhausted, caught below → failed), exactly
+        // as the node fails such a script. A Plutus validator SUCCEEDS iff it evaluates without
+        // error within budget — the ledger does NOT inspect the result value (real validators
+        // return unit, not Bool). exUnitsSteps is the CPU dimension, exUnitsMem the memory.
+        ExBudget declared = new ExBudget(redeemer.exUnitsSteps(), redeemer.exUnitsMem());
+        CekMachine.EvalResult result = CekMachine.evaluateWithinBudget(applied, declared);
+        totalCpu += result.budget().cpu();
+        totalMem += result.budget().memory();
       } catch (Exception e) {
         errors.add("redeemer " + i + ": " + e.getMessage());
         failed.set(i);
@@ -141,73 +118,110 @@ public final class Phase2Validator {
     return new Result(allValid, errors, new ExBudget(totalCpu, totalMem), failed);
   }
 
-  /** Find the Plutus script for a redeemer based on its tag and index,
-   *  matching by credential hash (Blake2b-224(languageTag || scriptCbor)). */
+  /**
+   * Find the Plutus script for a redeemer based on its tag and index, matching by credential hash
+   * (Blake2b-224(languageTag || scriptCbor)).
+   */
   private static WitnessSet.PlutusScript findScript(
-      WitnessSet.Redeemer redeemer, Transaction tx,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
       List<WitnessSet.PlutusScript> allScripts,
       Map<Transaction.Input, UtxoEntry> utxo) {
 
     return switch (redeemer.tag()) {
       case SPEND -> {
-        // Find the input at redeemer.index() and extract its payment credential
-        if (redeemer.index() < tx.inputs().size() && utxo != null) {
-          Transaction.Input input = tx.inputs().get(redeemer.index());
-          UtxoEntry entry = utxo.get(input);
+        // The validator's hash is the spent output's payment credential. The redeemer index points
+        // into the ledger's SORTED inputs (the inputs field is a set), not the raw wire order.
+        List<Transaction.Input> sorted = ScriptContextBuilder.sortedInputs(tx.inputs());
+        if (redeemer.index() < sorted.size() && utxo != null) {
+          UtxoEntry entry = utxo.get(sorted.get(redeemer.index()));
           if (entry != null && entry.paymentCredential() != null) {
-            byte[] targetHash = entry.paymentCredential().hash();
-            for (WitnessSet.PlutusScript s : allScripts) {
-              if (Arrays.equals(s.scriptHash(), targetHash)) {
-                yield s;
-              }
-            }
+            yield resolveByHash(entry.paymentCredential().hash(), allScripts, tx, utxo);
           }
         }
         yield null;
       }
       case MINT -> {
-        // Mint redeemer: match by policy ID in the mint bundle
-        for (WitnessSet.PlutusScript s : allScripts) {
-          for (AssetId aid : tx.mint().quantities().keySet()) {
-            if (Arrays.equals(s.scriptHash(), aid.policyId())) {
-              yield s;
-            }
+        // The validator's hash is one of the mint policy IDs.
+        for (AssetId aid : tx.mint().quantities().keySet()) {
+          WitnessSet.PlutusScript s = resolveByHash(aid.policyId(), allScripts, tx, utxo);
+          if (s != null) {
+            yield s;
           }
         }
         yield null;
       }
-      case CERT, REWARD -> {
-        // For cert/reward, match by first script (common case: single script)
-        yield allScripts.isEmpty() ? null : allScripts.getFirst();
-      }
+      case CERT, REWARD ->
+          // Cert/reward credential resolution is not modelled yet (B4); fall back to the single
+          // witness script when unambiguous.
+          allScripts.size() == 1 ? allScripts.getFirst() : null;
     };
   }
 
-  /** Build the ScriptContext for a redeemer's purpose. */
-  private static byte[] buildContext(WitnessSet.Redeemer redeemer, Transaction tx) {
-    return switch (redeemer.tag()) {
-      case SPEND -> {
-        Transaction.Input spentInput = tx.inputs().isEmpty()
-            ? new Transaction.Input(new byte[32], 0)
-            : tx.inputs().get(Math.min(redeemer.index(), tx.inputs().size() - 1));
-        yield ScriptDataBuilder.buildSpendingContext(spentInput, tx);
+  /**
+   * Resolve the Plutus script whose hash is {@code targetHash}: first from the witness set, then —
+   * the on-chain <b>reference script</b> pattern — from the reference scripts attached to the
+   * resolved outputs of the transaction's inputs and reference inputs. A Conway validator is
+   * commonly supplied this way rather than copied into the witness set.
+   */
+  private static WitnessSet.PlutusScript resolveByHash(
+      byte[] targetHash,
+      List<WitnessSet.PlutusScript> allScripts,
+      Transaction tx,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    for (WitnessSet.PlutusScript s : allScripts) {
+      if (Arrays.equals(s.scriptHash(), targetHash)) {
+        return s;
       }
-      default -> ScriptDataBuilder.buildEmptyContext();
-    };
+    }
+    if (utxo != null) {
+      List<Transaction.Input> resolvable = new ArrayList<>(tx.inputs());
+      resolvable.addAll(tx.referenceInputs());
+      for (Transaction.Input in : resolvable) {
+        UtxoEntry e = utxo.get(in);
+        if (e != null
+            && e.referenceScript() != null
+            && Arrays.equals(e.referenceScript().scriptHash(), targetHash)) {
+          return e.referenceScript();
+        }
+      }
+    }
+    return null;
   }
 
-  /** Check if a CEK value represents Plutus True. */
-  private static boolean isTrue(CekMachine.CekValue v) {
-    return v instanceof CekMachine.CekValue.Con(var c)
-        && c instanceof UplcAst.Const.BoolValue(var b)
-        && b;
+  /**
+   * Peel every CBOR byte-string wrapper down to raw flat bytes. A Plutus script rides in the
+   * witness set as a {@code bytes} value whose content may itself be CBOR (single- or
+   * double-wrapped both occur on-chain); the flat decoder needs the innermost raw flat. The script
+   * <em>hash</em> is unaffected — it is taken over the witness bytes as they appear (see {@code
+   * WitnessSet.PlutusScript#scriptHash}); only the decode peels.
+   */
+  public static byte[] peelToFlat(byte[] bytes) {
+    byte[] flat = bytes;
+    for (byte[] inner = tryUnwrap(flat); inner != null; inner = tryUnwrap(flat)) {
+      flat = inner;
+    }
+    return flat;
+  }
+
+  /** If {@code b} is exactly one CBOR byte string spanning the whole buffer, return its content. */
+  private static byte[] tryUnwrap(byte[] b) {
+    if (b.length == 0 || ((b[0] & 0xFF) >>> 5) != 2) {
+      return null; // not a CBOR byte string (major type 2)
+    }
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(b));
+      MemorySegment bs = r.readByteString();
+      if (r.position() != b.length) {
+        return null; // trailing data → not a pure wrapper, leave as-is
+      }
+      return bs.toArray(ValueLayout.JAVA_BYTE);
+    } catch (RuntimeException e) {
+      return null; // malformed → not a wrapper we can peel
+    }
   }
 
   /** The result of phase-2 script evaluation. */
   public record Result(
-      boolean valid,
-      List<String> errors,
-      ExBudget budgetUsed,
-      BitSet failedRedeemers
-  ) {}
+      boolean valid, List<String> errors, ExBudget budgetUsed, BitSet failedRedeemers) {}
 }

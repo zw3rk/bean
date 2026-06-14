@@ -424,14 +424,56 @@ public final class Mempool {
 
   // ----- internals -----
 
+  /**
+   * M5 phase-2 mempool enforcement (reversible). On by default; disable with {@code
+   * -Dcardano.bean.phase2.enforce=false} (or {@link #setPhase2Enforce}) to fall back to refusing
+   * all Plutus transactions. The block-follow path is unaffected (it stays monitor-only — a false
+   * reject there would halt the chain, so it is gated on the zero-divergence soak).
+   */
+  private boolean phase2Enforce =
+      !"false".equalsIgnoreCase(System.getProperty("cardano.bean.phase2.enforce", "true"));
+
+  /** Toggle M5 phase-2 mempool enforcement (the reversible flip; for ops / tests). */
+  public synchronized void setPhase2Enforce(boolean enforce) {
+    this.phase2Enforce = enforce;
+  }
+
+  /**
+   * Evaluate a Plutus transaction's phase-2 scripts; empty = passed (continue to phase-1), present
+   * = the reject reason. Requires full-validation mode (a resolved working UTxO to build the {@code
+   * ScriptContext}); otherwise — or when enforcement is disabled — the transaction is unsupported.
+   */
+  private Optional<String> validatePhase2(Tx tx) {
+    if (!phase2Enforce || !fullValidation || working == null || pparams == null) {
+      return Optional.of("Plutus scripts/redeemers are not yet supported (phase-2 deferred to M5)");
+    }
+    try {
+      Phase2Validator.Result r =
+          Phase2Validator.evaluateScripts(tx.transaction(), tx.witnessSet(), pparams, working);
+      return r.valid()
+          ? Optional.empty()
+          : Optional.of("phase-2 script validation failed: " + String.join("; ", r.errors()));
+    } catch (RuntimeException e) {
+      return Optional.of("phase-2 evaluation error: " + e.getMessage());
+    }
+  }
+
   /** Validate a candidate; empty = admissible, present = the reject reason. */
   private Optional<String> validate(Tx tx) {
-    // TX-1: bean cannot evaluate Plutus phase-2 (deferred to M5), so it must not admit a tx
-    // carrying Plutus scripts or redeemers and then forge/diffuse it trusting the declared is_valid
-    // flag — the network re-runs phase-2 and would reject the block. Refuse such txs on both the
-    // full and relaxed paths.
+    // TX-1 / M5: a Plutus (phase-2) transaction. When phase-2 enforcement is enabled and we have a
+    // resolved UTxO to build the ScriptContext against (full-validation mode), evaluate the scripts
+    // and admit only if they pass — so bean does not diffuse/forge a tx the network's phase-2 would
+    // reject, and (the inverse) no longer blanket-rejects every valid Plutus tx. Without
+    // enforcement
+    // or a resolved UTxO (relaxed witness-only mode), bean cannot determine the outcome, so such
+    // txs
+    // remain unsupported (refused) as before. This is the mempool half of the M5 flip; the
+    // block-follow path stays monitor-only until the zero-divergence soak (BlockValidator).
     if (tx.witnessSet().hasPlutus()) {
-      return Optional.of("Plutus scripts/redeemers are not yet supported (phase-2 deferred to M5)");
+      Optional<String> phase2 = validatePhase2(tx);
+      if (phase2.isPresent()) {
+        return phase2;
+      }
     }
     // POOL-2: bound the per-tx Ed25519 verification work (each witness is verified under the lock).
     if (tx.witnessSet().vkeyWitnesses().size() > MAX_WITNESSES) {

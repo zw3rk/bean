@@ -1,0 +1,485 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The offline <b>ScriptContext oracle</b> (#27): cardano-ledger's Conway translation golden ({@code
+ * golden/translations-conway.cbor}, see that dir's README) pins, for 100 real Conway-complete
+ * transactions, the <b>node-produced {@code TxInfo}</b> built from each {@code (tx, resolved UTxO,
+ * purpose)}. bean decodes the tx + UTxO with its own decoders and is diffed against the node's
+ * result — a deterministic offline regression with no live node, no soak in the loop.
+ *
+ * <p><b>This first cut</b> asserts the foundation: bean decodes every golden tx, and its derived
+ * {@code TxId} (Blake2b-256 of the canonical body) matches the {@code txInfoId} of the node's
+ * {@code TxInfo}. The full byte-exact value-level diff of every {@code TxInfo} field
+ * (inputs/outputs/datums/value/certs/withdrawals/governance) — which drives the remaining B-stage
+ * to zero phase-2 divergence — is the expansion that builds on this same decode pipeline.
+ *
+ * <p>The golden's {@code resultTxInfo} is a cborg-Generic <em>structural</em> encoding ({@code
+ * [ctorIdx, fields…]}; newtypes wrapped {@code [0, inner]}), not Plutus {@code Data}, so the
+ * comparison is value-level (here: navigate to the TxId field and compare the bytes).
+ */
+final class TranslationGoldenTest {
+
+  @Test
+  void beanDecodesEveryGoldenTxAndTxIdMatchesTheNode() throws IOException {
+    byte[] all = readGolden();
+    Assumptions.assumeTrue(all != null, "translations golden not on the test classpath");
+
+    CborReader r = new CborReader(MemorySegment.ofArray(all));
+    r.readArrayHeader(); // top-level (indefinite) list of instances
+    int total = 0;
+    int idMatch = 0;
+    int decoded = 0;
+    while (!r.tryReadBreak()) {
+      r.readArrayHeader(); // [protVer, language, utxo, tx, purpose, result]
+      r.readArrayHeader(); // protVer = [major, minor]
+      r.readUInt();
+      r.readUInt();
+      int language = (int) r.readUInt(); // 0/1/2 = V1/V2/V3
+      r.readRawItem(); // resolved UTxO (decoded by the field-level expansion)
+      byte[] tx = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      r.readRawItem(); // purpose
+      byte[] result = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      total++;
+
+      // bean must decode every real Conway tx the node produced (no exception).
+      byte[] beanTxId = ConwayTx.decodeTransaction(tx).body().txId();
+      decoded++;
+      // ...and its TxId must equal the node's TxInfo.txInfoId byte-for-byte.
+      if (java.util.Arrays.equals(beanTxId, extractTxInfoId(result, language))) {
+        idMatch++;
+      }
+    }
+
+    assertEquals(100, total, "expected 100 translation instances");
+    assertEquals(total, decoded, "bean must decode every golden Conway tx");
+    assertEquals(
+        total, idMatch, "bean's derived TxId must match the node's TxInfo.txInfoId for all");
+    assertTrue(total > 0);
+  }
+
+  /**
+   * Encoder check: bean builds a ScriptContext for every golden (tx, UTxO), and its {@code TxInfo}
+   * field count matches both the spec (V1=10, V2=12, V3=16) AND the node's golden — validating the
+   * gross structure of the ScriptContext <em>builder</em> on 100 real Conway txs (the decoder is
+   * covered above). The per-field value diff (datums/value/certs/wdrl/gov) builds on this same
+   * path.
+   */
+  @Test
+  void beanBuildsContextWithMatchingTxInfoFieldCounts() throws IOException {
+    byte[] all = readGolden();
+    Assumptions.assumeTrue(all != null, "translations golden not on the test classpath");
+
+    CborReader r = new CborReader(MemorySegment.ofArray(all));
+    r.readArrayHeader();
+    int total = 0;
+    int built = 0;
+    int countMatch = 0;
+    List<String> fails = new ArrayList<>();
+    while (!r.tryReadBreak()) {
+      r.readArrayHeader(); // 6 fields
+      r.readArrayHeader();
+      r.readUInt();
+      r.readUInt(); // protVer
+      int language = (int) r.readUInt();
+      byte[] utxoBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      byte[] tx = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      r.readRawItem(); // purpose
+      byte[] result = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      total++;
+      try {
+        ConwayTx.DecodedTransaction dec = ConwayTx.decodeTransaction(tx);
+        Map<Transaction.Input, UtxoEntry> utxo = decodeUtxo(utxoBytes);
+        WitnessSet.PlutusScript.Language lang =
+            language == 0
+                ? WitnessSet.PlutusScript.Language.V1
+                : language == 1
+                    ? WitnessSet.PlutusScript.Language.V2
+                    : WitnessSet.PlutusScript.Language.V3;
+        // The TxInfo is purpose-independent; a SPEND redeemer index 0 suffices to build the
+        // context.
+        WitnessSet.Redeemer redeemer =
+            new WitnessSet.Redeemer(
+                WitnessSet.Redeemer.Tag.SPEND, 0, null, new byte[] {0x00}, 1000, 1000);
+        byte[] ctx =
+            ScriptContextBuilder.buildContext(lang, redeemer, dec.body(), dec.witnessSet(), utxo);
+        built++;
+        int beanCount = beanTxInfoFieldCount(ctx);
+        int goldenCount = goldenTxInfoFieldCount(result);
+        int expected = language == 0 ? 10 : language == 1 ? 12 : 16;
+        if (beanCount == expected && goldenCount == expected) {
+          countMatch++;
+        } else {
+          fails.add(
+              "tx#"
+                  + total
+                  + " lang="
+                  + language
+                  + " beanCount="
+                  + beanCount
+                  + " goldenCount="
+                  + goldenCount
+                  + " expected="
+                  + expected);
+        }
+      } catch (RuntimeException e) {
+        fails.add("tx#" + total + " EXC " + e);
+      }
+    }
+    assertEquals(100, total, "expected 100 instances");
+    assertEquals(
+        total,
+        built,
+        "bean must build a ScriptContext for every golden tx; first fails: "
+            + fails.subList(0, Math.min(10, fails.size())));
+    assertEquals(
+        total,
+        countMatch,
+        "TxInfo field count must match the spec + the node; first fails: "
+            + fails.subList(0, Math.min(10, fails.size())));
+  }
+
+  /** Decode the golden's resolved UTxO ({@code TxIn -> TxOut}) into bean's resolved-entry map. */
+  private static Map<Transaction.Input, UtxoEntry> decodeUtxo(byte[] bytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(bytes));
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // optional set/tag wrapper
+    }
+    long n = r.readMapHeader();
+    boolean indef = n < 0;
+    Map<Transaction.Input, UtxoEntry> m = new HashMap<>();
+    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+      r.readArrayHeader(); // TxIn = [txid, idx]
+      byte[] txid = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      long idx = r.readUInt();
+      byte[] txout = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      m.put(new Transaction.Input(txid, idx), ConwayTx.decodeTxOutEntry(txout));
+    }
+    return m;
+  }
+
+  /** Field count of bean's ScriptContext's {@code TxInfo} (Constr 0; first ScriptContext field). */
+  private static int beanTxInfoFieldCount(byte[] ctx) {
+    CborReader r = new CborReader(MemorySegment.ofArray(ctx));
+    r.readTag(); // ScriptContext Constr 0
+    r.readArrayHeader(); // [txInfo, purpose] (V1/V2) or [txInfo, redeemer, scriptInfo] (V3)
+    r.readTag(); // TxInfo Constr 0
+    return (int) r.readArrayHeader();
+  }
+
+  /**
+   * Field count of the golden's structural {@code TxInfo} ({@code [arm, [ctorIdx, ...fields]]}).
+   */
+  private static int goldenTxInfoFieldCount(byte[] result) {
+    CborReader r = new CborReader(MemorySegment.ofArray(result));
+    r.readArrayHeader(); // [arm, txinfo]
+    r.readUInt(); // arm
+    long len = r.readArrayHeader(); // 1 + nfields
+    return (int) (len - 1);
+  }
+
+  /**
+   * WIP scaffold (disabled) — the leaf-flatten value diff (design: phase2-live-differential.md).
+   * Flattens bean's {@code TxInfo} {@code Data} and the golden's structural {@code TxInfo} to leaf
+   * sequences and reports matches + first-divergence (the leaf index pinpoints the field). The
+   * probe is self-diagnosing and a first run revealed FLATTEN desync bugs to iron out (major-7 /
+   * break on V2/V3; V1 leaf-count skew) — NOT encoder verdicts. Disabled until the flatten matches
+   * the known-correct fields (inputs' TxOutRefs = the tx's inputs); each residual mismatch is then
+   * a real B-stage field bug → fix → re-run → zero. Writes {@code /tmp/leaf-diff.txt}.
+   */
+  @org.junit.jupiter.api.Disabled(
+      "WIP: flattenData (bean) now clean 100/100; flattenStructural (golden) still desyncs on V2/V3"
+          + " — one more flatten fix. Already confirms a real bug: pointer-staking (V1 leaf 3).")
+  @Test
+  void leafFlattenValueDiffProbe() throws IOException {
+    byte[] all = readGolden();
+    Assumptions.assumeTrue(all != null, "golden absent");
+    CborReader r = new CborReader(MemorySegment.ofArray(all));
+    r.readArrayHeader();
+    int total = 0;
+    int fullMatch = 0;
+    StringBuilder log = new StringBuilder();
+    java.util.Map<String, Integer> firstDivergenceByLeaf = new java.util.TreeMap<>();
+    while (!r.tryReadBreak()) {
+      r.readArrayHeader();
+      r.readArrayHeader();
+      r.readUInt();
+      r.readUInt();
+      int language = (int) r.readUInt();
+      byte[] utxoBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      byte[] tx = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      r.readRawItem();
+      byte[] result = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      total++;
+      try {
+        ConwayTx.DecodedTransaction dec = ConwayTx.decodeTransaction(tx);
+        WitnessSet.PlutusScript.Language lang =
+            language == 0
+                ? WitnessSet.PlutusScript.Language.V1
+                : language == 1
+                    ? WitnessSet.PlutusScript.Language.V2
+                    : WitnessSet.PlutusScript.Language.V3;
+        WitnessSet.Redeemer rd =
+            new WitnessSet.Redeemer(
+                WitnessSet.Redeemer.Tag.SPEND, 0, null, new byte[] {0x00}, 1000, 1000);
+        byte[] ctx =
+            ScriptContextBuilder.buildContext(
+                lang, rd, dec.body(), dec.witnessSet(), decodeUtxo(utxoBytes));
+        List<String> beanLeaves = new ArrayList<>();
+        CborReader br = new CborReader(MemorySegment.ofArray(ctx));
+        br.readTag(); // ScriptContext Constr 0
+        br.readArrayHeader();
+        flattenData(br, beanLeaves); // field 0 = TxInfo
+        List<String> goldenLeaves = new ArrayList<>();
+        CborReader gr = new CborReader(MemorySegment.ofArray(result));
+        gr.readArrayHeader();
+        gr.readUInt(); // arm
+        flattenStructural(gr, goldenLeaves); // the TxInfo
+        if (beanLeaves.equals(goldenLeaves)) {
+          fullMatch++;
+        } else {
+          int k = 0;
+          while (k < beanLeaves.size()
+              && k < goldenLeaves.size()
+              && beanLeaves.get(k).equals(goldenLeaves.get(k))) {
+            k++;
+          }
+          firstDivergenceByLeaf.merge("leaf#" + k, 1, Integer::sum);
+          if (log.length() < 4000) {
+            log.append(
+                String.format(
+                    "tx#%d lang=%d beanLeaves=%d goldenLeaves=%d firstDiff@%d bean=%s golden=%s%n",
+                    total,
+                    language,
+                    beanLeaves.size(),
+                    goldenLeaves.size(),
+                    k,
+                    k < beanLeaves.size() ? beanLeaves.get(k) : "<end>",
+                    k < goldenLeaves.size() ? goldenLeaves.get(k) : "<end>"));
+          }
+        }
+      } catch (RuntimeException e) {
+        if (log.length() < 4000) {
+          log.append("tx#").append(total).append(" EXC ").append(e).append('\n');
+        }
+      }
+    }
+    StringBuilder head = new StringBuilder();
+    head.append("LEAF-FLATTEN DIFF: fullMatch=")
+        .append(fullMatch)
+        .append('/')
+        .append(total)
+        .append('\n');
+    head.append("first-divergence histogram (leaf index -> #instances): ")
+        .append(firstDivergenceByLeaf)
+        .append("\n\n");
+    java.nio.file.Files.writeString(
+        java.nio.file.Path.of("/tmp/leaf-diff.txt"), head + log.toString());
+  }
+
+  private static void flattenData(CborReader r, List<String> out) {
+    int m = r.peekMajorType();
+    switch (m) {
+      case 0, 1 -> out.add("I:" + r.readBigInteger());
+      case 2 ->
+          out.add(
+              "B:"
+                  + java.util.HexFormat.of()
+                      .formatHex(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+      case 4 -> { // bean list = indefinite array
+        long len = r.readArrayHeader();
+        if (len < 0) {
+          while (!r.tryReadBreak()) flattenData(r, out);
+        } else {
+          for (long k = 0; k < len; k++) flattenData(r, out);
+        }
+      }
+      case 5 -> {
+        long n = r.readMapHeader();
+        boolean indef = n < 0;
+        for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+          flattenData(r, out);
+          flattenData(r, out);
+        }
+      }
+      case 6 -> { // Constr (tag 121+) — flatten fields, NOT the tag; or bignum
+        long t = r.readTag();
+        if (t == 2 || t == 3) {
+          byte[] bs = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          out.add(
+              "I:"
+                  + (t == 2
+                      ? new java.math.BigInteger(1, bs)
+                      : java.math.BigInteger.valueOf(-1)
+                          .subtract(new java.math.BigInteger(1, bs))));
+        } else {
+          // A Constr's field array is DEFINITE for bean's own ScriptContext nodes but INDEFINITE
+          // for
+          // an embedded Plutus Data datum (Plutus encodes Constr fields as an indefinite array).
+          long len = r.readArrayHeader();
+          if (len < 0) {
+            while (!r.tryReadBreak()) flattenData(r, out);
+          } else {
+            for (long k = 0; k < len; k++) flattenData(r, out);
+          }
+        }
+      }
+      default ->
+          throw new IllegalStateException("flattenData: major " + m + " @pos=" + r.position());
+    }
+  }
+
+  private static void flattenStructural(CborReader r, List<String> out) {
+    int m = r.peekMajorType();
+    switch (m) {
+      case 0, 1 -> out.add("I:" + r.readBigInteger());
+      case 2 ->
+          out.add(
+              "B:"
+                  + java.util.HexFormat.of()
+                      .formatHex(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+      case 4 -> {
+        long len = r.readArrayHeader();
+        if (len < 0) { // Haskell list → flatten all
+          while (!r.tryReadBreak()) flattenStructural(r, out);
+        } else { // constructor → skip elem 0 (ctorIdx), flatten the rest
+          r.skipValue();
+          for (long k = 1; k < len; k++) flattenStructural(r, out);
+        }
+      }
+      case 5 -> {
+        long n = r.readMapHeader();
+        boolean indef = n < 0;
+        for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+          flattenStructural(r, out);
+          flattenStructural(r, out);
+        }
+      }
+      case 6 -> {
+        long t = r.readTag();
+        if (t == 2 || t == 3) {
+          byte[] bs = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          out.add(
+              "I:"
+                  + (t == 2
+                      ? new java.math.BigInteger(1, bs)
+                      : java.math.BigInteger.valueOf(-1)
+                          .subtract(new java.math.BigInteger(1, bs))));
+        } else {
+          flattenStructural(r, out); // tag wraps one item
+        }
+      }
+      case 7 -> { // bool / null / float — skip + mark (surfaces as a leaf so any mismatch shows up)
+        r.skipValue();
+        out.add("S7");
+      }
+      default -> throw new IllegalStateException("flattenStructural: major " + m);
+    }
+  }
+
+  @org.junit.jupiter.api.Disabled("debug helper — enable to pinpoint a flatten desync byte")
+  @Test
+  void debugFirstFlattenFailure() throws IOException {
+    byte[] all = readGolden();
+    Assumptions.assumeTrue(all != null, "golden absent");
+    CborReader r = new CborReader(MemorySegment.ofArray(all));
+    r.readArrayHeader();
+    int idx = 0;
+    while (!r.tryReadBreak()) {
+      r.readArrayHeader();
+      r.readArrayHeader();
+      r.readUInt();
+      r.readUInt();
+      int language = (int) r.readUInt();
+      r.readRawItem(); // utxo
+      r.readRawItem(); // tx
+      r.readRawItem(); // purpose
+      byte[] result = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      idx++;
+      CborReader gr = new CborReader(MemorySegment.ofArray(result));
+      try {
+        gr.readArrayHeader(); // [arm, txinfo]
+        gr.readUInt(); // arm
+        flattenStructural(gr, new ArrayList<>());
+      } catch (RuntimeException e) {
+        String hexDump = java.util.HexFormat.of().formatHex(result);
+        java.nio.file.Files.writeString(
+            java.nio.file.Path.of("/tmp/debug-flatten.txt"),
+            "instance#"
+                + idx
+                + " language="
+                + language
+                + " resultLen="
+                + result.length
+                + " failPos="
+                + gr.position()
+                + "\nFAIL (structural): "
+                + e
+                + "\nresult hex (full):\n"
+                + hexDump
+                + "\n");
+        return;
+      }
+    }
+    java.nio.file.Files.writeString(
+        java.nio.file.Path.of("/tmp/debug-flatten.txt"),
+        "no structural flatten failure across all instances\n");
+  }
+
+  private static byte[] readGolden() throws IOException {
+    try (InputStream in =
+        TranslationGoldenTest.class.getResourceAsStream("/golden/translations-conway.cbor")) {
+      return in == null ? null : in.readAllBytes();
+    }
+  }
+
+  /**
+   * Navigate the structural (cborg-Generic) {@code VersionedTxInfo} = {@code [arm, [ctorIdx,
+   * ...fields]]} to {@code txInfoId} and extract the 32-byte TxId. Field index: V1=9, V2=11, V3=11.
+   * TxId is the cborg newtype {@code [0, bytes]}.
+   */
+  private static byte[] extractTxInfoId(byte[] result, int language) {
+    CborReader r = new CborReader(MemorySegment.ofArray(result));
+    r.readArrayHeader(); // [arm, txinfo]
+    r.readUInt(); // arm
+    r.readArrayHeader(); // [ctorIdx, ...fields]
+    r.readUInt(); // ctorIdx (0)
+    int idIndex = language == 0 ? 9 : 11;
+    for (int k = 0; k < idIndex; k++) {
+      r.skipValue();
+    }
+    r.readArrayHeader(); // TxId = [ctorIdx, bytes]
+    r.readUInt();
+    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+}

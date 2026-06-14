@@ -60,8 +60,9 @@ public final class SodiumVrf {
 
   static {
     Linker linker = Linker.nativeLinker();
-    SymbolLookup sodium =
-        SymbolLookup.libraryLookup(System.mapLibraryName("sodium"), Arena.global());
+    // Resolve libsodium to an absolute path (CRY-1) — see SodiumLibrary: a bare leaf name fails to
+    // dlopen in a hardened-runtime forked JVM on macOS even though the nix shell exports the path.
+    SymbolLookup sodium = SodiumLibrary.load();
     MethodHandle init =
         downcall(linker, sodium, "sodium_init", FunctionDescriptor.of(ValueLayout.JAVA_INT));
     try {
@@ -201,7 +202,9 @@ public final class SodiumVrf {
   }
 
   /** Query a no-argument {@code size_t} constant function (e.g. {@code ..._ietfdraft03_bytes}). */
-  /** Fail fast at class init if a queried native size does not match the expected draft-03 value. */
+  /**
+   * Fail fast at class init if a queried native size does not match the expected draft-03 value.
+   */
   private static void requireSize(String what, int actual, int expected) {
     if (actual != expected) {
       throw new ExceptionInInitializerError(
@@ -236,10 +239,10 @@ public final class SodiumVrf {
   }
 
   /**
-   * Copy {@code bytes} into an arena-allocated {@link MemorySegment}. Uses
-   * {@code Math.max(1, bytes.length)} because the FFM API on some JDK versions rejects
-   * {@code arena.allocate(0)}, so zero-length arrays get a 1-byte allocation whose first
-   * byte is never read — the {@code MemorySegment.copy} length is {@code bytes.length} (0).
+   * Copy {@code bytes} into an arena-allocated {@link MemorySegment}. Uses {@code Math.max(1,
+   * bytes.length)} because the FFM API on some JDK versions rejects {@code arena.allocate(0)}, so
+   * zero-length arrays get a 1-byte allocation whose first byte is never read — the {@code
+   * MemorySegment.copy} length is {@code bytes.length} (0).
    */
   private static MemorySegment copyIn(Arena arena, byte[] bytes) {
     MemorySegment segment = arena.allocate(Math.max(1, bytes.length));

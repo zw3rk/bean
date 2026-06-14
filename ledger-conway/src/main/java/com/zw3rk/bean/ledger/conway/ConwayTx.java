@@ -260,13 +260,13 @@ public final class ConwayTx {
     // (TX-9/TX-10): the cert authorizing credentials, committee/DRep script voters, and
     // parameter-change/treasury-withdrawal guardrail policies.
     List<byte[]> requiredScriptWitnesses = new ArrayList<>();
-    // Whether the tx carries governance actions (voting/proposal procedures, keys 19/20) — a
-    // decoded
-    // property for future governance-rule validation (the script needs themselves are captured in
-    // requiredScriptWitnesses above).
+    // Whether the tx carries governance actions (voting/proposal procedures, keys 19/20). When set,
+    // the structured votes/proposals are decoded from the body (Governance.fromTxBody) below — that
+    // populates Transaction.governance, which the phase-2 TxInfo votes map (B5a) reads.
     boolean[] hasGovernanceActions = {false};
-    // The reward accounts withdrawn from (their full bytes), for the network-id check (TX-6).
-    List<byte[]> withdrawalRewardAccounts = new ArrayList<>();
+    // The withdrawals (reward account ‖ coin): the network-id check (TX-6, phase-1) needs the
+    // account headers; the phase-2 TxInfo withdrawals map needs the per-account coin (B3).
+    List<Transaction.Withdrawal> withdrawalEntries = new ArrayList<>();
     forEachMapEntry(
         r,
         key -> {
@@ -279,7 +279,7 @@ public final class ConwayTx {
                 certificates[0] =
                     decodeCertificates(r, requiredKeyWitnesses, requiredScriptWitnesses);
             case 5 -> // {reward_account => coin}
-                withdrawals[0] = sumWithdrawals(r, requiredKeyWitnesses, withdrawalRewardAccounts);
+                withdrawals[0] = sumWithdrawals(r, requiredKeyWitnesses, withdrawalEntries);
             case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
             case 8 -> validityStart[0] = r.readUInt(); // invalid_before
             case 9 -> mint[0] = decodeMultiAsset(r, true); // mint/burn (signed, non-zero)
@@ -341,7 +341,7 @@ public final class ConwayTx {
         networkId[0],
         currentTreasuryValue[0],
         requiredKeyWitnesses,
-        withdrawalRewardAccounts,
+        withdrawalEntries,
         requiredScriptWitnesses,
         hasGovernanceActions[0],
         governance);
@@ -445,6 +445,7 @@ public final class ConwayTx {
     boolean[] poolReg = {false};
     long[] deposits = {0};
     long[] refunds = {0};
+    List<Cert> certs = new ArrayList<>();
     if (r.peekMajorType() == 6) {
       r.readTag(); // optional set tag (258)
     }
@@ -457,85 +458,178 @@ public final class ConwayTx {
           switch (tag) {
             case 0 -> { // stake_registration => +keyDeposit (no required witness)
               keyRegs[0]++;
-              skipItems(r, rest);
+              Credential c = readCredentialValue(r);
+              certs.add(new Cert.RegStaking(c, java.util.OptionalLong.empty()));
+              skipItems(r, rest - 1);
             }
             case 1 -> { // stake_deregistration => -keyDeposit; the credential authorizes
               keyDeregs[0]++;
-              requireCredentialWitness(r, witnesses, scriptWitnesses);
+              Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
+              certs.add(new Cert.UnRegStaking(c, java.util.OptionalLong.empty()));
               skipItems(r, rest - 1);
             }
-            case 2, 9, 10, 14, 15, 18 -> {
-              // stake_delegation / vote_deleg / stake_vote_deleg / committee hot-auth /
-              // committee cold-resign / drep update: the leading credential authorizes, no deposit.
-              requireCredentialWitness(r, witnesses, scriptWitnesses);
-              skipItems(r, rest - 1);
+            case 2 -> { // stake_delegation (to a pool): the credential authorizes
+              Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
+              byte[] pool = bytes(r.readByteString());
+              certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.Stake(pool)));
+              skipItems(r, rest - 2);
+            }
+            case 9 -> { // vote_deleg (to a DRep): the credential authorizes
+              Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
+              Cert.DRep drep = readDRep(r);
+              certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.Vote(drep)));
+              skipItems(r, rest - 2);
+            }
+            case 10 -> { // stake_vote_deleg: the credential authorizes
+              Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
+              byte[] pool = bytes(r.readByteString());
+              Cert.DRep drep = readDRep(r);
+              certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.StakeVote(pool, drep)));
+              skipItems(r, rest - 3);
             }
             case 3 -> { // pool_registration: the operator (cold) key and every owner authorize
               poolReg[0] = true; // poolDeposit is conditional on untracked state (see conservation)
-              witnesses.add(bytes(r.readByteString())); // operator cold key-hash
-              skipItems(r, 5); // vrf_keyhash, pledge, cost, margin, reward_account
+              byte[] operator = bytes(r.readByteString()); // operator cold key-hash
+              witnesses.add(operator);
+              byte[] vrf = bytes(r.readByteString()); // vrf key-hash (32 bytes)
+              skipItems(r, 4); // pledge, cost, margin, reward_account
               if (r.peekMajorType() == 6) {
                 r.readTag(); // optional set tag (258) on pool_owners
               }
               forEachItem(r, () -> witnesses.add(bytes(r.readByteString()))); // pool_owners
               skipItems(r, 2); // relays, pool_metadata
+              certs.add(new Cert.PoolRegister(operator, vrf));
             }
             case 4 -> { // pool_retirement: the pool (cold) key authorizes
-              witnesses.add(bytes(r.readByteString())); // pool cold key-hash
-              skipItems(r, rest - 1); // retirement epoch
-            }
-            case 7 -> { // reg_cert: credential authorizes, then explicit deposit
-              requireCredentialWitness(r, witnesses, scriptWitnesses);
-              deposits[0] += r.readUInt();
+              byte[] pool = bytes(r.readByteString()); // pool cold key-hash
+              witnesses.add(pool);
+              long epoch = r.readUInt();
+              certs.add(new Cert.PoolRetire(pool, epoch));
               skipItems(r, rest - 2);
             }
-            case 8, 17 -> { // unreg_cert / unreg_drep_cert: credential authorizes, then refund
-              requireCredentialWitness(r, witnesses, scriptWitnesses);
-              refunds[0] += r.readUInt();
+            case 7 -> { // reg_cert: credential authorizes, then explicit deposit
+              Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
+              long deposit = r.readUInt();
+              deposits[0] += deposit;
+              certs.add(new Cert.RegStaking(c, java.util.OptionalLong.of(deposit)));
+              skipItems(r, rest - 2);
+            }
+            case 8 -> { // unreg_cert: credential authorizes, then refund
+              Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
+              long refund = r.readUInt();
+              refunds[0] += refund;
+              certs.add(new Cert.UnRegStaking(c, java.util.OptionalLong.of(refund)));
+              skipItems(r, rest - 2);
+            }
+            case 17 -> { // unreg_drep_cert: credential authorizes, then refund
+              Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
+              long refund = r.readUInt();
+              refunds[0] += refund;
+              certs.add(new Cert.UnRegDRep(c, refund));
               skipItems(r, rest - 2);
             }
             case 16 -> { // reg_drep_cert: credential, deposit, anchor — registration needs no
               // witness
-              r.skipValue();
-              deposits[0] += r.readUInt();
+              Credential c = readCredentialValue(r);
+              long deposit = r.readUInt();
+              deposits[0] += deposit;
+              certs.add(new Cert.RegDRep(c, deposit));
+              skipItems(r, rest - 2); // anchor (dropped)
+            }
+            case 18 -> { // update_drep: the credential authorizes; anchor dropped
+              Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
+              certs.add(new Cert.UpdateDRep(c));
+              skipItems(r, rest - 1); // anchor (dropped)
+            }
+            case 14 -> { // auth_committee_hot: the cold credential authorizes
+              Credential cold = readCredentialValue(r);
+              addCredWitness(cold, witnesses, scriptWitnesses);
+              Credential hot = readCredentialValue(r);
+              certs.add(new Cert.AuthHotCommittee(cold, hot));
               skipItems(r, rest - 2);
             }
-            case 11, 12 -> { // (stake|vote)_reg_deleg: credential authorizes, target, then deposit
-              requireCredentialWitness(r, witnesses, scriptWitnesses);
-              r.skipValue(); // pool or drep target
-              deposits[0] += r.readUInt();
+            case 15 -> { // resign_committee_cold: the cold credential authorizes; anchor dropped
+              Credential cold = readCredentialValue(r);
+              addCredWitness(cold, witnesses, scriptWitnesses);
+              certs.add(new Cert.ResignColdCommittee(cold));
+              skipItems(r, rest - 1); // anchor (dropped)
+            }
+            case 11 -> { // stake_reg_deleg (to a pool): credential authorizes, then deposit
+              Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
+              byte[] pool = bytes(r.readByteString());
+              long deposit = r.readUInt();
+              deposits[0] += deposit;
+              certs.add(new Cert.RegDeleg(c, new Cert.Delegatee.Stake(pool), deposit));
+              skipItems(r, rest - 3);
+            }
+            case 12 -> { // vote_reg_deleg (to a DRep): credential authorizes, then deposit
+              Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
+              Cert.DRep drep = readDRep(r);
+              long deposit = r.readUInt();
+              deposits[0] += deposit;
+              certs.add(new Cert.RegDeleg(c, new Cert.Delegatee.Vote(drep), deposit));
               skipItems(r, rest - 3);
             }
             case 13 -> { // stake_vote_reg_deleg: credential authorizes, pool, drep, then deposit
-              requireCredentialWitness(r, witnesses, scriptWitnesses);
-              r.skipValue();
-              r.skipValue();
-              deposits[0] += r.readUInt();
+              Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
+              byte[] pool = bytes(r.readByteString());
+              Cert.DRep drep = readDRep(r);
+              long deposit = r.readUInt();
+              deposits[0] += deposit;
+              certs.add(new Cert.RegDeleg(c, new Cert.Delegatee.StakeVote(pool, drep), deposit));
               skipItems(r, rest - 4);
             }
             default -> throw new IllegalStateException("unknown certificate tag " + tag);
           }
         });
-    return new Certificates(keyRegs[0], keyDeregs[0], poolReg[0], deposits[0], refunds[0]);
+    return new Certificates(keyRegs[0], keyDeregs[0], poolReg[0], deposits[0], refunds[0], certs);
   }
 
-  /**
-   * Read a credential {@code [type, hash]}: a <em>key</em> credential (type 0) must be
-   * vkey-witnessed (added to {@code witnesses}); a <em>script</em> credential (type 1) is a
-   * "certifying script needed" (TX-9/TX-10) — its hash is collected into {@code scriptWitnesses} so
-   * its native script can be checked for satisfaction and presence (Plutus/reference scripts
-   * deferred).
-   */
-  private static void requireCredentialWitness(
-      CborReader r, List<byte[]> witnesses, List<byte[]> scriptWitnesses) {
+  /** Read a credential {@code [type, hash]} ({@code type} 0 = key-hash, 1 = script-hash). */
+  private static Credential readCredentialValue(CborReader r) {
     r.readArrayHeader(); // [type, hash]
     long type = r.readUInt();
     byte[] hash = bytes(r.readByteString());
-    if (type == 0) {
-      witnesses.add(hash);
+    return new Credential(type == 1, hash);
+  }
+
+  /**
+   * Collect a certificate credential's witness need: a <em>key</em> credential (type 0) must be
+   * vkey-witnessed (added to {@code witnesses}); a <em>script</em> credential (type 1) is a
+   * certifying-script need (TX-9/TX-10) — its hash is collected into {@code scriptWitnesses} so its
+   * native script can be checked for satisfaction and presence (Plutus/reference scripts deferred).
+   */
+  private static void addCredWitness(
+      Credential c, List<byte[]> witnesses, List<byte[]> scriptWitnesses) {
+    if (c.isScript()) {
+      scriptWitnesses.add(c.hash());
     } else {
-      scriptWitnesses.add(hash);
+      witnesses.add(c.hash());
     }
+  }
+
+  /** Read a {@code drep} ({@code [0,keyhash] / [1,scripthash] / [2] / [3]}). */
+  private static Cert.DRep readDRep(CborReader r) {
+    r.readArrayHeader(); // [type] or [type, hash]
+    int type = (int) r.readUInt();
+    return switch (type) {
+      case 0 -> new Cert.DRep.Cred(Credential.keyHash(bytes(r.readByteString())));
+      case 1 -> new Cert.DRep.Cred(Credential.scriptHash(bytes(r.readByteString())));
+      case 2 -> new Cert.DRep.AlwaysAbstain();
+      case 3 -> new Cert.DRep.AlwaysNoConfidence();
+      default -> throw new IllegalStateException("unknown drep type " + type);
+    };
   }
 
   private static void skipItems(CborReader r, long count) {
@@ -545,27 +639,31 @@ public final class ConwayTx {
   }
 
   /**
-   * Sum the coins in a withdrawals map {@code { reward_account => coin }} and collect each reward
+   * Sum the coins in a withdrawals map {@code { reward_account => coin }}, recording each {@code
+   * (account, coin)} entry (for the phase-2 TxInfo withdrawals map) and collecting each reward
    * account's key-credential witness (H-2): withdrawing from a key-credential reward account
-   * requires that key to sign.
+   * requires that key to sign. Entries are recorded in CBOR wire order; the ScriptContext encoder
+   * re-sorts them into the ledger's {@code Ord RewardAccount} order.
    */
   private static long sumWithdrawals(
-      CborReader r, List<byte[]> witnesses, List<byte[]> rewardAccounts) {
+      CborReader r, List<byte[]> witnesses, List<Transaction.Withdrawal> entries) {
     long total = 0;
     long n = r.readMapHeader();
     if (n < 0) {
       while (!r.tryReadBreak()) {
         byte[] account = bytes(r.readByteString()); // reward_account
-        rewardAccounts.add(account);
+        long coin = r.readUInt();
+        entries.add(new Transaction.Withdrawal(account, coin));
         addRewardAccountWitness(account, witnesses);
-        total += r.readUInt(); // coin
+        total += coin;
       }
     } else {
       for (long i = 0; i < n; i++) {
         byte[] account = bytes(r.readByteString());
-        rewardAccounts.add(account);
+        long coin = r.readUInt();
+        entries.add(new Transaction.Withdrawal(account, coin));
         addRewardAccountWitness(account, witnesses);
-        total += r.readUInt();
+        total += coin;
       }
     }
     return total;
@@ -710,7 +808,10 @@ public final class ConwayTx {
     return new UtxoEntry(
         o.value().coin(),
         Addresses.paymentCredentialOf(o.address()),
+        Addresses.stakeCredentialOf(o.address()),
         o.value().multiAsset(),
+        o.referenceScript(),
+        o.datum(),
         referenceScriptSize(conwayTxOut));
   }
 
@@ -746,8 +847,55 @@ public final class ConwayTx {
   private static Transaction.Output decodeSizedOutput(CborReader r) {
     byte[] raw = bytes(r.readRawItem());
     Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(raw)));
-    // Keep the value's own size (captured by decodeOutput) alongside the whole-output size.
-    return new Transaction.Output(o.address(), o.value(), raw.length, o.valueSize());
+    // Keep the value's own size (TX-8) alongside the whole-output size + the phase-2 fields (B1).
+    return new Transaction.Output(
+        o.address(), o.value(), raw.length, o.valueSize(), o.referenceScript(), o.datum());
+  }
+
+  /**
+   * Decode a Conway TxOut {@code datum_option} (key 2): {@code [0, hash32]} = a datum hash; {@code
+   * [1, data]} where {@code data = #6.24(bytes .cbor plutus_data)} = an inline datum (unwrapped to
+   * the inner plutus_data CBOR).
+   */
+  private static Transaction.Output.OutputDatum decodeDatumOption(CborReader r) {
+    r.readArrayHeader(); // [tag, ...]
+    int tag = (int) r.readUInt();
+    if (tag == 0) {
+      return new Transaction.Output.OutputDatum(bytes(r.readByteString()), null); // datum hash
+    }
+    // tag 1: inline datum, wrapped #6.24(bytes .cbor plutus_data); unwrap to the inner plutus_data.
+    byte[] inline = r.peekMajorType() == 6 ? bytes(r.readCborInCbor()) : bytes(r.readRawItem());
+    return new Transaction.Output.OutputDatum(null, inline);
+  }
+
+  /**
+   * Decode a Conway TxOut reference script (key 3): {@code script_ref = #6.24(bytes .cbor [type,
+   * scriptbytes])} where {@code type} 0=native, 1=PlutusV1, 2=V2, 3=V3. Returns the Plutus script
+   * (its {@code scriptbytes} are the {@code plutus_vN} value, hashed/decoded exactly like a witness
+   * script), or {@code null} for a native (timelock) reference script — native scripts are not
+   * phase-2 validators.
+   */
+  private static WitnessSet.PlutusScript decodeReferenceScript(CborReader r) {
+    // Peel tag 24 + the byte string off the reader (always consumed, so the caller stays aligned).
+    CborReader sr = new CborReader(r.readCborInCbor());
+    try {
+      sr.readArrayHeader(); // [type, script]
+      int type = (int) sr.readUInt();
+      WitnessSet.PlutusScript.Language lang =
+          switch (type) {
+            case 1 -> WitnessSet.PlutusScript.Language.V1;
+            case 2 -> WitnessSet.PlutusScript.Language.V2;
+            case 3 -> WitnessSet.PlutusScript.Language.V3;
+            default -> null; // 0 = native (timelock)
+          };
+      return lang == null ? null : new WitnessSet.PlutusScript(lang, bytes(sr.readByteString()));
+    } catch (RuntimeException malformed) {
+      // A script_ref we cannot structurally parse as [type, script] (e.g. a non-array inner value):
+      // leave it unresolved for phase-2 rather than wedge the whole tx decode. Its byte size for
+      // the
+      // TX-3 reference-script min-fee surcharge is computed separately (referenceScriptSize).
+      return null;
+    }
   }
 
   private static Transaction.Output decodeOutput(CborReader r) {
@@ -755,6 +903,8 @@ public final class ConwayTx {
       byte[][] address = {new byte[0]};
       Transaction.Value[] value = {Transaction.Value.ada(0)};
       int[] valueSize = {0};
+      WitnessSet.PlutusScript[] refScript = {null};
+      Transaction.Output.OutputDatum[] datum = {null};
       forEachMapEntry(
           r,
           key -> {
@@ -766,20 +916,26 @@ public final class ConwayTx {
                 value[0] = decodeValue(new CborReader(MemorySegment.ofArray(rawValue)));
                 valueSize[0] = rawValue.length;
               }
+              case 2 -> datum[0] = decodeDatumOption(r); // datum hash or inline datum
+              case 3 -> refScript[0] = decodeReferenceScript(r); // script_ref (the on-chain script)
               default -> r.skipValue();
             }
           });
-      return new Transaction.Output(address[0], value[0], 0, valueSize[0]);
+      return new Transaction.Output(address[0], value[0], 0, valueSize[0], refScript[0], datum[0]);
     }
-    // legacy array form: [address, value, ?datum_hash]
+    // legacy array form: [address, value, ?datum_hash] — the optional 3rd element is a datum hash.
     long len = r.readArrayHeader();
     byte[] address = bytes(r.readByteString());
     byte[] rawValue = bytes(r.readRawItem());
     Transaction.Value value = decodeValue(new CborReader(MemorySegment.ofArray(rawValue)));
-    for (long i = 2; i < len; i++) {
-      r.skipValue(); // optional datum_hash
+    Transaction.Output.OutputDatum datum = null;
+    if (len > 2) {
+      datum = new Transaction.Output.OutputDatum(bytes(r.readByteString()), null);
+      for (long i = 3; i < len; i++) {
+        r.skipValue();
+      }
     }
-    return new Transaction.Output(address, value, 0, rawValue.length);
+    return new Transaction.Output(address, value, 0, rawValue.length, null, datum);
   }
 
   private static Transaction.Value decodeValue(CborReader r) {

@@ -23,222 +23,240 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Encodes ledger types as Plutus Data (CBOR) for ScriptContext.
+ * Byte-exact encoders for the constituent types of a Plutus {@code ScriptContext}, emitting each as
+ * Plutus {@code Data} (CBOR). These are the shared primitives; the per-version {@code TxInfo} /
+ * {@code ScriptContext} assembly lives in {@link ScriptContextBuilder}.
  *
- * <p>ScriptContext = Constr 0 [TxInfo, ScriptPurpose]
- * <p>TxInfo = Constr 0 [inputs, outputs, fee, mint, dcert, wdrl,
- *                        validRange, signatories, redeemers, data, id]
+ * <p><b>Correctness is byte-for-byte.</b> A script sees the context as {@code Data}; any difference
+ * in Constr tag, field order, or map ordering changes what the script inspects (and its ex-units),
+ * so this mirrors {@code IntersectMBO/plutus} ({@code PlutusLedgerApi.{V1,V2,V3}}) and the ledger's
+ * construction exactly. See <a
+ * href="../../../../../../../../../lode/research/plutus/scriptcontext-encoding.md">scriptcontext-encoding.md</a>.
+ *
+ * <p>Key invariants enforced here: the Plutus {@code ToData} encoder does <b>not</b> sort maps —
+ * all ordering is imposed by the caller (the ledger). {@code Bool}: False=Constr&nbsp;0,
+ * True=Constr&nbsp;1. {@code Maybe}: Just=Constr&nbsp;0&nbsp;[x], Nothing=Constr&nbsp;1&nbsp;[].
+ * {@code TxId} and all hash/bytes newtypes encode as a <b>bare</b> bytestring (not {@code Constr 0
+ * [B]}); {@code Lovelace}/ {@code POSIXTime} as a bare integer; {@code Value} as a bare nested map.
  */
 public final class ScriptDataBuilder {
 
   private ScriptDataBuilder() {}
 
-  // ---- Primitives -----------------------------------------------------------
+  // ---- Plutus Data primitives ----------------------------------------------
 
+  /** {@code Constr tag fields}. */
   static byte[] constr(long tag, List<byte[]> fields) {
-    List<UplcAst.Const> consts = new ArrayList<>();
-    for (byte[] f : fields) consts.add(new UplcAst.Const.DataValue(f));
-    return Builtins.encodeCborConstr(BigInteger.valueOf(tag),
-        new UplcAst.Const.ProtoList(consts));
+    List<UplcAst.Const> consts = new ArrayList<>(fields.size());
+    for (byte[] f : fields) {
+      consts.add(new UplcAst.Const.DataValue(f));
+    }
+    return Builtins.encodeCborConstr(BigInteger.valueOf(tag), new UplcAst.Const.ProtoList(consts));
   }
-  static byte[] constr0(List<byte[]> fields) { return constr(0, fields); }
-  static byte[] constr0(byte[] a) { return constr0(List.of(a)); }
 
-  static byte[] i(long n) { return Builtins.encodeCborInteger(BigInteger.valueOf(n)); }
-  static byte[] b(byte[] bytes) { return Builtins.encodeCborByteString(bytes); }
+  /** Integer ({@code I}). */
+  static byte[] i(long n) {
+    return Builtins.encodeCborInteger(BigInteger.valueOf(n));
+  }
 
+  /** Integer ({@code I}) from a {@link BigInteger} (asset quantities, large coins). */
+  static byte[] iBig(BigInteger n) {
+    return Builtins.encodeCborInteger(n);
+  }
+
+  /** Byte string ({@code B}). */
+  static byte[] b(byte[] bytes) {
+    return Builtins.encodeCborByteString(bytes);
+  }
+
+  /** {@code Data} list node from already-encoded element {@code Data}. */
   static byte[] list(List<byte[]> items) {
-    List<UplcAst.Const> consts = new ArrayList<>();
-    for (byte[] item : items) consts.add(new UplcAst.Const.DataValue(item));
+    List<UplcAst.Const> consts = new ArrayList<>(items.size());
+    for (byte[] item : items) {
+      consts.add(new UplcAst.Const.DataValue(item));
+    }
     return Builtins.encodeCborList(new UplcAst.Const.ProtoList(consts));
   }
 
-  static byte[] map(List<byte[]> pairs) {
-    List<UplcAst.Const.ProtoPair> pl = new ArrayList<>();
-    for (int i = 0; i < pairs.size(); i += 2)
-      pl.add(new UplcAst.Const.ProtoPair(
-          new UplcAst.Const.DataValue(pairs.get(i)),
-          new UplcAst.Const.DataValue(pairs.get(i + 1))));
+  /**
+   * {@code Data} map node from already-encoded (key, value) {@code Data} pairs, in caller order.
+   */
+  static byte[] map(List<byte[][]> pairs) {
+    List<UplcAst.Const.ProtoPair> pl = new ArrayList<>(pairs.size());
+    for (byte[][] kv : pairs) {
+      pl.add(
+          new UplcAst.Const.ProtoPair(
+              new UplcAst.Const.DataValue(kv[0]), new UplcAst.Const.DataValue(kv[1])));
+    }
     return Builtins.encodeCborMap(pl);
   }
 
-  // ---- Address / Credential -------------------------------------------------
-
-  static byte[] credential(Credential cred) {
-    return cred.isScript()
-        ? constr(1, List.of(b(cred.hash())))
-        : constr0(b(cred.hash()));
+  /** {@code Bool}: False=Constr 0, True=Constr 1. */
+  static byte[] bool(boolean v) {
+    return constr(v ? 1 : 0, List.of());
   }
 
-  static byte[] noStakingCredential() { return constr(1, List.of()); }
-
-  // ---- Value ----------------------------------------------------------------
-
-  /** Encode a TX Value: Map of currencySymbol → Map of tokenName → int. */
-  static byte[] value(long adaAmount) {
-    byte[] adaMap = map(List.of(b(new byte[0]), i(adaAmount)));
-    return map(List.of(b(new byte[0]), adaMap));
+  /** {@code Just x} = Constr 0 [x]. */
+  static byte[] just(byte[] x) {
+    return constr(0, List.of(x));
   }
 
-  /** Encode a full Value with multi-asset. */
-  static byte[] value(Transaction.Value v) {
-    List<byte[]> outer = new ArrayList<>();
-    outer.add(b(new byte[0]));
-    byte[] adaInner = map(List.of(b(new byte[0]), i(v.coin())));
-    outer.add(adaInner);
-    if (v.multiAsset() != null) {
-      for (var e : v.multiAsset().quantities().entrySet()) {
-        byte[] policyId = e.getKey().policyId();
-        List<byte[]> inner = new ArrayList<>();
-        inner.add(b(e.getKey().assetName()));
-        inner.add(i(e.getValue().longValue()));
-        outer.add(b(policyId));
-        outer.add(map(inner));
+  /** {@code Nothing} = Constr 1 []. */
+  static byte[] nothing() {
+    return constr(1, List.of());
+  }
+
+  // ---- Credential / Address ------------------------------------------------
+
+  /** {@code Credential}: PubKeyCredential=Constr 0, ScriptCredential=Constr 1. */
+  static byte[] credential(Credential c) {
+    return c.isScript() ? constr(1, List.of(b(c.hash()))) : constr(0, List.of(b(c.hash())));
+  }
+
+  /**
+   * {@code StakingCredential}: StakingHash=Constr 0 [Credential]. (StakingPtr unhandled — rare.)
+   */
+  static byte[] stakingHash(Credential c) {
+    return constr(0, List.of(credential(c)));
+  }
+
+  /**
+   * {@code Maybe StakingCredential} for an address's optional stake part ({@code null} ⇒ Nothing).
+   */
+  static byte[] maybeStaking(Credential stake) {
+    return stake == null ? nothing() : just(stakingHash(stake));
+  }
+
+  /** {@code Address} = Constr 0 [Credential, Maybe StakingCredential]. */
+  static byte[] address(Credential payment, Credential stake) {
+    return constr(0, List.of(credential(payment), maybeStaking(stake)));
+  }
+
+  // ---- Value ---------------------------------------------------------------
+
+  /**
+   * Encode a {@code Value} (nested {@code Map CurrencySymbol (Map TokenName Integer)}) with the
+   * consensus ordering: the ada entry ({@code "" -> {"" -> coin}}) first (when {@code includeAda}),
+   * then policies ascending by policy-id bytes, asset names ascending by name bytes. {@code
+   * includeAda=false} omits the ada entry entirely (the V3 {@code MintValue} shape).
+   */
+  static byte[] value(long coin, MultiAsset assets, boolean includeAda) {
+    List<byte[][]> outer = new ArrayList<>();
+    if (includeAda) {
+      outer.add(new byte[][] {b(EMPTY), map(List.<byte[][]>of(new byte[][] {b(EMPTY), i(coin)}))});
+    }
+    // Group asset quantities by policy id, both levels ascending by unsigned bytes.
+    List<byte[]> policies = new ArrayList<>();
+    for (AssetId aid : assets.quantities().keySet()) {
+      if (policies.stream().noneMatch(p -> java.util.Arrays.equals(p, aid.policyId()))) {
+        policies.add(aid.policyId());
       }
     }
-    return map(outer);
-  }
-
-  /** Encode a mint MultiAsset — ADA is always zero for mint. */
-  static byte[] valueMultiAsset(MultiAsset ma) {
-    List<byte[]> outer = new ArrayList<>();
-    outer.add(b(new byte[0]));
-    outer.add(map(List.of(b(new byte[0]), i(0))));
-    for (var e : ma.quantities().entrySet()) {
-      byte[] policyId = e.getKey().policyId();
-      List<byte[]> inner = new ArrayList<>();
-      inner.add(b(e.getKey().assetName()));
-      inner.add(i(e.getValue().longValue()));
-      outer.add(b(policyId));
-      outer.add(map(inner));
+    policies.sort((x, y) -> java.util.Arrays.compareUnsigned(x, y));
+    for (byte[] policy : policies) {
+      List<AssetId> names = new ArrayList<>();
+      for (AssetId aid : assets.quantities().keySet()) {
+        if (java.util.Arrays.equals(aid.policyId(), policy)) {
+          names.add(aid);
+        }
+      }
+      names.sort((x, y) -> java.util.Arrays.compareUnsigned(x.assetName(), y.assetName()));
+      List<byte[][]> inner = new ArrayList<>(names.size());
+      for (AssetId aid : names) {
+        inner.add(new byte[][] {b(aid.assetName()), iBig(assets.quantities().get(aid))});
+      }
+      outer.add(new byte[][] {b(policy), map(inner)});
     }
     return map(outer);
   }
 
-  /** Encode DCerts as a list of Constr. Simplified: return empty list. */
-  static byte[] encodeCerts(Certificates certs) { return list(List.of()); }
-
-  /** Encode withdrawals as an empty map. Full encoding needs staking credential encoding. */
-  static byte[] encodeWithdrawals(long wdrl) { return map(List.of()); }
-
-  /** Encode validity interval as (lower, upper) time bounds. */
-  static byte[] encodeValidityInterval(Transaction.ValidityInterval vi) {
-    boolean hasLower = vi.start().isPresent();
-    boolean hasUpper = vi.end().isPresent();
-    byte[] lower = hasLower ? constr(1, List.of(constr0(i(vi.start().getAsLong()))))
-        : constr0(List.of(constr0(i(-1))));
-    byte[] upper = hasUpper ? constr(1, List.of(constr0(i(vi.end().getAsLong()))))
-        : constr0(List.of(constr0(i(-1))));
-    return constr0(List.of(lower, upper));
+  /**
+   * V1/V2 {@code txInfoMint}: a {@code Value} that always carries a leading {@code "" -> {"" ->
+   * 0}}.
+   */
+  static byte[] mintValueV1V2(MultiAsset mint) {
+    return value(0, mint, true);
   }
 
-  // ---- TxOutRef / TxInInfo --------------------------------------------------
+  /** V3 {@code txInfoMint} ({@code MintValue}): the multi-asset map with <b>no</b> ada entry. */
+  static byte[] mintValueV3(MultiAsset mint) {
+    return value(0, mint, false);
+  }
 
+  // ---- Validity interval ---------------------------------------------------
+
+  /**
+   * Encode a {@code POSIXTimeRange} from a {@link Transaction.ValidityInterval}. The ledger builds:
+   * empty ⇒ {@code (NegInf, incl)..(PosInf, incl)}; lower {@code t} ⇒ {@code Finite t} inclusive;
+   * upper {@code t} (Conway) ⇒ {@code Finite t} <b>exclusive</b>. Interval = Constr 0 [lower,
+   * upper]; each bound = Constr 0 [Extended, Closure(Bool)]; Extended: NegInf=0, Finite=1[a],
+   * PosInf=2.
+   *
+   * <p>Note: phase-2 sees POSIX <em>time</em>; the ledger converts slots via the epoch/slot
+   * schedule. bean stores slot bounds, so a precise encoding needs that conversion ({@code TODO} —
+   * until then the structural shape and present/absent bounds are exact, the Finite values are
+   * slots).
+   */
+  static byte[] validityInterval(Transaction.ValidityInterval vi) {
+    byte[] lower =
+        vi.start().isPresent()
+            ? constr(0, List.of(constr(1, List.of(i(vi.start().getAsLong()))), bool(true)))
+            : constr(0, List.of(constr(0, List.of()), bool(true)));
+    byte[] upper =
+        vi.end().isPresent()
+            ? constr(0, List.of(constr(1, List.of(i(vi.end().getAsLong()))), bool(false)))
+            : constr(0, List.of(constr(2, List.of()), bool(true)));
+    return constr(0, List.of(lower, upper));
+  }
+
+  // ---- TxOutRef / TxInInfo / TxOut -----------------------------------------
+
+  /** {@code TxOutRef} = Constr 0 [TxId(bare B), idx(I)]. */
   static byte[] txOutRef(Transaction.Input input) {
-    return constr0(List.of(constr0(b(input.txId())), i(input.index())));
+    return constr(0, List.of(b(input.txId()), i(input.index())));
   }
 
-  // ---- ScriptPurpose --------------------------------------------------------
-
-  static byte[] spendingPurpose(Transaction.Input input) {
-    return constr0(txOutRef(input));
+  /** {@code TxInInfo} = Constr 0 [TxOutRef, resolved TxOut]. */
+  static byte[] txInInfo(byte[] outRef, byte[] resolvedTxOut) {
+    return constr(0, List.of(outRef, resolvedTxOut));
   }
 
-  static byte[] mintingPurpose(byte[] policyId) {
-    return constr(1, List.of(b(policyId)));
+  /** V1 {@code TxOut} = Constr 0 [Address, Value, Maybe DatumHash]. */
+  static byte[] txOutV1(byte[] addr, byte[] val, byte[] maybeDatumHash) {
+    return constr(0, List.of(addr, val, maybeDatumHash));
   }
 
-  // ---- Full TxInfo ----------------------------------------------------------
-
-  /** Build TxInfo from a real transaction. */
-  static byte[] buildTxInfo(Transaction tx) {
-    // inputs: [* TxInInfo] — just TxOutRef for simplicity
-    List<byte[]> inputs = new ArrayList<>();
-    for (Transaction.Input in : tx.inputs()) inputs.add(txOutRef(in));
-
-    // outputs: [* TxOut] — address + value + datum + refScript
-    List<byte[]> outputs = new ArrayList<>();
-    for (Transaction.Output out : tx.outputs()) {
-      byte[] addr = constr0(List.of(
-          credential(extractCredential(out)), noStakingCredential()));
-      byte[] val = value(out.value());
-      byte[] datum = noStakingCredential();
-      byte[] refScript = noStakingCredential();
-      outputs.add(constr0(List.of(addr, val, datum, refScript)));
-    }
-
-    // fee: Value
-    byte[] fee = value(tx.fee());
-
-    // mint: MultiAsset value
-    byte[] mint = valueMultiAsset(tx.mint());
-
-    // dcert: empty list
-    byte[] dcert = list(List.of());
-
-    // wdrl: empty map
-    byte[] wdrl = map(List.of());
-
-    // validRange: always true
-    byte[] validRange = constr0(List.of(
-        constr0(List.of(constr0(i(-1)))), // lower = NegInf
-        constr0(List.of(constr0(i(-1)))))); // upper = PosInf
-
-    // signatories: empty list
-    byte[] signatories = list(List.of());
-
-    // redeemers: empty map
-    byte[] redeemers = map(List.of());
-
-    // data: empty map
-    byte[] data = map(List.of());
-
-    // id: TxId (Constr 0 [bytes])
-    byte[] id = constr0(b(tx.txId()));
-
-    return constr0(List.of(list(inputs), list(outputs), fee, mint,
-        dcert, wdrl, validRange, signatories, redeemers, data, id));
+  /** V2/V3 {@code TxOut} = Constr 0 [Address, Value, OutputDatum, Maybe ScriptHash]. */
+  static byte[] txOutV2(byte[] addr, byte[] val, byte[] outputDatum, byte[] maybeRefScript) {
+    return constr(0, List.of(addr, val, outputDatum, maybeRefScript));
   }
 
-  /** Extract the payment credential from an output address. */
-  private static Credential extractCredential(Transaction.Output out) {
-    Credential cred = Addresses.paymentCredentialOf(out.address());
-    return cred != null ? cred : Credential.keyHash(new byte[28]);
+  /** {@code OutputDatum}: NoOutputDatum=Constr 0 []. */
+  static byte[] noOutputDatum() {
+    return constr(0, List.of());
   }
 
-  // ---- ScriptContext --------------------------------------------------------
-
-  /** Build the full ScriptContext for a spending script. */
-  public static byte[] buildSpendingContext(Transaction.Input spentInput, Transaction tx) {
-    if (tx == null) {
-      // Minimal context for testing
-      return buildSpendingContextMinimal(spentInput);
-    }
-    byte[] txInfo = buildTxInfo(tx);
-    byte[] purpose = spendingPurpose(spentInput);
-    return constr0(List.of(txInfo, purpose));
+  /** {@code OutputDatum}: OutputDatumHash=Constr 1 [DatumHash]. */
+  static byte[] outputDatumHash(byte[] hash) {
+    return constr(1, List.of(b(hash)));
   }
 
-  /** Minimal ScriptContext without full TxInfo (for testing/bootstrapping). */
-  public static byte[] buildSpendingContextMinimal(Transaction.Input spentInput) {
-    byte[] purpose = spendingPurpose(spentInput);
-    byte[] txInfo = constr0(List.of(
-        list(List.of()), list(List.of()), map(List.of()), map(List.of()),
-        list(List.of()), map(List.of()),
-        constr0(List.of(constr0(List.of(constr0(i(-1)))),
-            constr0(List.of(constr0(i(-1)))))),
-        list(List.of()), map(List.of()), map(List.of()),
-        constr0(b(new byte[32]))));
-    return constr0(List.of(txInfo, purpose));
+  /** {@code OutputDatum}: OutputDatum (inline)=Constr 2 [Datum]. */
+  static byte[] outputDatumInline(byte[] datumCbor) {
+    return constr(2, List.of(datumCbor));
   }
 
-  /** Legacy: minimal context (testing only). */
-  public static byte[] buildSpendingContext(Transaction.Input spentInput) {
-    return buildSpendingContext(spentInput, null);
+  // ---- ScriptContext shells ------------------------------------------------
+
+  /** V1/V2 {@code ScriptContext} = Constr 0 [TxInfo, ScriptPurpose]. */
+  static byte[] scriptContextV1V2(byte[] txInfo, byte[] purpose) {
+    return constr(0, List.of(txInfo, purpose));
   }
 
-  /** Build an empty/minimal context. */
-  public static byte[] buildEmptyContext() {
-    return buildSpendingContext(new Transaction.Input(new byte[32], 0));
+  /** V3 {@code ScriptContext} = Constr 0 [TxInfo, Redeemer, ScriptInfo]. */
+  static byte[] scriptContextV3(byte[] txInfo, byte[] redeemer, byte[] scriptInfo) {
+    return constr(0, List.of(txInfo, redeemer, scriptInfo));
   }
+
+  static final byte[] EMPTY = new byte[0];
 }

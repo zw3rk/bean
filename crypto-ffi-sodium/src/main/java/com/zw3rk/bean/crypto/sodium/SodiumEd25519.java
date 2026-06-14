@@ -43,8 +43,9 @@ public final class SodiumEd25519 implements Ed25519.Backend {
 
   static {
     Linker linker = Linker.nativeLinker();
-    SymbolLookup sodium =
-        SymbolLookup.libraryLookup(System.mapLibraryName("sodium"), Arena.global());
+    // Resolve libsodium to an absolute path (CRY-1) — see SodiumLibrary: a bare leaf name fails to
+    // dlopen in a hardened-runtime forked JVM on macOS even though the nix shell exports the path.
+    SymbolLookup sodium = SodiumLibrary.load();
     var ptr = ValueLayout.ADDRESS;
     var i32 = ValueLayout.JAVA_INT;
     var i64 = ValueLayout.JAVA_LONG;

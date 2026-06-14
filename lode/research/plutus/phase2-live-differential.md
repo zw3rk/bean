@@ -1,0 +1,370 @@
+# Phase-2 live differential — first measurement (2026-06-14)
+
+The M5.5 cross-check, run for real: deploy bean (M5 stage-A byte-exact ScriptContext encoder +
+the monitor-only `BlockValidator.phase2Divergences`) on **darwin-1**, follow **Preview**, and log
+every block whose phase-2 verdict (bean's `evaluateScripts`) disagrees with the chain's `is_valid`.
+This is the data-driven gate that drives the remaining phase-2 work; enforcement stays off until it
+is zero.
+
+## Run
+
+- Host `aarch64-darwin-1.lan`, repo at my HEAD (`caaa53a`), `make node NETWORK=preview` following
+  from the off-heap snapshot, resuming the overlay from slot 114559151.
+- **libsodium boots ✓** — `Ed25519 verification: libsodium (matches cardano-node accept set)`
+  (CRY-1 satisfied) — but only with `gradle --no-daemon` (see Operational below).
+
+## Findings (the differential earned its keep — it surfaced what offline tests cannot)
+
+bean processed ~30 blocks before crashing (below), measuring **one** Plutus tx
+(`e74f4607…` at slot 114559239). Even that one tx exposed the real top-priority gaps:
+
+1. **Reference scripts are the dominant gap** — `no Plutus script found for redeemer 0` (×10).
+   `Phase2Validator.findScript` only searches the **witness-set** scripts; a Conway tx that supplies
+   its validator via a **reference input's output** (`reference_script`, extremely common on Conway)
+   has no witness script, so bean can't find it. Fix needs **B2** (the resolved output must carry its
+   reference script) + `findScript` to resolve a spend/mint script from the reference inputs' outputs.
+   This jumps **ahead of the B-stage TxInfo field-shape work** — a blind B1→B5 build would still have
+   failed here. (Exactly why we measured first.)
+
+2. **Double-CBOR-wrapped scripts** — `expected LPAREN but found NAME 'Y'` (×1). The witness decoder
+   peels one bytestring layer (`readByteString`), but the value still starts with `0x59` (a CBOR
+   bytestring header) — the script is **double-wrapped** (matches `onchain-differential.md`: "single-
+   and double-wrapped both occur"). `Phase2Validator`'s flat-vs-textual heuristic then mis-routes it
+   to the textual parser. Fix: peel remaining CBOR-bytestring wrapper(s) before `UplcFlatDecoder`.
+   **The script hash must stay computed over the witness bytes** (what the ledger hashes) — only the
+   flat *decode* peels further.
+
+3. **`is_valid=true` but bean INVALID** in every case so far — i.e. bean currently **rejects** real
+   valid Plutus txs (because of 1 + 2), never the reverse. Safe (monitor-only), and the failure
+   direction confirms enforcement must stay off until these are fixed.
+
+## Blocker for a sustained soak (separate from phase-2)
+
+bean **crashes** the follow on the block at slot 114559769:
+`CborException: indefinite-length strings are not supported` (`BlockView.decode` →
+`NodeFollower.validateFetchedBlock`). On-chain large byte/text strings are legally chunked
+(indefinite-length); bean's CBOR reader rejects them and the exception propagates to `main`. Every
+restart re-follows from the overlay point and re-hits this block, so **no sustained soak is possible
+until the CBOR reader accepts indefinite-length strings** (decode leniency, cf.
+[[conway-decode-leniency]]). This is a `cbor`/`storage`-path robustness fix, not phase-2.
+
+(Also seen, not mine: `[hdrmon] could not decode header for monitoring: expected major type 4 but
+found major type 0` — the CONS-1 worktree's `HeaderMonitor`; monitor-only, does not stop the follow.)
+
+## Operational — `make node` libsodium load
+
+The libsodium absolute-path `-D` is dropped by a **reused Gradle daemon**: the `fullNode` task reads
+`System.getProperty("cardano.bean.libsodium.path")` against the *daemon's* startup properties, not
+the per-invocation `-D`. Fix: `run-node.sh` now runs `gradle --no-daemon` (a node is one long-lived
+process; the daemon buys nothing). Verified live on darwin-1.
+
+## Update 2026-06-14 — after M1 + M3 (huge): only reference scripts remain
+
+Redeployed with M1 (indefinite strings) + M3 (peel wrapped scripts). bean now follows **past slot
+114559769** (M1 confirmed) and the divergence picture collapsed:
+
+- **~137 → 6 divergences**, and the dominant `expected LPAREN` (script-decode) class is **gone**.
+- **The remaining 6 are ALL `no Plutus script found`** = reference scripts (M2). Nothing else.
+- **Still 0 in the dangerous direction** (bean VALID but is_valid=false) across all measured txs.
+
+The decisive finding: for every tx whose script now **decodes** (M3), bean's phase-2 verdict
+**matches the chain's `is_valid`** — so the **stage-A ScriptContext encoder is validated on real
+on-chain validators** (real scripts evaluating against bean's reconstructed context agree with the
+node), not just the decode-back unit tests. The path to zero divergence is now a **single** gap:
+resolve the validator from a reference input's output (M2 / B2). Once that lands, enforcement is
+unblocked pending a clean soak.
+
+## Update 2026-06-14 (b) — after M2 (reference scripts): the final frontier is ScriptContext byte-exactness
+
+M2 resolves reference scripts (witness-set OR the reference scripts on the resolved inputs/reference
+inputs). The error mode **shifted**, confirming M2 works: the V3 reference-script dApps now resolve,
+decode, build a context, and **evaluate** — exposing the last layer. Live breakdown of the
+"INVALID but is_valid=true" cases (bean rejecting a valid tx — **never** the reverse; 0 dangerous):
+
+- **`Encountered error term` / `unListData: expected array, got 6`** — the script inspects a
+  `ScriptContext` field bean does not yet build byte-exact → it `error`s or mis-destructures. This is
+  the **B-stage** (the resolved-input `TxOut`'s datum + staking credential (B2), the tx outputs'
+  datums (B1), withdrawals (B3), certs (B4), V3 votes/proposals (B5)). The bulk of the remainder.
+- **`flat: unknown term tag 11`** — a flat-decode edge on some script (a UPLC 1.1.0 feature or a
+  peel edge); investigate the specific script.
+- **memory budget exceeded by ~0.1%** (`spent mem 32232 > limit 32194`, CPU under) — a cost-model
+  `ExMemory` precision gap on some builtin/term; conformance-adjacent.
+- **multi-redeemer `no Plutus script found for redeemer N`** — M2 resolves the common case; some
+  multi-input/multi-purpose txs still miss (redeemer→input index mapping / a script on a regular
+  input's own reference output). A follow-up to M2.
+- **NPE `[B.clone() because cbor is null`** — FIXED (a null redeemer/datum Data → Plutus unit).
+
+**Bottom line:** the decode + find layers (M1/M3/M2) are done and live-validated; bean's evaluator +
+the witness-script ScriptContext are validated on real scripts. The remaining gap to zero divergence
+is **ScriptContext byte-exactness for context-inspecting V3 scripts** (the B-stage) + the cost-model
+memory precision + the flat edge. **0 dangerous divergences throughout** — enforcement, when the
+B-stage closes the gap to zero over a soak, will be sound.
+
+## Update 2026-06-14 (c) — after B1 (datums): scripts run; the gap is now cost + the rest of the context
+
+B1 models output datums + resolves the spending datum (inline, or by hash vs the witness set). With
+datums correct, more validators **run to completion** — the error mode shifted again (live, ~75 txs):
+
+- **`execution budget exhausted` (93)** — now dominant. bean's `ExBudget` for a real script slightly
+  exceeds the declared limit. Two causes to separate: (a) a genuine cost-model `ExMemory`/CPU
+  precision gap (#25), and (b) bean's context is still **shape-incomplete** (empty withdrawals/certs/
+  votes — B3/B4/B5), so a script traversing it does different work → different budget. Completing the
+  context fields should remove (b); (a) needs per-builtin reconciliation.
+- **`Encountered error term` (30)** — a context field still wrong for some scripts (B3/B4/B5).
+- **multi-redeemer `no Plutus script found` (86)** — M2 follow-up (redeemer→input mapping / a script
+  on a non-reference input's own reference output).
+- **`unknown term tag 11` (16)** — flat-decode edge (#24).
+- **0 dangerous** (`VALID but is_valid=false`) — unchanged; bean still only ever wrongly rejects.
+
+Progress so far (each layer fixed + re-measured live): crash → **M1** → ~137 → **M3** (decode) →
+6 → **M2** (find reference scripts) → **B1** (datums) → scripts run. Remaining to zero: cost-model
+precision (#25), the rest of the context (B3 wdrl / B4 certs / B5 gov), multi-redeemer resolution,
+and the flat edge (#24) — then a soak to confirm zero before the enforce-flip (#14).
+
+## Update 2026-06-14 (d) — after sorted-inputs + B2 (staking): plateau → forensics next
+
+Two more fixes landed: findScript now indexes the **sorted** inputs (the ledger's redeemer-pointer
+order — was raw wire order), and the resolved input's **staking credential** is emitted (B2; the
+resolved `TxOut` is now byte-exact bar pointer-staking). 0 dangerous throughout.
+
+The error-mode distribution has **plateaued** on two categories (counts vary with sample length, but
+the shape is stable across re-measurements): **`no Plutus script found`** and **`execution budget
+exhausted`**, with a tail of **`error term`** + **`unknown term tag`**. The last two fixes did not
+dent the two dominant categories — the signal that the remaining gaps need **per-tx forensic
+root-causing**, not more blind model work:
+
+- **`no Plutus script found`** — most likely CERT/REWARD-purpose resolution (B4: bean doesn't model
+  the cert/reward credential, so findScript returns null) and/or reference inputs missing from the
+  live view. Need the failing redeemers' **tags** to confirm.
+- **`execution budget exhausted`** — bean spends MORE than the node under the same (conformance-exact)
+  cost model ⇒ either the context still differs (more work) or a cost-model precision gap. Need a
+  **per-step budget diff** on a captured script.
+
+**Next (non-speculative):** a capture-and-replay forensic harness (task #26) — dump
+`(tx, witnesses, resolved inputs, declared budget, reason)` from `BlockValidator.phase2Divergences`,
+pull the dumps, replay `evaluateScripts` locally, and diff bean's `ScriptContext` / per-step budget
+against the chain. That evidence drives B3/B4/B5 + the cost-model reconciliation to zero, the gate
+for the enforce-flip.
+
+## Update 2026-06-14 (e) — budget-exhausted is a CONTEXT diff, not a cost-model bug
+
+Forensic on the live `budget exhausted` lines (spent-vs-limit):
+- **Pattern A:** CPU *under* the declared limit, memory over by **exactly 99** every time
+  (323678−323579, 336920−336821, … all = 99).
+- **Pattern B:** CPU ~2.5× over, memory under (the script takes a wildly different path).
+
+Every CEK machine step costs **mem=100** (`cekMachineCostsE.json`), and the on-chain differential
+already proves bean's evaluation is **budget-exact** vs canonical `uplc` on fully-applied real
+scripts. Therefore the 99 is **not** a cost-model bug — it is a **constant structural difference in
+the ScriptContext bean builds**: the script does 99 mem more work traversing bean's context than the
+node's (pattern A = small constant diff; pattern B = large diff → different execution path). So
+**both budget categories collapse into ScriptContext byte-exactness** (the B-stage), alongside
+`Encountered error term`. There is no separate cost-model precision bug (#25 reclassified).
+
+**Hard implication for the gate:** pinning *which* field is off needs the **node's** ScriptContext to
+diff against — which bean cannot derive (it needs Haskell `plutus-ledger-api` tooling to dump the
+node's context for a given tx). Without that oracle, closing the last divergences is a field-by-field
+B-stage grind (B3 wdrl / B4 certs / B5 gov / validity-interval slot→POSIX / V3-mint-ada) re-measured
+against the verdict differential — many iterations — or build the node-side context-dump oracle. The
+enforce-flip remains soak-gated on top of that. (Known definite field bug to fix regardless: the
+validity interval emits raw slots where the node emits POSIX times — see ScriptContextBuilder.)
+
+## Update 2026-06-14 (f) — the OFFLINE oracle for byte-exactness (removes the Haskell blocker)
+
+The remaining gap (ScriptContext byte-exactness) was blocked on "need the node's context to diff
+against." That oracle exists offline: **`cardano-ledger` `eras/{alonzo,babbage,conway}/impl/golden/
+translations.cbor`** — 100 `TranslationInstance` records per era, each a 6-field array:
+`[ [protMajor,protMinor], language(0/1/2=V1/V2/V3), resolvedUTxO(TxIn→TxOut map), tx(Tx, ledger CBOR),
+scriptPurpose(as-index), resultTxInfo ]`. The tx + UTxO + purpose are machine-readable (bean's own
+`ConwayTx.decodeTransaction` + UTxO decoders read them); `resultTxInfo` is the **node-produced
+TxInfo**.
+
+Caveat: `resultTxInfo` is a **cborg-Generic structural** encoding of the Haskell `TxInfo` value
+(`[ctorIdx, fields…]`), NOT the `toBuiltinData`/`Data` byte form bean emits. So compare at the
+**value level**: decode `resultTxInfo` into a logical tree and bean's `ScriptContext` `Data` into the
+same logical tree, then diff field-by-field. (bean's `Data` byte-encoding is already conformance-exact,
+so value-equality ⇒ byte-equality.)
+
+**This is the methodology unblock:** an offline, deterministic, 100-tx-per-era regression that pins
+EVERY context field at once (certs, withdrawals, votes, proposals, mint, ref inputs, validity,
+collateral, datums) — no live soak in the loop, no per-validator reverse-engineering, no speculation.
+Build it as `TranslationGoldenTest` (task #27): vendor the goldens (or fetch-pin), decode each
+instance, build bean's context, diff vs `resultTxInfo`. Each mismatch is a precise field bug → fix →
+re-run; drive to zero, THEN the live soak confirms + the enforce-flip (#14). The risky part is the
+cborg-Generic structural decoder + the Data↔structural value mapping — build it carefully with fresh
+context (a buggy comparison = a false oracle).
+
+## Update 2026-06-14 (g) — the offline oracle is BUILT + GREEN (first cut)
+
+`TranslationGoldenTest` (committed, `ledger-conway`) is live: it vendors cardano-ledger's Conway
+translation golden (100 real Conway-complete `(tx, UTxO, purpose → node TxInfo)` records) and asserts,
+GREEN on all 100:
+- bean's `ConwayTx.decodeTransaction` decodes **every** golden tx (V1+V2+V3, with
+  certs/withdrawals/votes/proposals/mint/ref-inputs/collateral), and
+- bean's derived **TxId == the node's `TxInfo.txInfoId`** byte-for-byte (100/100).
+
+So the pipeline + the decoder are validated against the node on 100 real txs, offline & deterministic.
+**Expansion (the bug-finder):** add a value-level diff of each remaining `TxInfo` field — navigate
+both bean's `Data` and the golden's structural form to the leaf and compare. Each mismatch is a
+precise B-stage bug (wdrl/certs/gov/validity slot→POSIX/value-ordering/datum) → fix → re-run → zero,
+all offline. Then the live soak confirms zero on diffuse traffic and the enforce-flip (#14) follows.
+Note: the direct-from-tx fields (id/fee/counts) validate the *decoder*; the *encoder* (ScriptContext
+builder) bugs need the build-context-and-diff expansion (the intricate Data↔structural per-type
+navigation — build carefully, a wrong mapping = a false oracle).
+
+## Update 2026-06-14 (h) — the SAFE value-diff method (leaf-flatten) for the oracle
+
+The oracle's value diff (the bug-finder) does NOT need a full per-type Data↔structural mapping (the
+"second encoder" / false-oracle risk). Use **leaf-flatten**: flatten both bean's `Data` TxInfo and
+the golden's structural TxInfo to a sequence of `(I:int | B:bytes)` leaves, compare the sequences.
+
+Flatten rules (the insight that drops the tag-mapping):
+- **Structural (cborg-Generic):** definite array = a constructor → **skip element 0** (the ctorIdx),
+  flatten the rest; indefinite array = a Haskell list → flatten all; map → flatten k,v pairs;
+  int/bytes → leaf.
+- **bean Data:** a Constr is a CBOR *tag* (121+) wrapping a definite array → flatten the fields (the
+  tag is not a leaf); list = indefinite array → flatten all; map → pairs; int/bytes → leaf.
+
+Then records/newtypes/sum-payloads produce **identical** leaf sequences iff the *value* is equal
+(TxId: structural `[0,bytes]`→`bytes`, Data bare `bytes`→`bytes`; Maybe Nothing→empty both sides;
+etc.). This **catches the B-stage bugs**: empty wdrl/certs/votes → leaf-**count** mismatch; validity
+slot-vs-POSIX → **int** mismatch; value/policy mis-ordering → leaf-**order** mismatch. It MISSES only
+a pure constructor-tag bug with an identical payload (e.g. PubKey- vs Script-Credential of the same
+hash) — a small, separately-checkable residue.
+
+Safety: it is **self-diagnosing** — a broad (≈all-instances) mismatch means a flatten edge-case bug
+(empty-list def-vs-indef, Bool/float encoding) to fix in the flatten, not a false encoder verdict; a
+localized mismatch (same leaf index across instances) pinpoints the offending TxInfo field. The
+framework is already proven: txid bytes match 100/100. Build it as the `TranslationGoldenTest`
+expansion, iterate the flatten until the known-correct fields (inputs' TxOutRefs = the tx's inputs)
+match, THEN each residual mismatch is a real B-stage field bug → fix (B3/B4/B5/slot→POSIX/ordering) →
+re-run → zero. Edge cases to handle in the flatten: cborg empty-list (`80` vs `9f ff`), `Bool`
+(cborg may emit major-7 true/false vs Data `Constr 0/1 []`), and `Rational` (`[num,den]`).
+
+## Update 2026-06-14 (i) — leaf-flatten works on the bean side + found a real bug; tuple-vs-ctor limit
+
+Iterated the leaf-flatten probe (committed, `@Disabled` until clean):
+- **Fixed a flatten bug** (a Constr field array is DEFINITE for bean's own ScriptContext nodes but
+  INDEFINITE for an embedded Plutus Data datum) → `flattenData` (bean side) now flattens all 100
+  contexts cleanly.
+- **Confirmed bean's first byte-exactness bug**: V1 contexts diverge at leaf 3 — bean emits
+  `StakingHash` where the node has a **`StakingPtr`** (pointer staking address);
+  `Addresses.stakeCredentialOf` mis-parses a pointer address as a base address. Fix needs the staking
+  model to carry `StakingPtr (slot, txIx, certIx)`. (Pointer addresses are deprecated/rare on real
+  chains — synthetic-golden priority; the live differential never hit it.)
+- **Found the limit of the clean leaf-flatten**: the golden's structural side desyncs because cborg
+  encodes a **tuple `(a,b)` as a definite array `82 a b`** — shape-identical to a constructor
+  `[ctorIdx, field]`. The "definite array = constructor, skip element 0" rule therefore wrongly skips
+  a tuple's first element (tuples appear in `txInfoData` assoc-lists, withdrawals) → desync. So the
+  value diff **cannot** be a pure type-agnostic flatten; distinguishing ctor-vs-tuple needs a
+  **per-type structural model** of `TxInfo` (a constructor/field schema that knows which definite
+  arrays are tuples vs records). That's the "second encoder" cost — real, but bounded by the spec in
+  scriptcontext-encoding.md.
+
+**Net:** the oracle works (decoder + structure green; value-diff already caught a real bug); the
+remaining is to give the structural decoder a per-type schema (so it stops mis-skipping tuples),
+then each residual leaf divergence is a real B-stage field bug → fix → zero → soak → flip.
+
+## Re-prioritized next steps (supersedes the blind B-order)
+
+1. **CBOR indefinite-length strings** in the reader — unblock a sustained soak (gating).
+2. **Reference-script resolution** — B2 (resolved output incl. reference script) + `findScript`
+   over reference inputs. The #1 phase-2 correctness gap.
+3. **Peel double-wrapped scripts** before flat decode (hash stays over the witness bytes).
+4. Then the remaining B-stage field shapes (B1 output datum, B3 wdrl, B4 certs, B5 gov), each
+   re-measured against the differential until it reports zero.
+
+## B3 — withdrawals (done, commit 7a6ecbc8)
+
+`txInfoWdrl` is now built for V1/V2/V3 (was an empty placeholder for every version, so any tx
+claiming staking rewards produced a wrong context). The decoder carries the per-account coin
+(`Transaction.Withdrawal`); the encoder emits:
+
+- **V1** `[(StakingCredential, Integer)]` — assoc list of `Constr 0 [StakingHash cred, I coin]`.
+- **V2** `Map StakingCredential Integer` — key `StakingHash cred`.
+- **V3** `Map Credential Lovelace` — key **bare** `Credential`.
+
+**Ordering (consensus-critical, verified vs upstream — not guessed):** the list/map order is the
+ledger's `Ord RewardAccount`, which `transTxBodyWithdrawals` iterates via `Map.toList` with no
+re-sort in the encoder. Upstream `Credential = ScriptHashObj | KeyHashObj` has a *derived* `Ord`, so
+**script-hash credentials sort before key-hash credentials** — the opposite of the raw 29-byte
+reward-account order (key header `0xe_` < script `0xf_`). Ties break on the 28-byte hash ascending.
+Confirmed by fetching `cardano-ledger` `Credential.hs` + `eras/conway/impl/.../TxInfo.hs`.
+
+Decode-back tests (`ScriptContextBuilderTest`) supply two withdrawals in wire order [key, script] and
+assert they re-sort to script-first with the right per-version key shape and coins — which is what
+catches the naive account-byte sort. Byte-exactness vs the real chain still rides on the live
+differential / golden oracle (as for all B-stage fields).
+
+## B4 — V3 TxCert certificate list (done, commit 9ba8f655)
+
+`txInfoTxCerts` (V3) and the V3 `Certifying` ScriptInfo were placeholders (empty list / empty cert),
+so any tx with certificates ran against a wrong context. Now the decoder captures the ordered cert
+list (new `Cert` sealed model; `Certificates.certs`) and the encoder emits the V3 `TxCert` list in
+transaction (= ledger `Map.toList`) order, with the Certifying ScriptInfo injecting the cert at the
+redeemer's index.
+
+**Verified vs upstream** (`plutus` `V3/Contexts.hs` + `cardano-ledger` Conway `TxInfo.hs`
+`transTxCert`): TxCert constructor indices 0..10 from `makeIsDataSchemaIndexed ''TxCert`; Delegatee
+0/1/2; DRep 0/1/2; the `(Un)RegStaking` deposit is `Maybe Lovelace` — `Just` for the deposit-carrying
+on-chain tags 7/8 (post-bootstrap), `Nothing` for the bare Shelley tags 0/1; pool VRF is a bare
+32-byte `PubKeyHash`; anchors are dropped. The phase-1 deposit summary + H-2 key-witness collection
+are preserved exactly (no witness-behaviour change).
+
+**V1/V2 DCert is deferred**: the ledger's V1/V2 translation errors on Conway-only certs (only the
+shared reg/unreg/deleg/pool subset maps), so `txInfoDCert` stays empty for V1/V2 until that subset
+path lands. Byte-exactness vs the real chain still rides on the live differential / golden oracle
+(B4 stays monitor-only until the zero-divergence soak).
+
+## B6 — redeemers map (done, commit 040e7667)
+
+`txInfoRedeemers` (V2/V3 field 9) was an empty map but is non-empty for *every* script tx (it holds
+the tx's redeemers), so it was likely the single highest-impact remaining divergence. Now each
+redeemer is emitted as `(ScriptPurpose, redeemer Data)` — V1/V2 purpose key via `purposeV1V2`, V3 via
+a new `scriptPurposeV3`.
+
+**Ordering verified vs upstream** (`ConwayPlutusPurpose`, Scripts.hs): the map iterates in `RdmrPtr`
+order, ascending by `(tag, index)`. The tag order is the PlutusPurpose constructor order
+(Spending,Minting,Certifying,Rewarding,Voting,Proposing) with a derived `Ord` — exactly bean's
+`Redeemer.Tag` ordinal order, and the on-chain tags are 0..5.
+
+B3+B4 unlock the previously-placeholder purposes: REWARD now uses the real withdrawn reward-account
+credential (B3 sorted order) and CERT the real `TxCert` at the redeemer index (B4) — which also fixes
+the standalone V1/V2 `ScriptPurpose` and the V3 `ScriptInfo` REWARD case.
+
+**Deferred:** VOTE/PROPOSE redeemer entries (need B5 governance + a `Redeemer.Tag` extension); the
+V1/V2 CERT key keeps a placeholder DCert (V1/V2 DCert deferred). Monitor-only until the soak.
+
+### B-stage status after this session
+
+Built + decode-back-tested + upstream-verified: B1 (output datum/refscript), B2 (resolved TxOut),
+B3 (withdrawals), B4 (V3 TxCert list), B6 (redeemers map for SPEND/MINT/CERT/REWARD). Remaining:
+B5 (V3 votes/proposals) and the VOTE/PROPOSE redeemer entries it unblocks; the V1/V2 DCert subset;
+pointer-staking. Then drive the live differential / golden oracle to zero → soak → enforce-flip
+(soak-gated, multi-session).
+
+## B5a — V3 votes map (done, commit 5d1a2e20)
+
+`txInfoVotes` (V3 field 12) was an empty map; now built. A rich `Governance` model already existed
+(increment-6 governance work: `Voter`/`Vote`/`GovActionId`/`decodeVotingProcedures`), so this was
+wiring: the decoded votes are threaded onto `Transaction` (a new `governance` field via a back-compat
+16-arg constructor; `ConwayTx` keys 19/20 decode into it instead of `skipValue`) and the encoder
+emits the nested `Map Voter (Map GovActionId Vote)`.
+
+**Verified vs upstream** (plutus `V3/Contexts.hs` + ledger `Procedures.hs`): Voter `Committee`=0 /
+`DRep`=1 / `StakePool`=2 (committee/DRep credentials are bare); `Vote` No=0 / Yes=1 / Abstain=2;
+`GovActionId` = `Constr 0 [TxId, idx]`. Outer map ascending by `Ord Voter` (Committee < DRep <
+StakePool; within Committee/DRep the credential `Ord` puts script-hash before key-hash, then hash),
+inner ascending by `GovActionId`. The voting-procedure anchor is dropped.
+
+**B5b proposal procedures** remain a placeholder: byte-exact encoding needs the full
+`GovernanceAction` model (the existing `Governance.GovAction` richly decodes only ParameterChange /
+HardForkInitiation; the others are recognised but don't carry full payloads).
+
+### B-stage status after this session
+
+Built + decode-back-tested + upstream-verified: B1, B2, B3 (withdrawals), B4 (V3 TxCert list),
+B5a (votes map), B6 (redeemers map). Remaining: B5b (proposal procedures, needs the full
+GovernanceAction model), the V1/V2 DCert subset, and the VOTE/PROPOSE redeemer-map entries (need a
+Redeemer.Tag extension). Next concrete step toward zero is to re-measure the live differential with
+B1–B6 in (a deploy/soak activity) → close residuals → soak → enforce-flip (soak-gated).

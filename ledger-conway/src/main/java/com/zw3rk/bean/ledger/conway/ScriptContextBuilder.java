@@ -1,0 +1,772 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static com.zw3rk.bean.ledger.conway.ScriptDataBuilder.*;
+
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.plutus.uplc.UplcAst;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Assembles a Plutus {@code ScriptContext} ({@code Data}) for a redeemer and applies it to a script
+ * under the correct calling convention (V1/V2 spending = 3 args {@code (datum, redeemer, ctx)};
+ * V1/V2 minting/cert/reward = 2 args {@code (redeemer, ctx)}; V3 = 1 arg {@code (ctx)}). The
+ * per-field encoding is {@link ScriptDataBuilder} and the byte-exact target is <a
+ * href="../../../../../../../../../lode/research/plutus/scriptcontext-encoding.md">scriptcontext-encoding.md</a>.
+ *
+ * <p><b>Model-limited fields.</b> Resolved-input {@code TxOut} (B2), output datum + reference
+ * script (B1), withdrawals (B3), the V3 {@code TxCert} certificate list (B4), the V2/V3 redeemers
+ * map (B6) and the V3 {@code txInfoVotes} map (B5a) are now emitted. Still emitted with the correct
+ * <em>shape</em> but empty/partial until their B-stage extensions land (tracked in {@code
+ * lode/plan/phase-2-enforcement.md}): the V1/V2 {@code DCert} list (the V3 {@code TxCert} list is
+ * built; the ledger's V1/V2 translation errors on Conway-only certs), the V3 proposal procedures
+ * (B5b — the votes map is built; proposals need the full {@code GovernanceAction} model), and the
+ * VOTE/PROPOSE redeemer-map entries. The live differential ({@link
+ * com.zw3rk.bean.node.BlockValidator#phase2Divergences}) measures the resulting gap;
+ * enforcement stays off until it is zero.
+ */
+public final class ScriptContextBuilder {
+
+  private ScriptContextBuilder() {}
+
+  /** Ascending by (txId bytes, index) — the ledger's {@code TxIn} ordering for txInfo inputs. */
+  private static final Comparator<Transaction.Input> TXIN_ORDER =
+      Comparator.<Transaction.Input, byte[]>comparing(
+              Transaction.Input::txId, (x, y) -> Arrays.compareUnsigned(x, y))
+          .thenComparingLong(Transaction.Input::index);
+
+  /**
+   * The inputs sorted into the ledger's {@code TxIn} order (ascending by txId bytes, then index) —
+   * a fresh list. This is the order the ledger's redeemer pointer indexes (the {@code inputs} field
+   * is a set), so both the {@code ScriptPurpose}/{@code ScriptInfo} here and {@link
+   * Phase2Validator#findScript} must index it (not the raw wire order) to pick the same spent
+   * input.
+   */
+  public static List<Transaction.Input> sortedInputs(List<Transaction.Input> inputs) {
+    List<Transaction.Input> sorted = new ArrayList<>(inputs);
+    sorted.sort(TXIN_ORDER);
+    return sorted;
+  }
+
+  /**
+   * Build the applied UPLC term for {@code redeemer}'s script: the program applied to its arguments
+   * (datum/redeemer/context) per the language's calling convention. The script is evaluated by the
+   * caller ({@link Phase2Validator}).
+   */
+  public static UplcAst.Term apply(
+      UplcAst.Program program,
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+
+    byte[] redeemerData = redeemer.redeemerCbor();
+    byte[] spendingDatum = resolveSpendingDatum(redeemer, tx, utxo, ws);
+    UplcAst.Term ctxArg = dataArg(buildContext(lang, redeemer, tx, ws, utxo));
+
+    return switch (lang) {
+      case V1, V2 -> {
+        // Spending scripts take (datum, redeemer, context); minting/cert/reward take (redeemer,
+        // context).
+        if (redeemer.tag() == WitnessSet.Redeemer.Tag.SPEND) {
+          yield applyAll(program.term(), dataArg(spendingDatum), dataArg(redeemerData), ctxArg);
+        }
+        yield applyAll(program.term(), dataArg(redeemerData), ctxArg);
+      }
+      // V3: a single argument — the whole ScriptContext (redeemer + spending datum live inside it).
+      case V3 -> applyAll(program.term(), ctxArg);
+    };
+  }
+
+  /**
+   * Build the {@code ScriptContext} {@code Data} (CBOR) for a redeemer. Package-visible for tests.
+   */
+  static byte[] buildContext(
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+
+    List<Transaction.Input> sortedInputs = sortedInputs(tx.inputs());
+    List<Transaction.Input> sortedRefInputs = sortedInputs(tx.referenceInputs());
+
+    return switch (lang) {
+      case V1 ->
+          scriptContextV1V2(
+              txInfoV1(tx, ws, utxo, sortedInputs), purposeV1V2(redeemer, sortedInputs, tx));
+      case V2 ->
+          scriptContextV1V2(
+              txInfoV2(tx, ws, utxo, sortedInputs, sortedRefInputs),
+              purposeV1V2(redeemer, sortedInputs, tx));
+      case V3 ->
+          scriptContextV3(
+              txInfoV3(tx, ws, utxo, sortedInputs, sortedRefInputs),
+              orUnit(redeemer.redeemerCbor()),
+              scriptInfoV3(
+                  redeemer, sortedInputs, tx, resolveSpendingDatum(redeemer, tx, utxo, ws)));
+    };
+  }
+
+  /** Plutus {@code Data} unit (Constr 0 []) — the placeholder for an absent datum/redeemer Data. */
+  private static final byte[] UNIT_DATA = constr(0, List.of());
+
+  /**
+   * A non-null Plutus {@code Data} value: the argument, or unit when absent (never feed null Data).
+   */
+  private static byte[] orUnit(byte[] data) {
+    return data != null ? data : UNIT_DATA;
+  }
+
+  // ---- ScriptPurpose / ScriptInfo ------------------------------------------
+
+  /** V1/V2 {@code ScriptPurpose} for a redeemer. */
+  private static byte[] purposeV1V2(
+      WitnessSet.Redeemer redeemer, List<Transaction.Input> sortedInputs, Transaction tx) {
+    return switch (redeemer.tag()) {
+      case SPEND -> constr(1, List.of(txOutRef(spentInput(redeemer, sortedInputs))));
+      case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
+      // Rewarding=Constr 2 [StakingCredential] — the withdrawn reward account (B3 sorted order).
+      case REWARD -> constr(2, List.of(stakingHash(rewardCred(redeemer, tx))));
+      // Certifying=Constr 3 [DCert] — the V1/V2 DCert is deferred (ledger errors on Conway-only
+      // certs), so emit an empty placeholder DCert.
+      case CERT -> constr(3, List.of(constr(0, List.of())));
+    };
+  }
+
+  /** V3 {@code ScriptInfo} (third ScriptContext field), injecting the spending datum. */
+  private static byte[] scriptInfoV3(
+      WitnessSet.Redeemer redeemer,
+      List<Transaction.Input> sortedInputs,
+      Transaction tx,
+      byte[] spendingDatum) {
+    return switch (redeemer.tag()) {
+      case SPEND ->
+          constr(
+              1,
+              List.of(
+                  txOutRef(spentInput(redeemer, sortedInputs)),
+                  spendingDatum == null ? nothing() : just(spendingDatum)));
+      case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
+      case REWARD -> constr(2, List.of(credential(rewardCred(redeemer, tx)))); // bare cred (B3)
+      case CERT ->
+          constr(3, List.of(i(redeemer.index()), certAt(tx, redeemer.index()))); // (idx, TxCert)
+    };
+  }
+
+  private static Transaction.Input spentInput(
+      WitnessSet.Redeemer redeemer, List<Transaction.Input> sortedInputs) {
+    if (sortedInputs.isEmpty()) {
+      return new Transaction.Input(new byte[32], 0);
+    }
+    return sortedInputs.get(Math.min(redeemer.index(), sortedInputs.size() - 1));
+  }
+
+  /** The redeemer-indexed minting policy id (ascending by policy-id bytes). */
+  private static byte[] mintPolicy(WitnessSet.Redeemer redeemer, Transaction tx) {
+    List<byte[]> policies = new ArrayList<>();
+    for (AssetId aid : tx.mint().quantities().keySet()) {
+      if (policies.stream().noneMatch(p -> Arrays.equals(p, aid.policyId()))) {
+        policies.add(aid.policyId());
+      }
+    }
+    policies.sort((x, y) -> Arrays.compareUnsigned(x, y));
+    return policies.isEmpty()
+        ? new byte[28]
+        : policies.get(Math.min(redeemer.index(), policies.size() - 1));
+  }
+
+  /** The reward-account credential a REWARD redeemer redeems (B3 sorted-withdrawal order). */
+  private static Credential rewardCred(WitnessSet.Redeemer redeemer, Transaction tx) {
+    List<Wdrl> wdrls = sortedWithdrawals(tx);
+    if (wdrls.isEmpty()) {
+      return Credential.keyHash(new byte[28]); // no modelled withdrawal — placeholder
+    }
+    return wdrls.get(Math.min(redeemer.index(), wdrls.size() - 1)).cred();
+  }
+
+  // ---- redeemers map (B6) --------------------------------------------------
+
+  /**
+   * The V3 {@code ScriptPurpose} for a redeemer (the redeemers-map key): Minting=0[CurrencySymbol],
+   * Spending=1[TxOutRef], Rewarding=2[Credential bare], Certifying=3[Integer idx, TxCert]. (Unlike
+   * the V3 {@code ScriptInfo}, a Spending purpose carries no datum.)
+   */
+  private static byte[] scriptPurposeV3(
+      WitnessSet.Redeemer redeemer, List<Transaction.Input> sortedInputs, Transaction tx) {
+    return switch (redeemer.tag()) {
+      case SPEND -> constr(1, List.of(txOutRef(spentInput(redeemer, sortedInputs))));
+      case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
+      case REWARD -> constr(2, List.of(credential(rewardCred(redeemer, tx))));
+      case CERT -> constr(3, List.of(i(redeemer.index()), certAt(tx, redeemer.index())));
+    };
+  }
+
+  /**
+   * The transaction's redeemers in the ledger's {@code RdmrPtr} order — ascending by {@code (tag,
+   * index)} — the order the {@code Map ScriptPurpose Redeemer} is iterated. The tag order is the
+   * Conway {@code PlutusPurpose} constructor order (Spending,Minting,Certifying,Rewarding,…) with a
+   * derived {@code Ord}, which equals bean's {@code Redeemer.Tag} ordinal order
+   * (SPEND,MINT,CERT,REWARD). Verified vs upstream {@code ConwayPlutusPurpose}.
+   */
+  private static List<WitnessSet.Redeemer> sortedRedeemers(WitnessSet ws) {
+    List<WitnessSet.Redeemer> sorted = new ArrayList<>(ws.redeemers());
+    sorted.sort(
+        Comparator.comparingInt((WitnessSet.Redeemer r) -> r.tag().ordinal())
+            .thenComparingInt(WitnessSet.Redeemer::index));
+    return sorted;
+  }
+
+  /**
+   * V2 redeemers map: {@code Map ScriptPurpose Redeemer} (V1/V2 purpose key, redeemer Data value).
+   */
+  private static List<byte[][]> redeemersV2(
+      Transaction tx, WitnessSet ws, List<Transaction.Input> sortedInputs) {
+    List<byte[][]> out = new ArrayList<>();
+    for (WitnessSet.Redeemer r : sortedRedeemers(ws)) {
+      out.add(new byte[][] {purposeV1V2(r, sortedInputs, tx), orUnit(r.redeemerCbor())});
+    }
+    return out;
+  }
+
+  /** V3 redeemers map: {@code Map ScriptPurpose Redeemer} (V3 purpose key, redeemer Data value). */
+  private static List<byte[][]> redeemersV3(
+      Transaction tx, WitnessSet ws, List<Transaction.Input> sortedInputs) {
+    List<byte[][]> out = new ArrayList<>();
+    for (WitnessSet.Redeemer r : sortedRedeemers(ws)) {
+      out.add(new byte[][] {scriptPurposeV3(r, sortedInputs, tx), orUnit(r.redeemerCbor())});
+    }
+    return out;
+  }
+
+  // ---- governance votes (B5a) ----------------------------------------------
+
+  /** Voter outer-map order: CommitteeVoter(0) &lt; DRepVoter(1) &lt; StakePoolVoter(2). */
+  private static int voterRank(Governance.Voter v) {
+    return switch (v.role()) {
+      case CC_HOT_KEY, CC_HOT_SCRIPT -> 0;
+      case DREP_KEY, DREP_SCRIPT -> 1;
+      case POOL_KEY -> 2;
+    };
+  }
+
+  private static boolean voterIsScript(Governance.Voter v) {
+    return v.role() == Governance.Role.CC_HOT_SCRIPT || v.role() == Governance.Role.DREP_SCRIPT;
+  }
+
+  /**
+   * The ledger's {@code Ord Voter} (verified vs upstream {@code ConwayPlutusPurpose}/{@code
+   * Voter}): by constructor (Committee &lt; DRep &lt; StakePool), then for Committee/DRep by the
+   * credential's {@code Ord} (script-hash before key-hash, then hash ascending), and StakePool by
+   * key-hash.
+   */
+  private static final Comparator<Governance.Voter> VOTER_ORDER =
+      (a, b) -> {
+        int r = Integer.compare(voterRank(a), voterRank(b));
+        if (r != 0) {
+          return r;
+        }
+        if (voterRank(a) != 2) { // Committee/DRep credential Ord: script before key, then hash
+          int s = Integer.compare(voterIsScript(a) ? 0 : 1, voterIsScript(b) ? 0 : 1);
+          if (s != 0) {
+            return s;
+          }
+        }
+        return Arrays.compareUnsigned(a.hash(), b.hash());
+      };
+
+  /** {@code Ord GovActionId}: by transaction id bytes, then the action index. */
+  private static final Comparator<Governance.GovActionId> GOV_ACTION_ID_ORDER =
+      Comparator.<Governance.GovActionId, byte[]>comparing(
+              Governance.GovActionId::txId, (x, y) -> Arrays.compareUnsigned(x, y))
+          .thenComparingInt(Governance.GovActionId::index);
+
+  /** A Plutus {@code Voter}: Committee=0[cred], DRep=1[cred], StakePool=2[PubKeyHash]. */
+  private static byte[] plutusVoter(Governance.Voter v) {
+    return switch (v.role()) {
+      case CC_HOT_KEY -> constr(0, List.of(credential(Credential.keyHash(v.hash()))));
+      case CC_HOT_SCRIPT -> constr(0, List.of(credential(Credential.scriptHash(v.hash()))));
+      case DREP_KEY -> constr(1, List.of(credential(Credential.keyHash(v.hash()))));
+      case DREP_SCRIPT -> constr(1, List.of(credential(Credential.scriptHash(v.hash()))));
+      case POOL_KEY -> constr(2, List.of(b(v.hash())));
+    };
+  }
+
+  /** A Plutus {@code GovernanceActionId} = {@code Constr 0 [TxId(bare), idx]}. */
+  private static byte[] plutusGovActionId(Governance.GovActionId id) {
+    return constr(0, List.of(b(id.txId()), i(id.index())));
+  }
+
+  /** A Plutus {@code Vote}: VoteNo=0, VoteYes=1, Abstain=2. */
+  private static byte[] plutusVote(Governance.Vote vote) {
+    return switch (vote) {
+      case NO -> constr(0, List.of());
+      case YES -> constr(1, List.of());
+      case ABSTAIN -> constr(2, List.of());
+    };
+  }
+
+  /**
+   * V3 {@code txInfoVotes :: Map Voter (Map GovActionId Vote)} — outer ascending by {@code Voter},
+   * inner ascending by {@code GovActionId} (the ledger Map order the translation preserves; the
+   * anchor on each voting procedure is dropped).
+   */
+  private static List<byte[][]> votesV3(Transaction tx) {
+    Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes =
+        tx.governance().votes();
+    List<Governance.Voter> voters = new ArrayList<>(votes.keySet());
+    voters.sort(VOTER_ORDER);
+    List<byte[][]> out = new ArrayList<>();
+    for (Governance.Voter v : voters) {
+      out.add(new byte[][] {plutusVoter(v), map(innerVotes(votes.get(v)))});
+    }
+    return out;
+  }
+
+  private static List<byte[][]> innerVotes(Map<Governance.GovActionId, Governance.Vote> inner) {
+    List<Governance.GovActionId> ids = new ArrayList<>(inner.keySet());
+    ids.sort(GOV_ACTION_ID_ORDER);
+    List<byte[][]> out = new ArrayList<>();
+    for (Governance.GovActionId id : ids) {
+      out.add(new byte[][] {plutusGovActionId(id), plutusVote(inner.get(id))});
+    }
+    return out;
+  }
+
+  // ---- TxInfo (per version) ------------------------------------------------
+
+  private static byte[] txInfoV1(
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      List<Transaction.Input> sortedInputs) {
+    return constr(
+        0,
+        List.of(
+            list(inputsV1(sortedInputs, utxo)),
+            list(outputsV1(tx)),
+            value(tx.fee(), MultiAsset.EMPTY, true),
+            mintValueV1V2(tx.mint()),
+            list(List.of()), // dcert (B4)
+            list(withdrawalsV1(tx)), // wdrl: [(StakingCredential, Integer)]
+            validityInterval(tx.validityInterval()),
+            list(signatories(tx)),
+            list(datumAssocList(ws)), // data assoc list
+            b(tx.txId()))); // id (bare TxId)
+  }
+
+  private static byte[] txInfoV2(
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      List<Transaction.Input> sortedInputs,
+      List<Transaction.Input> sortedRefInputs) {
+    return constr(
+        0,
+        List.of(
+            list(inputsV2(sortedInputs, utxo)),
+            list(inputsV2(sortedRefInputs, utxo)), // reference inputs
+            list(outputsV2(tx)),
+            value(tx.fee(), MultiAsset.EMPTY, true),
+            mintValueV1V2(tx.mint()),
+            list(List.of()), // dcert (B4)
+            map(withdrawalsV2(tx)), // wdrl: Map StakingCredential Integer
+            validityInterval(tx.validityInterval()),
+            list(signatories(tx)),
+            map(redeemersV2(tx, ws, sortedInputs)), // redeemers: Map ScriptPurpose Redeemer
+            map(datumMap(ws)), // data Map
+            b(tx.txId())));
+  }
+
+  private static byte[] txInfoV3(
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      List<Transaction.Input> sortedInputs,
+      List<Transaction.Input> sortedRefInputs) {
+    return constr(
+        0,
+        List.of(
+            list(inputsV2(sortedInputs, utxo)),
+            list(inputsV2(sortedRefInputs, utxo)),
+            list(outputsV2(tx)),
+            i(tx.fee()), // fee is bare Lovelace in V3
+            mintValueV3(tx.mint()), // no ada entry
+            list(certsV3(tx)), // txCerts: [TxCert]
+            map(withdrawalsV3(tx)), // wdrl: Map Credential Lovelace
+            validityInterval(tx.validityInterval()),
+            list(signatories(tx)),
+            map(redeemersV3(tx, ws, sortedInputs)), // redeemers: Map ScriptPurpose Redeemer
+            map(datumMap(ws)),
+            b(tx.txId()),
+            map(votesV3(tx)), // votes: Map Voter (Map GovActionId Vote)
+            list(List.of()), // proposalProcedures (B5b)
+            tx.currentTreasuryValue() < 0 ? nothing() : just(i(tx.currentTreasuryValue())),
+            tx.donation() == 0 ? nothing() : just(i(tx.donation()))));
+  }
+
+  // ---- withdrawals (B3) ----------------------------------------------------
+
+  /** A withdrawal resolved to its stake {@link Credential} and coin, ready to encode. */
+  private record Wdrl(Credential cred, long coin) {}
+
+  /**
+   * The transaction's withdrawals as {@link Wdrl}s in the ledger's {@code Ord RewardAccount} order
+   * — the order the Plutus {@code TxInfo} withdrawals list/map carries, because the ledger
+   * translation iterates {@code Map.toList} and the encoder does not re-sort ({@code
+   * transTxBodyWithdrawals}; lode/research/plutus/scriptcontext-encoding.md §5). Within a
+   * transaction all reward accounts share the network, so the order reduces to {@code Ord
+   * (Credential 'Staking)}: cardano-ledger declares {@code ScriptHashObj} before {@code KeyHashObj}
+   * with a <em>derived</em> {@code Ord}, so <b>script-hash credentials sort before key-hash
+   * credentials</b> (NOT the raw 29-byte account order, where the key header {@code 0xe_} precedes
+   * the script header {@code 0xf_}); ties break on the 28-byte hash ascending. A reward account is
+   * {@code header ‖ 28-byte hash}; header bit 4 ({@code 0x10}) set = script credential.
+   */
+  private static List<Wdrl> sortedWithdrawals(Transaction tx) {
+    List<Wdrl> out = new ArrayList<>(tx.withdrawalEntries().size());
+    for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
+      byte[] account = w.rewardAccount();
+      if (account.length != 29) {
+        continue; // malformed reward account — cannot resolve a 28-byte hash; skip defensively.
+      }
+      boolean isScript = (account[0] & 0x10) != 0;
+      byte[] hash = Arrays.copyOfRange(account, 1, 29);
+      out.add(new Wdrl(new Credential(isScript, hash), w.coin()));
+    }
+    out.sort(
+        Comparator.<Wdrl>comparingInt(e -> e.cred().isScript() ? 0 : 1)
+            .thenComparing(e -> e.cred().hash(), (x, y) -> Arrays.compareUnsigned(x, y)));
+    return out;
+  }
+
+  /**
+   * V1 {@code txInfoWdrl :: [(StakingCredential, Integer)]} — a tuple is {@code Constr 0 [k, v]}.
+   */
+  private static List<byte[]> withdrawalsV1(Transaction tx) {
+    List<byte[]> out = new ArrayList<>();
+    for (Wdrl w : sortedWithdrawals(tx)) {
+      out.add(constr(0, List.of(stakingHash(w.cred()), i(w.coin()))));
+    }
+    return out;
+  }
+
+  /** V2 {@code txInfoWdrl :: Map StakingCredential Integer} (key = {@code StakingHash cred}). */
+  private static List<byte[][]> withdrawalsV2(Transaction tx) {
+    List<byte[][]> out = new ArrayList<>();
+    for (Wdrl w : sortedWithdrawals(tx)) {
+      out.add(new byte[][] {stakingHash(w.cred()), i(w.coin())});
+    }
+    return out;
+  }
+
+  /** V3 {@code txInfoWdrl :: Map Credential Lovelace} (key = bare {@code Credential}). */
+  private static List<byte[][]> withdrawalsV3(Transaction tx) {
+    List<byte[][]> out = new ArrayList<>();
+    for (Wdrl w : sortedWithdrawals(tx)) {
+      out.add(new byte[][] {credential(w.cred()), i(w.coin())});
+    }
+    return out;
+  }
+
+  // ---- certificates (B4, V3 TxCert) ----------------------------------------
+
+  /**
+   * The transaction's certificates as V3 {@code TxCert} {@code Data}, in transaction order (the
+   * order is insertion, not sorted; a certificate's index is the V3 {@code Certifying} purpose
+   * index). The Plutus constructor index per variant is fixed by upstream {@code
+   * makeIsDataSchemaIndexed ''TxCert} (verified — see {@link Cert}). V1/V2 {@code DCert} is not
+   * emitted yet: the ledger's V1/V2 translation errors on Conway-only certs, so the V1/V2 {@code
+   * txInfoDCert} stays empty until the supported-subset path lands.
+   */
+  private static List<byte[]> certsV3(Transaction tx) {
+    List<byte[]> out = new ArrayList<>();
+    for (Cert c : tx.certificates().certs()) {
+      out.add(txCertV3(c));
+    }
+    return out;
+  }
+
+  /** A single V3 {@code TxCert} as {@code Data}. */
+  private static byte[] txCertV3(Cert c) {
+    return switch (c) {
+      case Cert.RegStaking r ->
+          constr(0, List.of(credential(r.stake()), maybeLovelace(r.deposit())));
+      case Cert.UnRegStaking r ->
+          constr(1, List.of(credential(r.stake()), maybeLovelace(r.refund())));
+      case Cert.DelegStaking d ->
+          constr(2, List.of(credential(d.stake()), delegatee(d.delegatee())));
+      case Cert.RegDeleg d ->
+          constr(3, List.of(credential(d.stake()), delegatee(d.delegatee()), i(d.deposit())));
+      case Cert.RegDRep d -> constr(4, List.of(credential(d.drep()), i(d.deposit())));
+      case Cert.UpdateDRep d -> constr(5, List.of(credential(d.drep())));
+      case Cert.UnRegDRep d -> constr(6, List.of(credential(d.drep()), i(d.refund())));
+      case Cert.PoolRegister p -> constr(7, List.of(b(p.poolId()), b(p.vrfKeyHash())));
+      case Cert.PoolRetire p -> constr(8, List.of(b(p.poolId()), i(p.epoch())));
+      case Cert.AuthHotCommittee a -> constr(9, List.of(credential(a.cold()), credential(a.hot())));
+      case Cert.ResignColdCommittee a -> constr(10, List.of(credential(a.cold())));
+    };
+  }
+
+  /**
+   * The V3 {@code TxCert} for the certificate at {@code index} (the {@code Certifying} purpose).
+   */
+  private static byte[] certAt(Transaction tx, int index) {
+    List<Cert> certs = tx.certificates().certs();
+    if (index < 0 || index >= certs.size()) {
+      return constr(0, List.of()); // out of range (no modelled cert) — placeholder
+    }
+    return txCertV3(certs.get(index));
+  }
+
+  /** {@code Maybe Lovelace}: {@code Just (I coin)} or {@code Nothing}. */
+  private static byte[] maybeLovelace(java.util.OptionalLong coin) {
+    return coin.isPresent() ? just(i(coin.getAsLong())) : nothing();
+  }
+
+  /** A {@code Delegatee}: DelegStake=0[pool], DelegVote=1[DRep], DelegStakeVote=2[pool, DRep]. */
+  private static byte[] delegatee(Cert.Delegatee d) {
+    return switch (d) {
+      case Cert.Delegatee.Stake s -> constr(0, List.of(b(s.poolId())));
+      case Cert.Delegatee.Vote v -> constr(1, List.of(drep(v.drep())));
+      case Cert.Delegatee.StakeVote sv -> constr(2, List.of(b(sv.poolId()), drep(sv.drep())));
+    };
+  }
+
+  /** A {@code DRep}: DRep=0[Credential], AlwaysAbstain=1, AlwaysNoConfidence=2. */
+  private static byte[] drep(Cert.DRep d) {
+    return switch (d) {
+      case Cert.DRep.Cred c -> constr(0, List.of(credential(c.credential())));
+      case Cert.DRep.AlwaysAbstain ignored -> constr(1, List.of());
+      case Cert.DRep.AlwaysNoConfidence ignored -> constr(2, List.of());
+    };
+  }
+
+  // ---- TxInfo field builders -----------------------------------------------
+
+  private static List<byte[]> inputsV1(
+      List<Transaction.Input> inputs, Map<Transaction.Input, UtxoEntry> utxo) {
+    List<byte[]> out = new ArrayList<>(inputs.size());
+    for (Transaction.Input in : inputs) {
+      out.add(txInInfo(txOutRef(in), resolvedTxOutV1(utxo.get(in))));
+    }
+    return out;
+  }
+
+  private static List<byte[]> inputsV2(
+      List<Transaction.Input> inputs, Map<Transaction.Input, UtxoEntry> utxo) {
+    List<byte[]> out = new ArrayList<>(inputs.size());
+    for (Transaction.Input in : inputs) {
+      out.add(txInInfo(txOutRef(in), resolvedTxOutV2(utxo.get(in))));
+    }
+    return out;
+  }
+
+  /**
+   * Resolved {@code TxOut} (V1 shape) for a spent input — address (payment + staking), value,
+   * datum.
+   */
+  private static byte[] resolvedTxOutV1(UtxoEntry e) {
+    if (e == null) {
+      return txOutV1(
+          address(Credential.keyHash(new byte[28]), null),
+          value(0, MultiAsset.EMPTY, true),
+          nothing());
+    }
+    Credential pay =
+        e.paymentCredential() != null ? e.paymentCredential() : Credential.keyHash(new byte[28]);
+    return txOutV1(
+        address(pay, e.stakingCredential()),
+        value(e.coin(), e.assets(), true),
+        maybeDatumHashV1(e.datum()));
+  }
+
+  /**
+   * Resolved {@code TxOut} (V2/V3 shape) — address (payment + staking), value, datum, ref script.
+   */
+  private static byte[] resolvedTxOutV2(UtxoEntry e) {
+    if (e == null) {
+      return txOutV2(
+          address(Credential.keyHash(new byte[28]), null),
+          value(0, MultiAsset.EMPTY, true),
+          noOutputDatum(),
+          nothing());
+    }
+    Credential pay =
+        e.paymentCredential() != null ? e.paymentCredential() : Credential.keyHash(new byte[28]);
+    return txOutV2(
+        address(pay, e.stakingCredential()),
+        value(e.coin(), e.assets(), true),
+        outputDatumFor(e.datum()),
+        refScriptHashMaybe(e.referenceScript()));
+  }
+
+  private static List<byte[]> outputsV1(Transaction tx) {
+    List<byte[]> out = new ArrayList<>(tx.outputs().size());
+    for (Transaction.Output o : tx.outputs()) {
+      out.add(
+          txOutV1(
+              outputAddress(o),
+              value(o.value().coin(), o.value().multiAsset(), true),
+              maybeDatumHashV1(o.datum())));
+    }
+    return out;
+  }
+
+  private static List<byte[]> outputsV2(Transaction tx) {
+    List<byte[]> out = new ArrayList<>(tx.outputs().size());
+    for (Transaction.Output o : tx.outputs()) {
+      out.add(
+          txOutV2(
+              outputAddress(o),
+              value(o.value().coin(), o.value().multiAsset(), true),
+              outputDatumFor(o.datum()),
+              refScriptHashMaybe(o.referenceScript())));
+    }
+    return out;
+  }
+
+  /** V1 {@code TxOut} datum field — {@code Maybe DatumHash} (V1 has no inline datums). */
+  private static byte[] maybeDatumHashV1(Transaction.Output.OutputDatum d) {
+    return d != null && d.hash() != null ? just(b(d.hash())) : nothing();
+  }
+
+  /** V2/V3 {@code OutputDatum}: NoOutputDatum / OutputDatumHash / inline OutputDatum. */
+  private static byte[] outputDatumFor(Transaction.Output.OutputDatum d) {
+    if (d == null) {
+      return noOutputDatum();
+    }
+    if (d.inline() != null) {
+      return outputDatumInline(d.inline());
+    }
+    if (d.hash() != null) {
+      return outputDatumHash(d.hash());
+    }
+    return noOutputDatum();
+  }
+
+  /** V2/V3 {@code TxOut} reference-script field — {@code Maybe ScriptHash}. */
+  private static byte[] refScriptHashMaybe(WitnessSet.PlutusScript refScript) {
+    return refScript != null ? just(b(refScript.scriptHash())) : nothing();
+  }
+
+  /** Full {@code Address} of an output (payment + optional staking from the address bytes). */
+  private static byte[] outputAddress(Transaction.Output o) {
+    Credential pay = Addresses.paymentCredentialOf(o.address());
+    Credential stake = Addresses.stakeCredentialOf(o.address());
+    if (pay == null) {
+      pay = Credential.keyHash(new byte[28]); // Byron/unknown payment credential
+    }
+    return address(pay, stake);
+  }
+
+  /** Required-signer key hashes, ascending — {@code txInfoSignatories}. */
+  private static List<byte[]> signatories(Transaction tx) {
+    List<byte[]> hashes = new ArrayList<>(tx.requiredSigners());
+    hashes.sort((x, y) -> Arrays.compareUnsigned(x, y));
+    List<byte[]> out = new ArrayList<>(hashes.size());
+    for (byte[] h : hashes) {
+      out.add(b(h));
+    }
+    return out;
+  }
+
+  /** Witness datums sorted ascending by Blake2b-256 hash: list of (DatumHash, Datum) entries. */
+  private static List<DatumEntry> sortedDatums(WitnessSet ws) {
+    List<DatumEntry> entries = new ArrayList<>(ws.plutusDatums().size());
+    for (byte[] datum : ws.plutusDatums()) {
+      entries.add(new DatumEntry(Blake2b.hash256(datum), datum));
+    }
+    entries.sort((x, y) -> Arrays.compareUnsigned(x.hash(), y.hash()));
+    return entries;
+  }
+
+  /**
+   * V1 {@code txInfoData}: assoc list of {@code (DatumHash, Datum)} tuples = Constr 0 [hash,
+   * datum].
+   */
+  private static List<byte[]> datumAssocList(WitnessSet ws) {
+    List<byte[]> out = new ArrayList<>();
+    for (DatumEntry e : sortedDatums(ws)) {
+      out.add(constr(0, List.of(b(e.hash()), e.datum())));
+    }
+    return out;
+  }
+
+  /** V2/V3 {@code txInfoData}: {@code Map DatumHash Datum}, ascending by hash. */
+  private static List<byte[][]> datumMap(WitnessSet ws) {
+    List<byte[][]> out = new ArrayList<>();
+    for (DatumEntry e : sortedDatums(ws)) {
+      out.add(new byte[][] {b(e.hash()), e.datum()});
+    }
+    return out;
+  }
+
+  private record DatumEntry(byte[] hash, byte[] datum) {}
+
+  /**
+   * Resolve the spending datum for a SPEND redeemer the way the node does: from the spent output's
+   * datum — an inline datum is used directly; a datum hash is matched against the witness datum set
+   * (Blake2b-256). Falls back to the single-witness-datum common case, else none.
+   */
+  private static byte[] resolveSpendingDatum(
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      WitnessSet ws) {
+    if (redeemer.tag() == WitnessSet.Redeemer.Tag.SPEND && utxo != null) {
+      List<Transaction.Input> sorted = sortedInputs(tx.inputs());
+      if (redeemer.index() < sorted.size()) {
+        UtxoEntry e = utxo.get(sorted.get(redeemer.index()));
+        if (e != null && e.datum() != null) {
+          if (e.datum().inline() != null) {
+            return e.datum().inline();
+          }
+          if (e.datum().hash() != null) {
+            for (byte[] d : ws.plutusDatums()) {
+              if (Arrays.equals(Blake2b.hash256(d), e.datum().hash())) {
+                return d;
+              }
+            }
+          }
+        }
+      }
+    }
+    // Not resolvable from the spent output → the single-datum common case, else absent.
+    return ws.plutusDatums().size() == 1 ? ws.plutusDatums().getFirst() : null;
+  }
+
+  // ---- Application helpers -------------------------------------------------
+
+  private static UplcAst.Term dataArg(byte[] dataCbor) {
+    return new UplcAst.Term.Constant(new UplcAst.Const.DataValue(orUnit(dataCbor)));
+  }
+
+  /** Left-to-right application: {@code (((term a) b) c)}. */
+  private static UplcAst.Term applyAll(UplcAst.Term term, UplcAst.Term... args) {
+    UplcAst.Term acc = term;
+    for (UplcAst.Term arg : args) {
+      acc = new UplcAst.Term.Apply(acc, arg);
+    }
+    return acc;
+  }
+}

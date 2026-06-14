@@ -242,7 +242,7 @@ final class LedgerValidatorTest {
             -1,
             -1,
             List.of(),
-            List.of(mainnetRewardAccount));
+            List.of(new Transaction.Withdrawal(mainnetRewardAccount, 1_000_000)));
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000), null, 0); // testnet
     assertThrows(
         ValidationException.class, () -> validator.applyTransaction(tx, new WitnessSet(List.of())));
@@ -871,7 +871,7 @@ final class LedgerValidatorTest {
             -1,
             -1,
             List.of(),
-            List.of(rewardAccount));
+            List.of(new Transaction.Withdrawal(rewardAccount, 0)));
     WitnessSet ws =
         new WitnessSet(List.of(), List.of(new WitnessSet.NativeScriptWitness(scriptHash, rscript)));
     ConwayBlockBody.BlockTransaction blockTx =
@@ -909,7 +909,7 @@ final class LedgerValidatorTest {
             -1,
             -1,
             List.of(),
-            List.of(rewardAccount));
+            List.of(new Transaction.Withdrawal(rewardAccount, 0)));
     WitnessSet ws =
         new WitnessSet(
             List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))),

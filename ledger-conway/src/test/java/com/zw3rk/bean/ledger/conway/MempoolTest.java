@@ -25,6 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.plutus.uplc.UplcAst;
+import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
+import com.zw3rk.bean.plutus.uplc.UplcParser;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -374,6 +377,83 @@ final class MempoolTest {
     assertFalse(
         mempool.add(new Mempool.Tx(t, withRedeemer, 100)),
         "a tx carrying a redeemer is refused (phase-2 deferred)");
+    assertEquals(0, mempool.size());
+  }
+
+  // ---- M5: mempool phase-2 enforcement (full-validation mode) -----------------
+
+  /** A V3 Plutus script from a UPLC program, flat-encoded as the witness carries it. */
+  private static WitnessSet.PlutusScript v3Script(String program) {
+    UplcAst.Program p = UplcParser.toDeBruijn(UplcParser.parse(program));
+    return new WitnessSet.PlutusScript(
+        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(p));
+  }
+
+  /** A full-validation mempool whose single input {@code in} is locked by {@code script}. */
+  private Mempool plutusMempool(Transaction.Input in, WitnessSet.PlutusScript script, long coin) {
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(in, new UtxoEntry(coin, Credential.scriptHash(script.scriptHash()), MultiAsset.EMPTY));
+    return new Mempool(utxo, new ProtocolParams(44, 155_381), -1, 1 << 20);
+  }
+
+  /** A tx spending {@code in} (script-locked), carrying {@code script} + a SPEND redeemer. */
+  private static Mempool.Tx plutusTx(
+      byte[] txId, Transaction.Input in, WitnessSet.PlutusScript script, long coin) {
+    Transaction t = new Transaction(txId, List.of(in), List.of(out(coin)), 0);
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(script), // plutusV3
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.SPEND,
+                    0,
+                    new byte[0],
+                    new byte[] {0x00}, // redeemer Data = I 0
+                    10_000_000,
+                    10_000_000)));
+    return new Mempool.Tx(t, ws, 200);
+  }
+
+  @Test
+  void fullMempoolAdmitsValidPlutusTxWhenEnforced() {
+    // M5 flip: a Plutus tx whose script passes phase-2 is now evaluated and ADMITTED (the mempool
+    // used to blanket-refuse all Plutus txs). Always-valid V3 validator: (lam ctx (con unit ())).
+    Transaction.Input in = new Transaction.Input(id(0x0B), 0);
+    WitnessSet.PlutusScript pass = v3Script("(program 1.0.0 (lam ctx (con unit ())))");
+    Mempool mempool = plutusMempool(in, pass, 1000);
+    assertTrue(
+        mempool.add(plutusTx(id(8), in, pass, 1000)),
+        "a valid Plutus tx is admitted under phase-2 enforcement");
+    assertEquals(1, mempool.size());
+  }
+
+  @Test
+  void fullMempoolDefersPlutusTxWhenEnforcementDisabled() {
+    // The reversible flag: with enforcement off, the same valid tx reverts to being refused.
+    Transaction.Input in = new Transaction.Input(id(0x0B), 0);
+    WitnessSet.PlutusScript pass = v3Script("(program 1.0.0 (lam ctx (con unit ())))");
+    Mempool mempool = plutusMempool(in, pass, 1000);
+    mempool.setPhase2Enforce(false);
+    assertFalse(
+        mempool.add(plutusTx(id(8), in, pass, 1000)),
+        "a Plutus tx is refused when phase-2 enforcement is disabled");
+    assertEquals(0, mempool.size());
+  }
+
+  @Test
+  void fullMempoolRejectsFailingPlutusScript() {
+    // A script that fails phase-2 is rejected (never admitted/diffused). (lam ctx (error)).
+    Transaction.Input in = new Transaction.Input(id(0x0C), 0);
+    WitnessSet.PlutusScript fail = v3Script("(program 1.0.0 (lam ctx (error)))");
+    Mempool mempool = plutusMempool(in, fail, 1000);
+    assertFalse(
+        mempool.add(plutusTx(id(9), in, fail, 1000)),
+        "a Plutus tx whose script fails phase-2 is rejected");
     assertEquals(0, mempool.size());
   }
 

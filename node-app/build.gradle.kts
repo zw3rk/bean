@@ -55,6 +55,13 @@ tasks.register<JavaExec>("fullNode") {
     mainClass.set("com.zw3rk.bean.node.FullNodeMain")
     classpath = sourceSets["main"].runtimeClasspath
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // Forward the libsodium absolute path to the forked JVM (CRY-1): macOS strips DYLD_* from a
+    // hardened-runtime fork, so a bare leaf name fails to dlopen here even though the nix shell sets
+    // DYLD_FALLBACK_LIBRARY_PATH. run-node.sh resolves the absolute path and passes it via -D;
+    // SodiumEd25519/SodiumVrf honour it (else fall back to the platform name — a no-op on Linux).
+    System.getProperty("cardano.bean.libsodium.path")?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
     if (project.hasProperty("nodeArgs")) {
         args((project.property("nodeArgs") as String).split(" "))
     }

@@ -21,6 +21,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
+import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -141,11 +142,62 @@ public final class BlockValidator {
   }
 
   /**
+   * The <b>phase-2</b> divergences in {@code body}: for each transaction carrying Plutus
+   * scripts/redeemers, bean evaluates the scripts ({@link Phase2Validator}) and compares its
+   * verdict to the chain's {@code is_valid} flag; a mismatch (bean would accept a tx the chain
+   * failed, or vice versa) is the M5.5 cross-check signal — it pinpoints where bean's {@code
+   * ScriptContext} / evaluation diverges from the node. <b>Always monitor-only</b> (never
+   * thrown/enforced): bean's phase-2 is not yet node-verified, so this only measures. Scripts are
+   * resolved against the live view (the UTxO entering the block) — exact for the common case
+   * (Plutus txs spend pre-existing outputs); an evolving-overlay refinement for intra-block Plutus
+   * spends is a follow-up.
+   */
+  public List<String> phase2Divergences(ConwayBlockBody body) {
+    List<String> out = new ArrayList<>();
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (!bt.witnessSet().hasPlutus()) {
+        continue; // not a phase-2 transaction
+      }
+      String id = HEX.formatHex(bt.tx().txId());
+      try {
+        Phase2Validator.Result r =
+            Phase2Validator.evaluateScripts(bt.tx(), bt.witnessSet(), pparams, liveView);
+        if (r.valid() != bt.valid()) {
+          out.add(
+              id
+                  + ": bean phase-2 "
+                  + (r.valid() ? "VALID" : "INVALID")
+                  + " but is_valid="
+                  + bt.valid()
+                  + (r.errors().isEmpty() ? "" : " — " + String.join("; ", r.errors())));
+        }
+      } catch (RuntimeException e) {
+        out.add(id + ": phase-2 threw " + e + " (is_valid=" + bt.valid() + ")");
+      }
+    }
+    return out;
+  }
+
+  /**
    * Check an adopted block: in monitor mode, log any divergences and return {@code true} (allow
    * adoption); in enforce mode, throw {@link ValidationException} on the first divergence so the
    * follower rejects the block. Returns {@code true} when bean's phase-1 agrees with the network.
+   * Phase-2 divergences are always logged but never enforced (monitor-only — see {@link
+   * #phase2Divergences}).
    */
   public boolean check(long slot, ConwayBlockBody body) {
+    List<String> phase2 = phase2Divergences(body);
+    if (!phase2.isEmpty()) {
+      System.err.println(
+          "⚠ block phase-2 divergence at slot "
+              + slot
+              + " ("
+              + phase2.size()
+              + " tx"
+              + (phase2.size() == 1 ? "" : "s")
+              + ", monitor-only): "
+              + String.join("; ", phase2));
+    }
     List<String> divergences = divergences(slot, body);
     // GOV observability: governance txs are rare, so positively confirm bean's GOV rules actually
     // exercised real on-chain data and agreed — otherwise "no divergence" could merely mean no gov

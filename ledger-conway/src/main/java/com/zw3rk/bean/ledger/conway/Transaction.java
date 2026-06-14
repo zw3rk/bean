@@ -49,7 +49,7 @@ public record Transaction(
     int networkId,
     long currentTreasuryValue,
     List<byte[]> requiredKeyWitnesses,
-    List<byte[]> withdrawalRewardAccounts,
+    List<Withdrawal> withdrawalEntries,
     List<byte[]> requiredScriptWitnesses,
     boolean hasGovernanceActions,
     Governance.TxGovernance governance) {
@@ -83,7 +83,7 @@ public record Transaction(
       int networkId,
       long currentTreasuryValue,
       List<byte[]> requiredKeyWitnesses,
-      List<byte[]> withdrawalRewardAccounts,
+      List<Withdrawal> withdrawalEntries,
       List<byte[]> requiredScriptWitnesses,
       boolean hasGovernanceActions) {
     this(
@@ -102,16 +102,17 @@ public record Transaction(
         networkId,
         currentTreasuryValue,
         requiredKeyWitnesses,
-        withdrawalRewardAccounts,
+        withdrawalEntries,
         requiredScriptWitnesses,
         hasGovernanceActions,
         Governance.TxGovernance.EMPTY);
   }
 
   /**
-   * The pre-TX-10 canonical form (16 fields) — defaults the script-credential certificate witnesses
-   * to empty and {@code hasGovernanceActions} to false (no voting/proposal procedures). The full
-   * decode ({@link ConwayTx}) uses the 18-arg canonical constructor.
+   * The pre-TX-10 form (16 fields through {@code requiredKeyWitnesses} + {@code withdrawalEntries})
+   * — defaults the script-credential certificate witnesses to empty and {@code
+   * hasGovernanceActions} to false (no voting/proposal procedures). The full decode ({@link
+   * ConwayTx}) uses the canonical constructor.
    */
   public Transaction(
       byte[] txId,
@@ -129,7 +130,7 @@ public record Transaction(
       int networkId,
       long currentTreasuryValue,
       List<byte[]> requiredKeyWitnesses,
-      List<byte[]> withdrawalRewardAccounts) {
+      List<Withdrawal> withdrawalEntries) {
     this(
         txId,
         inputs,
@@ -146,9 +147,29 @@ public record Transaction(
         networkId,
         currentTreasuryValue,
         requiredKeyWitnesses,
-        withdrawalRewardAccounts,
+        withdrawalEntries,
         List.of(),
         false);
+  }
+
+  /**
+   * The reward accounts withdrawn from (tx_body key 5), without their coins — the network-id check
+   * (phase-1) only needs the 29-byte account headers. Derived from {@link #withdrawalEntries()}.
+   */
+  public List<byte[]> withdrawalRewardAccounts() {
+    return withdrawalEntries.stream().map(Withdrawal::rewardAccount).toList();
+  }
+
+  /**
+   * A single withdrawal: a 29-byte {@code rewardAccount} (header ‖ 28-byte stake credential hash)
+   * and the {@code coin} claimed from it. Phase-2 needs the per-account coin to build the {@code
+   * TxInfo} withdrawals map; phase-1 only sums them ({@link #withdrawals()}).
+   */
+  public record Withdrawal(byte[] rewardAccount, long coin) {
+    /** Defensive copy: the caller's account array is not shared. */
+    public Withdrawal {
+      rewardAccount = rewardAccount.clone();
+    }
   }
 
   /** Convenience for tests: a transaction with no withdrawals/donation/certs. */
@@ -270,20 +291,47 @@ public record Transaction(
 
   /**
    * A transaction output: an address, a value, the whole output's serialized CBOR size (for
-   * min-UTxO), and the <em>value</em>'s serialized size (for the Conway {@code maxValueSize} check,
-   * TX-8 {@code OutputTooBigUTxO}). {@code valueSize} is 0 for synthetic/test outputs that do not
-   * carry it (the size check is then a no-op).
+   * min-UTxO), the <em>value</em>'s serialized size (for the Conway {@code maxValueSize} check,
+   * TX-8 {@code OutputTooBigUTxO}), an optional {@code referenceScript} (TxOut key 3 — supply a
+   * Plutus validator without a witness-set copy), and an optional {@code datum} (key 2). {@code
+   * valueSize} is 0 for synthetic outputs (the size check is then a no-op); {@code
+   * referenceScript}/{@code datum} are {@code null} when the output attaches none.
    */
-  public record Output(byte[] address, Value value, int serializedSize, int valueSize) {
-    /** Convenience for tests / synthetic outputs where the serialized sizes are irrelevant. */
-    public Output(byte[] address, Value value) {
-      this(address, value, 0, 0);
+  public record Output(
+      byte[] address,
+      Value value,
+      int serializedSize,
+      int valueSize,
+      WitnessSet.PlutusScript referenceScript,
+      OutputDatum datum) {
+
+    /** Convenience: a reference script (no value size / datum). */
+    public Output(
+        byte[] address, Value value, int serializedSize, WitnessSet.PlutusScript referenceScript) {
+      this(address, value, serializedSize, 0, referenceScript, null);
+    }
+
+    /** Convenience: whole-output + value size (TX-8), no reference script / datum. */
+    public Output(byte[] address, Value value, int serializedSize, int valueSize) {
+      this(address, value, serializedSize, valueSize, null, null);
     }
 
     /** Convenience for callers that record the whole-output size but not the value size. */
     public Output(byte[] address, Value value, int serializedSize) {
-      this(address, value, serializedSize, 0);
+      this(address, value, serializedSize, 0, null, null);
     }
+
+    /** Convenience for tests / synthetic outputs where the serialized sizes are irrelevant. */
+    public Output(byte[] address, Value value) {
+      this(address, value, 0, 0, null, null);
+    }
+
+    /**
+     * An output's datum (Conway TxOut key 2 = {@code datum_option}): either a 32-byte {@code hash}
+     * ({@code [0, hash]}) or an {@code inline} datum's Plutus-data CBOR ({@code [1, #6.24(bytes
+     * .cbor plutus_data)]}, unwrapped to the inner plutus_data). Exactly one is non-null.
+     */
+    public record OutputDatum(byte[] hash, byte[] inline) {}
   }
 
   /**

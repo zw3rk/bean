@@ -27,21 +27,78 @@ package com.zw3rk.bean.ledger.conway;
  * credentials on demand from the off-heap store (the {@code storage} module's LedgerDB), so the
  * resident set does not scale with the UTxO size.
  *
- * <p>{@code refScriptSize} is the {@code originalBytes} size of the output's reference script
- * (Conway TxOut key 3 {@code script_ref}), or 0 when it carries none — the per-input contribution
- * to the Conway reference-script min-fee surcharge (TX-3, cardano-ledger {@code
- * txNonDistinctRefScriptsSize}).
+ * <p>{@code stakingCredential}, {@code referenceScript} and {@code datum} are the resolved output's
+ * phase-2 fields — the address's optional stake part ({@code null} for enterprise/pointer/reward
+ * addresses) and the Conway TxOut keys 3/2 (a reference validator / a spending datum) — that the
+ * Plutus {@code ScriptContext} needs. {@code refScriptSize} is the {@code originalBytes} size of
+ * the output's reference script (key 3 {@code script_ref}), or 0 when it carries none — the
+ * per-input contribution to the Conway reference-script min-fee surcharge (TX-3, cardano-ledger
+ * {@code txNonDistinctRefScriptsSize}); it tracks the on-chain size of {@code referenceScript} when
+ * present.
  */
 public record UtxoEntry(
-    long coin, Credential paymentCredential, MultiAsset assets, int refScriptSize) {
+    long coin,
+    Credential paymentCredential,
+    Credential stakingCredential,
+    MultiAsset assets,
+    WitnessSet.PlutusScript referenceScript,
+    Transaction.Output.OutputDatum datum,
+    int refScriptSize) {
 
-  /** An entry without a reference script (the common case). */
+  /** An entry without staking/refscript/datum (the common pre-phase-2 form). */
   public UtxoEntry(long coin, Credential paymentCredential, MultiAsset assets) {
-    this(coin, paymentCredential, assets, 0);
+    this(coin, paymentCredential, null, assets, null, null, 0);
+  }
+
+  /**
+   * An entry carrying only the reference-script SIZE (TX-3 min-fee), no resolved phase-2 fields.
+   */
+  public UtxoEntry(long coin, Credential paymentCredential, MultiAsset assets, int refScriptSize) {
+    this(coin, paymentCredential, null, assets, null, null, refScriptSize);
+  }
+
+  /**
+   * An entry with a reference script but no staking/datum (back-compat with the M2 four-arg form);
+   * derives {@code refScriptSize} from the script's bytes.
+   */
+  public UtxoEntry(
+      long coin,
+      Credential paymentCredential,
+      MultiAsset assets,
+      WitnessSet.PlutusScript referenceScript) {
+    this(
+        coin,
+        paymentCredential,
+        null,
+        assets,
+        referenceScript,
+        null,
+        referenceScript == null ? 0 : referenceScript.cbor().length);
+  }
+
+  /**
+   * The B2 six-arg form (resolved phase-2 fields) — derives {@code refScriptSize} from the
+   * reference script's bytes when present.
+   */
+  public UtxoEntry(
+      long coin,
+      Credential paymentCredential,
+      Credential stakingCredential,
+      MultiAsset assets,
+      WitnessSet.PlutusScript referenceScript,
+      Transaction.Output.OutputDatum datum) {
+    this(
+        coin,
+        paymentCredential,
+        stakingCredential,
+        assets,
+        referenceScript,
+        datum,
+        referenceScript == null ? 0 : referenceScript.cbor().length);
   }
 
   /** An entry with a coin but no resolved credential or assets (e.g. a synthetic test input). */
   public static UtxoEntry ofCoin(long coin) {
-    return new UtxoEntry(coin, null, MultiAsset.EMPTY, 0);
+    return new UtxoEntry(coin, null, null, MultiAsset.EMPTY, null, null, 0);
   }
 }

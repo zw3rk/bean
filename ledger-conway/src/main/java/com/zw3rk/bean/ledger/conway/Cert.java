@@ -1,0 +1,126 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import java.util.OptionalLong;
+
+/**
+ * A Conway transaction certificate, modelled to the detail the Plutus V3 {@code
+ * TxInfo.txInfoTxCerts} needs (B4). The on-chain {@code certificate} is a CBOR array {@code [tag,
+ * fields…]}; this captures the fields each Plutus {@code TxCert} carries, dropping the on-chain
+ * anchors that the ledger drops in translation ({@code transTxCert} in {@code
+ * Cardano.Ledger.Conway.TxInfo}). The Plutus constructor index is fixed by upstream {@code
+ * makeIsDataSchemaIndexed ''TxCert} and is the value in {@code @code} below; {@link
+ * ScriptContextBuilder} encodes each variant at that index.
+ *
+ * <p>Certificates appear in the {@code TxInfo} list in <em>transaction order</em> (insertion, not
+ * sorted); a certificate's position is the index used by the V3 {@code Certifying} script purpose.
+ *
+ * <p>The {@code (Un)RegStaking} deposit is a {@code Maybe Lovelace}: present for the
+ * deposit-carrying Conway certs (on-chain tags 7/8) on post-bootstrap protocol versions, absent for
+ * the bare Shelley registration/deregistration certs (tags 0/1). bean targets post-bootstrap
+ * Conway, so it emits the deposit as present for tags 7/8 (the PV9 bootstrap phase omitted it — not
+ * relevant on current chains).
+ */
+public sealed interface Cert {
+
+  /** {@code TxCertRegStaking cred (Maybe deposit)} — Plutus tag 0 (on-chain tags 0 and 7). */
+  record RegStaking(Credential stake, OptionalLong deposit) implements Cert {}
+
+  /** {@code TxCertUnRegStaking cred (Maybe refund)} — Plutus tag 1 (on-chain tags 1 and 8). */
+  record UnRegStaking(Credential stake, OptionalLong refund) implements Cert {}
+
+  /** {@code TxCertDelegStaking cred delegatee} — Plutus tag 2 (on-chain tags 2/9/10). */
+  record DelegStaking(Credential stake, Delegatee delegatee) implements Cert {}
+
+  /** {@code TxCertRegDeleg cred delegatee deposit} — Plutus tag 3 (on-chain tags 11/12/13). */
+  record RegDeleg(Credential stake, Delegatee delegatee, long deposit) implements Cert {}
+
+  /** {@code TxCertRegDRep drepCred deposit} — Plutus tag 4 (on-chain tag 16). */
+  record RegDRep(Credential drep, long deposit) implements Cert {}
+
+  /** {@code TxCertUpdateDRep drepCred} — Plutus tag 5 (on-chain tag 18). */
+  record UpdateDRep(Credential drep) implements Cert {}
+
+  /** {@code TxCertUnRegDRep drepCred refund} — Plutus tag 6 (on-chain tag 17). */
+  record UnRegDRep(Credential drep, long refund) implements Cert {}
+
+  /**
+   * {@code TxCertPoolRegister poolId vrfKeyHash} — Plutus tag 7 (on-chain tag 3). Both are bare
+   * {@code PubKeyHash} on the Plutus side: {@code poolId} the 28-byte operator key-hash, {@code
+   * vrfKeyHash} the 32-byte VRF key-hash.
+   */
+  record PoolRegister(byte[] poolId, byte[] vrfKeyHash) implements Cert {
+    public PoolRegister {
+      poolId = poolId.clone();
+      vrfKeyHash = vrfKeyHash.clone();
+    }
+  }
+
+  /** {@code TxCertPoolRetire poolId epoch} — Plutus tag 8 (on-chain tag 4). */
+  record PoolRetire(byte[] poolId, long epoch) implements Cert {
+    public PoolRetire {
+      poolId = poolId.clone();
+    }
+  }
+
+  /** {@code TxCertAuthHotCommittee coldCred hotCred} — Plutus tag 9 (on-chain tag 14). */
+  record AuthHotCommittee(Credential cold, Credential hot) implements Cert {}
+
+  /**
+   * {@code TxCertResignColdCommittee coldCred} — Plutus tag 10 (on-chain tag 15, anchor dropped).
+   */
+  record ResignColdCommittee(Credential cold) implements Cert {}
+
+  /**
+   * A delegation target ({@code Delegatee}), upstream-indexed: {@code DelegStake}=0, {@code
+   * DelegVote}=1, {@code DelegStakeVote}=2.
+   */
+  sealed interface Delegatee {
+    /** Delegate stake to a pool (its 28-byte key-hash). */
+    record Stake(byte[] poolId) implements Delegatee {
+      public Stake {
+        poolId = poolId.clone();
+      }
+    }
+
+    /** Delegate voting power to a {@link DRep}. */
+    record Vote(DRep drep) implements Delegatee {}
+
+    /** Delegate both stake (to a pool) and vote (to a DRep). */
+    record StakeVote(byte[] poolId, DRep drep) implements Delegatee {
+      public StakeVote {
+        poolId = poolId.clone();
+      }
+    }
+  }
+
+  /**
+   * A delegate representative ({@code DRep}), upstream-indexed: {@code DRep cred}=0, {@code
+   * AlwaysAbstain}=1, {@code AlwaysNoConfidence}=2.
+   */
+  sealed interface DRep {
+    /** A registered DRep identified by a credential. */
+    record Cred(Credential credential) implements DRep {}
+
+    /** The predefined "always abstain" DRep. */
+    record AlwaysAbstain() implements DRep {}
+
+    /** The predefined "always vote no-confidence" DRep. */
+    record AlwaysNoConfidence() implements DRep {}
+  }
+}

@@ -25,8 +25,8 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * End-to-end test of the phase-2 script evaluation pipeline:
- * UPLC program → parser → CEK evaluator → result verification.
+ * End-to-end test of the phase-2 script evaluation pipeline: UPLC program → parser → CEK evaluator
+ * → result verification.
  */
 class Phase2ValidatorTest {
 
@@ -36,8 +36,7 @@ class Phase2ValidatorTest {
   void alwaysTrueSpendingValidator() {
     // A Plutus spending validator that always returns True:
     //   (lam datum (lam redeemer (lam ctx (con bool True))))
-    String program =
-        "(program 1.0.0 (lam d (lam r (lam ctx (con bool True)))))";
+    String program = "(program 1.0.0 (lam d (lam r (lam ctx (con bool True)))))";
     UplcAst.Program parsed = UplcParser.parse(program);
     parsed = UplcParser.toDeBruijn(parsed);
 
@@ -60,8 +59,7 @@ class Phase2ValidatorTest {
     assertInstanceOf(CekMachine.CekValue.Con.class, result.value());
     UplcAst.Const val = ((CekMachine.CekValue.Con) result.value()).value();
     assertInstanceOf(UplcAst.Const.BoolValue.class, val);
-    assertTrue(((UplcAst.Const.BoolValue) val).value(),
-        "Always-true validator must return True");
+    assertTrue(((UplcAst.Const.BoolValue) val).value(), "Always-true validator must return True");
 
     // Verify cost tracking produced non-zero budget
     assertTrue(result.budget().cpu() > 0, "CPU budget should be non-zero");
@@ -70,11 +68,29 @@ class Phase2ValidatorTest {
 
   @Test
   void scriptContextEncodingRoundtrips() {
-    // Verify ScriptDataBuilder produces valid Data CBOR that can be decoded
-    byte[] ctxCbor = ScriptDataBuilder.buildSpendingContext(
-        new Transaction.Input(new byte[32], 0));
+    // Verify ScriptContextBuilder produces non-empty Data CBOR. (Byte-exact structure is asserted
+    // in ScriptContextBuilderTest via decode-back.)
+    Transaction.Input in = new Transaction.Input(new byte[32], 0);
+    Transaction tx = new Transaction(new byte[32], List.of(in), List.of(), 0);
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[] {0x00}, 1, 1)));
+    byte[] ctxCbor =
+        ScriptContextBuilder.buildContext(
+            WitnessSet.PlutusScript.Language.V3,
+            ws.redeemers().getFirst(),
+            tx,
+            ws,
+            java.util.Map.of(in, UtxoEntry.ofCoin(0)));
 
-    // Should be a non-empty CBOR blob
     assertNotNull(ctxCbor);
     assertTrue(ctxCbor.length > 0);
   }

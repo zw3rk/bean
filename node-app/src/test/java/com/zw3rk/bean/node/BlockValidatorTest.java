@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -208,5 +209,41 @@ final class BlockValidatorTest {
         List.of(),
         validator.divergences(10, new ConwayBlockBody(List.of(blockTx(tx)))),
         "a vote on an unresolved action defers (no divergence)");
+  }
+
+  @Test
+  void measuresPhase2VerdictAgainstIsValid() {
+    // The M5.5 cross-check signal: for each Plutus tx, compare bean's phase-2 verdict to the
+    // chain's is_valid. Here a redeemer whose validator cannot be found (no witness script, no
+    // reference script — empty UTxO) makes bean's evaluateScripts mark the tx INVALID (a Plutus tx
+    // must run its scripts, not auto-pass), while is_valid=true on the chain → one measured phase-2
+    // divergence. A non-Plutus tx is not a phase-2 candidate (not measured).
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Transaction tx =
+        new Transaction(Blake2b.hash256(new byte[] {7}), List.of(a), List.of(out(900)), 100);
+    WitnessSet plutusWs =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[] {0x00}, 1000, 1000)));
+    ConwayBlockBody.BlockTransaction plutusTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), plutusWs, filled(10, 0), null, /* is_valid */ true);
+
+    BlockValidator v = new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0), 0);
+    assertEquals(
+        1,
+        v.phase2Divergences(new ConwayBlockBody(List.of(plutusTx))).size(),
+        "bean phase-2 INVALID (script unfindable) but is_valid=true is a divergence");
+    assertEquals(
+        0,
+        v.phase2Divergences(new ConwayBlockBody(List.of(blockTx(tx)))).size(),
+        "a non-Plutus tx is not a phase-2 candidate");
   }
 }
