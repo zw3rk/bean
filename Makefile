@@ -35,6 +35,7 @@ CORPUS        ?=                     # corpus dir for `bench-replay`
 SNAPSHOT_DIR  ?=                     # snapshot dir the corpus follows (state + tables) for `bench-replay`
 BENCH_VALIDATE ?= none               # `bench-replay` validation level: none | monitor | enforce
 BENCH_RUNS    ?= 5                   # `bench-replay` passes (run 0 is warm-up, excluded from the summary)
+VERIFY        ?=                     # `sync-master` post-rebase gate (default "gradle assemble"; "gradle build" full; "true" skips)
 
 NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
@@ -52,7 +53,7 @@ C_CY  := \033[36m
         lint format jextract run forge-serve clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules \
         wallet wallet-cli wallet-test soak \
-        corpus-export bench-replay bench bench-compare
+        corpus-export bench-replay bench bench-compare sync-master
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -199,6 +200,10 @@ verify-rules: license-check commit-check tech-debt-check docs-check ## 🛡  Run
 
 ci-local: ## 🤖 Reproduce CI locally (verify-rules + full test suite)
 	$(NIX) make verify-rules test
+
+#=== Integrate to master (checkpoints) =========================================
+sync-master: ## 🔀 Checkpoint: rebase this worktree onto master + fast-forward master (VERIFY="gradle build" full gate; VERIFY=true skips)
+	$(if $(strip $(VERIFY)),VERIFY="$(strip $(VERIFY))",) $(NIX) ./scripts/sync-master.sh
 
 #=== Housekeeping ==============================================================
 clean: ## 🧽 Remove build outputs and generated FFM sources
