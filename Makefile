@@ -106,6 +106,14 @@ onchain-diff: ## 🔗 Differential the evaluator vs PluC on real on-chain Plutus
 		--tests "com.zw3rk.bean.plutus.uplc.OnChainScriptDifferentialTest" \
 		$(if $(SAMPLE),-Donchain.sample=$(SAMPLE),) --rerun-tasks --no-build-cache
 
+fork-choice-diff: ## ⑂ Fork-choice differential: the Praos chain-order on competing chains (F2; live-oracle leg owner-gated — see lode/runbooks/fork-choice-differential.md)
+	$(GRADLE) --no-daemon \
+		:consensus:test --tests "com.zw3rk.bean.consensus.ChainOrderTest" \
+		--tests "com.zw3rk.bean.consensus.ChainOrderProperties" \
+		--tests "com.zw3rk.bean.consensus.MultiPeerSelectionTest" \
+		:node-app:test --tests "com.zw3rk.bean.node.AdversarialFollowTest" \
+		--rerun-tasks
+
 #=== Quality ===================================================================
 lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash -c 'shopt -s nullglob; shellcheck scripts/*.sh scripts/test/*.sh scripts/hooks/*'
