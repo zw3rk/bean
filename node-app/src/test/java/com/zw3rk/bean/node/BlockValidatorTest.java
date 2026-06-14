@@ -23,7 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -140,5 +144,69 @@ final class BlockValidatorTest {
     validator.divergences(10, new ConwayBlockBody(List.of(blockTx(tx))));
     assertTrue(live.containsKey(a), "validation must not spend the input from the live view");
     assertEquals(1, live.size(), "validation must not mutate the live view");
+  }
+
+  /** A vote-only governance tx spending {@code a} (1000) into a 1000 output (conserves). */
+  private static Transaction voteTx(
+      Transaction.Input a,
+      Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes) {
+    return new Transaction(
+        Blake2b.hash256(new byte[] {4}),
+        List.of(a),
+        List.of(out(1000)),
+        0,
+        0,
+        0,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        -1,
+        List.of(),
+        List.of(),
+        List.of(),
+        true,
+        new Governance.TxGovernance(List.of(), votes));
+  }
+
+  @Test
+  void flagsADisallowedVoteWhenTheGovResolverIsWired() {
+    // A stake pool votes on a (resolved) TreasuryWithdrawals action — DisallowedVoters. The wired
+    // gov resolver (live GovState) lets the block monitor catch it on a followed block.
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
+    live.put(a, UtxoEntry.ofCoin(1000));
+    Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
+    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0xAA));
+    Transaction tx = voteTx(a, Map.of(spo, Map.of(actionId, Governance.Vote.YES)));
+    // The live GovState tables the voted action as a TreasuryWithdrawals (SPO disallowed).
+    Governance.ProposalProcedure tabled =
+        new Governance.ProposalProcedure(
+            0, filled(29, 0xE0), new Governance.GovAction.TreasuryWithdrawals());
+    GovState govState = GovState.seeded(Map.of(actionId, tabled), Map.of());
+    BlockValidator validator = new BlockValidator(live, null, -1);
+    validator.setGovStateSource(() -> govState);
+    List<String> divergences = validator.divergences(10, new ConwayBlockBody(List.of(blockTx(tx))));
+    assertEquals(1, divergences.size(), divergences.toString());
+    assertTrue(divergences.get(0).contains("DisallowedVoters"), divergences.toString());
+  }
+
+  @Test
+  void defersTheVoteWhenNoGovResolverIsWired() {
+    // Without a resolver the action is unresolved, so the vote check defers — never a false reject.
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
+    live.put(a, UtxoEntry.ofCoin(1000));
+    Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
+    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0xAA));
+    Transaction tx = voteTx(a, Map.of(spo, Map.of(actionId, Governance.Vote.YES)));
+    BlockValidator validator = new BlockValidator(live, null, -1); // no setGovStateSource
+    assertEquals(
+        List.of(),
+        validator.divergences(10, new ConwayBlockBody(List.of(blockTx(tx)))),
+        "a vote on an unresolved action defers (no divergence)");
   }
 }

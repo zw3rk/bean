@@ -17,6 +17,8 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -28,6 +30,9 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Phase-1 validation of an <b>adopted</b> block's transactions against the live UTxO — the
@@ -60,6 +65,11 @@ public final class BlockValidator {
   private final int networkId;
   private final boolean enforce;
 
+  // GOV: supplies the live governance state so the DisallowedVoters vote check can resolve each
+  // voted action's type. Wired after construction (the GovernanceTracker is built later — see
+  // FullNodeMain). Null until wired, in which case the vote check defers (never false-rejects).
+  private Supplier<GovState> govStateSource;
+
   /** Monitor mode (log divergences, never block adoption). */
   public BlockValidator(
       Map<Transaction.Input, UtxoEntry> liveView, ProtocolParams pparams, int networkId) {
@@ -82,13 +92,30 @@ public final class BlockValidator {
   }
 
   /**
+   * Wire the live governance state (the {@link com.zw3rk.bean.node.GovernanceTracker}) so the
+   * GOV {@code DisallowedVoters} check can resolve each voted action's type. Set once during node
+   * wiring; before it is set, vote checks defer (never reject).
+   */
+  public void setGovStateSource(Supplier<GovState> govStateSource) {
+    this.govStateSource = govStateSource;
+  }
+
+  /**
    * The phase-1 divergences in {@code body} as applied at {@code slot}: each entry is a transaction
    * the network included but bean's phase-1 would reject (txid + reason). Empty means bean agrees.
    * Does not mutate the live view.
    */
   public List<String> divergences(long slot, ConwayBlockBody body) {
+    // GOV DisallowedVoters: snapshot the live governance state once for this block (immutable; the
+    // tracker only advances after the block is persisted, so this is the parent state the block's
+    // votes reference). A vote on an action not tabled here is deferred (resolver returns empty).
+    GovState gov = govStateSource == null ? null : govStateSource.get();
+    Function<Governance.GovActionId, Optional<Governance.GovAction>> govResolver =
+        gov == null
+            ? id -> Optional.empty()
+            : id -> gov.proposal(id).map(Governance.ProposalProcedure::action);
     LedgerValidator validator =
-        new LedgerValidator(new OverlayUtxoMap(liveView), pparams, networkId);
+        new LedgerValidator(new OverlayUtxoMap(liveView), pparams, networkId, govResolver);
     validator.beginBlock();
     // T2: verify every transaction's vkey witnesses in ONE parallel batch up front. Witness
     // verification is pure (a signature over the txid), independent of the sequential UTxO
@@ -120,6 +147,27 @@ public final class BlockValidator {
    */
   public boolean check(long slot, ConwayBlockBody body) {
     List<String> divergences = divergences(slot, body);
+    // GOV observability: governance txs are rare, so positively confirm bean's GOV rules actually
+    // exercised real on-chain data and agreed — otherwise "no divergence" could merely mean no gov
+    // tx flowed. This is the early-warning signal for the live verification of the GOV checks.
+    int proposals = 0;
+    int votes = 0;
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      Governance.TxGovernance gov = bt.tx().governance();
+      proposals += gov.proposals().size();
+      votes += gov.votes().size();
+    }
+    if (proposals > 0 || votes > 0) {
+      System.err.println(
+          (divergences.isEmpty() ? "✓ GOV agree" : "⚠ GOV diverge")
+              + " at slot "
+              + slot
+              + " ("
+              + proposals
+              + " proposal(s), "
+              + votes
+              + " voter(s))");
+    }
     if (divergences.isEmpty()) {
       return true;
     }

@@ -391,6 +391,14 @@ public final class FullNodeMain {
       LedgerStateTracker ledgerStateTracker =
           buildLedgerStateTracker(snapshotStateBytes, snapshotUtxo, network, target.magic());
 
+      // GOV: wire the live governance state into the phase-1 block monitor so the DisallowedVoters
+      // vote check can resolve each voted action's type (it defers to "unknown" until wired). The
+      // proposal-deposit/network/treasury GOV checks already run in the monitor regardless.
+      if (blockValidator != null && governanceTracker != null) {
+        blockValidator.setGovStateSource(governanceTracker::govState);
+        System.err.println("✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
+      }
+
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.
