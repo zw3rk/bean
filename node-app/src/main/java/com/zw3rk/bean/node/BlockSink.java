@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import java.util.Optional;
 
 /**
  * A sink the {@link NodeFollower} feeds each followed block (and rollback) into, so a stateful
@@ -30,4 +31,16 @@ public interface BlockSink {
 
   /** Undo blocks above {@code point} on a chain rollback (reorg). */
   void rollbackTo(LedgerPoint point);
+
+  /**
+   * The chain point this sink has applied up to — its <b>live</b> in-memory position, advancing on
+   * every {@link #applyBlock}. The follow loop uses it as the authoritative resume point so a
+   * reconnect never restarts <em>ahead</em> of the applied UTxO (which would silently gap the view
+   * the node serves) — and, equally, resumes <em>forward</em> from where the sink actually is
+   * rather than rewinding to the startup snapshot. Empty for a stateless sink that imposes no
+   * resume constraint; the UTxO overlay ({@code SnapshotUtxo}) overrides it. Default empty.
+   */
+  default Optional<LedgerPoint> appliedPoint() {
+    return Optional.empty();
+  }
 }

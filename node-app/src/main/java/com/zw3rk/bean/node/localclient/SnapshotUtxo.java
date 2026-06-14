@@ -397,6 +397,16 @@ public final class SnapshotUtxo implements BlockSink {
   }
 
   /**
+   * The overlay's live applied point (the {@link BlockSink} resume authority): its {@link
+   * #currentPoint}, which advances on every applied block. So a mid-catch-up reconnect resumes
+   * forward from here, not from the startup snapshot.
+   */
+  @Override
+  public java.util.Optional<LedgerPoint> appliedPoint() {
+    return java.util.Optional.ofNullable(currentPoint);
+  }
+
+  /**
    * Attach an off-heap base index over this snapshot's UTxO so {@code byTxIn} base lookups are
    * O(log n) rather than an O(n) table scan. Call once at startup before serving (the follow loop
    * and query threads then read it). The store must have been built from the same {@code tables}.

@@ -40,6 +40,7 @@ import com.zw3rk.bean.storage.VolatileDb;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -201,20 +202,31 @@ public final class NodeFollower {
         // rejects blocks it already stores). If the peer no longer has our start point (a deep
         // reorg below our settled blocks), the findIntersect below resyncs from origin.
         Point chainDbTip = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(null);
-        Point start = resumeStart(chainDbTip, fallbackStart);
+        // Resume from the overlay's LIVE applied point (advances per block), falling back to the
+        // static startup snapshot point only when nothing has been applied yet (a cold start). So a
+        // reconnect mid-catch-up resumes FORWARD from where the overlay actually is, rather than
+        // rewinding to the snapshot — the latter made bean loop forever when a relay dropped the
+        // connection every ~261 blocks before any block settled (memory
+        // catchup-relay-drop-overlay-loop). The no-gap invariant still holds: resumeStart never
+        // starts ahead of the (now live) overlay point.
+        Optional<LedgerPoint> overlayApplied =
+            ledger != null ? ledger.appliedPoint() : Optional.empty();
+        Point start = resumeStart(chainDbTip, overlayApplied, fallbackStart);
+        Point overlayPoint =
+            overlayApplied.map(lp -> Point.at(lp.slot(), lp.hash())).orElse(fallbackStart);
         if (chainDbTip != null
-            && fallbackStart != null
-            && !fallbackStart.isOrigin()
-            && fallbackStart.slotNo() < chainDbTip.slotNo()) {
-          // Loud, non-silent recovery: a divergent restart (e.g. the snapshot was re-fetched but
-          // the chain store not wiped) is caught up automatically rather than serving a partial
-          // UTxO view. Visible so the operator understands the (one-off) re-follow from the
-          // overlay.
+            && overlayPoint != null
+            && !overlayPoint.isOrigin()
+            && overlayPoint.slotNo() < chainDbTip.slotNo()) {
+          // The overlay is genuinely behind the chain store — e.g. a divergent restart (snapshot
+          // re-fetched but the chain store not wiped). Re-follow from it to rebuild the UTxO view.
+          // With the live point this no longer fires on every catch-up reconnect — only on a real
+          // gap.
           System.err.printf(
               "⚠ resume: UTxO overlay (slot %d) is behind the chain store (slot %d); re-following"
                   + " from the overlay point to rebuild the UTxO view — no gap"
                   + " (see lode/postmortem/2026-06-12-node-restart-overlay-gap.md).%n",
-              fallbackStart.slotNo(), chainDbTip.slotNo());
+              overlayPoint.slotNo(), chainDbTip.slotNo());
         }
         if (!(chainSync.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)
             && !start.isOrigin()) {
@@ -567,6 +579,20 @@ public final class NodeFollower {
    * @return the resume point: never later than {@code chainDbTip}, never later than {@code
    *     overlayPoint}
    */
+  /**
+   * The resume point using the overlay's <b>live</b> applied point ({@link BlockSink#appliedPoint},
+   * advancing per block), falling back to {@code coldStart} (the startup snapshot point) only when
+   * no sink has applied anything yet. Delegates to {@link #resumeStart(Point, Point)}, so the
+   * no-gap invariant is preserved — but using the live point means a mid-catch-up reconnect resumes
+   * <em>forward</em> from where the overlay is, instead of rewinding to the snapshot (which looped
+   * forever against a relay that dropped the connection every ~261 blocks). Pure / unit-testable.
+   */
+  public static Point resumeStart(
+      Point chainDbTip, Optional<LedgerPoint> overlayApplied, Point coldStart) {
+    Point overlay = overlayApplied.map(lp -> Point.at(lp.slot(), lp.hash())).orElse(coldStart);
+    return resumeStart(chainDbTip, overlay);
+  }
+
   public static Point resumeStart(Point chainDbTip, Point overlayPoint) {
     if (chainDbTip == null) {
       // Cold store: catch up from the overlay's point (the snapshot base), or origin if no overlay.

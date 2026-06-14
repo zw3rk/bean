@@ -18,16 +18,19 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import java.util.List;
+import java.util.Optional;
 
 /**
- * A {@link BlockSink} that fans out to multiple sinks so the live UTxO
- * (SnapshotUtxo) and the mmap-backed LedgerDb can both receive each block.
+ * A {@link BlockSink} that fans out to multiple sinks so the live UTxO (SnapshotUtxo) and the
+ * mmap-backed LedgerDb can both receive each block.
  */
 public final class CompositeBlockSink implements BlockSink {
 
   private final List<BlockSink> sinks;
 
-  public CompositeBlockSink(List<BlockSink> sinks) { this.sinks = List.copyOf(sinks); }
+  public CompositeBlockSink(List<BlockSink> sinks) {
+    this.sinks = List.copyOf(sinks);
+  }
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
@@ -37,5 +40,24 @@ public final class CompositeBlockSink implements BlockSink {
   @Override
   public void rollbackTo(LedgerPoint point) {
     for (var s : sinks) s.rollbackTo(point);
+  }
+
+  /**
+   * The most-behind sink that tracks a point (earliest slot). Re-following from there re-applies
+   * the in-between blocks to every behind sink (application is idempotent), so no sink is left with
+   * a gap; stateless sinks (empty) impose no constraint. In normal operation all stateful sinks
+   * advance in lockstep — {@link #applyBlock} fans each block to every sink before the next — so
+   * this is simply the live overlay point.
+   */
+  @Override
+  public Optional<LedgerPoint> appliedPoint() {
+    LedgerPoint earliest = null;
+    for (BlockSink s : sinks) {
+      LedgerPoint p = s.appliedPoint().orElse(null);
+      if (p != null && (earliest == null || p.slot() < earliest.slot())) {
+        earliest = p;
+      }
+    }
+    return Optional.ofNullable(earliest);
   }
 }
