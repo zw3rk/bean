@@ -1,0 +1,210 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.CandidateFragment;
+import com.zw3rk.bean.consensus.ChainOrder;
+import com.zw3rk.bean.consensus.MultiPeerSelection;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Stage E orchestration: {@link MultiPeerFollower} drives one scripted peer through connect →
+ * intersect → follow, maintaining its candidate and running cross-peer selection — adopting a
+ * genuinely longer chain, and banning a peer that serves an invalid header. The socket factory is a
+ * scripted stub; the live mux-backed path is exercised by the (owner-gated) soak.
+ */
+final class MultiPeerFollowerTest {
+
+  private static final byte[] ISSUER = filled(32, 0xA0);
+  private static final Tip ANY_TIP = new Tip(Point.ORIGIN, 0);
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static byte[] bare(long blockNo, long slot, byte[] prevHash, int vrf) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeArrayHeader(10)
+        .writeUInt(blockNo)
+        .writeUInt(slot)
+        .writeBytes(prevHash)
+        .writeBytes(ISSUER)
+        .writeBytes(filled(32, 0x22))
+        .writeArrayHeader(2)
+        .writeBytes(filled(64, vrf))
+        .writeBytes(filled(80, 0x44))
+        .writeUInt(1)
+        .writeBytes(filled(32, 0xEE))
+        .writeArrayHeader(4)
+        .writeBytes(filled(32, 0x55))
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeBytes(filled(64, 0x66))
+        .writeArrayHeader(2)
+        .writeUInt(9)
+        .writeUInt(0)
+        .writeBytes(filled(448, 0x77))
+        .toByteArray();
+  }
+
+  private static byte[] hdr(long blockNo, long slot, byte[] prevHash, int vrf) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(BlockHeader.CONWAY_ERA)
+        .writeEncoded(bare(blockNo, slot, prevHash, vrf))
+        .toByteArray();
+  }
+
+  private static byte[] hashOf(byte[] ns8) {
+    return BlockHeader.decode(ns8).headerHash();
+  }
+
+  private static ChainDb.Block toBlock(byte[] ns8) {
+    BlockHeader h = BlockHeader.decode(ns8);
+    return new ChainDb.Block(
+        h.blockNo(), h.slot(), h.headerHash(), h.prevHash(), ns8, new byte[] {0x01});
+  }
+
+  /** A scripted peer: a fixed findIntersect reply, a queue of requestNext messages, stub bodies. */
+  private static final class ScriptedPeer implements MultiPeerFollower.PeerSession {
+    private final Point intersect;
+    private final Deque<ChainSyncMessage> script = new ArrayDeque<>();
+
+    ScriptedPeer(Point intersect, List<ChainSyncMessage> messages) {
+      this.intersect = intersect;
+      this.script.addAll(messages);
+    }
+
+    @Override
+    public ChainSyncMessage findIntersect(List<Point> points) {
+      return new ChainSyncMessage.IntersectFound(intersect, ANY_TIP);
+    }
+
+    @Override
+    public ChainSyncMessage requestNext() {
+      return script.isEmpty() ? new ChainSyncMessage.Done() : script.removeFirst();
+    }
+
+    @Override
+    public Optional<byte[]> fetch(Point point) {
+      return Optional.of(new byte[] {0x07}); // a stub body; the executor links by header
+    }
+
+    @Override
+    public void close() {}
+
+    boolean exhausted() {
+      return script.isEmpty();
+    }
+  }
+
+  private static final class NoopSink implements BlockSink {
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {}
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {}
+  }
+
+  /** Build our chain h0..h3 in a fresh ChainDb and return (db, tipHash). */
+  private static ChainDb ourChain(java.nio.file.Path dir) {
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    byte[] prev = new byte[0];
+    for (int n = 0; n <= 3; n++) {
+      byte[] h = hdr(n, 100L * n, prev, 0x40);
+      db.addBlock(toBlock(h));
+      prev = hashOf(h);
+    }
+    return db;
+  }
+
+  private static MultiPeerFollower follower(
+      ChainDb db, CandidateFragment.HeaderVerifier verifier, MultiPeerFollower.PeerSession peer) {
+    return new MultiPeerFollower(
+        db,
+        new ReorgCoordinator(db, new NoopSink()),
+        new MultiPeerSelection(ChainOrder.conway()),
+        verifier,
+        8,
+        address -> peer,
+        0L);
+  }
+
+  @Test
+  @Timeout(10)
+  void adoptsAGenuinelyLongerChainFromAPeer(@TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir);
+    byte[] tip = db.tip().orElseThrow().hash();
+    byte[] h4 = hdr(4, 400, tip, 0x40);
+    byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(
+                    Point.at(300, tip), ANY_TIP), // cursor positioning
+                new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                new ChainSyncMessage.RollForward(h5, ANY_TIP)));
+
+    follower(db, h -> true, peer).runPeer("peerA", () -> !peer.exhausted());
+
+    assertEquals(5, db.tip().orElseThrow().blockNo(), "the longer chain was adopted");
+    assertArrayEquals(hashOf(h5), db.tip().orElseThrow().hash());
+  }
+
+  @Test
+  @Timeout(10)
+  void bansAPeerThatServesAnInvalidHeader(@TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir);
+    byte[] tip = db.tip().orElseThrow().hash();
+    byte[] h4 = hdr(4, 400, tip, 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                new ChainSyncMessage.RollForward(h4, ANY_TIP)));
+
+    MultiPeerFollower follower = follower(db, h -> false, peer); // verifier rejects every header
+    follower.runPeer("badPeer", () -> true); // returns once the peer is banned
+
+    assertTrue(follower.registry().isBanned("badPeer"), "an invalid header bans the peer");
+    assertEquals(3, db.tip().orElseThrow().blockNo(), "our chain is untouched");
+  }
+}
