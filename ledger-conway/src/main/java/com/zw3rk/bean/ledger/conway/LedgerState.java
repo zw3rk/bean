@@ -33,19 +33,20 @@ import java.util.Set;
  * can be derived from the chain instead of frozen at the bootstrap snapshot.
  *
  * <p><b>Scope landed.</b> The certificate effects on the delegation map, the
- * registered-stake-credential set, and the registered-pool set ({@code poolId → VRF key hash}),
- * plus the live <b>incremental stake</b> ({@link IncrementalStake}) — each staking credential's
- * UTxO-controlled lovelace, maintained as outputs are produced/consumed (resolving each output's
- * staking part via {@link Addresses}). What is <em>not</em> yet here, and why {@link
- * #poolDistributionForEpoch} returns empty:
+ * registered-stake-credential set, and the registered-pool set ({@code poolId → VRF key hash}); the
+ * live <b>incremental stake</b> ({@link IncrementalStake}) — each staking credential's
+ * UTxO-controlled lovelace, maintained as outputs are produced/consumed (staking part via {@link
+ * Addresses}); and the <b>mark/set/go snapshot rotation</b> ({@link StakeSnapshots}) that derives
+ * the per-epoch {@link PoolDistribution} from the {@code set} snapshot — so {@link
+ * #poolDistributionForEpoch} returns real data once seeded. What is <em>not</em> yet here:
  *
  * <ul>
- *   <li><b>Snapshot rotation</b> — taking the {@code mark} snapshot at the epoch boundary and
- *       rotating {@code mark → set → go}, plus applying pending pool retirements. The distribution
- *       that governs epoch {@code e} is the ~2-epoch-delayed snapshot (exact wiring per {@code
- *       lode/research/ledger/snapshot-format.md}). (1b, next step.)
  *   <li><b>Pots &amp; rewards</b> — treasury/reserves and the epoch-boundary reward update +
- *       deposit refunds; the reward balance is the other half of a credential's active stake. (1c.)
+ *       deposit refunds; the reward balance is the other half of a credential's active stake, so a
+ *       {@code mark} this node freezes itself is exact only once this lands. (1c.)
+ *   <li><b>Pool retirement at the boundary</b> — {@link #applyStakeCerts} records retirements but
+ *       does not yet drop a retiring pool's stake at the epoch it takes effect. (Refinement, caught
+ *       by the live distribution cross-check.)
  *   <li><b>is_valid=false collateral</b> — a phase-2-failed transaction consumes its collateral
  *       (not its inputs) and produces its collateral-return output; {@link #applyTransaction} folds
  *       only the valid-transaction input/output flow today. A small, documented stake gap until
@@ -82,6 +83,11 @@ public final class LedgerState {
    * each staking credential's UTxO-controlled lovelace, maintained per produced/consumed output.
    */
   private final IncrementalStake stake = new IncrementalStake();
+
+  /**
+   * the rotating mark/set/go snapshots; {@code null} until {@link #seedSnapshots} from bootstrap.
+   */
+  private StakeSnapshots snapshots;
 
   /** Start from empty state (a fresh chain). A snapshot-seeded constructor follows in 1b step 2. */
   public LedgerState() {}
@@ -177,13 +183,74 @@ public final class LedgerState {
   }
 
   /**
-   * The stake-pool distribution governing leader election in {@code epoch}, or empty until the
-   * incremental-stake + snapshot-rotation increments land (see the class note). Always empty in
-   * this increment — the seam exists so the header validator can wire to it without behaviour
-   * change ({@link PoolDistributionSource}).
+   * Seed the rotating mark/set/go snapshots loaded from the bootstrap snapshot ({@link
+   * SnapshotLoader#loadStakeSnapshot} indices 0/1/2) for operating in {@code currentEpoch}. {@code
+   * poolDistributionForEpoch(currentEpoch)} then aggregates the {@code set} snapshot — which
+   * reproduces the snapshot's stored {@code nesPd} (verified, snapshot-format.md).
+   */
+  public void seedSnapshots(
+      StakeSnapshot mark, StakeSnapshot set, StakeSnapshot go, long currentEpoch) {
+    this.snapshots = new StakeSnapshots(mark, set, go, currentEpoch);
+  }
+
+  /**
+   * Seed the pool → VRF-key-hash map from the bootstrap snapshot's {@code nesPd} so the
+   * snapshot-derived distribution carries VRF keys for pools registered <em>before</em> the
+   * snapshot (post-snapshot registrations populate it from their certificates via {@link
+   * #applyStakeCerts}).
+   */
+  public void seedPoolVrf(PoolDistribution nesPd) {
+    for (PoolDistribution.PoolStake p : nesPd.pools()) {
+      registeredPools.put(HEX.formatHex(p.poolId()), p.vrfKeyHash());
+    }
+  }
+
+  /**
+   * Cross an epoch boundary: freeze a new {@code mark} from the live delegation + stake state and
+   * rotate {@code go ← set ← mark}. Requires {@link #seedSnapshots} first. The frozen {@code mark}
+   * governs leader election two epochs later. <b>Note (1c):</b> a credential's frozen stake is its
+   * UTxO stake only — the reward-balance half is added once the epoch-boundary reward update lands,
+   * so a self-frozen {@code mark} (epoch {@code E0+2} onward) is exact only after 1c.
+   */
+  public void tickEpoch() {
+    if (snapshots == null) {
+      throw new IllegalStateException("snapshots not seeded; cannot tick the epoch");
+    }
+    snapshots.rotate(freezeLiveSnapshot());
+  }
+
+  /**
+   * Freeze the live delegated stake into a {@link StakeSnapshot}: every delegating credential's
+   * pool and its current UTxO stake.
+   */
+  private StakeSnapshot freezeLiveSnapshot() {
+    Map<Credential, Long> frozenStake = new HashMap<>(delegations.size());
+    Map<Credential, byte[]> frozenDelegations = new HashMap<>(delegations.size());
+    for (Map.Entry<Credential, byte[]> d : delegations.entrySet()) {
+      frozenStake.put(d.getKey(), stake.stakeOf(d.getKey()));
+      frozenDelegations.put(d.getKey(), d.getValue());
+    }
+    return new StakeSnapshot(frozenStake, frozenDelegations);
+  }
+
+  /** The epoch this state operates in, or {@code -1} if the snapshots have not been seeded. */
+  public long currentEpoch() {
+    return snapshots == null ? -1 : snapshots.currentEpoch();
+  }
+
+  /**
+   * The stake-pool distribution governing leader election in {@code epoch} — the aggregate of the
+   * {@code set} snapshot, with each pool's VRF key from the registered-pool map. Present only for
+   * the epoch this state currently operates in (the forward-follow case the header validator
+   * needs); empty otherwise, so a consumer falls back to its prior behaviour ({@link
+   * PoolDistributionSource}) — including for any epoch before the snapshots are seeded, and (until
+   * precise rollback, plan item 4) for an epoch the follower has rolled back into.
    */
   public Optional<PoolDistribution> poolDistributionForEpoch(long epoch) {
-    return Optional.empty();
+    if (snapshots == null || epoch != snapshots.currentEpoch()) {
+      return Optional.empty();
+    }
+    return Optional.of(StakeSnapshots.distributionOf(snapshots.set(), registeredPools));
   }
 
   /**

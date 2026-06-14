@@ -21,8 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -124,7 +127,27 @@ final class LedgerStateTrackerTest {
   }
 
   @Test
-  void poolDistributionEmptyUntilStakeWeightingLands() {
+  void poolDistributionEmptyWhenUnseeded() {
     assertTrue(new LedgerStateTracker().poolDistributionForEpoch(300L).isEmpty());
+  }
+
+  @Test
+  void advancesEpochAtBoundaries() {
+    LedgerState ls = new LedgerState();
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    ls.seedSnapshots(empty, empty, empty, 0L);
+    LedgerStateTracker t = new LedgerStateTracker(ls, EpochSchedule.forNetwork("preview"));
+    t.advanceEpochTo(2 * 86_400L); // preview: 86400-slot epochs from genesis → epoch 2
+    assertEquals(2L, t.ledgerState().currentEpoch());
+  }
+
+  @Test
+  void doesNotTickBeforeSnapshotsSeeded() {
+    // A schedule is present but the snapshots are unseeded (currentEpoch -1): advancing must be a
+    // safe no-op, never throwing tickEpoch's "not seeded" error on the follow path.
+    LedgerStateTracker t =
+        new LedgerStateTracker(new LedgerState(), EpochSchedule.forNetwork("preview"));
+    t.advanceEpochTo(5 * 86_400L);
+    assertEquals(-1L, t.ledgerState().currentEpoch());
   }
 }

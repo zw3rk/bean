@@ -1,0 +1,126 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The three rotating stake snapshots — cardano-ledger's {@code SnapShots} {@code mark / set / go}
+ * (plan 1b, step 3, {@code lode/plan/block-producer-readiness.md}). At each epoch boundary the
+ * ledger freezes a new {@code mark} from the live state and shifts the others down; a snapshot thus
+ * takes ~2 epochs to flow from {@code mark} to {@code go}.
+ *
+ * <p><b>Which snapshot drives leader election.</b> The pool distribution {@code nesPd} that governs
+ * the VRF leader check in the current epoch is the aggregate of the <b>{@code set}</b> snapshot —
+ * verified empirically against the Preview snapshot (259/259 pools reproduce {@code nesPd} exactly,
+ * {@code lode/research/ledger/snapshot-format.md} line 183). Equivalently, the distribution active
+ * in epoch {@code e} was frozen as {@code mark} at the boundary into epoch {@code e-1}, i.e. from
+ * the live state two epoch boundaries ago — the ~2-epoch stake-activation delay.
+ *
+ * <p>So with the boundary into epoch {@code e} doing {@code go ← set; set ← mark; mark ← fresh}:
+ * {@code pd(e) = distributionOf(set)}, {@code pd(e+1) = distributionOf(old mark)}, and {@code
+ * pd(e+2)} is the first that depends on a {@code mark} this node froze itself. Bootstrapping from a
+ * snapshot at epoch {@code E0}, {@code pd(E0)} and {@code pd(E0+1)} therefore come straight from
+ * the loaded {@code set}/{@code mark} (cross-checkable against the node with no live computation),
+ * while {@code pd(E0+2)} onward exercises the live freeze.
+ *
+ * <p><b>Not thread-safe.</b> Held under the {@code LedgerStateTracker} monitor like the rest of the
+ * live ledger state.
+ */
+public final class StakeSnapshots {
+
+  private StakeSnapshot mark;
+  private StakeSnapshot set;
+  private StakeSnapshot go;
+  private long currentEpoch;
+
+  /**
+   * Seed the three snapshots loaded from a bootstrap snapshot, for operating in {@code
+   * currentEpoch} (the snapshot's epoch). {@code pd(currentEpoch) = distributionOf(set)}.
+   */
+  public StakeSnapshots(
+      StakeSnapshot mark, StakeSnapshot set, StakeSnapshot go, long currentEpoch) {
+    this.mark = mark;
+    this.set = set;
+    this.go = go;
+    this.currentEpoch = currentEpoch;
+  }
+
+  /**
+   * Cross an epoch boundary: the freshly frozen {@code newMark} becomes {@code mark}, the old
+   * {@code mark} becomes {@code set} (so it governs leader election in the new epoch's successor),
+   * the old {@code set} becomes {@code go}, and the current epoch advances by one.
+   */
+  public void rotate(StakeSnapshot newMark) {
+    this.go = this.set;
+    this.set = this.mark;
+    this.mark = newMark;
+    this.currentEpoch++;
+  }
+
+  /**
+   * The epoch this state currently operates in (leader election uses {@code distributionOf(set)}).
+   */
+  public long currentEpoch() {
+    return currentEpoch;
+  }
+
+  /** The most recently frozen snapshot (governs leader election two epochs hence). */
+  public StakeSnapshot mark() {
+    return mark;
+  }
+
+  /** The snapshot governing leader election in the current epoch. */
+  public StakeSnapshot set() {
+    return set;
+  }
+
+  /** The oldest snapshot (used for the reward calculation of the epoch that just ended). */
+  public StakeSnapshot go() {
+    return go;
+  }
+
+  /**
+   * Aggregate a stake snapshot into the per-pool {@link PoolDistribution} the VRF leader check
+   * uses: sum each pool's delegated stake, and attach the pool's VRF key hash from {@code
+   * vrfByPool} (pool id hex → VRF key hash). The relative stake is the exact rational {@code
+   * poolStake / totalActiveStake}, where the denominator is the sum over <em>all</em> pools'
+   * delegated stake (so each pool's σ is correct even if a pool with no known VRF key is dropped —
+   * it cannot be leader-validated, but its stake still counts toward the denominator, matching the
+   * ledger's {@code nesPd} total).
+   */
+  public static PoolDistribution distributionOf(
+      StakeSnapshot snapshot, Map<String, byte[]> vrfByPool) {
+    Map<String, Long> byPool = snapshot.stakeByPool();
+    long totalActiveStake = byPool.values().stream().mapToLong(Long::longValue).sum();
+    List<PoolDistribution.PoolStake> pools = new ArrayList<>();
+    HexFormat hex = HexFormat.of();
+    for (Map.Entry<String, Long> e : byPool.entrySet()) {
+      byte[] vrf = vrfByPool.get(e.getKey());
+      if (vrf == null) {
+        continue; // a pool whose VRF key we don't know cannot be leader-validated
+      }
+      pools.add(
+          new PoolDistribution.PoolStake(
+              hex.parseHex(e.getKey()), vrf, e.getValue(), totalActiveStake, e.getValue()));
+    }
+    return new PoolDistribution(pools, totalActiveStake);
+  }
+}

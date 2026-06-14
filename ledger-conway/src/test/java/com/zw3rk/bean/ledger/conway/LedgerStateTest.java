@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
@@ -26,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -167,11 +169,89 @@ final class LedgerStateTest {
     assertEquals(200L, s.utxoStakeOf(Credential.keyHash(filled(28, 0x55))));
   }
 
+  private static byte[] vrf(int b) {
+    return filled(32, b);
+  }
+
+  /** A minimal nesPd carrying only pool→VRF bindings (what {@code seedPoolVrf} reads). */
+  private static PoolDistribution vrfSeed(byte[] poolId, byte[] vrfKeyHash) {
+    return new PoolDistribution(
+        List.of(new PoolDistribution.PoolStake(poolId, vrfKeyHash, 0L, 0L, 0L)), 0L);
+  }
+
+  private static final StakeSnapshot EMPTY_SNAPSHOT = new StakeSnapshot(Map.of(), Map.of());
+
   @Test
-  void poolDistributionEmptyUntilStakeWeightingLands() {
-    // The seam exists (PoolDistributionSource), but the stake-weighted distribution needs the
-    // incremental-stake + snapshot-rotation increments — empty here so the header validator falls
-    // back to its current behaviour with no change.
+  void poolDistributionFromSeededSetSnapshot() {
+    byte[] poolA = filled(28, 0xAA);
+    LedgerState s = new LedgerState();
+    s.seedPoolVrf(vrfSeed(poolA, vrf(0x01)));
+    StakeSnapshot set = new StakeSnapshot(Map.of(key(0x11), 100L), Map.of(key(0x11), poolA));
+    s.seedSnapshots(EMPTY_SNAPSHOT, set, EMPTY_SNAPSHOT, 300L);
+
+    Optional<PoolDistribution> pd = s.poolDistributionForEpoch(300L);
+    assertTrue(pd.isPresent());
+    assertEquals(100L, pd.get().totalActiveStake());
+    assertEquals(1, pd.get().pools().size());
+    assertEquals(100L, pd.get().pools().get(0).stakeNumerator());
+  }
+
+  @Test
+  void tickEpochRotatesSetFromOldMark() {
+    byte[] poolA = filled(28, 0xAA);
+    LedgerState s = new LedgerState();
+    s.seedPoolVrf(vrfSeed(poolA, vrf(0x01)));
+    StakeSnapshot mark = new StakeSnapshot(Map.of(key(0x11), 80L), Map.of(key(0x11), poolA));
+    StakeSnapshot set = new StakeSnapshot(Map.of(key(0x11), 60L), Map.of(key(0x11), poolA));
+    s.seedSnapshots(mark, set, EMPTY_SNAPSHOT, 300L);
+
+    // before the boundary, epoch 300 is governed by the set snapshot (60)
+    assertEquals(60L, s.poolDistributionForEpoch(300L).get().pools().get(0).stakeNumerator());
+
+    s.tickEpoch(); // live delegations empty → fresh mark empty; set ← old mark (80)
+    assertEquals(301L, s.currentEpoch());
+    assertEquals(80L, s.poolDistributionForEpoch(301L).get().pools().get(0).stakeNumerator());
+  }
+
+  @Test
+  void tickEpochFreezesLiveDelegatedStakeIntoTheFutureDistribution() {
+    byte[] poolA = filled(28, 0xAA);
+    Credential c = key(0x55); // == Addresses.stakeCredentialOf(baseAddress(0x55))
+    LedgerState s = new LedgerState();
+    s.seedPoolVrf(vrfSeed(poolA, vrf(0x01)));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(new PoolDelegation(c, poolA)), List.of(c), List.of(), List.of(), List.of()));
+    s.seedUtxo(new Transaction.Input(filled(32, 0xA0), 0), baseAddress(0x55), 100L);
+    s.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 300L);
+
+    s.tickEpoch(); // mark ← live {c→poolA, 100}; set still empty
+    assertTrue(s.poolDistributionForEpoch(301L).get().pools().isEmpty());
+
+    s.tickEpoch(); // set ← the live-frozen mark
+    PoolDistribution pd = s.poolDistributionForEpoch(302L).get();
+    assertEquals(1, pd.pools().size());
+    assertEquals(100L, pd.pools().get(0).stakeNumerator());
+  }
+
+  @Test
+  void poolDistributionEmptyForAnEpochOtherThanCurrent() {
+    byte[] poolA = filled(28, 0xAA);
+    LedgerState s = new LedgerState();
+    s.seedPoolVrf(vrfSeed(poolA, vrf(0x01)));
+    s.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 300L);
+    assertTrue(s.poolDistributionForEpoch(305L).isEmpty());
+  }
+
+  @Test
+  void poolDistributionEmptyWhenUnseeded() {
+    // No snapshots seeded → empty, so a consumer falls back to its prior behaviour with no change.
     assertTrue(new LedgerState().poolDistributionForEpoch(300L).isEmpty());
+    assertEquals(-1L, new LedgerState().currentEpoch());
+  }
+
+  @Test
+  void tickEpochBeforeSeedingThrows() {
+    assertThrows(IllegalStateException.class, () -> new LedgerState().tickEpoch());
   }
 }

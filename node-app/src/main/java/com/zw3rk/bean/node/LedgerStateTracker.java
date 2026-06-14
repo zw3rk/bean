@@ -56,15 +56,25 @@ import java.util.Optional;
 public final class LedgerStateTracker implements BlockSink, PoolDistributionSource {
 
   private final LedgerState ledgerState;
+  private final EpochSchedule epochs;
   private LedgerPoint currentPoint;
 
-  /** Start from empty state (a fresh chain). A snapshot-seeded constructor follows in 1b step 2. */
+  /** Start from empty state with no epoch schedule (a fresh chain / unit tests): never ticks. */
   public LedgerStateTracker() {
-    this(new LedgerState());
+    this(new LedgerState(), null);
   }
 
   public LedgerStateTracker(LedgerState ledgerState) {
+    this(ledgerState, null);
+  }
+
+  /**
+   * The live constructor: an {@code epochs} schedule lets the tracker freeze + rotate the stake
+   * snapshots at each epoch boundary it crosses (the seeded-{@code ledgerState} case).
+   */
+  public LedgerStateTracker(LedgerState ledgerState, EpochSchedule epochs) {
     this.ledgerState = ledgerState;
+    this.epochs = epochs;
   }
 
   @Override
@@ -77,6 +87,9 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     if (currentPoint != null && point.slot() <= currentPoint.slot()) {
       return;
     }
+    // Cross any epoch boundary this block passes BEFORE folding it: the new mark is frozen from the
+    // prior epoch's final state, then the new epoch's blocks apply (matching the ledger's TICK).
+    advanceEpochTo(point.slot());
     ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (bt.valid()) {
@@ -107,6 +120,22 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
       }
     } catch (RuntimeException e) {
       System.err.println("ledger-state: skipping tx whose body failed to decode: " + e);
+    }
+  }
+
+  /**
+   * Freeze + rotate the stake snapshots for every epoch boundary between the current epoch and the
+   * epoch of {@code slot}. A no-op without an epoch schedule or before the snapshots are seeded (a
+   * fresh chain / unit test). Normally advances by one epoch; the loop also handles a multi-epoch
+   * gap (e.g. resuming after downtime). Package-visible for unit testing without a full block.
+   */
+  synchronized void advanceEpochTo(long slot) {
+    if (epochs == null || ledgerState.currentEpoch() < 0) {
+      return;
+    }
+    long target = epochs.epochOf(slot);
+    while (ledgerState.currentEpoch() < target) {
+      ledgerState.tickEpoch();
     }
   }
 
