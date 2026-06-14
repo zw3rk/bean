@@ -402,44 +402,41 @@ KeepAlive liveness.
   (`LedgerValidator.java:381-402`), not for minting policies, script-credential
   certificates, or script-credential reward accounts. A native mint policy
   satisfied by only some signers is accepted by bean.
-  **Mostly fixed** — native scripts now validated for **minting policies**
-  (`0a7d9cc`, `getMintingScriptsNeeded`) and **script-credential reward accounts**
-  (`14e2ef7`, `getRewardingScriptsNeeded`; hashes derived from the retained
-  `withdrawalRewardAccounts`, header bit `0x10`), each via the shared
-  `requireNativeScriptCredentials` helper — Plutus/reference scripts deferred.
-  **Remaining:** script-credential **certificates** — `Certificates` is a summary
-  record (counts, not per-cert credentials), so capturing them needs a `ConwayTx`
-  decode change to retain each cert's credential before the helper can validate
-  them.
+  **FIXED** — native scripts now validated for **minting policies** (`0a7d9cc`,
+  `getMintingScriptsNeeded`), **script-credential reward accounts** (`14e2ef7`,
+  `getRewardingScriptsNeeded`; hashes from the retained `withdrawalRewardAccounts`,
+  header bit `0x10`), and **script-credential certificates** (`ba53de96`,
+  `getCertifyingScriptsNeeded`; `ConwayTx.requireCredentialWitness` now collects
+  type-1 cert credentials into `Transaction.requiredScriptWitnesses`), each via the
+  shared `requireNativeScriptCredentials` helper — Plutus/reference scripts deferred.
+  (Governance voter/proposal native scripts are the only remaining source, gated
+  with TX-10's extraneous deferral below.)
 - **TX-10 — Missing/extraneous script witnesses not enforced**
   (`LedgerValidator.java:400`; no extraneous check). Node raises
   `MissingScriptWitnessesUTXOW`/`ExtraneousScriptWitnessesUTXOW`.
-  **In progress — MISSING prototyped (`wip/tx10-missing-prototype`), not yet
-  integrated.** The split-safe design and what each half needs:
-  - **MISSING** *(working prototype)* — `requireScriptWitnessesPresent`: needed =
-    script-locked inputs ∪ mint policies ∪ script-cred reward accounts (all genuinely
-    required, so flagging one absent matches node; certifying/voting/proposing needs
-    bean cannot yet compute only make the set smaller = lenient = safe). Guarded by
+  **FIXED (split-safe) — `b428aeb2` (missing), `ba53de96` (extraneous).**
+  - **MISSING** — `requireScriptWitnessesPresent`: every script the tx needs
+    (script-locked inputs ∪ mint policies ∪ reward-account ∪ certificate script
+    credentials) must be supplied in the witness set. Guarded by
     `usesReferenceScripts` (any reference input, or a spent input with
     `refScriptSize > 0`) → defer, because `UtxoEntry` carries only `refScriptSize`,
-    not the reference script's hash. The prototype works but **inverts the pre-TX-10
-    deferral contract**, so it breaks tests that used "script-locked input / unscripted
-    mint" as a no-witness shortcut — they must migrate to provide a script, use a
-    no-credential/reference input, or assert the new reject. Confirmed breakage:
-    `recordsBlockDiffWithIntraBlockNettingAndRollsBack`,
-    `defersScriptLockedInputWithoutProvidedNativeScript`,
-    `defersMintingPolicyWithoutProvidedNativeScript`,
-    `requiresCertificateAndWithdrawalKeyWitnesses`, `mintsMultiAsset`,
-    `MempoolTest.acceptsValidTransactionsAndChainsDependents` (its `tx` helper builds
-    script-locked outputs); node-app/bean-wallet not yet swept.
-  - **EXTRANEOUS** *(not started)* — needs the **complete** Conway `getScriptsNeeded`
-    incl. **certifying / voting / proposing** script credentials (keys 4/19/20 — the
-    last two are currently `skipValue`d), else a legitimately-needed script looks
-    extraneous → false-reject. Requires a `Transaction` governance-presence flag (or
-    extracted gov/cert script hashes) — a 17th canonical field rippling several
-    modules' tests.
-  Best finished as a dedicated increment: migrate the deferral-shortcut tests, land
-  MISSING, then decode cert/voting/proposing credentials and add EXTRANEOUS.
+    not the reference script's hash, so a needed script may live there (deferring is
+    lenient = safe). The needed hashes are each genuinely required, so flagging one
+    absent matches node exactly.
+  - **EXTRANEOUS** — `requireNoExtraneousScriptWitnesses`: every script *provided*
+    must be needed. Reference scripts come through the UTxO, not the witness set, so
+    they never count as provided (matching Babbage+). Deferred when the tx carries
+    governance actions (`Transaction.hasGovernanceActions`, set on keys 19/20), since
+    bean does not yet compute voter/proposal script needs — counting an
+    unneeded-looking script as extraneous there would be a false reject. For a
+    non-governance tx the spending/minting/rewarding/certifying needs are complete, so
+    the check is exact.
+  The two new `Transaction` fields (`requiredScriptWitnesses`, `hasGovernanceActions`)
+  were added via a delegating 16-arg constructor, so existing callers were unaffected.
+  The migrated deferral-shortcut tests moved to no-credential/reference-script
+  scenarios; full suite green. **Remaining (deferred):** decode voting/proposal script
+  credentials (keys 19/20) to extend the needed-set and un-defer the extraneous check
+  for governance txs.
 - **TX-11 — REJECT-DIVERGENCE (bean stricter than the node):** value conservation
   rejects a valid first-time pool registration, off by `poolDeposit`
   (`LedgerValidator.java:438-448`) — the branch adds neither key nor pool deposit
