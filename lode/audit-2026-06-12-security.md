@@ -389,12 +389,15 @@ KeepAlive liveness.
   **ProposalProcedureNetworkIdMismatch** (reward-account network), and for
   treasury-withdrawals **ZeroTreasuryWithdrawals** (positive sum) +
   **TreasuryWithdrawalsNetworkIdMismatch** (`698219e4`); value conservation now
-  accounts the locked proposal deposit. **Still deferred (state-dependent, split-
-  risk):** vote semantics (GovActionsDoNotExist / DisallowedVoters / VotersDoNotExist
-  / VotingOnExpiredGovAction), prev-action chaining (InvalidPrevGovActionId), and
-  return-account existence — these need the live GovState/committee/DRep/pool view
-  wired into validation with completeness guarantees before they can enforce without
-  false-rejecting.
+  accounts the locked proposal deposit. **DisallowedVoters** (the role×action voting
+  matrix) now enforces too (`52ef7a97`), split-safe: the static matrix is applied only
+  to votes on actions bean can resolve via the live GovState (an optional resolver on
+  `LedgerValidator`), deferring votes on unresolved actions so an incomplete view never
+  false-rejects. **Still deferred (state-dependent, split-risk):** GovActionsDoNotExist
+  / VotersDoNotExist / VotingOnExpiredGovAction, prev-action chaining
+  (InvalidPrevGovActionId), and return-account existence; plus the mechanical follow-up
+  of wiring `GovernanceTracker.govState()` as the resolver into BlockValidator/Mempool
+  (gated on validation enforce-mode).
 - **TX-8 — Missing protocol params/checks:** `maxTxExUnits`, `maxValSize`
   (`OutputTooBigUTxO`), `maxCollateralInputs` (`TooManyCollateralInputs`) not
   modelled (`ProtocolParams.java:30-38`); the node enforces all three on every tx.
