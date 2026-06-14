@@ -256,6 +256,12 @@ public final class ConwayTx {
     long[] currentTreasuryValue = {-1}; // current_treasury_value (key 21); -1 => not declared
     // Key-credential witnesses authorized by withdrawals/certs/pool-owners (H-2).
     List<byte[]> requiredKeyWitnesses = new ArrayList<>();
+    // Script-credential certificate authorizers (TX-9/TX-10 certifying scripts needed).
+    List<byte[]> requiredScriptWitnesses = new ArrayList<>();
+    // Whether the tx carries governance actions (voting/proposal procedures, keys 19/20) — used to
+    // defer the TX-10 extraneous-script check, whose voter/proposal script needs bean cannot yet
+    // compute.
+    boolean[] hasGovernanceActions = {false};
     // The reward accounts withdrawn from (their full bytes), for the network-id check (TX-6).
     List<byte[]> withdrawalRewardAccounts = new ArrayList<>();
     forEachMapEntry(
@@ -266,7 +272,9 @@ public final class ConwayTx {
             case 1 -> outputs.addAll(decodeOutputs(r));
             case 2 -> fee[0] = r.readUInt();
             case 3 -> validityEnd[0] = r.readUInt(); // invalid_hereafter (ttl)
-            case 4 -> certificates[0] = decodeCertificates(r, requiredKeyWitnesses);
+            case 4 ->
+                certificates[0] =
+                    decodeCertificates(r, requiredKeyWitnesses, requiredScriptWitnesses);
             case 5 -> // {reward_account => coin}
                 withdrawals[0] = sumWithdrawals(r, requiredKeyWitnesses, withdrawalRewardAccounts);
             case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
@@ -280,8 +288,14 @@ public final class ConwayTx {
             case 17 -> totalCollateral[0] = r.readUInt(); // total collateral coin
             case 18 ->
                 referenceInputs.addAll(decodeInputs(r)); // reference_inputs (read, not spent)
-            case 19 -> r.skipValue(); // voting_procedures (governance; not validated yet)
-            case 20 -> r.skipValue(); // proposal_procedures (governance; not validated yet)
+            case 19 -> { // voting_procedures (governance; not validated yet)
+              hasGovernanceActions[0] = true;
+              r.skipValue();
+            }
+            case 20 -> { // proposal_procedures (governance; not validated yet)
+              hasGovernanceActions[0] = true;
+              r.skipValue();
+            }
             case 21 -> currentTreasuryValue[0] = r.readUInt(); // current_treasury_value
             case 22 -> donation[0] = r.readUInt(); // treasury donation
             // Conway's decoder is strict: an out-of-range key is a malformed body, not skippable.
@@ -318,7 +332,9 @@ public final class ConwayTx {
         networkId[0],
         currentTreasuryValue[0],
         requiredKeyWitnesses,
-        withdrawalRewardAccounts);
+        withdrawalRewardAccounts,
+        requiredScriptWitnesses,
+        hasGovernanceActions[0]);
   }
 
   /** Decode a {@code set<addr_keyhash>} (optional set tag 258) into 28-byte hashes. */
@@ -339,7 +355,8 @@ public final class ConwayTx {
    * (deferred, like script-locked inputs). Tags with no required witness — bare stake_registration
    * (0) and reg_drep (16) — contribute none.
    */
-  private static Certificates decodeCertificates(CborReader r, List<byte[]> witnesses) {
+  private static Certificates decodeCertificates(
+      CborReader r, List<byte[]> witnesses, List<byte[]> scriptWitnesses) {
     int[] keyRegs = {0};
     int[] keyDeregs = {0};
     boolean[] poolReg = {false};
@@ -361,13 +378,13 @@ public final class ConwayTx {
             }
             case 1 -> { // stake_deregistration => -keyDeposit; the credential authorizes
               keyDeregs[0]++;
-              requireCredentialWitness(r, witnesses);
+              requireCredentialWitness(r, witnesses, scriptWitnesses);
               skipItems(r, rest - 1);
             }
             case 2, 9, 10, 14, 15, 18 -> {
               // stake_delegation / vote_deleg / stake_vote_deleg / committee hot-auth /
               // committee cold-resign / drep update: the leading credential authorizes, no deposit.
-              requireCredentialWitness(r, witnesses);
+              requireCredentialWitness(r, witnesses, scriptWitnesses);
               skipItems(r, rest - 1);
             }
             case 3 -> { // pool_registration: the operator (cold) key and every owner authorize
@@ -385,12 +402,12 @@ public final class ConwayTx {
               skipItems(r, rest - 1); // retirement epoch
             }
             case 7 -> { // reg_cert: credential authorizes, then explicit deposit
-              requireCredentialWitness(r, witnesses);
+              requireCredentialWitness(r, witnesses, scriptWitnesses);
               deposits[0] += r.readUInt();
               skipItems(r, rest - 2);
             }
             case 8, 17 -> { // unreg_cert / unreg_drep_cert: credential authorizes, then refund
-              requireCredentialWitness(r, witnesses);
+              requireCredentialWitness(r, witnesses, scriptWitnesses);
               refunds[0] += r.readUInt();
               skipItems(r, rest - 2);
             }
@@ -401,13 +418,13 @@ public final class ConwayTx {
               skipItems(r, rest - 2);
             }
             case 11, 12 -> { // (stake|vote)_reg_deleg: credential authorizes, target, then deposit
-              requireCredentialWitness(r, witnesses);
+              requireCredentialWitness(r, witnesses, scriptWitnesses);
               r.skipValue(); // pool or drep target
               deposits[0] += r.readUInt();
               skipItems(r, rest - 3);
             }
             case 13 -> { // stake_vote_reg_deleg: credential authorizes, pool, drep, then deposit
-              requireCredentialWitness(r, witnesses);
+              requireCredentialWitness(r, witnesses, scriptWitnesses);
               r.skipValue();
               r.skipValue();
               deposits[0] += r.readUInt();
@@ -420,16 +437,21 @@ public final class ConwayTx {
   }
 
   /**
-   * Read a credential {@code [type, hash]} and, when it is a <em>key</em> credential (type 0 — not
-   * a script, which is script-authorized and deferred), add its 28-byte key-hash to {@code
-   * witnesses}.
+   * Read a credential {@code [type, hash]}: a <em>key</em> credential (type 0) must be
+   * vkey-witnessed (added to {@code witnesses}); a <em>script</em> credential (type 1) is a
+   * "certifying script needed" (TX-9/TX-10) — its hash is collected into {@code scriptWitnesses} so
+   * its native script can be checked for satisfaction and presence (Plutus/reference scripts
+   * deferred).
    */
-  private static void requireCredentialWitness(CborReader r, List<byte[]> witnesses) {
+  private static void requireCredentialWitness(
+      CborReader r, List<byte[]> witnesses, List<byte[]> scriptWitnesses) {
     r.readArrayHeader(); // [type, hash]
     long type = r.readUInt();
     byte[] hash = bytes(r.readByteString());
     if (type == 0) {
       witnesses.add(hash);
+    } else {
+      scriptWitnesses.add(hash);
     }
   }
 

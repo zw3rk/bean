@@ -49,10 +49,55 @@ public record Transaction(
     int networkId,
     long currentTreasuryValue,
     List<byte[]> requiredKeyWitnesses,
-    List<byte[]> withdrawalRewardAccounts) {
+    List<byte[]> withdrawalRewardAccounts,
+    List<byte[]> requiredScriptWitnesses,
+    boolean hasGovernanceActions) {
   /** Defensive copy: the caller's txId array is not shared. */
   public Transaction {
     txId = txId.clone();
+  }
+
+  /**
+   * The pre-TX-10 canonical form (16 fields) — defaults the script-credential certificate witnesses
+   * to empty and {@code hasGovernanceActions} to false (no voting/proposal procedures). The full
+   * decode ({@link ConwayTx}) uses the 18-arg canonical constructor.
+   */
+  public Transaction(
+      byte[] txId,
+      List<Input> inputs,
+      List<Output> outputs,
+      long fee,
+      long withdrawals,
+      long donation,
+      Certificates certificates,
+      Collateral collateral,
+      List<byte[]> requiredSigners,
+      ValidityInterval validityInterval,
+      MultiAsset mint,
+      List<Input> referenceInputs,
+      int networkId,
+      long currentTreasuryValue,
+      List<byte[]> requiredKeyWitnesses,
+      List<byte[]> withdrawalRewardAccounts) {
+    this(
+        txId,
+        inputs,
+        outputs,
+        fee,
+        withdrawals,
+        donation,
+        certificates,
+        collateral,
+        requiredSigners,
+        validityInterval,
+        mint,
+        referenceInputs,
+        networkId,
+        currentTreasuryValue,
+        requiredKeyWitnesses,
+        withdrawalRewardAccounts,
+        List.of(),
+        false);
   }
 
   /** Convenience for tests: a transaction with no withdrawals/donation/certs. */

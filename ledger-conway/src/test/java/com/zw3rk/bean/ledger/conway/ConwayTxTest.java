@@ -214,6 +214,35 @@ final class ConwayTxTest {
   }
 
   @Test
+  void capturesScriptCertificateCredentialAndGovernanceFlag() {
+    // TX-9/TX-10: a script-credential certificate's hash is captured into requiredScriptWitnesses,
+    // and the presence of voting_procedures (key 19) sets hasGovernanceActions for the extraneous
+    // check's guard. Body { 0: inputs, 2: fee, 4: [ stake_dereg [1, [1, scriptHash]] ], 19: {} }.
+    byte[] certScript = filled(28, 0x55);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(4) // certificates
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(1) // stake_deregistration
+            .writeArrayHeader(2)
+            .writeUInt(1) // credential type 1 = script
+            .writeBytes(certScript)
+            .writeUInt(19) // voting_procedures (governance)
+            .writeMapHeader(0)
+            .toByteArray();
+    Transaction tx = ConwayTx.decodeBody(body);
+    assertEquals(1, tx.requiredScriptWitnesses().size(), "script cert credential captured");
+    assertArrayEquals(certScript, tx.requiredScriptWitnesses().get(0));
+    assertTrue(tx.hasGovernanceActions(), "voting_procedures sets the governance flag");
+  }
+
+  @Test
   void rejectsMetadatumTextLeafOver64Bytes() {
     // TX-21: a transaction_metadatum text leaf > 64 bytes is invalid (Conway text .size 0..64);
     // cardano-node rejects such a tx, so bean must reject it on the admission path too.

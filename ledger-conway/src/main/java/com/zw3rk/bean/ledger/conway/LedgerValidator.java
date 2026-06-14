@@ -139,6 +139,7 @@ public final class LedgerValidator {
     requireInputs(tx);
     requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
     requireScriptWitnessesPresent(tx, blockTx.witnessSet(), tx.inputs()); // TX-10 (missing)
+    requireNoExtraneousScriptWitnesses(tx, blockTx.witnessSet(), tx.inputs()); // TX-10 (extraneous)
     requireValueConservation(tx);
     requireMinUtxo(tx);
     requireNetwork(tx);
@@ -498,6 +499,7 @@ public final class LedgerValidator {
     requireInputs(tx);
     requireWitnesses(tx, witnessSet, tx.inputs());
     requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
+    requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
     requireValueConservation(tx);
     // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
     // path — the node rejects a below-min output (OutputTooSmallUTxO) at admission, so bean must
@@ -595,6 +597,11 @@ public final class LedgerValidator {
     // accounts are handled via requiredKeyWitnesses below. Plutus/reference reward scripts defer.
     requireNativeScriptCredentials(
         tx, rewardScriptHashes(tx), nativeByHash, signers, "reward account");
+    // TX-9: a script-credential certificate's native script must likewise be satisfied
+    // (cardano-ledger certifying scripts needed). The hashes are captured at decode from each
+    // cert's
+    // authorizing credential. Plutus/reference cert scripts defer.
+    requireNativeScriptCredentials(tx, certScriptHashes(tx), nativeByHash, signers, "certificate");
     requiredKeys.addAll(tx.requiredSigners());
     // Reward-account, certificate and pool-owner key-credentials must also witness (H-2): a tx that
     // withdraws rewards, deregisters/delegates a key stake credential, or registers a pool must
@@ -629,6 +636,19 @@ public final class LedgerValidator {
       if (account.length == 29 && (account[0] & 0x10) != 0) {
         hashes.add(HEX.formatHex(Arrays.copyOfRange(account, 1, 29)));
       }
+    }
+    return hashes;
+  }
+
+  /**
+   * The hex-encoded script hashes of the tx's <em>script-credential certificates</em>
+   * (cardano-ledger certifying scripts needed) — captured at decode from each cert's authorizing
+   * credential ({@link Transaction#requiredScriptWitnesses()}).
+   */
+  private Set<String> certScriptHashes(Transaction tx) {
+    Set<String> hashes = new HashSet<>();
+    for (byte[] hash : tx.requiredScriptWitnesses()) {
+      hashes.add(HEX.formatHex(hash));
     }
     return hashes;
   }
@@ -673,9 +693,58 @@ public final class LedgerValidator {
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
     if (usesReferenceScripts(tx, spentInputs)) {
       return; // a needed script may be a reference script bean cannot resolve — defer, do not
-              // reject
+      // reject
     }
     Set<String> provided = providedScriptHashes(witnessSet);
+    for (String hash : neededScriptHashes(tx, spentInputs)) {
+      if (!provided.contains(hash)) {
+        throw new ValidationException(
+            "missing script witness ("
+                + hash
+                + ") in tx "
+                + id(tx)
+                + " (MissingScriptWitnessesUTXOW)");
+      }
+    }
+  }
+
+  /**
+   * TX-10 (extraneous script witnesses): every script <em>provided</em> in the witness set must be
+   * needed (cardano-ledger {@code ExtraneousScriptWitnessesUTXOW}). Reference scripts are supplied
+   * through the UTxO, not the witness set, so they never count as "provided" here (matching
+   * Babbage+) — this check needs no reference-script guard. It does need the <em>complete</em>
+   * needed-set, so it is deferred when the tx carries governance actions ({@code
+   * hasGovernanceActions}): bean does not yet compute the voting/proposing script needs, and
+   * counting an unneeded-looking script as extraneous there would be a false reject. The
+   * spending/minting/rewarding/certifying needs are complete, so for a non-governance tx the check
+   * is exact.
+   */
+  private void requireNoExtraneousScriptWitnesses(
+      Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
+    if (tx.hasGovernanceActions()) {
+      return; // voter/proposal script needs are not yet computed — defer rather than over-reject
+    }
+    Set<String> needed = neededScriptHashes(tx, spentInputs);
+    for (String hash : providedScriptHashes(witnessSet)) {
+      if (!needed.contains(hash)) {
+        throw new ValidationException(
+            "extraneous script witness ("
+                + hash
+                + ") in tx "
+                + id(tx)
+                + " (ExtraneousScriptWitnessesUTXOW)");
+      }
+    }
+  }
+
+  /**
+   * The hex-encoded hashes of every script the tx <em>needs</em> that bean can compute:
+   * script-locked spent inputs (spending), minting policies (minting), script-credential reward
+   * accounts (rewarding), and script-credential certificates (certifying). The voting/proposing
+   * needs are not yet computed — callers that require completeness gate on {@link
+   * Transaction#hasGovernanceActions}.
+   */
+  private Set<String> neededScriptHashes(Transaction tx, List<Transaction.Input> spentInputs) {
     Set<String> needed = new HashSet<>();
     for (Transaction.Input input : spentInputs) {
       UtxoEntry entry = utxo.get(input);
@@ -687,16 +756,8 @@ public final class LedgerValidator {
     }
     needed.addAll(mintPolicyHashes(tx));
     needed.addAll(rewardScriptHashes(tx));
-    for (String hash : needed) {
-      if (!provided.contains(hash)) {
-        throw new ValidationException(
-            "missing script witness ("
-                + hash
-                + ") in tx "
-                + id(tx)
-                + " (MissingScriptWitnessesUTXOW)");
-      }
-    }
+    needed.addAll(certScriptHashes(tx));
+    return needed;
   }
 
   /** The hex-encoded hashes of every script supplied in the witness set (native + Plutus). */

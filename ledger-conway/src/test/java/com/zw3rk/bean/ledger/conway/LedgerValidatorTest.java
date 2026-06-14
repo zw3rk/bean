@@ -941,6 +941,118 @@ final class LedgerValidatorTest {
     assertTrue(ex.getMessage().contains("MissingScriptWitnessesUTXOW"), ex.getMessage());
   }
 
+  /**
+   * A tx with explicit script-credential certificates and a governance-actions flag (TX-9/TX-10).
+   */
+  private static Transaction txWith(
+      byte[] txId,
+      List<Transaction.Input> inputs,
+      List<Transaction.Output> outputs,
+      long fee,
+      List<byte[]> certScriptHashes,
+      boolean hasGovernanceActions) {
+    return new Transaction(
+        txId,
+        inputs,
+        outputs,
+        fee,
+        0,
+        0,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        -1,
+        List.of(),
+        List.of(),
+        certScriptHashes,
+        hasGovernanceActions);
+  }
+
+  @Test
+  void rejectsUnsatisfiedNativeCertificateScript() {
+    // TX-9 (certifying): a script-credential certificate's native script must be satisfied.
+    byte[] certHash = filled(28, 0x55);
+    NativeScript script =
+        new NativeScript.Signature(filled(28, 0x66)); // requires a key never signed
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        txWith(txId, List.of(spent), List.of(output(1_000_000)), 0, List.of(certHash), false);
+    WitnessSet ws =
+        new WitnessSet(List.of(), List.of(new WitnessSet.NativeScriptWitness(certHash, script)));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(spent, 1_000_000)).applyBlockTransaction(blockTx));
+  }
+
+  @Test
+  void acceptsSatisfiedNativeCertificateScript() {
+    // TX-9 (certifying): a satisfied native cert script is present and valid; the tx applies.
+    byte[] certHash = filled(28, 0x55);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {8});
+    Transaction tx =
+        txWith(txId, List.of(spent), List.of(output(1_000_000)), 0, List.of(certHash), false);
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(),
+            List.of(new WitnessSet.NativeScriptWitness(certHash, new NativeScript.All(List.of()))));
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000));
+    validator.applyBlockTransaction(
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true));
+    assertFalse(validator.contains(spent), "satisfied certificate script: tx applied");
+  }
+
+  @Test
+  void rejectsExtraneousScriptWitness() {
+    // TX-10 (extraneous): a provided script that nothing in the tx needs is rejected
+    // (ExtraneousScriptWitnessesUTXOW).
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(1_000_000)), 0);
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(),
+            List.of(
+                new WitnessSet.NativeScriptWitness(
+                    filled(28, 0xAA), new NativeScript.All(List.of()))));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () -> new LedgerValidator(utxoWith(spent, 1_000_000)).applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("ExtraneousScriptWitnessesUTXOW"), ex.getMessage());
+  }
+
+  @Test
+  void defersExtraneousCheckForGovernanceTransaction() {
+    // TX-10: bean cannot yet compute voting/proposing script needs, so the extraneous check is
+    // deferred for a tx carrying governance actions — an otherwise-unneeded script is not rejected.
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        txWith(txId, List.of(spent), List.of(output(1_000_000)), 0, List.of(), true); // governance
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(),
+            List.of(
+                new WitnessSet.NativeScriptWitness(
+                    filled(28, 0xAA), new NativeScript.All(List.of()))));
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000));
+    // No throw: the (otherwise extraneous) script is tolerated because governance needs are
+    // deferred.
+    validator.applyBlockTransaction(
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true));
+    assertFalse(validator.contains(spent), "governance tx applied (extraneous check deferred)");
+  }
+
   @Test
   void requiresCertificateAndWithdrawalKeyWitnesses() {
     // H-2: a tx whose withdrawal/cert/pool-owner authorizer is a key credential must carry that
