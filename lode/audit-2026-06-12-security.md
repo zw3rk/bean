@@ -402,9 +402,25 @@ KeepAlive liveness.
   (`LedgerValidator.java:381-402`), not for minting policies, script-credential
   certificates, or script-credential reward accounts. A native mint policy
   satisfied by only some signers is accepted by bean.
+  **Partially fixed (`0a7d9cc`)** — minting policies now validated: each policy id
+  in the mint/burn bundle (cardano-ledger `getMintingScriptsNeeded`) has its
+  provided native script evaluated, exactly as a script-locked input (Plutus /
+  reference policies deferred). Reusable `requireNativeScriptCredentials` helper in
+  place. **Remaining:** script-credential **certificates** and **reward accounts** —
+  bean drops those authorizers at decode (`ConwayTx`: only key creds kept in
+  `requiredKeyWitnesses`), so capturing the script credentials needs a `Transaction`
+  field + decode change before the helper can be pointed at them.
 - **TX-10 — Missing/extraneous script witnesses not enforced**
   (`LedgerValidator.java:400`; no extraneous check). Node raises
   `MissingScriptWitnessesUTXOW`/`ExtraneousScriptWitnessesUTXOW`.
+  **Deferred — split-risk.** Both directions can *false-reject* (a self-inflicted
+  split) without two prerequisites bean lacks: (1) **reference-script resolution** —
+  a needed script may be supplied via a reference input, so "missing" can't be
+  judged until bean resolves reference scripts; (2) the **complete** Conway
+  `getScriptsNeeded` (spending+rewarding+certifying+minting+**voting+proposing**) —
+  miss any source and a legitimately-needed script looks "extraneous". Both are
+  phase-2-adjacent (greedy's active area); best landed once reference scripts +
+  governance script-needs exist.
 - **TX-11 — REJECT-DIVERGENCE (bean stricter than the node):** value conservation
   rejects a valid first-time pool registration, off by `poolDeposit`
   (`LedgerValidator.java:438-448`) — the branch adds neither key nor pool deposit
