@@ -64,10 +64,12 @@ final class LedgerValidatorTest {
     byte[] h2 = Blake2b.hash256(new byte[] {2});
     Transaction.Input b = new Transaction.Input(h1, 0); // produced by tx1, spent by tx2
     Transaction.Input c = new Transaction.Input(h2, 0); // produced by tx2 (survives the block)
-    // Script-locked outputs (header 0x10): spending them needs no vkey witness (the
-    // script is deferred), keeping this test focused on diff netting, not witnessing.
+    // No-credential outputs (bootstrap header 0x80): spending them needs no vkey witness and no
+    // script, keeping this test focused on diff netting, not witnessing. (Pre-TX-10 this used a
+    // script-locked output; TX-10 now requires a script-locked input's script to be present, so the
+    // no-witness shortcut is a null credential.)
     Transaction.Output scriptOut =
-        new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1000));
+        new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1000));
     Transaction tx1 = new Transaction(h1, List.of(a), List.of(scriptOut), 0);
     Transaction tx2 = new Transaction(h2, List.of(b), List.of(scriptOut), 0);
     ConwayBlockBody.BlockTransaction bt1 =
@@ -670,15 +672,20 @@ final class LedgerValidatorTest {
   }
 
   @Test
-  void defersScriptLockedInputWithoutProvidedNativeScript() {
-    // No native script matches the input's script credential (it would be Plutus
-    // or a reference script): we must not reject — that authorisation is deferred.
+  void defersScriptLockedInputWhenReferenceScriptMayProvideIt() {
+    // TX-10: a script-locked input with no provided native script is deferred (not rejected for a
+    // missing witness) when the tx might draw on a reference script bean cannot resolve — here the
+    // spent input itself carries a reference script (refScriptSize > 0), so the missing-script
+    // check
+    // is skipped and the native-script authorisation is deferred (Plutus/reference, evaluated
+    // later).
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(
-        spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY));
+        spent,
+        new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY, 120));
     LedgerValidator validator = new LedgerValidator(utxo);
     validator.applyBlockTransaction(
         new ConwayBlockBody.BlockTransaction(
@@ -761,9 +768,11 @@ final class LedgerValidatorTest {
   }
 
   @Test
-  void defersMintingPolicyWithoutProvidedNativeScript() {
-    // No native script provided for the policy (it would be Plutus or a reference script): the mint
-    // authorisation is deferred, not rejected — the same leniency as a script-locked input.
+  void defersMintingPolicyWhenReferenceScriptMayProvideIt() {
+    // TX-10: a mint policy with no provided native script is deferred (not rejected for a missing
+    // witness) when the tx might draw on a reference script bean cannot resolve — here the spent
+    // input carries a reference script (refScriptSize > 0), so the missing-script check is skipped
+    // and the policy authorisation is deferred (Plutus/reference, evaluated later).
     byte[] policyHash = filled(28, 0x99);
     AssetId minted = new AssetId(policyHash, new byte[] {'T', 'K'});
     Map<AssetId, BigInteger> mintMap = new HashMap<>();
@@ -788,7 +797,9 @@ final class LedgerValidatorTest {
             List.of(),
             Transaction.ValidityInterval.ALWAYS,
             new MultiAsset(mintMap));
-    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000));
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(spent, new UtxoEntry(1_000_000, null, MultiAsset.EMPTY, 120)); // carries a ref script
+    LedgerValidator validator = new LedgerValidator(utxo);
     validator.applyBlockTransaction(
         new ConwayBlockBody.BlockTransaction(
             tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
@@ -875,11 +886,66 @@ final class LedgerValidatorTest {
     assertFalse(validator.contains(spent), "satisfied reward-account script: tx applied");
   }
 
+  // ---- TX-10: missing script witnesses (MissingScriptWitnessesUTXOW) -------
+
+  @Test
+  void rejectsMissingScriptWitnessForScriptLockedInput() {
+    // TX-10: a script-locked input whose script is supplied neither in the witness set nor (since
+    // there are no reference scripts) via a reference input must be rejected — the node raises
+    // MissingScriptWitnessesUTXOW; pre-TX-10 bean deferred (accepted) it.
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(900_000)), 100_000);
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(
+        spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () -> new LedgerValidator(utxo).applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("MissingScriptWitnessesUTXOW"), ex.getMessage());
+  }
+
+  @Test
+  void rejectsMissingScriptWitnessForMintingPolicy() {
+    // TX-10: minting under a policy with no provided script and no reference scripts is rejected.
+    byte[] policyHash = filled(28, 0x99);
+    AssetId minted = new AssetId(policyHash, new byte[] {'T', 'K'});
+    Map<AssetId, BigInteger> mintMap = new HashMap<>();
+    mintMap.put(minted, BigInteger.ONE);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(output(1_000_000)),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            new MultiAsset(mintMap));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () -> new LedgerValidator(utxoWith(spent, 1_000_000)).applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("MissingScriptWitnessesUTXOW"), ex.getMessage());
+  }
+
   @Test
   void requiresCertificateAndWithdrawalKeyWitnesses() {
     // H-2: a tx whose withdrawal/cert/pool-owner authorizer is a key credential must carry that
-    // signature. The spent input is script-locked (no vkey of its own), so the required-key
-    // witness is the sole thing gating the tx.
+    // signature. The spent input has no credential (no vkey of its own and no script to provide),
+    // so the required-key witness is the sole thing gating the tx.
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {9});
     byte[] vkey = Ed25519.derivePublicKey(SEED);
@@ -903,8 +969,7 @@ final class LedgerValidatorTest {
             List.of(authorizer),
             List.of());
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(
-        spent, new UtxoEntry(1_000_000, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY));
+    utxo.put(spent, UtxoEntry.ofCoin(1_000_000)); // no payment credential: no input witness/script
 
     assertThrows(
         ValidationException.class,
@@ -963,7 +1028,15 @@ final class LedgerValidatorTest {
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(spent, UtxoEntry.ofCoin(1_000_000)); // no input assets
-    new LedgerValidator(utxo).applyTransaction(tx, new WitnessSet(List.of()));
+    // TX-9/TX-10: the mint policy's native script must be present and satisfied; All([]) is
+    // vacuously satisfied and supplies the required minting-policy witness.
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(),
+            List.of(
+                new WitnessSet.NativeScriptWitness(
+                    filled(28, 0x0A), new NativeScript.All(List.of()))));
+    new LedgerValidator(utxo).applyTransaction(tx, ws);
   }
 
   @Test

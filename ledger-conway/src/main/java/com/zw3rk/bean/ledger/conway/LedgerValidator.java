@@ -138,6 +138,7 @@ public final class LedgerValidator {
     }
     requireInputs(tx);
     requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
+    requireScriptWitnessesPresent(tx, blockTx.witnessSet(), tx.inputs()); // TX-10 (missing)
     requireValueConservation(tx);
     requireMinUtxo(tx);
     requireNetwork(tx);
@@ -496,6 +497,7 @@ public final class LedgerValidator {
   public void applyTransaction(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
     requireWitnesses(tx, witnessSet, tx.inputs());
+    requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     requireValueConservation(tx);
     // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
     // path — the node rejects a below-min output (OutputTooSmallUTxO) at admission, so bean must
@@ -653,6 +655,85 @@ public final class LedgerValidator {
             "native script not satisfied for " + what + " (" + hash + ") in tx " + id(tx));
       }
     }
+  }
+
+  /**
+   * TX-10 (missing script witnesses): every script a tx <em>needs</em> must be provided
+   * (cardano-ledger {@code MissingScriptWitnessesUTXOW}). We enforce this only when bean can be
+   * certain the needed script is not supplied as a <em>reference</em> script: {@link UtxoEntry}
+   * carries only {@code refScriptSize}, not the script itself, so when any spent input carries a
+   * reference script or the tx has reference inputs we defer (a needed script may live there). The
+   * needed hashes bean computes here (script-locked inputs, minting policies, script-credential
+   * reward accounts) are each genuinely required by the node, so flagging one absent matches the
+   * node exactly; the certifying / voting / proposing needs bean cannot yet compute only make the
+   * set smaller (lenient), never wrong. {@code provided} = the native and Plutus script hashes in
+   * the witness set.
+   */
+  private void requireScriptWitnessesPresent(
+      Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
+    if (usesReferenceScripts(tx, spentInputs)) {
+      return; // a needed script may be a reference script bean cannot resolve — defer, do not
+              // reject
+    }
+    Set<String> provided = providedScriptHashes(witnessSet);
+    Set<String> needed = new HashSet<>();
+    for (Transaction.Input input : spentInputs) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry != null
+          && entry.paymentCredential() != null
+          && entry.paymentCredential().isScript()) {
+        needed.add(HEX.formatHex(entry.paymentCredential().hash()));
+      }
+    }
+    needed.addAll(mintPolicyHashes(tx));
+    needed.addAll(rewardScriptHashes(tx));
+    for (String hash : needed) {
+      if (!provided.contains(hash)) {
+        throw new ValidationException(
+            "missing script witness ("
+                + hash
+                + ") in tx "
+                + id(tx)
+                + " (MissingScriptWitnessesUTXOW)");
+      }
+    }
+  }
+
+  /** The hex-encoded hashes of every script supplied in the witness set (native + Plutus). */
+  private Set<String> providedScriptHashes(WitnessSet witnessSet) {
+    Set<String> hashes = new HashSet<>();
+    for (WitnessSet.NativeScriptWitness nsw : witnessSet.nativeScripts()) {
+      hashes.add(HEX.formatHex(nsw.scriptHash()));
+    }
+    for (WitnessSet.PlutusScript p : witnessSet.plutusV1Scripts()) {
+      hashes.add(HEX.formatHex(p.scriptHash()));
+    }
+    for (WitnessSet.PlutusScript p : witnessSet.plutusV2Scripts()) {
+      hashes.add(HEX.formatHex(p.scriptHash()));
+    }
+    for (WitnessSet.PlutusScript p : witnessSet.plutusV3Scripts()) {
+      hashes.add(HEX.formatHex(p.scriptHash()));
+    }
+    return hashes;
+  }
+
+  /**
+   * Whether the tx might draw on a reference script bean cannot resolve: any reference input, or
+   * any spent input whose resolved entry carries a reference script ({@code refScriptSize > 0}).
+   * When true the missing/extraneous-witness checks are deferred (see {@link
+   * #requireScriptWitnessesPresent}).
+   */
+  private boolean usesReferenceScripts(Transaction tx, List<Transaction.Input> spentInputs) {
+    if (!tx.referenceInputs().isEmpty()) {
+      return true;
+    }
+    for (Transaction.Input input : spentInputs) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry != null && entry.refScriptSize() > 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

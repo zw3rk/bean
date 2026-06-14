@@ -46,9 +46,14 @@ final class MempoolTest {
     return a;
   }
 
-  /** A script-locked output (header 0x10) — spendable later without a vkey witness. */
+  /**
+   * A no-credential (bootstrap-header 0x80) output — spendable later without a vkey witness or a
+   * script. (Pre-TX-10 these tests used a script-locked output as the no-witness shortcut; TX-10
+   * now requires a script-locked input's script to be present, so the shortcut moves to a null
+   * credential.)
+   */
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(coin));
+    return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
   }
 
   private static Mempool.Tx tx(byte[] id, List<Transaction.Input> inputs, long coin, int size) {
