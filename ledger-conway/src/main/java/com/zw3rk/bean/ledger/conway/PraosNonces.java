@@ -17,17 +17,17 @@
 package com.zw3rk.bean.ledger.conway;
 
 /**
- * The Praos chain-level nonces (the {@code PraosState} in a snapshot's
- * headerState), which drive randomness and VRF leader election:
+ * The Praos chain-level nonces (the {@code PraosState} in a snapshot's headerState), which drive
+ * randomness and VRF leader election:
  *
  * <ul>
  *   <li>{@code epoch} — seeds {@code mkInputVRF} for leadership this epoch;
  *   <li>{@code evolving} — accumulates each applied block's VRF contribution;
- *   <li>{@code candidate} — the evolving nonce, frozen a randomness-stability
- *       window before the epoch ends; it seeds the next epoch;
+ *   <li>{@code candidate} — the evolving nonce, frozen a randomness-stability window before the
+ *       epoch ends; it seeds the next epoch;
  *   <li>{@code lab} — the last applied block's header hash, as a nonce;
- *   <li>{@code lastEpochBlock} — the previous epoch's last-block nonce, combined
- *       with {@code candidate} to form the next epoch nonce.
+ *   <li>{@code lastEpochBlock} — the previous epoch's last-block nonce, combined with {@code
+ *       candidate} to form the next epoch nonce.
  * </ul>
  *
  * Verified against ouroboros-consensus {@code Ouroboros.Consensus.Protocol.Praos}
@@ -37,10 +37,10 @@ public record PraosNonces(
     Nonce epoch, Nonce evolving, Nonce candidate, Nonce lab, Nonce lastEpochBlock) {
 
   /**
-   * The bare evolving step: the evolving nonce absorbs a block's VRF output
-   * ({@code evolving ⭒ fromVrfOutput(output)}), leaving candidate/lab untouched. Prefer {@link
-   * #applyBlock} for the full per-block transition (which also freezes the candidate and updates
-   * {@code lab}); this primitive exists for callers that only need the running evolving value.
+   * The bare evolving step: the evolving nonce absorbs a block's VRF output ({@code evolving ⭒
+   * fromVrfOutput(output)}), leaving candidate/lab untouched. Prefer {@link #applyBlock} for the
+   * full per-block transition (which also freezes the candidate and updates {@code lab}); this
+   * primitive exists for callers that only need the running evolving value.
    */
   public PraosNonces evolveWith(byte[] vrfOutput) {
     return new PraosNonces(
@@ -53,24 +53,25 @@ public record PraosNonces(
    * <ul>
    *   <li>{@code evolving' = evolving ⭒ fromVrfOutput(vrfOutput)} — the running randomness;
    *   <li>{@code candidate' = evolving'} while {@code slot + stabilityWindow < firstSlotNextEpoch},
-   *       otherwise the candidate <em>freezes</em> at its current value — the frozen candidate seeds
-   *       the next epoch, so randomness is stable across the boundary (H-10);
-   *   <li>{@code lab' = headerHashNonce} — the last-applied-block nonce.
+   *       otherwise the candidate <em>freezes</em> at its current value — the frozen candidate
+   *       seeds the next epoch, so randomness is stable across the boundary (H-10);
+   *   <li>{@code lab' = labNonce} — the last-applied-block nonce, which ouroboros-consensus derives
+   *       as {@code prevHashToNonce(hvPrevHash b)}: the header's <em>prev-hash</em> (the parent's
+   *       hash) cast directly to a nonce (neutral at the genesis successor), <em>not</em> this
+   *       header's own hash. It becomes the next epoch boundary's {@code lastEpochBlock}.
    * </ul>
    *
+   * @param labNonce the last-applied-block nonce — the caller passes {@code prevHashToNonce} of
+   *     this header (its prev-hash), per ouroboros-consensus {@code reupdateChainDepState}
    * @param firstSlotNextEpoch the first slot of the next epoch (the current epoch's exclusive end)
    * @param stabilityWindow the randomness-stabilisation window in slots (e.g. {@code 4k/f})
    */
   public PraosNonces applyBlock(
-      byte[] vrfOutput,
-      Nonce headerHashNonce,
-      long slot,
-      long firstSlotNextEpoch,
-      long stabilityWindow) {
+      byte[] vrfOutput, Nonce labNonce, long slot, long firstSlotNextEpoch, long stabilityWindow) {
     Nonce evolved = evolving.combine(Nonce.fromVrfOutput(vrfOutput));
     boolean beforeFreeze = slot + stabilityWindow < firstSlotNextEpoch;
     Nonce frozenCandidate = beforeFreeze ? evolved : candidate;
-    return new PraosNonces(epoch, evolved, frozenCandidate, headerHashNonce, lastEpochBlock);
+    return new PraosNonces(epoch, evolved, frozenCandidate, labNonce, lastEpochBlock);
   }
 
   /**

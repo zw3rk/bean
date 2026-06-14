@@ -160,6 +160,7 @@ public final class HeaderMonitor {
    */
   public boolean check(byte[] header) {
     long slot;
+    byte[] prevHash; // 2 prev_hash — the PARENT header's hash; null at the genesis successor
     byte[] issuerVkey;
     byte[] vrfOutput;
     long opcertCounter;
@@ -173,9 +174,10 @@ public final class HeaderMonitor {
       h.readUInt(); // 0 block_number
       slot = h.readUInt(); // 1 slot
       if (h.peekMajorType() == 7) {
-        h.readNull(); // 2 prev_hash = null (genesis)
+        h.readNull(); // 2 prev_hash = null (the genesis successor)
+        prevHash = null;
       } else {
-        h.readByteString(); // 2 prev_hash
+        prevHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 2 prev_hash (parent's hash)
       }
       issuerVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 3 issuer cold vkey
       h.readByteString(); // 4 vrf_vkey
@@ -298,17 +300,30 @@ public final class HeaderMonitor {
           slot, currentEpoch, stake != null ? ", leadership checked" : ", crypto-only");
     }
 
-    // Evolve: fold this header's VRF output into the evolving/candidate nonce and record its
-    // header-hash as the last-applied-block nonce. The candidate freezes a randomness-stabilisation
-    // window before the next epoch's first slot (PraosNonces.applyBlock).
+    // Evolve: fold this header's VRF output into the evolving/candidate nonce and record the
+    // last-applied-block nonce. The lab nonce is the header's PREV-HASH (the parent's hash) cast
+    // directly to a nonce — ouroboros-consensus `reupdateChainDepState`:
+    // `praosStateLabNonce = prevHashToNonce(hvPrevHash b)`, where `hashHeaderToNonce` is
+    // `castHash` of the existing hash (NOT a re-hash, and NOT this header's own hash); the genesis
+    // successor's null prev_hash → the neutral nonce. (Using this header's own hash here was a
+    // one-block-off bug that corrupted `lastEpochBlock` and so every epoch nonce computed from it —
+    // it surfaced as crypto-only header divergences from the first epoch after the snapshot whose
+    // nonce bean computes itself.) The candidate freezes a randomness-stabilisation window before
+    // the next epoch's first slot (PraosNonces.applyBlock).
+    Nonce labNonce = prevHash == null ? Nonce.NEUTRAL : new Nonce(prevHash);
     nonces =
         nonces.applyBlock(
             vrfOutput,
-            new Nonce(Blake2b.hash256(header)),
+            labNonce,
             slot,
             epochs.firstSlotOf(currentEpoch + 1),
             randomnessStabilisationWindow);
     return ok;
+  }
+
+  /** The maintained Praos nonces (epoch/evolving/candidate/lab/lastEpochBlock) — for tests. */
+  PraosNonces nonces() {
+    return nonces;
   }
 
   /** Headers verified so far (with or without leadership) — for tests / soak reporting. */

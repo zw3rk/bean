@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -84,6 +85,57 @@ final class HeaderMonitorTest {
         .writeUInt(0) // 9 [protocol_version major, minor]
         .writeBytes(filled(448, 0x88)) // body_signature (KES)
         .toByteArray();
+  }
+
+  /**
+   * As {@link #header(long, byte[])} but with a real prev_hash (the parent's hash), not genesis.
+   */
+  private static byte[] headerWithPrevHash(long slot, byte[] issuerVkey, byte[] prevHash) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeArrayHeader(10)
+        .writeUInt(1) // 0 block_number
+        .writeUInt(slot) // 1 slot
+        .writeBytes(prevHash) // 2 prev_hash (the parent's header hash — not null)
+        .writeBytes(issuerVkey) // 3 issuer cold vkey
+        .writeBytes(filled(32, 0x22)) // 4 vrf_vkey
+        .writeArrayHeader(2)
+        .writeBytes(filled(64, 0x33))
+        .writeBytes(filled(80, 0x44)) // 5 vrf_cert [output, proof]
+        .writeUInt(4) // 6 block_body_size
+        .writeBytes(filled(32, 0x55)) // 7 block_body_hash
+        .writeArrayHeader(4)
+        .writeBytes(filled(32, 0x66))
+        .writeUInt(0) // 8 operational_cert
+        .writeUInt(0)
+        .writeBytes(filled(64, 0x77))
+        .writeArrayHeader(2)
+        .writeUInt(9)
+        .writeUInt(0) // 9 [protocol_version]
+        .writeBytes(filled(448, 0x88)) // body_signature (KES)
+        .toByteArray();
+  }
+
+  @Test
+  void labNonceIsThePrevHashNotThisHeadersOwnHash() {
+    // Regression: the last-applied-block (lab) nonce is the header's PREV-hash (the parent's hash)
+    // cast directly to a nonce — ouroboros-consensus reupdateChainDepState
+    // (praosStateLabNonce = prevHashToNonce(hvPrevHash b)), NOT a re-hash of this header's own
+    // bytes. Using this header's own hash was a one-block-off bug: it corrupted lastEpochBlock at
+    // the next epoch boundary, and thus every epoch nonce computed from it — surfacing as
+    // crypto-only header divergences from the first epoch after the snapshot whose nonce bean
+    // computes itself (epoch 1326 on a Preview epoch-1324 snapshot).
+    byte[] issuer = filled(32, 0xAB);
+    byte[] prevHash = filled(32, 0xC1); // the parent's header hash
+    byte[] hdr = headerWithPrevHash(100, issuer, prevHash);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100));
+    m.check(hdr);
+    assertEquals(
+        new Nonce(prevHash), m.nonces().lab(), "lab nonce must be the prev-hash, used directly");
+    assertNotEquals(
+        new Nonce(Blake2b.hash256(hdr)),
+        m.nonces().lab(),
+        "lab must NOT be a re-hash of this header's own bytes (the one-block-off bug)");
   }
 
   private static PoolDistribution distrWith(byte[] issuerVkey, long num, long den) {
