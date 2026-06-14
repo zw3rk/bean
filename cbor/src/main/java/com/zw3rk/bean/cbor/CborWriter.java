@@ -18,19 +18,19 @@ package com.zw3rk.bean.cbor;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
- * A CBOR encoder that writes every data-item head in the canonical shortest form
- * (RFC 8949 §4.2.1), which is what Cardano's hashes depend on. It does <em>not</em>
- * reorder or de-duplicate map keys — a streaming writer cannot, since the caller
- * supplies the pairs after the header. Callers that need canonical map encoding
- * must therefore write keys in canonical (ascending) order themselves (as the
- * Conway codecs do); this class guarantees only canonical <em>heads</em>.
+ * A CBOR encoder that writes every data-item head in the canonical shortest form (RFC 8949 §4.2.1),
+ * which is what Cardano's hashes depend on. It does <em>not</em> reorder or de-duplicate map keys —
+ * a streaming writer cannot, since the caller supplies the pairs after the header. Callers that
+ * need canonical map encoding must therefore write keys in canonical (ascending) order themselves
+ * (as the Conway codecs do); this class guarantees only canonical <em>heads</em>.
  *
- * <p>The writer accumulates into a growable byte array; {@link #toByteArray()}
- * snapshots the result. Methods are fluent so encoders can be written linearly.
+ * <p>The writer accumulates into a growable byte array; {@link #toByteArray()} snapshots the
+ * result. Methods are fluent so encoders can be written linearly.
  */
 public final class CborWriter {
 
@@ -59,6 +59,46 @@ public final class CborWriter {
       writeTypeAndArgument(1, -1L - value);
     }
     return this;
+  }
+
+  /**
+   * Write an arbitrary-precision integer in the canonical form used by cborg / cardano-binary's
+   * {@code encodeInteger}: values in {@code [0, 2^64-1]} as a major-type-0 uint, values in {@code
+   * [-2^64, -1]} as a major-type-1 nint, and anything beyond {@code ±2^64} as a bignum — tag 2
+   * (positive) or tag 3 (negative) wrapping the minimal big-endian magnitude byte string. This
+   * matches how Cardano serializes {@code Integer} (e.g. native-asset quantities), so the bytes are
+   * identical to the reference encoder.
+   */
+  public CborWriter writeInteger(BigInteger value) {
+    if (value.signum() >= 0) {
+      if (value.bitLength() <= 64) { // fits in an unsigned 64-bit argument
+        writeTypeAndArgument(0, value.longValue());
+      } else {
+        writeTag(2);
+        writeBytes(unsignedBigEndian(value));
+      }
+    } else {
+      BigInteger m = value.negate().subtract(BigInteger.ONE); // -1 - value = |value| - 1, >= 0
+      if (m.bitLength() <= 64) {
+        writeTypeAndArgument(1, m.longValue());
+      } else {
+        writeTag(3);
+        writeBytes(unsignedBigEndian(m));
+      }
+    }
+    return this;
+  }
+
+  /**
+   * The minimal big-endian magnitude of a non-negative {@link BigInteger} (no sign/leading byte).
+   */
+  private static byte[] unsignedBigEndian(BigInteger n) {
+    byte[] twos = n.toByteArray(); // big-endian two's complement; for n>0 may carry a leading 0x00
+    int start = 0;
+    while (start < twos.length - 1 && twos[start] == 0) {
+      start++;
+    }
+    return start == 0 ? twos : Arrays.copyOfRange(twos, start, twos.length);
   }
 
   /** Write a byte string (major type 2). */
@@ -140,8 +180,8 @@ public final class CborWriter {
   }
 
   /**
-   * Embed pre-encoded CBOR as a tag-24 byte string (CBOR-in-CBOR). The bytes are
-   * stored verbatim so a consumer can hash them exactly.
+   * Embed pre-encoded CBOR as a tag-24 byte string (CBOR-in-CBOR). The bytes are stored verbatim so
+   * a consumer can hash them exactly.
    */
   public CborWriter writeCborInCbor(byte[] innerCbor) {
     writeTag(24);
@@ -156,10 +196,9 @@ public final class CborWriter {
   }
 
   /**
-   * Encode a CBOR data-item head: the 3-bit major type in the high bits of the
-   * initial byte, followed by its argument in the canonical shortest form. The
-   * argument is treated as an unsigned 64-bit value (so {@code -1L} encodes as
-   * 2^64-1). Shared by every major type.
+   * Encode a CBOR data-item head: the 3-bit major type in the high bits of the initial byte,
+   * followed by its argument in the canonical shortest form. The argument is treated as an unsigned
+   * 64-bit value (so {@code -1L} encodes as 2^64-1). Shared by every major type.
    */
   private void writeTypeAndArgument(int major, long arg) {
     int hi = major << 5;

@@ -943,13 +943,15 @@ final class LedgerValidatorTest {
 
   @Test
   void rejectsOutputValueExceedingMaxValueSize() {
-    // maxValueSize = 5000; every other parameter unconstrained (0 ⇒ no check).
-    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 5000, 0, 0, 0);
+    // maxValueSize = 30 bytes; a single-asset value canonically serializes to ~36 bytes (> 30).
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 30, 0, 0, 0);
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
-    // An output whose value serializes to 6000 bytes (> maxValueSize 5000).
-    Transaction.Output big =
-        new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000), 0, 6000);
+    Map<AssetId, BigInteger> q = new HashMap<>();
+    q.put(new AssetId(filled(28, 0xAB), new byte[0]), BigInteger.valueOf(1));
+    Transaction.Value value = new Transaction.Value(1_000_000, new MultiAsset(q));
+    int wire = MaryValueEncoder.encodedSize(value); // genuine canonical size, > 30
+    Transaction.Output big = new Transaction.Output(filled(29, 0x10), value, 0, wire);
     Transaction tx = new Transaction(txId, List.of(spent), List.of(big), 0);
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(
@@ -975,6 +977,25 @@ final class LedgerValidatorTest {
         new ConwayBlockBody.BlockTransaction(
             tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
     // The full apply path runs to completion: the size check is the no-op of interest.
+    new LedgerValidator(utxoWith(spent, 1000), pp).applyBlockTransaction(blockTx);
+  }
+
+  @Test
+  void acceptsValueWithinCanonicalLimitDespiteLargerWireSize() {
+    // The recorded wire size (6000) exceeds maxValueSize, but the value is ada-only — its canonical
+    // serialization is a handful of bytes, so node accepts it and so must we. This is the
+    // wire-vs-canonical gap MaryValueEncoder closes: re-encode at the boundary rather than
+    // over-reject on the inflated wire size.
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 5000, 0, 0, 0);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {8});
+    Transaction.Output out =
+        new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1000), 0, 6000);
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 0);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
+    // No throw: 6000 > maxValueSize on the wire, but the canonical ada-only value is ~6 bytes.
     new LedgerValidator(utxoWith(spent, 1000), pp).applyBlockTransaction(blockTx);
   }
 

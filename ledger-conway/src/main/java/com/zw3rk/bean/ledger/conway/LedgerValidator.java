@@ -316,30 +316,34 @@ public final class LedgerValidator {
   /**
    * TX-8: no output's <em>value</em> may serialize to more than {@code maxValueSize} bytes
    * (cardano-ledger {@code Alonzo.validateOutputTooBigUTxO}: {@code BSL.length (serialize v) >
-   * maxValSize} fails). A no-op without the parameter (0) or for synthetic outputs that carry no
-   * value size.
+   * maxValSize} fails). A no-op without the parameter (0).
    *
-   * <p>Subtlety vs upstream: cardano-ledger measures the <em>canonically re-serialized</em> value,
-   * whereas we measure the value's original wire bytes ({@code valueSize}). Non-canonical encodings
-   * (e.g. the on-chain {@code [coin, {}]} empty-multiasset form, see lode conway-decode-leniency)
-   * are never <em>shorter</em> than canonical, so our measure is always {@code >=} node's — we are
-   * never more lenient (we will not admit an over-big output node rejects). The reverse gap (a
-   * value canonically within the multi-kilobyte limit but with a few bytes of non-canonical padding
-   * that push the wire form over it) is the only way this could over-reject; it needs a
-   * deliberately malformed near-limit value relayed verbatim, which a forging node never emits for
-   * its own outputs. A faithful canonical measure would need a ledger-byte-identical {@code Value}
-   * encoder we do not yet have; revisit if such an encoder lands.
+   * <p>Node measures the <em>canonically re-serialized</em> value. We use the value's recorded wire
+   * size ({@code valueSize}) only as a fast lower bound: a non-canonical encoding is never
+   * <em>shorter</em> than canonical, so {@code valueSize <= maxValueSize} guarantees the canonical
+   * size is too, and no re-encode is needed (the common path). Only when the wire form exceeds the
+   * limit do we re-encode the value with {@link MaryValueEncoder} (byte-identical to the reference)
+   * and compare the exact canonical size — so a value that is within the limit canonically but was
+   * padded over it on the wire is correctly <em>accepted</em>, matching node. This closes the prior
+   * over-reject gap.
    */
   private void requireValueSize(Transaction tx) {
     if (pparams == null || pparams.maxValSize() <= 0) {
       return;
     }
     for (Transaction.Output output : tx.outputs()) {
-      if (output.valueSize() > pparams.maxValSize()) {
+      // Fast path: wire size >= canonical size, so within-limit on the wire => within-limit
+      // canonically.
+      if (output.valueSize() <= pparams.maxValSize()) {
+        continue;
+      }
+      // Boundary: the wire form is over the limit; measure the exact canonical size node would use.
+      int canonical = MaryValueEncoder.encodedSize(output.value());
+      if (canonical > pparams.maxValSize()) {
         throw new ValidationException(
             "output value "
-                + output.valueSize()
-                + " bytes exceeds maxValueSize "
+                + canonical
+                + " bytes (canonical) exceeds maxValueSize "
                 + pparams.maxValSize()
                 + " (OutputTooBigUTxO) in tx "
                 + id(tx));

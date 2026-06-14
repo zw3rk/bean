@@ -27,9 +27,9 @@ import java.lang.foreign.ValueLayout;
 import org.junit.jupiter.api.Test;
 
 /**
- * Byte/text strings, arrays (definite + indefinite), maps, tags (incl.
- * CBOR-in-CBOR), simple values, and signed integers — the full primitive set
- * the Ouroboros mini-protocol codecs need. Vectors are RFC 8949 Appendix A.
+ * Byte/text strings, arrays (definite + indefinite), maps, tags (incl. CBOR-in-CBOR), simple
+ * values, and signed integers — the full primitive set the Ouroboros mini-protocol codecs need.
+ * Vectors are RFC 8949 Appendix A.
  */
 final class CborCodecTest {
 
@@ -55,7 +55,8 @@ final class CborCodecTest {
   @Test
   void byteStringsRoundTrip() {
     assertArrayEquals(hex("40"), new CborWriter().writeBytes(new byte[0]).toByteArray());
-    assertArrayEquals(hex("4401020304"), new CborWriter().writeBytes(hex("01020304")).toByteArray());
+    assertArrayEquals(
+        hex("4401020304"), new CborWriter().writeBytes(hex("01020304")).toByteArray());
     assertArrayEquals(hex("01020304"), bytesOf(reader(hex("4401020304")).readByteString()));
   }
 
@@ -103,7 +104,8 @@ final class CborCodecTest {
 
   @Test
   void mapHeader() {
-    assertArrayEquals(hex("a10102"), new CborWriter().writeMapHeader(1).writeUInt(1).writeUInt(2).toByteArray());
+    assertArrayEquals(
+        hex("a10102"), new CborWriter().writeMapHeader(1).writeUInt(1).writeUInt(2).toByteArray());
     assertEquals(1, reader(hex("a10102")).readMapHeader());
   }
 
@@ -129,6 +131,50 @@ final class CborCodecTest {
     assertEquals(-1, reader(hex("20")).readInt());
     assertEquals(-1000, reader(hex("3903e7")).readInt());
     assertEquals(1000, reader(hex("1903e8")).readInt()); // positive through readInt
+  }
+
+  // ── arbitrary-precision integers (cborg/cardano-binary encodeInteger) ──────
+
+  @Test
+  void bigIntegersCanonical() {
+    // RFC 8949 Appendix A vectors that fit the fixed-width forms.
+    assertArrayEquals(hex("00"), new CborWriter().writeInteger(bi("0")).toByteArray());
+    assertArrayEquals(hex("17"), new CborWriter().writeInteger(bi("23")).toByteArray());
+    assertArrayEquals(hex("1818"), new CborWriter().writeInteger(bi("24")).toByteArray());
+    assertArrayEquals(hex("1903e8"), new CborWriter().writeInteger(bi("1000")).toByteArray());
+    assertArrayEquals(hex("20"), new CborWriter().writeInteger(bi("-1")).toByteArray());
+    assertArrayEquals(hex("3903e7"), new CborWriter().writeInteger(bi("-1000")).toByteArray());
+
+    // Boundaries of the major-0/1 64-bit window.
+    // 2^64-1 = 18446744073709551615 -> 1b ffffffffffffffff (still a uint, not a bignum).
+    assertArrayEquals(
+        hex("1bffffffffffffffff"),
+        new CborWriter().writeInteger(bi("18446744073709551615")).toByteArray());
+    // -2^64 = -18446744073709551616 -> 3b ffffffffffffffff (still an nint).
+    assertArrayEquals(
+        hex("3bffffffffffffffff"),
+        new CborWriter().writeInteger(bi("-18446744073709551616")).toByteArray());
+  }
+
+  @Test
+  void bigIntegersBignum() {
+    // 2^64 = 18446744073709551616 -> tag 2 + 9-byte magnitude 01 00*8.
+    assertArrayEquals(
+        hex("c249010000000000000000"),
+        new CborWriter().writeInteger(bi("18446744073709551616")).toByteArray());
+    // -2^64 - 1 = -18446744073709551617 -> tag 3 + magnitude of (|n|-1)=2^64 -> 01 00*8.
+    assertArrayEquals(
+        hex("c349010000000000000000"),
+        new CborWriter().writeInteger(bi("-18446744073709551617")).toByteArray());
+    // A magnitude whose top bit is set must not carry BigInteger's sign byte:
+    // 2^71 = 0x80 << 64 -> tag 2 + 9-byte magnitude 80 00*8 (no leading 0x00).
+    assertArrayEquals(
+        hex("c249800000000000000000"),
+        new CborWriter().writeInteger(bi("2361183241434822606848")).toByteArray());
+  }
+
+  private static java.math.BigInteger bi(String s) {
+    return new java.math.BigInteger(s);
   }
 
   // ── CBOR-in-CBOR (tag 24), byte-preserving ────────────────────────────────
