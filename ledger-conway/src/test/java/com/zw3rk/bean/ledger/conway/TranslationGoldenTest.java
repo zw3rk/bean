@@ -169,6 +169,281 @@ final class TranslationGoldenTest {
             + fails.subList(0, Math.min(10, fails.size())));
   }
 
+  // ---- per-field value diff (the B-stage oracle, #27) -------------------------
+
+  /** A named TxInfo field + its type schema (fields are in Plutus TxInfo order, both sides). */
+  private record Field(String name, GoldenTxInfoOracle.Ty schema) {}
+
+  // Reusable constituent schemas (see lode/research/plutus/scriptcontext-encoding.md §4).
+  private static final GoldenTxInfoOracle.Ty I = GoldenTxInfoOracle.I;
+  private static final GoldenTxInfoOracle.Ty B = GoldenTxInfoOracle.B;
+  private static final GoldenTxInfoOracle.Ty DATA = GoldenTxInfoOracle.DATA;
+  private static final GoldenTxInfoOracle.Ty TXID = GoldenTxInfoOracle.newtype(B);
+  private static final GoldenTxInfoOracle.Ty PKH = GoldenTxInfoOracle.newtype(B);
+  private static final GoldenTxInfoOracle.Ty CS = GoldenTxInfoOracle.newtype(B);
+  private static final GoldenTxInfoOracle.Ty TN = GoldenTxInfoOracle.newtype(B);
+  private static final GoldenTxInfoOracle.Ty SCRIPTHASH = GoldenTxInfoOracle.newtype(B);
+  private static final GoldenTxInfoOracle.Ty DATUMHASH = GoldenTxInfoOracle.newtype(B);
+  private static final GoldenTxInfoOracle.Ty LOVELACE = GoldenTxInfoOracle.newtype(I);
+  private static final GoldenTxInfoOracle.Ty POSIX = GoldenTxInfoOracle.newtype(I);
+  private static final GoldenTxInfoOracle.Ty DATUM = GoldenTxInfoOracle.newtype(DATA);
+  private static final GoldenTxInfoOracle.Ty REDEEMER = GoldenTxInfoOracle.newtype(DATA);
+
+  private static GoldenTxInfoOracle.Ty maybe(GoldenTxInfoOracle.Ty a) {
+    // Just = Plutus Constr 0 / cborg ctor 1; Nothing = Plutus Constr 1 / cborg ctor 0.
+    return GoldenTxInfoOracle.union(GoldenTxInfoOracle.arm(0, 1, a), GoldenTxInfoOracle.arm(1, 0));
+  }
+
+  private static final GoldenTxInfoOracle.Ty CREDENTIAL =
+      GoldenTxInfoOracle.union(
+          GoldenTxInfoOracle.arm(0, PKH), GoldenTxInfoOracle.arm(1, SCRIPTHASH));
+  private static final GoldenTxInfoOracle.Ty DREPCRED = GoldenTxInfoOracle.newtype(CREDENTIAL);
+  private static final GoldenTxInfoOracle.Ty STAKING_CRED =
+      GoldenTxInfoOracle.union(
+          GoldenTxInfoOracle.arm(0, CREDENTIAL), GoldenTxInfoOracle.arm(1, I, I, I));
+  private static final GoldenTxInfoOracle.Ty ADDRESS =
+      GoldenTxInfoOracle.record(CREDENTIAL, maybe(STAKING_CRED));
+  private static final GoldenTxInfoOracle.Ty VALUE =
+      GoldenTxInfoOracle.map(CS, GoldenTxInfoOracle.map(TN, I));
+  private static final GoldenTxInfoOracle.Ty OUTPUT_DATUM =
+      GoldenTxInfoOracle.union(
+          GoldenTxInfoOracle.arm(0),
+          GoldenTxInfoOracle.arm(1, DATUMHASH),
+          GoldenTxInfoOracle.arm(2, DATUM));
+  private static final GoldenTxInfoOracle.Ty TXOUTREF = GoldenTxInfoOracle.record(TXID, I);
+  private static final GoldenTxInfoOracle.Ty TXOUT_V1 =
+      GoldenTxInfoOracle.record(ADDRESS, VALUE, maybe(DATUMHASH));
+  private static final GoldenTxInfoOracle.Ty TXOUT_V2 =
+      GoldenTxInfoOracle.record(ADDRESS, VALUE, OUTPUT_DATUM, maybe(SCRIPTHASH));
+  private static final GoldenTxInfoOracle.Ty TXININFO_V1 =
+      GoldenTxInfoOracle.record(TXOUTREF, TXOUT_V1);
+  private static final GoldenTxInfoOracle.Ty TXININFO_V2 =
+      GoldenTxInfoOracle.record(TXOUTREF, TXOUT_V2);
+  private static final GoldenTxInfoOracle.Ty EXTENDED =
+      GoldenTxInfoOracle.union(
+          GoldenTxInfoOracle.arm(0), GoldenTxInfoOracle.arm(1, POSIX), GoldenTxInfoOracle.arm(2));
+  private static final GoldenTxInfoOracle.Ty BOUND =
+      GoldenTxInfoOracle.record(EXTENDED, new GoldenTxInfoOracle.TBool());
+  private static final GoldenTxInfoOracle.Ty INTERVAL = GoldenTxInfoOracle.record(BOUND, BOUND);
+  private static final GoldenTxInfoOracle.Ty DREP =
+      GoldenTxInfoOracle.union(
+          GoldenTxInfoOracle.arm(0, DREPCRED),
+          GoldenTxInfoOracle.arm(1),
+          GoldenTxInfoOracle.arm(2));
+  private static final GoldenTxInfoOracle.Ty DELEGATEE =
+      GoldenTxInfoOracle.union(
+          GoldenTxInfoOracle.arm(0, PKH),
+          GoldenTxInfoOracle.arm(1, DREP),
+          GoldenTxInfoOracle.arm(2, PKH, DREP));
+  private static final GoldenTxInfoOracle.Ty TXCERT =
+      GoldenTxInfoOracle.union(
+          GoldenTxInfoOracle.arm(0, CREDENTIAL, maybe(LOVELACE)),
+          GoldenTxInfoOracle.arm(1, CREDENTIAL, maybe(LOVELACE)),
+          GoldenTxInfoOracle.arm(2, CREDENTIAL, DELEGATEE),
+          GoldenTxInfoOracle.arm(3, CREDENTIAL, DELEGATEE, LOVELACE),
+          GoldenTxInfoOracle.arm(4, DREPCRED, LOVELACE),
+          GoldenTxInfoOracle.arm(5, DREPCRED),
+          GoldenTxInfoOracle.arm(6, DREPCRED, LOVELACE),
+          GoldenTxInfoOracle.arm(7, PKH, PKH),
+          GoldenTxInfoOracle.arm(8, PKH, I),
+          GoldenTxInfoOracle.arm(9, DREPCRED, DREPCRED),
+          GoldenTxInfoOracle.arm(10, DREPCRED));
+  private static final GoldenTxInfoOracle.Ty VOTER =
+      GoldenTxInfoOracle.union(
+          GoldenTxInfoOracle.arm(0, DREPCRED),
+          GoldenTxInfoOracle.arm(1, DREPCRED),
+          GoldenTxInfoOracle.arm(2, PKH));
+  private static final GoldenTxInfoOracle.Ty GOV_ACTION_ID = GoldenTxInfoOracle.record(TXID, I);
+  private static final GoldenTxInfoOracle.Ty VOTE =
+      GoldenTxInfoOracle.union(
+          GoldenTxInfoOracle.arm(0), GoldenTxInfoOracle.arm(1), GoldenTxInfoOracle.arm(2));
+
+  private static List<Field> fields(int language) {
+    if (language == 2) { // V3 (16)
+      return List.of(
+          new Field("inputs", GoldenTxInfoOracle.list(TXININFO_V2)),
+          new Field("refInputs", GoldenTxInfoOracle.list(TXININFO_V2)),
+          new Field("outputs", GoldenTxInfoOracle.list(TXOUT_V2)),
+          new Field("fee", LOVELACE),
+          new Field("mint", VALUE),
+          new Field("txCerts", GoldenTxInfoOracle.list(TXCERT)),
+          new Field("wdrl", GoldenTxInfoOracle.map(CREDENTIAL, LOVELACE)),
+          new Field("validRange", INTERVAL),
+          new Field("signatories", GoldenTxInfoOracle.list(PKH)),
+          new Field("redeemers", GoldenTxInfoOracle.map(scriptPurpose(2), REDEEMER)),
+          new Field("data", GoldenTxInfoOracle.map(DATUMHASH, DATUM)),
+          new Field("id", TXID),
+          new Field(
+              "votes", GoldenTxInfoOracle.map(VOTER, GoldenTxInfoOracle.map(GOV_ACTION_ID, VOTE))),
+          new Field("proposals", null), // B5b deferred — bean emits empty; skip the value compare
+          new Field("currentTreasury", maybe(LOVELACE)),
+          new Field("donation", maybe(LOVELACE)));
+    }
+    if (language == 1) { // V2 (12)
+      return List.of(
+          new Field("inputs", GoldenTxInfoOracle.list(TXININFO_V2)),
+          new Field("refInputs", GoldenTxInfoOracle.list(TXININFO_V2)),
+          new Field("outputs", GoldenTxInfoOracle.list(TXOUT_V2)),
+          new Field("fee", VALUE),
+          new Field("mint", VALUE),
+          new Field("dcert", null), // V1/V2 DCert deferred — bean emits empty; skip
+          new Field("wdrl", GoldenTxInfoOracle.map(STAKING_CRED, I)),
+          new Field("validRange", INTERVAL),
+          new Field("signatories", GoldenTxInfoOracle.list(PKH)),
+          new Field("redeemers", GoldenTxInfoOracle.map(scriptPurpose(1), REDEEMER)),
+          new Field("data", GoldenTxInfoOracle.map(DATUMHASH, DATUM)),
+          new Field("id", TXID));
+    }
+    return List.of( // V1 (10)
+        new Field("inputs", GoldenTxInfoOracle.list(TXININFO_V1)),
+        new Field("outputs", GoldenTxInfoOracle.list(TXOUT_V1)),
+        new Field("fee", VALUE),
+        new Field("mint", VALUE),
+        new Field("dcert", null), // deferred
+        new Field("wdrl", GoldenTxInfoOracle.list(GoldenTxInfoOracle.tuple(STAKING_CRED, I))),
+        new Field("validRange", INTERVAL),
+        new Field("signatories", GoldenTxInfoOracle.list(PKH)),
+        new Field("data", GoldenTxInfoOracle.list(GoldenTxInfoOracle.tuple(DATUMHASH, DATUM))),
+        new Field("id", TXID));
+  }
+
+  /** The redeemers-map key. Voting/Proposing arms are deferred (bean models 4 redeemer tags). */
+  private static GoldenTxInfoOracle.Ty scriptPurpose(int language) {
+    if (language == 2) {
+      return GoldenTxInfoOracle.union(
+          GoldenTxInfoOracle.arm(0, CS),
+          GoldenTxInfoOracle.arm(1, TXOUTREF),
+          GoldenTxInfoOracle.arm(2, CREDENTIAL),
+          GoldenTxInfoOracle.arm(3, I, TXCERT));
+    }
+    return GoldenTxInfoOracle.union(
+        GoldenTxInfoOracle.arm(0, CS),
+        GoldenTxInfoOracle.arm(1, TXOUTREF),
+        GoldenTxInfoOracle.arm(2, STAKING_CRED),
+        GoldenTxInfoOracle.arm(3, /* DCert */ null));
+  }
+
+  /**
+   * A reader positioned at field {@code idx} of bean's ScriptContext {@code TxInfo} (always field
+   * 0).
+   */
+  private static CborReader beanField(byte[] ctx, int idx) {
+    CborReader r = new CborReader(MemorySegment.ofArray(ctx));
+    r.readTag(); // ScriptContext Constr 0
+    r.readArrayHeader(); // [TxInfo, ...]
+    r.readTag(); // TxInfo Constr 0
+    r.readArrayHeader(); // field array
+    for (int k = 0; k < idx; k++) r.skipValue();
+    return r;
+  }
+
+  /** A reader positioned at field {@code idx} of the golden's structural {@code TxInfo}. */
+  private static CborReader goldenField(byte[] result, int idx) {
+    CborReader r = new CborReader(MemorySegment.ofArray(result));
+    r.readArrayHeader(); // [arm, txinfo]
+    r.readUInt(); // arm
+    r.readArrayHeader(); // [ctorIdx, fields]
+    r.readUInt(); // ctorIdx 0
+    for (int k = 0; k < idx; k++) r.skipValue();
+    return r;
+  }
+
+  @Test
+  void valueLevelDiffPerField() throws IOException {
+    byte[] all = readGolden();
+    Assumptions.assumeTrue(all != null, "translations golden not on the test classpath");
+
+    // Per (lang, fieldName): matches / comparisons, and the first diff seen.
+    Map<String, int[]> tally = new java.util.LinkedHashMap<>(); // key -> [matches, total]
+    Map<String, String> firstDiff = new HashMap<>();
+
+    CborReader r = new CborReader(MemorySegment.ofArray(all));
+    r.readArrayHeader();
+    while (!r.tryReadBreak()) {
+      r.readArrayHeader();
+      r.readArrayHeader();
+      r.readUInt();
+      r.readUInt();
+      int language = (int) r.readUInt();
+      byte[] utxoBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      byte[] tx = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      r.readRawItem(); // purpose
+      byte[] result = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+
+      byte[] ctx;
+      try {
+        ConwayTx.DecodedTransaction dec = ConwayTx.decodeTransaction(tx);
+        Map<Transaction.Input, UtxoEntry> utxo = decodeUtxo(utxoBytes);
+        WitnessSet.PlutusScript.Language lang =
+            language == 0
+                ? WitnessSet.PlutusScript.Language.V1
+                : language == 1
+                    ? WitnessSet.PlutusScript.Language.V2
+                    : WitnessSet.PlutusScript.Language.V3;
+        WitnessSet.Redeemer redeemer =
+            new WitnessSet.Redeemer(
+                WitnessSet.Redeemer.Tag.SPEND, 0, null, new byte[] {0x00}, 1000, 1000);
+        ctx = ScriptContextBuilder.buildContext(lang, redeemer, dec.body(), dec.witnessSet(), utxo);
+      } catch (RuntimeException e) {
+        continue; // decode/build failures are covered by the other tests
+      }
+
+      List<Field> fs = fields(language);
+      for (int i = 0; i < fs.size(); i++) {
+        Field f = fs.get(i);
+        if (f.schema() == null) continue; // deferred field — not compared yet
+        String key = "V" + (language + 1) + "." + f.name();
+        int[] t = tally.computeIfAbsent(key, k -> new int[2]);
+        t[1]++;
+        try {
+          String bean = GoldenTxInfoOracle.beanCanon(f.schema(), beanField(ctx, i));
+          String gold = GoldenTxInfoOracle.goldenCanon(f.schema(), goldenField(result, i));
+          if (bean.equals(gold)) {
+            t[0]++;
+          } else {
+            firstDiff.putIfAbsent(
+                key, "\n      bean=" + abbreviate(bean) + "\n      gold=" + abbreviate(gold));
+          }
+        } catch (RuntimeException e) {
+          firstDiff.putIfAbsent(key, " EXC " + e);
+        }
+      }
+    }
+
+    StringBuilder report = new StringBuilder("\nper-field value diff vs golden (matches/total):\n");
+    int perfect = 0;
+    for (Map.Entry<String, int[]> e : tally.entrySet()) {
+      int[] t = e.getValue();
+      boolean ok = t[0] == t[1];
+      if (ok) perfect++;
+      report
+          .append(
+              String.format("  %-22s %3d/%-3d %s", e.getKey(), t[0], t[1], ok ? "OK" : "DIVERGE"))
+          .append(ok ? "" : firstDiff.getOrDefault(e.getKey(), ""))
+          .append('\n');
+    }
+    report.append(perfect).append('/').append(tally.size()).append(" fields byte-exact\n");
+    System.out.println(report);
+    try {
+      java.nio.file.Files.writeString(java.nio.file.Path.of("/tmp/oracle-report.txt"), report);
+    } catch (IOException ignored) {
+      // best-effort report dump
+    }
+
+    // Foundation must hold (proves the oracle framework + bean's leaf encoding); the rest is the
+    // B-stage signal the report surfaces.
+    for (String must : List.of("V1.id", "V2.id", "V3.id", "V1.signatories", "V3.signatories")) {
+      int[] t = tally.get(must);
+      if (t != null) {
+        assertEquals(t[1], t[0], must + " must be byte-exact" + firstDiff.getOrDefault(must, ""));
+      }
+    }
+  }
+
+  private static String abbreviate(String s) {
+    return s.length() > 220 ? s.substring(0, 220) + "…(" + s.length() + ")" : s;
+  }
+
   /** Decode the golden's resolved UTxO ({@code TxIn -> TxOut}) into bean's resolved-entry map. */
   private static Map<Transaction.Input, UtxoEntry> decodeUtxo(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
