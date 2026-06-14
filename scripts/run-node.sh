@@ -16,5 +16,12 @@ if [ -z "$SNAP" ]; then
   fi
 fi
 
-echo "🫘 cardano-bean: starting full node on $NET ($SNAP)" >&2
-exec gradle :node-app:fullNode -PnodeArgs="--network $NET --snapshot $SNAP"
+# CONS-2 enforce flip: BEAN_ENFORCE_VALIDATION=1 make node → reject blocks failing phase-1
+# (only after a divergence-clean soak; default is monitor mode — logs divergences, never rejects).
+ENFORCE=""
+case "${BEAN_ENFORCE_VALIDATION:-}" in
+  1 | true | TRUE | yes | YES) ENFORCE=" --enforce-validation" ;;
+esac
+
+echo "🫘 cardano-bean: starting full node on $NET ($SNAP)${ENFORCE:+ [ENFORCE]}" >&2
+exec gradle :node-app:fullNode -PnodeArgs="--network $NET --snapshot $SNAP$ENFORCE"

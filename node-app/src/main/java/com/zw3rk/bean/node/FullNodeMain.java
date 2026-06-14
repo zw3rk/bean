@@ -86,11 +86,17 @@ public final class FullNodeMain {
     String network = "preview";
     Path socket = null;
     Path snapshotState = null; // optional Conway snapshot `state` file → real pparams over N2C
+    // CONS-2 enforce flip: when set, the phase-1 block monitor REJECTS a followed block whose
+    // transactions bean's phase-1 (incl. the TX-8/9/10 + GOV checks) would reject, instead of only
+    // logging the divergence. OFF by default — gate it on a divergence-clean soak (see
+    // BlockValidator). Settable via --enforce-validation or BEAN_ENFORCE_VALIDATION=1.
+    boolean enforceValidation = isEnvTrue(System.getenv("BEAN_ENFORCE_VALIDATION"));
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
         case "--socket" -> socket = Path.of(args[++i]);
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
+        case "--enforce-validation" -> enforceValidation = true;
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -186,7 +192,13 @@ public final class FullNodeMain {
     if (snapshotStateBytes != null && snapshotUtxo != null && rawUtxo != null) {
       ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
       mempool.setFullValidation(snapshotUtxo.liveView(), pparams, networkId);
-      blockValidator = new BlockValidator(snapshotUtxo.liveView(), pparams, networkId);
+      blockValidator =
+          new BlockValidator(snapshotUtxo.liveView(), pparams, networkId, enforceValidation);
+      System.err.println(
+          enforceValidation
+              ? "⚠ phase-1 block validation: ENFORCE mode — bean will REJECT blocks failing"
+                  + " phase-1 (only safe after a divergence-clean soak)"
+              : "phase-1 block validation: monitor mode (logs divergences, never rejects)");
       if (basePoint != null) {
         mempool.setCurrentSlot(
             basePoint.slot()); // seed validity-interval admission at the snapshot
@@ -485,6 +497,12 @@ public final class FullNodeMain {
       System.err.println("governance enactment disabled: failed to decode the snapshot seed: " + e);
       return null;
     }
+  }
+
+  /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */
+  private static boolean isEnvTrue(String value) {
+    return value != null
+        && (value.equals("1") || value.equalsIgnoreCase("true") || value.equalsIgnoreCase("yes"));
   }
 
   /**
