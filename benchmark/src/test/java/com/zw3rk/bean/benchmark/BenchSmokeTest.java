@@ -42,4 +42,22 @@ class BenchSmokeTest {
         b.setup();
         assertEquals(0, b.decode(), "the synthetic block has an empty transaction body");
     }
+
+    @Test
+    void witnessVerifyBenchmarkVerifiesAllItsSignaturesSerially() {
+        WitnessVerifyBench b = new WitnessVerifyBench();
+        b.witnessCount = 4;
+        b.mode = "serial";
+        b.setup();
+        assertTrue(b.verifyAll(), "every synthesised witness must verify in serial mode");
+    }
+
+    @Test
+    void witnessVerifyBenchmarkVerifiesAllItsSignaturesInParallel() {
+        WitnessVerifyBench b = new WitnessVerifyBench();
+        b.witnessCount = 4;
+        b.mode = "parallel";
+        b.setup();
+        assertTrue(b.verifyAll(), "every synthesised witness must verify in parallel mode");
+    }
 }

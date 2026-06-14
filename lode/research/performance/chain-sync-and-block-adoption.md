@@ -113,6 +113,12 @@ utxo --address`), so out of scope here but worth an address index eventually.
    critical path. Pure waste.
 3. **Serial Ed25519 witness verification** (`Witnessing.java:51-58`) inside a
    `synchronized` validator — the cost that appears the moment CONS-2 is enforced.
+   **Now measured** (`WitnessVerifyBench`, `make bench BENCH_ARGS="… WitnessVerify"`,
+   Apple-silicon laptop, 2026-06-14): one verify ≈ **212 µs** (matches
+   `Ed25519VerifyBench`'s ~231 µs), so a busy block's witnesses run **serial: 3.0 ms
+   @16, 47 ms @256, 217 ms @1024** vs **parallel (fork/join): 1.3 / 13.8 / 54.5 ms** —
+   a **2.4× → 3.4× → 4.0×** speed-up that grows with the witness count. At ~217 ms of
+   pure serial crypto for a busy block, this dominates enforced-validation latency.
 4. **Per-block `synchronized` mempool churn** — `pruneMempool` + full
    `revalidate()` (`:323-328`) re-applies the entire mempool against each new tip,
    holding the mempool lock.
@@ -286,10 +292,21 @@ optimisation lands without a before/after number from this harness.**
    protocol round-trips.
 
 ### T2 — Parallelism, needed the moment CONS-2 is enforced
-4. **Parallel Ed25519 witness verification.** Fan the per-witness loop
-   (`Witnessing.java:51-58`) across virtual threads / a sized pool — independent,
-   embarrassingly parallel. This is what makes *enforced* validation affordable
-   (Daedalus Turbo "witnesses = parallel loop").
+4. **Parallel Ed25519 witness verification.** Fan the independent per-witness
+   verifications across a **sized platform-thread pool / fork-join data-parallelism**
+   — **not virtual threads**: each `Ed25519.verify` is CPU-bound (no blocking I/O), so
+   virtual threads multiplex onto the same carrier set and give *no* speed-up; the
+   throughput comes from spreading verifies across physical cores. **Measured win:
+   ~4× at a busy block (1024 witnesses), 2.4–3.4× at 16–256** (`WitnessVerifyBench`,
+   §2 #3). This is what makes *enforced* validation affordable (Daedalus Turbo
+   "witnesses = parallel loop"). **Seam:** both callers verify *per-transaction*
+   (`LedgerValidator.java:547` UTXOW, `Mempool.java:454`), and a single tx carries
+   only a handful of witnesses — so the win is in **batching the verifications across
+   the block's whole tx loop** (collect every `(vkey, txId, sig)` triple, verify the
+   batch in parallel, then run the per-tx completeness checks), *not* in
+   parallelising one tx's `vkeyWitnessesValid`. That batching seam is in
+   `LedgerValidator` — actively-contended ledger code, so coordinate the change with
+   the in-flight ledger/BlockValidator work rather than landing it unilaterally.
 5. **Stage decode → verify(parallel) → apply(sequential)** with crypto on a
    background pool, so the sequential UTxO apply isn't blocked on signature math
    (Sierkov's core architecture).
@@ -308,9 +325,12 @@ optimisation lands without a before/after number from this harness.**
 
 ## 7. Open questions
 
-- **OPEN:** Where exactly is bean's CPU going per block today (decode vs body-hash
-  vs apply)? Unknown until T0 lands — answer this *before* picking between T1.1 and
-  T1.2 as the first optimisation.
+- **PARTIAL:** Where exactly is bean's CPU going per block today (decode vs body-hash
+  vs apply)? The **witness-verify slice is now priced** (§2 #3 — ~217 ms/busy block
+  serial, ~4× parallelisable; `WitnessVerifyBench`), and one decode is ~4.3 µs
+  (`BlockDecodeBench`). The full per-stage decode/body-hash/apply/mempool split still
+  needs a macro replay over a *real* corpus (harness increment 6) — blocked on a
+  synced ChainDb, which is developer-run, not CI.
 - **OPEN:** What is the safe pipeline depth W before memory/peer pressure bites on
   a laptop-class machine? Measure, don't guess.
 - **OPEN:** Does enforcing CONS-1 (KES+VRF per header) alone — without T2 — keep
