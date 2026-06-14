@@ -400,8 +400,7 @@ final class TranslationGoldenTest {
           if (bean.equals(gold)) {
             t[0]++;
           } else {
-            firstDiff.putIfAbsent(
-                key, "\n      bean=" + abbreviate(bean) + "\n      gold=" + abbreviate(gold));
+            firstDiff.putIfAbsent(key, diffWindow(bean, gold));
           }
         } catch (RuntimeException e) {
           firstDiff.putIfAbsent(key, " EXC " + e);
@@ -437,6 +436,23 @@ final class TranslationGoldenTest {
         assertEquals(t[1], t[0], must + " must be byte-exact" + firstDiff.getOrDefault(must, ""));
       }
     }
+  }
+
+  /** A window around the first differing character of two canonical strings. */
+  private static String diffWindow(String bean, String gold) {
+    int n = Math.min(bean.length(), gold.length());
+    int cp = 0;
+    while (cp < n && bean.charAt(cp) == gold.charAt(cp)) cp++;
+    int from = Math.max(0, cp - 30);
+    int to = Math.min(Math.max(bean.length(), gold.length()), cp + 70);
+    return "\n      @"
+        + cp
+        + " bean=…"
+        + bean.substring(from, Math.min(to, bean.length()))
+        + "\n      @"
+        + cp
+        + " gold=…"
+        + gold.substring(from, Math.min(to, gold.length()));
   }
 
   private static String abbreviate(String s) {

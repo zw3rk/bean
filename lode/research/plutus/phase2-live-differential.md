@@ -368,3 +368,28 @@ B5a (votes map), B6 (redeemers map). Remaining: B5b (proposal procedures, needs 
 GovernanceAction model), the V1/V2 DCert subset, and the VOTE/PROPOSE redeemer-map entries (need a
 Redeemer.Tag extension). Next concrete step toward zero is to re-measure the live differential with
 B1–B6 in (a deploy/soak activity) → close residuals → soak → enforce-flip (soak-gated).
+
+## Offline golden oracle (#27) — per-field results, 24/35 byte-exact
+
+`GoldenTxInfoOracle` + `TranslationGoldenTest.valueLevelDiffPerField` diff bean's ScriptContext
+TxInfo against the cardano-ledger translation golden, field by field, across 100 real Conway txs.
+
+**Byte-exact (24/35):** V1 fully (inputs, outputs, fee, mint, wdrl, data, signatories, id); V2/V3
+fee, mint, redeemers, data, signatories, id; V2 wdrl; V3 votes, currentTreasury, donation. So B5a
+(votes) and B6 (redeemers) are byte-exact-confirmed on real data, and **B3 wdrl was fixed** (it was
+ordered script-before-key; the golden orders key-first for V1/V2 — `sortedWithdrawals(keyFirst)`).
+
+**Remaining divergences the oracle pins (precise):**
+- **inputs / outputs / refInputs (V2/V3)** — the resolved-`TxOut` `refScript` field: bean emits
+  `Nothing` where the golden has `Just <scriptHash>`. bean's `decodeReferenceScript` returns null for
+  a **native** (type-0) reference script, so the `Maybe ScriptHash` field drops it — but the field is
+  the hash of *any* reference script (native or Plutus). Fix: capture the ref-script hash for all
+  types (`Blake2b-224(typeByte ‖ scriptBytes)`).
+- **validRange (all)** — bean emits the raw **slot** (`Finite 4`); the golden has **POSIX**
+  (`Finite 1684445839004000`). Needs the slot→POSIX conversion (era slot-length + system-start).
+- **txCerts (V3)** — a `RegStaking` deposit is `Just <deposit>` in bean but `Nothing` in the golden:
+  the **PV9 bootstrap** phase omitted the deposit; bean emits it (correct for PV10+ mainnet). A
+  protocol-version artifact of the (older) golden, not a bean bug.
+- **V3 wdrl multi-withdrawal** — for txs with many withdrawals the golden's `Map Credential` ordering
+  is neither pure key-first, script-first, nor hash-order; an unresolved ledger ordering subtlety
+  (single-withdrawal V3 + all V1/V2 are byte-exact).
