@@ -523,25 +523,26 @@ final class ScriptContextBuilderTest {
   }
 
   @Test
-  void v1WithdrawalsAreScriptBeforeKeyAssocList() {
+  void v1WithdrawalsAreKeyBeforeScriptAssocList() {
     // V1 field 5 = txInfoWdrl :: [(StakingCredential, Integer)] (assoc LIST of Constr-0 tuples).
     ListD wdrl =
         assertInstanceOf(
             ListD.class, txInfoOf(WitnessSet.PlutusScript.Language.V1, 10).fields().get(5));
     assertEquals(2, wdrl.items().size());
-    // entry 0 = the SCRIPT credential — script-hash sorts before key-hash (ledger derived Ord),
-    // even though the key was supplied first and 0x11 < 0x22 by hash bytes.
+    // entry 0 = the KEY credential — V1/V2 sort by the Plutus StakingCredential Ord
+    // (PubKeyCredential before ScriptCredential), so key-hash before script-hash (verified vs the
+    // cardano-ledger translation golden in TranslationGoldenTest).
     Constr t0 = constr(wdrl.items().get(0), 0, 2); // (StakingCredential, Integer)
     Constr cred0 =
-        constr(constr(t0.fields().get(0), 0, 1).fields().get(0), 1, 1); // StakingHash[Script]
-    assertBytes(cred0.fields().get(0), WDRL_SCRIPT_HASH);
-    assertInt(t0.fields().get(1), 222);
-    // entry 1 = the KEY credential.
+        constr(constr(t0.fields().get(0), 0, 1).fields().get(0), 0, 1); // StakingHash[Key]
+    assertBytes(cred0.fields().get(0), WDRL_KEY_HASH);
+    assertInt(t0.fields().get(1), 111);
+    // entry 1 = the SCRIPT credential.
     Constr t1 = constr(wdrl.items().get(1), 0, 2);
     Constr cred1 =
-        constr(constr(t1.fields().get(0), 0, 1).fields().get(0), 0, 1); // StakingHash[Key]
-    assertBytes(cred1.fields().get(0), WDRL_KEY_HASH);
-    assertInt(t1.fields().get(1), 111);
+        constr(constr(t1.fields().get(0), 0, 1).fields().get(0), 1, 1); // StakingHash[Script]
+    assertBytes(cred1.fields().get(0), WDRL_SCRIPT_HASH);
+    assertInt(t1.fields().get(1), 222);
   }
 
   @Test
@@ -551,16 +552,16 @@ final class ScriptContextBuilderTest {
         assertInstanceOf(
             MapD.class, txInfoOf(WitnessSet.PlutusScript.Language.V2, 12).fields().get(6));
     assertEquals(2, wdrl.pairs().size());
-    // pair 0 = script credential first.
+    // pair 0 = key credential first (Plutus StakingCredential Ord — verified vs golden).
     assertBytes(
-        constr(constr(wdrl.pairs().get(0)[0], 0, 1).fields().get(0), 1, 1).fields().get(0),
-        WDRL_SCRIPT_HASH);
-    assertInt(wdrl.pairs().get(0)[1], 222);
-    // pair 1 = key credential.
-    assertBytes(
-        constr(constr(wdrl.pairs().get(1)[0], 0, 1).fields().get(0), 0, 1).fields().get(0),
+        constr(constr(wdrl.pairs().get(0)[0], 0, 1).fields().get(0), 0, 1).fields().get(0),
         WDRL_KEY_HASH);
-    assertInt(wdrl.pairs().get(1)[1], 111);
+    assertInt(wdrl.pairs().get(0)[1], 111);
+    // pair 1 = script credential.
+    assertBytes(
+        constr(constr(wdrl.pairs().get(1)[0], 0, 1).fields().get(0), 1, 1).fields().get(0),
+        WDRL_SCRIPT_HASH);
+    assertInt(wdrl.pairs().get(1)[1], 222);
   }
 
   @Test
@@ -570,12 +571,13 @@ final class ScriptContextBuilderTest {
         assertInstanceOf(
             MapD.class, txInfoOf(WitnessSet.PlutusScript.Language.V3, 16).fields().get(6));
     assertEquals(2, wdrl.pairs().size());
-    // pair 0 = script credential first (Constr 1 [hash] directly — no StakingHash wrapper).
-    assertBytes(constr(wdrl.pairs().get(0)[0], 1, 1).fields().get(0), WDRL_SCRIPT_HASH);
-    assertInt(wdrl.pairs().get(0)[1], 222);
-    // pair 1 = key credential (Constr 0 [hash]).
-    assertBytes(constr(wdrl.pairs().get(1)[0], 0, 1).fields().get(0), WDRL_KEY_HASH);
-    assertInt(wdrl.pairs().get(1)[1], 111);
+    // pair 0 = key credential first (Constr 0 [hash] directly — no StakingHash wrapper). For two
+    // entries of different credential type, key sorts before script (verified vs golden).
+    assertBytes(constr(wdrl.pairs().get(0)[0], 0, 1).fields().get(0), WDRL_KEY_HASH);
+    assertInt(wdrl.pairs().get(0)[1], 111);
+    // pair 1 = script credential (Constr 1 [hash]).
+    assertBytes(constr(wdrl.pairs().get(1)[0], 1, 1).fields().get(0), WDRL_SCRIPT_HASH);
+    assertInt(wdrl.pairs().get(1)[1], 222);
   }
 
   @Test

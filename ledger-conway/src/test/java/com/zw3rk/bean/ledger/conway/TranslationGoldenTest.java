@@ -440,7 +440,7 @@ final class TranslationGoldenTest {
   }
 
   private static String abbreviate(String s) {
-    return s.length() > 220 ? s.substring(0, 220) + "…(" + s.length() + ")" : s;
+    return s.length() > 240 ? s.substring(0, 240) + "…(" + s.length() + ")" : s;
   }
 
   /** A generic CBOR structure dump (major type + value + nesting) — for schema debugging. */

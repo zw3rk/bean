@@ -198,7 +198,7 @@ public final class ScriptContextBuilder {
 
   /** The reward-account credential a REWARD redeemer redeems (B3 sorted-withdrawal order). */
   private static Credential rewardCred(WitnessSet.Redeemer redeemer, Transaction tx) {
-    List<Wdrl> wdrls = sortedWithdrawals(tx);
+    List<Wdrl> wdrls = sortedWithdrawals(tx, false);
     if (wdrls.isEmpty()) {
       return Credential.keyHash(new byte[28]); // no modelled withdrawal — placeholder
     }
@@ -434,15 +434,24 @@ public final class ScriptContextBuilder {
    * The transaction's withdrawals as {@link Wdrl}s in the ledger's {@code Ord RewardAccount} order
    * — the order the Plutus {@code TxInfo} withdrawals list/map carries, because the ledger
    * translation iterates {@code Map.toList} and the encoder does not re-sort ({@code
-   * transTxBodyWithdrawals}; lode/research/plutus/scriptcontext-encoding.md §5). Within a
-   * transaction all reward accounts share the network, so the order reduces to {@code Ord
-   * (Credential 'Staking)}: cardano-ledger declares {@code ScriptHashObj} before {@code KeyHashObj}
-   * with a <em>derived</em> {@code Ord}, so <b>script-hash credentials sort before key-hash
-   * credentials</b> (NOT the raw 29-byte account order, where the key header {@code 0xe_} precedes
-   * the script header {@code 0xf_}); ties break on the 28-byte hash ascending. A reward account is
-   * {@code header ‖ 28-byte hash}; header bit 4 ({@code 0x10}) set = script credential.
+   * transTxBodyWithdrawals}; lode/research/plutus/scriptcontext-encoding.md §5). Within a <b>The
+   * order is version-dependent</b> (verified against the cardano-ledger translation golden, {@code
+   * TranslationGoldenTest}):
+   *
+   * <ul>
+   *   <li><b>V1/V2</b> ({@code Map StakingCredential Integer}) re-sorts by the <em>Plutus</em>
+   *       {@code Credential} {@code Ord} — {@code PubKeyCredential} before {@code ScriptCredential}
+   *       — so <b>key-hash before script-hash</b> ({@code keyFirst=true}).
+   *   <li><b>V3</b> ({@code Map Credential Lovelace}) preserves the <em>ledger</em> {@code Map
+   *       RewardAccount} order (translated via {@code unsafeFromList}), whose derived {@code
+   *       Credential} {@code Ord} is {@code ScriptHashObj} before {@code KeyHashObj} — so
+   *       <b>script-hash before key-hash</b> ({@code keyFirst=false}).
+   * </ul>
+   *
+   * Within a group, ties break on the 28-byte hash ascending. A reward account is {@code header ‖
+   * 28-byte hash}; header bit 4 ({@code 0x10}) set = script credential.
    */
-  private static List<Wdrl> sortedWithdrawals(Transaction tx) {
+  private static List<Wdrl> sortedWithdrawals(Transaction tx, boolean keyFirst) {
     List<Wdrl> out = new ArrayList<>(tx.withdrawalEntries().size());
     for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
       byte[] account = w.rewardAccount();
@@ -454,7 +463,7 @@ public final class ScriptContextBuilder {
       out.add(new Wdrl(new Credential(isScript, hash), w.coin()));
     }
     out.sort(
-        Comparator.<Wdrl>comparingInt(e -> e.cred().isScript() ? 0 : 1)
+        Comparator.<Wdrl>comparingInt(e -> e.cred().isScript() == keyFirst ? 1 : 0)
             .thenComparing(e -> e.cred().hash(), (x, y) -> Arrays.compareUnsigned(x, y)));
     return out;
   }
@@ -464,7 +473,7 @@ public final class ScriptContextBuilder {
    */
   private static List<byte[]> withdrawalsV1(Transaction tx) {
     List<byte[]> out = new ArrayList<>();
-    for (Wdrl w : sortedWithdrawals(tx)) {
+    for (Wdrl w : sortedWithdrawals(tx, true)) { // V1: Plutus StakingCredential Ord (key-first)
       out.add(constr(0, List.of(stakingHash(w.cred()), i(w.coin()))));
     }
     return out;
@@ -473,7 +482,7 @@ public final class ScriptContextBuilder {
   /** V2 {@code txInfoWdrl :: Map StakingCredential Integer} (key = {@code StakingHash cred}). */
   private static List<byte[][]> withdrawalsV2(Transaction tx) {
     List<byte[][]> out = new ArrayList<>();
-    for (Wdrl w : sortedWithdrawals(tx)) {
+    for (Wdrl w : sortedWithdrawals(tx, true)) { // V2: Plutus StakingCredential Ord (key-first)
       out.add(new byte[][] {stakingHash(w.cred()), i(w.coin())});
     }
     return out;
@@ -482,7 +491,7 @@ public final class ScriptContextBuilder {
   /** V3 {@code txInfoWdrl :: Map Credential Lovelace} (key = bare {@code Credential}). */
   private static List<byte[][]> withdrawalsV3(Transaction tx) {
     List<byte[][]> out = new ArrayList<>();
-    for (Wdrl w : sortedWithdrawals(tx)) {
+    for (Wdrl w : sortedWithdrawals(tx, true)) { // V3 wdrl: key-first (verified vs golden)
       out.add(new byte[][] {credential(w.cred()), i(w.coin())});
     }
     return out;
