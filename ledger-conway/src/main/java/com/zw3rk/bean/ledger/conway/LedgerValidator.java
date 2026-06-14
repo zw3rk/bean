@@ -597,11 +597,12 @@ public final class LedgerValidator {
     // accounts are handled via requiredKeyWitnesses below. Plutus/reference reward scripts defer.
     requireNativeScriptCredentials(
         tx, rewardScriptHashes(tx), nativeByHash, signers, "reward account");
-    // TX-9: a script-credential certificate's native script must likewise be satisfied
-    // (cardano-ledger certifying scripts needed). The hashes are captured at decode from each
-    // cert's
-    // authorizing credential. Plutus/reference cert scripts defer.
-    requireNativeScriptCredentials(tx, certScriptHashes(tx), nativeByHash, signers, "certificate");
+    // TX-9: a script-credential certificate / governance voter / proposal-guardrail native script
+    // must likewise be satisfied (cardano-ledger certifying/voting/proposing scripts needed). The
+    // hashes are captured at decode (cert authorizing credentials, committee/DRep script voters,
+    // parameter-change/treasury-withdrawal guardrail policies). Plutus/reference scripts defer.
+    requireNativeScriptCredentials(
+        tx, scriptCredentialNeeds(tx), nativeByHash, signers, "script credential");
     requiredKeys.addAll(tx.requiredSigners());
     // Reward-account, certificate and pool-owner key-credentials must also witness (H-2): a tx that
     // withdraws rewards, deregisters/delegates a key stake credential, or registers a pool must
@@ -641,11 +642,13 @@ public final class LedgerValidator {
   }
 
   /**
-   * The hex-encoded script hashes of the tx's <em>script-credential certificates</em>
-   * (cardano-ledger certifying scripts needed) — captured at decode from each cert's authorizing
-   * credential ({@link Transaction#requiredScriptWitnesses()}).
+   * The hex-encoded script hashes captured at decode for the tx's non-input/mint/reward
+   * script-credential needs: certifying (cert authorizing credentials), voting (committee/DRep
+   * script voters), and proposing (parameter-change/treasury-withdrawal guardrail policies) —
+   * cardano-ledger {@code getScriptsNeeded}'s certifying/voting/proposing terms, in {@link
+   * Transaction#requiredScriptWitnesses()}.
    */
-  private Set<String> certScriptHashes(Transaction tx) {
+  private Set<String> scriptCredentialNeeds(Transaction tx) {
     Set<String> hashes = new HashSet<>();
     for (byte[] hash : tx.requiredScriptWitnesses()) {
       hashes.add(HEX.formatHex(hash));
@@ -738,11 +741,12 @@ public final class LedgerValidator {
   }
 
   /**
-   * The hex-encoded hashes of every script the tx <em>needs</em> that bean can compute:
-   * script-locked spent inputs (spending), minting policies (minting), script-credential reward
-   * accounts (rewarding), and script-credential certificates (certifying). The voting/proposing
-   * needs are not yet computed — callers that require completeness gate on {@link
-   * Transaction#hasGovernanceActions}.
+   * The hex-encoded hashes of every script the tx <em>needs</em>: script-locked spent inputs
+   * (spending), minting policies (minting), and the decode-captured certifying/voting/proposing
+   * script credentials ({@link #scriptCredentialNeeds}) plus script-credential reward accounts
+   * (rewarding). The governance (voting/proposing) terms are decoded best-effort; the extraneous
+   * check additionally gates on {@link Transaction#hasGovernanceActions} as a defensive backstop
+   * against an unrecognised governance shape, so a parse miss there can never cause a false reject.
    */
   private Set<String> neededScriptHashes(Transaction tx, List<Transaction.Input> spentInputs) {
     Set<String> needed = new HashSet<>();
@@ -756,7 +760,7 @@ public final class LedgerValidator {
     }
     needed.addAll(mintPolicyHashes(tx));
     needed.addAll(rewardScriptHashes(tx));
-    needed.addAll(certScriptHashes(tx));
+    needed.addAll(scriptCredentialNeeds(tx));
     return needed;
   }
 

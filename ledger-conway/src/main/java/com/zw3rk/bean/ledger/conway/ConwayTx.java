@@ -288,13 +288,14 @@ public final class ConwayTx {
             case 17 -> totalCollateral[0] = r.readUInt(); // total collateral coin
             case 18 ->
                 referenceInputs.addAll(decodeInputs(r)); // reference_inputs (read, not spent)
-            case 19 -> { // voting_procedures (governance; not validated yet)
+            case 19 -> { // voting_procedures: script voters (committee/drep) are scripts needed
               hasGovernanceActions[0] = true;
-              r.skipValue();
+              collectVotingScriptNeeds(bytes(r.readRawItem()), requiredScriptWitnesses);
             }
-            case 20 -> { // proposal_procedures (governance; not validated yet)
+            case 20 -> { // proposal_procedures: parameter-change/treasury-withdrawal guardrail
+                         // policy
               hasGovernanceActions[0] = true;
-              r.skipValue();
+              collectProposalScriptNeeds(bytes(r.readRawItem()), requiredScriptWitnesses);
             }
             case 21 -> currentTreasuryValue[0] = r.readUInt(); // current_treasury_value
             case 22 -> donation[0] = r.readUInt(); // treasury donation
@@ -355,6 +356,78 @@ public final class ConwayTx {
    * (deferred, like script-locked inputs). Tags with no required witness — bare stake_registration
    * (0) and reg_drep (16) — contribute none.
    */
+  /**
+   * Collect the <em>script</em>-credential voters from a {@code voting_procedures} map
+   * (cardano-ledger {@code getVoterScriptHash}). {@code voter = [type, hash]} where type 1 =
+   * committee-hot script and type 3 = DRep script; both are voting scripts needed (TX-9/TX-10).
+   * Best-effort: the bytes were already consumed via {@code readRawItem} so the main decode stays
+   * aligned, and a parse miss only shrinks the needed-set (lenient/safe — the extraneous check
+   * defers for governance txs anyway).
+   */
+  private static void collectVotingScriptNeeds(byte[] raw, List<byte[]> scriptWitnesses) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(raw));
+      long n = r.readMapHeader();
+      Runnable entry =
+          () -> {
+            r.readArrayHeader(); // voter = [type, hash]
+            long type = r.readUInt();
+            byte[] hash = bytes(r.readByteString());
+            if (type == 1 || type == 3) {
+              scriptWitnesses.add(hash); // committee-hot script / DRep script
+            }
+            r.skipValue(); // inner { gov_action_id => voting_procedure }
+          };
+      if (n < 0) {
+        while (!r.tryReadBreak()) {
+          entry.run();
+        }
+      } else {
+        for (long i = 0; i < n; i++) {
+          entry.run();
+        }
+      }
+    } catch (RuntimeException ignored) {
+      // best-effort enrichment — see Javadoc
+    }
+  }
+
+  /**
+   * Collect the guardrail <em>policy</em> script hashes from a {@code proposal_procedures} set
+   * (cardano-ledger {@code getProposalScriptHash}). Only {@code parameter_change} (gov_action 0)
+   * and {@code treasury_withdrawals} (gov_action 2) carry a {@code policy_hash}, and it is the
+   * trailing element of the gov_action array. Best-effort (see {@link #collectVotingScriptNeeds}).
+   */
+  private static void collectProposalScriptNeeds(byte[] raw, List<byte[]> scriptWitnesses) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(raw));
+      if (r.peekMajorType() == 6) {
+        r.readTag(); // optional set tag (258)
+      }
+      forEachItem(
+          r,
+          () -> {
+            r.readArrayHeader(); // [deposit, reward_account, gov_action, anchor]
+            r.skipValue(); // deposit
+            r.skipValue(); // reward_account
+            long len = r.readArrayHeader(); // gov_action = [type, ...]
+            int type = (int) r.readUInt();
+            long rest = len - 1;
+            for (long i = 0; i < rest; i++) {
+              boolean trailingPolicy = i == rest - 1 && (type == 0 || type == 2);
+              if (trailingPolicy && r.peekMajorType() == 2) {
+                scriptWitnesses.add(bytes(r.readByteString())); // guardrail policy_hash
+              } else {
+                r.skipValue(); // gov_action_id / pparam_update / withdrawals / nil policy
+              }
+            }
+            r.skipValue(); // anchor
+          });
+    } catch (RuntimeException ignored) {
+      // best-effort enrichment — see collectVotingScriptNeeds
+    }
+  }
+
   private static Certificates decodeCertificates(
       CborReader r, List<byte[]> witnesses, List<byte[]> scriptWitnesses) {
     int[] keyRegs = {0};

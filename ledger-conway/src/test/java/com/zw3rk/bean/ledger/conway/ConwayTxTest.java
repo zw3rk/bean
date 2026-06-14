@@ -243,6 +243,48 @@ final class ConwayTxTest {
   }
 
   @Test
+  void capturesGovernanceVoterAndProposalScriptNeeds() {
+    // TX-9/TX-10 voting+proposing: a DRep script voter (voter type 3) and a parameter_change
+    // guardrail policy (gov_action 0, trailing policy_hash) are captured as scripts needed.
+    byte[] drepScript = filled(28, 0x71);
+    byte[] guardrail = filled(28, 0x72);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(19) // voting_procedures = { [3, drepScript] => {} }
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(3)
+            .writeBytes(drepScript)
+            .writeMapHeader(0)
+            .writeUInt(
+                20) // proposal_procedures = [ [deposit, reward_account, gov_action, anchor] ]
+            .writeArrayHeader(1)
+            .writeArrayHeader(4)
+            .writeUInt(1_000_000) // deposit
+            .writeBytes(filled(29, 0xE0)) // reward_account
+            .writeArrayHeader(4) // parameter_change = [0, gov_action_id/nil, pparam_update, policy]
+            .writeUInt(0)
+            .writeNull()
+            .writeMapHeader(0)
+            .writeBytes(guardrail)
+            .writeNull() // anchor
+            .toByteArray();
+    Transaction tx = ConwayTx.decodeBody(body);
+    assertTrue(
+        tx.requiredScriptWitnesses().stream().anyMatch(h -> Arrays.equals(h, drepScript)),
+        "DRep script voter captured");
+    assertTrue(
+        tx.requiredScriptWitnesses().stream().anyMatch(h -> Arrays.equals(h, guardrail)),
+        "parameter-change guardrail policy captured");
+    assertTrue(tx.hasGovernanceActions());
+  }
+
+  @Test
   void rejectsMetadatumTextLeafOver64Bytes() {
     // TX-21: a transaction_metadatum text leaf > 64 bytes is invalid (Conway text .size 0..64);
     // cardano-node rejects such a tx, so bean must reject it on the admission path too.
