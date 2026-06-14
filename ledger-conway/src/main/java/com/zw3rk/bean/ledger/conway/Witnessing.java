@@ -57,6 +57,40 @@ public final class Witnessing {
     return true;
   }
 
+  /** A transaction paired with its witness set — the unit of {@link #allVkeyWitnessesValid}. */
+  public record TxWitnesses(Transaction tx, WitnessSet witnessSet) {}
+
+  /**
+   * Verify every vkey witness across <em>all</em> of {@code batch} at once, in parallel. Returns
+   * the same result as ANDing {@link #vkeyWitnessesValid} over each pair — vacuously {@code true}
+   * for an empty batch — but the independent Ed25519 verifications (which number in the hundreds to
+   * thousands across a whole block's transactions) run across cores instead of one at a time.
+   *
+   * <p>Witness verification is <b>pure</b> (a signature over the txid, no ledger state), so this is
+   * safe to run as a single pass <em>ahead of</em> the sequential UTxO application — the
+   * block-level complement to the per-tx {@link #vkeyWitnessesValid}. Parallelism is
+   * <b>fork/join</b> data-parallelism (the common pool), <b>not</b> virtual threads: each verify is
+   * CPU-bound, so virtual threads — which exist to cheaply park on blocking I/O — would multiplex
+   * onto the same carrier set and give no speed-up. Measured ~4× at a busy block (1024 witnesses);
+   * see {@code WitnessVerifyBench} and {@code
+   * lode/research/performance/chain-sync-and-block-adoption.md} §6 T2.4. The stream short-circuits
+   * on the first invalid witness.
+   */
+  public static boolean allVkeyWitnessesValid(List<TxWitnesses> batch) {
+    // Flatten to independent (vkey, message=txId, signature) verifications: each witness is paired
+    // with ITS OWN transaction's id, so the flattening preserves per-tx signing semantics exactly.
+    record Verification(byte[] vkey, byte[] message, byte[] signature) {}
+    List<Verification> tasks = new ArrayList<>();
+    for (TxWitnesses tw : batch) {
+      byte[] txId = tw.tx().txId();
+      for (WitnessSet.VkeyWitness witness : tw.witnessSet().vkeyWitnesses()) {
+        tasks.add(new Verification(witness.vkey(), txId, witness.signature()));
+      }
+    }
+    return tasks.parallelStream()
+        .allMatch(v -> Ed25519.verify(v.vkey(), v.message(), v.signature()));
+  }
+
   /** The hex-encoded Blake2b-224 hashes of the vkeys present as witnesses (the signers). */
   public static Set<String> presentKeyHashHexes(WitnessSet witnessSet) {
     HexFormat hex = HEX;

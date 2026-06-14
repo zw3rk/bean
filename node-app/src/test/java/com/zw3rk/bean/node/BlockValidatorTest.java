@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -53,9 +54,14 @@ final class BlockValidatorTest {
     return new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(coin));
   }
 
+  private static final byte[] SEED = filled(32, 0x01);
+
   private static ConwayBlockBody.BlockTransaction blockTx(Transaction tx) {
-    return new ConwayBlockBody.BlockTransaction(
-        tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
+    return blockTxWith(tx, new WitnessSet(List.of()));
+  }
+
+  private static ConwayBlockBody.BlockTransaction blockTxWith(Transaction tx, WitnessSet ws) {
+    return new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), ws, filled(10, 0), null, true);
   }
 
   @Test
@@ -89,6 +95,37 @@ final class BlockValidatorTest {
     // Enforce mode: the same block is rejected.
     BlockValidator enforcing = new BlockValidator(new HashMap<>(), null, -1, true);
     assertThrows(ValidationException.class, () -> enforcing.check(10, body));
+  }
+
+  @Test
+  void flagsABlockWithAnInvalidVkeyWitness() {
+    // The T2 parallel witness pre-pass verifies the whole block's witnesses up front. A block whose
+    // tx carries a bad signature makes the pre-pass return false, so the per-tx UTXOW path runs and
+    // pinpoints the offending tx — the bad-witness block is still detected after the optimisation.
+    // Its valid-witness counterpart (pre-pass true → per-tx vkey check skipped) has no divergence.
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
+    live.put(a, UtxoEntry.ofCoin(1000));
+    byte[] txId = Blake2b.hash256(new byte[] {4});
+    Transaction tx = new Transaction(txId, List.of(a), List.of(out(1000)), 0);
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+
+    // Valid witness: pre-pass verifies it, the per-tx re-verify is skipped, no divergence.
+    WitnessSet good =
+        new WitnessSet(List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))));
+    BlockValidator agreeing = new BlockValidator(live, null, -1);
+    assertEquals(
+        List.of(),
+        agreeing.divergences(10, new ConwayBlockBody(List.of(blockTxWith(tx, good)))),
+        "a valid witness must not diverge");
+
+    // Invalid witness (signs a different id): pre-pass returns false → per-tx path flags this tx.
+    byte[] wrongSig = Ed25519.sign(SEED, Blake2b.hash256(new byte[] {99}));
+    WitnessSet bad = new WitnessSet(List.of(new WitnessSet.VkeyWitness(vkey, wrongSig)));
+    BlockValidator monitor = new BlockValidator(live, null, -1);
+    List<String> div = monitor.divergences(10, new ConwayBlockBody(List.of(blockTxWith(tx, bad))));
+    assertEquals(1, div.size(), "the bad-witness tx must be reported: " + div);
+    assertTrue(div.get(0).contains("vkey witness"), "names the bad witness: " + div);
   }
 
   @Test

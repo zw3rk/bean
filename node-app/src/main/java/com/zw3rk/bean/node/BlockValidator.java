@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
+import com.zw3rk.bean.ledger.conway.Witnessing;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -89,6 +90,17 @@ public final class BlockValidator {
     LedgerValidator validator =
         new LedgerValidator(new OverlayUtxoMap(liveView), pparams, networkId);
     validator.beginBlock();
+    // T2: verify every transaction's vkey witnesses in ONE parallel batch up front. Witness
+    // verification is pure (a signature over the txid), independent of the sequential UTxO
+    // application, and CPU-heavy at block scale (hundreds–thousands of Ed25519 verifies). When all
+    // pass, the per-tx UTXOW path skips the redundant serial re-verify (~4× faster on a busy block;
+    // WitnessVerifyBench). When any fails, this stays false and the per-tx loop below runs the
+    // verify itself, recording exactly which transaction diverged — so behaviour is unchanged.
+    List<Witnessing.TxWitnesses> witnessBatch = new ArrayList<>();
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      witnessBatch.add(new Witnessing.TxWitnesses(bt.tx(), bt.witnessSet()));
+    }
+    validator.setVkeyWitnessesPreVerified(Witnessing.allVkeyWitnessesValid(witnessBatch));
     List<String> out = new ArrayList<>();
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       try {

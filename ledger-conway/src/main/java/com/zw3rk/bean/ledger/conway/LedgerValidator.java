@@ -69,6 +69,14 @@ public final class LedgerValidator {
   private final int networkId; // -1 => skip the network-id check
   private BlockDiff recorder; // non-null while recording a block's net diff
 
+  // T2: when an orchestrator has already verified every vkey witness in the block in one parallel
+  // batch (Witnessing.allVkeyWitnessesValid), it sets this so the per-tx UTXOW rule skips the
+  // now-redundant serial Ed25519 re-verify. Default false — the mempool path (single tx) and any
+  // caller that has not pre-verified always do the per-tx check. Only ever set true when the batch
+  // confirmed ALL of the block's witnesses valid, so it never weakens validation; a false batch
+  // result leaves it false and the per-tx path runs as before (see requireWitnesses).
+  private boolean vkeyWitnessesPreVerified = false;
+
   /** Wrap a (mutable) UTxO map — typically loaded from a snapshot. */
   public LedgerValidator(Map<Transaction.Input, UtxoEntry> utxo) {
     this(utxo, null);
@@ -96,6 +104,19 @@ public final class LedgerValidator {
    */
   public void beginBlock() {
     recorder = new BlockDiff();
+  }
+
+  /**
+   * Declare that this block's vkey witnesses were already verified together (in parallel) by the
+   * caller, so the per-tx UTXOW check may skip the redundant serial Ed25519 re-verify. Pass {@code
+   * true} only after {@link Witnessing#allVkeyWitnessesValid} returned {@code true} for every
+   * transaction in the block (the orchestrator's batch pre-pass); leave it {@code false} (the
+   * default) to verify per-tx as usual. This is purely a performance hint — it never changes which
+   * blocks are accepted: a {@code false} batch result leaves this {@code false}, so the per-tx path
+   * still runs and pinpoints the offending transaction.
+   */
+  public void setVkeyWitnessesPreVerified(boolean preVerified) {
+    this.vkeyWitnessesPreVerified = preVerified;
   }
 
   /** Finish recording and return the block's net diff (empty if recording was not started). */
@@ -549,7 +570,11 @@ public final class LedgerValidator {
    */
   private void requireWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
-    if (!Witnessing.vkeyWitnessesValid(tx, witnessSet)) {
+    // The Ed25519 vkey-witness check is the costly part of UTXOW. Skip it here only when the
+    // orchestrator already verified the whole block's witnesses in one parallel batch (T2); that
+    // batch covers a superset of these (every block tx), so a true result means these are valid
+    // too. Otherwise verify per-tx as before. The completeness/script checks below always run.
+    if (!vkeyWitnessesPreVerified && !Witnessing.vkeyWitnessesValid(tx, witnessSet)) {
       throw new ValidationException("invalid vkey witness in tx " + id(tx));
     }
     HexFormat hex = HEX;

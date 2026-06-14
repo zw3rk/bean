@@ -158,6 +158,40 @@ final class LedgerValidatorTest {
   }
 
   @Test
+  void preVerifiedWitnessesSkipThePerTxVkeyCheck() {
+    // T2: when the block orchestrator has already batch-verified every witness in parallel
+    // (Witnessing.allVkeyWitnessesValid), the per-tx UTXOW rule skips the now-redundant serial
+    // Ed25519 re-verify. Proof that the skip really happens (not just that double-verifying is also
+    // correct): a tx whose ONLY fault is an invalid vkey signature is rejected per-tx by default,
+    // but applies cleanly once the validator is told the batch pre-verified it — nothing else about
+    // the tx changes. Same vkey in both, only the signature is wrong, so the completeness check
+    // (which hashes the vkey, not the signature) behaves identically; the value conserves
+    // (1_170_000 in = 1_000_000 out + 170_000 fee) and pparams=null skips the fee/size rules.
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(1_000_000)), 170_000);
+    byte[] wrongSig = Ed25519.sign(SEED, Blake2b.hash256(new byte[] {8})); // signs a different id
+    WitnessSet badWs =
+        new WitnessSet(
+            List.of(new WitnessSet.VkeyWitness(Ed25519.derivePublicKey(SEED), wrongSig)));
+    ConwayBlockBody.BlockTransaction bt =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), badWs, filled(10, 0), null, true);
+
+    // Default (pre-verified=false): the bad signature is caught per-tx.
+    LedgerValidator strict = new LedgerValidator(utxoWith(spent, 1_170_000));
+    strict.beginBlock();
+    assertThrows(ValidationException.class, () -> strict.applyBlockTransaction(bt));
+
+    // Pre-verified=true: the per-tx vkey re-verify is skipped, so the otherwise-valid tx applies.
+    LedgerValidator lenient = new LedgerValidator(utxoWith(spent, 1_170_000));
+    lenient.beginBlock();
+    lenient.setVkeyWitnessesPreVerified(true);
+    lenient.applyBlockTransaction(bt); // must NOT throw — the signature check was skipped
+    assertTrue(lenient.contains(new Transaction.Input(txId, 0)), "the output is produced");
+    assertFalse(lenient.contains(spent), "the input is spent");
+  }
+
+  @Test
   void poolRegistrationTxIsNotRejectedByAdaConservation() {
     // A first-time pool registration charges the 500-ADA pool deposit, which depends on
     // registered-pool state we do not track. cardano-node accepts the tx; bean must NOT reject it

@@ -309,9 +309,20 @@ optimisation lands without a before/after number from this harness.**
    only a handful of witnesses — so the win is in **batching the verifications across
    the block's whole tx loop** (collect every `(vkey, txId, sig)` triple, verify the
    batch in parallel, then run the per-tx completeness checks), *not* in
-   parallelising one tx's `vkeyWitnessesValid`. That batching seam is in
-   `LedgerValidator` — actively-contended ledger code, so coordinate the change with
-   the in-flight ledger/BlockValidator work rather than landing it unilaterally.
+   parallelising one tx's `vkeyWitnessesValid`.
+   **Implemented (2026-06-14):** (a) `Witnessing.allVkeyWitnessesValid(batch)` — the
+   pure fork/join batch primitive (flattens to per-witness verifications, `allMatch`,
+   short-circuits); (b) a **pre-pass in the `BlockValidator` orchestrator** (CONS-2)
+   that batch-verifies the *whole block's* witnesses up front, ahead of the
+   sequential UTxO apply; (c) a single guarded line + a `setVkeyWitnessesPreVerified`
+   flag in `LedgerValidator` so the per-tx UTXOW check skips the now-redundant serial
+   re-verify **only when the batch confirmed all valid** — on any failure it falls
+   back to the per-tx path, which pinpoints the offending tx, so behaviour is
+   identical (the batch covers a superset of the per-tx set; proven by
+   `WitnessingTest`/`LedgerValidatorTest`/`BlockValidatorTest`). Landed mostly in the
+   *non-contended* `Witnessing`/`BlockValidator`; the `LedgerValidator` touch is one
+   guarded condition + a flag. The speed-up is live on the CONS-2 monitor path today
+   and carries over the moment enforce is switched on.
 5. **Stage decode → verify(parallel) → apply(sequential)** with crypto on a
    background pool, so the sequential UTxO apply isn't blocked on signature math
    (Sierkov's core architecture).
