@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -428,13 +429,32 @@ final class TranslationGoldenTest {
       // best-effort report dump
     }
 
-    // Foundation must hold (proves the oracle framework + bean's leaf encoding); the rest is the
-    // B-stage signal the report surfaces.
-    for (String must : List.of("V1.id", "V2.id", "V3.id", "V1.signatories", "V3.signatories")) {
-      int[] t = tally.get(must);
-      if (t != null) {
-        assertEquals(t[1], t[0], must + " must be byte-exact" + firstDiff.getOrDefault(must, ""));
+    // Regression gate: every field must be byte-exact against the golden EXCEPT the documented
+    // residuals below, which are not bean bugs — bean matches current cardano-ledger master / live
+    // mainnet, while this vendored golden encodes generation-time behaviour bean deliberately does
+    // not reproduce:
+    //  - *.validRange — bean emits the raw SLOT; the golden has POSIX time. The slot→POSIX
+    //    conversion needs the era SlotConfig (slot-length + system-start), not threaded into the
+    //    pure ScriptContextBuilder. Documented TODO (ScriptDataBuilder#validityInterval).
+    //  - V3.txCerts  — a tag-7 reg_cert deposit: bean emits `Just deposit` (PV10+ / current
+    // ledger),
+    //    the golden `Nothing` (Conway-bootstrap translation). bean's cert decode is tag-based and
+    //    correct (tag-0 → Nothing, tag-7 → Just).
+    //  - V3.wdrl     — multi-withdrawal ORDER. The golden's order is interleaved script/key runs,
+    //    impossible for a `Data.Map RewardAccount`; an artifact of the golden's generation. bean
+    //    follows current ledger master: `unsafeFromList . map . Map.toList` → ledger Credential Ord
+    //    (script-first), hash-ascending within each group. Single-entry V3 wdrl are byte-exact.
+    Set<String> knownResiduals =
+        Set.of("V1.validRange", "V2.validRange", "V3.validRange", "V3.txCerts", "V3.wdrl");
+    for (Map.Entry<String, int[]> e : tally.entrySet()) {
+      if (knownResiduals.contains(e.getKey())) {
+        continue;
       }
+      int[] t = e.getValue();
+      assertEquals(
+          t[1],
+          t[0],
+          e.getKey() + " regressed — must be byte-exact" + firstDiff.getOrDefault(e.getKey(), ""));
     }
   }
 

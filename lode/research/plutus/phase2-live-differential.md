@@ -393,3 +393,34 @@ ordered script-before-key; the golden orders key-first for V1/V2 — `sortedWith
 - **V3 wdrl multi-withdrawal** — for txs with many withdrawals the golden's `Map Credential` ordering
   is neither pure key-first, script-first, nor hash-order; an unresolved ledger ordering subtlety
   (single-withdrawal V3 + all V1/V2 are byte-exact).
+
+### Update — 30/35 byte-exact; B2 native ref-script bug fixed; residuals classified
+
+The diff-window pinpointed the inputs/outputs gap as the resolved-`TxOut` `refScript` field
+(`Nothing` vs `Just hash`). Root cause (grounded, not guessed): `script_ref = #6.24(bytes .cbor
+[type, X])` where for a **native** script (type 0) `X` is the native_script **array**, not a
+bytestring — bean's decoder unconditionally read a bytestring, threw, and dropped the ref script
+entirely. Fixed `ConwayTx.decodeReferenceScript` to branch on type (raw native-script bytes for 0,
+bytestring for 1-3) and compute the hash `Blake2b-224(byte(type) ‖ scriptBytes)` for any type; the
+hash is now carried on `Transaction.Output.referenceScriptHash` / `UtxoEntry.referenceScriptHash`
+so the `Maybe ScriptHash` field surfaces native reference scripts too. This is a **real B2 bug**
+(bean previously never surfaced native reference scripts on resolved inputs/outputs). Result:
+**V2/V3 inputs, refInputs, outputs all → byte-exact** (24→30/35).
+
+**The 5 residuals are now classified — only one is a real (deferred) bean item:**
+- `*.validRange` (3) — bean emits raw **slot**, golden has **POSIX**. Needs the era SlotConfig
+  (slot-length + system-start) threaded into the builder; documented TODO
+  (`ScriptDataBuilder#validityInterval`). The one genuine deferred correctness item.
+- `V3.txCerts` — a tag-7 `reg_cert` deposit: bean `Just deposit` (current ledger master / PV10+),
+  golden `Nothing` (Conway-bootstrap translation). bean's cert decode is tag-based and correct
+  (tag-0→`Nothing`, tag-7→`Just`). **Not a bean bug** — a golden-generation artifact.
+- `V3.wdrl` (multi-entry order) — the golden's order is **interleaved** script/key runs, impossible
+  for a `Data.Map RewardAccount` (which always iterates fully ordered). bean follows current ledger
+  master (`unsafeFromList . map . Map.toList` → ledger `Credential` Ord = script-first, hash-asc
+  within a group; confirmed vs cardano-ledger master `transTxBodyWithdrawals`/`transMap`). Single-
+  entry V3 wdrl are byte-exact. **Not a bean bug** — a golden-generation artifact. (V1/V2 wdrl
+  re-sort to the *Plutus* StakingCredential Ord = key-first, and are byte-exact.)
+
+`TranslationGoldenTest.valueLevelDiffPerField` is now a **regression gate**: every TxInfo field must
+be byte-exact against the golden except those 5 documented residuals. So B1, B2, B4 (cert structure),
+B5a (votes), B6 (redeemers), and V1 in full are locked byte-exact on 100 real Conway txs offline.
