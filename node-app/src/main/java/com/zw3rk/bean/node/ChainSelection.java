@@ -1,0 +1,88 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.consensus.CandidateFragment;
+import com.zw3rk.bean.consensus.ChainOrder;
+import com.zw3rk.bean.consensus.SelectView;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Bean's own Praos fork choice (Stage D1 of {@code lode/plan/chain-selection-multi-peer.md}): given
+ * our current chain tip and a peer's {@link CandidateFragment}, switch <em>only</em> when the
+ * candidate is genuinely preferred by the {@link ChainOrder} — so a single (possibly adversarial)
+ * peer cannot walk bean onto a worse/minority chain by sending a RollBackward + a shorter or
+ * worse-VRF fork. This is the safety upgrade over the old "trust the peer's chain" follow: bean,
+ * not the peer, decides.
+ *
+ * <p>The <em>decision</em> lives here (pure: compare tips); the <em>execution</em> (fetch the
+ * branch's bodies, switch the ChainDb, roll the sinks) is delegated to a {@link ReorgExecutor} —
+ * see {@link ChainDbReorgExecutor}. Keeping them apart makes the policy unit-testable without I/O
+ * and lets the multi-peer stage (E) reuse the same decision over many candidates.
+ */
+public final class ChainSelection {
+
+  /** The result of considering a candidate. */
+  public enum Outcome {
+    /** Our chain is still preferred (or the candidate is empty); nothing changed. */
+    KEPT,
+    /** We switched to the candidate branch. */
+    SWITCHED,
+    /**
+     * The candidate was preferred but its fork is deeper than {@code k} — refused; suspect the
+     * peer.
+     */
+    REJECTED_TOO_DEEP,
+    /** The candidate was preferred but its bodies could not be fetched yet; retry later. */
+    CANNOT_FETCH
+  }
+
+  /**
+   * Executes a decided switch to {@code branch} (oldest-first) forked at {@code
+   * commonAncestorHash}.
+   */
+  @FunctionalInterface
+  public interface ReorgExecutor {
+    Outcome execute(byte[] commonAncestorHash, List<BlockHeader> branch);
+  }
+
+  private final ChainOrder order;
+  private final ReorgExecutor executor;
+
+  public ChainSelection(ChainOrder order, ReorgExecutor executor) {
+    this.order = order;
+    this.executor = executor;
+  }
+
+  /**
+   * Consider switching from our chain (tip {@code ourTip}) to {@code candidate}. Returns {@link
+   * Outcome#KEPT} unless the candidate's tip is strictly preferred by the Praos order, in which
+   * case the switch is executed and its outcome returned.
+   */
+  public Outcome consider(SelectView ourTip, CandidateFragment candidate) {
+    Optional<SelectView> candidateTip = candidate.tip();
+    if (candidateTip.isEmpty()) {
+      return Outcome.KEPT; // the peer has not advanced beyond the intersection
+    }
+    if (!order.preferCandidate(ourTip, candidateTip.get())) {
+      return Outcome.KEPT; // our chain is at least as good — do not switch (anti-minority-fork)
+    }
+    return executor.execute(candidate.anchorHash(), candidate.headers());
+  }
+}
