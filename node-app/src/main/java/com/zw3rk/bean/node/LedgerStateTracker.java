@@ -1,0 +1,126 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import java.util.Optional;
+
+/**
+ * A {@link BlockSink} that keeps the live <b>cert / stake / pool state</b> ({@link LedgerState})
+ * current with the followed chain — plan 1b/1c ({@code lode/plan/block-producer-readiness.md}),
+ * the sibling of {@link GovernanceTracker} for the stake side. As each Conway block is applied it
+ * folds every <em>valid</em> transaction's stake-side certificates ({@link
+ * StakeDelegationCerts#fromTxBody}) into the running state, so that — once the incremental-stake
+ * and snapshot-rotation increments land — a per-epoch {@link PoolDistribution} can be served to the
+ * Praos header validator ({@link PoolDistributionSource}, the seam that removes the header
+ * monitor's epoch-boundary pause).
+ *
+ * <p>Only {@code is_valid = true} transactions are folded: a phase-2-failed transaction has its
+ * collateral consumed but its body's certificates are not applied (mirrors {@link
+ * GovernanceTracker}).
+ *
+ * <p><b>Mutable state behind a synchronization contract</b> (mirroring {@link GovernanceTracker} /
+ * {@code SnapshotUtxo}): the follow loop applies blocks on one thread; consumers (the header
+ * validator) read on others, so every method is {@code synchronized} and the held {@link
+ * LedgerState} is only ever touched under this monitor. Application is idempotent per chain point —
+ * a re-fetch/re-apply after a transient follow failure must not double-apply a certificate.
+ *
+ * <p><b>Rollback limitation (this increment).</b> {@link LedgerState} does not yet have precise
+ * per-block undo (see its note), so {@link #rollbackTo} only tracks the point so a subsequent
+ * re-apply of the rolled-back range is not skipped by the idempotency guard. {@link
+ * #poolDistributionForEpoch} therefore still returns empty (the consumer falls back to its current
+ * behaviour); precise rollback is a prerequisite before this serves leadership validation.
+ */
+public final class LedgerStateTracker implements BlockSink, PoolDistributionSource {
+
+  private final LedgerState ledgerState;
+  private LedgerPoint currentPoint;
+
+  /** Start from empty state (a fresh chain). A snapshot-seeded constructor follows in 1b step 2. */
+  public LedgerStateTracker() {
+    this(new LedgerState());
+  }
+
+  public LedgerStateTracker(LedgerState ledgerState) {
+    this.ledgerState = ledgerState;
+  }
+
+  @Override
+  public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    BlockView block = BlockView.decode(rawBlock);
+    if (!block.isConway()) {
+      return; // we follow only the Conway tip
+    }
+    // Idempotent per point: ignore a block at or before the point we've already folded.
+    if (currentPoint != null && point.slot() <= currentPoint.slot()) {
+      return;
+    }
+    ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (bt.valid()) {
+        applyTxBody(bt.bodyBytes());
+      }
+    }
+    currentPoint = point;
+  }
+
+  /**
+   * Fold one valid transaction body's stake-side certificates into the running state.
+   * Package-visible for unit testing without a full block.
+   *
+   * <p><b>Defensive:</b> a failure to decode one transaction's certificates is caught and skipped —
+   * it must never propagate out and stall the follow loop (cf. {@link GovernanceTracker}). The
+   * cert/stake state feeds future leader-election validation, not block validity, so a best-effort
+   * skip is safe and far preferable to wedging the follower on one surprising transaction.
+   */
+  synchronized void applyTxBody(byte[] bodyBytes) {
+    try {
+      StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(bodyBytes);
+      if (!certs.isEmpty()) {
+        ledgerState.applyStakeCerts(certs);
+      }
+    } catch (RuntimeException e) {
+      System.err.println("ledger-state: skipping tx whose stake certs failed to decode: " + e);
+    }
+  }
+
+  @Override
+  public synchronized void rollbackTo(LedgerPoint point) {
+    // No precise undo yet (see LedgerState's note). Track the point so a subsequent re-apply of the
+    // rolled-back range is not skipped by the idempotency guard.
+    if (point != null && (currentPoint == null || point.slot() < currentPoint.slot())) {
+      currentPoint = point;
+    }
+    ledgerState.note(point);
+  }
+
+  @Override
+  public synchronized Optional<PoolDistribution> poolDistributionForEpoch(long epoch) {
+    return ledgerState.poolDistributionForEpoch(epoch);
+  }
+
+  /** The live cert/stake/pool state as of the last applied block. */
+  public synchronized LedgerState ledgerState() {
+    return ledgerState;
+  }
+}
