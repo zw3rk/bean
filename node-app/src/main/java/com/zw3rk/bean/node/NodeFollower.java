@@ -62,6 +62,14 @@ public final class NodeFollower {
 
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
 
+  /**
+   * How often to probe keep-alive while following. The relay resets a connection whose KeepAlive
+   * liveness timer expires (observed ~97 s on Preview, and bean's own server times out at ~60 s) —
+   * even while we actively fetch on ChainSync/BlockFetch, because KeepAlive is a separate
+   * mini-protocol with its own timer. 20 s gives several probes before either timeout.
+   */
+  private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
+
   private NodeFollower() {}
 
   /**
@@ -181,7 +189,13 @@ public final class NodeFollower {
         if (!(handshake instanceof HandshakeResult.Accepted)) {
           throw new ProtocolException("handshake refused: " + handshake);
         }
-        new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(KEEP_ALIVE_COOKIE);
+        KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+        keepAlive.probe(KEEP_ALIVE_COOKIE); // initial liveness handshake
+        // Keep this connection alive across a long catch-up: probe periodically on its own virtual
+        // thread (the relay resets us when its KeepAlive timer expires even though we are actively
+        // fetching — KeepAlive is a separate mini-protocol). Ends when the connection drops (the
+        // channel close makes probe() throw), same lifecycle as the tx-diffuse thread below.
+        Thread.ofVirtual().name("keepalive").start(() -> periodicKeepAlive(keepAlive, running));
         // Diffuse our mempool to this peer: run TxSubmission2 as the provider (initiator) on its
         // own
         // virtual thread. The peer (consumer) pulls our submitted transactions and propagates them,
@@ -644,6 +658,29 @@ public final class NodeFollower {
       Thread.sleep(millis);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+    }
+  }
+
+  /**
+   * Probe keep-alive every {@link #KEEP_ALIVE_INTERVAL_MILLIS} so the peer's liveness timer never
+   * expires during a long catch-up (which the relay answers with a connection reset — observed as a
+   * ~97 s constant drop even while ChainSync/BlockFetch were busy). Runs on its own virtual thread
+   * for the lifetime of one connection: it returns when {@code running} goes false (graceful stop)
+   * or when {@code probe} throws because the channel closed on a disconnect — the follow loop then
+   * reconnects. The cookie rotates so each probe expects its own echo.
+   */
+  private static void periodicKeepAlive(KeepAliveClient keepAlive, BooleanSupplier running) {
+    int cookie = KEEP_ALIVE_COOKIE;
+    try {
+      while (running.getAsBoolean()) {
+        Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
+        cookie = (cookie + 1) & 0xFFFF;
+        keepAlive.probe(cookie);
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt(); // connection teardown / shutdown
+    } catch (RuntimeException dropped) {
+      // The keep-alive channel closed (the connection dropped) — the follow loop handles reconnect.
     }
   }
 }
