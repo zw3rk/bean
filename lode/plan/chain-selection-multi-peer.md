@@ -303,17 +303,20 @@ All components are implemented, unit/property/end-to-end tested, and integrated 
 | F1 | comparator order-law properties | `ChainOrderProperties` |
 | F4 | adversarial corpus, end-to-end | `node-app/AdversarialFollowTest` |
 | F2 leg 1 | spec-derived fork-choice differential | `make fork-choice-diff` |
+| validator | per-peer enforce-mode, rollback-able header validator | `node-app/PeerHeaderValidator` |
+| live wiring | `--peers` runs `MultiPeerFollower` (per-peer validators seeded from the snapshot) | `node-app/FullNodeMain` |
 
-**Owner-gated remainder** (the plan's own staging — "single-peer stays default until proven on a
-live multi-peer soak"):
+**Per-peer validator (the live-wiring blocker) — done.** `PeerHeaderValidator` is the enforce-mode,
+per-candidate, rollback-able header validator the multi-peer follow needed: each peer evolves its
+own Praos nonce/opcert state along its candidate, rejects invalid headers (vs `HeaderMonitor`'s
+log-only), and rewinds in lock-step with its fragment on a RollBackward (the reason a shared
+`HeaderMonitor` could not serve). `MultiPeerFollower` takes a per-peer validator factory and
+fast-forwards each to its anchor; `FullNodeMain --peers host:port,...` wires it live behind an
+off-by-default flag (requires `--snapshot` for the validator seed). `NodeFollower` stays the default.
 
-- **Live wiring into `FullNodeMain`.** `MultiPeerFollower` is invokable (`tcpFactory`) but not yet
-  the node's default follow path. Wiring it needs the **per-peer enforce-mode header-validator**
-  design (each peer's candidate validated with its own nonce/opcert state — sharing one
-  `HeaderMonitor` across divergent candidates would corrupt its state) and must be validated by the
-  soak before becoming default. Keep `NodeFollower` (single-peer) the default until then.
+**Owner-gated remainder** (needs a running/prebuilt cardano-node + network — the M6-soak gating):
+
 - **F2 leg 2** — live differential vs a stock cardano-node on replayed real reorgs
   ([lode/runbooks/fork-choice-differential.md](../runbooks/fork-choice-differential.md)).
-- **F3** — the multi-peer soak across a deliberate peer drop + a real reorg (extends `make soak`).
-
-All three need a running/prebuilt cardano-node + network access (the same gating as the M6 soak).
+- **F3** — the multi-peer soak across a deliberate peer drop + a real reorg (extends `make soak`),
+  the gate before `--peers` (and N2N mempool diffusion on that path) becomes the default.
