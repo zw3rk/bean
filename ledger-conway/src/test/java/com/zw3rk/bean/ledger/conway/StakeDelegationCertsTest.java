@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -128,16 +129,21 @@ final class StakeDelegationCertsTest {
   @Test
   void decodesPoolRegistrationAndRetirement() {
     // pool_registration = (3, operator, vrf, pledge, cost, margin, reward_account, owners, relays,
-    // metadata) — 10-element array; only operator (= pool id) and vrf are read.
+    // metadata) — a 10-element array. The reward account is a 29-byte stake address (header 0xE1 =
+    // key, testnet), the owner a bare 28-byte addr_keyhash, margin a tag-30 unit_interval.
     byte[] poolId = filled(28, 0xAA);
     byte[] vrf = filled(32, 0xBB);
+    byte[] rewardAcct = new byte[29];
+    rewardAcct[0] = (byte) 0xE1;
+    Arrays.fill(rewardAcct, 1, 29, (byte) 0x44);
+    byte[] owner = filled(28, 0x88);
     CborWriter w = new CborWriter().writeArrayHeader(2);
     w.writeArrayHeader(10).writeUInt(3);
     w.writeBytes(poolId).writeBytes(vrf); // operator, vrf_keyhash
     w.writeUInt(1_000_000L).writeUInt(340L); // pledge, cost
-    w.writeArrayHeader(2).writeUInt(1).writeUInt(50); // margin (unit_interval-ish; skipped)
-    w.writeBytes(filled(29, 0x44)); // reward_account
-    w.writeArrayHeader(0); // pool_owners
+    w.writeTag(30).writeArrayHeader(2).writeUInt(1).writeUInt(50); // margin = 1/50 (unit_interval)
+    w.writeBytes(rewardAcct); // reward_account
+    w.writeArrayHeader(1).writeBytes(owner); // pool_owners
     w.writeArrayHeader(0); // relays
     w.writeNull(); // pool_metadata
     // pool_retirement = (4, pool_keyhash, epoch_no)
@@ -145,8 +151,14 @@ final class StakeDelegationCertsTest {
 
     TxStakeCerts c = StakeDelegationCerts.decodeCertificates(reader(w.toByteArray()));
     assertEquals(1, c.poolRegistrations().size());
-    assertArrayEquals(poolId, c.poolRegistrations().get(0).poolId());
-    assertArrayEquals(vrf, c.poolRegistrations().get(0).vrfKeyHash());
+    StakeDelegationCerts.PoolRegistration reg = c.poolRegistrations().get(0);
+    assertArrayEquals(poolId, reg.poolId());
+    assertArrayEquals(vrf, reg.vrfKeyHash());
+    assertEquals(1_000_000L, reg.params().pledge());
+    assertEquals(340L, reg.params().cost());
+    assertEquals(Ratio.of(1, 50), reg.params().margin());
+    assertEquals(Credential.keyHash(filled(28, 0x44)), reg.params().rewardAccount());
+    assertEquals(List.of(Credential.keyHash(owner)), reg.params().owners());
     assertEquals(1, c.poolRetirements().size());
     assertArrayEquals(poolId, c.poolRetirements().get(0).poolId());
     assertEquals(500L, c.poolRetirements().get(0).epoch());

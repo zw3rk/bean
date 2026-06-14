@@ -68,11 +68,17 @@ final class LedgerStateTest {
         txId, inputs, List.of(new Transaction.Output(addr, Transaction.Value.ada(coin))), 0L);
   }
 
+  private static PoolParameters poolParams(int rewardAcctByte) {
+    return new PoolParameters(
+        1_000L, 340L, Ratio.of(1, 50), key(rewardAcctByte), List.of(key(0x77)));
+  }
+
   @Test
   void registersDelegatesAndRegistersPool() {
     Credential staker = key(0x11);
     byte[] poolId = filled(28, 0xAA);
     byte[] vrf = filled(32, 0xBB);
+    PoolParameters pp = poolParams(0x99);
 
     LedgerState s = new LedgerState();
     s.applyStakeCerts(
@@ -80,7 +86,7 @@ final class LedgerStateTest {
             List.of(new PoolDelegation(staker, poolId)),
             List.of(staker),
             List.of(),
-            List.of(new PoolRegistration(poolId, vrf)),
+            List.of(new PoolRegistration(poolId, vrf, pp)),
             List.of()));
 
     assertTrue(s.isRegistered(staker));
@@ -88,6 +94,8 @@ final class LedgerStateTest {
     assertEquals(1, s.delegationCount());
     assertTrue(s.isPoolRegistered(hex(poolId)));
     assertEquals(1, s.registeredPoolCount());
+    assertEquals(Optional.of(pp), s.poolParametersOf(hex(poolId))); // params tracked too
+    assertEquals(1, s.poolParameterCount());
   }
 
   @Test
@@ -305,7 +313,7 @@ final class LedgerStateTest {
     // No go-snapshot / pots / reward-params seeded → no computation.
     assertTrue(
         new LedgerState()
-            .computeRewardUpdate(Map.of(), Map.of(), 20L, 432_000L, 45_000_000_000_000_000L)
+            .computeRewardUpdate(Map.of(), 20L, 432_000L, 45_000_000_000_000_000L)
             .isEmpty());
   }
 
@@ -325,14 +333,14 @@ final class LedgerStateTest {
     s.seedPots(new Pots(0L, 10_000_000_000_000L, 1_000_000L));
     s.seedRewardParams(
         new RewardParams(Ratio.of(3, 1000), Ratio.of(20, 100), Ratio.of(3, 10), 500));
-    Map<String, PoolParameters> pools =
+    s.seedPoolParams(
         Map.of(
             HexFormat.of().formatHex(poolA),
-            new PoolParameters(0L, 340_000_000L, Ratio.of(0, 1), rewardAcct, List.of()));
+            new PoolParameters(0L, 340_000_000L, Ratio.of(0, 1), rewardAcct, List.of())));
     Map<String, Long> blocks = Map.of(HexFormat.of().formatHex(poolA), 10L);
 
     RewardsCalculator.Result update =
-        s.computeRewardUpdate(pools, blocks, 20L, 432_000L, 45_000_000_000_000_000L).orElseThrow();
+        s.computeRewardUpdate(blocks, 20L, 432_000L, 45_000_000_000_000_000L).orElseThrow();
     s.tickEpoch(update);
 
     assertEquals(0L, s.pots().orElseThrow().fees()); // fees consumed into the reward pot
@@ -430,6 +438,28 @@ final class LedgerStateTest {
     assertEquals(50L, s.pots().orElseThrow().fees());
     assertEquals(
         60L, s.poolDistributionForEpoch(300L).orElseThrow().pools().get(0).stakeNumerator());
+  }
+
+  @Test
+  void rollbackUndoesPoolRegistration() {
+    byte[] poolId = filled(28, 0xAA);
+    LedgerState s = new LedgerState();
+    s.enableJournal(10);
+    s.beginBlock(pt(100));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new PoolRegistration(poolId, filled(32, 0xBB), poolParams(0x99))),
+            List.of()));
+    s.commitBlock();
+    assertTrue(s.isPoolRegistered(hex(poolId)));
+    assertEquals(1, s.poolParameterCount());
+
+    s.rollbackTo(pt(0));
+    assertFalse(s.isPoolRegistered(hex(poolId)));
+    assertEquals(0, s.poolParameterCount());
   }
 
   @Test

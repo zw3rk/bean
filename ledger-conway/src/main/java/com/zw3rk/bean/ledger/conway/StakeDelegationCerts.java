@@ -24,9 +24,9 @@ import java.util.List;
 
 /**
  * Conway <b>stake-side</b> certificate decoder — the {@code stake_credential → pool_keyhash}
- * bindings, stake-key (de)registrations, and pool registration/retirement needed to maintain a
- * live <b>stake distribution</b> for Praos leader election (plan 1b,
- * {@code lode/plan/block-producer-readiness.md}).
+ * bindings, stake-key (de)registrations, and pool registration/retirement needed to maintain a live
+ * <b>stake distribution</b> for Praos leader election (plan 1b, {@code
+ * lode/plan/block-producer-readiness.md}).
  *
  * <p>This is the deliberate counterpart to {@link DelegationCerts}, which extracts the
  * <em>vote</em> side ({@code stake → DRep}) and {@code skipValue()}s the {@code pool_keyhash}.
@@ -55,10 +55,10 @@ import java.util.List;
  * Certificates 9 (vote-only), 14–18 (committee/DRep) carry no stake/pool binding and are consumed
  * but not modelled here. {@code credential = [0, addr_keyhash // 1, script_hash]}; {@code
  * pool_keyhash} and {@code vrf_keyhash} are bare 28-/32-byte strings. {@code pool_registration}
- * (tag 3) carries the full {@code pool_params} array — only its first two fields (operator key hash
- * = pool id, and VRF key hash) are read here, since those are what the leader-election hand-off
- * needs; pledge/cost/margin/reward-account/owners/relays/metadata are consumed but not modelled
- * (the reward account and pledge are a later increment, for deposit refunds and pledge checks).
+ * (tag 3) is decoded in full: the operator key hash (= pool id) and VRF key hash feed the
+ * leader-election distribution, and the reward-relevant {@link PoolParameters} (pledge, cost,
+ * margin {@code unit_interval}, reward-account credential, owner credentials) feed the epoch reward
+ * calculation; relays and pool metadata are consumed but not modelled.
  */
 public final class StakeDelegationCerts {
 
@@ -77,8 +77,12 @@ public final class StakeDelegationCerts {
     }
   }
 
-  /** A pool registration: the pool id (operator key hash) and its VRF key hash. */
-  public record PoolRegistration(byte[] poolId, byte[] vrfKeyHash) {
+  /**
+   * A pool registration: the pool id (operator key hash), its VRF key hash, and its reward-relevant
+   * {@link PoolParameters} (pledge, cost, margin, reward account, owners). The id + VRF feed the
+   * leader-election distribution; the parameters feed the epoch reward calculation.
+   */
+  public record PoolRegistration(byte[] poolId, byte[] vrfKeyHash, PoolParameters params) {
     public PoolRegistration {
       poolId = poolId.clone();
       vrfKeyHash = vrfKeyHash.clone();
@@ -205,11 +209,20 @@ public final class StakeDelegationCerts {
               registrations.add(decodeCredential(r));
               read += 1; // drep + coin consumed by the trailing skip
             }
-            case 3 -> { // (3, pool_keyhash, vrf_keyhash, ...) — pool registration
-              byte[] poolId = bytes(r.readByteString());
-              byte[] vrf = bytes(r.readByteString());
-              poolRegistrations.add(new PoolRegistration(poolId, vrf));
-              read += 2; // pledge/cost/margin/reward_account/owners/relays/metadata skipped
+            case 3 -> { // (3, operator, vrf, pledge, cost, margin, reward_account, owners, …)
+              byte[] poolId = bytes(r.readByteString()); // operator (= pool id)
+              byte[] vrf = bytes(r.readByteString()); // vrf_keyhash
+              long pledge = r.readUInt();
+              long cost = r.readUInt();
+              Ratio margin = readUnitInterval(r); // tag 30 [num, den]
+              Credential rewardAccount = readRewardAccount(r); // 29-byte stake address
+              List<Credential> owners = readOwners(r); // set<addr_keyhash>
+              poolRegistrations.add(
+                  new PoolRegistration(
+                      poolId,
+                      vrf,
+                      new PoolParameters(pledge, cost, margin, rewardAccount, owners)));
+              read += 7; // relays + pool_metadata consumed by the trailing skip
             }
             case 4 -> { // (4, pool_keyhash, epoch_no) — pool retirement
               byte[] poolId = bytes(r.readByteString());
@@ -235,6 +248,49 @@ public final class StakeDelegationCerts {
     long type = r.readUInt();
     byte[] hash = bytes(r.readByteString());
     return new Credential(type == 1, hash);
+  }
+
+  /** {@code unit_interval = #6.30([uint, uint])} (the pool margin) → an exact {@link Ratio}. */
+  private static Ratio readUnitInterval(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // 30 (rational)
+    }
+    r.readArrayHeader(); // [numerator, denominator]
+    long numerator = r.readUInt();
+    long denominator = r.readUInt();
+    return Ratio.of(numerator, denominator);
+  }
+
+  /**
+   * {@code reward_account} — a 29-byte stake address ({@code header ‖ 28-byte hash}); the
+   * operator's leader reward is paid here. The header's bit 4 marks a script credential (stake
+   * header {@code 0xF…}), else a key credential ({@code 0xE…}).
+   */
+  private static Credential readRewardAccount(CborReader r) {
+    byte[] addr = bytes(r.readByteString());
+    boolean isScript = (addr[0] & 0x10) != 0;
+    byte[] hash = new byte[28];
+    System.arraycopy(addr, 1, hash, 0, 28);
+    return new Credential(isScript, hash);
+  }
+
+  /** {@code pool_owners = set<addr_keyhash>} (optional set tag 258) → key credentials. */
+  private static List<Credential> readOwners(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // 258 (set)
+    }
+    List<Credential> owners = new ArrayList<>();
+    long n = r.readArrayHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        owners.add(Credential.keyHash(bytes(r.readByteString())));
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        owners.add(Credential.keyHash(bytes(r.readByteString())));
+      }
+    }
+    return owners;
   }
 
   // ---- small CBOR helpers (mirroring DelegationCerts' private conventions) ---------------------

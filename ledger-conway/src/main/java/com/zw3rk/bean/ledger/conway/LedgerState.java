@@ -44,14 +44,14 @@ import java.util.Set;
  * #poolDistributionForEpoch} returns real data once seeded. What is <em>not</em> yet here:
  *
  * <ul>
- *   <li><b>Live reward computation</b> — the pots (treasury/reserves/fees) and per-credential
- *       reward balances are now maintained ({@link #seedPots}/{@link #seedRewards}/{@link
- *       #accrueFees}/{@link #applyRewardUpdate}) and the reward balance is folded into the active
- *       stake a {@code mark} freezes. What remains is computing the reward update from
- *       <em>live</em> inputs — per-pool block counts ({@code nesBprev}) and full pool parameters —
- *       to feed {@link RewardsCalculator} at the boundary; until then a self-frozen {@code mark}
- *       grows only by UTxO movement + seeded reward balances. Bit-exactness is the live cross-check
- *       (§4.3). (1c.)
+ *   <li><b>Live reward computation</b> — the pots (treasury/reserves/fees), per-credential reward
+ *       balances, and full pool parameters are now maintained ({@link #seedPots}/{@link
+ *       #seedRewards}/{@link #seedPoolParams}/{@link #accrueFees}/{@link #applyRewardUpdate}), the
+ *       reward balance is folded into the active stake a {@code mark} freezes, and {@link
+ *       #computeRewardUpdate} feeds {@link RewardsCalculator}. The remaining live input is the
+ *       <b>per-pool block count</b> ({@code nesBprev}); until it lands a self-frozen {@code mark}
+ *       grows only by UTxO movement + seeded reward balances. Bit-exactness across epochs is the
+ *       live cross-check (§4.3). (1c.)
  *   <li><b>Pool retirement at the boundary</b> — {@link #applyStakeCerts} records retirements but
  *       does not yet drop a retiring pool's stake at the epoch it takes effect. (Refinement, caught
  *       by the live distribution cross-check.)
@@ -85,6 +85,9 @@ public final class LedgerState {
 
   /** registered pools: pool id (hex) → VRF key hash. */
   private final Map<String, byte[]> registeredPools = new HashMap<>();
+
+  /** registered pools' reward-relevant parameters: pool id (hex) → {@link PoolParameters}. */
+  private final Map<String, PoolParameters> poolParams = new HashMap<>();
 
   /**
    * each staking credential's UTxO-controlled lovelace, maintained per produced/consumed output.
@@ -147,7 +150,9 @@ public final class LedgerState {
       putDelegation(d.staker(), d.poolId());
     }
     for (StakeDelegationCerts.PoolRegistration p : certs.poolRegistrations()) {
-      putPool(HEX.formatHex(p.poolId()), p.vrfKeyHash());
+      String poolIdHex = HEX.formatHex(p.poolId());
+      putPool(poolIdHex, p.vrfKeyHash());
+      putPoolParams(poolIdHex, p.params());
     }
     for (Credential c : certs.stakeDeregistrations()) {
       removeRegistered(c);
@@ -212,6 +217,19 @@ public final class LedgerState {
           }
         });
     registeredPools.put(hex, vrf);
+  }
+
+  private void putPoolParams(String hex, PoolParameters params) {
+    PoolParameters prior = poolParams.get(hex);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            poolParams.remove(hex);
+          } else {
+            poolParams.put(hex, prior);
+          }
+        });
+    poolParams.put(hex, params);
   }
 
   private void recordedProduce(Transaction.Input ref, byte[] address, long coin) {
@@ -352,6 +370,26 @@ public final class LedgerState {
   }
 
   /**
+   * Seed the pool → {@link PoolParameters} map from the bootstrap snapshot ({@code
+   * SnapshotLoader#loadPoolParameters}) so the reward calculation has parameters for pools
+   * registered <em>before</em> the snapshot (post-snapshot registrations populate it from their
+   * certificates via {@link #applyStakeCerts}).
+   */
+  public void seedPoolParams(Map<String, PoolParameters> params) {
+    poolParams.putAll(params);
+  }
+
+  /** The reward-relevant parameters of pool {@code poolIdHex}, if registered. */
+  public Optional<PoolParameters> poolParametersOf(String poolIdHex) {
+    return Optional.ofNullable(poolParams.get(poolIdHex));
+  }
+
+  /** The number of pools whose reward parameters are currently tracked. */
+  public int poolParameterCount() {
+    return poolParams.size();
+  }
+
+  /**
    * Seed the pots (treasury/reserves/fees) from the bootstrap snapshot ({@code
    * SnapshotLoader#loadPots}).
    */
@@ -411,26 +449,22 @@ public final class LedgerState {
 
   /**
    * Compute the epoch reward update from the maintained state, delegating to the (offline-verified)
-   * {@link RewardsCalculator}: the {@code go} snapshot is the stake distribution, the supplied
-   * {@code pools} their parameters and {@code blocksByPool} the per-pool blocks made last epoch
+   * {@link RewardsCalculator}: the {@code go} snapshot is the stake distribution, the live {@link
+   * #poolParams} their parameters, and {@code blocksByPool} the per-pool blocks made last epoch
    * ({@code nesBprev}), against the live pots and reward params. Empty unless the snapshots, pots
-   * and reward params are all seeded. <b>The {@code pools} and {@code blocksByPool} inputs must be
-   * maintained live</b> (full pool parameters + per-pool block counts) — until that lands, this is
-   * the dormant computation the boundary will call; bit-exactness is the live cross-check (§4.3).
+   * and reward params are all seeded. The remaining live input is <b>{@code blocksByPool}</b>
+   * (per-pool block counts, the next increment); bit-exactness across epochs is the live
+   * cross-check (§4.3).
    */
   public Optional<RewardsCalculator.Result> computeRewardUpdate(
-      Map<String, PoolParameters> pools,
-      Map<String, Long> blocksByPool,
-      long slotCoeffInverse,
-      long epochLength,
-      long maxSupply) {
+      Map<String, Long> blocksByPool, long slotCoeffInverse, long epochLength, long maxSupply) {
     if (snapshots == null || pots == null || rewardParams == null) {
       return Optional.empty();
     }
     return Optional.of(
         RewardsCalculator.compute(
             snapshots.go(),
-            pools,
+            poolParams,
             blocksByPool,
             pots,
             rewardParams,
