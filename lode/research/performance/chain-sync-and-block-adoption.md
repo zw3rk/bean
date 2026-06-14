@@ -341,12 +341,15 @@ optimisation lands without a before/after number from this harness.**
 
 ## 7. Open questions
 
-- **PARTIAL:** Where exactly is bean's CPU going per block today (decode vs body-hash
-  vs apply)? The **witness-verify slice is now priced** (§2 #3 — ~217 ms/busy block
-  serial, ~4× parallelisable; `WitnessVerifyBench`), and one decode is ~4.3 µs
-  (`BlockDecodeBench`). The full per-stage decode/body-hash/apply/mempool split still
-  needs a macro replay over a *real* corpus (harness increment 6) — blocked on a
-  synced ChainDb, which is developer-run, not CI.
+- **ANSWERED** (macro baseline, 2026-06-14 — [baselines/README.md](baselines/README.md)):
+  Where is bean's CPU going per block? On a 512-block real-Preview corpus, network-free
+  replay does **7857 blocks/s with no validation** (decode ≈ 17 ms + apply ≈ 34 ms over
+  512 blocks — that's the whole cost) vs the live ~39 slots/s soak: **the network, not
+  bean's compute, was the bottleneck.** With CONS-2 on (`monitor`) throughput drops ~5×
+  to **1488 blocks/s** and **`witness_verify` dominates (~188 ms)** — exactly what T2
+  (parallel batch witness verify, §6) attacks. So the first optimisation to *measure* is
+  T2 under the macro harness; decode-once (T1.1) already landed. (`enforce` replay is
+  blocked on a min-fee parity gap — CONS-2 is monitor-only until that closes.)
 - **OPEN:** What is the safe pipeline depth W before memory/peer pressure bites on
   a laptop-class machine? Measure, don't guess.
 - **OPEN:** Does enforcing CONS-1 (KES+VRF per header) alone — without T2 — keep

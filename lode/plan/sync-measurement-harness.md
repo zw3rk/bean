@@ -79,11 +79,16 @@ below as the dependency graph dictated; recorded here so the doc matches the cod
 - The harness's unit-level guards (corpus round-trip/integrity, the replay driver,
   `StageTimer`, the JMH smoke test) run in `gradle check` → already gated by CI
   (`make verify-rules test`). The `bench-compare` gate test runs in `make lint`.
-- **Deferred (needs real data, not in CI):** a committed CI corpus + automated
-  macro regression job, a committed per-machine baseline, and the corpus-derived
-  *touched-set UTxO digest* (the current gate is tip + overlay-point equality;
-  `utxoDigest` is not yet emitted). See `baselines/README.md` under
-  [../research/performance/baselines](../research/performance/baselines/README.md).
+- **First macro baseline captured (2026-06-14):** an 8-core macOS laptop, 512 real
+  Preview blocks — `none` 7857 blocks/s, `monitor` 1488 blocks/s (witness_verify
+  dominant); `enforce` blocked on a min-fee parity gap. Committed under
+  [../research/performance/baselines](../research/performance/baselines/README.md);
+  it answered the perf plan's "where is the CPU going" question (the network, not
+  bean, was the bottleneck — see that doc §7).
+- **Still deferred (needs more infra, not in CI):** a committed *small CI* corpus +
+  automated macro regression job, baselines on more reference machines, and the
+  corpus-derived *touched-set UTxO digest* (the current gate is tip + overlay-point
+  equality; `utxoDigest` is not yet emitted).
 
 ---
 

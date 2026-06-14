@@ -35,7 +35,41 @@ nix develop -c make bench-compare \
 and 2×MAD (run-to-run noise does not raise false alarms), and refuses unlike-for-like
 or void (`correct=false`) runs. See `scripts/bench-compare.sh`.
 
-> No baseline is committed yet: recording one needs a captured corpus + a Mithril
-> snapshot on a reference machine (the macro replay is exercised with real data, not
-> in CI). The harness's unit-level guards — corpus round-trip/integrity, the replay
-> driver, the JMH smoke test — run in `gradle check`.
+## First captured baseline (2026-06-14)
+
+`2026-06-14-macos-8core-preview-{none,monitor}.json` — the first real macro
+baseline, on an 8-core macOS laptop, JDK 25.0.3. Corpus `preview-baseline`: 512
+real Preview Conway blocks (#4366140…, 13784 slots, 2.65 MB), settled by a `make
+node` catch-up from the June-10 Mithril snapshot (point slot 114399982), replayed
+against that snapshot. Warm (run 0 = warm-up, excluded):
+
+| `--validate` | median blocks/s | dominant stage(s), warm |
+|---|---|---|
+| `none`    | **7857** (min 6971, MAD 613) | decode ≈ 17 ms + apply ≈ 34 ms / 512 blocks |
+| `monitor` | **1488** (min 1182, MAD 138) | **witness_verify ≈ 188 ms** (CONS-2 phase-1) + apply ≈ 60 ms + decode ≈ 28 ms |
+| `enforce` | *(diverges — not recorded)* | — |
+
+Findings:
+- **The network was the bottleneck**, not bean's compute: 7857 blocks/s replay vs
+  the live ~39 slots/s soak ([../vanrossem-soak-result.md](../../ledger/vanrossem-soak-result.md)).
+  This is the data the §7 OPEN question wanted: with no validation, decode + apply
+  are the whole cost (~50 ms/512 blocks); turning CONS-2 on, **witness verification
+  dominates** (~188 ms), which is exactly what T2 (parallel batch witness verify)
+  attacks.
+- **`enforce` is not yet replay-able on real blocks**: it threw on a **min-fee
+  parity gap** — bean computed min-fee 175533 for a tx that paid 175489 (the network
+  accepted it). bean's min-fee is ~44 lovelace high here; CONS-2 stays monitor-only
+  until such parity gaps close (audit CONS-2). A concrete ledger-parity finding.
+
+Reproduce (the JavaExec runs from `node-app/`, so pass **absolute** paths; run the
+capture node with `gradle --no-daemon` so libsodium loads):
+
+```bash
+# capture (after a `make node` catch-up has settled blocks):
+nix develop -c gradle :node-app:corpusExport -PcorpusArgs="--immutable $PWD/node-app/db/<net>/immutable --out $PWD/corpus/<name> --from-block <n> --count 512 --network <net>"
+# replay:
+nix develop -c gradle :node-app:replayBench -PreplayArgs="--snapshot $PWD/db/<snap> --corpus $PWD/corpus/<name> --validate none --runs 5 --network <net> --utxo-cache $PWD/corpus/utxo-cache --out <here>.json"
+```
+
+The harness's unit-level guards — corpus round-trip/integrity, the replay driver,
+the JMH smoke test — run in `gradle check`.
