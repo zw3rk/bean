@@ -21,10 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.consensus.CandidateFragment;
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -34,8 +35,11 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -154,13 +158,37 @@ final class MultiPeerFollowerTest {
     return db;
   }
 
+  private static PraosNonces seedNonces() {
+    return new PraosNonces(
+        new Nonce(filled(32, 0x01)),
+        new Nonce(filled(32, 0x02)),
+        new Nonce(filled(32, 0x03)),
+        new Nonce(filled(32, 0x04)),
+        new Nonce(filled(32, 0x05)));
+  }
+
+  /** A per-peer validator factory whose crypto chain is stubbed to {@code cryptoAccept}. */
+  private static Supplier<PeerHeaderValidator> validatorFactory(boolean cryptoAccept) {
+    return () ->
+        new PeerHeaderValidator(
+            seedNonces(),
+            0L,
+            new HashMap<>(),
+            -1L, // no snapshot-epoch leadership in the test
+            Map.of(),
+            EpochSchedule.forNetwork("preview"),
+            100L,
+            (raw, nonce, sigma, lead) -> cryptoAccept,
+            2160);
+  }
+
   private static MultiPeerFollower follower(
-      ChainDb db, CandidateFragment.HeaderVerifier verifier, MultiPeerFollower.PeerSession peer) {
+      ChainDb db, boolean cryptoAccept, MultiPeerFollower.PeerSession peer) {
     return new MultiPeerFollower(
         db,
         new ReorgCoordinator(db, new NoopSink()),
         new MultiPeerSelection(ChainOrder.conway()),
-        verifier,
+        validatorFactory(cryptoAccept),
         8,
         address -> peer,
         0L);
@@ -182,7 +210,7 @@ final class MultiPeerFollowerTest {
                 new ChainSyncMessage.RollForward(h4, ANY_TIP),
                 new ChainSyncMessage.RollForward(h5, ANY_TIP)));
 
-    follower(db, h -> true, peer).runPeer("peerA", () -> !peer.exhausted());
+    follower(db, true, peer).runPeer("peerA", () -> !peer.exhausted());
 
     assertEquals(5, db.tip().orElseThrow().blockNo(), "the longer chain was adopted");
     assertArrayEquals(hashOf(h5), db.tip().orElseThrow().hash());
@@ -201,7 +229,7 @@ final class MultiPeerFollowerTest {
                 new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
                 new ChainSyncMessage.RollForward(h4, ANY_TIP)));
 
-    MultiPeerFollower follower = follower(db, h -> false, peer); // verifier rejects every header
+    MultiPeerFollower follower = follower(db, false, peer); // verifier rejects every header
     follower.runPeer("badPeer", () -> true); // returns once the peer is banned
 
     assertTrue(follower.registry().isBanned("badPeer"), "an invalid header bans the peer");

@@ -33,11 +33,13 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Stage E: follow several peers at once, run bean's own Praos fork choice across all their
@@ -126,28 +128,35 @@ public final class MultiPeerFollower {
   private static final SelectView GENESIS_FLOOR =
       new SelectView(-1L, -1L, new byte[0], -1L, new byte[0]);
 
+  /** One peer's candidate fragment paired with its private, rollback-able header validator. */
+  private record PeerState(CandidateFragment fragment, PeerHeaderValidator validator) {}
+
   private final ChainDb chainDb;
   private final ReorgCoordinator coordinator;
   private final MultiPeerSelection selection;
-  private final CandidateFragment.HeaderVerifier verifier;
+  private final Supplier<PeerHeaderValidator> validatorFactory;
   private final CandidateRegistry registry;
   private final PeerSessionFactory factory;
   private final long reconnectBackoffMillis;
   private final Map<String, PeerSession> sessions = new ConcurrentHashMap<>();
   private final Object selectionMonitor = new Object();
 
+  /**
+   * @param validatorFactory builds a fresh per-peer {@link PeerHeaderValidator} (each peer evolves
+   *     its own nonce/opcert state along its candidate chain — see that class).
+   */
   public MultiPeerFollower(
       ChainDb chainDb,
       ReorgCoordinator coordinator,
       MultiPeerSelection selection,
-      CandidateFragment.HeaderVerifier verifier,
+      Supplier<PeerHeaderValidator> validatorFactory,
       int maxPeers,
       PeerSessionFactory factory,
       long reconnectBackoffMillis) {
     this.chainDb = chainDb;
     this.coordinator = coordinator;
     this.selection = selection;
-    this.verifier = verifier;
+    this.validatorFactory = validatorFactory;
     this.registry = new CandidateRegistry(maxPeers);
     this.factory = factory;
     this.reconnectBackoffMillis = reconnectBackoffMillis;
@@ -179,13 +188,13 @@ public final class MultiPeerFollower {
     while (running.getAsBoolean() && !registry.isBanned(peer)) {
       try (PeerSession session = factory.connect(peer)) {
         sessions.put(peer, session);
-        CandidateFragment fragment = openFragment(peer, session);
-        if (fragment == null) {
+        PeerState state = openFragment(peer, session);
+        if (state == null) {
           return; // could not register (banned or at the bound)
         }
         boolean cursorPositioned = false;
         while (running.getAsBoolean() && !registry.isBanned(peer)) {
-          if (!handle(peer, session, fragment, session.requestNext(), cursorPositioned)) {
+          if (!handle(peer, session, state, session.requestNext(), cursorPositioned)) {
             break; // Done / re-intersect / banned → leave the inner loop (reconnect or stop)
           }
           cursorPositioned = true;
@@ -204,16 +213,45 @@ public final class MultiPeerFollower {
     }
   }
 
-  /** findIntersect at our tip and register a fresh fragment anchored there. */
-  private CandidateFragment openFragment(String peer, PeerSession session) {
+  /**
+   * findIntersect at our tip, build a fresh per-peer validator fast-forwarded to that anchor, and
+   * register a fragment verified by it. Returns {@code null} if registration is refused.
+   */
+  private PeerState openFragment(String peer, PeerSession session) {
     Point start = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(Point.ORIGIN);
     ChainSyncMessage intersect = session.findIntersect(List.of(start));
     byte[] anchor =
         intersect instanceof ChainSyncMessage.IntersectFound found && !found.point().isOrigin()
             ? found.point().hash()
             : new byte[0];
-    CandidateFragment fragment = new CandidateFragment(anchor, verifier, 2160);
-    return registry.register(peer, fragment) ? fragment : null;
+    PeerHeaderValidator validator = validatorFactory.get();
+    fastForwardToAnchor(validator, anchor);
+    CandidateFragment fragment = new CandidateFragment(anchor, validator, 2160);
+    return registry.register(peer, fragment) ? new PeerState(fragment, validator) : null;
+  }
+
+  /**
+   * Evolve a fresh validator (seeded at the snapshot) through the on-chain headers up to {@code
+   * anchorHash} so its nonce/opcert state is current at the fragment's anchor before it validates
+   * the candidate suffix. No-op when the anchor is our chain's start (the snapshot point itself,
+   * which is not a stored block) — the seed state is already correct there. Costs one walk of the
+   * settled chain per peer connect; a shared tip-nonce cache is the future optimisation.
+   */
+  private void fastForwardToAnchor(PeerHeaderValidator validator, byte[] anchorHash) {
+    if (anchorHash.length == 0 || chainDb.get(anchorHash).isEmpty()) {
+      return;
+    }
+    List<BlockHeader> trusted = new ArrayList<>();
+    Optional<StoredBlock> cur = chainDb.next(null);
+    while (cur.isPresent()) {
+      StoredBlock b = cur.get();
+      trusted.add(BlockHeader.decode(b.header()));
+      if (Arrays.equals(b.hash(), anchorHash)) {
+        break;
+      }
+      cur = chainDb.next(b.hash());
+    }
+    validator.fastForwardThrough(trusted);
   }
 
   /**
@@ -224,7 +262,7 @@ public final class MultiPeerFollower {
   private boolean handle(
       String peer,
       PeerSession session,
-      CandidateFragment fragment,
+      PeerState state,
       ChainSyncMessage message,
       boolean cursorPositioned) {
     switch (message) {
@@ -245,7 +283,9 @@ public final class MultiPeerFollower {
         if (!header.isConway()) {
           return true; // skip legacy eras
         }
-        if (!fragment.extend(header)) {
+        // The fragment's verifier IS this peer's validator, so a successful extend has already
+        // enforce-validated the header and evolved the validator's nonce/opcert state.
+        if (!state.fragment().extend(header)) {
           registry.ban(peer); // invalid / non-linking header
           return false;
         }
@@ -254,9 +294,11 @@ public final class MultiPeerFollower {
       }
       case ChainSyncMessage.RollBackward rollBackward -> {
         if (cursorPositioned && !rollBackward.point().isOrigin()) {
-          if (!fragment.rollback(rollBackward.point().hash())) {
+          if (!state.fragment().rollback(rollBackward.point().hash())) {
             return false; // below the anchor → re-intersect on reconnect
           }
+          // Rewind the validator's nonce/opcert state in lock-step with the fragment.
+          state.validator().rollbackTo(rollBackward.point().slotNo());
         }
         return true;
       }
