@@ -426,19 +426,18 @@ KeepAlive liveness.
     absent matches node exactly.
   - **EXTRANEOUS** — `requireNoExtraneousScriptWitnesses`: every script *provided*
     must be needed. Reference scripts come through the UTxO, not the witness set, so
-    they never count as provided (matching Babbage+). Voting/proposing script needs
-    are now decoded (`f1c8f221`, best-effort via `readRawItem` so the main decode
-    stays aligned), but the check still **defers for governance txs**
-    (`Transaction.hasGovernanceActions`, set on keys 19/20) as a defensive backstop:
-    a best-effort parse miss could otherwise turn an unrecognised governance shape's
-    needed script into a false "extraneous" reject. For a non-governance tx the
-    spending/minting/rewarding/certifying needs are complete, so the check is exact.
+    they never count as provided (matching Babbage+). All six `getScriptsNeeded`
+    sources are computed, including the voting/proposing governance needs, which are
+    now decoded **strictly** (`bca55917`): an out-of-range voter type (∉ 0..4) or
+    gov_action type (∉ 0..6) is rejected at decode (malformed for Conway, the node
+    rejects it too), so a successfully-decoded tx has a provably-complete needed-set.
+    The check therefore **enforces for every tx, governance included** — the earlier
+    governance deferral is removed.
   The two new `Transaction` fields (`requiredScriptWitnesses`, `hasGovernanceActions`)
-  were added via a delegating 16-arg constructor, so existing callers were unaffected.
-  The migrated deferral-shortcut tests moved to no-credential/reference-script
-  scenarios; full suite green. **Residual (defensive):** the extraneous check stays
-  deferred for governance txs — to enforce it there too, make the voting/proposal
-  decode strict (throw on unrecognised gov_action shapes) and drop the guard.
+  were added via a delegating 16-arg constructor, so existing callers were unaffected
+  (`hasGovernanceActions` is retained as a decoded property for future governance-rule
+  validation). The migrated deferral-shortcut tests moved to no-credential/
+  reference-script scenarios; full suite green (no real-block-replay regressions).
 - **TX-11 — REJECT-DIVERGENCE (bean stricter than the node):** value conservation
   rejects a valid first-time pool registration, off by `poolDeposit`
   (`LedgerValidator.java:438-448`) — the branch adds neither key nor pool deposit
