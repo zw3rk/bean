@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -586,6 +587,12 @@ public final class LedgerValidator {
     // rejected, mirroring the script-locked-input treatment above.
     requireNativeScriptCredentials(
         tx, mintPolicyHashes(tx), nativeByHash, signers, "minting policy");
+    // TX-9: a script-credential reward account's native script must likewise be satisfied
+    // (cardano-ledger getRewardingScriptsNeeded). The script hashes are the 28-byte tails of the
+    // withdrawal reward accounts whose header carries the script bit (0x10); key-credential reward
+    // accounts are handled via requiredKeyWitnesses below. Plutus/reference reward scripts defer.
+    requireNativeScriptCredentials(
+        tx, rewardScriptHashes(tx), nativeByHash, signers, "reward account");
     requiredKeys.addAll(tx.requiredSigners());
     // Reward-account, certificate and pool-owner key-credentials must also witness (H-2): a tx that
     // withdraws rewards, deregisters/delegates a key stake credential, or registers a pool must
@@ -606,6 +613,22 @@ public final class LedgerValidator {
       policies.add(HEX.formatHex(asset.policyId()));
     }
     return policies;
+  }
+
+  /**
+   * The distinct hex-encoded script hashes of the tx's <em>script-credential</em> reward accounts:
+   * a 29-byte reward account is {@code header ‖ 28-byte hash}, script-credentialled when header bit
+   * {@code 0x10} is set (key-credentialled accounts are witnessed via {@code
+   * requiredKeyWitnesses}).
+   */
+  private Set<String> rewardScriptHashes(Transaction tx) {
+    Set<String> hashes = new HashSet<>();
+    for (byte[] account : tx.withdrawalRewardAccounts()) {
+      if (account.length == 29 && (account[0] & 0x10) != 0) {
+        hashes.add(HEX.formatHex(Arrays.copyOfRange(account, 1, 29)));
+      }
+    }
+    return hashes;
   }
 
   /**

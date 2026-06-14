@@ -795,6 +795,86 @@ final class LedgerValidatorTest {
     assertFalse(validator.contains(spent), "deferred minting policy still applied");
   }
 
+  // ---- TX-9: native reward-account (rewarding) script satisfaction --------
+
+  @Test
+  void rejectsUnsatisfiedNativeRewardAccountScript() {
+    // TX-9: withdrawing from a script-credential reward account whose native script is not
+    // satisfied must be rejected. Header 0xF0 => script-credential stake reward account.
+    byte[] scriptHash = filled(28, 0x77);
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xF0;
+    System.arraycopy(scriptHash, 0, rewardAccount, 1, 28);
+    NativeScript rscript =
+        new NativeScript.Signature(filled(28, 0x66)); // requires a key never signed
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(output(1_000_000)),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            MultiAsset.EMPTY,
+            List.of(),
+            -1,
+            -1,
+            List.of(),
+            List.of(rewardAccount));
+    WitnessSet ws =
+        new WitnessSet(List.of(), List.of(new WitnessSet.NativeScriptWitness(scriptHash, rscript)));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true);
+    assertThrows(
+        ValidationException.class,
+        () -> new LedgerValidator(utxoWith(spent, 1_000_000)).applyBlockTransaction(blockTx));
+  }
+
+  @Test
+  void acceptsSatisfiedNativeRewardAccountScript() {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] scriptHash = filled(28, 0x77);
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xF0;
+    System.arraycopy(scriptHash, 0, rewardAccount, 1, 28);
+    NativeScript rscript = new NativeScript.Signature(Blake2b.hash224(vkey)); // satisfied
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    // consumed = input 1_000_000 + withdrawals 500_000 == produced output 1_500_000 + fee 0
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(output(1_500_000)),
+            0,
+            500_000,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            MultiAsset.EMPTY,
+            List.of(),
+            -1,
+            -1,
+            List.of(),
+            List.of(rewardAccount));
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))),
+            List.of(new WitnessSet.NativeScriptWitness(scriptHash, rscript)));
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000));
+    validator.applyBlockTransaction(
+        new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true));
+    assertFalse(validator.contains(spent), "satisfied reward-account script: tx applied");
+  }
+
   @Test
   void requiresCertificateAndWithdrawalKeyWitnesses() {
     // H-2: a tx whose withdrawal/cert/pool-owner authorizer is a key credential must carry that
