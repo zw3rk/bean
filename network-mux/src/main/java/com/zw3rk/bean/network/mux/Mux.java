@@ -148,6 +148,13 @@ public final class Mux implements AutoCloseable {
 
   private void ingressLoop() {
     byte[] header = new byte[SduHeader.SIZE];
+    // Connection-lifetime counters for drop diagnostics (see the teardown log below): how long the
+    // bearer lived and how much it carried before it died tell apart a peer dropping us
+    // mid-activity
+    // (e.g. a relay rate-limit) from an idle-timeout close.
+    long startNanos = System.nanoTime();
+    long sdus = 0;
+    long bytes = 0;
     try {
       while (running) {
         bearer.readFully(header, 0, SduHeader.SIZE);
@@ -164,6 +171,8 @@ public final class Mux implements AutoCloseable {
         if (sdu.length() > 0) {
           bearer.readFully(payload, 0, sdu.length());
         }
+        sdus++;
+        bytes += SduHeader.SIZE + sdu.length();
         // The M-bit marks the sender's role; we receive it on our opposite-direction channel.
         boolean responder = sdu.responder();
         MuxChannel target = channelFor(protocolId, !responder);
@@ -175,16 +184,41 @@ public final class Mux implements AutoCloseable {
         target.deliver(payload, 0, payload.length);
       }
     } catch (RuntimeException terminated) {
-      // Bearer closed or errored: tear everything down (below). One-line trace — the only
-      // diagnostic
-      // of *why* (e.g. a malformed SDU header or an unexpected close), which interop debugging
-      // needs.
-      System.err.println("mux ingress loop terminated: " + terminated.getMessage());
+      // Bearer closed or errored: tear everything down (below). Detailed one-line diagnostic of
+      // *why* and *when* — the cause chain (peer reset vs broken pipe vs EOF vs a malformed SDU)
+      // plus the connection's lifetime (ms) and how much it carried (SDUs/bytes) and how many
+      // channels were open. This is what distinguishes a relay dropping us mid-catch-up (high
+      // SDUs/bytes, short-to-medium uptime) from an idle-timeout close (low traffic), which the
+      // catch-up relay-drop investigation needs.
+      long upMillis = (System.nanoTime() - startNanos) / 1_000_000L;
+      System.err.printf(
+          "mux ingress loop terminated after %d ms (%d SDUs, %d bytes, %d channel(s) open): %s%n",
+          upMillis, sdus, bytes, channels.size(), describeCause(terminated));
     } finally {
       running = false;
       closed = true;
       channels.values().forEach(MuxChannel::closeChannel);
     }
+  }
+
+  /**
+   * A readable one-line cause chain ({@code MuxException <- IOException: reason}) for drop logs.
+   */
+  private static String describeCause(Throwable t) {
+    StringBuilder sb = new StringBuilder();
+    for (Throwable c = t; c != null; c = c.getCause()) {
+      if (sb.length() > 0) {
+        sb.append(" <- ");
+      }
+      sb.append(c.getClass().getSimpleName());
+      if (c.getMessage() != null) {
+        sb.append(": ").append(c.getMessage());
+      }
+      if (c.getCause() == c) {
+        break; // guard a self-referential cause
+      }
+    }
+    return sb.toString();
   }
 
   /** Write one message as one or more SDUs (serialized across protocols). */

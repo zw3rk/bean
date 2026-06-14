@@ -170,6 +170,11 @@ public final class NodeFollower {
       BlockValidator blockValidator,
       HeaderMonitor headerMonitor) {
     while (running.getAsBoolean()) {
+      // Per-connection progress, logged on disconnect: how long this connection lived and how many
+      // blocks it followed. Post-fix, each reconnect should make FORWARD progress (a positive count
+      // that does not reset to the same range) rather than re-following the same blocks every time.
+      long connStartNanos = System.nanoTime();
+      long blocksThisConnection = 0;
       try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
         HandshakeResult handshake =
             HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
@@ -228,6 +233,15 @@ public final class NodeFollower {
                   + " (see lode/postmortem/2026-06-12-node-restart-overlay-gap.md).%n",
               overlayPoint.slotNo(), chainDbTip.slotNo());
         }
+        // Resume diagnostic: where this connection picks up, and why. "live@" means the overlay's
+        // live applied point drove it (forward resume); "cold@" means the startup snapshot point
+        // (a cold start). Lets an operator see that a reconnect resumes forward, not rewinds.
+        System.err.printf(
+            "▶ follow: resuming from %s (overlay %s%d, chain store %s)%n",
+            start.isOrigin() ? "origin" : "slot " + start.slotNo(),
+            overlayApplied.isPresent() ? "live@" : "cold@",
+            overlayPoint == null ? -1 : overlayPoint.slotNo(),
+            chainDbTip == null ? "empty" : "slot " + chainDbTip.slotNo());
         if (!(chainSync.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)
             && !start.isOrigin()) {
           chainSync.findIntersect(List.of(Point.ORIGIN));
@@ -249,6 +263,7 @@ public final class NodeFollower {
                 blockValidator,
                 headerMonitor,
                 StageTimer.NOOP);
+            blocksThisConnection++;
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
             if (cursorPositioned) {
               // N2N-10: roll the ledger back ONLY if the ChainDb rollback succeeded. Otherwise
@@ -278,12 +293,19 @@ public final class NodeFollower {
         if (!running.getAsBoolean()) {
           return; // graceful shutdown
         }
-        System.err.println(
-            "node follower error (reconnecting in "
-                + reconnectBackoffMillis
-                + "ms): "
-                + disconnect);
-        disconnect.printStackTrace(System.err);
+        // Per-connection summary + the drop cause. The block count + uptime show whether the
+        // connection made forward progress before dropping (it should, post resume-from-live-point
+        // fix) and how long the peer kept us — a short-lived connection that carried many blocks
+        // points at a relay rate-limit / connection cap; the mux ingress log above carries the
+        // concrete socket cause (reset / broken pipe / EOF).
+        System.err.printf(
+            "node follower connection ended after %d ms / %d block(s) this connection;"
+                + " reconnecting in %d ms: %s%n",
+            (System.nanoTime() - connStartNanos) / 1_000_000L,
+            blocksThisConnection,
+            reconnectBackoffMillis,
+            disconnect);
+        disconnect.printStackTrace(System.err); // full trace for an unexpected (non-drop) failure
         sleep(reconnectBackoffMillis); // transient failure: reconnect after a backoff
       }
     }

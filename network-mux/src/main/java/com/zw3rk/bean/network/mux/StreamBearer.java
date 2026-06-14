@@ -21,10 +21,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 /**
- * A {@link MuxBearer} over a plain {@link InputStream}/{@link OutputStream} pair.
- * Serves both a real TCP socket ({@code socket.getInputStream()/getOutputStream()})
- * and in-memory piped streams in tests. Blocking reads are intended to run on
- * virtual threads.
+ * A {@link MuxBearer} over a plain {@link InputStream}/{@link OutputStream} pair. Serves both a
+ * real TCP socket ({@code socket.getInputStream()/getOutputStream()}) and in-memory piped streams
+ * in tests. Blocking reads are intended to run on virtual threads.
  */
 public final class StreamBearer implements MuxBearer {
 
@@ -43,12 +42,27 @@ public final class StreamBearer implements MuxBearer {
       while (read < len) {
         int n = in.read(dst, off + read, len - read);
         if (n < 0) {
-          throw new MuxException("bearer reached end of stream after " + read + "/" + len + " bytes");
+          // Clean peer close (FIN): EOF mid-read. `read`/`len` show whether it landed on a frame
+          // boundary (read==0, an idle close) or mid-frame (a truncated SDU — abnormal).
+          throw new MuxException(
+              "bearer reached end of stream (peer closed) after " + read + "/" + len + " bytes");
         }
         read += n;
       }
     } catch (IOException e) {
-      throw new MuxException("bearer read failed", e);
+      // Surface the concrete cause inline (not just in the stack): "Connection reset by peer",
+      // "Broken pipe", "Socket closed", a read timeout, etc. — the signal that distinguishes a
+      // peer-initiated reset / rate-limit drop from a local close, plus how far into the frame we
+      // got. The original exception is kept as the cause for a full trace.
+      throw new MuxException(
+          "bearer read failed after "
+              + read
+              + "/"
+              + len
+              + " bytes: "
+              + e.getClass().getSimpleName()
+              + (e.getMessage() != null ? ": " + e.getMessage() : ""),
+          e);
     }
   }
 
