@@ -331,6 +331,36 @@ final class ConwayTxTest {
   }
 
   @Test
+  void capturesGovernanceProposals() {
+    // GOV: a proposal_procedure [deposit, reward_account, gov_action(info=[6]), anchor] decodes
+    // into
+    // Transaction.governanceProposals for per-tx validation (deposit + reward-account checks).
+    byte[] rewardAccount = filled(29, 0xE0);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(20) // proposal_procedures
+            .writeArrayHeader(1)
+            .writeArrayHeader(4)
+            .writeUInt(500_000_000L) // deposit
+            .writeBytes(rewardAccount) // reward_account
+            .writeArrayHeader(1)
+            .writeUInt(6) // gov_action = info_action [6]
+            .writeNull() // anchor
+            .toByteArray();
+    Transaction tx = ConwayTx.decodeBody(body);
+    assertEquals(1, tx.governanceProposals().size());
+    Governance.ProposalProcedure p = tx.governanceProposals().get(0);
+    assertEquals(500_000_000L, p.deposit());
+    assertArrayEquals(rewardAccount, p.rewardAccount());
+    assertTrue(p.action() instanceof Governance.GovAction.InfoAction, "info action decoded");
+  }
+
+  @Test
   void rejectsMetadatumTextLeafOver64Bytes() {
     // TX-21: a transaction_metadatum text leaf > 64 bytes is invalid (Conway text .size 0..64);
     // cardano-node rejects such a tx, so bean must reject it on the admission path too.

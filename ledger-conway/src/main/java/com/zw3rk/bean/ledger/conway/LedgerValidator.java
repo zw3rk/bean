@@ -165,6 +165,7 @@ public final class LedgerValidator {
     requireMinUtxo(tx);
     requireNetwork(tx);
     requireBodyNetworkId(tx);
+    requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
     spendAndProduce(tx);
   }
 
@@ -473,6 +474,49 @@ public final class LedgerValidator {
     }
   }
 
+  /**
+   * GOV (stateless subset of the Conway GOV rule): for each governance proposal the tx submits,
+   *
+   * <ul>
+   *   <li>the deposit must equal the {@code govActionDeposit} parameter (cardano-ledger {@code
+   *       ProposalDepositIncorrect}) — checked when the parameter is known (full validation);
+   *   <li>the deposit-return reward account must be on the expected network ({@code
+   *       ProposalProcedureNetworkIdMismatch}), its network being the header's low nibble.
+   * </ul>
+   *
+   * The <em>state-dependent</em> GOV checks are deliberately deferred — vote references to tabled
+   * actions ({@code GovActionsDoNotExist}), prev-action chaining ({@code InvalidPrevGovActionId}),
+   * voter existence ({@code VotersDoNotExist}), expiry ({@code VotingOnExpiredGovAction}), and the
+   * treasury-withdrawal account/zero checks — because bean's live governance/committee/pool view is
+   * not yet authoritative during per-tx validation, and judging against a stale view would risk a
+   * false reject (a self-inflicted split). A no-op for a tx with no proposals.
+   */
+  private void requireGovernanceProposals(Transaction tx) {
+    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+      if (pparams != null
+          && pparams.govActionDeposit() > 0
+          && proposal.deposit() != pparams.govActionDeposit()) {
+        throw new ValidationException(
+            "proposal deposit "
+                + proposal.deposit()
+                + " != govActionDeposit "
+                + pparams.govActionDeposit()
+                + " (ProposalDepositIncorrect) in tx "
+                + id(tx));
+      }
+      byte[] account = proposal.rewardAccount();
+      if (networkId >= 0 && account.length > 0 && (account[0] & 0x0F) != networkId) {
+        throw new ValidationException(
+            "proposal reward account on wrong network ("
+                + (account[0] & 0x0F)
+                + " != "
+                + networkId
+                + ", ProposalProcedureNetworkIdMismatch) in tx "
+                + id(tx));
+      }
+    }
+  }
+
   /** The transaction's serialized size must not exceed the {@code maxTxSize} parameter. */
   private void requireMaxTxSize(long size) {
     if (pparams == null || pparams.maxTxSize() <= 0) {
@@ -535,6 +579,7 @@ public final class LedgerValidator {
     // wrong-network output / withdrawal / body-network at admission (TX-6).
     requireNetwork(tx);
     requireBodyNetworkId(tx);
+    requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
     spendAndProduce(tx);
   }
 
@@ -854,6 +899,13 @@ public final class LedgerValidator {
     long produced = tx.fee() + tx.donation() + certs.explicitDeposits();
     for (Transaction.Output output : tx.outputs()) {
       produced += output.value().coin();
+    }
+    // GOV: each governance proposal locks its deposit (== govActionDeposit, enforced by
+    // requireGovernanceProposals), refunded on enactment/expiry — so it is part of "produced",
+    // exactly like a certificate deposit. Without this a real proposal tx (in = out + fee +
+    // govActionDeposit) would fail conservation.
+    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+      produced += proposal.deposit();
     }
     if (certs.keyRegistrations() != 0 || certs.keyDeregistrations() != 0) {
       // Key deposits depend on pparams; when unavailable, skip deposit adjustments

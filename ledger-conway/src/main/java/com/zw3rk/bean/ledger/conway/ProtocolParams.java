@@ -38,7 +38,8 @@ public record ProtocolParams(
     long maxValSize,
     long maxCollateralInputs,
     long maxTxExUnitsMem,
-    long maxTxExUnitsSteps) {
+    long maxTxExUnitsSteps,
+    long govActionDeposit) {
 
   /** The min-UTxO constant overhead (20 words × 8 bytes), per babbageMinUTxOValue. */
   public static final long MIN_UTXO_OVERHEAD = 160;
@@ -125,6 +126,39 @@ public record ProtocolParams(
         0,
         0,
         0,
+        0);
+  }
+
+  /**
+   * The 12-field form without the governance-action deposit (GOV) — defaults it to 0 (no
+   * proposal-deposit check). The full snapshot load uses the 13-arg canonical constructor.
+   */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte,
+      long collateralPercentage,
+      long maxValSize,
+      long maxCollateralInputs,
+      long maxTxExUnitsMem,
+      long maxTxExUnitsSteps) {
+    this(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
         0);
   }
 

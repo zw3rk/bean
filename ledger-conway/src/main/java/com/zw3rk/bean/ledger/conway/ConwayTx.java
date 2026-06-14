@@ -320,6 +320,11 @@ public final class ConwayTx {
                 validityEnd[0] < 0
                     ? java.util.OptionalLong.empty()
                     : java.util.OptionalLong.of(validityEnd[0]));
+    // GOV: when the tx carries governance procedures, decode the structured proposals (deposit,
+    // reward account, action) for per-tx GOV validation. Reuses Governance.fromTxBody — the same
+    // decoder GovState applies to followed blocks — so it is exercised only for governance txs.
+    List<Governance.ProposalProcedure> governanceProposals =
+        hasGovernanceActions[0] ? Governance.fromTxBody(body).proposals() : List.of();
     return new Transaction(
         Blake2b.hash256(body),
         inputs,
@@ -338,7 +343,8 @@ public final class ConwayTx {
         requiredKeyWitnesses,
         withdrawalRewardAccounts,
         requiredScriptWitnesses,
-        hasGovernanceActions[0]);
+        hasGovernanceActions[0],
+        governanceProposals);
   }
 
   /** Decode a {@code set<addr_keyhash>} (optional set tag 258) into 28-byte hashes. */

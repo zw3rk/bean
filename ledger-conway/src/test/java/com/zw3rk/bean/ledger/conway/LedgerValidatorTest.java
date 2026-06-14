@@ -1109,6 +1109,105 @@ final class LedgerValidatorTest {
     assertFalse(validator.contains(spent), "governance tx with the needed script applied");
   }
 
+  // ---- GOV: proposal deposit + reward-account network (stateless GOV rule) -
+
+  /** A governance tx submitting the given proposals (hasGovernanceActions = true). */
+  private static Transaction txWithProposals(
+      byte[] txId,
+      List<Transaction.Input> inputs,
+      List<Transaction.Output> outputs,
+      long fee,
+      List<Governance.ProposalProcedure> proposals) {
+    return new Transaction(
+        txId,
+        inputs,
+        outputs,
+        fee,
+        0,
+        0,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        -1,
+        List.of(),
+        List.of(),
+        List.of(),
+        true,
+        proposals);
+  }
+
+  @Test
+  void acceptsProposalWithCorrectDepositAndConservation() {
+    // govActionDeposit = 100; the proposal locks exactly that, and conservation balances
+    // (in 1_000_000 == out 999_900 + fee 0 + deposit 100).
+    ProtocolParams pp =
+        new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 0, 0, 0, 100); // govActionDeposit
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Governance.ProposalProcedure proposal =
+        new Governance.ProposalProcedure(
+            100, filled(29, 0xE0), new Governance.GovAction.InfoAction());
+    Transaction tx =
+        txWithProposals(txId, List.of(spent), List.of(output(999_900)), 0, List.of(proposal));
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000), pp);
+    validator.applyBlockTransaction(
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
+    assertFalse(validator.contains(spent), "valid proposal tx applied");
+  }
+
+  @Test
+  void rejectsProposalWithWrongDeposit() {
+    // govActionDeposit = 200, but the proposal locks 100 -> ProposalDepositIncorrect. Conservation
+    // still balances (it accounts the declared deposit), so the GOV deposit check is what rejects.
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 0, 0, 0, 200);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Governance.ProposalProcedure proposal =
+        new Governance.ProposalProcedure(
+            100, filled(29, 0xE0), new Governance.GovAction.InfoAction());
+    Transaction tx =
+        txWithProposals(txId, List.of(spent), List.of(output(999_900)), 0, List.of(proposal));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                new LedgerValidator(utxoWith(spent, 1_000_000), pp).applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("ProposalDepositIncorrect"), ex.getMessage());
+  }
+
+  @Test
+  void rejectsProposalRewardAccountWrongNetwork() {
+    // On a mainnet validator, a testnet (header low-nibble 0) proposal reward account is rejected
+    // (ProposalProcedureNetworkIdMismatch). govActionDeposit unset (0) so only the network check
+    // fires; the output is on mainnet so requireNetwork passes first.
+    ProtocolParams pp = new ProtocolParams(0, 0);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction.Output mainnetOut =
+        new Transaction.Output(filled(29, 0x01), Transaction.Value.ada(1000)); // network nibble 1
+    Governance.ProposalProcedure proposal =
+        new Governance.ProposalProcedure(
+            0, filled(29, 0xE0), new Governance.GovAction.InfoAction());
+    Transaction tx =
+        txWithProposals(txId, List.of(spent), List.of(mainnetOut), 0, List.of(proposal));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () -> new LedgerValidator(utxoWith(spent, 1000), pp, 1).applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("ProposalProcedureNetworkIdMismatch"), ex.getMessage());
+  }
+
   @Test
   void requiresCertificateAndWithdrawalKeyWitnesses() {
     // H-2: a tx whose withdrawal/cert/pool-owner authorizer is a key credential must carry that

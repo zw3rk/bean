@@ -205,6 +205,7 @@ public final class SnapshotLoader {
     long maxCollateralInputs = 0;
     long maxTxExUnitsMem = 0;
     long maxTxExUnitsSteps = 0;
+    long govActionDeposit = 0;
     Ratio refScriptCostPerByte = Ratio.ZERO;
     if (fieldCount > 30) {
       r.skipValue(); // 15 costModels
@@ -216,9 +217,12 @@ public final class SnapshotLoader {
       maxValSize = r.readUInt(); // 19 maxValSize
       collateralPercentage = r.readUInt(); // 20 collateralPercentage
       maxCollateralInputs = r.readUInt(); // 21 maxCollateralInputs
-      for (int i = 22; i <= 29; i++) {
-        r.skipValue(); // 22 poolVotingThresholds .. 29 dRepActivity
+      for (int i = 22; i <= 26; i++) {
+        r.skipValue(); // 22 poolVotingThresholds .. 26 govActionLifetime
       }
+      govActionDeposit = r.readUInt(); // 27 govActionDeposit (GOV proposal deposit)
+      r.skipValue(); // 28 dRepDeposit
+      r.skipValue(); // 29 dRepActivity
       refScriptCostPerByte = readRational(r); // 30
     }
     return new ProtocolParams(
@@ -233,7 +237,8 @@ public final class SnapshotLoader {
         maxValSize,
         maxCollateralInputs,
         maxTxExUnitsMem,
-        maxTxExUnitsSteps);
+        maxTxExUnitsSteps,
+        govActionDeposit);
   }
 
   /**
