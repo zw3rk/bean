@@ -385,6 +385,14 @@ KeepAlive liveness.
 - **TX-8 — Missing protocol params/checks:** `maxTxExUnits`, `maxValSize`
   (`OutputTooBigUTxO`), `maxCollateralInputs` (`TooManyCollateralInputs`) not
   modelled (`ProtocolParams.java:30-38`); the node enforces all three on every tx.
+  **FIXED (`354adfb`)** — all three are now read positionally from the snapshot
+  PParams (idx 17/19/21) into the 12-field `ProtocolParams`, and `LedgerValidator`
+  enforces them on both apply paths (block follow + mempool), grounded in
+  cardano-ledger master (`Alonzo.validateOutputTooBigUTxO` /
+  `validateTooManyCollateralInputs` / `validateExUnitsTooBigUTxO`, to which
+  Babbage/Conway delegate). `maxValSize` uses the value's wire size (never shorter
+  than the canonical measure node uses → never more lenient; the narrow reverse gap
+  is documented at the check). Positive + negative tests in `LedgerValidatorTest`.
 - **TX-9 — Native scripts evaluated only for spent inputs**
   (`LedgerValidator.java:381-402`), not for minting policies, script-credential
   certificates, or script-credential reward accounts. A native mint policy
