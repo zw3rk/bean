@@ -280,3 +280,40 @@ Multi-peer follow with own Praos fork choice: bean tracks N peers, selects the b
 validated chain by the confirmed Praos order (k-bounded), reorgs all state
 consistently, reconnects/bans peers — and **F2 (same tip as cardano-node on
 competing chains) + F3 (multi-peer soak across a drop + reorg) are green**.
+
+---
+
+## Implementation status (2026-06-14)
+
+All components are implemented, unit/property/end-to-end tested, and integrated to `master`:
+
+| Stage | What | Where |
+|---|---|---|
+| A1 | Praos `ChainOrder` research, 2 reconciled passes | `lode/research/consensus/{chain-selection,REVIEW}.md` |
+| A2 | `SelectView` + `BlockHeader` tiebreak fields (issuer, VRF output, opcert) | `consensus/SelectView`, `network-protocols/BlockHeader` |
+| A3 | `ChainOrder` comparator + `VrfTiebreakerFlavor` (CONWAY=Restricted 5) | `consensus/ChainOrder` |
+| B1 | `ChainDb.switchToFork` (atomic, restore-on-failure, refuses >k) | `storage/ChainDb` |
+| B2 | `ReorgCoordinator` + **GovernanceTracker precise rollback** (gap closed) | `node-app/ReorgCoordinator`, `GovernanceTracker` |
+| C1 | `CandidateFragment` (validated header window) | `consensus/CandidateFragment` |
+| C2 | `HeaderFirstFollow` (per-peer header-first event handler, fetch-on-select) | `node-app/HeaderFirstFollow` |
+| D1 | `ChainSelection` + `ChainDbReorgExecutor` (own fork choice; true-common-ancestor) | `node-app/ChainSelection`, `ChainDbReorgExecutor` |
+| E1/E4 | `CandidateRegistry` (peer fragments + ban/bound) | `node-app/CandidateRegistry` |
+| E2 | `MultiPeerSelection` (cross-candidate fold) | `consensus/MultiPeerSelection` |
+| E1–E4 | `MultiPeerFollower` (orchestration + `tcpFactory`) | `node-app/MultiPeerFollower` |
+| F1 | comparator order-law properties | `ChainOrderProperties` |
+| F4 | adversarial corpus, end-to-end | `node-app/AdversarialFollowTest` |
+| F2 leg 1 | spec-derived fork-choice differential | `make fork-choice-diff` |
+
+**Owner-gated remainder** (the plan's own staging — "single-peer stays default until proven on a
+live multi-peer soak"):
+
+- **Live wiring into `FullNodeMain`.** `MultiPeerFollower` is invokable (`tcpFactory`) but not yet
+  the node's default follow path. Wiring it needs the **per-peer enforce-mode header-validator**
+  design (each peer's candidate validated with its own nonce/opcert state — sharing one
+  `HeaderMonitor` across divergent candidates would corrupt its state) and must be validated by the
+  soak before becoming default. Keep `NodeFollower` (single-peer) the default until then.
+- **F2 leg 2** — live differential vs a stock cardano-node on replayed real reorgs
+  ([lode/runbooks/fork-choice-differential.md](../runbooks/fork-choice-differential.md)).
+- **F3** — the multi-peer soak across a deliberate peer drop + a real reorg (extends `make soak`).
+
+All three need a running/prebuilt cardano-node + network access (the same gating as the M6 soak).
