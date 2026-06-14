@@ -212,26 +212,40 @@ public final class LedgerValidator {
     if (collateral.inputs().isEmpty()) {
       throw new ValidationException("phase-2-failed tx has no collateral inputs: " + id(tx));
     }
+    // Babbage (CIP-40) relaxed the Alonzo per-input ada-only rule: collateral inputs MAY carry
+    // multi-assets, as long as the collateral BALANCE (Σ inputs − collateral return) is ada-only —
+    // the collateral return takes the assets back. Upstream
+    // Babbage.Rules.Utxo.validateCollateralContainsNonADA: isAdaOnly (collateralBalance <-> return
+    // value). Checking individual inputs (or the return) for ada-only false-rejects real on-chain
+    // txs (Regression_babbage_collateral_balance_ada_only). Accumulate the net multi-asset balance
+    // here and require it empty below.
     long collateralIn = 0;
+    Map<AssetId, BigInteger> collateralBalance = new HashMap<>();
     for (Transaction.Input input : collateral.inputs()) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null) {
         throw new ValidationException("collateral input not found in UTxO: " + input);
       }
-      if (!entry.assets().isEmpty()) {
-        // Collateral must be ada-only (feesOK / validateScriptsNotPaidUTxO): a multi-asset
-        // collateral input cannot be collected cleanly (M-4).
-        throw new ValidationException(
-            "collateral input is not ada-only: " + input + " in tx " + id(tx));
-      }
       collateralIn += entry.coin();
+      entry.assets().addInto(collateralBalance, +1); // Σ collateral inputs
     }
     requireWitnesses(tx, blockTx.witnessSet(), collateral.inputs()); // collateral keys must sign
-    if (collateral.returnOutput() != null && collateral.returnOutput().value().hasMultiAsset()) {
-      throw new ValidationException("collateral return output is not ada-only in tx " + id(tx));
+    long returned = 0;
+    if (collateral.returnOutput() != null) {
+      returned = collateral.returnOutput().value().coin();
+      collateral.returnOutput().value().multiAsset().addInto(collateralBalance, -1); // − return
     }
-    long returned =
-        collateral.returnOutput() == null ? 0 : collateral.returnOutput().value().coin();
+    for (Map.Entry<AssetId, BigInteger> e : collateralBalance.entrySet()) {
+      if (e.getValue().signum() != 0) {
+        throw new ValidationException(
+            "collateral balance is not ada-only (net "
+                + e.getValue()
+                + " of "
+                + e.getKey()
+                + ") in tx "
+                + id(tx));
+      }
+    }
     if (collateral.total() != 0 && collateralIn != returned + collateral.total()) {
       throw new ValidationException(
           "collateral not balanced (inputs "
