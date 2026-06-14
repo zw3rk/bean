@@ -59,3 +59,31 @@ tasks.register<JavaExec>("fullNode") {
         args((project.property("nodeArgs") as String).split(" "))
     }
 }
+
+// Measurement harness (lode/plan/sync-measurement-harness.md): export a fixed block corpus from a
+// local ImmutableDb (the blocks a prior `make node` run settled).
+//   gradle :node-app:corpusExport -PcorpusArgs="--immutable <file> --out <dir> --from-block N --count M"
+tasks.register<JavaExec>("corpusExport") {
+    group = "benchmark"
+    description = "Export a fixed block corpus from a local ImmutableDb (the harness's input)."
+    mainClass.set("com.zw3rk.bean.node.bench.CorpusExportMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("corpusArgs")) {
+        args((project.property("corpusArgs") as String).split(" "))
+    }
+}
+
+// Measurement harness: replay a corpus against a snapshot with NO network — the reproducible,
+// network-free macro benchmark of decode + validation + apply + persist + mempool.
+//   gradle :node-app:replayBench -PreplayArgs="--snapshot <dir> --corpus <dir> --validate enforce"
+tasks.register<JavaExec>("replayBench") {
+    group = "benchmark"
+    description = "Replay a block corpus with no network and emit metrics JSON (macro benchmark)."
+    mainClass.set("com.zw3rk.bean.node.bench.ReplayBenchmarkMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("replayArgs")) {
+        args((project.property("replayArgs") as String).split(" "))
+    }
+}

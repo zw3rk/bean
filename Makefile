@@ -26,6 +26,15 @@ EPOCHS        ?= 1                   # `make soak` gate: epoch boundaries with z
 INTERVAL      ?= 60                  # `make soak` seconds between tip/pparams cross-checks
 WALLET_ARGS   ?=                     # Additional args for `make wallet-cli` (e.g. "mnemonic-gen")
 WALLET_SOCKET ?= db/node.socket      # N2C socket path for `make wallet` — match with `make n2c-serve`
+# Benchmark / measurement harness — lode/plan/sync-measurement-harness.md
+IMMUTABLE     ?=                     # `corpus-export` ImmutableDb file (e.g. node-app/db/preview/immutable)
+FROM_BLOCK    ?=                     # `corpus-export` first block number (its predecessor = the snapshot point)
+COUNT         ?= 4096                # `corpus-export` number of blocks to capture
+OUT           ?=                     # output path (corpus dir for export; metrics.json for bench-replay)
+CORPUS        ?=                     # corpus dir for `bench-replay`
+SNAPSHOT_DIR  ?=                     # snapshot dir the corpus follows (state + tables) for `bench-replay`
+BENCH_VALIDATE ?= none               # `bench-replay` validation level: none | monitor | enforce
+BENCH_RUNS    ?= 5                   # `bench-replay` passes (run 0 is warm-up, excluded from the summary)
 
 NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
@@ -42,7 +51,8 @@ C_CY  := \033[36m
         conformance-upstream \
         lint format jextract run forge-serve clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules \
-        wallet wallet-cli wallet-test soak
+        wallet wallet-cli wallet-test soak \
+        corpus-export bench-replay bench bench-baseline bench-compare
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -142,6 +152,15 @@ wallet-cli: ## 👛 Run bean-wallet CLI (headless). Args passed via WALLET_ARGS=
 
 wallet-test: ## 🧪 Run bean-wallet unit + integration tests
 	$(GRADLE) :bean-wallet:test
+
+#=== Benchmark (chain-validation harness — lode/plan/sync-measurement-harness.md) ===
+corpus-export: ## 📼 Export a fixed block corpus from a local ImmutableDb (IMMUTABLE= FROM_BLOCK= COUNT= OUT=)
+	@test -n "$(strip $(IMMUTABLE))" -a -n "$(strip $(OUT))" -a -n "$(strip $(FROM_BLOCK))" || { printf "$(C_B)corpus-export needs IMMUTABLE= OUT= FROM_BLOCK= [COUNT=$(COUNT)]$(C_RST)\n"; exit 2; }
+	$(GRADLE) :node-app:corpusExport -PcorpusArgs="--immutable $(strip $(IMMUTABLE)) --out $(strip $(OUT)) --from-block $(strip $(FROM_BLOCK)) --count $(strip $(COUNT)) --network $(NETWORK)"
+
+bench-replay: ## ⏱  Replay a corpus with NO network (CORPUS= SNAPSHOT_DIR= BENCH_VALIDATE=none|monitor|enforce BENCH_RUNS= OUT=)
+	@test -n "$(strip $(CORPUS))" -a -n "$(strip $(SNAPSHOT_DIR))" || { printf "$(C_B)bench-replay needs CORPUS= and SNAPSHOT_DIR=$(C_RST)\n"; exit 2; }
+	$(GRADLE) :node-app:replayBench -PreplayArgs="--snapshot $(strip $(SNAPSHOT_DIR)) --corpus $(strip $(CORPUS)) --validate $(strip $(BENCH_VALIDATE)) --runs $(strip $(BENCH_RUNS)) --network $(NETWORK)$(if $(strip $(OUT)), --out $(strip $(OUT)),)"
 
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices
