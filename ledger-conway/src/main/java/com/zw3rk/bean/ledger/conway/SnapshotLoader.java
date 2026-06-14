@@ -195,18 +195,29 @@ public final class SnapshotLoader {
       r.skipValue(); // 7 EMax .. 13 minPoolCost
     }
     long coinsPerUtxoByte = r.readUInt(); // 14 coinsPerUTxOByte (CoinPerByte)
-    // idx 20 collateralPercentage and idx 30 minFeeRefScriptCostPerByte (the last Conway field).
-    // Older (pre-Conway-fee) snapshots stop before idx 30 — default both to zero (no surcharge / no
-    // collateral-sufficiency check).
+    // The TX-8 limits sit between coinsPerUTxOByte (14) and the last Conway field (30
+    // minFeeRefScriptCostPerByte): 17 maxTxExUnits, 19 maxValSize, 20 collateralPercentage, 21
+    // maxCollateralInputs (positional order — verified consistent with the validated 14/20/30
+    // indices, distinct from the sparse protocol_param_update map keys). Older (pre-Conway-fee)
+    // snapshots stop before idx 30 — default everything past 14 to zero (no check).
     long collateralPercentage = 0;
+    long maxValSize = 0;
+    long maxCollateralInputs = 0;
+    long maxTxExUnitsMem = 0;
+    long maxTxExUnitsSteps = 0;
     Ratio refScriptCostPerByte = Ratio.ZERO;
     if (fieldCount > 30) {
-      for (int i = 15; i <= 19; i++) {
-        r.skipValue(); // 15 costModels .. 19 maxValSize
-      }
+      r.skipValue(); // 15 costModels
+      r.skipValue(); // 16 prices (execution unit prices)
+      r.readArrayHeader(); // 17 maxTxExUnits = [mem, steps]
+      maxTxExUnitsMem = r.readUInt();
+      maxTxExUnitsSteps = r.readUInt();
+      r.skipValue(); // 18 maxBlockExUnits
+      maxValSize = r.readUInt(); // 19 maxValSize
       collateralPercentage = r.readUInt(); // 20 collateralPercentage
-      for (int i = 21; i <= 29; i++) {
-        r.skipValue(); // 21 maxCollateralInputs .. 29 dRepActivity
+      maxCollateralInputs = r.readUInt(); // 21 maxCollateralInputs
+      for (int i = 22; i <= 29; i++) {
+        r.skipValue(); // 22 poolVotingThresholds .. 29 dRepActivity
       }
       refScriptCostPerByte = readRational(r); // 30
     }
@@ -218,7 +229,11 @@ public final class SnapshotLoader {
         maxTxSize,
         coinsPerUtxoByte,
         refScriptCostPerByte,
-        collateralPercentage);
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps);
   }
 
   /**

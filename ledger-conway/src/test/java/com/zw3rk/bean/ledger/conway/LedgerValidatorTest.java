@@ -938,4 +938,105 @@ final class LedgerValidatorTest {
         () ->
             new LedgerValidator(utxoWith(collateralIn, 5_000_000)).applyBlockTransaction(blockTx));
   }
+
+  // ---- TX-8: UTXO-rule size / budget limits -------------------------------
+
+  @Test
+  void rejectsOutputValueExceedingMaxValueSize() {
+    // maxValueSize = 5000; every other parameter unconstrained (0 ⇒ no check).
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 5000, 0, 0, 0);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    // An output whose value serializes to 6000 bytes (> maxValueSize 5000).
+    Transaction.Output big =
+        new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000), 0, 6000);
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(big), 0);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                new LedgerValidator(utxoWith(spent, 1_000_000), pp).applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("OutputTooBigUTxO"), ex.getMessage());
+  }
+
+  @Test
+  void acceptsOutputValueWithinMaxValueSize() {
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 5000, 0, 0, 0);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {8});
+    // A small value (100 bytes) on a script-locked output (no vkey witness needed); conserves 1000.
+    Transaction.Output small =
+        new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1000), 0, 100);
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(small), 0);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
+    // The full apply path runs to completion: the size check is the no-op of interest.
+    new LedgerValidator(utxoWith(spent, 1000), pp).applyBlockTransaction(blockTx);
+  }
+
+  @Test
+  void rejectsTooManyCollateralInputs() {
+    // maxCollateralInputs = 3.
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 3, 0, 0);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {9});
+    List<Transaction.Input> col =
+        List.of(
+            new Transaction.Input(filled(32, 0xC0), 0),
+            new Transaction.Input(filled(32, 0xC1), 0),
+            new Transaction.Input(filled(32, 0xC2), 0),
+            new Transaction.Input(filled(32, 0xC3), 0)); // 4 > maxCollateralInputs 3
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(output(1000)),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            new Transaction.Collateral(col, null, 0));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () -> new LedgerValidator(utxoWith(spent, 1000), pp).applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("TooManyCollateralInputs"), ex.getMessage());
+  }
+
+  @Test
+  void rejectsExecutionUnitsExceedingMaxTxExUnits() {
+    // maxTxExUnits memory = 1000 (steps unconstrained).
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 0, 1000, 0);
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {10});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(1000)), 0);
+    // Two redeemers summing 1200 mem > maxTxExUnitsMem 1000.
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[0], 600, 0),
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.SPEND, 1, new byte[0], new byte[0], 600, 0)));
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), ws, filled(10, 0), null, true);
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () -> new LedgerValidator(utxoWith(spent, 1000), pp).applyBlockTransaction(blockTx));
+    assertTrue(ex.getMessage().contains("ExUnitsTooBigUTxO"), ex.getMessage());
+  }
 }

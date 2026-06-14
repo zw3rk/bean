@@ -172,11 +172,21 @@ public record Transaction(
     }
   }
 
-  /** A transaction output: an address, a value, and its serialized CBOR size (for min-UTxO). */
-  public record Output(byte[] address, Value value, int serializedSize) {
-    /** Convenience for tests / synthetic outputs where the serialized size is irrelevant. */
+  /**
+   * A transaction output: an address, a value, the whole output's serialized CBOR size (for
+   * min-UTxO), and the <em>value</em>'s serialized size (for the Conway {@code maxValueSize} check,
+   * TX-8 {@code OutputTooBigUTxO}). {@code valueSize} is 0 for synthetic/test outputs that do not
+   * carry it (the size check is then a no-op).
+   */
+  public record Output(byte[] address, Value value, int serializedSize, int valueSize) {
+    /** Convenience for tests / synthetic outputs where the serialized sizes are irrelevant. */
     public Output(byte[] address, Value value) {
-      this(address, value, 0);
+      this(address, value, 0, 0);
+    }
+
+    /** Convenience for callers that record the whole-output size but not the value size. */
+    public Output(byte[] address, Value value, int serializedSize) {
+      this(address, value, serializedSize, 0);
     }
   }
 

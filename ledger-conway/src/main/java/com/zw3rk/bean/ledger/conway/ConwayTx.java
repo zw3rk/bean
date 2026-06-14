@@ -641,32 +641,40 @@ public final class ConwayTx {
   private static Transaction.Output decodeSizedOutput(CborReader r) {
     byte[] raw = bytes(r.readRawItem());
     Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(raw)));
-    return new Transaction.Output(o.address(), o.value(), raw.length);
+    // Keep the value's own size (captured by decodeOutput) alongside the whole-output size.
+    return new Transaction.Output(o.address(), o.value(), raw.length, o.valueSize());
   }
 
   private static Transaction.Output decodeOutput(CborReader r) {
     if (r.peekMajorType() == 5) { // post-alonzo map form
       byte[][] address = {new byte[0]};
       Transaction.Value[] value = {Transaction.Value.ada(0)};
+      int[] valueSize = {0};
       forEachMapEntry(
           r,
           key -> {
             switch (key) {
               case 0 -> address[0] = bytes(r.readByteString());
-              case 1 -> value[0] = decodeValue(r);
+              case 1 -> {
+                // Capture the value's serialized byte size for the maxValueSize check (TX-8).
+                byte[] rawValue = bytes(r.readRawItem());
+                value[0] = decodeValue(new CborReader(MemorySegment.ofArray(rawValue)));
+                valueSize[0] = rawValue.length;
+              }
               default -> r.skipValue();
             }
           });
-      return new Transaction.Output(address[0], value[0]);
+      return new Transaction.Output(address[0], value[0], 0, valueSize[0]);
     }
     // legacy array form: [address, value, ?datum_hash]
     long len = r.readArrayHeader();
     byte[] address = bytes(r.readByteString());
-    Transaction.Value value = decodeValue(r);
+    byte[] rawValue = bytes(r.readRawItem());
+    Transaction.Value value = decodeValue(new CborReader(MemorySegment.ofArray(rawValue)));
     for (long i = 2; i < len; i++) {
       r.skipValue(); // optional datum_hash
     }
-    return new Transaction.Output(address, value);
+    return new Transaction.Output(address, value, 0, rawValue.length);
   }
 
   private static Transaction.Value decodeValue(CborReader r) {

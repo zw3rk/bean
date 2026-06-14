@@ -124,6 +124,10 @@ public final class LedgerValidator {
     requireMaxTxSize(blockTx.size());
     requireMinFee(
         tx, blockTx.size()); // feesOK is unconditional — the min-fee binds even when invalid (M-4)
+    // TX-8: the UTXO-rule size/budget limits hold regardless of the phase-2 outcome.
+    requireValueSize(tx); // OutputTooBigUTxO
+    requireCollateralInputs(tx); // TooManyCollateralInputs
+    requireExUnits(tx, blockTx.witnessSet()); // ExUnitsTooBigUTxO
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
     Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet());
@@ -310,6 +314,94 @@ public final class LedgerValidator {
   }
 
   /**
+   * TX-8: no output's <em>value</em> may serialize to more than {@code maxValueSize} bytes
+   * (cardano-ledger {@code Alonzo.validateOutputTooBigUTxO}: {@code BSL.length (serialize v) >
+   * maxValSize} fails). A no-op without the parameter (0) or for synthetic outputs that carry no
+   * value size.
+   *
+   * <p>Subtlety vs upstream: cardano-ledger measures the <em>canonically re-serialized</em> value,
+   * whereas we measure the value's original wire bytes ({@code valueSize}). Non-canonical encodings
+   * (e.g. the on-chain {@code [coin, {}]} empty-multiasset form, see lode conway-decode-leniency)
+   * are never <em>shorter</em> than canonical, so our measure is always {@code >=} node's — we are
+   * never more lenient (we will not admit an over-big output node rejects). The reverse gap (a
+   * value canonically within the multi-kilobyte limit but with a few bytes of non-canonical padding
+   * that push the wire form over it) is the only way this could over-reject; it needs a
+   * deliberately malformed near-limit value relayed verbatim, which a forging node never emits for
+   * its own outputs. A faithful canonical measure would need a ledger-byte-identical {@code Value}
+   * encoder we do not yet have; revisit if such an encoder lands.
+   */
+  private void requireValueSize(Transaction tx) {
+    if (pparams == null || pparams.maxValSize() <= 0) {
+      return;
+    }
+    for (Transaction.Output output : tx.outputs()) {
+      if (output.valueSize() > pparams.maxValSize()) {
+        throw new ValidationException(
+            "output value "
+                + output.valueSize()
+                + " bytes exceeds maxValueSize "
+                + pparams.maxValSize()
+                + " (OutputTooBigUTxO) in tx "
+                + id(tx));
+      }
+    }
+  }
+
+  /**
+   * TX-8: the number of collateral inputs may not exceed {@code maxCollateralInputs}
+   * (cardano-ledger {@code TooManyCollateralInputs}). A no-op without the parameter or when the tx
+   * pledges no collateral.
+   */
+  private void requireCollateralInputs(Transaction tx) {
+    if (pparams == null || pparams.maxCollateralInputs() <= 0) {
+      return;
+    }
+    int n = tx.collateral().inputs().size();
+    if (n > pparams.maxCollateralInputs()) {
+      throw new ValidationException(
+          "too many collateral inputs ("
+              + n
+              + " > "
+              + pparams.maxCollateralInputs()
+              + ", TooManyCollateralInputs) in tx "
+              + id(tx));
+    }
+  }
+
+  /**
+   * TX-8: the transaction's total declared execution units (summed over its redeemers) may not
+   * exceed {@code maxTxExUnits} in either dimension (cardano-ledger {@code ExUnitsTooBigUTxO}). A
+   * no-op without the parameter or for a tx with no redeemers (the common, non-Plutus case).
+   */
+  private void requireExUnits(Transaction tx, WitnessSet witnessSet) {
+    if (pparams == null
+        || (pparams.maxTxExUnitsMem() <= 0 && pparams.maxTxExUnitsSteps() <= 0)
+        || witnessSet.redeemers().isEmpty()) {
+      return;
+    }
+    long mem = 0;
+    long steps = 0;
+    for (WitnessSet.Redeemer rd : witnessSet.redeemers()) {
+      mem += rd.exUnitsMem();
+      steps += rd.exUnitsSteps();
+    }
+    if ((pparams.maxTxExUnitsMem() > 0 && mem > pparams.maxTxExUnitsMem())
+        || (pparams.maxTxExUnitsSteps() > 0 && steps > pparams.maxTxExUnitsSteps())) {
+      throw new ValidationException(
+          "tx execution units ("
+              + mem
+              + " mem, "
+              + steps
+              + " steps) exceed maxTxExUnits ("
+              + pparams.maxTxExUnitsMem()
+              + " mem, "
+              + pparams.maxTxExUnitsSteps()
+              + " steps, ExUnitsTooBigUTxO) in tx "
+              + id(tx));
+    }
+  }
+
+  /**
    * The transaction body's declared {@code network_id} (tx_body key 15), when present, must equal
    * the expected network — cardano-ledger's {@code validateWrongNetworkInTxBody}, distinct from the
    * per-output address-network check above. Skipped when no network is configured.
@@ -405,6 +497,10 @@ public final class LedgerValidator {
     // not
     // admit (and then diffuse) such a tx. A no-op without protocol parameters (relaxed/test path).
     requireMinUtxo(tx);
+    // TX-8: the maxValueSize / maxCollateralInputs / maxTxExUnits limits also bind at admission.
+    requireValueSize(tx);
+    requireCollateralInputs(tx);
+    requireExUnits(tx, witnessSet);
     // Network checks bind in the mempool too, not only on the block path — the node rejects a
     // wrong-network output / withdrawal / body-network at admission (TX-6).
     requireNetwork(tx);

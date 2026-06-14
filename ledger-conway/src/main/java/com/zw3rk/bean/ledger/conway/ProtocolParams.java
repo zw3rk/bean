@@ -17,15 +17,14 @@
 package com.zw3rk.bean.ledger.conway;
 
 /**
- * The protocol parameters M2 phase-1 validation needs, read positionally from
- * the Conway PParams array (order per cardano-ledger {@code EncCBOR
- * (ConwayPParams Identity)}): the linear min-fee coefficients (idx 0/1), the max
- * transaction size (idx 3), the stake-key / pool deposits (idx 5/6),
- * coins-per-UTxO-byte (idx 14), and the reference-script cost per byte (idx 30,
- * the last Conway field).
+ * The protocol parameters M2 phase-1 validation needs, read positionally from the Conway PParams
+ * array (order per cardano-ledger {@code EncCBOR (ConwayPParams Identity)}): the linear min-fee
+ * coefficients (idx 0/1), the max transaction size (idx 3), the stake-key / pool deposits (idx
+ * 5/6), coins-per-UTxO-byte (idx 14), and the reference-script cost per byte (idx 30, the last
+ * Conway field).
  *
- * <p>Consider using a Builder pattern in the future to avoid constructor
- * explosion as more parameters are added.
+ * <p>Consider using a Builder pattern in the future to avoid constructor explosion as more
+ * parameters are added.
  */
 public record ProtocolParams(
     long minFeeA,
@@ -35,16 +34,20 @@ public record ProtocolParams(
     long maxTxSize,
     long coinsPerUtxoByte,
     Ratio minFeeRefScriptCostPerByte,
-    long collateralPercentage) {
+    long collateralPercentage,
+    long maxValSize,
+    long maxCollateralInputs,
+    long maxTxExUnitsMem,
+    long maxTxExUnitsSteps) {
 
   /** The min-UTxO constant overhead (20 words × 8 bytes), per babbageMinUTxOValue. */
   public static final long MIN_UTXO_OVERHEAD = 160;
 
   /**
    * The reference-script fee tier width (bytes) and price growth factor — fixed Conway constants,
-   * not protocol parameters (cardano-ledger {@code ppRefScriptCostStrideG} /
-   * {@code ppRefScriptCostMultiplierG}: {@code knownNonZeroBounded @25_600} and
-   * {@code boundRational 1.2}).
+   * not protocol parameters (cardano-ledger {@code ppRefScriptCostStrideG} / {@code
+   * ppRefScriptCostMultiplierG}: {@code knownNonZeroBounded @25_600} and {@code boundRational
+   * 1.2}).
    */
   public static final long REF_SCRIPT_COST_STRIDE = 25_600;
 
@@ -86,7 +89,43 @@ public record ProtocolParams(
       long maxTxSize,
       long coinsPerUtxoByte,
       Ratio minFeeRefScriptCostPerByte) {
-    this(minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte, minFeeRefScriptCostPerByte, 0);
+    this(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        0);
+  }
+
+  /**
+   * The 8-field form without the TX-8 limits (maxValSize / maxCollateralInputs / maxTxExUnits) —
+   * defaults them to 0 (no check). The full snapshot load uses the 12-arg canonical constructor.
+   */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte,
+      long collateralPercentage) {
+    this(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        0,
+        0,
+        0,
+        0);
   }
 
   /** Minimum fee for a transaction of {@code txSizeBytes} with no reference scripts. */
@@ -96,10 +135,10 @@ public record ProtocolParams(
 
   /**
    * Conway minimum fee: the linear term {@code txSize*minFeeA + minFeeB} plus the tiered
-   * reference-script surcharge over {@code refScriptsSize} bytes (cardano-ledger
-   * {@code getConwayMinFeeTx = alonzoMinFeeTx <+> tierRefScriptFee …}). {@code refScriptsSize} is
-   * the total {@code originalBytes} size of the reference scripts attached to the resolved outputs
-   * of the tx's inputs ∪ reference-inputs, counted non-distinctly.
+   * reference-script surcharge over {@code refScriptsSize} bytes (cardano-ledger {@code
+   * getConwayMinFeeTx = alonzoMinFeeTx <+> tierRefScriptFee …}). {@code refScriptsSize} is the
+   * total {@code originalBytes} size of the reference scripts attached to the resolved outputs of
+   * the tx's inputs ∪ reference-inputs, counted non-distinctly.
    */
   public long minFee(long txSizeBytes, long refScriptsSize) {
     return txSizeBytes * minFeeA
@@ -111,8 +150,8 @@ public record ProtocolParams(
    * The tiered reference-script fee: the first {@link #REF_SCRIPT_COST_STRIDE} bytes are priced at
    * {@code costPerByte}, each subsequent stride at a price multiplied by {@link
    * #REF_SCRIPT_COST_MULTIPLIER}. The running price and accumulator stay exact rationals; the floor
-   * is taken once over the whole sum — a faithful transcription of cardano-ledger's
-   * {@code tierRefScriptFee} (a per-tier floor would diverge on fractional prices).
+   * is taken once over the whole sum — a faithful transcription of cardano-ledger's {@code
+   * tierRefScriptFee} (a per-tier floor would diverge on fractional prices).
    */
   public static long tierRefScriptFee(Ratio costPerByte, long refScriptsSize) {
     Ratio acc = Ratio.ZERO;
