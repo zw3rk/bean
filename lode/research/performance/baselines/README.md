@@ -56,10 +56,15 @@ Findings:
   are the whole cost (~50 ms/512 blocks); turning CONS-2 on, **witness verification
   dominates** (~188 ms), which is exactly what T2 (parallel batch witness verify)
   attacks.
-- **`enforce` is not yet replay-able on real blocks**: it threw on a **min-fee
-  parity gap** — bean computed min-fee 175533 for a tx that paid 175489 (the network
-  accepted it). bean's min-fee is ~44 lovelace high here; CONS-2 stays monitor-only
-  until such parity gaps close (audit CONS-2). A concrete ledger-parity finding.
+- **`enforce` threw on a min-fee parity gap** — bean computed min-fee 175533 for a
+  tx that paid 175489 (the network accepted it), ~44 lovelace high. **Root-caused +
+  fixed** (`77e4fc7b`): bean sized the tx as `[body, wits, is_valid (, aux)]` but the
+  ledger sizes it via `toCBORForSizeComputation` (Alonzo `Tx.hs`) as a fixed 3-element
+  `[body, wits, aux/null]` that excludes `is_valid` — so a metadata-bearing tx was 1
+  byte too large (×`minFeeA` 44 = the 44-lovelace gap; no-aux txs coincided, hiding
+  it). `BlockTransaction.size()` (min-fee, maxTxSize, collateral %) is now byte-exact
+  with the ledger (regression `Regression_min_fee_size_excludes_is_valid`). A concrete
+  ledger-parity finding the replay surfaced — re-run `enforce` to confirm replay-clean.
 
 Reproduce (the JavaExec runs from `node-app/`, so pass **absolute** paths; run the
 capture node with `gradle --no-daemon` so libsodium loads):
