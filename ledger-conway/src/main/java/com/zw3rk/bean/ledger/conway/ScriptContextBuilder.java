@@ -151,6 +151,9 @@ public final class ScriptContextBuilder {
       // Certifying=Constr 3 [DCert] — the V1/V2 DCert is deferred (ledger errors on Conway-only
       // certs), so emit an empty placeholder DCert.
       case CERT -> constr(3, List.of(constr(0, List.of())));
+      // Voting/proposing are Conway (PlutusV3) purposes — a V1/V2 script is never run for them.
+      case VOTE, PROPOSE ->
+          throw new IllegalStateException("voting/proposing redeemer with a PlutusV1/V2 script");
     };
   }
 
@@ -171,6 +174,9 @@ public final class ScriptContextBuilder {
       case REWARD -> constr(2, List.of(credential(rewardCred(redeemer, tx)))); // bare cred (B3)
       case CERT ->
           constr(3, List.of(i(redeemer.index()), certAt(tx, redeemer.index()))); // (idx, TxCert)
+      // VotingScript=Constr 4 [Voter], ProposingScript=Constr 5 [Integer idx, ProposalProcedure].
+      case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index())));
+      case PROPOSE -> constr(5, List.of(i(redeemer.index()), proposalAt(tx, redeemer.index())));
     };
   }
 
@@ -219,6 +225,9 @@ public final class ScriptContextBuilder {
       case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
       case REWARD -> constr(2, List.of(credential(rewardCred(redeemer, tx))));
       case CERT -> constr(3, List.of(i(redeemer.index()), certAt(tx, redeemer.index())));
+      // Voting=Constr 4 [Voter], Proposing=Constr 5 [Integer idx, ProposalProcedure] (B5a/B5b).
+      case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index())));
+      case PROPOSE -> constr(5, List.of(i(redeemer.index()), proposalAt(tx, redeemer.index())));
     };
   }
 
@@ -362,6 +371,32 @@ public final class ScriptContextBuilder {
       out.add(proposalProcedure(p));
     }
     return out;
+  }
+
+  /**
+   * The Plutus {@code Voter} a VOTE redeemer redeems — the {@code voting_procedures} voter at the
+   * redeemer index, in {@code Voter} {@code Ord} (the order the votes map iterates, B5a).
+   */
+  private static byte[] voterAt(Transaction tx, int index) {
+    List<Governance.Voter> voters = new ArrayList<>(tx.governance().votes().keySet());
+    voters.sort(VOTER_ORDER);
+    if (voters.isEmpty()) {
+      return plutusVoter(
+          new Governance.Voter(Governance.Role.DREP_KEY, new byte[28])); // placeholder
+    }
+    return plutusVoter(voters.get(Math.min(index, voters.size() - 1)));
+  }
+
+  /**
+   * The Plutus {@code ProposalProcedure} a PROPOSE redeemer redeems — the tx proposal at the index.
+   */
+  private static byte[] proposalAt(Transaction tx, int index) {
+    List<Governance.ProposalProcedure> ps = tx.governanceProposals();
+    if (ps.isEmpty()) {
+      return constr(
+          0, List.of(i(0), credential(Credential.keyHash(new byte[28])), constr(6, List.of())));
+    }
+    return proposalProcedure(ps.get(Math.min(index, ps.size() - 1)));
   }
 
   /**

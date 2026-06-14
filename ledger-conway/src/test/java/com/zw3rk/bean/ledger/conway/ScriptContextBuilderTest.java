@@ -718,6 +718,75 @@ final class ScriptContextBuilderTest {
   }
 
   @Test
+  void v3VotingAndProposingRedeemerPurposes() {
+    byte[] drepHash = filled(28, 0x33);
+    byte[] keyAcct = filled(29, 0xE1);
+    Governance.Voter voter = new Governance.Voter(Governance.Role.DREP_KEY, drepHash);
+    Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes =
+        Map.of(voter, Map.of(new Governance.GovActionId(filled(32, 0xAA), 0), Governance.Vote.YES));
+    Governance.ProposalProcedure proposal =
+        new Governance.ProposalProcedure(500, keyAcct, new Governance.GovAction.InfoAction());
+    Transaction base = spendingTx();
+    Transaction tx =
+        new Transaction(
+            filled(32, 0x01),
+            base.inputs(),
+            base.outputs(),
+            base.fee(),
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            base.requiredSigners(),
+            base.validityInterval(),
+            MultiAsset.EMPTY,
+            List.of(),
+            -1,
+            -1,
+            List.of(),
+            List.of(),
+            List.of(),
+            true,
+            new Governance.TxGovernance(List.of(proposal), votes));
+    // A VOTE redeemer (index 0) and a PROPOSE redeemer (index 0); the builder re-sorts VOTE(4) <
+    // PROPOSE(5).
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.PROPOSE, 0, new byte[0], REDEEMER, 1000, 1000),
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.VOTE, 0, new byte[0], REDEEMER, 1000, 1000)));
+    WitnessSet.Redeemer voteR = ws.redeemers().get(1);
+
+    Constr scriptCtx =
+        constr(
+            parse(
+                ScriptContextBuilder.buildContext(
+                    WitnessSet.PlutusScript.Language.V3, voteR, tx, ws, spendUtxo())),
+            0,
+            3);
+    Constr txInfo = constr(scriptCtx.fields().get(0), 0, 16);
+    MapD r3 = assertInstanceOf(MapD.class, txInfo.fields().get(9)); // V3 redeemers
+    assertEquals(2, r3.pairs().size());
+    // VOTE (tag 4) sorts before PROPOSE (tag 5).
+    Constr voting = constr(r3.pairs().get(0)[0], 4, 1); // Voting [Voter]
+    Constr plutusVoter = constr(voting.fields().get(0), 1, 1); // DRepVoter
+    assertBytes(constr(plutusVoter.fields().get(0), 0, 1).fields().get(0), drepHash); // PubKeyCred
+    Constr proposing = constr(r3.pairs().get(1)[0], 5, 2); // Proposing [idx, ProposalProcedure]
+    assertInt(proposing.fields().get(0), 0);
+    Constr pp = constr(proposing.fields().get(1), 0, 3); // ProposalProcedure
+    assertInt(pp.fields().get(0), 500); // deposit
+    constr(pp.fields().get(2), 6, 0); // InfoAction
+  }
+
+  @Test
   void v3VotesMapOrdersByVoterThenGovActionId() {
     Governance.Voter ccKey = new Governance.Voter(Governance.Role.CC_HOT_KEY, filled(28, 0x11));
     Governance.Voter ccScript =

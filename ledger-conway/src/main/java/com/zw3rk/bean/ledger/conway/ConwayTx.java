@@ -1194,9 +1194,9 @@ public final class ConwayTx {
           case 1 -> WitnessSet.Redeemer.Tag.MINT;
           case 2 -> WitnessSet.Redeemer.Tag.CERT;
           case 3 -> WitnessSet.Redeemer.Tag.REWARD;
-          // Conway governance redeemers (4=voting, 5=proposing): mapped best-effort; the redeemer
-          // tag is not used in phase-1, and Plutus phase-2 is deferred.
-          default -> WitnessSet.Redeemer.Tag.CERT;
+          case 4 -> WitnessSet.Redeemer.Tag.VOTE; // Conway voting redeemer
+          case 5 -> WitnessSet.Redeemer.Tag.PROPOSE; // Conway proposing redeemer
+          default -> throw new IllegalStateException("unknown redeemer tag " + tag);
         };
     // A redeemer carries no datum of its own — the datum comes from the spent output, resolved at
     // phase-2 time. Store the redeemer's plutus_data as the redeemer payload.

@@ -151,9 +151,10 @@ public final class Phase2Validator {
         }
         yield null;
       }
-      case CERT, REWARD ->
-          // Cert/reward credential resolution is not modelled yet (B4); fall back to the single
-          // witness script when unambiguous.
+      case CERT, REWARD, VOTE, PROPOSE ->
+          // Cert/reward/voting/proposing credential resolution is not modelled yet; fall back to
+          // the
+          // single witness script when unambiguous.
           allScripts.size() == 1 ? allScripts.getFirst() : null;
     };
   }

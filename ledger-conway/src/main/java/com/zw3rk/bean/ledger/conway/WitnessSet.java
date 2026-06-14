@@ -109,11 +109,19 @@ public record WitnessSet(
    */
   public record Redeemer(
       Tag tag, int index, byte[] datum, byte[] redeemerCbor, long exUnitsMem, long exUnitsSteps) {
+    /**
+     * The redeemer tag, in the Conway {@code redeemer_tag} wire order (0 spend, 1 mint, 2 cert, 3
+     * reward, 4 voting, 5 proposing) — which is also the V3 {@code PlutusPurpose}/{@code
+     * ScriptInfo} constructor order and the {@code RdmrPtr} {@code Ord} used to order the redeemers
+     * map.
+     */
     public enum Tag {
       SPEND,
       MINT,
       CERT,
-      REWARD
+      REWARD,
+      VOTE,
+      PROPOSE
     }
   }
 }
