@@ -89,7 +89,7 @@ fi
 git merge-base --is-ancestor master "$branch" \
   || die "master is not an ancestor after rebase — refusing to force (unexpected state)"
 if [ -n "$master_wt" ]; then
-  note "fast-forwarding master in $master_wt…"
+  note "fast-forwarding master in ${master_wt}…"
   git -C "$master_wt" merge --ff-only "$branch"
 else
   note "master is not checked out in any worktree — advancing the ref directly (ff)…"
