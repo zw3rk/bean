@@ -390,9 +390,14 @@ KeepAlive liveness.
   enforces them on both apply paths (block follow + mempool), grounded in
   cardano-ledger master (`Alonzo.validateOutputTooBigUTxO` /
   `validateTooManyCollateralInputs` / `validateExUnitsTooBigUTxO`, to which
-  Babbage/Conway delegate). `maxValSize` uses the value's wire size (never shorter
-  than the canonical measure node uses → never more lenient; the narrow reverse gap
-  is documented at the check). Positive + negative tests in `LedgerValidatorTest`.
+  Babbage/Conway delegate). Positive + negative tests in `LedgerValidatorTest`.
+  **Refined (`097c49e`)** — `maxValSize` now measures the <em>canonical</em>
+  serialized size via `MaryValueEncoder` (a byte-identical re-encoder of
+  `EncCBOR MaryValue`; nested map sorted in Haskell `Ord` = lexicographic
+  unsigned-byte order, integers via `CborWriter.writeInteger`). The wire size is
+  kept only as a fast lower bound; the encoder is consulted at the boundary, so a
+  value within the limit canonically but padded over it on the wire is correctly
+  accepted — the prior over-reject gap is closed.
 - **TX-9 — Native scripts evaluated only for spent inputs**
   (`LedgerValidator.java:381-402`), not for minting policies, script-credential
   certificates, or script-credential reward accounts. A native mint policy
