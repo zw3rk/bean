@@ -409,8 +409,9 @@ KeepAlive liveness.
   `getCertifyingScriptsNeeded`; `ConwayTx.requireCredentialWitness` now collects
   type-1 cert credentials into `Transaction.requiredScriptWitnesses`), each via the
   shared `requireNativeScriptCredentials` helper — Plutus/reference scripts deferred.
-  (Governance voter/proposal native scripts are the only remaining source, gated
-  with TX-10's extraneous deferral below.)
+  Governance **voting** (committee/DRep script voters) and **proposing** (parameter-
+  change/treasury-withdrawal guardrail policies) script needs are also decoded
+  (`f1c8f221`), so all six Conway `getScriptsNeeded` sources are covered.
 - **TX-10 — Missing/extraneous script witnesses not enforced**
   (`LedgerValidator.java:400`; no extraneous check). Node raises
   `MissingScriptWitnessesUTXOW`/`ExtraneousScriptWitnessesUTXOW`.
@@ -425,18 +426,19 @@ KeepAlive liveness.
     absent matches node exactly.
   - **EXTRANEOUS** — `requireNoExtraneousScriptWitnesses`: every script *provided*
     must be needed. Reference scripts come through the UTxO, not the witness set, so
-    they never count as provided (matching Babbage+). Deferred when the tx carries
-    governance actions (`Transaction.hasGovernanceActions`, set on keys 19/20), since
-    bean does not yet compute voter/proposal script needs — counting an
-    unneeded-looking script as extraneous there would be a false reject. For a
-    non-governance tx the spending/minting/rewarding/certifying needs are complete, so
-    the check is exact.
+    they never count as provided (matching Babbage+). Voting/proposing script needs
+    are now decoded (`f1c8f221`, best-effort via `readRawItem` so the main decode
+    stays aligned), but the check still **defers for governance txs**
+    (`Transaction.hasGovernanceActions`, set on keys 19/20) as a defensive backstop:
+    a best-effort parse miss could otherwise turn an unrecognised governance shape's
+    needed script into a false "extraneous" reject. For a non-governance tx the
+    spending/minting/rewarding/certifying needs are complete, so the check is exact.
   The two new `Transaction` fields (`requiredScriptWitnesses`, `hasGovernanceActions`)
   were added via a delegating 16-arg constructor, so existing callers were unaffected.
   The migrated deferral-shortcut tests moved to no-credential/reference-script
-  scenarios; full suite green. **Remaining (deferred):** decode voting/proposal script
-  credentials (keys 19/20) to extend the needed-set and un-defer the extraneous check
-  for governance txs.
+  scenarios; full suite green. **Residual (defensive):** the extraneous check stays
+  deferred for governance txs — to enforce it there too, make the voting/proposal
+  decode strict (throw on unrecognised gov_action shapes) and drop the guard.
 - **TX-11 — REJECT-DIVERGENCE (bean stricter than the node):** value conservation
   rejects a valid first-time pool registration, off by `poolDeposit`
   (`LedgerValidator.java:438-448`) — the branch adds neither key nor pool deposit
