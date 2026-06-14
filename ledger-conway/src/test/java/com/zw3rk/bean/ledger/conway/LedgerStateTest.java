@@ -338,4 +338,109 @@ final class LedgerStateTest {
     assertEquals(0L, s.pots().orElseThrow().fees()); // fees consumed into the reward pot
     assertEquals(301L, s.currentEpoch());
   }
+
+  // ---- item 4: precise rollback (bounded per-block undo log) ------------------------------------
+
+  private static LedgerPoint pt(long slot) {
+    return new LedgerPoint(slot, filled(32, (int) slot));
+  }
+
+  @Test
+  void rollbackUndoesBlocksPrecisely() {
+    byte[] poolA = filled(28, 0xAA);
+    Credential c = key(0x55);
+    LedgerState s = new LedgerState();
+    s.enableJournal(10);
+
+    // block 1: register + delegate c to poolA, and produce a 100-coin output to c
+    s.beginBlock(pt(100));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(new PoolDelegation(c, poolA)), List.of(c), List.of(), List.of(), List.of()));
+    s.applyTransaction(tx(filled(32, 0xA0), List.of(), baseAddress(0x55), 100L));
+    s.commitBlock();
+
+    // block 2: deregister c and spend that output (to a different staking credential)
+    s.beginBlock(pt(200));
+    s.applyStakeCerts(new TxStakeCerts(List.of(), List.of(), List.of(c), List.of(), List.of()));
+    s.applyTransaction(
+        tx(
+            filled(32, 0xB0),
+            List.of(new Transaction.Input(filled(32, 0xA0), 0)),
+            baseAddress(0x66),
+            40L));
+    s.commitBlock();
+    assertFalse(s.isRegistered(c));
+    assertEquals(0L, s.utxoStakeOf(c));
+    assertEquals(40L, s.utxoStakeOf(key(0x66)));
+
+    // roll back block 2 → state as of the end of block 1
+    s.rollbackTo(pt(100));
+    assertTrue(s.isRegistered(c));
+    assertEquals(Optional.of(hex(poolA)), s.delegatedPool(c));
+    assertEquals(100L, s.utxoStakeOf(c));
+    assertEquals(0L, s.utxoStakeOf(key(0x66)));
+
+    // roll back block 1 too → empty initial state
+    s.rollbackTo(pt(0));
+    assertFalse(s.isRegistered(c));
+    assertEquals(Optional.empty(), s.delegatedPool(c));
+    assertEquals(0L, s.utxoStakeOf(c));
+    assertEquals(0, s.delegationCount());
+  }
+
+  @Test
+  void rollbackUndoesProduceThenConsumeInSameBlock() {
+    LedgerState s = new LedgerState();
+    s.enableJournal(10);
+    byte[] producer = filled(32, 0xA0);
+    s.beginBlock(pt(100));
+    s.applyTransaction(tx(producer, List.of(), baseAddress(0x55), 100L)); // produce (producer,0)
+    s.applyTransaction(
+        tx(filled(32, 0xB0), List.of(new Transaction.Input(producer, 0)), baseAddress(0x66), 60L));
+    s.commitBlock();
+    assertEquals(0L, s.utxoStakeOf(key(0x55))); // produced then spent within the block
+    assertEquals(60L, s.utxoStakeOf(key(0x66)));
+
+    s.rollbackTo(pt(0)); // LIFO undo must net to the pre-block state
+    assertEquals(0L, s.utxoStakeOf(key(0x55)));
+    assertEquals(0L, s.utxoStakeOf(key(0x66)));
+    assertEquals(0, s.stakeCredentialCount());
+  }
+
+  @Test
+  void rollbackUndoesEpochTickAndPots() {
+    byte[] poolA = filled(28, 0xAA);
+    LedgerState s = new LedgerState();
+    s.enableJournal(10);
+    s.seedPoolVrf(vrfSeed(poolA, vrf(0x01)));
+    StakeSnapshot set = new StakeSnapshot(Map.of(key(0x11), 60L), Map.of(key(0x11), poolA));
+    s.seedSnapshots(EMPTY_SNAPSHOT, set, EMPTY_SNAPSHOT, 300L);
+    s.seedPots(new Pots(100L, 1000L, 50L));
+
+    s.beginBlock(pt(100));
+    s.tickEpoch(); // rotate: set ← empty mark, epoch 301
+    s.accrueFees(7L);
+    s.commitBlock();
+    assertEquals(301L, s.currentEpoch());
+    assertEquals(57L, s.pots().orElseThrow().fees());
+
+    s.rollbackTo(pt(0)); // undo the tick + the fee accrual
+    assertEquals(300L, s.currentEpoch());
+    assertEquals(50L, s.pots().orElseThrow().fees());
+    assertEquals(
+        60L, s.poolDistributionForEpoch(300L).orElseThrow().pools().get(0).stakeNumerator());
+  }
+
+  @Test
+  void rollbackIsNoOpWhenJournalDisabled() {
+    // Without enableJournal the begin/commit frames are inert and rollbackTo does nothing — the
+    // forward-only behaviour used by seeding and unit tests.
+    LedgerState s = new LedgerState();
+    s.beginBlock(pt(100));
+    s.applyTransaction(tx(filled(32, 0xA0), List.of(), baseAddress(0x55), 100L));
+    s.commitBlock();
+    s.rollbackTo(pt(0));
+    assertEquals(100L, s.utxoStakeOf(key(0x55))); // not undone
+  }
 }

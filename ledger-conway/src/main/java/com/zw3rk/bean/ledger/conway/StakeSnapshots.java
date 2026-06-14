@@ -76,6 +76,17 @@ public final class StakeSnapshots {
   }
 
   /**
+   * Restore the four fields wholesale (undo for {@link #rotate}, plan item 4): the snapshots are
+   * immutable records, so this re-points to the pre-rotation triple and epoch.
+   */
+  public void restore(StakeSnapshot mark, StakeSnapshot set, StakeSnapshot go, long currentEpoch) {
+    this.mark = mark;
+    this.set = set;
+    this.go = go;
+    this.currentEpoch = currentEpoch;
+  }
+
+  /**
    * The epoch this state currently operates in (leader election uses {@code distributionOf(set)}).
    */
   public long currentEpoch() {

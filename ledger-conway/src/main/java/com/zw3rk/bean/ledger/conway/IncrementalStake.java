@@ -48,7 +48,7 @@ import java.util.Map;
 public final class IncrementalStake {
 
   /** A spent-output's contribution: which staking credential it stakes for, and how much ada. */
-  private record StakeRef(Credential credential, long coin) {}
+  public record StakeRef(Credential credential, long coin) {}
 
   /**
    * staking credential → total controlled lovelace (the aggregate the distribution is built on).
@@ -110,5 +110,36 @@ public final class IncrementalStake {
   /** The number of stake-bearing unspent outputs currently indexed. */
   public int indexedOutputCount() {
     return index.size();
+  }
+
+  // ---- reversibility primitives (for the LedgerState undo log, plan item 4) -------------------
+
+  /**
+   * The indexed entry for {@code outRef}, or {@code null} if it is not a tracked stake-bearing
+   * output.
+   */
+  public StakeRef peek(Transaction.Input outRef) {
+    return index.get(outRef);
+  }
+
+  /**
+   * Restore a credential's aggregate to {@code value} (raw setter for undo): {@code 0} removes it
+   * (the absent state), matching the invariant that a zero balance is never stored.
+   */
+  public void setByCredential(Credential credential, long value) {
+    if (value == 0) {
+      byCredential.remove(credential);
+    } else {
+      byCredential.put(credential, value);
+    }
+  }
+
+  /** Restore the index entry for {@code outRef} (raw setter for undo): {@code null} removes it. */
+  public void setIndex(Transaction.Input outRef, StakeRef entry) {
+    if (entry == null) {
+      index.remove(outRef);
+    } else {
+      index.put(outRef, entry);
+    }
   }
 }

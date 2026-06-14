@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -64,12 +67,11 @@ import java.util.Set;
  * the follow loop; this class itself is <em>not</em> synchronized — confinement and locking are the
  * caller's responsibility (the {@code LedgerStateTracker} holds it under its monitor).
  *
- * <p><b>Rollback (open design decision).</b> A reorg within {@code k} can change which certificates
- * are in effect, which changes leadership — so unlike the forward-only governance accumulators, the
- * cert/stake state needs <em>precise</em> undo before it feeds leader-election validation. The
- * intended mechanism is a bounded per-block diff history (as {@link LedgerDb} keeps for the UTxO);
- * it is not built yet. Until then {@link #note} is a no-op placeholder and callers must treat a
- * rolled-back range as state they cannot yet trust.
+ * <p><b>Rollback.</b> A reorg within {@code k} can change which certificates are in effect, which
+ * changes leadership — so unlike the forward-only governance accumulators, the cert/stake state has
+ * <em>precise</em> undo: a bounded per-block log of inverse closures ({@link #enableJournal}/{@link
+ * #beginBlock}/{@link #commitBlock}/{@link #rollbackTo}), as {@link LedgerDb} keeps a diff history
+ * for the UTxO. A reorg restores the state bit-for-bit before the new chain re-applies forward.
  */
 public final class LedgerState {
 
@@ -103,6 +105,29 @@ public final class LedgerState {
   /** each staking credential's reward balance (the non-UTxO half of its active stake). */
   private final Map<Credential, Long> rewardBalances = new HashMap<>();
 
+  /**
+   * The bounded per-block undo log (plan item 4): {@code 0} disables journaling (seeding / fresh
+   * chain / unit tests); a positive {@code k} keeps the last {@code k} blocks' inverse closures so
+   * a reorg within {@code k} undoes precisely. Mirrors {@link LedgerDb}'s bounded diff history.
+   */
+  private int journalK = 0;
+
+  private final Deque<BlockUndo> history = new ArrayDeque<>();
+  private BlockUndo current;
+
+  /**
+   * One block's inverse closures, applied LIFO so a key touched repeatedly restores its pre-block
+   * value.
+   */
+  private static final class BlockUndo {
+    final LedgerPoint point;
+    final List<Runnable> undos = new ArrayList<>();
+
+    BlockUndo(LedgerPoint point) {
+      this.point = point;
+    }
+  }
+
   /** Start from empty state (a fresh chain). A snapshot-seeded constructor follows in 1b step 2. */
   public LedgerState() {}
 
@@ -116,18 +141,125 @@ public final class LedgerState {
    */
   public void applyStakeCerts(StakeDelegationCerts.TxStakeCerts certs) {
     for (Credential c : certs.stakeRegistrations()) {
-      registeredStake.add(c);
+      addRegistered(c);
     }
     for (StakeDelegationCerts.PoolDelegation d : certs.poolDelegations()) {
-      delegations.put(d.staker(), d.poolId());
+      putDelegation(d.staker(), d.poolId());
     }
     for (StakeDelegationCerts.PoolRegistration p : certs.poolRegistrations()) {
-      registeredPools.put(HEX.formatHex(p.poolId()), p.vrfKeyHash());
+      putPool(HEX.formatHex(p.poolId()), p.vrfKeyHash());
     }
     for (Credential c : certs.stakeDeregistrations()) {
-      registeredStake.remove(c);
-      delegations.remove(c); // a deregistered credential no longer delegates
+      removeRegistered(c);
+      removeDelegation(c); // a deregistered credential no longer delegates
     }
+  }
+
+  // ---- recording mutators (record the inverse into the open block's undo log, plan item 4) -----
+
+  private void recordUndo(Runnable inverse) {
+    if (current != null) {
+      current.undos.add(inverse);
+    }
+  }
+
+  private void putDelegation(Credential c, byte[] pool) {
+    byte[] prior = delegations.get(c);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            delegations.remove(c);
+          } else {
+            delegations.put(c, prior);
+          }
+        });
+    delegations.put(c, pool);
+  }
+
+  private void removeDelegation(Credential c) {
+    byte[] prior = delegations.get(c);
+    if (prior == null) {
+      return;
+    }
+    recordUndo(() -> delegations.put(c, prior));
+    delegations.remove(c);
+  }
+
+  private void addRegistered(Credential c) {
+    if (registeredStake.contains(c)) {
+      return;
+    }
+    recordUndo(() -> registeredStake.remove(c));
+    registeredStake.add(c);
+  }
+
+  private void removeRegistered(Credential c) {
+    if (!registeredStake.contains(c)) {
+      return;
+    }
+    recordUndo(() -> registeredStake.add(c));
+    registeredStake.remove(c);
+  }
+
+  private void putPool(String hex, byte[] vrf) {
+    byte[] prior = registeredPools.get(hex);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            registeredPools.remove(hex);
+          } else {
+            registeredPools.put(hex, prior);
+          }
+        });
+    registeredPools.put(hex, vrf);
+  }
+
+  private void recordedProduce(Transaction.Input ref, byte[] address, long coin) {
+    Credential cred = Addresses.stakeCredentialOf(address);
+    if (cred == null) {
+      return; // no staking credential: produce is a no-op, nothing to record
+    }
+    long priorStake = stake.stakeOf(cred);
+    IncrementalStake.StakeRef priorEntry = stake.peek(ref);
+    recordUndo(
+        () -> {
+          stake.setByCredential(cred, priorStake);
+          stake.setIndex(ref, priorEntry);
+        });
+    stake.produce(ref, address, coin);
+  }
+
+  private void recordedConsume(Transaction.Input ref) {
+    IncrementalStake.StakeRef entry = stake.peek(ref);
+    if (entry == null) {
+      return; // not a tracked stake-bearing output: consume is a no-op, nothing to record
+    }
+    long priorStake = stake.stakeOf(entry.credential());
+    recordUndo(
+        () -> {
+          stake.setByCredential(entry.credential(), priorStake);
+          stake.setIndex(ref, entry);
+        });
+    stake.consume(ref);
+  }
+
+  private void setPots(Pots next) {
+    Pots prior = pots;
+    recordUndo(() -> pots = prior);
+    pots = next;
+  }
+
+  private void mergeReward(Credential c, long delta) {
+    Long prior = rewardBalances.get(c);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            rewardBalances.remove(c);
+          } else {
+            rewardBalances.put(c, prior);
+          }
+        });
+    rewardBalances.merge(c, delta, Long::sum);
   }
 
   /**
@@ -141,12 +273,12 @@ public final class LedgerState {
    */
   public void applyTransaction(Transaction tx) {
     for (Transaction.Input in : tx.inputs()) {
-      stake.consume(in);
+      recordedConsume(in);
     }
     List<Transaction.Output> outs = tx.outputs();
     for (int i = 0; i < outs.size(); i++) {
       Transaction.Output o = outs.get(i);
-      stake.produce(new Transaction.Input(tx.txId(), i), o.address(), o.value().coin());
+      recordedProduce(new Transaction.Input(tx.txId(), i), o.address(), o.value().coin());
     }
   }
 
@@ -243,7 +375,7 @@ public final class LedgerState {
   /** Accrue a block's transaction fees into the fees pot (consumed by the next reward update). */
   public void accrueFees(long fees) {
     if (pots != null && fees != 0) {
-      pots = new Pots(pots.treasury(), pots.reserves(), pots.fees() + fees);
+      setPots(new Pots(pots.treasury(), pots.reserves(), pots.fees() + fees));
     }
   }
 
@@ -256,14 +388,14 @@ public final class LedgerState {
    */
   public void applyRewardUpdate(RewardsCalculator.Result update) {
     if (pots != null) {
-      pots =
+      setPots(
           new Pots(
               pots.treasury() + update.deltaTreasury(),
               pots.reserves() + update.deltaReserves(),
-              0);
+              0));
     }
     for (Map.Entry<Credential, Long> e : update.rewards().entrySet()) {
-      rewardBalances.merge(e.getKey(), e.getValue(), Long::sum);
+      mergeReward(e.getKey(), e.getValue());
     }
   }
 
@@ -333,7 +465,16 @@ public final class LedgerState {
     if (rewardUpdate != null) {
       applyRewardUpdate(rewardUpdate);
     }
-    snapshots.rotate(freezeLiveSnapshot());
+    recordedRotate(freezeLiveSnapshot());
+  }
+
+  private void recordedRotate(StakeSnapshot newMark) {
+    StakeSnapshot priorMark = snapshots.mark();
+    StakeSnapshot priorSet = snapshots.set();
+    StakeSnapshot priorGo = snapshots.go();
+    long priorEpoch = snapshots.currentEpoch();
+    recordUndo(() -> snapshots.restore(priorMark, priorSet, priorGo, priorEpoch));
+    snapshots.rotate(newMark);
   }
 
   /**
@@ -372,11 +513,59 @@ public final class LedgerState {
     return Optional.of(StakeSnapshots.distributionOf(snapshots.set(), registeredPools));
   }
 
+  // ---- bounded per-block undo log (plan item 4) -----------------------------------------------
+
   /**
-   * Placeholder for the rollback diff history (see the class note): records a chain point a reorg
-   * rewound to. A no-op until precise per-block undo is built.
+   * Enable the rollback undo log, keeping the last {@code k} blocks (the Praos maximum rollback).
+   * Off by default — seeding and unit tests do not journal. Idempotent re-enabling just updates the
+   * bound.
    */
-  public void note(LedgerPoint point) {
-    // intentionally empty until the diff-history rollback mechanism is implemented
+  public void enableJournal(int k) {
+    this.journalK = k;
+  }
+
+  /**
+   * Open a new block's undo frame; all mutations until {@link #commitBlock} record their inverse
+   * into it. A no-op when journaling is disabled. The caller (the follow loop) brackets each
+   * block's mutations — including the epoch tick — with begin/commit.
+   */
+  public void beginBlock(LedgerPoint point) {
+    if (journalK > 0) {
+      current = new BlockUndo(point);
+    }
+  }
+
+  /** Close the open block's undo frame and bound the history to the last {@code k} blocks. */
+  public void commitBlock() {
+    if (current != null) {
+      history.addLast(current);
+      while (history.size() > journalK) {
+        history.removeFirst();
+      }
+      current = null;
+    }
+  }
+
+  /**
+   * Roll back precisely to {@code point}: undo every block strictly newer than it (and any open
+   * frame), restoring the cert/stake/pots/reward/snapshot state bit-for-bit. Undoing within a block
+   * runs its inverse closures LIFO, so a key touched several times in one block restores its
+   * pre-block value. A rollback deeper than the kept {@code k} blocks undoes all it can (a deeper
+   * reorg cannot occur under Praos).
+   */
+  public void rollbackTo(LedgerPoint point) {
+    if (current != null) {
+      undo(current);
+      current = null;
+    }
+    while (!history.isEmpty() && history.peekLast().point.slot() > point.slot()) {
+      undo(history.removeLast());
+    }
+  }
+
+  private void undo(BlockUndo block) {
+    for (int i = block.undos.size() - 1; i >= 0; i--) {
+      block.undos.get(i).run();
+    }
   }
 }

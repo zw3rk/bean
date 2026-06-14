@@ -47,11 +47,10 @@ import java.util.Optional;
  * LedgerState} is only ever touched under this monitor. Application is idempotent per chain point —
  * a re-fetch/re-apply after a transient follow failure must not double-apply a certificate.
  *
- * <p><b>Rollback limitation (this increment).</b> {@link LedgerState} does not yet have precise
- * per-block undo (see its note), so {@link #rollbackTo} only tracks the point so a subsequent
- * re-apply of the rolled-back range is not skipped by the idempotency guard. {@link
- * #poolDistributionForEpoch} therefore still returns empty (the consumer falls back to its current
- * behaviour); precise rollback is a prerequisite before this serves leadership validation.
+ * <p><b>Rollback.</b> Each block is bracketed by {@link LedgerState#beginBlock}/{@link
+ * LedgerState#commitBlock} so {@link #rollbackTo} undoes a reorg precisely (the bounded per-block
+ * inverse log, enabled on the live path). The state is restored bit-for-bit before the new chain
+ * re-applies forward — the prerequisite for serving leadership validation across a reorg.
  */
 public final class LedgerStateTracker implements BlockSink, PoolDistributionSource {
 
@@ -68,13 +67,20 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     this(ledgerState, null);
   }
 
+  /** The Praos security parameter k — the maximum rollback depth the undo log must cover. */
+  private static final int SECURITY_PARAM_K = 2160;
+
   /**
    * The live constructor: an {@code epochs} schedule lets the tracker freeze + rotate the stake
-   * snapshots at each epoch boundary it crosses (the seeded-{@code ledgerState} case).
+   * snapshots at each epoch boundary it crosses (the seeded-{@code ledgerState} case), and enables
+   * the bounded undo log so a reorg within {@code k} rolls back the ledger state precisely.
    */
   public LedgerStateTracker(LedgerState ledgerState, EpochSchedule epochs) {
     this.ledgerState = ledgerState;
     this.epochs = epochs;
+    if (epochs != null) {
+      ledgerState.enableJournal(SECURITY_PARAM_K);
+    }
   }
 
   @Override
@@ -87,8 +93,10 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     if (currentPoint != null && point.slot() <= currentPoint.slot()) {
       return;
     }
-    // Cross any epoch boundary this block passes BEFORE folding it: the new mark is frozen from the
-    // prior epoch's final state, then the new epoch's blocks apply (matching the ledger's TICK).
+    // Open this block's undo frame, then cross any epoch boundary it passes BEFORE folding it (the
+    // new mark is frozen from the prior epoch's final state, matching the ledger's TICK), then fold
+    // the transactions — all recorded into the frame so a reorg undoes the whole block precisely.
+    ledgerState.beginBlock(point);
     advanceEpochTo(point.slot());
     ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
@@ -96,6 +104,7 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
         applyTxBody(bt.bodyBytes());
       }
     }
+    ledgerState.commitBlock();
     currentPoint = point;
   }
 
@@ -142,12 +151,15 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
 
   @Override
   public synchronized void rollbackTo(LedgerPoint point) {
-    // No precise undo yet (see LedgerState's note). Track the point so a subsequent re-apply of the
-    // rolled-back range is not skipped by the idempotency guard.
-    if (point != null && (currentPoint == null || point.slot() < currentPoint.slot())) {
+    if (point == null) {
+      return;
+    }
+    // Precise undo: reverse every block newer than the point (plan item 4), then track the point so
+    // a re-apply of the rolled-back range is not skipped by the idempotency guard.
+    ledgerState.rollbackTo(point);
+    if (currentPoint == null || point.slot() < currentPoint.slot()) {
       currentPoint = point;
     }
-    ledgerState.note(point);
   }
 
   @Override
