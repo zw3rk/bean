@@ -37,6 +37,17 @@ nix develop -c make soak NETWORK=preview EPOCHS=1 INTERVAL=60
 | tip (slot/hash/block/epoch) | every tick — the alignment point | `query tip` |
 | protocol parameters | every `INTERVAL` | `query protocol-parameters` |
 | **whole UTxO** | baseline + **each epoch boundary** (+ every `UTXO_EVERY` s) | `query utxo --whole-utxo` |
+| **validation (G1)** | every tick — when `BEAN_LOG` is set | scans bean's log for its own divergences |
+
+The first three are **STATE** checks (bean's N2C answers must equal the oracle's).
+With `BEAN_LOG=<bean's stdout/err log>` the soak adds the **VALIDATION** gate (G1):
+it scans the log for bean's own header (`[hdrmon] DIVERGENCE`), phase-1 (`⚠ block
+phase-1 divergence`) and governance (`⚠ GOV diverge`) divergences — blocks the
+network accepted that bean's Praos/phase-1 validation would reject. Phase-2
+divergences are **not** gated (Plutus phase-2 / M5 is not yet wired into
+validation). Matching STATE while VALIDATION diverges means bean tracks the right
+state but would wrongly reject blocks — exactly what G1 must rule out before the
+G3 enforce flip.
 
 The whole-UTxO dump is guarded against a block landing mid-dump (it re-checks the
 tip and retries). **Pass** = `EPOCHS` epoch boundaries crossed clean → exit 0.
@@ -48,8 +59,13 @@ tip and retries). **Pass** = `EPOCHS` epoch boundaries crossed clean → exit 0.
 
 `NET` · `MAGIC` · `BEAN_SOCKET` · `ORACLE_SOCKET` · `CARDANO_CLI` · `INTERVAL` ·
 `UTXO_EVERY` (0 = epoch-boundary only) · `EPOCHS` · `ALIGN_TIMEOUT` ·
-`STOP_ON_DIVERGENCE` · `ARTIFACTS` · `BEAN_RESTART_CMD` (re-run when bean's socket
+`STOP_ON_DIVERGENCE` · `ARTIFACTS` · `BEAN_LOG` (bean's stdout/err log — set it to
+enable the G1 validation gate) · `BEAN_RESTART_CMD` (re-run when bean's socket
 goes silent).
+
+To capture `BEAN_LOG`, tee bean's output when you launch it, e.g.
+`make node NETWORK=preview SNAPSHOT=<dir> 2>&1 | tee node.log`, then
+`make soak NETWORK=preview EPOCHS=2 BEAN_LOG=node.log`.
 
 ## Mainnet (M6b) caveats
 

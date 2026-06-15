@@ -29,10 +29,22 @@
 # epoch boundaries cross with zero divergence; any divergence saves both raw outputs to ARTIFACTS
 # and (by default) stops loudly.
 #
+# Two kinds of divergence are gated. (1) STATE: bean's N2C query answers (tip/pparams/UTxO) must
+# match the oracle's — bean and the node speak the same protocol, so the same `cardano-cli query`
+# must return the same JSON. (2) VALIDATION (the G1 gate): when BEAN_LOG points at bean's stdout/err
+# log, the soak also scans it for bean's OWN validation divergences — header (CONS-1 `[hdrmon]
+# DIVERGENCE`), phase-1 (`⚠ block phase-1 divergence`), and governance (`⚠ GOV diverge`) — i.e.
+# blocks the network accepted that bean's Praos/phase-1 validation would reject. Phase-2 divergences
+# (`⚠ block phase-2 divergence`) are NOT gated: Plutus phase-2 (M5/G5) is not yet wired into
+# validation, so those are expected. Matching STATE while VALIDATION diverges means bean tracks the
+# right state but would wrongly reject blocks — exactly what G1 must rule out before the G3 enforce
+# flip.
+#
 # Env (preview defaults):
 #   NET preview · MAGIC 2 · BEAN_SOCKET node-app/db/$NET/node.socket · ORACLE_SOCKET /tmp/oracle.socket
 #   CARDANO_CLI /tmp/cardano-tools/cardano-cli · INTERVAL 60 · UTXO_EVERY 0 (epoch-boundary only)
 #   EPOCHS 1 · ALIGN_TIMEOUT 180 · STOP_ON_DIVERGENCE 1 · ARTIFACTS artifacts/soak-$NET
+#   BEAN_LOG "" (bean's stdout/err log; set it to gate the G1 validation divergences too)
 #   BEAN_RESTART_CMD "" (if set, re-run it when bean's socket goes silent)
 # No `set -e`: this is a long-running babysitter — a transient failure (a momentary non-JSON
 # response, a flaky query) must log and retry on the next loop, never kill the monitor. Error
@@ -56,7 +68,11 @@ EPOCHS="${EPOCHS:-1}"
 ALIGN_TIMEOUT="${ALIGN_TIMEOUT:-180}"
 STOP_ON_DIVERGENCE="${STOP_ON_DIVERGENCE:-1}"
 ARTIFACTS="${ARTIFACTS:-artifacts/soak-$NET}"
+BEAN_LOG="${BEAN_LOG:-}"
 BEAN_RESTART_CMD="${BEAN_RESTART_CMD:-}"
+# The G1 validation-divergence patterns to gate on (header CONS-1 + phase-1 + governance). Phase-2
+# (`⚠ block phase-2 divergence`) is deliberately excluded — Plutus phase-2 is not yet in validation.
+G1_DIVERGENCE_PAT='\[hdrmon\] DIVERGENCE|⚠ block phase-1 divergence|⚠ GOV diverge'
 UTXO_SAMPLE="${UTXO_SAMPLE:-500}" # tx-ins to deep-check (bean serves by-tx-in, not --whole-utxo)
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -188,7 +204,38 @@ utxo_check() {
   compare utxo "$slot" "$ARTIFACTS/bean-utxo.json" "$ARTIFACTS/oracle-utxo.json"
 }
 
+# G1 validation gate: scan bean's log for its OWN validation divergences (header/phase-1/gov) since
+# the baseline. A new one means bean would reject a block the network accepted — a real G1 failure,
+# distinct from a STATE mismatch (which `compare` catches). No-op unless BEAN_LOG is set + readable.
+g1_baseline=0
+validation_check() {
+  local slot="$1" cur new
+  [ -n "$BEAN_LOG" ] && [ -r "$BEAN_LOG" ] || return 0
+  cur=$(grep -cE "$G1_DIVERGENCE_PAT" "$BEAN_LOG" 2>/dev/null)
+  cur=${cur:-0}
+  [ "$cur" -le "$g1_baseline" ] && return 0
+  new=$((cur - g1_baseline))
+  diverged=$((diverged + new))
+  local dir="$ARTIFACTS/validation-divergence-slot$slot"
+  mkdir -p "$dir"
+  grep -nE "$G1_DIVERGENCE_PAT" "$BEAN_LOG" 2>/dev/null | tail -n "$new" >"$dir/lines.txt"
+  fail "VALIDATION diverges: $new new header/phase-1/gov divergence(s) in bean's log near slot $slot — saved to $dir"
+  sed 's/^/    /' "$dir/lines.txt" | head -20
+  g1_baseline=$cur
+  if [ "$STOP_ON_DIVERGENCE" != "0" ]; then
+    fail "stopping on validation divergence (set STOP_ON_DIVERGENCE=0 to keep tallying)"
+    exit 1
+  fi
+}
+
 say "soak cross-check: bean ($BEAN_SOCKET) vs oracle ($ORACLE_SOCKET) on $NET — gate: $EPOCHS epoch(s) zero-divergence"
+if [ -n "$BEAN_LOG" ] && [ -r "$BEAN_LOG" ]; then
+  g1_baseline=$(grep -cE "$G1_DIVERGENCE_PAT" "$BEAN_LOG" 2>/dev/null)
+  g1_baseline=${g1_baseline:-0}
+  say "G1 validation gate ON (BEAN_LOG=$BEAN_LOG; baseline header/phase-1/gov divergences: $g1_baseline)"
+else
+  say "G1 validation gate OFF (set BEAN_LOG=<bean's log> to also gate header/phase-1/gov divergences)"
+fi
 
 last_epoch=""
 clean_epochs=0
@@ -230,6 +277,9 @@ while true; do
   q_pparams "$ORACLE_SOCKET" >"$ARTIFACTS/oracle-pparams.json"
   compare pparams "$slot" "$ARTIFACTS/bean-pparams.json" "$ARTIFACTS/oracle-pparams.json"
 
+  # --- G1 validation gate: bean's own header/phase-1/gov divergences (if BEAN_LOG is set) ---
+  validation_check "$slot"
+
   # --- whole-UTxO: once at baseline, at each epoch boundary, and every UTXO_EVERY seconds ---
   boundary=0
   if [ -n "$last_epoch" ] && [ "$epoch" != "$last_epoch" ]; then boundary=1; fi
@@ -249,7 +299,9 @@ while true; do
     clean_epochs=$((clean_epochs + 1))
     say "epoch boundary crossed → epoch $epoch (clean epochs: $clean_epochs/$EPOCHS)"
     if [ "$clean_epochs" -ge "$EPOCHS" ]; then
-      printf '\033[32m[%s] ✓ SOAK PASSED: %d epoch(s) with zero divergence (tip/pparams/utxo) vs the oracle\033[0m\n' "$(ts)" "$clean_epochs"
+      gated="tip/pparams/utxo"
+      [ -n "$BEAN_LOG" ] && [ -r "$BEAN_LOG" ] && gated="$gated + header/phase-1/gov validation (G1)"
+      printf '\033[32m[%s] ✓ SOAK PASSED: %d epoch(s) with zero divergence (%s) vs the oracle\033[0m\n' "$(ts)" "$clean_epochs" "$gated"
       exit 0
     fi
   fi
