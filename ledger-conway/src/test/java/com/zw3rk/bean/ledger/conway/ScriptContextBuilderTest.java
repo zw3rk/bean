@@ -461,11 +461,15 @@ final class ScriptContextBuilderTest {
     constr(txInfo.fields().get(15), 1, 0);
     // middle field = the redeemer Data (bare)
     assertInt(sc.fields().get(1), 7);
-    // ScriptInfo = SpendingScript = Constr 1 [TxOutRef, Just Datum]
+    // ScriptInfo = SpendingScript = Constr 1 [TxOutRef, Maybe Datum]
     Constr scriptInfo = constr(sc.fields().get(2), 1, 2);
     constr(scriptInfo.fields().get(0), 0, 2); // TxOutRef
-    Constr justDatum = constr(scriptInfo.fields().get(1), 0, 1); // Just
-    assertInt(justDatum.fields().get(0), 42);
+    // spendUtxo's entry has NO datum, so the Maybe Datum is Nothing — matching cardano-ledger's
+    // getAlonzoSpendingDatum (Just only for a datum HASH resolved from the witness; Nothing for an
+    // inline/absent datum, which the script reads from its own input's TxOut). The earlier Just(42)
+    // came from bean's non-node-faithful single-datum fallback (removed). The Just-for-hash and
+    // Nothing-for-inline cases are covered by Regression_phase2_v3_spending_inline_datum.
+    constr(scriptInfo.fields().get(1), 1, 0); // Nothing
   }
 
   @Test

@@ -155,7 +155,7 @@ public final class ScriptContextBuilder {
               txInfoV3(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime),
               orUnit(redeemer.redeemerCbor()),
               scriptInfoV3(
-                  redeemer, sortedInputs, tx, resolveSpendingDatum(redeemer, tx, utxo, ws)));
+                  redeemer, sortedInputs, tx, spendingScriptDatumV3(redeemer, tx, utxo, ws)));
     };
   }
 
@@ -956,6 +956,40 @@ public final class ScriptContextBuilder {
    * datum — an inline datum is used directly; a datum hash is matched against the witness datum set
    * (Blake2b-256). Falls back to the single-witness-datum common case, else none.
    */
+  /**
+   * The datum for a V3 {@code SpendingScript}'s {@code Maybe Datum}, matching cardano-ledger's
+   * {@code getAlonzoSpendingDatum}: {@code Just} the witness-supplied datum resolved by the spent
+   * output's datum <b>HASH</b>, else {@code null} (→ {@code Nothing}) for an <b>inline</b> datum or
+   * no datum. An inline datum is NOT placed in the SpendingScript — the script reads it from its
+   * own input's resolved {@code TxOut} in {@code txInfoInputs}. (bean previously returned the
+   * inline datum here, emitting {@code Just} where the node emits {@code Nothing}; a
+   * context-inspecting spending validator then took the wrong branch and errored — see
+   * Regression_phase2_v3_spending_inline_datum.)
+   */
+  private static byte[] spendingScriptDatumV3(
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      WitnessSet ws) {
+    if (utxo == null) {
+      return null;
+    }
+    List<Transaction.Input> sorted = sortedInputs(tx.inputs());
+    if (redeemer.index() >= sorted.size()) {
+      return null;
+    }
+    UtxoEntry e = utxo.get(sorted.get(redeemer.index()));
+    if (e == null || e.datum() == null || e.datum().hash() == null) {
+      return null; // inline datum or no datum → Nothing
+    }
+    for (byte[] d : ws.plutusDatums()) {
+      if (Arrays.equals(Blake2b.hash256(d), e.datum().hash())) {
+        return d;
+      }
+    }
+    return null;
+  }
+
   private static byte[] resolveSpendingDatum(
       WitnessSet.Redeemer redeemer,
       Transaction tx,
