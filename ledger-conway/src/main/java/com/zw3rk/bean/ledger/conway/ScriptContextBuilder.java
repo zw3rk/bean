@@ -114,9 +114,10 @@ public final class ScriptContextBuilder {
   }
 
   /**
-   * Build the {@code ScriptContext} {@code Data} (CBOR) for a redeemer. Package-visible for tests.
+   * Build the {@code ScriptContext} {@code Data} (CBOR) for a redeemer. Public for tests (and the
+   * forensic phase-2 capture).
    */
-  static byte[] buildContext(
+  public static byte[] buildContext(
       WitnessSet.PlutusScript.Language lang,
       WitnessSet.Redeemer redeemer,
       Transaction tx,
@@ -129,7 +130,7 @@ public final class ScriptContextBuilder {
    * As above, with a {@link SlotTime} for the validity-interval slot→POSIX conversion. A {@code
    * null} {@code slotTime} emits raw slots (legacy).
    */
-  static byte[] buildContext(
+  public static byte[] buildContext(
       WitnessSet.PlutusScript.Language lang,
       WitnessSet.Redeemer redeemer,
       Transaction tx,
