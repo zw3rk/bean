@@ -377,3 +377,56 @@ Tasks that run continuously regardless of phase:
 | **4** | M6 Preprod → Mainnet | Phase 3 complete | weeks | — |
 
 **Immediate next action**: Phase 0.0 — add Apache-2.0 headers to 3 test files, verify `make verify-rules` green.
+
+---
+
+## 9. Known gaps gating enforcement / mainnet (addendum 2026-06-15)
+
+*This addendum records the cross-cutting gaps that gate validating-relay enforcement
+and mainnet readiness, surfaced while landing the in-node Mithril snapshot
+verification (ADR-0013). §0–§8 above predate the M5/consensus progress and are stale;
+treat this section as the current gap list. Each item is owned by a separate work
+stream — listed here so they are tracked, not to claim them.*
+
+### 9.1 Header-validation **enforcement** flip (CONS-1 / G1 → G3)
+
+Praos header validation is **wired in monitor mode** — `FullNodeMain` validates each
+followed header (KES/VRF, leader VRF, nonce evolution) and **logs** divergences but
+**never rejects** (`BEAN_ENFORCE_VALIDATION=1` flips to reject). It cannot be flipped
+on yet: the **G1 nonce soak** shows header validation is clean *within* the snapshot
+epoch but **100 %-divergent past the first epoch boundary** — boundary-precise and
+all-producers, i.e. bean's *self-evolved* epoch nonce η diverges from the chain. Every
+component is independently verified (nonce decode, `applyBlock`/`tickEpoch` vs the
+reference, the candidate-freeze window, `lab = prev-hash`), but the end-to-end
+**cross-boundary η self-evolution** has not yet been confirmed to match the oracle
+across a live Preview boundary — that is the G1 gate, and it gates the G3 enforce flip.
+
+- **Blocked on:** a multi-epoch live soak that folds real blocks across a Preview epoch
+  boundary and matches the next epoch's oracle η (infra/owner-gated; next boundary
+  ~slot 114,912,000).
+- **Refs:** `lode/research/crypto/praos-nonce.md` (§Still deferred);
+  `lode/audit-2026-06-13-security.md` (CONS-1).
+
+### 9.2 M5 phase-2 flat-decode desync on real on-chain scripts
+
+UPLC conformance is 100 % (999/999) on the textual corpus, but on **real preprod
+on-chain scripts** phase-2 evaluation hits `unknown term tag 12/10` (≈763× in the
+preprod monitor soak): the **flat decoder desyncs** on genuine wire-format scripts.
+The 85 phase-1 collateral rejects observed in that soak are **100 % cascades** of this
+desync (the script never evaluates, so collateral is taken) — plus a latent secondary
+bug (a per-input ada-only check that is stricter than the Babbage+ balance rule).
+Until the flat decode matches the canonical `uplc`/PluC on real scripts, phase-2
+cannot be enforced on a live network.
+
+- **Blocked on:** root-causing the flat-decode desync on real scripts (differential
+  *decode* — compare the decoded term, not just the result — against the canonical
+  `uplc`); then the latent collateral/ada-only fix.
+- **Refs:** memory `m5-phase2-progress`, `preprod-vanrossem-soak-findings`;
+  `lode/research/plutus/` (on-chain differential).
+
+### 9.3 (tracked elsewhere) `--producer` G1c rewards
+
+The block-producer spine (`--producer`) is feature-complete; the remaining
+**reward-calculation (G1c)** + the G1 soak gate + G3 enforce flip are tracked in the
+producer work stream — listed here only for completeness; not part of the
+Mithril/genesis-sync stream.
