@@ -122,6 +122,12 @@ public final class FullNodeMain {
     // every eligible slot). Requires --snapshot (the producer seeds η/σ from it).
     boolean producerMode = false;
     Path poolKeysDir = null;
+    // The protocol-version major to forge at (must equal the network's enacted major, e.g. 11 on
+    // current Preview). A real CLI arg, NOT a -D: gradle does not forward arbitrary -D system
+    // properties to the node's forked JVM (only a hardcoded allow-list), so -D silently does
+    // nothing. -1 ⇒ fall back to ForgeServeMain.forgeProtocolMajor() (the devnet default / its own
+    // -D, which the standalone forge-serve task does honour).
+    int producerProtocolMajor = -1;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -133,6 +139,7 @@ public final class FullNodeMain {
         case "--mithril-ancillary-vkey" -> ancillaryVkey = Path.of(args[++i]);
         case "--producer" -> producerMode = true;
         case "--pool-keys" -> poolKeysDir = Path.of(args[++i]);
+        case "--protocol-major" -> producerProtocolMajor = Integer.parseInt(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -474,6 +481,7 @@ public final class FullNodeMain {
       if (producerMode) {
         startBlockProducer(
             poolKeysDir,
+            producerProtocolMajor,
             network,
             target,
             chainDb,
@@ -672,6 +680,7 @@ public final class FullNodeMain {
    */
   private static void startBlockProducer(
       Path poolKeysDir,
+      int protocolMajorArg,
       String network,
       NetworkTarget target,
       ChainDb chainDb,
@@ -679,6 +688,10 @@ public final class FullNodeMain {
       byte[] snapshotStateBytes,
       java.util.function.BooleanSupplier running) {
     Path keysDir = poolKeysDir != null ? poolKeysDir : Path.of("wallet", network);
+    // The forge major: the --protocol-major arg if given (must equal the network's enacted major),
+    // else ForgeServeMain.forgeProtocolMajor() (the devnet default / its -D).
+    int protocolMajor =
+        protocolMajorArg >= 0 ? protocolMajorArg : ForgeServeMain.forgeProtocolMajor();
     Optional<Instant> systemStart = networkSystemStart(target.magic());
     if (systemStart.isEmpty()) {
       System.err.println("--producer disabled: no system start configured for " + network);
@@ -707,7 +720,7 @@ public final class FullNodeMain {
           new SlotClock(systemStart.get(), Duration.ofSeconds(1)),
           HeaderMonitor.SLOTS_PER_KES_PERIOD,
           HeaderMonitor.MAX_KES_EVOLUTIONS,
-          ForgeServeMain.forgeProtocolMajor(),
+          protocolMajor,
           SnapshotLoader.loadNonces(snapshotStateBytes),
           SnapshotLoader.loadEpoch(snapshotStateBytes),
           HeaderMonitor.randomnessStabilisationWindow(HeaderMonitor.securityParam(target.magic())),
@@ -717,7 +730,7 @@ public final class FullNodeMain {
           running);
       System.out.printf(
           "%s --producer: forging as the pool in %s (protocol major %d)%n",
-          "⚒️", keysDir, ForgeServeMain.forgeProtocolMajor());
+          "⚒️", keysDir, protocolMajor);
     } catch (Exception e) {
       System.err.println("--producer disabled: " + e);
     }
