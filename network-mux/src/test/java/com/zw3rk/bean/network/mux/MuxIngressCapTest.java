@@ -38,6 +38,7 @@ final class MuxIngressCapTest {
     assertEquals(23_068_694, MuxChannel.ingressCapFor(3), "BlockFetch (max(10*2097154,…)*1.1)");
     assertEquals(721_424, MuxChannel.ingressCapFor(4), "TxSubmission2 (10*(44+65540)*1.1)");
     assertEquals(1_408, MuxChannel.ingressCapFor(8), "KeepAlive (1280*1.1)");
+    assertEquals(5_760, MuxChannel.ingressCapFor(10), "PeerSharing (4*1440)");
     // Node-to-Client protocols (LocalChainSync 5, LocalTxSubmission 6, LocalStateQuery 7,
     // LocalTxMonitor 9) and unknown ids keep the generous blanket — LSQ whole-UTxO results are big.
     assertEquals(MuxChannel.MAX_MESSAGE_BYTES, MuxChannel.ingressCapFor(7), "LocalStateQuery");

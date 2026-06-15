@@ -49,17 +49,17 @@ public final class MuxChannel {
   public static final int MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 
   /**
-   * Per-mini-protocol inbound reassembly cap (the un-decoded bytes a peer can make us hold before we
-   * tear the channel down) for the <b>Node-to-Node</b> protocols — the ouroboros-network {@code
+   * Per-mini-protocol inbound reassembly cap (the un-decoded bytes a peer can make us hold before
+   * we tear the channel down) for the <b>Node-to-Node</b> protocols — the ouroboros-network {@code
    * maximumIngressQueue} values, which already fold in a +10% safety margin. A single blanket cap
    * lets a peer buffer 16 MiB on a channel whose legitimate ceiling is ~462 KB (ChainSync) — a
    * per-peer memory-amplification vector; the per-protocol caps close it. Sourced from {@code
    * cardano-diffusion/Cardano.Network.NodeToNode} (verified vs upstream {@code main}): ChainSync =
    * {@code 300·1400·1.1}; BlockFetch = {@code max(10·2097154, 100·90112)·1.1}; TxSubmission2 =
    * {@code 10·(44+65540)·1.1}; KeepAlive = {@code 1280·1.1}; Handshake = {@code 4·1440} (its
-   * per-message {@code ProtocolSizeLimits}, as it runs before the mux). The Node-to-Client protocols
-   * (5/6/7/9) keep the generous {@link #MAX_MESSAGE_BYTES} — a {@code LocalStateQuery} whole-UTxO
-   * result is legitimately large — as do unknown ids.
+   * per-message {@code ProtocolSizeLimits}, as it runs before the mux). The Node-to-Client
+   * protocols (5/6/7/9) keep the generous {@link #MAX_MESSAGE_BYTES} — a {@code LocalStateQuery}
+   * whole-UTxO result is legitimately large — as do unknown ids.
    */
   static int ingressCapFor(int protocolId) {
     return switch (protocolId) {
@@ -68,6 +68,7 @@ public final class MuxChannel {
       case 3 -> 23_068_694; // BlockFetch
       case 4 -> 721_424; // TxSubmission2
       case 8 -> 1_408; // KeepAlive
+      case 10 -> 5_760; // PeerSharing: 4 * 1440 (≤255 addrs * 16B, one TCP initial window)
       default -> MAX_MESSAGE_BYTES; // N2C (5/6/7/9) + unknown
     };
   }

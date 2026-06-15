@@ -17,9 +17,8 @@
 package com.zw3rk.bean.network.mux;
 
 /**
- * Node-to-Node mini-protocol identifiers, as carried in the 15-bit
- * conversation-id field of the mux SDU header. Verified against
- * Ouroboros.Network.NodeToNode (see lode/research/ouroboros-network/).
+ * Node-to-Node mini-protocol identifiers, as carried in the 15-bit conversation-id field of the mux
+ * SDU header. Verified against Ouroboros.Network.NodeToNode (see lode/research/ouroboros-network/).
  */
 public enum MiniProtocolId {
   HANDSHAKE(0),
@@ -30,8 +29,9 @@ public enum MiniProtocolId {
   // 5 = LocalChainSync (Node-to-Client)
   // 6 = LocalTxSubmission (Node-to-Client)
   // 7 = LocalStateQuery (Node-to-Client)
-  KEEP_ALIVE(8);
+  KEEP_ALIVE(8),
   // 9 = LocalTxMonitor (Node-to-Client)
+  PEER_SHARING(10);
 
   private final int number;
 
