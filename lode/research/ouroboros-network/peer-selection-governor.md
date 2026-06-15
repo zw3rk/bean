@@ -131,7 +131,18 @@ relays. A draw picks a *pool* by stake, then a *relay* uniformly within that poo
   completion `Runnable` to a thread-safe queue the control thread drains (the queue is the only
   cross-thread structure). `run(idleMillis)` blocks on the queue (no busy-spin); peer-share is
   bounded by an in-flight cap + a tick cooldown.
-  - **Remaining to fully go live:** the **timed churn cadence** (`setTargets` on the 55-min/15-min
-    interval with fuzz), **peer-quality metrics** weighting in the pick policy, the live
-    **ledger-peer source** (CertState — G2's lane), and **DNS resolution** of domain/SRV relays;
-    plus wiring the loop into the node + the follower attaching ChainSync/BlockFetch to active peers.
+- **Slice 6 (done) — polish:**
+  - **DNS resolution** — `DnsResolver`/`SystemDnsResolver` (A/AAAA via `InetAddress`, SRV via JNDI,
+    best-effort) + `PeerAddress.of(InetAddress,port)` + `LedgerPeerDiscovery` (sample relays →
+    resolve → cold peers).
+  - **Timed churn cadence** — `ChurnScheduler`: reduce → hold (reduce window) → restore on the
+    55-min interval with anti-lockstep fuzz; clock + target-sink injected (deterministic tests, live
+    wires `System::nanoTime` + `loop::setTargets`).
+  - **Peer-quality metrics** — the pick policy takes a `Pick` direction (BEST to add, WORST to
+    remove); `byQuality(PeerMetrics)` ranks by a single quality score; `MutablePeerMetrics` records
+    connection failures + the tepid flag; the loop defaults to `byQuality` over its own metrics, so
+    flaky peers are deprioritised. Block-level metrics (upstreamyness/fetchyness) remain a follower-fed input.
+  - **Remaining to fully go live:** the live **ledger-peer source** (CertState pool relays — G2's
+    lane, golden-spinning-simon) and **wiring the loop into the node** (replace the static-relay
+    follow path with the governor-driven peer set; the follower attaches ChainSync/BlockFetch to
+    active peers via the activate/deactivate hooks).

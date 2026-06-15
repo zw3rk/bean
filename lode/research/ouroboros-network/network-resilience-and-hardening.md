@@ -242,10 +242,13 @@ feature.
    connect + N2N handshake + PeerSharing); and (5) the **async control loop** (`PeerSelectionLoop` —
    jobs on virtual threads, `inProgress` tracking, actor-style single-threaded state) — all tested,
    verified vs upstream ([peer-selection-governor.md](peer-selection-governor.md)).
-   Remaining to fully go live: the **timed churn cadence**, **peer-quality metrics**, the live
-   **ledger-peer source** (CertState, G2's lane), **DNS resolution** of domain relays, and wiring the
-   loop into the node (the follower attaches ChainSync/BlockFetch to active peers). The single static
-   relay (eclipse-trusting) is the gap this milestone closes once those land.
+   plus (6) **polish** — DNS resolution (`DnsResolver`/`SystemDnsResolver` + `LedgerPeerDiscovery`),
+   the **timed churn cadence** (`ChurnScheduler`), and **peer-quality metrics**
+   (`byQuality`/`MutablePeerMetrics`, the loop deprioritising flaky peers) — all tested.
+   Remaining to fully go live: the live **ledger-peer source** (CertState pool relays, G2's lane) and
+   **wiring the loop into the node** (replace the static single relay with the governor-driven peer
+   set; the follower attaches ChainSync/BlockFetch to active peers). The single static relay
+   (eclipse-trusting) is the gap this milestone closes once those land.
 
 ## 8. Corrections & confirmations
 
