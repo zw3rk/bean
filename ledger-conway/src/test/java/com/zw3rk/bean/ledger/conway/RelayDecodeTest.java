@@ -102,4 +102,25 @@ final class RelayDecodeTest {
     List<Relay> out = Relay.decodeList(reader("82 82 05 18 63 82 02 64 782e696f"));
     assertEquals(List.of(new Relay.Srv("x.io")), out);
   }
+
+  @Test
+  void stakePoolStateRelaysExtractsTheRelaysField() {
+    // StakePoolState = [spsVrf(32), spsPledge, spsCost, spsMargin(tag30 [0,1]), spsAccountId(29),
+    // spsOwners([]), spsRelays([[2,"x.io"]]), spsMetadata([])] — relays at index 6; the others are
+    // skipped by structure. Confirms SnapshotLoader.stakePoolStateRelays' field indexing.
+    String sps =
+        "88" // array(8)
+            + "5820"
+            + "00".repeat(32) // 0 spsVrf (bstr32)
+            + "00" // 1 spsPledge
+            + "00" // 2 spsCost
+            + "d81e820001" // 3 spsMargin = tag30 [0,1]
+            + "581d"
+            + "00".repeat(29) // 4 spsAccountId (reward addr, bstr29)
+            + "80" // 5 spsOwners (empty set)
+            + "81"
+            + "82 02 64 782e696f" // 6 spsRelays = [ [2,"x.io"] ]
+            + "80"; // 7 spsMetadata (SNothing = [])
+    assertEquals(List.of(new Relay.Srv("x.io")), SnapshotLoader.stakePoolStateRelays(reader(sps)));
+  }
 }

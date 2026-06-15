@@ -925,6 +925,14 @@ public final class FullNodeMain {
       // The reward calculation uses the go snapshot (index 2) — stake + pool params,
       // snapshot-format.md.
       ls.seedPoolParams(SnapshotLoader.loadPoolParameters(snapshotStateBytes, 2));
+      // P2P: seed the currently-registered pools' relays (psStakePools) for ledger-peer discovery.
+      // Isolated — a relay-decode hiccup degrades peer discovery only, never the consensus tracker
+      // (relays are best-effort: a bad address just yields a dropped peer).
+      try {
+        ls.seedPoolRelays(SnapshotLoader.loadStakePoolParams(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        System.err.println("ledger-peer relays unavailable (peer discovery degraded): " + e);
+      }
       ls.seedPots(SnapshotLoader.loadPots(snapshotStateBytes));
       ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
       ls.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, true));

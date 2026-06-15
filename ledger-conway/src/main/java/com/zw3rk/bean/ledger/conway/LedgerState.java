@@ -90,6 +90,13 @@ public final class LedgerState {
   private final Map<String, PoolParameters> poolParams = new HashMap<>();
 
   /**
+   * Registered pools' relays: pool id (hex) → {@link Relay}s, for P2P ledger-peer discovery (NOT
+   * reward-relevant — kept separate from {@link #poolParams}, which holds the frozen reward set).
+   * Best-effort: not rolled back (a stale relay just yields an unreachable peer that is dropped).
+   */
+  private final Map<String, List<Relay>> poolRelays = new HashMap<>();
+
+  /**
    * each staking credential's UTxO-controlled lovelace, maintained per produced/consumed output.
    */
   private final IncrementalStake stake = new IncrementalStake();
@@ -236,6 +243,9 @@ public final class LedgerState {
           }
         });
     poolParams.put(hex, params);
+    if (!params.relays().isEmpty()) {
+      poolRelays.put(hex, params.relays()); // best-effort discovery data, not rolled back
+    }
   }
 
   private void recordedProduce(Transaction.Input ref, byte[] address, long coin) {
@@ -388,6 +398,26 @@ public final class LedgerState {
   /** The reward-relevant parameters of pool {@code poolIdHex}, if registered. */
   public Optional<PoolParameters> poolParametersOf(String poolIdHex) {
     return Optional.ofNullable(poolParams.get(poolIdHex));
+  }
+
+  /**
+   * Seed the pool → relays map from the bootstrap snapshot's registered pool params ({@code
+   * SnapshotLoader#loadStakePoolParams}) — the current registered set, for P2P ledger-peer
+   * discovery. Post-snapshot registrations add to it from their certificates (via {@link
+   * #applyStakeCerts} → {@code putPoolParams}).
+   */
+  public void seedPoolRelays(Map<String, List<Relay>> relays) {
+    relays.forEach(
+        (id, rs) -> {
+          if (!rs.isEmpty()) {
+            poolRelays.put(id, rs);
+          }
+        });
+  }
+
+  /** Pool {@code poolIdHex}'s relays for ledger-peer discovery (empty if unknown). */
+  public List<Relay> relaysOf(String poolIdHex) {
+    return poolRelays.getOrDefault(poolIdHex, List.of());
   }
 
   /** The number of pools whose reward parameters are currently tracked. */

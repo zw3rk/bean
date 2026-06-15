@@ -639,6 +639,55 @@ public final class SnapshotLoader {
   }
 
   /**
+   * Load each <b>currently-registered</b> pool's relays for P2P ledger-peer discovery — the right
+   * set (unlike {@link #loadPoolParameters}, whose frozen reward-state row has no relays). Navigates
+   * the cert state's refactored {@code PState} (verified against the real snapshot, cardano-ledger
+   * {@code State/StakePool.hs}): {@code NewEpochState → EpochState → LedgerState[0]=CertState →
+   * [1]=PState → [1]=psStakePools = {poolId => StakePoolState}} (PState[0] is {@code psVRFKeyHashes},
+   * skipped). {@code StakePoolState} is an 8-field record; {@code spsRelays} is index 6 (a {@code
+   * [* relay]} the cert-relay decoder reads). Peer-discovery only — a mis-decode yields unreachable
+   * peers (dropped), never a consensus effect. Keyed by the pool id's hex.
+   */
+  public static Map<String, List<Relay>> loadStakePoolParams(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    enterAndSkipTo(r, 1); // EpochState    -> LedgerState
+    r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
+    r.readArrayHeader(); // CertState   = [VState, PState, DState]
+    r.skipValue(); // VState (index 0)
+    r.readArrayHeader(); // PState = [psVRFKeyHashes, psStakePools, psFutureStakePoolParams, …]
+    r.skipValue(); // psVRFKeyHashes (index 0)
+    // psStakePools (index 1) = {poolId => StakePoolState}
+    HexFormat hex = HexFormat.of();
+    Map<String, List<Relay>> relays = new HashMap<>();
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      relays.put(hex.formatHex(poolId), stakePoolStateRelays(r));
+    }
+    return relays;
+  }
+
+  /**
+   * The relays of one {@code StakePoolState = [spsVrf, spsPledge, spsCost, spsMargin, spsAccountId,
+   * spsOwners, spsRelays, spsMetadata]} (index 6, a {@code [* relay]}). Fields 0-5 + the trailing
+   * metadata are skipped by structure. Package-visible for the unit test.
+   */
+  static List<Relay> stakePoolStateRelays(CborReader r) {
+    long len = r.readArrayHeader();
+    for (int i = 0; i < 6; i++) {
+      r.skipValue(); // 0 vrf, 1 pledge, 2 cost, 3 margin, 4 accountId, 5 owners
+    }
+    List<Relay> relays = Relay.decodeList(r); // 6 spsRelays = [* relay]
+    for (long i = 7; i < len; i++) {
+      r.skipValue(); // 7 metadata (+ any future fields)
+    }
+    return relays;
+  }
+
+  /**
    * Decode the snapshot's per-pool reward-state row (10 fields, verified against the Preview
    * snapshot bytes): {@code [stake, relativeStake, owners, otherStake, vrf, pledge, cost, margin,
    * _, rewardAccount]}. Only the reward-relevant fields are kept; the pre-computed stake and

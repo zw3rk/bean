@@ -18,7 +18,6 @@ package com.zw3rk.bean.node.p2p;
 
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
-import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Relay;
 import com.zw3rk.bean.network.protocols.peerselection.LedgerPeers.PoolRelays;
 import com.zw3rk.bean.network.protocols.peerselection.Rational;
@@ -29,7 +28,6 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Optional;
 import java.util.function.Function;
 
 /**
@@ -41,9 +39,9 @@ import java.util.function.Function;
  * LedgerPeerDiscovery}).
  *
  * <p>Stake comes from {@link PoolDistribution} (exact {@code numerator/denominator}); relays from
- * {@link LedgerState#poolParametersOf} ({@link PoolParameters#relays()}). Pools with no modelled
- * relays are dropped (nothing to dial) — including, today, the bootstrap-snapshot pools whose
- * reward-state row carries no relays; those gain relays as they re-register on-chain.
+ * {@link LedgerState#relaysOf} (the current registered set — seeded from the snapshot's {@code
+ * psStakePools} + grown by live registrations). Pools with no modelled relays are dropped (nothing
+ * to dial).
  */
 public final class LedgerPeerSource {
 
@@ -55,23 +53,22 @@ public final class LedgerPeerSource {
   public static List<PoolRelays> poolRelays(LedgerState ledgerState) {
     return ledgerState
         .poolDistributionForEpoch(ledgerState.currentEpoch())
-        .map(dist -> poolRelays(dist, ledgerState::poolParametersOf))
+        .map(dist -> poolRelays(dist, ledgerState::relaysOf))
         .orElse(List.of());
   }
 
   /**
    * The testable core: map each pool in {@code dist} to {@code (relativeStake, relays)}, looking up
-   * its relays via {@code params} (keyed by the pool id's hex). Relay-less pools are omitted.
+   * its relays via {@code relaysLookup} (keyed by the pool id's hex). Relay-less pools are omitted.
    */
   public static List<PoolRelays> poolRelays(
-      PoolDistribution dist, Function<String, Optional<PoolParameters>> params) {
+      PoolDistribution dist, Function<String, List<Relay>> relaysLookup) {
     List<PoolRelays> out = new ArrayList<>();
     for (PoolDistribution.PoolStake ps : dist.pools()) {
       List<RelayAccessPoint> relays =
-          params
-              .apply(HEX.formatHex(ps.poolId()))
-              .map(pp -> pp.relays().stream().map(LedgerPeerSource::toRelayAccessPoint).toList())
-              .orElse(List.of());
+          relaysLookup.apply(HEX.formatHex(ps.poolId())).stream()
+              .map(LedgerPeerSource::toRelayAccessPoint)
+              .toList();
       if (!relays.isEmpty()) {
         out.add(new PoolRelays(Rational.of(ps.stakeNumerator(), ps.stakeDenominator()), relays));
       }
