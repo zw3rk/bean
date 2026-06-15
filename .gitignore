@@ -45,3 +45,6 @@ lode/runbooks/.jupyter/
 # node-app local follow/run state (VolatileDb) — regenerable
 node-app/db/
 .claude/worktrees/
+
+# soak / cross-check divergence artifacts (run output)
+artifacts/
