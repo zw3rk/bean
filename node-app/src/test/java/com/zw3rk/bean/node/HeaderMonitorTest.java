@@ -32,6 +32,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -247,6 +248,25 @@ final class HeaderMonitorTest {
     assertEquals(1, m.checkedCount());
     assertEquals(0, m.leadershipCheckedCount(), "leadership deferred past the snapshot epoch");
     assertEquals(1, m.divergenceCount());
+  }
+
+  @Test
+  void checksLeadershipPastTheSnapshotEpochWhenTheLiveDistributionIsWired() {
+    // G1b: with the live per-epoch distribution wired (the ledger-state tracker maintains it past
+    // the snapshot epoch), leadership (σ) is checked instead of deferred — contrast
+    // evolvesAcrossTheEpochBoundaryAndVerifiesCryptoOnly above, which has no live source.
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, new PoolDistribution(List.of(), 0)); // empty static snapshot distr
+    m.setLiveDistribution(
+        epoch -> epoch == 1L ? Optional.of(distrWith(issuer, 1, 100)) : Optional.empty());
+
+    boolean ok = m.check(header(90_000, issuer)); // slot 90_000 → epoch 1, past the snapshot epoch 0
+    assertFalse(ok, "synthetic header fails the crypto chain");
+    assertEquals(1L, m.currentEpoch(), "the monitor advanced to epoch 1");
+    assertEquals(
+        1,
+        m.leadershipCheckedCount(),
+        "leadership checked via the live distribution past the snapshot epoch (G1b)");
   }
 
   // ---- CONS-5: operational-cert counter rule (m ≤ n ≤ m+1) ----

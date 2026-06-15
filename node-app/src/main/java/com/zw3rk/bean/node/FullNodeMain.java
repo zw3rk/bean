@@ -430,6 +430,14 @@ public final class FullNodeMain {
       LedgerStateTracker ledgerStateTracker =
           buildLedgerStateTracker(snapshotStateBytes, snapshotUtxo, network, target.magic());
 
+      // G1b: feed the live per-epoch stake distribution to the header monitor so leadership (σ) is
+      // checked past the snapshot epoch (removing the monitor's epoch-boundary pause). The tracker
+      // is a follow-loop BlockSink, so its distribution advances in lock-step with the headers the
+      // monitor validates.
+      if (headerMonitor != null) {
+        headerMonitor.setLiveDistribution(ledgerStateTracker);
+      }
+
       // GOV: wire the live governance state into the phase-1 block monitor so the DisallowedVoters
       // vote check can resolve each voted action's type (it defers to "unknown" until wired). The
       // proposal-deposit/network/treasury GOV checks already run in the monitor regardless.

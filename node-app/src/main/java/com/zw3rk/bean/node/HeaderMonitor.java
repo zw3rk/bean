@@ -21,6 +21,7 @@ import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.lang.foreign.MemorySegment;
@@ -28,6 +29,7 @@ import java.lang.foreign.ValueLayout;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Praos block-header validation wired into the follow loop in <b>monitor mode</b> (CONS-1). For
@@ -78,6 +80,13 @@ public final class HeaderMonitor {
   private final long randomnessStabilisationWindow;
   private final long slotsPerKesPeriod;
   private final int maxKesEvolutions;
+
+  /**
+   * The live per-epoch stake-pool distribution maintained by the ledger-state tracker — supersedes
+   * the static snapshot distribution past the snapshot epoch (G1b). Empty until wired (then the
+   * monitor defers leadership outside the snapshot epoch, the original behaviour).
+   */
+  private Optional<PoolDistributionSource> liveDistribution = Optional.empty();
 
   /** The evolving Praos chain nonces (advanced per header / per epoch boundary). */
   private PraosNonces nonces;
@@ -150,6 +159,16 @@ public final class HeaderMonitor {
       stakeByPoolId.put(HexFormat.of().formatHex(p.poolId()), p);
     }
     this.ocertCounters = new HashMap<>(initialOcertCounters);
+  }
+
+  /**
+   * Wire the live per-epoch stake-pool distribution (the ledger-state tracker). Once set, leadership
+   * (σ) is checked past the snapshot epoch using the maintained distribution instead of being
+   * deferred — the G1b removal of the monitor's epoch-boundary pause. Call once, after the tracker
+   * is built. Package-visible for the FullNodeMain wiring + tests.
+   */
+  void setLiveDistribution(PoolDistributionSource source) {
+    this.liveDistribution = Optional.ofNullable(source);
   }
 
   /**
@@ -252,12 +271,24 @@ public final class HeaderMonitor {
       }
     }
 
-    // Leadership (σ) is checked only where the stake distribution is exact: the snapshot's epoch,
-    // for an issuer present in the snapshot pool distribution. Elsewhere we verify the
-    // σ-independent
-    // chain (ocert + KES + VRF certificate) with the evolved nonce and defer the threshold.
-    PoolDistribution.PoolStake stake =
-        currentEpoch == snapshotEpoch ? stakeByPoolId.get(issuerHex) : null;
+    // Leadership (σ): prefer the live per-epoch stake distribution (maintained past the snapshot
+    // epoch by the ledger-state tracker, G1b); fall back to the static snapshot distribution
+    // (snapshot epoch only) when the live source is unwired or has no answer for this epoch. An
+    // issuer absent from the distribution in force has σ = 0 (a pool registered after it, or none):
+    // verify the σ-independent chain (ocert + KES + VRF certificate) with the evolved nonce.
+    PoolDistribution.PoolStake stake = null;
+    Optional<PoolDistribution> livePd =
+        liveDistribution.flatMap(src -> src.poolDistributionForEpoch(currentEpoch));
+    if (livePd.isPresent()) {
+      for (PoolDistribution.PoolStake p : livePd.get().pools()) {
+        if (HexFormat.of().formatHex(p.poolId()).equals(issuerHex)) {
+          stake = p;
+          break;
+        }
+      }
+    } else if (currentEpoch == snapshotEpoch) {
+      stake = stakeByPoolId.get(issuerHex);
+    }
 
     boolean ok;
     if (stake != null) {
@@ -273,7 +304,9 @@ public final class HeaderMonitor {
               true);
       leadershipChecked++;
     } else {
-      if (currentEpoch != snapshotEpoch && !loggedDeferredLeadership) {
+      // Genuinely deferred only when no live distribution is wired; with the tracker live, an absent
+      // issuer is σ = 0 (crypto-only here, tightened to a rejection in enforce mode — G3).
+      if (currentEpoch != snapshotEpoch && liveDistribution.isEmpty() && !loggedDeferredLeadership) {
         loggedDeferredLeadership = true;
         System.out.printf(
             "[hdrmon] past the snapshot epoch %d (now %d): verifying ocert/KES/VRF with the evolved"
