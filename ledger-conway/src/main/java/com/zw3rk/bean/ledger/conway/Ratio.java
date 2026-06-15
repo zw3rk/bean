@@ -19,12 +19,10 @@ package com.zw3rk.bean.ledger.conway;
 import java.math.BigInteger;
 
 /**
- * An exact rational over {@link BigInteger}, reduced and with a positive
- * denominator. The reward calculation must be bit-exact, so all intermediate
- * arithmetic stays rational and is rounded (floored) only at the points the
- * ledger specifies — never via floating point. Mirrors Amaru's
- * {@code Ratio<BigUint>} usage (a non-negative ratio's {@code floor} is plain
- * integer division).
+ * An exact rational over {@link BigInteger}, reduced and with a positive denominator. The reward
+ * calculation must be bit-exact, so all intermediate arithmetic stays rational and is rounded
+ * (floored) only at the points the ledger specifies — never via floating point. Mirrors Amaru's
+ * {@code Ratio<BigUint>} usage (a non-negative ratio's {@code floor} is plain integer division).
  */
 public record Ratio(BigInteger numerator, BigInteger denominator) {
 
@@ -52,6 +50,42 @@ public record Ratio(BigInteger numerator, BigInteger denominator) {
 
   public static Ratio ofLong(long whole) {
     return new Ratio(BigInteger.valueOf(whole), BigInteger.ONE);
+  }
+
+  /**
+   * The EXACT rational value of an IEEE-754 {@code double} — {@code sign · mantissa · 2^exponent}
+   * via the standard integer decomposition (matching Rust {@code num-rational}'s {@code
+   * Ratio::from_f64}, used by the Mithril lottery). {@code d} must be finite.
+   */
+  public static Ratio fromDouble(double d) {
+    if (d == 0.0) {
+      return ZERO;
+    }
+    if (Double.isNaN(d) || Double.isInfinite(d)) {
+      throw new IllegalArgumentException("cannot represent " + d + " as an exact rational");
+    }
+    long bits = Double.doubleToLongBits(d);
+    int sign = (bits >> 63) == 0 ? 1 : -1;
+    int exponent = (int) ((bits >> 52) & 0x7ffL);
+    long mantissa =
+        exponent == 0
+            ? (bits & 0xfffffffffffffL) << 1
+            : (bits & 0xfffffffffffffL) | 0x10000000000000L;
+    exponent -= 1075; // bias (1023) + mantissa width (52)
+    BigInteger numer = BigInteger.valueOf(sign).multiply(BigInteger.valueOf(mantissa));
+    return exponent < 0
+        ? new Ratio(numer, BigInteger.ONE.shiftLeft(-exponent))
+        : new Ratio(numer.shiftLeft(exponent), BigInteger.ONE);
+  }
+
+  /** {@code -this}. */
+  public Ratio negate() {
+    return new Ratio(numerator.negate(), denominator);
+  }
+
+  /** {@code |this|}. */
+  public Ratio abs() {
+    return numerator.signum() < 0 ? negate() : this;
   }
 
   public Ratio add(Ratio o) {
@@ -83,8 +117,10 @@ public record Ratio(BigInteger numerator, BigInteger denominator) {
     return compareTo(o) <= 0 ? this : o;
   }
 
-  /** Floor to a {@code long} lovelace. Defined for non-negative ratios (all reward terms are).
-   *  BigInteger division truncates toward zero, which equals floor for non-negative values. */
+  /**
+   * Floor to a {@code long} lovelace. Defined for non-negative ratios (all reward terms are).
+   * BigInteger division truncates toward zero, which equals floor for non-negative values.
+   */
   public long floorToLong() {
     return numerator.divide(denominator).longValueExact();
   }
