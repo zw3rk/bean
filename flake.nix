@@ -75,6 +75,13 @@
             # Fetching network config + ad-hoc CBOR/JSON inspection.
             pkgs.jq
             pkgs.curl
+
+            # CDDL conformance gate (`make cddl-check`): validate bean's CBOR
+            # against the vendored Cardano wire grammars (cddl/specs/). The cddl
+            # gem requires base64, which Ruby 3.4 dropped from the default gems
+            # (and the nixpkgs cddl derivation does not propagate) — supply it.
+            pkgs.cddl
+            pkgs.rubyPackages.base64
           ];
 
           shellHook = ''

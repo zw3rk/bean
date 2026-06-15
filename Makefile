@@ -186,6 +186,9 @@ docs: ## 📚 Refresh lode/ indices
 docs-check: ## 📚 Verify lode/ links + ADR numbering
 	$(NIX) ./scripts/lode-check.sh
 
+cddl-check: ## 📐 Validate bean's encoded wire messages against the vendored Cardano CDDL (cddl/specs/)
+	$(GRADLE) :network-protocols:test --tests "*CddlConformance*" --rerun-tasks
+
 notebook: ## 📓 Open the runbooks as executable bash-kernel Jupyter notebooks (jupytext-paired)
 	nix develop --accept-flake-config ./lode/runbooks -c \
 	  bash -c 'jupytext --sync lode/runbooks/*.md && jupyter lab lode/runbooks'
