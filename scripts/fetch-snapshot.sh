@@ -90,23 +90,52 @@ AGGREGATOR_ENDPOINT="$AGG" \
 
 # --- persist the Mithril ancillary verification artifacts (ADR-0013 track 1) --------------------
 # So bean can RE-verify the snapshot in-process at boot (fail-closed) — independent of this script.
-# The ancillary base is $DB/db (where the manifest's relative paths root). The vkey is cheap to
-# persist; the ancillary_manifest.json lives inside the ~380 MB ancillary archive and mithril-client
-# cleans up its temp verify dir, so we capture it best-effort (if a leftover exists). When the
-# manifest is present, `make node` verifies; otherwise it boots with a loud "unverified" warning.
+# The ancillary base is $DB/db (where the manifest's relative paths root). The vkey is cheap. The
+# ancillary_manifest.json (which bean re-verifies) is the LAST member of the ancillary archive and
+# mithril-client does not retain it, so we capture any leftover, else stream the archive from the
+# aggregator and extract just that one ~1 KB file. Best-effort: a failure leaves bean to boot with a
+# loud "unverified" warning rather than breaking `make snapshot`.
 DBROOT="$DB/db"
 if [ -d "$DBROOT" ]; then
   printf '%s' "$ANCILLARY" > "$DBROOT/ancillary.vkey"
   say "✓ persisted ancillary.vkey → $DBROOT/ancillary.vkey"
-  CAPTURED="$(find "$DB" -name ancillary_manifest.json -type f 2>/dev/null | head -1 || true)"
-  if [ -n "$CAPTURED" ] && [ "$CAPTURED" != "$DBROOT/ancillary_manifest.json" ]; then
-    cp "$CAPTURED" "$DBROOT/ancillary_manifest.json"
+
+  if [ ! -f "$DBROOT/ancillary_manifest.json" ]; then
+    LEFTOVER="$(find "$DB" -name ancillary_manifest.json -type f 2>/dev/null | head -1 || true)"
+    if [ -n "$LEFTOVER" ]; then
+      cp "$LEFTOVER" "$DBROOT/ancillary_manifest.json"
+    else
+      say "  fetching the ancillary manifest from the aggregator (one-time)…"
+      HASH="$DIGEST"
+      [ "$DIGEST" = "latest" ] && HASH="$(curl -sSL "$AGG/artifact/cardano-database" | jq -r '.[0].hash // empty')"
+      URI="$(curl -sSL "$AGG/artifact/cardano-database/$HASH" \
+               | jq -r '.ancillary.locations[]?.uri | select(type=="string")' | head -1)"
+      if [ -n "$URI" ]; then
+        curl -sSL "$URI" | zstd -dc 2>/dev/null | tar -xf - -C "$DBROOT" ancillary_manifest.json 2>/dev/null || true
+      fi
+    fi
   fi
+
+  # Guard the (rare) 'latest' race: the manifest must reference the ledger snapshot(s) we actually
+  # downloaded. If the aggregator advanced between the download and this fetch, discard the mismatched
+  # manifest (boot unverified, not a fail-closed abort on a non-attack mismatch).
   if [ -f "$DBROOT/ancillary_manifest.json" ]; then
-    say "✓ ancillary_manifest.json present — bean will verify the snapshot at boot"
+    for d in "$DBROOT"/ledger/*/; do
+      [ -d "$d" ] || continue
+      slot="$(basename "$d")"
+      if ! grep -q "\"ledger/$slot/state\"" "$DBROOT/ancillary_manifest.json"; then
+        say "ⓘ fetched manifest does not match the downloaded snapshot (aggregator advanced); discarding"
+        rm -f "$DBROOT/ancillary_manifest.json"
+        break
+      fi
+    done
+  fi
+
+  if [ -f "$DBROOT/ancillary_manifest.json" ]; then
+    say "✓ ancillary_manifest.json persisted — bean verifies the snapshot at boot (fail-closed)"
   else
-    say "ⓘ ancillary_manifest.json not captured — bean will boot with an 'unverified' warning."
-    say "  (mithril-client verified it on download but does not retain it; see ADR-0013 / the plan.)"
+    say "ⓘ ancillary_manifest.json not persisted — bean boots with an 'unverified' warning."
+    say "  (see ADR-0013 / lode/plan/mithril-in-node-verification.md)"
   fi
 fi
 

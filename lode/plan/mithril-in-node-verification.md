@@ -85,14 +85,22 @@ to skip, `--mithril-ancillary-vkey` to override the key. Exact signed-message an
 codecs confirmed against upstream mithril (`ancillary_files_manifest.rs`,
 `ancillary_verifier.rs`, `protocol_key.rs`).
 
-**Remaining (manifest persistence):** `fetch-snapshot.sh` now persists
-`ancillary.vkey` and best-effort-captures `ancillary_manifest.json`, but
-mithril-client cleans its temp verify dir, so the manifest is usually not
-retained; the manifest lives only inside the ~380 MB ancillary `.tar.zst` (no cheap
-standalone endpoint). Until a cheap persistence path lands (a mithril-client
-keep-flag, a streamed single-member `tar` extract, or a Tier-2 native download),
-boot warns "unverified" rather than failing. The verifier activates automatically
-the moment a manifest is present.
+**Manifest persistence — DONE (2026-06-15).** `fetch-snapshot.sh` persists
+`ancillary.vkey` and the `ancillary_manifest.json`: it captures any leftover, else
+queries the aggregator (`jq`) for the snapshot's ancillary archive and streams it
+through `zstd -dc | tar -x ancillary_manifest.json` to extract just that ~1 KB
+member. The manifest is the archive's last member, so this is a one-time ~486 MB
+stream during `make snapshot` (no extra disk — only the tiny file is kept); it is
+best-effort (a failure → boot warns "unverified", never breaks the fetch), and a
+race guard discards a manifest that does not reference the downloaded ledger
+slot(s) (if `latest` advanced mid-fetch). The verifier is proven against **real
+Mithril data**: a vendored real manifest + the published pre-release-preview
+`ancillary.vkey` (`src/test/resources/mithril/`) verify through bean's code
+(`verifiesRealMithrilAncillarySignature`). With the manifest persisted, `make node`
+is fail-closed end to end.
+
+A future cheaper path (avoiding the second ~486 MB stream) is a mithril-client
+keep-flag or folding the manifest fetch into Tier 2's native download.
 
 Original work plan (for reference):
 1. **Persist the ancillary signature + key at `make snapshot`.** Today

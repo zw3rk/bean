@@ -152,6 +152,34 @@ final class MithrilAncillaryVerifierTest {
                 .verify(dir, AncillaryManifest.parse(Files.readAllBytes(manifestFile))));
   }
 
+  /**
+   * Golden, real-data proof: a real Mithril ancillary manifest + the real pre-release-preview
+   * ancillary verification key (vendored under {@code src/test/resources/mithril/}, public
+   * Apache-2.0 data). Exercises the full signature path on genuine bytes — parse, {@code
+   * computeHash} over real {@code immutable/…} + {@code ledger/<slot>/…} paths, decode the GitHub
+   * json-hex vkey, and Ed25519-verify the real signature. (The file-hash leg needs the ~600 MB
+   * {@code tables}, not vendored — covered synthetically above.)
+   */
+  @Test
+  void verifiesRealMithrilAncillarySignature() throws Exception {
+    AncillaryManifest m = AncillaryManifest.parse(resource("real-preview-ancillary_manifest.json"));
+    byte[] vkey =
+        AncillaryManifest.decodeProtocolKeyHex(
+            new String(resource("real-preview-ancillary.vkey"), StandardCharsets.UTF_8).trim(), 32);
+    assertTrue(
+        Ed25519.verify(vkey, m.computeHash(), m.signature()),
+        "bean must verify the REAL Mithril ancillary signature against the published vkey");
+  }
+
+  private static byte[] resource(String name) throws IOException {
+    try (var in = MithrilAncillaryVerifierTest.class.getResourceAsStream("/mithril/" + name)) {
+      if (in == null) {
+        throw new IOException("missing test resource: /mithril/" + name);
+      }
+      return in.readAllBytes();
+    }
+  }
+
   @Test
   void parsesGithubJsonHexVkeyFile(@TempDir Path dir) throws IOException {
     // The real ancillary.vkey on GitHub is hex-of-a-JSON-byte-array. Confirm bean parses that form.
