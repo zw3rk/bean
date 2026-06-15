@@ -15,11 +15,6 @@
  * limitations under the License.
  */
 package com.zw3rk.bean.consensus;
-import com.zw3rk.bean.ledger.conway.BlockBody;
-import com.zw3rk.bean.ledger.conway.RawTx;
-
-import com.zw3rk.bean.ledger.conway.RawTx;
-import com.zw3rk.bean.ledger.conway.Ratio;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -29,8 +24,11 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.ledger.conway.BlockBody;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RawTx;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.List;
@@ -112,6 +110,45 @@ final class BlockForgeTest {
         cert.output(),
         SodiumVrf.verify(vrf.verificationKey(), input, cert.proof()).orElseThrow(),
         "the VRF cert verifies and yields its output");
+  }
+
+  @Test
+  void stampsBeanProtocolMinorIntoForgedHeaders() {
+    // bean tags every block it forges with a distinctive protocol_version minor (a
+    // producer-software
+    // fingerprint, like Dingo's 69). The minor is consensus-irrelevant — only the major is
+    // validated
+    // — so it identifies the implementation without affecting acceptance or era selection.
+    assertEquals(67, BlockForge.BEAN_PROTOCOL_MINOR, "bean's forged-block fingerprint minor");
+
+    // A header_body built through the forge must carry [major, 67] at protocol_version (field idx
+    // 9),
+    // with the major preserved (here a stand-in for the chain's enacted major). No crypto needed:
+    // the
+    // header_body is a pure CBOR encoding, so dummy keys/cert of the right shape suffice.
+    int major = 11;
+    byte[] headerBody =
+        BlockForge.headerBody(
+            42L,
+            1000L,
+            null,
+            bytes(5, 32), // issuer_vkey
+            bytes(6, 32), // vrf_vkey
+            new BlockForge.VrfCert(bytes(1, 64), bytes(2, 80)),
+            999L,
+            bytes(7, 32), // block_body_hash
+            new OperationalCert(bytes(3, 32), 0L, 0L, bytes(4, 64)),
+            major,
+            BlockForge.BEAN_PROTOCOL_MINOR);
+
+    CborReader r = new CborReader(MemorySegment.ofArray(headerBody));
+    assertEquals(10, r.readArrayHeader(), "header_body is a 10-field array");
+    for (int i = 0; i < 9; i++) {
+      r.readRawItem(); // skip block_number .. operational_cert (fields 0..8)
+    }
+    assertEquals(2, r.readArrayHeader(), "protocol_version = [major, minor]");
+    assertEquals(major, r.readUInt(), "major preserved (the enacted major, not the fingerprint)");
+    assertEquals(67, r.readUInt(), "minor is bean's producer fingerprint");
   }
 
   @Test

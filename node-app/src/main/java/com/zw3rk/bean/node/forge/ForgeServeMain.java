@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.forge;
 
+import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
@@ -67,6 +68,29 @@ public final class ForgeServeMain {
 
   /** Default mempool byte budget (4 MiB). */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
+
+  /**
+   * The {@code protocol_version} <b>major</b> to stamp into forged headers when none is configured
+   * — the Conway devnet bootstrap protocol (9), used by the M3.5 genesis-successor cross-check.
+   * Unlike the {@link BlockForge#BEAN_PROTOCOL_MINOR minor} (a fixed bean fingerprint), the major
+   * is <em>chain-specific</em> and must equal the network's enacted protocol major or the block is
+   * rejected (obsolete-node check). On a real network forging on top of an existing chain, the
+   * major must come from the loaded snapshot's enacted protocol parameters ({@code
+   * Enact.protocolVersionOf}); this constant is only the genesis-devnet default.
+   */
+  static final int DEFAULT_FORGE_PROTOCOL_MAJOR = 9;
+
+  /** System property to override {@link #DEFAULT_FORGE_PROTOCOL_MAJOR} per network. */
+  static final String FORGE_PROTOCOL_MAJOR_PROP = "cardano.bean.forge.protocol-major";
+
+  /**
+   * The protocol-version major to forge at: {@code -D}{@value #FORGE_PROTOCOL_MAJOR_PROP} if set
+   * (e.g. for Preview/Preprod/mainnet, whose enacted major differs from the devnet default),
+   * otherwise {@link #DEFAULT_FORGE_PROTOCOL_MAJOR}.
+   */
+  static int forgeProtocolMajor() {
+    return Integer.getInteger(FORGE_PROTOCOL_MAJOR_PROP, DEFAULT_FORGE_PROTOCOL_MAJOR);
+  }
 
   public static void main(String[] args) throws Exception {
     com.zw3rk.bean.node.NativeCrypto
@@ -123,8 +147,14 @@ public final class ForgeServeMain {
             keys.kes(),
             slotsPerKesPeriod,
             maxKesEvolutions,
-            9,
-            0);
+            // protocol_version: the major is chain-specific (devnet default, overridable per
+            // network
+            // via the system property — on a real network it must equal the enacted major); the
+            // minor
+            // is bean's producer fingerprint. See forgeProtocolMajor +
+            // BlockForge.BEAN_PROTOCOL_MINOR.
+            forgeProtocolMajor(),
+            BlockForge.BEAN_PROTOCOL_MINOR);
 
     // Wall-clock slot timing from the chain's genesis (a fresh relay peer derives the same nonce
     // and timing), 1-second slots (Shelley onward).

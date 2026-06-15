@@ -19,11 +19,11 @@ package com.zw3rk.bean.consensus;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.BlockBody;
-import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RawTx;
 import java.util.List;
 
 /**
@@ -43,6 +43,23 @@ import java.util.List;
 public final class BlockForge {
 
   private BlockForge() {}
+
+  /**
+   * The {@code protocol_version} <b>minor</b> cardano-bean stamps into the header of every block it
+   * forges (header_body idx 9 = {@code [major, minor]}). It is a producer-software
+   * <em>fingerprint</em>, not a governance value: the header minor is consensus-irrelevant (only
+   * the <b>major</b> is validated, by the obsolete-node check), so an observer can read it off the
+   * chain to tell which implementation forged a block. cardano-node stamps {@code 0}; Dingo
+   * deliberately stamps {@code 69} (blinklabs-io/dingo {@code BlockHeaderProtocolMinor}, PR #1968 —
+   * "to identify Dingo easily on preview"); bean stamps {@code 67}. The {@code major} is taken from
+   * the chain's enacted protocol version, never from this constant.
+   *
+   * <p>This is an <b>interim</b> marker. The forward-looking, expressive mechanism is CIP-0180
+   * "Block Producer Identification" (cardano-foundation/CIPs#1157): an optional ≤32-byte free-form
+   * "user-agent"/graffiti field in the <em>block body</em> (Dijkstra era), which bean should adopt
+   * when it lands. {@code 67} is an informal, unregistered choice (no CIP reserves these minors).
+   */
+  public static final int BEAN_PROTOCOL_MINOR = 67;
 
   /** A slot's VRF certificate: the 64-byte output and the 80-byte draft-03 proof. */
   public record VrfCert(byte[] output, byte[] proof) {}
