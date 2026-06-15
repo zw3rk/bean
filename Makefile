@@ -140,7 +140,13 @@ n2c-serve: ## 🔌 Serve the Node-to-Client socket so cardano-cli can submit (N2
 
 node: ## 🌐 Run as a full node: follow $(NETWORK), diffuse the mempool over N2N, serve N2C
 	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
-	$(NIX) ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
+	# Invoke run-node.sh via the dev-shell `bash`, NOT its `#!/usr/bin/env bash` shebang:
+	# on macOS, /usr/bin/env is a SIP-protected system binary, so exec'ing it strips DYLD_*
+	# (incl. DYLD_FALLBACK_LIBRARY_PATH) before the script runs — the libsodium-path lookup
+	# would then come up empty and the node would fail CRY-1. The nix-store `bash` is not
+	# SIP-protected, so DYLD survives. (Verified on aarch64-darwin: shebang ⇒ DYLD empty;
+	# `bash run-node.sh` ⇒ DYLD set, libsodium resolves, full Mithril verify + follow pass.)
+	$(NIX) bash ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
 
 snapshot: ## 📦 Fetch a bean-loadable Conway snapshot via Mithril (no replay; START=<n> for a minimal fetch)
 	NET=$(NETWORK) START=$(strip $(START)) $(NIX) ./scripts/fetch-snapshot.sh

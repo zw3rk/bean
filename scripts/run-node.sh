@@ -34,6 +34,20 @@ for dir in $(printf '%s:%s:%s' "${DYLD_FALLBACK_LIBRARY_PATH:-}" "${DYLD_LIBRARY
   done
 done
 
+# This script MUST be invoked via the dev-shell's bash (`nix develop -c bash ./scripts/run-node.sh`,
+# as the Makefile's `node` target does) — NOT via its `#!/usr/bin/env bash` shebang. On macOS,
+# /usr/bin/env is a SIP-protected system binary, so exec'ing it strips DYLD_* from the environment
+# before this script runs, leaving the loop above empty and the node to fail CRY-1. The nix-store
+# `bash` is not SIP-protected, so DYLD survives. We cannot recover a stripped DYLD here (the value is
+# already gone), so warn loudly with the fix rather than crashing cryptically downstream.
+if [ "${#LIBSODIUM_PROP[@]}" -eq 0 ] && [ "$(uname -s)" = "Darwin" ]; then
+  echo "⚠ run-node.sh: libsodium not resolved — DYLD_FALLBACK_LIBRARY_PATH is empty." >&2
+  echo "  macOS SIP stripped it (this script was exec'd via its /usr/bin/env shebang)." >&2
+  echo "  Invoke it through the dev-shell bash instead — the Makefile's 'node' target does:" >&2
+  echo "      nix develop --accept-flake-config -c bash ./scripts/run-node.sh $NET \"$SNAP\"" >&2
+  echo "  Otherwise the node will fail CRY-1 (libsodium Ed25519 is required for consensus)." >&2
+fi
+
 # --no-daemon is REQUIRED for the -D above to take effect: a reused Gradle daemon resolves the
 # fullNode task's System.getProperty("cardano.bean.libsodium.path") against the DAEMON's startup
 # properties, not this invocation's -D, so it silently sees nothing and the fork falls back to the
