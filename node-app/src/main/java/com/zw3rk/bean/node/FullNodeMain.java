@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
@@ -461,6 +462,7 @@ public final class FullNodeMain {
             network,
             chainDb,
             followSink,
+            ledgerStateTracker, // G1b: the live per-epoch σ source for the per-peer validators
             snapshotStateBytes,
             snapshotPoint,
             running::get);
@@ -497,6 +499,7 @@ public final class FullNodeMain {
       String network,
       ChainDb chainDb,
       BlockSink followSink,
+      PoolDistributionSource liveDistribution,
       byte[] snapshotStateBytes,
       Point snapshotPoint,
       java.util.function.BooleanSupplier running) {
@@ -513,19 +516,23 @@ public final class FullNodeMain {
     long stabilityWindow =
         HeaderMonitor.randomnessStabilisationWindow(HeaderMonitor.securityParam(target.magic()));
     java.util.function.Supplier<PeerHeaderValidator> validatorFactory =
-        () ->
-            PeerHeaderValidator.forSnapshot(
-                seedNonces,
-                snapshotEpoch,
-                seedOcert,
-                snapshotEpoch,
-                poolDistr,
-                epochs,
-                HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
-                stabilityWindow,
-                HeaderMonitor.SLOTS_PER_KES_PERIOD,
-                HeaderMonitor.MAX_KES_EVOLUTIONS,
-                2160);
+        () -> {
+          PeerHeaderValidator v =
+              PeerHeaderValidator.forSnapshot(
+                  seedNonces,
+                  snapshotEpoch,
+                  seedOcert,
+                  snapshotEpoch,
+                  poolDistr,
+                  epochs,
+                  HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+                  stabilityWindow,
+                  HeaderMonitor.SLOTS_PER_KES_PERIOD,
+                  HeaderMonitor.MAX_KES_EVOLUTIONS,
+                  2160);
+          v.setLiveDistribution(liveDistribution); // G1b: leadership σ past the snapshot epoch
+          return v;
+        };
     MultiPeerFollower follower =
         new MultiPeerFollower(
             chainDb,

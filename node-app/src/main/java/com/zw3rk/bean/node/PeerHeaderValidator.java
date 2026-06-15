@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.CandidateFragment;
 import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -28,6 +29,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * A <b>per-candidate, rollback-able, enforce-mode</b> Praos header validator — the verifier each
@@ -92,6 +94,21 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   private long currentEpoch;
   private final Map<String, Long> opcertCounters;
   private final Deque<Step> steps = new ArrayDeque<>();
+
+  /**
+   * The live per-epoch stake-pool distribution (the shared ledger-state tracker), preferred over the
+   * static snapshot distribution past the snapshot epoch (G1b). Shared across peers' validators: the
+   * leadership σ for epoch E is the set/mark snapshot frozen ~1 epoch earlier, identical across the
+   * short (≤k) candidate forks the multi-peer follow compares, so the adopted-chain tracker's
+   * per-epoch distribution is the correct σ for any peer's candidate header in that epoch. Empty
+   * until wired (then leadership outside the snapshot epoch is deferred, the prior behaviour).
+   */
+  private Optional<PoolDistributionSource> liveDistribution = Optional.empty();
+
+  /** Wire the live per-epoch stake distribution (the ledger-state tracker). Call after seeding. */
+  public void setLiveDistribution(PoolDistributionSource source) {
+    this.liveDistribution = Optional.ofNullable(source);
+  }
 
   PeerHeaderValidator(
       PraosNonces seedNonces,
@@ -193,10 +210,23 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     Long m = opcertCounters.get(issuerHex);
     boolean opcertOk = m == null || (counter >= m && counter <= m + 1);
 
-    // Leadership (σ) only where the stake distribution is exact (the snapshot epoch, known issuer);
-    // elsewhere verify the σ-independent crypto chain with the evolved nonce.
-    PoolDistribution.PoolStake stake =
-        currentEpoch == snapshotEpoch ? stakeByPoolId.get(issuerHex) : null;
+    // Leadership (σ): prefer the live per-epoch distribution (maintained past the snapshot epoch,
+    // G1b); fall back to the static snapshot distribution (snapshot epoch only) when unwired or
+    // unanswered for this epoch. An issuer absent from the in-force distribution has σ = 0 → the
+    // σ-independent crypto chain is verified with the evolved nonce.
+    PoolDistribution.PoolStake stake = null;
+    Optional<PoolDistribution> livePd =
+        liveDistribution.flatMap(src -> src.poolDistributionForEpoch(currentEpoch));
+    if (livePd.isPresent()) {
+      for (PoolDistribution.PoolStake p : livePd.get().pools()) {
+        if (HEX.formatHex(p.poolId()).equals(issuerHex)) {
+          stake = p;
+          break;
+        }
+      }
+    } else if (currentEpoch == snapshotEpoch) {
+      stake = stakeByPoolId.get(issuerHex);
+    }
     Ratio sigma =
         stake != null ? Ratio.of(stake.stakeNumerator(), stake.stakeDenominator()) : Ratio.ZERO;
     boolean cryptoOk =

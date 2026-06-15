@@ -31,6 +31,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -176,6 +177,25 @@ final class PeerHeaderValidatorTest {
     v.verify(header(15, ISSUER_A, 0, 0x20, 3)); // epoch 1 (≠ snapshot) → no leadership
 
     assertEquals(List.of(true, false, false), crypto.leadershipSeen);
+  }
+
+  @Test
+  void checksLeadershipPastTheSnapshotEpochViaTheLiveDistribution() {
+    // G1b: with the live per-epoch distribution wired (the shared ledger-state tracker), leadership
+    // (σ) is checked past the snapshot epoch on the multi-peer path too — contrast the third
+    // verify above, which gets no leadership without a live source.
+    StubCrypto crypto = new StubCrypto();
+    PeerHeaderValidator v = validator(crypto, 0L, Map.of()); // snapshot epoch 0, empty static stake
+    PoolDistribution livePd =
+        new PoolDistribution(
+            List.of(new PoolDistribution.PoolStake(ISSUER_A, new byte[32], 1, 100, 1)), 100);
+    v.setLiveDistribution(epoch -> epoch == 1L ? Optional.of(livePd) : Optional.empty());
+
+    v.verify(header(15, ISSUER_A, 0, 0x20, 1)); // slot 15 → epoch 1, past the snapshot epoch 0
+    assertEquals(
+        List.of(true),
+        crypto.leadershipSeen,
+        "leadership checked past the snapshot epoch via the live distribution (G1b)");
   }
 
   @Test
