@@ -591,18 +591,36 @@ public final class LedgerState {
   }
 
   /**
-   * The stake-pool distribution governing leader election in {@code epoch} — the aggregate of the
-   * {@code set} snapshot, with each pool's VRF key from the registered-pool map. Present only for
-   * the epoch this state currently operates in (the forward-follow case the header validator
-   * needs); empty otherwise, so a consumer falls back to its prior behaviour ({@link
-   * PoolDistributionSource}) — including for any epoch before the snapshots are seeded, and (until
-   * precise rollback, plan item 4) for an epoch the follower has rolled back into.
+   * The stake-pool distribution governing leader election in {@code epoch} — the aggregate of a
+   * frozen stake snapshot, with each pool's VRF key from the registered-pool map. Answers two
+   * epochs:
+   *
+   * <ul>
+   *   <li>{@code currentEpoch} → the {@code set} snapshot (this epoch's leadership distribution);
+   *   <li>{@code currentEpoch + 1} → the {@code mark} snapshot. The boundary rotation is {@code set
+   *       ← mark}, so the current {@code mark} <em>is</em> next epoch's {@code set}, i.e. next
+   *       epoch's leadership distribution, already frozen. This lets a header validator that sees
+   *       the first header of {@code currentEpoch + 1} <em>before</em> this tracker applies that
+   *       epoch's first block (the header-check-before-block-apply order) still get the correct σ
+   *       — closing the one-block gap at the boundary.
+   * </ul>
+   *
+   * Empty for any other epoch, so a consumer falls back to its prior behaviour ({@link
+   * PoolDistributionSource}) — including before the snapshots are seeded, or for an epoch the
+   * follower has rolled back into.
    */
   public Optional<PoolDistribution> poolDistributionForEpoch(long epoch) {
-    if (snapshots == null || epoch != snapshots.currentEpoch()) {
+    if (snapshots == null) {
       return Optional.empty();
     }
-    return Optional.of(StakeSnapshots.distributionOf(snapshots.set(), registeredPools));
+    long current = snapshots.currentEpoch();
+    if (epoch == current) {
+      return Optional.of(StakeSnapshots.distributionOf(snapshots.set(), registeredPools));
+    }
+    if (epoch == current + 1) {
+      return Optional.of(StakeSnapshots.distributionOf(snapshots.mark(), registeredPools));
+    }
+    return Optional.empty();
   }
 
   // ---- bounded per-block undo log (plan item 4) -----------------------------------------------

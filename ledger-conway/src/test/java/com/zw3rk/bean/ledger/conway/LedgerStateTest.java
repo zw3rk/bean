@@ -222,6 +222,31 @@ final class LedgerStateTest {
   }
 
   @Test
+  void nextEpochDistributionIsAvailableBeforeTheBoundaryTickViaMark() {
+    // The boundary rotation is `set ← mark`, so the current `mark` already IS next epoch's `set`
+    // (its leadership distribution). A header validator that sees epoch E+1's first header BEFORE
+    // this tracker applies that epoch's first block (the header-check-before-block-apply order)
+    // must still get the right σ — so pd for E+1 queried at E (via mark) must equal the value at
+    // E+1 (via set, after the tick). Closes the one-block boundary gap.
+    byte[] poolA = filled(28, 0xAA);
+    LedgerState s = new LedgerState();
+    s.seedPoolVrf(vrfSeed(poolA, vrf(0x01)));
+    StakeSnapshot mark = new StakeSnapshot(Map.of(key(0x11), 80L), Map.of(key(0x11), poolA));
+    StakeSnapshot set = new StakeSnapshot(Map.of(key(0x11), 60L), Map.of(key(0x11), poolA));
+    s.seedSnapshots(mark, set, EMPTY_SNAPSHOT, 300L);
+
+    long before = s.poolDistributionForEpoch(301L).orElseThrow().pools().get(0).stakeNumerator();
+    assertEquals(80L, before, "epoch 301 derives from `mark` while we are still in epoch 300");
+
+    s.tickEpoch(); // set ← old mark; now in epoch 301
+    long after = s.poolDistributionForEpoch(301L).orElseThrow().pools().get(0).stakeNumerator();
+    assertEquals(before, after, "pd for epoch 301 is identical before the tick (mark) and after (set)");
+
+    // beyond the +1 window there is no answer (consumer falls back)
+    assertTrue(s.poolDistributionForEpoch(303L).isEmpty());
+  }
+
+  @Test
   void tickEpochFreezesLiveDelegatedStakeIntoTheFutureDistribution() {
     byte[] poolA = filled(28, 0xAA);
     Credential c = key(0x55); // == Addresses.stakeCredentialOf(baseAddress(0x55))
