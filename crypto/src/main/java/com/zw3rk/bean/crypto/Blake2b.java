@@ -22,9 +22,8 @@ import java.util.Objects;
 import org.bouncycastle.crypto.digests.Blake2bDigest;
 
 /**
- * Blake2b hashing via BouncyCastle (rule 10 — never hand-rolled). Cardano uses
- * Blake2b-256 ({@code HASH}: block/header/tx ids) and Blake2b-224
- * ({@code ADDRHASH}: key/script hashes).
+ * Blake2b hashing via BouncyCastle (rule 10 — never hand-rolled). Cardano uses Blake2b-256 ({@code
+ * HASH}: block/header/tx ids) and Blake2b-224 ({@code ADDRHASH}: key/script hashes).
  */
 public final class Blake2b {
 
@@ -40,6 +39,12 @@ public final class Blake2b {
   public static byte[] hash224(byte[] data) {
     Objects.requireNonNull(data, "data must not be null");
     return hash(data, 224);
+  }
+
+  /** Blake2b-512 (64-byte) digest (e.g. the Mithril STM lottery eval). */
+  public static byte[] hash512(byte[] data) {
+    Objects.requireNonNull(data, "data must not be null");
+    return hash(data, 512);
   }
 
   /** Blake2b-256 over a memory segment (copies into a byte[] for the digest). */
