@@ -193,11 +193,22 @@ for the source-grounded spec. Tier 2 is implemented + validated against vendored
   (`immutable_file_number`) must equal the immutable file the IOG-signed ancillary
   manifest carries, so the stake-certified cert is bound to the bytes bean loads.
 
-Residual: the full chain-walk fetch at `make snapshot` (hundreds–thousands of
-certs to the era-genesis) is best-effort and not load-tested at scale; the
-end-to-end "fetch → boot → fail-closed verify on a real chain" run; the
-cardano-database Merkle-root recomputation (the maximal content binding); and
-mainnet stakes > 2^53 (handled by the `Long` parse, untested on such a cert).
+**Live chain verify proven (2026-06-15).** Walked the real preview chain from the
+latest snapshot's certificate to the era-genesis: **202 certs, ~3 min** (the
+chain to genesis is a few hundred certs, NOT thousands — the `make snapshot` walk
+is practical). bean's `MithrilCertificateChain.verifyChainJson` then verified that
+**full real chain end-to-end** (`verifyChainJson=true` over all 202 certs — every
+per-cert STM multi-signature, every same-epoch + ~200 epoch-boundary AVK/param
+link, terminating at the genesis Ed25519 signature). So the chain-of-trust verify
+is proven on real full-scale data, not just vendored fixtures. (One-off
+validation; the time-varying 202-cert chain is not vendored.)
+
+Residual (operational, low-risk): the full GB `make snapshot → make node` run —
+the ancillary FILE-hash leg on real `state`/`tables` (plain SHA-256; the manifest
+stream-extract + signature are already validated on real data) and the CLI wiring;
+the cardano-database Merkle-root recomputation (the maximal content binding, beyond
+the beacon binding already in place); and mainnet stakes > 2^53 (handled by the
+`Long` parse, untested on such a cert).
 
 ---
 
