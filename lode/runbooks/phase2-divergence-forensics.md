@@ -68,12 +68,23 @@ diff against bean. The node accepted the tx, so its scripts are the ground truth
    fails, so the wrong choice is observable), commit it, then the minimal fix (greens it). Re-verify
    offline with `ctxdump eval`.
 
-6. **Live re-soak (the proof).** Cherry-pick the fix onto the *exact baseline build* the monitor runs
-   (`git -c user.name=… -c user.email=… cherry-pick …` — root's git has no identity), `compileJava`,
-   stop the monitor + babysitter, **wipe the ChainDb** (`rm -rf …/node-app/db/preprod`), and relaunch
-   re-syncing from a snapshot. Compare divergence/error-term counts over the **identical slot range**
-   before vs after (`preprodN.log` vs the preserved baseline). Re-establish a restart-on-stall
-   babysitter for the long catch-up.
+6. **Live re-soak (the proof) — and its trap.** Cherry-pick the fix onto the *exact baseline build* the
+   monitor runs (`git -c user.name=… -c user.email=… cherry-pick …` — root's git has no identity),
+   `compileJava`, stop the monitor + babysitter, **wipe the ChainDb** (`rm -rf …/node-app/db/preprod`),
+   and relaunch re-syncing from a snapshot. Compare divergence/error-term counts over the **identical
+   slot range** before vs after.
+   - **TRAP — re-soak from a snapshot AT/near the measured range, not a deep one.** A long (~33k-block)
+     catch-up from a *deep* snapshot drifts bean's per-tx state (validRange / UTxO) and produces a flood
+     of false-positive phase-2 divergences that swamp the signal: measured ~33 divergences over a range
+     when starting from a *fresh* snapshot AT the range, but **~450 over the SAME range when catching up
+     from a snapshot ~700k slots earlier — with OR without the fix under test.** The same tx can clear in
+     one run and error in the next (run-to-run non-determinism = drift). So: keep the original baseline
+     snapshot, or `make snapshot` a fresh one near the range; never trust a deep-catch-up aggregate.
+   - **Prefer the per-tx check** (does the specific captured tx still diverge?) and the offline eval
+     (real script × bean's context vs the node's) over the aggregate count, which the drift corrupts.
+   - **Don't append builds/passes to one log**, and don't let a re-syncing babysitter re-pollute it.
+     A restart-on-stall babysitter must RESUME (not re-snapshot); if bean re-loads the snapshot on
+     restart, every restart re-processes the range and the log multiplies.
 
 ## Lessons (paid for)
 

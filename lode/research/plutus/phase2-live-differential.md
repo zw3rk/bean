@@ -500,3 +500,22 @@ unrelated SPEND subclass remains.
 - **TRACE budget exhausted** by ~30 *memory* units (`28561e`, `8cb41820`: spent mem 2567902 vs limit
   2567872; CPU is under) — a cost-model memory-costing precision gap, not a logic error.
 - Two non-multi-policy MINT cases (`b6d7da` V3-MINT error-term, `f6f7ff` V1-MINT `unConstrData`).
+
+### V3 SPEND inline-datum fix (2026-06-15) + a soak caveat
+
+Second residual subclass: V3-SPEND `Encountered error term`. Root cause (via the runbook + ctxdump on
+captured tx `f6e749e7…`): bean's `ScriptContextBuilder.resolveSpendingDatum` put the **inline** datum
+into the V3 `SpendingScript`'s `Maybe Datum` (`Just`), but cardano-ledger's `getAlonzoSpendingDatum`
++ `scriptPurposeToScriptInfo` supply `Just` **only for a datum HASH** (resolved from the witness) and
+**`Nothing` for inline** (the script reads the inline datum from its own input's resolved `TxOut`).
+Fix: `spendingScriptDatumV3` (hash-only); `scriptInfoV3` uses it. Source-confirmed + unit-tested
+(`Regression_phase2_v3_spending_inline_datum`), on master.
+
+**Soak caveat (paid for):** the live re-soak could NOT validate this — re-syncing from the available
+*deep* `keep` snapshot (~700k slots before the measured range) floods the range with false-positive
+divergences (~450) that are present **with or without the fix** (mint-only ≈454, mint+spend ≈453),
+vs **33** when preprod8 started from a *fresh* snapshot AT the range. The same tx cleared in one run
+and errored in the next → drift, not the fix. The clean-baseline snapshot was deleted, so a trustworthy
+aggregate needs a fresh snapshot near the range. Validation here rests on source-confirmation + unit
+tests + the per-tx capture analysis, not the deep-catch-up aggregate. See
+lode/runbooks/phase2-divergence-forensics.md (step 6 trap).
