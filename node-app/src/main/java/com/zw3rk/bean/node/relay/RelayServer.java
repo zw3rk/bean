@@ -28,8 +28,10 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 
 /**
@@ -54,12 +56,35 @@ public final class RelayServer implements AutoCloseable {
    */
   private static final int MAX_CONNECTIONS = 256;
 
+  /**
+   * Maximum simultaneous inbound connections from a single remote IP. Without this, one IP can grab
+   * all {@link #MAX_CONNECTIONS} slots — an eclipse / single-source connection flood. A coarse
+   * per-exact-IP cap (a /64-prefix grouping for IPv6 would be a refinement) generous enough that a
+   * legitimate peer — even several behind one NAT — is unaffected, while one source cannot monopolise
+   * the inbound surface.
+   */
+  static final int MAX_CONNECTIONS_PER_IP = 32;
+
+  /**
+   * Read timeout (ms) applied to the socket <em>during the handshake only</em>: a peer that connects
+   * but is slow/silent to complete the version handshake is dropped rather than parking an ingress
+   * thread (slow-loris). Cleared (set to infinite) once a version is agreed, so a steady-state
+   * connection that legitimately idles (e.g. ChainSync caught up at the tip) is never torn down.
+   */
+  private volatile int handshakeTimeoutMillis = 10_000;
+
   private final ServerSocket serverSocket;
   private final long networkMagic;
   private final ChainReader reader;
   private final TxConsumer txConsumer; // nullable: when set, pull peers' txs via TxSubmission2
   private final Semaphore connectionSlots = new Semaphore(MAX_CONNECTIONS);
+  private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp = new ConcurrentHashMap<>();
   private volatile boolean running = true;
+
+  /** Shorten the handshake read timeout (ms) — package-private, for tests. */
+  void handshakeTimeoutMillis(int ms) {
+    this.handshakeTimeoutMillis = ms;
+  }
 
   public RelayServer(int port, long networkMagic, ChainReader reader) throws IOException {
     this(port, networkMagic, reader, null);
@@ -104,11 +129,19 @@ public final class RelayServer implements AutoCloseable {
       // spawning unbounded per-connection threads/buffers.
       if (!connectionSlots.tryAcquire()) {
         System.err.println("relay: at connection cap (" + MAX_CONNECTIONS + "), refusing peer");
-        try {
-          socket.close();
-        } catch (IOException ignored) {
-          // best-effort
-        }
+        closeQuietly(socket);
+        continue;
+      }
+      // Per-IP cap: one source must not monopolise the inbound surface (eclipse / flood).
+      if (!tryAcquireIp(socket.getInetAddress())) {
+        System.err.println(
+            "relay: per-IP cap ("
+                + MAX_CONNECTIONS_PER_IP
+                + ") for "
+                + socket.getInetAddress()
+                + ", refusing peer");
+        connectionSlots.release();
+        closeQuietly(socket);
         continue;
       }
       Thread.ofVirtual().start(() -> serve(socket));
@@ -116,16 +149,21 @@ public final class RelayServer implements AutoCloseable {
   }
 
   private void serve(Socket socket) {
+    InetAddress peerIp = socket.getInetAddress(); // captured before close (for the per-IP release)
     Mux mux = null;
     try {
       socket.setTcpNoDelay(true);
       socket.setKeepAlive(true); // OS-level dead-peer detection (MUX-3, partial)
+      // Slow-loris: bound the time a peer can hold a slot without completing the handshake. Cleared
+      // below once a version is agreed, so steady-state idle (ChainSync at tip) is not torn down.
+      socket.setSoTimeout(handshakeTimeoutMillis);
       mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
       mux.start();
       // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
       HandshakeResult handshake =
           HandshakeServer.respond(mux.responderChannel(MiniProtocolId.HANDSHAKE), networkMagic);
       if (handshake instanceof HandshakeResult.Accepted) {
+        socket.setSoTimeout(0); // version agreed: no steady-state read timeout
         Thread chainSync =
             Thread.ofVirtual()
                 .start(
@@ -170,12 +208,38 @@ public final class RelayServer implements AutoCloseable {
       if (mux != null) {
         mux.close();
       }
-      try {
-        socket.close();
-      } catch (IOException ignored) {
-        // already closing
-      }
+      closeQuietly(socket);
+      releaseIp(peerIp); // free the per-IP slot
       connectionSlots.release(); // free the connection slot (MUX-7)
+    }
+  }
+
+  /** Atomically reserve a per-IP slot; {@code false} (no reservation made) when the IP is at cap. */
+  boolean tryAcquireIp(InetAddress ip) {
+    boolean[] acquired = {false};
+    connectionsPerIp.compute(
+        ip,
+        (k, cur) -> {
+          int c = cur == null ? 0 : cur;
+          if (c < MAX_CONNECTIONS_PER_IP) {
+            acquired[0] = true;
+            return c + 1;
+          }
+          return c;
+        });
+    return acquired[0];
+  }
+
+  /** Release a per-IP slot, dropping the map entry at zero so the table does not grow unbounded. */
+  void releaseIp(InetAddress ip) {
+    connectionsPerIp.computeIfPresent(ip, (k, cur) -> cur <= 1 ? null : cur - 1);
+  }
+
+  private static void closeQuietly(Socket socket) {
+    try {
+      socket.close();
+    } catch (IOException ignored) {
+      // best-effort
     }
   }
 
