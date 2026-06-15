@@ -201,11 +201,12 @@ Ordered by risk-reduction per effort. Items 1–3 protect bean from a malicious
 **upstream** (needed regardless of P2P); 4 gates untrusted **inbound**; 8 is the P2P
 feature.
 
-1. **Bearer read/idle timeout** (slow-loris) — **DONE for the handshake phase** on the inbound
-   `RelayServer` (`a208e3…`/`55d72c…`): a 10 s read timeout during handshake, cleared once a version
-   is agreed so steady-state idle is unaffected. The **steady-state (post-handshake) timeout is
-   deferred** — it would false-trip a healthy idle ChainSync unless it is keep-alive-aware, so it
-   must be done on the follow loop (`NodeFollower`) by that owner and confirmed under a live soak.
+1. **Bearer read/idle timeout** (slow-loris) — **DONE.** Inbound (`RelayServer`): a 10 s read
+   timeout during handshake, cleared once a version is agreed. Outbound (`Mux.connectTcp`,
+   `DEFAULT_READ_TIMEOUT_MILLIS = 135 s`): a steady-state backstop that tears down a silently-dead
+   upstream so the follow loop reconnects — generous over the 20 s keep-alive so a healthy idle
+   follow is never dropped. **Soak-confirmed** (local, Preview, 6 min at-tip follow past 135 s, zero
+   false-drops; `NetworkReadTimeoutSoak`, `-Dbean.soak=true`).
 2. **Per-mini-protocol ingress byte caps** — **DONE** (`a208e344`): `MuxChannel.ingressCapFor` adopts
    the exact upstream `maximumIngressQueue` table; `MuxIngressCapTest` covers values + overrun
    teardown. (Found bean's old 16 MiB blanket was *too tight* for BlockFetch's ~22 MiB.)
@@ -222,7 +223,11 @@ feature.
    (`CborReader.MAX_NESTING_DEPTH`); intersect-points count cap **deliberately skipped** (interop
    false-reject risk; the ChainSync ingress cap already bounds that message). Wrong-message-in-state
    covered by the existing arity validation (H-9). Remaining: a consolidated adversarial test matrix.
-7. **CDDL conformance gate** — *remaining* (tooling).
+7. **CDDL conformance gate** — **DONE (first protocol).** `cddl/specs/handshake-node-to-node.cddl`
+   vendored (ouroboros-network@1671947); `HandshakeCddlConformanceTest` validates bean's
+   `MsgProposeVersions` against it with the RFC-8610 `cddl` tool (`make cddl-check`). The flake
+   provides `cddl` + `rubyPackages.base64` (Ruby 3.4 LoadError workaround). Expand to the other
+   mini-protocols + the Conway ledger CDDL next.
 8. **P2P milestone (future, M-class):** PeerSharing(10) → connection manager → peer-selection
    governor + churn → ledger/big-ledger peers. Design from Amaru ADR-024.
 
