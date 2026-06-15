@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.forge.BlockProducer;
 import com.zw3rk.bean.node.forge.ForgeServeMain;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
@@ -486,6 +487,7 @@ public final class FullNodeMain {
             target,
             chainDb,
             ledgerStateTracker,
+            headerMonitor,
             snapshotStateBytes,
             running::get);
       }
@@ -685,6 +687,7 @@ public final class FullNodeMain {
       NetworkTarget target,
       ChainDb chainDb,
       LedgerStateTracker tracker,
+      HeaderMonitor headerMonitor,
       byte[] snapshotStateBytes,
       java.util.function.BooleanSupplier running) {
     Path keysDir = poolKeysDir != null ? poolKeysDir : Path.of("wallet", network);
@@ -713,6 +716,16 @@ public final class FullNodeMain {
                               .findFirst())
                   .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
                   .orElse(Ratio.ZERO);
+      // Forge with the FOLLOW's live, network-matching η (G1a-verified), not a self-evolved one —
+      // correct across epoch boundaries on a multi-producer chain. The header monitor maintains η
+      // from every followed block; return it only when the follow is at the slot's epoch (it lags
+      // the tip by seconds at a boundary), else null ⇒ the producer skips that slot. Null monitor
+      // (e.g. the --peers path, which has no single η source) ⇒ fall back to self-maintained η.
+      BlockProducer.FollowEpochNonce followEpochNonce =
+          headerMonitor == null
+              ? null
+              : epoch ->
+                  headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
       ProducerService.start(
           chainDb,
           keys,
@@ -727,6 +740,7 @@ public final class FullNodeMain {
           HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
           List::of, // empty bodies for now — mempool inclusion is a follow-on
           sigmaForEpoch,
+          followEpochNonce,
           running);
       System.out.printf(
           "%s --producer: forging as the pool in %s (protocol major %d)%n",

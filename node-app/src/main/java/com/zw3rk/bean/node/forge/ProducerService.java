@@ -74,6 +74,7 @@ public final class ProducerService {
       Ratio activeSlotCoeff,
       Supplier<List<com.zw3rk.bean.ledger.conway.RawTx>> pendingTxs,
       LongFunction<Ratio> sigmaForEpoch,
+      BlockProducer.FollowEpochNonce followEpochNonce,
       BooleanSupplier running) {
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
     ForgeLoop loop =
@@ -97,7 +98,8 @@ public final class ProducerService {
             activeSlotCoeff,
             seedNonces,
             seedEpoch,
-            sigmaForEpoch);
+            sigmaForEpoch,
+            followEpochNonce);
 
     String poolId = HexFormat.of().formatHex(keys.coldVerificationKey());
     Thread t =

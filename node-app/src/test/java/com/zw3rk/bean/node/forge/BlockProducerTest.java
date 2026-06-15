@@ -77,7 +77,13 @@ final class BlockProducerTest {
           long s = currentSlot[0];
           return Optional.of(
               new ForgeLoop.Forged(
-                  s, s, filled(32, (int) s), new byte[] {1}, new byte[] {2}, vrfFor(s), prevFor(s, 5)));
+                  s,
+                  s,
+                  filled(32, (int) s),
+                  new byte[] {1},
+                  new byte[] {2},
+                  vrfFor(s),
+                  prevFor(s, 5)));
         };
     BlockProducer producer =
         new BlockProducer(
@@ -90,11 +96,13 @@ final class BlockProducerTest {
             0L,
             epoch -> Ratio.of(1, 1)); // always enough stake to lead (the stub forge ignores it)
 
-    // Reference: fold the SAME blocks through PraosNonces directly (tick at the boundary, applyBlock).
+    // Reference: fold the SAME blocks through PraosNonces directly (tick at the boundary,
+    // applyBlock).
     PraosNonces ref = seed();
     long refEpoch = 0;
 
-    for (long s : new long[] {5, 7, 8, 15}) { // epoch 0: 5,7,8 (8 in the freeze window); epoch 1: 15
+    for (long s :
+        new long[] {5, 7, 8, 15}) { // epoch 0: 5,7,8 (8 in the freeze window); epoch 1: 15
       currentSlot[0] = s;
       producer.produce(CLOCK);
 
@@ -117,5 +125,49 @@ final class BlockProducerTest {
         producer.nonces().candidate().value(),
         "the candidate (frozen at the stability window) matches");
     assertArrayEquals(ref.evolving().value(), producer.nonces().evolving().value());
+  }
+
+  @Test
+  void externalModeForgesWithTheFollowsEpochNonceAndSkipsWhenItIsAbsent() {
+    // The G7 correctness fix: with a FollowEpochNonce source (the live follow η), the producer
+    // forges
+    // with the network's η — not a self-evolved one — and skips a slot whose epoch the follow has
+    // not reached yet (avoiding a stale-η block the network would reject).
+    long[] currentSlot = {0};
+    byte[][] etaSeenByForge = {null};
+    BlockProducer.ForgeFn forge =
+        (clock, epochNonce, sigma, f) -> {
+          etaSeenByForge[0] = epochNonce;
+          long s = currentSlot[0];
+          return Optional.of(
+              new ForgeLoop.Forged(
+                  s, s, filled(32, 1), new byte[] {1}, new byte[] {2}, filled(64, 1), new byte[0]));
+        };
+    byte[] followEta = filled(32, 0xAB);
+    BlockProducer.FollowEpochNonce follow = epoch -> epoch == 1L ? followEta : null; // follow at e1
+    BlockProducer producer =
+        new BlockProducer(
+            forge,
+            clock -> currentSlot[0],
+            TEN_SLOT_EPOCHS,
+            WINDOW,
+            F,
+            seed(),
+            0L,
+            epoch -> Ratio.of(1, 1),
+            follow);
+
+    currentSlot[0] = 5; // epoch 0 — the follow has no η for it
+    assertEquals(
+        Optional.empty(),
+        producer.produce(CLOCK),
+        "skips a slot whose epoch the follow has not reached (no stale-η forge)");
+
+    currentSlot[0] = 15; // epoch 1 — the follow has η
+    assertEquals(15L, producer.produce(CLOCK).orElseThrow().slot());
+    assertArrayEquals(
+        followEta,
+        etaSeenByForge[0],
+        "forges with the follow's epoch nonce (the network's η), not a self-evolved one");
   }
 }

@@ -33,17 +33,19 @@ import java.util.function.LongFunction;
  *
  * <p>Each {@link #produce} tick: (1) advances the maintained nonces to the wall-clock slot's epoch
  * ({@link PraosNonces#tickEpoch}), so the epoch nonce η handed to the forge is the one this epoch's
- * leadership VRF uses; (2) forges the slot if this pool leads it (delegating leadership + KES/VRF to
- * the injected {@link ForgeFn}); (3) on a forged block, folds its VRF output + prev-hash back into
- * the nonces ({@link PraosNonces#applyBlock}) — exactly as a follower derives them from the header —
- * so η evolves correctly into the next epoch.
+ * leadership VRF uses; (2) forges the slot if this pool leads it (delegating leadership + KES/VRF
+ * to the injected {@link ForgeFn}); (3) on a forged block, folds its VRF output + prev-hash back
+ * into the nonces ({@link PraosNonces#applyBlock}) — exactly as a follower derives them from the
+ * header — so η evolves correctly into the next epoch.
  *
- * <p><b>Scope.</b> The maintained nonces fold the blocks THIS producer forges. That is exact for a
- * sole-producer chain (a private devnet, every block bean's). On a multi-producer network the
- * followed blocks of OTHER producers must also be folded into a shared chain-state — the unified
- * follow+produce nonce source — which is the remaining G7 step. {@code sigmaForEpoch} supplies this
- * pool's relative active stake σ for an epoch (the live ledger tracker on a real network, or a fixed
- * value on a sole-pool devnet); σ = 0 ⇒ leads nothing.
+ * <p><b>Two η sources.</b> Self-maintained nonces fold only the blocks THIS producer forges —
+ * exact for a sole-producer chain (a private devnet, every block bean's), but on a multi-producer
+ * network (Preview/mainnet) bean forges a tiny fraction, so a self-evolved η diverges from the
+ * chain past an epoch boundary. There the producer must read the FOLLOW's live η ({@link
+ * FollowEpochNonce} — the network's, maintained from every followed block); supply one and the
+ * producer forges with it instead of maintaining its own. {@code sigmaForEpoch} supplies this
+ * pool's relative active stake σ for an epoch (the live ledger tracker on a real network, or a
+ * fixed value on a sole-pool devnet); σ = 0 ⇒ leads nothing.
  *
  * <p>Single-owner (the node's producer thread); {@code produce} is {@code synchronized} as a guard.
  */
@@ -61,6 +63,8 @@ public final class BlockProducer {
   private final long stabilityWindow;
   private final Ratio activeSlotCoeff;
   private final LongFunction<Ratio> sigmaForEpoch;
+  private final FollowEpochNonce
+      followEpochNonce; // null ⇒ maintain own nonces (sole-producer/test)
 
   private PraosNonces nonces;
   private long currentEpoch;
@@ -71,6 +75,19 @@ public final class BlockProducer {
     long currentSlot(Clock wallClock);
   }
 
+  /**
+   * The chain's epoch nonce η for an epoch, from the FOLLOW (HeaderMonitor) — the network-matching
+   * η. Returns null when the follow has not yet reached {@code epoch} (it lags the tip by seconds
+   * at a boundary), so the producer skips that slot rather than forging with a stale η. When
+   * supplied, the producer reads η here instead of maintaining its own (which would fold only its
+   * own blocks and diverge from a multi-producer chain past a boundary — the G7 correctness fix).
+   */
+  @FunctionalInterface
+  public interface FollowEpochNonce {
+    byte[] forEpoch(long epoch);
+  }
+
+  /** Maintain-own-nonces mode (sole-producer devnet / unit tests). */
   public BlockProducer(
       ForgeFn forge,
       SlotSource slots,
@@ -80,6 +97,34 @@ public final class BlockProducer {
       PraosNonces seedNonces,
       long seedEpoch,
       LongFunction<Ratio> sigmaForEpoch) {
+    this(
+        forge,
+        slots,
+        epochs,
+        stabilityWindow,
+        activeSlotCoeff,
+        seedNonces,
+        seedEpoch,
+        sigmaForEpoch,
+        null);
+  }
+
+  /**
+   * As above, but with a {@code followEpochNonce} source: the producer forges with the FOLLOW's
+   * live η (the network's, maintained across boundaries) instead of a self-evolved one — correct
+   * for a real multi-producer network. {@code seedNonces}/{@code seedEpoch} then only seed the
+   * epoch counter used for σ lookup.
+   */
+  public BlockProducer(
+      ForgeFn forge,
+      SlotSource slots,
+      EpochSchedule epochs,
+      long stabilityWindow,
+      Ratio activeSlotCoeff,
+      PraosNonces seedNonces,
+      long seedEpoch,
+      LongFunction<Ratio> sigmaForEpoch,
+      FollowEpochNonce followEpochNonce) {
     this.forge = forge;
     this.slots = slots;
     this.epochs = epochs;
@@ -88,6 +133,7 @@ public final class BlockProducer {
     this.nonces = seedNonces;
     this.currentEpoch = seedEpoch;
     this.sigmaForEpoch = sigmaForEpoch;
+    this.followEpochNonce = followEpochNonce;
   }
 
   /**
@@ -97,26 +143,41 @@ public final class BlockProducer {
   public synchronized Optional<ForgeLoop.Forged> produce(Clock wallClock) {
     long slot = slots.currentSlot(wallClock);
     long epoch = epochs.epochOf(slot);
-    while (currentEpoch < epoch) {
-      nonces = nonces.tickEpoch(); // η_{E+1} = candidate ⭒ lastEpochBlock; candidate/evolving carry
-      currentEpoch++;
+
+    byte[] epochNonce;
+    if (followEpochNonce != null) {
+      // Forge with the FOLLOW's live η (the network's). Skip the slot if the follow has not yet
+      // reached this epoch — better a missed slot than a block with a stale η the network rejects.
+      epochNonce = followEpochNonce.forEpoch(epoch);
+      if (epochNonce == null) {
+        return Optional.empty();
+      }
+      currentEpoch = epoch; // track for σ lookup; the follow owns η maintenance in this mode
+    } else {
+      while (currentEpoch < epoch) {
+        nonces =
+            nonces.tickEpoch(); // η_{E+1} = candidate ⭒ lastEpochBlock; candidate/evolving carry
+        currentEpoch++;
+      }
+      epochNonce = nonces.epoch().value();
     }
-    byte[] epochNonce = nonces.epoch().value();
     Ratio sigma = sigmaForEpoch.apply(currentEpoch);
 
     Optional<ForgeLoop.Forged> forged = forge.forge(wallClock, epochNonce, sigma, activeSlotCoeff);
-    forged.ifPresent(
-        fg -> {
-          byte[] prev = fg.prevHash();
-          Nonce lab = (prev == null || prev.length == 0) ? Nonce.NEUTRAL : new Nonce(prev);
-          nonces =
-              nonces.applyBlock(
-                  fg.vrfOutput(),
-                  lab,
-                  fg.slot(),
-                  epochs.firstSlotOf(currentEpoch + 1),
-                  stabilityWindow);
-        });
+    if (followEpochNonce == null) {
+      forged.ifPresent(
+          fg -> {
+            byte[] prev = fg.prevHash();
+            Nonce lab = (prev == null || prev.length == 0) ? Nonce.NEUTRAL : new Nonce(prev);
+            nonces =
+                nonces.applyBlock(
+                    fg.vrfOutput(),
+                    lab,
+                    fg.slot(),
+                    epochs.firstSlotOf(currentEpoch + 1),
+                    stabilityWindow);
+          });
+    }
     return forged;
   }
 

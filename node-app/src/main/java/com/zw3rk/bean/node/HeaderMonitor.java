@@ -88,11 +88,15 @@ public final class HeaderMonitor {
    */
   private Optional<PoolDistributionSource> liveDistribution = Optional.empty();
 
-  /** The evolving Praos chain nonces (advanced per header / per epoch boundary). */
-  private PraosNonces nonces;
+  // The evolving Praos chain nonces + the current epoch. {@code volatile}: the follow thread writes
+  // them in check(); a block PRODUCER thread reads the live epoch nonce (liveEpochNonce) to forge
+  // with the SAME η the network uses (G7 — the producer must not maintain its own η, which would
+  // fold only its own ~1.5 blocks/epoch and diverge from the chain past a boundary). PraosNonces is
+  // immutable, so a volatile read of the reference yields a consistent snapshot.
+  private volatile PraosNonces nonces;
 
   /** The epoch the follower is currently in (advanced as boundaries are crossed). */
-  private long currentEpoch;
+  private volatile long currentEpoch;
 
   /**
    * Per-issuer operational-cert counters (issuerHex → last counter), advanced per block (CONS-5).
@@ -162,10 +166,10 @@ public final class HeaderMonitor {
   }
 
   /**
-   * Wire the live per-epoch stake-pool distribution (the ledger-state tracker). Once set, leadership
-   * (σ) is checked past the snapshot epoch using the maintained distribution instead of being
-   * deferred — the G1b removal of the monitor's epoch-boundary pause. Call once, after the tracker
-   * is built. Package-visible for the FullNodeMain wiring + tests.
+   * Wire the live per-epoch stake-pool distribution (the ledger-state tracker). Once set,
+   * leadership (σ) is checked past the snapshot epoch using the maintained distribution instead of
+   * being deferred — the G1b removal of the monitor's epoch-boundary pause. Call once, after the
+   * tracker is built. Package-visible for the FullNodeMain wiring + tests.
    */
   void setLiveDistribution(PoolDistributionSource source) {
     this.liveDistribution = Optional.ofNullable(source);
@@ -304,9 +308,12 @@ public final class HeaderMonitor {
               true);
       leadershipChecked++;
     } else {
-      // Genuinely deferred only when no live distribution is wired; with the tracker live, an absent
+      // Genuinely deferred only when no live distribution is wired; with the tracker live, an
+      // absent
       // issuer is σ = 0 (crypto-only here, tightened to a rejection in enforce mode — G3).
-      if (currentEpoch != snapshotEpoch && liveDistribution.isEmpty() && !loggedDeferredLeadership) {
+      if (currentEpoch != snapshotEpoch
+          && liveDistribution.isEmpty()
+          && !loggedDeferredLeadership) {
         loggedDeferredLeadership = true;
         System.out.printf(
             "[hdrmon] past the snapshot epoch %d (now %d): verifying ocert/KES/VRF with the evolved"
@@ -377,6 +384,17 @@ public final class HeaderMonitor {
   /** The epoch the monitor's maintained nonce is currently at (for tests). */
   public long currentEpoch() {
     return currentEpoch;
+  }
+
+  /**
+   * The live epoch nonce η for the monitor's current epoch — the network-matching η (G1a-verified
+   * byte-identical to a stock node's protocol-state), maintained across boundaries by the follow.
+   * Thread-safe ({@code nonces} is volatile + immutable): a block producer reads this to forge with
+   * the chain's η rather than a self-evolved one. Pair with {@link #currentEpoch()} to confirm the
+   * follow is at the slot's epoch before forging (it lags the tip by seconds at a boundary).
+   */
+  public byte[] liveEpochNonce() {
+    return nonces.epoch().value();
   }
 
   /** Headers whose operational-cert counter was checked against a known baseline (CONS-5). */
