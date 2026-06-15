@@ -467,8 +467,11 @@ multi-policy tx ran the same script. **Fix:** resolve by the policy id at the re
 reusing `ScriptContextBuilder.mintPolicy` (the sorted Mint `RdmrPtr` order the scriptInfo is built
 from). Regression: `Regression_phase2_multi_mint_script_pairing`.
 
-**Separate bug surfaced (tracked elsewhere):** bean's `validRange` POSIXTime is **19 days
-(1,641,600 s) ahead** of the node's. The node value is authoritative — Preprod genesis systemStart
-2022-06-01 + 1 s slots, cross-checked against Koios `absolute_slot=125,756,973` for the tx. Does
-NOT cause the unBData error (validRange is all `Constr`/`I`); fix in bean's `SlotTime` slot→POSIXTime
-conversion separately. See lode/research/plutus/ (validRange frontier) + the `bean-phase2` worktree.
+**Tool caveat — NOT a bean bug:** the diff's only differing TxInfo field, `validRange`, differs
+solely because ctxdump used `fixedEpochInfo (mkSlotLength 1)` (1 s slots throughout), which ignores
+Preprod's 86,400-slot **Byron prefix at 20 s/slot** (→ Shelley ~2022-06-21). bean's `SlotTime`
+models that prefix correctly: bean's validRange `[1781440083, 1781440443]` s **brackets the real
+block wall-clock** (Koios `tx_timestamp=1781440173`); the tool's `[1779798483, 1779798843]` (19 days
+early = 86400 × (20000−1000) ms) does not. So validRange is excluded from the diff as a known tool
+simplification — **bean's validRange is correct.** (An earlier note here wrongly called this a bean
+bug; the "node value" was the tool's own 1 s-throughout output, a circular cross-check.)
