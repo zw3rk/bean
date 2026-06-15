@@ -68,6 +68,17 @@ final class MithrilCertificateTest {
   }
 
   @Test
+  void verifiesRealCertificateMultiSignature() throws IOException {
+    // The end-to-end anchor: a real pre-release-preview certificate's STM multi-signature must
+    // verify against its protocol message — exercising the whole pipeline (lottery, BLS eval +
+    // aggregate, AVK Merkle batch path, the codec) on genuine aggregator output.
+    MithrilCertificate cert = MithrilCertificate.parse(resource("real-preview-certificate.json"));
+    assertTrue(
+        MithrilStmVerifier.verify(cert),
+        "the real certificate's STM multi-signature must verify end-to-end");
+  }
+
+  @Test
   void partOrderingFollowsEnumNotInsertionOrder() {
     // current_epoch (ordinal 5) must hash before cardano_database_merkle_root (ordinal 10),
     // regardless of insertion order — the BTreeMap order upstream uses.

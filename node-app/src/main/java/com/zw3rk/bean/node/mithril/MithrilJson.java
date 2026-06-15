@@ -145,13 +145,28 @@ final class MithrilJson {
 
   private Object number() {
     int start = i;
+    boolean integral = true;
     while (i < s.length() && "+-0123456789.eE".indexOf(s.charAt(i)) >= 0) {
+      char c = s.charAt(i);
+      if (c == '.' || c == 'e' || c == 'E') {
+        integral = false;
+      }
       i++;
     }
     if (i == start) {
       throw new IllegalArgumentException("unexpected character '" + s.charAt(i) + "' at " + i);
     }
-    return Double.parseDouble(s.substring(start, i));
+    String token = s.substring(start, i);
+    // Integral numbers are kept as Long (exact) — Mithril stakes reach ~4.5e16 > 2^53, where a
+    // double would lose precision. Fractional numbers (e.g. phi_f) stay Double.
+    if (integral) {
+      try {
+        return Long.parseLong(token);
+      } catch (NumberFormatException tooBig) {
+        return Double.parseDouble(token);
+      }
+    }
+    return Double.parseDouble(token);
   }
 
   private Boolean literalBool() {

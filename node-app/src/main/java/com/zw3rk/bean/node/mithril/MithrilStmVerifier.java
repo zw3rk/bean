@@ -1,0 +1,187 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Verifies a Mithril certificate's STM aggregate (concatenation-proof) multi-signature over its
+ * protocol message — the stake-threshold proof that the certified state was endorsed by an
+ * honest-majority of stake (mithril-stm {@code ConcatenationProof::verify}). The certificate
+ * carries the AVK and {@code multi_signature} as hex-of-JSON; this orchestrates the primitives:
+ *
+ * <ol>
+ *   <li>{@code msgp = signed_message ‖ avk.root} (the message each signature is over);
+ *   <li>per single signature, every winning index is {@code ≤ m} and wins the {@link Lottery} (eval
+ *       over {@code msgp}); across all signatures the indices are globally unique and number {@code
+ *       ≥ k};
+ *   <li>the signers' {@code (pk, stake)} leaves are committed under the AVK Merkle root ({@link
+ *       MithrilMerkle});
+ *   <li>the batched BLS aggregate verifies over {@code msgp} ({@link MithrilBls#verifyAggregate}).
+ * </ol>
+ *
+ * Any failure ⇒ {@code false}. The deployed scheme is {@code concatenation}; the {@code
+ * multi_signature} is the serde-JSON form the aggregator serves.
+ */
+public final class MithrilStmVerifier {
+
+  private MithrilStmVerifier() {}
+
+  /** A single signature with its registered party (signer). */
+  private record SigRegParty(byte[] sigma, long[] indexes, byte[] pk, long stake) {}
+
+  /** The parsed concatenation proof: the signatures + the AVK Merkle batch path. */
+  private record ConcatProof(
+      List<SigRegParty> signatures, List<byte[]> batchValues, List<Integer> batchIndices) {}
+
+  /** The aggregate verification key: the Merkle commitment (root + leaf count) + total stake. */
+  private record Avk(byte[] root, int nrLeaves, long totalStake) {}
+
+  /** Verify the certificate's multi-signature over its protocol message. */
+  public static boolean verify(MithrilCertificate cert) {
+    Avk avk = parseAvk(cert.aggregateVerificationKeyHex());
+    ConcatProof proof = parseMultiSignature(cert.multiSignatureHex());
+
+    // msgp = the signed message bytes ‖ the AVK root (concatenate_with_message).
+    byte[] msg = cert.signedMessage().getBytes(StandardCharsets.US_ASCII);
+    byte[] msgp = concat(msg, avk.root());
+
+    MithrilCertificate.Parameters params = cert.parameters();
+    Set<Long> uniqueIndices = new HashSet<>();
+    int nrIndices = 0;
+    List<byte[]> leaves = new ArrayList<>();
+    List<byte[]> vks = new ArrayList<>();
+    List<byte[]> sigs = new ArrayList<>();
+
+    for (SigRegParty s : proof.signatures()) {
+      for (long index : s.indexes()) {
+        if (index > params.m()) {
+          return false; // index out of bounds
+        }
+        byte[] ev = MithrilBls.evaluateDenseMapping(s.sigma(), msgp, index);
+        if (!Lottery.isWon(params.phiF(), ev, s.stake(), avk.totalStake())) {
+          return false; // lottery not won for this index
+        }
+        uniqueIndices.add(index);
+        nrIndices++;
+      }
+      leaves.add(concat(s.pk(), beU64(s.stake()))); // Merkle leaf = pk96 ‖ stake_be64
+      vks.add(s.pk());
+      sigs.add(s.sigma());
+    }
+
+    if (nrIndices != uniqueIndices.size()) {
+      return false; // indices must be globally unique
+    }
+    if (nrIndices < params.k()) {
+      return false; // not enough signatures (quorum k)
+    }
+    if (!MithrilMerkle.verifyBatchMembership(
+        avk.root(), avk.nrLeaves(), leaves, proof.batchValues(), proof.batchIndices())) {
+      return false; // signers not committed under the AVK
+    }
+    return MithrilBls.verifyAggregate(msgp, vks, sigs);
+  }
+
+  // ----- parsing (hex-of-JSON, the aggregator's serde form) -----
+
+  @SuppressWarnings("unchecked")
+  private static Avk parseAvk(String hex) {
+    Map<String, Object> obj = (Map<String, Object>) jsonOfHex(hex);
+    Map<String, Object> mt = (Map<String, Object>) obj.get("mt_commitment");
+    return new Avk(
+        bytesOf(mt.get("root")), (int) asLong(mt.get("nr_leaves")), asLong(obj.get("total_stake")));
+  }
+
+  @SuppressWarnings("unchecked")
+  private static ConcatProof parseMultiSignature(String hex) {
+    Map<String, Object> obj = (Map<String, Object>) jsonOfHex(hex);
+    List<Object> sigList = (List<Object>) obj.get("signatures");
+    List<SigRegParty> signatures = new ArrayList<>(sigList.size());
+    for (Object entry : sigList) {
+      List<Object> pair = (List<Object>) entry; // [singleSignature, regParty]
+      Map<String, Object> single = (Map<String, Object>) pair.get(0);
+      List<Object> regParty = (List<Object>) pair.get(1); // [pkBytes, stake]
+      long[] indexes = longsOf((List<Object>) single.get("indexes"));
+      signatures.add(
+          new SigRegParty(
+              bytesOf(single.get("sigma")),
+              indexes,
+              bytesOf(regParty.get(0)),
+              asLong(regParty.get(1))));
+    }
+    Map<String, Object> batch = (Map<String, Object>) obj.get("batch_proof");
+    List<Object> rawValues = (List<Object>) batch.get("values");
+    List<byte[]> values = new ArrayList<>(rawValues.size());
+    for (Object v : rawValues) {
+      values.add(bytesOf(v));
+    }
+    List<Integer> indices = new ArrayList<>();
+    for (Object idx : (List<Object>) batch.get("indices")) {
+      indices.add((int) asLong(idx));
+    }
+    return new ConcatProof(signatures, values, indices);
+  }
+
+  private static Object jsonOfHex(String hex) {
+    byte[] json = HexFormat.of().parseHex(hex.trim());
+    return MithrilJson.parse(new String(json, StandardCharsets.UTF_8));
+  }
+
+  private static byte[] bytesOf(Object jsonArray) {
+    List<?> arr = (List<?>) jsonArray;
+    byte[] out = new byte[arr.size()];
+    for (int i = 0; i < out.length; i++) {
+      out[i] = (byte) asLong(arr.get(i));
+    }
+    return out;
+  }
+
+  private static long[] longsOf(List<Object> arr) {
+    long[] out = new long[arr.size()];
+    for (int i = 0; i < out.length; i++) {
+      out[i] = asLong(arr.get(i));
+    }
+    return out;
+  }
+
+  private static long asLong(Object n) {
+    return ((Number) n).longValue();
+  }
+
+  private static byte[] beU64(long v) {
+    byte[] b = new byte[8];
+    for (int i = 0; i < 8; i++) {
+      b[7 - i] = (byte) (v >>> (8 * i));
+    }
+    return b;
+  }
+
+  private static byte[] concat(byte[] a, byte[] b) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(a.length + b.length);
+    out.writeBytes(a);
+    out.writeBytes(b);
+    return out.toByteArray();
+  }
+}
