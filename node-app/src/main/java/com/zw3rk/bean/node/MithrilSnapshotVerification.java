@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.node.mithril.AncillaryManifest;
 import com.zw3rk.bean.node.mithril.MithrilAncillaryVerifier;
+import com.zw3rk.bean.node.mithril.MithrilCertificate;
 import com.zw3rk.bean.node.mithril.MithrilCertificateChain;
 import com.zw3rk.bean.node.mithril.MithrilVerificationException;
 import java.io.IOException;
@@ -91,18 +92,23 @@ final class MithrilSnapshotVerification {
         "✓ Mithril ancillary signature verified (%d files, base %s)%n",
         manifest.sortedEntries().size(), baseDir);
 
-    verifyCertificateChain(snapshotDir);
+    verifyCertificateChain(snapshotDir, manifest);
   }
 
   private static final String CHAIN = "certificate-chain.json";
   private static final String GENESIS_VKEY = "genesis.vkey";
+  private static final java.util.regex.Pattern IMMUTABLE =
+      java.util.regex.Pattern.compile("(?:^|/)immutable/(\\d+)\\.");
 
   /**
    * Tier 2: verify the snapshot's STM certificate chain back to the pinned genesis vkey (the
-   * stake-majority chain-of-trust), if persisted. Fail-closed when present; a loud notice when not
-   * (the chain fetch at {@code make snapshot} is the operational step that lands it).
+   * stake-majority chain-of-trust), if persisted, AND bind it to the loaded snapshot — the tip
+   * certificate's Cardano-database beacon must reference the same immutable-file number the
+   * (IOG-signed) ancillary manifest carries, so the stake-certified cert is provably for the bytes
+   * bean loads. Fail-closed when present; a loud notice when not.
    */
-  private static void verifyCertificateChain(Path snapshotDir) throws IOException {
+  private static void verifyCertificateChain(Path snapshotDir, AncillaryManifest manifest)
+      throws IOException {
     Path chainFile = findUpwards(snapshotDir, CHAIN, 3);
     if (chainFile == null) {
       System.out.println(
@@ -121,11 +127,46 @@ final class MithrilSnapshotVerification {
     }
     byte[] genesisVkey =
         AncillaryManifest.decodeProtocolKeyHex(Files.readString(genesisVkeyFile).trim(), 32);
-    if (!MithrilCertificateChain.verifyChainJson(Files.readAllBytes(chainFile), genesisVkey)) {
+    var chain = MithrilCertificateChain.parseChain(Files.readAllBytes(chainFile));
+    if (!MithrilCertificateChain.verifyChain(chain, genesisVkey)) {
       throw new MithrilVerificationException(
           "Mithril certificate chain failed verification: " + chainFile);
     }
+    bindBeaconToSnapshot(chain.get(0), manifest, chainFile);
     System.out.println("✓ Mithril certificate chain verified to the pinned genesis vkey");
+  }
+
+  /**
+   * Bind the verified tip certificate to the loaded snapshot: its Cardano-database beacon's
+   * immutable-file number must equal the immutable file the ancillary manifest signs. Otherwise a
+   * genuine (stake-certified) cert for a different beacon could be paired with the loaded
+   * (IOG-signed) ledger state. Fail-closed on a mismatch; warn if the binding data is absent.
+   */
+  private static void bindBeaconToSnapshot(
+      MithrilCertificate tip, AncillaryManifest manifest, Path chainFile) {
+    long manifestImmutable = -1;
+    for (AncillaryManifest.Entry e : manifest.sortedEntries()) {
+      var matcher = IMMUTABLE.matcher(e.path());
+      if (matcher.find()) {
+        manifestImmutable = Math.max(manifestImmutable, Long.parseLong(matcher.group(1)));
+      }
+    }
+    MithrilCertificate.CardanoDatabaseBeacon beacon = tip.cardanoDatabaseBeacon();
+    if (beacon == null || manifestImmutable < 0) {
+      System.out.println(
+          "ⓘ Mithril beacon binding not checked (no Cardano-database beacon / no immutable file in"
+              + " the manifest) — the chain verified, but is not bound to the loaded snapshot.");
+      return;
+    }
+    if (beacon.immutableFileNumber() != manifestImmutable) {
+      throw new MithrilVerificationException(
+          "certificate beacon (immutable file "
+              + beacon.immutableFileNumber()
+              + ") does not match the loaded snapshot (immutable file "
+              + manifestImmutable
+              + ") — "
+              + chainFile);
+    }
   }
 
   /** Find {@code name} in {@code start} or up to {@code maxUp} ancestor directories; else null. */

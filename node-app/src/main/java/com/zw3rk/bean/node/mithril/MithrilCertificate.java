@@ -46,7 +46,15 @@ public record MithrilCertificate(
     String aggregateVerificationKeyHex,
     String multiSignatureHex,
     String genesisSignatureHex,
-    Parameters parameters) {
+    Parameters parameters,
+    CardanoDatabaseBeacon cardanoDatabaseBeacon) {
+
+  /**
+   * The Cardano-database beacon a cert attests ({@code signed_entity_type.CardanoDatabase}): the
+   * epoch and the immutable-file number. {@code null} for certificates of other entity types (e.g.
+   * the genesis / stake-distribution certs). Used to bind a verified cert to the loaded snapshot.
+   */
+  public record CardanoDatabaseBeacon(long epoch, long immutableFileNumber) {}
 
   /** The STM security parameters: quorum {@code k}, security {@code m}, lottery {@code phi_f}. */
   public record Parameters(int k, int m, double phiF) {
@@ -126,7 +134,22 @@ public record MithrilCertificate(
         str(c.get("aggregate_verification_key"), "aggregate_verification_key"),
         str(c.get("multi_signature"), "multi_signature"),
         c.get("genesis_signature") instanceof String g ? g : "",
-        parameters);
+        parameters,
+        cardanoDatabaseBeacon(c.get("signed_entity_type")));
+  }
+
+  /** Extract the {@code CardanoDatabase} beacon from {@code signed_entity_type}, if present. */
+  @SuppressWarnings("unchecked")
+  private static CardanoDatabaseBeacon cardanoDatabaseBeacon(Object signedEntityType) {
+    if (signedEntityType instanceof Map<?, ?> set
+        && ((Map<String, Object>) set).get("CardanoDatabase") instanceof Map<?, ?> cdb) {
+      Map<String, Object> b = (Map<String, Object>) cdb;
+      if (b.get("epoch") instanceof Number e
+          && b.get("immutable_file_number") instanceof Number n) {
+        return new CardanoDatabaseBeacon(e.longValue(), n.longValue());
+      }
+    }
+    return null;
   }
 
   @SuppressWarnings("unchecked")

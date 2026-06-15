@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -102,6 +103,23 @@ final class MithrilCertificateTest {
         nextParams,
         cert.parameters().computeHash(),
         "computeHash must match upstream's next_protocol_parameters on real data");
+  }
+
+  @Test
+  void parsesCardanoDatabaseBeaconForBinding() throws IOException {
+    // The beacon (epoch + immutable_file_number) bean binds the verified cert to the loaded
+    // snapshot with. Parsed from signed_entity_type.CardanoDatabase, confirmed on real data.
+    MithrilCertificate.CardanoDatabaseBeacon preview =
+        MithrilCertificate.parse(resource("real-preview-certificate.json")).cardanoDatabaseBeacon();
+    assertNotNull(preview, "a Cardano-database cert carries a beacon");
+    assertEquals(1329, preview.epoch());
+    assertEquals(26577, preview.immutableFileNumber());
+
+    MithrilCertificate.CardanoDatabaseBeacon mainnet =
+        MithrilCertificate.parse(resource("real-mainnet-certificate.json")).cardanoDatabaseBeacon();
+    assertNotNull(mainnet);
+    assertEquals(637, mainnet.epoch());
+    assertEquals(8789, mainnet.immutableFileNumber());
   }
 
   @Test

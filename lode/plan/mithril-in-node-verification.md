@@ -175,10 +175,29 @@ for the source-grounded spec. Tier 2 is implemented + validated against vendored
   `genesis.vkey`). `make snapshot` persists the genesis vkey + walks the chain
   tip→genesis.
 
-Operational note: the full chain-walk fetch at `make snapshot` (hundreds–thousands
-of certs to the era-genesis) is best-effort and not load-tested at scale; the
-verify logic is validated against real adjacent certs + the genesis. The
-per-certificate STM verify is the load-bearing stake-certification proof.
+**Hardening + differential (2026-06-15):**
+- **Protocol-parameter chaining** — the STM verify no longer trusts the cert's
+  self-reported `k/m/phi_f` (which an adversarial cert could weaken to `k=1,
+  phi_f=1`): `linksTo` chains the params (same-epoch equality; boundary
+  `computeHash() == prev.next_protocol_parameters`), rooted in the genesis. The
+  `ProtocolParameters::compute_hash` formula (`SHA-256(k_be64 ‖ m_be64 ‖
+  phi_f_U8F24_be32)`) is verified byte-for-byte against real data. Plus
+  `current_epoch` must match the cert's epoch.
+- **`MithrilJson` depth cap** — the untrusted-input parser rejects pathological
+  nesting (DoS) instead of `StackOverflowError`.
+- **Differential vs real data** — a real **mainnet** cert (58 signers, 237-leaf
+  AVK, 49-value batch path, k=1944/m=16948/phi_f=0.2) verifies end-to-end
+  (multi-signer batched-BLS + multi-leaf Merkle + non-preview params), and a real
+  **epoch-boundary** pair verifies the boundary AVK + param chaining.
+- **Beacon binding** — the verified tip cert's Cardano-database beacon
+  (`immutable_file_number`) must equal the immutable file the IOG-signed ancillary
+  manifest carries, so the stake-certified cert is bound to the bytes bean loads.
+
+Residual: the full chain-walk fetch at `make snapshot` (hundreds–thousands of
+certs to the era-genesis) is best-effort and not load-tested at scale; the
+end-to-end "fetch → boot → fail-closed verify on a real chain" run; the
+cardano-database Merkle-root recomputation (the maximal content binding); and
+mainnet stakes > 2^53 (handled by the `Long` parse, untested on such a cert).
 
 ---
 

@@ -159,6 +159,11 @@ public final class MithrilCertificateChain {
    * snapshot} fetches it. Throws {@link IllegalArgumentException} on malformed JSON.
    */
   public static boolean verifyChainJson(byte[] chainJson, byte[] genesisVerificationKey) {
+    return verifyChain(parseChain(chainJson), genesisVerificationKey);
+  }
+
+  /** Parse a persisted chain (JSON array of certificates, tip → … → genesis). */
+  public static List<MithrilCertificate> parseChain(byte[] chainJson) {
     Object parsed = MithrilJson.parse(new String(chainJson, StandardCharsets.UTF_8));
     if (!(parsed instanceof List<?> arr)) {
       throw new IllegalArgumentException("certificate chain is not a JSON array");
@@ -167,6 +172,6 @@ public final class MithrilCertificateChain {
     for (Object element : arr) {
       chain.add(MithrilCertificate.fromJson(element));
     }
-    return verifyChain(chain, genesisVerificationKey);
+    return chain;
   }
 }
