@@ -75,6 +75,35 @@ final class ProtocolVersionEnactorTest {
   }
 
   @Test
+  void ignoresProducerSignaledHeaderMinor() {
+    // Regression — a soak cross-check against a stock cardano-node found bean serving protocol
+    // minor 69 (oracle: 0) at Preview slot 114830136. The block header's protocol_version
+    // (header_body idx 9) carries the version the block was MINTED under: its MAJOR tracks the
+    // enacted major (a hard fork bumps it and blocks then carry it), but its MINOR is the block
+    // producer's own software protocol minor — a per-block signal, independent of the
+    // governance-enacted ledger minor that `query protocol-parameters` must return. Observing such
+    // a block must NOT pull the served minor to the producer's value.
+    byte[][] served = {pparams(11)}; // enacted (11, 0)
+    int[] enactCount = {0};
+    ProtocolVersionEnactor e =
+        new ProtocolVersionEnactor(
+            () -> served[0],
+            pp -> {
+              served[0] = pp;
+              enactCount[0]++;
+            });
+
+    e.observe(11, 69); // a block whose producer signals software protocol minor 69
+
+    assertEquals(11, Enact.protocolVersionOf(served[0]).major(), "major unchanged");
+    assertEquals(
+        0,
+        Enact.protocolVersionOf(served[0]).minor(),
+        "served minor must stay the enacted value (0), not the producer-signaled header minor");
+    assertEquals(0, enactCount[0], "a producer minor signal must not re-enact the served pparams");
+  }
+
+  @Test
   void enactsOntoTheLatestServedPParams() {
     // If something else updated the served pparams (e.g. a ParameterChange enactment), the PV bump
     // must apply onto that latest blob, not a stale copy — the supplier is re-read each time.
