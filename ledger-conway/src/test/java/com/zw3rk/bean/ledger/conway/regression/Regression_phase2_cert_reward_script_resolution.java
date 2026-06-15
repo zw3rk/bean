@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -151,6 +152,49 @@ final class Regression_phase2_cert_reward_script_resolution {
             tx, witnessWith(validator, decoy, WitnessSet.Redeemer.Tag.CERT), null, Map.of());
 
     assertFalse(noScriptFound(r), "the CERT validator must resolve by the cert's script credential");
+    assertTrue(r.valid(), "the resolved trivial validator succeeds");
+  }
+
+  @Test
+  void resolvesVoteScriptByVoterCredentialAmongMultipleScripts() {
+    WitnessSet.PlutusScript validator = v3Script(0);
+    WitnessSet.PlutusScript decoy = v3Script(1);
+    // A DRep-SCRIPT voter whose credential is the validator's hash.
+    Governance.Voter voter =
+        new Governance.Voter(Governance.Role.DREP_SCRIPT, validator.scriptHash());
+    Governance.TxGovernance gov =
+        new Governance.TxGovernance(
+            List.of(),
+            Map.of(
+                voter,
+                Map.of(new Governance.GovActionId(new byte[32], 0), Governance.Vote.YES)));
+    Transaction tx =
+        new Transaction(
+            new byte[32],
+            List.of(),
+            List.of(),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.empty()),
+            MultiAsset.EMPTY,
+            List.of(),
+            0,
+            -1,
+            List.of(),
+            List.of(),
+            List.of(),
+            true,
+            gov);
+
+    Phase2Validator.Result r =
+        Phase2Validator.evaluateScripts(
+            tx, witnessWith(validator, decoy, WitnessSet.Redeemer.Tag.VOTE), null, Map.of());
+
+    assertFalse(noScriptFound(r), "the VOTE validator must resolve by the voter's script credential");
     assertTrue(r.valid(), "the resolved trivial validator succeeds");
   }
 }

@@ -93,7 +93,8 @@ public final class Phase2Validator {
       // Find the script for this redeemer
       WitnessSet.PlutusScript script = findScript(redeemer, tx, allScripts, utxo);
       if (script == null) {
-        errors.add("no Plutus script found for redeemer " + i);
+        errors.add(
+            "no Plutus script found for redeemer " + i + " (tag=" + redeemer.tag() + ")");
         failed.set(i);
         allValid = false;
         continue;
@@ -178,9 +179,14 @@ public final class Phase2Validator {
             redeemer.index() < certs.size() ? certScriptCredential(certs.get(redeemer.index())) : null;
         yield resolveByCredentialOrFallback(c, allScripts, tx, utxo);
       }
-      case VOTE, PROPOSE ->
-          // Voting/proposing credential resolution is not modelled yet; fall back to the single
-          // witness script when unambiguous.
+      case VOTE ->
+          // The validator's hash is the (script) credential of the voter at the redeemer's index
+          // (DRep-script or committee-hot-script voters; ScriptContextBuilder.voteCred).
+          resolveByCredentialOrFallback(
+              ScriptContextBuilder.voteCred(redeemer, tx), allScripts, tx, utxo);
+      case PROPOSE ->
+          // Proposing-policy (constitution guardrail) resolution is not modelled yet; fall back to
+          // the single witness script when unambiguous.
           allScripts.size() == 1 ? allScripts.getFirst() : null;
     };
   }

@@ -241,6 +241,21 @@ public final class ScriptContextBuilder {
     return wdrls.get(Math.min(redeemer.index(), wdrls.size() - 1)).cred();
   }
 
+  /**
+   * The script credential a VOTE redeemer's voter is controlled by (the voter at the redeemer's
+   * index in the ledger's {@code Ord Voter} order), or {@code null} for a key voter / stake-pool
+   * voter (which carry no Plutus script).
+   */
+  static Credential voteCred(WitnessSet.Redeemer redeemer, Transaction tx) {
+    List<Governance.Voter> voters = new ArrayList<>(tx.governance().votes().keySet());
+    voters.sort(VOTER_ORDER);
+    if (voters.isEmpty()) {
+      return null;
+    }
+    Governance.Voter v = voters.get(Math.min(redeemer.index(), voters.size() - 1));
+    return voterIsScript(v) ? new Credential(true, v.hash()) : null;
+  }
+
   // ---- redeemers map (B6) --------------------------------------------------
 
   /**
