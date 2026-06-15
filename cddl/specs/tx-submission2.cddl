@@ -1,0 +1,36 @@
+;
+; TxSubmission2 (Node-to-Node) mini-protocol messages.
+;
+; Vendored from IntersectMBO/ouroboros-network @ 1671947b
+;   cardano-diffusion/protocols/cddl/specs/tx-submission2.cddl
+; with network.base.cddl inlined and the `base.` namespace stripped. Polymorphic
+; payloads (txId/tx) stay `any`; this gate validates the message framing. Note: msgInit
+; is tag 6, tsMsgDone is tag 4, and blocking is a single boolean (tsBlocking).
+;
+txSubmission2Message
+    = msgInit
+    / msgRequestTxIds
+    / msgReplyTxIds
+    / msgRequestTxs
+    / msgReplyTxs
+    / tsMsgDone
+
+msgInit         = [6]
+msgRequestTxIds = [0, tsBlocking, txCount, txCount]
+msgReplyTxIds   = [1, txIdsAndSizes]
+msgRequestTxs   = [2, txIdList]
+msgReplyTxs     = [3, txList]
+tsMsgDone       = [4]
+
+tsBlocking    = false / true
+txCount       = word16
+txIdList      = [ *txId ]
+txList        = [ *tx ]
+txIdAndSize   = [txId, txSizeInBytes]
+txIdsAndSizes = [ *txIdAndSize ]
+txSizeInBytes = word32
+
+txId   = any
+tx     = any
+word16 = uint .size 2
+word32 = uint .size 4

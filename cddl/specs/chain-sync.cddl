@@ -1,0 +1,34 @@
+;
+; ChainSync (Node-to-Node) mini-protocol messages.
+;
+; Vendored from IntersectMBO/ouroboros-network @ 1671947b
+;   cardano-diffusion/protocols/cddl/specs/chain-sync.cddl
+; with network.base.cddl inlined and the `base.` namespace stripped (the upstream
+; `;# import` preprocessor directive is not RFC-8610 and a plain cddl tool can't resolve it).
+; The ledger-polymorphic payloads (header/tip/point) stay `any`, as upstream: this gate
+; validates the message FRAMING (tag + arity), which is what bean's codec controls.
+;
+chainSyncMessage
+    = msgRequestNext
+    / msgAwaitReply
+    / msgRollForward
+    / msgRollBackward
+    / msgFindIntersect
+    / msgIntersectFound
+    / msgIntersectNotFound
+    / chainSyncMsgDone
+
+msgRequestNext       = [0]
+msgAwaitReply        = [1]
+msgRollForward       = [2, header, tip]
+msgRollBackward      = [3, point, tip]
+msgFindIntersect     = [4, points]
+msgIntersectFound    = [5, point, tip]
+msgIntersectNotFound = [6, tip]
+chainSyncMsgDone     = [7]
+
+; inlined base types (network.base.cddl) — polymorphic ledger types are `any`
+header = any
+tip    = any
+point  = any
+points = [ *point ]

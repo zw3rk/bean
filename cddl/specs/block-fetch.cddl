@@ -1,0 +1,25 @@
+;
+; BlockFetch (Node-to-Node) mini-protocol messages.
+;
+; Vendored from IntersectMBO/ouroboros-network @ 1671947b
+;   cardano-diffusion/protocols/cddl/specs/block-fetch.cddl
+; with network.base.cddl inlined and the `base.` namespace stripped. Polymorphic
+; payloads (point/block) stay `any`; this gate validates the message framing.
+;
+blockFetchMessage
+    = msgRequestRange
+    / msgClientDone
+    / msgStartBatch
+    / msgNoBlocks
+    / msgBlock
+    / msgBatchDone
+
+msgRequestRange = [0, point, point]
+msgClientDone   = [1]
+msgStartBatch   = [2]
+msgNoBlocks     = [3]
+msgBlock        = [4, block]
+msgBatchDone    = [5]
+
+point = any
+block = any

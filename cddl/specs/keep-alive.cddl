@@ -1,0 +1,16 @@
+;
+; KeepAlive (Node-to-Node) mini-protocol messages.
+;
+; Vendored from IntersectMBO/ouroboros-network @ 1671947b
+;   cardano-diffusion/protocols/cddl/specs/keep-alive.cddl
+; with network.base.cddl inlined (word16 = the cookie) and the `base.` namespace stripped.
+;
+keepAliveMessage = msgKeepAlive
+                 / msgKeepAliveResponse
+                 / msgDone
+
+msgKeepAlive         = [0, word16]
+msgKeepAliveResponse = [1, word16]
+msgDone              = [2]
+
+word16 = uint .size 2
