@@ -376,8 +376,14 @@ public final class MultiPeerFollower {
               peer, header.slot());
           return false;
         }
-        if (++state.pending >= BATCH_HEADERS) {
-          flush(state); // a full run — fetch + adopt it in one batched BlockFetch
+        // Flush a full run during bulk catch-up (one batched fetch); but when this header has
+        // reached the peer's reported tip, flush NOW so we track the live edge block-by-block.
+        // (requestNext absorbs AwaitReply internally, so the peer's tip in RollForward is the only
+        // "caught up" signal we get — without this, bean buffers up to a full batch at the tip and
+        // its chain freezes between flushes.)
+        boolean reachedPeerTip = header.slot() >= rollForward.tip().point().slotNo();
+        if (++state.pending >= BATCH_HEADERS || reachedPeerTip) {
+          flush(state);
         }
         return true;
       }
