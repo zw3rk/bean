@@ -23,33 +23,68 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * How the governor picks <em>which</em> peers to promote/demote/forget when more candidates are
- * available than the count it needs. Mirrors the {@code policyPick*} functions
- * (ouroboros-network@1671947b, {@code Diffusion/Policies.hs}).
+ * How the governor picks <em>which</em> peers to act on when more candidates are available than the
+ * count it needs. Mirrors the {@code policyPick*} functions (ouroboros-network@1671947b, {@code
+ * Diffusion/Policies.hs}). The {@link Pick} direction says whether we are adding peers (promotion —
+ * take the {@link Pick#BEST}) or removing them (demotion/forget — take the {@link Pick#WORST}).
  *
- * <p>Production picks are weighted-random: hot-demote drops the worst by peer metrics ({@code
- * upstreamyness + fetchynessBlocks}); warm-demote favours tepid peers (×2); forget favours peers
- * with more connection failures. Those weightings (which need peer metrics + a clock) are a layered
- * refinement; {@link #deterministic()} gives a stable, total-order pick so the governor's
- * count/transition logic is testable without RNG flakiness.
+ * <p>{@link #deterministic()} ignores quality and gives a stable, total-order pick — so the
+ * governor's count/transition logic is testable without RNG/metrics. {@link #byQuality} is the
+ * metrics-weighted policy: hot-demote drops the worst, forget favours peers with more connection
+ * failures, warm-demote favours tepid peers — all via a single {@link PeerMetrics#quality} score
+ * (higher = healthier), so BEST/WORST = highest/lowest quality (ties broken by the stable order).
  */
 public interface PeerSelectionPolicy {
 
-  /** Choose up to {@code count} peers from {@code candidates}. */
-  Set<PeerAddress> pick(Set<PeerAddress> candidates, int count);
+  /**
+   * Whether the action <em>adds</em> peers (take the best) or <em>removes</em> them (take the
+   * worst).
+   */
+  enum Pick {
+    /** Adding peers (promotion): prefer the highest-quality candidates. */
+    BEST,
+    /** Removing peers (demotion / forget): prefer the lowest-quality candidates. */
+    WORST
+  }
+
+  /**
+   * Choose up to {@code count} peers from {@code candidates} for an add ({@code BEST}) or remove
+   * ({@code WORST}).
+   */
+  Set<PeerAddress> pick(Pick which, Set<PeerAddress> candidates, int count);
 
   /**
    * A deterministic policy: pick the first {@code count} peers in a stable total order (IPv4 before
-   * IPv6, then by address words, then port). Order-stable ⇒ reproducible tests.
+   * IPv6, then by address words, then port), ignoring {@link Pick}. Order-stable ⇒ reproducible
+   * tests, and behaves identically to {@link #byQuality} when all candidates have equal quality.
    */
   static PeerSelectionPolicy deterministic() {
-    return (candidates, count) -> {
-      if (count <= 0 || candidates.isEmpty()) {
-        return Set.of();
-      }
-      List<PeerAddress> sorted = candidates.stream().sorted(STABLE_ORDER).limit(count).toList();
-      return new LinkedHashSet<>(sorted);
+    return (which, candidates, count) -> firstByOrder(candidates, count, STABLE_ORDER);
+  }
+
+  /**
+   * A metrics-weighted policy: order candidates by {@link PeerMetrics#quality} (ascending for
+   * {@link Pick#WORST}, descending for {@link Pick#BEST}), ties broken by the stable order, and
+   * take the first {@code count}. With {@link PeerMetrics#NEUTRAL} (no information) it degenerates
+   * to {@link #deterministic()}.
+   */
+  static PeerSelectionPolicy byQuality(PeerMetrics metrics) {
+    return (which, candidates, count) -> {
+      Comparator<PeerAddress> byQuality = Comparator.comparingDouble(metrics::quality);
+      Comparator<PeerAddress> order =
+          (which == Pick.WORST ? byQuality : byQuality.reversed()).thenComparing(STABLE_ORDER);
+      return firstByOrder(candidates, count, order);
     };
+  }
+
+  /** The first {@code count} candidates by {@code order} as an insertion-ordered set. */
+  private static Set<PeerAddress> firstByOrder(
+      Set<PeerAddress> candidates, int count, Comparator<PeerAddress> order) {
+    if (count <= 0 || candidates.isEmpty()) {
+      return Set.of();
+    }
+    List<PeerAddress> sorted = candidates.stream().sorted(order).limit(count).toList();
+    return new LinkedHashSet<>(sorted);
   }
 
   /**

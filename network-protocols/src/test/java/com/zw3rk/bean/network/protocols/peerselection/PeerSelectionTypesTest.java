@@ -141,17 +141,34 @@ final class PeerSelectionTypesTest {
   @Test
   void deterministicPolicyPicksFirstNInStableOrder() {
     PeerSelectionPolicy p = PeerSelectionPolicy.deterministic();
-    assertEquals(peers(1, 2), p.pick(peers(5, 3, 1, 4, 2), 2)); // lowest two by stable order
-    assertEquals(Set.of(), p.pick(peers(1, 2), 0));
-    assertEquals(Set.of(), p.pick(Set.of(), 3));
-    assertEquals(peers(1, 2), p.pick(peers(1, 2), 5)); // count over size → all
+    PeerSelectionPolicy.Pick w =
+        PeerSelectionPolicy.Pick.WORST; // ignored by the deterministic policy
+    assertEquals(peers(1, 2), p.pick(w, peers(5, 3, 1, 4, 2), 2)); // lowest two by stable order
+    assertEquals(Set.of(), p.pick(w, peers(1, 2), 0));
+    assertEquals(Set.of(), p.pick(w, Set.of(), 3));
+    assertEquals(peers(1, 2), p.pick(w, peers(1, 2), 5)); // count over size → all
   }
 
   @Test
   void deterministicPolicyOrdersIpv4BeforeIpv6() {
     PeerAddress v4 = new PeerAddress.Ipv4(0xFFFFFFFFL, 65535); // a "large" IPv4
     PeerAddress v6 = new PeerAddress.Ipv6(0L, 0L, 0L, 0L, 0); // a "small" IPv6
-    Set<PeerAddress> pick = PeerSelectionPolicy.deterministic().pick(Set.of(v6, v4), 1);
+    Set<PeerAddress> pick =
+        PeerSelectionPolicy.deterministic().pick(PeerSelectionPolicy.Pick.BEST, Set.of(v6, v4), 1);
     assertTrue(pick.contains(v4), "IPv4 sorts before IPv6 regardless of word values");
+  }
+
+  @Test
+  void byQualityPicksWorstToRemoveAndBestToAdd() {
+    MutablePeerMetrics metrics = new MutablePeerMetrics();
+    metrics.recordFailure(peer(2)); // peer 2 has failed once → lowest quality
+    metrics.recordFailure(peer(2));
+    metrics.markTepid(peer(3)); // peer 3 is tepid → below pristine peers 1 and 4
+    PeerSelectionPolicy p = PeerSelectionPolicy.byQuality(metrics);
+
+    // WORST (e.g. forget/demote): the most-failed peer first, then the tepid one.
+    assertEquals(peers(2, 3), p.pick(PeerSelectionPolicy.Pick.WORST, peers(1, 2, 3, 4), 2));
+    // BEST (e.g. promote): the pristine peers (1, 4) first — never the failed/tepid ones.
+    assertEquals(peers(1, 4), p.pick(PeerSelectionPolicy.Pick.BEST, peers(1, 2, 3, 4), 2));
   }
 }

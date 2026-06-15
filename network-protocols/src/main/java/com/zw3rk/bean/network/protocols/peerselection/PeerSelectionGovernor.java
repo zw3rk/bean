@@ -36,10 +36,12 @@ import java.util.Set;
  * is causally correct (deactivate before close, establish before activate). The universal count is
  * {@code numToAct = target − current − inProgress}; local roots are never demoted or forgotten.
  *
- * <p>Deferred (driver/policy/later-slice concerns, documented in {@code
- * peer-selection-governor.md}): the connect back-off window, peer-quality weighting
- * (tepid/failure/metrics), the big-ledger promotion track, bootstrap/Genesis regimes, and the async
- * connection-manager jobs themselves.
+ * <p>The {@link PeerSelectionPolicy.Pick} direction passed at each site says whether the action
+ * adds peers (promotion → take the {@code BEST}) or removes them (demotion/forget → take the {@code
+ * WORST}); {@link PeerSelectionPolicy#byQuality} ranks by {@link PeerMetrics}. Deferred (driver/
+ * later-slice concerns, documented in {@code peer-selection-governor.md}): the connect back-off
+ * window, block-level peer metrics (upstreamyness/fetchyness, from the follower), the big-ledger
+ * promotion track, bootstrap/Genesis regimes, and the async connection-manager jobs themselves.
  */
 public final class PeerSelectionGovernor {
 
@@ -62,7 +64,8 @@ public final class PeerSelectionGovernor {
               PeerSelectionState.minus(s.active(), s.localRoots()), ip.demoteHot());
       int numToDemote = Math.min(active - t.active() - ip.demoteHot().size(), candidates.size());
       if (numToDemote > 0) {
-        Set<PeerAddress> pick = policy.pick(candidates, numToDemote);
+        Set<PeerAddress> pick =
+            policy.pick(PeerSelectionPolicy.Pick.WORST, candidates, numToDemote);
         if (!pick.isEmpty()) {
           return Optional.of(new PeerSelectionAction.DemoteHot(pick));
         }
@@ -79,7 +82,8 @@ public final class PeerSelectionGovernor {
       int numToDemote =
           Math.min(established - t.established() - ip.demoteWarm().size(), candidates.size());
       if (numToDemote > 0) {
-        Set<PeerAddress> pick = policy.pick(candidates, numToDemote);
+        Set<PeerAddress> pick =
+            policy.pick(PeerSelectionPolicy.Pick.WORST, candidates, numToDemote);
         if (!pick.isEmpty()) {
           return Optional.of(new PeerSelectionAction.DemoteWarm(pick));
         }
@@ -92,7 +96,7 @@ public final class PeerSelectionGovernor {
           PeerSelectionState.minus(
               PeerSelectionState.minus(s.cold(), s.localRoots()), ip.promoteCold());
       int numToForget = Math.min(known - t.known(), candidates.size());
-      Set<PeerAddress> pick = policy.pick(candidates, numToForget);
+      Set<PeerAddress> pick = policy.pick(PeerSelectionPolicy.Pick.WORST, candidates, numToForget);
       if (!pick.isEmpty()) {
         return Optional.of(new PeerSelectionAction.ForgetCold(pick));
       }
@@ -105,7 +109,10 @@ public final class PeerSelectionGovernor {
     if (promoteColdNeeded > 0) {
       Set<PeerAddress> candidates = PeerSelectionState.minus(s.cold(), ip.promoteCold());
       Set<PeerAddress> pick =
-          policy.pick(candidates, Math.min(promoteColdNeeded, candidates.size()));
+          policy.pick(
+              PeerSelectionPolicy.Pick.BEST,
+              candidates,
+              Math.min(promoteColdNeeded, candidates.size()));
       if (!pick.isEmpty()) {
         return Optional.of(new PeerSelectionAction.PromoteCold(pick));
       }
@@ -118,7 +125,10 @@ public final class PeerSelectionGovernor {
           PeerSelectionState.minus(
               PeerSelectionState.minus(s.warm(), ip.promoteWarm()), ip.demoteWarm());
       Set<PeerAddress> pick =
-          policy.pick(candidates, Math.min(promoteWarmNeeded, candidates.size()));
+          policy.pick(
+              PeerSelectionPolicy.Pick.BEST,
+              candidates,
+              Math.min(promoteWarmNeeded, candidates.size()));
       if (!pick.isEmpty()) {
         return Optional.of(new PeerSelectionAction.PromoteWarm(pick));
       }

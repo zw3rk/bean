@@ -131,9 +131,8 @@ final class PeerSelectionLoopTest {
     FakeCm cm = new FakeCm(Set.of(), List.of());
     PeerSelectionLoop loop = loop(INLINE, cm, targets(4, 4, 0), peers(1, 2, 3, 4));
 
-    loop
-        .tick(); // dispatches PromoteCold{1,2,3,4}; jobs run inline, completions queued (not
-                 // drained)
+    loop.tick(); // dispatches PromoteCold{1,2,3,4}; jobs run inline, completions queued (not
+    // drained)
     assertEquals(
         peers(1, 2, 3, 4), loop.snapshot().inProgress().promoteCold(), "promotion is in progress");
     assertTrue(loop.establishedPeers().isEmpty(), "not yet established (completion not drained)");
@@ -190,6 +189,23 @@ final class PeerSelectionLoopTest {
     assertEquals(2, loop.establishedPeers().size());
     assertEquals(2, cm.made.values().stream().filter(c -> c.closed > 0).count());
     assertEquals(4, loop.knownPeers().size(), "closed peers return to cold, still known");
+  }
+
+  @Test
+  void metricsDeprioritizeAFlakyPeer() {
+    // The byQuality-default constructor (no explicit policy): a peer that fails to connect drops in
+    // quality, so once the healthy peers fill the established target the flaky one is parked, not
+    // established — and not endlessly retried.
+    FakeCm cm = new FakeCm(peers(2), List.of()); // peer 2 always fails
+    PeerSelectionLoop loop =
+        new PeerSelectionLoop(cm, targets(4, 2, 0), INLINE, peers(1, 2, 3, 4), Set.of());
+    loop.runUntilSettled(100);
+    assertEquals(2, loop.establishedPeers().size());
+    assertFalse(
+        loop.establishedPeers().contains(peer(2)), "flaky peer deprioritized, not established");
+    assertTrue(
+        loop.knownPeers().contains(peer(2)), "flaky peer is parked (still known), not forgotten");
+    assertEquals(1, cm.attempts.get(peer(2)), "tried once, then deprioritized below healthy peers");
   }
 
   // ---- concurrent (virtual threads) -------------------------------------------------------

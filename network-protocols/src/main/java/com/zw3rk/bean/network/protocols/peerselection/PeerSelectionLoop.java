@@ -70,6 +70,7 @@ public final class PeerSelectionLoop {
   private final ConnectionManager connectionManager;
   private final PeerSelectionPolicy policy;
   private final Executor jobExecutor;
+  private final MutablePeerMetrics metrics = new MutablePeerMetrics();
 
   // --- control-thread-only state ---
   private PeerSelectionTargets targets;
@@ -90,6 +91,23 @@ public final class PeerSelectionLoop {
   private final BlockingQueue<Runnable> completions = new LinkedBlockingQueue<>();
   private volatile boolean running;
 
+  /**
+   * Live-default loop: picks are metrics-weighted ({@link PeerSelectionPolicy#byQuality} over the
+   * loop's own {@link #metrics()}), so flaky peers are deprioritised and the worst are shed first.
+   */
+  public PeerSelectionLoop(
+      ConnectionManager connectionManager,
+      PeerSelectionTargets targets,
+      Executor jobExecutor,
+      Set<PeerAddress> rootPeers,
+      Set<PeerAddress> localRoots) {
+    this(connectionManager, targets, null, jobExecutor, rootPeers, localRoots);
+  }
+
+  /**
+   * As above but with an explicit {@code policy} (e.g. {@link PeerSelectionPolicy#deterministic()}
+   * for reproducible tests); a {@code null} policy falls back to the metrics-weighted default.
+   */
   public PeerSelectionLoop(
       ConnectionManager connectionManager,
       PeerSelectionTargets targets,
@@ -99,11 +117,16 @@ public final class PeerSelectionLoop {
       Set<PeerAddress> localRoots) {
     this.connectionManager = connectionManager;
     this.targets = targets;
-    this.policy = policy;
+    this.policy = policy != null ? policy : PeerSelectionPolicy.byQuality(metrics);
     this.jobExecutor = jobExecutor;
     this.localRoots = new LinkedHashSet<>(localRoots);
     this.known.addAll(rootPeers);
     this.known.addAll(localRoots);
+  }
+
+  /** The live peer-quality observations feeding the metrics-weighted pick policy. */
+  public PeerMetrics metrics() {
+    return metrics;
   }
 
   /**
@@ -276,9 +299,14 @@ public final class PeerSelectionLoop {
       connections.put(peer, conn.get());
       established.add(peer);
       connectFailures.remove(peer);
-    } else if (connectFailures.merge(peer, 1, Integer::sum) >= MAX_CONNECT_RETRIES) {
-      known.remove(peer);
-      connectFailures.remove(peer);
+      metrics.clearFailures(peer); // reachable again → restore its quality
+    } else {
+      metrics.recordFailure(peer); // a failing peer is deprioritised by byQuality
+      if (connectFailures.merge(peer, 1, Integer::sum) >= MAX_CONNECT_RETRIES) {
+        known.remove(peer);
+        connectFailures.remove(peer);
+        metrics.clearFailures(peer);
+      }
     }
   }
 
@@ -286,12 +314,14 @@ public final class PeerSelectionLoop {
     ipPromoteWarm.remove(peer);
     if (established.contains(peer)) {
       active.add(peer);
+      metrics.clearTepid(peer); // fully participating again
     }
   }
 
   private void completeDeactivate(PeerAddress peer) {
     ipDemoteHot.remove(peer);
     active.remove(peer);
+    metrics.markTepid(peer); // just demoted hot→warm → a weaker keep/re-promote candidate
   }
 
   private void completeClose(PeerAddress peer) {
@@ -299,6 +329,7 @@ public final class PeerSelectionLoop {
     connections.remove(peer);
     established.remove(peer);
     active.remove(peer);
+    metrics.clearTepid(peer);
   }
 
   private void completePeerShare(List<PeerAddress> shared) {
