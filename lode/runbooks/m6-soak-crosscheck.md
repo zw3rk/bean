@@ -67,6 +67,36 @@ To capture `BEAN_LOG`, tee bean's output when you launch it, e.g.
 `make node NETWORK=preview SNAPSHOT=<dir> 2>&1 | tee node.log`, then
 `make soak NETWORK=preview EPOCHS=2 BEAN_LOG=node.log`.
 
+## Offline complement — the header-replay G1 gate (no live node)
+
+The live soak is the def-of-done, but its multi-epoch wall-clock (a Preview epoch
+is ~1 day) makes iteration slow. The **replay benchmark** gives the same header
+gate offline, in minutes, from a local `ImmutableDb`: `replayOnce` runs the
+`HeaderMonitor` (CONS-1 — η evolution across boundaries, KES/VRF/ocert,
+future-PV) on each block, seeded from the snapshot's PraosState. Replaying a
+corpus that crosses ≥1 real epoch boundary and seeing
+`headerValidation.divergences == 0` proves bean's header validation is clean past
+a boundary — the exact thing the lab-nonce bug (G1a) once broke.
+
+Procedure (the corpus must follow the snapshot it is seeded from):
+
+1. Find the block number at the snapshot's tip slot in the local `ImmutableDb`
+   (`db/<net>/db/immutable`), then export a boundary-crossing corpus following it:
+   `gradle :node-app:corpusExport -PexportArgs="--immutable db/<net>/db/immutable
+   --out corpus/<net>-g1 --from-block <snapshotTip+1> --count <≥ one epoch's blocks>
+   --network <net>"`.
+2. Replay it with validation on: `make bench-replay NETWORK=<net>
+   SNAPSHOT_DIR=<snapshot> CORPUS=corpus/<net>-g1 BENCH_VALIDATE=monitor`. The
+   per-run JSON's `headerValidation.{divergences,ocertViolations,
+   futureProtocolVersions}` must all be `0`.
+
+Caveat: `BENCH_VALIDATE=monitor` also bootstraps the UTxO (for the phase-1
+monitor), so it needs the snapshot's `tables` file and is memory-heavy. A
+header-only fast mode (no UTxO) is a worthwhile follow-on for a lighter G1
+header-only run. Leadership σ past the snapshot epoch is deferred here (no live
+distribution wired into the replay) and is separately proven byte-exact by
+`LedgerStateCrossCheckIT`.
+
 ## Mainnet (M6b) caveats
 
 - **Whole-UTxO diff doesn't scale to ~100M entries.** For mainnet, sample by
