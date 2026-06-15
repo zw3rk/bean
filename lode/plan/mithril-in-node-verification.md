@@ -215,11 +215,23 @@ the certified Merkle root). Fixed (`ancillaryImmutableMatchesBeacon`, regression
 `MithrilSnapshotVerificationTest`); confirmed on two real snapshots (26577↔26578,
 26580↔26581). So the verification LOGIC is now proven end-to-end on real data.
 
-Residual (operational, low-risk): the full GB `make snapshot → make node` run on a
-real node (the same logic, exercised through the CLI + the ~15 GB immutable DB
-download); the cardano-database Merkle-root recomputation (the maximal content
-binding, beyond the beacon binding already in place); and mainnet stakes > 2^53
-(handled by the `Long` parse, untested on such a cert).
+**Live `make snapshot → make node` on a real node (2026-06-15).** Proven on
+`aarch64-darwin-1`: `make snapshot NETWORK=preview START=26581` fetched a real
+bounded ~1.3 GB preview snapshot (tail immutable + ledger + ancillary) and persisted
+the manifest, vkeys, and the 202-cert chain; `make node` then ran `verifyOrWarn` at
+boot through the actual CLI and **all checks passed fail-closed** — `✓ Mithril
+ancillary signature verified (9 files)`, `✓ Mithril certificate chain verified to the
+pinned genesis vkey`, and the beacon binding (manifest immutable **26582** == cert
+beacon **26581** + 1 — the live confirmation of the `+1` fix; the old `==` check
+would have aborted here), after which the node followed the chain. This run also
+surfaced + fixed a macOS `make node` bug: the recipe invoked `run-node.sh` via its
+`#!/usr/bin/env bash` shebang, and SIP strips `DYLD_*` when exec'ing the protected
+`/usr/bin/env`, so the libsodium-path lookup came up empty → CRY-1. Fixed by invoking
+it through the dev-shell `bash` (commit *node: fix `make node` on macOS*).
+
+Residual (low-risk): the cardano-database Merkle-root recomputation (the maximal
+content binding, beyond the beacon binding already in place); and mainnet stakes >
+2^53 (handled by the `Long` parse, untested on such a cert).
 
 ---
 
