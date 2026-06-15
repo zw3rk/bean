@@ -1,5 +1,19 @@
 # P2P go-live handoff — ledger-peer source + node wiring
 
+> **STATUS 2026-06-15 — Gates 1 & 2 IMPLEMENTED** (golden-spinning-simon cleared the coordination
+> boundary). Pool **relays** are now modelled + decoded from registration certs
+> (`Relay` + `PoolParameters.relays`, `ledger-conway`); the **`LedgerPeerSource`** adapter +
+> **`GovernorPeerProvider`** (`node-app`) turn live pool stake+relays into a governor-curated peer
+> set; and **`FullNodeMain --ledger-peers N`** feeds it to the multi-peer follow (governor selects,
+> follower connects). Two enhancements remain, noted at the end: (i) the **`psStakePoolParams`
+> snapshot decode** so bootstrap pools have relays immediately (today they gain relays as they
+> re-register — the snapshot's reward-state row carries none); (ii) **live churn** — the follower
+> taking a dynamic peer supplier so the `PeerSelectionLoop` can rotate the followed set. The
+> original spec below is retained for context.
+
+---
+
+
 The P2P subsystem (slices 1–6) is **complete and on master**: PeerSharing(10), the governor, the
 stake-weighted ledger-peer sampler, the connection-manager wiring, the async control loop, and the
 polish (DNS resolution, timed churn, peer-quality metrics) — all in `network-protocols`'

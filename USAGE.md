@@ -90,5 +90,8 @@ nix develop -c make snapshot NETWORK=preview
 #   --insecure-snapshot             skip verification (devnets / hand-built snapshots); also
 #                                   BEAN_INSECURE_SNAPSHOT=1
 #   --mithril-ancillary-vkey <path> override the ancillary verification key location
+#   --peers host:port,host:port     follow MULTIPLE peers (MultiPeerFollower + bean fork choice)
+#   --ledger-peers <N>              P2P: curate the follow set = --peers roots + N stake-weighted,
+#                                   DNS-resolved ledger-pool relays (needs --snapshot). 0 ⇒ off.
 nix develop -c make node NETWORK=preview SNAPSHOT=db/preview/db/ledger/<slot>
 ```

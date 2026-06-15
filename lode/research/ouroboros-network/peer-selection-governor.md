@@ -142,7 +142,15 @@ relays. A draw picks a *pool* by stake, then a *relay* uniformly within that poo
     remove); `byQuality(PeerMetrics)` ranks by a single quality score; `MutablePeerMetrics` records
     connection failures + the tepid flag; the loop defaults to `byQuality` over its own metrics, so
     flaky peers are deprioritised. Block-level metrics (upstreamyness/fetchyness) remain a follower-fed input.
-  - **Remaining to fully go live:** the live **ledger-peer source** (CertState pool relays — G2's
-    lane, golden-spinning-simon) and **wiring the loop into the node** (replace the static-relay
-    follow path with the governor-driven peer set; the follower attaches ChainSync/BlockFetch to
-    active peers via the activate/deactivate hooks).
+- **Gates 1 & 2 (done) — live ledger-peer source + node wiring** (golden-spinning-simon cleared the
+  boundary; spec in [../../plan/p2p-node-wiring-handoff.md](../../plan/p2p-node-wiring-handoff.md)):
+  - **Gate 1** — pool **relays** modelled (`Relay` sealed Address/Host/Srv, decoded from the
+    registration cert's `relays` field, byte-exact) + `PoolParameters.relays` (`ledger-conway`).
+  - **Gate 2a** — `LedgerPeerSource` (`node-app`): current-epoch pool stake × relays → `PoolRelays`.
+  - **Gate 2b** — `GovernorPeerProvider` + `FullNodeMain --ledger-peers N`: the follow set =
+    config roots + stake-weighted, DNS-resolved ledger peers; the governor <em>selects</em>, the
+    multi-peer follower <em>connects</em>.
+  - **Remaining enhancements:** (i) decode `psStakePoolParams` from the snapshot so bootstrap pools
+    carry relays immediately (today they gain them as they re-register — the snapshot's reward-state
+    row has none); (ii) live churn — the follower taking a dynamic peer supplier so the
+    `PeerSelectionLoop` rotates the followed set (not just an initial selection).
