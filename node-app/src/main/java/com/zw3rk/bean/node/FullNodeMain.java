@@ -471,19 +471,28 @@ public final class FullNodeMain {
 
       // P2P (--ledger-peers): curate the multi-peer follow set from the governor's sources — the
       // --peers roots plus stake-weighted, DNS-resolved ledger-pool relays. The governor selects;
-      // the existing multi-peer follower connects (live churn is a follow-up). Snapshot pools gain
-      // relays as they re-register on-chain (the snapshot reward-state row carries none).
+      // the multi-peer follower connects. The selection is wrapped in a supplier so the follow
+      // re-samples it periodically (LIVE churn — eclipse resistance): each cycle re-rolls the
+      // stake-weighted sample and re-resolves DNS, and snapshot pools that re-register on-chain
+      // gain relays (the snapshot reward-state row carries none) and so become selectable.
+      java.util.function.Supplier<List<String>> ledgerPeerSupplier = null;
       if (ledgerPeerTarget > 0 && ledgerStateTracker != null) {
-        peers =
-            com.zw3rk.bean.node.p2p.GovernorPeerProvider.peers(
-                peers,
-                ledgerStateTracker.ledgerState(),
-                new com.zw3rk.bean.network.protocols.peerselection.SystemDnsResolver(),
-                ledgerPeerTarget,
-                new java.util.Random());
+        final List<String> roots = peers; // the --peers roots (may be empty)
+        final var dns =
+            new com.zw3rk.bean.network.protocols.peerselection.SystemDnsResolver();
+        final var rng = new java.util.Random();
+        final var tracker = ledgerStateTracker;
+        final int peerTarget = ledgerPeerTarget;
+        ledgerPeerSupplier =
+            () ->
+                com.zw3rk.bean.node.p2p.GovernorPeerProvider.peers(
+                    roots, tracker.ledgerState(), dns, peerTarget, rng);
+        peers = ledgerPeerSupplier.get(); // seed the initial follow set (also sizes the registry)
         System.out.printf(
-            "🌐 governor peer set: %d peers (config roots + ledger pools)%n", peers.size());
+            "🌐 governor peer set: %d peers (config roots + ledger pools), live churn ON%n",
+            peers.size());
       }
+      final java.util.function.Supplier<List<String>> dynamicPeers = ledgerPeerSupplier;
 
       // G1b: feed the live per-epoch stake distribution to the header monitor so leadership (σ) is
       // checked past the snapshot epoch (removing the monitor's epoch-boundary pause). The tracker
@@ -539,7 +548,8 @@ public final class FullNodeMain {
             ledgerStateTracker, // G1b: the live per-epoch σ source for the per-peer validators
             snapshotStateBytes,
             snapshotPoint,
-            running::get);
+            running::get,
+            dynamicPeers); // --ledger-peers: re-sample the follow set live (null ⇒ static --peers)
       } else {
         NodeFollower.follow(
             target.host(),
@@ -576,7 +586,8 @@ public final class FullNodeMain {
       PoolDistributionSource liveDistribution,
       byte[] snapshotStateBytes,
       Point snapshotPoint,
-      java.util.function.BooleanSupplier running) {
+      java.util.function.BooleanSupplier running,
+      java.util.function.Supplier<List<String>> dynamicPeers) {
     if (snapshotStateBytes == null) {
       throw new IllegalStateException(
           "--peers requires --snapshot: the per-peer header validators are seeded from the"
@@ -607,21 +618,35 @@ public final class FullNodeMain {
           v.setLiveDistribution(liveDistribution); // G1b: leadership σ past the snapshot epoch
           return v;
         };
+    // Live churn (--ledger-peers) re-selects the followed set periodically; old peer threads drain
+    // while new ones start, so the concurrent count briefly exceeds the steady-state target. Give
+    // the registry a churn-cycle of headroom so a freshly-selected peer is never refused at the
+    // bound (reaping frees a retired peer's slot, so the steady state stays ~peers.size()).
+    int maxPeers = dynamicPeers != null ? peers.size() * 2 : peers.size();
     MultiPeerFollower follower =
         new MultiPeerFollower(
             chainDb,
             new ReorgCoordinator(chainDb, followSink),
             new MultiPeerSelection(com.zw3rk.bean.consensus.ChainOrder.conway()),
             validatorFactory,
-            peers.size(),
+            maxPeers,
             MultiPeerFollower.tcpFactory(target.magic()),
             snapshotPoint,
             5_000);
-    System.out.printf(
-        "⛓⛓ multi-peer follow over %d peer(s) with bean's own Praos fork choice "
-            + "(experimental --peers; no N2N mempool diffusion): %s%n",
-        peers.size(), peers);
-    follower.follow(peers, running);
+    if (dynamicPeers != null) {
+      long reconcileMillis = 60_000L;
+      System.out.printf(
+          "⛓⛓ multi-peer follow with bean's own Praos fork choice + LIVE ledger-peer churn "
+              + "(re-selecting every %ds; experimental --ledger-peers): %d initial peer(s): %s%n",
+          reconcileMillis / 1000, peers.size(), peers);
+      follower.follow(dynamicPeers, running, reconcileMillis);
+    } else {
+      System.out.printf(
+          "⛓⛓ multi-peer follow over %d peer(s) with bean's own Praos fork choice "
+              + "(experimental --peers; no N2N mempool diffusion): %s%n",
+          peers.size(), peers);
+      follower.follow(peers, running);
+    }
   }
 
   /**

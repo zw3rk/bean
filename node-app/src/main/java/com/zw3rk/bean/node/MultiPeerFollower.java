@@ -36,10 +36,13 @@ import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -244,6 +247,123 @@ public final class MultiPeerFollower {
         Thread.currentThread().interrupt();
         return;
       }
+    }
+  }
+
+  /**
+   * Run a <em>dynamic</em> follow: every {@code reconcileMillis} the followed set is re-read from
+   * {@code peerSupplier} and reconciled with the live set — a newly-selected peer gets a fresh
+   * {@link #runPeer} virtual thread; a peer no longer selected is signalled to stop (its thread
+   * exits at the next reconnect-loop boundary; an in-flight blocking read is not interrupted, so
+   * departure is best-effort, not immediate). This is the churn hook: a peer-selection governor
+   * drives {@code peerSupplier} so the followed set rotates over time (eclipse resistance) without
+   * ever tearing down and rebuilding the whole follow.
+   *
+   * <p>Like {@link #follow(List, BooleanSupplier)} this blocks until {@code running} goes false,
+   * then retires every live peer and joins their threads.
+   */
+  public void follow(
+      Supplier<List<String>> peerSupplier, BooleanSupplier running, long reconcileMillis) {
+    // Per-peer "still wanted" flag: a peer's runPeer sees running == (global running && its flag),
+    // so clearing one flag retires that peer at its next loop boundary without touching the others.
+    Map<String, AtomicBoolean> wanted = new ConcurrentHashMap<>();
+    Map<String, Thread> threads = new ConcurrentHashMap<>();
+    while (running.getAsBoolean()) {
+      reconcile(new LinkedHashSet<>(peerSupplier.get()), wanted, threads, running);
+      try {
+        Thread.sleep(reconcileMillis);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        break;
+      }
+    }
+    // Shutdown: retire every peer, then wait for the threads to drain.
+    wanted.values().forEach(w -> w.set(false));
+    threads.values().forEach(MultiPeerFollower::joinQuietly);
+  }
+
+  /**
+   * One reconcile step: start a {@link #runPeer} thread for each brand-new desired peer, keep every
+   * still-desired peer armed (covers a re-select while its thread is mid-drain — same thread, no
+   * gap, never two sessions for one peer), signal departed peers to stop, and reap exited threads
+   * so a peer can later be re-selected with a fresh thread. The start/stop decision is the pure
+   * {@link #delta}; this wraps it with thread lifecycle. The threaded loop is exercised by the
+   * (owner-gated) soak, like the live mux path.
+   */
+  private void reconcile(
+      Set<String> desired,
+      Map<String, AtomicBoolean> wanted,
+      Map<String, Thread> threads,
+      BooleanSupplier running) {
+    Delta d = delta(wanted.keySet(), desired);
+    for (String peer : d.toStart()) {
+      AtomicBoolean w = new AtomicBoolean(true);
+      wanted.put(peer, w);
+      threads.put(
+          peer,
+          Thread.ofVirtual()
+              .name("peer-" + peer)
+              .start(() -> runPeer(peer, () -> running.getAsBoolean() && w.get())));
+    }
+    // Re-arm every still-desired peer already present (it may have been signalled to stop on a
+    // prior cycle but not yet exited; a fresh selection keeps its existing thread following).
+    for (String peer : desired) {
+      AtomicBoolean w = wanted.get(peer);
+      if (w != null) {
+        w.set(true);
+      }
+    }
+    for (String peer : d.toStop()) {
+      AtomicBoolean w = wanted.get(peer);
+      if (w != null) {
+        w.set(false);
+      }
+    }
+    threads
+        .entrySet()
+        .removeIf(
+            e -> {
+              if (e.getValue().isAlive()) {
+                return false;
+              }
+              // The thread has exited (retired or banned). Drop its registry slot + stale candidate
+              // fragment so it stops counting against maxPeers and stops influencing fork choice,
+              // and clear its wanted flag so a later re-selection starts a fresh thread.
+              registry.remove(e.getKey());
+              wanted.remove(e.getKey());
+              return true;
+            });
+  }
+
+  /**
+   * The pure churn decision: which peers to start (in {@code desired}, not yet {@code active}) and
+   * which to stop (in {@code active}, no longer {@code desired}). Insertion-ordered so tests are
+   * deterministic. Package-visible for direct unit testing.
+   */
+  static Delta delta(Set<String> active, Set<String> desired) {
+    Set<String> toStart = new LinkedHashSet<>();
+    for (String peer : desired) {
+      if (!active.contains(peer)) {
+        toStart.add(peer);
+      }
+    }
+    Set<String> toStop = new LinkedHashSet<>();
+    for (String peer : active) {
+      if (!desired.contains(peer)) {
+        toStop.add(peer);
+      }
+    }
+    return new Delta(toStart, toStop);
+  }
+
+  /** The peers to start and to stop for one reconcile step (see {@link #delta}). */
+  record Delta(Set<String> toStart, Set<String> toStop) {}
+
+  private static void joinQuietly(Thread t) {
+    try {
+      t.join();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
     }
   }
 
