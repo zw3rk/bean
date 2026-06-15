@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -67,6 +68,55 @@ final class BlockValidatorTest {
 
   private static ConwayBlockBody.BlockTransaction blockTxWith(Transaction tx, WitnessSet ws) {
     return new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), ws, filled(10, 0), null, true);
+  }
+
+  /** A trivial V3 validator {@code (lam x (con integer 0))} — ignores its arg; canonical uplc flat. */
+  private static WitnessSet.PlutusScript trivialV3Validator() {
+    return new WitnessSet.PlutusScript(
+        WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("010100248001"));
+  }
+
+  @Test
+  void resolvesAnIntraBlockPlutusSpend() {
+    // tx1 (non-plutus) creates a script-locked output; tx2 (plutus) spends it IN THE SAME BLOCK.
+    // Against the static pre-block view tx2's SPEND validator is unresolvable ("no Plutus script
+    // found (tag=SPEND)"); the evolving working view must surface tx1's output so tx2 resolves.
+    WitnessSet.PlutusScript validator = trivialV3Validator();
+    byte[] scriptAddr = new byte[29];
+    scriptAddr[0] = 0x50; // enterprise, script-payment, testnet → payment credential = script hash
+    System.arraycopy(validator.scriptHash(), 0, scriptAddr, 1, 28);
+
+    byte[] tx1Id = Blake2b.hash256(new byte[] {1});
+    Transaction tx1 =
+        new Transaction(
+            tx1Id,
+            List.of(new Transaction.Input(filled(32, 0x0A), 0)),
+            List.of(new Transaction.Output(scriptAddr, Transaction.Value.ada(2_000_000))),
+            0);
+
+    byte[] tx2Id = Blake2b.hash256(new byte[] {2});
+    Transaction tx2 =
+        new Transaction(
+            tx2Id, List.of(new Transaction.Input(tx1Id, 0)), List.of(out(1_000_000)), 0);
+    WitnessSet ws2 =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(validator),
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[] {0x00},
+                    100_000_000, 100_000_000)));
+
+    // The live view does NOT contain tx1's output — it is created intra-block.
+    BlockValidator v = new BlockValidator(new HashMap<>(), null, -1);
+    ConwayBlockBody body = new ConwayBlockBody(List.of(blockTx(tx1), blockTxWith(tx2, ws2)));
+    List<String> div = v.phase2Divergences(body);
+    assertTrue(
+        div.isEmpty(), "intra-block Plutus spend must resolve against the evolving view: " + div);
   }
 
   @Test

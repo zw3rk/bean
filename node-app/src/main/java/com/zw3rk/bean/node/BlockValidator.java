@@ -168,25 +168,39 @@ public final class BlockValidator {
    */
   public List<String> phase2Divergences(ConwayBlockBody body) {
     List<String> out = new ArrayList<>();
+    // Evolve a working view across the block so an intra-block Plutus spend — a tx spending an
+    // output created by an EARLIER tx in the same block — resolves its script. Against the static
+    // pre-block liveView such a spent input is absent, so findScript yields "no Plutus script found
+    // (tag=SPEND)". OverlayUtxoMap overlays liveView without mutating it.
+    Map<Transaction.Input, UtxoEntry> working = new OverlayUtxoMap(liveView);
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (!bt.witnessSet().hasPlutus()) {
-        continue; // not a phase-2 transaction
-      }
-      String id = HEX.formatHex(bt.tx().txId());
-      try {
-        Phase2Validator.Result r =
-            Phase2Validator.evaluateScripts(bt.tx(), bt.witnessSet(), pparams, liveView, slotTime);
-        if (r.valid() != bt.valid()) {
-          out.add(
-              id
-                  + ": bean phase-2 "
-                  + (r.valid() ? "VALID" : "INVALID")
-                  + " but is_valid="
-                  + bt.valid()
-                  + (r.errors().isEmpty() ? "" : " — " + String.join("; ", r.errors())));
+      if (bt.witnessSet().hasPlutus()) {
+        String id = HEX.formatHex(bt.tx().txId());
+        try {
+          Phase2Validator.Result r =
+              Phase2Validator.evaluateScripts(bt.tx(), bt.witnessSet(), pparams, working, slotTime);
+          if (r.valid() != bt.valid()) {
+            out.add(
+                id
+                    + ": bean phase-2 "
+                    + (r.valid() ? "VALID" : "INVALID")
+                    + " but is_valid="
+                    + bt.valid()
+                    + (r.errors().isEmpty() ? "" : " — " + String.join("; ", r.errors())));
+          }
+        } catch (RuntimeException e) {
+          out.add(id + ": phase-2 threw " + e + " (is_valid=" + bt.valid() + ")");
         }
-      } catch (RuntimeException e) {
-        out.add(id + ": phase-2 threw " + e + " (is_valid=" + bt.valid() + ")");
+      }
+      // Produce this tx's outputs into the working view for later txs in the block. A phase-2-failed
+      // (is_valid=false) tx does NOT create its regular outputs (only the collateral return), so its
+      // outputs must not become spendable; skip them.
+      if (bt.valid()) {
+        List<Transaction.Output> outs = bt.tx().outputs();
+        for (int i = 0; i < outs.size(); i++) {
+          working.put(
+              new Transaction.Input(bt.tx().txId(), i), LedgerValidator.entryOf(outs.get(i)));
+        }
       }
     }
     return out;

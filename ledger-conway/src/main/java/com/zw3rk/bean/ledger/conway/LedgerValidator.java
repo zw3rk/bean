@@ -1091,8 +1091,8 @@ public final class LedgerValidator {
     }
   }
 
-  /** Build a UTxO entry from a produced output (coin, payment credential, assets). */
-  private static UtxoEntry entryOf(Transaction.Output output) {
+  /** Build a UTxO entry from a produced output (coin, payment credential, assets, datum, refscript). */
+  public static UtxoEntry entryOf(Transaction.Output output) {
     // Carry the phase-2 fields (stake credential, reference script, datum) AND the reference
     // script's originalBytes size (TX-3) onto the produced entry, mirroring the off-heap
     // ConwayTx.decodeTxOutEntry. A reference script deployed by an output that a later transaction
