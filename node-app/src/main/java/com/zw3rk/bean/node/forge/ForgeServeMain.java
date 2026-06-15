@@ -78,17 +78,17 @@ public final class ForgeServeMain {
    * major must come from the loaded snapshot's enacted protocol parameters ({@code
    * Enact.protocolVersionOf}); this constant is only the genesis-devnet default.
    */
-  static final int DEFAULT_FORGE_PROTOCOL_MAJOR = 9;
+  public static final int DEFAULT_FORGE_PROTOCOL_MAJOR = 9;
 
   /** System property to override {@link #DEFAULT_FORGE_PROTOCOL_MAJOR} per network. */
-  static final String FORGE_PROTOCOL_MAJOR_PROP = "cardano.bean.forge.protocol-major";
+  public static final String FORGE_PROTOCOL_MAJOR_PROP = "cardano.bean.forge.protocol-major";
 
   /**
    * The protocol-version major to forge at: {@code -D}{@value #FORGE_PROTOCOL_MAJOR_PROP} if set
    * (e.g. for Preview/Preprod/mainnet, whose enacted major differs from the devnet default),
-   * otherwise {@link #DEFAULT_FORGE_PROTOCOL_MAJOR}.
+   * otherwise {@link #DEFAULT_FORGE_PROTOCOL_MAJOR}. Shared by the full node's {@code --producer}.
    */
-  static int forgeProtocolMajor() {
+  public static int forgeProtocolMajor() {
     return Integer.getInteger(FORGE_PROTOCOL_MAJOR_PROP, DEFAULT_FORGE_PROTOCOL_MAJOR);
   }
 

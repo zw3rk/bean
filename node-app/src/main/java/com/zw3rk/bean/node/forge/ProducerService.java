@@ -1,0 +1,139 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.forge;
+
+import com.zw3rk.bean.consensus.BlockForge;
+import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.node.EpochSchedule;
+import com.zw3rk.bean.storage.ChainDb;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongFunction;
+import java.util.function.Supplier;
+
+/**
+ * Wires bean's block production into the full node (the G7 {@code --producer} path): forge on the
+ * <em>followed</em> node's {@link ChainDb} tip, each slot, with the <b>live</b> Praos nonce
+ * (maintained across epoch boundaries by {@link BlockProducer}) and this pool's live relative stake
+ * σ — the inputs the standalone {@code ForgeServeMain} devnet driver could only approximate (static
+ * η, σ = 1). Block bodies are drawn from the shared mempool, so a tx submitted over N2C is forged
+ * into bean's next block and the produced block is served to peers over the existing N2N
+ * responders.
+ *
+ * <p>Runs the per-slot loop on a virtual thread until {@code running} turns false. The forge writes
+ * to the same {@code ChainDb} the follow loop appends to ({@link ForgeLoop#forgeSlot} is
+ * synchronized + {@code ChainDb.addBlock} links on the tip); on a sole-producer devnet the follow
+ * adds nothing concurrently, so there is no contention.
+ */
+public final class ProducerService {
+
+  private ProducerService() {}
+
+  /**
+   * Start the producer thread. {@code seedNonces}/{@code seedEpoch} come from the snapshot (the
+   * producer evolves them as it forges); {@code sigmaForEpoch} yields this pool's σ for an epoch
+   * (the live ledger tracker on a real network; a fixed value on a sole-pool devnet); {@code
+   * protocolMajor} is the chain's enacted major (the minor is the bean fingerprint).
+   *
+   * @return the producer thread (already started)
+   */
+  public static Thread start(
+      ChainDb chainDb,
+      PoolKeys keys,
+      EpochSchedule epochs,
+      SlotClock slotClock,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions,
+      int protocolMajor,
+      PraosNonces seedNonces,
+      long seedEpoch,
+      long stabilityWindow,
+      Ratio activeSlotCoeff,
+      Supplier<List<com.zw3rk.bean.ledger.conway.RawTx>> pendingTxs,
+      LongFunction<Ratio> sigmaForEpoch,
+      BooleanSupplier running) {
+    SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
+    ForgeLoop loop =
+        new ForgeLoop(
+            chainDb,
+            vrf,
+            keys.coldVerificationKey(),
+            keys.opcert(),
+            keys.kes(),
+            slotsPerKesPeriod,
+            maxKesEvolutions,
+            protocolMajor,
+            BlockForge.BEAN_PROTOCOL_MINOR);
+    ForgeService service = new ForgeService(loop, slotClock, pendingTxs);
+    BlockProducer producer =
+        new BlockProducer(
+            service::tick,
+            slotClock::currentSlot,
+            epochs,
+            stabilityWindow,
+            activeSlotCoeff,
+            seedNonces,
+            seedEpoch,
+            sigmaForEpoch);
+
+    String poolId = HexFormat.of().formatHex(keys.coldVerificationKey());
+    Thread t =
+        Thread.ofVirtual()
+            .name("block-producer")
+            .start(
+                () -> {
+                  System.out.printf(
+                      "⚒️  block producer started (pool cold key %s…, protocol %d.%d)%n",
+                      poolId.substring(0, Math.min(16, poolId.length())),
+                      protocolMajor,
+                      BlockForge.BEAN_PROTOCOL_MINOR);
+                  while (running.getAsBoolean()) {
+                    try {
+                      Instant now = Instant.now();
+                      producer
+                          .produce(Clock.fixed(now, ZoneOffset.UTC))
+                          .ifPresent(
+                              b ->
+                                  System.out.printf(
+                                      "⚒️  forged block %d at slot %d, hash %s%n",
+                                      b.blockNo(), b.slot(), HexFormat.of().formatHex(b.hash())));
+                      long slot = slotClock.currentSlot(Clock.fixed(now, ZoneOffset.UTC));
+                      long sleepMs =
+                          Math.max(
+                              1, Duration.between(now, slotClock.startOf(slot + 1)).toMillis());
+                      Thread.sleep(sleepMs);
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                      return;
+                    } catch (RuntimeException e) {
+                      // Never let one slot's failure kill the producer loop.
+                      System.err.println("block producer: slot skipped on error: " + e);
+                    }
+                  }
+                });
+    return t;
+  }
+}

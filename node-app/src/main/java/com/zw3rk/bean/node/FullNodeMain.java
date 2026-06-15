@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
@@ -26,12 +27,16 @@ import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.forge.ForgeServeMain;
+import com.zw3rk.bean.node.forge.PoolKeys;
+import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
@@ -51,6 +56,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -110,6 +116,12 @@ public final class FullNodeMain {
     // devnets and hand-built snapshots. --mithril-ancillary-vkey overrides the key location.
     boolean insecureSnapshot = isEnvTrue(System.getenv("BEAN_INSECURE_SNAPSHOT"));
     Path ancillaryVkey = null;
+    // --producer (G7): forge blocks as a stake pool on the followed/validated tip, using the live η
+    // + this pool's live σ. Loads the pool keys from --pool-keys (default wallet/<network>). Forges
+    // only slots the pool leads — needs active stake on a real network (a sole-pool devnet leads
+    // every eligible slot). Requires --snapshot (the producer seeds η/σ from it).
+    boolean producerMode = false;
+    Path poolKeysDir = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -119,6 +131,8 @@ public final class FullNodeMain {
         case "--peers" -> peers = List.of(args[++i].split(","));
         case "--insecure-snapshot" -> insecureSnapshot = true;
         case "--mithril-ancillary-vkey" -> ancillaryVkey = Path.of(args[++i]);
+        case "--producer" -> producerMode = true;
+        case "--pool-keys" -> poolKeysDir = Path.of(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -452,6 +466,22 @@ public final class FullNodeMain {
           composeFollowSink(
               snapshotUtxo, mmapSink, governanceTracker, pvEnactor, govEnactor, ledgerStateTracker);
 
+      // G7: optional block production (--producer), on a virtual thread alongside the follow.
+      // Forges
+      // on the shared ChainDb tip with the live η (maintained across epochs) + this pool's live σ
+      // (from the tracker); the produced block is appended to the ChainDb the node serves, so peers
+      // adopt it. Forges only slots the pool leads — needs active stake on a real network.
+      if (producerMode) {
+        startBlockProducer(
+            poolKeysDir,
+            network,
+            target,
+            chainDb,
+            ledgerStateTracker,
+            snapshotStateBytes,
+            running::get);
+      }
+
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.
@@ -633,6 +663,66 @@ public final class FullNodeMain {
    * runs at a boundary, and the enactor's full enactment precedes the protocol-version enactor's
    * redundant version bump (both idempotent on the protocol-version field).
    */
+  /**
+   * Start the G7 block producer (--producer): load the pool keys from {@code poolKeysDir} (default
+   * {@code wallet/<network>}), wire this pool's live σ from the ledger-state tracker, and forge on
+   * the shared ChainDb with the live η maintained across epochs. Empty block bodies for now
+   * (mempool inclusion is a follow-on). Defensive: any setup failure disables production, never the
+   * node.
+   */
+  private static void startBlockProducer(
+      Path poolKeysDir,
+      String network,
+      NetworkTarget target,
+      ChainDb chainDb,
+      LedgerStateTracker tracker,
+      byte[] snapshotStateBytes,
+      java.util.function.BooleanSupplier running) {
+    Path keysDir = poolKeysDir != null ? poolKeysDir : Path.of("wallet", network);
+    Optional<Instant> systemStart = networkSystemStart(target.magic());
+    if (systemStart.isEmpty()) {
+      System.err.println("--producer disabled: no system start configured for " + network);
+      return;
+    }
+    try {
+      PoolKeys keys = PoolKeys.loadFrom(keysDir);
+      String beanPoolId = HexFormat.of().formatHex(Blake2b.hash224(keys.coldVerificationKey()));
+      // This pool's live relative stake σ for an epoch, from the maintained pool distribution
+      // (σ = 0 ⇒ no stake yet ⇒ leads nothing — correct before stake activation).
+      java.util.function.LongFunction<Ratio> sigmaForEpoch =
+          epoch ->
+              tracker
+                  .poolDistributionForEpoch(epoch)
+                  .flatMap(
+                      pd ->
+                          pd.pools().stream()
+                              .filter(p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolId))
+                              .findFirst())
+                  .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
+                  .orElse(Ratio.ZERO);
+      ProducerService.start(
+          chainDb,
+          keys,
+          EpochSchedule.forNetwork(network),
+          new SlotClock(systemStart.get(), Duration.ofSeconds(1)),
+          HeaderMonitor.SLOTS_PER_KES_PERIOD,
+          HeaderMonitor.MAX_KES_EVOLUTIONS,
+          ForgeServeMain.forgeProtocolMajor(),
+          SnapshotLoader.loadNonces(snapshotStateBytes),
+          SnapshotLoader.loadEpoch(snapshotStateBytes),
+          HeaderMonitor.randomnessStabilisationWindow(HeaderMonitor.securityParam(target.magic())),
+          HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+          List::of, // empty bodies for now — mempool inclusion is a follow-on
+          sigmaForEpoch,
+          running);
+      System.out.printf(
+          "%s --producer: forging as the pool in %s (protocol major %d)%n",
+          "⚒️", keysDir, ForgeServeMain.forgeProtocolMajor());
+    } catch (Exception e) {
+      System.err.println("--producer disabled: " + e);
+    }
+  }
+
   private static BlockSink composeFollowSink(
       SnapshotUtxo utxo,
       LedgerDbBlockSink mmap,
