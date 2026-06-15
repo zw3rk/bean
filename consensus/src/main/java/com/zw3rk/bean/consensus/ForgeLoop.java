@@ -53,7 +53,20 @@ public final class ForgeLoop {
   /**
    * A forged block: its chain position, hash, raw {@code [header_body, kes_signature]}, and block.
    */
-  public record Forged(long blockNo, long slot, byte[] hash, byte[] header, byte[] block) {}
+  /**
+   * A forged block: its position + bytes, plus the {@code vrfOutput} and {@code prevHash} a producer
+   * needs to fold it into the maintained Praos nonces ({@code PraosNonces.applyBlock}) so η evolves
+   * correctly across epoch boundaries — the same inputs a follower derives from the header.
+   * {@code prevHash} is null at the genesis successor.
+   */
+  public record Forged(
+      long blockNo,
+      long slot,
+      byte[] hash,
+      byte[] header,
+      byte[] block,
+      byte[] vrfOutput,
+      byte[] prevHash) {}
 
   private final ChainDb chainDb;
   private final SodiumVrf.KeyPair vrf;
@@ -223,7 +236,8 @@ public final class ForgeLoop {
         new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock))) {
       return Optional.empty(); // the tip moved under us
     }
-    return Optional.of(new Forged(blockNo, slot, hash, header, block));
+    return Optional.of(
+        new Forged(blockNo, slot, hash, header, block, cert.output(), parentHash));
   }
 
   /** Evolve the KES key forward to {@code targetPeriod} (no-op if already there). */
