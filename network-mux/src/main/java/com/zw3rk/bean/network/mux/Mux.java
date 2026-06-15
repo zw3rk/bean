@@ -65,18 +65,46 @@ public final class Mux implements AutoCloseable {
   }
 
   /**
+   * Steady-state read timeout (ms) applied to an outbound N2N connection: an application-level
+   * backstop that tears the connection down — so the follow loop reconnects — when an upstream goes
+   * <em>silently</em> dead (no FIN, no RST, no data), which OS {@code SO_KEEPALIVE} only catches
+   * after its (≈2 h default) probe interval. Generously above the follow loop's keep-alive cadence
+   * (20 s) and the relay's ~97.5 s reset (which sends a FIN, surfacing as EOF, not a timeout), so a
+   * healthy idle connection — e.g. ChainSync caught up at the tip, where a keep-alive response
+   * arrives every ~20 s — is never falsely dropped. ~the lower bound of ouroboros-network's
+   * randomized 135–269 s ChainSync timeout.
+   */
+  public static final int DEFAULT_READ_TIMEOUT_MILLIS = 135_000;
+
+  /**
    * Open a TCP connection to {@code host:port}, wrap it in a {@link Mux}, and start the ingress
-   * loop. The socket uses TCP_NODELAY (mux SDUs are small and latency-sensitive).
+   * loop. The socket uses TCP_NODELAY (mux SDUs are small and latency-sensitive) and the default
+   * steady-state read timeout ({@link #DEFAULT_READ_TIMEOUT_MILLIS}).
    */
   public static Mux connectTcp(String host, int port, int timeoutMillis) {
+    return connectTcp(host, port, timeoutMillis, DEFAULT_READ_TIMEOUT_MILLIS);
+  }
+
+  /**
+   * As {@link #connectTcp(String, int, int)} but with an explicit steady-state read timeout (ms); a
+   * non-positive {@code readTimeoutMillis} disables it (blocking reads, the prior behaviour).
+   */
+  public static Mux connectTcp(
+      String host, int port, int connectTimeoutMillis, int readTimeoutMillis) {
     Socket socket = new Socket();
     try {
-      socket.connect(new InetSocketAddress(host, port), timeoutMillis);
+      socket.connect(new InetSocketAddress(host, port), connectTimeoutMillis);
       socket.setTcpNoDelay(true);
       // SO_KEEPALIVE: let the OS detect and drop a dead peer that stops responding without a clean
       // FIN, so a half-open connection does not pin the mux-ingress thread forever (MUX-3,
       // partial).
       socket.setKeepAlive(true);
+      // App-level dead-upstream backstop (much faster than SO_KEEPALIVE's default probe interval); a
+      // read that blocks past the timeout throws SocketTimeoutException → the ingress loop tears the
+      // connection down → the follow loop reconnects. See DEFAULT_READ_TIMEOUT_MILLIS.
+      if (readTimeoutMillis > 0) {
+        socket.setSoTimeout(readTimeoutMillis);
+      }
       Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
       mux.start();
       return mux;
