@@ -53,6 +53,19 @@ public final class Phase2Validator {
       WitnessSet witnessSet,
       ProtocolParams pparams,
       Map<Transaction.Input, UtxoEntry> utxo) {
+    return evaluateScripts(tx, witnessSet, pparams, utxo, null);
+  }
+
+  /**
+   * As above, with a {@link SlotTime} for the ScriptContext validity-interval slot→POSIX conversion
+   * ({@code null} emits raw slots — legacy; pass the network's {@code SlotTime} for byte-exactness).
+   */
+  public static Result evaluateScripts(
+      Transaction tx,
+      WitnessSet witnessSet,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime) {
 
     // Collect the witness-set Plutus scripts. (A redeemer's validator may instead be a *reference*
     // script resolved from the UTxO, so allScripts being empty does NOT mean "no phase-2".)
@@ -97,7 +110,8 @@ public final class Phase2Validator {
         // Build the ScriptContext and apply it under the language's calling convention
         // (V1/V2 spend = 3 args, mint/cert/reward = 2; V3 = 1). See ScriptContextBuilder.
         UplcAst.Term applied =
-            ScriptContextBuilder.apply(program, script.language(), redeemer, tx, witnessSet, utxo);
+            ScriptContextBuilder.apply(
+                program, script.language(), redeemer, tx, witnessSet, utxo, slotTime);
 
         // Evaluate within the redeemer's DECLARED budget (restricting mode): a script that
         // overruns its declared exUnits aborts (BudgetExhausted, caught below → failed), exactly

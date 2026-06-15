@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -71,6 +72,11 @@ public final class BlockValidator {
   // FullNodeMain). Null until wired, in which case the vote check defers (never false-rejects).
   private Supplier<GovState> govStateSource;
 
+  // Phase-2: the network's slot→POSIX SlotTime for the ScriptContext validity interval. Wired after
+  // construction (FullNodeMain knows the network). Null until wired → phase-2 emits raw slots in
+  // txInfoValidRange (the legacy behaviour; correct shape, wrong unit).
+  private SlotTime slotTime;
+
   /** Monitor mode (log divergences, never block adoption). */
   public BlockValidator(
       Map<Transaction.Input, UtxoEntry> liveView, ProtocolParams pparams, int networkId) {
@@ -99,6 +105,14 @@ public final class BlockValidator {
    */
   public void setGovStateSource(Supplier<GovState> govStateSource) {
     this.govStateSource = govStateSource;
+  }
+
+  /**
+   * Wire the network's {@link SlotTime} so phase-2 builds {@code txInfoValidRange} in POSIX time
+   * (the ledger's unit) rather than raw slots. Set once during node wiring.
+   */
+  public void setSlotTime(SlotTime slotTime) {
+    this.slotTime = slotTime;
   }
 
   /**
@@ -161,7 +175,7 @@ public final class BlockValidator {
       String id = HEX.formatHex(bt.tx().txId());
       try {
         Phase2Validator.Result r =
-            Phase2Validator.evaluateScripts(bt.tx(), bt.witnessSet(), pparams, liveView);
+            Phase2Validator.evaluateScripts(bt.tx(), bt.witnessSet(), pparams, liveView, slotTime);
         if (r.valid() != bt.valid()) {
           out.add(
               id

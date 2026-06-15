@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -217,6 +218,9 @@ public final class FullNodeMain {
       mempool.setFullValidation(snapshotUtxo.liveView(), pparams, networkId);
       blockValidator =
           new BlockValidator(snapshotUtxo.liveView(), pparams, networkId, enforceValidation);
+      // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
+      // unit) so time-checking validators agree with the network.
+      blockValidator.setSlotTime(SlotTime.forNetwork(network));
       System.err.println(
           enforceValidation
               ? "⚠ phase-1 block validation: ENFORCE mode — bean will REJECT blocks failing"

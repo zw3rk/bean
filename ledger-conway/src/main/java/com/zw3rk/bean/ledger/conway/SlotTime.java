@@ -54,6 +54,25 @@ public record SlotTime(
     return new SlotTime(systemStartMs, shelleyFirstSlot, BYRON_SLOT_MS, SHELLEY_SLOT_MS);
   }
 
+  /**
+   * The {@code SlotTime} for a named Cardano network. The system-start is the Byron genesis
+   * {@code startTime}; the Shelley-transition slot matches {@code EpochSchedule}.
+   *
+   * <ul>
+   *   <li>mainnet — 2017-09-23T21:44:51Z; Shelley from slot 4492800 (208 Byron epochs).
+   *   <li>preprod — 2022-06-01T00:00:00Z (grounded from byron/shelley genesis); Shelley from 86400.
+   *   <li>preview — 2022-10-25T00:00:00Z; no Byron prefix (Shelley from slot 0).
+   * </ul>
+   */
+  public static SlotTime forNetwork(String network) {
+    return switch (network) {
+      case "mainnet" -> of(1_506_203_091_000L, 4_492_800L);
+      case "preprod" -> of(1_654_041_600_000L, 86_400L);
+      case "preview" -> of(1_666_656_000_000L, 0L);
+      default -> throw new IllegalArgumentException("unknown network: " + network);
+    };
+  }
+
   /** The begin-of-slot POSIX time of {@code slot}, in milliseconds. */
   public long posixMillis(long slot) {
     long byronSlots = Math.min(slot, shelleyFirstSlot);
