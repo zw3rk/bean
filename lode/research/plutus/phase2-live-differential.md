@@ -475,3 +475,28 @@ block wall-clock** (Koios `tx_timestamp=1781440173`); the tool's `[1779798483, 1
 early = 86400 × (20000−1000) ms) does not. So validRange is excluded from the diff as a known tool
 simplification — **bean's validRange is correct.** (An earlier note here wrongly called this a bean
 bug; the "node value" was the tool's own 1 s-throughout output, a circular cross-check.)
+
+### Live validation — preprod re-soak with the fix (2026-06-15)
+
+Redeployed the fix onto the darwin-1 preprod monitor (cherry-picked onto the exact baseline build
+`a97041bc0`), wiped its ChainDb, and re-synced from the keep snapshot. Comparing the SAME slot range
+`125755776..125830476` before (`preprod8.log`, no fix) and after (`preprod9.log`, fix):
+
+| metric | baseline | fixed |
+|---|---|---|
+| phase-2 divergence blocks | 33 | **12** (−64%) |
+| "Encountered error term" | 22 | **4** (−82%) |
+| `unBData`-on-MINT | 2 | **0** |
+| `HEAD_LIST`-on-MINT | 2 | **0** |
+| `unConstrData` (incl. the V3-MINT one on `8d13b4`) | 7 | 6 |
+
+Bellwether tx `52ac3990…703d`: baseline `redeemer 1 (V3 SPEND): error term; redeemer 3 (V3 MINT):
+UN_B_DATA got 6` → fixed `redeemer 1 (V3 SPEND): error term` only — the MINT mispairing is gone, the
+unrelated SPEND subclass remains.
+
+**Remaining (distinct, NOT the multi-mint bug) subclasses surfaced by the re-soak — next frontier:**
+- **V3/V2 SPEND** `Encountered error term` / `unConstrData` (e.g. `8d13b4`, `1365918c`, and five V2-SPEND
+  `unConstrData`: `839c6c`, `996c10`, `b4fa18`, `d36930`, `56ed26`) — a spending-script subclass.
+- **TRACE budget exhausted** by ~30 *memory* units (`28561e`, `8cb41820`: spent mem 2567902 vs limit
+  2567872; CPU is under) — a cost-model memory-costing precision gap, not a logic error.
+- Two non-multi-policy MINT cases (`b6d7da` V3-MINT error-term, `f6f7ff` V1-MINT `unConstrData`).
