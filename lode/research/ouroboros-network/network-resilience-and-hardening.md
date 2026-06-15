@@ -235,14 +235,18 @@ feature.
    `any`, so the network gate checks message *framing* (tag + arity); the value gate checks the
    full ledger encoding. The flake provides `cddl` + `rubyPackages.base64` (Ruby 3.4 LoadError
    workaround); tests fall back to `nix shell` and skip cleanly when neither is available.
-8. **P2P milestone (M-class) — slices 1–3 cores DONE:** (1) PeerSharing(10) codec + client/server
+8. **P2P milestone (M-class) — slices 1–4 DONE:** (1) PeerSharing(10) codec + client/server
    (CDDL-gated, real-mux round-trip; [peer-sharing.md](peer-sharing.md)); (2) the **peer-selection
-   governor** decision core (cold/warm/hot sets, targets + churn, promotion/demotion guards) and
-   (3) **stake-weighted ledger-peer sampling** (ALL sqrt-weighted + BIG top-90%-stake) — both pure,
-   tested, verified vs upstream ([peer-selection-governor.md](peer-selection-governor.md)).
-   Remaining glue: the **connection manager** wiring the governor to real connections, the live
-   ledger-peer source (CertState, G2's lane), and DNS resolution of domain relays. The single
-   static relay (eclipse-trusting) is the gap this milestone closes.
+   governor** decision core (cold/warm/hot sets, targets + churn, promotion/demotion guards);
+   (3) **stake-weighted ledger-peer sampling** (ALL sqrt-weighted + BIG top-90%-stake); and (4) the
+   **connection-manager wiring** — `PeerSelectionDriver` driving the governor against a real
+   `MuxConnectionManager` (connect + N2N handshake + PeerSharing), with retry/forget + demotion —
+   all tested, verified vs upstream ([peer-selection-governor.md](peer-selection-governor.md)).
+   Remaining to go live: the **async job loop** (jobs on virtual threads), the **timed churn
+   cadence**, peer-quality metrics, the live **ledger-peer source** (CertState, G2's lane), and
+   **DNS resolution** of domain relays; the follower attaches ChainSync/BlockFetch to a connection's
+   activate/deactivate hooks. The single static relay (eclipse-trusting) is the gap this milestone
+   closes once those land.
 
 ## 8. Corrections & confirmations
 

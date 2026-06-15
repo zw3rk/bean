@@ -112,6 +112,17 @@ relays. A draw picks a *pool* by stake, then a *relay* uniformly within that poo
 - **Slice 3:** a minimal exact `Rational`, `RelayAccessPoint` (sealed), and `LedgerPeers`
   (recomputeRelativeStake + accumulate(All/Big) + pickPeers with a seeded RNG). Defers: live
   CertState source (G2's lane) + DNS resolution of domain relays.
-- Connectable peer identity = `PeerAddress` (peersharing); `RelayAccessPoint`→(DNS)→`PeerAddress`
-  is the documented seam. The governor consuming live shared/ledger peers + driving real
-  connections is the next slice (connection-manager wiring).
+- **Slice 4 (done):** `ConnectionManager`/`PeerConnection` (the network seam) + `PeerSelectionDriver`
+  (the control loop: decide → perform → update; grows known from roots + peer-share; bounded
+  retry-then-forget; `setTargets` for churn/sync-switch demotion) + `MuxConnectionManager` (real:
+  `Mux.connectTcp` + N2N handshake + PeerSharing). Connectable peer identity = `PeerAddress`
+  (`socketAddress()`); `RelayAccessPoint`→(DNS)→`PeerAddress` is the seam.
+  - **Priority-order note:** the single-action-per-tick model uses **shed-excess → fill-from-known
+    → discover-LAST** (deactivate→close→forget→connect→activate→peer-share), *not* the upstream
+    textual order (known-first). The upstream races its guards via STM so order is not a strict
+    priority; under strict priority, discovery (peer-share) starves connection work when `known` is
+    perpetually below target — caught by the driver convergence test. Shedding before filling is
+    causally correct (deactivate before close, establish before activate).
+  - Deferred: the async job loop (jobs on virtual threads + real `inProgress`), the timed churn
+    cadence, peer-quality metrics weighting, the live ledger-peer source (CertState, G2), and DNS
+    resolution. `activate`/`deactivate` are hooks the consensus follower attaches ChainSync/BlockFetch to.
