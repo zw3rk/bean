@@ -45,6 +45,22 @@ final class MithrilJsonTest {
   }
 
   @Test
+  void keepsLargeIntegralStakesExactAsLong() {
+    // Mithril carries integral lovelace stakes (per-signer + the AVK total_stake) that the verifier
+    // consumes as `long` — Lottery.isWon over exact BigInteger and the AVK stake_be64. This is the
+    // one boundary where a double would first round, so it must keep them EXACT past 2^53
+    // (9_007_199_254_740_992) — registered Mithril stake is ~4.4e15 today but can grow past it.
+    long aboveTwo53 = 9_007_199_254_740_993L; // 2^53 + 1
+    long viaDouble = (long) (double) aboveTwo53; // what a double-based parse would yield…
+    assertEquals(9_007_199_254_740_992L, viaDouble, "…rounding the +1 away");
+    assertEquals(aboveTwo53, (long) (Long) MithrilJson.parse("9007199254740993"));
+    assertEquals(22_000_000_000_000_000L, (long) (Long) MithrilJson.parse("22000000000000000"));
+    assertEquals(Long.MAX_VALUE, (long) (Long) MithrilJson.parse("9223372036854775807"));
+    // Beyond Long.MAX the parser documents a Double fallback (no Mithril field is ever this large).
+    assertInstanceOf(Double.class, MithrilJson.parse("99999999999999999999999999"));
+  }
+
+  @Test
   void rejectsPathologicalNestingInsteadOfStackOverflow() {
     // 5000-deep nesting would StackOverflow a naive recursive descent; the depth cap (1024) must
     // turn it into a clean IllegalArgumentException well before that.

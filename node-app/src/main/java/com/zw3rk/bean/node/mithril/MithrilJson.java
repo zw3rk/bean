@@ -24,7 +24,8 @@ import java.util.Map;
  * ancillary_manifest.json} (a flat {@code {"data": {string: string}, "signature": string}}). Parses
  * objects, arrays, strings (with the standard escapes incl. {@code \\uXXXX}), numbers, and the
  * literals — returning {@link Map} ({@link LinkedHashMap}, insertion order preserved), {@link
- * java.util.List}, {@link String}, {@link Double}, {@link Boolean}, or {@code null}. It is not a
+ * java.util.List}, {@link String}, {@link Long} (integral) or {@link Double} (fractional), {@link
+ * Boolean}, or {@code null}. It is not a
  * general-purpose codec (bean speaks CBOR on the wire); it exists solely so node bootstrap can read
  * the small JSON artifacts Mithril ships without a third-party dependency.
  */
@@ -172,8 +173,12 @@ final class MithrilJson {
       throw new IllegalArgumentException("unexpected character '" + s.charAt(i) + "' at " + i);
     }
     String token = s.substring(start, i);
-    // Integral numbers are kept as Long (exact) — Mithril stakes reach ~4.5e16 > 2^53, where a
-    // double would lose precision. Fractional numbers (e.g. phi_f) stay Double.
+    // Integral numbers are kept as Long (exact). Mithril carries integral lovelace stakes
+    // (per-signer + the AVK total_stake): the registered total is ~4.4e15 today (< 2^53), but kept
+    // as Long — not double — so it stays exact if it grows past 2^53 (9.0e15), where a double would
+    // start rounding. The verifier consumes these as long (Lottery over BigInteger, AVK
+    // stake_be64).
+    // Fractional numbers (e.g. phi_f) stay Double.
     if (integral) {
       try {
         return Long.parseLong(token);
