@@ -1,0 +1,202 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * A tiny, dependency-free JSON reader — just enough to parse the Mithril {@code
+ * ancillary_manifest.json} (a flat {@code {"data": {string: string}, "signature": string}}). Parses
+ * objects, arrays, strings (with the standard escapes incl. {@code \\uXXXX}), numbers, and the
+ * literals — returning {@link Map} ({@link LinkedHashMap}, insertion order preserved), {@link
+ * java.util.List}, {@link String}, {@link Double}, {@link Boolean}, or {@code null}. It is not a
+ * general-purpose codec (bean speaks CBOR on the wire); it exists solely so node bootstrap can read
+ * the small JSON artifacts Mithril ships without a third-party dependency.
+ */
+final class MithrilJson {
+
+  private final String s;
+  private int i;
+
+  private MithrilJson(String s) {
+    this.s = s;
+  }
+
+  /** Parse a complete JSON document; throws {@link IllegalArgumentException} on malformed input. */
+  static Object parse(String json) {
+    MithrilJson p = new MithrilJson(json);
+    p.ws();
+    Object v = p.value();
+    p.ws();
+    if (p.i != p.s.length()) {
+      throw new IllegalArgumentException("trailing data after JSON value at offset " + p.i);
+    }
+    return v;
+  }
+
+  private Object value() {
+    if (i >= s.length()) {
+      throw new IllegalArgumentException("unexpected end of JSON");
+    }
+    char c = s.charAt(i);
+    return switch (c) {
+      case '{' -> object();
+      case '[' -> array();
+      case '"' -> string();
+      case 't', 'f' -> literalBool();
+      case 'n' -> literalNull();
+      default -> number();
+    };
+  }
+
+  private Map<String, Object> object() {
+    expect('{');
+    Map<String, Object> m = new LinkedHashMap<>();
+    ws();
+    if (peek() == '}') {
+      i++;
+      return m;
+    }
+    while (true) {
+      ws();
+      String key = string();
+      ws();
+      expect(':');
+      ws();
+      m.put(key, value());
+      ws();
+      char c = next();
+      if (c == '}') {
+        return m;
+      }
+      if (c != ',') {
+        throw new IllegalArgumentException("expected ',' or '}' in object at offset " + (i - 1));
+      }
+    }
+  }
+
+  private java.util.List<Object> array() {
+    expect('[');
+    java.util.List<Object> list = new java.util.ArrayList<>();
+    ws();
+    if (peek() == ']') {
+      i++;
+      return list;
+    }
+    while (true) {
+      ws();
+      list.add(value());
+      ws();
+      char c = next();
+      if (c == ']') {
+        return list;
+      }
+      if (c != ',') {
+        throw new IllegalArgumentException("expected ',' or ']' in array at offset " + (i - 1));
+      }
+    }
+  }
+
+  private String string() {
+    expect('"');
+    StringBuilder b = new StringBuilder();
+    while (true) {
+      char c = next();
+      if (c == '"') {
+        return b.toString();
+      }
+      if (c == '\\') {
+        char e = next();
+        switch (e) {
+          case '"' -> b.append('"');
+          case '\\' -> b.append('\\');
+          case '/' -> b.append('/');
+          case 'b' -> b.append('\b');
+          case 'f' -> b.append('\f');
+          case 'n' -> b.append('\n');
+          case 'r' -> b.append('\r');
+          case 't' -> b.append('\t');
+          case 'u' -> {
+            b.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+            i += 4;
+          }
+          default -> throw new IllegalArgumentException("bad escape \\" + e);
+        }
+      } else {
+        b.append(c);
+      }
+    }
+  }
+
+  private Object number() {
+    int start = i;
+    while (i < s.length() && "+-0123456789.eE".indexOf(s.charAt(i)) >= 0) {
+      i++;
+    }
+    if (i == start) {
+      throw new IllegalArgumentException("unexpected character '" + s.charAt(i) + "' at " + i);
+    }
+    return Double.parseDouble(s.substring(start, i));
+  }
+
+  private Boolean literalBool() {
+    if (s.startsWith("true", i)) {
+      i += 4;
+      return Boolean.TRUE;
+    }
+    if (s.startsWith("false", i)) {
+      i += 5;
+      return Boolean.FALSE;
+    }
+    throw new IllegalArgumentException("invalid literal at offset " + i);
+  }
+
+  private Object literalNull() {
+    if (s.startsWith("null", i)) {
+      i += 4;
+      return null;
+    }
+    throw new IllegalArgumentException("invalid literal at offset " + i);
+  }
+
+  private void ws() {
+    while (i < s.length() && Character.isWhitespace(s.charAt(i))) {
+      i++;
+    }
+  }
+
+  private char peek() {
+    if (i >= s.length()) {
+      throw new IllegalArgumentException("unexpected end of JSON");
+    }
+    return s.charAt(i);
+  }
+
+  private char next() {
+    if (i >= s.length()) {
+      throw new IllegalArgumentException("unexpected end of JSON");
+    }
+    return s.charAt(i++);
+  }
+
+  private void expect(char c) {
+    if (next() != c) {
+      throw new IllegalArgumentException("expected '" + c + "' at offset " + (i - 1));
+    }
+  }
+}

@@ -75,3 +75,20 @@ make forge-serve EPOCH_NONCE=<nonce> TX_FILE=$DEV/tx1.hex
 
 Devnet integration tests (nonce known): `gradle :node-app:integrationTest
 -Ddevnet.epoch.nonce=<hex>` (the offline forge/key ITs run without a live node).
+
+## Snapshot bootstrap + Mithril verification (ADR-0013 track 1)
+
+```bash
+# Fetch a certified Conway snapshot (persists ancillary.vkey + best-effort the manifest):
+nix develop -c make snapshot NETWORK=preview
+
+# Run the full node from a snapshot. If db/<net>/db/ancillary_manifest.json + ancillary.vkey are
+# present, bean verifies the ancillary Ed25519 signature over the loaded state/tables — FAIL-CLOSED
+# (a bad/absent signature aborts the boot). If no manifest is present it boots with a loud
+# "unverified" warning. FullNodeMain flags (via -PnodeArgs= or `make node`):
+#   --snapshot <dir|state>          the Conway snapshot (dir with state+tables, or the state file)
+#   --insecure-snapshot             skip verification (devnets / hand-built snapshots); also
+#                                   BEAN_INSECURE_SNAPSHOT=1
+#   --mithril-ancillary-vkey <path> override the ancillary verification key location
+nix develop -c make node NETWORK=preview SNAPSHOT=db/preview/db/ledger/<slot>
+```

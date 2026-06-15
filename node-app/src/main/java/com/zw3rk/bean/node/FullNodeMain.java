@@ -102,6 +102,12 @@ public final class FullNodeMain {
     // not yet diffuse the mempool over N2N TxSubmission2 — use the single-peer default for tx
     // relay.
     List<String> peers = List.of();
+    // ADR-0013 track 1: verify the snapshot's Mithril ancillary signature before trusting it. When
+    // the snapshot carries an ancillary manifest + key, verification is fail-closed (a bad/absent
+    // signature aborts the boot). --insecure-snapshot (or BEAN_INSECURE_SNAPSHOT=1) skips it — for
+    // devnets and hand-built snapshots. --mithril-ancillary-vkey overrides the key location.
+    boolean insecureSnapshot = isEnvTrue(System.getenv("BEAN_INSECURE_SNAPSHOT"));
+    Path ancillaryVkey = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -109,6 +115,8 @@ public final class FullNodeMain {
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
         case "--enforce-validation" -> enforceValidation = true;
         case "--peers" -> peers = List.of(args[++i].split(","));
+        case "--insecure-snapshot" -> insecureSnapshot = true;
+        case "--mithril-ancillary-vkey" -> ancillaryVkey = Path.of(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -137,6 +145,9 @@ public final class FullNodeMain {
     Path tablesFile = null;
     LedgerPoint basePoint = null;
     if (snapshotState != null) {
+      // ADR-0013 track 1: verify the Mithril ancillary signature over the ledger-state files we are
+      // about to load — fail closed — unless explicitly told the snapshot is untrusted.
+      MithrilSnapshotVerification.verifyOrWarn(snapshotState, ancillaryVkey, insecureSnapshot);
       boolean dir = Files.isDirectory(snapshotState);
       Path stateFile = dir ? snapshotState.resolve("state") : snapshotState;
       snapshotStateBytes = Files.readAllBytes(stateFile);

@@ -1,6 +1,6 @@
 # Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 
-- **Status:** Proposed (scoping; not implemented)
+- **Status:** Tier 1 IMPLEMENTED (verifier + boot wiring + flags, 2026-06-15); Tier 2 proposed
 - **Date:** 2026-06-15
 - **Implements:** [ADR-0013](../decisions/0013-genesis-sync-and-bootstrap-trust.md)
   track 1 ("harden the snapshot trust in-node")
@@ -68,12 +68,33 @@ fuller guarantee.
 
 ---
 
-## Tier 1 — verify the ancillary Ed25519 signature (near-term, cheap)
+## Tier 1 — verify the ancillary Ed25519 signature (near-term, cheap) — IMPLEMENTED
 
 **Directly certifies the `state`+`tables` bean loads.** Needs only BouncyCastle
 Ed25519 (already used for DSIGN) + the pinned ancillary verification key.
 
-Work:
+**Done (2026-06-15):** `node-app/.../mithril/` — `AncillaryManifest` (parse +
+`computeHash`, anchored byte-for-byte to upstream `AncillaryFilesManifest`
+vectors, incl. the Rust `BTreeMap<PathBuf>` component-wise ordering), `MithrilJson`
+(minimal dependency-free parser), `MithrilAncillaryVerifier` (streamed SHA-256 file
+checks + Ed25519 signature over `computeHash`, accepting both Mithril ProtocolKey
+hex codecs), and `MithrilSnapshotVerification` wired into `FullNodeMain` before the
+snapshot load — **fail-closed** when a manifest+key are present, a loud
+"unverified" warning when absent, `--insecure-snapshot` / `BEAN_INSECURE_SNAPSHOT`
+to skip, `--mithril-ancillary-vkey` to override the key. Exact signed-message and
+codecs confirmed against upstream mithril (`ancillary_files_manifest.rs`,
+`ancillary_verifier.rs`, `protocol_key.rs`).
+
+**Remaining (manifest persistence):** `fetch-snapshot.sh` now persists
+`ancillary.vkey` and best-effort-captures `ancillary_manifest.json`, but
+mithril-client cleans its temp verify dir, so the manifest is usually not
+retained; the manifest lives only inside the ~380 MB ancillary `.tar.zst` (no cheap
+standalone endpoint). Until a cheap persistence path lands (a mithril-client
+keep-flag, a streamed single-member `tar` extract, or a Tier-2 native download),
+boot warns "unverified" rather than failing. The verifier activates automatically
+the moment a manifest is present.
+
+Original work plan (for reference):
 1. **Persist the ancillary signature + key at `make snapshot`.** Today
    `fetch-snapshot.sh` fetches `ancillary.vkey` and passes it to the binary, then
    throws it away. Persist alongside `state`/`tables`: the `ancillary.vkey` and

@@ -1,0 +1,170 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.crypto.Ed25519;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
+import java.util.HexFormat;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * {@link MithrilAncillaryVerifier} — verify, fail-closed, that the ancillary files bean loads match
+ * an Ed25519-signed Mithril ancillary manifest. The signed message is {@link
+ * AncillaryManifest#computeHash()} (asserted byte-exact against upstream in {@link
+ * AncillaryManifestTest}); here we exercise the full verify path with a generated key + real files.
+ */
+final class MithrilAncillaryVerifierTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private static byte[] sha256(byte[] data) throws NoSuchAlgorithmException {
+    return MessageDigest.getInstance("SHA-256").digest(data);
+  }
+
+  /** Write a file and return its lowercase SHA-256 hex (the manifest's expected hash). */
+  private static String writeAndHash(Path dir, String rel, byte[] content) throws Exception {
+    Path p = dir.resolve(rel);
+    Files.createDirectories(p.getParent());
+    Files.write(p, content);
+    return HEX.formatHex(sha256(content));
+  }
+
+  /** A signed manifest over the given entries, plus the vkey to verify it with. */
+  private record Signed(AncillaryManifest manifest, byte[] vkey) {}
+
+  private static Signed signManifest(String[][] entries) {
+    byte[] sk = new byte[32];
+    Arrays.fill(sk, (byte) 0x42); // deterministic test secret key
+    byte[] vkey = Ed25519.derivePublicKey(sk);
+    AncillaryManifest unsigned = AncillaryManifest.of(entries, null);
+    byte[] sig = Ed25519.sign(sk, unsigned.computeHash());
+    return new Signed(AncillaryManifest.of(entries, sig), vkey);
+  }
+
+  @Test
+  void verifiesGenuineSignatureAndFiles(@TempDir Path dir) throws Exception {
+    String h1 = writeAndHash(dir, "ledger/42/state", "STATE".getBytes(StandardCharsets.UTF_8));
+    String h2 = writeAndHash(dir, "ledger/42/tables", "TABLES".getBytes(StandardCharsets.UTF_8));
+    Signed s = signManifest(new String[][] {{"ledger/42/state", h1}, {"ledger/42/tables", h2}});
+
+    assertDoesNotThrow(() -> new MithrilAncillaryVerifier(s.vkey()).verify(dir, s.manifest()));
+  }
+
+  @Test
+  void rejectsTamperedFile(@TempDir Path dir) throws Exception {
+    String h1 = writeAndHash(dir, "ledger/42/state", "STATE".getBytes(StandardCharsets.UTF_8));
+    Signed s = signManifest(new String[][] {{"ledger/42/state", h1}});
+    // Tamper the file AFTER the manifest was signed over the original hash.
+    Files.write(dir.resolve("ledger/42/state"), "EVIL".getBytes(StandardCharsets.UTF_8));
+
+    MithrilVerificationException e =
+        assertThrows(
+            MithrilVerificationException.class,
+            () -> new MithrilAncillaryVerifier(s.vkey()).verify(dir, s.manifest()));
+    assertTrue(e.getMessage().toLowerCase().contains("hash"), "should report a file-hash mismatch");
+  }
+
+  @Test
+  void rejectsWrongVerificationKey(@TempDir Path dir) throws Exception {
+    String h1 = writeAndHash(dir, "ledger/42/state", "STATE".getBytes(StandardCharsets.UTF_8));
+    Signed s = signManifest(new String[][] {{"ledger/42/state", h1}});
+    byte[] wrongVkey = Ed25519.derivePublicKey(new byte[32]); // all-zero sk → a different key
+
+    MithrilVerificationException e =
+        assertThrows(
+            MithrilVerificationException.class,
+            () -> new MithrilAncillaryVerifier(wrongVkey).verify(dir, s.manifest()));
+    assertTrue(e.getMessage().toLowerCase().contains("signature"), "should report a bad signature");
+  }
+
+  @Test
+  void rejectsTamperedManifestData(@TempDir Path dir) throws Exception {
+    // Sign over the real hashes, then swap in a manifest claiming a different (matching) file hash:
+    // the signature no longer covers compute_hash() of the altered data.
+    String h1 = writeAndHash(dir, "ledger/42/state", "STATE".getBytes(StandardCharsets.UTF_8));
+    Signed s = signManifest(new String[][] {{"ledger/42/state", h1}});
+    // Rewrite the file + a manifest with the new (self-consistent) hash but the OLD signature.
+    String evilHash = writeAndHash(dir, "ledger/42/state", "EVIL".getBytes(StandardCharsets.UTF_8));
+    AncillaryManifest forged =
+        AncillaryManifest.of(
+            new String[][] {{"ledger/42/state", evilHash}}, s.manifest().signature());
+
+    assertThrows(
+        MithrilVerificationException.class,
+        () -> new MithrilAncillaryVerifier(s.vkey()).verify(dir, forged));
+  }
+
+  @Test
+  void missingFileIsRejected(@TempDir Path dir) throws Exception {
+    Signed s =
+        signManifest(new String[][] {{"ledger/42/state", HEX.formatHex(sha256(new byte[0]))}});
+    // No file written at ledger/42/state.
+    assertThrows(
+        MithrilVerificationException.class,
+        () -> new MithrilAncillaryVerifier(s.vkey()).verify(dir, s.manifest()));
+  }
+
+  /** End-to-end through the on-disk manifest JSON + vkey file, as bean will load them at boot. */
+  @Test
+  void verifiesViaOnDiskManifestAndVkeyFile(@TempDir Path dir) throws Exception {
+    String h1 = writeAndHash(dir, "ledger/42/state", "STATE".getBytes(StandardCharsets.UTF_8));
+    Signed s = signManifest(new String[][] {{"ledger/42/state", h1}});
+    String manifestJson =
+        "{\"data\":{\"ledger/42/state\":\""
+            + h1
+            + "\"},\"signature\":\""
+            + HEX.formatHex(s.manifest().signature())
+            + "\"}";
+    Path manifestFile = dir.resolve("ancillary_manifest.json");
+    Files.write(manifestFile, manifestJson.getBytes(StandardCharsets.UTF_8));
+    // The vkey file: plain-hex form (bean's codec also accepts the json-hex form GitHub ships).
+    Path vkeyFile = dir.resolve("ancillary.vkey");
+    Files.writeString(vkeyFile, HEX.formatHex(s.vkey()));
+
+    assertDoesNotThrow(
+        () ->
+            MithrilAncillaryVerifier.fromVkeyFile(vkeyFile)
+                .verify(dir, AncillaryManifest.parse(Files.readAllBytes(manifestFile))));
+  }
+
+  @Test
+  void parsesGithubJsonHexVkeyFile(@TempDir Path dir) throws IOException {
+    // The real ancillary.vkey on GitHub is hex-of-a-JSON-byte-array. Confirm bean parses that form.
+    StringBuilder arr = new StringBuilder("[");
+    for (int i = 0; i < 32; i++) arr.append(i == 0 ? "" : ",").append((i * 7) % 256);
+    arr.append("]");
+    String jsonHexVkey = HEX.formatHex(arr.toString().getBytes(StandardCharsets.US_ASCII));
+    Path vkeyFile = dir.resolve("ancillary.vkey");
+    Files.writeString(vkeyFile, jsonHexVkey);
+    byte[] expected = new byte[32];
+    for (int i = 0; i < 32; i++) expected[i] = (byte) ((i * 7) % 256);
+    assertTrue(
+        Arrays.equals(expected, MithrilAncillaryVerifier.fromVkeyFile(vkeyFile).verificationKey()),
+        "json-hex vkey file must decode to the 32-byte Ed25519 key");
+  }
+}

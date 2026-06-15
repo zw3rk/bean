@@ -88,6 +88,28 @@ AGGREGATOR_ENDPOINT="$AGG" \
     --download-dir "$DB" \
     --allow-override
 
+# --- persist the Mithril ancillary verification artifacts (ADR-0013 track 1) --------------------
+# So bean can RE-verify the snapshot in-process at boot (fail-closed) — independent of this script.
+# The ancillary base is $DB/db (where the manifest's relative paths root). The vkey is cheap to
+# persist; the ancillary_manifest.json lives inside the ~380 MB ancillary archive and mithril-client
+# cleans up its temp verify dir, so we capture it best-effort (if a leftover exists). When the
+# manifest is present, `make node` verifies; otherwise it boots with a loud "unverified" warning.
+DBROOT="$DB/db"
+if [ -d "$DBROOT" ]; then
+  printf '%s' "$ANCILLARY" > "$DBROOT/ancillary.vkey"
+  say "✓ persisted ancillary.vkey → $DBROOT/ancillary.vkey"
+  CAPTURED="$(find "$DB" -name ancillary_manifest.json -type f 2>/dev/null | head -1 || true)"
+  if [ -n "$CAPTURED" ] && [ "$CAPTURED" != "$DBROOT/ancillary_manifest.json" ]; then
+    cp "$CAPTURED" "$DBROOT/ancillary_manifest.json"
+  fi
+  if [ -f "$DBROOT/ancillary_manifest.json" ]; then
+    say "✓ ancillary_manifest.json present — bean will verify the snapshot at boot"
+  else
+    say "ⓘ ancillary_manifest.json not captured — bean will boot with an 'unverified' warning."
+    say "  (mithril-client verified it on download but does not retain it; see ADR-0013 / the plan.)"
+  fi
+fi
+
 # --- report the snapshot bean should load -------------------------------------------------------
 # Snapshot dirs are named by slot number; pick the highest (newest) — numeric, not `ls`-by-mtime.
 SNAP_DIR=""; best=-1
