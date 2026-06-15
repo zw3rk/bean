@@ -22,8 +22,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.BlockSink;
+import com.zw3rk.bean.node.EpochSchedule;
+import com.zw3rk.bean.node.HeaderMonitor;
 import com.zw3rk.bean.node.bench.ReplayBenchmarkMain.ReplayResult;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -31,6 +37,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -137,7 +144,7 @@ class ReplayBenchmarkTest {
         ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
       RecordingStageTimer timer = new RecordingStageTimer();
       ReplayResult r =
-          ReplayBenchmarkMain.replayOnce(corpus, chainDb, new NoopSink(), null, null, timer);
+          ReplayBenchmarkMain.replayOnce(corpus, chainDb, new NoopSink(), null, null, null, timer);
 
       assertTrue(r.correct(), "the replay reached the corpus's recorded tip");
       assertEquals(3, r.blocks());
@@ -173,8 +180,68 @@ class ReplayBenchmarkTest {
         ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
       ReplayResult r =
           ReplayBenchmarkMain.replayOnce(
-              corpus, chainDb, new NoopSink(), null, null, new RecordingStageTimer());
+              corpus, chainDb, new NoopSink(), null, null, null, new RecordingStageTimer());
       assertTrue(!r.correct(), "a chain that never reaches the corpus tip is reported incorrect");
     }
+  }
+
+  @Test
+  void replayRunsTheHeaderMonitorPerBlockInChainOrder(@TempDir java.nio.file.Path dir)
+      throws IOException {
+    // G1 offline header gate wiring: a corpus replayed WITH a HeaderMonitor runs check() on each
+    // block's unwrapped header, in chain order. These synthetic headers carry no real KES/VRF, so
+    // each is reported as a Praos divergence — which proves the monitor IS invoked per block. (The
+    // real offline gate seeds the monitor from a snapshot over a real corpus and expects ZERO
+    // divergences across epoch boundaries; here we assert only the wiring.)
+    List<BlockCorpus.ExportBlock> blocks = new ArrayList<>();
+    byte[] prev = null;
+    for (int i = 1; i <= 3; i++) {
+      byte[] hdr = header(i, 99 + i, prev);
+      blocks.add(new BlockCorpus.ExportBlock(99 + i, i, Blake2b.hash256(hdr), conwayBlock(hdr)));
+      prev = Blake2b.hash256(hdr);
+    }
+    java.nio.file.Path corpusDir = dir.resolve("corpus");
+    BlockCorpus.export(
+        corpusDir,
+        new BlockCorpus.ExportMeta("preview", 99, filled(32, 0xEE), "test", "2026-06-15"),
+        blocks.iterator());
+
+    HeaderMonitor monitor = headerMonitor();
+    try (BlockCorpus corpus = BlockCorpus.load(corpusDir);
+        ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      ReplayBenchmarkMain.replayOnce(
+          corpus, chainDb, new NoopSink(), null, null, monitor, new RecordingStageTimer());
+    }
+    assertEquals(3, monitor.checkedCount(), "the monitor validated every block's header, in order");
+    assertEquals(3, monitor.divergenceCount(), "synthetic headers (no real crypto) each diverge");
+  }
+
+  /**
+   * A HeaderMonitor seeded for the test issuer (the {@link #header} helper's 0x11 vkey), epoch 0.
+   */
+  private static HeaderMonitor headerMonitor() {
+    byte[] issuer = filled(32, 0x11);
+    byte[] poolId = Blake2b.hash224(issuer);
+    PoolDistribution distr =
+        new PoolDistribution(
+            List.of(new PoolDistribution.PoolStake(poolId, filled(32, 0x01), 1, 100, 1_000_000)),
+            1_000_000);
+    PraosNonces nonces =
+        new PraosNonces(
+            new Nonce(filled(32, 0x0E)),
+            Nonce.NEUTRAL,
+            Nonce.NEUTRAL,
+            Nonce.NEUTRAL,
+            Nonce.NEUTRAL);
+    return new HeaderMonitor(
+        nonces,
+        0,
+        EpochSchedule.forNetwork("preview"),
+        distr,
+        Map.of(),
+        Ratio.of(1, 20),
+        HeaderMonitor.randomnessStabilisationWindow(432),
+        129_600,
+        62);
   }
 }

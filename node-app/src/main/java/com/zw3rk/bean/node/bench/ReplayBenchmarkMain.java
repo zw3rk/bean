@@ -28,7 +28,9 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.BlockSink;
 import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.node.CompositeBlockSink;
+import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
+import com.zw3rk.bean.node.HeaderMonitor;
 import com.zw3rk.bean.node.NetworkTarget;
 import com.zw3rk.bean.node.NodeFollower;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
@@ -83,7 +85,12 @@ public final class ReplayBenchmarkMain {
       long tipSlot,
       long tipBlockNo,
       long heapUsedBytes,
-      long gcMillis) {}
+      long gcMillis,
+      // G1 offline header gate (0 when header validation is off): bean's own header divergences
+      // across the replayed range — should be zero across real epoch boundaries.
+      long headerDivergences,
+      long ocertViolations,
+      long futureProtocolVersions) {}
 
   // ── the driver (no snapshot dependency; unit-tested) ─────────────────────
 
@@ -100,6 +107,7 @@ public final class ReplayBenchmarkMain {
       BlockSink sink,
       Mempool mempool,
       BlockValidator validator,
+      HeaderMonitor headerMonitor,
       StageTimer timer)
       throws IOException {
     long bytes = 0;
@@ -114,6 +122,14 @@ public final class ReplayBenchmarkMain {
       ConwayBlockBody body =
           timer.<ConwayBlockBody>time(
               StageTimer.Stage.DECODE, () -> ConwayBlockBody.decode(view.bodySegments()));
+      // G1 offline header gate: validate the Praos header (CONS-1 — nonce evolution across epoch
+      // boundaries, KES/VRF/ocert, leadership where σ is known) in chain order, BEFORE adoption,
+      // the
+      // same point NodeFollower checks it. Monitor-only (never throws): it tallies divergences the
+      // caller reads after the pass. headerCbor() is the unwrapped Conway header check() expects.
+      if (headerMonitor != null) {
+        headerMonitor.check(view.headerCbor());
+      }
       // The replay stores the unwrapped Conway header as a stand-in for the ns8 header — it is
       // never served here, and addBlock links on hash/prev-hash, not on the header bytes.
       NodeFollower.adoptDecodedBlock(
@@ -135,7 +151,7 @@ public final class ReplayBenchmarkMain {
     Map<StageTimer.Stage, Long> stages =
         timer instanceof RecordingStageTimer r ? r.totalsByStage() : Map.of();
     return new ReplayResult(
-        corpus.size(), slots, bytes, wall, stages, correct, tipSlot, tipBlockNo, 0, 0);
+        corpus.size(), slots, bytes, wall, stages, correct, tipSlot, tipBlockNo, 0, 0, 0, 0, 0);
   }
 
   // ── the full benchmark (real snapshot; exercised with real data) ─────────
@@ -244,7 +260,9 @@ public final class ReplayBenchmarkMain {
                 pparams,
                 validate,
                 mempoolOn,
-                seedGovState));
+                seedGovState,
+                stateBytes,
+                net));
       }
       rawUtxo.close();
       return toJson(corpusDir.getFileName().toString(), corpus, validate, mempoolOn, results);
@@ -261,7 +279,9 @@ public final class ReplayBenchmarkMain {
       ProtocolParams pparams,
       Validate validate,
       boolean mempoolOn,
-      GovState seedGovState)
+      GovState seedGovState,
+      byte[] stateBytes,
+      String net)
       throws IOException {
     Path tmp = Files.createTempDirectory("replay-run");
     try (ChainDb chainDb = new ChainDb(new ImmutableDb(tmp.resolve("immutable")), 2160)) {
@@ -293,9 +313,30 @@ public final class ReplayBenchmarkMain {
         mempool.setCurrentSlot(basePoint.slot());
       }
 
+      // G1 offline header gate: when validating, also run the Praos header monitor (CONS-1), seeded
+      // from the snapshot's PraosState exactly as FullNodeMain does — so replaying a corpus that
+      // crosses real epoch boundaries proves bean's header validation (η evolution, KES/VRF/ocert)
+      // is divergence-clean past a boundary, offline. Leadership σ is deferred past the snapshot
+      // epoch (no live distribution wired here); σ is separately proven by LedgerStateCrossCheckIT.
+      HeaderMonitor headerMonitor = null;
+      if (validate != Validate.NONE && stateBytes != null) {
+        long magic = NetworkTarget.resolve(net).magic();
+        headerMonitor =
+            new HeaderMonitor(
+                SnapshotLoader.loadNonces(stateBytes),
+                SnapshotLoader.loadEpoch(stateBytes),
+                EpochSchedule.forNetwork(net),
+                SnapshotLoader.loadPoolDistr(stateBytes),
+                SnapshotLoader.loadOcertCounters(stateBytes),
+                HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+                HeaderMonitor.randomnessStabilisationWindow(HeaderMonitor.securityParam(magic)),
+                HeaderMonitor.SLOTS_PER_KES_PERIOD,
+                HeaderMonitor.MAX_KES_EVOLUTIONS);
+      }
+
       long gc0 = gcMillis();
       RecordingStageTimer timer = new RecordingStageTimer();
-      ReplayResult r = replayOnce(corpus, chainDb, sink, mempool, validator, timer);
+      ReplayResult r = replayOnce(corpus, chainDb, sink, mempool, validator, headerMonitor, timer);
       long gc = gcMillis() - gc0;
       long heap = heapUsedBytes(); // after the pass (a GC is forced inside)
       return new ReplayResult(
@@ -308,7 +349,10 @@ public final class ReplayBenchmarkMain {
           r.tipSlot(),
           r.tipBlockNo(),
           heap,
-          gc);
+          gc,
+          headerMonitor != null ? headerMonitor.divergenceCount() : 0,
+          headerMonitor != null ? headerMonitor.ocertViolationCount() : 0,
+          headerMonitor != null ? headerMonitor.futureProtocolVersionCount() : 0);
     } finally {
       deleteRecursively(tmp);
     }
@@ -363,6 +407,13 @@ public final class ReplayBenchmarkMain {
       ro.put("heapMb", round(r.heapUsedBytes() / 1e6));
       ro.put("gcMs", r.gcMillis());
       ro.put("correct", r.correct());
+      // G1 offline header gate: bean's own header divergences across the replayed range (0 when
+      // header validation is off). Zero across real epoch boundaries is the gate.
+      Map<String, Object> hdr = new LinkedHashMap<>();
+      hdr.put("divergences", r.headerDivergences());
+      hdr.put("ocertViolations", r.ocertViolations());
+      hdr.put("futureProtocolVersions", r.futureProtocolVersions());
+      ro.put("headerValidation", hdr);
       runArr.add(ro);
     }
     m.put("runs", runArr);
