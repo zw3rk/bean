@@ -233,7 +233,7 @@ public final class ScriptContextBuilder {
   }
 
   /** The reward-account credential a REWARD redeemer redeems (B3 sorted-withdrawal order). */
-  private static Credential rewardCred(WitnessSet.Redeemer redeemer, Transaction tx) {
+  static Credential rewardCred(WitnessSet.Redeemer redeemer, Transaction tx) {
     List<Wdrl> wdrls = sortedWithdrawals(tx, false);
     if (wdrls.isEmpty()) {
       return Credential.keyHash(new byte[28]); // no modelled withdrawal — placeholder

@@ -165,11 +165,58 @@ public final class Phase2Validator {
         }
         yield null;
       }
-      case CERT, REWARD, VOTE, PROPOSE ->
-          // Cert/reward/voting/proposing credential resolution is not modelled yet; fall back to
-          // the
-          // single witness script when unambiguous.
+      case REWARD ->
+          // The validator's hash is the withdrawn reward-account's (script) credential. The redeemer
+          // index points into the ledger's sorted withdrawals (ScriptContextBuilder.rewardCred).
+          resolveByCredentialOrFallback(
+              ScriptContextBuilder.rewardCred(redeemer, tx), allScripts, tx, utxo);
+      case CERT -> {
+        // The validator's hash is the (script) credential of the cert at the redeemer's index (the
+        // ledger creates a CERT redeemer only for script-credential certs, in tx order).
+        List<Cert> certs = tx.certificates().certs();
+        Credential c =
+            redeemer.index() < certs.size() ? certScriptCredential(certs.get(redeemer.index())) : null;
+        yield resolveByCredentialOrFallback(c, allScripts, tx, utxo);
+      }
+      case VOTE, PROPOSE ->
+          // Voting/proposing credential resolution is not modelled yet; fall back to the single
+          // witness script when unambiguous.
           allScripts.size() == 1 ? allScripts.getFirst() : null;
+    };
+  }
+
+  /**
+   * Resolve the validator from a script credential's hash (witness OR reference scripts); fall back
+   * to the lone witness script when the credential is absent/key-based and the choice is unambiguous.
+   */
+  private static WitnessSet.PlutusScript resolveByCredentialOrFallback(
+      Credential c,
+      List<WitnessSet.PlutusScript> allScripts,
+      Transaction tx,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    if (c != null && c.isScript()) {
+      WitnessSet.PlutusScript s = resolveByHash(c.hash(), allScripts, tx, utxo);
+      if (s != null) {
+        return s;
+      }
+    }
+    return allScripts.size() == 1 ? allScripts.getFirst() : null;
+  }
+
+  /** The script-controllable credential a cert is guarded by, or {@code null} for key-only certs. */
+  private static Credential certScriptCredential(Cert cert) {
+    return switch (cert) {
+      case Cert.RegStaking r -> r.stake();
+      case Cert.UnRegStaking u -> u.stake();
+      case Cert.DelegStaking d -> d.stake();
+      case Cert.RegDeleg rd -> rd.stake();
+      case Cert.RegDRep r -> r.drep();
+      case Cert.UpdateDRep u -> u.drep();
+      case Cert.UnRegDRep u -> u.drep();
+      case Cert.AuthHotCommittee a -> a.cold();
+      case Cert.ResignColdCommittee r -> r.cold();
+      case Cert.PoolRegister p -> null;
+      case Cert.PoolRetire p -> null;
     };
   }
 
