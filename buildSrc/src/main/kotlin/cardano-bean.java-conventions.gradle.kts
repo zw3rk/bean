@@ -73,7 +73,9 @@ tasks.withType<Test>().configureEach {
         "devnet.host", "devnet.port", "devnet.magic", "devnet.epoch.nonce",
         "preview.relay.host", "preview.relay.port",
         // PluC differential-test opt-in + binary/corpus overrides (test + propertyTest).
-        "pluc.differential", "pluc.bin", "onchain.corpus", "onchain.sample")) {
+        "pluc.differential", "pluc.bin", "onchain.corpus", "onchain.sample",
+        // Live network soak opt-in (hits an external relay; default-skipped).
+        "bean.soak", "bean.soak.network", "bean.soak.minutes")) {
         System.getProperty(key)?.let { systemProperty(key, it) }
     }
 }
