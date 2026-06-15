@@ -125,12 +125,55 @@ public final class Phase2Validator {
         totalMem += result.budget().memory();
       } catch (Exception e) {
         errors.add("redeemer " + i + " (" + script.language() + " " + redeemer.tag() + "): " + e.getMessage());
+        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, e);
         failed.set(i);
         allValid = false;
       }
     }
 
     return new Result(allValid, errors, new ExBudget(totalCpu, totalMem), failed);
+  }
+
+  // Forensic one-shot capture (off unless -Dcardano.bean.phase2.capture=<dir>): the first V3 MINT
+  // that errors dumps its peeled script, built ScriptContext, and redeemer for offline diff vs the
+  // node. Diagnostic only — no behaviour change when the property is unset.
+  private static final java.util.concurrent.atomic.AtomicBoolean CAPTURED =
+      new java.util.concurrent.atomic.AtomicBoolean(false);
+
+  private static void maybeCapture(
+      WitnessSet.PlutusScript script,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      Exception err) {
+    String dir = System.getProperty("cardano.bean.phase2.capture");
+    if (dir == null
+        || script.language() != WitnessSet.PlutusScript.Language.V3
+        || redeemer.tag() != WitnessSet.Redeemer.Tag.MINT
+        || CAPTURED.getAndSet(true)) {
+      return;
+    }
+    try {
+      java.util.HexFormat hex = java.util.HexFormat.of();
+      byte[] ctx = ScriptContextBuilder.buildContext(script.language(), redeemer, tx, ws, utxo, slotTime);
+      String body =
+          "txid="
+              + hex.formatHex(tx.txId())
+              + "\nerror="
+              + err.getMessage()
+              + "\nscriptFlat="
+              + hex.formatHex(peelToFlat(script.cbor()))
+              + "\ncontext="
+              + hex.formatHex(ctx)
+              + "\nredeemer="
+              + (redeemer.redeemerCbor() == null ? "" : hex.formatHex(redeemer.redeemerCbor()))
+              + "\n";
+      java.nio.file.Files.writeString(java.nio.file.Path.of(dir, "phase2-v3mint-capture.txt"), body);
+    } catch (Exception ignore) {
+      // best-effort diagnostic
+    }
   }
 
   /**

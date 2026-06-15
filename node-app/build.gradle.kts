@@ -62,6 +62,10 @@ tasks.register<JavaExec>("fullNode") {
     System.getProperty("cardano.bean.libsodium.path")?.let {
         systemProperty("cardano.bean.libsodium.path", it)
     }
+    // Forward the phase-2 forensic-capture dir (diagnostic; off unless set) to the forked JVM.
+    System.getProperty("cardano.bean.phase2.capture")?.let {
+        systemProperty("cardano.bean.phase2.capture", it)
+    }
     if (project.hasProperty("nodeArgs")) {
         args((project.property("nodeArgs") as String).split(" "))
     }
