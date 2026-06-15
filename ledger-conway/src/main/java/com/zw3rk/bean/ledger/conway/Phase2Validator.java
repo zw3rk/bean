@@ -124,7 +124,7 @@ public final class Phase2Validator {
         totalCpu += result.budget().cpu();
         totalMem += result.budget().memory();
       } catch (Exception e) {
-        errors.add("redeemer " + i + ": " + e.getMessage());
+        errors.add("redeemer " + i + " (" + script.language() + " " + redeemer.tag() + "): " + e.getMessage());
         failed.set(i);
         allValid = false;
       }
