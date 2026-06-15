@@ -76,6 +76,11 @@ public final class LedgerValidator {
   // positively resolves are checked.
   private final java.util.function.Function<Governance.GovActionId, Optional<Governance.GovAction>>
       govActionResolver;
+  // Phase-2: the network's slot→POSIX SlotTime for the ScriptContext validity interval. Null →
+  // phase-2 emits RAW SLOTS in txInfoValidRange (wrong unit), so time-checking validators falsely
+  // fail and a phase-2 tx is mis-applied as invalid (collateral). Wire it (forNetwork) on every
+  // production path. See lode/research/plutus/phase2-live-differential.md.
+  private final SlotTime slotTime;
   private BlockDiff recorder; // non-null while recording a block's net diff
 
   // T2: when an orchestrator has already verified every vkey witness in the block in one parallel
@@ -105,6 +110,17 @@ public final class LedgerValidator {
   }
 
   /**
+   * As above, with the network {@link SlotTime} so phase-2 builds POSIX {@code txInfoValidRange}.
+   */
+  public LedgerValidator(
+      Map<Transaction.Input, UtxoEntry> utxo,
+      ProtocolParams pparams,
+      int networkId,
+      SlotTime slotTime) {
+    this(utxo, pparams, networkId, id -> Optional.empty(), slotTime);
+  }
+
+  /**
    * As above, with a governance-action resolver (the live {@link GovState}) so the GOV {@code
    * DisallowedVoters} check can look up each voted action's type. Pass {@code id ->
    * Optional.empty()} (the default of the other constructors) to defer all vote checks.
@@ -115,10 +131,25 @@ public final class LedgerValidator {
       int networkId,
       java.util.function.Function<Governance.GovActionId, Optional<Governance.GovAction>>
           govActionResolver) {
+    this(utxo, pparams, networkId, govActionResolver, null);
+  }
+
+  /**
+   * As above, with the network {@link SlotTime} so phase-2 builds {@code txInfoValidRange} in POSIX
+   * time (the ledger's unit). {@code null} {@code slotTime} emits raw slots (legacy/tests).
+   */
+  public LedgerValidator(
+      Map<Transaction.Input, UtxoEntry> utxo,
+      ProtocolParams pparams,
+      int networkId,
+      java.util.function.Function<Governance.GovActionId, Optional<Governance.GovAction>>
+          govActionResolver,
+      SlotTime slotTime) {
     this.utxo = utxo;
     this.pparams = pparams;
     this.networkId = networkId;
     this.govActionResolver = govActionResolver;
+    this.slotTime = slotTime;
   }
 
   /**
@@ -194,9 +225,22 @@ public final class LedgerValidator {
     spendAndProduce(tx);
   }
 
-  /** M5: Evaluate phase-2 Plutus scripts. Stub — always passes (deferred-auth). */
+  /** M5: Evaluate phase-2 Plutus scripts (validRange in POSIX when {@code slotTime} is wired). */
   private Phase2Validator.Result evaluatePhase2(Transaction tx, WitnessSet witnessSet) {
-    return Phase2Validator.evaluateScripts(tx, witnessSet, pparams, utxo);
+    return Phase2Validator.evaluateScripts(tx, witnessSet, pparams, utxo, slotTime);
+  }
+
+  /**
+   * Public for tests: the phase-2 {@code ScriptContext} this validator builds for a redeemer,
+   * threading {@code this.slotTime} (so a test can assert validRange is in POSIX, not raw slots —
+   * the wiring this validator must preserve).
+   */
+  public byte[] phase2ContextForTest(
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws) {
+    return ScriptContextBuilder.buildContext(lang, redeemer, tx, ws, utxo, slotTime);
   }
 
   /**
@@ -1091,7 +1135,9 @@ public final class LedgerValidator {
     }
   }
 
-  /** Build a UTxO entry from a produced output (coin, payment credential, assets, datum, refscript). */
+  /**
+   * Build a UTxO entry from a produced output (coin, payment credential, assets, datum, refscript).
+   */
   public static UtxoEntry entryOf(Transaction.Output output) {
     // Carry the phase-2 fields (stake credential, reference script, datum) AND the reference
     // script's originalBytes size (TX-3) onto the produced entry, mirroring the off-heap

@@ -148,6 +148,10 @@ public final class Mempool {
 
   private ProtocolParams pparams; // null => skip fee/size/min-UTxO checks
   private int networkId;
+  // Phase-2: the network's slot→POSIX SlotTime so validRange is built in POSIX (not raw slots),
+  // matching the node — else a time-locked tx falsely fails phase-2 and is wrongly rejected. Null
+  // when not wired (relaxed mode / tests). See setFullValidation.
+  private SlotTime slotTime;
   private final long maxBytes;
   private boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
   private final List<Tx> accepted = new ArrayList<>();
@@ -219,8 +223,22 @@ public final class Mempool {
    */
   public synchronized void setFullValidation(
       Map<Transaction.Input, UtxoEntry> tipUtxo, ProtocolParams pparams, int networkId) {
+    setFullValidation(tipUtxo, pparams, networkId, null);
+  }
+
+  /**
+   * As above, with the network {@link SlotTime} so phase-2 builds {@code txInfoValidRange} in POSIX
+   * time (the ledger's unit). Without it, time-checking validators see raw slots and falsely fail,
+   * so the mempool would wrongly reject valid time-locked txs.
+   */
+  public synchronized void setFullValidation(
+      Map<Transaction.Input, UtxoEntry> tipUtxo,
+      ProtocolParams pparams,
+      int networkId,
+      SlotTime slotTime) {
     this.pparams = pparams;
     this.networkId = networkId;
+    this.slotTime = slotTime;
     this.validationBase = tipUtxo;
     // Layer a heap overlay over the tip UTxO instead of copying it (the validator mutates the
     // overlay; the base is never written). The base may be an off-heap, decode-on-demand view of
@@ -229,7 +247,7 @@ public final class Mempool {
     this.validator =
         pparams == null
             ? new LedgerValidator(working)
-            : new LedgerValidator(working, pparams, networkId);
+            : new LedgerValidator(working, pparams, networkId, slotTime);
     // Block-level diff recording is not needed — individual transactions are each
     // validated via applyTransaction (which doesn't use beginBlock/endBlock).
     this.fullValidation = true;
@@ -449,7 +467,8 @@ public final class Mempool {
     }
     try {
       Phase2Validator.Result r =
-          Phase2Validator.evaluateScripts(tx.transaction(), tx.witnessSet(), pparams, working);
+          Phase2Validator.evaluateScripts(
+              tx.transaction(), tx.witnessSet(), pparams, working, slotTime);
       return r.valid()
           ? Optional.empty()
           : Optional.of("phase-2 script validation failed: " + String.join("; ", r.errors()));
@@ -564,7 +583,7 @@ public final class Mempool {
     this.validator =
         pparams == null
             ? new LedgerValidator(working)
-            : new LedgerValidator(working, pparams, networkId);
+            : new LedgerValidator(working, pparams, networkId, slotTime);
     // Individual transactions are validated via applyTransaction which does not use the
     // block-diff recorder, so beginBlock/endBlock are unnecessary for the setTip path.
     this.accepted.clear();

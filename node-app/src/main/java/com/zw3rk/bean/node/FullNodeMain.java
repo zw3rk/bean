@@ -254,7 +254,10 @@ public final class FullNodeMain {
     HeaderMonitor headerMonitor = null;
     if (snapshotStateBytes != null && snapshotUtxo != null && rawUtxo != null) {
       ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
-      mempool.setFullValidation(snapshotUtxo.liveView(), pparams, networkId);
+      // Wire the network SlotTime so the mempool's phase-2 builds validRange in POSIX (the ledger's
+      // unit), not raw slots — else a time-locked tx falsely fails phase-2 and is wrongly rejected.
+      mempool.setFullValidation(
+          snapshotUtxo.liveView(), pparams, networkId, SlotTime.forNetwork(network));
       blockValidator =
           new BlockValidator(snapshotUtxo.liveView(), pparams, networkId, enforceValidation);
       // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's

@@ -130,7 +130,8 @@ public final class BlockValidator {
             ? id -> Optional.empty()
             : id -> gov.proposal(id).map(Governance.ProposalProcedure::action);
     LedgerValidator validator =
-        new LedgerValidator(new OverlayUtxoMap(liveView), pparams, networkId, govResolver);
+        new LedgerValidator(
+            new OverlayUtxoMap(liveView), pparams, networkId, govResolver, slotTime);
     validator.beginBlock();
     // T2: verify every transaction's vkey witnesses in ONE parallel batch up front. Witness
     // verification is pure (a signature over the txid), independent of the sequential UTxO
@@ -192,8 +193,10 @@ public final class BlockValidator {
           out.add(id + ": phase-2 threw " + e + " (is_valid=" + bt.valid() + ")");
         }
       }
-      // Produce this tx's outputs into the working view for later txs in the block. A phase-2-failed
-      // (is_valid=false) tx does NOT create its regular outputs (only the collateral return), so its
+      // Produce this tx's outputs into the working view for later txs in the block. A
+      // phase-2-failed
+      // (is_valid=false) tx does NOT create its regular outputs (only the collateral return), so
+      // its
       // outputs must not become spendable; skip them.
       if (bt.valid()) {
         List<Transaction.Output> outs = bt.tx().outputs();
