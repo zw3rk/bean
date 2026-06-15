@@ -217,12 +217,13 @@ public final class StakeDelegationCerts {
               Ratio margin = readUnitInterval(r); // tag 30 [num, den]
               Credential rewardAccount = readRewardAccount(r); // 29-byte stake address
               List<Credential> owners = readOwners(r); // set<addr_keyhash>
+              List<Relay> relays = Relay.decodeList(r); // [* relay] → P2P ledger-peer discovery
               poolRegistrations.add(
                   new PoolRegistration(
                       poolId,
                       vrf,
-                      new PoolParameters(pledge, cost, margin, rewardAccount, owners)));
-              read += 7; // relays + pool_metadata consumed by the trailing skip
+                      new PoolParameters(pledge, cost, margin, rewardAccount, owners, relays)));
+              read += 8; // 7 params + relays read here; pool_metadata consumed by the trailing skip
             }
             case 4 -> { // (4, pool_keyhash, epoch_no) — pool retirement
               byte[] poolId = bytes(r.readByteString());

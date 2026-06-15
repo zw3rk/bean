@@ -19,11 +19,34 @@ package com.zw3rk.bean.ledger.conway;
 import java.util.List;
 
 /**
- * The stake-pool parameters the reward calculation needs: the operator's {@code pledge} and fixed
- * {@code cost}, the {@code margin} (operator's cut), the {@code rewardAccount} credential its
- * leader reward is paid to, and the {@code owners} (key credentials whose stake counts toward the
- * pledge). Decoded from the snapshot's frozen pool parameters (the {@code SnapShot}'s second
- * field).
+ * A stake pool's registration parameters: the operator's {@code pledge} and fixed {@code cost}, the
+ * {@code margin} (operator's cut), the {@code rewardAccount} credential its leader reward is paid
+ * to, the {@code owners} (key credentials whose stake counts toward the pledge), and the {@code
+ * relays} where its node can be reached. The first five feed the reward calculation; {@code relays}
+ * feeds P2P ledger-peer discovery.
+ *
+ * <p>From a live pool-registration cert ({@link StakeDelegationCerts}) all fields including relays
+ * are populated. The bootstrap snapshot's reward-state row ({@link
+ * SnapshotLoader#loadPoolParameters}) carries no relays — those pools get an empty relay list until
+ * they re-register on-chain (or until a registered-pool-params snapshot decode is added); the 5-arg
+ * constructor is used there.
  */
 public record PoolParameters(
-    long pledge, long cost, Ratio margin, Credential rewardAccount, List<Credential> owners) {}
+    long pledge,
+    long cost,
+    Ratio margin,
+    Credential rewardAccount,
+    List<Credential> owners,
+    List<Relay> relays) {
+
+  public PoolParameters {
+    owners = List.copyOf(owners);
+    relays = List.copyOf(relays);
+  }
+
+  /** Parameters with no relays (snapshot reward-state rows + reward-only callers). */
+  public PoolParameters(
+      long pledge, long cost, Ratio margin, Credential rewardAccount, List<Credential> owners) {
+    this(pledge, cost, margin, rewardAccount, owners, List.of());
+  }
+}

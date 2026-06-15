@@ -1,0 +1,157 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import com.zw3rk.bean.cbor.CborReader;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * A stake pool's declared relay — where its node can be reached — as recorded in a
+ * pool-registration certificate. The P2P peer-selection layer turns these (stake-weighted) into
+ * ledger peers. Decoded from the {@code relays : [* relay]} field of {@code pool_params}; from
+ * conway.cddl (cardano-ledger@master):
+ *
+ * <pre>
+ *   relay            = [single_host_addr // single_host_name // multi_host_name]
+ *   single_host_addr = (0, port/nil, ipv4/nil, ipv6/nil)   ; ipv4 = bytes .size 4, ipv6 = bytes .size 16
+ *   single_host_name = (1, port/nil, dns_name)             ; an A/AAAA host
+ *   multi_host_name  = (2, dns_name)                        ; an SRV host
+ *   port = uint .le 65535 ; dns_name = text .size (0 .. 128)
+ * </pre>
+ *
+ * <p>Decoding <b>normalises to dialable forms</b>: a {@code single_host_addr} carrying both an IPv4
+ * and an IPv6 yields two {@link Address}es; one with a {@code nil} port (not dialable) is dropped.
+ * The byte-for-byte CBOR consumption is unchanged either way — the whole {@code relays} array is
+ * consumed — so this is drop-in where the field was previously skipped.
+ */
+public sealed interface Relay permits Relay.Address, Relay.Host, Relay.Srv {
+
+  /** A literal IP address (4 or 16 bytes, big-endian) + TCP port — directly dialable. */
+  record Address(byte[] ip, int port) implements Relay {
+    public Address {
+      ip = ip.clone();
+    }
+
+    /** The address bytes (a copy is not made — do not mutate). */
+    @Override
+    public byte[] ip() {
+      return ip;
+    }
+
+    // Content equality (the default record equals compares the byte[] by reference).
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Address a && port == a.port && java.util.Arrays.equals(ip, a.ip);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * java.util.Arrays.hashCode(ip) + port;
+    }
+
+    @Override
+    public String toString() {
+      return "Address[ip=" + java.util.HexFormat.of().formatHex(ip) + ", port=" + port + "]";
+    }
+  }
+
+  /** A DNS A/AAAA host name + port. */
+  record Host(String dnsName, int port) implements Relay {}
+
+  /** A DNS SRV host name (the port comes from the SRV record). */
+  record Srv(String dnsName) implements Relay {}
+
+  /**
+   * Decode the {@code relays : [* relay]} array, consuming it fully (whatever is kept). Definite or
+   * indefinite; unknown relay types are consumed and ignored.
+   */
+  static List<Relay> decodeList(CborReader r) {
+    List<Relay> out = new ArrayList<>();
+    long n = r.readArrayHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        decodeOne(r, out);
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        decodeOne(r, out);
+      }
+    }
+    return out;
+  }
+
+  /** Decode one {@code relay} array, appending the dialable form(s) to {@code out}. */
+  private static void decodeOne(CborReader r, List<Relay> out) {
+    long len = r.readArrayHeader();
+    int read = 1;
+    int tag = (int) r.readUInt();
+    switch (tag) {
+      case 0 -> { // single_host_addr = [0, port/nil, ipv4/nil, ipv6/nil]
+        int port = readOptPort(r);
+        byte[] ipv4 = readOptBytes(r);
+        byte[] ipv6 = readOptBytes(r);
+        read += 3;
+        if (port >= 0) {
+          if (ipv4 != null) {
+            out.add(new Address(ipv4, port));
+          }
+          if (ipv6 != null) {
+            out.add(new Address(ipv6, port));
+          }
+        }
+      }
+      case 1 -> { // single_host_name = [1, port/nil, dns_name]
+        int port = readOptPort(r);
+        String dns = r.readTextString();
+        read += 2;
+        if (port >= 0) {
+          out.add(new Host(dns, port));
+        }
+      }
+      case 2 -> { // multi_host_name = [2, dns_name]
+        out.add(new Srv(r.readTextString()));
+        read += 1;
+      }
+      default -> {
+        // Unknown relay discriminant: consume the rest below, keep nothing.
+      }
+    }
+    for (long i = read; i < len; i++) {
+      r.skipValue();
+    }
+  }
+
+  /** {@code port / nil} → the port, or {@code -1} when nil (not dialable). */
+  private static int readOptPort(CborReader r) {
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return -1;
+    }
+    return (int) r.readUInt();
+  }
+
+  /** {@code ipvN / nil} → the address bytes, or {@code null} when nil. */
+  private static byte[] readOptBytes(CborReader r) {
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return null;
+    }
+    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+}
