@@ -58,7 +58,8 @@ public final class Phase2Validator {
 
   /**
    * As above, with a {@link SlotTime} for the ScriptContext validity-interval slot→POSIX conversion
-   * ({@code null} emits raw slots — legacy; pass the network's {@code SlotTime} for byte-exactness).
+   * ({@code null} emits raw slots — legacy; pass the network's {@code SlotTime} for
+   * byte-exactness).
    */
   public static Result evaluateScripts(
       Transaction tx,
@@ -93,8 +94,7 @@ public final class Phase2Validator {
       // Find the script for this redeemer
       WitnessSet.PlutusScript script = findScript(redeemer, tx, allScripts, utxo);
       if (script == null) {
-        errors.add(
-            "no Plutus script found for redeemer " + i + " (tag=" + redeemer.tag() + ")");
+        errors.add("no Plutus script found for redeemer " + i + " (tag=" + redeemer.tag() + ")");
         failed.set(i);
         allValid = false;
         continue;
@@ -124,7 +124,15 @@ public final class Phase2Validator {
         totalCpu += result.budget().cpu();
         totalMem += result.budget().memory();
       } catch (Exception e) {
-        errors.add("redeemer " + i + " (" + script.language() + " " + redeemer.tag() + "): " + e.getMessage());
+        errors.add(
+            "redeemer "
+                + i
+                + " ("
+                + script.language()
+                + " "
+                + redeemer.tag()
+                + "): "
+                + e.getMessage());
         maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, e);
         failed.set(i);
         allValid = false;
@@ -157,7 +165,8 @@ public final class Phase2Validator {
     }
     try {
       java.util.HexFormat hex = java.util.HexFormat.of();
-      byte[] ctx = ScriptContextBuilder.buildContext(script.language(), redeemer, tx, ws, utxo, slotTime);
+      byte[] ctx =
+          ScriptContextBuilder.buildContext(script.language(), redeemer, tx, ws, utxo, slotTime);
       String body =
           "txid="
               + hex.formatHex(tx.txId())
@@ -170,7 +179,8 @@ public final class Phase2Validator {
               + "\nredeemer="
               + (redeemer.redeemerCbor() == null ? "" : hex.formatHex(redeemer.redeemerCbor()))
               + "\n";
-      java.nio.file.Files.writeString(java.nio.file.Path.of(dir, "phase2-v3mint-capture.txt"), body);
+      java.nio.file.Files.writeString(
+          java.nio.file.Path.of(dir, "phase2-v3mint-capture.txt"), body);
     } catch (Exception ignore) {
       // best-effort diagnostic
     }
@@ -199,18 +209,19 @@ public final class Phase2Validator {
         }
         yield null;
       }
-      case MINT -> {
-        // The validator's hash is one of the mint policy IDs.
-        for (AssetId aid : tx.mint().quantities().keySet()) {
-          WitnessSet.PlutusScript s = resolveByHash(aid.policyId(), allScripts, tx, utxo);
-          if (s != null) {
-            yield s;
-          }
-        }
-        yield null;
-      }
+      case MINT ->
+          // The validator's hash is the mint policy id AT THE REDEEMER'S INDEX — the index points
+          // into the sorted distinct mint policy ids (the ledger's Mint RdmrPtr order), exactly as
+          // ScriptContextBuilder builds the scriptInfo/purpose. Reuse that helper so findScript and
+          // the ScriptContext agree on the policy. (The old code looped the policy ids and returned
+          // the FIRST whose script resolved, ignoring the index — so every mint redeemer in a
+          // multi-policy tx ran the same script; the redeemer/scriptInfo of one policy was then fed
+          // to another policy's validator, failing with a spurious type error. See
+          // Regression_phase2_multi_mint_script_pairing.)
+          resolveByHash(ScriptContextBuilder.mintPolicy(redeemer, tx), allScripts, tx, utxo);
       case REWARD ->
-          // The validator's hash is the withdrawn reward-account's (script) credential. The redeemer
+          // The validator's hash is the withdrawn reward-account's (script) credential. The
+          // redeemer
           // index points into the ledger's sorted withdrawals (ScriptContextBuilder.rewardCred).
           resolveByCredentialOrFallback(
               ScriptContextBuilder.rewardCred(redeemer, tx), allScripts, tx, utxo);
@@ -219,7 +230,9 @@ public final class Phase2Validator {
         // ledger creates a CERT redeemer only for script-credential certs, in tx order).
         List<Cert> certs = tx.certificates().certs();
         Credential c =
-            redeemer.index() < certs.size() ? certScriptCredential(certs.get(redeemer.index())) : null;
+            redeemer.index() < certs.size()
+                ? certScriptCredential(certs.get(redeemer.index()))
+                : null;
         yield resolveByCredentialOrFallback(c, allScripts, tx, utxo);
       }
       case VOTE ->
@@ -236,7 +249,8 @@ public final class Phase2Validator {
 
   /**
    * Resolve the validator from a script credential's hash (witness OR reference scripts); fall back
-   * to the lone witness script when the credential is absent/key-based and the choice is unambiguous.
+   * to the lone witness script when the credential is absent/key-based and the choice is
+   * unambiguous.
    */
   private static WitnessSet.PlutusScript resolveByCredentialOrFallback(
       Credential c,
@@ -252,7 +266,9 @@ public final class Phase2Validator {
     return allScripts.size() == 1 ? allScripts.getFirst() : null;
   }
 
-  /** The script-controllable credential a cert is guarded by, or {@code null} for key-only certs. */
+  /**
+   * The script-controllable credential a cert is guarded by, or {@code null} for key-only certs.
+   */
   private static Credential certScriptCredential(Cert cert) {
     return switch (cert) {
       case Cert.RegStaking r -> r.stake();

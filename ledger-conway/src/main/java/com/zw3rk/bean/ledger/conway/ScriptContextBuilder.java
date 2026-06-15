@@ -126,8 +126,8 @@ public final class ScriptContextBuilder {
   }
 
   /**
-   * As above, with a {@link SlotTime} for the validity-interval slot→POSIX conversion. A {@code null}
-   * {@code slotTime} emits raw slots (legacy).
+   * As above, with a {@link SlotTime} for the validity-interval slot→POSIX conversion. A {@code
+   * null} {@code slotTime} emits raw slots (legacy).
    */
   static byte[] buildContext(
       WitnessSet.PlutusScript.Language lang,
@@ -218,8 +218,13 @@ public final class ScriptContextBuilder {
     return sortedInputs.get(Math.min(redeemer.index(), sortedInputs.size() - 1));
   }
 
-  /** The redeemer-indexed minting policy id (ascending by policy-id bytes). */
-  private static byte[] mintPolicy(WitnessSet.Redeemer redeemer, Transaction tx) {
+  /**
+   * The redeemer-indexed minting policy id (ascending by policy-id bytes) — the ledger's {@code
+   * Mint} {@code RdmrPtr} order. Package-visible so {@link Phase2Validator} resolves a mint
+   * redeemer's script through the SAME policy this builds into the scriptInfo/purpose (they must
+   * agree, else a multi-policy mint runs the wrong script).
+   */
+  static byte[] mintPolicy(WitnessSet.Redeemer redeemer, Transaction tx) {
     List<byte[]> policies = new ArrayList<>();
     for (AssetId aid : tx.mint().quantities().keySet()) {
       if (policies.stream().noneMatch(p -> Arrays.equals(p, aid.policyId()))) {
