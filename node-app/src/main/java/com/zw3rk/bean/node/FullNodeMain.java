@@ -122,9 +122,11 @@ public final class FullNodeMain {
     // only slots the pool leads — needs active stake on a real network (a sole-pool devnet leads
     // every eligible slot). Requires --snapshot (the producer seeds η/σ from it).
     boolean producerMode = false;
-    // --pool-keys accepts one or more key dirs (comma-separated, or the flag repeated): one producer
+    // --pool-keys accepts one or more key dirs (comma-separated, or the flag repeated): one
+    // producer
     // per pool, all sharing the ChainDb + the live follow-η, each with its own σ/VRF/opcert (Q3
-    // multi-pool — delegate stake to several bean pools for more leader slots). Empty ⇒ wallet/<net>.
+    // multi-pool — delegate stake to several bean pools for more leader slots). Empty ⇒
+    // wallet/<net>.
     java.util.List<Path> poolKeysDirs = new java.util.ArrayList<>();
     // The protocol-version major to forge at (must equal the network's enacted major, e.g. 11 on
     // current Preview). A real CLI arg, NOT a -D: gradle does not forward arbitrary -D system
@@ -498,6 +500,7 @@ public final class FullNodeMain {
             ledgerStateTracker,
             headerMonitor,
             snapshotStateBytes,
+            mempool,
             running::get);
       }
 
@@ -688,8 +691,9 @@ public final class FullNodeMain {
    * ledger-state tracker (by its pool id), and forges on the <b>shared</b> ChainDb with the
    * <b>shared</b> live η maintained across epochs. Multi-pool is safe on one ChainDb: {@link
    * ChainDb#addBlock} is synchronized and links on the tip, so if two pools lead the same slot only
-   * one append wins and the other's forge returns empty ("tip moved under us"). Empty block bodies
-   * for now (mempool inclusion is a follow-on). Defensive: any one pool's setup failure disables
+   * one append wins and the other's forge returns empty ("tip moved under us"). Each block's body
+   * is drawn from the shared mempool (a tx submitted over N2C/N2N is forged into the next bean
+   * block, then drained so it is not re-forged). Defensive: any one pool's setup failure disables
    * only that pool, never the others nor the node.
    */
   private static void startBlockProducer(
@@ -701,6 +705,7 @@ public final class FullNodeMain {
       LedgerStateTracker tracker,
       HeaderMonitor headerMonitor,
       byte[] snapshotStateBytes,
+      Mempool mempool,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -715,13 +720,15 @@ public final class FullNodeMain {
     }
     // Shared across all pools: the FOLLOW's live, network-matching η (G1a-verified), not a
     // self-evolved one — correct across epoch boundaries on a multi-producer chain. The header
-    // monitor maintains η from every followed block; return it only when the follow is at the slot's
+    // monitor maintains η from every followed block; return it only when the follow is at the
+    // slot's
     // epoch (it lags the tip by seconds at a boundary), else null ⇒ the producer skips that slot.
     // Null monitor (e.g. the --peers path, which has no single η source) ⇒ self-maintained η.
     BlockProducer.FollowEpochNonce followEpochNonce =
         headerMonitor == null
             ? null
-            : epoch -> headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
+            : epoch ->
+                headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
     int started = 0;
     for (Path keysDir : keyDirs) {
       try {
@@ -741,6 +748,28 @@ public final class FullNodeMain {
                                 .findFirst())
                     .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
                     .orElse(Ratio.ZERO);
+        // Q2 non-empty blocks: draw the body from the shared mempool. The supplier snapshots the
+        // mempool for this forge tick (capturing exactly the txs it returns); onForged then drains
+        // that captured set after the block is appended, so a tx submitted over N2C/N2N is forged
+        // once and not re-forged. Per-pool capture ref ⇒ each pool drains only what it forged; the
+        // shared mempool is also pruned by the follower on adoption of others' blocks.
+        java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedBody =
+            new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        java.util.function.Supplier<List<com.zw3rk.bean.ledger.conway.RawTx>> pendingTxs =
+            () -> {
+              List<Mempool.Tx> snapshot = mempool.snapshot();
+              capturedBody.set(snapshot);
+              return snapshot.stream().flatMap(t -> t.toRawTx().stream()).toList();
+            };
+        java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
+            forged -> {
+              List<Mempool.Tx> included = capturedBody.get();
+              if (!included.isEmpty()) {
+                mempool.remove(included.stream().map(t -> t.transaction().txId()).toList());
+                System.out.printf(
+                    "⚒️  block %d carried %d tx(s)%n", forged.blockNo(), included.size());
+              }
+            };
         ProducerService.start(
             chainDb,
             keys,
@@ -751,9 +780,11 @@ public final class FullNodeMain {
             protocolMajor,
             SnapshotLoader.loadNonces(snapshotStateBytes),
             SnapshotLoader.loadEpoch(snapshotStateBytes),
-            HeaderMonitor.randomnessStabilisationWindow(HeaderMonitor.securityParam(target.magic())),
+            HeaderMonitor.randomnessStabilisationWindow(
+                HeaderMonitor.securityParam(target.magic())),
             HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
-            List::of, // empty bodies for now — mempool inclusion is a follow-on
+            pendingTxs,
+            onForged,
             sigmaForEpoch,
             followEpochNonce,
             running);

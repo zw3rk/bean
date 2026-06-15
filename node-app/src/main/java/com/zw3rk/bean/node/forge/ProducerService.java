@@ -31,6 +31,7 @@ import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
 
@@ -56,7 +57,10 @@ public final class ProducerService {
    * Start the producer thread. {@code seedNonces}/{@code seedEpoch} come from the snapshot (the
    * producer evolves them as it forges); {@code sigmaForEpoch} yields this pool's σ for an epoch
    * (the live ledger tracker on a real network; a fixed value on a sole-pool devnet); {@code
-   * protocolMajor} is the chain's enacted major (the minor is the bean fingerprint).
+   * protocolMajor} is the chain's enacted major (the minor is the bean fingerprint). {@code
+   * pendingTxs} supplies each block's body (drawn from the mempool — empty list ⇒ empty block);
+   * {@code onForged} (nullable) runs after each forged block, e.g. to drain the mempool of the txs
+   * it carried so they are not re-forged.
    *
    * @return the producer thread (already started)
    */
@@ -73,6 +77,7 @@ public final class ProducerService {
       long stabilityWindow,
       Ratio activeSlotCoeff,
       Supplier<List<com.zw3rk.bean.ledger.conway.RawTx>> pendingTxs,
+      Consumer<ForgeLoop.Forged> onForged,
       LongFunction<Ratio> sigmaForEpoch,
       BlockProducer.FollowEpochNonce followEpochNonce,
       BooleanSupplier running) {
@@ -118,10 +123,20 @@ public final class ProducerService {
                       producer
                           .produce(Clock.fixed(now, ZoneOffset.UTC))
                           .ifPresent(
-                              b ->
-                                  System.out.printf(
-                                      "⚒️  forged block %d at slot %d, hash %s%n",
-                                      b.blockNo(), b.slot(), HexFormat.of().formatHex(b.hash())));
+                              b -> {
+                                System.out.printf(
+                                    "⚒️  forged block %d at slot %d, hash %s%n",
+                                    b.blockNo(), b.slot(), HexFormat.of().formatHex(b.hash()));
+                                // Drain the mempool of exactly the txs this block carried (or any
+                                // other post-forge hook). The snapshot the pendingTxs supplier
+                                // captured for THIS forge tick is what onForged removes, so it
+                                // stays precise: the loop is single-threaded, ChainDb.addBlock
+                                // already rejected a same-slot rival, and by the next slot the
+                                // drained txs are gone — no double-include across bean's pools.
+                                if (onForged != null) {
+                                  onForged.accept(b);
+                                }
+                              });
                       long slot = slotClock.currentSlot(Clock.fixed(now, ZoneOffset.UTC));
                       long sleepMs =
                           Math.max(
