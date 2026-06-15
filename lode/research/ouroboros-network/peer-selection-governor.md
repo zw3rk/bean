@@ -123,6 +123,15 @@ relays. A draw picks a *pool* by stake, then a *relay* uniformly within that poo
     priority; under strict priority, discovery (peer-share) starves connection work when `known` is
     perpetually below target — caught by the driver convergence test. Shedding before filling is
     causally correct (deactivate before close, establish before activate).
-  - Deferred: the async job loop (jobs on virtual threads + real `inProgress`), the timed churn
-    cadence, peer-quality metrics weighting, the live ledger-peer source (CertState, G2), and DNS
-    resolution. `activate`/`deactivate` are hooks the consensus follower attaches ChainSync/BlockFetch to.
+  - `activate`/`deactivate` are hooks the consensus follower attaches ChainSync/BlockFetch to.
+- **Slice 5 (done):** `PeerSelectionLoop` — the **async** control loop. Dispatches the slow
+  connection ops to an `Executor` (virtual threads in prod) so the control thread never blocks, and
+  tracks the governor's `inProgress` sets (finally exercised). Actor-style: all mutable state is
+  control-thread-only; jobs capture inputs on the control thread, do I/O on a worker, and post a
+  completion `Runnable` to a thread-safe queue the control thread drains (the queue is the only
+  cross-thread structure). `run(idleMillis)` blocks on the queue (no busy-spin); peer-share is
+  bounded by an in-flight cap + a tick cooldown.
+  - **Remaining to fully go live:** the **timed churn cadence** (`setTargets` on the 55-min/15-min
+    interval with fuzz), **peer-quality metrics** weighting in the pick policy, the live
+    **ledger-peer source** (CertState — G2's lane), and **DNS resolution** of domain/SRV relays;
+    plus wiring the loop into the node + the follower attaching ChainSync/BlockFetch to active peers.
