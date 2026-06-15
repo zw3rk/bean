@@ -49,6 +49,28 @@ public sealed interface PeerAddress permits PeerAddress.Ipv4, PeerAddress.Ipv6 {
     }
   }
 
+  /**
+   * Build a {@link PeerAddress} from a resolved {@link java.net.InetAddress} + port — the reverse
+   * of {@link #socketAddress()}, used by DNS resolution to turn a relay's resolved addresses into
+   * connectable peers.
+   */
+  static PeerAddress of(java.net.InetAddress address, int port) {
+    byte[] b = address.getAddress();
+    return switch (b.length) {
+      case 4 -> new Ipv4(word32(b, 0), port);
+      case 16 -> new Ipv6(word32(b, 0), word32(b, 4), word32(b, 8), word32(b, 12), port);
+      default -> throw new IllegalArgumentException("unexpected address length: " + b.length);
+    };
+  }
+
+  /** Read a big-endian unsigned 32-bit word from {@code b[off..off+3]}. */
+  private static long word32(byte[] b, int off) {
+    return ((b[off] & 0xFFL) << 24)
+        | ((b[off + 1] & 0xFFL) << 16)
+        | ((b[off + 2] & 0xFFL) << 8)
+        | (b[off + 3] & 0xFFL);
+  }
+
   /** An IPv4 peer: a single 32-bit address word and a port. */
   record Ipv4(long addr, int port) implements PeerAddress {
     public Ipv4 {
