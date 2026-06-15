@@ -131,7 +131,10 @@ public final class Mux implements AutoCloseable {
   private MuxChannel channelFor(int protocolId, boolean responder) {
     MuxChannel channel =
         channels.computeIfAbsent(
-            key(protocolId, responder), k -> new MuxChannel(this, protocolId, responder));
+            key(protocolId, responder),
+            k ->
+                new MuxChannel(
+                    this, protocolId, responder, MuxChannel.ingressCapFor(protocolId)));
     // If the mux has already torn down, a freshly-created channel must reflect
     // that so a subsequent receive() fails fast instead of blocking forever.
     if (closed) {
