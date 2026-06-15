@@ -60,7 +60,10 @@ public final class ProducerService {
    * protocolMajor} is the chain's enacted major (the minor is the bean fingerprint). {@code
    * pendingTxs} supplies each block's body (drawn from the mempool — empty list ⇒ empty block);
    * {@code onForged} (nullable) runs after each forged block, e.g. to drain the mempool of the txs
-   * it carried so they are not re-forged.
+   * it carried so they are not re-forged. {@code mayForge} (nullable, checked each slot before
+   * forging) gates production on the tip being forgeable — it returns false when bean's header
+   * validation rejected the current tip (G3 enforce-prep), so the producer never builds on a tip
+   * bean considers illegitimately produced; null ⇒ always forge.
    *
    * @return the producer thread (already started)
    */
@@ -80,6 +83,7 @@ public final class ProducerService {
       Consumer<ForgeLoop.Forged> onForged,
       LongFunction<Ratio> sigmaForEpoch,
       BlockProducer.FollowEpochNonce followEpochNonce,
+      BooleanSupplier mayForge,
       BooleanSupplier running) {
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
     ForgeLoop loop =
@@ -120,24 +124,33 @@ public final class ProducerService {
                   while (running.getAsBoolean()) {
                     try {
                       Instant now = Instant.now();
-                      producer
-                          .produce(Clock.fixed(now, ZoneOffset.UTC))
-                          .ifPresent(
-                              b -> {
-                                System.out.printf(
-                                    "⚒️  forged block %d at slot %d, hash %s%n",
-                                    b.blockNo(), b.slot(), HexFormat.of().formatHex(b.hash()));
-                                // Drain the mempool of exactly the txs this block carried (or any
-                                // other post-forge hook). The snapshot the pendingTxs supplier
-                                // captured for THIS forge tick is what onForged removes, so it
-                                // stays precise: the loop is single-threaded, ChainDb.addBlock
-                                // already rejected a same-slot rival, and by the next slot the
-                                // drained txs are gone — no double-include across bean's pools.
-                                if (onForged != null) {
-                                  onForged.accept(b);
-                                }
-                              });
-                      long slot = slotClock.currentSlot(Clock.fixed(now, ZoneOffset.UTC));
+                      Clock clock = Clock.fixed(now, ZoneOffset.UTC);
+                      // G3 enforce-prep: only forge when the tip is forgeable (mayForge). In
+                      // monitor
+                      // mode mayForge logs an advisory but still returns true; in enforce mode it
+                      // returns false when bean's header validation rejected the tip — so the
+                      // producer never builds on a tip bean considers illegitimately produced. The
+                      // slot is still slept through, so the loop stays aligned to slot boundaries.
+                      if (mayForge == null || mayForge.getAsBoolean()) {
+                        producer
+                            .produce(clock)
+                            .ifPresent(
+                                b -> {
+                                  System.out.printf(
+                                      "⚒️  forged block %d at slot %d, hash %s%n",
+                                      b.blockNo(), b.slot(), HexFormat.of().formatHex(b.hash()));
+                                  // Drain the mempool of exactly the txs this block carried (or any
+                                  // other post-forge hook). The snapshot the pendingTxs supplier
+                                  // captured for THIS forge tick is what onForged removes, so it
+                                  // stays precise: the loop is single-threaded, ChainDb.addBlock
+                                  // already rejected a same-slot rival, and by the next slot the
+                                  // drained txs are gone — no double-include across bean's pools.
+                                  if (onForged != null) {
+                                    onForged.accept(b);
+                                  }
+                                });
+                      }
+                      long slot = slotClock.currentSlot(clock);
                       long sleepMs =
                           Math.max(
                               1, Duration.between(now, slotClock.startOf(slot + 1)).toMillis());

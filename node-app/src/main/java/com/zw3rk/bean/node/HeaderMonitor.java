@@ -114,6 +114,20 @@ public final class HeaderMonitor {
   private long checked; // headers verified (with or without leadership)
   private long leadershipChecked; // of those, how many included the leader-stake threshold
   private long divergences;
+
+  /**
+   * Cap on tracked divergent header hashes — a healthy chain records none; bounds a pathological
+   * run.
+   */
+  private static final int MAX_TRACKED_DIVERGENT_HEADERS = 4096;
+
+  // G3 enforce-prep: header hashes (hex) of blocks that FAILED this monitor's Praos validation, so
+  // the block producer can avoid forging on a tip bean considers illegitimately produced.
+  // Thread-safe
+  // (the follow thread records, the producer thread reads) + bounded (a healthy chain records
+  // none).
+  private final java.util.Set<String> divergentHeaderHashes =
+      java.util.concurrent.ConcurrentHashMap.newKeySet();
   private long ocertChecked; // headers whose opcert counter was validated against a known baseline
   private long ocertViolations; // opcert-counter rule violations (CONS-5)
 
@@ -334,6 +348,12 @@ public final class HeaderMonitor {
     checked++;
     if (!ok) {
       divergences++;
+      // Record the block's identity hash (Blake2b-256 of the Conway header, ==
+      // BlockHeader.headerHash
+      // == ChainDb tip hash) so a block producer can refuse to build on this tip (G3 enforce-prep).
+      if (divergentHeaderHashes.size() < MAX_TRACKED_DIVERGENT_HEADERS) {
+        divergentHeaderHashes.add(HexFormat.of().formatHex(Blake2b.hash256(header)));
+      }
       System.err.printf(
           "[hdrmon] DIVERGENCE: header at slot %d (epoch %d%s) failed Praos header validation that"
               + " the network accepted — investigate before enforce mode%n",
@@ -379,6 +399,17 @@ public final class HeaderMonitor {
   /** Header-validation divergences logged so far (should be zero on a healthy chain). */
   public long divergenceCount() {
     return divergences;
+  }
+
+  /**
+   * Whether the block with this header hash FAILED bean's Praos header validation (G3
+   * enforce-prep). A block producer consults this before forging, to avoid building on a tip bean
+   * considers illegitimately produced. A hash this monitor never checked — e.g. bean's own forged
+   * block, or a block from before the monitor started — is not divergent (returns {@code false}).
+   * Thread-safe.
+   */
+  public boolean headerDiverged(byte[] blockHash) {
+    return divergentHeaderHashes.contains(HexFormat.of().formatHex(blockHash));
   }
 
   /** The epoch the monitor's maintained nonce is currently at (for tests). */

@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -223,6 +224,23 @@ final class HeaderMonitorTest {
   }
 
   @Test
+  void recordsTheDivergentHeaderHashSoAProducerCanAvoidForgingOnIt() {
+    // G3 enforce-prep: a header that fails Praos validation has its identity hash recorded, so the
+    // block producer can refuse to forge on a tip bean considers illegitimate. The hash is exactly
+    // BlockHeader.headerHash == ChainDb tip hash (Blake2b-256 of the Conway header).
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100));
+    byte[] hdr = header(100, issuer);
+    assertFalse(
+        m.headerDiverged(Blake2b.hash256(hdr)), "an unchecked header hash is not yet divergent");
+    m.check(hdr); // bogus crypto → fails Praos validation
+    assertEquals(1, m.divergenceCount());
+    assertTrue(
+        m.headerDiverged(Blake2b.hash256(hdr)), "the failed header's identity hash is recorded");
+    assertFalse(m.headerDiverged(filled(32, 0x99)), "an unrelated hash is not divergent");
+  }
+
+  @Test
   void verifiesCryptoOnlyForAnUnknownIssuer() {
     byte[] knownIssuer = filled(32, 0xAB);
     byte[] otherIssuer = filled(32, 0xCD);
@@ -260,7 +278,8 @@ final class HeaderMonitorTest {
     m.setLiveDistribution(
         epoch -> epoch == 1L ? Optional.of(distrWith(issuer, 1, 100)) : Optional.empty());
 
-    boolean ok = m.check(header(90_000, issuer)); // slot 90_000 → epoch 1, past the snapshot epoch 0
+    boolean ok =
+        m.check(header(90_000, issuer)); // slot 90_000 → epoch 1, past the snapshot epoch 0
     assertFalse(ok, "synthetic header fails the crypto chain");
     assertEquals(1L, m.currentEpoch(), "the monitor advanced to epoch 1");
     assertEquals(

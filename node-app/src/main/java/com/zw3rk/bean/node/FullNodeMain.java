@@ -501,6 +501,7 @@ public final class FullNodeMain {
             headerMonitor,
             snapshotStateBytes,
             mempool,
+            enforceValidation,
             running::get);
       }
 
@@ -695,6 +696,14 @@ public final class FullNodeMain {
    * is drawn from the shared mempool (a tx submitted over N2C/N2N is forged into the next bean
    * block, then drained so it is not re-forged). Defensive: any one pool's setup failure disables
    * only that pool, never the others nor the node.
+   *
+   * <p><b>G3 enforce-prep (validate-before-forge).</b> Before each slot, the producer consults the
+   * header monitor: if bean's Praos header validation rejected the current ChainDb tip, the
+   * producer either logs an advisory and forges anyway (monitor — the default, so a still-imperfect
+   * validator cannot stall production) or, when {@code enforce} is set, refuses to build on that
+   * tip. The hard skip is gated on {@code enforce} (== --enforce-validation) precisely because a
+   * false divergence would otherwise waste a legitimate leader slot — flip it only after a
+   * divergence-clean soak.
    */
   private static void startBlockProducer(
       java.util.List<Path> poolKeysDirs,
@@ -706,6 +715,7 @@ public final class FullNodeMain {
       HeaderMonitor headerMonitor,
       byte[] snapshotStateBytes,
       Mempool mempool,
+      boolean enforce,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -729,6 +739,40 @@ public final class FullNodeMain {
             ? null
             : epoch ->
                 headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
+    // G3 enforce-prep: gate forging on the current tip being one bean's header validation accepted.
+    // Shared across pools (it depends only on the tip + the monitor). Logs once per divergent tip
+    // (throttled by hash). In enforce mode it returns false ⇒ the producer skips the slot rather
+    // than building on an illegitimate tip; in monitor mode it warns but returns true (a still-
+    // imperfect validator must not stall production — the hard skip waits on a clean soak).
+    java.util.concurrent.atomic.AtomicReference<String> warnedDivergentTip =
+        new java.util.concurrent.atomic.AtomicReference<>("");
+    java.util.function.BooleanSupplier mayForge =
+        () -> {
+          if (headerMonitor == null) {
+            return true; // no header monitor (e.g. the --peers path) ⇒ no tip verdict to consult
+          }
+          var tip = chainDb.tip();
+          if (tip.isEmpty() || !headerMonitor.headerDiverged(tip.get().hash())) {
+            return true;
+          }
+          String hx = HexFormat.of().formatHex(tip.get().hash());
+          boolean firstWarn = !hx.equals(warnedDivergentTip.getAndSet(hx));
+          if (enforce) {
+            if (firstWarn) {
+              System.err.printf(
+                  "⚒️  not forging: tip %s… failed bean's header validation (enforce)%n",
+                  hx.substring(0, Math.min(16, hx.length())));
+            }
+            return false;
+          }
+          if (firstWarn) {
+            System.err.printf(
+                "⚒️  WARNING: forging on tip %s… that bean's header validation flagged"
+                    + " (monitor mode; --enforce-validation to skip such tips)%n",
+                hx.substring(0, Math.min(16, hx.length())));
+          }
+          return true;
+        };
     int started = 0;
     for (Path keysDir : keyDirs) {
       try {
@@ -787,6 +831,7 @@ public final class FullNodeMain {
             onForged,
             sigmaForEpoch,
             followEpochNonce,
+            mayForge,
             running);
         System.out.printf(
             "⚒️  --producer: forging as the pool in %s (id %s…, protocol major %d)%n",
