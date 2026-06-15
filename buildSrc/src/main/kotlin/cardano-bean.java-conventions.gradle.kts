@@ -15,6 +15,13 @@ repositories {
     mavenCentral()
 }
 
+// The -D system-property namespaces forwarded from the Gradle invocation into forked test +
+// JavaExec JVMs (which do not inherit them). A prefix sweep — so a new -Dcardano.bean.* / -Dbean.*
+// / opt-in (devnet./pluc./onchain./preview.) property works without extending a per-key allow-list.
+// Consumed by the Test + JavaExec configureEach blocks below.
+val FORWARDED_PROPERTY_PREFIXES =
+    listOf("cardano.bean.", "bean.", "devnet.", "pluc.", "onchain.", "preview.")
+
 java {
     toolchain {
         // Match any JDK 25 the nix shell exposes (vendor left unconstrained on
@@ -67,17 +74,25 @@ tasks.withType<Test>().configureEach {
         // Crash on OOM rather than limping with partial state.
         // Stack size for virtual threads carrying mini-protocols.
     )
-    // Forward opt-in integration-test overrides (host / magic / epoch nonce) from the Gradle CLI
-    // (-Dkey=value) into the forked test JVM, which otherwise does not inherit them.
-    for (key in listOf(
-        "devnet.host", "devnet.port", "devnet.magic", "devnet.epoch.nonce",
-        "preview.relay.host", "preview.relay.port",
-        // PluC differential-test opt-in + binary/corpus overrides (test + propertyTest).
-        "pluc.differential", "pluc.bin", "onchain.corpus", "onchain.sample",
-        // Live network soak opt-in (hits an external relay; default-skipped).
-        "bean.soak", "bean.soak.network", "bean.soak.minutes")) {
-        System.getProperty(key)?.let { systemProperty(key, it) }
-    }
+    // Forward every -D system property under a cardano-bean namespace from the Gradle invocation
+    // into the forked test JVM (which does not inherit them). A PREFIX SWEEP, not a per-key
+    // allow-list — adding a new -Dcardano.bean.foo / -Dbean.foo / opt-in (devnet./pluc./onchain./
+    // preview.) override then just works, instead of silently doing nothing until someone extends a
+    // list. Covers the integration-test overrides (devnet/relay host/port, epoch nonce), the PluC
+    // differential opt-ins, and the live soak opt-ins.
+    System.getProperties().stringPropertyNames()
+        .filter { name -> FORWARDED_PROPERTY_PREFIXES.any { name.startsWith(it) } }
+        .forEach { systemProperty(it, System.getProperty(it)) }
+}
+
+// Same forwarding for forked JavaExec JVMs (the node via :node-app:fullNode/forgeServe/localNode,
+// benches, etc.). Gradle does not pass -D to a forked JavaExec either, and the per-property
+// allow-list on fullNode kept biting (libsodium.path, then forge.protocol-major). The prefix sweep
+// means any -Dcardano.bean.foo=bar reaches the node — e.g. the producer's protocol major.
+tasks.withType<JavaExec>().configureEach {
+    System.getProperties().stringPropertyNames()
+        .filter { name -> FORWARDED_PROPERTY_PREFIXES.any { name.startsWith(it) } }
+        .forEach { systemProperty(it, System.getProperty(it)) }
 }
 
 // `check` runs unit + property tests (rule 0/4). Integration stays opt-in so

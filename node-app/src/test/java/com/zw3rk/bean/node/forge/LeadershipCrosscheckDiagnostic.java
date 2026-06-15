@@ -41,7 +41,7 @@ final class LeadershipCrosscheckDiagnostic {
   // Oracle inputs for Preview epoch 1329 (captured live):
   private static final String ETA_1329 =
       "111d58f6109e5adaaeb567c07cde8d8cf6ddf414501dc777e333446821fa5975"; // protocol-state
-                                                                          // epochNonce
+  // epochNonce
   private static final long POOL_SET_STAKE = 1_009_004_603_080L; // stake-snapshot pool stakeSet
   private static final long TOTAL_SET_STAKE =
       2_974_613_056_055_363L; // stake-snapshot total stakeSet
@@ -49,13 +49,16 @@ final class LeadershipCrosscheckDiagnostic {
 
   @Test
   void beanLeadsExactlyTheOracleScheduledSlot() throws Exception {
-    // Point at the BEAN pool's Preview key dir to run; skipped (no hardcoded path) otherwise:
-    //   BEAN_PREVIEW_POOL_KEYS=<dir containing vrf.skey/cold.vkey/…> (an env var so the forked
-    //   test JVM inherits it; a -D system property is not forwarded to it).
-    String dir = System.getenv("BEAN_PREVIEW_POOL_KEYS");
+    // Point at the BEAN pool's Preview key dir to run; skipped (no hardcoded path) otherwise.
+    // -Dcardano.bean.preview.pool-keys=<dir> now reaches the forked test JVM (the convention
+    // plugin forwards the cardano.bean.* namespace); BEAN_PREVIEW_POOL_KEYS env var also works.
+    String dir = System.getProperty("cardano.bean.preview.pool-keys");
+    if (dir == null) {
+      dir = System.getenv("BEAN_PREVIEW_POOL_KEYS");
+    }
     Assumptions.assumeTrue(
         dir != null && Files.exists(Path.of(dir, "vrf.skey")),
-        "set BEAN_PREVIEW_POOL_KEYS=<dir> to run the Preview leadership cross-check");
+        "set -Dcardano.bean.preview.pool-keys=<dir> to run the Preview leadership cross-check");
 
     PoolKeys keys = PoolKeys.loadFrom(Path.of(dir));
     byte[] eta = HexFormat.of().parseHex(ETA_1329);
