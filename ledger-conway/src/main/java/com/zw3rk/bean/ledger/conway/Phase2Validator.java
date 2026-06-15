@@ -142,11 +142,14 @@ public final class Phase2Validator {
     return new Result(allValid, errors, new ExBudget(totalCpu, totalMem), failed);
   }
 
-  // Forensic one-shot capture (off unless -Dcardano.bean.phase2.capture=<dir>): the first V3 MINT
-  // that errors dumps its peeled script, built ScriptContext, and redeemer for offline diff vs the
-  // node. Diagnostic only — no behaviour change when the property is unset.
-  private static final java.util.concurrent.atomic.AtomicBoolean CAPTURED =
-      new java.util.concurrent.atomic.AtomicBoolean(false);
+  // Forensic capture (off unless -Dcardano.bean.phase2.capture=<dir>): the first V3 script of each
+  // purpose (MINT, SPEND) that errors dumps its peeled script, built ScriptContext, redeemer, and
+  // the
+  // resolved-vs-expected validator hash for offline diff vs the node (see
+  // lode/runbooks/phase2-divergence-forensics.md). One-shot per purpose; diagnostic only — no
+  // behaviour change when the property is unset.
+  private static final java.util.Set<WitnessSet.Redeemer.Tag> CAPTURED =
+      java.util.concurrent.ConcurrentHashMap.newKeySet();
 
   private static void maybeCapture(
       WitnessSet.PlutusScript script,
@@ -157,21 +160,32 @@ public final class Phase2Validator {
       SlotTime slotTime,
       Exception err) {
     String dir = System.getProperty("cardano.bean.phase2.capture");
+    WitnessSet.Redeemer.Tag tag = redeemer.tag();
+    boolean wanted = tag == WitnessSet.Redeemer.Tag.MINT || tag == WitnessSet.Redeemer.Tag.SPEND;
     if (dir == null
         || script.language() != WitnessSet.PlutusScript.Language.V3
-        || redeemer.tag() != WitnessSet.Redeemer.Tag.MINT
-        || CAPTURED.getAndSet(true)) {
+        || !wanted
+        || !CAPTURED.add(tag)) {
       return;
     }
     try {
       java.util.HexFormat hex = java.util.HexFormat.of();
       byte[] ctx =
           ScriptContextBuilder.buildContext(script.language(), redeemer, tx, ws, utxo, slotTime);
+      // The validator hash the redeemer SHOULD resolve to (mint policy id, or the spent output's
+      // payment credential). If this differs from script.scriptHash() bean ran the wrong script.
+      String expected = expectedValidatorHash(tag, redeemer, tx, utxo);
       String body =
           "txid="
               + hex.formatHex(tx.txId())
+              + "\npurpose="
+              + tag
               + "\nerror="
               + err.getMessage()
+              + "\nresolvedHash="
+              + hex.formatHex(script.scriptHash())
+              + "\nexpectedHash="
+              + expected
               + "\nscriptFlat="
               + hex.formatHex(peelToFlat(script.cbor()))
               + "\ncontext="
@@ -180,10 +194,34 @@ public final class Phase2Validator {
               + (redeemer.redeemerCbor() == null ? "" : hex.formatHex(redeemer.redeemerCbor()))
               + "\n";
       java.nio.file.Files.writeString(
-          java.nio.file.Path.of(dir, "phase2-v3mint-capture.txt"), body);
+          java.nio.file.Path.of(dir, "phase2-v3" + tag.toString().toLowerCase() + "-capture.txt"),
+          body);
     } catch (Exception ignore) {
       // best-effort diagnostic
     }
+  }
+
+  /** The validator hash a redeemer should resolve to (hex), or {@code "?"} if not derivable. */
+  private static String expectedValidatorHash(
+      WitnessSet.Redeemer.Tag tag,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    java.util.HexFormat hex = java.util.HexFormat.of();
+    return switch (tag) {
+      case MINT -> hex.formatHex(ScriptContextBuilder.mintPolicy(redeemer, tx));
+      case SPEND -> {
+        List<Transaction.Input> sorted = ScriptContextBuilder.sortedInputs(tx.inputs());
+        if (utxo != null && redeemer.index() < sorted.size()) {
+          UtxoEntry e = utxo.get(sorted.get(redeemer.index()));
+          if (e != null && e.paymentCredential() != null) {
+            yield hex.formatHex(e.paymentCredential().hash());
+          }
+        }
+        yield "?";
+      }
+      default -> "?";
+    };
   }
 
   /**
