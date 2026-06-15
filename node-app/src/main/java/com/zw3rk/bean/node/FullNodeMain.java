@@ -111,6 +111,10 @@ public final class FullNodeMain {
     // not yet diffuse the mempool over N2N TxSubmission2 — use the single-peer default for tx
     // relay.
     List<String> peers = List.of();
+    // --ledger-peers N (P2P): curate the multi-peer follow set from the ledger — the --peers roots
+    // plus N stake-weighted, DNS-resolved ledger-pool relays (GovernorPeerProvider). Requires
+    // --snapshot (the ledger-state tracker supplies pool stake + relays). 0 ⇒ off.
+    int ledgerPeerTarget = 0;
     // ADR-0013 track 1: verify the snapshot's Mithril ancillary signature before trusting it. When
     // the snapshot carries an ancillary manifest + key, verification is fail-closed (a bad/absent
     // signature aborts the boot). --insecure-snapshot (or BEAN_INSECURE_SNAPSHOT=1) skips it — for
@@ -141,6 +145,7 @@ public final class FullNodeMain {
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
         case "--enforce-validation" -> enforceValidation = true;
         case "--peers" -> peers = List.of(args[++i].split(","));
+        case "--ledger-peers" -> ledgerPeerTarget = Integer.parseInt(args[++i]);
         case "--insecure-snapshot" -> insecureSnapshot = true;
         case "--mithril-ancillary-vkey" -> ancillaryVkey = Path.of(args[++i]);
         case "--producer" -> producerMode = true;
@@ -463,6 +468,22 @@ public final class FullNodeMain {
       // 1/20). Defensive: any seeding failure disables the tracker, never the node.
       LedgerStateTracker ledgerStateTracker =
           buildLedgerStateTracker(snapshotStateBytes, snapshotUtxo, network, target.magic());
+
+      // P2P (--ledger-peers): curate the multi-peer follow set from the governor's sources — the
+      // --peers roots plus stake-weighted, DNS-resolved ledger-pool relays. The governor selects;
+      // the existing multi-peer follower connects (live churn is a follow-up). Snapshot pools gain
+      // relays as they re-register on-chain (the snapshot reward-state row carries none).
+      if (ledgerPeerTarget > 0 && ledgerStateTracker != null) {
+        peers =
+            com.zw3rk.bean.node.p2p.GovernorPeerProvider.peers(
+                peers,
+                ledgerStateTracker.ledgerState(),
+                new com.zw3rk.bean.network.protocols.peerselection.SystemDnsResolver(),
+                ledgerPeerTarget,
+                new java.util.Random());
+        System.out.printf(
+            "🌐 governor peer set: %d peers (config roots + ledger pools)%n", peers.size());
+      }
 
       // G1b: feed the live per-epoch stake distribution to the header monitor so leadership (σ) is
       // checked past the snapshot epoch (removing the monitor's epoch-boundary pause). The tracker
