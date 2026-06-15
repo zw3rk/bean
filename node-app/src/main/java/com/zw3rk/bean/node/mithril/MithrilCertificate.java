@@ -54,9 +54,15 @@ public record MithrilCertificate(
     return !genesisSignatureHex.isEmpty();
   }
 
-  @SuppressWarnings("unchecked")
   public static MithrilCertificate parse(byte[] json) {
-    Object root = MithrilJson.parse(new String(json, StandardCharsets.UTF_8));
+    return fromJson(MithrilJson.parse(new String(json, StandardCharsets.UTF_8)));
+  }
+
+  /**
+   * Build from an already-parsed JSON value (a certificate object), e.g. one element of a chain.
+   */
+  @SuppressWarnings("unchecked")
+  public static MithrilCertificate fromJson(Object root) {
     if (!(root instanceof Map<?, ?> obj)) {
       throw new IllegalArgumentException("certificate is not a JSON object");
     }

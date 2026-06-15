@@ -179,7 +179,7 @@ public record AncillaryManifest(List<Entry> sortedEntries, byte[] signature) {
    * 64-byte signature) and "json-hex" (the hex decodes to the ASCII of a JSON byte array {@code
    * [b0,b1,…]} — e.g. the {@code ancillary.vkey} file GitHub ships).
    */
-  static byte[] decodeProtocolKeyHex(String hex, int expectedLen) {
+  public static byte[] decodeProtocolKeyHex(String hex, int expectedLen) {
     byte[] raw = HexFormat.of().parseHex(hex.trim());
     if (raw.length == expectedLen) {
       return raw; // plain bytes-hex

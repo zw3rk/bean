@@ -137,6 +137,36 @@ if [ -d "$DBROOT" ]; then
     say "ⓘ ancillary_manifest.json not persisted — bean boots with an 'unverified' warning."
     say "  (see ADR-0013 / lode/plan/mithril-in-node-verification.md)"
   fi
+
+  # --- Tier 2: persist the genesis vkey + the certificate chain (tip → genesis) ------------------
+  # bean re-verifies the STM chain-of-trust at boot (MithrilCertificateChain). The chain is walked
+  # from the snapshot's certificate via `previous_hash` to the genesis (Ed25519-signed) root.
+  # Best-effort + bounded; an incomplete fetch leaves boot to note it unverified.
+  printf '%s' "$GENESIS" > "$DBROOT/genesis.vkey"
+  if [ ! -f "$DBROOT/certificate-chain.json" ]; then
+    HASH="$DIGEST"
+    [ "$DIGEST" = "latest" ] && HASH="$(curl -sSL "$AGG/artifact/cardano-database" | jq -r '.[0].hash // empty')"
+    CERT_HASH="$(curl -sSL "$AGG/artifact/cardano-database/$HASH" | jq -r '.certificate_hash // empty')"
+    if [ -n "$CERT_HASH" ]; then
+      say "  fetching the certificate chain (tip → genesis)…"
+      : > "$DBROOT/.chain.tmp"; h="$CERT_HASH"; reached_genesis=0; i=0
+      while [ -n "$h" ] && [ "$i" -lt 20000 ]; do
+        c="$(curl -sSL "$AGG/certificate/$h")" || break
+        printf '%s\n' "$c" >> "$DBROOT/.chain.tmp"
+        if [ "$(printf '%s' "$c" | jq -r 'if .multi_signature=="" then 1 else 0 end')" = "1" ]; then
+          reached_genesis=1; break
+        fi
+        h="$(printf '%s' "$c" | jq -r '.previous_hash // ""')"; i=$((i + 1))
+      done
+      if [ "$reached_genesis" = "1" ]; then
+        jq -s '.' "$DBROOT/.chain.tmp" > "$DBROOT/certificate-chain.json"
+        say "✓ certificate-chain.json persisted ($((i + 1)) certs) — bean verifies it to genesis at boot"
+      else
+        say "ⓘ certificate chain fetch did not reach genesis; boot notes it unverified"
+      fi
+      rm -f "$DBROOT/.chain.tmp"
+    fi
+  fi
 fi
 
 # --- report the snapshot bean should load -------------------------------------------------------

@@ -1,6 +1,8 @@
 # Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 
-- **Status:** Tier 1 IMPLEMENTED (verifier + boot wiring + flags, 2026-06-15); Tier 2 proposed
+- **Status:** Tier 1 + Tier 2 IMPLEMENTED (2026-06-15) — verifier + boot wiring +
+  flags; STM aggregate + certificate-chain verify, validated against real certs.
+  Remaining: operational chain-fetch at scale.
 - **Date:** 2026-06-15
 - **Implements:** [ADR-0013](../decisions/0013-genesis-sync-and-bootstrap-trust.md)
   track 1 ("harden the snapshot trust in-node")
@@ -152,21 +154,31 @@ Effort: **~2–3 weeks** (no new crypto module; the work is the STM protocol mat
 — lottery/stake-threshold/aggregation — + the cert data model + chain walk).
 Validate each step against the Rust `mithril-stm` output with golden vectors.
 
-**In progress (2026-06-15)** — see [../research/mithril/stm-verification.md](../research/mithril/stm-verification.md)
-for the source-grounded spec. Landed + integrated:
-- data model + `ProtocolMessage.computeHash` = the `signed_message` (verified
-  against a vendored real certificate);
-- the precision-critical **lottery** (`Lottery`, exact Taylor-over-rationals,
-  validated vs an independent impl over 2000 cases);
-- the **BLS min-sig verify + lottery eval** (`MithrilBls`, over `Bls12381`,
-  self-contained sign/verify test).
+**DONE (2026-06-15)** — see [../research/mithril/stm-verification.md](../research/mithril/stm-verification.md)
+for the source-grounded spec. Tier 2 is implemented + validated against vendored
+**real** pre-release-preview data, all `node-app/.../mithril/`:
+- data model + `ProtocolMessage.computeHash` = the `signed_message` (matches a real cert);
+- the precision-critical **lottery** (`Lottery`, exact Taylor-over-rationals, vs an
+  independent impl over 2000 cases — ports mithril-stm's own proptest);
+- **BLS min-sig verify + eval + batched aggregate** (`MithrilBls`, over `Bls12381`:
+  empty-DST pairing, `Blake2b-128` scalars + MSM);
+- **AVK Merkle batch-path** (`MithrilMerkle`, validated by a ported tree-build +
+  Octopus path-gen across leaf counts);
+- **`MithrilStmVerifier`** — the full `ConcatenationProof::verify` orchestration;
+  the aggregator serves the AVK + `multi_signature` as **hex-of-JSON** (not the
+  binary codec), parsed with `MithrilJson`. **A real certificate's multi-signature
+  verifies end-to-end** (`MithrilCertificateTest.verifiesRealCertificateMultiSignature`);
+- **`MithrilCertificateChain`** — genesis Ed25519 verify (real genesis cert +
+  published vkey), per-cert STM, AVK chaining (same-epoch + boundary `next_avk`),
+  `verifyChain`/`verifyChainJson`; wired **fail-closed** into the boot path
+  (`MithrilSnapshotVerification`, consuming a persisted `certificate-chain.json` +
+  `genesis.vkey`). `make snapshot` persists the genesis vkey + walks the chain
+  tip→genesis.
 
-Remaining (the end-to-end-validated glue): the **AVK Merkle batch-path** verify,
-the **`StmAggrSig` deserialization** (the `multi_signature` codec), the
-**aggregate verify orchestration** (≥k distinct winning indices, per-signer
-eligibility + BLS + Merkle membership), and the **cert-chain walk** to the pinned
-`genesis.vkey` + boot wiring. Ultimate anchor: verify the vendored real
-certificate end-to-end.
+Operational note: the full chain-walk fetch at `make snapshot` (hundreds–thousands
+of certs to the era-genesis) is best-effort and not load-tested at scale; the
+verify logic is validated against real adjacent certs + the genesis. The
+per-certificate STM verify is the load-bearing stake-certification proof.
 
 ---
 

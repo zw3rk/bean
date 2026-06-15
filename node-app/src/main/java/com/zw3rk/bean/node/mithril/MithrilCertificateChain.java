@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.crypto.Ed25519;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -121,5 +122,21 @@ public final class MithrilCertificateChain {
       }
     }
     return false; // the chain never terminated at the genesis certificate
+  }
+
+  /**
+   * Verify a chain persisted as a JSON array of certificates (tip → … → genesis), as {@code make
+   * snapshot} fetches it. Throws {@link IllegalArgumentException} on malformed JSON.
+   */
+  public static boolean verifyChainJson(byte[] chainJson, byte[] genesisVerificationKey) {
+    Object parsed = MithrilJson.parse(new String(chainJson, StandardCharsets.UTF_8));
+    if (!(parsed instanceof List<?> arr)) {
+      throw new IllegalArgumentException("certificate chain is not a JSON array");
+    }
+    List<MithrilCertificate> chain = new ArrayList<>(arr.size());
+    for (Object element : arr) {
+      chain.add(MithrilCertificate.fromJson(element));
+    }
+    return verifyChain(chain, genesisVerificationKey);
   }
 }

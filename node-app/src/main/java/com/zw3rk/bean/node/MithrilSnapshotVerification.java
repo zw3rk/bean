@@ -18,6 +18,8 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.node.mithril.AncillaryManifest;
 import com.zw3rk.bean.node.mithril.MithrilAncillaryVerifier;
+import com.zw3rk.bean.node.mithril.MithrilCertificateChain;
+import com.zw3rk.bean.node.mithril.MithrilVerificationException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -88,6 +90,42 @@ final class MithrilSnapshotVerification {
     System.out.printf(
         "✓ Mithril ancillary signature verified (%d files, base %s)%n",
         manifest.sortedEntries().size(), baseDir);
+
+    verifyCertificateChain(snapshotDir);
+  }
+
+  private static final String CHAIN = "certificate-chain.json";
+  private static final String GENESIS_VKEY = "genesis.vkey";
+
+  /**
+   * Tier 2: verify the snapshot's STM certificate chain back to the pinned genesis vkey (the
+   * stake-majority chain-of-trust), if persisted. Fail-closed when present; a loud notice when not
+   * (the chain fetch at {@code make snapshot} is the operational step that lands it).
+   */
+  private static void verifyCertificateChain(Path snapshotDir) throws IOException {
+    Path chainFile = findUpwards(snapshotDir, CHAIN, 3);
+    if (chainFile == null) {
+      System.out.println(
+          "ⓘ Mithril certificate chain not present — snapshot stake-certification not verified;"
+              + " run `make snapshot` to persist it (see ADR-0013).");
+      return;
+    }
+    Path genesisVkeyFile = chainFile.getParent().resolve(GENESIS_VKEY);
+    if (!Files.isRegularFile(genesisVkeyFile)) {
+      throw new IllegalStateException(
+          "certificate chain "
+              + chainFile
+              + " is present but the genesis vkey ("
+              + genesisVkeyFile
+              + ") is not — run `make snapshot`, or --insecure-snapshot to skip");
+    }
+    byte[] genesisVkey =
+        AncillaryManifest.decodeProtocolKeyHex(Files.readString(genesisVkeyFile).trim(), 32);
+    if (!MithrilCertificateChain.verifyChainJson(Files.readAllBytes(chainFile), genesisVkey)) {
+      throw new MithrilVerificationException(
+          "Mithril certificate chain failed verification: " + chainFile);
+    }
+    System.out.println("✓ Mithril certificate chain verified to the pinned genesis vkey");
   }
 
   /** Find {@code name} in {@code start} or up to {@code maxUp} ancestor directories; else null. */

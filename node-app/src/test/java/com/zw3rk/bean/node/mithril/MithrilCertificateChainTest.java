@@ -84,6 +84,18 @@ final class MithrilCertificateChainTest {
   }
 
   @Test
+  void verifyChainJsonParsesAndVerifiesAPersistedChain() throws IOException {
+    // A persisted chain is a JSON array tip → … → genesis; a lone genesis array must verify.
+    String genesisArray =
+        "["
+            + new String(resource("real-preview-genesis-certificate.json"), StandardCharsets.UTF_8)
+            + "]";
+    assertTrue(
+        MithrilCertificateChain.verifyChainJson(
+            genesisArray.getBytes(StandardCharsets.UTF_8), genesisVkey()));
+  }
+
+  @Test
   void rejectsABrokenLink() throws IOException {
     MithrilCertificate tip = cert("real-preview-certificate.json");
     MithrilCertificate genesis = cert("real-preview-genesis-certificate.json");
