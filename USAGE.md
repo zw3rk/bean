@@ -93,5 +93,11 @@ nix develop -c make snapshot NETWORK=preview
 #   --peers host:port,host:port     follow MULTIPLE peers (MultiPeerFollower + bean fork choice)
 #   --ledger-peers <N>              P2P: curate the follow set = --peers roots + N stake-weighted,
 #                                   DNS-resolved ledger-pool relays (needs --snapshot). 0 ⇒ off.
+#                                   With this on, the follow set is re-sampled LIVE every 60s
+#                                   (ledger-peer churn) — watch "[multipeer] churn: +N -M" in the log.
 nix develop -c make node NETWORK=preview SNAPSHOT=db/preview/db/ledger/<slot>
+
+# Extra FullNodeMain flags not exposed as make vars go through NODE_EXTRA_ARGS (space-separated),
+# e.g. exercise live ledger-peer churn against the network (6 peers, skip Mithril verify):
+NODE_EXTRA_ARGS="--ledger-peers 6 --insecure-snapshot" nix develop -c make node NETWORK=preview
 ```

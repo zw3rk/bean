@@ -333,6 +333,13 @@ public final class MultiPeerFollower {
               wanted.remove(e.getKey());
               return true;
             });
+    // Observability: surface each rotation so the churn is visible in the node log (operators need
+    // to see the followed set turning over). Quiet when a cycle is a no-op (steady state).
+    if (!d.toStart().isEmpty() || !d.toStop().isEmpty()) {
+      System.out.printf(
+          "[multipeer] churn: +%d -%d → following %d peer(s); start=%s stop=%s%n",
+          d.toStart().size(), d.toStop().size(), threads.size(), d.toStart(), d.toStop());
+    }
   }
 
   /**

@@ -53,5 +53,9 @@ fi
 # properties, not this invocation's -D, so it silently sees nothing and the fork falls back to the
 # bare leaf name (→ CRY-1 boot failure). A fresh JVM per run reads the -D correctly (verified live
 # on darwin-1). The node is a single long-lived process, so the daemon buys nothing here anyway.
-echo "🫘 cardano-bean: starting full node on $NET ($SNAP)${ENFORCE:+ [ENFORCE]}" >&2
-exec gradle --no-daemon :node-app:fullNode "${LIBSODIUM_PROP[@]}" -PnodeArgs="--network $NET --snapshot $SNAP$ENFORCE"
+# Extra FullNodeMain flags, space-separated, e.g. NODE_EXTRA_ARGS="--ledger-peers 6 --insecure-snapshot"
+# (see USAGE.md for the flag list). Appended verbatim after the always-on --network/--snapshot.
+EXTRA="${NODE_EXTRA_ARGS:-}"
+
+echo "🫘 cardano-bean: starting full node on $NET ($SNAP)${ENFORCE:+ [ENFORCE]}${EXTRA:+ [$EXTRA]}" >&2
+exec gradle --no-daemon :node-app:fullNode "${LIBSODIUM_PROP[@]}" -PnodeArgs="--network $NET --snapshot $SNAP$ENFORCE${EXTRA:+ $EXTRA}"
