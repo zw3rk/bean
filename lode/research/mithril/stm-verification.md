@@ -48,7 +48,34 @@ The two parts that matter for Tier 2: `next_aggregate_verification_key` (this
 epoch's signature authorizes the NEXT epoch's AVK — the chain link) and
 `cardano_database_merkle_root` (binds the certified snapshot).
 
-## REMAINING — the STM aggregate-signature verify (#11) + chain (#12)
+## DONE (increment 2) — the precision-critical primitives
+
+- **Lottery** (`Lottery`, `#11a`): `is_lottery_won` ported faithfully (the exact
+  `num-integer` Taylor-over-rationals backend, NOT naive f64) over bean's `Ratio`
+  (+ `Ratio.fromDouble`/`negate`/`abs`). Validated against an independent trivial
+  impl over 2000 seeded cases + the breaks-early test (ports mithril-stm's own
+  `eligibility.rs` proptests).
+- **BLS single-sig verify + eval** (`MithrilBls`, `#11b`): min-sig BLS (sig =
+  48-byte G1, vkey = 96-byte G2, msg → G1, **empty DST**), pairing equality
+  `e(H(msg),pk) == e(sig,g2gen)` over bean's `Bls12381`; `ev = Blake2b-512("map" ‖
+  msg ‖ index_le64 ‖ sig)`. Self-contained sign/verify test (min-sig sign =
+  `sk·H(msg)` via scalar-mul) + tamper negatives + ev layout/sensitivity.
+
+## REMAINING — Merkle (#11c) + aggregate/codec (#11d) + chain (#12)
+
+Precise spec confirmed from source (ready to port):
+
+- **`concatenate_with_message(msg)` = `msg ‖ root`** (the BLS-signed message is the
+  `signed_message` bytes followed by the AVK Merkle root — NOT root+nr_leaves).
+- **Merkle leaf** = `Blake2b-256(leaf.as_bytes_for_merkle_tree())` (confirm the
+  RegParty byte layout in `merkle_tree/leaf.rs` — pk96 ‖ stake_le?).
+- **Batch-path verify** (`MerkleTreeBatchCommitment::verify_leaves_membership_from_batch_path`):
+  indices must be sorted; leaves placed at `i + nextPow2(nr_leaves) − 1`; walk up
+  with `parent(i)=(i−1)/2`, `sibling`; at each node combine `Blake2b256(left ‖
+  right)` drawing the missing side from `proof.values` (even idx → value‖leaf; odd
+  idx → leaf‖next-batch-leaf, or leaf‖value, or `leaf ‖ Blake2b256([0])` padding
+  when the sibling is beyond `nr_nodes = nr_leaves + nextPow2 − 1`); accept iff the
+  single remaining hash == root. `D = Blake2b-256` (MithrilMembershipDigest).
 
 ### Aggregate verify (paper fig. 6; `proof_system/concatenation/proof.rs`)
 `StmAggrSig::verify(msg, params, avk)`: for the set of single signatures, (a)

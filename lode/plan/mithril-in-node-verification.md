@@ -152,6 +152,22 @@ Effort: **~2–3 weeks** (no new crypto module; the work is the STM protocol mat
 — lottery/stake-threshold/aggregation — + the cert data model + chain walk).
 Validate each step against the Rust `mithril-stm` output with golden vectors.
 
+**In progress (2026-06-15)** — see [../research/mithril/stm-verification.md](../research/mithril/stm-verification.md)
+for the source-grounded spec. Landed + integrated:
+- data model + `ProtocolMessage.computeHash` = the `signed_message` (verified
+  against a vendored real certificate);
+- the precision-critical **lottery** (`Lottery`, exact Taylor-over-rationals,
+  validated vs an independent impl over 2000 cases);
+- the **BLS min-sig verify + lottery eval** (`MithrilBls`, over `Bls12381`,
+  self-contained sign/verify test).
+
+Remaining (the end-to-end-validated glue): the **AVK Merkle batch-path** verify,
+the **`StmAggrSig` deserialization** (the `multi_signature` codec), the
+**aggregate verify orchestration** (≥k distinct winning indices, per-signer
+eligibility + BLS + Merkle membership), and the **cert-chain walk** to the pinned
+`genesis.vkey` + boot wiring. Ultimate anchor: verify the vendored real
+certificate end-to-end.
+
 ---
 
 ## Where it sits / UX
