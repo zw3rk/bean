@@ -165,14 +165,15 @@ public final class UplcFlatDecoder {
         yield new UplcAst.Term.Constr(java.math.BigInteger.valueOf(constrTag), fields);
       }
       case 9 -> { // CASE
+        // Upstream `Flat`: Case arg cs = tag9 ‖ encode arg ‖ encode cs, where cs :: [Term] is the
+        // ordinary cons-bit list (1‖term … 0) — exactly a Constr's field list, NOT a length-prefixed
+        // or per-branch-tagged sequence. Branches are positional: branch i handles constr tag i, so
+        // assign constrTag = list index (matching the textual parser and the CEK's by-tag select).
         UplcAst.Term scrutinee = decodeTerm(r, false);
-        long branchCount = r.readNaturalLong();
+        List<UplcAst.Term> branchTerms = decodeTermList(r);
         List<UplcAst.Term.Branch> branches = new ArrayList<>();
-        for (long i = 0; i < branchCount; i++) {
-          long branchTag = r.readNaturalLong();
-          List<UplcAst.Name> bindings = List.of(); // flat format: bindings decoded separately
-          UplcAst.Term body = decodeTerm(r, false);
-          branches.add(new UplcAst.Term.Branch(branchTag, bindings, body));
+        for (int i = 0; i < branchTerms.size(); i++) {
+          branches.add(new UplcAst.Term.Branch(i, List.of(), branchTerms.get(i)));
         }
         yield new UplcAst.Term.Case(scrutinee, branches);
       }

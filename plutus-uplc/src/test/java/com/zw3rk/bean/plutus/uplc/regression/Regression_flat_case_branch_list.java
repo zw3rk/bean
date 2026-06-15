@@ -79,4 +79,27 @@ final class Regression_flat_case_branch_list {
     assertArrayEquals(
         GOLDEN, UplcFlatEncoder.encode(p), "re-encoded case must be byte-identical to canonical uplc");
   }
+
+  // The real V3 sums-of-products pattern: a constr WITH fields, branches that are lambdas binding
+  // those fields. canonical uplc 1.65.0.0:
+  //   (program 1.1.0 (case (constr 0 (con integer 5) (con integer 7)) (lam a (lam b a)) (lam a a)))
+  // constr tag 0 selects branch 0 = (lam a (lam b a)); the fields 5,7 are applied to it → 5.
+  private static final byte[] GOLDEN_FIELDS = HEX.parseHex("0101009800a4015480392200290009");
+
+  @Test
+  void decodesEvaluatesAndReEncodesConstrWithFields() {
+    UplcAst.Program p = UplcFlatDecoder.decode(GOLDEN_FIELDS);
+    assertInstanceOf(UplcAst.Term.Case.class, p.term());
+
+    CekMachine.CekValue v = CekMachine.evaluate(p.term());
+    assertInstanceOf(CekMachine.CekValue.Con.class, v);
+    UplcAst.Const result = ((CekMachine.CekValue.Con) v).value();
+    assertInstanceOf(UplcAst.Const.IntegerValue.class, result);
+    assertEquals(
+        BigInteger.valueOf(5),
+        ((UplcAst.Const.IntegerValue) result).value(),
+        "branch 0 (lam a (lam b a)) applied to fields 5,7 → 5");
+
+    assertArrayEquals(GOLDEN_FIELDS, UplcFlatEncoder.encode(p), "byte-identical round-trip");
+  }
 }

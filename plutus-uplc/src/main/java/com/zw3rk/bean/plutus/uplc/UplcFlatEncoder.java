@@ -135,6 +135,10 @@ public final class UplcFlatEncoder {
     Writer w = new Writer();
     encodeVersion(w, program.version());
     encodeTerm(w, program.term());
+    // The flat serialization byte-aligns the END of the stream with a filler (0*1 to the next byte
+    // boundary, a full 0x01 byte when already aligned) — without it the output is short/mis-padded
+    // versus the canonical `uplc` flat. The decoder ignores trailing filler.
+    w.writeFiller();
     return w.toByteArray();
   }
 
@@ -182,12 +186,16 @@ public final class UplcFlatEncoder {
         encodeTermList(w, fields);
       }
       case UplcAst.Term.Case(var scrutinee, var branches) -> {
+        // Case arg cs = tag9 ‖ encode arg ‖ encode cs, where cs :: [Term] is the cons-bit list
+        // (1‖term … 0), same as Constr's fields — NOT a Natural count. Branches are positional, so
+        // their list order is the constr-tag order (constrTag = index, as decoded/parsed).
         w.writeBits(9, 4);
         encodeTerm(w, scrutinee);
-        w.writeNatural(branches.size());
+        List<UplcAst.Term> bodies = new java.util.ArrayList<>(branches.size());
         for (var branch : branches) {
-          encodeTerm(w, branch.body());
+          bodies.add(branch.body());
         }
+        encodeTermList(w, bodies);
       }
     };
   }
