@@ -1,0 +1,125 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import com.zw3rk.bean.crypto.Ed25519;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+/**
+ * Mithril certificate-chain verification (mithril-common {@code certificate_verifier.rs}): the
+ * chain-of-trust from a certificate back to the pinned genesis verification key. ADR-0013 Tier 2,
+ * #12.
+ *
+ * <p>Soundness rests on three checks, all reusing the STM verifier:
+ *
+ * <ul>
+ *   <li><b>each certificate is stake-certified</b> — its multi-signature verifies over its protocol
+ *       message ({@link MithrilStmVerifier}), and {@code signed_message ==
+ *       protocol_message.computeHash()};
+ *   <li><b>consecutive certificates are cryptographically linked</b> via the AVK: within an epoch
+ *       {@code cert.AVK == prev.AVK}; at an epoch boundary {@code cert.AVK ==
+ *       prev.protocol_message.next_aggregate_verification_key} — and that next-AVK was itself
+ *       signed in {@code prev}'s (stake-certified) message, so the link cannot be forged;
+ *   <li><b>the chain root is the genesis certificate</b>, whose Ed25519 {@code genesis_signature}
+ *       over {@code signed_message} verifies against the pinned genesis verification key.
+ * </ul>
+ *
+ * The {@code previous_hash} pointer is used to fetch each predecessor; the cryptographic link is
+ * the AVK chaining above.
+ */
+public final class MithrilCertificateChain {
+
+  private MithrilCertificateChain() {}
+
+  /** Verify the genesis (chain-root) certificate against the pinned Ed25519 genesis vkey. */
+  public static boolean verifyGenesis(MithrilCertificate genesis, byte[] genesisVerificationKey) {
+    if (!genesis.isGenesis()) {
+      return false;
+    }
+    if (!genesis.signedMessage().equals(genesis.protocolMessage().computeHash())) {
+      return false;
+    }
+    byte[] signature;
+    try {
+      signature = AncillaryManifest.decodeProtocolKeyHex(genesis.genesisSignatureHex(), 64);
+    } catch (RuntimeException malformed) {
+      return false;
+    }
+    return Ed25519.verify(
+        genesisVerificationKey,
+        genesis.signedMessage().getBytes(StandardCharsets.US_ASCII),
+        signature);
+  }
+
+  /** Verify a standard (multi-signature) certificate: signed-message consistency + STM. */
+  public static boolean verifyStandard(MithrilCertificate cert) {
+    if (cert.isGenesis()) {
+      return false;
+    }
+    if (!cert.signedMessage().equals(cert.protocolMessage().computeHash())) {
+      return false;
+    }
+    return MithrilStmVerifier.verify(cert);
+  }
+
+  /**
+   * Whether {@code cert} chains onto its immediate predecessor {@code prev}: the {@code
+   * previous_hash} points at {@code prev}, and the AVK chains (same epoch ⇒ equal AVKs; the next
+   * epoch ⇒ {@code cert.AVK} equals {@code prev}'s signed {@code next_aggregate_verification_key}).
+   */
+  public static boolean linksTo(MithrilCertificate cert, MithrilCertificate prev) {
+    if (!cert.previousHash().equals(prev.hash())) {
+      return false;
+    }
+    if (cert.epoch() == prev.epoch()) {
+      return cert.aggregateVerificationKeyHex().equals(prev.aggregateVerificationKeyHex());
+    }
+    if (cert.epoch() == prev.epoch() + 1) {
+      return prev.protocolMessage()
+          .part(ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY)
+          .map(nextAvk -> nextAvk.equals(cert.aggregateVerificationKeyHex()))
+          .orElse(false);
+    }
+    return false; // certificates must be at the same or adjacent epochs
+  }
+
+  /**
+   * Verify a full chain, ordered tip → … → genesis: every standard certificate is stake-certified
+   * and links onto its successor in the list; the final certificate is the genesis, verified
+   * against the pinned vkey.
+   */
+  public static boolean verifyChain(
+      List<MithrilCertificate> tipToGenesis, byte[] genesisVerificationKey) {
+    if (tipToGenesis.isEmpty()) {
+      return false;
+    }
+    for (int i = 0; i < tipToGenesis.size(); i++) {
+      MithrilCertificate cert = tipToGenesis.get(i);
+      if (cert.isGenesis()) {
+        return i == tipToGenesis.size() - 1 && verifyGenesis(cert, genesisVerificationKey);
+      }
+      if (!verifyStandard(cert)) {
+        return false;
+      }
+      if (i + 1 >= tipToGenesis.size() || !linksTo(cert, tipToGenesis.get(i + 1))) {
+        return false; // a standard certificate must chain onto a present predecessor
+      }
+    }
+    return false; // the chain never terminated at the genesis certificate
+  }
+}

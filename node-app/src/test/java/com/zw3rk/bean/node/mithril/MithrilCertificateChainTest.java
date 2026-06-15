@@ -1,0 +1,93 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@link MithrilCertificateChain} — the chain-of-trust verification, anchored to vendored REAL
+ * pre-release-preview data: the genesis certificate + the published genesis Ed25519 vkey, and an
+ * adjacent (same-epoch) pair of standard certificates.
+ */
+final class MithrilCertificateChainTest {
+
+  private static byte[] resource(String name) throws IOException {
+    try (var in = MithrilCertificateChainTest.class.getResourceAsStream("/mithril/" + name)) {
+      if (in == null) {
+        throw new IOException("missing test resource: /mithril/" + name);
+      }
+      return in.readAllBytes();
+    }
+  }
+
+  private static MithrilCertificate cert(String name) throws IOException {
+    return MithrilCertificate.parse(resource(name));
+  }
+
+  private static byte[] genesisVkey() throws IOException {
+    return AncillaryManifest.decodeProtocolKeyHex(
+        new String(resource("real-preview-genesis.vkey"), StandardCharsets.UTF_8).trim(), 32);
+  }
+
+  @Test
+  void verifiesRealGenesisCertificate() throws IOException {
+    MithrilCertificate genesis = cert("real-preview-genesis-certificate.json");
+    assertTrue(genesis.isGenesis(), "the genesis certificate carries a genesis signature");
+    assertTrue(
+        MithrilCertificateChain.verifyGenesis(genesis, genesisVkey()),
+        "the genesis Ed25519 signature must verify against the pinned genesis vkey");
+  }
+
+  @Test
+  void rejectsGenesisUnderTheWrongKey() throws IOException {
+    MithrilCertificate genesis = cert("real-preview-genesis-certificate.json");
+    byte[] wrong = genesisVkey();
+    wrong[0] ^= 0x01;
+    assertFalse(MithrilCertificateChain.verifyGenesis(genesis, wrong));
+  }
+
+  @Test
+  void verifyChainAcceptsTheLoneGenesis() throws IOException {
+    MithrilCertificate genesis = cert("real-preview-genesis-certificate.json");
+    assertTrue(MithrilCertificateChain.verifyChain(List.of(genesis), genesisVkey()));
+  }
+
+  @Test
+  void standardCertificateVerifiesAndLinksToItsPredecessor() throws IOException {
+    MithrilCertificate tip = cert("real-preview-certificate.json");
+    MithrilCertificate prev = cert("real-preview-prev-certificate.json");
+    assertTrue(MithrilCertificateChain.verifyStandard(tip), "the tip cert is stake-certified");
+    assertTrue(MithrilCertificateChain.verifyStandard(prev), "the predecessor is stake-certified");
+    assertTrue(
+        MithrilCertificateChain.linksTo(tip, prev),
+        "the tip chains onto its predecessor (same-epoch AVK chaining)");
+  }
+
+  @Test
+  void rejectsABrokenLink() throws IOException {
+    MithrilCertificate tip = cert("real-preview-certificate.json");
+    MithrilCertificate genesis = cert("real-preview-genesis-certificate.json");
+    // The tip's previous_hash does not point at the (unrelated) genesis cert.
+    assertFalse(MithrilCertificateChain.linksTo(tip, genesis));
+  }
+}
