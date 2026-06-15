@@ -28,11 +28,13 @@ import java.util.Set;
  *
  * <p>The real governor races a monoid of guards via STM and acts on whichever fires first; we model
  * that as a deterministic <b>priority order</b> returning at most one action per tick (the driver
- * applies it, then re-decides — the same converge-over-ticks loop). Order (matching the upstream
- * composition): below-known (discover) → above-known (forget) → below-established (connect) →
- * above-established (close) → below-active (activate) → above-active (deactivate). The universal
- * count is {@code numToAct = target − current − inProgress}; local roots are never demoted or
- * forgotten.
+ * applies it, then re-decides — the same converge-over-ticks loop). Order: <b>shed excess → fill
+ * from known → discover last</b> — above-active (deactivate) → above-established (close) →
+ * above-known (forget) → below-established (connect) → below-active (activate) → below-known
+ * (peer-share). Discovery is intentionally last: with strict priority it must not starve connection
+ * work (the upstream races, so its textual order is not a strict priority); shedding before filling
+ * is causally correct (deactivate before close, establish before activate). The universal count is
+ * {@code numToAct = target − current − inProgress}; local roots are never demoted or forgotten.
  *
  * <p>Deferred (driver/policy/later-slice concerns, documented in {@code
  * peer-selection-governor.md}): the connect back-off window, peer-quality weighting
@@ -51,36 +53,23 @@ public final class PeerSelectionGovernor {
     int established = s.established().size();
     int active = s.active().size();
 
-    // 1. Below known target → ask established peers (PeerSharing) for more. Needs someone to ask.
-    if (known < t.known() && !s.established().isEmpty()) {
-      int amount = Math.min(255, t.known() - known);
-      return Optional.of(new PeerSelectionAction.RequestPeerShare(amount));
-    }
+    // --- shed excess (top down: deactivate before close before forget) ---
 
-    // 2. Above known target (and cold peers exist) → forget excess cold peers.
-    if (known > t.known() && known > established) {
+    // 1. Above active target → demote hot → warm (deactivate). Never local roots.
+    if (active > t.active()) {
       Set<PeerAddress> candidates =
           PeerSelectionState.minus(
-              PeerSelectionState.minus(s.cold(), s.localRoots()), ip.promoteCold());
-      int numToForget = Math.min(known - t.known(), candidates.size());
-      Set<PeerAddress> pick = policy.pick(candidates, numToForget);
-      if (!pick.isEmpty()) {
-        return Optional.of(new PeerSelectionAction.ForgetCold(pick));
+              PeerSelectionState.minus(s.active(), s.localRoots()), ip.demoteHot());
+      int numToDemote = Math.min(active - t.active() - ip.demoteHot().size(), candidates.size());
+      if (numToDemote > 0) {
+        Set<PeerAddress> pick = policy.pick(candidates, numToDemote);
+        if (!pick.isEmpty()) {
+          return Optional.of(new PeerSelectionAction.DemoteHot(pick));
+        }
       }
     }
 
-    // 3. Below established target → promote cold → warm (establish connections).
-    int promoteColdNeeded = t.established() - established - ip.promoteCold().size();
-    if (promoteColdNeeded > 0) {
-      Set<PeerAddress> candidates = PeerSelectionState.minus(s.cold(), ip.promoteCold());
-      Set<PeerAddress> pick =
-          policy.pick(candidates, Math.min(promoteColdNeeded, candidates.size()));
-      if (!pick.isEmpty()) {
-        return Optional.of(new PeerSelectionAction.PromoteCold(pick));
-      }
-    }
-
-    // 4. Above established target → demote warm → cold (close). Never local roots / non-warm.
+    // 2. Above established target → demote warm → cold (close). Never local roots / non-warm.
     if (established > t.established()) {
       Set<PeerAddress> candidates =
           PeerSelectionState.minus(
@@ -97,6 +86,31 @@ public final class PeerSelectionGovernor {
       }
     }
 
+    // 3. Above known target (and cold peers exist) → forget excess cold peers.
+    if (known > t.known() && known > established) {
+      Set<PeerAddress> candidates =
+          PeerSelectionState.minus(
+              PeerSelectionState.minus(s.cold(), s.localRoots()), ip.promoteCold());
+      int numToForget = Math.min(known - t.known(), candidates.size());
+      Set<PeerAddress> pick = policy.pick(candidates, numToForget);
+      if (!pick.isEmpty()) {
+        return Optional.of(new PeerSelectionAction.ForgetCold(pick));
+      }
+    }
+
+    // --- fill from the known set (bottom up: establish before activate) ---
+
+    // 4. Below established target → promote cold → warm (establish connections).
+    int promoteColdNeeded = t.established() - established - ip.promoteCold().size();
+    if (promoteColdNeeded > 0) {
+      Set<PeerAddress> candidates = PeerSelectionState.minus(s.cold(), ip.promoteCold());
+      Set<PeerAddress> pick =
+          policy.pick(candidates, Math.min(promoteColdNeeded, candidates.size()));
+      if (!pick.isEmpty()) {
+        return Optional.of(new PeerSelectionAction.PromoteCold(pick));
+      }
+    }
+
     // 5. Below active target → promote warm → hot (activate heavy protocols).
     int promoteWarmNeeded = t.active() - active - ip.promoteWarm().size();
     if (promoteWarmNeeded > 0) {
@@ -110,18 +124,12 @@ public final class PeerSelectionGovernor {
       }
     }
 
-    // 6. Above active target → demote hot → warm (deactivate). Never local roots.
-    if (active > t.active()) {
-      Set<PeerAddress> candidates =
-          PeerSelectionState.minus(
-              PeerSelectionState.minus(s.active(), s.localRoots()), ip.demoteHot());
-      int numToDemote = Math.min(active - t.active() - ip.demoteHot().size(), candidates.size());
-      if (numToDemote > 0) {
-        Set<PeerAddress> pick = policy.pick(candidates, numToDemote);
-        if (!pick.isEmpty()) {
-          return Optional.of(new PeerSelectionAction.DemoteHot(pick));
-        }
-      }
+    // --- discover last (so it never starves connection work) ---
+
+    // 6. Below known target → ask established peers (PeerSharing) for more. Needs someone to ask.
+    if (known < t.known() && !s.established().isEmpty()) {
+      int amount = Math.min(255, t.known() - known);
+      return Optional.of(new PeerSelectionAction.RequestPeerShare(amount));
     }
 
     return Optional.empty(); // within target — nothing to do
