@@ -444,3 +444,31 @@ Credential); the committee quorum is a Plutus tuple `Rational` (`Constr 0 [I,I]`
 *inside* ChangedParameters are the ledger `List [I,I]` form. A golden-independent decode-back test
 (`v3ProposalProceduresCoverGovernanceActionArms`) locks the structure. Remaining residuals unchanged
 (validRange ×3, txCerts deposit, V3 wdrl order).
+
+### ROOT CAUSE — residual live V3-MINT "unBData got Constr" divergences (FIXED)
+
+The live-Preprod soak's residual phase-2 divergences (reported variously as "Encountered error
+term" / "unBData got Constr" on V3 mints) were **never a ScriptContext or CEK bug**. Settled
+offline with a purpose-built haskell cardano-ledger tool (`~/Projects/iohk/ctxdump`, input-output-hk
+devx `ghc96-iog`; uses `toPlutusTxInfo`/`toPlutusArgs` + the canonical `plutus-ledger-api`
+evaluator) on a captured failing tx (Preprod `52ac3990…703d`, block 4821848, **isValid=True**,
+2 spend + 2 mint redeemers, mint policies `650dfc0e…`(B) and `d981d0a1…`(A)):
+
+1. bean's 16-field V3 `TxInfo` == the node's `toPlutusTxInfo` **byte-for-byte** (only `validRange`
+   differed — see below).
+2. The captured `scriptFlat` hashes to **`650dfc0e`** (policy B) but bean ran it under policy A's
+   `scriptInfo` (`MintingScript d981d0a1`) and redeemer (`Constr0[Constr0[B txid,I 0]]`).
+3. The **real `d981d0a1` script × bean's `d981d0a1` ScriptContext → SUCCESS** (CPU 74.2M, mem 198K).
+   The `650dfc0e` script × that same context → the exact `unBData (Constr 0 [B txid, I 0])` error.
+
+**Root cause:** `Phase2Validator.findScript` MINT branch ignored `redeemer.index()` — it looped the
+mint's policy ids and returned the first whose script resolved, so every mint redeemer in a
+multi-policy tx ran the same script. **Fix:** resolve by the policy id at the redeemer's index,
+reusing `ScriptContextBuilder.mintPolicy` (the sorted Mint `RdmrPtr` order the scriptInfo is built
+from). Regression: `Regression_phase2_multi_mint_script_pairing`.
+
+**Separate bug surfaced (tracked elsewhere):** bean's `validRange` POSIXTime is **19 days
+(1,641,600 s) ahead** of the node's. The node value is authoritative — Preprod genesis systemStart
+2022-06-01 + 1 s slots, cross-checked against Koios `absolute_slot=125,756,973` for the tx. Does
+NOT cause the unBData error (validRange is all `Constr`/`I`); fix in bean's `SlotTime` slot→POSIXTime
+conversion separately. See lode/research/plutus/ (validRange frontier) + the `bean-phase2` worktree.
