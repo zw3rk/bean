@@ -201,14 +201,30 @@ Ordered by risk-reduction per effort. Items 1–3 protect bean from a malicious
 **upstream** (needed regardless of P2P); 4 gates untrusted **inbound**; 8 is the P2P
 feature.
 
-1. **Bearer read/idle timeout** (slow-loris) — 10 s handshake / 30 s post-handshake on the `StreamBearer` read; + a timeout test.
-2. **Per-mini-protocol ingress byte caps** replacing the single 16 MiB — adopt the `maximumIngressQueue` table; + overrun-teardown property test per protocol.
-3. **Per-protocol-state time/size limits** in the typed state machines (`ProtocolTimeLimits`/`SizeLimits`); + "peer stalls in state X" tests.
-4. **`RelayServer` connection limits** — `AcceptedConnectionsLimit` (soft backoff + hard block) + per-IP /64 rate limit; + tests. *(Before any untrusted-inbound / public-relay use.)*
-5. **TxSubmission2** ack-window / inflight / scoring enforcement; + property tests.
-6. **Adversarial codec/state-machine matrix** (Tier-B): CBOR depth cap, unknown-proto-id, intersect-points cap (100), wrong-message-in-state.
-7. **CDDL conformance gate** — vendor the specs + add `cddl`/`diag2cbor.rb` to the nix shell; wire into `make` as a codec check.
-8. **P2P milestone (future, M-class):** PeerSharing(10) → connection manager → peer-selection governor + churn → ledger/big-ledger peers. Design from Amaru ADR-024.
+1. **Bearer read/idle timeout** (slow-loris) — **DONE for the handshake phase** on the inbound
+   `RelayServer` (`a208e3…`/`55d72c…`): a 10 s read timeout during handshake, cleared once a version
+   is agreed so steady-state idle is unaffected. The **steady-state (post-handshake) timeout is
+   deferred** — it would false-trip a healthy idle ChainSync unless it is keep-alive-aware, so it
+   must be done on the follow loop (`NodeFollower`) by that owner and confirmed under a live soak.
+2. **Per-mini-protocol ingress byte caps** — **DONE** (`a208e344`): `MuxChannel.ingressCapFor` adopts
+   the exact upstream `maximumIngressQueue` table; `MuxIngressCapTest` covers values + overrun
+   teardown. (Found bean's old 16 MiB blanket was *too tight* for BlockFetch's ~22 MiB.)
+3. **Per-protocol-state time/size limits** — *remaining.* The ingress caps (item 2) already bound
+   per-peer memory; the finer per-state `ProtocolTimeLimits`/`SizeLimits` couple to the typed state
+   machines + the follow loop's timing, so they belong with the follow owner (regression-risky;
+   soak-gated).
+4. **`RelayServer` connection limits** — **DONE** (`55d72c51`): the global cap (256) already existed;
+   added a per-exact-IP cap (32) + the handshake timeout (item 1). Per-/64 grouping is a refinement.
+5. **TxSubmission2** ack-window / inflight — **already in place**: `MAX_UNACKED=10` enforced both
+   directions (window-overrun teardown), `MAX_REQUEST_TXIDS`, `MAX_REPLY_BYTES`, `MAX_OUTSTANDING`,
+   Word16 ack/req bounds. Per-peer *scoring* (withholding) is the only remaining refinement.
+6. **Adversarial codec/state-machine matrix** (Tier-B): CBOR depth cap **already done**
+   (`CborReader.MAX_NESTING_DEPTH`); intersect-points count cap **deliberately skipped** (interop
+   false-reject risk; the ChainSync ingress cap already bounds that message). Wrong-message-in-state
+   covered by the existing arity validation (H-9). Remaining: a consolidated adversarial test matrix.
+7. **CDDL conformance gate** — *remaining* (tooling).
+8. **P2P milestone (future, M-class):** PeerSharing(10) → connection manager → peer-selection
+   governor + churn → ledger/big-ledger peers. Design from Amaru ADR-024.
 
 ## 8. Corrections & confirmations
 
