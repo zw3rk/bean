@@ -244,12 +244,20 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     }
   }
 
-  /** Fold one block's VRF output + header hash into the evolving/candidate nonce. */
+  /** Fold one block's VRF output + lab nonce into the evolving/candidate nonce. */
   private void foldBlock(BlockHeader header) {
+    // The lab nonce is the header's PREV-hash (the parent's hash) cast directly to a nonce —
+    // ouroboros-consensus reupdateChainDepState: praosStateLabNonce = prevHashToNonce(hvPrevHash b),
+    // NOT this header's own hash (the genesis successor's empty prev-hash → the neutral nonce). lab
+    // becomes the next epoch boundary's lastEpochBlock, so using the own hash here off-set every
+    // self-computed epoch nonce by one block (the same bug HeaderMonitor fixed; the constant-hash
+    // test fixture masked it here). See lode/research/crypto/praos-nonce.md.
+    byte[] prev = header.prevHash();
+    Nonce labNonce = (prev == null || prev.length == 0) ? Nonce.NEUTRAL : new Nonce(prev);
     nonces =
         nonces.applyBlock(
             header.vrfOutput(),
-            new Nonce(header.headerHash()),
+            labNonce,
             header.slot(),
             epochs.firstSlotOf(currentEpoch + 1),
             randomnessStabilisationWindow);

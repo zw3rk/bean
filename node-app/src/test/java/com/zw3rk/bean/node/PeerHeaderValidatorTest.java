@@ -189,4 +189,86 @@ final class PeerHeaderValidatorTest {
         Arrays.equals(crypto.noncesSeen.get(0), crypto.noncesSeen.get(1)),
         "the epoch nonce handed to crypto changes across the boundary");
   }
+
+  /**
+   * Regression: {@code foldBlock} recorded each block's OWN hash as the lab nonce, but
+   * ouroboros-consensus {@code reupdateChainDepState} uses {@code prevHashToNonce(prevHash)} — the
+   * PARENT's hash. The lab becomes the next tick's {@code lastEpochBlock}, which combines with the
+   * candidate to form the epoch nonce — so the wrong lab corrupts every self-computed epoch nonce
+   * from the SECOND boundary on (100% header divergence past the boundary on the live --peers
+   * path). The other fixtures mask it with a constant own-hash + empty prev-hash; this one uses a
+   * linked chain (each block's prev-hash = the previous block's own hash) across two boundaries.
+   */
+  @Test
+  void boundaryEpochNonceUsesEachBlocksPrevHashNotItsOwnHash() {
+    StubCrypto crypto = new StubCrypto();
+    PeerHeaderValidator v = validator(crypto, -1L, Map.of());
+
+    // Epoch length 10, freeze window 2 ⇒ the candidate tracks then freezes at slot ≥ 8 each epoch.
+    // Two self-computed boundaries (0→1→2) so the lab recorded in epoch 0 reaches the epoch nonce.
+    List<BlockHeader> chain = new ArrayList<>();
+    byte[] prev = filled(32, 0x66); // a non-empty prev for the first block (distinct from own hash)
+    int[][] plan = {{5, 0x20}, {7, 0x21}, {8, 0x22}, {15, 0x23}, {17, 0x24}, {18, 0x25}, {25, 0x26}};
+    for (int[] p : plan) {
+      BlockHeader h = headerWithPrev(p[0], ISSUER_A, 0, p[1], p[0], prev);
+      chain.add(h);
+      prev = h.headerHash(); // link: the next block's prev-hash is this block's own hash
+    }
+    for (BlockHeader h : chain) {
+      assertTrue(v.verify(h), "the stub crypto accepts; we are exercising the nonce evolution only");
+    }
+    byte[] etaAtSecondBoundary = crypto.noncesSeen.get(crypto.noncesSeen.size() - 1); // η at slot 25
+
+    byte[] correct = referenceEtaAt(chain, 25L, true); // evolved with the PREV-hash lab (reference)
+    byte[] buggy = referenceEtaAt(chain, 25L, false); // evolved with the OWN-hash lab (the old bug)
+    assertArrayEquals(
+        correct,
+        etaAtSecondBoundary,
+        "η at the second self-computed boundary must use the prev-hash lab (reupdateChainDepState)");
+    assertFalse(
+        Arrays.equals(buggy, etaAtSecondBoundary),
+        "and must differ from the own-hash value the bug produced (else the test can't catch it)");
+  }
+
+  private static BlockHeader headerWithPrev(
+      long slot, byte[] issuer, long opcert, int vrf, int rawSeed, byte[] prevHash) {
+    return new BlockHeader(
+        BlockHeader.CONWAY_ERA,
+        slot, // blockNo (irrelevant to the validator)
+        slot,
+        prevHash,
+        issuer,
+        filled(64, vrf),
+        1L,
+        filled(32, 0x44),
+        opcert,
+        9L,
+        0L,
+        new byte[] {(byte) rawSeed, (byte) slot});
+  }
+
+  /**
+   * Evolve the seed nonces over {@code chain} exactly as the validator does (tick at each boundary,
+   * then {@code applyBlock}), returning the epoch nonce in force AT {@code targetSlot} (after that
+   * block's tick, before its fold). {@code usePrevHash} selects the correct prev-hash lab vs the
+   * buggy own-hash lab.
+   */
+  private static byte[] referenceEtaAt(
+      List<BlockHeader> chain, long targetSlot, boolean usePrevHash) {
+    PraosNonces n = seed();
+    long epoch = 0;
+    for (BlockHeader h : chain) {
+      while (epoch < TEN_SLOT_EPOCHS.epochOf(h.slot())) {
+        n = n.tickEpoch();
+        epoch++;
+      }
+      if (h.slot() == targetSlot) {
+        return n.epoch().value();
+      }
+      byte[] lab = usePrevHash ? h.prevHash() : h.headerHash();
+      Nonce labNonce = (lab == null || lab.length == 0) ? Nonce.NEUTRAL : new Nonce(lab);
+      n = n.applyBlock(h.vrfOutput(), labNonce, h.slot(), TEN_SLOT_EPOCHS.firstSlotOf(epoch + 1), 2L);
+    }
+    throw new IllegalStateException("targetSlot not in chain");
+  }
 }
