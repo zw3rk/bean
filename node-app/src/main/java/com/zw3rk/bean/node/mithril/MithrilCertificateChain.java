@@ -55,6 +55,9 @@ public final class MithrilCertificateChain {
     if (!genesis.signedMessage().equals(genesis.protocolMessage().computeHash())) {
       return false;
     }
+    if (!epochMatchesProtocolMessage(genesis)) {
+      return false;
+    }
     byte[] signature;
     try {
       signature = AncillaryManifest.decodeProtocolKeyHex(genesis.genesisSignatureHex(), 64);
@@ -75,6 +78,9 @@ public final class MithrilCertificateChain {
     if (!cert.signedMessage().equals(cert.protocolMessage().computeHash())) {
       return false;
     }
+    if (!epochMatchesProtocolMessage(cert)) {
+      return false;
+    }
     return MithrilStmVerifier.verify(cert);
   }
 
@@ -87,16 +93,40 @@ public final class MithrilCertificateChain {
     if (!cert.previousHash().equals(prev.hash())) {
       return false;
     }
-    if (cert.epoch() == prev.epoch()) {
-      return cert.aggregateVerificationKeyHex().equals(prev.aggregateVerificationKeyHex());
+    boolean sameEpoch = cert.epoch() == prev.epoch();
+    boolean nextEpoch = cert.epoch() == prev.epoch() + 1;
+    if (!sameEpoch && !nextEpoch) {
+      return false; // epochs must be the same or adjacent (no gap)
     }
-    if (cert.epoch() == prev.epoch() + 1) {
-      return prev.protocolMessage()
-          .part(ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY)
-          .map(nextAvk -> nextAvk.equals(cert.aggregateVerificationKeyHex()))
-          .orElse(false);
-    }
-    return false; // certificates must be at the same or adjacent epochs
+    // The AVK chains (the stake distribution hand-off) AND the protocol parameters chain (so an
+    // adversarial cert cannot weaken k/m/phi_f to forge a quorum — both are committed in prev's
+    // stake-certified message at an epoch boundary, or unchanged within an epoch).
+    boolean avkChains =
+        sameEpoch
+            ? cert.aggregateVerificationKeyHex().equals(prev.aggregateVerificationKeyHex())
+            : prev.protocolMessage()
+                .part(ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY)
+                .map(nextAvk -> nextAvk.equals(cert.aggregateVerificationKeyHex()))
+                .orElse(false);
+    boolean parametersChain =
+        sameEpoch
+            ? cert.parameters().chainedEquals(prev.parameters())
+            : prev.protocolMessage()
+                .part(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS)
+                .map(hash -> hash.equals(cert.parameters().computeHash()))
+                .orElse(false);
+    return avkChains && parametersChain;
+  }
+
+  /**
+   * The certificate's {@code current_epoch} protocol-message part must be present and equal its
+   * epoch (upstream {@code verify_epoch_matches_protocol_message}).
+   */
+  private static boolean epochMatchesProtocolMessage(MithrilCertificate cert) {
+    return cert.protocolMessage()
+        .part(ProtocolMessage.PartKey.CURRENT_EPOCH)
+        .map(epoch -> epoch.equals(Long.toString(cert.epoch())))
+        .orElse(false);
   }
 
   /**

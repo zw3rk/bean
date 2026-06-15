@@ -30,6 +30,15 @@ import java.util.Map;
  */
 final class MithrilJson {
 
+  /**
+   * Maximum object/array nesting depth. This parser consumes UNTRUSTED snapshot artifacts; a
+   * recursive descent on deeply-nested input would otherwise {@code StackOverflowError} (a DoS).
+   * Mithril certificates/manifests nest only a handful deep; 1024 is far above that yet well below
+   * the JVM recursion limit, so it rejects a hostile blob with a clean exception instead of
+   * crashing (mirrors the CBOR reader's depth cap).
+   */
+  private static final int MAX_DEPTH = 1024;
+
   private final String s;
   private int i;
 
@@ -41,7 +50,7 @@ final class MithrilJson {
   static Object parse(String json) {
     MithrilJson p = new MithrilJson(json);
     p.ws();
-    Object v = p.value();
+    Object v = p.value(0);
     p.ws();
     if (p.i != p.s.length()) {
       throw new IllegalArgumentException("trailing data after JSON value at offset " + p.i);
@@ -49,14 +58,14 @@ final class MithrilJson {
     return v;
   }
 
-  private Object value() {
+  private Object value(int depth) {
     if (i >= s.length()) {
       throw new IllegalArgumentException("unexpected end of JSON");
     }
     char c = s.charAt(i);
     return switch (c) {
-      case '{' -> object();
-      case '[' -> array();
+      case '{' -> object(depth);
+      case '[' -> array(depth);
       case '"' -> string();
       case 't', 'f' -> literalBool();
       case 'n' -> literalNull();
@@ -64,7 +73,10 @@ final class MithrilJson {
     };
   }
 
-  private Map<String, Object> object() {
+  private Map<String, Object> object(int depth) {
+    if (depth >= MAX_DEPTH) {
+      throw new IllegalArgumentException("JSON nesting exceeds " + MAX_DEPTH + " (possible DoS)");
+    }
     expect('{');
     Map<String, Object> m = new LinkedHashMap<>();
     ws();
@@ -78,7 +90,7 @@ final class MithrilJson {
       ws();
       expect(':');
       ws();
-      m.put(key, value());
+      m.put(key, value(depth + 1));
       ws();
       char c = next();
       if (c == '}') {
@@ -90,7 +102,10 @@ final class MithrilJson {
     }
   }
 
-  private java.util.List<Object> array() {
+  private java.util.List<Object> array(int depth) {
+    if (depth >= MAX_DEPTH) {
+      throw new IllegalArgumentException("JSON nesting exceeds " + MAX_DEPTH + " (possible DoS)");
+    }
     expect('[');
     java.util.List<Object> list = new java.util.ArrayList<>();
     ws();
@@ -100,7 +115,7 @@ final class MithrilJson {
     }
     while (true) {
       ws();
-      list.add(value());
+      list.add(value(depth + 1));
       ws();
       char c = next();
       if (c == ']') {

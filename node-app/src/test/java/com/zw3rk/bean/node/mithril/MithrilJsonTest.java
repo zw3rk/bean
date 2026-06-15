@@ -1,0 +1,56 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@link MithrilJson} — the minimal JSON reader for snapshot artifacts. Since it parses UNTRUSTED
+ * input, it must reject pathologically-nested blobs with a clean exception rather than a {@code
+ * StackOverflowError} (DoS).
+ */
+final class MithrilJsonTest {
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void parsesObjectsArraysAndScalars() {
+    Object root = MithrilJson.parse("{\"a\":{\"b\":[1,2,3]},\"c\":\"x\",\"d\":true,\"e\":null}");
+    Map<String, Object> obj = assertInstanceOf(Map.class, root);
+    Map<String, Object> a = (Map<String, Object>) obj.get("a");
+    List<Object> b = (List<Object>) a.get("b");
+    assertEquals(3, b.size());
+    assertEquals(2L, b.get(1)); // integral → Long
+    assertEquals("x", obj.get("c"));
+    assertEquals(Boolean.TRUE, obj.get("d"));
+  }
+
+  @Test
+  void rejectsPathologicalNestingInsteadOfStackOverflow() {
+    // 5000-deep nesting would StackOverflow a naive recursive descent; the depth cap (1024) must
+    // turn it into a clean IllegalArgumentException well before that.
+    String deepArray = "[".repeat(5000) + "]".repeat(5000);
+    assertThrows(IllegalArgumentException.class, () -> MithrilJson.parse(deepArray));
+    String deepObject = "{\"a\":".repeat(5000) + "1" + "}".repeat(5000);
+    assertThrows(IllegalArgumentException.class, () -> MithrilJson.parse(deepObject));
+  }
+}

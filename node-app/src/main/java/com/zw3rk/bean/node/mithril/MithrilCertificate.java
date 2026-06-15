@@ -17,6 +17,8 @@
 package com.zw3rk.bean.node.mithril;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.Map;
 
 /**
@@ -47,7 +49,47 @@ public record MithrilCertificate(
     Parameters parameters) {
 
   /** The STM security parameters: quorum {@code k}, security {@code m}, lottery {@code phi_f}. */
-  public record Parameters(int k, int m, double phiF) {}
+  public record Parameters(int k, int m, double phiF) {
+
+    /**
+     * {@code phi_f} as the {@code U8F24} fixed-point value upstream stores/compares — {@code
+     * round(phi_f · 2^24)} (round-to-nearest, ties to even), 8 integer + 24 fractional bits.
+     */
+    int fixedPhiF() {
+      return (int) Math.rint(phiF * (1 << 24));
+    }
+
+    /**
+     * Upstream {@code ProtocolParameters::compute_hash}: {@code hex(SHA-256(k_be64 ‖ m_be64 ‖
+     * phi_f_U8F24_be32))} — the value committed as {@code next_protocol_parameters}.
+     */
+    public String computeHash() {
+      MessageDigest md = AncillaryManifest.sha256();
+      md.update(beU64(k));
+      md.update(beU64(m));
+      md.update(beU32(fixedPhiF()));
+      return HexFormat.of().formatHex(md.digest());
+    }
+
+    /**
+     * Equality as upstream compares parameters: {@code k}, {@code m}, and the fixed-point phi_f.
+     */
+    public boolean chainedEquals(Parameters other) {
+      return k == other.k && m == other.m && fixedPhiF() == other.fixedPhiF();
+    }
+
+    private static byte[] beU64(long v) {
+      byte[] b = new byte[8];
+      for (int i = 0; i < 8; i++) {
+        b[7 - i] = (byte) (v >>> (8 * i));
+      }
+      return b;
+    }
+
+    private static byte[] beU32(int v) {
+      return new byte[] {(byte) (v >>> 24), (byte) (v >>> 16), (byte) (v >>> 8), (byte) v};
+    }
+  }
 
   /** True for the chain root (a genesis certificate carries a genesis signature, no multi-sig). */
   public boolean isGenesis() {

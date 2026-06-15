@@ -79,6 +79,20 @@ final class MithrilCertificateTest {
   }
 
   @Test
+  void protocolParametersComputeHashMatchesUpstream() throws IOException {
+    // Real-data anchor for ProtocolParameters::compute_hash (k_be64 ‖ m_be64 ‖ phi_f_U8F24_be32):
+    // the params are stable across this boundary, so computeHash(current params) equals the cert's
+    // own signed next_protocol_parameters — the value the next epoch's certs chain against.
+    MithrilCertificate cert = MithrilCertificate.parse(resource("real-preview-certificate.json"));
+    String nextParams =
+        cert.protocolMessage().part(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS).orElseThrow();
+    assertEquals(
+        nextParams,
+        cert.parameters().computeHash(),
+        "computeHash must match upstream's next_protocol_parameters on real data");
+  }
+
+  @Test
   void partOrderingFollowsEnumNotInsertionOrder() {
     // current_epoch (ordinal 5) must hash before cardano_database_merkle_root (ordinal 10),
     // regardless of insertion order — the BTreeMap order upstream uses.
