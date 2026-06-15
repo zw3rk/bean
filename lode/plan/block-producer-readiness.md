@@ -260,3 +260,44 @@ producer-devnet`.
 - **Fork-choice tiebreak** is easy to get subtly wrong; Phase 5 is research-first
   (rule 11 REVIEW.md) and the exact ordering is taken from ouroboros-consensus,
   then pinned by §4.6 against the node.
+
+## 6. Progress snapshot — assessed 2026-06-15 (+117 master commits since §2)
+
+Where each gate actually stands now (the §2 table is the 2026-06-14 baseline; this
+layers the delta rather than rewriting it). One sentence per gate: *what moved* and
+*what still blocks the flip*.
+
+| # | Δ since 2026-06-14 | Now | Still blocks |
+|---|--------------------|-----|--------------|
+| **G1** | `HeaderMonitor` now `tickEpoch`s + takes a live per-epoch stake distribution (`LedgerStateTracker`); the "pause at boundary" is gone when the tracker is wired. | **Machinery live, η still wrong.** The 2026-06-15 soak ([g1-nonce-soak](../research/consensus/g1-nonce-soak-2026-06-15.md)) is boundary-precise 100%-divergent past the first boundary → bean's **self-evolved epoch nonce η** is wrong. | **The η root-cause fix + a green re-soak.** This is *the* enforce-flip gate. |
+| **G2** | `LedgerStateTracker` (BlockSink + PoolDistributionSource) now maintains **CertState/pools, mark→set→go snapshot rotation, pots, and the epoch reward update** live — not just UTxO. Governance enactment (increment 6) wired. | **Substantially live** (was "only UTxO"). | Cross-check its derived `pd`/pots/reward-update vs the oracle at a boundary (the §4.3 keystone harness). |
+| **G3** | Two `HeaderMonitor` enforce-prep gaps closed; producer now consults header-divergence before forging (validate-before-forge). | **Monitor-only still.** | G1 (the σ/η it validates against is wrong past the boundary). |
+| **G4** | TX-8 (maxValSize) + TX-9 (native-script witnesses, 6 sources) + TX-10 (ref-script-guarded / extraneous) landed; per-tx GOV rule started; `BlockValidator` has an `enforce` flag (default monitor). | **Enforce path EXISTS (flag), default monitor.** | A clean phase-1 monitor-mode soak before flipping the flag (false-reject halts the follow). |
+| **G5** | UPLC engine 999/999 + byte-exact vs canonical `uplc`; ScriptContext encoder V1/V2/V3 ~complete + oracle-gated; intra-block phase-2 UTxO view; **mempool phase-2 enforcement ACTIVE** (reversible). Live preprod re-soak drove phase-2 error-terms down (multi-mint pairing, V3 SPEND inline-datum, etc.). | **Engine + mempool enforce done.** | **Block-follow still _trusts_ `is_valid`** (`BlockValidator` does not yet run phase-2) — gated on the same G1 soak (enforcing a recomputed `is_valid` on the follow can reject a real block). |
+| **G6** | Chain selection landed (`ChainOrder` raw-VRF tiebreak, `switchToFork`, `ReorgCoordinator` + precise governance rollback, `CandidateFragment`, `ChainSelection`); **multi-peer follow** + the **full P2P stack** — PeerSharing(10), peer-selection governor, stake-weighted ledger peers, DNS, churn cadence, metrics, connection-manager, async loop — and the **live ledger-peer source** (snapshot relays decoded, `--ledger-peers` with **live churn**). | **Most of G6 built.** | Remaining fork-choice phases C2/E/F + a multi-peer soak surviving a deliberate peer drop (the Preprod no-reconnect stall fix needs the soak). |
+| **G7** | `--producer` folded into the full node; `BlockProducer` maintains live Praos nonces across epochs and forges with the follow's η (not a self-evolved one); multi-pool keys; leadership-schedule cross-check harness (§4.4). | **Unified producer wired.** | Gated on G1 (forges with the follow's η, which is the soak-suspect value) + a producing-devnet gate (§4.7). |
+| **G8** | Per-protocol mux ingress caps, RelayServer per-IP cap + handshake timeout, outbound steady-state read timeout (soaked), **CDDL conformance gate** (9/9: 4 N2N protocols + Conway value), in-node **Mithril cert-chain + ancillary verification** (ADR-0013, fail-closed). Off-heap UTxO Stage 1. | **Per-peer hardening + CDDL gate + Mithril verify COMPLETE.** | Off-heap RSS<1 GB ladder + fast restart/resume + per-protocol-state timers (NodeFollower + a live soak) — mainnet-only. |
+
+### The one gate everything funnels through
+
+**G1's epoch-nonce η is the single blocker for every monitor→enforce flip.** The soak
+is boundary-precise: clean inside the snapshot epoch, 100%-divergent the instant the
+first boundary is crossed, across every producer — the signature of a wrong
+*self-evolved* η (KES/ocert state would not flip 100% at a boundary). Until that is
+root-caused and a re-soak shows **0 divergences across ≥2 boundaries**, none of
+G3 (header enforce), G4 (phase-1 block-follow enforce), or G5 (phase-2 block-follow
+`is_valid` recompute) can flip — each would otherwise reject 100% of real headers/blocks
+past the boundary and **halt the follow**.
+
+### Tomorrow's item 3 — the enforce-flip soak — is gated *behind* the η fix
+
+The deferred "enforce-flip soak" is the **verification** of G1's η fix, not an
+independent task: (1) root-cause the self-evolved η (the soak note's diagnostic plan —
+diff bean's evolved η against the snapshot-stored `headerState` η at the boundary; the
+suspect is the candidate-freeze window or the `candidate ⭒ lastEpochBlockNonce`
+boundary combine); (2) fix it; (3) re-run the ≥2-boundary soak to **0** header
+divergences; (4) *only then* flip G3 monitor→enforce behind its flag, with G4/G5
+block-follow following on their own clean phase-1/phase-2 soaks. The soak runs on
+darwin-1 (SSH granted) against a cardano-node oracle — but darwin-1 is already running
+two heap-heavy soaks, so rotate/repoint an existing one rather than stacking a third
+(OOM risk).
