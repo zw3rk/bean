@@ -72,6 +72,7 @@ Run `make docs` to regenerate the block below.
 - [research/ledger/snapshot-format.md](research/ledger/snapshot-format.md) — Conway ledger snapshot — format, acquisition, decode (M2)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
+- [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2 (concatenation BLS+Merkle)
 - [research/ouroboros-network/handshake.md](research/ouroboros-network/handshake.md) — Handshake (N2N, mini-protocol 0)
 - [research/ouroboros-network/mini-protocols.md](research/ouroboros-network/mini-protocols.md) — Mini-protocols (N2N)
 - [research/ouroboros-network/mux-wire-format.md](research/ouroboros-network/mux-wire-format.md) — Mux wire format (SDU framing)

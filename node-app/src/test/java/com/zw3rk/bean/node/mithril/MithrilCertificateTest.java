@@ -1,0 +1,88 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@link MithrilCertificate} parsing + {@link ProtocolMessage#computeHash()} (the {@code
+ * signed_message} the STM multi-signature signs). Anchored to a vendored REAL pre-release-preview
+ * certificate ({@code src/test/resources/mithril/real-preview-certificate.json}): the computed hash
+ * must equal the certificate's own {@code signed_message}. Upstream {@code
+ * ProtocolMessage::compute_hash} = SHA-256 over each part's {@code key.to_string() ‖ value}
+ * iterated in {@code BTreeMap<ProtocolMessagePartKey>} (enum-declaration) order.
+ */
+final class MithrilCertificateTest {
+
+  private static byte[] resource(String name) throws IOException {
+    try (var in = MithrilCertificateTest.class.getResourceAsStream("/mithril/" + name)) {
+      if (in == null) {
+        throw new IOException("missing test resource: /mithril/" + name);
+      }
+      return in.readAllBytes();
+    }
+  }
+
+  @Test
+  void computesSignedMessageOfRealCertificate() throws IOException {
+    MithrilCertificate cert = MithrilCertificate.parse(resource("real-preview-certificate.json"));
+    assertEquals(
+        cert.signedMessage(),
+        cert.protocolMessage().computeHash(),
+        "computed protocol-message hash must equal the certificate's signed_message");
+  }
+
+  @Test
+  void parsesRealCertificateFields() throws IOException {
+    MithrilCertificate cert = MithrilCertificate.parse(resource("real-preview-certificate.json"));
+    assertEquals(1329, cert.epoch());
+    assertEquals(5, cert.parameters().k());
+    assertEquals(100, cert.parameters().m());
+    assertEquals(0.7, cert.parameters().phiF(), 1e-12);
+    assertTrue(
+        cert.genesisSignatureHex().isEmpty(), "a standard (non-genesis) cert has no genesis sig");
+    assertEquals(
+        "8dc132940654fff604cb181aea127196a523ddbf4a423d86d6d7fd4077533ea3", cert.previousHash());
+    // The aggregate verification key + multi-signature are carried verbatim (hex) for Tier-2
+    // verify.
+    assertTrue(cert.aggregateVerificationKeyHex().length() > 0);
+    assertTrue(cert.multiSignatureHex().length() > 0);
+  }
+
+  @Test
+  void partOrderingFollowsEnumNotInsertionOrder() {
+    // current_epoch (ordinal 5) must hash before cardano_database_merkle_root (ordinal 10),
+    // regardless of insertion order — the BTreeMap order upstream uses.
+    ProtocolMessage a =
+        ProtocolMessage.of(
+            new Object[][] {
+              {ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT, "root"},
+              {ProtocolMessage.PartKey.CURRENT_EPOCH, "42"}
+            });
+    ProtocolMessage b =
+        ProtocolMessage.of(
+            new Object[][] {
+              {ProtocolMessage.PartKey.CURRENT_EPOCH, "42"},
+              {ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT, "root"}
+            });
+    assertEquals(a.computeHash(), b.computeHash(), "iteration must be canonical (enum order)");
+  }
+}
