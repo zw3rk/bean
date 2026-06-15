@@ -35,11 +35,32 @@ public sealed interface PeerAddress permits PeerAddress.Ipv4, PeerAddress.Ipv6 {
   /** The TCP port (0..65535). */
   int port();
 
+  /** The raw address bytes (4 for IPv4, 16 for IPv6), big-endian. */
+  byte[] addressBytes();
+
+  /** This peer as a connectable {@link java.net.InetSocketAddress}. */
+  default java.net.InetSocketAddress socketAddress() {
+    try {
+      return new java.net.InetSocketAddress(
+          java.net.InetAddress.getByAddress(addressBytes()), port());
+    } catch (java.net.UnknownHostException e) {
+      // getByAddress only rejects a wrong-length array; addressBytes() is always 4 or 16.
+      throw new IllegalStateException("fixed-length raw address cannot be an unknown host", e);
+    }
+  }
+
   /** An IPv4 peer: a single 32-bit address word and a port. */
   record Ipv4(long addr, int port) implements PeerAddress {
     public Ipv4 {
       requireWord32(addr, "addr");
       requireWord16(port, "port");
+    }
+
+    @Override
+    public byte[] addressBytes() {
+      return new byte[] {
+        (byte) (addr >>> 24), (byte) (addr >>> 16), (byte) (addr >>> 8), (byte) addr
+      };
     }
   }
 
@@ -51,6 +72,19 @@ public sealed interface PeerAddress permits PeerAddress.Ipv4, PeerAddress.Ipv6 {
       requireWord32(w3, "w3");
       requireWord32(w4, "w4");
       requireWord16(port, "port");
+    }
+
+    @Override
+    public byte[] addressBytes() {
+      byte[] b = new byte[16];
+      long[] words = {w1, w2, w3, w4};
+      for (int i = 0; i < 4; i++) {
+        b[i * 4] = (byte) (words[i] >>> 24);
+        b[i * 4 + 1] = (byte) (words[i] >>> 16);
+        b[i * 4 + 2] = (byte) (words[i] >>> 8);
+        b[i * 4 + 3] = (byte) words[i];
+      }
+      return b;
     }
   }
 
