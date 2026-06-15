@@ -5,11 +5,40 @@
 > (`Relay` + `PoolParameters.relays`, `ledger-conway`); the **`LedgerPeerSource`** adapter +
 > **`GovernorPeerProvider`** (`node-app`) turn live pool stake+relays into a governor-curated peer
 > set; and **`FullNodeMain --ledger-peers N`** feeds it to the multi-peer follow (governor selects,
-> follower connects). Two enhancements remain, noted at the end: (i) the **`psStakePoolParams`
-> snapshot decode** so bootstrap pools have relays immediately (today they gain relays as they
-> re-register — the snapshot's reward-state row carries none); (ii) **live churn** — the follower
-> taking a dynamic peer supplier so the `PeerSelectionLoop` can rotate the followed set. The
-> original spec below is retained for context.
+> follower connects). Two enhancements remain (details below): (i) the **snapshot pool-relay
+> decode** so bootstrap pools have relays immediately (today they gain relays as they re-register);
+> (ii) **live churn** — the follower taking a dynamic peer supplier so the `PeerSelectionLoop` can
+> rotate the followed set. The original spec below is retained for context.
+
+---
+
+## Enhancement (i) — snapshot pool-relay decode: VERIFIED STRUCTURE (attempted 2026-06-15)
+
+Attempted + reverted (the decode-back was non-trivial; recorded here so the next attempt starts from
+the verified layout, not scratch). The bootstrap relays are NOT in the field `loadPoolParameters`
+reads (the stake snapshot's reward-state row — no relays). They are in the cert state's `PState`,
+which **cardano-ledger refactored** (current master, and present in the Preview Mithril snapshot —
+verified by dumping the real `state`):
+
+```
+PState = encodeListLen 4 <> [ psVRFKeyHashes        : {VRFVerKeyHash => NonZero Word64}   -- idx 0: {bstr=>uint}
+                            , psStakePools          : {KeyHash StakePool => StakePoolState} -- idx 1: {bstr=>ARRAY}  ← relays live here
+                            , psFutureStakePoolParams: {KeyHash => StakePoolParams}          -- idx 2 (empty in the probe)
+                            , <4th field>                                                    -- idx 3 (empty) ]
+```
+Navigation (mirrors `rawVState`, which is verified to reach CertState):
+`walkToNewEpochState → enterAndSkipTo(3)=EpochState → enterAndSkipTo(1)=LedgerState → readArrayHeader
+(LedgerState=[CertState,UTxOState]) → readArrayHeader (CertState=[VState,PState,DState]) → skipValue
+(VState idx 0) → readArrayHeader (PState) → skipValue (psVRFKeyHashes idx 0) → readMapHeader
+(psStakePools, idx 1) = {poolId => StakePoolState}`.
+
+The remaining work: **`StakePoolState` is a wrapper** (an array) around `StakePoolParams` (which holds
+`relays` — same `[* relay]` grammar `Relay.decodeList` already decodes). Find `StakePoolState`'s +
+`StakePoolParams`' array layout in cardano-ledger (`libs/cardano-ledger-core/.../State/`), peel to the
+relays, and feed `LedgerState.poolParametersOf(...).relays()` (or a dedicated relays map). This is a
+**peer-discovery-only** read — a mis-decode yields unreachable peers (dropped), never a consensus
+effect — and version-sensitive, so verify against the real snapshot (the probe pattern: assert
+hundreds of pools, most with sane relays). The dump showed PState `[{=>uint},{=>array},{},{}]` exactly.
 
 ---
 
