@@ -50,7 +50,8 @@ $CLI conway transaction sign --tx-body-file "$TMP/tx.raw" \
   --signing-key-file "$POOL/stake.skey" \
   --testnet-magic "$MAGIC" --out-file "$TMP/tx.signed"
 
-TXID="$($CLI conway transaction txid --tx-file "$TMP/tx.signed")"
+# txid: this cardano-cli emits {"txhash":"…"}; grab the bare 64-hex hash either way.
+TXID="$($CLI conway transaction txid --tx-file "$TMP/tx.signed" | grep -oE '[0-9a-f]{64}' | head -1)"
 if [ "${DRY_RUN:-0}" = "1" ]; then
   echo "✓ DRY_RUN: $(basename "$POOL") tx built + signed OK (NOT submitted) — txid would be $TXID"
   exit 0
