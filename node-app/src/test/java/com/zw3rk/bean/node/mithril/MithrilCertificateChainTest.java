@@ -96,6 +96,21 @@ final class MithrilCertificateChainTest {
   }
 
   @Test
+  void verifiesRealEpochBoundaryChaining() throws IOException {
+    // Differential: a real epoch boundary (child epoch 1329 → parent epoch 1328). Exercises the
+    // BOUNDARY branch of linksTo — cert.AVK == prev.next_aggregate_verification_key AND
+    // cert.params.computeHash() == prev.next_protocol_parameters — which the same-epoch pair could
+    // not. Both certs are independently stake-certified.
+    MithrilCertificate child = cert("real-preview-prev-certificate.json"); // epoch 1329
+    MithrilCertificate parent = cert("real-preview-boundary-parent.json"); // epoch 1328
+    assertTrue(MithrilCertificateChain.verifyStandard(child), "child cert is stake-certified");
+    assertTrue(MithrilCertificateChain.verifyStandard(parent), "parent cert is stake-certified");
+    assertTrue(
+        MithrilCertificateChain.linksTo(child, parent),
+        "epoch-boundary AVK + protocol-parameter chaining must hold");
+  }
+
+  @Test
   void rejectsABrokenLink() throws IOException {
     MithrilCertificate tip = cert("real-preview-certificate.json");
     MithrilCertificate genesis = cert("real-preview-genesis-certificate.json");

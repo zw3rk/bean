@@ -79,6 +79,18 @@ final class MithrilCertificateTest {
   }
 
   @Test
+  void verifiesRealMainnetMultiSignerCertificate() throws IOException {
+    // Differential: a real MAINNET cert — 58 signers, a 237-leaf AVK with a 49-value Merkle batch
+    // path, params k=1944/m=16948/phi_f=0.2 — exercises the multi-signer batched-BLS scalar
+    // weighting + MSM, the multi-leaf Merkle batch path (sibling-pair + padding), and non-preview
+    // parameters, none of which the single-signer preview cert touched.
+    MithrilCertificate cert = MithrilCertificate.parse(resource("real-mainnet-certificate.json"));
+    assertTrue(
+        MithrilStmVerifier.verify(cert),
+        "the real mainnet multi-signer certificate must verify end-to-end");
+  }
+
+  @Test
   void protocolParametersComputeHashMatchesUpstream() throws IOException {
     // Real-data anchor for ProtocolParameters::compute_hash (k_be64 ‖ m_be64 ‖ phi_f_U8F24_be32):
     // the params are stable across this boundary, so computeHash(current params) equals the cert's
