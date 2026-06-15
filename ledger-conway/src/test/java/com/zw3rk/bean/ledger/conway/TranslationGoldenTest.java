@@ -418,7 +418,11 @@ final class TranslationGoldenTest {
         WitnessSet.Redeemer redeemer =
             new WitnessSet.Redeemer(
                 WitnessSet.Redeemer.Tag.SPEND, 0, null, new byte[] {0x00}, 1000, 1000);
-        ctx = ScriptContextBuilder.buildContext(lang, redeemer, dec.body(), dec.witnessSet(), utxo);
+        // The cardano-ledger translation golden was generated with system-start 1684445839s and 1s
+        // slots, no Byron prefix (verified: every Finite bound = 1684445839000000 + slot*1000).
+        ctx =
+            ScriptContextBuilder.buildContext(
+                lang, redeemer, dec.body(), dec.witnessSet(), utxo, SlotTime.of(1684445839000000L, 0));
       } catch (RuntimeException e) {
         continue; // decode/build failures are covered by the other tests
       }
@@ -468,9 +472,6 @@ final class TranslationGoldenTest {
     // residuals below, which are not bean bugs — bean matches current cardano-ledger master / live
     // mainnet, while this vendored golden encodes generation-time behaviour bean deliberately does
     // not reproduce:
-    //  - *.validRange — bean emits the raw SLOT; the golden has POSIX time. The slot→POSIX
-    //    conversion needs the era SlotConfig (slot-length + system-start), not threaded into the
-    //    pure ScriptContextBuilder. Documented TODO (ScriptDataBuilder#validityInterval).
     //  - V3.txCerts  — a tag-7 reg_cert deposit: bean emits `Just deposit` (PV10+ / current
     // ledger),
     //    the golden `Nothing` (Conway-bootstrap translation). bean's cert decode is tag-based and
@@ -479,8 +480,7 @@ final class TranslationGoldenTest {
     //    impossible for a `Data.Map RewardAccount`; an artifact of the golden's generation. bean
     //    follows current ledger master: `unsafeFromList . map . Map.toList` → ledger Credential Ord
     //    (script-first), hash-ascending within each group. Single-entry V3 wdrl are byte-exact.
-    Set<String> knownResiduals =
-        Set.of("V1.validRange", "V2.validRange", "V3.validRange", "V3.txCerts", "V3.wdrl");
+    Set<String> knownResiduals = Set.of("V3.txCerts", "V3.wdrl");
     for (Map.Entry<String, int[]> e : tally.entrySet()) {
       if (knownResiduals.contains(e.getKey())) {
         continue;

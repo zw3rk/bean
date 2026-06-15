@@ -194,21 +194,32 @@ public final class ScriptDataBuilder {
    * upper]; each bound = Constr 0 [Extended, Closure(Bool)]; Extended: NegInf=0, Finite=1[a],
    * PosInf=2.
    *
-   * <p>Note: phase-2 sees POSIX <em>time</em>; the ledger converts slots via the epoch/slot
-   * schedule. bean stores slot bounds, so a precise encoding needs that conversion ({@code TODO} —
-   * until then the structural shape and present/absent bounds are exact, the Finite values are
-   * slots).
+   * <p>phase-2 sees POSIX <em>time</em>; the ledger converts the slot bounds via the era slot
+   * schedule ({@code transValidityInterval} → {@code epochInfoSlotToUTCTime}). When a {@link
+   * SlotTime} is supplied the Finite bounds are converted to POSIX milliseconds (begin-of-slot);
+   * with {@code null} the raw slot is emitted (legacy — structurally exact, numerically a slot).
    */
   static byte[] validityInterval(Transaction.ValidityInterval vi) {
+    return validityInterval(vi, null);
+  }
+
+  static byte[] validityInterval(Transaction.ValidityInterval vi, SlotTime slotTime) {
     byte[] lower =
         vi.start().isPresent()
-            ? constr(0, List.of(constr(1, List.of(i(vi.start().getAsLong()))), bool(true)))
+            ? constr(
+                0, List.of(constr(1, List.of(i(posix(vi.start().getAsLong(), slotTime)))), bool(true)))
             : constr(0, List.of(constr(0, List.of()), bool(true)));
     byte[] upper =
         vi.end().isPresent()
-            ? constr(0, List.of(constr(1, List.of(i(vi.end().getAsLong()))), bool(false)))
+            ? constr(
+                0, List.of(constr(1, List.of(i(posix(vi.end().getAsLong(), slotTime)))), bool(false)))
             : constr(0, List.of(constr(2, List.of()), bool(true)));
     return constr(0, List.of(lower, upper));
+  }
+
+  /** Slot → POSIX milliseconds via {@code slotTime}, or the raw slot when {@code slotTime} is null. */
+  private static long posix(long slot, SlotTime slotTime) {
+    return slotTime == null ? slot : slotTime.posixMillis(slot);
   }
 
   // ---- TxOutRef / TxInInfo / TxOut -----------------------------------------

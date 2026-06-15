@@ -79,10 +79,25 @@ public final class ScriptContextBuilder {
       Transaction tx,
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo) {
+    return apply(program, lang, redeemer, tx, ws, utxo, null);
+  }
+
+  /**
+   * As above, with a {@link SlotTime} for the validity-interval slot→POSIX conversion ({@code null}
+   * emits raw slots — legacy).
+   */
+  public static UplcAst.Term apply(
+      UplcAst.Program program,
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime) {
 
     byte[] redeemerData = redeemer.redeemerCbor();
     byte[] spendingDatum = resolveSpendingDatum(redeemer, tx, utxo, ws);
-    UplcAst.Term ctxArg = dataArg(buildContext(lang, redeemer, tx, ws, utxo));
+    UplcAst.Term ctxArg = dataArg(buildContext(lang, redeemer, tx, ws, utxo, slotTime));
 
     return switch (lang) {
       case V1, V2 -> {
@@ -107,6 +122,20 @@ public final class ScriptContextBuilder {
       Transaction tx,
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo) {
+    return buildContext(lang, redeemer, tx, ws, utxo, null);
+  }
+
+  /**
+   * As above, with a {@link SlotTime} for the validity-interval slot→POSIX conversion. A {@code null}
+   * {@code slotTime} emits raw slots (legacy).
+   */
+  static byte[] buildContext(
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime) {
 
     List<Transaction.Input> sortedInputs = sortedInputs(tx.inputs());
     List<Transaction.Input> sortedRefInputs = sortedInputs(tx.referenceInputs());
@@ -114,14 +143,15 @@ public final class ScriptContextBuilder {
     return switch (lang) {
       case V1 ->
           scriptContextV1V2(
-              txInfoV1(tx, ws, utxo, sortedInputs), purposeV1V2(redeemer, sortedInputs, tx));
+              txInfoV1(tx, ws, utxo, sortedInputs, slotTime),
+              purposeV1V2(redeemer, sortedInputs, tx));
       case V2 ->
           scriptContextV1V2(
-              txInfoV2(tx, ws, utxo, sortedInputs, sortedRefInputs),
+              txInfoV2(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime),
               purposeV1V2(redeemer, sortedInputs, tx));
       case V3 ->
           scriptContextV3(
-              txInfoV3(tx, ws, utxo, sortedInputs, sortedRefInputs),
+              txInfoV3(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime),
               orUnit(redeemer.redeemerCbor()),
               scriptInfoV3(
                   redeemer, sortedInputs, tx, resolveSpendingDatum(redeemer, tx, utxo, ws)));
@@ -517,7 +547,8 @@ public final class ScriptContextBuilder {
       Transaction tx,
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo,
-      List<Transaction.Input> sortedInputs) {
+      List<Transaction.Input> sortedInputs,
+      SlotTime slotTime) {
     return constr(
         0,
         List.of(
@@ -527,7 +558,7 @@ public final class ScriptContextBuilder {
             mintValueV1V2(tx.mint()),
             list(List.of()), // dcert (B4)
             list(withdrawalsV1(tx)), // wdrl: [(StakingCredential, Integer)]
-            validityInterval(tx.validityInterval()),
+            validityInterval(tx.validityInterval(), slotTime),
             list(signatories(tx)),
             list(datumAssocList(ws)), // data assoc list
             b(tx.txId()))); // id (bare TxId)
@@ -538,7 +569,8 @@ public final class ScriptContextBuilder {
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo,
       List<Transaction.Input> sortedInputs,
-      List<Transaction.Input> sortedRefInputs) {
+      List<Transaction.Input> sortedRefInputs,
+      SlotTime slotTime) {
     return constr(
         0,
         List.of(
@@ -549,7 +581,7 @@ public final class ScriptContextBuilder {
             mintValueV1V2(tx.mint()),
             list(List.of()), // dcert (B4)
             map(withdrawalsV2(tx)), // wdrl: Map StakingCredential Integer
-            validityInterval(tx.validityInterval()),
+            validityInterval(tx.validityInterval(), slotTime),
             list(signatories(tx)),
             map(redeemersV2(tx, ws, sortedInputs)), // redeemers: Map ScriptPurpose Redeemer
             map(datumMap(ws)), // data Map
@@ -561,7 +593,8 @@ public final class ScriptContextBuilder {
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo,
       List<Transaction.Input> sortedInputs,
-      List<Transaction.Input> sortedRefInputs) {
+      List<Transaction.Input> sortedRefInputs,
+      SlotTime slotTime) {
     return constr(
         0,
         List.of(
@@ -572,7 +605,7 @@ public final class ScriptContextBuilder {
             mintValueV3(tx.mint()), // no ada entry
             list(certsV3(tx)), // txCerts: [TxCert]
             map(withdrawalsV3(tx)), // wdrl: Map Credential Lovelace
-            validityInterval(tx.validityInterval()),
+            validityInterval(tx.validityInterval(), slotTime),
             list(signatories(tx)),
             map(redeemersV3(tx, ws, sortedInputs)), // redeemers: Map ScriptPurpose Redeemer
             map(datumMap(ws)),
