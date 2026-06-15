@@ -241,6 +241,39 @@ final class HeaderMonitorTest {
   }
 
   @Test
+  void anOpcertCounterViolationIsFlaggedDivergentSoTheProducerAvoidsThatTip() {
+    // G3: a header whose opcert counter breaks m ≤ n ≤ m+1 (CONS-5) must also be recorded in the
+    // divergent-header set, so the producer's headerDiverged() check refuses to build on that tip —
+    // not only the Praos crypto/leadership failures.
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100), counters(issuer, 5)); // baseline n=5
+    byte[] hdr = header(100, issuer, 9, 9); // counter 9 ≫ 5..6 — a CONS-5 violation
+    m.check(hdr);
+    assertEquals(1, m.ocertViolationCount(), "counter 9 against baseline 5 is a CONS-5 violation");
+    assertTrue(
+        m.headerDiverged(Blake2b.hash256(hdr)),
+        "an opcert-counter-divergent tip is flagged so the producer avoids it");
+  }
+
+  @Test
+  void aFutureProtocolVersionIsFlaggedSoBeanDoesNotForgeOnRulesItLacks() {
+    // G3 / CONS-10: a header whose protocol major exceeds bean's supported max is from a hard fork
+    // bean does not implement — flag it divergent (the producer must not build on it) and count it,
+    // distinctly from merely observing the major advance.
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100));
+    byte[] hdr = header(100, issuer, 0, HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR + 1);
+    m.check(hdr);
+    assertEquals(
+        1,
+        m.futureProtocolVersionCount(),
+        "a major beyond bean's supported max is flagged (CONS-10)");
+    assertTrue(
+        m.headerDiverged(Blake2b.hash256(hdr)),
+        "the producer must not build on a header whose rules bean cannot validate");
+  }
+
+  @Test
   void verifiesCryptoOnlyForAnUnknownIssuer() {
     byte[] knownIssuer = filled(32, 0xAB);
     byte[] otherIssuer = filled(32, 0xCD);

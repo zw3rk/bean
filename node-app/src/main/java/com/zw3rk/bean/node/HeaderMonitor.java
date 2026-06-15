@@ -130,11 +130,21 @@ public final class HeaderMonitor {
       java.util.concurrent.ConcurrentHashMap.newKeySet();
   private long ocertChecked; // headers whose opcert counter was validated against a known baseline
   private long ocertViolations; // opcert-counter rule violations (CONS-5)
+  private long
+      futureProtocolVersions; // headers whose protocol major exceeds what bean supports (CONS-10)
 
   /** Slots-per-KES-period and the genesis maxKESEvolutions Cardano networks enforce. */
   public static final long SLOTS_PER_KES_PERIOD = 129_600;
 
   public static final int MAX_KES_EVOLUTIONS = 62;
+
+  /**
+   * The highest protocol major bean's header/ledger validation is known-good for (van-Rossem PV11
+   * on the public networks). A followed header beyond this is from a hard fork bean does not
+   * implement — bean cannot validate its rules (the consensus {@code ObsoleteNode} condition).
+   * <b>Bump this when bean's validation gains the next protocol version.</b>
+   */
+  public static final long MAX_SUPPORTED_PROTOCOL_MAJOR = 11;
 
   /** The active-slot coefficient f for the public networks (0.05 = 1/20). */
   public static final Ratio MAINNET_ACTIVE_SLOT_COEFF = Ratio.of(1, 20);
@@ -258,6 +268,19 @@ public final class HeaderMonitor {
       }
       maxProtocolMajor = protocolMajor;
     }
+    // CONS-10: a header whose protocol major exceeds the highest bean supports is from a hard fork
+    // bean does not implement — bean cannot correctly validate its rules (consensus ObsoleteNode).
+    // Flag it divergent so the producer won't build on it; the operator must upgrade bean. Bounded
+    // by bean's IMPLEMENTED max, not the snapshot's enacted major, so a legitimate hard fork up to
+    // MAX_SUPPORTED_PROTOCOL_MAJOR is not false-flagged.
+    if (protocolMajor > MAX_SUPPORTED_PROTOCOL_MAJOR) {
+      futureProtocolVersions++;
+      flagDivergentHeader(header);
+      System.err.printf(
+          "[hdrmon] DIVERGENCE (protocol version %d > supported %d) at slot %d — bean is too old to"
+              + " validate this header; upgrade bean (CONS-10)%n",
+          protocolMajor, MAX_SUPPORTED_PROTOCOL_MAJOR, slot);
+    }
 
     // CONS-5: the operational-cert counter rule. The issuer's counter n must satisfy m ≤ n ≤ m+1
     // against the last counter m recorded for it — a smaller n is a replayed/rotated-out KES key, a
@@ -280,6 +303,9 @@ public final class HeaderMonitor {
       ocertChecked++;
       if (opcertCounter < m || opcertCounter > m + 1) {
         ocertViolations++;
+        // A bad opcert counter is also a header the producer must not build on (G3 enforce-prep) —
+        // record its hash, the same as a crypto/leadership failure.
+        flagDivergentHeader(header);
         System.err.printf(
             "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %d, expected"
                 + " %d..%d — a replayed/stale or skipped KES key the network rejects (CONS-5)%n",
@@ -348,12 +374,7 @@ public final class HeaderMonitor {
     checked++;
     if (!ok) {
       divergences++;
-      // Record the block's identity hash (Blake2b-256 of the Conway header, ==
-      // BlockHeader.headerHash
-      // == ChainDb tip hash) so a block producer can refuse to build on this tip (G3 enforce-prep).
-      if (divergentHeaderHashes.size() < MAX_TRACKED_DIVERGENT_HEADERS) {
-        divergentHeaderHashes.add(HexFormat.of().formatHex(Blake2b.hash256(header)));
-      }
+      flagDivergentHeader(header);
       System.err.printf(
           "[hdrmon] DIVERGENCE: header at slot %d (epoch %d%s) failed Praos header validation that"
               + " the network accepted — investigate before enforce mode%n",
@@ -412,6 +433,20 @@ public final class HeaderMonitor {
     return divergentHeaderHashes.contains(HexFormat.of().formatHex(blockHash));
   }
 
+  /**
+   * Record a header bean's validation rejected — by its identity hash (Blake2b-256 of the Conway
+   * header, == {@code BlockHeader.headerHash} == the ChainDb tip hash) — so a block producer's
+   * {@link #headerDiverged} check refuses to build on it (G3 enforce-prep). Called for every class
+   * of divergence (Praos crypto/leadership, opcert counter, future protocol version), so the
+   * producer's view is consistent regardless of WHY the header is bad. Bounded: a healthy chain
+   * records none.
+   */
+  private void flagDivergentHeader(byte[] header) {
+    if (divergentHeaderHashes.size() < MAX_TRACKED_DIVERGENT_HEADERS) {
+      divergentHeaderHashes.add(HexFormat.of().formatHex(Blake2b.hash256(header)));
+    }
+  }
+
   /** The epoch the monitor's maintained nonce is currently at (for tests). */
   public long currentEpoch() {
     return currentEpoch;
@@ -441,5 +476,13 @@ public final class HeaderMonitor {
   /** The highest protocol major version seen on the followed chain (CONS-10; -1 before any). */
   public long maxProtocolMajorSeen() {
     return maxProtocolMajor;
+  }
+
+  /**
+   * Headers whose protocol major exceeded bean's supported max (CONS-10; zero on a healthy chain —
+   * nonzero means bean is too old to validate the chain and must be upgraded).
+   */
+  public long futureProtocolVersionCount() {
+    return futureProtocolVersions;
   }
 }
