@@ -203,12 +203,23 @@ link, terminating at the genesis Ed25519 signature). So the chain-of-trust verif
 is proven on real full-scale data, not just vendored fixtures. (One-off
 validation; the time-varying 202-cert chain is not vendored.)
 
-Residual (operational, low-risk): the full GB `make snapshot → make node` run —
-the ancillary FILE-hash leg on real `state`/`tables` (plain SHA-256; the manifest
-stream-extract + signature are already validated on real data) and the CLI wiring;
-the cardano-database Merkle-root recomputation (the maximal content binding, beyond
-the beacon binding already in place); and mainnet stakes > 2^53 (handled by the
-`Long` parse, untested on such a cert).
+**Full verification E2E on real files (2026-06-15).** Assembled a real preview
+snapshot from a bounded ~486 MB ancillary download (ledger state + immutable tail +
+manifest) + its 202-cert chain + the pinned vkeys, and ran `verifyOrWarn` over it:
+**all four checks passed on real files** — the ancillary FILE-hash (real SHA-256 of
+`state`/`tables`/immutable) + Ed25519 signature (9 files), the certificate chain to
+the genesis vkey, and the beacon binding. The E2E **caught a real beacon-binding
+off-by-one**: the ancillary archive carries the last/still-being-created immutable
+file (`beacon + 1`), not the certified beacon's own (the last file is excluded from
+the certified Merkle root). Fixed (`ancillaryImmutableMatchesBeacon`, regression
+`MithrilSnapshotVerificationTest`); confirmed on two real snapshots (26577↔26578,
+26580↔26581). So the verification LOGIC is now proven end-to-end on real data.
+
+Residual (operational, low-risk): the full GB `make snapshot → make node` run on a
+real node (the same logic, exercised through the CLI + the ~15 GB immutable DB
+download); the cardano-database Merkle-root recomputation (the maximal content
+binding, beyond the beacon binding already in place); and mainnet stakes > 2^53
+(handled by the `Long` parse, untested on such a cert).
 
 ---
 

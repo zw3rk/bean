@@ -158,15 +158,29 @@ final class MithrilSnapshotVerification {
               + " the manifest) — the chain verified, but is not bound to the loaded snapshot.");
       return;
     }
-    if (beacon.immutableFileNumber() != manifestImmutable) {
+    if (!ancillaryImmutableMatchesBeacon(manifestImmutable, beacon.immutableFileNumber())) {
       throw new MithrilVerificationException(
           "certificate beacon (immutable file "
               + beacon.immutableFileNumber()
-              + ") does not match the loaded snapshot (immutable file "
+              + ") does not match the loaded snapshot — expected ancillary immutable file "
+              + (beacon.immutableFileNumber() + 1)
+              + " but the manifest has "
               + manifestImmutable
-              + ") — "
+              + " — "
               + chainFile);
     }
+  }
+
+  /**
+   * Whether the ancillary archive's immutable file matches the certified beacon. The certified
+   * beacon covers the FINALIZED immutable files up to {@code beaconImmutable} (the last immutable
+   * file is excluded from the certified Merkle root); the ancillary archive instead carries that
+   * last / still-being-created immutable file, {@code beaconImmutable + 1}, for node resume. So the
+   * ancillary's immutable file must be exactly {@code beacon + 1} — confirmed on real preview
+   * snapshots (beacon 26577 ↔ ancillary 26578; beacon 26580 ↔ 26581).
+   */
+  static boolean ancillaryImmutableMatchesBeacon(long manifestImmutable, long beaconImmutable) {
+    return manifestImmutable == beaconImmutable + 1;
   }
 
   /** Find {@code name} in {@code start} or up to {@code maxUp} ancestor directories; else null. */
