@@ -229,9 +229,30 @@ surfaced + fixed a macOS `make node` bug: the recipe invoked `run-node.sh` via i
 `/usr/bin/env`, so the libsodium-path lookup came up empty → CRY-1. Fixed by invoking
 it through the dev-shell `bash` (commit *node: fix `make node` on macOS*).
 
-Residual (low-risk): the cardano-database Merkle-root recomputation (the maximal
-content binding, beyond the beacon binding already in place); and mainnet stakes >
-2^53 (handled by the `Long` parse, untested on such a cert).
+**Maximal content binding — DONE (2026-06-15).** Beyond the beacon binding, bean now
+recomputes the certified **cardano-database Merkle root** and requires it to equal the
+tip certificate's signed `cardano_database_merkle_root` (`MithrilSnapshotVerification
+.bindDigestsToCertificate`). The tree is the upstream **Merkle Mountain Range** (ckb
+v0.6.1): one leaf per immutable file = the ASCII of its `lowercase_hex(SHA-256(file))`
+digest, ordered by number then `.chunk < .primary < .secondary`, node combine =
+**Blake2s-256**(left‖right), peaks bagged right-to-left (`MithrilMmr` + `crypto.Blake2s`
++ `CardanoDatabaseDigests`). This is upstream `mithril-client`'s `download_and_verify
+_digests` "Phase A": a bounded-fetch client verifies the root from the small per-file
+**digests list** (≈9 MB, no file bodies) — `make snapshot` persists the beacon-specific
+`cardano-database-digests.json`. Validated on real data: the MMR golden vector
+(`golden-1..5` → `3bbced…`) and a **live recompute** over the real 79,749-entry preview
+digests reproducing the cert's signed root `1c06470d…` at beacon 26582
+(`MithrilMmrTest`, `CardanoDatabaseDigestsTest`). (Per-file MKProof membership —
+"Phase B" — would bind bean's individually-held immutable files, but bean loads the
+ledger snapshot and follows forward rather than trusting those bytes; deferred.)
+
+**Stake > 2^53 — precision regression-locked (2026-06-15).** `MithrilJson` keeps
+integral lovelace stakes (per-signer + the AVK `total_stake`) exact as `Long`; the
+verifier consumes them as `long` (Lottery over exact `BigInteger`, AVK `stake_be64`).
+No real Mithril cert exceeds 2^53 today (registered total ~4.4e15; it is the
+Mithril-signer stake subset, not total Cardano stake), so this is forward-looking — a
+parse-precision regression (`MithrilJsonTest`) locks exactness for when it grows past
+2^53 (9.0e15), where a `double` would round.
 
 ---
 

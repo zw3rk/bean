@@ -17,13 +17,16 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.node.mithril.AncillaryManifest;
+import com.zw3rk.bean.node.mithril.CardanoDatabaseDigests;
 import com.zw3rk.bean.node.mithril.MithrilAncillaryVerifier;
 import com.zw3rk.bean.node.mithril.MithrilCertificate;
 import com.zw3rk.bean.node.mithril.MithrilCertificateChain;
 import com.zw3rk.bean.node.mithril.MithrilVerificationException;
+import com.zw3rk.bean.node.mithril.ProtocolMessage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Optional;
 
 /**
  * Bootstrap-time Mithril snapshot verification (ADR-0013 track 1, Tier 1): before bean trusts a
@@ -133,7 +136,55 @@ final class MithrilSnapshotVerification {
           "Mithril certificate chain failed verification: " + chainFile);
     }
     bindBeaconToSnapshot(chain.get(0), manifest, chainFile);
+    bindDigestsToCertificate(chain.get(0), chainFile);
     System.out.println("✓ Mithril certificate chain verified to the pinned genesis vkey");
+  }
+
+  private static final String DIGESTS = "cardano-database-digests.json";
+
+  /**
+   * The maximal content binding: recompute the cardano-database Merkle root from the per-immutable
+   * digests list and require it to equal the (stake-certified) tip certificate's signed {@code
+   * cardano_database_merkle_root}. The chain verify already authenticates that signed value, so a
+   * match proves the digests list — the content-addressed description of the certified immutable DB
+   * — is exactly the one stake-majority signed. Fail-closed when the digests are present and
+   * mismatch; informational when not persisted (the beacon binding still ties the cert to the
+   * loaded snapshot). This is upstream {@code mithril-client}'s {@code download_and_verify_digests}
+   * "Phase A": a bounded-fetch client needs only the (small) digests list, not the full immutable
+   * DB. (Per-file MKProof membership — "Phase B" — would bind bean's individually held immutable
+   * files, but bean loads the ledger snapshot and follows forward rather than trusting those
+   * bytes.)
+   */
+  private static void bindDigestsToCertificate(MithrilCertificate tip, Path chainFile)
+      throws IOException {
+    Path digestsFile = chainFile.getParent().resolve(DIGESTS);
+    if (!Files.isRegularFile(digestsFile)) {
+      System.out.println(
+          "ⓘ Mithril cardano-database digests not present — the certified Merkle root is not"
+              + " recomputed (content binding); `make snapshot` persists them (see ADR-0013).");
+      return;
+    }
+    Optional<String> certRoot =
+        tip.protocolMessage().part(ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT);
+    if (certRoot.isEmpty()) {
+      System.out.println(
+          "ⓘ tip certificate carries no cardano_database_merkle_root — digests present but not"
+              + " bound (not a Cardano-database certificate).");
+      return;
+    }
+    String recomputed = CardanoDatabaseDigests.rootHex(Files.readAllBytes(digestsFile));
+    if (!recomputed.equals(certRoot.get())) {
+      throw new MithrilVerificationException(
+          "cardano-database Merkle root recomputed from the digests ("
+              + recomputed
+              + ") does not match the certificate's signed cardano_database_merkle_root ("
+              + certRoot.get()
+              + ") — the digests list is not the certified one; re-run `make snapshot` — "
+              + digestsFile);
+    }
+    System.out.println(
+        "✓ Mithril cardano-database Merkle root recomputed from digests matches the certificate"
+            + " (content binding)");
   }
 
   /**

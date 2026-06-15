@@ -167,6 +167,29 @@ if [ -d "$DBROOT" ]; then
       rm -f "$DBROOT/.chain.tmp"
     fi
   fi
+
+  # --- Tier 2 (content binding): persist the cardano-database per-immutable digests list ----------
+  # bean recomputes the Merkle Mountain Range root from these at boot and binds it to the tip
+  # certificate's signed cardano_database_merkle_root (CardanoDatabaseDigests + MithrilMmr + Blake2s).
+  # Use the BEACON-SPECIFIC archive (not the 'latest' route) so the digests match the persisted
+  # certificate's beacon exactly — no race. Best-effort; absence ⇒ boot notes the binding skipped.
+  if [ ! -f "$DBROOT/cardano-database-digests.json" ]; then
+    DHASH="$DIGEST"
+    [ "$DIGEST" = "latest" ] && DHASH="$(curl -sSL "$AGG/artifact/cardano-database" | jq -r '.[0].hash // empty')"
+    DURI="$(curl -sSL "$AGG/artifact/cardano-database/$DHASH" \
+              | jq -r '.digests.locations[]? | select(.type=="cloud_storage") | .uri' | head -1)"
+    if [ -n "$DURI" ]; then
+      say "  fetching the cardano-database digests (content binding, one-time)…"
+      curl -sSL "$DURI" | zstd -dc 2>/dev/null | tar -xO 2>/dev/null \
+        > "$DBROOT/cardano-database-digests.json" || true
+      if [ -s "$DBROOT/cardano-database-digests.json" ]; then
+        say "✓ cardano-database-digests.json persisted — bean recomputes + binds the Merkle root at boot"
+      else
+        rm -f "$DBROOT/cardano-database-digests.json"
+        say "ⓘ cardano-database digests fetch failed; boot skips the Merkle-root content binding"
+      fi
+    fi
+  fi
 fi
 
 # --- report the snapshot bean should load -------------------------------------------------------
