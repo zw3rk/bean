@@ -122,7 +122,10 @@ public final class FullNodeMain {
     // only slots the pool leads — needs active stake on a real network (a sole-pool devnet leads
     // every eligible slot). Requires --snapshot (the producer seeds η/σ from it).
     boolean producerMode = false;
-    Path poolKeysDir = null;
+    // --pool-keys accepts one or more key dirs (comma-separated, or the flag repeated): one producer
+    // per pool, all sharing the ChainDb + the live follow-η, each with its own σ/VRF/opcert (Q3
+    // multi-pool — delegate stake to several bean pools for more leader slots). Empty ⇒ wallet/<net>.
+    java.util.List<Path> poolKeysDirs = new java.util.ArrayList<>();
     // The protocol-version major to forge at (must equal the network's enacted major, e.g. 11 on
     // current Preview). A real CLI arg, NOT a -D: gradle does not forward arbitrary -D system
     // properties to the node's forked JVM (only a hardcoded allow-list), so -D silently does
@@ -139,7 +142,13 @@ public final class FullNodeMain {
         case "--insecure-snapshot" -> insecureSnapshot = true;
         case "--mithril-ancillary-vkey" -> ancillaryVkey = Path.of(args[++i]);
         case "--producer" -> producerMode = true;
-        case "--pool-keys" -> poolKeysDir = Path.of(args[++i]);
+        case "--pool-keys" -> {
+          for (String d : args[++i].split(",")) {
+            if (!d.isBlank()) {
+              poolKeysDirs.add(Path.of(d.trim()));
+            }
+          }
+        }
         case "--protocol-major" -> producerProtocolMajor = Integer.parseInt(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
@@ -481,7 +490,7 @@ public final class FullNodeMain {
       // adopt it. Forges only slots the pool leads — needs active stake on a real network.
       if (producerMode) {
         startBlockProducer(
-            poolKeysDir,
+            poolKeysDirs,
             producerProtocolMajor,
             network,
             target,
@@ -674,14 +683,17 @@ public final class FullNodeMain {
    * redundant version bump (both idempotent on the protocol-version field).
    */
   /**
-   * Start the G7 block producer (--producer): load the pool keys from {@code poolKeysDir} (default
-   * {@code wallet/<network>}), wire this pool's live σ from the ledger-state tracker, and forge on
-   * the shared ChainDb with the live η maintained across epochs. Empty block bodies for now
-   * (mempool inclusion is a follow-on). Defensive: any setup failure disables production, never the
-   * node.
+   * Start the G7 block producer(s) (--producer): one per {@code poolKeysDirs} entry (default a
+   * single {@code wallet/<network>}). Each loads its own pool keys, wires its own live σ from the
+   * ledger-state tracker (by its pool id), and forges on the <b>shared</b> ChainDb with the
+   * <b>shared</b> live η maintained across epochs. Multi-pool is safe on one ChainDb: {@link
+   * ChainDb#addBlock} is synchronized and links on the tip, so if two pools lead the same slot only
+   * one append wins and the other's forge returns empty ("tip moved under us"). Empty block bodies
+   * for now (mempool inclusion is a follow-on). Defensive: any one pool's setup failure disables
+   * only that pool, never the others nor the node.
    */
   private static void startBlockProducer(
-      Path poolKeysDir,
+      java.util.List<Path> poolKeysDirs,
       int protocolMajorArg,
       String network,
       NetworkTarget target,
@@ -690,7 +702,8 @@ public final class FullNodeMain {
       HeaderMonitor headerMonitor,
       byte[] snapshotStateBytes,
       java.util.function.BooleanSupplier running) {
-    Path keysDir = poolKeysDir != null ? poolKeysDir : Path.of("wallet", network);
+    java.util.List<Path> keyDirs =
+        poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
     // The forge major: the --protocol-major arg if given (must equal the network's enacted major),
     // else ForgeServeMain.forgeProtocolMajor() (the devnet default / its -D).
     int protocolMajor =
@@ -700,53 +713,62 @@ public final class FullNodeMain {
       System.err.println("--producer disabled: no system start configured for " + network);
       return;
     }
-    try {
-      PoolKeys keys = PoolKeys.loadFrom(keysDir);
-      String beanPoolId = HexFormat.of().formatHex(Blake2b.hash224(keys.coldVerificationKey()));
-      // This pool's live relative stake σ for an epoch, from the maintained pool distribution
-      // (σ = 0 ⇒ no stake yet ⇒ leads nothing — correct before stake activation).
-      java.util.function.LongFunction<Ratio> sigmaForEpoch =
-          epoch ->
-              tracker
-                  .poolDistributionForEpoch(epoch)
-                  .flatMap(
-                      pd ->
-                          pd.pools().stream()
-                              .filter(p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolId))
-                              .findFirst())
-                  .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
-                  .orElse(Ratio.ZERO);
-      // Forge with the FOLLOW's live, network-matching η (G1a-verified), not a self-evolved one —
-      // correct across epoch boundaries on a multi-producer chain. The header monitor maintains η
-      // from every followed block; return it only when the follow is at the slot's epoch (it lags
-      // the tip by seconds at a boundary), else null ⇒ the producer skips that slot. Null monitor
-      // (e.g. the --peers path, which has no single η source) ⇒ fall back to self-maintained η.
-      BlockProducer.FollowEpochNonce followEpochNonce =
-          headerMonitor == null
-              ? null
-              : epoch ->
-                  headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
-      ProducerService.start(
-          chainDb,
-          keys,
-          EpochSchedule.forNetwork(network),
-          new SlotClock(systemStart.get(), Duration.ofSeconds(1)),
-          HeaderMonitor.SLOTS_PER_KES_PERIOD,
-          HeaderMonitor.MAX_KES_EVOLUTIONS,
-          protocolMajor,
-          SnapshotLoader.loadNonces(snapshotStateBytes),
-          SnapshotLoader.loadEpoch(snapshotStateBytes),
-          HeaderMonitor.randomnessStabilisationWindow(HeaderMonitor.securityParam(target.magic())),
-          HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
-          List::of, // empty bodies for now — mempool inclusion is a follow-on
-          sigmaForEpoch,
-          followEpochNonce,
-          running);
-      System.out.printf(
-          "%s --producer: forging as the pool in %s (protocol major %d)%n",
-          "⚒️", keysDir, protocolMajor);
-    } catch (Exception e) {
-      System.err.println("--producer disabled: " + e);
+    // Shared across all pools: the FOLLOW's live, network-matching η (G1a-verified), not a
+    // self-evolved one — correct across epoch boundaries on a multi-producer chain. The header
+    // monitor maintains η from every followed block; return it only when the follow is at the slot's
+    // epoch (it lags the tip by seconds at a boundary), else null ⇒ the producer skips that slot.
+    // Null monitor (e.g. the --peers path, which has no single η source) ⇒ self-maintained η.
+    BlockProducer.FollowEpochNonce followEpochNonce =
+        headerMonitor == null
+            ? null
+            : epoch -> headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
+    int started = 0;
+    for (Path keysDir : keyDirs) {
+      try {
+        PoolKeys keys = PoolKeys.loadFrom(keysDir);
+        String beanPoolId = HexFormat.of().formatHex(Blake2b.hash224(keys.coldVerificationKey()));
+        // This pool's live relative stake σ for an epoch, from the maintained pool distribution
+        // (σ = 0 ⇒ no stake yet ⇒ leads nothing — correct before stake activation).
+        java.util.function.LongFunction<Ratio> sigmaForEpoch =
+            epoch ->
+                tracker
+                    .poolDistributionForEpoch(epoch)
+                    .flatMap(
+                        pd ->
+                            pd.pools().stream()
+                                .filter(
+                                    p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolId))
+                                .findFirst())
+                    .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
+                    .orElse(Ratio.ZERO);
+        ProducerService.start(
+            chainDb,
+            keys,
+            EpochSchedule.forNetwork(network),
+            new SlotClock(systemStart.get(), Duration.ofSeconds(1)),
+            HeaderMonitor.SLOTS_PER_KES_PERIOD,
+            HeaderMonitor.MAX_KES_EVOLUTIONS,
+            protocolMajor,
+            SnapshotLoader.loadNonces(snapshotStateBytes),
+            SnapshotLoader.loadEpoch(snapshotStateBytes),
+            HeaderMonitor.randomnessStabilisationWindow(HeaderMonitor.securityParam(target.magic())),
+            HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+            List::of, // empty bodies for now — mempool inclusion is a follow-on
+            sigmaForEpoch,
+            followEpochNonce,
+            running);
+        System.out.printf(
+            "⚒️  --producer: forging as the pool in %s (id %s…, protocol major %d)%n",
+            keysDir, beanPoolId.substring(0, Math.min(16, beanPoolId.length())), protocolMajor);
+        started++;
+      } catch (Exception e) {
+        System.err.println("--producer: pool in " + keysDir + " disabled: " + e);
+      }
+    }
+    if (started == 0) {
+      System.err.println("--producer disabled: no pools could be started");
+    } else if (started > 1) {
+      System.out.printf("⚒️  --producer: %d pools forging on the shared chain%n", started);
     }
   }
 
