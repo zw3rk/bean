@@ -1,0 +1,26 @@
+;
+; Conway ledger `value` (Mary multiasset value) — the on-output amount.
+;
+; Excerpted verbatim from IntersectMBO/cardano-ledger @ cd8b7fab
+;   eras/conway/impl/cddl/data/conway.cddl
+; (the `value`, `multiasset`, `policy_id`, `asset_name`, `coin`, `positive_coin` productions).
+; A concrete (non-`any`) wire grammar: this gate validates bean's MaryValueEncoder output
+; byte-for-byte against the canonical ledger encoding — the consensus-critical value format.
+;
+value = coin/ [coin, multiasset<positive_coin>]
+
+coin = uint
+
+multiasset<a0> = {* policy_id => {+ asset_name => a0}}
+
+policy_id = script_hash
+
+asset_name = bytes .size (0 .. 32)
+
+script_hash = hash28
+
+hash28 = bytes .size 28
+
+positive_coin = 1 .. max_word64
+
+max_word64 = 18446744073709551615

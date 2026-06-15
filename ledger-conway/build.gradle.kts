@@ -8,4 +8,6 @@ dependencies {
     implementation(project(":crypto"))
     // M5: Plutus phase-2 script evaluation (UPLC CEK machine)
     implementation(project(":plutus-uplc"))
+    // Shared test support, incl. CddlSupport (CDDL conformance gate for the ledger wire format).
+    testImplementation(project(":testkit"))
 }
