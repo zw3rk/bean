@@ -26,7 +26,9 @@ import com.zw3rk.bean.crypto.Bls12381;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -86,6 +88,43 @@ final class MithrilBlsTest {
     byte[] bad = sig.clone();
     bad[20] ^= 0x01;
     assertFalse(MithrilBls.verify(bad, kp.pk96(), msg), "a tampered signature must not verify");
+  }
+
+  @Test
+  void verifiesAggregateOfManySignatures() {
+    byte[] msg = "aggregate-message".getBytes(StandardCharsets.UTF_8);
+    List<byte[]> vks = new ArrayList<>();
+    List<byte[]> sigs = new ArrayList<>();
+    for (int i = 0; i < 5; i++) {
+      KeyPair kp = keyPair(1000 + i);
+      vks.add(kp.pk96());
+      sigs.add(sign(kp.sk(), msg));
+    }
+    assertTrue(MithrilBls.verifyAggregate(msg, vks, sigs), "an aggregate of genuine sigs verifies");
+  }
+
+  @Test
+  void aggregateRejectsAMemberSignedByTheWrongKey() {
+    byte[] msg = "aggregate-message".getBytes(StandardCharsets.UTF_8);
+    List<byte[]> vks = new ArrayList<>();
+    List<byte[]> sigs = new ArrayList<>();
+    for (int i = 0; i < 4; i++) {
+      KeyPair kp = keyPair(2000 + i);
+      vks.add(kp.pk96());
+      sigs.add(sign(kp.sk(), msg));
+    }
+    // Replace one signature with one made by a key NOT in vks → the aggregate must not verify.
+    sigs.set(2, sign(keyPair(999_999).sk(), msg));
+    assertFalse(MithrilBls.verifyAggregate(msg, vks, sigs));
+  }
+
+  @Test
+  void verifiesSinglePairAggregate() {
+    byte[] msg = "single-aggregate".getBytes(StandardCharsets.UTF_8);
+    KeyPair kp = keyPair(42);
+    assertTrue(
+        MithrilBls.verifyAggregate(msg, List.of(kp.pk96()), List.of(sign(kp.sk(), msg))),
+        "a one-member aggregate is the plain single verify");
   }
 
   @Test

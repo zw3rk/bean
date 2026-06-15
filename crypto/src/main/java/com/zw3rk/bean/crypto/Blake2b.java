@@ -47,6 +47,12 @@ public final class Blake2b {
     return hash(data, 512);
   }
 
+  /** Blake2b-128 (16-byte) digest (e.g. the Mithril STM aggregate-signature scalars). */
+  public static byte[] hash128(byte[] data) {
+    Objects.requireNonNull(data, "data must not be null");
+    return hash(data, 128);
+  }
+
   /** Blake2b-256 over a memory segment (copies into a byte[] for the digest). */
   public static byte[] hash256(MemorySegment data) {
     Objects.requireNonNull(data, "data must not be null");

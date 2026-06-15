@@ -84,4 +84,72 @@ final class MithrilBls {
     }
     return b;
   }
+
+  /**
+   * Verify a Mithril aggregate of single signatures over {@code msg} (mithril-stm {@code
+   * BlsSignature::verify_aggregate} → {@code aggregate}): combine the {@code (vk, sig)} pairs with
+   * rogue-key-safe scalars {@code scalar_i = Blake2b-128(Σ sig_j ‖ be64(i))} (read little-endian as
+   * a 128-bit value), {@code aggr_vk = Σ scalar_i·vk_i} (G2 MSM), {@code aggr_sig = Σ
+   * scalar_i·sig_i} (G1 MSM), then verify the aggregate as a single BLS signature {@code e(H(msg),
+   * aggr_vk) == e(aggr_sig, g2gen)}. A single pair (n == 1) is verified directly (no scalars),
+   * matching upstream. {@code vks} are 96-byte compressed G2; {@code sigs} are 48-byte compressed
+   * G1.
+   */
+  static boolean verifyAggregate(
+      byte[] msg, java.util.List<byte[]> vks, java.util.List<byte[]> sigs) {
+    int n = sigs.size();
+    if (n == 0 || vks.size() != n) {
+      return false;
+    }
+    byte[] aggrSigPoint;
+    byte[] aggrVkPoint;
+    try {
+      if (n == 1) {
+        aggrSigPoint = Bls12381.g1Uncompress(sigs.get(0));
+        aggrVkPoint = Bls12381.g2Uncompress(vks.get(0));
+      } else {
+        ByteArrayOutputStream allSigs = new ByteArrayOutputStream();
+        for (byte[] sig : sigs) {
+          allSigs.writeBytes(sig);
+        }
+        byte[] base = allSigs.toByteArray();
+        java.math.BigInteger[] scalars = new java.math.BigInteger[n];
+        byte[][] sigPoints = new byte[n][];
+        byte[][] vkPoints = new byte[n][];
+        for (int i = 0; i < n; i++) {
+          ByteArrayOutputStream pre = new ByteArrayOutputStream();
+          pre.writeBytes(base);
+          pre.writeBytes(beU64(i)); // index.to_be_bytes() (usize = u64)
+          scalars[i] = leScalar(Blake2b.hash128(pre.toByteArray())); // 128-bit, little-endian
+          sigPoints[i] = Bls12381.g1Uncompress(sigs.get(i));
+          vkPoints[i] = Bls12381.g2Uncompress(vks.get(i));
+        }
+        aggrSigPoint = Bls12381.g1MultiScalarMul(scalars, sigPoints);
+        aggrVkPoint = Bls12381.g2MultiScalarMul(scalars, vkPoints);
+      }
+    } catch (RuntimeException notOnCurve) {
+      return false;
+    }
+    byte[] hPoint = Bls12381.g1HashToGroup(msg, EMPTY_DST);
+    return Bls12381.finalVerify(
+        Bls12381.millerLoop(hPoint, aggrVkPoint),
+        Bls12381.millerLoop(aggrSigPoint, Bls12381.g2Generator()));
+  }
+
+  private static byte[] beU64(long v) {
+    byte[] b = new byte[8];
+    for (int i = 0; i < 8; i++) {
+      b[7 - i] = (byte) (v >>> (8 * i));
+    }
+    return b;
+  }
+
+  /** Interpret a little-endian byte blob as a non-negative integer (blst scalar byte order). */
+  private static java.math.BigInteger leScalar(byte[] le) {
+    byte[] be = new byte[le.length];
+    for (int i = 0; i < le.length; i++) {
+      be[i] = le[le.length - 1 - i];
+    }
+    return new java.math.BigInteger(1, be);
+  }
 }
