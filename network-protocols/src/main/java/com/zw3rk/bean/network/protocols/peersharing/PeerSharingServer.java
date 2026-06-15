@@ -1,0 +1,71 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.peersharing;
+
+import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
+import java.util.List;
+import java.util.function.IntFunction;
+
+/**
+ * Responder side of PeerSharing (mini-protocol 10): answer a peer's MsgShareRequest with addresses
+ * from our known-peer set, so the peer can discover more of the network. Run {@link #run} on its
+ * own (virtual) thread; it returns when the peer says it is done or the channel closes.
+ *
+ * <p>The set of peers to share is supplied by a {@link IntFunction} {@code peerSource}: given the
+ * requested amount, it returns up to that many addresses to advertise. The peer-selection governor
+ * (P2P slice 2) will back this with the live known-peers set, applying its own sharing policy (e.g.
+ * only peers that opted in to being shared); for now it is injected so the protocol is testable in
+ * isolation. The server defends the wire range by never returning {@code null} and truncating to
+ * the requested amount.
+ */
+public final class PeerSharingServer {
+
+  private final MuxChannel channel;
+  private final IntFunction<List<PeerAddress>> peerSource;
+
+  public PeerSharingServer(MuxChannel channel, IntFunction<List<PeerAddress>> peerSource) {
+    this.channel = channel;
+    this.peerSource = peerSource;
+  }
+
+  /** Answer share-requests until the peer is done or the channel closes. */
+  public void run() {
+    while (true) {
+      PeerSharing.Request request;
+      try {
+        request = channel.receive(PeerSharing::decodeRequest);
+      } catch (MuxException closed) {
+        return; // peer disconnected
+      }
+      switch (request) {
+        case PeerSharing.Request.ShareRequest share -> channel.send(replyFor(share.amount()));
+        case PeerSharing.Request.Done ignored -> {
+          return;
+        }
+      }
+    }
+  }
+
+  /** The MsgSharePeers bytes for a request of {@code amount}: at most {@code amount} addresses. */
+  private byte[] replyFor(int amount) {
+    List<PeerAddress> available = peerSource.apply(amount);
+    List<PeerAddress> peers =
+        available == null ? List.of() : available.subList(0, Math.min(amount, available.size()));
+    return PeerSharing.sharePeers(peers);
+  }
+}
