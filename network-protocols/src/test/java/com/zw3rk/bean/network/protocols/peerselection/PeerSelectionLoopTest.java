@@ -1,0 +1,214 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.peerselection;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * Tests the async control loop {@link PeerSelectionLoop}. The deterministic cases use an
+ * <b>inline</b> executor ({@code Runnable::run}) so each job completes before {@code execute}
+ * returns — making the dispatch→complete cycle and the {@code inProgress} tracking observable
+ * step-by-step. A final case runs on real virtual threads to exercise the concurrent path.
+ */
+final class PeerSelectionLoopTest {
+
+  private static final Executor INLINE = Runnable::run;
+
+  private static PeerAddress peer(int n) {
+    return new PeerAddress.Ipv4(0x0A000000L + n, 3001);
+  }
+
+  private static Set<PeerAddress> peers(int... ns) {
+    Set<PeerAddress> s = new java.util.LinkedHashSet<>();
+    for (int n : ns) {
+      s.add(peer(n));
+    }
+    return s;
+  }
+
+  private static PeerSelectionTargets targets(int known, int established, int active) {
+    return new PeerSelectionTargets(0, known, established, active, 0, 0, 0);
+  }
+
+  private static PeerSelectionLoop loop(
+      Executor exec, FakeCm cm, PeerSelectionTargets t, Set<PeerAddress> roots) {
+    return new PeerSelectionLoop(cm, t, PeerSelectionPolicy.deterministic(), exec, roots, Set.of());
+  }
+
+  // ---- thread-safe fakes (shared by the inline + virtual-thread cases) --------------------
+
+  private static final class FakeConn implements PeerConnection {
+    final PeerAddress peer;
+    final List<PeerAddress> shareResult;
+    int activated;
+    int deactivated;
+    int closed;
+
+    FakeConn(PeerAddress peer, List<PeerAddress> shareResult) {
+      this.peer = peer;
+      this.shareResult = shareResult;
+    }
+
+    @Override
+    public PeerAddress peer() {
+      return peer;
+    }
+
+    @Override
+    public void activate() {
+      activated++;
+    }
+
+    @Override
+    public void deactivate() {
+      deactivated++;
+    }
+
+    @Override
+    public List<PeerAddress> sharePeers(int amount) {
+      return shareResult;
+    }
+
+    @Override
+    public void close() {
+      closed++;
+    }
+  }
+
+  private static final class FakeCm implements ConnectionManager {
+    final Set<PeerAddress> failing;
+    final List<PeerAddress> shareResult;
+    final Map<PeerAddress, Integer> attempts = new ConcurrentHashMap<>();
+    final Map<PeerAddress, FakeConn> made = new ConcurrentHashMap<>();
+
+    FakeCm(Set<PeerAddress> failing, List<PeerAddress> shareResult) {
+      this.failing = failing;
+      this.shareResult = shareResult;
+    }
+
+    @Override
+    public Optional<PeerConnection> connect(PeerAddress peer) {
+      attempts.merge(peer, 1, Integer::sum);
+      if (failing.contains(peer)) {
+        return Optional.empty();
+      }
+      return Optional.of(made.computeIfAbsent(peer, p -> new FakeConn(p, shareResult)));
+    }
+  }
+
+  // ---- inline (deterministic) -------------------------------------------------------------
+
+  @Test
+  void inProgressIsTrackedBetweenDispatchAndCompletion() {
+    FakeCm cm = new FakeCm(Set.of(), List.of());
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(4, 4, 0), peers(1, 2, 3, 4));
+
+    loop
+        .tick(); // dispatches PromoteCold{1,2,3,4}; jobs run inline, completions queued (not
+                 // drained)
+    assertEquals(
+        peers(1, 2, 3, 4), loop.snapshot().inProgress().promoteCold(), "promotion is in progress");
+    assertTrue(loop.establishedPeers().isEmpty(), "not yet established (completion not drained)");
+
+    loop.tick(); // drains the 4 completions
+    assertTrue(
+        loop.snapshot().inProgress().promoteCold().isEmpty(), "in-progress cleared on completion");
+    assertEquals(4, loop.establishedPeers().size());
+  }
+
+  @Test
+  void convergesToTargetWithInlineExecutor() {
+    FakeCm cm = new FakeCm(Set.of(), List.of());
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(6, 4, 2), peers(1, 2, 3, 4, 5, 6));
+    loop.runUntilSettled(100);
+    assertEquals(4, loop.establishedPeers().size());
+    assertEquals(2, loop.activePeers().size());
+  }
+
+  @Test
+  void peerShareGrowsKnownSet() {
+    FakeCm cm = new FakeCm(Set.of(), List.copyOf(peers(10, 11, 12)));
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(5, 3, 0), peers(1, 2));
+    loop.runUntilSettled(100);
+    assertTrue(loop.knownPeers().containsAll(peers(10, 11, 12)), "shared peers joined known");
+    assertEquals(5, loop.knownPeers().size());
+    assertEquals(3, loop.establishedPeers().size());
+  }
+
+  @Test
+  void failingPeerForgottenAfterRetries() {
+    FakeCm cm = new FakeCm(peers(2), List.of());
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(3, 2, 0), peers(1, 2, 3));
+    loop.runUntilSettled(100);
+    assertFalse(loop.knownPeers().contains(peer(2)));
+    assertEquals(PeerSelectionLoop.MAX_CONNECT_RETRIES, cm.attempts.get(peer(2)));
+    assertEquals(peers(1, 3), loop.establishedPeers());
+  }
+
+  @Test
+  void demotionOnLoweredTargets() {
+    FakeCm cm = new FakeCm(Set.of(), List.of());
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(4, 4, 4), peers(1, 2, 3, 4));
+    loop.runUntilSettled(100);
+    assertEquals(4, loop.activePeers().size());
+
+    loop.setTargets(targets(4, 4, 2));
+    loop.runUntilSettled(100);
+    assertEquals(2, loop.activePeers().size());
+    assertEquals(2, cm.made.values().stream().filter(c -> c.deactivated > 0).count());
+
+    loop.setTargets(targets(4, 2, 2));
+    loop.runUntilSettled(100);
+    assertEquals(2, loop.establishedPeers().size());
+    assertEquals(2, cm.made.values().stream().filter(c -> c.closed > 0).count());
+    assertEquals(4, loop.knownPeers().size(), "closed peers return to cold, still known");
+  }
+
+  // ---- concurrent (virtual threads) -------------------------------------------------------
+
+  @Test
+  @Timeout(20)
+  void convergesOnVirtualThreads() throws InterruptedException {
+    try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+      FakeCm cm = new FakeCm(Set.of(), List.of());
+      PeerSelectionLoop loop = loop(exec, cm, targets(8, 4, 2), peers(1, 2, 3, 4, 5, 6, 7, 8));
+      // Drive ticks from this (control) thread; jobs run on virtual threads and post completions.
+      long deadlineNanos = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+      while ((loop.establishedPeers().size() < 4 || loop.activePeers().size() < 2)
+          && System.nanoTime() < deadlineNanos) {
+        loop.tick();
+        Thread.sleep(1); // let in-flight virtual-thread jobs post their completions
+      }
+      assertEquals(4, loop.establishedPeers().size(), "established converges via async jobs");
+      assertEquals(2, loop.activePeers().size(), "active converges via async jobs");
+    }
+  }
+}

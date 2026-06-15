@@ -1,0 +1,373 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.peerselection;
+
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * The <b>live, asynchronous</b> peer-selection control loop. Unlike the synchronous {@link
+ * PeerSelectionDriver} (a step-at-a-time reference), this dispatches the slow connection operations
+ * (connect / activate / deactivate / close / peer-share) to an {@link Executor} (virtual threads in
+ * production) so the control thread never blocks on a slow peer, and it tracks the governor's
+ * {@code inProgress} sets so it never double-acts on a peer a job is still handling.
+ *
+ * <p><b>Concurrency model (actor-style).</b> All mutable state — the peer sets, the connection
+ * registry, the in-progress sets — is touched <em>only</em> on the single control thread (the one
+ * calling {@link #tick()} / {@link #run()}). A dispatched job captures its inputs on the control
+ * thread, performs its I/O on a worker thread, and posts a {@link Runnable} <em>completion</em> to
+ * a thread-safe queue; the control thread drains and runs those completions, so every state
+ * mutation is back on the one thread. The completion queue is the only cross-thread structure. This
+ * is the deliberate, documented mutable-state exception (cf. {@link PeerSelectionDriver}).
+ *
+ * <p>Deferred (documented in {@code peer-selection-governor.md}): the timed churn cadence (use
+ * {@link #setTargets} on the churn interval), peer-quality metrics, the live ledger-peer source,
+ * and DNS resolution. Peer-share is bounded here by an in-flight cap + a tick cooldown — a stand-in
+ * for the upstream time-based retry ({@code policyPeerShareRetryTime}).
+ */
+public final class PeerSelectionLoop {
+
+  /**
+   * Give up establishing a peer after this many failed attempts (bounded retry, no back-off yet).
+   */
+  public static final int MAX_CONNECT_RETRIES = 5;
+
+  /**
+   * At most this many PeerSharing requests in flight at once (cf.
+   * policyMaxInProgressPeerShareReqs).
+   */
+  public static final int MAX_PEER_SHARE_IN_FLIGHT = 1;
+
+  /**
+   * Ticks to wait after a peer-share before issuing another (tick stand-in for the 900 s retry).
+   */
+  public static final int PEER_SHARE_COOLDOWN_TICKS = 8;
+
+  private final ConnectionManager connectionManager;
+  private final PeerSelectionPolicy policy;
+  private final Executor jobExecutor;
+
+  // --- control-thread-only state ---
+  private PeerSelectionTargets targets;
+  private final Set<PeerAddress> known = new LinkedHashSet<>();
+  private final Set<PeerAddress> established = new LinkedHashSet<>();
+  private final Set<PeerAddress> active = new LinkedHashSet<>();
+  private final Set<PeerAddress> localRoots;
+  private final Map<PeerAddress, PeerConnection> connections = new LinkedHashMap<>();
+  private final Map<PeerAddress, Integer> connectFailures = new LinkedHashMap<>();
+  private final Set<PeerAddress> ipPromoteCold = new LinkedHashSet<>();
+  private final Set<PeerAddress> ipPromoteWarm = new LinkedHashSet<>();
+  private final Set<PeerAddress> ipDemoteHot = new LinkedHashSet<>();
+  private final Set<PeerAddress> ipDemoteWarm = new LinkedHashSet<>();
+  private int peerSharesInFlight;
+  private int peerShareCooldown;
+
+  // --- cross-thread ---
+  private final BlockingQueue<Runnable> completions = new LinkedBlockingQueue<>();
+  private volatile boolean running;
+
+  public PeerSelectionLoop(
+      ConnectionManager connectionManager,
+      PeerSelectionTargets targets,
+      PeerSelectionPolicy policy,
+      Executor jobExecutor,
+      Set<PeerAddress> rootPeers,
+      Set<PeerAddress> localRoots) {
+    this.connectionManager = connectionManager;
+    this.targets = targets;
+    this.policy = policy;
+    this.jobExecutor = jobExecutor;
+    this.localRoots = new LinkedHashSet<>(localRoots);
+    this.known.addAll(rootPeers);
+    this.known.addAll(localRoots);
+  }
+
+  /**
+   * Replace the targets (the churn loop / deadline↔sync switch hook). Call on the control thread.
+   */
+  public void setTargets(PeerSelectionTargets newTargets) {
+    this.targets = newTargets;
+  }
+
+  /** The peer sets + in-progress sets as the immutable snapshot the governor reasons over. */
+  public PeerSelectionState snapshot() {
+    return new PeerSelectionState(
+        known,
+        established,
+        active,
+        localRoots,
+        new PeerSelectionState.InProgress(ipPromoteCold, ipPromoteWarm, ipDemoteHot, ipDemoteWarm));
+  }
+
+  /**
+   * One control-loop iteration: drain completed jobs (applying their state changes), then ask the
+   * governor for the next action and dispatch it. Returns {@code true} while there is outstanding
+   * work (an action was dispatched, a job is in progress, or completions are pending) — i.e. not
+   * yet settled.
+   */
+  public boolean tick() {
+    drainCompletions();
+    if (peerShareCooldown > 0) {
+      peerShareCooldown--;
+    }
+    Optional<PeerSelectionAction> action =
+        PeerSelectionGovernor.decide(snapshot(), targets, policy);
+    boolean dispatched = action.isPresent() && dispatch(action.get());
+    return dispatched || hasInProgress() || peerSharesInFlight > 0 || !completions.isEmpty();
+  }
+
+  /** Run {@link #tick()} until settled or {@code maxTicks} reached; returns the ticks taken. */
+  public int runUntilSettled(int maxTicks) {
+    int ticks = 0;
+    while (ticks < maxTicks && tick()) {
+      ticks++;
+    }
+    return ticks;
+  }
+
+  /**
+   * Run the control loop on the current thread until {@link #stop()}. When there is outstanding
+   * work it blocks for the next completion; when fully settled it parks for {@code idleMillis}
+   * before re-evaluating (so a cooled-down peer-share or an external target change is picked up).
+   */
+  public void run(long idleMillis) {
+    running = true;
+    while (running) {
+      boolean busy = tick();
+      try {
+        // Wait for the next completion; if settled, just park briefly and re-evaluate.
+        Runnable c = completions.poll(busy ? Long.MAX_VALUE : idleMillis, TimeUnit.MILLISECONDS);
+        if (c != null) {
+          c.run();
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
+  }
+
+  /** Signal {@link #run(long)} to stop (it exits after its current wait). */
+  public void stop() {
+    running = false;
+    completions.add(() -> {}); // wake the blocking poll
+  }
+
+  // ---- dispatch (control thread): mark in-progress + submit the job ----------------------
+
+  private boolean dispatch(PeerSelectionAction action) {
+    return switch (action) {
+      case PeerSelectionAction.PromoteCold a -> {
+        a.peers().forEach(this::submitConnect);
+        yield !a.peers().isEmpty();
+      }
+      case PeerSelectionAction.PromoteWarm a -> {
+        a.peers().forEach(this::submitActivate);
+        yield !a.peers().isEmpty();
+      }
+      case PeerSelectionAction.DemoteHot a -> {
+        a.peers().forEach(this::submitDeactivate);
+        yield !a.peers().isEmpty();
+      }
+      case PeerSelectionAction.DemoteWarm a -> {
+        a.peers().forEach(this::submitClose);
+        yield !a.peers().isEmpty();
+      }
+      case PeerSelectionAction.ForgetCold a -> {
+        known.removeAll(a.peers()); // no I/O — apply immediately
+        yield true;
+      }
+      case PeerSelectionAction.RequestPeerShare a -> submitPeerShare(a.amount());
+    };
+  }
+
+  private void submitConnect(PeerAddress peer) {
+    ipPromoteCold.add(peer);
+    jobExecutor.execute(
+        () -> {
+          Optional<PeerConnection> conn = safeConnect(peer);
+          completions.add(() -> completeConnect(peer, conn));
+        });
+  }
+
+  private void submitActivate(PeerAddress peer) {
+    PeerConnection conn = connections.get(peer);
+    if (conn == null) {
+      return;
+    }
+    ipPromoteWarm.add(peer);
+    jobExecutor.execute(
+        () -> {
+          safe(conn::activate);
+          completions.add(() -> completeActivate(peer));
+        });
+  }
+
+  private void submitDeactivate(PeerAddress peer) {
+    PeerConnection conn = connections.get(peer);
+    ipDemoteHot.add(peer);
+    jobExecutor.execute(
+        () -> {
+          if (conn != null) {
+            safe(conn::deactivate);
+          }
+          completions.add(() -> completeDeactivate(peer));
+        });
+  }
+
+  private void submitClose(PeerAddress peer) {
+    PeerConnection conn = connections.get(peer);
+    ipDemoteWarm.add(peer);
+    jobExecutor.execute(
+        () -> {
+          if (conn != null) {
+            safe(conn::close);
+          }
+          completions.add(() -> completeClose(peer));
+        });
+  }
+
+  private boolean submitPeerShare(int amount) {
+    if (peerSharesInFlight >= MAX_PEER_SHARE_IN_FLIGHT || peerShareCooldown > 0) {
+      return false;
+    }
+    PeerConnection asker = firstEstablishedConnection();
+    if (asker == null) {
+      return false;
+    }
+    peerSharesInFlight++;
+    jobExecutor.execute(
+        () -> {
+          List<PeerAddress> shared = safeShare(asker, amount);
+          completions.add(() -> completePeerShare(shared));
+        });
+    return true;
+  }
+
+  // ---- completions (control thread): clear in-progress + apply the move ------------------
+
+  private void completeConnect(PeerAddress peer, Optional<PeerConnection> conn) {
+    ipPromoteCold.remove(peer);
+    if (conn.isPresent()) {
+      connections.put(peer, conn.get());
+      established.add(peer);
+      connectFailures.remove(peer);
+    } else if (connectFailures.merge(peer, 1, Integer::sum) >= MAX_CONNECT_RETRIES) {
+      known.remove(peer);
+      connectFailures.remove(peer);
+    }
+  }
+
+  private void completeActivate(PeerAddress peer) {
+    ipPromoteWarm.remove(peer);
+    if (established.contains(peer)) {
+      active.add(peer);
+    }
+  }
+
+  private void completeDeactivate(PeerAddress peer) {
+    ipDemoteHot.remove(peer);
+    active.remove(peer);
+  }
+
+  private void completeClose(PeerAddress peer) {
+    ipDemoteWarm.remove(peer);
+    connections.remove(peer);
+    established.remove(peer);
+    active.remove(peer);
+  }
+
+  private void completePeerShare(List<PeerAddress> shared) {
+    peerSharesInFlight--;
+    peerShareCooldown = PEER_SHARE_COOLDOWN_TICKS;
+    known.addAll(shared);
+  }
+
+  // ---- helpers ----------------------------------------------------------------------------
+
+  private void drainCompletions() {
+    Runnable c;
+    while ((c = completions.poll()) != null) {
+      c.run();
+    }
+  }
+
+  private boolean hasInProgress() {
+    return !ipPromoteCold.isEmpty()
+        || !ipPromoteWarm.isEmpty()
+        || !ipDemoteHot.isEmpty()
+        || !ipDemoteWarm.isEmpty();
+  }
+
+  private PeerConnection firstEstablishedConnection() {
+    for (PeerAddress p : established) {
+      PeerConnection c = connections.get(p);
+      if (c != null) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  private Optional<PeerConnection> safeConnect(PeerAddress peer) {
+    try {
+      return connectionManager.connect(peer);
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+  }
+
+  private List<PeerAddress> safeShare(PeerConnection conn, int amount) {
+    try {
+      return conn.sharePeers(amount);
+    } catch (RuntimeException e) {
+      return List.of();
+    }
+  }
+
+  private static void safe(Runnable r) {
+    try {
+      r.run();
+    } catch (RuntimeException ignored) {
+      // a failed activate/deactivate/close is not fatal to the control loop
+    }
+  }
+
+  // ---- observability ----------------------------------------------------------------------
+
+  public Set<PeerAddress> knownPeers() {
+    return Collections.unmodifiableSet(known);
+  }
+
+  public Set<PeerAddress> establishedPeers() {
+    return Collections.unmodifiableSet(established);
+  }
+
+  public Set<PeerAddress> activePeers() {
+    return Collections.unmodifiableSet(active);
+  }
+}
