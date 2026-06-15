@@ -99,8 +99,8 @@ The numbers are ouroboros-network's, verified from source (`network-mux`,
 | **Tx flooding** | pull-based + `maxUnacknowledgedTxIds=10`, `maxNumTxIdsToRequest=3`, per-peer inflight byte budget | ⚠️ pull-based (structural) ✓ but ack-window/inflight enforcement unverified |
 | Tx withholding (announce, don't deliver) | peer-scoring leaky bucket (`scoreRate 0.1/s`, `scoreMax 900 s`) + `txInflightMultiplicity=2` | ❌ single peer, no scoring |
 | **Eclipse** | ledger + big-ledger peers (stake-weighted, on-chain), churn rotation, governor target maintenance, bootstrap-only in fallback | ❌ static single relay (inherently eclipse-trusting) |
-| Malformed CBOR / wrong arity | CDDL conformance + state machine | ✅ arity (H-9) + codec tests; ⚠️ **not** CBOR depth-bomb / unknown-proto-id / wrong-message-in-state |
-| Wire-format injection | bidirectional CDDL conformance (`cddl validate`/`generate`) | ⚠️ codec round-trip only; no CDDL conformance gate |
+| Malformed CBOR / wrong arity | CDDL conformance + state machine | ✅ arity (H-9) + codec tests; ✅ CDDL conformance gate (handshake + 4 mini-protocols + Conway value); ⚠️ **not** CBOR depth-bomb / unknown-proto-id / wrong-message-in-state |
+| Wire-format injection | bidirectional CDDL conformance (`cddl validate`/`generate`) | ✅ `validate` gate on bean's encoded messages (`make cddl-check`, 9/9); ⚠️ no `generate`-side fuzz yet |
 
 ---
 
@@ -223,11 +223,18 @@ feature.
    (`CborReader.MAX_NESTING_DEPTH`); intersect-points count cap **deliberately skipped** (interop
    false-reject risk; the ChainSync ingress cap already bounds that message). Wrong-message-in-state
    covered by the existing arity validation (H-9). Remaining: a consolidated adversarial test matrix.
-7. **CDDL conformance gate** — **DONE (first protocol).** `cddl/specs/handshake-node-to-node.cddl`
-   vendored (ouroboros-network@1671947); `HandshakeCddlConformanceTest` validates bean's
-   `MsgProposeVersions` against it with the RFC-8610 `cddl` tool (`make cddl-check`). The flake
-   provides `cddl` + `rubyPackages.base64` (Ruby 3.4 LoadError workaround). Expand to the other
-   mini-protocols + the Conway ledger CDDL next.
+7. **CDDL conformance gate** — **DONE (handshake + all 4 N2N mini-protocols + Conway value).**
+   `cddl/specs/` vendors `handshake-node-to-node.cddl`, `chain-sync.cddl`, `block-fetch.cddl`,
+   `keep-alive.cddl`, `tx-submission2.cddl` (ouroboros-network@1671947, base types inlined) and
+   `conway-value.cddl` (cardano-ledger conway.cddl: `value`/`multiasset`/`positive_coin`). The
+   shared `CddlSupport` helper (in `testkit`) drives the RFC-8610 `cddl` tool;
+   `HandshakeCddlConformanceTest`, `MiniProtocolCddlConformanceTest` (ChainSync requestNext/
+   findIntersect, BlockFetch requestRange, KeepAlive, TxSubmission2 init/requestTxIds), and
+   `MaryValueCddlConformanceTest` (ada-only + multiasset arms) validate bean's own encoded bytes —
+   **9/9 conform** (`make cddl-check`). Ledger-polymorphic payloads (header/tip/point/tx) stay
+   `any`, so the network gate checks message *framing* (tag + arity); the value gate checks the
+   full ledger encoding. The flake provides `cddl` + `rubyPackages.base64` (Ruby 3.4 LoadError
+   workaround); tests fall back to `nix shell` and skip cleanly when neither is available.
 8. **P2P milestone (future, M-class):** PeerSharing(10) → connection manager → peer-selection
    governor + churn → ledger/big-ledger peers. Design from Amaru ADR-024.
 
