@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetch;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSync;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAlive;
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharing;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Message;
 import com.zw3rk.bean.testkit.CddlSupport;
@@ -79,6 +81,26 @@ final class MiniProtocolCddlConformanceTest {
     // Non-blocking request: ack 0 already-seen, request up to 3 more — both within word16.
     byte[] msg = TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(false, 0, 3));
     assertConforms("tx-submission2.cddl", "TxSubmission2.MsgRequestTxIds", msg);
+  }
+
+  @Test
+  void peerSharingShareRequestConforms() throws Exception {
+    assertConforms("peer-sharing.cddl", "PeerSharing.MsgShareRequest", PeerSharing.shareRequest(5));
+  }
+
+  @Test
+  void peerSharingDoneConforms() throws Exception {
+    assertConforms("peer-sharing.cddl", "PeerSharing.MsgDone", PeerSharing.done());
+  }
+
+  @Test
+  void peerSharingSharePeersConforms() throws Exception {
+    // Both peerAddress arms: an IPv4 and an IPv6 peer in one reply.
+    byte[] msg =
+        PeerSharing.sharePeers(
+            List.of(
+                new PeerAddress.Ipv4(0x7F000001L, 3001), new PeerAddress.Ipv6(1L, 2L, 3L, 4L, 5)));
+    assertConforms("peer-sharing.cddl", "PeerSharing.MsgSharePeers", msg);
   }
 
   /** Validate one encoded message against its vendored spec, skipping cleanly if cddl is absent. */

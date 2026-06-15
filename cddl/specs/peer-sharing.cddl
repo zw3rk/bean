@@ -1,0 +1,28 @@
+;
+; PeerSharing (Node-to-Node) mini-protocol messages (id 10).
+;
+; Vendored from IntersectMBO/ouroboros-network @ 1671947b
+;   cardano-diffusion/protocols/cddl/specs/peer-sharing-v14.cddl
+; with network.base.cddl inlined (word8/word16/word32) and the `base.` namespace + the
+; non-RFC-8610 `;# import` directive stripped. This is the v14 encoding: the IPv6 arm carries
+; no flowInfo/scopeId (obsolete v11-13 did). The peer list is `[* peerAddress]` — a definite or
+; indefinite array (the reference encodes empty as a definite [], non-empty as indefinite).
+;
+peerSharingMessage = msgShareRequest
+                   / msgSharePeers
+                   / msgDone
+
+msgShareRequest = [0, word8]
+msgSharePeers   = [1, peerAddresses]
+msgDone         = [2]
+
+peerAddresses = [* peerAddress]
+
+peerAddress = [0, word32, portNumber] ; ipv4 + portNumber
+            / [1, word32, word32, word32, word32, portNumber] ; ipv6 + portNumber
+
+portNumber = word16
+
+word8  = uint .size 1
+word16 = uint .size 2
+word32 = uint .size 4

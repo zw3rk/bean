@@ -235,8 +235,10 @@ feature.
    `any`, so the network gate checks message *framing* (tag + arity); the value gate checks the
    full ledger encoding. The flake provides `cddl` + `rubyPackages.base64` (Ruby 3.4 LoadError
    workaround); tests fall back to `nix shell` and skip cleanly when neither is available.
-8. **P2P milestone (future, M-class):** PeerSharing(10) → connection manager → peer-selection
-   governor + churn → ledger/big-ledger peers. Design from Amaru ADR-024.
+8. **P2P milestone (M-class) — slice 1 DONE:** PeerSharing(10) codec + client/server landed
+   (CDDL-gated, real-mux round-trip; [peer-sharing.md](peer-sharing.md)). Remaining:
+   connection manager → peer-selection governor + churn → ledger/big-ledger peers. Design from
+   Amaru ADR-024. The single static relay (eclipse-trusting) is the gap this milestone closes.
 
 ## 8. Corrections & confirmations
 
