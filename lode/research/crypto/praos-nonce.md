@@ -67,10 +67,20 @@ snapshot decodes to three concrete 32-byte nonces (epoch `db1a6eb2…`, evolving
 
 ## Still deferred
 
-- **Absolute cross-check** of the loaded/derived epoch nonce against an
-  independent oracle (a synced node's `cardano-cli query protocol-state`, Koios,
-  or a second-epoch snapshot). The mechanism is verified against Blake2b and the
-  load is structurally verified, but no absolute-value oracle is wired in.
+- ~~**Absolute cross-check** of the loaded/derived epoch nonce against an
+  independent oracle~~ — **DONE 2026-06-15.** `SnapshotLoader.loadNonces` of a live Preview
+  epoch-1329 snapshot decodes the epoch-constant nonces **byte-identically** to a stock
+  cardano-node's `cardano-cli query protocol-state`: `epoch = 111d58f6…` (= oracle `epochNonce`)
+  and `lastEpochBlock = 5f6b89dc…` (= oracle `lastEpochBlockNonce`); `candidate == evolving`
+  (still tracking, before the 1330 freeze), differing from the oracle's current values only by
+  expected per-block slot drift. `lastEpochBlock` is the field within-epoch validation never
+  exercises (it only feeds the *next* epoch nonce), so this is the first direct confirmation it
+  decodes correctly — ruling out a snapshot-decode root cause for the G1 first-boundary divergence.
+- Still pending: the full **cross-boundary** self-evolution soak — load a before-freeze snapshot,
+  fold real blocks across the boundary, and match the next epoch's oracle η (the G1 gate). Every
+  *component* is now verified (decode ✓, applyBlock/tickEpoch ✓ reference, freeze window ✓, lab =
+  prev-hash in both HeaderMonitor and PeerHeaderValidator ✓); the live multi-epoch confirmation is
+  gated on the next Preview boundary (~slot 114,912,000).
 - ~~The candidate-freeze slot logic~~ — **done** (`PraosNonces.applyBlock` / `tickEpoch`, H-10):
   per block `candidate' = evolving'` until `slot + stabilityWindow ≥ firstSlotNextEpoch` (then
   frozen) and `lab' = prevHashToNonce(hvPrevHash b)` — the header's **prev-hash** (the parent's
