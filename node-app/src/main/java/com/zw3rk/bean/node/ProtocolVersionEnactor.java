@@ -27,10 +27,18 @@ import java.util.function.Supplier;
  * Keeps the served protocol parameters' <b>protocol version</b> current with the followed chain —
  * increment 6 step 3 of the live-pparams enactment milestone ({@code
  * lode/plan/conway-governance-pparam-enactment.md}). Each followed Conway block's header carries
- * the protocol version it was minted under (header_body idx 9); for a valid block on the chain that
- * is the <em>enacted</em> version. When it changes (e.g. van Rossem PV10 → PV11) this enacts the
- * bump into the served PParams ({@link Enact#applyHardFork}, replacing positional idx 12) so {@code
- * query protocol-parameters} reflects the chain <b>exactly, without re-running the vote tally</b>.
+ * the protocol version it was minted under (header_body idx 9). Its <b>major</b> tracks the enacted
+ * major — a hard fork bumps the enacted major and subsequent blocks carry it — so when the major
+ * changes (e.g. van Rossem PV10 → PV11) this enacts the bump into the served PParams ({@link
+ * Enact#applyHardFork}, replacing positional idx 12) so {@code query protocol-parameters} reflects
+ * the chain <b>exactly, without re-running the vote tally</b>.
+ *
+ * <p>The header <b>minor</b> is deliberately <em>not</em> tracked: it is the producing node's own
+ * software protocol minor — a per-block signal that differs across SPOs — not the
+ * governance-enacted ledger minor. A stock cardano-node serves the enacted minor (historically 0)
+ * even while block headers carry a non-zero minor; a soak cross-check caught bean serving a
+ * producer's minor 69 here. The served minor therefore stays the enacted value (reset to 0 across a
+ * hard fork, per the hard-fork combinator).
  *
  * <p>This is the precise-but-partial path: it gets the protocol version right; other parameters a
  * fork may change (e.g. the cost model, via a ratified {@code ParameterChange}) need the full
@@ -47,7 +55,6 @@ public final class ProtocolVersionEnactor implements BlockSink {
   private final Supplier<byte[]> currentPParams;
   private final Consumer<byte[]> enact;
   private long major;
-  private long minor;
 
   /**
    * @param currentPParams reads the current served PParams CBOR (the Conway positional array)
@@ -57,9 +64,7 @@ public final class ProtocolVersionEnactor implements BlockSink {
   public ProtocolVersionEnactor(Supplier<byte[]> currentPParams, Consumer<byte[]> enact) {
     this.currentPParams = currentPParams;
     this.enact = enact;
-    ProtocolVersion pv = Enact.protocolVersionOf(currentPParams.get());
-    this.major = pv.major();
-    this.minor = pv.minor();
+    this.major = Enact.protocolVersionOf(currentPParams.get()).major();
   }
 
   @Override
@@ -78,17 +83,18 @@ public final class ProtocolVersionEnactor implements BlockSink {
   }
 
   /**
-   * Enact a protocol-version change into the served pparams when the followed chain's version
-   * differs from the one currently served. Package-visible for unit testing without a full block.
+   * Enact a protocol-version <b>major</b> change observed on the followed chain into the served
+   * pparams. Only the major is taken from the header; the {@code newMinor} argument (the producing
+   * node's software protocol minor) is deliberately ignored — see the class doc. A hard fork bumps
+   * the major and resets the ledger minor to 0, so the served version follows to {@code (newMajor,
+   * 0)}. Package-visible for unit testing without a full block.
    */
   synchronized void observe(long newMajor, long newMinor) {
-    if (newMajor == major && newMinor == minor) {
-      return; // unchanged — nothing to enact
+    if (newMajor == major) {
+      return; // major unchanged — the served version already reflects the enacted (major, minor)
     }
-    enact.accept(
-        Enact.applyHardFork(currentPParams.get(), new ProtocolVersion(newMajor, newMinor)));
+    enact.accept(Enact.applyHardFork(currentPParams.get(), new ProtocolVersion(newMajor, 0)));
     major = newMajor;
-    minor = newMinor;
   }
 
   @Override
