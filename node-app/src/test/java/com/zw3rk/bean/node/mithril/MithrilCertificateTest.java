@@ -17,10 +17,12 @@
 package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -103,6 +105,17 @@ final class MithrilCertificateTest {
         nextParams,
         cert.parameters().computeHash(),
         "computeHash must match upstream's next_protocol_parameters on real data");
+  }
+
+  @Test
+  void rejectsTamperedSignedMessage() throws IOException {
+    // Adversarial: flip a nibble in signed_message → the multi-signature is over a different
+    // message, so the STM verify (lottery eval + BLS aggregate over msgp) must reject it.
+    String json =
+        new String(resource("real-preview-certificate.json"), StandardCharsets.UTF_8)
+            .replace("\"signed_message\":\"0a2b8981", "\"signed_message\":\"0a2b8982");
+    MithrilCertificate tampered = MithrilCertificate.parse(json.getBytes(StandardCharsets.UTF_8));
+    assertFalse(MithrilStmVerifier.verify(tampered), "a tampered signed_message must not verify");
   }
 
   @Test

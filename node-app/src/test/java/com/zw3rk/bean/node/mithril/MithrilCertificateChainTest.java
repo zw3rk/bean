@@ -111,6 +111,21 @@ final class MithrilCertificateChainTest {
   }
 
   @Test
+  void rejectsAlteredProtocolParametersAtBoundary() throws IOException {
+    // Adversarial: weaken the child's parameters (k 5 → 1). At an epoch boundary the params must
+    // hash to the parent's signed next_protocol_parameters; the altered params no longer do, so the
+    // link is rejected — the defense against a cert that lowers k/phi_f to forge a quorum.
+    String tampered =
+        new String(resource("real-preview-prev-certificate.json"), StandardCharsets.UTF_8)
+            .replace("\"parameters\":{\"k\":5,", "\"parameters\":{\"k\":1,");
+    MithrilCertificate child = MithrilCertificate.parse(tampered.getBytes(StandardCharsets.UTF_8));
+    MithrilCertificate parent = cert("real-preview-boundary-parent.json");
+    assertFalse(
+        MithrilCertificateChain.linksTo(child, parent),
+        "a cert with altered parameters must not chain (parameter-chaining defense)");
+  }
+
+  @Test
   void rejectsABrokenLink() throws IOException {
     MithrilCertificate tip = cert("real-preview-certificate.json");
     MithrilCertificate genesis = cert("real-preview-genesis-certificate.json");
