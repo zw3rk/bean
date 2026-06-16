@@ -11,6 +11,12 @@ dependencies {
     implementation(project(":crypto")) // KES/Ed25519/Blake2b
     implementation(project(":crypto-ffi-sodium")) // VRF via FFM
 
+    // In-node Mithril snapshot download (ADR-0014): decompress + untar the .tar.zst archives.
+    // zstd-jni is commons-compress's zstd backend. Non-crypto deps — the snapshot is re-verified
+    // fail-closed regardless of what fetched it, so the codec is untrusted plumbing.
+    implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("com.github.luben:zstd-jni:1.5.6-8")
+
     testImplementation("com.tngtech.archunit:archunit:1.3.0")
 }
 
