@@ -435,23 +435,36 @@ confirmed on a real V3 SPEND script (txid `b760df3f`) that decodes cleanly (UPLC
 1.1.0, no desync). The Babbage+ collateral ada-only balance fix also landed
 (`d2d873ec`), so those cascades are gone too.
 
-The **dominant live divergence is now eval, not decode**: `Encountered error term`
-on **V3 SPEND, ≈10010×** in that soak — the script decodes and evaluates, then hits
-the validator's `error` path even though the node accepted the tx (`is_valid=true`).
-That points at a **ScriptContext-construction or builtin-eval divergence** (bean
-builds a context field wrong → a validator check goes false). Reproduced **offline**
-from the phase-2 capture (decode OK, eval → `CekException: Encountered error term`),
-so it is fixable without live preprod. Secondary classes: `HEAD_LIST` (≈98×, a list
-context field empty where the node's is non-empty) and a memory-budget precision
-false-exhaust (≈7×). Phase-2 still cannot be enforced live until the SPEND error-term
-divergence is closed.
+The **dominant live divergence was eval, not decode**: `Encountered error term` on
+**V3 SPEND, ≈10010×** in that soak — the script decoded and evaluated, then hit the
+validator's `error` path even though the node accepted the tx (`is_valid=true`).
+**Root-caused 2026-06-16 via the ctxdump field-diff on `b760df3f`** (the documented
+forensics): the whole TxInfo matched the node, but bean's V3 `SpendingScript`
+scriptInfo carried `Maybe Datum = Nothing` where the node has **`Just <datum>`** — bean
+was dropping the spent output's datum (both inputs were datum-**hash** outputs whose
+value is in the witness datums). The canonical `uplc` evaluator confirmed the error is
+the datum (it errors on bean's `Nothing`-datum context).
 
-- **Blocked on:** ctxdump field-diff of bean's V3 ScriptContext vs the node's true
-  context for txid `b760df3f` (`lode/runbooks/phase2-divergence-forensics.md`) to find
-  the divergent field; then the `HEAD_LIST` + budget-precision tails.
-- **Refs:** memory `preprod-gov-monitor-verification` (`unknown term tag` 535→0),
-  `phase2-multimint-script-pairing-bug` (frontier = SPEND error-terms);
-  `lode/runbooks/phase2-divergence-forensics.md`; capture in `artifacts/phase2-capture/`.
+**Already fixed on master (`af0a6c22`)** — `scriptInfoV3` now reuses
+`resolveSpendingDatum`, which matches Conway's rule exactly. The rule had flip-flopped
+twice (`7c223f4b` made it hash-only/`Nothing`-for-inline; `af0a6c22` reverted), so it
+is now **settled against upstream**: Conway's `AlonzoEraUTxO ConwayEra` sets
+`getSpendingDatum = getBabbageSpendingDatum` = `strictMaybeToMaybe (txOut^.dataTxOutL)
+<|> witnessByHash` → **`Just` for inline AND hash datums, `Nothing` only for a no-datum
+output**. The earlier "inline → `Nothing`" reading (and ctxdump's stale code comment)
+was the misdiagnosis; bean's `resolveSpendingDatum` (inline → Just; else hash → Just;
+else null) is byte-faithful to `getBabbageSpendingDatum`. The **live soak
+(`b93684497`, 07:43) predates the fix (`af0a6c22`, 09:01)** — that is why its log still
+shows ≈10010×.
+
+- **Remaining:** re-soak on the post-`af0a6c22` build to confirm ≈10010× → ~0 (the live
+  proof; the soak node must be redeployed — it predates the fix). Then the small tails:
+  `HEAD_LIST` (≈98×) and the memory-budget precision false-exhaust (≈7×). Only then can
+  phase-2 be enforced live.
+- **Refs:** `af0a6c22`; upstream `Cardano.Ledger.Babbage.UTxO.getBabbageSpendingDatum`
+  + `Cardano.Ledger.Conway.UTxO` (`getSpendingDatum = getBabbageSpendingDatum`);
+  `lode/runbooks/phase2-divergence-forensics.md`; capture + ctxdump inputs in
+  `artifacts/phase2-capture/`.
 
 ### 9.3 (tracked elsewhere) `--producer` G1c rewards
 
