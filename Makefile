@@ -52,6 +52,7 @@ C_CY  := \033[36m
         conformance-upstream \
         lint format jextract run forge-serve dist clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules \
+        native-access-check dep-direction-check \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master
 
@@ -221,7 +222,13 @@ commit-check: ## 🧾 Verify commits carry no attribution/co-author trailers (ru
 tech-debt-check: ## 🧹 Warn when a $(COMMIT_RITUAL)-commit tech-debt sweep is due (rule 7)
 	$(NIX) ./scripts/tech-debt-check.sh $(COMMIT_RITUAL)
 
-verify-rules: license-check commit-check tech-debt-check docs-check ## 🛡  Run all policy gates
+native-access-check: ## 🔒 ADR-0008: --enable-native-access confined to the allow-list (no buildSrc blanket)
+	$(NIX) bash scripts/check-native-access.sh
+
+dep-direction-check: ## 🔒 ADR-0009: module deps flow downward; ledger-conway stays native-free
+	$(NIX) bash scripts/check-dependency-direction.sh
+
+verify-rules: license-check commit-check tech-debt-check docs-check native-access-check dep-direction-check ## 🛡  Run all policy gates
 	@printf "$(C_B)✓ all governance gates passed$(C_RST)\n"
 
 ci-local: ## 🤖 Reproduce CI locally (verify-rules + full test suite)

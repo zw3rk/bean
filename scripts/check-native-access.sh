@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# ADR-0008 — native-access-scope gate. `--enable-native-access` (FFM downcalls) must be
+# confined to the modules that legitimately make or load native calls — never blanket in
+# the buildSrc convention plugin. Fails the build on any unsanctioned grant (native-access
+# creep), so the confinement the ADR established is mechanically enforced, not just documented.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+# Sanctioned modules (carry --enable-native-access by design):
+#   crypto-ffi-sodium  the sole native-downcall leaf (libsodium VRF, blst BLS12-381, libsecp256k1)
+#   plutus-uplc        depends on crypto-ffi-sodium for BLS12-381 (Plutus bls12_381_* builtins)
+#   storage            mmap'd UTxO / block index via FFM (ADR-0006/0010)
+#   node-app           loads the VRF + zstd-jni (Mithril download) at runtime
+#   benchmark          runs the node JVM
+#   bean-wallet        grandfathered — ADR-0008 item 6 flagged it for possible removal (no native dep)
+ALLOW="crypto-ffi-sodium plutus-uplc storage node-app benchmark bean-wallet"
+
+fail=0
+
+# (1) No blanket grant in the shared convention plugin.
+if grep -lq "enable-native-access" buildSrc/src/main/kotlin/*.gradle.kts 2>/dev/null; then
+  echo "✗ --enable-native-access present in buildSrc convention plugin (blanket grant — ADR-0008"
+  echo "  requires it per-module, on the allow-list only):"
+  grep -n "enable-native-access" buildSrc/src/main/kotlin/*.gradle.kts | sed 's/^/    /'
+  fail=1
+fi
+
+# (2) Only allow-list modules carry the flag.
+while IFS= read -r f; do
+  m="${f%/build.gradle.kts}"
+  case "$m" in buildSrc*) continue ;; esac
+  case " $ALLOW " in
+    *" $m "*) : ;;
+    *)
+      echo "✗ module '$m' carries --enable-native-access but is not in the ADR-0008 allow-list"
+      echo "  ($ALLOW)"
+      fail=1
+      ;;
+  esac
+done < <(grep -rl "enable-native-access" --include=build.gradle.kts . | sed 's#^\./##' | grep -v '/build/')
+
+if [ "$fail" -ne 0 ]; then
+  echo "✗ native-access-scope check FAILED (ADR-0008)"
+  exit 1
+fi
+echo "✓ native-access scope: --enable-native-access confined to {$ALLOW}; none in buildSrc"

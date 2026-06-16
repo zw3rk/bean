@@ -13,9 +13,10 @@
 > convention plugin. Decision items 1–3 are done — with the allow-list now also
 > including `plutus-uplc` (it uses blst via `crypto-ffi-sodium` for BLS12-381) and
 > `benchmark`, beyond the `crypto-ffi-sodium`/`node-app`/`storage` named below.
-> **Item 4 is NOT done:** there is no native-access-scope check in `make verify-rules`
-> yet — the boundary holds in the build files but is not mechanically gated. (Treat
-> item 4 as an open follow-up.)
+> **Item 4 is now done too:** `make verify-rules` runs `native-access-check`
+> (`scripts/check-native-access.sh`) — it fails the build if `--enable-native-access`
+> appears outside the allow-list {crypto-ffi-sodium, plutus-uplc, storage, node-app,
+> benchmark, bean-wallet} or blanket in buildSrc.
 
 ## Context
 

@@ -272,9 +272,10 @@ Dependencies flow downward only; keep files <~1000 lines. **Current** modules
 >   `FixedPoint`, `NonIntegral`, `ForgeLoop`, `SlotClock`), depending downward on
 >   `ledger-conway` — which no longer depends on `crypto-ffi-sodium` (the confinement payoff).
 >
-> Not yet done: the *mechanical* `make verify-rules` gates ADR-0008/0009 propose
-> (native-access-scope + dependency-direction checks) — the boundaries hold in the
-> build files but are not enforced by a script yet.
+> Mechanically gated by `make verify-rules`: `native-access-check`
+> (`scripts/check-native-access.sh`, ADR-0008) + `dep-direction-check`
+> (`scripts/check-dependency-direction.sh`, ADR-0009) fail the build on native-access
+> creep or an upward / ledger→native dependency edge.
 
 ## Toolchain (verified)
 

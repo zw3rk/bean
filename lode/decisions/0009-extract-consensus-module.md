@@ -10,10 +10,11 @@
 > **Update (implemented).** The `consensus` module exists (`HeaderValidator`,
 > `LeaderElection`, `BlockForge`, `FixedPoint`, `NonIntegral`, `ForgeLoop`, `SlotClock`,
 > `ChainOrder`), depends downward on `ledger-conway`, and — the predicted payoff —
-> `ledger-conway` no longer depends on `crypto-ffi-sodium`. **Not done:** the
-> dependency-direction check this ADR proposes for `make verify-rules` does not exist
-> yet; the edge is correct in the build files but is not mechanically gated. (Open
-> follow-up, paired with ADR-0008's native-access-scope gate.)
+> `ledger-conway` no longer depends on `crypto-ffi-sodium`. The
+> dependency-direction check is now **done**: `make verify-rules` runs
+> `dep-direction-check` (`scripts/check-dependency-direction.sh`) — a per-module rank
+> gate that fails on any upward runtime edge, plus an explicit guard that
+> `ledger-conway` never depends on `crypto-ffi-sodium` (the native-free invariant).
 
 ## Context
 

@@ -16,9 +16,10 @@
 > real modules in `settings.gradle.kts`; the native-downcall code (`SodiumVrf`,
 > `Bls12381`, `SchnorrBip340Native`) lives in `crypto-ffi-sodium`; `crypto` is pure-JVM;
 > `--enable-native-access` is per-module (not blanket in buildSrc); and `ledger-conway`
-> no longer depends on `crypto-ffi-sodium`. **Residual:** the two *mechanical*
-> `make verify-rules` gates (§3.1 native-access-scope, §3.2 dependency-direction) were
-> not added — the boundaries hold in the build files but are not script-enforced yet.
+> no longer depends on `crypto-ffi-sodium`. The two *mechanical* `make verify-rules`
+> gates are now in place too: `native-access-check` (`scripts/check-native-access.sh`)
+> and `dep-direction-check` (`scripts/check-dependency-direction.sh`) — so the
+> boundaries are script-enforced, not just documented.
 
 ---
 
