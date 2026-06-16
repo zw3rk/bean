@@ -25,7 +25,9 @@ implement a primitive; we bind/compose vetted ones.
   library; never hard-code it.
 - Source: IOG libsodium fork (`input-output-hk/libsodium` @ `dbb48cce…`), via
   `iohk-nix`'s crypto overlay → `pkgs.libsodium-vrf`. Bound through Java **FFM**
-  (hand-written downcall handles, not jextract) in `crypto/SodiumVrf.java`. See
+  (hand-written downcall handles, not jextract) in
+  `crypto-ffi-sodium/.../crypto/sodium/SodiumVrf.java` (moved out of `crypto` by
+  [ADR-0008](../../decisions/0008-confine-native-access.md)). See
   [ADR-0003](../../decisions/0003-ffm-for-libsodium-vrf.md).
 - **Implemented + verified** (`SodiumVrfTest`):
   `crypto_vrf_ietfdraft03_{keypair_from_seed,prove,verify,proof_to_hash}` (sizes
@@ -33,7 +35,8 @@ implement a primitive; we bind/compose vetted ones.
   `sodium_init()` once in a
   static block; prove/verify/proof→hash round-trip + determinism + negatives.
   Loads `libsodium.dylib` via `SymbolLookup.libraryLookup` (nix sets the loader
-  path); needs `--enable-native-access` (the build sets it).
+  path); needs `--enable-native-access`, now granted per-module to `crypto-ffi-sodium`
+  (and the modules that depend on it), not blanket in buildSrc (ADR-0008).
 - Leader election (`ouroboros-consensus/.../Praos/VRF.hs`) — all over the 64-byte
   **output** (`proof_to_hash`), never the proof:
   `input = Blake2b256(word64BE(slot) ‖ nonce)`;

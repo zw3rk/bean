@@ -32,6 +32,12 @@ But this pass found **three new HIGH issues** — two that are genuine
 network-split / liveness risks, and one integrity regression — plus the
 **critical consensus residuals are still open** from the first audit:
 
+> **⚠ Status (read before the table):** the three new HIGH issues below
+> (CBOR-DEPTH, TX-14, N2N-10b) **have since been FIXED** — see the *Remediation
+> status* section at the end of this doc for the commits. The genuinely still-open
+> items are **CONS-1 / CONS-5** (Praos header validation), which run **monitor-mode
+> only** pending the G1 enforce flip ([roadmap §9.1](roadmap.md)).
+
 | ID | Sev | Class | One-line |
 |----|-----|-------|----------|
 | **CBOR-DEPTH** | HIGH | reject-divergence (split/liveness) | Bean caps CBOR nesting at 1024; the Conway native-script decoder has **no** depth limit → bean rejects (and wedges block-following on) a deep-but-valid native script the node accepts. |

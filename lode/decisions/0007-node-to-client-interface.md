@@ -1,7 +1,8 @@
 # ADR-0007 — Node-to-client (N2C): be the node `cardano-cli` talks to
 
-- **Status:** Accepted — milestone **M4** (current goal). Staged: LocalTxSubmission
-  first, LocalStateQuery incrementally.
+- **Status:** Accepted (implemented) — M4 complete; the M4.5 gate passed 2026-06-09 (a
+  stock cardano-cli registered the BEAN pool through bean's socket). Built staged:
+  LocalTxSubmission first, then LocalStateQuery / LocalChainSync / LocalTxMonitor.
 - **Date:** 2026-06-08
 - **Related:** `lode/research/ouroboros-network/node-to-client.md` (the N2C digest);
   CLAUDE.md §Milestones (M4); the consumer this unblocks —
@@ -69,7 +70,7 @@ socket** (rules 3/4/8), the way the N2N handshake/chain-sync vectors were captur
   M4.2 lands (submit), and is fully self-hosted once M4.3 covers build + query; the stock
   node becomes optional rather than required.
 - **New native surface, contained:** Unix sockets via NIO — read/write still flows
-  through the mux, so `--enable-native-access` confinement (ADR-0002) is unchanged.
+  through the mux, so `--enable-native-access` confinement (ADR-0008) is unchanged.
 - **LocalStateQuery is a deliberately partial surface:** we implement only the queries
   our clients actually issue and grow the set on demand, not the whole HardFork query
   GADT. Documented as partial so we don't mistake it for complete.

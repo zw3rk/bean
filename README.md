@@ -20,9 +20,12 @@ Everything runs through the nix dev shell; `make` is the single entrypoint.
 
 ## Status
 
-Greenfield. Current milestone: **M1 — talk & follow** (connect to a Preview
-relay, negotiate the handshake, follow the chain tip, fetch blocks). Then
-**M2** (validate from a snapshot) and **M3** (block production).
+**M1–M4 done** (talk & follow; validate from a Conway snapshot; block production —
+M3.5 gate passed; the N2C local-client interface — M4.5 gate passed: a stock
+cardano-cli registered a pool through bean's socket). **M5** (Plutus phase-2) is
+substantially complete — UPLC conformance 999/999 — and **M6** (Preprod → Mainnet)
+is in progress (in-node Mithril bootstrap verify + download, off-heap UTxO, soaks).
+See [CLAUDE.md](CLAUDE.md) §Milestones for the current detail.
 
 ## Layout
 

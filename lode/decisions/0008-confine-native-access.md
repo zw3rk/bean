@@ -1,11 +1,21 @@
 # ADR-0008: Confine native access to a `crypto-ffi-sodium` leaf module
 
-- **Status:** Accepted (implementation pending; the 2026-06-10 audit gate has landed — see plan)
+- **Status:** Accepted (implemented — see Update)
 - **Date:** 2026-06-10
 - **Related:** [ADR-0003](0003-ffm-for-libsodium-vrf.md) (VRF via libsodium through FFM),
   [ADR-0009](0009-extract-consensus-module.md) (the synergistic consensus split),
   execution plan [../plan/module-boundaries-refactor.md](../plan/module-boundaries-refactor.md),
   audit [../audit-2026-06-10.md](../audit-2026-06-10.md)
+
+> **Update (implemented).** The `crypto-ffi-sodium` leaf exists and holds the only
+> native-downcall code (`SodiumVrf`, plus `Bls12381` + `SchnorrBip340Native`); `crypto`
+> is pure-JVM; the blanket `--enable-native-access=ALL-UNNAMED` is gone from the
+> convention plugin. Decision items 1–3 are done — with the allow-list now also
+> including `plutus-uplc` (it uses blst via `crypto-ffi-sodium` for BLS12-381) and
+> `benchmark`, beyond the `crypto-ffi-sodium`/`node-app`/`storage` named below.
+> **Item 4 is NOT done:** there is no native-access-scope check in `make verify-rules`
+> yet — the boundary holds in the build files but is not mechanically gated. (Treat
+> item 4 as an open follow-up.)
 
 ## Context
 

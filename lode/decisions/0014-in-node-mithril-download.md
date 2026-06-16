@@ -1,6 +1,9 @@
 # ADR-0014: In-node Mithril snapshot download
 
-- **Status:** Accepted (implementation in progress)
+- **Status:** Accepted (implemented) — `make snapshot` downloads + lays out the
+  certified snapshot in-node; proven live (preview ancillary + 203-cert chain, no
+  `mithril-client`) → `make node` re-verifies the full chain-of-trust. Phase-B per-file
+  MKProof membership is the only deferred item.
 - **Date:** 2026-06-16
 - **Related:** [ADR-0013](0013-genesis-sync-and-bootstrap-trust.md) (snapshot
   bootstrap is the chosen trust model), [ADR-0004](0004-conway-snapshot-bootstrap.md)

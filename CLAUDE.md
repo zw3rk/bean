@@ -81,8 +81,12 @@ We **never** implement a cryptographic primitive. Allowed sources only:
 | secp256k1 Schnorr (BIP340) | BouncyCastle EC composition (SchnorrBip340); native libsecp256k1 binding (`SchnorrBip340Native`) available in `crypto-ffi-sodium` for future migration when pre-hashing is integrated. BC-Schnorr is a composition over a vetted library, same pattern as KES-over-BC. |
 | **BLS12-381** G1/G2 + pairing + hash-to-curve (Plutus `bls12_381_*`) | **blst via FFM** — supranational/blst (`pkgs.blst`, ships `libblst.dylib`/`.so`), the same library cardano-base (`Cardano.Crypto.EllipticCurve.BLS12_381`) and the PluC reference use, so byte-identical by construction. `Bls12381` in `crypto-ffi-sodium` (`libblst.dylib` resolved via `System.mapLibraryName` + the `CARDANO_BEAN_LIBBLST` loader path; overridable with `-Dcardano.bean.libblst.path`). `uncompress` does the explicit subgroup check (`blst_p1_in_g1`/`p2_in_g2`) blst's encoding check omits; G1 element literals are validated at parse time. Replaced an earlier hand-rolled pure-Java tower-field implementation — a rule-10 violation that could not match IETF hash-to-curve or the optimal-ate pairing. Unavoidable native dep. |
 
-We **do** build our own: CBOR codec, networking/mux, storage. The only runtime
-deps are crypto. JUnit 5 + jqwik are **test-only**. Any PR touching crypto must
+We **do** build our own: CBOR codec, networking/mux, storage. Runtime deps are
+crypto (BouncyCastle in `crypto`) **plus** the Mithril snapshot codec in `node-app`
+(`commons-compress` + `zstd-jni` for the `.tar.zst` download — non-crypto, sanctioned
+by [ADR-0014](lode/decisions/0014-in-node-mithril-download.md); the download is
+re-verified fail-closed so the codec is untrusted plumbing); the `benchmark` module
+additionally uses JMH. JUnit 5 + jqwik are **test-only**. Any PR touching crypto must
 cite the spec + reference impl in `lode/research/crypto/`.
 
 ## Commits (rules 12, 13)
@@ -249,28 +253,28 @@ Mirror these byte-for-byte; confirm against the cited files when implementing.
 
 ## Module architecture (Gradle, Kotlin DSL)
 
-Dependencies flow downward only; keep files <~1000 lines. **Current** modules:
+Dependencies flow downward only; keep files <~1000 lines. **Current** modules
+(matches `settings.gradle.kts`):
 
-`cbor` · `crypto` · `network-mux` · `network-protocols` · `storage` ·
-`ledger-conway` · `plutus-uplc` · `node-app` · `bean-wallet` · `testkit`.
+`cbor` · `crypto` · `crypto-ffi-sodium` · `network-mux` · `network-protocols` ·
+`storage` · `ledger-conway` · `consensus` · `plutus-uplc` · `node-app` ·
+`bean-wallet` · `testkit` · `benchmark`.
 (See `lode/research/` for responsibilities.)
 
-> **Two boundaries drifted from the original design and are being restored** — a
-> pure, behaviour-preserving refactor. The 2026-06-10 audit it was gated behind
-> has landed ([lode/audit-2026-06-10.md](lode/audit-2026-06-10.md)), so the
-> structural work is now unblocked.
-> - **Native access is not confined.** `SodiumVrf` (the only native-downcall
->   code) sits in the shared `crypto` module, and `--enable-native-access` is
->   granted to *every* module via the buildSrc convention plugin. Target: a
->   `crypto-ffi-sodium` leaf holds `SodiumVrf` alone and is the only module with
->   the flag (plus `storage` once it mmaps, and the app at runtime) —
->   [ADR-0008](lode/decisions/0008-confine-native-access.md).
-> - **Consensus lives inside `ledger-conway`.** Praos `HeaderValidator`,
->   `LeaderElection`, `BlockForge` are mixed into the ledger module. Target: a
->   `consensus` module depending downward on `ledger-conway` —
->   [ADR-0009](lode/decisions/0009-extract-consensus-module.md).
+> **The two module-boundary refactors are DONE** ([ADR-0008](lode/decisions/0008-confine-native-access.md),
+> [ADR-0009](lode/decisions/0009-extract-consensus-module.md); execution record in
+> [lode/plan/module-boundaries-refactor.md](lode/plan/module-boundaries-refactor.md)):
+> - **Native access is confined** to `crypto-ffi-sodium` (the sole native-downcall
+>   leaf — `SodiumVrf`, `Bls12381`, `SchnorrBip340Native`), with `--enable-native-access`
+>   granted per-module (`crypto-ffi-sodium`, `storage`, `node-app`, `plutus-uplc`,
+>   `bean-wallet`, `benchmark`) rather than blanket in buildSrc. `crypto` is pure-JVM.
+> - **`consensus` is its own module** (`HeaderValidator`, `LeaderElection`, `BlockForge`,
+>   `FixedPoint`, `NonIntegral`, `ForgeLoop`, `SlotClock`), depending downward on
+>   `ledger-conway` — which no longer depends on `crypto-ffi-sodium` (the confinement payoff).
 >
-> Execution handoff: [lode/plan/module-boundaries-refactor.md](lode/plan/module-boundaries-refactor.md).
+> Not yet done: the *mechanical* `make verify-rules` gates ADR-0008/0009 propose
+> (native-access-scope + dependency-direction checks) — the boundaries hold in the
+> build files but are not enforced by a script yet.
 
 ## Toolchain (verified)
 
@@ -295,7 +299,7 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
   node adopts ✓; **TxSubmission2** (mux id 4) tx diffusion over the mempool ✓;
   block production on **Preview** is owner-gated on stake activation (see
   `lode/runbooks/preview-spo-production.md`).
-- **M4 — Local client interface (N2C)** *(current goal)*: be the node
+- **M4 — Local client interface (N2C)** *(done — M4.5 gate passed 2026-06-09)*: be the node
   `cardano-cli` talks to over a Unix socket, so cardano-bean can submit txs — and
   ultimately self-register its own pool. A new protocol suite on top of the
   existing mux + CBOR + mempool. See
@@ -328,8 +332,19 @@ Gradle uses the JDK-25 toolchain discovered via `JDK25` env
     (GetFilteredDelegationsAndRewardAccounts) to size the stake deposit, which bean doesn't serve (it
     tracks the UTxO, not the deleg/reward state) — bean rejected that one query but kept serving. See
     `lode/runbooks/preview-spo-production.md`.
-- **M5 — Plutus phase-2**: secp256k1 + UPLC/CEK + cost models.
-- **M6 — Preprod → Mainnet**.
+- **M5 — Plutus phase-2** *(current goal; substantially complete)*: secp256k1 +
+  UPLC/CEK + cost models. UPLC conformance is **999/999**, BLS12-381 via blst, real
+  cost model, differential oracles (`make pluc-diff`/`onchain-diff`). Live phase-2
+  *enforcement* is gated on the flat-decode desync on real on-chain scripts
+  (`unknown term tag` cascade; [lode/roadmap.md](lode/roadmap.md) §9.2) — currently
+  monitor-mode-only.
+- **M6 — Preprod → Mainnet** *(in progress)*: in-node Mithril bootstrap verify +
+  download done (ADR-0013/0014); off-heap UTxO laddering (ADR-0006/0010); Preprod /
+  van-Rossem soaks running. Header-validation *enforcement* (the G3 flip) is gated on
+  the G1 cross-boundary nonce soak ([lode/roadmap.md](lode/roadmap.md) §9.1).
+- **M7 — Dijkstra hard fork** *(M7.0 done)*: era-agnostic foundation landed
+  ([ADR-0012](lode/decisions/0012-era-agnostic-architecture.md)); byte codecs gated on
+  the ledger CDDL freeze.
 
 ## UPLC Conformance (upstream plutus-conformance)
 

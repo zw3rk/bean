@@ -1,8 +1,16 @@
 # ADR-0013: Genesis sync vs hardening snapshot-bootstrap trust
 
-- **Status:** Proposed (revisits [ADR-0004](0004-conway-snapshot-bootstrap.md);
-  no implementation — a decision-framing ADR)
+- **Status:** Accepted — decision-framing ADR; its recommended **track 1**
+  (in-node snapshot verification) has since shipped (see Update)
 - **Date:** 2026-06-15
+
+> **Update (2026-06-16).** Track 1 — the in-node Mithril snapshot *verification* this
+> ADR recommends — is **implemented** (`node-app/.../mithril/` +
+> `MithrilSnapshotVerification`, wired into `FullNodeMain`: STM aggregate-BLS, the
+> certificate chain to the pinned genesis vkey, the AVK Merkle tree, the ancillary
+> Ed25519, and the cardano-database Merkle-root content binding). The in-node
+> *download* followed in [ADR-0014](0014-in-node-mithril-download.md). Genesis sync
+> (the trustless cold-start) remains **not** pursued, per this ADR.
 - **Related:** [ADR-0004](0004-conway-snapshot-bootstrap.md) (the bootstrap
   decision this revisits), [ADR-0011](0011-bean-index-component.md) (where the
   "full history" angle lives), [ADR-0012](0012-era-agnostic-architecture.md)
@@ -49,9 +57,10 @@ grounded in current upstream) settled the facts:
   **immutable block files**; the ledger-state ("ancillary") files are covered by a
   *separate IOG key*, and there is today a single trusted aggregator. IOG's own
   advisory warns a tampered snapshot could enable long-range attacks "even if
-  [nodes] sync from genesis." Crucially, **bean does not verify the Mithril
-  certificate in-node today** — it trusts the downloaded snapshot outright. bean
-  already ships BLS12-381 (blst), so the multi-signature is verifiable in-process.
+  [nodes] sync from genesis." When this ADR was written, **bean did not verify the
+  Mithril certificate in-node** — it trusted the downloaded snapshot outright. bean
+  already ships BLS12-381 (blst), so the multi-signature is verifiable in-process —
+  and track 1 below now does exactly that (see the Update at the top).
 
 The decision space is therefore **not** "genesis sync yes/no" — that is
 off-mission per ADR-0004 and structurally precluded by no-Byron. The live

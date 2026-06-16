@@ -1,6 +1,11 @@
 # Native Mithril support for cardano-bean — research
 
-- **Status:** research (not yet an ADR)
+- **Status:** research (2026-06-09). **Superseded in part:** the "current baseline /
+  what bean does today = external `mithril-client` binary (Option D)" framing below is
+  **stale** — bean now does in-node **verification** ([ADR-0013](../../decisions/0013-genesis-sync-and-bootstrap-trust.md)
+  track 1) **and** in-node **download** ([ADR-0014](../../decisions/0014-in-node-mithril-download.md):
+  `MithrilAggregatorClient` + `SnapshotDownloader` + streaming `.tar.zst`; `make snapshot`
+  uses it). This doc stands as the broader signer / full-client research.
 - **Date:** 2026-06-09
 - **Author:** Moritz Angermann (review-assisted)
 

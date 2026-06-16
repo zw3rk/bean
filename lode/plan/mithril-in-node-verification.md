@@ -1,8 +1,11 @@
 # Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 
-- **Status:** Tier 1 + Tier 2 IMPLEMENTED (2026-06-15) — verifier + boot wiring +
-  flags; STM aggregate + certificate-chain verify, validated against real certs.
-  Remaining: operational chain-fetch at scale.
+- **Status:** DONE — Tier 1 + Tier 2 implemented + the cardano-database Merkle-root
+  content binding + stake>2^53 precision lock, all validated against real certs and
+  **proven live** (`make snapshot → make node` on darwin). The in-node *download* it
+  paired with shipped too ([ADR-0014](../decisions/0014-in-node-mithril-download.md)).
+  Only deferred item: per-file MKProof membership ("Phase B"). The "Open questions"
+  section below is **pre-implementation residue** — all resolved in the body.
 - **Date:** 2026-06-15
 - **Implements:** [ADR-0013](../decisions/0013-genesis-sync-and-bootstrap-trust.md)
   track 1 ("harden the snapshot trust in-node")

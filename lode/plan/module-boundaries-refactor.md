@@ -11,9 +11,14 @@
 > confinement) · [ADR-0009](../decisions/0009-extract-consensus-module.md)
 > (consensus extraction).
 >
-> **Status:** Ready to execute — the §0 gate is **satisfied** (the 2026-06-10
-> audit landed in `22db583`; tree is clean). This document is a self-contained
-> handoff: a team should be able to execute it end-to-end from here.
+> **Status: DONE** (the checkboxes below are the original handoff plan, kept as the
+> execution record). Both refactors shipped: `crypto-ffi-sodium` and `consensus` are
+> real modules in `settings.gradle.kts`; the native-downcall code (`SodiumVrf`,
+> `Bls12381`, `SchnorrBip340Native`) lives in `crypto-ffi-sodium`; `crypto` is pure-JVM;
+> `--enable-native-access` is per-module (not blanket in buildSrc); and `ledger-conway`
+> no longer depends on `crypto-ffi-sodium`. **Residual:** the two *mechanical*
+> `make verify-rules` gates (§3.1 native-access-scope, §3.2 dependency-direction) were
+> not added — the boundaries hold in the build files but are not script-enforced yet.
 
 ---
 

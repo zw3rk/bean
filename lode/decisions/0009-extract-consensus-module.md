@@ -1,11 +1,19 @@
 # ADR-0009: Extract a `consensus` module from `ledger-conway`
 
-- **Status:** Accepted (implementation pending; the 2026-06-10 audit gate has landed — see plan)
+- **Status:** Accepted (implemented — see Update)
 - **Date:** 2026-06-10
 - **Related:** [ADR-0008](0008-confine-native-access.md) (synergistic native
   confinement), [../research/consensus/header-and-forge.md](../research/consensus/header-and-forge.md),
   [../research/crypto/praos-nonce.md](../research/crypto/praos-nonce.md),
   execution plan [../plan/module-boundaries-refactor.md](../plan/module-boundaries-refactor.md)
+
+> **Update (implemented).** The `consensus` module exists (`HeaderValidator`,
+> `LeaderElection`, `BlockForge`, `FixedPoint`, `NonIntegral`, `ForgeLoop`, `SlotClock`,
+> `ChainOrder`), depends downward on `ledger-conway`, and — the predicted payoff —
+> `ledger-conway` no longer depends on `crypto-ffi-sodium`. **Not done:** the
+> dependency-direction check this ADR proposes for `make verify-rules` does not exist
+> yet; the edge is correct in the build files but is not mechanically gated. (Open
+> follow-up, paired with ADR-0008's native-access-scope gate.)
 
 ## Context
 
