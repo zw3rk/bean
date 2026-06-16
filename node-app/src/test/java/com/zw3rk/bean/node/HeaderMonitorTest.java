@@ -256,21 +256,29 @@ final class HeaderMonitorTest {
   }
 
   @Test
-  void aFutureProtocolVersionIsFlaggedSoBeanDoesNotForgeOnRulesItLacks() {
-    // G3 / CONS-10: a header whose protocol major exceeds bean's supported max is from a hard fork
-    // bean does not implement — flag it divergent (the producer must not build on it) and count it,
-    // distinctly from merely observing the major advance.
+  void aFutureProtocolVersionIsObservedButNotAForgeBlockingDivergence() {
+    // CONS-10: a header signalling a protocol major above bean's supported max is normal hard-fork
+    // SIGNALLING — the network accepts it under the still-lower ENACTED version. bean OBSERVES it
+    // (counts it) but must NOT treat it as a divergence, or in enforce mode the producer would
+    // wrongly skip every signalled tip (the real false positive seen on Preview's PV12-over-enacted
+    // -PV11 signalling, which made bean flag legitimate tips). The genuine "bean too old" condition
+    // is ENACTED > supported, a separate check needing the enacted version from the ledger.
     byte[] issuer = filled(32, 0xAB);
-    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100));
+    HeaderMonitor clean = monitor(0, distrWith(issuer, 1, 100));
     byte[] hdr = header(100, issuer, 0, HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR + 1);
-    m.check(hdr);
+    long divsBefore = clean.divergenceCount();
+    clean.check(hdr);
     assertEquals(
-        1,
-        m.futureProtocolVersionCount(),
-        "a major beyond bean's supported max is flagged (CONS-10)");
-    assertTrue(
-        m.headerDiverged(Blake2b.hash256(hdr)),
-        "the producer must not build on a header whose rules bean cannot validate");
+        1, clean.futureProtocolVersionCount(), "the signalled future PV is observed/counted");
+    // The future-PV path itself contributes NO divergence: divergenceCount rises only by the crypto
+    // failure every synthetic header has (1), not by an extra future-PV divergence. (A
+    // crypto-passing
+    // synthetic header can't be built in a unit test, so this is the isolable assertion: the count
+    // did not gain a second divergence from the future-PV branch.)
+    assertEquals(
+        divsBefore + 1,
+        clean.divergenceCount(),
+        "future-PV signalling adds no divergence beyond the synthetic header's crypto failure");
   }
 
   @Test

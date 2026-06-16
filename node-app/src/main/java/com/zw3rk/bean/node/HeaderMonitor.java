@@ -268,18 +268,24 @@ public final class HeaderMonitor {
       }
       maxProtocolMajor = protocolMajor;
     }
-    // CONS-10: a header whose protocol major exceeds the highest bean supports is from a hard fork
-    // bean does not implement — bean cannot correctly validate its rules (consensus ObsoleteNode).
-    // Flag it divergent so the producer won't build on it; the operator must upgrade bean. Bounded
-    // by bean's IMPLEMENTED max, not the snapshot's enacted major, so a legitimate hard fork up to
-    // MAX_SUPPORTED_PROTOCOL_MAJOR is not false-flagged.
+    // CONS-10: a header MAY carry a protocol major above bean's supported max — this is normal
+    // hard-fork SIGNALLING (block producers stamp the next version to vote it in) and the network
+    // accepts such headers under the still-lower ENACTED version. So we only OBSERVE it (count +
+    // log once); we must NOT treat it as a divergence, because the block is valid under the enacted
+    // rules and flagging it would (in enforce mode) wrongly make the producer skip every signalled
+    // tip. The genuine "bean too old" condition is ENACTED > supported — a separate check that
+    // needs
+    // the enacted version from the ledger, deferred here. (An earlier version flagged this as a
+    // divergence; on Preview, which signals PV12 over enacted PV11, that was a false positive.)
+    if (protocolMajor > MAX_SUPPORTED_PROTOCOL_MAJOR && futureProtocolVersions == 0) {
+      System.out.printf(
+          "[hdrmon] note: headers signal protocol version %d (> bean's supported %d) at slot %d —"
+              + " hard-fork signalling; not a divergence while the ENACTED version stays supported"
+              + " (CONS-10)%n",
+          protocolMajor, MAX_SUPPORTED_PROTOCOL_MAJOR, slot);
+    }
     if (protocolMajor > MAX_SUPPORTED_PROTOCOL_MAJOR) {
       futureProtocolVersions++;
-      flagDivergentHeader(header);
-      System.err.printf(
-          "[hdrmon] DIVERGENCE (protocol version %d > supported %d) at slot %d — bean is too old to"
-              + " validate this header; upgrade bean (CONS-10)%n",
-          protocolMajor, MAX_SUPPORTED_PROTOCOL_MAJOR, slot);
     }
 
     // CONS-5: the operational-cert counter rule. The issuer's counter n must satisfy m ≤ n ≤ m+1
