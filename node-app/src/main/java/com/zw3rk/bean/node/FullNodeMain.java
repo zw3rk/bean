@@ -533,6 +533,7 @@ public final class FullNodeMain {
             ledgerStateTracker,
             headerMonitor,
             snapshotStateBytes,
+            snapshotQueryState != null ? snapshotQueryState::protocolParametersCbor : null,
             mempool,
             enforceValidation,
             running::get);
@@ -763,6 +764,7 @@ public final class FullNodeMain {
       LedgerStateTracker tracker,
       HeaderMonitor headerMonitor,
       byte[] snapshotStateBytes,
+      java.util.function.Supplier<byte[]> servedPParams,
       Mempool mempool,
       boolean enforce,
       java.util.function.BooleanSupplier running) {
@@ -824,8 +826,28 @@ public final class FullNodeMain {
     // imperfect validator must not stall production — the hard skip waits on a clean soak).
     java.util.concurrent.atomic.AtomicReference<String> warnedDivergentTip =
         new java.util.concurrent.atomic.AtomicReference<>("");
+    java.util.concurrent.atomic.AtomicBoolean warnedTooOld =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
     java.util.function.BooleanSupplier mayForge =
         () -> {
+          // Hard-fork safety (new-era refuse): stop forging once the ENACTED protocol major exceeds
+          // the version bean implements. A new-era fork (e.g. Conway→Dijkstra) changes the block
+          // format/rules, so bean cannot produce a valid block for it — it must refuse, not stamp a
+          // version it can't honour. Reads the LIVE served pparams (governance-enacted, now
+          // signalling-clean — see ProtocolVersionEnactor), never a header's signalled major.
+          if (servedPParams != null) {
+            long enactedMajor = Enact.protocolVersionOf(servedPParams.get()).major();
+            if (enactedMajor > HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR) {
+              if (warnedTooOld.compareAndSet(false, true)) {
+                System.err.printf(
+                    "⚒️  not forging: enacted protocol major %d exceeds bean's supported %d — bean"
+                        + " is too old for this era; upgrade bean (refusing rather than forging"
+                        + " invalid blocks)%n",
+                    enactedMajor, HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR);
+              }
+              return false;
+            }
+          }
           if (headerMonitor == null) {
             return true; // no header monitor (e.g. the --peers path) ⇒ no tip verdict to consult
           }
