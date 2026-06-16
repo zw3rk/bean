@@ -24,8 +24,12 @@ import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
@@ -109,6 +113,16 @@ public final class HeaderMonitor {
    */
   private long maxProtocolMajor = -1;
 
+  // Gated G1 nonce-evolution oracle check (diagnostic; off unless both -D set). At the target slot,
+  // compare the live evolved Praos nonces to a REFERENCE node-derived snapshot's stored nonces
+  // (SnapshotLoader.loadNonces of its 'state' file) — proving bean's per-block η evolution matches
+  // the network when bootstrapped from an earlier snapshot and followed to the reference one. No
+  // behaviour change when unset. -Dcardano.bean.nonce.verify.statefile=<snapshot 'state' file>
+  // -Dcardano.bean.nonce.verify.slot=<the reference snapshot's slot>.
+  private final long nonceVerifySlot;
+  private final String nonceVerifyStateFile;
+  private boolean nonceVerified;
+
   private boolean loggedDeferredLeadership;
   private boolean loggedUnknownOcertIssuer;
   private long checked; // headers verified (with or without leadership)
@@ -187,6 +201,8 @@ public final class HeaderMonitor {
       stakeByPoolId.put(HexFormat.of().formatHex(p.poolId()), p);
     }
     this.ocertCounters = new HashMap<>(initialOcertCounters);
+    this.nonceVerifyStateFile = System.getProperty("cardano.bean.nonce.verify.statefile");
+    this.nonceVerifySlot = Long.getLong("cardano.bean.nonce.verify.slot", -1L);
   }
 
   /**
@@ -405,7 +421,48 @@ public final class HeaderMonitor {
             slot,
             epochs.firstSlotOf(currentEpoch + 1),
             randomnessStabilisationWindow);
+    maybeVerifyNonces(slot);
     return ok;
+  }
+
+  /**
+   * Gated diagnostic (off unless the two {@code -D}s are set): once the followed chain reaches the
+   * reference snapshot's exact slot, compare the live evolved nonces — after this block's {@link
+   * PraosNonces#applyBlock} — to that node-derived snapshot's stored nonces. A clean MATCH on every
+   * field proves bean's per-block η evolution agrees with the network over the followed range (the
+   * "oracle compare" for G1). Exact-slot only: the reference snapshot's point is a real block, so a
+   * mismatch from applying a different number of blocks cannot masquerade as a nonce divergence.
+   */
+  private void maybeVerifyNonces(long slot) {
+    if (nonceVerified || nonceVerifyStateFile == null || slot != nonceVerifySlot) {
+      return;
+    }
+    nonceVerified = true;
+    try {
+      PraosNonces expected =
+          SnapshotLoader.loadNonces(Files.readAllBytes(Path.of(nonceVerifyStateFile)));
+      PraosNonces got = nonces;
+      System.out.printf(
+          "[hdrmon] NONCE-VERIFY at slot %d vs %s (per-block η evolution vs the node):%n",
+          slot, nonceVerifyStateFile);
+      cmpNonce("epoch", expected.epoch(), got.epoch());
+      cmpNonce("evolving", expected.evolving(), got.evolving());
+      cmpNonce("candidate", expected.candidate(), got.candidate());
+      cmpNonce("lab", expected.lab(), got.lab());
+      cmpNonce("lastEpochBlock", expected.lastEpochBlock(), got.lastEpochBlock());
+    } catch (Exception e) {
+      System.err.println("[hdrmon] nonce-verify failed: " + e);
+    }
+  }
+
+  private static void cmpNonce(String name, Nonce expected, Nonce got) {
+    boolean match = Arrays.equals(expected.value(), got.value());
+    System.out.printf(
+        "  %-15s %-8s expected=%s got=%s%n",
+        name,
+        match ? "MATCH" : "MISMATCH",
+        HexFormat.of().formatHex(expected.value()),
+        HexFormat.of().formatHex(got.value()));
   }
 
   /** The maintained Praos nonces (epoch/evolving/candidate/lab/lastEpochBlock) — for tests. */
