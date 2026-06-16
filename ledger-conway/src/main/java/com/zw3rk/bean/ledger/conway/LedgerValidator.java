@@ -954,12 +954,30 @@ public final class LedgerValidator {
     Set<String> needed = neededScriptHashes(tx, spentInputs);
     for (String hash : providedScriptHashes(witnessSet)) {
       if (!needed.contains(hash)) {
+        StringBuilder diag = new StringBuilder(" [needed=").append(needed).append(" spent=");
+        for (Transaction.Input in : spentInputs) {
+          UtxoEntry e = utxo.get(in);
+          diag.append(HEX.formatHex(in.txId()), 0, 8)
+              .append('#')
+              .append(in.index())
+              .append(':')
+              .append(
+                  e == null
+                      ? "UNRESOLVED"
+                      : (e.paymentCredential() == null
+                          ? "null-cred"
+                          : (e.paymentCredential().isScript() ? "script:" : "key:")
+                              + HEX.formatHex(e.paymentCredential().hash()).substring(0, 8)))
+              .append(' ');
+        }
+        diag.append("refIns=").append(tx.referenceInputs().size()).append(']');
         throw new ValidationException(
             "extraneous script witness ("
                 + hash
                 + ") in tx "
                 + id(tx)
-                + " (ExtraneousScriptWitnessesUTXOW)");
+                + " (ExtraneousScriptWitnessesUTXOW)"
+                + diag);
       }
     }
   }
