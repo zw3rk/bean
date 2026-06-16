@@ -234,7 +234,16 @@ public final class CekMachine {
    * @throws CekException on evaluation error
    */
   public static EvalResult evaluateWithBudget(UplcAst.Term term) {
-    CostModel cost = new CostModel();
+    return evaluateWithBudget(term, new CostModel());
+  }
+
+  /**
+   * As {@link #evaluateWithBudget(UplcAst.Term)}, but with a caller-supplied {@link CostModel} so
+   * the caller can inspect it afterwards — e.g. its per-category tally under {@code
+   * -Dcardano.bean.cek.tally=true}, for diffing a budget drift against the canonical evaluator. The
+   * model must be fresh (zero budget, counting mode).
+   */
+  public static EvalResult evaluateWithBudget(UplcAst.Term term, CostModel cost) {
     cost.chargeStartup(); // one-time CEK machine startup cost
     CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
     return new EvalResult(val, cost.total());
@@ -522,7 +531,11 @@ public final class CekMachine {
                     + saturated.forces());
           }
           try {
-            yield new CekState.Returning(evalBuiltin(builtin, saturated.args(), costModel));
+            CekValue r = evalBuiltin(builtin, saturated.args(), costModel);
+            if (TRACE) {
+              traceBuiltin(builtin, saturated.args(), r);
+            }
+            yield new CekState.Returning(r);
           } catch (UnsupportedOperationException e) {
             yield new CekState.Error("Builtin not implemented: " + builtin.name());
           } catch (RuntimeException e) {
@@ -535,6 +548,55 @@ public final class CekMachine {
       default ->
           new CekState.Error("Cannot apply value of type: " + fun.getClass().getSimpleName());
     };
+  }
+
+  /** Diagnostic flag: when {@code -Dcardano.bean.cek.trace=true}, log each saturated builtin. */
+  private static final boolean TRACE = Boolean.getBoolean("cardano.bean.cek.trace");
+
+  /**
+   * When tracing is enabled, log a saturated builtin application and its result to stderr — the
+   * tail of this trace (before an {@code Encountered error term}) localises an eval divergence
+   * against the canonical evaluator (which succeeds on the same script+context). No-op otherwise.
+   */
+  private static void traceBuiltin(
+      UplcAst.BuiltinFunction b, List<CekValue> args, CekValue result) {
+    if (!TRACE) {
+      return;
+    }
+    StringBuilder sb = new StringBuilder(b.name()).append('(');
+    for (int i = 0; i < args.size(); i++) {
+      if (i > 0) {
+        sb.append(", ");
+      }
+      sb.append(valueSummary(args.get(i)));
+    }
+    sb.append(") = ").append(valueSummary(result));
+    System.err.println("[cek] " + sb);
+  }
+
+  private static String valueSummary(CekValue v) {
+    if (v instanceof CekValue.Con(var c)) {
+      return switch (c) {
+        case UplcAst.Const.BoolValue(var b) -> "Bool " + b;
+        case UplcAst.Const.IntegerValue(var n) -> "Int " + n;
+        case UplcAst.Const.ByteStringValue(var bs) -> "Bytes[" + bs.length + "] " + hexPrefix(bs);
+        case UplcAst.Const.DataValue(var d) -> "Data[" + d.length + "] " + hexPrefix(d);
+        default -> c.getClass().getSimpleName();
+      };
+    }
+    return v.getClass().getSimpleName();
+  }
+
+  private static String hexPrefix(byte[] b) {
+    int n = Math.min(b.length, 24);
+    StringBuilder s = new StringBuilder();
+    for (int i = 0; i < n; i++) {
+      s.append(String.format("%02x", b[i]));
+    }
+    if (b.length > n) {
+      s.append("..");
+    }
+    return s.toString();
   }
 
   /**

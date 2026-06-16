@@ -65,6 +65,15 @@ public final class CostModel {
   /** The restricting ceiling, or {@code null} for unbounded (counting) mode. */
   private final ExBudget ceiling;
 
+  /**
+   * Per-category budget tally (machine-step kind / builtin / startup), or {@code null} when
+   * disabled. Enabled with {@code -Dcardano.bean.cek.tally=true} for cost-divergence diagnosis — it
+   * mirrors the reference CEK's {@code TallyingSt} so a per-category diff against the canonical
+   * evaluator localises a budget drift to a specific builtin or step kind. Zero overhead when off.
+   */
+  private final java.util.Map<String, ExBudget> tally =
+      Boolean.getBoolean("cardano.bean.cek.tally") ? new java.util.LinkedHashMap<>() : null;
+
   /** Counting mode: accumulate with no ceiling. */
   public CostModel() {
     this.ceiling = null;
@@ -88,7 +97,9 @@ public final class CostModel {
 
   /** Charge the one-time machine startup cost. Called once before evaluation. */
   public void chargeStartup() {
-    charge(MACHINE.startup());
+    ExBudget delta = MACHINE.startup();
+    tally("BStartup", delta);
+    charge(delta);
   }
 
   /**
@@ -96,12 +107,50 @@ public final class CostModel {
    * machine throws without charging (it is not a reducible step).
    */
   public void addTermCost(UplcAst.Term term) {
-    charge(MACHINE.stepCost(term));
+    ExBudget delta = MACHINE.stepCost(term);
+    if (tally != null) {
+      tally("BStep " + stepCategory(term), delta);
+    }
+    charge(delta);
   }
 
   /** Add the cost of a saturated builtin application from its argument sizes. */
   public void addBuiltinCost(UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
-    charge(BUILTINS.cost(builtin, args));
+    ExBudget delta = BUILTINS.cost(builtin, args);
+    if (tally != null) {
+      tally("BBuiltinApp " + builtin, delta);
+    }
+    charge(delta);
+  }
+
+  /** Accumulate {@code delta} under {@code category} when the tally is enabled (else no-op). */
+  private void tally(String category, ExBudget delta) {
+    if (tally != null) {
+      tally.merge(category, delta, ExBudget::add);
+    }
+  }
+
+  /** The reference CEK's step-kind name for a term node (matches the canonical {@code BStep …}). */
+  private static String stepCategory(UplcAst.Term term) {
+    return switch (term) {
+      case UplcAst.Term.Variable ignored -> "BVar";
+      case UplcAst.Term.Lambda ignored -> "BLamAbs";
+      case UplcAst.Term.Apply ignored -> "BApply";
+      case UplcAst.Term.Constant ignored -> "BConst";
+      case UplcAst.Term.Builtin ignored -> "BBuiltin";
+      case UplcAst.Term.Delay ignored -> "BDelay";
+      case UplcAst.Term.Force ignored -> "BForce";
+      case UplcAst.Term.Constr ignored -> "BConstr";
+      case UplcAst.Term.Case ignored -> "BCase";
+      case UplcAst.Term.Error ignored -> "BError";
+    };
+  }
+
+  /**
+   * The per-category budget tally, or {@code null} unless {@code -Dcardano.bean.cek.tally=true}.
+   */
+  public java.util.Map<String, ExBudget> tallyByCategory() {
+    return tally;
   }
 
   /** The total accumulated execution budget so far. */
