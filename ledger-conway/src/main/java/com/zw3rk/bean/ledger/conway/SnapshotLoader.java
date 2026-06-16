@@ -183,6 +183,22 @@ public final class SnapshotLoader {
   public static ProtocolParams loadProtocolParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
     walkToPParams(r);
+    return decodePParamsArray(r);
+  }
+
+  /**
+   * Decode a {@link ProtocolParams} from a raw Conway PParams positional-array CBOR — the form the
+   * governance enactor produces ({@code RatifyLoop.Outcome.pparams()} / {@link #rawProtocolParams})
+   * and that is applied to the served and validation pparams when a {@code ParameterChange} is
+   * enacted. Shares the array decode with {@link #loadProtocolParams} (which first walks the
+   * snapshot state to the array). This is what keeps {@code govActionDeposit} (and every other
+   * validated pparam) live across a governance change rather than frozen at the snapshot's value.
+   */
+  public static ProtocolParams protocolParamsFromArray(byte[] pparamsArrayCbor) {
+    return decodePParamsArray(new CborReader(MemorySegment.ofArray(pparamsArrayCbor)));
+  }
+
+  private static ProtocolParams decodePParamsArray(CborReader r) {
     long fieldCount = r.readArrayHeader(); // PParams positional array
     long minFeeA = r.readUInt(); // idx 0
     long minFeeB = r.readUInt(); // idx 1
@@ -640,13 +656,14 @@ public final class SnapshotLoader {
 
   /**
    * Load each <b>currently-registered</b> pool's relays for P2P ledger-peer discovery — the right
-   * set (unlike {@link #loadPoolParameters}, whose frozen reward-state row has no relays). Navigates
-   * the cert state's refactored {@code PState} (verified against the real snapshot, cardano-ledger
-   * {@code State/StakePool.hs}): {@code NewEpochState → EpochState → LedgerState[0]=CertState →
-   * [1]=PState → [1]=psStakePools = {poolId => StakePoolState}} (PState[0] is {@code psVRFKeyHashes},
-   * skipped). {@code StakePoolState} is an 8-field record; {@code spsRelays} is index 6 (a {@code
-   * [* relay]} the cert-relay decoder reads). Peer-discovery only — a mis-decode yields unreachable
-   * peers (dropped), never a consensus effect. Keyed by the pool id's hex.
+   * set (unlike {@link #loadPoolParameters}, whose frozen reward-state row has no relays).
+   * Navigates the cert state's refactored {@code PState} (verified against the real snapshot,
+   * cardano-ledger {@code State/StakePool.hs}): {@code NewEpochState → EpochState →
+   * LedgerState[0]=CertState → [1]=PState → [1]=psStakePools = {poolId => StakePoolState}}
+   * (PState[0] is {@code psVRFKeyHashes}, skipped). {@code StakePoolState} is an 8-field record;
+   * {@code spsRelays} is index 6 (a {@code [* relay]} the cert-relay decoder reads). Peer-discovery
+   * only — a mis-decode yields unreachable peers (dropped), never a consensus effect. Keyed by the
+   * pool id's hex.
    */
   public static Map<String, List<Relay>> loadStakePoolParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));

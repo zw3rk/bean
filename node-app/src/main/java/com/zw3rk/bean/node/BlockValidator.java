@@ -63,7 +63,14 @@ public final class BlockValidator {
   private static final HexFormat HEX = HexFormat.of();
 
   private final Map<Transaction.Input, UtxoEntry> liveView;
-  private final ProtocolParams pparams;
+
+  // The protocol parameters bean validates against. Refreshed live when governance enacts a
+  // ParameterChange (see refreshProtocolParams), so checks that depend on a pparam — notably the
+  // GOV ProposalDepositIncorrect check (govActionDeposit) — track the network rather than staying
+  // frozen at the snapshot's value. volatile: the follow thread updates it at an enactment and
+  // reads it per block; a reference write/read is atomic.
+  private volatile ProtocolParams pparams;
+
   private final int networkId;
   private final boolean enforce;
 
@@ -96,6 +103,18 @@ public final class BlockValidator {
 
   public boolean enforcing() {
     return enforce;
+  }
+
+  /**
+   * Replace the protocol parameters used for validation — called when governance enacts a {@code
+   * ParameterChange} (wired into the {@code GovernanceEnactor}'s enact consumer, alongside the
+   * N2C-served pparams). Without this, a follower bootstrapped from an earlier snapshot would keep
+   * enforcing stale pparams (e.g. a {@code govActionDeposit} the network has since changed),
+   * false-rejecting valid on-chain txs — a self-inflicted divergence (the per-block {@link
+   * LedgerValidator} reads this field, so the next block validates against the enacted values).
+   */
+  public void refreshProtocolParams(ProtocolParams updated) {
+    this.pparams = updated;
   }
 
   /**

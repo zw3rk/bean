@@ -441,6 +441,15 @@ public final class FullNodeMain {
       // only when the per-network epoch schedule self-checks against the snapshot; composes with
       // the
       // header-driven pvEnactor (both write the served pparams). See GovernanceEnactor.
+      // Apply an enacted ParameterChange to ALL pparams consumers, not just the N2C-served copy:
+      // the block validator and the mempool would otherwise keep validating against the snapshot's
+      // frozen pparams (e.g. a govActionDeposit the network has since changed via governance →
+      // ProposalDepositIncorrect false-reject → an enforce-mode follower halts). Final locals so
+      // the
+      // enact consumer can capture them (blockValidator is reassigned above, so not effectively
+      // final); either may be null when no snapshot/validation is wired.
+      final BlockValidator blockValidatorForEnact = blockValidator;
+      final Mempool mempoolForEnact = mempool;
       GovernanceEnactor govEnactor =
           govSeed != null && governanceTracker != null
               ? new GovernanceEnactor(
@@ -451,7 +460,16 @@ public final class FullNodeMain {
                   govSeed.committeeMinSize(),
                   governanceTracker::govState,
                   snapshotQueryState::protocolParametersCbor,
-                  snapshotQueryState::enact)
+                  pp -> {
+                    snapshotQueryState.enact(pp); // N2C-served pparams (GetCurrentPParams)
+                    ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
+                    if (blockValidatorForEnact != null) {
+                      blockValidatorForEnact.refreshProtocolParams(enacted); // phase-1 validation
+                    }
+                    if (mempoolForEnact != null) {
+                      mempoolForEnact.setProtocolParams(enacted); // mempool admission
+                    }
+                  })
               : null;
       if (govSeed != null) {
         System.out.printf(

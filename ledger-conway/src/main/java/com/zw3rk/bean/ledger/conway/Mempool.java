@@ -262,6 +262,24 @@ public final class Mempool {
   }
 
   /**
+   * Refresh the protocol parameters when governance enacts a {@code ParameterChange} — so mempool
+   * admission tracks the network's current pparams (e.g. {@code govActionDeposit}, min-fee, size
+   * limits) rather than the snapshot's frozen values. Rebuilds the validator over the current
+   * working view with the new pparams (the {@link LedgerValidator} holds pparams as a final field).
+   * A no-op before full validation is wired (relaxed mode / tests).
+   */
+  public synchronized void setProtocolParams(ProtocolParams updated) {
+    if (!fullValidation) {
+      return;
+    }
+    this.pparams = updated;
+    this.validator =
+        updated == null
+            ? new LedgerValidator(working)
+            : new LedgerValidator(working, updated, networkId, slotTime);
+  }
+
+  /**
    * Admit a standalone Conway transaction CBOR ({@code [body, wits, is_valid, aux/null]}). Returns
    * {@link Accepted} (also, idempotently, for a transaction already held) or {@link Rejected} with
    * a human-readable reason (malformed, failed validation, mempool full).

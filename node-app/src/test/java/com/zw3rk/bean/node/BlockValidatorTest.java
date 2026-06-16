@@ -29,13 +29,14 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
-import java.util.HexFormat;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -70,7 +71,86 @@ final class BlockValidatorTest {
     return new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), ws, filled(10, 0), null, true);
   }
 
-  /** A trivial V3 validator {@code (lam x (con integer 0))} — ignores its arg; canonical uplc flat. */
+  /** A ProtocolParams that sets only govActionDeposit (for the GOV proposal-deposit check). */
+  private static ProtocolParams govDeposit(long deposit) {
+    return new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 0, 0, 0, deposit);
+  }
+
+  /**
+   * A governance tx submitting the given proposals (mirrors LedgerValidatorTest.txWithProposals).
+   */
+  private static Transaction txWithProposals(
+      byte[] txId,
+      List<Transaction.Input> inputs,
+      List<Transaction.Output> outputs,
+      long fee,
+      List<Governance.ProposalProcedure> proposals) {
+    return new Transaction(
+        txId,
+        inputs,
+        outputs,
+        fee,
+        0,
+        0,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        -1,
+        List.of(),
+        List.of(),
+        List.of(),
+        true,
+        new Governance.TxGovernance(proposals, Map.of()));
+  }
+
+  @Test
+  void refreshProtocolParamsUpdatesTheGovDepositCheck() {
+    // Regression for the live Preview divergence (slot 114946925, epoch 1330): governance LOWERED
+    // govActionDeposit (1e11 -> 1e9), but a follower bootstrapped from an earlier snapshot kept
+    // enforcing the STALE value -> ProposalDepositIncorrect false-reject of a valid proposal tx
+    // that paid the new (correct) deposit -> halts an enforce-mode follower. The fix applies
+    // enacted
+    // pparam changes to the validator via BlockValidator.refreshProtocolParams (wired into the
+    // GovernanceEnactor's enact consumer alongside the N2C-served pparams). Conservation balances
+    // (in 1_000_000 == out 999_900 + fee 0 + deposit 100), so the GOV deposit check is what
+    // decides.
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
+    live.put(spent, UtxoEntry.ofCoin(1_000_000));
+    Governance.ProposalProcedure proposal =
+        new Governance.ProposalProcedure(
+            100, filled(29, 0xE0), new Governance.GovAction.InfoAction());
+    Transaction tx =
+        txWithProposals(
+            Blake2b.hash256(new byte[] {7}),
+            List.of(spent),
+            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(999_900))),
+            0,
+            List.of(proposal));
+    ConwayBlockBody body = new ConwayBlockBody(List.of(blockTx(tx)));
+
+    // STALE govActionDeposit (200) != the proposal's 100 -> the GOV check false-rejects.
+    BlockValidator v = new BlockValidator(live, govDeposit(200), 0);
+    List<String> stale = v.divergences(10, body);
+    assertEquals(1, stale.size(), stale.toString());
+    assertTrue(stale.get(0).contains("ProposalDepositIncorrect"), stale.get(0));
+
+    // After governance enacts the change, refreshing the pparams (govActionDeposit -> 100) makes
+    // bean agree with the chain again — no divergence.
+    v.refreshProtocolParams(govDeposit(100));
+    assertEquals(
+        List.of(),
+        v.divergences(10, body),
+        "refreshed govActionDeposit matches the proposal's deposit -> no divergence");
+  }
+
+  /**
+   * A trivial V3 validator {@code (lam x (con integer 0))} — ignores its arg; canonical uplc flat.
+   */
   private static WitnessSet.PlutusScript trivialV3Validator() {
     return new WitnessSet.PlutusScript(
         WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("010100248001"));
@@ -108,8 +188,12 @@ final class BlockValidatorTest {
             List.of(),
             List.of(
                 new WitnessSet.Redeemer(
-                    WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[] {0x00},
-                    100_000_000, 100_000_000)));
+                    WitnessSet.Redeemer.Tag.SPEND,
+                    0,
+                    new byte[0],
+                    new byte[] {0x00},
+                    100_000_000,
+                    100_000_000)));
 
     // The live view does NOT contain tx1's output — it is created intra-block.
     BlockValidator v = new BlockValidator(new HashMap<>(), null, -1);
