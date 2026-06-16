@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
+import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -26,21 +29,17 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.SortedMap;
 import java.util.TreeMap;
-
-import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.crypto.Ed25519;
 import org.bouncycastle.crypto.digests.KeccakDigest;
 
 /**
  * Evaluation of UPLC builtin functions on constant arguments.
  *
- * <p>Each builtin receives a list of already-evaluated constant arguments. Type
- * arguments (handled by the Force mechanism) are not present here — these are
- * the value-level operands only.
+ * <p>Each builtin receives a list of already-evaluated constant arguments. Type arguments (handled
+ * by the Force mechanism) are not present here — these are the value-level operands only.
  *
- * <p>Implemented builtins: integer arithmetic, bytestring operations,
- * boolean/unit control flow, pair/list operations, Data operations,
- * cryptographic verification, hashing, and BLS12-381 operations.
+ * <p>Implemented builtins: integer arithmetic, bytestring operations, boolean/unit control flow,
+ * pair/list operations, Data operations, cryptographic verification, hashing, and BLS12-381
+ * operations.
  */
 public final class Builtins {
 
@@ -50,158 +49,157 @@ public final class Builtins {
    * Evaluates a saturated builtin call.
    *
    * @param builtin the builtin function to evaluate
-   * @param args    the value arguments (already evaluated constants)
+   * @param args the value arguments (already evaluated constants)
    * @return the result constant
-   * @throws IllegalArgumentException      if argument types are wrong
-   * @throws ArithmeticException           on division by zero
-   * @throws IndexOutOfBoundsException     on out-of-bounds byte access
+   * @throws IllegalArgumentException if argument types are wrong
+   * @throws ArithmeticException on division by zero
+   * @throws IndexOutOfBoundsException on out-of-bounds byte access
    * @throws UnsupportedOperationException for unimplemented builtins
    */
   public static UplcAst.Const evaluateBuiltin(
-      UplcAst.BuiltinFunction builtin,
-      List<UplcAst.Const> args) {
+      UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
 
     return switch (builtin) {
       // ---- Integer arithmetic (0-9) ----
-      case ADD_INTEGER               -> addInteger(args);
-      case SUBTRACT_INTEGER          -> subtractInteger(args);
-      case MULTIPLY_INTEGER          -> multiplyInteger(args);
-      case DIVIDE_INTEGER            -> divideInteger(args);
-      case QUOTIENT_INTEGER          -> quotientInteger(args);
-      case REMAINDER_INTEGER         -> remainderInteger(args);
-      case MOD_INTEGER               -> modInteger(args);
-      case EQUALS_INTEGER            -> equalsInteger(args);
-      case LESS_THAN_INTEGER         -> lessThanInteger(args);
-      case LESS_THAN_EQUALS_INTEGER  -> lessThanEqualsInteger(args);
+      case ADD_INTEGER -> addInteger(args);
+      case SUBTRACT_INTEGER -> subtractInteger(args);
+      case MULTIPLY_INTEGER -> multiplyInteger(args);
+      case DIVIDE_INTEGER -> divideInteger(args);
+      case QUOTIENT_INTEGER -> quotientInteger(args);
+      case REMAINDER_INTEGER -> remainderInteger(args);
+      case MOD_INTEGER -> modInteger(args);
+      case EQUALS_INTEGER -> equalsInteger(args);
+      case LESS_THAN_INTEGER -> lessThanInteger(args);
+      case LESS_THAN_EQUALS_INTEGER -> lessThanEqualsInteger(args);
 
       // ---- Bytestrings (10-15) ----
-      case APPEND_BYTESTRING         -> appendByteString(args);
-      case CONS_BYTESTRING           -> consByteString(args);
-      case SLICE_BYTESTRING          -> sliceByteString(args);
-      case LENGTH_OF_BYTESTRING      -> lengthOfByteString(args);
-      case INDEX_BYTESTRING          -> indexByteString(args);
-      case EQUALS_BYTESTRING         -> equalsByteString(args);
+      case APPEND_BYTESTRING -> appendByteString(args);
+      case CONS_BYTESTRING -> consByteString(args);
+      case SLICE_BYTESTRING -> sliceByteString(args);
+      case LENGTH_OF_BYTESTRING -> lengthOfByteString(args);
+      case INDEX_BYTESTRING -> indexByteString(args);
+      case EQUALS_BYTESTRING -> equalsByteString(args);
 
       // ---- Bool (26) ----
-      case IF_THEN_ELSE              -> ifThenElse(args);
+      case IF_THEN_ELSE -> ifThenElse(args);
 
       // ---- Unit (27) ----
-      case CHOOSE_UNIT               -> chooseUnit(args);
+      case CHOOSE_UNIT -> chooseUnit(args);
 
       // ---- Pairs/Lists (29-35) ----
-      case FST_PAIR                  -> fstPair(args);
-      case SND_PAIR                  -> sndPair(args);
-      case CHOOSE_LIST               -> chooseList(args);
-      case MK_CONS                   -> mkCons(args);
-      case HEAD_LIST                 -> headList(args);
-      case TAIL_LIST                 -> tailList(args);
-      case NULL_LIST                 -> nullList(args);
+      case FST_PAIR -> fstPair(args);
+      case SND_PAIR -> sndPair(args);
+      case CHOOSE_LIST -> chooseList(args);
+      case MK_CONS -> mkCons(args);
+      case HEAD_LIST -> headList(args);
+      case TAIL_LIST -> tailList(args);
+      case NULL_LIST -> nullList(args);
 
       // ---- Data (36-51) ----
-      case CHOOSE_DATA               -> chooseData(args);
-      case CONSTR_DATA               -> constrData(args);
-      case MAP_DATA                  -> mapData(args);
-      case LIST_DATA                 -> listData(args);
-      case I_DATA                    -> iData(args);
-      case B_DATA                    -> bData(args);
-      case UN_CONSTR_DATA            -> unConstrData(args);
-      case UN_MAP_DATA               -> unMapData(args);
-      case UN_LIST_DATA              -> unListData(args);
-      case UN_I_DATA                 -> unIData(args);
-      case UN_B_DATA                 -> unBData(args);
-      case EQUALS_DATA               -> equalsData(args);
-      case SERIALISE_DATA            -> serialiseData(args);
-      case MK_PAIR_DATA              -> mkPairData(args);
-      case MK_NIL_DATA               -> mkNilData(args);
-      case MK_NIL_PAIR_DATA          -> mkNilPairData(args);
+      case CHOOSE_DATA -> chooseData(args);
+      case CONSTR_DATA -> constrData(args);
+      case MAP_DATA -> mapData(args);
+      case LIST_DATA -> listData(args);
+      case I_DATA -> iData(args);
+      case B_DATA -> bData(args);
+      case UN_CONSTR_DATA -> unConstrData(args);
+      case UN_MAP_DATA -> unMapData(args);
+      case UN_LIST_DATA -> unListData(args);
+      case UN_I_DATA -> unIData(args);
+      case UN_B_DATA -> unBData(args);
+      case EQUALS_DATA -> equalsData(args);
+      case SERIALISE_DATA -> serialiseData(args);
+      case MK_PAIR_DATA -> mkPairData(args);
+      case MK_NIL_DATA -> mkNilData(args);
+      case MK_NIL_PAIR_DATA -> mkNilPairData(args);
 
       // ---- Cryptography / hashing (16-19, 71-72) ----
-      case SHA2_256                  -> sha2_256(args);
-      case SHA3_256                  -> sha3_256(args);
-      case BLAKE2B_256               -> blake2b_256(args);
-      case BLAKE2B_224               -> blake2b_224(args);
-      case RIPEMD_160                -> ripemd160(args);
-      case KECCAK_256                -> keccak_256(args);
-      case VERIFY_ED25519_SIGNATURE  -> verifyEd25519(args);
+      case SHA2_256 -> sha2_256(args);
+      case SHA3_256 -> sha3_256(args);
+      case BLAKE2B_256 -> blake2b_256(args);
+      case BLAKE2B_224 -> blake2b_224(args);
+      case RIPEMD_160 -> ripemd160(args);
+      case KECCAK_256 -> keccak_256(args);
+      case VERIFY_ED25519_SIGNATURE -> verifyEd25519(args);
 
       // ---- String operations (22-23) ----
-      case APPEND_STRING             -> appendString(args);
-      case EQUALS_STRING             -> equalsString(args);
+      case APPEND_STRING -> appendString(args);
+      case EQUALS_STRING -> equalsString(args);
 
       // ---- String encoding (24-25) ----
-      case ENCODE_UTF8               -> encodeUtf8(args);
-      case DECODE_UTF8               -> decodeUtf8(args);
+      case ENCODE_UTF8 -> encodeUtf8(args);
+      case DECODE_UTF8 -> decodeUtf8(args);
 
       // ---- Integer-byte conversions (69-70) ----
-      case BYTE_STRING_TO_INTEGER    -> byteStringToInteger(args);
-      case INTEGER_TO_BYTE_STRING    -> integerToByteString(args);
+      case BYTE_STRING_TO_INTEGER -> byteStringToInteger(args);
+      case INTEGER_TO_BYTE_STRING -> integerToByteString(args);
 
       // ---- secp256k1 signatures (20-21) ----
       case VERIFY_ECDSA_SECP256K1_SIGNATURE -> verifyEcdsaSecp256k1(args);
       case VERIFY_SCHNORR_SECP256K1_SIGNATURE -> verifySchnorrSecp256k1(args);
 
       // ---- V3 bitwise builtins (78-89) ----
-      case AND_BYTE_STRING           -> andByteString(args);
-      case OR_BYTE_STRING            -> orByteString(args);
-      case XOR_BYTE_STRING           -> xorByteString(args);
-      case COMPLEMENT_BYTE_STRING    -> complementByteString(args);
-      case READ_BIT                  -> readBit(args);
-      case WRITE_BITS                -> writeBits(args);
-      case REPLICATE_BYTE            -> replicateByte(args);
-      case SHIFT_BYTE_STRING         -> shiftByteString(args);
-      case ROTATE_BYTE_STRING        -> rotateByteString(args);
-      case COUNT_SET_BITS            -> countSetBits(args);
-      case FIND_FIRST_SET_BIT        -> findFirstSetBit(args);
-      case EXP_MOD_INTEGER           -> expModInteger(args);
+      case AND_BYTE_STRING -> andByteString(args);
+      case OR_BYTE_STRING -> orByteString(args);
+      case XOR_BYTE_STRING -> xorByteString(args);
+      case COMPLEMENT_BYTE_STRING -> complementByteString(args);
+      case READ_BIT -> readBit(args);
+      case WRITE_BITS -> writeBits(args);
+      case REPLICATE_BYTE -> replicateByte(args);
+      case SHIFT_BYTE_STRING -> shiftByteString(args);
+      case ROTATE_BYTE_STRING -> rotateByteString(args);
+      case COUNT_SET_BITS -> countSetBits(args);
+      case FIND_FIRST_SET_BIT -> findFirstSetBit(args);
+      case EXP_MOD_INTEGER -> expModInteger(args);
 
       // ---- BLS12-381 (52-68, 73-77) ----
-      case BLS12_381_G1_ADD            -> blsG1Add(args);
-      case BLS12_381_G1_NEG            -> blsG1Neg(args);
-      case BLS12_381_G1_SCALAR_MUL     -> blsG1ScalarMul(args);
-      case BLS12_381_G1_EQUAL          -> blsG1Equal(args);
-      case BLS12_381_G1_HASH_TO_GROUP  -> blsG1HashToGroup(args);
-      case BLS12_381_G1_COMPRESS       -> blsG1Compress(args);
-      case BLS12_381_G1_UNCOMPRESS     -> blsG1Uncompress(args);
-      case BLS12_381_G2_ADD            -> blsG2Add(args);
-      case BLS12_381_G2_NEG            -> blsG2Neg(args);
-      case BLS12_381_G2_SCALAR_MUL     -> blsG2ScalarMul(args);
-      case BLS12_381_G2_EQUAL          -> blsG2Equal(args);
-      case BLS12_381_G2_HASH_TO_GROUP  -> blsG2HashToGroup(args);
-      case BLS12_381_G2_COMPRESS       -> blsG2Compress(args);
-      case BLS12_381_G2_UNCOMPRESS     -> blsG2Uncompress(args);
-      case BLS12_381_MILLER_LOOP        -> blsMillerLoop(args);
-      case BLS12_381_MUL_ML_RESULT     -> blsMulMlResult(args);
-      case BLS12_381_FINAL_VERIFY      -> blsFinalVerify(args);
-      case BLS12_381_G1_ADD_AGGREGATE  -> blsG1AddAggregate(args);
-      case BLS12_381_G2_ADD_AGGREGATE  -> blsG2AddAggregate(args);
+      case BLS12_381_G1_ADD -> blsG1Add(args);
+      case BLS12_381_G1_NEG -> blsG1Neg(args);
+      case BLS12_381_G1_SCALAR_MUL -> blsG1ScalarMul(args);
+      case BLS12_381_G1_EQUAL -> blsG1Equal(args);
+      case BLS12_381_G1_HASH_TO_GROUP -> blsG1HashToGroup(args);
+      case BLS12_381_G1_COMPRESS -> blsG1Compress(args);
+      case BLS12_381_G1_UNCOMPRESS -> blsG1Uncompress(args);
+      case BLS12_381_G2_ADD -> blsG2Add(args);
+      case BLS12_381_G2_NEG -> blsG2Neg(args);
+      case BLS12_381_G2_SCALAR_MUL -> blsG2ScalarMul(args);
+      case BLS12_381_G2_EQUAL -> blsG2Equal(args);
+      case BLS12_381_G2_HASH_TO_GROUP -> blsG2HashToGroup(args);
+      case BLS12_381_G2_COMPRESS -> blsG2Compress(args);
+      case BLS12_381_G2_UNCOMPRESS -> blsG2Uncompress(args);
+      case BLS12_381_MILLER_LOOP -> blsMillerLoop(args);
+      case BLS12_381_MUL_ML_RESULT -> blsMulMlResult(args);
+      case BLS12_381_FINAL_VERIFY -> blsFinalVerify(args);
+      case BLS12_381_G1_ADD_AGGREGATE -> blsG1AddAggregate(args);
+      case BLS12_381_G2_ADD_AGGREGATE -> blsG2AddAggregate(args);
       case BLS12_381_G1_VERIFY_AGGREGATE -> blsG1VerifyAggregate(args);
       case BLS12_381_G2_VERIFY_AGGREGATE -> blsG2VerifyAggregate(args);
       case BLS12_381_GG_VERIFY_AGGREGATE -> blsGgVerifyAggregate(args);
 
       // ---- ByteString comparisons (91-92) ----
-      case LESS_THAN_BYTESTRING        -> lessThanByteString(args);
+      case LESS_THAN_BYTESTRING -> lessThanByteString(args);
       case LESS_THAN_EQUALS_BYTESTRING -> lessThanEqualsByteString(args);
 
       // ---- V3 list/array builtins (93-96) ----
-      case DROP_LIST          -> dropList(args);
-      case LENGTH_OF_ARRAY    -> lengthOfArray(args);
-      case LIST_TO_ARRAY      -> listToArray(args);
-      case INDEX_ARRAY        -> indexArray(args);
+      case DROP_LIST -> dropList(args);
+      case LENGTH_OF_ARRAY -> lengthOfArray(args);
+      case LIST_TO_ARRAY -> listToArray(args);
+      case INDEX_ARRAY -> indexArray(args);
       case BLS12_381_G1_MULTI_SCALAR_MUL -> blsG1MultiScalarMul(args);
       case BLS12_381_G2_MULTI_SCALAR_MUL -> blsG2MultiScalarMul(args);
 
       // ---- Multi-asset Value / MaryEraValue (CIP-153) ----
-      case INSERT_COIN        -> insertCoin(args);
-      case LOOKUP_COIN        -> lookupCoin(args);
-      case UNION_VALUE        -> unionValue(args);
-      case VALUE_CONTAINS     -> valueContains(args);
-      case VALUE_DATA         -> valueData(args);
-      case UN_VALUE_DATA      -> unValueData(args);
-      case SCALE_VALUE        -> scaleValue(args);
+      case INSERT_COIN -> insertCoin(args);
+      case LOOKUP_COIN -> lookupCoin(args);
+      case UNION_VALUE -> unionValue(args);
+      case VALUE_CONTAINS -> valueContains(args);
+      case VALUE_DATA -> valueData(args);
+      case UN_VALUE_DATA -> unValueData(args);
+      case SCALE_VALUE -> scaleValue(args);
 
       // ---- Unimplemented builtins (throw UnsupportedOperationException) ----
-      default -> throw new UnsupportedOperationException(
-          "builtin " + builtin + " not yet implemented");
+      default ->
+          throw new UnsupportedOperationException("builtin " + builtin + " not yet implemented");
     };
   }
 
@@ -231,10 +229,11 @@ public final class Builtins {
   }
 
   /**
-   * Floor division: rounds the quotient toward negative infinity.
-   * {@code divideInteger(a, b) = floor(a / b)}.
+   * Floor division: rounds the quotient toward negative infinity. {@code divideInteger(a, b) =
+   * floor(a / b)}.
    *
    * <p>Matches GMP's {@code mpz_fdiv_q} (floor division). Examples:
+   *
    * <ul>
    *   <li>{@code 10 / 3 = 3} (3.33... → floor → 3)
    *   <li>{@code -10 / 3 = -4} (-3.33... → floor → -4)
@@ -260,8 +259,8 @@ public final class Builtins {
   }
 
   /**
-   * Truncating division: rounds toward zero.
-   * {@code quotientInteger(a, b)} matches Java's standard integer division.
+   * Truncating division: rounds toward zero. {@code quotientInteger(a, b)} matches Java's standard
+   * integer division.
    */
   private static UplcAst.Const quotientInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("quotientInteger"), args, 2);
@@ -274,9 +273,8 @@ public final class Builtins {
   }
 
   /**
-   * Remainder of truncating division.
-   * {@code remainderInteger(a, b) = a - trunc(a / b) * b}.
-   * Sign follows the dividend.
+   * Remainder of truncating division. {@code remainderInteger(a, b) = a - trunc(a / b) * b}. Sign
+   * follows the dividend.
    */
   private static UplcAst.Const remainderInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("remainderInteger"), args, 2);
@@ -288,9 +286,8 @@ public final class Builtins {
   }
 
   /**
-   * Modulo: remainder where result has the same sign as the divisor
-   * (floor division remainder, matching GMP's mpz_mod).
-   * {@code modInteger(a, b) = a - floor(a/b) * b}.
+   * Modulo: remainder where result has the same sign as the divisor (floor division remainder,
+   * matching GMP's mpz_mod). {@code modInteger(a, b) = a - floor(a/b) * b}.
    */
   private static UplcAst.Const modInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("modInteger"), args, 2);
@@ -474,8 +471,10 @@ public final class Builtins {
     UplcAst.Type headType = typeOf(head);
     if (listType != null && headType != null && headType != listType) {
       throw new IllegalArgumentException(
-          "mkCons: element type mismatch — cannot cons " + headType
-          + " onto a list of " + listType);
+          "mkCons: element type mismatch — cannot cons "
+              + headType
+              + " onto a list of "
+              + listType);
     }
     var elements = new ArrayList<UplcAst.Const>(tail.elements().size() + 1);
     elements.add(head);
@@ -484,9 +483,9 @@ public final class Builtins {
   }
 
   /**
-   * The coarse {@link UplcAst.Type} of a constant, for {@code mkCons} element-type
-   * checking. Returns {@code null} for types not represented in {@link UplcAst.Type}
-   * (Array, BLS elements, Value) so the check stays permissive rather than wrong.
+   * The coarse {@link UplcAst.Type} of a constant, for {@code mkCons} element-type checking.
+   * Returns {@code null} for types not represented in {@link UplcAst.Type} (Array, BLS elements,
+   * Value) so the check stays permissive rather than wrong.
    */
   private static UplcAst.Type typeOf(UplcAst.Const c) {
     return switch (c) {
@@ -513,8 +512,8 @@ public final class Builtins {
     var list = getNonEmptyProtoList(args, 0, "tailList");
     // Preserve the element type so a later mkCons onto an emptied list still
     // unlifts its head as the right type.
-    return new UplcAst.Const.ProtoList(list.elementType(),
-        list.elements().subList(1, list.elements().size()));
+    return new UplcAst.Const.ProtoList(
+        list.elementType(), list.elements().subList(1, list.elements().size()));
   }
 
   private static UplcAst.Const nullList(List<UplcAst.Const> args) {
@@ -570,8 +569,7 @@ public final class Builtins {
     // Validate that list elements are Data values
     for (int i = 0; i < list.elements().size(); i++) {
       if (!(list.elements().get(i) instanceof UplcAst.Const.DataValue)) {
-        throw new IllegalArgumentException(
-            "constrData: argument " + i + " is not a Data value");
+        throw new IllegalArgumentException("constrData: argument " + i + " is not a Data value");
       }
     }
 
@@ -588,16 +586,13 @@ public final class Builtins {
     for (int i = 0; i < list.elements().size(); i++) {
       var elem = list.elements().get(i);
       if (!(elem instanceof UplcAst.Const.ProtoPair pair)) {
-        throw new IllegalArgumentException(
-            "mapData: element " + i + " is not a pair");
+        throw new IllegalArgumentException("mapData: element " + i + " is not a pair");
       }
       if (!(pair.fst() instanceof UplcAst.Const.DataValue)) {
-        throw new IllegalArgumentException(
-            "mapData: element " + i + " key is not a Data value");
+        throw new IllegalArgumentException("mapData: element " + i + " key is not a Data value");
       }
       if (!(pair.snd() instanceof UplcAst.Const.DataValue)) {
-        throw new IllegalArgumentException(
-            "mapData: element " + i + " value is not a Data value");
+        throw new IllegalArgumentException("mapData: element " + i + " value is not a Data value");
       }
       pairs.add(pair);
     }
@@ -613,8 +608,7 @@ public final class Builtins {
     // Validate that list elements are Data values
     for (int i = 0; i < list.elements().size(); i++) {
       if (!(list.elements().get(i) instanceof UplcAst.Const.DataValue)) {
-        throw new IllegalArgumentException(
-            "listData: element " + i + " is not a Data value");
+        throw new IllegalArgumentException("listData: element " + i + " is not a Data value");
       }
     }
 
@@ -661,16 +655,17 @@ public final class Builtins {
       return false;
     }
     return switch (ca) {
-      case 4 -> decodeCborInteger(a).equals(decodeCborInteger(b));               // I
+      case 4 -> decodeCborInteger(a).equals(decodeCborInteger(b)); // I
       case 5 -> Arrays.equals(decodeCborByteString(a), decodeCborByteString(b)); // B
-      case 3 -> dataListEquals(decodeCborList(a), decodeCborList(b));            // List
+      case 3 -> dataListEquals(decodeCborList(a), decodeCborList(b)); // List
       case 1 -> { // Constr: tag + fields
         var pa = decodeCborConstr(a);
         var pb = decodeCborConstr(b);
-        yield ((UplcAst.Const.IntegerValue) pa.fst()).value()
-                  .equals(((UplcAst.Const.IntegerValue) pb.fst()).value())
-            && dataListEquals((UplcAst.Const.ProtoList) pa.snd(),
-                              (UplcAst.Const.ProtoList) pb.snd());
+        yield ((UplcAst.Const.IntegerValue) pa.fst())
+                .value()
+                .equals(((UplcAst.Const.IntegerValue) pb.fst()).value())
+            && dataListEquals(
+                (UplcAst.Const.ProtoList) pa.snd(), (UplcAst.Const.ProtoList) pb.snd());
       }
       case 2 -> { // Map: positional list of (Data, Data) pairs
         var ma = decodeCborMap(a).elements();
@@ -711,7 +706,122 @@ public final class Builtins {
   private static UplcAst.Const serialiseData(List<UplcAst.Const> args) {
     checkArgCount(builtinName("serialiseData"), args, 1);
     byte[] cbor = getData(args, 0, "serialiseData");
-    return new UplcAst.Const.ByteStringValue(cbor);
+    // serialiseData yields the CANONICAL Plutus Data encoding (PlutusCore.Data.encodeData), NOT
+    // bean's stored CBOR — which may be non-canonical: constrData builds Constr field arrays with a
+    // DEFINITE length (e.g. 0x82), but Plutus encodes a non-empty Constr/List array as INDEFINITE
+    // (0x9f … 0xff), and an empty one as 0x80. Returning the stored bytes made
+    // blake2b(serialiseData d) diverge from the node, so a hash-checking validator hit `error`
+    // where the chain succeeded (e.g. mint tx 26fe5318… — a self-inflicted phase-2 divergence).
+    // Re-encode canonically here. See phase2-cost-application-drift + Cardano PlutusCore.Data.
+    return new UplcAst.Const.ByteStringValue(canonicalizeData(cbor));
+  }
+
+  /**
+   * Re-encode a Plutus {@code Data} CBOR value into its canonical form, matching {@code
+   * PlutusCore.Data.encodeData}: {@code Constr 0..6} → CBOR tag {@code 121+i}; {@code 7..127} → tag
+   * {@code 1280+(i-7)}; otherwise → tag {@code 102}, {@code [i, fields]}. A Constr field list and a
+   * {@code List} are encoded INDEFINITE ({@code 0x9f … 0xff}) when non-empty, DEFINITE {@code 0x80}
+   * when empty. A {@code Map} is a definite-length map. An integer is minimal, or a tag-2/3 bignum
+   * when it exceeds 64 bits. A byte string ≤64 bytes is single, else 64-byte indefinite chunks.
+   * Idempotent on already-canonical input.
+   */
+  static byte[] canonicalizeData(byte[] cbor) {
+    return switch (classifyData(cbor)) {
+      case 1 -> { // Constr
+        UplcAst.Const.ProtoPair p = decodeCborConstr(cbor);
+        BigInteger tag = ((UplcAst.Const.IntegerValue) p.fst()).value();
+        List<byte[]> fields = new ArrayList<>();
+        for (UplcAst.Const e : ((UplcAst.Const.ProtoList) p.snd()).elements()) {
+          fields.add(canonicalizeData(((UplcAst.Const.DataValue) e).cbor()));
+        }
+        yield canonicalConstr(tag, fields);
+      }
+      case 2 -> { // Map (definite-length)
+        List<UplcAst.Const> entries = decodeCborMap(cbor).elements();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] header = new byte[headerSize(entries.size())];
+        encodeCborHeader(header, 0, 5, entries.size());
+        out.writeBytes(header);
+        for (UplcAst.Const e : entries) {
+          UplcAst.Const.ProtoPair kv = (UplcAst.Const.ProtoPair) e;
+          out.writeBytes(canonicalizeData(((UplcAst.Const.DataValue) kv.fst()).cbor()));
+          out.writeBytes(canonicalizeData(((UplcAst.Const.DataValue) kv.snd()).cbor()));
+        }
+        yield out.toByteArray();
+      }
+      case 3 -> { // List
+        List<byte[]> elems = new ArrayList<>();
+        for (UplcAst.Const e : decodeCborList(cbor).elements()) {
+          elems.add(canonicalizeData(((UplcAst.Const.DataValue) e).cbor()));
+        }
+        yield canonicalArray(elems);
+      }
+      case 4 -> encodeCborInteger(decodeCborInteger(cbor)); // minimal / tag-2|3 bignum
+      case 5 -> canonicalBytes(decodeCborByteString(cbor));
+      default -> cbor;
+    };
+  }
+
+  private static final BigInteger SEVEN = BigInteger.valueOf(7);
+  private static final BigInteger ONE_TWENTY_EIGHT = BigInteger.valueOf(128);
+
+  /** Canonical {@code Constr} head + its (already-canonical) field encodings. */
+  private static byte[] canonicalConstr(BigInteger tag, List<byte[]> fields) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    if (tag.signum() >= 0 && tag.compareTo(SEVEN) < 0) {
+      out.write(0xD8);
+      out.write(121 + tag.intValueExact());
+    } else if (tag.compareTo(SEVEN) >= 0 && tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
+      int ct = 1280 + (tag.intValueExact() - 7);
+      out.write(0xD9);
+      out.write((ct >> 8) & 0xff);
+      out.write(ct & 0xff);
+    } else {
+      out.write(0xD8);
+      out.write(102);
+      out.write(0x82); // [tag, fields]
+      out.writeBytes(encodeCborInteger(tag));
+    }
+    out.writeBytes(canonicalArray(fields));
+    return out.toByteArray();
+  }
+
+  /**
+   * A Plutus {@code Data} array: indefinite ({@code 0x9f … 0xff}) if non-empty, else {@code 0x80}.
+   */
+  private static byte[] canonicalArray(List<byte[]> items) {
+    if (items.isEmpty()) {
+      return new byte[] {(byte) 0x80};
+    }
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    out.write(0x9f);
+    for (byte[] it : items) {
+      out.writeBytes(it);
+    }
+    out.write(0xff);
+    return out.toByteArray();
+  }
+
+  /** A byte string: single CBOR bytes ≤64, else 64-byte indefinite chunks ({@code 0x5f … 0xff}). */
+  private static byte[] canonicalBytes(byte[] b) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    if (b.length <= 64) {
+      byte[] header = new byte[headerSize(b.length)];
+      encodeCborHeader(header, 0, 2, b.length);
+      out.writeBytes(header);
+      out.writeBytes(b);
+      return out.toByteArray();
+    }
+    out.write(0x5f); // indefinite-length byte string
+    for (int off = 0; off < b.length; off += 64) {
+      int len = Math.min(64, b.length - off);
+      byte[] header = new byte[headerSize(len)];
+      encodeCborHeader(header, 0, 2, len);
+      out.writeBytes(header);
+      out.write(b, off, len);
+    }
+    out.write(0xff);
+    return out.toByteArray();
   }
 
   private static UplcAst.Const chooseData(List<UplcAst.Const> args) {
@@ -806,8 +916,7 @@ public final class Builtins {
     try {
       return MessageDigest.getInstance(algorithm).digest(data);
     } catch (NoSuchAlgorithmException e) {
-      throw new UnsupportedOperationException(
-          "hash algorithm " + algorithm + " not available", e);
+      throw new UnsupportedOperationException("hash algorithm " + algorithm + " not available", e);
     }
   }
 
@@ -818,7 +927,7 @@ public final class Builtins {
   private static UplcAst.Const verifyEd25519(List<UplcAst.Const> args) {
     checkArgCount(builtinName("verifyEd25519"), args, 3);
     byte[] publicKey = getByteString(args, 0, "verifyEd25519");
-    byte[] message   = getByteString(args, 1, "verifyEd25519");
+    byte[] message = getByteString(args, 1, "verifyEd25519");
     byte[] signature = getByteString(args, 2, "verifyEd25519");
     boolean valid = Ed25519.verifyOrThrow(publicKey, message, signature);
     return new UplcAst.Const.BoolValue(valid);
@@ -828,21 +937,25 @@ public final class Builtins {
   // secp256k1 ECDSA
   // ===========================================================================
 
-  private static final java.math.BigInteger SECP256K1_N = new java.math.BigInteger(
-      "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", 16);
+  private static final java.math.BigInteger SECP256K1_N =
+      new java.math.BigInteger(
+          "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", 16);
   private static final java.math.BigInteger SECP256K1_N_HALF = SECP256K1_N.shiftRight(1);
 
   private static UplcAst.Const verifyEcdsaSecp256k1(List<UplcAst.Const> args) {
     checkArgCount(builtinName("verifyEcdsaSecp256k1Signature"), args, 3);
     byte[] publicKey = getByteString(args, 0, "verifyEcdsaSecp256k1Signature");
-    byte[] message   = getByteString(args, 1, "verifyEcdsaSecp256k1Signature");
+    byte[] message = getByteString(args, 1, "verifyEcdsaSecp256k1Signature");
     byte[] signature = getByteString(args, 2, "verifyEcdsaSecp256k1Signature");
     if (message.length != 32)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: message must be 32 bytes");
     if (signature.length != 64)
-      throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: signature must be 64 bytes");
-    java.math.BigInteger r = new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 0, 32));
-    java.math.BigInteger s = new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 32, 64));
+      throw new CekMachine.CekException(
+          "verifyEcdsaSecp256k1Signature: signature must be 64 bytes");
+    java.math.BigInteger r =
+        new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 0, 32));
+    java.math.BigInteger s =
+        new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 32, 64));
     if (r.signum() <= 0 || r.compareTo(SECP256K1_N) >= 0)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: r out of range");
     if (s.signum() <= 0 || s.compareTo(SECP256K1_N) >= 0)
@@ -850,7 +963,8 @@ public final class Builtins {
     // Reject high-S signatures (BIP62 low-S rule)
     if (s.compareTo(SECP256K1_N_HALF) > 0) return new UplcAst.Const.BoolValue(false);
     try {
-      boolean valid = com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, signature);
+      boolean valid =
+          com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, signature);
       return new UplcAst.Const.BoolValue(valid);
     } catch (java.io.IOException e) {
       throw new RuntimeException("secp256k1 signature decoding failed", e);
@@ -860,9 +974,10 @@ public final class Builtins {
   private static UplcAst.Const verifySchnorrSecp256k1(List<UplcAst.Const> args) {
     checkArgCount(builtinName("verifySchnorrSecp256k1Signature"), args, 3);
     byte[] publicKey = getByteString(args, 0, "verifySchnorrSecp256k1Signature");
-    byte[] message   = getByteString(args, 1, "verifySchnorrSecp256k1Signature");
+    byte[] message = getByteString(args, 1, "verifySchnorrSecp256k1Signature");
     byte[] signature = getByteString(args, 2, "verifySchnorrSecp256k1Signature");
-    boolean valid = com.zw3rk.bean.crypto.SchnorrBip340.verifyOrThrow(publicKey, message, signature);
+    boolean valid =
+        com.zw3rk.bean.crypto.SchnorrBip340.verifyOrThrow(publicKey, message, signature);
     return new UplcAst.Const.BoolValue(valid);
   }
 
@@ -919,8 +1034,8 @@ public final class Builtins {
   // ===========================================================================
 
   /**
-   * BYTE_STRING_TO_INTEGER: converts a ByteString to an Integer.
-   * The second argument is an endianness Bool: true = big-endian, false = little-endian.
+   * BYTE_STRING_TO_INTEGER: converts a ByteString to an Integer. The second argument is an
+   * endianness Bool: true = big-endian, false = little-endian.
    */
   private static UplcAst.Const byteStringToInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("byteStringToInteger"), args, 2);
@@ -944,20 +1059,21 @@ public final class Builtins {
   }
 
   /**
-   * INTEGER_TO_BYTE_STRING: converts an Integer to a ByteString.
-   * First arg: Integer value. Second arg: Integer minimum width (bytes).
-   * Output is always unsigned big-endian, padded with leading zeros as needed;
-   * if negative, outputs twos-complement representation.
+   * INTEGER_TO_BYTE_STRING: converts an Integer to a ByteString. First arg: Integer value. Second
+   * arg: Integer minimum width (bytes). Output is always unsigned big-endian, padded with leading
+   * zeros as needed; if negative, outputs twos-complement representation.
    */
   private static UplcAst.Const integerToByteString(List<UplcAst.Const> args) {
     checkArgCount(builtinName("integerToByteString"), args, 3);
     boolean bigEndian = getBool(args, 0, "integerToByteString");
     BigInteger widthBI = getInteger(args, 1, "integerToByteString");
-    if (widthBI.signum() < 0) throw new CekMachine.CekException("integerToByteString: negative width");
+    if (widthBI.signum() < 0)
+      throw new CekMachine.CekException("integerToByteString: negative width");
     if (widthBI.compareTo(BigInteger.valueOf(8192)) > 0)
-        throw new CekMachine.CekException("integerToByteString: width too large");
+      throw new CekMachine.CekException("integerToByteString: width too large");
     BigInteger value = getInteger(args, 2, "integerToByteString");
-    if (value.signum() < 0) throw new CekMachine.CekException("integerToByteString: negative input not allowed");
+    if (value.signum() < 0)
+      throw new CekMachine.CekException("integerToByteString: negative input not allowed");
 
     if (value.signum() == 0) {
       // Zero: output all-zero bytes of the requested width (empty if unbounded)
@@ -970,7 +1086,7 @@ public final class Builtins {
     int offset = (raw.length > 1 && raw[0] == 0) ? 1 : 0;
     int rawLen = raw.length - offset;
     if (widthBI.signum() > 0 && rawLen > widthBI.intValueExact())
-        throw new CekMachine.CekException("integerToByteString: value too large for width");
+      throw new CekMachine.CekException("integerToByteString: value too large for width");
     int outLen = widthBI.signum() > 0 ? widthBI.intValueExact() : rawLen;
     if (outLen > 8192) throw new CekMachine.CekException("integerToByteString: value too large");
     byte[] result = new byte[outLen];
@@ -990,9 +1106,8 @@ public final class Builtins {
   // ===========================================================================
 
   /**
-   * Encodes a BigInteger as a CBOR integer.
-   * Uses the smallest representation: 0-23 as single byte, otherwise
-   * bignum tag 2/3 for large values.
+   * Encodes a BigInteger as a CBOR integer. Uses the smallest representation: 0-23 as single byte,
+   * otherwise bignum tag 2/3 for large values.
    */
   public static byte[] encodeCborInteger(BigInteger n) {
     // Plutus Core iData encodes integers as raw CBOR integers
@@ -1040,9 +1155,17 @@ public final class Builtins {
     }
     if (n.compareTo(BigInteger.ONE.shiftLeft(64)) < 0) {
       long v = n.longValue();
-      return new byte[] {0x1b,
-          (byte) (v >> 56), (byte) (v >> 48), (byte) (v >> 40), (byte) (v >> 32),
-          (byte) (v >> 24), (byte) (v >> 16), (byte) (v >> 8), (byte) v};
+      return new byte[] {
+        0x1b,
+        (byte) (v >> 56),
+        (byte) (v >> 48),
+        (byte) (v >> 40),
+        (byte) (v >> 32),
+        (byte) (v >> 24),
+        (byte) (v >> 16),
+        (byte) (v >> 8),
+        (byte) v
+      };
     }
     // Bignum: tag 2
     return encodeCborBignum(n, 2);
@@ -1067,9 +1190,17 @@ public final class Builtins {
     }
     if (v.compareTo(BigInteger.ONE.shiftLeft(64)) < 0) {
       long lv = v.longValue();
-      return new byte[] {0x3b,
-          (byte) (lv >> 56), (byte) (lv >> 48), (byte) (lv >> 40), (byte) (lv >> 32),
-          (byte) (lv >> 24), (byte) (lv >> 16), (byte) (lv >> 8), (byte) lv};
+      return new byte[] {
+        0x3b,
+        (byte) (lv >> 56),
+        (byte) (lv >> 48),
+        (byte) (lv >> 40),
+        (byte) (lv >> 32),
+        (byte) (lv >> 24),
+        (byte) (lv >> 16),
+        (byte) (lv >> 8),
+        (byte) lv
+      };
     }
     // Bignum: tag 3
     return encodeCborBignum(n, 3);
@@ -1169,7 +1300,7 @@ public final class Builtins {
       int arrayHeaderSize = headerSize(args.elements().size());
       byte[] cbor = new byte[2 + arrayHeaderSize + argsCborLen];
       int pos = 0;
-      cbor[pos++] = (byte) 0xD8;         // CBOR tag (1-byte argument)
+      cbor[pos++] = (byte) 0xD8; // CBOR tag (1-byte argument)
       cbor[pos++] = (byte) (121 + (int) t); // tag 121+n
       pos = encodeCborHeader(cbor, pos, 4, args.elements().size()); // array
       copyDataCbor(cbor, pos, args);
@@ -1180,7 +1311,7 @@ public final class Builtins {
       int arrayHeaderSize = headerSize(args.elements().size());
       byte[] cbor = new byte[3 + arrayHeaderSize + argsCborLen];
       int pos = 0;
-      cbor[pos++] = (byte) 0xD9;         // CBOR tag (2-byte argument)
+      cbor[pos++] = (byte) 0xD9; // CBOR tag (2-byte argument)
       cbor[pos++] = (byte) (cborTag >> 8);
       cbor[pos++] = (byte) cborTag;
       pos = encodeCborHeader(cbor, pos, 4, args.elements().size());
@@ -1191,11 +1322,12 @@ public final class Builtins {
       byte[] tagCbor = encodeCborInteger(tag);
       int arrayOf2HeaderSize = 1; // 0x82
       int argsArrayHeaderSize = headerSize(args.elements().size());
-      byte[] cbor = new byte[2 + arrayOf2HeaderSize + tagCbor.length + argsArrayHeaderSize + argsCborLen];
+      byte[] cbor =
+          new byte[2 + arrayOf2HeaderSize + tagCbor.length + argsArrayHeaderSize + argsCborLen];
       int pos = 0;
-      cbor[pos++] = (byte) 0xD8;   // CBOR tag
-      cbor[pos++] = (byte) 102;    // tag 102
-      cbor[pos++] = (byte) 0x82;   // array of 2
+      cbor[pos++] = (byte) 0xD8; // CBOR tag
+      cbor[pos++] = (byte) 102; // tag 102
+      cbor[pos++] = (byte) 0x82; // array of 2
       System.arraycopy(tagCbor, 0, cbor, pos, tagCbor.length);
       pos += tagCbor.length;
       pos = encodeCborHeader(cbor, pos, 4, args.elements().size());
@@ -1260,7 +1392,7 @@ public final class Builtins {
       throw new IllegalArgumentException("empty CBOR data for integer");
     }
     int pos = 0;
-    return decodeCborInteger(cbor, new int[]{pos});
+    return decodeCborInteger(cbor, new int[] {pos});
   }
 
   private static BigInteger decodeCborInteger(byte[] cbor, int[] posRef) {
@@ -1290,8 +1422,7 @@ public final class Builtins {
       }
       return n;
     } else {
-      throw new IllegalArgumentException(
-          "expected CBOR integer, got major type " + majorType);
+      throw new IllegalArgumentException("expected CBOR integer, got major type " + majorType);
     }
   }
 
@@ -1308,21 +1439,23 @@ public final class Builtins {
       return BigInteger.valueOf(((cbor[pos] & 0xFF) << 8) | (cbor[pos + 1] & 0xFF));
     } else if (additional == 26 && pos + 3 < cbor.length) {
       posRef[0] = pos + 4;
-      long v = ((long)(cbor[pos] & 0xFF) << 24)
-             | ((long)(cbor[pos + 1] & 0xFF) << 16)
-             | ((long)(cbor[pos + 2] & 0xFF) << 8)
-             | (cbor[pos + 3] & 0xFF);
+      long v =
+          ((long) (cbor[pos] & 0xFF) << 24)
+              | ((long) (cbor[pos + 1] & 0xFF) << 16)
+              | ((long) (cbor[pos + 2] & 0xFF) << 8)
+              | (cbor[pos + 3] & 0xFF);
       return BigInteger.valueOf(v);
     } else if (additional == 27 && pos + 7 < cbor.length) {
       posRef[0] = pos + 8;
-      long v = ((long)(cbor[pos] & 0xFF) << 56)
-             | ((long)(cbor[pos + 1] & 0xFF) << 48)
-             | ((long)(cbor[pos + 2] & 0xFF) << 40)
-             | ((long)(cbor[pos + 3] & 0xFF) << 32)
-             | ((long)(cbor[pos + 4] & 0xFF) << 24)
-             | ((long)(cbor[pos + 5] & 0xFF) << 16)
-             | ((long)(cbor[pos + 6] & 0xFF) << 8)
-             | (cbor[pos + 7] & 0xFF);
+      long v =
+          ((long) (cbor[pos] & 0xFF) << 56)
+              | ((long) (cbor[pos + 1] & 0xFF) << 48)
+              | ((long) (cbor[pos + 2] & 0xFF) << 40)
+              | ((long) (cbor[pos + 3] & 0xFF) << 32)
+              | ((long) (cbor[pos + 4] & 0xFF) << 24)
+              | ((long) (cbor[pos + 5] & 0xFF) << 16)
+              | ((long) (cbor[pos + 6] & 0xFF) << 8)
+              | (cbor[pos + 7] & 0xFF);
       if (v >= 0) {
         return BigInteger.valueOf(v);
       } else {
@@ -1346,7 +1479,7 @@ public final class Builtins {
     if (cbor.length == 0) {
       throw new IllegalArgumentException("empty CBOR data for bytestring");
     }
-    int[] posRef = new int[]{0};
+    int[] posRef = new int[] {0};
     return decodeCborByteString(cbor, posRef);
   }
 
@@ -1388,20 +1521,22 @@ public final class Builtins {
       len = ((cbor[pos] & 0xFF) << 8) | (cbor[pos + 1] & 0xFF);
       pos += 2;
     } else if (additional == 26 && pos + 3 < cbor.length) {
-      len = ((long)(cbor[pos] & 0xFF) << 24)
-          | ((long)(cbor[pos + 1] & 0xFF) << 16)
-          | ((long)(cbor[pos + 2] & 0xFF) << 8)
-          | (cbor[pos + 3] & 0xFF);
+      len =
+          ((long) (cbor[pos] & 0xFF) << 24)
+              | ((long) (cbor[pos + 1] & 0xFF) << 16)
+              | ((long) (cbor[pos + 2] & 0xFF) << 8)
+              | (cbor[pos + 3] & 0xFF);
       pos += 4;
     } else if (additional == 27 && pos + 7 < cbor.length) {
-      len = ((long)(cbor[pos] & 0xFF) << 56)
-          | ((long)(cbor[pos + 1] & 0xFF) << 48)
-          | ((long)(cbor[pos + 2] & 0xFF) << 40)
-          | ((long)(cbor[pos + 3] & 0xFF) << 32)
-          | ((long)(cbor[pos + 4] & 0xFF) << 24)
-          | ((long)(cbor[pos + 5] & 0xFF) << 16)
-          | ((long)(cbor[pos + 6] & 0xFF) << 8)
-          | (cbor[pos + 7] & 0xFF);
+      len =
+          ((long) (cbor[pos] & 0xFF) << 56)
+              | ((long) (cbor[pos + 1] & 0xFF) << 48)
+              | ((long) (cbor[pos + 2] & 0xFF) << 40)
+              | ((long) (cbor[pos + 3] & 0xFF) << 32)
+              | ((long) (cbor[pos + 4] & 0xFF) << 24)
+              | ((long) (cbor[pos + 5] & 0xFF) << 16)
+              | ((long) (cbor[pos + 6] & 0xFF) << 8)
+              | (cbor[pos + 7] & 0xFF);
       pos += 8;
     } else {
       throw new IllegalArgumentException("invalid CBOR bytestring length encoding");
@@ -1430,7 +1565,8 @@ public final class Builtins {
     int additional = initial & 0x1F;
 
     if (majorType != 6) {
-      throw new IllegalArgumentException("unConstrData: expected tagged CBOR, got major type " + majorType);
+      throw new IllegalArgumentException(
+          "unConstrData: expected tagged CBOR, got major type " + majorType);
     }
 
     // Read tag value
@@ -1443,10 +1579,11 @@ public final class Builtins {
       tag = ((cbor[pos] & 0xFF) << 8) | (cbor[pos + 1] & 0xFF);
       pos += 2;
     } else if (additional == 26 && pos + 3 < cbor.length) {
-      tag = ((long)(cbor[pos] & 0xFF) << 24)
-          | ((long)(cbor[pos + 1] & 0xFF) << 16)
-          | ((long)(cbor[pos + 2] & 0xFF) << 8)
-          | (cbor[pos + 3] & 0xFF);
+      tag =
+          ((long) (cbor[pos] & 0xFF) << 24)
+              | ((long) (cbor[pos + 1] & 0xFF) << 16)
+              | ((long) (cbor[pos + 2] & 0xFF) << 8)
+              | (cbor[pos + 3] & 0xFF);
       pos += 4;
     } else {
       throw new IllegalArgumentException("unConstrData: invalid tag encoding");
@@ -1466,15 +1603,17 @@ public final class Builtins {
     } else if (tag == 102) {
       // General constructor: array of [tag, args]
       if (pos >= cbor.length) {
-        throw new IllegalArgumentException("unConstrData: unexpected end of data for general constructor");
+        throw new IllegalArgumentException(
+            "unConstrData: unexpected end of data for general constructor");
       }
       int arrHeader = cbor[pos++] & 0xFF;
       if ((arrHeader >> 5) != 4 || (arrHeader & 0x1F) != 2) {
-        throw new IllegalArgumentException("unConstrData: general constructor must have array of 2");
+        throw new IllegalArgumentException(
+            "unConstrData: general constructor must have array of 2");
       }
 
       // Decode constructor tag
-      int[] posRef = new int[]{pos};
+      int[] posRef = new int[] {pos};
       BigInteger ct = decodeCborInteger(cbor, posRef);
       constructorTag = ct.longValue();
       argsStart = posRef[0];
@@ -1500,7 +1639,8 @@ public final class Builtins {
     int additional = initial & 0x1F;
 
     if (majorType != 5) {
-      throw new IllegalArgumentException("unMapData: expected map (major type 5), got " + majorType);
+      throw new IllegalArgumentException(
+          "unMapData: expected map (major type 5), got " + majorType);
     }
 
     long numPairs;
@@ -1515,20 +1655,22 @@ public final class Builtins {
       numPairs = ((cbor[pos] & 0xFF) << 8) | (cbor[pos + 1] & 0xFF);
       pos += 2;
     } else if (additional == 26 && pos + 3 < cbor.length) {
-      numPairs = ((long)(cbor[pos] & 0xFF) << 24)
-               | ((long)(cbor[pos + 1] & 0xFF) << 16)
-               | ((long)(cbor[pos + 2] & 0xFF) << 8)
-               | (cbor[pos + 3] & 0xFF);
+      numPairs =
+          ((long) (cbor[pos] & 0xFF) << 24)
+              | ((long) (cbor[pos + 1] & 0xFF) << 16)
+              | ((long) (cbor[pos + 2] & 0xFF) << 8)
+              | (cbor[pos + 3] & 0xFF);
       pos += 4;
     } else if (additional == 27 && pos + 7 < cbor.length) {
-      numPairs = ((long)(cbor[pos] & 0xFF) << 56)
-               | ((long)(cbor[pos + 1] & 0xFF) << 48)
-               | ((long)(cbor[pos + 2] & 0xFF) << 40)
-               | ((long)(cbor[pos + 3] & 0xFF) << 32)
-               | ((long)(cbor[pos + 4] & 0xFF) << 24)
-               | ((long)(cbor[pos + 5] & 0xFF) << 16)
-               | ((long)(cbor[pos + 6] & 0xFF) << 8)
-               | (cbor[pos + 7] & 0xFF);
+      numPairs =
+          ((long) (cbor[pos] & 0xFF) << 56)
+              | ((long) (cbor[pos + 1] & 0xFF) << 48)
+              | ((long) (cbor[pos + 2] & 0xFF) << 40)
+              | ((long) (cbor[pos + 3] & 0xFF) << 32)
+              | ((long) (cbor[pos + 4] & 0xFF) << 24)
+              | ((long) (cbor[pos + 5] & 0xFF) << 16)
+              | ((long) (cbor[pos + 6] & 0xFF) << 8)
+              | (cbor[pos + 7] & 0xFF);
       pos += 8;
     } else {
       throw new IllegalArgumentException("unMapData: invalid map length encoding");
@@ -1544,7 +1686,7 @@ public final class Builtins {
 
       // Read key
       int keyStart = pos;
-      int[] posRef = new int[]{pos};
+      int[] posRef = new int[] {pos};
       skipCborValue(cbor, posRef);
       pos = posRef[0];
       int keyEnd = pos;
@@ -1558,9 +1700,9 @@ public final class Builtins {
       int valEnd = pos;
       byte[] valCbor = java.util.Arrays.copyOfRange(cbor, valStart, valEnd);
 
-      pairList.add(new UplcAst.Const.ProtoPair(
-          new UplcAst.Const.DataValue(keyCbor),
-          new UplcAst.Const.DataValue(valCbor)));
+      pairList.add(
+          new UplcAst.Const.ProtoPair(
+              new UplcAst.Const.DataValue(keyCbor), new UplcAst.Const.DataValue(valCbor)));
     }
 
     return new UplcAst.Const.ProtoList(pairList);
@@ -1576,7 +1718,8 @@ public final class Builtins {
     int additional = initial & 0x1F;
 
     if (majorType != 4) {
-      throw new IllegalArgumentException("unListData: expected array (major type 4), got " + majorType);
+      throw new IllegalArgumentException(
+          "unListData: expected array (major type 4), got " + majorType);
     }
 
     List<UplcAst.Const> elements;
@@ -1585,7 +1728,7 @@ public final class Builtins {
       elements = new ArrayList<>();
       while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
         int itemStart = pos;
-        int[] posRef = new int[]{pos};
+        int[] posRef = new int[] {pos};
         skipCborValue(cbor, posRef);
         pos = posRef[0];
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
@@ -1623,7 +1766,7 @@ public final class Builtins {
       List<UplcAst.Const> elems = new ArrayList<>();
       while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
         int itemStart = pos;
-        int[] posRef = new int[]{pos};
+        int[] posRef = new int[] {pos};
         skipCborValue(cbor, posRef);
         pos = posRef[0];
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
@@ -1639,17 +1782,18 @@ public final class Builtins {
       numElements = ((cbor[pos] & 0xFF) << 8) | (cbor[pos + 1] & 0xFF);
       pos += 2;
     } else if (additional == 26 && pos + 3 < cbor.length) {
-      numElements = ((long)(cbor[pos] & 0xFF) << 24)
-                  | ((long)(cbor[pos + 1] & 0xFF) << 16)
-                  | ((long)(cbor[pos + 2] & 0xFF) << 8)
-                  | (cbor[pos + 3] & 0xFF);
+      numElements =
+          ((long) (cbor[pos] & 0xFF) << 24)
+              | ((long) (cbor[pos + 1] & 0xFF) << 16)
+              | ((long) (cbor[pos + 2] & 0xFF) << 8)
+              | (cbor[pos + 3] & 0xFF);
       pos += 4;
     } else {
       throw new IllegalArgumentException("unConstrData: invalid array length encoding");
     }
 
     List<UplcAst.Const> elems = new ArrayList<>();
-    int[] posRef = new int[]{pos};
+    int[] posRef = new int[] {pos};
     for (long i = 0; i < numElements && posRef[0] < cbor.length; i++) {
       int itemStart = posRef[0];
       skipCborValue(cbor, posRef);
@@ -1666,8 +1810,7 @@ public final class Builtins {
   /**
    * Classifies a CBOR-encoded Data value.
    *
-   * @return index into the branch array:
-   *   1 = constr, 2 = map, 3 = list, 4 = integer, 5 = bytestring
+   * @return index into the branch array: 1 = constr, 2 = map, 3 = list, 4 = integer, 5 = bytestring
    */
   static int classifyData(byte[] cbor) {
     if (cbor.length == 0) {
@@ -1679,9 +1822,9 @@ public final class Builtins {
 
     return switch (majorType) {
       case 0, 1 -> 4; // integer
-      case 2 -> 5;    // bytestring
-      case 4 -> 3;    // list (array)
-      case 5 -> 2;    // map
+      case 2 -> 5; // bytestring
+      case 4 -> 3; // list (array)
+      case 5 -> 2; // map
       case 6 -> {
         // Read the CBOR tag value (inline for ai<24, 1-byte for 24, 2-byte for 25).
         // Plutus Data uses: tag 2/3 = bignum integer; tags 121-127 / 1280-1400 /
@@ -1835,19 +1978,19 @@ public final class Builtins {
     if (additional == 25 && pos + 1 < data.length)
       return ((data[pos] & 0xFF) << 8) | (data[pos + 1] & 0xFF);
     if (additional == 26 && pos + 3 < data.length)
-      return ((long)(data[pos] & 0xFF) << 24)
-           | ((long)(data[pos + 1] & 0xFF) << 16)
-           | ((long)(data[pos + 2] & 0xFF) << 8)
-           | (data[pos + 3] & 0xFF);
+      return ((long) (data[pos] & 0xFF) << 24)
+          | ((long) (data[pos + 1] & 0xFF) << 16)
+          | ((long) (data[pos + 2] & 0xFF) << 8)
+          | (data[pos + 3] & 0xFF);
     if (additional == 27 && pos + 7 < data.length)
-      return ((long)(data[pos] & 0xFF) << 56)
-           | ((long)(data[pos + 1] & 0xFF) << 48)
-           | ((long)(data[pos + 2] & 0xFF) << 40)
-           | ((long)(data[pos + 3] & 0xFF) << 32)
-           | ((long)(data[pos + 4] & 0xFF) << 24)
-           | ((long)(data[pos + 5] & 0xFF) << 16)
-           | ((long)(data[pos + 6] & 0xFF) << 8)
-           | (data[pos + 7] & 0xFF);
+      return ((long) (data[pos] & 0xFF) << 56)
+          | ((long) (data[pos + 1] & 0xFF) << 48)
+          | ((long) (data[pos + 2] & 0xFF) << 40)
+          | ((long) (data[pos + 3] & 0xFF) << 32)
+          | ((long) (data[pos + 4] & 0xFF) << 24)
+          | ((long) (data[pos + 5] & 0xFF) << 16)
+          | ((long) (data[pos + 6] & 0xFF) << 8)
+          | (data[pos + 7] & 0xFF);
     return additional; // 31 (indefinite) or other
   }
 
@@ -1884,7 +2027,11 @@ public final class Builtins {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.IntegerValue iv)) {
       throw new IllegalArgumentException(
-          name + ": argument " + idx + " must be IntegerValue, got " + arg.getClass().getSimpleName());
+          name
+              + ": argument "
+              + idx
+              + " must be IntegerValue, got "
+              + arg.getClass().getSimpleName());
     }
     return iv.value();
   }
@@ -1893,7 +2040,11 @@ public final class Builtins {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.ByteStringValue bsv)) {
       throw new IllegalArgumentException(
-          name + ": argument " + idx + " must be ByteStringValue, got " + arg.getClass().getSimpleName());
+          name
+              + ": argument "
+              + idx
+              + " must be ByteStringValue, got "
+              + arg.getClass().getSimpleName());
     }
     return bsv.bytes();
   }
@@ -1911,7 +2062,11 @@ public final class Builtins {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.StringValue sv)) {
       throw new IllegalArgumentException(
-          name + ": argument " + idx + " must be StringValue, got " + arg.getClass().getSimpleName());
+          name
+              + ": argument "
+              + idx
+              + " must be StringValue, got "
+              + arg.getClass().getSimpleName());
     }
     return sv.value();
   }
@@ -1924,7 +2079,8 @@ public final class Builtins {
     }
   }
 
-  private static UplcAst.Const.ProtoList getProtoList(List<UplcAst.Const> args, int idx, String name) {
+  private static UplcAst.Const.ProtoList getProtoList(
+      List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.ProtoList pl)) {
       throw new IllegalArgumentException(
@@ -1933,7 +2089,8 @@ public final class Builtins {
     return pl;
   }
 
-  private static UplcAst.Const.ProtoList getNonEmptyProtoList(List<UplcAst.Const> args, int idx, String name) {
+  private static UplcAst.Const.ProtoList getNonEmptyProtoList(
+      List<UplcAst.Const> args, int idx, String name) {
     var list = getProtoList(args, idx, name);
     if (list.elements().isEmpty()) {
       throw new IllegalArgumentException(name + ": empty list");
@@ -1941,7 +2098,8 @@ public final class Builtins {
     return list;
   }
 
-  private static UplcAst.Const.ProtoPair getProtoPair(List<UplcAst.Const> args, int idx, String name) {
+  private static UplcAst.Const.ProtoPair getProtoPair(
+      List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.ProtoPair pp)) {
       throw new IllegalArgumentException(
@@ -1959,16 +2117,20 @@ public final class Builtins {
     return dv.cbor();
   }
 
-
   private static byte[] getBlsG1Element(List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (arg instanceof UplcAst.Const.Bls12_381_G1_Element g1) return g1.compressed();
     if (arg instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
     throw new IllegalArgumentException(
-        name + ": argument " + idx + " must be Bls12_381_G1_Element or ByteStringValue, got " + arg.getClass().getSimpleName());
+        name
+            + ": argument "
+            + idx
+            + " must be Bls12_381_G1_Element or ByteStringValue, got "
+            + arg.getClass().getSimpleName());
   }
 
-  private static UplcAst.Const.DataValue getDataValue(List<UplcAst.Const> args, int idx, String name) {
+  private static UplcAst.Const.DataValue getDataValue(
+      List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.DataValue dv)) {
       throw new IllegalArgumentException(
@@ -2041,8 +2203,8 @@ public final class Builtins {
     long bitIndex = idx.longValue();
     if (bitIndex < 0 || s.length == 0 || bitIndex / 8 >= s.length)
       throw new CekMachine.CekException("readBit: position " + bitIndex + " out of bounds");
-    int byteIndex = s.length - 1 - (int)(bitIndex / 8);
-    int bitPos = (int)(bitIndex % 8);
+    int byteIndex = s.length - 1 - (int) (bitIndex / 8);
+    int bitPos = (int) (bitIndex % 8);
     boolean bit = ((s[byteIndex] >> bitPos) & 1) == 1;
     return new UplcAst.Const.BoolValue(bit);
   }
@@ -2060,8 +2222,8 @@ public final class Builtins {
       long pos = iv.value().longValue();
       if (pos < 0 || s.length == 0 || pos / 8 >= s.length)
         throw new CekMachine.CekException("writeBits: bit position out of bounds");
-      int byteIdx = result.length - 1 - (int)(pos / 8);
-      int bitPos = (int)(pos % 8);
+      int byteIdx = result.length - 1 - (int) (pos / 8);
+      int bitPos = (int) (pos % 8);
       if (bitValue) {
         result[byteIdx] |= (byte) (1 << bitPos);
       } else {
@@ -2076,9 +2238,9 @@ public final class Builtins {
     BigInteger n = getInteger(args, 0, "replicateByte");
     BigInteger b = getInteger(args, 1, "replicateByte");
     if (n.signum() < 0 || n.compareTo(BigInteger.valueOf(8192)) > 0)
-        throw new CekMachine.CekException("replicateByte: count out of range 0..8192");
+      throw new CekMachine.CekException("replicateByte: count out of range 0..8192");
     if (b.signum() < 0 || b.compareTo(BigInteger.valueOf(255)) > 0)
-        throw new CekMachine.CekException("replicateByte: byte value out of range 0..255");
+      throw new CekMachine.CekException("replicateByte: byte value out of range 0..255");
     int count = n.intValueExact();
     int byteVal = b.intValueExact();
     byte[] result = new byte[count];
@@ -2177,7 +2339,7 @@ public final class Builtins {
       for (int bit = 0; bit < 8; bit++)
         if ((s[i] & (1 << bit)) != 0)
           return new UplcAst.Const.IntegerValue(
-              BigInteger.valueOf((long)(s.length - 1 - i) * 8 + bit));
+              BigInteger.valueOf((long) (s.length - 1 - i) * 8 + bit));
     }
     return new UplcAst.Const.IntegerValue(BigInteger.valueOf(-1));
   }
@@ -2185,9 +2347,10 @@ public final class Builtins {
   private static UplcAst.Const expModInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("expModInteger"), args, 3);
     BigInteger base = getInteger(args, 0, "expModInteger");
-    BigInteger exp  = getInteger(args, 1, "expModInteger");
-    BigInteger mod  = getInteger(args, 2, "expModInteger");
-    if (mod.signum() <= 0) throw new CekMachine.CekException("expModInteger: modulus must be positive");
+    BigInteger exp = getInteger(args, 1, "expModInteger");
+    BigInteger mod = getInteger(args, 2, "expModInteger");
+    if (mod.signum() <= 0)
+      throw new CekMachine.CekException("expModInteger: modulus must be positive");
     if (exp.signum() < 0) {
       // Negative exponent: compute modular inverse
       BigInteger invBase = base.modInverse(mod);
@@ -2205,7 +2368,6 @@ public final class Builtins {
     System.arraycopy(arr, start, result, 0, result.length);
     return result;
   }
-
 
   // ===========================================================================
   // BLS12-381 G1 operations (via Bls12381 custom curve)
@@ -2234,8 +2396,7 @@ public final class Builtins {
     checkArgCount(builtinName("bls12_381_G1_equal"), args, 2);
     byte[] a = getBlsG1Element(args, 0, "bls12_381_G1_equal");
     byte[] b = getBlsG1Element(args, 1, "bls12_381_G1_equal");
-    return new UplcAst.Const.BoolValue(
-        com.zw3rk.bean.crypto.Bls12381.g1Equal(a, b));
+    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.g1Equal(a, b));
   }
 
   private static UplcAst.Const blsG1HashToGroup(List<UplcAst.Const> args) {
@@ -2251,8 +2412,7 @@ public final class Builtins {
   private static UplcAst.Const blsG1Compress(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_compress"), args, 1);
     byte[] p = getBlsG1Element(args, 0, "bls12_381_G1_compress");
-    return new UplcAst.Const.ByteStringValue(
-        com.zw3rk.bean.crypto.Bls12381.g1Compress(p));
+    return new UplcAst.Const.ByteStringValue(com.zw3rk.bean.crypto.Bls12381.g1Compress(p));
   }
 
   private static UplcAst.Const blsG1Uncompress(List<UplcAst.Const> args) {
@@ -2267,22 +2427,26 @@ public final class Builtins {
     return new UplcAst.Const.Bls12_381_G2_Element(
         com.zw3rk.bean.crypto.Bls12381.g2Add(g2Elem(args, 0), g2Elem(args, 1)));
   }
+
   private static UplcAst.Const blsG2Neg(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_neg"), args, 1);
     return new UplcAst.Const.Bls12_381_G2_Element(
         com.zw3rk.bean.crypto.Bls12381.g2Neg(g2Elem(args, 0)));
   }
+
   private static UplcAst.Const blsG2ScalarMul(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_scalarMul"), args, 2);
     BigInteger s = getInteger(args, 0, "bls12_381_G2_scalarMul");
     return new UplcAst.Const.Bls12_381_G2_Element(
         com.zw3rk.bean.crypto.Bls12381.g2ScalarMul(g2Elem(args, 1), s));
   }
+
   private static UplcAst.Const blsG2Equal(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_equal"), args, 2);
     return new UplcAst.Const.BoolValue(
         com.zw3rk.bean.crypto.Bls12381.g2Equal(g2Elem(args, 0), g2Elem(args, 1)));
   }
+
   private static UplcAst.Const blsG2HashToGroup(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_hashToGroup"), args, 2);
     byte[] msg = getByteString(args, 0, "bls12_381_G2_hashToGroup");
@@ -2298,6 +2462,7 @@ public final class Builtins {
     return new UplcAst.Const.ByteStringValue(
         com.zw3rk.bean.crypto.Bls12381.g2Compress(g2Elem(args, 0)));
   }
+
   private static UplcAst.Const blsG2Uncompress(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_uncompress"), args, 1);
     return new UplcAst.Const.Bls12_381_G2_Element(
@@ -2312,7 +2477,6 @@ public final class Builtins {
     throw new IllegalArgumentException("arg " + idx + " must be G1 element or bytestring");
   }
 
-
   private static byte[] g2Elem(List<UplcAst.Const> args, int idx) {
     var a = args.get(idx);
     if (a instanceof UplcAst.Const.Bls12_381_G2_Element g2) return g2.compressed();
@@ -2326,43 +2490,55 @@ public final class Builtins {
     return new UplcAst.Const.Bls12_381_MlResult(
         com.zw3rk.bean.crypto.Bls12381.millerLoop(g1Elem(args, 0), g2Elem(args, 1)));
   }
+
   private static UplcAst.Const blsMulMlResult(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_mulMlResult", args, 2);
     return new UplcAst.Const.Bls12_381_MlResult(
-        com.zw3rk.bean.crypto.Bls12381.mulMlResult(mlResultBytes(args, 0), mlResultBytes(args, 1)));
+        com.zw3rk.bean.crypto.Bls12381.mulMlResult(
+            mlResultBytes(args, 0), mlResultBytes(args, 1)));
   }
+
   private static UplcAst.Const blsFinalVerify(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_finalVerify", args, 2);
-    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.finalVerify(
-        mlResultBytes(args, 0), mlResultBytes(args, 1)));
+    return new UplcAst.Const.BoolValue(
+        com.zw3rk.bean.crypto.Bls12381.finalVerify(
+            mlResultBytes(args, 0), mlResultBytes(args, 1)));
   }
+
   private static UplcAst.Const blsG1AddAggregate(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_G1_addAggregate", args, 1);
     return new UplcAst.Const.Bls12_381_G1_Element(
         com.zw3rk.bean.crypto.Bls12381.g1AddAggregate(g1Elem(args, 0), new byte[48]));
   }
+
   private static UplcAst.Const blsG2AddAggregate(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_G2_addAggregate", args, 1);
     return new UplcAst.Const.Bls12_381_G2_Element(
         com.zw3rk.bean.crypto.Bls12381.g2AddAggregate(g2Elem(args, 0), new byte[96]));
   }
+
   private static UplcAst.Const blsG1VerifyAggregate(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_G1_verifyAggregate", args, 2);
-    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.g1VerifyAggregate(
-        getByteString(args, 0, "bls12_381_G1_verifyAggregate"),
-        getByteString(args, 1, "bls12_381_G1_verifyAggregate")));
+    return new UplcAst.Const.BoolValue(
+        com.zw3rk.bean.crypto.Bls12381.g1VerifyAggregate(
+            getByteString(args, 0, "bls12_381_G1_verifyAggregate"),
+            getByteString(args, 1, "bls12_381_G1_verifyAggregate")));
   }
+
   private static UplcAst.Const blsG2VerifyAggregate(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_G2_verifyAggregate", args, 2);
-    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.g2VerifyAggregate(
-        getByteString(args, 0, "bls12_381_G2_verifyAggregate"),
-        getByteString(args, 1, "bls12_381_G2_verifyAggregate")));
+    return new UplcAst.Const.BoolValue(
+        com.zw3rk.bean.crypto.Bls12381.g2VerifyAggregate(
+            getByteString(args, 0, "bls12_381_G2_verifyAggregate"),
+            getByteString(args, 1, "bls12_381_G2_verifyAggregate")));
   }
+
   private static UplcAst.Const blsGgVerifyAggregate(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_GG_verifyAggregate", args, 3);
-    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.ggVerifyAggregate(
-        getByteString(args, 0, "bls12_381_GG_verifyAggregate"),
-        getByteString(args, 1, "bls12_381_GG_verifyAggregate")));
+    return new UplcAst.Const.BoolValue(
+        com.zw3rk.bean.crypto.Bls12381.ggVerifyAggregate(
+            getByteString(args, 0, "bls12_381_GG_verifyAggregate"),
+            getByteString(args, 1, "bls12_381_GG_verifyAggregate")));
   }
 
   // BLS12-381 multi-scalar multiplication (CIP-133, VanRossum/PV11):
@@ -2404,7 +2580,8 @@ public final class Builtins {
 
   // CIP-133: a multi-scalar-mul scalar must fit a signed 4096-bit range,
   // i.e. -2^4095 <= scalar <= 2^4095 - 1; out of range is an evaluation failure.
-  private static final BigInteger MSM_SCALAR_MAX = BigInteger.ONE.shiftLeft(4095).subtract(BigInteger.ONE);
+  private static final BigInteger MSM_SCALAR_MAX =
+      BigInteger.ONE.shiftLeft(4095).subtract(BigInteger.ONE);
   private static final BigInteger MSM_SCALAR_MIN = BigInteger.ONE.shiftLeft(4095).negate();
 
   private static void checkMsmScalarBound(BigInteger s, String name) {
@@ -2414,22 +2591,22 @@ public final class Builtins {
 
   private static BigInteger constInteger(UplcAst.Const c, String name) {
     if (c instanceof UplcAst.Const.IntegerValue iv) return iv.value();
-    throw new CekMachine.CekException(name + ": expected integer scalar, got "
-        + c.getClass().getSimpleName());
+    throw new CekMachine.CekException(
+        name + ": expected integer scalar, got " + c.getClass().getSimpleName());
   }
 
   private static byte[] constG1(UplcAst.Const c, String name) {
     if (c instanceof UplcAst.Const.Bls12_381_G1_Element g) return g.compressed();
     if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
-    throw new CekMachine.CekException(name + ": expected G1 element, got "
-        + c.getClass().getSimpleName());
+    throw new CekMachine.CekException(
+        name + ": expected G1 element, got " + c.getClass().getSimpleName());
   }
 
   private static byte[] constG2(UplcAst.Const c, String name) {
     if (c instanceof UplcAst.Const.Bls12_381_G2_Element g) return g.compressed();
     if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
-    throw new CekMachine.CekException(name + ": expected G2 element, got "
-        + c.getClass().getSimpleName());
+    throw new CekMachine.CekException(
+        name + ": expected G2 element, got " + c.getClass().getSimpleName());
   }
 
   private static byte[] mlResultBytes(List<UplcAst.Const> args, int idx) {
@@ -2478,10 +2655,9 @@ public final class Builtins {
     var list = getProtoList(args, 1, "dropList");
     if (n.signum() < 0) return list;
     if (n.compareTo(BigInteger.valueOf(list.elements().size())) >= 0)
-        return new UplcAst.Const.ProtoList(List.of());
+      return new UplcAst.Const.ProtoList(List.of());
     int dropCount = n.intValueExact();
-    return new UplcAst.Const.ProtoList(
-        list.elements().subList(dropCount, list.elements().size()));
+    return new UplcAst.Const.ProtoList(list.elements().subList(dropCount, list.elements().size()));
   }
 
   private static UplcAst.Const lengthOfArray(List<UplcAst.Const> args) {
@@ -2506,17 +2682,18 @@ public final class Builtins {
     return elems.get(i);
   }
 
-  /** Elements of an Array argument (tolerating a list, since arrays are produced
-   *  from lists via listToArray and the two share an element representation). */
+  /**
+   * Elements of an Array argument (tolerating a list, since arrays are produced from lists via
+   * listToArray and the two share an element representation).
+   */
   private static List<UplcAst.Const> getArrayElements(
       List<UplcAst.Const> args, int idx, String name) {
     var a = args.get(idx);
     if (a instanceof UplcAst.Const.ProtoArray arr) return arr.elements();
     if (a instanceof UplcAst.Const.ProtoList list) return list.elements();
-    throw new CekMachine.CekException(name + ": expected array, got "
-        + a.getClass().getSimpleName());
+    throw new CekMachine.CekException(
+        name + ": expected array, got " + a.getClass().getSimpleName());
   }
-
 
   // ===========================================================================
   // Multi-asset Value / MaryEraValue (CIP-153, VanRossum/PV11)
@@ -2565,7 +2742,8 @@ public final class Builtins {
     byte[] tn = getByteString(args, 1, "lookupCoin");
     var v = getValue(args, 2, "lookupCoin");
     var inner = v.assets().get(HEX.formatHex(cs));
-    BigInteger q = inner == null ? BigInteger.ZERO : inner.getOrDefault(HEX.formatHex(tn), BigInteger.ZERO);
+    BigInteger q =
+        inner == null ? BigInteger.ZERO : inner.getOrDefault(HEX.formatHex(tn), BigInteger.ZERO);
     return new UplcAst.Const.IntegerValue(q);
   }
 
@@ -2585,7 +2763,8 @@ public final class Builtins {
       }
     } else {
       if (cs.length > ASSET_KEY_MAX || tn.length > ASSET_KEY_MAX)
-        throw new CekMachine.CekException("insertCoin: currency symbol / token name exceeds 32 bytes");
+        throw new CekMachine.CekException(
+            "insertCoin: currency symbol / token name exceeds 32 bytes");
       checkCoinBounds(q, "insertCoin");
       assets.computeIfAbsent(csHex, k -> new TreeMap<>()).put(tnHex, q);
     }
@@ -2624,7 +2803,8 @@ public final class Builtins {
     for (var pe : b.assets().entrySet()) {
       var ai = a.assets().get(pe.getKey());
       for (var te : pe.getValue().entrySet()) {
-        BigInteger qa = ai == null ? BigInteger.ZERO : ai.getOrDefault(te.getKey(), BigInteger.ZERO);
+        BigInteger qa =
+            ai == null ? BigInteger.ZERO : ai.getOrDefault(te.getKey(), BigInteger.ZERO);
         if (qa.compareTo(te.getValue()) < 0) return new UplcAst.Const.BoolValue(false);
       }
     }
@@ -2657,13 +2837,15 @@ public final class Builtins {
     for (var pe : v.assets().entrySet()) {
       List<UplcAst.Const.ProtoPair> inner = new ArrayList<>();
       for (var te : pe.getValue().entrySet()) {
-        inner.add(new UplcAst.Const.ProtoPair(
-            new UplcAst.Const.DataValue(encodeCborByteString(HEX.parseHex(te.getKey()))),
-            new UplcAst.Const.DataValue(encodeCborInteger(te.getValue()))));
+        inner.add(
+            new UplcAst.Const.ProtoPair(
+                new UplcAst.Const.DataValue(encodeCborByteString(HEX.parseHex(te.getKey()))),
+                new UplcAst.Const.DataValue(encodeCborInteger(te.getValue()))));
       }
-      outer.add(new UplcAst.Const.ProtoPair(
-          new UplcAst.Const.DataValue(encodeCborByteString(HEX.parseHex(pe.getKey()))),
-          new UplcAst.Const.DataValue(encodeCborMap(inner))));
+      outer.add(
+          new UplcAst.Const.ProtoPair(
+              new UplcAst.Const.DataValue(encodeCborByteString(HEX.parseHex(pe.getKey()))),
+              new UplcAst.Const.DataValue(encodeCborMap(inner))));
     }
     return new UplcAst.Const.DataValue(encodeCborMap(outer));
   }
@@ -2681,7 +2863,8 @@ public final class Builtins {
         throw new CekMachine.CekException("unValueData: currency symbol exceeds 32 bytes");
       String csHex = HEX.formatHex(cs);
       if (prevCs != null && csHex.compareTo(prevCs) <= 0)
-        throw new CekMachine.CekException("unValueData: non-canonical (currency keys not strictly ascending)");
+        throw new CekMachine.CekException(
+            "unValueData: non-canonical (currency keys not strictly ascending)");
       prevCs = csHex;
       var innerMap = decodeCborMap(((UplcAst.Const.DataValue) pair.snd()).cbor());
       var inner = new TreeMap<String, BigInteger>();
@@ -2693,7 +2876,8 @@ public final class Builtins {
           throw new CekMachine.CekException("unValueData: token name exceeds 32 bytes");
         String tnHex = HEX.formatHex(tn);
         if (prevTn != null && tnHex.compareTo(prevTn) <= 0)
-          throw new CekMachine.CekException("unValueData: non-canonical (token keys not strictly ascending)");
+          throw new CekMachine.CekException(
+              "unValueData: non-canonical (token keys not strictly ascending)");
         prevTn = tnHex;
         BigInteger q = decodeCborInteger(((UplcAst.Const.DataValue) ip.snd()).cbor());
         if (q.signum() == 0)
