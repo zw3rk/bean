@@ -151,7 +151,13 @@ node: ## 🌐 Run as a full node: follow $(NETWORK), diffuse the mempool over N2
 	# `bash run-node.sh` ⇒ DYLD set, libsodium resolves, full Mithril verify + follow pass.)
 	$(NIX) bash ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
 
-snapshot: ## 📦 Fetch a bean-loadable Conway snapshot via Mithril (no replay; START=<n> for a minimal fetch)
+snapshot: ## 📦 Download + verify a bean-loadable Conway snapshot via Mithril, in-node (no mithril-client)
+	# In-node download (ADR-0014): JDK HttpClient + commons-compress/zstd-jni, no external binary.
+	# --db is ABSOLUTE ($(CURDIR)) because the JavaExec task's CWD is node-app/, but the snapshot must
+	# land at repo-root db/$(NETWORK)/db where `make node` (run-node.sh) discovers it.
+	$(GRADLE) :node-app:downloadSnapshot -PsnapshotArgs="--network $(strip $(NETWORK)) --db $(CURDIR)/db/$(strip $(NETWORK))/db"
+
+snapshot-mithril-client: ## 📦 (fallback) Fetch the snapshot via the external mithril-client binary (START=<n> for a minimal fetch)
 	NET=$(NETWORK) START=$(strip $(START)) $(NIX) ./scripts/fetch-snapshot.sh
 
 oracle: ## 🔭 Run a stock cardano-node oracle on a FULL snapshot — cross-check bean's N2C queries

@@ -107,7 +107,7 @@ public final class SnapshotDownloader {
     copyBundledResource(
         "/mithril/vkeys/" + network + "/ancillary.vkey", dbRoot.resolve("ancillary.vkey"));
 
-    // ④ native-free early sanity: the digests must reproduce the artifact's (stake-signed) Merkle
+    // ⑤ native-free early sanity: the digests must reproduce the artifact's (stake-signed) Merkle
     // root — pure SHA-256/Blake2s/MMR (no libsodium/blst), so the download tool needs no native
     // libs.
     // The FULL chain-of-trust (STM BLS + Ed25519) is re-verified fail-closed at boot (`make node`,
