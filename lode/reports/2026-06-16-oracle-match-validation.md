@@ -1,7 +1,7 @@
 # Oracle-match validation — phase-1, phase-2, and G1 cross-boundary
 
 **Date:** 2026-06-16
-**Master at writing:** `2113784c`
+**Master at writing:** `b91ffb5d`
 **Scope:** Drive bean's block validation (phase-1 + phase-2 Plutus) and Praos header
 validation (G1) to *exact agreement* with the cardano-node oracle on the live public
 networks, so a bean false-reject can never self-inflict a chain split. The governing
@@ -20,6 +20,12 @@ the oracle."
 | **phase-2 `10010×` + tails** (V3 inline-datum, serialiseData, TxId, …) | ✅ **Fixed + soak-confirmed** | `af0a6c22`/`d6085df2`/`be19b38a`; Preprod e293→tip deep-catch-up: **phase2=0** across e293/294/295 (incl. the former 10010× range) |
 | **PV10→PV11 hard-fork crossing** | ✅ **Crossed, 0 divergences** | same soak: PV11 **enacted at e294** via governance ("served protocol version now 11.0") |
 | **"deep-catch-up floods false positives" (Drift B)** | ✅ **Not reproduced** | 5-boundary Preview catch-up = 0; full Preprod e293→tip catch-up = 0 |
+| **CONS-2 phase-1 enforce-flip** | ✅ **Validated live (testnet)** | Preprod e293→tip + Preview e1325→tip both followed to the tip in `--enforce-validation`, 0 real rejects |
+| **GOV `govActionDeposit` staleness** (enforce-soak find) | ✅ **Fixed** | `433280b8` (apply enacted pparams to validation/mempool) + `b91ffb5d` (monitor-only the redundant follow-path check); Preview enforce re-soak crosses the e1330 change cleanly |
+
+> Recurring per-epoch governance enactment (full pparam fidelity at *every* boundary) is a
+> **tracked follow-up** (§7) — bean's enactor is currently one-shot at the first post-snapshot
+> boundary. Phase-2 stays monitor-only by design. Mainnet enforce is not flipped (no mainnet soak).
 
 ---
 
@@ -171,15 +177,52 @@ there. The local box runs the **Preprod comprehensive soak** (§3). Both on iden
 
 ---
 
-## 6. Remaining
+## 6. Enforce-flip — and the govActionDeposit divergence it caught
 
-- **G3 enforce-flip** (header validation monitor→enforce) is now unblocked by the G1
-  cross-boundary confirmation — owner/soak-gated.
-- **CONS-2 enforce-flip** (block phase-1 monitor→enforce) is supported by these clean soaks
-  (`BEAN_ENFORCE_VALIDATION=1`) — owner-gated.
-- Phase-2 remains **monitor-only** by design until node-verified; these soaks (verdict matches
-  `is_valid` in both directions across e293→tip + 5 Preview boundaries) are the evidence base.
-- Longer multi-epoch / mainnet soaks remain valuable as ongoing regression coverage.
+"Soak then flip": before committing to enforce, the soaks were re-run in `--enforce-validation`
+(`BEAN_ENFORCE_VALIDATION=1`) so the *rejection* code path is exercised over the soaked range.
+
+- **Preprod e293→tip enforce:** followed clean to the tip, **0 rejects** — enforcing phase-1
+  through the reg_drep range (§1) without false-rejecting.
+- **Preview e1325→tip enforce:** **HALTED** at slot 114946925 — a real false-reject the monitor
+  soaks never reached (a live block past their range). bean rejected a valid proposal tx
+  (`64e677f6`): `proposal deposit 1000000000 != govActionDeposit 100000000000`. Preview governance
+  had **lowered govActionDeposit 1e11→1e9 at e1330**, but bean — bootstrapped from the e1325
+  snapshot — kept the stale 1e11. This is the value of soak-then-flip: a real halt caught before
+  any production flip.
+
+**Root cause:** governance-enacted `ParameterChange` values were applied only to the N2C-*served*
+pparams, not to the pparams `BlockValidator`/`Mempool` validate with; and bean's `GovernanceEnactor`
+is **one-shot** (it enacts only at the first post-snapshot boundary — it lacks the per-epoch
+DRep/SPO/committee distributions to tally votes at later boundaries), so the e1330 change is never
+computed.
+
+**Fix (two parts):**
+1. `433280b8` — apply enacted pparams to **all** consumers: `SnapshotLoader.protocolParamsFromArray`
+   decodes the enacted pparams CBOR; `BlockValidator.refreshProtocolParams` + `Mempool.setProtocolParams`
+   swap them in; `FullNodeMain`'s enact consumer refreshes validation + mempool alongside N2C.
+2. `b91ffb5d` — make the GOV `ProposalDepositIncorrect` check **monitor-only on the follow path**
+   (logged, never enforced). It is redundant there: every proposal in an adopted block already paid
+   the deposit the node required, so it can only false-reject; the mempool (un-chained txs) still
+   enforces it.
+
+**Verified live:** the Preview enforce re-soak now follows **past 114946925** (the deposit
+divergence logged monitor-only, the block adopted) and reached the tip across 5 boundaries with
+**0 real rejects**. CONS-2 phase-1 enforce is validated on both testnets.
+
+---
+
+## 7. Remaining
+
+- **Recurring per-epoch governance enactment** (the tracked follow-up): make the enactor run at
+  *every* epoch boundary, maintaining live per-epoch DRep/SPO/committee voting distributions, so
+  every governance-changed pparam (not just the first boundary's) is tracked for validation +
+  mempool + N2C. Until then, later-boundary `govActionDeposit` changes are monitor-only on the
+  follow path (§6) and best-effort in the mempool.
+- **G3 enforce-flip** (header monitor→enforce) is unblocked by the G1 confirmation — owner-gated.
+- **Phase-2** stays monitor-only by design until node-verified.
+- **Mainnet** enforce is not flipped (no mainnet soak yet); longer multi-epoch soaks remain
+  valuable as ongoing regression coverage.
 
 ## References
 
