@@ -1015,6 +1015,14 @@ public final class FullNodeMain {
       ls.seedPots(SnapshotLoader.loadPots(snapshotStateBytes));
       ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
       ls.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, true));
+      // Seed nesBcur too: the snapshot sits near the end of its epoch, so it already holds almost
+      // the
+      // whole epoch's per-pool blocks. The live follow then continues counting from the snapshot
+      // point, reaching the full epoch count. Without this, the first boundary rotation carries an
+      // (almost) empty count into the reward calc two epochs out, under-crediting the pools that
+      // made
+      // the discarded blocks — a per-pool deficit that drifts σ low (BlockCountSeedDriftIT).
+      ls.seedBlocksThisEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, false));
       java.util.Map<Credential, Long> rewardBalances = new java.util.HashMap<>();
       SnapshotLoader.loadAccounts(snapshotStateBytes)
           .forEach((cred, account) -> rewardBalances.put(cred, account.rewards()));

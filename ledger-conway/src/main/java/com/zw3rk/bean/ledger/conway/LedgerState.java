@@ -476,6 +476,21 @@ public final class LedgerState {
     blocksPrevEpoch.putAll(blocks);
   }
 
+  /**
+   * Seed the <em>current</em> epoch's per-pool block counts ({@code nesBcur}) from the bootstrap
+   * snapshot ({@code SnapshotLoader#loadBlocks(state, false)}) — the blocks already made this epoch
+   * before the snapshot point. <b>Required for reward correctness:</b> a Mithril snapshot sits near
+   * the end of its epoch, so {@code nesBcur} already holds almost the whole epoch's blocks. The
+   * live follow then continues counting from the snapshot point forward, so {@code blocksThisEpoch}
+   * reaches the epoch's full count. Without this seed, the first boundary rotation ({@code nesBprev
+   * ← nesBcur}) carries an almost-empty count, and the reward calculation two epochs out
+   * under-credits exactly the pools that made the discarded blocks — a per-pool deficit that drifts
+   * σ low and compounds (the G1c-rewards-live drift; {@code BlockCountSeedDriftIT}).
+   */
+  public void seedBlocksThisEpoch(Map<String, Long> blocks) {
+    blocksThisEpoch.putAll(blocks);
+  }
+
   /** Blocks pool {@code poolIdHex} has made so far in the current epoch. */
   public long blocksThisEpochOf(String poolIdHex) {
     return blocksThisEpoch.getOrDefault(poolIdHex, 0L);
@@ -631,8 +646,8 @@ public final class LedgerState {
    *       ← mark}, so the current {@code mark} <em>is</em> next epoch's {@code set}, i.e. next
    *       epoch's leadership distribution, already frozen. This lets a header validator that sees
    *       the first header of {@code currentEpoch + 1} <em>before</em> this tracker applies that
-   *       epoch's first block (the header-check-before-block-apply order) still get the correct σ
-   *       — closing the one-block gap at the boundary.
+   *       epoch's first block (the header-check-before-block-apply order) still get the correct σ —
+   *       closing the one-block gap at the boundary.
    * </ul>
    *
    * Empty for any other epoch, so a consumer falls back to its prior behaviour ({@link
