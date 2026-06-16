@@ -501,21 +501,44 @@ unrelated SPEND subclass remains.
   2567872; CPU is under) — a cost-model memory-costing precision gap, not a logic error.
 - Two non-multi-policy MINT cases (`b6d7da` V3-MINT error-term, `f6f7ff` V1-MINT `unConstrData`).
 
-### V3 SPEND inline-datum fix (2026-06-15) + a soak caveat
+### V3 SPEND inline-datum: a WRONG fix, then the correct one (2026-06-16)
 
-Second residual subclass: V3-SPEND `Encountered error term`. Root cause (via the runbook + ctxdump on
-captured tx `f6e749e7…`): bean's `ScriptContextBuilder.resolveSpendingDatum` put the **inline** datum
-into the V3 `SpendingScript`'s `Maybe Datum` (`Just`), but cardano-ledger's `getAlonzoSpendingDatum`
-+ `scriptPurposeToScriptInfo` supply `Just` **only for a datum HASH** (resolved from the witness) and
-**`Nothing` for inline** (the script reads the inline datum from its own input's resolved `TxOut`).
-Fix: `spendingScriptDatumV3` (hash-only); `scriptInfoV3` uses it. Source-confirmed + unit-tested
-(`Regression_phase2_v3_spending_inline_datum`), on master.
+Second residual subclass: V3-SPEND `Encountered error term`. The V3 `SpendingScript`'s `Maybe Datum`
+(scriptInfo field 2) diverged from the node.
 
-**Soak caveat (paid for):** the live re-soak could NOT validate this — re-syncing from the available
-*deep* `keep` snapshot (~700k slots before the measured range) floods the range with false-positive
-divergences (~450) that are present **with or without the fix** (mint-only ≈454, mint+spend ≈453),
-vs **33** when preprod8 started from a *fresh* snapshot AT the range. The same tx cleared in one run
-and errored in the next → drift, not the fix. The clean-baseline snapshot was deleted, so a trustworthy
-aggregate needs a fresh snapshot near the range. Validation here rests on source-confirmation + unit
-tests + the per-tx capture analysis, not the deep-catch-up aggregate. See
-lode/runbooks/phase2-divergence-forensics.md (step 6 trap).
+**The 2026-06-15 fix was WRONG — reverted.** It made `scriptInfoV3` hash-only (`spendingScriptDatumV3`),
+citing `getAlonzoSpendingDatum` (`Just` only for a datum HASH, `Nothing` for inline). But **Conway does
+not use `getAlonzoSpendingDatum`** — its `EraUTxO` instance sets `getSpendingDatum = getBabbageSpendingDatum`
+(`Cardano.Ledger.Conway.UTxO`), and `getBabbageSpendingDatum` (`Cardano.Ledger.Babbage.UTxO`) is:
+
+```haskell
+strictMaybeToMaybe (txOut ^. dataTxOutL)   -- the INLINE datum  → Just
+  <|> (dataHash <- dataHashTxOutL; lookup dataHash witnessDatums)  -- else the HASH-resolved datum → Just
+  -- else Nothing  (only when the output carries no datum at all)
+```
+
+So the V3 SpendingScript datum is `Just` for **inline** *and* **hash** datums, `Nothing` only for a
+no-datum output. The hash-only fix returned `Nothing` for inline-datum spends → a context-inspecting
+validator read `Nothing` where the node had `Just(datum)`, took the wrong branch, and `error`ed — the
+self-inflicted `b760df3f…` / `f6e749e7…` divergences.
+
+**Ground truth (the decisive evidence):** extended `ctxdump` with a `nodeargs` mode that runs the real
+cardano-ledger `toPlutusArgs SPlutusV3` (conway-1.18.1.0) for each spend purpose and prints child1
+(redeemer) + child2 (scriptInfo). For `b760df3f`'s inline-datum input `5875b4c4…#0` the node's child2 is
+`SpendingScript[<TxOutRef>, Just(<inline datum>)]`. bean produced `Nothing`. All 16 TxInfo fields and
+the TxOutRef matched — the datum was the only divergence.
+
+**Correct fix (this commit):** `scriptInfoV3` reuses `resolveSpendingDatum` (`inline <|> witnessByHash`)
+— the same value V1/V2 already feeds as the spend argument; deleted the hash-only helper. Also removed
+`resolveSpendingDatum`'s non-node-faithful **single-witness-datum fallback** (it emitted `Just` where
+`getBabbageSpendingDatum` emits `Nothing` for a no-datum output; for a valid spend the inline/hash branch
+always resolves, so the fallback only ever fired on cases the node treats as `Nothing`). Regression
+`Regression_phase2_v3_spending_inline_datum` flipped to assert **inline → Just** (hash → Just unchanged);
+full `:ledger-conway:test` green.
+
+**Soak caveat (unchanged, still applies to aggregates):** re-syncing from the *deep* `keep` snapshot
+(~700k slots before the measured range) floods the range with false-positive divergences (~450) present
+**with or without** any phase-2 fix, vs **33** when preprod8 started from a *fresh* snapshot AT the range.
+The deep-catch-up aggregate cannot validate a phase-2 fix; validation rests on the upstream-source
+confirmation + the `toPlutusArgs` ground truth + unit tests. A trustworthy aggregate needs a fresh
+snapshot near the range. See lode/runbooks/phase2-divergence-forensics.md (step 6 trap).

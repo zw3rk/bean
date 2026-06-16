@@ -154,8 +154,16 @@ public final class ScriptContextBuilder {
           scriptContextV3(
               txInfoV3(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime),
               orUnit(redeemer.redeemerCbor()),
+              // The V3 ScriptInfo.SpendingScript carries the SAME Maybe Datum the node feeds — Conway
+              // resolves it with getBabbageSpendingDatum = `inlineDatum <|> witnessByHash` (inline
+              // Just, hash Just, none Nothing), NOT the hash-only getAlonzoSpendingDatum. So reuse
+              // resolveSpendingDatum (the V1/V2 spend-arg path), which already implements that. (A
+              // prior fix wrongly made this hash-only via getAlonzoSpendingDatum, returning Nothing
+              // for inline-datum spends → the validator read Nothing where the node had Just(datum)
+              // and errored — a self-inflicted phase-2 divergence; see Cardano.Ledger.Babbage.UTxO
+              // getBabbageSpendingDatum + lode/research/plutus/phase2-live-differential.md.)
               scriptInfoV3(
-                  redeemer, sortedInputs, tx, spendingScriptDatumV3(redeemer, tx, utxo, ws)));
+                  redeemer, sortedInputs, tx, resolveSpendingDatum(redeemer, tx, utxo, ws)));
     };
   }
 
@@ -952,44 +960,15 @@ public final class ScriptContextBuilder {
   private record DatumEntry(byte[] hash, byte[] datum) {}
 
   /**
-   * Resolve the spending datum for a SPEND redeemer the way the node does: from the spent output's
-   * datum — an inline datum is used directly; a datum hash is matched against the witness datum set
-   * (Blake2b-256). Falls back to the single-witness-datum common case, else none.
+   * Resolve the spending datum for a SPEND redeemer exactly as cardano-ledger's {@code
+   * getBabbageSpendingDatum} does (Conway's {@code getSpendingDatum}): {@code inlineDatum <|>
+   * witnessByHash} — an inline datum on the spent output is used directly; otherwise a datum
+   * <b>hash</b> on the output is matched against the witness datum set (Blake2b-256); otherwise
+   * {@code Nothing}. There is deliberately NO single-witness-datum fallback: for a valid spend the
+   * inline/hash branch always resolves, and the fallback emitted {@code Just} where the node emits
+   * {@code Nothing} (a self-inflicted phase-2 divergence). Used for both the V1/V2 spend-argument
+   * datum and the V3 {@code SpendingScript} scriptInfo datum (the node feeds the same value).
    */
-  /**
-   * The datum for a V3 {@code SpendingScript}'s {@code Maybe Datum}, matching cardano-ledger's
-   * {@code getAlonzoSpendingDatum}: {@code Just} the witness-supplied datum resolved by the spent
-   * output's datum <b>HASH</b>, else {@code null} (→ {@code Nothing}) for an <b>inline</b> datum or
-   * no datum. An inline datum is NOT placed in the SpendingScript — the script reads it from its
-   * own input's resolved {@code TxOut} in {@code txInfoInputs}. (bean previously returned the
-   * inline datum here, emitting {@code Just} where the node emits {@code Nothing}; a
-   * context-inspecting spending validator then took the wrong branch and errored — see
-   * Regression_phase2_v3_spending_inline_datum.)
-   */
-  private static byte[] spendingScriptDatumV3(
-      WitnessSet.Redeemer redeemer,
-      Transaction tx,
-      Map<Transaction.Input, UtxoEntry> utxo,
-      WitnessSet ws) {
-    if (utxo == null) {
-      return null;
-    }
-    List<Transaction.Input> sorted = sortedInputs(tx.inputs());
-    if (redeemer.index() >= sorted.size()) {
-      return null;
-    }
-    UtxoEntry e = utxo.get(sorted.get(redeemer.index()));
-    if (e == null || e.datum() == null || e.datum().hash() == null) {
-      return null; // inline datum or no datum → Nothing
-    }
-    for (byte[] d : ws.plutusDatums()) {
-      if (Arrays.equals(Blake2b.hash256(d), e.datum().hash())) {
-        return d;
-      }
-    }
-    return null;
-  }
-
   private static byte[] resolveSpendingDatum(
       WitnessSet.Redeemer redeemer,
       Transaction tx,
@@ -1013,8 +992,9 @@ public final class ScriptContextBuilder {
         }
       }
     }
-    // Not resolvable from the spent output → the single-datum common case, else absent.
-    return ws.plutusDatums().size() == 1 ? ws.plutusDatums().getFirst() : null;
+    // No datum resolvable from the spent output → Nothing (getBabbageSpendingDatum returns Nothing;
+    // no single-witness-datum fallback — that emitted Just where the node emits Nothing).
+    return null;
   }
 
   // ---- Application helpers -------------------------------------------------

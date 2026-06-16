@@ -34,19 +34,20 @@ import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression: the V3 {@code SpendingScript} scriptInfo's {@code Maybe Datum} must mirror
- * cardano-ledger's {@code getAlonzoSpendingDatum} — {@code Just datum} <b>only</b> when the spent
- * output carries a datum <b>HASH</b> (the datum resolved from the witness {@code data} set), and
- * {@code Nothing} for an <b>inline</b> datum (the script reads the inline datum from its own
- * input's resolved {@code TxOut} in {@code txInfoInputs}, not from the SpendingScript).
+ * Regression: the V3 {@code SpendingScript} scriptInfo's {@code Maybe Datum} must mirror the datum
+ * cardano-ledger feeds — Conway resolves it with {@code getBabbageSpendingDatum = inlineDatum <|>
+ * witnessByHash}: {@code Just} for an <b>inline</b> datum (taken directly from the spent output),
+ * {@code Just} for a datum <b>HASH</b> (resolved from the witness {@code data} set), and {@code
+ * Nothing} only when the output carries no datum. (NOT the hash-only {@code getAlonzoSpendingDatum}
+ * — that is the Alonzo default which Conway overrides via {@code Cardano.Ledger.Babbage.UTxO}.)
  *
- * <p>{@code ScriptContextBuilder.resolveSpendingDatum} wrongly returned the <em>inline</em> datum
- * as the SpendingScript datum, so bean emitted {@code Just(datum)} where the node emits {@code
- * Nothing}. A context-inspecting V3 spending validator (e.g. a Bitcoin-SPV bridge) then took the
- * wrong branch and {@code error}ed, even though the chain accepted the tx (isValid=True). This was
- * a dominant subclass of the residual live-Preprod "V3 SPEND Encountered error term" divergences
- * (captured tx {@code f6e749e7…}, spent input {@code d0f7bddf…#0} has an inline datum). Proven
- * offline against cardano-ledger's translation + the canonical evaluator.
+ * <p>A prior fix wrongly made this hash-only ({@code getAlonzoSpendingDatum}), so bean emitted
+ * {@code Nothing} for inline-datum spends where the node emits {@code Just(datum)}. A
+ * context-inspecting V3 spending validator (e.g. a Bitcoin-SPV bridge) then took the wrong branch
+ * and {@code error}ed even though the chain accepted the tx (isValid=True) — the captured {@code
+ * b760df3f…} (and {@code f6e749e7…}) "V3 SPEND Encountered error term" divergences. Proven via the
+ * ctxdump oracle running cardano-ledger's real {@code toPlutusArgs} (child2 = {@code Just(inline)})
+ * cross-checked against {@code getBabbageSpendingDatum}.
  *
  * <p>See lode/research/plutus/phase2-live-differential.md and
  * lode/runbooks/phase2-divergence-forensics.md.
@@ -115,13 +116,15 @@ final class Regression_phase2_v3_spending_inline_datum {
   }
 
   @Test
-  void inlineDatumYieldsNothing() {
+  void inlineDatumYieldsJust() {
+    // getBabbageSpendingDatum takes the inline datum directly (dataTxOutL), so the SpendingScript's
+    // Maybe Datum is Just(inline). bean's earlier hash-only fix wrongly emitted Nothing here.
     Constr maybeDatum =
         spendingScriptDatum(
             spendWitness(null), entry(new Transaction.Output.OutputDatum(null, DATUM)));
     assertEquals(
-        1, maybeDatum.tag, "inline datum → SpendingScript Maybe must be Nothing (Constr 1)");
-    assertEquals(0, maybeDatum.fields.size(), "Nothing carries no fields");
+        0, maybeDatum.tag, "inline datum → SpendingScript Maybe must be Just (Constr 0)");
+    assertEquals(1, maybeDatum.fields.size(), "Just carries the inline datum");
   }
 
   @Test

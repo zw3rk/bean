@@ -465,10 +465,10 @@ final class ScriptContextBuilderTest {
     Constr scriptInfo = constr(sc.fields().get(2), 1, 2);
     constr(scriptInfo.fields().get(0), 0, 2); // TxOutRef
     // spendUtxo's entry has NO datum, so the Maybe Datum is Nothing — matching cardano-ledger's
-    // getAlonzoSpendingDatum (Just only for a datum HASH resolved from the witness; Nothing for an
-    // inline/absent datum, which the script reads from its own input's TxOut). The earlier Just(42)
-    // came from bean's non-node-faithful single-datum fallback (removed). The Just-for-hash and
-    // Nothing-for-inline cases are covered by Regression_phase2_v3_spending_inline_datum.
+    // getBabbageSpendingDatum (inlineDatum <|> witnessByHash; Nothing only when the output carries
+    // no datum at all). The earlier Just(42) came from bean's non-node-faithful single-datum
+    // fallback (now removed). The Just-for-inline and Just-for-hash cases are covered by
+    // Regression_phase2_v3_spending_inline_datum.
     constr(scriptInfo.fields().get(1), 1, 0); // Nothing
   }
 
