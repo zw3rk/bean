@@ -17,16 +17,17 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.ledger.conway.Enact;
 import org.junit.jupiter.api.Test;
 
 /**
- * Increment 6 step 3: {@link ProtocolVersionEnactor} enacts a protocol-version change observed in
- * the followed headers into the served PParams (exact, tally-free). Uses the supplier/consumer seam
- * so no full block/snapshot is needed.
+ * {@link ProtocolVersionEnactor} <b>observes</b> a followed header's protocol version but must NOT
+ * change the served PParams. The enacted version is governance-driven (a ratified {@code
+ * HardForkInitiation} via {@link GovernanceEnactor}); a header's major/minor are the PRODUCER's
+ * stamp. Critically the major can SIGNAL a fork above the enacted version — live Preview headers
+ * carried PV12 over enacted PV11. An earlier version enacted the header major, which served the
+ * wrong (un-enacted, signalled) version; these tests pin the corrected observe-only behaviour.
  */
 final class ProtocolVersionEnactorTest {
 
@@ -44,73 +45,37 @@ final class ProtocolVersionEnactorTest {
   }
 
   @Test
-  void enactsAcrossAFork() {
-    byte[][] served = {pparams(10)};
-    ProtocolVersionEnactor e = new ProtocolVersionEnactor(() -> served[0], pp -> served[0] = pp);
-
-    e.observe(10, 0); // the version already served — no change
-    assertEquals(10, Enact.protocolVersionOf(served[0]).major());
-
-    e.observe(11, 0); // the fork: served protocol version must follow to 11
-    assertEquals(11, Enact.protocolVersionOf(served[0]).major());
-    assertEquals(0, Enact.protocolVersionOf(served[0]).minor());
-  }
-
-  @Test
-  void unchangedVersionDoesNotReEnact() {
-    byte[][] served = {pparams(10)};
-    int[] enactCount = {0};
-    ProtocolVersionEnactor e =
-        new ProtocolVersionEnactor(
-            () -> served[0],
-            pp -> {
-              served[0] = pp;
-              enactCount[0]++;
-            });
-    byte[] before = served[0];
-    e.observe(10, 0);
-    e.observe(10, 0);
-    assertEquals(0, enactCount[0]); // initialised at 10 → observing 10 is a no-op
-    assertArrayEquals(before, served[0]); // served bytes untouched
-  }
-
-  @Test
-  void ignoresProducerSignaledHeaderMinor() {
-    // Regression — a soak cross-check against a stock cardano-node found bean serving protocol
-    // minor 69 (oracle: 0) at Preview slot 114830136. The block header's protocol_version
-    // (header_body idx 9) carries the version the block was MINTED under: its MAJOR tracks the
-    // enacted major (a hard fork bumps it and blocks then carry it), but its MINOR is the block
-    // producer's own software protocol minor — a per-block signal, independent of the
-    // governance-enacted ledger minor that `query protocol-parameters` must return. Observing such
-    // a block must NOT pull the served minor to the producer's value.
+  void aSignalledHigherMajorDoesNotChangeTheServedPParams() {
+    // The fix: live Preview headers signalled PV12 while the enacted major was 11. Observing such a
+    // header must NOT write 12 into the served pparams (that would serve a version the network has
+    // not enacted) — the enacted version follows GOVERNANCE, not the header. This is the same class
+    // of bug the minor case already avoided.
     byte[][] served = {pparams(11)}; // enacted (11, 0)
-    int[] enactCount = {0};
-    ProtocolVersionEnactor e =
-        new ProtocolVersionEnactor(
-            () -> served[0],
-            pp -> {
-              served[0] = pp;
-              enactCount[0]++;
-            });
-
-    e.observe(11, 69); // a block whose producer signals software protocol minor 69
-
-    assertEquals(11, Enact.protocolVersionOf(served[0]).major(), "major unchanged");
-    assertEquals(
-        0,
-        Enact.protocolVersionOf(served[0]).minor(),
-        "served minor must stay the enacted value (0), not the producer-signaled header minor");
-    assertEquals(0, enactCount[0], "a producer minor signal must not re-enact the served pparams");
+    byte[] before = served[0].clone();
+    ProtocolVersionEnactor e = new ProtocolVersionEnactor(() -> served[0]);
+    e.observe(12, 0); // a header signalling the next major (hard-fork signalling)
+    assertArrayEquals(
+        before, served[0], "a signalled header major must not change the served pparams");
   }
 
   @Test
-  void enactsOntoTheLatestServedPParams() {
-    // If something else updated the served pparams (e.g. a ParameterChange enactment), the PV bump
-    // must apply onto that latest blob, not a stale copy — the supplier is re-read each time.
-    byte[][] served = {pparams(10)};
-    ProtocolVersionEnactor e = new ProtocolVersionEnactor(() -> served[0], pp -> served[0] = pp);
-    served[0] = pparams(10); // a fresh (e.g. ParameterChange-updated) blob, still PV 10
+  void aProducerSignalledMinorDoesNotChangeTheServedPParams() {
+    // Same principle for the minor — a soak caught bean serving a producer's header minor 69 while
+    // the oracle served the enacted 0 (Preview slot 114830136).
+    byte[][] served = {pparams(11)};
+    byte[] before = served[0].clone();
+    ProtocolVersionEnactor e = new ProtocolVersionEnactor(() -> served[0]);
+    e.observe(11, 69); // a producer signalling software protocol minor 69
+    assertArrayEquals(
+        before, served[0], "a producer-signalled header minor must not change the served pparams");
+  }
+
+  @Test
+  void observingTheEnactedVersionIsANoOp() {
+    byte[][] served = {pparams(11)};
+    byte[] before = served[0].clone();
+    ProtocolVersionEnactor e = new ProtocolVersionEnactor(() -> served[0]);
     e.observe(11, 0);
-    assertEquals(11, Enact.protocolVersionOf(served[0]).major());
+    assertArrayEquals(before, served[0]);
   }
 }

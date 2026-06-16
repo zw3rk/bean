@@ -17,54 +17,46 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.Enact;
-import com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Keeps the served protocol parameters' <b>protocol version</b> current with the followed chain —
- * increment 6 step 3 of the live-pparams enactment milestone ({@code
- * lode/plan/conway-governance-pparam-enactment.md}). Each followed Conway block's header carries
- * the protocol version it was minted under (header_body idx 9). Its <b>major</b> tracks the enacted
- * major — a hard fork bumps the enacted major and subsequent blocks carry it — so when the major
- * changes (e.g. van Rossem PV10 → PV11) this enacts the bump into the served PParams ({@link
- * Enact#applyHardFork}, replacing positional idx 12) so {@code query protocol-parameters} reflects
- * the chain <b>exactly, without re-running the vote tally</b>.
+ * <b>Observes</b> the protocol version a followed Conway header was minted under (header_body idx
+ * 9) — for visibility only. It does <em>not</em> change the served protocol parameters.
  *
- * <p>The header <b>minor</b> is deliberately <em>not</em> tracked: it is the producing node's own
- * software protocol minor — a per-block signal that differs across SPOs — not the
- * governance-enacted ledger minor. A stock cardano-node serves the enacted minor (historically 0)
- * even while block headers carry a non-zero minor; a soak cross-check caught bean serving a
- * producer's minor 69 here. The served minor therefore stays the enacted value (reset to 0 across a
- * hard fork, per the hard-fork combinator).
+ * <p><b>Why observe, not enact (the fix).</b> An earlier version enacted the header's <b>major</b>
+ * into the served PParams, assuming "header major == enacted major". That assumption is FALSE
+ * during hard-fork <b>signalling</b>: a block producer stamps the next major into its headers to
+ * vote a fork in, while the ENACTED major is still the lower one and the network accepts those
+ * headers under the lower rules. Live Preview data showed headers carrying PV12 from epoch 1323
+ * while the certified snapshot's enacted major was 11 — so enacting the header major would have
+ * served the wrong (signalled) version. This is the same class of bug the header <b>minor</b>
+ * already avoids: the minor is the producer's software signal (a soak caught bean serving a
+ * producer's minor 69), never the enacted ledger minor. The major is identical — a producer signal,
+ * not authority.
  *
- * <p>This is the precise-but-partial path: it gets the protocol version right; other parameters a
- * fork may change (e.g. the cost model, via a ratified {@code ParameterChange}) need the full
- * tally-driven enactment (steps 4–5). It composes with that — both write through the same served
+ * <p><b>Where the served version actually comes from.</b> The enacted protocol version changes only
+ * via a ratified {@code HardForkInitiation}, applied by {@link GovernanceEnactor} (its RATIFY/ENACT
+ * loop writes the new {@code [major, minor]} into the served PParams). The snapshot's pparams carry
+ * the enacted version at bootstrap. So this class only logs once when headers SIGNAL a major above
+ * the served/enacted one — a heads-up that a fork is being voted on — and never writes the pparams.
+ *
+ * <p>{@code synchronized}: the follow thread applies blocks; the supplier reads the volatile served
  * pparams.
- *
- * <p>Decoupled from the serving state via a {@code currentPParams} supplier + {@code enact}
- * consumer (so it is unit-testable and so a later {@code ParameterChange} enactment that also
- * writes the served pparams is always applied onto the latest blob). {@code synchronized} (the
- * follow thread applies blocks; the supplier/consumer touch the volatile served pparams).
  */
 public final class ProtocolVersionEnactor implements BlockSink {
 
   private final Supplier<byte[]> currentPParams;
-  private final Consumer<byte[]> enact;
-  private long major;
+  private boolean loggedSignal;
 
   /**
-   * @param currentPParams reads the current served PParams CBOR (the Conway positional array)
-   * @param enact applies an updated served PParams CBOR (e.g. {@code
-   *     SnapshotNodeQueryState::enact})
+   * @param currentPParams reads the current served PParams CBOR (the Conway positional array), kept
+   *     current by {@link GovernanceEnactor}; used only to compare against a header's signalled
+   *     major
    */
-  public ProtocolVersionEnactor(Supplier<byte[]> currentPParams, Consumer<byte[]> enact) {
+  public ProtocolVersionEnactor(Supplier<byte[]> currentPParams) {
     this.currentPParams = currentPParams;
-    this.enact = enact;
-    this.major = Enact.protocolVersionOf(currentPParams.get()).major();
   }
 
   @Override
@@ -83,18 +75,20 @@ public final class ProtocolVersionEnactor implements BlockSink {
   }
 
   /**
-   * Enact a protocol-version <b>major</b> change observed on the followed chain into the served
-   * pparams. Only the major is taken from the header; the {@code newMinor} argument (the producing
-   * node's software protocol minor) is deliberately ignored — see the class doc. A hard fork bumps
-   * the major and resets the ledger minor to 0, so the served version follows to {@code (newMajor,
-   * 0)}. Package-visible for unit testing without a full block.
+   * Observe a header's protocol version. Does NOT change the served pparams: the enacted version is
+   * governance-driven (see the class doc), and a header major may merely SIGNAL a fork. Logs once
+   * when a header signals a major above the served/enacted one. The {@code newMinor} is ignored
+   * (the producer's software signal). Package-visible for unit testing without a full block.
    */
   synchronized void observe(long newMajor, long newMinor) {
-    if (newMajor == major) {
-      return; // major unchanged — the served version already reflects the enacted (major, minor)
+    long enactedMajor = Enact.protocolVersionOf(currentPParams.get()).major();
+    if (newMajor > enactedMajor && !loggedSignal) {
+      loggedSignal = true;
+      System.out.printf(
+          "[pvenact] headers signal protocol major %d (enacted %d) — hard-fork signalling; the"
+              + " served version follows GOVERNANCE enactment, not the header%n",
+          newMajor, enactedMajor);
     }
-    enact.accept(Enact.applyHardFork(currentPParams.get(), new ProtocolVersion(newMajor, 0)));
-    major = newMajor;
   }
 
   @Override

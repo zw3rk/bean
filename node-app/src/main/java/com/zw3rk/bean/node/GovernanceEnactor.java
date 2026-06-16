@@ -46,10 +46,13 @@ import java.util.function.Supplier;
  * ledger ratifies the {@code E → E+1} boundary with (for a snapshot taken in epoch {@code E}). They
  * are stale for any later boundary, which bean cannot yet re-derive (DRep-stake tracking from the
  * UTxO is a follow-up). So this engages only for the {@code E → E+1} boundary — exactly the van
- * Rossem cross-fork case — and then disables, leaving later epochs' protocol-version changes to the
- * header-driven {@link ProtocolVersionEnactor} (which it composes with: both write the served
- * pparams; {@code applyHardFork} touches only the protocol-version field, so a redundant write is
- * idempotent and order-independent).
+ * Rossem cross-fork case — and then disables. Later epochs' protocol-version changes are NOT
+ * enacted for now: the {@link ProtocolVersionEnactor} only OBSERVES the followed headers (it must
+ * not enact a header's major, which can be a fork SIGNAL above the enacted version — Preview
+ * signalled PV12 over enacted PV11), so re-enacting a later boundary's version needs the
+ * DRep-stake-tracking follow-up that would re-enable the tally each epoch. Until then a node run
+ * well past its snapshot serves the last-enacted version (stale but correct), never a signalled
+ * one.
  *
  * <p><b>Defensive:</b> any failure is caught and skipped — it must never propagate out and stall
  * the follow loop (cf. the non-canonical integer that wedged the catch-up). A failed or empty

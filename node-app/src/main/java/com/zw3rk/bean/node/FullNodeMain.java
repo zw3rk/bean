@@ -431,8 +431,7 @@ public final class FullNodeMain {
       // the bump into the served pparams — exact, no vote tally. Only with a served snapshot state.
       ProtocolVersionEnactor pvEnactor =
           snapshotQueryState != null
-              ? new ProtocolVersionEnactor(
-                  snapshotQueryState::protocolParametersCbor, snapshotQueryState::enact)
+              ? new ProtocolVersionEnactor(snapshotQueryState::protocolParametersCbor)
               : null;
 
       // Drive RATIFY/ENACT at the first epoch boundary (increment 6 step 5/the epoch trigger): run
