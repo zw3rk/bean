@@ -48,3 +48,6 @@ node-app/db/
 
 # soak / cross-check divergence artifacts (run output)
 artifacts/
+
+# Deployable bundles (make dist)
+/dist/

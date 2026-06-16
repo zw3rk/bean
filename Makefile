@@ -50,7 +50,7 @@ C_CY  := \033[36m
 
 .PHONY: help env build test test-unit test-property test-integration test-watch \
         conformance-upstream \
-        lint format jextract run forge-serve clean docs docs-check notebook \
+        lint format jextract run forge-serve dist clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master
@@ -73,6 +73,9 @@ jextract: ## ⚙  Regenerate FFM bindings for libsodium-vrf (needed from M3)
 
 build: ## 🔨 Compile all modules (assemble, no tests)
 	$(GRADLE) $(MOD)assemble
+
+dist: ## 📦 Build a self-contained, unzip-and-run node bundle (jars + crypto libs + JDK) → dist/
+	$(NIX) bash scripts/make-dist.sh
 
 #=== Tests (rules 0 / 4 / 8) ===================================================
 test: ## ✅ Run the full suite (unit + property) for all / one MODULE
