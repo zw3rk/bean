@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -768,10 +769,39 @@ public final class FullNodeMain {
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
-    // The forge major: the --protocol-major arg if given (must equal the network's enacted major),
-    // else ForgeServeMain.forgeProtocolMajor() (the devnet default / its -D).
-    int protocolMajor =
-        protocolMajorArg >= 0 ? protocolMajorArg : ForgeServeMain.forgeProtocolMajor();
+    // The forge major. We don't NEED --protocol-major: bean knows the network's ENACTED version —
+    // idx 12 of the served pparams, which the snapshot carries (from a certified Mithril snapshot,
+    // so it is the real enacted value, NOT a header's higher SIGNALLED version). So with no
+    // override
+    // we DETECT it from the snapshot's enacted pparams. The --protocol-major arg stays as an
+    // explicit
+    // override (devnet / a deliberate signalling vote); the devnet default is the last resort.
+    //
+    // LIMITATION (hard forks): this reads the enacted major ONCE, at producer start. A hard fork
+    // that ENACTS while bean is producing (enacted N→N+1 at an epoch boundary) is NOT tracked here
+    // —
+    // bean would keep stamping N. Two follow-ons make it hard-fork-safe: (1) read the major LIVE
+    // per
+    // forge from the served pparams the ProtocolVersionEnactor keeps current (an intra-era bump
+    // like
+    // PV11→PV12 is then handled — same Conway block format, just the version field), and (2) REFUSE
+    // to forge once the enacted major exceeds bean's implemented era/version (a NEW-era fork, e.g.
+    // Conway→Dijkstra, changes the block format — bean cannot produce valid blocks for an era it
+    // does not implement and must stop, not stamp a version it cannot honour).
+    int protocolMajor;
+    if (protocolMajorArg >= 0) {
+      protocolMajor = protocolMajorArg;
+    } else if (snapshotStateBytes != null) {
+      protocolMajor =
+          (int)
+              Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes)).major();
+      System.out.printf(
+          "⚒️  --producer: forge protocol major %d detected from the snapshot's enacted pparams"
+              + " (not tracked across a mid-run hard-fork enactment — see comment)%n",
+          protocolMajor);
+    } else {
+      protocolMajor = ForgeServeMain.forgeProtocolMajor();
+    }
     Optional<Instant> systemStart = networkSystemStart(target.magic());
     if (systemStart.isEmpty()) {
       System.err.println("--producer disabled: no system start configured for " + network);
