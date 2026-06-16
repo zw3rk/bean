@@ -535,9 +535,14 @@ public final class ConwayTx {
               certs.add(new Cert.UnRegDRep(c, refund));
               skipItems(r, rest - 2);
             }
-            case 16 -> { // reg_drep_cert: credential, deposit, anchor — registration needs no
-              // witness
+            case 16 -> { // reg_drep_cert: credential authorizes, then deposit, then anchor.
+              // A script-credential DRep registration needs the script as a certifying witness, a
+              // key credential a vkey witness — upstream Conway getScriptWitnessConwayTxCert /
+              // getVKeyWitnessConwayTxCert: `ConwayRegDRep cred _ _ -> credScriptHash cred` (and
+              // credKeyHashWitness). The "no witness" exception is for ConwayRegCert _ SNothing
+              // (stake registration without a deposit, tag 0) only — never DRep registration.
               Credential c = readCredentialValue(r);
+              addCredWitness(c, witnesses, scriptWitnesses);
               long deposit = r.readUInt();
               deposits[0] += deposit;
               certs.add(new Cert.RegDRep(c, deposit));
