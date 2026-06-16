@@ -16,15 +16,25 @@
 
 ## 0. Executive Summary  *(2026-06-10 snapshot — stale; see §9)*
 
-cardano-bean is a Cardano node in Java 25 LTS. Milestones M1 through M4 are complete and gated (M3.5, M4.5 passed against stock cardano-node/cardano-cli oracles). M5 (Plutus phase-2) is substantially complete — 88 of 90 Plutus builtins implemented, CEK evaluator, flat format codec, ledger integration seam, all 155 tests passing — with 5 gaps remaining. M6 (Preprod → Mainnet) is not started.
+> *Updated 2026-06-16 to current reality; the phase plans in §2–§8 below remain the
+> 2026-06-10 historical snapshot — see [§9](#9-known-gaps-gating-enforcement--mainnet-addendum-2026-06-15) for the live gap list.*
 
-Two architecture boundaries drifted from the original design and are documented in a committed execution plan (`lode/plan/module-boundaries-refactor.md`). The off-heap storage differentiator is partially implemented — the settled block store is off-disk, but the UTxO/LedgerDb (~24 GB footprint) is still heap-resident (ADR-0006).
+cardano-bean is a Cardano node in Java 25 LTS. Milestones M1 through M4 are complete and gated (M3.5, M4.5 passed against stock cardano-node/cardano-cli oracles). M5 (Plutus phase-2) is substantially complete — **all 101 canonical Plutus builtins implemented (Flat tags 0–100, BLS12-381 via blst), UPLC conformance 999/999** (value + execution budget), CEK evaluator, real flat-format codec, ledger integration; the open gap is the **flat-decode desync on real on-chain scripts** that keeps live phase-2 *enforcement* in monitor mode (§9.2). M6 (Preprod → Mainnet) is in progress: in-node Mithril bootstrap verify + download (ADR-0013/0014), off-heap UTxO laddering (ADR-0006/0010), Preprod/van-Rossem soaks.
 
-There are **6 sequential work phases**, each gated on the previous one. Total estimated effort: 2–6 weeks depending on staffing.
+The two architecture boundaries that drifted are now **restored and gated** — `crypto-ffi-sodium` (native confinement, ADR-0008) and `consensus` (ADR-0009) are real modules, enforced by `make verify-rules`. Off-heap storage is partially landed (settled block store off-disk; `RawUtxoStore` backs the live UTxO; `MmappedUtxo` superseded, pending retirement — ADR-0006/0010).
+
+§2–§8 below are the original **2026-06-10** six-phase plan, kept for history; the current gating work is §9.
 
 ---
 
-## 1. Current State
+## 1. State as of 2026-06-10 *(historical snapshot — see §0 above and §9 for current)*
+
+> The tables in §1.3–§1.5 are a 2026-06-10 snapshot and are **superseded**: the
+> `crypto-ffi-sodium` and `consensus` modules now exist (§1.4 "Absent" is wrong, ADR-0008/0009);
+> M5 is 101/101 builtins + 999/999 conformance with blst BLS pairing + a real cost model + the
+> PluC/`uplc` differential oracles (§1.5 "88/90 / pairing missing / ~45% / no oracle" is wrong);
+> and `make verify-rules` is green except the pre-existing tech-debt cadence (§1.3's license-header
+> failure was fixed same-day). Kept verbatim only as a point-in-time record.
 
 ### 1.1 Milestones completed
 

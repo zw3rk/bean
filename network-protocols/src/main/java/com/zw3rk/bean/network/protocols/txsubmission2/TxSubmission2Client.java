@@ -46,6 +46,21 @@ public final class TxSubmission2Client {
   private static final long MEMPOOL_POLL_MILLIS = 200;
 
   /**
+   * The {@code [txsub]} diffusion trace — the operational signal for whether a relay is pulling our
+   * mempool (used when diagnosing N2N diffusion). Low-volume (one line per request/reply, not
+   * per-block), and ON by default to preserve that signal; silence it on a busy relay with {@code
+   * -Dcardano.bean.txsub.trace=false}.
+   */
+  private static final boolean TXSUB_TRACE =
+      !"false".equalsIgnoreCase(System.getProperty("cardano.bean.txsub.trace", "true"));
+
+  private static void trace(String message) {
+    if (TXSUB_TRACE) {
+      System.out.println(message);
+    }
+  }
+
+  /**
    * Maximum distinct txids a single {@code RequestTxs} may name (N2N-4). The consumer's in-flight
    * window is small ({@code TxSubmission2Server.MAX_UNACKED} = 10); a request far above that is a
    * protocol violation and a likely amplification attempt. 1024 is generous for any honest peer.
@@ -142,7 +157,7 @@ public final class TxSubmission2Client {
       // hold the reply open — the protocol-correct behavior — polling until a transaction arrives
       // (e.g. one submitted over N2C) or the connection closes. Ending with Done here would mean a
       // tx submitted later on this same connection is never announced (no diffusion).
-      System.out.println(
+      trace(
           "[txsub] peer RequestTxIds(ack="
               + request.ackNo()
               + " req="
@@ -179,7 +194,7 @@ public final class TxSubmission2Client {
     }
     if (!announced.isEmpty()) {
       // Debug: the peer pulled tx ids and we announced our mempool tx(s) for diffusion.
-      System.out.println(
+      trace(
           "[txsub] peer RequestTxIds(ack="
               + request.ackNo()
               + " req="
@@ -221,7 +236,7 @@ public final class TxSubmission2Client {
       }
     }
     // Debug: the peer requested the full transaction bytes — the definitive diffusion hand-off.
-    System.out.println(
+    trace(
         "[txsub] peer RequestTxs("
             + request.txIds().size()
             + ") → serving "
