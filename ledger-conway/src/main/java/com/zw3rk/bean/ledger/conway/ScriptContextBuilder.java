@@ -154,7 +154,8 @@ public final class ScriptContextBuilder {
           scriptContextV3(
               txInfoV3(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime),
               orUnit(redeemer.redeemerCbor()),
-              // The V3 ScriptInfo.SpendingScript carries the SAME Maybe Datum the node feeds — Conway
+              // The V3 ScriptInfo.SpendingScript carries the SAME Maybe Datum the node feeds —
+              // Conway
               // resolves it with getBabbageSpendingDatum = `inlineDatum <|> witnessByHash` (inline
               // Just, hash Just, none Nothing), NOT the hash-only getAlonzoSpendingDatum. So reuse
               // resolveSpendingDatum (the V1/V2 spend-arg path), which already implements that. (A
@@ -183,7 +184,8 @@ public final class ScriptContextBuilder {
   private static byte[] purposeV1V2(
       WitnessSet.Redeemer redeemer, List<Transaction.Input> sortedInputs, Transaction tx) {
     return switch (redeemer.tag()) {
-      case SPEND -> constr(1, List.of(txOutRef(spentInput(redeemer, sortedInputs))));
+      // V1/V2 Spending purpose: the TxOutRef's TxId is wrapped Constr 0 [B] (not the V3 bare B).
+      case SPEND -> constr(1, List.of(txOutRef(spentInput(redeemer, sortedInputs), true)));
       case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
       // Rewarding=Constr 2 [StakingCredential] — the withdrawn reward account (B3 sorted order).
       case REWARD -> constr(2, List.of(stakingHash(rewardCred(redeemer, tx))));
@@ -590,7 +592,7 @@ public final class ScriptContextBuilder {
             validityInterval(tx.validityInterval(), slotTime),
             list(signatories(tx)),
             list(datumAssocList(ws)), // data assoc list
-            b(tx.txId()))); // id (bare TxId)
+            constr(0, List.of(b(tx.txId()))))); // id: V1 TxId = Constr 0 [B]
   }
 
   private static byte[] txInfoV2(
@@ -603,8 +605,8 @@ public final class ScriptContextBuilder {
     return constr(
         0,
         List.of(
-            list(inputsV2(sortedInputs, utxo)),
-            list(inputsV2(sortedRefInputs, utxo)), // reference inputs
+            list(inputsV2(sortedInputs, utxo, true)),
+            list(inputsV2(sortedRefInputs, utxo, true)), // reference inputs (V2: wrapped TxId)
             list(outputsV2(tx)),
             value(tx.fee(), MultiAsset.EMPTY, true),
             mintValueV1V2(tx.mint()),
@@ -614,7 +616,7 @@ public final class ScriptContextBuilder {
             list(signatories(tx)),
             map(redeemersV2(tx, ws, sortedInputs)), // redeemers: Map ScriptPurpose Redeemer
             map(datumMap(ws)), // data Map
-            b(tx.txId())));
+            constr(0, List.of(b(tx.txId()))))); // id: V2 TxId = Constr 0 [B]
   }
 
   private static byte[] txInfoV3(
@@ -627,8 +629,8 @@ public final class ScriptContextBuilder {
     return constr(
         0,
         List.of(
-            list(inputsV2(sortedInputs, utxo)),
-            list(inputsV2(sortedRefInputs, utxo)),
+            list(inputsV2(sortedInputs, utxo, false)),
+            list(inputsV2(sortedRefInputs, utxo, false)), // V3: bare TxId
             list(outputsV2(tx)),
             i(tx.fee()), // fee is bare Lovelace in V3
             mintValueV3(tx.mint()), // no ada entry
@@ -799,16 +801,18 @@ public final class ScriptContextBuilder {
       List<Transaction.Input> inputs, Map<Transaction.Input, UtxoEntry> utxo) {
     List<byte[]> out = new ArrayList<>(inputs.size());
     for (Transaction.Input in : inputs) {
-      out.add(txInInfo(txOutRef(in), resolvedTxOutV1(utxo.get(in))));
+      out.add(txInInfo(txOutRef(in, true), resolvedTxOutV1(utxo.get(in)))); // V1: wrapped TxId
     }
     return out;
   }
 
   private static List<byte[]> inputsV2(
-      List<Transaction.Input> inputs, Map<Transaction.Input, UtxoEntry> utxo) {
+      List<Transaction.Input> inputs, Map<Transaction.Input, UtxoEntry> utxo, boolean wrapTxId) {
     List<byte[]> out = new ArrayList<>(inputs.size());
     for (Transaction.Input in : inputs) {
-      out.add(txInInfo(txOutRef(in), resolvedTxOutV2(utxo.get(in))));
+      // V2 wraps the TxOutRef's TxId (Constr 0 [B]); V3 leaves it bare. Shared by
+      // txInfoV2/txInfoV3.
+      out.add(txInInfo(txOutRef(in, wrapTxId), resolvedTxOutV2(utxo.get(in))));
     }
     return out;
   }

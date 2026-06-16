@@ -211,13 +211,23 @@ final class TranslationGoldenTest {
           GoldenTxInfoOracle.arm(1, DATUMHASH),
           GoldenTxInfoOracle.arm(2, DATUM));
   private static final GoldenTxInfoOracle.Ty TXOUTREF = GoldenTxInfoOracle.record(TXID, I);
+  // V1/V2 wrap the TxId as `Constr 0 [B]` on the plutus-Data side (makeIsDataSchemaIndexed ''TxId;
+  // verified via cardano-ledger's toPlutusTxInfo SPlutusV1). Only V3's TxId newtype derives ToData
+  // from its bytestring → bare B. So `TXID` (newtype = bare on the bean side) is correct ONLY for
+  // V3; V1/V2 need a record (bean Constr 0 [B] / golden cborg [0,B]). The structural golden
+  // flattens
+  // the TxId newtype to [0,B] in BOTH cases, so only the bean side differs.
+  private static final GoldenTxInfoOracle.Ty TXID_V12 = GoldenTxInfoOracle.record(B);
+  private static final GoldenTxInfoOracle.Ty TXOUTREF_V12 = GoldenTxInfoOracle.record(TXID_V12, I);
   private static final GoldenTxInfoOracle.Ty TXOUT_V1 =
       GoldenTxInfoOracle.record(ADDRESS, VALUE, maybe(DATUMHASH));
   private static final GoldenTxInfoOracle.Ty TXOUT_V2 =
       GoldenTxInfoOracle.record(ADDRESS, VALUE, OUTPUT_DATUM, maybe(SCRIPTHASH));
   private static final GoldenTxInfoOracle.Ty TXININFO_V1 =
-      GoldenTxInfoOracle.record(TXOUTREF, TXOUT_V1);
-  private static final GoldenTxInfoOracle.Ty TXININFO_V2 =
+      GoldenTxInfoOracle.record(TXOUTREF_V12, TXOUT_V1);
+  private static final GoldenTxInfoOracle.Ty TXININFO_V12 = // V2 (wrapped TxId)
+      GoldenTxInfoOracle.record(TXOUTREF_V12, TXOUT_V2);
+  private static final GoldenTxInfoOracle.Ty TXININFO_V2 = // V3 (bare TxId)
       GoldenTxInfoOracle.record(TXOUTREF, TXOUT_V2);
   private static final GoldenTxInfoOracle.Ty EXTENDED =
       GoldenTxInfoOracle.union(
@@ -316,8 +326,8 @@ final class TranslationGoldenTest {
     }
     if (language == 1) { // V2 (12)
       return List.of(
-          new Field("inputs", GoldenTxInfoOracle.list(TXININFO_V2)),
-          new Field("refInputs", GoldenTxInfoOracle.list(TXININFO_V2)),
+          new Field("inputs", GoldenTxInfoOracle.list(TXININFO_V12)),
+          new Field("refInputs", GoldenTxInfoOracle.list(TXININFO_V12)),
           new Field("outputs", GoldenTxInfoOracle.list(TXOUT_V2)),
           new Field("fee", VALUE),
           new Field("mint", VALUE),
@@ -327,7 +337,7 @@ final class TranslationGoldenTest {
           new Field("signatories", GoldenTxInfoOracle.list(PKH)),
           new Field("redeemers", GoldenTxInfoOracle.map(scriptPurpose(1), REDEEMER)),
           new Field("data", GoldenTxInfoOracle.map(DATUMHASH, DATUM)),
-          new Field("id", TXID));
+          new Field("id", TXID_V12)); // V2 TxId = Constr 0 [B]
     }
     return List.of( // V1 (10)
         new Field("inputs", GoldenTxInfoOracle.list(TXININFO_V1)),
@@ -339,7 +349,7 @@ final class TranslationGoldenTest {
         new Field("validRange", INTERVAL),
         new Field("signatories", GoldenTxInfoOracle.list(PKH)),
         new Field("data", GoldenTxInfoOracle.list(GoldenTxInfoOracle.tuple(DATUMHASH, DATUM))),
-        new Field("id", TXID));
+        new Field("id", TXID_V12)); // V1 TxId = Constr 0 [B]
   }
 
   /** The redeemers-map key. Voting/Proposing arms are deferred (bean models 4 redeemer tags). */
@@ -353,7 +363,7 @@ final class TranslationGoldenTest {
     }
     return GoldenTxInfoOracle.union(
         GoldenTxInfoOracle.arm(0, CS),
-        GoldenTxInfoOracle.arm(1, TXOUTREF),
+        GoldenTxInfoOracle.arm(1, TXOUTREF_V12), // V1/V2 Spending purpose: wrapped TxId
         GoldenTxInfoOracle.arm(2, STAKING_CRED),
         GoldenTxInfoOracle.arm(3, /* DCert */ null));
   }
@@ -422,7 +432,12 @@ final class TranslationGoldenTest {
         // slots, no Byron prefix (verified: every Finite bound = 1684445839000000 + slot*1000).
         ctx =
             ScriptContextBuilder.buildContext(
-                lang, redeemer, dec.body(), dec.witnessSet(), utxo, SlotTime.of(1684445839000000L, 0));
+                lang,
+                redeemer,
+                dec.body(),
+                dec.witnessSet(),
+                utxo,
+                SlotTime.of(1684445839000000L, 0));
       } catch (RuntimeException e) {
         continue; // decode/build failures are covered by the other tests
       }

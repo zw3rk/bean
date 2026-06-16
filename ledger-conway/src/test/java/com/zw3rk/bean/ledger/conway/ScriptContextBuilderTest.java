@@ -345,12 +345,17 @@ final class ScriptContextBuilderTest {
     assertEquals(1, data.items().size());
     Constr datumPair = constr(data.items().get(0), 0, 2); // (,) = Constr 0 [hash, datum]
     assertInt(datumPair.fields().get(1), 42); // the datum value
-    // field 9 = id : TxId encoded BARE (bytes), NOT Constr
-    assertBytes(txInfo.fields().get(9), filled(32, 0x01));
-    // purpose = Spending = Constr 1 [TxOutRef]; TxOutRef = Constr 0 [TxId(bare), idx]
+    // field 9 = id : V1 TxId = Constr 0 [B] (makeIsDataIndexed ''TxId). The V3 TxId newtype derives
+    // ToData from its bytestring → BARE B (the V3 ledger-API redesign, CIP-0069 era); V1/V2 wrap
+    // it.
+    Constr id = constr(txInfo.fields().get(9), 0, 1);
+    assertBytes(id.fields().get(0), filled(32, 0x01));
+    // purpose = Spending = Constr 1 [TxOutRef]; TxOutRef = Constr 0 [TxId, idx]; V1 TxId = Constr 0
+    // [B]
     Constr purpose = constr(sc.fields().get(1), 1, 1);
     Constr outRef = constr(purpose.fields().get(0), 0, 2);
-    assertBytes(outRef.fields().get(0), IN_TXID);
+    Constr txId = constr(outRef.fields().get(0), 0, 1);
+    assertBytes(txId.fields().get(0), IN_TXID);
     assertInt(outRef.fields().get(1), 0);
   }
 
@@ -435,9 +440,11 @@ final class ScriptContextBuilderTest {
     // (4)
     Constr refIn = constr(refs.items().get(0), 0, 2);
     constr(refIn.fields().get(1), 0, 4); // V2 TxOut has 4 fields
-    // field 10 = data : MAP (V2), field 11 = id bare
+    // field 10 = data : MAP (V2); field 11 = id : V2 TxId = Constr 0 [B] (V3 made TxId bare — the
+    // V3 ledger-API redesign, CIP-0069 era; V1/V2 wrap via makeIsDataIndexed ''TxId).
     assertInstanceOf(MapD.class, txInfo.fields().get(10));
-    assertBytes(txInfo.fields().get(11), filled(32, 0x01));
+    Constr id = constr(txInfo.fields().get(11), 0, 1);
+    assertBytes(id.fields().get(0), filled(32, 0x01));
   }
 
   @Test

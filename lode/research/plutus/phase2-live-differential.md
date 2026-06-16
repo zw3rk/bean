@@ -573,3 +573,32 @@ only validate the *context*.
 Latent (separate, not fixed): bean hardcodes the variant-E (PV11) cost model and `SnapshotLoader` skips
 the deployed `cost_models`, so live budgets ignore the live protocol version's model — a cross-PV drift
 to plumb away when M6 hardens (the vendored cost-model JSON is byte-identical to upstream@252301c).
+
+### V1/V2 TxOutRef/TxId wrapping — the dominant live-PV11 class (2026-06-16)
+
+A clean PV11 Preprod soak (fresh Mithril snapshot @ slot 125820076, `bench`/monitor, no deep-catch-up
+confound) surfaced the dominant residual: V1/V2 SPEND **and** MINT scripts failing `unConstrData:
+expected tagged CBOR, got major type 2`. Root cause: bean encoded the `TxId` as a **bare** `B hash`
+in ALL Plutus versions, but only **V3** is bare — V1/V2 wrap it as **`Constr 0 [B hash]`**:
+
+- V1/V2: `PlutusLedgerApi.V1/V2.Tx` uses `makeIsDataSchemaIndexed ''TxId [('TxId,0)]` → `Constr 0 [B]`.
+- V3: the `TxId` newtype `deriving newtype ToData` → bare `B` (the V3 ScriptContext redesign that
+  accompanied **CIP-0069** Script Signature Unification; recorded in the plutus-ledger-api CHANGELOG).
+
+So every V1/V2 own-input / purpose / redeemers-key TxOutRef (and the `txInfoId`) had a bare TxId; a
+script that `unConstrData`s it saw a bytestring (major 2) where the node had a Constr → bean's phase-2
+falsely failed (a self-inflicted divergence; the "collateral input not found" errors were a cascade of
+these false phase-2 failures). The shared TxId is why a tx's spend + mint scripts both failed.
+
+**Confirmed objectively two ways** before fixing: (1) cardano-ledger's `toPlutusTxInfo SPlutusV1` (ctxdump
+`v1info`) prints `inputs[0].TxOutRef.txId = Constr 0 [B …]` and `txInfoId = Constr 0 [B …]`; (2) the
+`TranslationGoldenTest` oracle (cardano-ledger's own translation of 100 real Conway txs) is now byte-exact
+on V1.inputs/id + V2.inputs/refInputs/redeemers/id.
+
+Fix: `ScriptDataBuilder.txOutRef(input, wrapTxId)` wraps the TxId for V1/V2 (bare for V3); the V1/V2
+`txInfoId` is wrapped too. The `TranslationGoldenTest` `TXID` schema was version-aware-corrected: it had
+modelled the TxId as `newtype(B)` (bean-side bare) for all versions — correct for V3 but it **conflated
+the structural golden with the plutus-Data** and never tested the V1/V2 wrapping, so bean's bug had
+silently matched. V1/V2 now use `record(B)` (bean `Constr 0 [B]` / golden cborg `[0,B]`). Regression
+`Regression_phase2_v1v2_txid_wrapping`. Still-open separate live-PV11 classes (NOT this fix): V2/V3
+`Encountered error term` and phase-1 `ExtraneousScriptWitnessesUTXOW`.

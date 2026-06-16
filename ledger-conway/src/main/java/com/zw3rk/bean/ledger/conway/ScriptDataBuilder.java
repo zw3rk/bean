@@ -207,26 +207,47 @@ public final class ScriptDataBuilder {
     byte[] lower =
         vi.start().isPresent()
             ? constr(
-                0, List.of(constr(1, List.of(i(posix(vi.start().getAsLong(), slotTime)))), bool(true)))
+                0,
+                List.of(constr(1, List.of(i(posix(vi.start().getAsLong(), slotTime)))), bool(true)))
             : constr(0, List.of(constr(0, List.of()), bool(true)));
     byte[] upper =
         vi.end().isPresent()
             ? constr(
-                0, List.of(constr(1, List.of(i(posix(vi.end().getAsLong(), slotTime)))), bool(false)))
+                0,
+                List.of(constr(1, List.of(i(posix(vi.end().getAsLong(), slotTime)))), bool(false)))
             : constr(0, List.of(constr(2, List.of()), bool(true)));
     return constr(0, List.of(lower, upper));
   }
 
-  /** Slot → POSIX milliseconds via {@code slotTime}, or the raw slot when {@code slotTime} is null. */
+  /**
+   * Slot → POSIX milliseconds via {@code slotTime}, or the raw slot when {@code slotTime} is null.
+   */
   private static long posix(long slot, SlotTime slotTime) {
     return slotTime == null ? slot : slotTime.posixMillis(slot);
   }
 
   // ---- TxOutRef / TxInInfo / TxOut -----------------------------------------
 
-  /** {@code TxOutRef} = Constr 0 [TxId(bare B), idx(I)]. */
+  /**
+   * {@code TxOutRef} = Constr 0 [TxId, idx(I)]. The TxId encoding differs by Plutus version: the V3
+   * {@code TxId} newtype derives {@code ToData} from its underlying bytestring, so it is a BARE
+   * {@code B hash}; V1/V2 use {@code makeIsDataIndexed ''TxId [('TxId,0)]}, so it is wrapped as
+   * {@code Constr 0 [B hash]}. Pass {@code wrapTxId=true} for V1/V2 — otherwise a script that
+   * {@code unConstrData}s an own-input / purpose TxOutRef's id sees a bytestring (major type 2)
+   * where the node has a Constr, and bean's phase-2 falsely fails (self-inflicted divergence).
+   *
+   * <p>The V3 unwrapping is part of the V3 ScriptContext redesign (CIP-0069, Script Signature
+   * Unification) and is recorded in the plutus-ledger-api CHANGELOG ("TxId no longer wraps its
+   * bytestring in a Constr in V3"). See PlutusLedgerApi.V1/V3.Tx and
+   * lode/research/plutus/phase2-live-differential.md.
+   */
   static byte[] txOutRef(Transaction.Input input) {
-    return constr(0, List.of(b(input.txId()), i(input.index())));
+    return txOutRef(input, false);
+  }
+
+  static byte[] txOutRef(Transaction.Input input, boolean wrapTxId) {
+    byte[] txId = wrapTxId ? constr(0, List.of(b(input.txId()))) : b(input.txId());
+    return constr(0, List.of(txId, i(input.index())));
   }
 
   /** {@code TxInInfo} = Constr 0 [TxOutRef, resolved TxOut]. */
