@@ -273,6 +273,17 @@ public final class BlockValidator {
     if (divergences.isEmpty()) {
       return true;
     }
+    // The GOV ProposalDepositIncorrect check is REDUNDANT on the follow path: every proposal in an
+    // already-adopted block paid the deposit the node required, so this can only false-reject when
+    // bean's govActionDeposit is stale — and bean enacts pparam changes only at the FIRST
+    // post-snapshot boundary (later govActionDeposit changes are not yet tracked; recurring
+    // per-epoch enactment is a follow-up, see lode/reports/2026-06-16-oracle-match-validation.md).
+    // So it is monitor-only here (logged, never enforced) like phase-2; the mempool — which
+    // validates un-chained txs — still enforces it. Every other phase-1 divergence still halts an
+    // enforce-mode follower.
+    List<String> enforceable =
+        divergences.stream().filter(d -> !d.contains("ProposalDepositIncorrect")).toList();
+    boolean rejecting = enforce && !enforceable.isEmpty();
     System.err.println(
         "⚠ block phase-1 divergence at slot "
             + slot
@@ -280,10 +291,10 @@ public final class BlockValidator {
             + divergences.size()
             + " tx"
             + (divergences.size() == 1 ? "" : "s")
-            + (enforce ? ", REJECTING" : ", monitor-only")
+            + (rejecting ? ", REJECTING" : ", monitor-only")
             + "): "
             + String.join("; ", divergences));
-    if (enforce) {
+    if (rejecting) {
       throw new ValidationException("adopted block fails phase-1 at slot " + slot);
     }
     return false;

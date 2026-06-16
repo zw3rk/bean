@@ -148,6 +148,38 @@ final class BlockValidatorTest {
         "refreshed govActionDeposit matches the proposal's deposit -> no divergence");
   }
 
+  @Test
+  void enforceDoesNotHaltOnRedundantStaleGovDepositCheck() {
+    // The GOV ProposalDepositIncorrect check is monitor-only on the follow path: it is redundant
+    // (the block is already on-chain → the proposal paid the right deposit) and only fires when
+    // bean's govActionDeposit is stale (bean enacts pparam changes only at the first post-snapshot
+    // boundary). So even in ENFORCE mode a block whose ONLY divergence is a stale govActionDeposit
+    // must NOT halt the follower — the live Preview e1330 halt (slot 114946925). Other phase-1
+    // divergences still halt enforce (covered by the existing enforce tests).
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
+    live.put(spent, UtxoEntry.ofCoin(1_000_000));
+    Governance.ProposalProcedure proposal =
+        new Governance.ProposalProcedure(
+            100, filled(29, 0xE0), new Governance.GovAction.InfoAction());
+    Transaction tx =
+        txWithProposals(
+            Blake2b.hash256(new byte[] {7}),
+            List.of(spent),
+            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(999_900))),
+            0,
+            List.of(proposal));
+    ConwayBlockBody body = new ConwayBlockBody(List.of(blockTx(tx)));
+    // STALE govActionDeposit (200) != the proposal's 100 → ProposalDepositIncorrect, the ONLY
+    // divergence. In ENFORCE mode this must NOT throw (monitor-only), though it still reports
+    // phase-1 disagreement (returns false + logs).
+    BlockValidator enforcing = new BlockValidator(live, govDeposit(200), 0, true);
+    assertFalse(
+        enforcing.check(10, body),
+        "a stale-govActionDeposit-only divergence is monitor-only — must not halt an enforce"
+            + " follower");
+  }
+
   /**
    * A trivial V3 validator {@code (lam x (con integer 0))} — ignores its arg; canonical uplc flat.
    */
