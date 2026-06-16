@@ -542,3 +542,34 @@ full `:ledger-conway:test` green.
 The deep-catch-up aggregate cannot validate a phase-2 fix; validation rests on the upstream-source
 confirmation + the `toPlutusArgs` ground truth + unit tests. A trustworthy aggregate needs a fresh
 snapshot near the range. See lode/runbooks/phase2-divergence-forensics.md (step 6 trap).
+
+### serialiseData canonical CBOR — a CEK eval divergence (2026-06-16)
+
+The Preprod MINT capture `26fe5318…` first read as a budget over-count (bean "budget exhausted: mem
+255632 > 255571"). It was actually a **`serialiseData` eval divergence** — a distinct class from the
+two context bugs above: the canonical evaluator (variant E) SUCCEEDED on bean's captured context, but
+bean's own CEK **errored** on the same script+context. So it was a CEK/builtin bug, not a context bug.
+
+Root cause: `serialiseData` returned the Data value's STORED CBOR. bean stores Constr field arrays
+DEFINITE (`0x82…`) and empty Lists as `0x9f 0xff`; Plutus `serialiseData` (`PlutusCore.Data.encodeData`)
+re-encodes CANONICALLY — a NON-EMPTY Constr/List array is INDEFINITE (`0x9f…0xff`), an EMPTY one `0x80`,
+integers minimal/tag-2|3 bignum, byte strings >64B as 64-byte indefinite chunks. So
+`blake2b256(serialiseData d)` diverged from the node for any Data with a non-empty Constr/List, and the
+hash-checking mint validator hit `error` where the chain accepted the tx. (In restricting mode bean's
+over-count tripped the budget *before* reaching the error term — hence the misleading "budget exhausted".)
+
+Fix (master `d6085df2`): `Builtins.canonicalizeData` re-encodes the Data per `encodeData` before
+`serialiseData` returns it (idempotent on canonical input). Regression `Regression_serialiseData_canonical_cbor`
+(definite→indefinite Constr, empty/non-empty List, nested, >64B chunking, bignum, map); builtin/semantics
+conformance stays 999/999.
+
+How it was localised: gated CEK diagnostics (master `37bbad3f`) — a per-category cost tally
+(`-Dcardano.bean.cek.tally=true`) and a builtin-application trace (`-Dcardano.bean.cek.trace=true`). The
+trace tail showed `SERIALISE_DATA(d)=d87982…` → `BLAKE2B_256` → `EQUALS_BYTESTRING(b32cf24…, 01914af8…)=
+false`, pinpointing serialiseData. **General rule:** when the canonical evaluator succeeds on bean's
+context but bean's CEK errors, it is a CEK/builtin bug — trace the builtins; ctxdump `diff`/`nodeargs`
+only validate the *context*.
+
+Latent (separate, not fixed): bean hardcodes the variant-E (PV11) cost model and `SnapshotLoader` skips
+the deployed `cost_models`, so live budgets ignore the live protocol version's model — a cross-PV drift
+to plumb away when M6 hardens (the vendored cost-model JSON is byte-identical to upstream@252301c).
