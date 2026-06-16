@@ -668,7 +668,20 @@ public final class NodeFollower {
     // advance together or not at all. The explicit <Boolean> witness binds the Supplier overload
     // (so we get addBlock's result), not the void Runnable one.
     boolean linked = timer.<Boolean>time(StageTimer.Stage.PERSIST, () -> chainDb.addBlock(block));
-    if (!linked) {
+    // addBlock returns false in TWO cases: a non-linking block (a hostile/buggy RollForward that
+    // does
+    // not extend our chain — must never reach the ledger, N2N-10b) AND a block our chain store
+    // already holds. The latter is the normal fresh-Mithril-snapshot path: the ledger/UTxO snapshot
+    // lags the immutable tip, so catching up re-follows blocks the store already has — and those
+    // MUST
+    // still be applied to advance the UTxO overlay to the immutable tip. Otherwise every spend of
+    // an
+    // output created in that gap fails "input not found" / "no Plutus script found (tag=SPEND)" — a
+    // self-inflicted phase-1/phase-2 divergence on every tx touching a gap UTxO. applyBlock is
+    // idempotent (it skips blocks at/before the overlay point), so a re-fetch never double-applies.
+    // Distinguish the two false cases by whether the block is in our chain.
+    boolean inOurChain = linked || chainDb.get(block.hash()).isPresent();
+    if (!inOurChain) {
       return; // does not extend our chain — do not touch the ledger
     }
     if (ledger != null) {
@@ -679,12 +692,14 @@ public final class NodeFollower {
               ledger.applyBlock(point, raw);
             });
       } catch (RuntimeException applyFailed) {
-        // The block linked and was stored, but applying its UTxO effects failed (e.g. a
-        // transiently-truncated block-fetch). Roll the chain store back to the parent so the
-        // stored tip never leads the ledger; the block is then re-fetched and re-applied on
-        // reconnect (applyBlock is idempotent per point). This preserves the original
-        // apply-failure invariant under the new store-first ordering.
-        chainDb.rollbackTo(block.prevHash());
+        // A freshly-linked block that linked + stored but failed to apply (e.g. a
+        // transiently-truncated block-fetch): roll the chain store back to the parent so the stored
+        // tip never leads the ledger; it is then re-fetched and re-applied on reconnect (applyBlock
+        // is idempotent per point). An already-held block we are merely re-applying was not added
+        // here, so there is nothing to roll back.
+        if (linked) {
+          chainDb.rollbackTo(block.prevHash());
+        }
         throw applyFailed;
       }
     }

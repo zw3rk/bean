@@ -155,6 +155,49 @@ final class NodeFollowerTest {
   }
 
   /**
+   * A block ALREADY in our chain (chainDb.addBlock returns false, but chainDb.get finds it) must
+   * still be applied to the ledger. This is the fresh-Mithril-snapshot path: the ledger/UTxO
+   * snapshot lags the immutable tip, so the catch-up re-follows blocks the chain store already
+   * holds — and they MUST advance the UTxO overlay to the immutable tip. The prior addBlock-gated
+   * behaviour skipped them, so every spend of an output created in that gap failed "input not
+   * found" / "no Plutus script found (tag=SPEND)", cascading into phase-2 "Encountered error term",
+   * wrong execution budgets, and phase-1 ExtraneousScriptWitnesses on a clean PV11 soak. applyBlock
+   * is idempotent on the overlay point, so re-following never double-applies.
+   */
+  @Test
+  void aBlockAlreadyInOurChainIsStillAppliedToTheLedger(@TempDir Path dir) {
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    byte[] h1 = filled(32, 0x11);
+    assertTrue(
+        chainDb.addBlock(
+            new ChainDb.Block(1, 10, h1, new byte[0], filled(4, 0x01), filled(8, 0xAA))));
+    byte[] h2 = filled(32, 0x22);
+    ChainDb.Block b2 = new ChainDb.Block(2, 20, h2, h1, filled(4, 0x02), filled(8, 0xBB));
+    assertTrue(chainDb.addBlock(b2)); // b2 is now in our chain (the tip)
+
+    // Re-follow b2: it links to h1, not the current tip h2, so addBlock returns false — but b2 IS
+    // in our chain, so it must still advance the ledger/UTxO overlay (the immutable-ahead gap).
+    boolean[] applied = {false};
+    BlockSink recordingLedger =
+        new BlockSink() {
+          @Override
+          public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+            applied[0] = true;
+          }
+
+          @Override
+          public void rollbackTo(LedgerPoint point) {}
+        };
+    NodeFollower.persistFollowedBlock(
+        chainDb, recordingLedger, new LedgerPoint(20, h2), b2, filled(8, 0xBB));
+    assertTrue(
+        applied[0],
+        "a block already in our chain (immutable ahead of the overlay) must still apply to the"
+            + " ledger");
+    chainDb.close();
+  }
+
+  /**
    * Following a block must prune the mempool of the transactions it confirms. Without this, an
    * admitted transaction sits in the mempool forever, tombstoning its inputs — so a wallet that
    * re-selects an already-spent UTxO is told "input not found" on every retry.
@@ -350,7 +393,8 @@ final class NodeFollowerTest {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     RecordingStageTimer timer = new RecordingStageTimer();
 
-    NodeFollower.adoptDecodedBlock(chainDb, new RecordingSink(), mempool, null, header, decoded, timer);
+    NodeFollower.adoptDecodedBlock(
+        chainDb, new RecordingSink(), mempool, null, header, decoded, timer);
 
     assertEquals(31, mempool.currentSlot(), "mempool slot advanced to the adopted block's slot");
     assertEquals(1, timer.count(StageTimer.Stage.MEMPOOL), "mempool maintenance timed once");

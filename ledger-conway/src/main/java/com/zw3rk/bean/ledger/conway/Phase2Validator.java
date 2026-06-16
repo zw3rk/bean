@@ -94,7 +94,13 @@ public final class Phase2Validator {
       // Find the script for this redeemer
       WitnessSet.PlutusScript script = findScript(redeemer, tx, allScripts, utxo);
       if (script == null) {
-        errors.add("no Plutus script found for redeemer " + i + " (tag=" + redeemer.tag() + ")");
+        errors.add(
+            "no Plutus script found for redeemer "
+                + i
+                + " (tag="
+                + redeemer.tag()
+                + ")"
+                + diagnoseUnresolved(redeemer, tx, utxo));
         failed.set(i);
         allValid = false;
         continue;
@@ -140,6 +146,57 @@ public final class Phase2Validator {
     }
 
     return new Result(allValid, errors, new ExBudget(totalCpu, totalMem), failed);
+  }
+
+  /**
+   * Diagnose an unresolved SPEND redeemer (the "no Plutus script found" path): whether the spent
+   * input resolved (+ its payment credential), and the reference inputs' resolution + how many
+   * carry a reference script — distinguishing a missing-UTxO-entry from a reference-script gap.
+   */
+  private static String diagnoseUnresolved(
+      WitnessSet.Redeemer redeemer, Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    if (redeemer.tag() != WitnessSet.Redeemer.Tag.SPEND || utxo == null) {
+      return "";
+    }
+    java.util.HexFormat hex = java.util.HexFormat.of();
+    List<Transaction.Input> sorted = ScriptContextBuilder.sortedInputs(tx.inputs());
+    StringBuilder sb = new StringBuilder(" [");
+    if (redeemer.index() < sorted.size()) {
+      Transaction.Input spent = sorted.get(redeemer.index());
+      UtxoEntry e = utxo.get(spent);
+      sb.append("spent=")
+          .append(hex.formatHex(spent.txId()))
+          .append('#')
+          .append(spent.index())
+          .append(" resolved=")
+          .append(e != null);
+      if (e != null) {
+        sb.append(" cred=")
+            .append(
+                e.paymentCredential() == null
+                    ? "null"
+                    : hex.formatHex(e.paymentCredential().hash()));
+      }
+    }
+    int refResolved = 0;
+    int refWithScript = 0;
+    for (Transaction.Input ri : tx.referenceInputs()) {
+      UtxoEntry re = utxo.get(ri);
+      if (re != null) {
+        refResolved++;
+        if (re.referenceScript() != null) {
+          refWithScript++;
+        }
+      }
+    }
+    return sb.append(" refIns=")
+        .append(tx.referenceInputs().size())
+        .append(" refResolved=")
+        .append(refResolved)
+        .append(" refWithScript=")
+        .append(refWithScript)
+        .append(']')
+        .toString();
   }
 
   // Forensic capture (off unless -Dcardano.bean.phase2.capture=<dir>): the first V3 script of each
