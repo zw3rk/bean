@@ -41,9 +41,11 @@ active concurrent stream and were recorded rather than touched.
 - **File size (>1000 lines).** `UtxoGraphView` (1098, bean-wallet — flag for the wallet
   team: extract `UtxoGraphNodes` static drawing + `CoinControlSend`); `FullNodeMain`
   (1010 — the 477-line `main()`; extract a `NodeArgs` record + `private static` helpers,
-  coordinate with the producer-spine owner); **ADR-gated:** `LedgerValidator` (1205 —
-  split UTXO vs UTXOW sub-validators) and `Builtins` (2904 — extract the ~650-line
-  Data-CBOR codec to `DataCbor`; cross-module callers + active M5 churn). **Leave
+  coordinate with the producer-spine owner); **ADR-gated (written):**
+  `LedgerValidator` (1205 — split UTXO vs UTXOW, [ADR-0015](../decisions/0015-split-ledger-validator-utxo-utxow.md))
+  and `Builtins` (2904 — extract the ~650-line Data-CBOR codec to `DataCbor`,
+  [ADR-0016](../decisions/0016-extract-data-cbor-from-builtins.md)); both Proposed,
+  implementation gated on the M5 churn settling. **Leave
   (cohesive):** `ConwayTx` (1269), `ScriptContextBuilder` (1018, 18 over), `UplcParser`
   (1411 — only a ~120-line `builtinName` table is cleanly extractable; marginal).
 - **`MmappedUtxo` retirement (STOR-9).** Functionally superseded by `RawUtxoStore`, but
