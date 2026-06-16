@@ -126,9 +126,12 @@ got the running bean *across the real fork* (it had wedged 1386× on PreProd blo
 
 ## 4. Where to pick up — ordered remaining work
 
-> **Items 1–5 are DONE (see the banner at the top); only item 6 (rebuild + soak on darwin-1)
-> remains, and it is owner-gated on SSH access to the soak host.** The original plan for 1–5 is kept
-> below for context.
+> **Items 1–6 are DONE — the def-of-done soak PASSED 2026-06-12** (commit `436355c`, van-Rossem
+> 293→294 cross-fork on darwin-1, pparams byte-identical to the oracle; see the top banner). The
+> "remaining/owner-gated" wording below is the **original pre-soak plan, kept for context** — a
+> *re-soak* of any later code is owner-gated on SSH, but the gate as specified in §0 was met. (Note
+> the top banner's caveat: the PV bump fired via `ProtocolVersionEnactor`; the tally-driven
+> `GovernanceEnactor` path is verified separately by `GovStateProbeTest`, not in this live run.)
 
 Each piece uses the same loop that worked for the seed decoder: **probe the real bytes → ground the
 field order upstream → decode → verify against the oracle.** All injected inputs already exist; the
@@ -176,7 +179,8 @@ work is sourcing them.
    - **Rollback:** `GovernanceTracker`/`ProtocolVersionEnactor` have **no precise undo** yet — a deep
      reorg past the volatile fragment needs re-derivation from a checkpoint. Address before trusting
      enacted pparams under reorgs (the soak's forward catch-up doesn't exercise it).
-6. **Redeploy + soak** *(REMAINING — owner-gated on darwin-1 SSH; the definition of done)*: rebuild
+6. **Redeploy + soak** *(DONE 2026-06-12 — commit `436355c`; the definition of done was met, see the
+   top banner. A re-soak of later code remains owner-gated on darwin-1 SSH.)*: rebuild
    bean on darwin-1 with all of increment 6 (stop the tmux bean first — never rebuild while running;
    restart detached in tmux; resume from ChainDb).
    `make node NETWORK=preprod SNAPSHOT=/var/root/keep/preprod-e293-pv10/db/ledger/125082980`. Then the

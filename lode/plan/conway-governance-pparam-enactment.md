@@ -6,10 +6,14 @@
 > stock node. This is the "proper" fix for the static-pparams gap the van Rossem
 > cross-fork soak targets ([preprod-vanrossem-fork-soak](../runbooks/preprod-vanrossem-fork-soak.md)).
 >
-> **Status:** design. **This is a milestone, not a quick fix** — bean has *no*
-> governance machinery today (see §2). It is consensus-critical, so it is built
-> incrementally with TDD + conformance vectors, and the end-to-end gate is re-running
-> the van Rossem soak and seeing pparams *also* match across the boundary.
+> **Status:** IMPLEMENTED (2026-06-12). Governance enactment is built and wired into
+> `FullNodeMain` (`GovernanceTracker`, `ProtocolVersionEnactor`, `GovernanceEnactor`,
+> `GovernanceEnactment`/`Enact`). The end-to-end gate was met: the van-Rossem 293→294
+> cross-fork soak on darwin-1 showed bean's served pparams byte-identical to the oracle
+> across the boundary (see [increment-6-handoff](increment-6-handoff.md)). The §1–§2
+> "bean has *no* governance machinery / no enactment path" framing below is the
+> original design-time motivation, now historical. Residual: precise undo under deep
+> reorgs (the soak's forward catch-up doesn't exercise it).
 
 ## 1. Why bean needs it
 

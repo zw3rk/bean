@@ -84,9 +84,9 @@ UTxO that `query utxo` / `transaction build` need is the one remaining bean incr
 here we build the registration txs with **`transaction build-raw`** (manual balance, no
 node query — §5/§6 below) and submit them through bean.
 
-**One-time ledger bootstrap (for real pparams):** `make snapshot` (Mithril chain DB →
-cardano-node replay → a ledger snapshot), then run bean with it:
-`make node SNAPSHOT=db/preview/ledger/<slot>_<hash>`. Until a snapshot is loaded bean
+**One-time ledger bootstrap (for real pparams):** `make snapshot` (in-node Mithril
+download — the certified ledger-state ancillary, no cardano-node replay), then run bean with it:
+`make node SNAPSHOT=db/preview/db/ledger/<slot>` (auto-discovered if omitted). Until a snapshot is loaded bean
 serves placeholder protocol parameters; `build-raw` needs none, so registration still works.
 
 *Path B (Blockfrost) users: still run the first setup cell below (it `cd`s to the
@@ -110,7 +110,8 @@ export KEYS="$ROOT/devnet/data/preview-pool"
 mkdir -p "$KEYS"
 
 # --- cardano-bean's Node-to-Client socket cardano-cli will talk to ---
-export CARDANO_NODE_SOCKET_PATH="$ROOT/db/preview/node.socket"
+# `make node` runs :node-app:fullNode with CWD=node-app/, so the socket lands under node-app/db/.
+export CARDANO_NODE_SOCKET_PATH="$ROOT/node-app/db/preview/node.socket"
 
 $CLI --version
 echo "ROOT=$ROOT"
@@ -613,7 +614,7 @@ echo "sigma (σ): (from stake-snapshot above)"
 Stop the Preview node we started in §0 (skip if you ran it in its own terminal):
 
 ```bash
-test -f "$ROOT/devnet/preview-node.pid" && kill "$(cat "$ROOT/devnet/preview-node.pid")" && rm -f "$ROOT/devnet/preview-node.pid"
+test -f "$ROOT/db/preview/node.pid" && kill "$(cat "$ROOT/db/preview/node.pid")" && rm -f "$ROOT/db/preview/node.pid"
 echo done
 ```
 

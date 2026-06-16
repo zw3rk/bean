@@ -35,7 +35,7 @@ cost-model bump — all **phase-2**, which bean defers), plus VRF-key-uniqueness
 | Header/block **decode** continuity | **low** | PV11 blocks are still Conway (era arm 7); bean reads the header `protocol_version` field and skips it — no gate (verified: no PV gating in code) |
 | **UTxO** continuity (apply on-chain blocks) | **low–med** | bean applies accepted blocks deterministically; van Rossem doesn't change tx shape; phase-2 cost model is deferred → applied UTxO should match the oracle across the boundary |
 | Epoch-boundary processing (rewards) at 293→294 | med | bean does epoch-boundary rewards (M2); the fork adds a governance *enactment* at the same boundary |
-| **Served pparams / protocolVersion** | **HIGH — known gap** | **CONFIRMED in code**: bean serves the *bootstrap snapshot's* pparams statically (`SnapshotNodeQueryState`), with no governance/pparam-update tracking. From a PV10 snapshot it will serve `protocolVersion [10,0]` + the old cost model **forever** → diverges from the oracle right after the boundary |
+| **Served pparams / protocolVersion** | ~~HIGH — known gap~~ **CLOSED (2026-06-12)** | ~~bean serves the bootstrap snapshot's pparams statically, with no governance/pparam-update tracking~~ → **fixed**: governance enactment (`GovernanceTracker`/`ProtocolVersionEnactor`/`GovernanceEnactor`) is wired into `FullNodeMain` (increment 6). The van-Rossem 293→294 soak showed bean's served pparams **byte-identical** to the oracle across the boundary (`protocolVersion [10,0]→[11,0]` + cost models). See [increment-6-handoff](../plan/increment-6-handoff.md). |
 
 **The test's value is therefore two-fold:** (a) confidence that bean's *core* (follow +
 UTxO + tip) passes a real fork, and (b) it empirically **confirms + quantifies** the
@@ -127,18 +127,17 @@ diverges (esp. that the "updated reference-input rules" don't perturb applied UT
 
 ## 6. To make bean "properly" pass a fork (fix options, decide on the findings)
 
+> **DONE (2026-06-12):** both options 2 and 3 below were implemented (increment 6) and
+> the soak passed — bean's served pparams are byte-identical to the oracle across the
+> van-Rossem boundary. The options are kept for the rationale/history.
+
 1. **Operational (no code):** document that `query protocol-parameters` reflects the
    *bootstrap snapshot's* epoch; re-snapshot after a fork. Cheapest; honest stopgap.
-2. **Header-driven protocolVersion (cheap, partial):** bean already reads the header
-   `protocol_version` field — update the *served* `protocolVersion` when it changes on
-   the followed chain. Fixes the headline `[10,0]→[11,0]` divergence; does **not** fix
-   cost-model/other pparam changes (not in headers).
-3. **Live pparam tracking (proper, large):** process Conway governance — track
-   `ParameterChange`/`HardForkInitiation` actions + ratification + enact at the epoch
-   boundary, so served pparams follow the chain. The correct fix; a substantial Conway
-   governance build-out.
-
-Recommend **2 as a quick win** + scope **3** as its own milestone; **1** meanwhile.
+2. **Header-driven protocolVersion (cheap, partial):** ✅ **done** — `ProtocolVersionEnactor`
+   updates the served `protocolVersion` from the followed chain's header `protocol_version`.
+3. **Live pparam tracking (proper, large):** ✅ **done** — bean processes Conway governance
+   (`GovernanceTracker` + `GovernanceEnactor`: track `ParameterChange`/`HardForkInitiation`,
+   ratify, enact at the epoch boundary). Residual: precise undo under deep reorgs.
 
 ## 7. Why this is worth doing now — the Dijkstra payoff
 

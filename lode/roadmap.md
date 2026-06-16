@@ -1,12 +1,20 @@
 # Roadmap — cardano-bean
 
-**Written**: 2026-06-10  
-**Based on**: CLAUDE.md milestones, audit `22db583`, module-boundaries-refactor plan `026898c`, ADR-0006 · 0008 · 0009, all 10 ADRs, tech-debt ritual, conformance test harness  
+> **⚠ STALE — read §9 first.** §0–§8 below are a **2026-06-10 snapshot** and are now
+> substantially out of date: the module-boundaries refactor (crypto-ffi-sodium +
+> consensus) **shipped**; M5 Plutus is **999/999 conformance** with blst pairing + a
+> real cost model (not "88/90 / ~45% / pairing missing"); M4 is done (M4.5 gate
+> passed); the license-header CI failure in §1.3 is long fixed. Treat §0–§8 as a
+> historical phase plan; the **current** gap list is **[§9 — Known gaps gating
+> enforcement / mainnet](#9-known-gaps-gating-enforcement--mainnet-addendum-2026-06-15)**.
+
+**Written**: 2026-06-10 (§0–§8); §9 addendum 2026-06-15  
+**Based on**: CLAUDE.md milestones, audit `22db583`, module-boundaries-refactor plan `026898c`, ADR-0006 · 0008 · 0009 (then 10 ADRs; now 14), tech-debt ritual, conformance test harness  
 **Next review**: after tech-debt sweep #3
 
 ---
 
-## 0. Executive Summary
+## 0. Executive Summary  *(2026-06-10 snapshot — stale; see §9)*
 
 cardano-bean is a Cardano node in Java 25 LTS. Milestones M1 through M4 are complete and gated (M3.5, M4.5 passed against stock cardano-node/cardano-cli oracles). M5 (Plutus phase-2) is substantially complete — 88 of 90 Plutus builtins implemented, CEK evaluator, flat format codec, ledger integration seam, all 155 tests passing — with 5 gaps remaining. M6 (Preprod → Mainnet) is not started.
 

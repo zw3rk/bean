@@ -82,7 +82,7 @@ Procedure (the corpus must follow the snapshot it is seeded from):
 
 1. Find the block number at the snapshot's tip slot in the local `ImmutableDb`
    (`db/<net>/db/immutable`), then export a boundary-crossing corpus following it:
-   `gradle :node-app:corpusExport -PexportArgs="--immutable db/<net>/db/immutable
+   `gradle :node-app:corpusExport -PcorpusArgs="--immutable db/<net>/db/immutable
    --out corpus/<net>-g1 --from-block <snapshotTip+1> --count <≥ one epoch's blocks>
    --network <net>"`.
 2. Replay it with validation on: `make bench-replay NETWORK=<net>
