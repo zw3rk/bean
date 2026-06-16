@@ -148,7 +148,7 @@ public final class Phase2Validator {
   // resolved-vs-expected validator hash for offline diff vs the node (see
   // lode/runbooks/phase2-divergence-forensics.md). One-shot per purpose; diagnostic only — no
   // behaviour change when the property is unset.
-  private static final java.util.Set<WitnessSet.Redeemer.Tag> CAPTURED =
+  private static final java.util.Set<String> CAPTURED =
       java.util.concurrent.ConcurrentHashMap.newKeySet();
 
   private static void maybeCapture(
@@ -162,10 +162,7 @@ public final class Phase2Validator {
     String dir = System.getProperty("cardano.bean.phase2.capture");
     WitnessSet.Redeemer.Tag tag = redeemer.tag();
     boolean wanted = tag == WitnessSet.Redeemer.Tag.MINT || tag == WitnessSet.Redeemer.Tag.SPEND;
-    if (dir == null
-        || script.language() != WitnessSet.PlutusScript.Language.V3
-        || !wanted
-        || !CAPTURED.add(tag)) {
+    if (dir == null || !wanted || !CAPTURED.add(script.language() + "/" + tag)) {
       return;
     }
     try {
@@ -194,7 +191,9 @@ public final class Phase2Validator {
               + (redeemer.redeemerCbor() == null ? "" : hex.formatHex(redeemer.redeemerCbor()))
               + "\n";
       java.nio.file.Files.writeString(
-          java.nio.file.Path.of(dir, "phase2-v3" + tag.toString().toLowerCase() + "-capture.txt"),
+          java.nio.file.Path.of(
+              dir,
+              "phase2-" + script.language() + "-" + tag.toString().toLowerCase() + "-capture.txt"),
           body);
     } catch (Exception ignore) {
       // best-effort diagnostic

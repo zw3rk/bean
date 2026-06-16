@@ -57,5 +57,14 @@ fi
 # (see USAGE.md for the flag list). Appended verbatim after the always-on --network/--snapshot.
 EXTRA="${NODE_EXTRA_ARGS:-}"
 
+# Optional forensic phase-2 capture dir (BEAN_PHASE2_CAPTURE): the first divergent V3 MINT/SPEND
+# script of each purpose dumps its peeled script, built ScriptContext, redeemer + resolved/expected
+# hash for offline diff vs the node (see Phase2Validator.maybeCapture). Forwarded as a -D the
+# fullNode fork reads (same path as the libsodium prop). Off (no behaviour change) when unset.
+CAPTURE_PROP=()
+if [ -n "${BEAN_PHASE2_CAPTURE:-}" ]; then
+  CAPTURE_PROP=("-Dcardano.bean.phase2.capture=$BEAN_PHASE2_CAPTURE")
+fi
+
 echo "🫘 cardano-bean: starting full node on $NET ($SNAP)${ENFORCE:+ [ENFORCE]}${EXTRA:+ [$EXTRA]}" >&2
-exec gradle --no-daemon :node-app:fullNode "${LIBSODIUM_PROP[@]}" -PnodeArgs="--network $NET --snapshot $SNAP$ENFORCE${EXTRA:+ $EXTRA}"
+exec gradle --no-daemon :node-app:fullNode "${LIBSODIUM_PROP[@]}" "${CAPTURE_PROP[@]}" -PnodeArgs="--network $NET --snapshot $SNAP$ENFORCE${EXTRA:+ $EXTRA}"
