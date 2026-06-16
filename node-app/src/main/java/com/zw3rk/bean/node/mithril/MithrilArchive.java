@@ -72,6 +72,24 @@ public final class MithrilArchive {
   }
 
   /**
+   * Extract the single regular file from a {@code .tar.zst} stream as bytes — for the digests
+   * archive, whose tar wraps exactly one {@code <network>-e<epoch>-i<immutable>.digests.json}. The
+   * caller owns closing {@code tarZst}.
+   */
+  public static byte[] extractSingleTarZst(InputStream tarZst) throws IOException {
+    try (ZstdCompressorInputStream zstd = new ZstdCompressorInputStream(tarZst);
+        TarArchiveInputStream tar = new TarArchiveInputStream(zstd)) {
+      TarArchiveEntry entry;
+      while ((entry = tar.getNextEntry()) != null) {
+        if (!entry.isDirectory()) {
+          return tar.readAllBytes(); // bounded to this entry by TarArchiveInputStream
+        }
+      }
+    }
+    throw new IOException("archive contained no regular file");
+  }
+
+  /**
    * Resolve {@code name} under {@code base}, rejecting any entry that escapes it (path traversal).
    */
   private static Path resolveWithinBase(Path base, String name) throws IOException {

@@ -1,0 +1,202 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.node.mithril.CardanoDatabaseDigests;
+import com.zw3rk.bean.node.mithril.MithrilAggregatorClient;
+import com.zw3rk.bean.node.mithril.MithrilArchive;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+/**
+ * In-node Mithril snapshot download (ADR-0014): fetch the latest certified cardano-database
+ * snapshot for a network, lay it out exactly where the boot path expects it, and re-verify it
+ * fail-closed — replacing the external {@code mithril-client} binary in {@code fetch-snapshot.sh}.
+ *
+ * <p>Ancillary-first: bean loads the ledger {@code state} + {@code tables} and follows forward, so
+ * we download only the <b>ancillary</b> archive (which also carries the {@code
+ * ancillary_manifest.json} and the last immutable trio) — not the full immutable DB, and no {@code
+ * utxo-hd snapshot-converter} (bean reads the restored mem-flavor directly). Trust anchors (the
+ * genesis + ancillary vkeys) are <b>bundled</b> per-network as resources; the certificate chain,
+ * digests, and manifest come from the aggregator. The layout produced is identical to {@code
+ * fetch-snapshot.sh}'s, so the unchanged {@link MithrilSnapshotVerification#verifyOrWarn}
+ * re-verifies it (and aborts on any failure).
+ */
+public final class SnapshotDownloader {
+
+  private SnapshotDownloader() {}
+
+  /** Per-network aggregator base URLs (Mithril's networks; bean's network names map to these). */
+  private static final Map<String, String> AGGREGATORS =
+      Map.of(
+          "preview", "https://aggregator.pre-release-preview.api.mithril.network/aggregator",
+          "preprod", "https://aggregator.release-preprod.api.mithril.network/aggregator",
+          "mainnet", "https://aggregator.release-mainnet.api.mithril.network/aggregator");
+
+  /**
+   * Download + verify the latest certified snapshot for {@code network} into {@code dbRoot} (the
+   * {@code db/<network>/db} directory the node loads from). Returns the ledger-state directory bean
+   * should load. Fail-closed: throws {@link IOException} (or a verification exception) on any
+   * problem, leaving a partial layout that a re-run overwrites.
+   */
+  public static Path download(String network, Path dbRoot) throws IOException {
+    String aggregator = AGGREGATORS.get(network);
+    if (aggregator == null) {
+      throw new IllegalArgumentException(
+          "unknown network '" + network + "' (expected preview/preprod/mainnet)");
+    }
+    MithrilAggregatorClient client = new MithrilAggregatorClient(aggregator);
+
+    System.out.println(
+        "⤓ resolving the latest certified " + network + " cardano-database snapshot…");
+    Map<String, Object> artifact = client.latestCardanoDatabaseArtifact();
+    String certHash = str(artifact, "certificate_hash");
+    Map<String, Object> beacon = map(artifact, "beacon");
+    System.out.printf(
+        "  beacon: epoch=%s immutable=%s  merkle_root=%s%n",
+        beacon.get("epoch"), beacon.get("immutable_file_number"), artifact.get("merkle_root"));
+
+    Files.createDirectories(dbRoot);
+
+    // ① the ledger-state ancillary → state + tables + ancillary_manifest.json (+ the tail
+    // immutables)
+    System.out.println("  ① downloading + extracting the ledger-state ancillary…");
+    try (InputStream in = client.openArchive(locations(artifact, "ancillary"))) {
+      MithrilArchive.extractTarZst(in, dbRoot);
+    }
+
+    // ② the per-immutable digests list → cardano-database-digests.json (the Merkle-root content
+    // bind)
+    System.out.println("  ② downloading the cardano-database digests…");
+    try (InputStream in = client.openArchive(locations(artifact, "digests"))) {
+      Files.write(
+          dbRoot.resolve("cardano-database-digests.json"), MithrilArchive.extractSingleTarZst(in));
+    }
+
+    // ③ the certificate chain (tip → genesis), persisted verbatim for the boot path to re-verify
+    System.out.println("  ③ walking the certificate chain to genesis…");
+    List<byte[]> chain = client.certificateChainRaw(certHash);
+    writeJsonArray(chain, dbRoot.resolve("certificate-chain.json"));
+    System.out.printf("     %d certificates → certificate-chain.json%n", chain.size());
+
+    // ④ the bundled trust anchors (pinned in the binary — the genesis vkey is the trust root)
+    copyBundledResource(
+        "/mithril/vkeys/" + network + "/genesis.vkey", dbRoot.resolve("genesis.vkey"));
+    copyBundledResource(
+        "/mithril/vkeys/" + network + "/ancillary.vkey", dbRoot.resolve("ancillary.vkey"));
+
+    // ④ native-free early sanity: the digests must reproduce the artifact's (stake-signed) Merkle
+    // root — pure SHA-256/Blake2s/MMR (no libsodium/blst), so the download tool needs no native
+    // libs.
+    // The FULL chain-of-trust (STM BLS + Ed25519) is re-verified fail-closed at boot (`make node`,
+    // which already resolves the native libs) — the download is untrusted plumbing by design.
+    String recomputed =
+        CardanoDatabaseDigests.rootHex(
+            Files.readAllBytes(dbRoot.resolve("cardano-database-digests.json")));
+    String signed = str(artifact, "merkle_root");
+    if (!recomputed.equals(signed)) {
+      throw new IOException(
+          "downloaded digests do not reproduce the certified Merkle root (recomputed "
+              + recomputed
+              + " vs signed "
+              + signed
+              + ") — corrupt or mismatched download; re-run");
+    }
+
+    Path ledgerDir = highestLedgerDir(dbRoot);
+    System.out.println("✓ downloaded + content-checked: " + ledgerDir);
+    System.out.println(
+        "  the node re-verifies the full Mithril chain-of-trust (STM BLS + Ed25519) fail-closed at"
+            + " boot — `make node`.");
+    return ledgerDir;
+  }
+
+  // --- layout helpers ---------------------------------------------------------------------------
+
+  /** Concatenate raw JSON objects into a JSON array file: {@code [obj0,obj1,…]}. */
+  private static void writeJsonArray(List<byte[]> rawObjects, Path path) throws IOException {
+    try (OutputStream out = Files.newOutputStream(path)) {
+      out.write('[');
+      for (int i = 0; i < rawObjects.size(); i++) {
+        if (i > 0) {
+          out.write(',');
+        }
+        out.write(rawObjects.get(i));
+      }
+      out.write(']');
+    }
+  }
+
+  private static void copyBundledResource(String resource, Path target) throws IOException {
+    try (InputStream in = SnapshotDownloader.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IOException("bundled trust anchor missing from the jar: " + resource);
+      }
+      Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+    }
+  }
+
+  /** The {@code ledger/<slot>} directory with the highest slot (the snapshot bean loads). */
+  private static Path highestLedgerDir(Path dbRoot) throws IOException {
+    Path ledger = dbRoot.resolve("ledger");
+    try (Stream<Path> s = Files.list(ledger)) {
+      return s.filter(Files::isDirectory)
+          .max(Comparator.comparingLong(p -> parseSlot(p.getFileName().toString())))
+          .orElseThrow(() -> new IOException("no ledger snapshot extracted under " + ledger));
+    }
+  }
+
+  private static long parseSlot(String name) {
+    try {
+      return Long.parseLong(name);
+    } catch (NumberFormatException e) {
+      return -1;
+    }
+  }
+
+  // --- typed JSON accessors (MithrilJson returns Map/List/String/Long/…) ------------------------
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> map(Map<String, Object> obj, String key) throws IOException {
+    if (obj.get(key) instanceof Map<?, ?> m) {
+      return (Map<String, Object>) m;
+    }
+    throw new IOException("artifact field '" + key + "' is not an object");
+  }
+
+  private static List<?> locations(Map<String, Object> artifact, String key) throws IOException {
+    if (map(artifact, key).get("locations") instanceof List<?> l) {
+      return l;
+    }
+    throw new IOException("artifact." + key + ".locations missing");
+  }
+
+  private static String str(Map<String, Object> obj, String key) throws IOException {
+    if (obj.get(key) instanceof String s) {
+      return s;
+    }
+    throw new IOException("artifact field '" + key + "' is not a string");
+  }
+}

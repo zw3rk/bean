@@ -77,6 +77,22 @@ tasks.register<JavaExec>("fullNode") {
     }
 }
 
+// In-node Mithril snapshot download (ADR-0014): fetch the latest certified snapshot for a network,
+// in-process (no mithril-client binary). The download path is native-free (HTTP + zstd + tar + a
+// pure Merkle-root content check); the full chain-of-trust is re-verified at boot (`make node`).
+// --enable-native-access only quiets zstd-jni's System.load warning.
+//   gradle :node-app:downloadSnapshot -PsnapshotArgs="--network preview"
+tasks.register<JavaExec>("downloadSnapshot") {
+    group = "application"
+    description = "Download the latest certified Mithril snapshot in-node (no mithril-client binary)."
+    mainClass.set("com.zw3rk.bean.node.SnapshotMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("snapshotArgs")) {
+        args((project.property("snapshotArgs") as String).split(" "))
+    }
+}
+
 // Measurement harness (lode/plan/sync-measurement-harness.md): export a fixed block corpus from a
 // local ImmutableDb (the blocks a prior `make node` run settled).
 //   gradle :node-app:corpusExport -PcorpusArgs="--immutable <file> --out <dir> --from-block N --count M"
