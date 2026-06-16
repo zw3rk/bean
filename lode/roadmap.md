@@ -415,22 +415,33 @@ across a live Preview boundary — that is the G1 gate, and it gates the G3 enfo
 - **Refs:** `lode/research/crypto/praos-nonce.md` (§Still deferred);
   `lode/audit-2026-06-13-security.md` (CONS-1).
 
-### 9.2 M5 phase-2 flat-decode desync on real on-chain scripts
+### 9.2 M5 phase-2 live divergence — now an eval (ScriptContext) gap, not flat decode
 
-UPLC conformance is 100 % (999/999) on the textual corpus, but on **real preprod
-on-chain scripts** phase-2 evaluation hits `unknown term tag 12/10` (≈763× in the
-preprod monitor soak): the **flat decoder desyncs** on genuine wire-format scripts.
-The 85 phase-1 collateral rejects observed in that soak are **100 % cascades** of this
-desync (the script never evaluates, so collateral is taken) — plus a latent secondary
-bug (a per-input ada-only check that is stricter than the Babbage+ balance rule).
-Until the flat decode matches the canonical `uplc`/PluC on real scripts, phase-2
-cannot be enforced on a live network.
+**Updated 2026-06-16 (re-checked against the live preprod gov soak).** The earlier
+`unknown term tag 12/10` **flat-decode desync is FIXED** — the builtin-flat-tags +
+`mkNilData` typed-list + real-wire-format rewrite resolved it. Current preprod gov
+soak (darwin-1, PV10, `/tmp/bean-gov-preprod12.log`): **0× `unknown term tag`**;
+confirmed on a real V3 SPEND script (txid `b760df3f`) that decodes cleanly (UPLC
+1.1.0, no desync). The Babbage+ collateral ada-only balance fix also landed
+(`d2d873ec`), so those cascades are gone too.
 
-- **Blocked on:** root-causing the flat-decode desync on real scripts (differential
-  *decode* — compare the decoded term, not just the result — against the canonical
-  `uplc`); then the latent collateral/ada-only fix.
-- **Refs:** memory `m5-phase2-progress`, `preprod-vanrossem-soak-findings`;
-  `lode/research/plutus/` (on-chain differential).
+The **dominant live divergence is now eval, not decode**: `Encountered error term`
+on **V3 SPEND, ≈10010×** in that soak — the script decodes and evaluates, then hits
+the validator's `error` path even though the node accepted the tx (`is_valid=true`).
+That points at a **ScriptContext-construction or builtin-eval divergence** (bean
+builds a context field wrong → a validator check goes false). Reproduced **offline**
+from the phase-2 capture (decode OK, eval → `CekException: Encountered error term`),
+so it is fixable without live preprod. Secondary classes: `HEAD_LIST` (≈98×, a list
+context field empty where the node's is non-empty) and a memory-budget precision
+false-exhaust (≈7×). Phase-2 still cannot be enforced live until the SPEND error-term
+divergence is closed.
+
+- **Blocked on:** ctxdump field-diff of bean's V3 ScriptContext vs the node's true
+  context for txid `b760df3f` (`lode/runbooks/phase2-divergence-forensics.md`) to find
+  the divergent field; then the `HEAD_LIST` + budget-precision tails.
+- **Refs:** memory `preprod-gov-monitor-verification` (`unknown term tag` 535→0),
+  `phase2-multimint-script-pairing-bug` (frontier = SPEND error-terms);
+  `lode/runbooks/phase2-divergence-forensics.md`; capture in `artifacts/phase2-capture/`.
 
 ### 9.3 (tracked elsewhere) `--producer` G1c rewards
 
