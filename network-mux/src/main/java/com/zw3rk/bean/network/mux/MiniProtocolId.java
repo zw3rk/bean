@@ -33,9 +33,9 @@ public enum MiniProtocolId {
   // 9 = LocalTxMonitor (Node-to-Client)
   PEER_SHARING(10),
 
-  // Ouroboros Leios (CIP-0164) N2N mini-protocols.
-  // PIN-AT-BUILD: upstream has not assigned final numbers yet. These provisional ids match the
-  // local Leios prototype branches and must be re-pinned before enabling the live wire follower.
+  // Ouroboros Leios (CIP-0164) N2N mini-protocols. PIN-AT-BUILD: the actual numbers are not yet
+  // assigned in ouroboros-network — these provisional ids (16..19, clear of the current N2N range)
+  // let the protocols be wired + round-trip-tested; re-pin when upstream publishes the assignment.
   LEIOS_ANNOUNCE(16),
   LEIOS_BLOCK_NOTIFY(17),
   LEIOS_FETCH(18),

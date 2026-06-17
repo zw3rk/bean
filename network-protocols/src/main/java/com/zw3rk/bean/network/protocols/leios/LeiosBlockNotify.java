@@ -16,98 +16,84 @@
  */
 package com.zw3rk.bean.network.protocols.leios;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.util.Arrays;
 
-/** Credit-windowed EB availability notifications from CIP-0164's IER table. */
+/**
+ * The <b>LeiosBlockNotify</b> mini-protocol (CIP-0164 §7): the producer signals when an EB body and
+ * its referenced transactions are ready to be pulled (over {@link LeiosFetch}). Two offer kinds let
+ * a consumer fetch the EB body and its transactions independently. State machine mirrors {@link
+ * LeiosAnnounce}: consumer grants credit, producer emits offers.
+ *
+ * <pre>
+ *   StIdle --MsgRequestNext(n)--&gt; StBusy
+ *   StBusy --MsgBlockOffer{slot, ebHash, ebSize}--&gt; StIdle
+ *   StBusy --MsgBlockTxsOffer{ebHash, txCount}--&gt; StIdle
+ *   StIdle --MsgDone--&gt; StDone
+ * </pre>
+ *
+ * <p><b>PIN-AT-BUILD (pre-freeze):</b> wire tags + mux id are bean's working convention (round-trip
+ * tested); re-pin against {@code ouroboros-network}.
+ */
 public sealed interface LeiosBlockNotify {
 
-  record RequestNext(int credit) implements LeiosBlockNotify {
-    public RequestNext {
-      LeiosCbor.requireCredit(credit, "credit");
-    }
-  }
+  /** {@code [0, n]} — consumer grants credit for up to {@code n} offers. */
+  record RequestNext(int credit) implements LeiosBlockNotify {}
 
-  record BlockOffer(long slot, byte[] ebHash, long blockHeight) implements LeiosBlockNotify {
+  /** {@code [1, slot, eb_hash, eb_size]} — an EB body is available; {@code ebSize} is a uint32. */
+  record BlockOffer(long slot, byte[] ebHash, long ebSize) implements LeiosBlockNotify {
     public BlockOffer {
-      if (slot < 0 || blockHeight < 0) {
-        throw new IllegalArgumentException("slot and blockHeight must be non-negative");
+      ebHash = ebHash.clone();
+      if (ebSize < 0 || ebSize > LeiosRbFields.MAX_EB_SIZE) {
+        throw new IllegalArgumentException("eb_size out of uint32 range: " + ebSize);
       }
-      ebHash = LeiosCbor.requireHash32(ebHash, "ebHash");
     }
 
+    /** WARNING: returns the internal array by reference; do not mutate. */
     @Override
     public byte[] ebHash() {
-      return ebHash.clone();
-    }
-
-    @Override
-    public boolean equals(Object other) {
-      return other instanceof BlockOffer that
-          && slot == that.slot
-          && blockHeight == that.blockHeight
-          && Arrays.equals(ebHash, that.ebHash);
-    }
-
-    @Override
-    public int hashCode() {
-      int h = Long.hashCode(slot);
-      h = 31 * h + Arrays.hashCode(ebHash);
-      return 31 * h + Long.hashCode(blockHeight);
+      return ebHash;
     }
   }
 
-  record BlockTxsOffer(long slot, byte[] ebHash, long blockHeight) implements LeiosBlockNotify {
+  /**
+   * {@code [2, eb_hash, tx_count]} — all {@code tx_count} transactions an EB references are
+   * available.
+   */
+  record BlockTxsOffer(byte[] ebHash, long txCount) implements LeiosBlockNotify {
     public BlockTxsOffer {
-      if (slot < 0 || blockHeight < 0) {
-        throw new IllegalArgumentException("slot and blockHeight must be non-negative");
+      ebHash = ebHash.clone();
+      if (txCount < 0) {
+        throw new IllegalArgumentException("tx_count must be non-negative: " + txCount);
       }
-      ebHash = LeiosCbor.requireHash32(ebHash, "ebHash");
     }
 
+    /** WARNING: returns the internal array by reference; do not mutate. */
     @Override
     public byte[] ebHash() {
-      return ebHash.clone();
-    }
-
-    @Override
-    public boolean equals(Object other) {
-      return other instanceof BlockTxsOffer that
-          && slot == that.slot
-          && blockHeight == that.blockHeight
-          && Arrays.equals(ebHash, that.ebHash);
-    }
-
-    @Override
-    public int hashCode() {
-      int h = Long.hashCode(slot);
-      h = 31 * h + Arrays.hashCode(ebHash);
-      return 31 * h + Long.hashCode(blockHeight);
+      return ebHash;
     }
   }
 
+  /** {@code [3]} — consumer ends the stream. */
   record Done() implements LeiosBlockNotify {}
 
   default byte[] encode() {
     CborWriter w = new CborWriter();
     switch (this) {
-      case RequestNext request -> w.writeArrayHeader(2).writeUInt(0).writeUInt(request.credit());
-      case BlockOffer offer ->
+      case RequestNext m -> w.writeArrayHeader(2).writeUInt(0).writeUInt(m.credit());
+      case BlockOffer m ->
           w.writeArrayHeader(4)
               .writeUInt(1)
-              .writeUInt(offer.slot())
-              .writeBytes(offer.ebHash())
-              .writeUInt(offer.blockHeight());
-      case BlockTxsOffer offer ->
-          w.writeArrayHeader(4)
-              .writeUInt(2)
-              .writeUInt(offer.slot())
-              .writeBytes(offer.ebHash())
-              .writeUInt(offer.blockHeight());
+              .writeUInt(m.slot())
+              .writeBytes(m.ebHash())
+              .writeUInt(m.ebSize());
+      case BlockTxsOffer m ->
+          w.writeArrayHeader(3).writeUInt(2).writeBytes(m.ebHash()).writeUInt(m.txCount());
       case Done ignored -> w.writeArrayHeader(1).writeUInt(3);
     }
     return w.toByteArray();
@@ -118,28 +104,30 @@ public sealed interface LeiosBlockNotify {
   }
 
   static LeiosBlockNotify decode(CborReader r) {
-    long arity = r.readArrayHeader();
-    long tag = r.readUInt();
-    return switch ((int) tag) {
-      case 0 -> {
-        LeiosCbor.requireArity(arity, 2, "MsgLeiosBlockNotifyRequestNext");
-        yield new RequestNext(Math.toIntExact(r.readUInt()));
-      }
-      case 1 -> {
-        LeiosCbor.requireArity(arity, 4, "MsgLeiosBlockOffer");
-        yield new BlockOffer(
-            r.readUInt(), r.readByteString().toArray(ValueLayout.JAVA_BYTE), r.readUInt());
-      }
-      case 2 -> {
-        LeiosCbor.requireArity(arity, 4, "MsgLeiosBlockTxsOffer");
-        yield new BlockTxsOffer(
-            r.readUInt(), r.readByteString().toArray(ValueLayout.JAVA_BYTE), r.readUInt());
-      }
-      case 3 -> {
-        LeiosCbor.requireArity(arity, 1, "MsgDone");
-        yield new Done();
-      }
+    long n = r.readArrayHeader();
+    int tag = (int) r.readUInt();
+    return switch (tag) {
+      case 0 -> requireArity(n, 2, new RequestNext((int) r.readUInt()));
+      case 1 ->
+          requireArity(
+              n,
+              4,
+              new BlockOffer(
+                  r.readUInt(), r.readByteString().toArray(ValueLayout.JAVA_BYTE), r.readUInt()));
+      case 2 ->
+          requireArity(
+              n,
+              3,
+              new BlockTxsOffer(r.readByteString().toArray(ValueLayout.JAVA_BYTE), r.readUInt()));
+      case 3 -> requireArity(n, 1, new Done());
       default -> throw new ProtocolException("unexpected LeiosBlockNotify tag " + tag);
     };
+  }
+
+  private static LeiosBlockNotify requireArity(long actual, long expected, LeiosBlockNotify msg) {
+    if (actual != expected) {
+      throw new CborException("LeiosBlockNotify arity " + actual + " != " + expected);
+    }
+    return msg;
   }
 }
