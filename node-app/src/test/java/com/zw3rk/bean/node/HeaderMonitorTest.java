@@ -140,6 +140,30 @@ final class HeaderMonitorTest {
         "lab must NOT be a re-hash of this header's own bytes (the one-block-off bug)");
   }
 
+  @Test
+  void aDuplicateOrEarlierSlotHeaderIsNotFoldedIntoTheNonce() {
+    // Idempotency guard (the G1 double-fold fix): the follow loop can re-deliver a block (catch-up→
+    // live overlap, batch re-fetch), so check() must skip a header at or before the last folded
+    // slot.
+    // Re-folding would double-count its VRF contribution into the evolving/candidate nonce and
+    // corrupt the next self-evolved epoch nonce η (the live crypto-only divergence cascade).
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100));
+
+    m.check(header(200, issuer));
+    PraosNonces afterSlot200 = m.nonces();
+    assertNotEquals(Nonce.NEUTRAL, afterSlot200.evolving(), "the first fold evolves the nonce");
+
+    m.check(header(200, issuer)); // exact-slot duplicate → skipped
+    assertEquals(afterSlot200, m.nonces(), "an exact-slot duplicate must not be folded again");
+
+    m.check(header(150, issuer)); // earlier slot (out-of-order / rollback re-delivery) → skipped
+    assertEquals(afterSlot200, m.nonces(), "a header before the last folded slot must be skipped");
+
+    m.check(header(201, issuer)); // a new, later slot → folds
+    assertNotEquals(afterSlot200, m.nonces(), "a new, later slot must fold and advance the nonce");
+  }
+
   private static PoolDistribution distrWith(byte[] issuerVkey, long num, long den) {
     byte[] poolId = Blake2b.hash224(issuerVkey); // poolId = Blake2b-224(cold vkey)
     return new PoolDistribution(

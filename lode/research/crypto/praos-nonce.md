@@ -76,11 +76,21 @@ snapshot decodes to three concrete 32-byte nonces (epoch `db1a6eb2…`, evolving
   expected per-block slot drift. `lastEpochBlock` is the field within-epoch validation never
   exercises (it only feeds the *next* epoch nonce), so this is the first direct confirmation it
   decodes correctly — ruling out a snapshot-decode root cause for the G1 first-boundary divergence.
-- Still pending: the full **cross-boundary** self-evolution soak — load a before-freeze snapshot,
-  fold real blocks across the boundary, and match the next epoch's oracle η (the G1 gate). Every
-  *component* is now verified (decode ✓, applyBlock/tickEpoch ✓ reference, freeze window ✓, lab =
-  prev-hash in both HeaderMonitor and PeerHeaderValidator ✓); the live multi-epoch confirmation is
-  gated on the next Preview boundary (~slot 114,912,000).
+- ~~Still pending: the full **cross-boundary** self-evolution soak~~ — **RUN LIVE 2026-06-17, and it
+  caught the real bug.** Every nonce *component* was correct (decode ✓, applyBlock/tickEpoch ✓
+  reference, freeze window 4k/f ✓, lab = prev-hash ✓) — yet a live producer bootstrapped from a
+  Preview epoch-1329 snapshot diverged on ~82% of epoch-1331 headers (crypto-only VRF failures) with
+  0 forges, while epoch 1330 stayed clean. Root cause was **not** the nonce math but an
+  **integration** gap: `HeaderMonitor.check()` had **no idempotency guard**, and the follow loop
+  re-delivers some blocks (catch-up→live overlap / batch re-fetch). Re-folding a duplicate
+  double-counts its VRF contribution into the evolving/candidate nonce; three duplicates fell in
+  epoch 1330's candidate-tracking window, so η(1331) = candidate ⭒ lastEpochBlock was wrong. Epoch
+  1330 stayed clean only because its η comes straight from the snapshot's *frozen* candidate, not
+  bean's accumulation — which is exactly why the **catch-up** validation (in-order, no duplicates)
+  and the **seeded** nonce-verify diagnostic never reproduced it. Fixed: a `lastFoldedSlot` guard in
+  `check()` (mirroring `LedgerStateTracker`, which already had one — so the *ledger* state never
+  drifted). Regression: `Regression_nonce_duplicate_block_double_fold` (folds across the 0→1 boundary
+  and asserts a duplicate leaves η(1) unchanged) + `HeaderMonitorTest`.
 - ~~The candidate-freeze slot logic~~ — **done** (`PraosNonces.applyBlock` / `tickEpoch`, H-10):
   per block `candidate' = evolving'` until `slot + stabilityWindow ≥ firstSlotNextEpoch` (then
   frozen) and `lab' = prevHashToNonce(hvPrevHash b)` — the header's **prev-hash** (the parent's

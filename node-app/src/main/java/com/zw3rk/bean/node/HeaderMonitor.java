@@ -103,6 +103,18 @@ public final class HeaderMonitor {
   private volatile long currentEpoch;
 
   /**
+   * The slot of the last header this monitor folded into the nonces (idempotency guard). The follow
+   * loop can deliver the same block more than once (catch-up→live overlap, batch re-fetch, a
+   * roll-forward over already-seen blocks); folding a duplicate would <b>double-count</b> its VRF
+   * contribution into the evolving/candidate nonce and corrupt the next self-evolved epoch nonce η
+   * (a crypto-only header-divergence cascade past the first boundary — the {@code
+   * LedgerStateTracker} has the same guard, which is why the <em>ledger</em> state did not drift).
+   * Forward-only: a header at or before this slot is skipped. Follow-thread-confined (only {@link
+   * #check} touches it).
+   */
+  private long lastFoldedSlot = Long.MIN_VALUE;
+
+  /**
    * Per-issuer operational-cert counters (issuerHex → last counter), advanced per block (CONS-5).
    */
   private final Map<String, Long> ocertCounters;
@@ -263,6 +275,16 @@ public final class HeaderMonitor {
       return false;
     }
 
+    // Idempotency guard: the follow loop can re-deliver a block already folded (catch-up→live
+    // overlap, batch re-fetch). Re-folding would double-count this header's VRF contribution into
+    // the
+    // evolving/candidate nonce and corrupt the next epoch nonce η — so skip a header at or before
+    // the
+    // last folded slot. (The block was already validated on its first delivery; no re-log.)
+    if (slot <= lastFoldedSlot) {
+      return true;
+    }
+
     // Advance the maintained nonce across any epoch boundaries this header crossed (normally one):
     // the new epoch nonce is the previous epoch's frozen candidate ⭒ its last-block nonce.
     long epoch = epochs.epochOf(slot);
@@ -421,6 +443,7 @@ public final class HeaderMonitor {
             slot,
             epochs.firstSlotOf(currentEpoch + 1),
             randomnessStabilisationWindow);
+    lastFoldedSlot = slot;
     maybeVerifyNonces(slot);
     return ok;
   }
