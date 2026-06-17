@@ -541,6 +541,7 @@ fabricated.
 | **M8.2 (overlay leadership)** | `OverlayLeadership` — membership + the **exact** `classifyOverlaySlot` slot→delegate schedule (`d=1`) | real Preview blocks at slots 0/20/40: issuer == the scheduled overlay delegate |
 | **M8.0c/8.8 (genesis UTxO)** | `ByronGenesis` — the from-genesis initial-UTxO source (`nonAvvmBalances`; `avvmDistr` deferred) | real Preview byron-genesis: 8 funded addrs all CRC-valid; total 30e15 < 45e15 max |
 | **M8.2 (TPraos authorship)** | `TPraosHeaderVerify` — opcert (cold→hot) + KES signature over the bhbody, reusing `OperationalCert`+`Sum6Kes` | real Preview Alonzo headers' opcert+KES **verify**; tampered header rejected |
+| **M8.2 (TPraos VRF from genesis)** | `TPraosVrf` — two-seed (`seedEta`/`seedL`) `mkSeed` + `SodiumVrf` verify of the nonce + leader VRF; **η₀ = Blake2b256(raw shelley-genesis bytes)** (ouroboros-consensus) | real Preview slot-0 + slot-20 **Alonzo** headers: both VRFs **verify** against η₀ (`363498d1…`); wrong/neutral nonce rejected. The earlier "not derivable" finding was a fixture-vs-config preimage bug |
 | **M8.3 (genesis UTxO)** | `GenesisUtxo` — initial UTxO from byron-genesis; TxId=Blake2b256(addr CBOR)@0 (upstream `fromBalances`) | real Preview: 8 entries, 30e15, deterministic distinct TxIns; end-to-end via the replay gate |
 | **M8.3/4 (apply)** | `UtxoReplay.applyBlock` — per-block UTxO state transition (consume inputs, produce `(txId,i)`→output), reusing `ConwayTx.decodeBodies` | real 1-tx Preview Conway block: inputs consumed, outputs produced; empty block no-op |
 | **M8.4 (cross-era apply)** | same `applyBlock`, proven across the TPraos→Praos era boundary — Alonzo's legacy `[addr,value]` output form decodes + replays, not just Conway's map form | real 1-tx Preview **Alonzo** block (arm 5, chunk 0): pinned input/txId/29B-enterprise-output/coin; input consumed, legacy output produced, unrelated entry untouched |
@@ -570,17 +571,23 @@ zero dangling inputs):**
   per-tx witness/fee/script checks per era (a multi-era `LedgerValidator`; today's is
   Conway-only) + a UTxO-state cross-check against the Preview `ledger/` snapshot. This
   is the substantial multi-era validator effort.
-- **Two-seed VRF stake lottery** — see the finding below.
+- **Two-seed VRF stake lottery** — the from-genesis VRF is **SOLVED** (see below);
+  `TPraosVrf` verifies the two-seed TPraos VRF against η₀. Remaining: the per-block
+  nonce *evolution* across epochs + the TPraos→Praos boundary (to verify VRF beyond
+  epoch 0), then the leadership-threshold check (needs the per-epoch stake distribution).
 
-**VRF finding (2026-06-17).** The `mkSeed` construction is confirmed from upstream
-(`BHeader.hs`): `seed = xor( Blake2b256(word64BE(slot) ‖ η₀), mkNonceFromNumber(0|1) )`.
-But a systematic `SodiumVrf` verify of block 0's real nonce VRF cert over η₀ ∈
-{neutral, Blake2b256(shelley-genesis)} × tag ∈ {none, Blake2b256(cbor 0),
-Blake2b256(be64 0)} **rejected every combination**. So Preview's epoch-0 nonce η₀ is
-**not offline-derivable from shelley-genesis**; grounding the VRF needs the true
-initial nonce (the ledger-state `TPraosState`/initial-nonce, or an authoritative
-vector). A SodiumVrf PASS would be cryptographically definitive — none was found, so
-nothing was committed (the verify is the anti-fabrication safeguard).
+**VRF finding — SOLVED (2026-06-18).** The earlier "not offline-derivable" finding was
+**wrong about the preimage**: η₀ is offline-derivable. The authoritative derivation
+(ouroboros-consensus `Cardano.Tools.DBAnalyser.Block.Cardano`) is `η₀ = Nonce (hashWith
+id content)` = **`Blake2b256` of the _exact raw shelley-genesis file bytes_** — not its
+CBOR, and not a reformatted copy. The prior experiment hashed the *reformatted fixture*
+(2742 B) instead of the on-disk config file (2692 B), so every combination missed.
+With the exact bytes, `η₀ = 363498d1024f84bb39d3fa9593ce391483cb40d479b87233f868d6e57c3a400d`,
+and **both** the nonce-VRF and leader-VRF of the real Preview slot-0 (and slot-20)
+Alonzo headers `SodiumVrf`-verify against it via the confirmed `mkSeed`
+(`seed = xor(Blake2b256(word64BE(slot) ‖ η₀), mkNonceFromNumber(0|1))`,
+`mkNonceFromNumber n = Blake2b256(word64BE(n))`). Landed as `TPraosVrf` (+ `TPraosVrfTest`,
+grounded on the exact genesis + real headers). The cryptographic PASS is definitive.
 
 **Still needs non-local data:** Byron + Shelley/Allegra/Mary (M8.5–M8.8) and mainnet
 (M8.11) require a **preprod** (full Byron→Conway) or **mainnet** node DB.
