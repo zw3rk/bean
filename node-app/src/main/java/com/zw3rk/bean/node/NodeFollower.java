@@ -34,7 +34,9 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import com.zw3rk.bean.node.bench.StageTimer;
+import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxProvider;
+import com.zw3rk.bean.node.relay.N2nResponders;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.VolatileDb;
 import java.util.ArrayList;
@@ -209,6 +211,15 @@ public final class NodeFollower {
                           new MempoolTxProvider(mempool))
                       ::run);
         }
+        // Stage 0 — full duplex (lode/plan/n2n-multipeer-diffusion.md): also run the RESPONDER
+        // bundle
+        // on this OUTBOUND connection, so the upstream relay can sync OUR chain — forged blocks
+        // diffuse, pulled over the same TCP connection we dialed (no inbound listener,
+        // NAT-friendly) —
+        // and pull OUR mempool txs. The peer runs its initiators against these once the link is
+        // hot.
+        N2nResponders.start(mux, new ChainDbChainReader(chainDb), mempool);
+
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
         BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
 
