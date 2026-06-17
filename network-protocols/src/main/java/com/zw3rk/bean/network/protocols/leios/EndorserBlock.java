@@ -16,141 +16,120 @@
  */
 package com.zw3rk.bean.network.protocols.leios;
 
-import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
-import java.util.Set;
 
 /**
- * CIP-0164 Appendix B {@code endorser_block = [ transaction_references : omap<hash32,uint16> ]}.
+ * An <b>Endorser Block (EB)</b> for Linear Leios (CIP-0164): the secondary block a VRF-elected
+ * producer forges alongside its Praos Ranking Block. An EB does <em>not</em> embed transaction
+ * bodies — it carries only <b>transaction references</b>: an ordered map {@code tx_hash → tx_size}.
+ * The bodies diffuse separately and are pulled by hash over the Leios fetch protocol; the EB is
+ * anchored into the ledger only when a later RB embeds a quorum {@link LeiosCertificate} over it.
  *
- * <p>The map is emitted in the caller-supplied order. Duplicate transaction hashes are rejected so
- * the Java value preserves the CDDL omap uniqueness rule.
+ * <p>See {@code lode/research/leios/cip-0164.md} §2–3 and {@code lode/plan/leios-implementation.md}
+ * (M8.0). The {@link #id()} (Blake2b-256 of the EB's CBOR) is the hash referenced by the RB
+ * header's {@code announced_eb} and bound into every {@link LeiosVote}.
+ *
+ * <p><b>PIN-AT-BUILD (pre-freeze).</b> CIP-0164's CDDL is not frozen: the EB may grow fields beyond
+ * {@code transaction_references}, and the map's canonical ordering rule is unsettled (the CIP says
+ * "preserving insertion order" yet "deterministic serialization"). This codec preserves insertion
+ * order and is exercised only by round-trip tests (encode∘decode = id) until upstream golden
+ * vectors exist; re-pin the exact CDDL + ordering and add positive/negative golden tests at the
+ * freeze.
  */
-public record EndorserBlock(List<TxRef> references, byte[] rawCbor) {
+public record EndorserBlock(List<TxRef> references) {
 
+  /** A single transaction reference: the tx's hash and its serialized byte size. */
   public record TxRef(byte[] txHash, long txSize) {
     public TxRef {
-      txHash = LeiosCbor.requireHash32(txHash, "txHash");
-      LeiosCbor.requireUInt16(txSize, "txSize");
+      txHash = txHash.clone();
+      if (txSize < 0) {
+        throw new IllegalArgumentException("tx size must be non-negative: " + txSize);
+      }
     }
 
+    /** WARNING: returns the internal array by reference; do not mutate. */
     @Override
     public byte[] txHash() {
-      return txHash.clone();
+      return txHash;
     }
 
     @Override
-    public boolean equals(Object other) {
-      return other instanceof TxRef that
-          && txSize == that.txSize
-          && Arrays.equals(txHash, that.txHash);
+    public boolean equals(Object o) {
+      return o instanceof TxRef r
+          && r.txSize == txSize
+          && java.util.Arrays.equals(r.txHash, txHash);
     }
 
     @Override
     public int hashCode() {
-      return 31 * Long.hashCode(txSize) + Arrays.hashCode(txHash);
+      return 31 * Long.hashCode(txSize) + java.util.Arrays.hashCode(txHash);
     }
   }
 
-  public EndorserBlock(List<TxRef> references) {
-    this(references, null);
-  }
-
+  /** Defensive copy: the references list is snapshotted so the EB is immutable. */
   public EndorserBlock {
     references = List.copyOf(references);
-    Set<String> seen = new HashSet<>();
-    HexFormat hex = HexFormat.of();
-    for (TxRef ref : references) {
-      if (!seen.add(hex.formatHex(ref.txHash()))) {
-        throw new IllegalArgumentException("duplicate endorser-block tx reference");
-      }
-    }
-    rawCbor = rawCbor == null ? null : rawCbor.clone();
   }
 
-  @Override
-  public byte[] rawCbor() {
-    return rawCbor == null ? null : rawCbor.clone();
-  }
-
+  /** Number of transactions this EB references. */
   public int referenceCount() {
     return references.size();
   }
 
+  /**
+   * The total byte size of all referenced transactions (the EB's contribution to {@code S_EB-tx}).
+   */
   public long totalTxBytes() {
     long sum = 0;
-    for (TxRef ref : references) {
-      sum += ref.txSize();
+    for (TxRef r : references) {
+      sum += r.txSize();
     }
     return sum;
   }
 
+  /**
+   * The EB hash — Blake2b-256 over the EB's canonical CBOR. This is the value the RB header's
+   * {@code announced_eb} carries and that every vote/certificate binds to.
+   */
   public byte[] id() {
     return Blake2b.hash256(encode());
   }
 
+  /** Encode as a CBOR map {@code { tx_hash => tx_size }}, references in order. */
   public byte[] encode() {
-    if (rawCbor != null) {
-      return rawCbor.clone();
-    }
-    return encodeCanonical();
-  }
-
-  public byte[] encodeCanonical() {
     CborWriter w = new CborWriter();
-    encode(w);
+    w.writeMapHeader(references.size());
+    for (TxRef r : references) {
+      w.writeBytes(r.txHash());
+      w.writeUInt(r.txSize());
+    }
     return w.toByteArray();
   }
 
-  public void encode(CborWriter w) {
-    w.writeArrayHeader(1).writeMapHeader(references.size());
-    for (TxRef ref : references) {
-      w.writeBytes(ref.txHash());
-      w.writeUInt(ref.txSize());
-    }
-  }
-
+  /** Decode from the CBOR map form produced by {@link #encode()}. */
   public static EndorserBlock decode(byte[] bytes) {
     return decode(new CborReader(MemorySegment.ofArray(bytes)));
   }
 
+  /** Decode from an open reader (so EBs can be parsed inside a larger message). */
   public static EndorserBlock decode(CborReader r) {
-    long start = r.position();
-    long arity = r.readArrayHeader();
-    LeiosCbor.requireArity(arity, 1, "endorser_block");
     long pairs = r.readMapHeader();
     if (pairs < 0) {
-      throw new CborException("indefinite-length endorser_block map is not supported");
+      throw new com.zw3rk.bean.cbor.CborException(
+          "indefinite-length EB transaction_references map is not supported");
     }
-    if (pairs > LeiosCbor.MAX_LIST_ITEMS) {
-      throw new ProtocolException("endorser_block map too large: " + pairs);
-    }
-    List<TxRef> refs = new ArrayList<>((int) pairs);
+    List<TxRef> refs = new ArrayList<>((int) Math.min(pairs, 1 << 16));
     for (long i = 0; i < pairs; i++) {
       byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
       long size = r.readUInt();
       refs.add(new TxRef(hash, size));
     }
-    return new EndorserBlock(refs, r.copyBytes(start, r.position()));
-  }
-
-  @Override
-  public boolean equals(Object other) {
-    return other instanceof EndorserBlock that && references.equals(that.references);
-  }
-
-  @Override
-  public int hashCode() {
-    return references.hashCode();
+    return new EndorserBlock(refs);
   }
 }

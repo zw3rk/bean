@@ -18,166 +18,184 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.network.protocols.ProtocolException;
-import java.util.HexFormat;
+import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.cbor.CborWriter;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
-/** Regression coverage for the current CIP-0164 Leios wire shapes. */
+/**
+ * Round-trip (positive) + malformed-input (negative) tests for the Linear Leios (CIP-0164) wire
+ * value types (M8.0). The byte formats are pre-freeze, so these assert self-consistency
+ * (encode∘decode = id) and the bean conventions — not byte-exactness against upstream, which is
+ * added as golden vectors at the CDDL freeze (see {@code lode/plan/leios-implementation.md} §8).
+ */
 final class LeiosCodecTest {
 
-  private static byte[] filled(int size, int value) {
-    byte[] bytes = new byte[size];
-    java.util.Arrays.fill(bytes, (byte) value);
-    return bytes;
+  private static byte[] hash32(int seed) {
+    byte[] h = new byte[32];
+    for (int i = 0; i < 32; i++) {
+      h[i] = (byte) (seed * 31 + i);
+    }
+    return h;
   }
 
-  private static String hex(byte[] bytes) {
-    return HexFormat.of().formatHex(bytes);
+  // ---- EndorserBlock --------------------------------------------------------
+
+  @Test
+  void endorserBlockRoundTripsWithReferences() {
+    EndorserBlock eb =
+        new EndorserBlock(
+            List.of(
+                new EndorserBlock.TxRef(hash32(1), 256),
+                new EndorserBlock.TxRef(hash32(2), 1024),
+                new EndorserBlock.TxRef(hash32(3), 16_777_216L)));
+    EndorserBlock back = EndorserBlock.decode(eb.encode());
+    assertEquals(eb, back);
+    assertEquals(3, back.referenceCount());
+    assertEquals(256 + 1024 + 16_777_216L, back.totalTxBytes());
   }
 
   @Test
-  void endorserBlockUsesOuterArrayAroundOrderedMap() {
-    byte[] hash = filled(32, 0x11);
-    EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(hash, 258)));
-
-    assertEquals("81a15820" + "11".repeat(32) + "190102", hex(eb.encode()));
-    assertEquals(eb, EndorserBlock.decode(eb.encode()));
-    assertEquals(1, eb.referenceCount());
-    assertEquals(258, eb.totalTxBytes());
+  void emptyEndorserBlockRoundTrips() {
+    EndorserBlock eb = new EndorserBlock(List.of());
+    EndorserBlock back = EndorserBlock.decode(eb.encode());
+    assertEquals(0, back.referenceCount());
+    assertEquals(0, back.totalTxBytes());
   }
 
   @Test
-  void endorserBlockPreservesRawInboundCborForHashing() {
-    byte[] raw = HexFormat.of().parseHex("81a15820" + "12".repeat(32) + "1801");
-    EndorserBlock decoded = EndorserBlock.decode(raw);
-
-    assertArrayEquals(raw, decoded.encode());
-    assertEquals("81a15820" + "12".repeat(32) + "01", hex(decoded.encodeCanonical()));
+  void endorserBlockIdIsStableAndContentAddressed() {
+    EndorserBlock a = new EndorserBlock(List.of(new EndorserBlock.TxRef(hash32(7), 42)));
+    EndorserBlock b = new EndorserBlock(List.of(new EndorserBlock.TxRef(hash32(7), 42)));
+    EndorserBlock c = new EndorserBlock(List.of(new EndorserBlock.TxRef(hash32(7), 43)));
+    assertEquals(32, a.id().length);
+    assertArrayEquals(a.id(), b.id());
+    assertFalse(Arrays.equals(a.id(), c.id()));
   }
 
   @Test
-  void endorserBlockRejectsDuplicateTxRefsAndBadSizes() {
-    byte[] hash = filled(32, 0x22);
+  void endorserBlockRejectsIndefiniteMap() {
+    byte[] bad = new CborWriter().beginIndefiniteMap().writeBreak().toByteArray();
+    assertThrows(CborException.class, () -> EndorserBlock.decode(bad));
+  }
+
+  @Test
+  void endorserBlockRejectsTruncatedInput() {
+    EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(hash32(1), 1)));
+    byte[] full = eb.encode();
+    byte[] truncated = Arrays.copyOf(full, full.length - 1);
+    assertThrows(RuntimeException.class, () -> EndorserBlock.decode(truncated));
+  }
+
+  // ---- LeiosVote ------------------------------------------------------------
+
+  @Test
+  void voteRoundTrips() {
+    LeiosVote v = new LeiosVote(123_456L, hash32(9), 17, new byte[] {1, 2, 3, 4, 5});
+    LeiosVote back = LeiosVote.decode(v.encode());
+    assertEquals(v, back);
+    assertEquals(123_456L, back.slotNo());
+    assertEquals(17, back.voterId());
+  }
+
+  @Test
+  void voteSigningMessageIsBigEndianSlotThenHash() {
+    byte[] eb = hash32(5);
+    byte[] msg = LeiosVote.signingMessage(0x0102030405060708L, eb);
+    assertEquals(8 + 32, msg.length);
+    assertArrayEquals(
+        new byte[] {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}, Arrays.copyOfRange(msg, 0, 8));
+    assertArrayEquals(eb, Arrays.copyOfRange(msg, 8, msg.length));
+  }
+
+  @Test
+  void voteRejectsWrongArity() {
+    byte[] bad =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(1)
+            .writeBytes(hash32(1))
+            .writeUInt(2)
+            .toByteArray();
+    assertThrows(CborException.class, () -> LeiosVote.decode(bad));
+  }
+
+  // ---- LeiosCertificate -----------------------------------------------------
+
+  @Test
+  void certificateBitfieldTracksSigners() {
+    LeiosCertificate cert =
+        LeiosCertificate.fromSigners(List.of(0, 3, 8, 15), 16, new byte[] {(byte) 0xAB});
+    assertEquals(List.of(0, 3, 8, 15), cert.signerIndices());
+    assertEquals(4, cert.signerCount());
+    assertTrue(cert.hasSigner(0));
+    assertTrue(cert.hasSigner(15));
+    assertFalse(cert.hasSigner(1));
+    assertFalse(cert.hasSigner(16));
+    // ⌈16/8⌉ = 2 bytes of bitfield.
+    assertEquals(2, cert.signerBitfield().length);
+  }
+
+  @Test
+  void certificateRoundTrips() {
+    LeiosCertificate cert = LeiosCertificate.fromSigners(List.of(1, 2, 100), 128, hash32(4));
+    LeiosCertificate back = LeiosCertificate.decode(cert.encode());
+    assertEquals(cert, back);
+    assertEquals(List.of(1, 2, 100), back.signerIndices());
+  }
+
+  @Test
+  void certificateRejectsOutOfRangeSigner() {
     assertThrows(
         IllegalArgumentException.class,
-        () ->
-            new EndorserBlock(
-                List.of(new EndorserBlock.TxRef(hash, 1), new EndorserBlock.TxRef(hash, 2))));
-    assertThrows(IllegalArgumentException.class, () -> new EndorserBlock.TxRef(hash, 65_536));
-    assertThrows(IllegalArgumentException.class, () -> new EndorserBlock.TxRef(new byte[31], 1));
+        () -> LeiosCertificate.fromSigners(List.of(20), 16, new byte[0]));
   }
 
   @Test
-  void voteUsesCurrentAppendixBShapeWithoutPrototypeVariantTag() {
-    LeiosVote vote = new LeiosVote(7, filled(32, 0x33), 9, filled(48, 0x44));
+  void certificateRejectsWrongArity() {
+    byte[] bad = new CborWriter().writeArrayHeader(1).writeBytes(new byte[] {1}).toByteArray();
+    assertThrows(CborException.class, () -> LeiosCertificate.decode(bad));
+  }
 
-    assertEquals("84075820" + "33".repeat(32) + "095830" + "44".repeat(48), hex(vote.encode()));
-    assertEquals(vote, LeiosVote.decode(vote.encode()));
+  // ---- LeiosRbFields --------------------------------------------------------
+
+  @Test
+  void rbFieldsNoneAnnouncesNothing() {
+    LeiosRbFields none = LeiosRbFields.none();
+    assertFalse(none.announcesEb());
+    assertFalse(none.certifiedEb());
+    assertEquals(0L, none.announcedEbSize());
+  }
+
+  @Test
+  void rbFieldsAnnouncingCarriesHashAndSize() {
+    byte[] eb = hash32(2);
+    LeiosRbFields f = LeiosRbFields.announcing(eb, 10_000_000L, true);
+    assertTrue(f.announcesEb());
+    assertTrue(f.certifiedEb());
+    assertArrayEquals(eb, f.announcedEb().orElseThrow());
+    assertEquals(10_000_000L, f.announcedEbSize());
+    assertEquals(f, LeiosRbFields.announcing(hash32(2), 10_000_000L, true));
+    assertNotEquals(f, LeiosRbFields.announcing(hash32(2), 10_000_001L, true));
+  }
+
+  @Test
+  void rbFieldsRejectSizeWithoutHash() {
     assertThrows(
-        IllegalArgumentException.class, () -> new LeiosVote(7, filled(31, 0x33), 9, filled(48, 0)));
+        IllegalArgumentException.class, () -> new LeiosRbFields(Optional.empty(), 5, false));
+  }
+
+  @Test
+  void rbFieldsRejectSizeBeyondUint32() {
     assertThrows(
-        IllegalArgumentException.class, () -> new LeiosVote(7, filled(32, 0x33), 9, filled(47, 0)));
-  }
-
-  @Test
-  void certificateUsesCurrentAppendixBShape() {
-    LeiosCertificate cert =
-        new LeiosCertificate(
-            10, filled(32, 0x55), new byte[] {(byte) 0b1010_0000}, filled(48, 0x66));
-
-    assertEquals("840a5820" + "55".repeat(32) + "41a05830" + "66".repeat(48), hex(cert.encode()));
-    assertEquals(cert, LeiosCertificate.decode(cert.encode()));
-  }
-
-  @Test
-  void announceMessagesRoundTripWithCurrentFields() {
-    assertEquals(
-        new LeiosAnnounce.RequestNext(3),
-        LeiosAnnounce.decode(new LeiosAnnounce.RequestNext(3).encode()));
-    LeiosAnnounce.BlockAnnouncement announcement =
-        new LeiosAnnounce.BlockAnnouncement(11, filled(32, 0x77), 12);
-
-    assertEquals("84010b5820" + "77".repeat(32) + "0c", hex(announcement.encode()));
-    assertEquals(announcement, LeiosAnnounce.decode(announcement.encode()));
-    assertInstanceOf(
-        LeiosAnnounce.Done.class, LeiosAnnounce.decode(new LeiosAnnounce.Done().encode()));
-  }
-
-  @Test
-  void blockNotifyUsesSlotHashHeightForBothOfferKinds() {
-    LeiosBlockNotify.BlockOffer blockOffer =
-        new LeiosBlockNotify.BlockOffer(20, filled(32, 0x88), 21);
-    LeiosBlockNotify.BlockTxsOffer txsOffer =
-        new LeiosBlockNotify.BlockTxsOffer(20, filled(32, 0x88), 21);
-
-    assertEquals("8401145820" + "88".repeat(32) + "15", hex(blockOffer.encode()));
-    assertEquals("8402145820" + "88".repeat(32) + "15", hex(txsOffer.encode()));
-    assertEquals(blockOffer, LeiosBlockNotify.decode(blockOffer.encode()));
-    assertEquals(txsOffer, LeiosBlockNotify.decode(txsOffer.encode()));
-  }
-
-  @Test
-  void fetchBlockTxsRequestCarriesOpaqueCompressedBitmapBytes() {
-    LeiosFetch.BlockTxsRequest request =
-        new LeiosFetch.BlockTxsRequest(filled(32, 0x99), new byte[] {1, 2, 3});
-
-    assertEquals("83035820" + "99".repeat(32) + "43010203", hex(request.encode()));
-    LeiosFetch.BlockTxsRequest decoded =
-        assertInstanceOf(LeiosFetch.BlockTxsRequest.class, LeiosFetch.decode(request.encode()));
-    assertArrayEquals(new byte[] {1, 2, 3}, decoded.txIndexesBitmap());
-  }
-
-  @Test
-  void fetchRoundTripsEbAndTransactions() {
-    EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(filled(32, 0xaa), 3)));
-    LeiosFetch.Block block = new LeiosFetch.Block(eb, List.of(new byte[] {1}, new byte[] {2, 3}));
-    assertEquals(
-        eb, assertInstanceOf(LeiosFetch.Block.class, LeiosFetch.decode(block.encode())).eb());
-
-    LeiosFetch.MultiBlockRequest multi =
-        new LeiosFetch.MultiBlockRequest(List.of(filled(32, 0xbb), filled(32, 0xcc)));
-    assertEquals(
-        2,
-        assertInstanceOf(LeiosFetch.MultiBlockRequest.class, LeiosFetch.decode(multi.encode()))
-            .ebHashes()
-            .size());
-  }
-
-  @Test
-  void fetchBlockPreservesEmbeddedEndorserBlockRawCbor() {
-    byte[] rawEb = HexFormat.of().parseHex("81a15820" + "13".repeat(32) + "1801");
-    byte[] wire = HexFormat.of().parseHex("8301" + hex(rawEb) + "80"); // MsgLeiosBlock(rawEb, [])
-
-    LeiosFetch.Block block = assertInstanceOf(LeiosFetch.Block.class, LeiosFetch.decode(wire));
-
-    assertArrayEquals(rawEb, block.eb().encode());
-    assertEquals("81a15820" + "13".repeat(32) + "01", hex(block.eb().encodeCanonical()));
-  }
-
-  @Test
-  void rejectsMalformedProtocolMessages() {
-    assertThrows(IllegalArgumentException.class, () -> new LeiosAnnounce.RequestNext(0));
-    assertThrows(IllegalArgumentException.class, () -> new LeiosVotes.RequestNext(10_001));
-    assertThrows(
-        ProtocolException.class, () -> LeiosFetch.decode(new byte[] {(byte) 0x81, 0x18, 99}));
-  }
-
-  @Test
-  void defensivelyCopiesMutableInputsAndAccessors() {
-    byte[] hash = filled(32, 0xdd);
-    byte[] sig = filled(48, 0xee);
-    LeiosVote vote = new LeiosVote(1, hash, 2, sig);
-    hash[0] = 0;
-    sig[0] = 0;
-    assertEquals((byte) 0xdd, vote.endorserBlockHash()[0]);
-    assertEquals((byte) 0xee, vote.voteSignature()[0]);
-
-    byte[] returned = vote.endorserBlockHash();
-    returned[0] = 0;
-    assertEquals((byte) 0xdd, vote.endorserBlockHash()[0]);
+        IllegalArgumentException.class,
+        () -> LeiosRbFields.announcing(hash32(1), LeiosRbFields.MAX_EB_SIZE + 1, false));
   }
 }

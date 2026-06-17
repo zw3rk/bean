@@ -23,73 +23,114 @@ import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 
 /**
- * CIP-0164 Appendix B {@code leios_vote = [ slot_no, endorser_block_hash, voter_id, signature ]}.
+ * A single Leios committee <b>vote</b> (CIP-0164): a committee member's BLS signature endorsing an
+ * Endorser Block. A vote carries the announcing RB's {@code slot_no}, the {@code
+ * endorser_block_hash} it endorses, the member's {@code voter_id} (its index in the epoch's
+ * Fait-Accompli committee), and the BLS {@code vote_signature}.
+ *
+ * <p>The signature is over {@link #signingMessage(long, byte[])} — {@code slot_no ‖ eb_hash} —
+ * which binds the vote to the exact ledger state the EB extends, so it cannot be replayed against a
+ * different state. See {@code lode/research/leios/cip-0164.md} §5.
+ *
+ * <p><b>PIN-AT-BUILD (pre-freeze).</b> The CDDL of a vote, the {@code voter_id} width, and the
+ * exact signing-message byte layout are not frozen. This codec/preimage is bean's working
+ * convention (8-byte big-endian slot ‖ 32-byte hash, mirroring the Praos VRF slot encoding)
+ * exercised by round-trip tests only; re-pin against CIP-0164 Appendix B + {@code
+ * crypto-benchmarks.rs} at the freeze, with positive/negative golden vectors.
  */
-public record LeiosVote(long slot, byte[] endorserBlockHash, long voterId, byte[] voteSignature) {
+public record LeiosVote(long slotNo, byte[] ebHash, int voterId, byte[] signature) {
 
   public LeiosVote {
-    if (slot < 0) {
-      throw new IllegalArgumentException("slot must be non-negative: " + slot);
+    ebHash = ebHash.clone();
+    signature = signature.clone();
+    if (slotNo < 0) {
+      throw new IllegalArgumentException("slot must be non-negative: " + slotNo);
     }
     if (voterId < 0) {
-      throw new IllegalArgumentException("voterId must be non-negative: " + voterId);
+      throw new IllegalArgumentException("voter_id must be non-negative: " + voterId);
     }
-    endorserBlockHash = LeiosCbor.requireHash32(endorserBlockHash, "endorserBlockHash");
-    voteSignature = LeiosCbor.requireSignature(voteSignature, "voteSignature");
   }
 
+  /** WARNING: returns the internal array by reference; do not mutate. */
   @Override
-  public byte[] endorserBlockHash() {
-    return endorserBlockHash.clone();
+  public byte[] ebHash() {
+    return ebHash;
   }
 
+  /** WARNING: returns the internal array by reference; do not mutate. */
   @Override
-  public byte[] voteSignature() {
-    return voteSignature.clone();
+  public byte[] signature() {
+    return signature;
   }
 
+  /**
+   * The message a vote signs: {@code slot_no} as an 8-byte big-endian integer, concatenated with
+   * the raw {@code endorser_block_hash} bytes. Mirrors the Praos VRF input's {@code word64BE(slot)}
+   * convention (see {@code lode/research/crypto/}). PIN-AT-BUILD.
+   */
+  public static byte[] signingMessage(long slotNo, byte[] ebHash) {
+    byte[] msg = new byte[8 + ebHash.length];
+    for (int i = 0; i < 8; i++) {
+      msg[i] = (byte) (slotNo >>> (56 - 8 * i));
+    }
+    System.arraycopy(ebHash, 0, msg, 8, ebHash.length);
+    return msg;
+  }
+
+  /** This vote's signing message (the bytes its {@link #signature()} must verify against). */
+  public byte[] signingMessage() {
+    return signingMessage(slotNo, ebHash);
+  }
+
+  /** Encode as a CBOR array {@code [slot_no, eb_hash, voter_id, vote_signature]}. */
   public byte[] encode() {
     CborWriter w = new CborWriter();
     encode(w);
     return w.toByteArray();
   }
 
+  /** Encode into an open writer (so votes can be embedded in a message batch). */
   public void encode(CborWriter w) {
-    w.writeArrayHeader(4)
-        .writeUInt(slot)
-        .writeBytes(endorserBlockHash)
-        .writeUInt(voterId)
-        .writeBytes(voteSignature);
+    w.writeArrayHeader(4);
+    w.writeUInt(slotNo);
+    w.writeBytes(ebHash);
+    w.writeUInt(voterId);
+    w.writeBytes(signature);
   }
 
+  /** Decode from the CBOR array form. */
   public static LeiosVote decode(byte[] bytes) {
     return decode(new CborReader(MemorySegment.ofArray(bytes)));
   }
 
+  /** Decode from an open reader (so votes can be read out of a batch). */
   public static LeiosVote decode(CborReader r) {
-    long arity = r.readArrayHeader();
-    LeiosCbor.requireArity(arity, 4, "leios_vote");
-    return new LeiosVote(
-        r.readUInt(),
-        r.readByteString().toArray(ValueLayout.JAVA_BYTE),
-        r.readUInt(),
-        r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+    long n = r.readArrayHeader();
+    if (n != 4) {
+      throw new com.zw3rk.bean.cbor.CborException(
+          "expected a 4-element Leios vote array but found " + n);
+    }
+    long slot = r.readUInt();
+    byte[] ebHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    long voterId = r.readUInt();
+    byte[] sig = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return new LeiosVote(slot, ebHash, Math.toIntExact(voterId), sig);
   }
 
   @Override
-  public boolean equals(Object other) {
-    return other instanceof LeiosVote that
-        && slot == that.slot
-        && voterId == that.voterId
-        && Arrays.equals(endorserBlockHash, that.endorserBlockHash)
-        && Arrays.equals(voteSignature, that.voteSignature);
+  public boolean equals(Object o) {
+    return o instanceof LeiosVote v
+        && v.slotNo == slotNo
+        && v.voterId == voterId
+        && Arrays.equals(v.ebHash, ebHash)
+        && Arrays.equals(v.signature, signature);
   }
 
   @Override
   public int hashCode() {
-    int h = Long.hashCode(slot);
-    h = 31 * h + Arrays.hashCode(endorserBlockHash);
-    h = 31 * h + Long.hashCode(voterId);
-    return 31 * h + Arrays.hashCode(voteSignature);
+    int h = Long.hashCode(slotNo);
+    h = 31 * h + voterId;
+    h = 31 * h + Arrays.hashCode(ebHash);
+    return 31 * h + Arrays.hashCode(signature);
   }
 }
