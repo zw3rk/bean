@@ -721,6 +721,48 @@ public final class ConwayTx {
   }
 
   /**
+   * The distinct transaction inputs at body map {@code key} (0 = spent inputs, 13 = collateral
+   * inputs), decoded <em>leniently</em> for era-agnostic UTxO replay: only the requested key is
+   * read, so the body may carry any other (era-specific) keys this strict Conway decoder would
+   * reject — e.g. key 6 {@code update}, present in Alonzo/Babbage bodies but removed in Conway.
+   * Returns an empty list when the key is absent.
+   *
+   * <p>Crucially it mirrors <em>pre-Conway</em> {@code decodeSet}, which silently collapses
+   * duplicate array elements; only Conway's {@code decodeSetEnforceNoDuplicates} (TX-14, see {@link
+   * #decodeInputs}) rejects them. Real historical Babbage transactions on Preview carry duplicate
+   * input array elements, so a strict decode would (wrongly) reject a chain block. Here we return
+   * the <em>distinct</em> inputs, order preserved, never throwing — the set of UTxO entries to
+   * consume.
+   *
+   * <p>This does not weaken {@link #decodeBody}/{@link #decodeInputs}: those remain strict for
+   * Conway validation and its negative tests. This is a replay-only projection.
+   */
+  public static List<Transaction.Input> bodyInputs(byte[] bodyBytes, int key) {
+    byte[] raw = rawAtBodyKey(bodyBytes, key);
+    if (raw == null) {
+      return List.of();
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // optional set tag (258)
+    }
+    List<Transaction.Input> inputs = new ArrayList<>();
+    Set<String> seen =
+        new HashSet<>(); // Transaction.Input has reference equality; dedupe on content
+    forEachItem(
+        r,
+        () -> {
+          r.readArrayHeader(); // [tx_id, index]
+          byte[] txId = bytes(r.readByteString());
+          long index = r.readUInt();
+          if (seen.add(HexFormat.of().formatHex(txId) + ':' + index)) {
+            inputs.add(new Transaction.Input(txId, index));
+          }
+        });
+    return inputs;
+  }
+
+  /**
    * The raw CBOR of the transaction-body map value at {@code wantKey}, or {@code null} if absent.
    */
   private static byte[] rawAtBodyKey(byte[] bodyBytes, int wantKey) {

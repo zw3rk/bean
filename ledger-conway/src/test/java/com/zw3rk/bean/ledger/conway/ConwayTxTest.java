@@ -870,4 +870,82 @@ final class ConwayTxTest {
     assertEquals(1, sets.get(0).vkeyWitnesses().size());
     assertArrayEquals(vkey, sets.get(0).vkeyWitnesses().get(0).vkey());
   }
+
+  @Test
+  void bodyInputsReadsRequestedKeyLenientlyIgnoringOtherEraKeys() {
+    // For era-agnostic UTxO replay, bodyInputs reads only the requested input key (0 = spent,
+    // 13 = collateral) and tolerates other body keys — here key 6 (update), an Alonzo/Babbage field
+    // Conway removed. The strict whole-body decoder still rejects key 6 (negative-test guarantee).
+    byte[] in0 = filled(32, 0xAB);
+    byte[] coll = filled(32, 0xCD);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0) // inputs
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(in0)
+            .writeUInt(0)
+            .writeUInt(6) // update (removed in Conway) — must be tolerated by the projection
+            .writeUInt(0)
+            .writeUInt(13) // collateral inputs
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(coll)
+            .writeUInt(1)
+            .toByteArray();
+
+    List<Transaction.Input> spent = ConwayTx.bodyInputs(body, 0);
+    assertEquals(1, spent.size());
+    assertArrayEquals(in0, spent.get(0).txId());
+    assertEquals(0, spent.get(0).index());
+
+    List<Transaction.Input> collateral = ConwayTx.bodyInputs(body, 13);
+    assertEquals(1, collateral.size());
+    assertArrayEquals(coll, collateral.get(0).txId());
+    assertEquals(1, collateral.get(0).index());
+
+    assertTrue(ConwayTx.bodyInputs(body, 99).isEmpty(), "absent key -> empty list");
+
+    byte[] segment = new CborWriter().writeArrayHeader(1).writeEncoded(body).toByteArray();
+    assertThrows(
+        IllegalStateException.class,
+        () -> ConwayTx.decodeBodies(segment),
+        "the strict whole-body decoder still rejects key 6 — bodyInputs does not weaken it");
+  }
+
+  @Test
+  void bodyInputsCollapsesPreConwayDuplicateInputArrayElements() {
+    // A real Babbage transaction (Preview chunk 11754) lists the SAME input twice in its key-0
+    // array. Pre-Conway decodeSet collapses duplicates; only Conway's decodeSetEnforceNoDuplicates
+    // (TX-14) rejects them. bodyInputs mirrors the lenient pre-Conway form for replay.
+    byte[] dup =
+        java.util.HexFormat.of()
+            .parseHex("38242dd3b8a4189fd854c61cdf9cd086b975d459f9dac664b1d0666ba0c0f6d9");
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(0)
+            .writeArrayHeader(2) // two elements...
+            .writeArrayHeader(2)
+            .writeBytes(dup)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeBytes(dup)
+            .writeUInt(0) // ...identical
+            .toByteArray();
+
+    List<Transaction.Input> inputs = ConwayTx.bodyInputs(body, 0);
+    assertEquals(1, inputs.size(), "duplicate input array elements collapse to one distinct input");
+    assertArrayEquals(dup, inputs.get(0).txId());
+    assertEquals(0, inputs.get(0).index());
+
+    byte[] segment = new CborWriter().writeArrayHeader(1).writeEncoded(body).toByteArray();
+    assertThrows(
+        IllegalStateException.class,
+        () -> ConwayTx.decodeBodies(segment),
+        "Conway's strict decoder rejects the duplicate (TX-14) — bodyInputs must not inherit that");
+  }
 }
