@@ -196,10 +196,11 @@ bench-compare: ## 📊 Gate a candidate replay vs a baseline, noise-aware (BASE=
 	$(NIX) ./scripts/bench-compare.sh "$(strip $(BASE))" "$(strip $(CAND))"
 
 #=== Living documentation (rule 2) =============================================
-docs: ## 📚 Refresh lode/ indices
+docs: ## 📚 Refresh lode/ indices (OKF frontmatter + per-dir index.md — ADR-0019)
+	$(NIX) ./scripts/lode-frontmatter.sh
 	$(NIX) ./scripts/lode-index.sh
 
-docs-check: ## 📚 Verify lode/ links + ADR numbering
+docs-check: ## 📚 Verify lode/ links + ADR numbering + OKF conformance
 	$(NIX) ./scripts/lode-check.sh
 
 cddl-check: ## 📐 Validate bean's encoded wire messages against the vendored Cardano CDDL (cddl/specs/)
