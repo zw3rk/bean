@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.byron;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.zip.CRC32;
@@ -117,6 +118,39 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
   /** A defensive copy of the original wire (CBOR) bytes. */
   public byte[] toCbor() {
     return raw.clone();
+  }
+
+  /**
+   * Re-encode an address from its components to the canonical Byron wire form, computing the CRC32
+   * over the freshly serialized payload: {@code [ #6.24(bstr [root, attributes, addrType]), crc32
+   * ]}. For a well-formed address this reproduces the original bytes; it is also the construction
+   * path for a newly built address (e.g. from a verified bootstrap-witness root, M8.8).
+   */
+  public static byte[] encode(byte[] root, byte[] attributesCbor, int addrType) {
+    byte[] payload =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeBytes(root)
+            .writeEncoded(attributesCbor) // the attribute map, spliced verbatim
+            .writeUInt(addrType)
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeCborInCbor(payload) // tag-24 wrapped payload
+        .writeUInt(crc32(payload))
+        .toByteArray();
+  }
+
+  /**
+   * This address re-encoded from its components — reproduces {@link #toCbor()} for a valid address.
+   */
+  public byte[] encode() {
+    return encode(root, attributesCbor, addrType);
+  }
+
+  /** The Base58 text form (the address as it appears to users / on the wire as a string). */
+  public String toBase58() {
+    return Base58.encode(encode());
   }
 
   private static long crc32(byte[] data) {

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.byron;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -67,6 +68,20 @@ final class ByronAddressTest {
   void roundTripsBase58ThenBack() {
     // Decoding then re-Base58-encoding the original CBOR must reproduce the address string exactly.
     assertEquals(YOROI_MAINNET, Base58.encode(ByronAddress.fromBase58(YOROI_MAINNET).toCbor()));
+  }
+
+  @Test
+  void reEncodesComponentsToTheExactWireBytes() {
+    // Rebuilding the CBOR from the decoded components (and recomputing the CRC) must reproduce the
+    // original wire bytes — for both empty and non-empty attribute maps. Non-circular: the decode
+    // is
+    // CRC-anchored to real addresses, so matching their bytes validates the encoder against
+    // reality.
+    for (String s : new String[] {YOROI_MAINNET, DAEDALUS_TESTNET}) {
+      ByronAddress a = ByronAddress.fromBase58(s);
+      assertArrayEquals(a.toCbor(), a.encode(), s);
+      assertEquals(s, a.toBase58(), s);
+    }
   }
 
   @Test
