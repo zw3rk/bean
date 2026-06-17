@@ -42,3 +42,15 @@ tasks.register<JavaExec>("jmh") {
 tasks.named("check") {
     dependsOn(tasks.named("classes"))
 }
+
+// `bean-perf` — the offline JFR analyser (lode/plan/live-performance-framework.md §5). Reads a
+// recording (-Dbean.perf.rec) and prints blockprop / machperf CDFs. The java-conventions JavaExec
+// block forwards the bean.* system properties into this JVM, so `make perf-analyse REC=… MODE=…`
+// reaches BeanPerfMain.
+tasks.register<JavaExec>("perfAnalyse") {
+    group = "benchmark"
+    description = "Analyse a .jfr recording → blockprop / machperf CDFs (bean-perf)."
+    mainClass.set("com.zw3rk.bean.benchmark.perf.BeanPerfMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
