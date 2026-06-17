@@ -1082,6 +1082,19 @@ public final class ConwayTx {
    * output {@code positive_coin} spans the full unsigned 64-bit range — a signed {@code long} would
    * wrap a value ≥ 2^63 to negative and silently corrupt conservation (H-1). An empty inner asset
    * map is malformed (Conway's CDDL requires at least one asset per policy).
+   *
+   * <p><b>This is the Conway rule and it is deliberately strict.</b> A 0-quantity <em>output</em>
+   * asset is rejected, matching cardano-ledger's Conway {@code decodeValue} → {@code
+   * decodePositiveCoin} ("Expected a positive Coin. Got 0"). Pre-Conway (Babbage and earlier)
+   * decoded output amounts with {@code decodeWord64} and then {@code prune}d zeros — so real
+   * Babbage blocks <em>do</em> carry 0-quantity output assets — but bean never decodes a pre-Conway
+   * output <em>value</em> in production: it validates the Conway tip, and the snapshot/queries read
+   * Conway- normalized outputs (which never contain zeros). The genesis replay ({@link
+   * com.zw3rk.bean.node.replay.UtxoProjection}) crosses Babbage but uses the raw output
+   * bytes, not this decoder. A future multi-era <em>validator</em> that decodes Babbage output
+   * values would need the pre-Conway prune behaviour; this Conway decoder must stay strict so bean
+   * never admits a 0-quantity Conway output cardano-node rejects. See
+   * lode/research/ledger/genesis-replay-snapshot-crosscheck.md.
    */
   private static MultiAsset decodeMultiAsset(CborReader r, boolean mint) {
     Map<AssetId, BigInteger> quantities = new HashMap<>();

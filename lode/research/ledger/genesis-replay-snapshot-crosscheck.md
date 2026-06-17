@@ -59,13 +59,27 @@ domains **identical**.
    updated (Preview: 1 funded entry, not 8) with this cross-check as the rationale
    (owner-approved per the test-change policy).
 
-2. **`ConwayTx.decodeTxOutEntry` multiasset edge case.** The *value* tally (a
-   secondary check, not the domain) hit **846** `decodeMultiAsset` failures over the
-   3M outputs — a value-decoder edge case (`forEachByteKey` on some real
-   Babbage/Conway multiasset output), independent of the replay (which uses raw
-   output bytes and got the domain exact). bean's best-effort coin sum was
-   `29,955,414,342,630,461` vs the snapshot's `29,955,750,368,883,144`; the
-   ~336 K-ADA gap is entirely the 846 un-summed outputs. To investigate separately.
+2. **`ConwayTx.decodeMultiAsset` 0-quantity outputs — investigated, NOT a bug.** The
+   *value* tally (a secondary check, not the domain) hit **846** `decodeMultiAsset`
+   failures over the 3M outputs, all one cause: a real **Babbage** (arm 6) output with
+   a native-asset quantity of **0**, which bean's `requireAmountDomain` rejects
+   (`output asset amount must be >= 1`). Investigation against cardano-ledger
+   (`eras/mary/.../Value.hs`, `Coin.hs`) shows this is **era-dependent**:
+   - **Conway** output value → `decodePositiveCoin`, which **rejects 0** ("Expected a
+     positive Coin. Got 0"). bean's strict rule is **correct** here.
+   - **Pre-Conway (Babbage)** → `decodeWord64` then `prune` — 0 allowed and dropped.
+
+   bean **never decodes a pre-Conway output *value* in production**: it validates the
+   Conway tip, and the snapshot/queries read Conway-normalized outputs (no zeros). The
+   replay crosses Babbage but uses the **raw output bytes** (`rawOutputs`), not this
+   decoder — which is why the domain came out exact regardless. So the 846 failures are
+   purely an artifact of the cross-check's best-effort coin tally decoding historical
+   Babbage outputs with the (correct) Conway-strict decoder; **no production code was
+   changed** (relaxing it would wrongly let bean admit a 0-quantity Conway output that
+   cardano-node rejects). The coin gap (`29,955,414,342,630,461` vs
+   `29,955,750,368,883,144`) is entirely those 846 un-summed Babbage outputs. A future
+   multi-era *validator* that decodes Babbage output values will need the pre-Conway
+   `prune` behaviour; `decodeMultiAsset`'s javadoc records this.
 
 ## Reproduce
 
