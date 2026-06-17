@@ -185,7 +185,7 @@ Definition-of-Done (CLAUDE.md).
   zero divergence** vs a stock-node oracle on `tip` / `query utxo` / applied-EB set; rejects forged
   bad certs; survives an equivocation burst without applying a split EB.
 
-### M8.2 — Leios phase-1 validation of EB contents — ◑ reuse-set landed (`LeiosSeenTxSet`); **dual ledger-state apply + mempool resize gated** on `ledger-dijkstra` (M7.1+) + a live ledger
+### M8.2 — Leios phase-1 validation of EB contents — ◑ reuse-set + **dual-state applicator logic** landed (`LeiosSeenTxSet`, `LeiosEbApplicator` — generic over the ledger state + a `TxApplier`, with work-reuse; `MergedBlockView` for the N2C view); **concrete `ledger-dijkstra` binding + mempool resize + EB phase-1 rules gated** on the testnet CDDL
 **Goal:** don't merely trust a certified EB — **validate** its transactions.
 1. **Full Dijkstra phase-1** (UTXO/UTXOW) of every EB-referenced tx against the **EB ledger state**;
    detect conflicts/double-spends (front-running threat); Plutus phase-2 stays deferred (M5), V4
@@ -208,7 +208,7 @@ Definition-of-Done (CLAUDE.md).
   a quorum** that certifies an EB (cross-checked against a node oracle). Owner-gated activation, like
   M3.x.
 
-### M8.4 — Leios block production *(SPO; owner-gated)* — ◑ aggregation logic landed (`EbCertifier`); EB forge + RB-cert embed + responder gated
+### M8.4 — Leios block production *(SPO; owner-gated)* — ◑ aggregation + **EB-forge logic** landed (`EbCertifier`, `EbForge` — byte-budgeted EB packing + RB-header announcement) + producer-side mini-protocol servers; **live RB block-body assembly + KES over the Dijkstra header + byte-for-byte interop gated** on the testnet CDDL/node
 **Goal:** bean forges Leios artifacts a stock node adopts byte-for-byte (the M3.5 analogue).
 1. **Forge EB:** when VRF-elected, forge a Praos RB **and** an EB (references for mempool txs up to
    `S_EB-tx`); set `announced_eb`/`announced_eb_size` in the RB header.
