@@ -532,6 +532,7 @@ fabricated.
 | **M8.3/4 (block body)** | `consensus/SegwitBlock` — decode `[arm,[header,seg…]]` + recompute the segwit body hash | real Preview Alonzo block; **recomputed bodyHash == header's `blockBodyHash`** |
 | **M8.2/3 (Praos hdr)** | `consensus/PraosHeader` — decode the 10-field/single-VRF Praos header (Babbage→Conway/Dijkstra) | real Preview Conway header + block; bodyHash==header commitment; rejects TPraos |
 | **M8.1/2 (chain spine)** | `node/replay/ChainIntegrity` — body-hash + `prevHash==Blake2b256(prev header)`, **era-dispatched TPraos+Praos** | real Preview Alonzo run + a real Conway block verified; broken-link detected |
+| **M8.1/2 (full-chain IT)** | `PreviewChainSpineIT` — read real `.chunk` files in order, verify the spine end-to-end | **21,616 real Preview blocks across 100 chunks** verified (opt-in vs a synced node DB) |
 | **M8.8 fdn** | new `ledger-byron` module + `Base58` codec | canonical Bitcoin `base58_encode_decode.json` KATs |
 | **M8.8 fdn** | `crypto/Sha3` (SHA3-256) — Byron address-root hash (`Blake2b224(SHA3-256(·))`) | NIST FIPS-202 KATs (`""`, `"abc"`) |
 | **M8.8 fdn** | `ByronAddress` decode **+ encode** (CIP-0019 envelope), CRC32-validated | real Yoroi mainnet + Daedalus testnet addresses; CRC self-validates; component re-encode reproduces wire bytes |
