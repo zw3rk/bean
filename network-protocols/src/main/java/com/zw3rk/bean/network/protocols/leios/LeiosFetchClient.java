@@ -18,76 +18,54 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolException;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
-/** Initiator side of the LeiosFetch request/response mini-protocol. */
+/**
+ * Consumer (initiator) side of {@link LeiosFetch}: pull EB bodies and the transactions they
+ * reference from a producer. This is the follow-path fetcher that, once a {@link LeiosBlockNotify}
+ * offer or a {@link LeiosAnnounce} announcement arrives, retrieves the actual EB + tx bytes to
+ * validate and feed cert verification / ledger application.
+ *
+ * <p>PIN-AT-BUILD: wire per {@link LeiosFetch}; loopback-exercised, not against a live peer.
+ */
 public final class LeiosFetchClient {
 
-  public static final Duration DEFAULT_RESPONSE_TIMEOUT = Duration.ofSeconds(30);
-
   private final MuxChannel channel;
-  private final long responseTimeoutNanos;
 
   public LeiosFetchClient(MuxChannel channel) {
-    this(channel, DEFAULT_RESPONSE_TIMEOUT);
+    this.channel = channel;
   }
 
-  public LeiosFetchClient(MuxChannel channel, Duration responseTimeout) {
-    this.channel = Objects.requireNonNull(channel, "channel");
-    Duration timeout = Objects.requireNonNull(responseTimeout, "responseTimeout");
-    if (timeout.isNegative()) {
-      throw new IllegalArgumentException("responseTimeout must be non-negative: " + timeout);
-    }
-    this.responseTimeoutNanos = timeout.toNanos();
-  }
-
-  public List<LeiosFetch.Block> blocks(List<byte[]> ebHashes) {
+  /**
+   * Request the given EBs (with their referenced transactions); collect every {@code Block} reply.
+   */
+  public List<LeiosFetch.Block> fetchBlocks(List<byte[]> ebHashes) {
     channel.send(new LeiosFetch.MultiBlockRequest(ebHashes).encode());
-    int maxBlocks = ebHashes.size();
     List<LeiosFetch.Block> blocks = new ArrayList<>();
-    while (channel.isOpen()) {
-      LeiosFetch msg = channel.receive(LeiosFetch::decode, responseTimeoutNanos);
+    while (true) {
+      LeiosFetch msg = channel.receive(LeiosFetch::decode);
       switch (msg) {
-        case LeiosFetch.Block block -> {
-          if (blocks.size() >= maxBlocks) {
-            throw new ProtocolException(
-                "peer returned more LeiosFetch.Block messages than requested hashes ("
-                    + maxBlocks
-                    + "): "
-                    + (blocks.size() + 1)
-                    + ">"
-                    + maxBlocks);
-          }
-          blocks.add(block);
-        }
+        case LeiosFetch.Block b -> blocks.add(b);
         case LeiosFetch.NoMoreBlocks ignored -> {
-          return List.copyOf(blocks);
+          return blocks;
         }
-        case LeiosFetch.BlockTxs ignored ->
-            throw new ProtocolException("unexpected LeiosFetch reply to MultiBlockRequest");
-        case LeiosFetch.MultiBlockRequest ignored ->
-            throw new ProtocolException("unexpected LeiosFetch reply to MultiBlockRequest");
-        case LeiosFetch.BlockTxsRequest ignored ->
-            throw new ProtocolException("unexpected LeiosFetch reply to MultiBlockRequest");
-        case LeiosFetch.Done ignored ->
-            throw new ProtocolException("unexpected LeiosFetch reply to MultiBlockRequest");
+        default -> throw new ProtocolException("unexpected LeiosFetch reply to MultiBlockRequest");
       }
     }
-    return List.copyOf(blocks);
   }
 
-  public List<byte[]> txs(byte[] ebHash, byte[] txIndexesBitmap) {
-    channel.send(new LeiosFetch.BlockTxsRequest(ebHash, txIndexesBitmap).encode());
-    LeiosFetch msg = channel.receive(LeiosFetch::decode, responseTimeoutNanos);
-    if (msg instanceof LeiosFetch.BlockTxs txs) {
-      return txs.txs();
+  /** Request specific transactions of an EB by sequence index; return their raw bytes. */
+  public List<byte[]> fetchTxs(byte[] ebHash, List<Integer> indices) {
+    channel.send(new LeiosFetch.BlockTxsRequest(ebHash, indices).encode());
+    LeiosFetch msg = channel.receive(LeiosFetch::decode);
+    if (msg instanceof LeiosFetch.BlockTxs t) {
+      return t.txs();
     }
     throw new ProtocolException("unexpected LeiosFetch reply to BlockTxsRequest");
   }
 
+  /** End the protocol. */
   public void done() {
     channel.send(new LeiosFetch.Done().encode());
   }

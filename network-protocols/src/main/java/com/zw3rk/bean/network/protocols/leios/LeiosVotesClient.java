@@ -20,38 +20,39 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.util.function.Consumer;
 
-/** Initiator side of the credit-windowed LeiosVotes mini-protocol. */
+/**
+ * Consumer (initiator) side of {@link LeiosVotes}: grant credit, then drain committee votes into a
+ * sink (which feeds the {@code EbCertifier}) until the stream ends.
+ *
+ * <p>PIN-AT-BUILD: wire + credit semantics per {@link LeiosVotes}; loopback-exercised, not against
+ * a live peer.
+ */
 public final class LeiosVotesClient {
 
   private final MuxChannel channel;
   private final int credit;
 
   public LeiosVotesClient(MuxChannel channel, int credit) {
+    if (credit <= 0) {
+      throw new IllegalArgumentException("credit must be positive: " + credit);
+    }
     this.channel = channel;
-    this.credit = LeiosCbor.requireCredit(credit, "credit");
+    this.credit = credit;
   }
 
+  /** Request votes and deliver each to {@code sink} until the producer sends Done. */
   public void run(Consumer<LeiosVote> sink) {
     channel.send(new LeiosVotes.RequestNext(credit).encode());
-    int remaining = credit;
     while (channel.isOpen()) {
       LeiosVotes msg = channel.receive(LeiosVotes::decode);
       switch (msg) {
-        case LeiosVotes.Vote vote -> sink.accept(vote.vote());
+        case LeiosVotes.Vote v -> sink.accept(v.vote());
         case LeiosVotes.Done ignored -> {
           return;
         }
         case LeiosVotes.RequestNext ignored ->
-            throw new ProtocolException("LeiosVotes client received RequestNext");
-      }
-      if (--remaining == 0) {
-        channel.send(new LeiosVotes.RequestNext(credit).encode());
-        remaining = credit;
+            throw new ProtocolException("consumer received a RequestNext on LeiosVotes");
       }
     }
-  }
-
-  public void done() {
-    channel.send(new LeiosVotes.Done().encode());
   }
 }

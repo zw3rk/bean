@@ -18,71 +18,50 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
-import com.zw3rk.bean.network.protocols.ProtocolException;
-import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
-import com.zw3rk.bean.network.protocols.Responders;
-import java.util.Optional;
+import java.util.List;
 
-/** Responder side of the LeiosBlockNotify mini-protocol. */
+/**
+ * Producer (responder) side of {@link LeiosBlockNotify}: serve availability offers from a {@link
+ * Source} on each credit grant, ending with Done when exhausted.
+ *
+ * <p>PIN-AT-BUILD: wire + credit semantics per {@link LeiosBlockNotify}; loopback-exercised.
+ */
 public final class LeiosBlockNotifyServer {
 
+  /** Supplies EB-body / EB-txs availability offers to diffuse. */
   public interface Source {
-    Optional<LeiosBlockNotify> awaitNext() throws InterruptedException;
+    /** Up to {@code max} offers to send now (may be empty if none are ready yet). */
+    List<LeiosBlockNotify> poll(int max);
+
+    /** Whether no further offers will ever come (ends the stream with Done). */
+    boolean finished();
   }
 
   private final MuxChannel channel;
   private final Source source;
-  private final String peer;
-  private final ProtocolViolationLog violations;
 
   public LeiosBlockNotifyServer(MuxChannel channel, Source source) {
-    this(channel, source, "?", ProtocolViolationLog.shared());
-  }
-
-  public LeiosBlockNotifyServer(
-      MuxChannel channel, Source source, String peer, ProtocolViolationLog violations) {
     this.channel = channel;
     this.source = source;
-    this.peer = peer;
-    this.violations = violations;
   }
 
+  /** Serve offers until the source is exhausted or the channel closes. */
   public void run() {
     try {
       while (channel.isOpen()) {
         LeiosBlockNotify msg = channel.receive(LeiosBlockNotify::decode);
-        switch (msg) {
-          case LeiosBlockNotify.RequestNext request -> serve(request.credit());
-          case LeiosBlockNotify.Done ignored -> {
+        if (msg instanceof LeiosBlockNotify.RequestNext rn) {
+          for (LeiosBlockNotify offer : source.poll(rn.credit())) {
+            channel.send(offer.encode());
+          }
+          if (source.finished()) {
+            channel.send(new LeiosBlockNotify.Done().encode());
             return;
           }
-          case LeiosBlockNotify.BlockOffer ignored ->
-              throw new ProtocolException("LeiosBlockNotify server received an offer");
-          case LeiosBlockNotify.BlockTxsOffer ignored ->
-              throw new ProtocolException("LeiosBlockNotify server received an offer");
         }
       }
     } catch (MuxException closed) {
-      // peer disconnected
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
-    } catch (RuntimeException violation) {
-      Responders.endOnViolation(violations, peer, "leios-block-notify", violation);
-    }
-  }
-
-  private void serve(int credit) throws InterruptedException {
-    for (int served = 0; served < credit; served++) {
-      Optional<LeiosBlockNotify> next = source.awaitNext();
-      if (next.isEmpty()) {
-        channel.send(new LeiosBlockNotify.Done().encode());
-        return;
-      }
-      if (next.get() instanceof LeiosBlockNotify.RequestNext
-          || next.get() instanceof LeiosBlockNotify.Done) {
-        throw new ProtocolException("LeiosBlockNotify source returned a client/control message");
-      }
-      channel.send(next.get().encode());
+      // channel went away — nothing more to serve.
     }
   }
 }

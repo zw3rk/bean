@@ -18,65 +18,50 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
-import com.zw3rk.bean.network.protocols.ProtocolException;
-import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
-import com.zw3rk.bean.network.protocols.Responders;
-import java.util.Optional;
+import java.util.List;
 
-/** Responder side of the LeiosVotes mini-protocol. */
+/**
+ * Producer (responder) side of {@link LeiosVotes}: serve committee votes from a {@link Source} on
+ * each credit grant, ending with Done when exhausted.
+ *
+ * <p>PIN-AT-BUILD: wire + credit semantics per {@link LeiosVotes}; loopback-exercised.
+ */
 public final class LeiosVotesServer {
 
+  /** Supplies committee votes to diffuse. */
   public interface Source {
-    Optional<LeiosVote> awaitNext() throws InterruptedException;
+    /** Up to {@code max} votes to send now (may be empty if none are ready yet). */
+    List<LeiosVote> poll(int max);
+
+    /** Whether no further votes will ever come (ends the stream with Done). */
+    boolean finished();
   }
 
   private final MuxChannel channel;
   private final Source source;
-  private final String peer;
-  private final ProtocolViolationLog violations;
 
   public LeiosVotesServer(MuxChannel channel, Source source) {
-    this(channel, source, "?", ProtocolViolationLog.shared());
-  }
-
-  public LeiosVotesServer(
-      MuxChannel channel, Source source, String peer, ProtocolViolationLog violations) {
     this.channel = channel;
     this.source = source;
-    this.peer = peer;
-    this.violations = violations;
   }
 
+  /** Serve votes until the source is exhausted or the channel closes. */
   public void run() {
     try {
       while (channel.isOpen()) {
         LeiosVotes msg = channel.receive(LeiosVotes::decode);
-        switch (msg) {
-          case LeiosVotes.RequestNext request -> serve(request.credit());
-          case LeiosVotes.Done ignored -> {
+        if (msg instanceof LeiosVotes.RequestNext rn) {
+          for (LeiosVote v : source.poll(rn.credit())) {
+            channel.send(new LeiosVotes.Vote(v).encode());
+          }
+          if (source.finished()) {
+            channel.send(new LeiosVotes.Done().encode());
             return;
           }
-          case LeiosVotes.Vote ignored ->
-              throw new ProtocolException("LeiosVotes server received Vote");
         }
       }
     } catch (MuxException closed) {
-      // peer disconnected
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
-    } catch (RuntimeException violation) {
-      Responders.endOnViolation(violations, peer, "leios-votes", violation);
-    }
-  }
-
-  private void serve(int credit) throws InterruptedException {
-    for (int served = 0; served < credit; served++) {
-      Optional<LeiosVote> next = source.awaitNext();
-      if (next.isEmpty()) {
-        channel.send(new LeiosVotes.Done().encode());
-        return;
-      }
-      channel.send(new LeiosVotes.Vote(next.get()).encode());
+      // channel went away — nothing more to serve.
     }
   }
 }

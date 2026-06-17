@@ -18,71 +18,59 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
-import com.zw3rk.bean.network.protocols.ProtocolException;
-import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
-import com.zw3rk.bean.network.protocols.Responders;
 import java.util.List;
 import java.util.Optional;
 
-/** Responder side of the LeiosFetch mini-protocol. */
+/**
+ * Producer (responder) side of {@link LeiosFetch}: answer a consumer's EB/tx pull requests from a
+ * {@link Responder} (the local EB + transaction store), terminating on Done.
+ *
+ * <p>PIN-AT-BUILD: wire per {@link LeiosFetch}; loopback-exercised.
+ */
 public final class LeiosFetchServer {
 
+  /** Supplies the EB bodies + transactions a peer may pull. */
   public interface Responder {
+    /** The EB (with its referenced transactions), if held, for a hash from a MultiBlockRequest. */
     Optional<LeiosFetch.Block> block(byte[] ebHash);
 
-    List<byte[]> txs(byte[] ebHash, byte[] txIndexesBitmap);
+    /** The raw transaction bytes for the given EB indices (a BlockTxsRequest). */
+    List<byte[]> txs(byte[] ebHash, List<Integer> indices);
   }
 
   private final MuxChannel channel;
   private final Responder responder;
-  private final String peer;
-  private final ProtocolViolationLog violations;
 
   public LeiosFetchServer(MuxChannel channel, Responder responder) {
-    this(channel, responder, "?", ProtocolViolationLog.shared());
-  }
-
-  public LeiosFetchServer(
-      MuxChannel channel, Responder responder, String peer, ProtocolViolationLog violations) {
     this.channel = channel;
     this.responder = responder;
-    this.peer = peer;
-    this.violations = violations;
   }
 
+  /** Serve fetch requests until the consumer sends Done or the channel closes. */
   public void run() {
     try {
       while (channel.isOpen()) {
         LeiosFetch msg = channel.receive(LeiosFetch::decode);
         switch (msg) {
-          case LeiosFetch.MultiBlockRequest request -> serveBlocks(request.ebHashes());
-          case LeiosFetch.BlockTxsRequest request ->
+          case LeiosFetch.MultiBlockRequest req -> {
+            for (byte[] ebHash : req.ebHashes()) {
+              responder.block(ebHash).ifPresent(b -> channel.send(b.encode()));
+            }
+            channel.send(new LeiosFetch.NoMoreBlocks().encode());
+          }
+          case LeiosFetch.BlockTxsRequest req ->
               channel.send(
-                  new LeiosFetch.BlockTxs(
-                          responder.txs(request.ebHash(), request.txIndexesBitmap()))
-                      .encode());
+                  new LeiosFetch.BlockTxs(responder.txs(req.ebHash(), req.indices())).encode());
           case LeiosFetch.Done ignored -> {
             return;
           }
-          case LeiosFetch.Block ignored ->
-              throw new ProtocolException("LeiosFetch server received a reply message");
-          case LeiosFetch.NoMoreBlocks ignored ->
-              throw new ProtocolException("LeiosFetch server received a reply message");
-          case LeiosFetch.BlockTxs ignored ->
-              throw new ProtocolException("LeiosFetch server received a reply message");
+          default -> {
+            // Block / BlockTxs / NoMoreBlocks are producer→consumer; ignore if echoed back.
+          }
         }
       }
     } catch (MuxException closed) {
-      // peer disconnected
-    } catch (RuntimeException violation) {
-      Responders.endOnViolation(violations, peer, "leios-fetch", violation);
+      // channel went away — nothing more to serve.
     }
-  }
-
-  private void serveBlocks(List<byte[]> ebHashes) {
-    for (byte[] ebHash : ebHashes) {
-      responder.block(ebHash).ifPresent(block -> channel.send(block.encode()));
-    }
-    channel.send(new LeiosFetch.NoMoreBlocks().encode());
   }
 }

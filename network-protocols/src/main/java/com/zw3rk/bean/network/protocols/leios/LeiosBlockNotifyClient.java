@@ -20,39 +20,41 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.util.function.Consumer;
 
-/** Initiator side of the credit-windowed LeiosBlockNotify mini-protocol. */
+/**
+ * Consumer (initiator) side of {@link LeiosBlockNotify}: grant credit, then drain availability
+ * offers (EB-body and EB-txs) into a sink until the stream ends. The consumer reacts by pulling the
+ * offered data over {@link LeiosFetch} (the {@link FreshestFirstFetchPolicy} chooses which offer
+ * first).
+ *
+ * <p>PIN-AT-BUILD: wire + credit semantics per {@link LeiosBlockNotify}; loopback-exercised.
+ */
 public final class LeiosBlockNotifyClient {
 
   private final MuxChannel channel;
   private final int credit;
 
   public LeiosBlockNotifyClient(MuxChannel channel, int credit) {
+    if (credit <= 0) {
+      throw new IllegalArgumentException("credit must be positive: " + credit);
+    }
     this.channel = channel;
-    this.credit = LeiosCbor.requireCredit(credit, "credit");
+    this.credit = credit;
   }
 
-  public void run(Consumer<LeiosBlockNotify> sink) {
+  /** Request offers and deliver each (a {@code BlockOffer} or {@code BlockTxsOffer}) until Done. */
+  public void run(Consumer<LeiosBlockNotify> offerSink) {
     channel.send(new LeiosBlockNotify.RequestNext(credit).encode());
-    int remaining = credit;
     while (channel.isOpen()) {
       LeiosBlockNotify msg = channel.receive(LeiosBlockNotify::decode);
       switch (msg) {
-        case LeiosBlockNotify.BlockOffer offer -> sink.accept(offer);
-        case LeiosBlockNotify.BlockTxsOffer offer -> sink.accept(offer);
+        case LeiosBlockNotify.BlockOffer o -> offerSink.accept(o);
+        case LeiosBlockNotify.BlockTxsOffer o -> offerSink.accept(o);
         case LeiosBlockNotify.Done ignored -> {
           return;
         }
         case LeiosBlockNotify.RequestNext ignored ->
-            throw new ProtocolException("LeiosBlockNotify client received RequestNext");
-      }
-      if (--remaining == 0) {
-        channel.send(new LeiosBlockNotify.RequestNext(credit).encode());
-        remaining = credit;
+            throw new ProtocolException("consumer received a RequestNext on LeiosBlockNotify");
       }
     }
-  }
-
-  public void done() {
-    channel.send(new LeiosBlockNotify.Done().encode());
   }
 }

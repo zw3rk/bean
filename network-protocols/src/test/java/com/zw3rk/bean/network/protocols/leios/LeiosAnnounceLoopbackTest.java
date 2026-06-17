@@ -21,38 +21,21 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
-import com.zw3rk.bean.network.mux.Mux;
-import com.zw3rk.bean.network.mux.StreamBearer;
 import java.io.IOException;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * End-to-end LeiosAnnounce over loopback: our {@link LeiosAnnounceServer} (producer) diffuses a
- * fixed set of EB announcements and our {@link LeiosAnnounceClient} (consumer) drains them into a
- * sink across the real mux — exercising the credit grant, announcement diffusion, and Done.
+ * End-to-end LeiosAnnounce over loopback (TCP socket pair): our {@link LeiosAnnounceServer}
+ * (producer) diffuses a fixed set of EB announcements and our {@link LeiosAnnounceClient}
+ * (consumer) drains them into a sink across the real mux — exercising the credit grant,
+ * announcement diffusion, and Done.
  */
 final class LeiosAnnounceLoopbackTest {
-
-  private Mux clientMux;
-  private Mux serverMux;
-
-  @AfterEach
-  void tearDown() {
-    if (clientMux != null) {
-      clientMux.close();
-    }
-    if (serverMux != null) {
-      serverMux.close();
-    }
-  }
 
   @Test
   @Timeout(20)
@@ -87,29 +70,24 @@ final class LeiosAnnounceLoopbackTest {
     List<LeiosAnnounce.BlockAnnouncement> received = new CopyOnWriteArrayList<>();
     CountDownLatch done = new CountDownLatch(n);
 
-    PipedInputStream clientIn = new PipedInputStream(1 << 16);
-    PipedInputStream serverIn = new PipedInputStream(1 << 16);
-    clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
-    serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
-    clientMux.start();
-    serverMux.start();
+    try (LoopbackMuxes muxes = new LoopbackMuxes()) {
+      Thread.ofVirtual()
+          .start(
+              new LeiosAnnounceServer(
+                      muxes.server.responderChannel(MiniProtocolId.LEIOS_ANNOUNCE), source)
+                  ::run);
+      Thread.ofVirtual()
+          .start(
+              () ->
+                  new LeiosAnnounceClient(muxes.client.channel(MiniProtocolId.LEIOS_ANNOUNCE), 16)
+                      .run(
+                          a -> {
+                            received.add(a);
+                            done.countDown();
+                          }));
 
-    Thread.ofVirtual()
-        .start(
-            new LeiosAnnounceServer(
-                    serverMux.responderChannel(MiniProtocolId.LEIOS_ANNOUNCE), source)
-                ::run);
-    Thread.ofVirtual()
-        .start(
-            () ->
-                new LeiosAnnounceClient(clientMux.channel(MiniProtocolId.LEIOS_ANNOUNCE), 16)
-                    .run(
-                        a -> {
-                          received.add(a);
-                          done.countDown();
-                        }));
-
-    assertTrue(done.await(10, TimeUnit.SECONDS), "all " + n + " announcements drained");
+      assertTrue(done.await(10, TimeUnit.SECONDS), "all " + n + " announcements drained");
+    }
     assertEquals(n, received.size());
     for (int i = 0; i < n; i++) {
       assertEquals(100 + i, received.get(i).slot());
