@@ -17,6 +17,13 @@ title: "Conway → Dijkstra hard-fork readiness — implementation plan"
 > **fails loud** at a new era's blocks (it will *stall* at the boundary, not
 > corrupt) — see §1.
 >
+> **Leios.** The Dijkstra era's headline throughput feature (CIP-0164, Linear Leios)
+> is planned separately in [leios-implementation.md](leios-implementation.md)
+> (the **M8** series, building on M7.1+ here) — digest
+> [../research/leios/cip-0164.md](../research/leios/cip-0164.md). This plan covers the
+> era *foundation* (header/body/tx codecs, follow, validate); Leios layers the EB
+> pipeline, BLS voting, and certificates on top.
+>
 > **Status:** **M7.0 (era-agnostic foundation) — DONE** (commits 76d54f3 · b090d35 ·
 > 953b903): the `Era` model + registry, block/header decode routed through it
 > (Dijkstra now *recognised + named*), and every era constant derived from `Era`. The
