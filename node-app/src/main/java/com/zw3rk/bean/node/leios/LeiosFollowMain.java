@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
@@ -166,6 +167,22 @@ public final class LeiosFollowMain {
         System.out.printf(
             "  ↳ RB blockNo=%d slot=%d %dB%s%n",
             h.blockNo(), h.slot(), raw.length, stored ? "" : " (not linked)");
+        // Decode the Dijkstra RB body: transactions + the on-chain Leios fields (announced EB /
+        // certificate), and verify the body hash binds them to the header. This is the on-chain
+        // link from the RB chain back to the off-chain EB layer.
+        if (raw.length > 0) {
+          try {
+            DijkstraBlock rb = DijkstraBlock.decode(raw);
+            System.out.printf(
+                "      ⊢ body: %d tx(s), announcesEb=%s certifiesEb=%s bodyHash=%s%n",
+                rb.transactionCount(),
+                rb.announcesEb(),
+                rb.carriesCertificate(),
+                rb.bodyHashValid() ? "ok" : "MISMATCH");
+          } catch (RuntimeException badBody) {
+            System.out.println("      ⚠ RB body decode failed: " + badBody.getMessage());
+          }
+        }
       } else if (msg instanceof ChainSyncMessage.RollBackward rb) {
         System.out.println("  ⟲ rollback to " + rb.point());
       }

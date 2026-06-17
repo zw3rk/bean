@@ -146,6 +146,16 @@ public record BlockHeader(
   }
 
   /**
+   * Decode a raw Dijkstra header — {@code [header_body, body_signature]} — as it appears inside a
+   * fetched Leios ranking block (already era-resolved, not era-tagged). The {@code header_body} is
+   * the same 10-field Praos layout as Conway; only the era label differs.
+   */
+  public static BlockHeader decodeDijkstra(byte[] dijkstraHeaderBytes) {
+    return readPraosFields(
+        new CborReader(MemorySegment.ofArray(dijkstraHeaderBytes)), DIJKSTRA_ERA);
+  }
+
+  /**
    * The block's identity hash: Blake2b-256 of the Conway header CBOR. Equals the chain-sync Point
    * hash the relay uses to name this block (verified live in PreviewBlockHashIT), so it gives the
    * Point needed to BlockFetch this block.
