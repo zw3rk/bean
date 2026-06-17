@@ -1,0 +1,88 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.leios.demo;
+
+import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.BooleanSupplier;
+
+/**
+ * The <b>responder</b> (relay/server) side of the testnet <b>LeiosFetch</b> mini-protocol (mux id
+ * <b>19</b>) — the counterpart to {@link DemoLeiosFetch} consumed by a follower. Serves EB bodies
+ * and their transactions from a {@link Store} so a downstream peer can fetch the Leios layer from
+ * bean (i.e. bean acting as a Leios relay). Mirrors IOG's {@code leiosFetchServerPeer}: await a
+ * request, answer it, repeat until {@code MsgDone}.
+ *
+ * <p>Same offer-driven contract as the live relay (verified): a peer requests txs only after we
+ * offered them over {@link DemoLeiosNotify}. The served {@code Block} re-emits the EB's verbatim
+ * bytes, so its {@code ebHash} stays byte-exact for the requester (see {@code
+ * DemoLeiosFetch.Block#computeEbHash}). Mocked/throwaway demo wire; see {@code
+ * lode/research/leios/testnet-wire.md}.
+ */
+public final class DemoLeiosFetchServer {
+
+  /** Supplies the EB bodies + transactions this relay can serve. */
+  public interface Store {
+    /** The EB body at {@code point}, if this relay has it. */
+    Optional<DemoLeiosFetch.Block> block(DemoPoint point);
+
+    /** The raw transaction bodies of the EB at {@code point} selected by {@code bitmaps}. */
+    List<byte[]> txs(DemoPoint point, List<DemoLeiosFetch.ChunkBitmap> bitmaps);
+  }
+
+  private final MuxChannel channel;
+  private final Store store;
+
+  public DemoLeiosFetchServer(MuxChannel channel, Store store) {
+    this.channel = channel;
+    this.store = store;
+  }
+
+  /**
+   * Serve requests until the peer sends {@code Done} or {@code running} goes false / the link
+   * drops.
+   */
+  public void serve(BooleanSupplier running) {
+    try {
+      while (running.getAsBoolean()) {
+        switch (DemoLeiosFetch.decode(channel.receiveItem())) {
+          case DemoLeiosFetch.BlockRequest req -> {
+            DemoLeiosFetch.Block eb =
+                store
+                    .block(req.point())
+                    .orElseThrow(() -> new IllegalStateException("no EB body for " + req.point()));
+            channel.send(eb.encode());
+          }
+          case DemoLeiosFetch.BlockTxsRequest req ->
+              channel.send(
+                  new DemoLeiosFetch.BlockTxs(
+                          req.point(), req.bitmaps(), store.txs(req.point(), req.bitmaps()))
+                      .encode());
+          case DemoLeiosFetch.Done ignored -> {
+            return;
+          }
+          default ->
+              throw new IllegalStateException("LeiosFetch server received a server-only message");
+        }
+      }
+    } catch (MuxException closed) {
+      // peer disconnected — nothing to serve
+    }
+  }
+}
