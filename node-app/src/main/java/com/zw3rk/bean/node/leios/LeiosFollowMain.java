@@ -202,6 +202,10 @@ public final class LeiosFollowMain {
    */
   private static void startEbLayer(Mux mux, AtomicBoolean running) {
     LinkedBlockingQueue<FetchJob> toFetch = new LinkedBlockingQueue<>();
+    // Tally committee votes per EB hash (the testnet's votes are mocked DSIGN; we track, not
+    // verify).
+    java.util.concurrent.ConcurrentHashMap<String, Integer> votesByEb =
+        new java.util.concurrent.ConcurrentHashMap<>();
 
     Thread.ofVirtual()
         .name("leios-notify")
@@ -222,8 +226,13 @@ public final class LeiosFollowMain {
                       System.out.printf("  ⊞ EB tx-offer slot=%d%n", to.point().slot());
                       toFetch.offer(new FetchJob(to.point(), true));
                     }
-                    case DemoLeiosNotify.Votes v ->
-                        System.out.println("  ✎ " + v.votes().size() + " vote(s)");
+                    case DemoLeiosNotify.Votes v -> {
+                      for (DemoLeiosNotify.Vote vote : v.votes()) {
+                        votesByEb.merge(hex(vote.ebHash()), 1, Integer::sum);
+                      }
+                      System.out.printf(
+                          "  ✎ %d vote(s) over %d EB(s)%n", v.votes().size(), votesByEb.size());
+                    }
                     case DemoLeiosNotify.Done ignored -> {
                       System.out.println("  · EB-layer: LeiosNotify producer sent Done");
                       return;
@@ -299,6 +308,14 @@ public final class LeiosFollowMain {
     } catch (InterruptedException | RuntimeException ignored) {
       // connection ended / shutting down
     }
+  }
+
+  private static String hex(byte[] b) {
+    StringBuilder sb = new StringBuilder(b.length * 2);
+    for (byte x : b) {
+      sb.append(String.format("%02x", x));
+    }
+    return sb.toString();
   }
 
   private static void sleep(long millis) {
