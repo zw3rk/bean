@@ -112,7 +112,8 @@ final class LeiosFollowTestnetIT {
             }
           }
           case DemoLeiosNotify.Votes vs -> {
-            // Committee votes: each [slot, ebHash(32), word16 voterId, sig]. Structurally validate so
+            // Committee votes: each [slot, ebHash(32), word16 voterId, sig]. Structurally validate
+            // so
             // we know bean decodes the full vote stream. NOTE (verified live): the signature is
             // 48 bytes — BLS12-381 G1 compressed (min-sig), NOT the 64-byte Ed25519 the older
             // LeiosDemoTypes snapshot suggested. The live testnet uses BLS votes.
@@ -172,6 +173,18 @@ final class LeiosFollowTestnetIT {
           "[LeiosFollowIT] fetched EB tx bodies: %d/%d txs, %d bytes%n",
           txs.txs().size(), want, bytes);
       assertTrue(!txs.txs().isEmpty(), "expected at least one tx body for the tx-offered EB");
+      // EB-tx integrity (the step before *applying* an EB): each downloaded tx hashes (Blake2b-256
+      // of its full bytes — IOG's tx_hash convention) to its EB reference. selectFirst preserves
+      // index order, so downloaded tx[i] is reference[i].
+      for (int i = 0; i < txs.txs().size(); i++) {
+        byte[] txHash = com.zw3rk.bean.crypto.Blake2b.hash256(txs.txs().get(i));
+        assertArrayEquals(
+            txEb.references().get(i).txHash(),
+            txHash,
+            "downloaded EB tx[" + i + "] must hash to its EB reference (IOG full-tx-hash)");
+      }
+      System.out.println(
+          "[LeiosFollowIT] EB tx bodies verified: each hashes to its EB reference (Blake2b-256)");
 
       // ---- (1) RB chain: follow forward, decoding each Dijkstra header + fetching the block ----
       ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));

@@ -164,6 +164,31 @@ decoded from the live relay (`DijkstraBlock` + golden fixture `rb-81117`; `make`
 - The inner shape of `announced_eb`/`certificate` is still mocked + pre-freeze (the cert is
   `trustNoVerify`), so `DijkstraBlock` preserves them as raw CBOR rather than parsing them.
 
+## Serving as a relay + verify-before-apply (following IOG)
+
+Beyond following, bean does as much of the **producer/relay** + **EB-apply** path as the prototype
+permits, mirroring IOG's demo wire:
+
+- **Serving (relay):** `DemoLeiosFetchServer` (mux 19) + `DemoLeiosNotifyServer` (mux 18) are the
+  responder sides — IOG's `leiosFetch/leiosNotify` server peers. They serve EB bodies + txs +
+  notifications from a local store/source so bean can diffuse the Leios layer to a downstream peer.
+  Proven byte-exact over a loopback mux (`DemoLeiosRelayLoopbackTest`); the served EB hashes back to
+  the point bean offered it by. *(The live relay won't dial us — peering is owner-gated — so this is
+  loopback-proven, not live.)*
+- **EB-tx integrity (verify-before-apply):** each downloaded EB tx hashes to its EB reference —
+  `tx_hash = Blake2b256(serialize' tx)` over the **full tx bytes** (IOG's `forgeLeiosEb` convention),
+  and `selectFirst` preserves index order so tx[i] ↔ reference[i]. Verified live (64/64) in
+  `LeiosFollowTestnetIT`; the runnable follower reports `n/n hash-verified`.
+- **Committee voting key:** `make leios-keygen` generates a BLS12-381 voting key (`LeiosVotingKey`)
+  — the min-sig scheme the testnet's votes use — separate from the Preview SPO keys, no-clobber.
+- **Still gated (external, not code):** *applying* EB txs to ledger state needs a ledger snapshot for
+  the Leios network (magic 164) to apply against — none exists for this fresh prototype net — plus
+  the Dijkstra tx codec at CDDL freeze. *Certificate-quorum* verification needs the committee key
+  registry (per `voter_id`), which the mocked prototype does not expose, and the on-chain cert is
+  `trustNoVerify` upstream anyway; bean keeps the CIP-faithful `EbCertVerifier`/`EbCertifier` (real
+  BLS aggregate + quorum) ready for the freeze. Following IOG, we do **not** build a speculative cert
+  decoder ahead of an observed format (every sampled RB cert segment was `null`).
+
 ## bean (CIP-faithful) vs the testnet demo
 
 | Aspect | bean today (M9, CIP-0164) | testnet demo (PR #2074) |
