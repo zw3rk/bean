@@ -38,7 +38,10 @@ while IFS= read -r f; do
       fail=1
       ;;
   esac
-done < <(grep -rl "enable-native-access" --include=build.gradle.kts . | sed 's#^\./##' | grep -v '/build/')
+# Scan only TRACKED build files of THIS worktree (git ls-files) — not a filesystem walk, which
+# descends into nested linked worktrees under .claude/worktrees/<branch>/ and falsely flags their
+# modules (their path prefix is not in the allow-list). Same git-ls-files pattern the lode scripts use.
+done < <(git ls-files 'build.gradle.kts' '*/build.gradle.kts' | xargs -r grep -l "enable-native-access" 2>/dev/null)
 
 if [ "$fail" -ne 0 ]; then
   echo "✗ native-access-scope check FAILED (ADR-0008)"
