@@ -24,7 +24,7 @@ import java.util.List;
 
 /**
  * Verifies a Leios {@link LeiosCertificate} against an epoch {@link LeiosCommittee} — the
- * consensus-relevant check that makes a certified Ranking Block valid (CIP-0164 §5; ADR-0018
+ * consensus-relevant check that makes a certified Ranking Block valid (CIP-0164 §5; ADR-0020
  * decision #2). A certificate is valid iff <em>all</em> hold:
  *
  * <ol>

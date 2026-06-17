@@ -38,7 +38,7 @@ import java.util.List;
  * keys by addition in G2, so a quorum verifies with a single {@link #fastAggregateVerify}
  * (rogue-key attacks are prevented by requiring a {@link #proofOfPossession} per registered key).
  * See {@code lode/research/leios/cip-0164.md} §5 and {@code
- * lode/decisions/0018-leios-architecture.md}.
+ * lode/decisions/0020-leios-architecture.md}.
  *
  * <p><b>PIN-AT-BUILD (pre-freeze).</b> The exact Leios ciphersuite — the min-sig/min-pk choice, the
  * domain-separation tags below, the IETF KeyGen, and whether proof-of-possession is mandatory — is

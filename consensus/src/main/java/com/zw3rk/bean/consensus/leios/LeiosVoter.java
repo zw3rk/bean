@@ -22,7 +22,7 @@ import java.math.BigInteger;
 import java.util.Optional;
 
 /**
- * Produces this pool's Leios committee vote for an Endorser Block (CIP-0164 §5; ADR-0018, M8.3) —
+ * Produces this pool's Leios committee vote for an Endorser Block (CIP-0164 §5; ADR-0020, M8.3) —
  * the SPO-side vote-casting logic. A pool may vote only if it is on the epoch's Fait-Accompli
  * committee; its vote BLS-signs the bound message {@code slot_no ‖ eb_hash} ({@link
  * LeiosVote#signingMessage}) under its registered voting key, tagged with its {@code voter_id}.

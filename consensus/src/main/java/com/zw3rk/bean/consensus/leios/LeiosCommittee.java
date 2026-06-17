@@ -40,7 +40,7 @@ import java.util.OptionalInt;
  *
  * <p>Pure and freeze-independent: this is an algorithm over a stake map, not a wire format. See
  * {@code lode/plan/leios-implementation.md} (M8.0/M8.1/M8.3) and {@code
- * lode/decisions/0018-leios-architecture.md}.
+ * lode/decisions/0020-leios-architecture.md}.
  */
 public final class LeiosCommittee {
 

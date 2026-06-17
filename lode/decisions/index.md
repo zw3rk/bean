@@ -27,7 +27,6 @@ title: "decisions/ index"
 - [ADR-0016: Extract the Data-CBOR codec from `Builtins` into `DataCbor`](0016-extract-data-cbor-from-builtins.md)
 - [ADR-0017: Unified N2N diffusion layer — the duplex `N2nDuplex` bundle](0017-unified-n2n-diffusion-layer.md)
 - [ADR-0018: Sync from genesis — full historical validation](0018-genesis-sync-full-historical-validation.md)
-- [ADR-0018: Ouroboros Leios (Linear, CIP-0164) architecture](0018-leios-architecture.md)
 - [ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`](0019-adopt-okf-for-lode.md)
 - [ADR-0020: Configurable history truncation (chunked block store + pruning)](0020-history-truncation.md)
 - [ADR-0021 — Indexer memory: RCA and the path to a lean index](0021-indexer-memory-rca.md)
@@ -43,3 +42,4 @@ title: "decisions/ index"
 - [ADR-0031: Serving the Koios ledger / reward / epoch-boundary endpoints](0031-koios-parity-ledger-reward-state.md)
 - [ADR-0032: Koios-shape compatibility facade — decision](0032-koios-shape-compat-facade.md)
 - [ADR-0033: cardanoscan-compat surface + ledger accounting in the indexer — decision](0033-cardanoscan-compat-surface.md)
+- [ADR-0020: Ouroboros Leios (Linear, CIP-0164) architecture](0020-leios-architecture.md)
