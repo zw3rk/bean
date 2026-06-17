@@ -1,7 +1,11 @@
 # ADR-0013: Genesis sync vs hardening snapshot-bootstrap trust
 
-- **Status:** Accepted — decision-framing ADR; its recommended **track 1**
-  (in-node snapshot verification) has since shipped (see Update)
+- **Status:** **Superseded by [ADR-0018](0018-genesis-sync-full-historical-validation.md)**
+  — the owner pulled the "maximally-trustless reference verifier" trigger this ADR
+  named (2026-06-17), so full genesis sync is now pursued. Originally Accepted —
+  decision-framing ADR; its recommended **track 1** (in-node snapshot verification)
+  **shipped and remains in force** — it hardens the fast "turbodaedalus" path that
+  ADR-0018 keeps as the default (see Update)
 - **Date:** 2026-06-15
 
 > **Update (2026-06-16).** Track 1 — the in-node Mithril snapshot *verification* this

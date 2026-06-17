@@ -1,8 +1,13 @@
 # ADR-0004: Bootstrap from a Conway ledger snapshot (skip Byron)
 
-- **Status:** Accepted
+- **Status:** **Superseded by [ADR-0018](0018-genesis-sync-full-historical-validation.md)**
+  (full sync from genesis, 2026-06-17). Originally Accepted (2026-06-07). The snapshot
+  fast path it introduced lives on as the default "turbodaedalus" bootstrap; only its
+  "never implement Byron / no genesis sync" thesis is reversed.
 - **Date:** 2026-06-07
-- **Related:** [amaru-rust](../research/reference-nodes/amaru-rust.md)
+- **Related:** [amaru-rust](../research/reference-nodes/amaru-rust.md),
+  [ADR-0013](0013-genesis-sync-and-bootstrap-trust.md),
+  [ADR-0018](0018-genesis-sync-full-historical-validation.md)
 
 ## Context
 
