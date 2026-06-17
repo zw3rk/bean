@@ -59,6 +59,11 @@ public final class BeanPerfMain {
       text.append(r.toText()).append('\n');
       json.append(r.toJson()).append('\n');
     }
+    if (all || mode.equals("forge")) {
+      ForgePerf.Report r = ForgePerf.reduce(events);
+      text.append(r.toText()).append('\n');
+      json.append(r.toJson()).append('\n');
+    }
     if (text.isEmpty()) {
       System.err.println("unknown MODE '" + mode + "' (blockprop|machperf|all)");
       System.exit(2);

@@ -23,6 +23,7 @@ import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.EpochSchedule;
+import com.zw3rk.bean.node.perf.jfr.ForgeEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import java.time.Clock;
 import java.time.Duration;
@@ -30,6 +31,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongFunction;
@@ -132,10 +134,13 @@ public final class ProducerService {
                       // producer never builds on a tip bean considers illegitimately produced. The
                       // slot is still slept through, so the loop stays aligned to slot boundaries.
                       if (mayForge == null || mayForge.getAsBoolean()) {
-                        producer
-                            .produce(clock)
-                            .ifPresent(
+                        Optional<ForgeLoop.Forged> forged = producer.produce(clock);
+                        // bean.forge.* (live-perf D9): a per-slot leadership outcome and, when we
+                        // led, how late after slot start the block's bytes were ready.
+                        emitLeadership(slotClock.currentSlot(clock), forged.isPresent());
+                        forged.ifPresent(
                                 b -> {
+                                  emitForged(b, slotClock);
                                   System.out.printf(
                                       "⚒️  forged block %d at slot %d, hash %s%n",
                                       b.blockNo(), b.slot(), HexFormat.of().formatHex(b.hash()));
@@ -165,5 +170,28 @@ public final class ProducerService {
                   }
                 });
     return t;
+  }
+
+  // --- bean.forge.* JFR emission (live-perf D9; free when no recording is active) ---
+
+  private static void emitLeadership(long slot, boolean forged) {
+    ForgeEvents.Leadership ev = new ForgeEvents.Leadership();
+    if (ev.shouldCommit()) {
+      ev.slot = slot;
+      ev.forged = forged;
+      ev.commit();
+    }
+  }
+
+  private static void emitForged(ForgeLoop.Forged b, SlotClock slotClock) {
+    ForgeEvents.Forged ev = new ForgeEvents.Forged();
+    if (ev.shouldCommit()) {
+      ev.slot = b.slot();
+      ev.blockNo = b.blockNo();
+      // How late after the slot's start the forged bytes were ready (timeliness).
+      ev.firstByteDelayMs =
+          Duration.between(slotClock.startOf(b.slot()), Instant.now()).toMillis();
+      ev.commit();
+    }
   }
 }

@@ -203,7 +203,7 @@ bench-compare: ## 📊 Gate a candidate replay vs a baseline, noise-aware (BASE=
 	$(NIX) ./scripts/bench-compare.sh "$(strip $(BASE))" "$(strip $(CAND))"
 
 #=== Live performance framework (JFR) — lode/plan/live-performance-framework.md ===
-perf-analyse: ## 🔬 Analyse a .jfr → blockprop + machperf CDFs (REC=<file> [MODE=blockprop|machperf|all] [OUT=<json>])
+perf-analyse: ## 🔬 Analyse a .jfr → CDFs (REC=<file> [MODE=blockprop|machperf|forge|all] [OUT=<json>])
 	@test -n "$(strip $(REC))" || { printf "$(C_B)perf-analyse needs REC=<recording.jfr>$(C_RST)\n"; exit 2; }
 	$(GRADLE) :benchmark:perfAnalyse -Dbean.perf.rec="$(strip $(REC))" -Dbean.perf.mode="$(strip $(MODE))"$(if $(strip $(OUT)), -Dbean.perf.out="$(strip $(OUT))",) --console=plain
 
