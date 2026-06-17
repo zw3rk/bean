@@ -60,4 +60,39 @@ final class DemoLeiosFetchTest {
     assertInstanceOf(
         DemoLeiosFetch.Done.class, DemoLeiosFetch.decode(new DemoLeiosFetch.Done().encode()));
   }
+
+  @Test
+  void selectFirstCoversIndices() {
+    // 70 txs → chunk 0 (all 64 bits) + chunk 1 (low 6 bits).
+    List<DemoLeiosFetch.ChunkBitmap> sel = DemoLeiosFetch.selectFirst(70);
+    assertEquals(2, sel.size());
+    assertEquals(0, sel.get(0).chunk());
+    assertEquals(-1L, sel.get(0).bitmap()); // all 64 bits set
+    assertEquals(1, sel.get(1).chunk());
+    assertEquals((1L << 6) - 1, sel.get(1).bitmap());
+  }
+
+  @Test
+  void blockTxsRequestRoundTripsViaIndefiniteBitmapMap() {
+    var req =
+        new DemoLeiosFetch.BlockTxsRequest(new DemoPoint(9, h(4)), DemoLeiosFetch.selectFirst(70));
+    var back =
+        assertInstanceOf(DemoLeiosFetch.BlockTxsRequest.class, DemoLeiosFetch.decode(req.encode()));
+    assertEquals(9, back.point().slot());
+    assertEquals(2, back.bitmaps().size());
+    assertEquals(-1L, back.bitmaps().get(0).bitmap());
+  }
+
+  @Test
+  void blockTxsRoundTrips() {
+    var msg =
+        new DemoLeiosFetch.BlockTxs(
+            new DemoPoint(5, h(1)),
+            List.of(new DemoLeiosFetch.ChunkBitmap(0, 0b101L)),
+            List.of(new byte[] {1, 2, 3}, new byte[] {4, 5}));
+    var back = assertInstanceOf(DemoLeiosFetch.BlockTxs.class, DemoLeiosFetch.decode(msg.encode()));
+    assertEquals(2, back.txs().size());
+    assertArrayEquals(new byte[] {1, 2, 3}, back.txs().get(0));
+    assertEquals(0b101L, back.bitmaps().get(0).bitmap());
+  }
 }

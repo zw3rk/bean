@@ -40,10 +40,21 @@
 >
 > **Full follow proven (`LeiosFollowTestnetIT`):** bean (1) **follows the RB chain forward** —
 > decodes the Dijkstra header (now parsed via the Praos layout, `BlockHeader`) and block-fetches
-> each RB; and (2) **downloads EB bodies** — `LeiosFetch` (mux 19) `BlockRequest → Block` returns the
-> EB's transaction-reference map (e.g. one EB: **304 tx refs, 60800 B**). So bean **properly follows
-> the live Leios network** (RB chain + EB layer) today. Still mocked/throwaway demo wire; *applying*
+> each RB; (2) **downloads EB bodies** — `LeiosFetch` (mux 19) `BlockRequest → Block` returns the
+> EB's transaction-reference map (e.g. one EB: **304 tx refs, 60800 B**); and (3) **downloads EB
+> transaction bodies** — `BlockTxsRequest → BlockTxs` returns the raw txs selected by `TxBitmaps`
+> (verified live: **64/64 txs, 12 800 B** per request). So bean **properly follows the live Leios
+> network** (RB chain + EB bodies + EB txs) today. Still mocked/throwaway demo wire; *applying*
 > certified EBs to ledger state needs the Dijkstra ledger codec + the CIP BLS cert path.
+>
+> **EB-tx fetch is offer-driven (verified):** the relay serves `BlockTxs` **only for an EB it has
+> first offered txs for** via `MsgLeiosBlockTxsOffer` (LeiosNotify key 3) — the `missingEbTxs` /
+> `LeiosOutstanding` flow. Requesting txs for an EB known only from a `BlockOffer` (key 2) makes the
+> relay **hard-close the TCP connection** (handler rejects, not a CBOR error — our request decodes
+> cleanly under cborg). So: drive `BlockTxsRequest` off a `BlockTxsOffer` point, fetch the body to
+> learn the tx count, then select with `TxBitmaps`. The bitmap convention is **LSB-first within each
+> chunk** (`selectFirst`: chunk 0 = `0xFFFFFFFFFFFFFFFF` requests tx indices 0–63) — confirmed by the
+> relay returning exactly 64 txs.
 >
 > **Runnable follower (`make leios-follow` / `LeiosFollowMain`):** bean runs as a live follower —
 > handshakes (v14) and **follows + persists the RB chain to `ChainDb`** (e.g. blockNo 80819→80832),
@@ -89,8 +100,12 @@ divergence table below.)
 - `MsgLeiosBlockTxsRequest point txBitmaps` = `[2, point, txBitmaps]`
 - `MsgLeiosBlockTxs point txBitmaps [tx]` = `[3, point, txBitmaps, [* tx]]`
 - `MsgDone` = `[9]`  *(note: 9, not 4/5)*
-- **`TxBitmaps`** = a list of `(word16 chunk, word64 bitmap)` pairs — roaring-bitmap-style
-  selection of tx indices within an EB (`decodeWord16 <*> decodeWord64`).
+- **`TxBitmaps`** = an **indefinite** CBOR map (`encodeMapLenIndef … encodeBreak`) of `(word16
+  chunk, word64 bitmap)` pairs — roaring-bitmap-style selection of tx indices within an EB
+  (`decodeMapLenIndef *> decodeSequenceLenIndef (decodeWord16 <*> decodeWord64)`). **LSB-first within
+  a chunk:** bit `j` of chunk `c`'s bitmap selects tx index `c*64 + j` (verified live — chunk 0 =
+  `0xFF..FF` returns txs 0–63). `BlockTxsRequest` is **only honoured after a `BlockTxsOffer`** for
+  that point (see the offer-driven note above).
 
 ## Type encodings (`LeiosDemoTypes`)
 
