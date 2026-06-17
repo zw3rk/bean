@@ -47,6 +47,13 @@ public final class DemoCbor {
     return pos;
   }
 
+  /**
+   * A copy of the underlying bytes in {@code [from, to)} — used to preserve verbatim hash inputs.
+   */
+  public byte[] slice(int from, int to) {
+    return java.util.Arrays.copyOfRange(b, from, to);
+  }
+
   public boolean hasRemaining() {
     return pos < b.length;
   }
