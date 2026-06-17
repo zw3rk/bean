@@ -8,15 +8,21 @@
 >
 > **Spec basis:** [../research/leios/cip-0164.md](../research/leios/cip-0164.md)
 > (CIP-0164 digest — read it first). **Depends on:**
-> [dijkstra-hardfork.md](dijkstra-hardfork.md) (M7.1+ Dijkstra wire/follow);
-> **crypto path:** [../research/mithril/native-mithril-support.md](../research/mithril/native-mithril-support.md)
-> (`crypto-ffi-blst`). **Decision:** [ADR-0013](../decisions/0013-leios-architecture.md)
-> (Leios architecture).
+> [dijkstra-hardfork.md](dijkstra-hardfork.md) (M7.1+ Dijkstra wire/follow).
+> **Crypto:** the BLS12-381 primitives already exist — `crypto-ffi-sodium/Bls12381`
+> (blst-backed); Leios adds only the *signature scheme* over them.
+> **Decision:** [ADR-0018](../decisions/0018-leios-architecture.md) (Leios architecture).
 >
-> **Status:** **plan only — not started.** Leios byte formats are **pre-freeze**
-> (cip-0164.md §0); commit no Leios codecs against a moving CDDL. The mainnet fork is
-> ~Q1–Q2 2027, so the runway goes to the **freeze-independent** foundation (M8.0
-> `crypto-ffi-blst`) and to tracking the spec.
+> **Status:** **M8.0 done; the freeze-independent consensus logic of M8.1/M8.3/M8.4
+> landed.** Built + tested (real blst): the `BlsVote` scheme, the wire value types +
+> codecs, the Fait-Accompli `LeiosCommittee` + quorum, `EbCertVerifier` (M8.1 cert
+> verify), `LeiosVoter` (M8.3 vote), `EbCertifier` (M8.4 vote→cert aggregation), and
+> `LeiosParams` (timing). **What remains is gated, not skipped:** the wire mini-protocol
+> byte codecs + mux IDs, the Dijkstra header/block integration, the ledger dual-state +
+> mempool, and the live follow/forge + devnet soak all depend on the **CIP-0164/Dijkstra
+> CDDL freeze**, **mux-ID assignment in `ouroboros-network`**, and a **cardano-node Leios
+> devnet** — none of which exist yet (cip-0164.md §0). Leios byte formats are **pre-freeze**;
+> commit no wire/ledger codecs against a moving CDDL. The mainnet fork is ~Q1–Q2 2027.
 
 ---
 
@@ -68,20 +74,20 @@ features, owner-gated like M3.x/M4.5.
 
 ---
 
-## 3. Design — module shape & where Leios lives (→ ADR-0013)
+## 3. Design — module shape & where Leios lives (→ ADR-0018)
 
 Leios cuts across the network, crypto, consensus, and ledger layers. Keep the established
 downward dependency flow and the "files < ~1000 lines / module per concern" discipline by
 splitting along the existing seams rather than inventing a monolith:
 
-- **Crypto (new leaf `crypto-ffi-blst`)** — FFM bindings to **`blst`**, the *only* new native
-  dep, **confined** per [ADR-0008](../decisions/0008-confine-native-access.md) (the flag goes to
-  this leaf, `storage`, and the app — not every module). A thin `crypto.BlsVote` API composes the
-  Leios BLS signature scheme (sign / verify / aggregate-sigs / aggregate-pks / fast-aggregate-verify
-  / proof-of-possession) **over** blst primitives — exactly as `Sum6Kes` composes over Ed25519
-  (rule 10: we orchestrate primitives, never roll our own). Reuses the Mithril research's module
-  design verbatim ([native-mithril-support.md](../research/mithril/native-mithril-support.md));
-  if Mithril lands first, Leios just adds verify/aggregate entry points.
+- **Crypto (no new module — `crypto-ffi-sodium`)** — the BLS12-381 *primitives* already exist:
+  `crypto-ffi-sodium/Bls12381` is **blst-backed** (G1/G2 ops, compress/uncompress with subgroup
+  checks, hash-to-curve with a DST, the optimal-ate pairing) and native access is already
+  **confined** to that leaf per [ADR-0008](../decisions/0008-confine-native-access.md). Leios adds a
+  `BlsVote` class there that composes the BLS *signature scheme* (sign / verify / aggregate-sigs /
+  aggregate-pks / fast-aggregate-verify / proof-of-possession) **over** those primitives — exactly
+  as `Sum6Kes` composes over Ed25519 and `SchnorrBip340` over BC EC (rule 10: orchestrate
+  primitives, never roll our own). **No new native module and no flake change.**
 - **Wire types + codecs + the 4 mini-protocols → `network-protocols` (new `leios/` package)** —
   this is where every other mini-protocol *and its CBOR codec* lives (`chainsync/`, `blockfetch/`,
   `txsubmission2/`, …), and it depends only on `cbor`/`crypto`/`network-mux`. The wire value types —
@@ -96,7 +102,7 @@ splitting along the existing seams rather than inventing a monolith:
   "UTxO in → UTxO out", the right shape for the dual-state pick.
 
 This keeps each new surface inside the module that already owns its concern and preserves the
-acyclic layering. **OPEN (ADR-0013):** confirm the four homes above vs. a single dedicated `leios`
+acyclic layering. **OPEN (ADR-0018):** confirm the four homes above vs. a single dedicated `leios`
 module; the table mirrors how `consensus` was extracted (ADR-0009) and is the recommendation.
 
 ---
@@ -107,7 +113,7 @@ From the code survey (path → class · method → today → Leios change):
 
 | Path | Class · method | Today | Leios change |
 |---|---|---|---|
-| **crypto** | new `crypto-ffi-blst/Blst` + `crypto/BlsVote` | pure-Java `Bls12381` is the *Plutus-builtin* stub (simplified final-exp, stub hash-to-curve) — **not** a signature scheme | FFM `blst` bindings; `BlsVote.sign/verify/aggregate/fastAggregateVerify/popProve/popVerify` |
+| **crypto** | new `crypto-ffi-sodium/BlsVote` | `crypto-ffi-sodium/Bls12381` (blst) exposes G1/G2 + pairing + hash-to-curve **primitives**, but no signature scheme | compose `BlsVote.sign/verify/aggregate/fastAggregateVerify/popProve/popVerify` over those primitives |
 | **mux** | `network-mux/MiniProtocolId` | N2N IDs 0/2/3/4/8 | add `LEIOS_ANNOUNCE`, `LEIOS_VOTES`, `LEIOS_BLOCK_NOTIFY`, `LEIOS_FETCH` (**pin numbers from ouroboros-network**) |
 | **header decode** | `network-protocols` `chainsync/BlockHeader` | Conway 10-field `header_body`; `requireConway()` | in the **Dijkstra** header path, decode `announced_eb`/`announced_eb_size`/`certified_eb`; preserve raw bytes for the hash (existing discipline) |
 | **block decode** | `network-protocols` `blockfetch/BlockView` + ledger block body | Conway 4-segment body; Dijkstra CIP-176 body (M7) | parse the RB-body `eb_certificate` when `certified_eb` set |
@@ -132,24 +138,27 @@ Every stage is **TDD red→green→refactor**, positive **+** negative tests, go
 (rule 9), `make verify-rules` green. DoD = the stated gate **and** the standard
 Definition-of-Done (CLAUDE.md).
 
-### M8.0 — Foundation: BLS crypto + Leios value types *(freeze-independent crypto; codecs pinned)*
+### M8.0 — Foundation: BLS scheme + Leios value types + committee — ✅ DONE *(freeze-independent; codecs round-trip-only)*
 **Goal:** the cryptographic + data substrate, with **zero** change to the running node.
-1. **`crypto-ffi-blst`** leaf (ADR-0008): add `blst` to the nix shell; `jextract` `blst.h`; FFM
-   `Blst` wrapping keygen, sign, verify, `p1`/`p2` add, hash-to-curve, aggregate, fast-aggregate-verify.
-2. **`crypto/BlsVote`** composes the Leios scheme over `Blst` (sign/verify/aggregate/PoP). **Pin the
-   variant + ciphersuite/DST from `crypto-benchmarks.rs` + cardano-base.**
-3. **Leios value types** as pure records + CBOR codecs (no wire yet): `EndorserBlock`
-   (`transaction_references` ordered map — preserve insertion order + raw bytes for hashing),
-   `LeiosVote`, `LeiosCertificate` (bitfield + agg sig), RB-header-extension fields.
-4. **Tests:** BLS golden vectors (blst / ethereum `bls12-381-tests` + crypto-benchmarks vectors);
-   aggregate + PoP round-trips; **negative** (tampered sig, wrong DST, non-member key); CBOR
-   round-trip positive/negative for every type, pinned to a CIP commit.
-- **Gate:** new module builds under the confined native flag; all BLS + codec vectors pass;
+1. **`crypto-ffi-sodium/BlsVote`** composes the BLS *signature scheme* (keygen, sign, verify,
+   aggregate-sigs, aggregate-pks, fast-aggregate-verify, proof-of-possession) **over** the existing
+   blst-backed `Bls12381` primitives — no new module, no flake change. **Pin the variant
+   (min-pk/min-sig) + ciphersuite/DST from `crypto-benchmarks.rs` + cardano-base.** ✅
+2. **Leios value types** as pure records + CBOR codecs (no wire yet) in `network-protocols/leios`:
+   `EndorserBlock` (`transaction_references` ordered map — preserve insertion order + raw bytes for
+   hashing), `LeiosVote`, `LeiosCertificate` (bitfield + agg sig), `LeiosRbFields`. ✅
+3. **Fait-Accompli committee** in `consensus/leios`: `LeiosCommittee.select` (stake-truncation to
+   `σ_c`) + the quorum check (`Σ stake ≥ τ·total`) — pure, freeze-independent.
+4. **Tests:** real BLS via blst (keygen→sign→verify, aggregate verify, tamper/non-member negatives);
+   committee selection + quorum (positive + adversarial); CBOR round-trip positive/negative for every
+   value type. Golden vectors (blst / ethereum `bls12-381-tests` + crypto-benchmarks) pinned at the
+   CDDL freeze.
+- **Gate:** builds under the confined native flag; all BLS + committee + codec tests pass;
   **existing node behaviour byte-identical** (nothing is wired in yet); `verify-rules` green.
-- **Risk:** lowest. blst is stable; only the codecs depend on the CDDL freeze → keep them behind
-  the registry and unused until M8.1.
+- **Risk:** lowest. blst is already integrated + stable; only the *codecs* depend on the CDDL freeze
+  → kept round-trip-only and unused until M8.1.
 
-### M8.1 — Passive Leios follow *(no voting/producing)*
+### M8.1 — Passive Leios follow *(no voting/producing)* — ◑ logic landed (`EbCertVerifier`, `LeiosParams`); wire/follow gated on the CDDL freeze + mux IDs
 **Goal:** bean correctly **follows** a Leios chain — the relay/wallet-backend role at high throughput.
 1. **Header recognition:** extend the Dijkstra header codec to read the RB Leios fields.
 2. **Mini-protocols (consumer side):** implement LeiosAnnounce, LeiosBlockNotify, LeiosFetch, and
@@ -180,7 +189,7 @@ Definition-of-Done (CLAUDE.md).
 - **Gate:** **zero phase-1 divergence** vs the oracle across EB-heavy load for ≥1 epoch on the devnet;
   conflicting-tx scenarios resolve as the oracle does; memory/CPU stay within budget.
 
-### M8.3 — Leios voting *(SPO; owner-gated)*
+### M8.3 — Leios voting *(SPO; owner-gated)* — ◑ vote logic landed (`LeiosVoter`); registration + live voting loop gated
 **Goal:** bean participates in the committee.
 1. **Voting key:** generate + register the BLS voting key (**pin registration mechanics from upstream
    when defined** — deferred in the CIP).
@@ -191,7 +200,7 @@ Definition-of-Done (CLAUDE.md).
   a quorum** that certifies an EB (cross-checked against a node oracle). Owner-gated activation, like
   M3.x.
 
-### M8.4 — Leios block production *(SPO; owner-gated)*
+### M8.4 — Leios block production *(SPO; owner-gated)* — ◑ aggregation logic landed (`EbCertifier`); EB forge + RB-cert embed + responder gated
 **Goal:** bean forges Leios artifacts a stock node adopts byte-for-byte (the M3.5 analogue).
 1. **Forge EB:** when VRF-elected, forge a Praos RB **and** an EB (references for mempool txs up to
    `S_EB-tx`); set `announced_eb`/`announced_eb_size` in the RB header.
@@ -260,7 +269,7 @@ Definition-of-Done (CLAUDE.md).
    golden tests always.
 2. **Mux IDs unassigned** → pin from `ouroboros-network` `NodeToNode` when published; don't invent.
 3. **BLS variant/ciphersuite/DST/PoP unspecified** → pin from `crypto-benchmarks.rs`/cardano-base; the
-   `crypto-ffi-blst` API is stable regardless, only the scheme parameters move.
+   `BlsVote` API (over the existing blst `Bls12381`) is stable regardless, only the scheme parameters move.
 4. **Block-body composition (Leios+Peras+CIP-176)** → the body-hash task (§6) is the single
    highest-risk detail; golden-vector it before any forge/verify code.
 5. **Voting-key registration deferred in spec** → M8.3 tracks upstream; structurally decode/verify
@@ -274,8 +283,8 @@ Definition-of-Done (CLAUDE.md).
 
 ## 9. Sequencing & timing
 
-1. **Now (freeze-independent):** M8.0's **`crypto-ffi-blst` + `BlsVote`** — high value, zero spec
-   risk, shared with Mithril, unblocks every later stage. (Pair with the Mithril BLST work if it lands.)
+1. **Now (freeze-independent):** M8.0's **`BlsVote` scheme (over the existing blst `Bls12381`) +
+   value types + committee** — high value, zero spec risk, unblocks every later stage.
 2. **Near the Dijkstra/Leios CDDL freeze:** M8.1 (follow) → M8.2 (validate), against pinned frozen
    CDDL, on a Leios devnet. These are the survive-and-track-throughput core for bean's relay/wallet role.
 3. **As an SPO, owner-gated:** M8.3 (vote) → M8.4 (produce) → M8.5 (harden).
@@ -285,9 +294,9 @@ tracking the spec to freeze — **not** to chasing a moving CDDL.
 
 ---
 
-## 10. Open questions / decisions for ADR-0013
+## 10. Open questions / decisions for ADR-0018
 
-- **Module shape (§3):** the four-home split (crypto-ffi-blst / network-protocols·leios /
+- **Module shape (§3):** the four-home split (crypto-ffi-sodium·BlsVote / network-protocols·leios /
   consensus·leios / ledger-dijkstra) vs a single `leios` module — recommendation is the split; confirm.
 - **Follow-only acceptance:** is M8.1+M8.2 (follow + validate, no voting/producing) the acceptable
   "bean survives & tracks Leios" milestone for the relay/wallet role, deferring M8.3/M8.4 indefinitely?
