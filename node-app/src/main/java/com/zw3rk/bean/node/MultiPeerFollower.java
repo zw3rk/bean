@@ -92,10 +92,27 @@ public final class MultiPeerFollower {
 
   /**
    * The live mux-backed factory: connect TCP to {@code host:port}, negotiate the N2N handshake, and
-   * expose ChainSync + BlockFetch over the mux. (Glue over the same setup {@code NodeFollower}
-   * uses; exercised by the live soak, not unit tests.)
+   * expose ChainSync + BlockFetch over the mux. Initiator-only (no diffusion) — for tests and the
+   * single-direction follow.
    */
   public static PeerSessionFactory tcpFactory(long networkMagic) {
+    return tcpFactory(networkMagic, null, null);
+  }
+
+  /**
+   * The live mux-backed factory <b>with diffusion</b> (plan {@code n2n-multipeer-diffusion.md}
+   * Stage 1): same connect + handshake + ChainSync/BlockFetch initiators, but also starts the
+   * {@link com.zw3rk.bean.node.relay.N2nDuplex} bundle on each peer's mux — so every one of
+   * the N outbound connections also <em>serves our chain</em> (forged blocks diffuse) and
+   * pushes/pulls the shared {@code mempool}. {@code reader} (e.g. {@code ChainDbChainReader} over
+   * the shared ChainDb) and {@code mempool} are nullable; when {@code reader} is null this is the
+   * initiator-only factory above. (Glue over the same setup {@code NodeFollower} uses; exercised by
+   * the live soak — the diffusion bundle itself is unit-tested by {@code N2nDuplexTest}.)
+   */
+  public static PeerSessionFactory tcpFactory(
+      long networkMagic,
+      com.zw3rk.bean.network.protocols.ChainReader reader,
+      com.zw3rk.bean.ledger.conway.Mempool mempool) {
     return address -> {
       int colon = address.lastIndexOf(':');
       String host = address.substring(0, colon);
@@ -106,6 +123,10 @@ public final class MultiPeerFollower {
       if (!(handshake instanceof HandshakeResult.Accepted)) {
         mux.close();
         throw new ProtocolException("handshake refused by " + address + ": " + handshake);
+      }
+      // Diffusion: serve our chain + push/pull the mempool over this same connection (Stage 1).
+      if (reader != null) {
+        com.zw3rk.bean.node.relay.N2nDuplex.start(mux, reader, mempool);
       }
       ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));

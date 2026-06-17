@@ -32,11 +32,9 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
-import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
-import com.zw3rk.bean.node.relay.MempoolTxProvider;
-import com.zw3rk.bean.node.relay.N2nResponders;
+import com.zw3rk.bean.node.relay.N2nDuplex;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.VolatileDb;
 import java.util.ArrayList;
@@ -198,27 +196,14 @@ public final class NodeFollower {
         // fetching — KeepAlive is a separate mini-protocol). Ends when the connection drops (the
         // channel close makes probe() throw), same lifecycle as the tx-diffuse thread below.
         Thread.ofVirtual().name("keepalive").start(() -> periodicKeepAlive(keepAlive, running));
-        // Diffuse our mempool to this peer: run TxSubmission2 as the provider (initiator) on its
-        // own
-        // virtual thread. The peer (consumer) pulls our submitted transactions and propagates them,
-        // so a tx submitted over N2C reaches the network. It ends when this connection drops.
-        if (mempool != null) {
-          Thread.ofVirtual()
-              .name("tx-diffuse")
-              .start(
-                  new TxSubmission2Client(
-                          mux.channel(MiniProtocolId.TX_SUBMISSION2),
-                          new MempoolTxProvider(mempool))
-                      ::run);
-        }
-        // Stage 0 — full duplex (lode/plan/n2n-multipeer-diffusion.md): also run the RESPONDER
-        // bundle
+        // Stage 0/1 — full duplex (lode/plan/n2n-multipeer-diffusion.md): run the diffusion bundle
         // on this OUTBOUND connection, so the upstream relay can sync OUR chain — forged blocks
         // diffuse, pulled over the same TCP connection we dialed (no inbound listener,
-        // NAT-friendly) —
-        // and pull OUR mempool txs. The peer runs its initiators against these once the link is
-        // hot.
-        N2nResponders.start(mux, new ChainDbChainReader(chainDb), mempool);
+        // NAT-friendly)
+        // — and pull OUR mempool txs, while the provider pushes our submitted txs to the peer. The
+        // peer runs its initiators against these once the link is hot. One shared composition with
+        // the multi-peer follow (N2nDuplex); it ends when this connection drops.
+        N2nDuplex.start(mux, new ChainDbChainReader(chainDb), mempool);
 
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
         BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));

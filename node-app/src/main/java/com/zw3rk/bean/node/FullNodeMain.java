@@ -110,9 +110,8 @@ public final class FullNodeMain {
     // --peers host:port,host:port (experimental): follow MULTIPLE peers and run bean's own Praos
     // fork choice across their candidate chains (MultiPeerFollower) instead of trusting one peer
     // (NodeFollower). OFF by default — gate it on the fork-choice soak. Requires --snapshot (the
-    // per-peer header validators are seeded from the snapshot). NOTE: this experimental path does
-    // not yet diffuse the mempool over N2N TxSubmission2 — use the single-peer default for tx
-    // relay.
+    // per-peer header validators are seeded from the snapshot). Stage 1: each peer connection also
+    // diffuses (serves our chain so forged blocks propagate + push/pull the shared mempool).
     List<String> peers = List.of();
     // --ledger-peers N (P2P): curate the multi-peer follow set from the ledger — the --peers roots
     // plus N stake-weighted, DNS-resolved ledger-pool relays (GovernorPeerProvider). Requires
@@ -599,6 +598,7 @@ public final class FullNodeMain {
             ledgerStateTracker, // G1b: the live per-epoch σ source for the per-peer validators
             snapshotStateBytes,
             snapshotPoint,
+            mempool, // Stage 1: diffuse our chain + mempool over every peer connection
             running::get,
             dynamicPeers); // --ledger-peers: re-sample the follow set live (null ⇒ static --peers)
       } else {
@@ -625,8 +625,8 @@ public final class FullNodeMain {
    * peers' candidate chains via {@link MultiPeerFollower}, each peer's headers enforce-validated by
    * its own {@link PeerHeaderValidator} seeded from the snapshot. Requires a snapshot (the
    * validators need its nonce/pool/opcert seed). Off the default path — gated on the fork-choice
-   * soak (F3); it does not yet diffuse the mempool over N2N (use the single-peer default for tx
-   * relay).
+   * soak (F3). Stage 1: every peer connection now also diffuses (serves our chain + push/pull the
+   * shared mempool over the same mux via {@code N2nDuplex}).
    */
   private static void followMultiPeer(
       List<String> peers,
@@ -637,6 +637,7 @@ public final class FullNodeMain {
       PoolDistributionSource liveDistribution,
       byte[] snapshotStateBytes,
       Point snapshotPoint,
+      Mempool mempool,
       java.util.function.BooleanSupplier running,
       java.util.function.Supplier<List<String>> dynamicPeers) {
     if (snapshotStateBytes == null) {
@@ -681,20 +682,24 @@ public final class FullNodeMain {
             new MultiPeerSelection(com.zw3rk.bean.consensus.ChainOrder.conway()),
             validatorFactory,
             maxPeers,
-            MultiPeerFollower.tcpFactory(target.magic()),
+            // Stage 1 diffusion: every peer connection also serves our chain (forged blocks
+            // diffuse)
+            // and pushes/pulls the shared mempool over the same mux (N2nDuplex via the factory).
+            MultiPeerFollower.tcpFactory(target.magic(), new ChainDbChainReader(chainDb), mempool),
             snapshotPoint,
             5_000);
     if (dynamicPeers != null) {
       long reconcileMillis = 60_000L;
       System.out.printf(
           "⛓⛓ multi-peer follow with bean's own Praos fork choice + LIVE ledger-peer churn "
-              + "(re-selecting every %ds; experimental --ledger-peers): %d initial peer(s): %s%n",
+              + "(re-selecting every %ds; experimental --ledger-peers) + N2N diffusion: "
+              + "%d initial peer(s): %s%n",
           reconcileMillis / 1000, peers.size(), peers);
       follower.follow(dynamicPeers, running, reconcileMillis);
     } else {
       System.out.printf(
           "⛓⛓ multi-peer follow over %d peer(s) with bean's own Praos fork choice "
-              + "(experimental --peers; no N2N mempool diffusion): %s%n",
+              + "+ N2N block/mempool diffusion (experimental --peers): %s%n",
           peers.size(), peers);
       follower.follow(peers, running);
     }
