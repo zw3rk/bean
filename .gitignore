@@ -31,6 +31,9 @@ result-*
 /wallet.log
 *.socket
 
+# Generated leadership-schedule exports (LeadershipScheduleIT, -Dcardano.bean.sched.ical)
+/leadership-schedule-*.ics
+
 # Claude Code runtime
 .claude/scheduled_tasks.lock
 
