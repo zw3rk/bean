@@ -17,12 +17,14 @@
 package com.zw3rk.bean.benchmark.perf;
 
 import com.zw3rk.bean.node.perf.Cdf;
+import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalLong;
 import jdk.jfr.consumer.RecordedEvent;
@@ -44,12 +46,14 @@ public final class BlockProp {
 
   private BlockProp() {}
 
-  static final String NOTICED = "bean.block.Noticed";
-  static final String REQUESTED = "bean.block.Requested";
-  static final String FETCHED = "bean.block.Fetched";
-  static final String VALIDATED = "bean.block.Validated";
-  static final String ADOPTED = "bean.block.Adopted";
-  static final String ANNOUNCED = "bean.block.Announced";
+  // Event names sourced from the single-source BeanEventNames (matches the emitters' @Name), so a
+  // rename there propagates here instead of silently drifting into a zero-match analysis.
+  static final String NOTICED = BeanEventNames.BLOCK_NOTICED;
+  static final String REQUESTED = BeanEventNames.BLOCK_REQUESTED;
+  static final String FETCHED = BeanEventNames.BLOCK_FETCHED;
+  static final String VALIDATED = BeanEventNames.BLOCK_VALIDATED;
+  static final String ADOPTED = BeanEventNames.BLOCK_ADOPTED;
+  static final String ANNOUNCED = BeanEventNames.BLOCK_ANNOUNCED;
 
   /** One block's lifecycle as this node observed it; a {@code null} mark means "not observed". */
   public record BlockTimeline(
@@ -119,19 +123,20 @@ public final class BlockProp {
     }
 
     private static String ms(double nanos) {
-      return String.format("%.3f", nanos / 1_000_000.0);
+      return String.format(Locale.ROOT, "%.3f", nanos / 1_000_000.0);
     }
 
     /** Human-readable summary table. */
     public String toText() {
-      return ("""
+      return String.format(
+          Locale.ROOT,
+          """
               blockprop — %d block(s), %d distinct slot(s), %d slot-battle(s)
                 transition           count    p50ms    p90ms    p99ms    maxms
                 noticed→fetched      %5d %8.3f %8.3f %8.3f %8.3f
                 requested→fetched    %5d %8.3f %8.3f %8.3f %8.3f
                 fetched→adopted      %5d %8.3f %8.3f %8.3f %8.3f
-                noticed→adopted      %5d %8.3f %8.3f %8.3f %8.3f""")
-          .formatted(
+                noticed→adopted      %5d %8.3f %8.3f %8.3f %8.3f""",
               blocks,
               distinctSlots,
               slotBattles,

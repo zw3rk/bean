@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.function.Supplier;
 
 /**
@@ -81,6 +82,7 @@ public final class MetricsServer implements AutoCloseable {
   /** A compact single-line operator summary (replaces the per-block printf). */
   public static String summaryLine(Snapshot s) {
     return String.format(
+        Locale.ROOT,
         "🫘 perf: adopted=%d noticed=%d adopt_p50=%.0fms adopt_p99=%.0fms heap=%dMiB slot=%d",
         s.adoptedCount(),
         s.noticedCount(),
@@ -116,7 +118,7 @@ public final class MetricsServer implements AutoCloseable {
         .append("{quantile=\"")
         .append(q)
         .append("\"} ")
-        .append(String.format("%.3f", nanos / 1_000_000.0))
+        .append(String.format(Locale.ROOT, "%.3f", nanos / 1_000_000.0))
         .append('\n');
   }
 }

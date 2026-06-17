@@ -17,9 +17,11 @@
 package com.zw3rk.bean.benchmark.perf;
 
 import com.zw3rk.bean.node.perf.Cdf;
+import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import jdk.jfr.consumer.RecordedEvent;
 
@@ -34,7 +36,7 @@ public final class MachPerf {
 
   private MachPerf() {}
 
-  static final String STAGE = "bean.stage.Stage";
+  static final String STAGE = BeanEventNames.STAGE;
   static final String GC_PAUSE = "jdk.GCPhasePause";
   static final String VT_PINNED = "jdk.VirtualThreadPinned";
 
@@ -72,11 +74,13 @@ public final class MachPerf {
         Cdf c = e.getValue();
         b.append(
             String.format(
+                Locale.ROOT,
                 "  %-16s %5d %8.3f %8.3f %8.3f%n",
                 e.getKey(), c.count(), ms(c.p50()), ms(c.p99()), ms(c.max())));
       }
       b.append(
           String.format(
+              Locale.ROOT,
               "  resources: gc=%d (p99 %.3f ms, max %.3f ms)  vthread-pinned=%d",
               gcCount, ms(gcPauseNs.p99()), ms(gcPauseNs.max()), pinnedCount));
       return b.toString();

@@ -103,7 +103,7 @@ final class BlockPropTest {
       BlockEvents.Fetched f = new BlockEvents.Fetched();
       f.blockHash = "aa";
       f.slot = 5;
-      f.bodyBytes = 1024;
+      f.blockBytes = 1024;
       f.commit();
       BlockEvents.Adopted a = new BlockEvents.Adopted();
       a.blockHash = "aa";

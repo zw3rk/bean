@@ -89,6 +89,9 @@ public final class LiveMetrics implements AutoCloseable {
   }
 
   private void push(ArrayDeque<Long> ring, long v) {
+    if (v < 0) {
+      return; // ignore a negative interval (clock step-back / out-of-order delivery) — not a latency
+    }
     ring.addLast(v);
     while (ring.size() > window) {
       ring.removeFirst();
@@ -137,10 +140,17 @@ public final class LiveMetrics implements AutoCloseable {
   }
 
   @Override
-  public synchronized void close() {
-    if (stream != null) {
-      stream.close();
+  public void close() {
+    // Detach the stream under the lock, but call its (possibly thread-joining) close() OUTSIDE the
+    // lock: close() can block until the JFR dispatch thread finishes an in-flight accept(), which
+    // itself needs this monitor — holding it across stream.close() would deadlock shutdown.
+    RecordingStream s;
+    synchronized (this) {
+      s = stream;
       stream = null;
+    }
+    if (s != null) {
+      s.close();
     }
   }
 

@@ -183,7 +183,9 @@ public final class Cdf {
 
   @Override
   public String toString() {
-    return "Cdf{n=%d min=%.1f p50=%.1f p90=%.1f p99=%.1f max=%.1f mad=%.1f}"
-        .formatted(count, min, p50, p90, p99, max, mad);
+    return String.format(
+        java.util.Locale.ROOT,
+        "Cdf{n=%d min=%.1f p50=%.1f p90=%.1f p99=%.1f max=%.1f mad=%.1f}",
+        count, min, p50, p90, p99, max, mad);
   }
 }

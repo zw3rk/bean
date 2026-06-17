@@ -17,6 +17,7 @@
 package com.zw3rk.bean.benchmark.perf;
 
 import com.zw3rk.bean.node.perf.Cdf;
+import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -26,6 +27,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import jdk.jfr.consumer.RecordedEvent;
@@ -42,7 +44,7 @@ public final class ClusterDiffusion {
 
   private ClusterDiffusion() {}
 
-  static final String ADOPTED = "bean.block.Adopted";
+  static final String ADOPTED = BeanEventNames.BLOCK_ADOPTED;
 
   /** One block's adoption times across the cluster (one {@link Instant} per node that adopted it). */
   public record BlockDiffusion(String hash, long slot, List<Instant> adoptions) {
@@ -70,10 +72,11 @@ public final class ClusterDiffusion {
       int nodes, int blocks, long forkSlots, Cdf timeToHalfNs, Cdf timeToFullNs) {
 
     public String toJson() {
-      return ("{\"analysis\":\"cluster\",\"nodes\":%d,\"blocks\":%d,\"forkSlots\":%d,"
+      return String.format(
+          Locale.ROOT,
+          "{\"analysis\":\"cluster\",\"nodes\":%d,\"blocks\":%d,\"forkSlots\":%d,"
               + "\"timeToHalfMs\":{\"count\":%d,\"p50\":%.3f,\"p99\":%.3f,\"max\":%.3f},"
-              + "\"timeToFullMs\":{\"count\":%d,\"p50\":%.3f,\"p99\":%.3f,\"max\":%.3f}}")
-          .formatted(
+              + "\"timeToFullMs\":{\"count\":%d,\"p50\":%.3f,\"p99\":%.3f,\"max\":%.3f}}",
               nodes, blocks, forkSlots,
               timeToHalfNs.count(), ms(timeToHalfNs.p50()), ms(timeToHalfNs.p99()),
                   ms(timeToHalfNs.max()),
@@ -82,10 +85,11 @@ public final class ClusterDiffusion {
     }
 
     public String toText() {
-      return ("cluster diffusion — %d node(s), %d block(s), %d fork-slot(s)%n"
+      return String.format(
+          Locale.ROOT,
+          "cluster diffusion — %d node(s), %d block(s), %d fork-slot(s)%n"
               + "  time to  50%% of nodes: p50 %.1fms  p99 %.1fms  max %.1fms%n"
-              + "  time to 100%% of nodes: p50 %.1fms  p99 %.1fms  max %.1fms")
-          .formatted(
+              + "  time to 100%% of nodes: p50 %.1fms  p99 %.1fms  max %.1fms",
               nodes, blocks, forkSlots,
               ms(timeToHalfNs.p50()), ms(timeToHalfNs.p99()), ms(timeToHalfNs.max()),
               ms(timeToFullNs.p50()), ms(timeToFullNs.p99()), ms(timeToFullNs.max()));

@@ -596,12 +596,12 @@ public final class NodeFollower {
     }
   }
 
-  private static void emitFetched(BlockView view, int bodyBytes) {
+  private static void emitFetched(BlockView view, int blockBytes) {
     BlockEvents.Fetched ev = new BlockEvents.Fetched();
     if (ev.shouldCommit()) {
       ev.blockHash = hex(view.headerHash());
       ev.slot = view.header().slot();
-      ev.bodyBytes = bodyBytes;
+      ev.blockBytes = blockBytes;
       ev.commit();
     }
   }

@@ -81,8 +81,8 @@ public final class BlockEvents {
     @Label("Slot")
     public long slot;
 
-    @Label("Body Bytes")
-    public int bodyBytes;
+    @Label("Block Bytes")
+    public int blockBytes;
   }
 
   /** A block passed (or was monitored through) CONS-1 / phase-1 validation. */

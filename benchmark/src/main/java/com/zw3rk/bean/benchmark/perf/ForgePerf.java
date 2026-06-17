@@ -17,8 +17,10 @@
 package com.zw3rk.bean.benchmark.perf;
 
 import com.zw3rk.bean.node.perf.Cdf;
+import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import jdk.jfr.consumer.RecordedEvent;
 
 /**
@@ -31,51 +33,59 @@ public final class ForgePerf {
 
   private ForgePerf() {}
 
-  static final String LEADERSHIP = "bean.forge.Leadership";
-  static final String FORGED = "bean.forge.Forged";
+  static final String LEADERSHIP = BeanEventNames.FORGE_LEADERSHIP;
+  static final String FORGED = BeanEventNames.FORGE_FORGED;
 
   /** A forge later than this (ms after slot start) is flagged "late". */
   static final long LATE_MS = 1000;
 
-  /** Forge-timeliness summary (first-byte delay in milliseconds). */
-  public record Report(long leadSlots, long forgedCount, long lateForgeCount, Cdf firstByteDelayMs) {
+  /**
+   * Forge-timeliness summary (first-byte delay in milliseconds). {@code slotsEvaluated} is the
+   * number of slots the producer assessed (one {@code Leadership} event each) — NOT slots led;
+   * {@code forgedCount} is the blocks actually produced, so {@code forgedCount/slotsEvaluated} is
+   * the forge-success ratio.
+   */
+  public record Report(
+      long slotsEvaluated, long forgedCount, long lateForgeCount, Cdf firstByteDelayMs) {
 
     public String toJson() {
-      return ("{\"analysis\":\"forge\",\"leadSlots\":%d,\"forged\":%d,\"late\":%d,"
-              + "\"firstByteDelayMs\":{\"count\":%d,\"p50\":%.0f,\"p99\":%.0f,\"max\":%.0f}}")
-          .formatted(
-              leadSlots,
-              forgedCount,
-              lateForgeCount,
-              firstByteDelayMs.count(),
-              firstByteDelayMs.p50(),
-              firstByteDelayMs.p99(),
-              firstByteDelayMs.max());
+      return String.format(
+          Locale.ROOT,
+          "{\"analysis\":\"forge\",\"slotsEvaluated\":%d,\"forged\":%d,\"late\":%d,"
+              + "\"firstByteDelayMs\":{\"count\":%d,\"p50\":%.0f,\"p99\":%.0f,\"max\":%.0f}}",
+          slotsEvaluated,
+          forgedCount,
+          lateForgeCount,
+          firstByteDelayMs.count(),
+          firstByteDelayMs.p50(),
+          firstByteDelayMs.p99(),
+          firstByteDelayMs.max());
     }
 
     public String toText() {
-      return ("forge — led %d slot(s), forged %d block(s), %d late (>%dms)%n"
-              + "  first-byte delay: p50 %.0fms  p99 %.0fms  max %.0fms")
-          .formatted(
-              leadSlots,
-              forgedCount,
-              lateForgeCount,
-              LATE_MS,
-              firstByteDelayMs.p50(),
-              firstByteDelayMs.p99(),
-              firstByteDelayMs.max());
+      return String.format(
+          Locale.ROOT,
+          "forge — %d slot(s) evaluated, forged %d block(s), %d late (>%dms)%n"
+              + "  first-byte delay: p50 %.0fms  p99 %.0fms  max %.0fms",
+          slotsEvaluated,
+          forgedCount,
+          lateForgeCount,
+          LATE_MS,
+          firstByteDelayMs.p50(),
+          firstByteDelayMs.p99(),
+          firstByteDelayMs.max());
     }
   }
 
   /** Reduce a recording's forge events to the timeliness report. */
   public static Report reduce(List<RecordedEvent> events) {
-    long lead = 0;
+    long slotsEvaluated = 0;
     long forged = 0;
     long late = 0;
     List<Long> delays = new ArrayList<>();
     for (RecordedEvent e : events) {
       switch (e.getEventType().getName()) {
-        case LEADERSHIP -> lead++;
+        case LEADERSHIP -> slotsEvaluated++;
         case FORGED -> {
           forged++;
           long d = e.getLong("firstByteDelayMs");
@@ -89,6 +99,6 @@ public final class ForgePerf {
         }
       }
     }
-    return new Report(lead, forged, late, Cdf.of(delays));
+    return new Report(slotsEvaluated, forged, late, Cdf.of(delays));
   }
 }

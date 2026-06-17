@@ -76,7 +76,7 @@ final class BlockLifecycleEventsTest {
     RecordedEvent adopted = find(evs, BeanEventNames.BLOCK_ADOPTED);
 
     assertEquals(hash, fetched.getString("blockHash"));
-    assertEquals(raw.length, fetched.getInt("bodyBytes"));
+    assertEquals(raw.length, fetched.getInt("blockBytes"));
     assertEquals(hash, adopted.getString("blockHash"), "the same block joins both events");
     assertEquals(view.header().slot(), adopted.getLong("slot"));
     assertEquals(view.header().blockNo(), adopted.getLong("blockNo"));

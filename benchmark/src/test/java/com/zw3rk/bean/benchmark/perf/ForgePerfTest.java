@@ -54,7 +54,7 @@ final class ForgePerfTest {
     }
 
     ForgePerf.Report rep = ForgePerf.reduce(evs);
-    assertEquals(3, rep.leadSlots());
+    assertEquals(3, rep.slotsEvaluated(), "one Leadership event per slot evaluated");
     assertEquals(2, rep.forgedCount());
     assertEquals(1, rep.lateForgeCount(), "one forge was >1000ms after slot start");
     assertEquals(2, rep.firstByteDelayMs().count());
