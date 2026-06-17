@@ -107,7 +107,9 @@ public final class LeiosFollowMain {
         keepAlive.probe(KEEP_ALIVE_COOKIE);
         Thread.ofVirtual().name("leios-keepalive").start(() -> keepAliveLoop(keepAlive, running));
 
-        startEbLayer(mux, running);
+        // followRbChain establishes chain-sync first, then starts the EB layer (the relay appears
+        // to
+        // offer LeiosNotify only once ChainSync is established — the order the focused IT used).
         followRbChain(mux, chainDb, running);
       } catch (RuntimeException disconnected) {
         System.err.println("⚠ connection ended: " + disconnected.getMessage());
@@ -140,6 +142,9 @@ public final class LeiosFollowMain {
         "▶ following RB chain from slot %d (relay tip blockNo %d)%n",
         start.slotNo(), tip.blockNo());
     cs.requestNext(); // initial RollBackward to the intersection
+
+    // Now that chain-sync is established, start the EB-layer consumers (LeiosNotify/Fetch).
+    startEbLayer(mux, running);
 
     while (running.get()) {
       ChainSyncMessage msg = cs.requestNext();
