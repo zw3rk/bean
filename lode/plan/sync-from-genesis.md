@@ -530,6 +530,7 @@ fabricated.
 | **M8.2 seam** | `consensus/ConsensusProtocol` — exhaustive `Era`→{OBFT, TPraos, Praos}; `implemented()`=Praos only | digest §3; `ConsensusProtocolTest` (Vasil boundary, per-era) |
 | **M8.2 (TPraos hdr)** | `consensus/TPraosHeader` — decode the 15-field/two-VRF-cert header (vs Praos's 10) | real Preview Alonzo headers; **chain link** `block1.prevHash == Blake2b256(block0 header)` verified |
 | **M8.3/4 (block body)** | `consensus/SegwitBlock` — decode `[arm,[header,seg…]]` + recompute the segwit body hash | real Preview Alonzo block; **recomputed bodyHash == header's `blockBodyHash`** |
+| **M8.1/2 (chain spine)** | `node/replay/ChainIntegrity` — body-hash + `prevHash==Blake2b256(prev header)` over a block run | real 3-block Preview run verified; broken-link detected |
 | **M8.8 fdn** | new `ledger-byron` module + `Base58` codec | canonical Bitcoin `base58_encode_decode.json` KATs |
 | **M8.8 fdn** | `crypto/Sha3` (SHA3-256) — Byron address-root hash (`Blake2b224(SHA3-256(·))`) | NIST FIPS-202 KATs (`""`, `"abc"`) |
 | **M8.8 fdn** | `ByronAddress` decode **+ encode** (CIP-0019 envelope), CRC32-validated | real Yoroi mainnet + Daedalus testnet addresses; CRC self-validates; component re-encode reproduces wire bytes |
@@ -544,10 +545,14 @@ chain begins at **Alonzo** (verified: chunk-0 block is `[5, alonzo]` with a 15-f
 TPraos header) and runs Alonzo→Babbage→Conway — **no Byron/Shelley/Allegra/Mary blocks**.
 
 **Next, now grounded on the local Preview DB (no fabrication):**
-- **M8.2 (TPraos header)** — real Alonzo TPraos headers are in the vendored slice; decode
-  the 15-field/2-VRF body, then verify leadership against the ledger nonce/stake.
-- **M8.4 (Alonzo) + M8.3 (Babbage)** — codec round-trips against real Preview blocks; the
-  Preview `ledger/` snapshots are the G-REPLAY oracle.
+- **TPraos leadership** — the chain *spine* (links + body hash) is verified
+  (`ChainIntegrity`); leadership remains: at Preview genesis `d=1`, slots are
+  genesis-delegate *overlay* slots (identity check vs `genDelegs` + η₀), not yet the
+  VRF stake lottery.
+- **Praos header dispatch** — wire a Praos header into `ChainIntegrity` so the spine
+  spans the TPraos→Praos boundary (Babbage/Conway blocks deeper in the Preview chain).
+- **M8.4 (Alonzo) + M8.3 (Babbage) tx/ledger** — tx-body codecs + ledger application
+  against real Preview blocks; the Preview `ledger/` snapshots are the G-REPLAY oracle.
 - **M8.10 (Preview)** — a *Preview-from-genesis* replay (Alonzo→Conway, incl. the
   TPraos→Praos discontinuity) is fully achievable + locally gated.
 
