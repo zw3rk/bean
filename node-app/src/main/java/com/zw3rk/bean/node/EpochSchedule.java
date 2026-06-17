@@ -36,10 +36,8 @@ package com.zw3rk.bean.node;
  * the header-driven {@link ProtocolVersionEnactor}), never to a wrong epoch.
  */
 public record EpochSchedule(
-    long byronSlotsPerEpoch,
-    long shelleyFirstSlot,
-    long shelleyFirstEpoch,
-    long shelleyEpochLength) {
+    long byronSlotsPerEpoch, long shelleyFirstSlot, long shelleyFirstEpoch, long shelleyEpochLength)
+    implements com.zw3rk.bean.consensus.EpochBoundaries {
 
   /**
    * The epoch schedule for a named network. PreProd: 4 Byron epochs (slots 0..86399), Shelley from

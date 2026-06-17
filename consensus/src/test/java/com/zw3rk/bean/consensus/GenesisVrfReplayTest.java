@@ -57,7 +57,8 @@ final class GenesisVrfReplayTest {
   @Test
   void verifiesEpoch0AlonzoBlocksFromGenesisNonce() throws IOException {
     GenesisVrfReplay replay =
-        new GenesisVrfReplay(eta0(), EPOCH_LENGTH, SECURITY_PARAM, ACTIVE_SLOT_COEFF);
+        new GenesisVrfReplay(
+            eta0(), EpochBoundaries.uniform(EPOCH_LENGTH), SECURITY_PARAM, ACTIVE_SLOT_COEFF);
 
     assertTrue(
         replay.verifyAndAdvance(block("preview-alonzo-fullblock-slot0.cbor")),
@@ -75,7 +76,8 @@ final class GenesisVrfReplayTest {
     byte[] wrong = eta0();
     wrong[0] ^= 0x01; // perturb η₀
     GenesisVrfReplay replay =
-        new GenesisVrfReplay(wrong, EPOCH_LENGTH, SECURITY_PARAM, ACTIVE_SLOT_COEFF);
+        new GenesisVrfReplay(
+            wrong, EpochBoundaries.uniform(EPOCH_LENGTH), SECURITY_PARAM, ACTIVE_SLOT_COEFF);
     assertFalse(
         replay.verifyAndAdvance(block("preview-alonzo-fullblock-slot0.cbor")),
         "a wrong η₀ makes the epoch-0 VRF fail to verify");

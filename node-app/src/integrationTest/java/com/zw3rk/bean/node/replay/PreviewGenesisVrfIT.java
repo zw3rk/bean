@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.replay;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.EpochBoundaries;
 import com.zw3rk.bean.consensus.GenesisVrfReplay;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosVrf;
@@ -70,7 +71,10 @@ final class PreviewGenesisVrfIT {
     ShelleyGenesis genesis = ShelleyGenesis.parse(new String(genesisBytes, StandardCharsets.UTF_8));
     GenesisVrfReplay replay =
         new GenesisVrfReplay(
-            eta0, genesis.epochLength(), genesis.securityParam(), genesis.activeSlotsCoeff());
+            eta0,
+            EpochBoundaries.uniform(genesis.epochLength()),
+            genesis.securityParam(),
+            genesis.activeSlotsCoeff());
 
     int maxChunks = Integer.getInteger("cardano.bean.preview.vrf.chunks", 120);
     long tpraos = 0;

@@ -57,7 +57,7 @@ import java.util.Optional;
  */
 public final class GenesisVrfReplay {
 
-  private final long epochLength;
+  private final EpochBoundaries epochs;
   private final long tpraosBabbageWindow; // ceil(3k/f) — TPraos + Babbage candidate freeze
   private final long conwayWindow; // ceil(4k/f) — Conway candidate freeze
 
@@ -65,19 +65,21 @@ public final class GenesisVrfReplay {
   private long currentEpoch;
 
   /**
-   * @param initialNonce η₀ — the chain's initial nonce (see {@link TPraosVrf#initialNonce})
-   * @param epochLength slots per epoch (Preview: 86400)
-   * @param securityParam k (Preview: 432)
-   * @param activeSlotCoeff f (Preview: 0.05)
+   * @param initialNonce η₀ — the chain's initial (Shelley) nonce (see {@link
+   *     TPraosVrf#initialNonce})
+   * @param epochs the slot↔epoch mapping ({@link EpochBoundaries#uniform} for no-Byron chains like
+   *     Preview; node-app's {@code EpochSchedule} for Byron-prefix networks like preprod/mainnet)
+   * @param securityParam k (Preview: 432; preprod/mainnet: 2160)
+   * @param activeSlotCoeff f (0.05)
    */
   public GenesisVrfReplay(
-      byte[] initialNonce, long epochLength, long securityParam, double activeSlotCoeff) {
-    this.epochLength = epochLength;
+      byte[] initialNonce, EpochBoundaries epochs, long securityParam, double activeSlotCoeff) {
+    this.epochs = epochs;
     this.tpraosBabbageWindow = (long) Math.ceil(3.0 * securityParam / activeSlotCoeff);
     this.conwayWindow = (long) Math.ceil(4.0 * securityParam / activeSlotCoeff);
     Nonce e0 = new Nonce(initialNonce);
     this.nonces = new PraosNonces(e0, e0, e0, Nonce.NEUTRAL, Nonce.NEUTRAL);
-    this.currentEpoch = 0;
+    this.currentEpoch = epochs.epochOf(0);
   }
 
   /** The epoch nonce currently in effect (after the last applied block's epoch ticks). */
@@ -120,8 +122,8 @@ public final class GenesisVrfReplay {
       contribution = Nonce.fromVrfOutput(pHeader.vrfResult().output());
     }
 
-    // Tick across any epoch boundaries this block crosses.
-    long epoch = slot / epochLength;
+    // Tick across any epoch boundaries this block crosses (Byron-prefix aware).
+    long epoch = epochs.epochOf(slot);
     while (currentEpoch < epoch) {
       nonces = nonces.tickEpoch();
       currentEpoch++;
@@ -145,7 +147,8 @@ public final class GenesisVrfReplay {
     // Advance: fold the contribution, freeze the candidate with the era's window (erratum 17.3).
     long window = arm <= 6 ? tpraosBabbageWindow : conwayWindow;
     Nonce lab = prevHash.map(Nonce::new).orElse(Nonce.NEUTRAL);
-    nonces = nonces.applyContribution(contribution, lab, slot, (epoch + 1) * epochLength, window);
+    nonces =
+        nonces.applyContribution(contribution, lab, slot, epochs.firstSlotOf(epoch + 1), window);
     return true;
   }
 }
