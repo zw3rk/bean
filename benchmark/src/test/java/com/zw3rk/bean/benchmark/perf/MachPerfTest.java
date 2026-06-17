@@ -60,7 +60,7 @@ final class MachPerfTest {
     assertEquals(1, rep.stageNs().get("WITNESS_VERIFY").count());
     assertEquals(5000.0, rep.stageNs().get("WITNESS_VERIFY").p50(), EPS);
     // No GC / pinning events were enabled in this recording.
-    assertEquals(0, rep.gcCount());
+    assertEquals(0, rep.gcPauses());
     assertEquals(0, rep.pinnedCount());
   }
 }

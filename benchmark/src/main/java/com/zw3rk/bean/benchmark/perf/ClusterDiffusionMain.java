@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.benchmark.perf;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -42,11 +43,20 @@ public final class ClusterDiffusionMain {
       return;
     }
     Path dir = Path.of(dirProp);
+    if (!Files.isDirectory(dir)) {
+      System.err.println("perf-cluster: not a directory: " + dir);
+      System.exit(2);
+      return;
+    }
     Map<String, List<RecordedEvent>> byNode = new LinkedHashMap<>();
     try (Stream<Path> files = Files.list(dir)) {
       for (Path p : files.filter(f -> f.toString().endsWith(".jfr")).sorted().toList()) {
         String node = p.getFileName().toString().replaceFirst("\\.jfr$", "");
-        byNode.put(node, RecordingFile.readAllEvents(p));
+        try {
+          byNode.put(node, RecordingFile.readAllEvents(p));
+        } catch (IOException corrupt) {
+          System.err.println("perf-cluster: skipping unreadable recording " + p + ": " + corrupt);
+        }
       }
     }
     if (byNode.isEmpty()) {

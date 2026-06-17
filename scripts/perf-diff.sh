@@ -32,7 +32,9 @@ field() { jq -er "$2" "$1" 2>/dev/null || die "missing field $2 in $1"; }
 bean="$(field "$1" "$METRIC")"
 ref="$(field "$2" "$METRIC")"
 
-awk -v b="$bean" -v r="$ref" -v tol="$TOL" 'BEGIN {
+# LC_ALL=C so awk parses jq's dot-decimal numbers as floats regardless of the host LC_NUMERIC —
+# under a comma locale, awk's strtod would otherwise truncate "230.7" at the dot, skewing the gate.
+LC_ALL=C awk -v b="$bean" -v r="$ref" -v tol="$TOL" 'BEGIN {
   if (r + 0 <= 0) { print "perf-diff: reference value is zero/invalid" > "/dev/stderr"; exit 2 }
   d = (b - r) / r; ad = (d < 0 ? -d : d);
   printf "perf-diff: bean=%.3fms  ref=%.3fms  delta=%+.1f%%  (tolerance %.0f%%)\n", b, r, d * 100, tol * 100;

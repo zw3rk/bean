@@ -40,8 +40,12 @@ public final class MachPerf {
   static final String GC_PAUSE = "jdk.GCPhasePause";
   static final String VT_PINNED = "jdk.VirtualThreadPinned";
 
-  /** Per-stage adoption CDFs plus the JVM resource summary (durations in nanoseconds). */
-  public record Report(Map<String, Cdf> stageNs, Cdf gcPauseNs, long gcCount, long pinnedCount) {
+  /**
+   * Per-stage adoption CDFs plus the JVM resource summary (durations in nanoseconds). {@code
+   * gcPauses} counts {@code jdk.GCPhasePause} events — GC pause <em>phases</em>, several per
+   * collection on G1/ZGC — NOT the number of collections.
+   */
+  public record Report(Map<String, Cdf> stageNs, Cdf gcPauseNs, long gcPauses, long pinnedCount) {
 
     public String toJson() {
       StringBuilder b = new StringBuilder(256);
@@ -61,7 +65,7 @@ public final class MachPerf {
       b.append("},\"gcPauseMs\":{\"count\":").append(gcPauseNs.count());
       b.append(",\"p99\":").append(ms(gcPauseNs.p99()));
       b.append(",\"max\":").append(ms(gcPauseNs.max())).append('}');
-      b.append(",\"gcCount\":").append(gcCount);
+      b.append(",\"gcPauses\":").append(gcPauses);
       b.append(",\"pinnedCount\":").append(pinnedCount).append('}');
       return b.toString();
     }
@@ -81,8 +85,8 @@ public final class MachPerf {
       b.append(
           String.format(
               Locale.ROOT,
-              "  resources: gc=%d (p99 %.3f ms, max %.3f ms)  vthread-pinned=%d",
-              gcCount, ms(gcPauseNs.p99()), ms(gcPauseNs.max()), pinnedCount));
+              "  resources: gc-pauses=%d (p99 %.3f ms, max %.3f ms)  vthread-pinned=%d",
+              gcPauses, ms(gcPauseNs.p99()), ms(gcPauseNs.max()), pinnedCount));
       return b.toString();
     }
 

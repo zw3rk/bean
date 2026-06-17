@@ -43,11 +43,28 @@ public final class MetricsServer implements AutoCloseable {
     server.createContext(
         "/metrics",
         exchange -> {
-          byte[] body = renderPrometheus(snapshot.get()).getBytes(StandardCharsets.UTF_8);
-          exchange.getResponseHeaders().add("Content-Type", "text/plain; version=0.0.4");
-          exchange.sendResponseHeaders(200, body.length);
-          try (OutputStream os = exchange.getResponseBody()) {
-            os.write(body);
+          // Always complete + close the exchange. If the snapshot/render ever throws, send a 500
+          // (best-effort) rather than abandoning the connection open — else a scraper blocks until
+          // its own timeout on every scrape.
+          try {
+            byte[] body = renderPrometheus(snapshot.get()).getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/plain; version=0.0.4");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+              os.write(body);
+            }
+          } catch (RuntimeException renderFailed) {
+            try {
+              byte[] err = ("# bean metrics error: " + renderFailed).getBytes(StandardCharsets.UTF_8);
+              exchange.sendResponseHeaders(500, err.length);
+              try (OutputStream os = exchange.getResponseBody()) {
+                os.write(err);
+              }
+            } catch (IOException | RuntimeException ignored) {
+              // headers may already be sent; the finally close() still frees the exchange
+            }
+          } finally {
+            exchange.close();
           }
         });
     server.setExecutor(null); // a small default executor is fine for scrape traffic

@@ -89,9 +89,11 @@ public final class ForgePerf {
         case FORGED -> {
           forged++;
           long d = e.getLong("firstByteDelayMs");
-          delays.add(d);
-          if (d > LATE_MS) {
-            late++;
+          if (d >= 0) { // drop a negative delay (forged before slot start — clock skew, not latency)
+            delays.add(d);
+            if (d > LATE_MS) {
+              late++;
+            }
           }
         }
         default -> {

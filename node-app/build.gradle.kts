@@ -79,8 +79,12 @@ tasks.register<JavaExec>("fullNode") {
     if (project.hasProperty("beanJfr")) {
         val profile = project.property("beanJfr") as String
         val jfc = file("src/main/resources/jfr/bean-$profile.jfc")
+        require(jfc.exists()) { "unknown JFR profile '$profile' — no $jfc (expected live|forensic)" }
         val out = (project.findProperty("beanJfrOut") as String?) ?: "bean-$profile.jfr"
         jvmArgs(
+            // NativeMemoryTracking=summary so the profiles' jdk.NativeMemoryUsage events actually
+            // populate (JFR records nothing for them without NMT). Modest overhead, opt-in via JFR.
+            "-XX:NativeMemoryTracking=summary",
             "-XX:StartFlightRecording=settings=${jfc.absolutePath},filename=$out," +
                 "dumponexit=true,name=bean,maxsize=512m",
         )

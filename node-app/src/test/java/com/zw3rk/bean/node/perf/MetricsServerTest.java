@@ -57,14 +57,14 @@ final class MetricsServerTest {
 
   @Test
   void servesMetricsOverHttp() throws Exception {
-    try (MetricsServer server = new MetricsServer(0, MetricsServerTest::sample)) {
+    try (MetricsServer server = new MetricsServer(0, MetricsServerTest::sample);
+        HttpClient client = HttpClient.newHttpClient()) {
       server.start();
       HttpResponse<String> resp =
-          HttpClient.newHttpClient()
-              .send(
-                  HttpRequest.newBuilder(URI.create("http://localhost:" + server.port() + "/metrics"))
-                      .build(),
-                  HttpResponse.BodyHandlers.ofString());
+          client.send(
+              HttpRequest.newBuilder(URI.create("http://localhost:" + server.port() + "/metrics"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
       assertEquals(200, resp.statusCode());
       assertTrue(resp.body().contains("bean_blocks_adopted_total 3"), resp.body());
     }

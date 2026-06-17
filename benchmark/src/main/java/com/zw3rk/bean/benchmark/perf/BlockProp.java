@@ -252,10 +252,12 @@ public final class BlockProp {
     Map<Long, Integer> adoptedPerSlot = new LinkedHashMap<>();
     java.util.Set<Long> slots = new java.util.HashSet<>();
     for (BlockTimeline t : timelines) {
-      t.noticedToFetched().ifPresent(nToF::add);
-      t.requestedToFetched().ifPresent(rToF::add);
-      t.fetchedToAdopted().ifPresent(fToA::add);
-      t.noticedToAdopted().ifPresent(nToA::add);
+      // Drop negative intervals (out-of-order / clock-step recordings) — parity with the live
+      // LiveMetrics.push guard, so the offline and live percentiles can't disagree on sign.
+      addIfNonNeg(nToF, t.noticedToFetched());
+      addIfNonNeg(rToF, t.requestedToFetched());
+      addIfNonNeg(fToA, t.fetchedToAdopted());
+      addIfNonNeg(nToA, t.noticedToAdopted());
       if (t.slot() >= 0) {
         slots.add(t.slot());
         if (t.adopted() != null) {
@@ -272,5 +274,11 @@ public final class BlockProp {
         Cdf.of(rToF),
         Cdf.of(fToA),
         Cdf.of(nToA));
+  }
+
+  private static void addIfNonNeg(List<Long> out, OptionalLong v) {
+    if (v.isPresent() && v.getAsLong() >= 0) {
+      out.add(v.getAsLong());
+    }
   }
 }

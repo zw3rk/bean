@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import jdk.jfr.consumer.RecordedEvent;
 
@@ -59,25 +60,41 @@ public final class ClusterDiffusion {
       return adoptions.stream().map(x -> Duration.between(a, x).toNanos()).sorted().toList();
     }
 
-    /** The ns offset by which {@code fraction} of the adopters had adopted (nearest-rank). */
-    long timeToFractionNs(double fraction) {
+    /**
+     * The ns offset by which {@code fraction} of the <b>cluster</b> ({@code nodeCount} nodes) had
+     * adopted this block, or empty if it never reached that many nodes. Nearest-rank over the whole
+     * cluster — NOT just the adopters — so a block that diffused to only a minority is correctly
+     * "not reached" rather than scored as fully diffused (the diffusion metric's whole point).
+     */
+    OptionalLong timeToReachNs(int nodeCount, double fraction) {
+      int rank = Math.max(1, (int) Math.ceil(fraction * nodeCount));
       List<Long> off = offsetsNs();
-      int idx = Math.max(0, Math.min(off.size() - 1, (int) Math.ceil(fraction * off.size()) - 1));
-      return off.get(idx);
+      return off.size() >= rank ? OptionalLong.of(off.get(rank - 1)) : OptionalLong.empty();
     }
   }
 
-  /** Cluster diffusion report (per-block spread, durations in nanoseconds). */
+  /**
+   * Cluster diffusion report (per-block spread, durations in nanoseconds). {@code fullyReached} is
+   * how many of {@code blocks} reached 100% of the cluster — {@code fullyReached < blocks} means
+   * some blocks never diffused to every node (the "reach is the ceiling" signal). The CDFs cover
+   * only the blocks that reached the given fraction.
+   */
   public record Report(
-      int nodes, int blocks, long forkSlots, Cdf timeToHalfNs, Cdf timeToFullNs) {
+      int nodes,
+      int blocks,
+      long forkSlots,
+      long fullyReached,
+      Cdf timeToHalfNs,
+      Cdf timeToFullNs) {
 
     public String toJson() {
       return String.format(
           Locale.ROOT,
           "{\"analysis\":\"cluster\",\"nodes\":%d,\"blocks\":%d,\"forkSlots\":%d,"
+              + "\"fullyReached\":%d,"
               + "\"timeToHalfMs\":{\"count\":%d,\"p50\":%.3f,\"p99\":%.3f,\"max\":%.3f},"
               + "\"timeToFullMs\":{\"count\":%d,\"p50\":%.3f,\"p99\":%.3f,\"max\":%.3f}}",
-              nodes, blocks, forkSlots,
+              nodes, blocks, forkSlots, fullyReached,
               timeToHalfNs.count(), ms(timeToHalfNs.p50()), ms(timeToHalfNs.p99()),
                   ms(timeToHalfNs.max()),
               timeToFullNs.count(), ms(timeToFullNs.p50()), ms(timeToFullNs.p99()),
@@ -87,10 +104,10 @@ public final class ClusterDiffusion {
     public String toText() {
       return String.format(
           Locale.ROOT,
-          "cluster diffusion — %d node(s), %d block(s), %d fork-slot(s)%n"
+          "cluster diffusion — %d node(s), %d block(s), %d fork-slot(s), %d/%d reached all nodes%n"
               + "  time to  50%% of nodes: p50 %.1fms  p99 %.1fms  max %.1fms%n"
               + "  time to 100%% of nodes: p50 %.1fms  p99 %.1fms  max %.1fms",
-              nodes, blocks, forkSlots,
+              nodes, blocks, forkSlots, fullyReached, blocks,
               ms(timeToHalfNs.p50()), ms(timeToHalfNs.p99()), ms(timeToHalfNs.max()),
               ms(timeToFullNs.p50()), ms(timeToFullNs.p99()), ms(timeToFullNs.max()));
     }
@@ -128,18 +145,24 @@ public final class ClusterDiffusion {
   public static Report reduce(Collection<BlockDiffusion> blocks, int nodeCount) {
     List<Long> half = new ArrayList<>();
     List<Long> full = new ArrayList<>();
+    long fullyReached = 0;
     Map<Long, Set<String>> hashesPerSlot = new HashMap<>();
     for (BlockDiffusion b : blocks) {
       if (b.adoptions().isEmpty()) {
         continue;
       }
-      half.add(b.timeToFractionNs(0.5));
-      full.add(b.timeToFractionNs(1.0));
+      b.timeToReachNs(nodeCount, 0.5).ifPresent(half::add);
+      OptionalLong toFull = b.timeToReachNs(nodeCount, 1.0);
+      if (toFull.isPresent()) {
+        full.add(toFull.getAsLong());
+        fullyReached++;
+      }
       if (b.slot() >= 0) {
         hashesPerSlot.computeIfAbsent(b.slot(), k -> new HashSet<>()).add(b.hash());
       }
     }
     long forkSlots = hashesPerSlot.values().stream().filter(s -> s.size() > 1).count();
-    return new Report(nodeCount, blocks.size(), forkSlots, Cdf.of(half), Cdf.of(full));
+    return new Report(
+        nodeCount, blocks.size(), forkSlots, fullyReached, Cdf.of(half), Cdf.of(full));
   }
 }

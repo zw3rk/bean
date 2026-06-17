@@ -47,8 +47,21 @@ final class ClusterDiffusionTest {
     assertEquals(3, r.nodes());
     assertEquals(1, r.blocks());
     assertEquals(0, r.forkSlots());
+    assertEquals(1, r.fullyReached(), "all 3 nodes adopted it");
     assertEquals(20_000_000.0, r.timeToHalfNs().p50(), EPS);
     assertEquals(30_000_000.0, r.timeToFullNs().p50(), EPS);
+  }
+
+  @Test
+  void aBlockReachingOnlyAMinorityIsNotScoredAsFullyDiffused() {
+    Instant t = Instant.ofEpochSecond(1000);
+    // 3-node cluster, but block "x" was adopted by only 1 node → it reached neither 50% nor 100%.
+    BlockDiffusion x = new BlockDiffusion("x", 5, List.of(t));
+    Report r = ClusterDiffusion.reduce(List.of(x), 3);
+    assertEquals(1, r.blocks());
+    assertEquals(0, r.fullyReached(), "1 of 3 nodes is not full reach");
+    assertEquals(0, r.timeToFullNs().count(), "under-reached block contributes no time-to-100%");
+    assertEquals(0, r.timeToHalfNs().count(), "1 of 3 < 50% (ceil(1.5)=2 nodes), so not counted");
   }
 
   @Test

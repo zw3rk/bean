@@ -78,11 +78,13 @@ final class JfrOverheadTest {
       r.stop();
     }
 
-    // With no recording, emission must allocate well under half of what it does when recording —
-    // the guard skips the per-event hex string (the dominant allocation) and the commit.
+    // The recording path allocates a per-event hex string (~160B) + commit that the no-recording
+    // guard skips. Assert that per-event delta (on - off) is substantial — robust whether or not
+    // escape analysis elided the off-path event object, unlike a bare off < on/2 ratio. Conservative
+    // floor of 16 bytes/emit (the real delta is ~10x that).
     assertTrue(
-        off < on / 2,
-        "expected far less allocation when off: off=" + off + "B on=" + on + "B over " + iterations
+        on - off >= (long) iterations * 16,
+        "guard should save per-event allocation: off=" + off + "B on=" + on + "B over " + iterations
             + " emits");
   }
 }
