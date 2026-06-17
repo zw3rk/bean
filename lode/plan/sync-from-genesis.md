@@ -494,8 +494,11 @@ plutus-uplc ◄──────┴────────────┴─�
 
 - **Module granularity** — `ledger-shelley` covering Shelley/Allegra/Mary as
   variants vs. separate modules; `ledger-api` home; where the `Era` enum lives.
-- **Network first target** — confirm Preview's genesis era; Preprod as the first
-  full-coverage contiguous gate.
+- **Network first target** — ~~confirm Preview's genesis era~~ **resolved (M8.0c):**
+  Preview's `shelley-genesis.json` declares `protocolVersion.major = 6` → **Alonzo**;
+  Preview bootstraps post-Byron (no Byron/Shelley/Allegra/Mary history), so it is an
+  era-truncated smoke test. **Preprod** remains the first full-coverage (Byron→Conway)
+  contiguous gate. (Confirm Preprod's genesis major == 0/Byron.)
 - **Byron verification depth** — full OBFT (delegate chain + quota + DELEG) from day
   one vs. staged. Recommend full (headers are cheap; it's the trust foundation).
 - **Replay-snapshot cadence** — `LedgerDb` snapshot frequency; reuse Mithril
@@ -519,6 +522,7 @@ fabricated.
 |---|---|---|
 | **M8.0a** | `Era` registry extended backward (`BYRON…BABBAGE`, `codecsImplemented=false`) — recognised + named on the wire, still gated out of decoding | behaviour-preserving; decode sites filter on `codecsImplemented`; `EraTest` |
 | **M8.0b** | new `ledger-api` module + `BootstrapMode {SNAPSHOT,GENESIS,VERIFY}` seam (ADR-0018); `defaultMode()==SNAPSHOT` keeps turbodaedalus the default | `BootstrapModeTest` (flag parse, default, negatives) |
+| **M8.0c** | `node-app/genesis/ShelleyGenesis` config parser (clock + consensus constants; `genesisEra()` via M8.0a) | real Preview `shelley-genesis.json` fixture; scalars cross-check bean's constants |
 | **M8.2 seam** | `consensus/ConsensusProtocol` — exhaustive `Era`→{OBFT, TPraos, Praos}; `implemented()`=Praos only | digest §3; `ConsensusProtocolTest` (Vasil boundary, per-era) |
 | **M8.8 fdn** | new `ledger-byron` module + `Base58` codec | canonical Bitcoin `base58_encode_decode.json` KATs |
 | **M8.8 fdn** | `crypto/Sha3` (SHA3-256) — Byron address-root hash (`Blake2b224(SHA3-256(·))`) | NIST FIPS-202 KATs (`""`, `"abc"`) |
