@@ -1,4 +1,4 @@
-# ADR-0013: Ouroboros Leios (Linear, CIP-0164) architecture
+# ADR-0018: Ouroboros Leios (Linear, CIP-0164) architecture
 
 - **Status:** Proposed — **M8.0 (foundation) starting**; M8.1+ (wire/ledger
   codecs) deferred until the Leios + Dijkstra CDDL freezes. Implementation plan
@@ -7,11 +7,11 @@
 - **Date:** 2026-06-17
 - **Related:** [ADR-0012](0012-era-agnostic-architecture.md) (era-agnostic
   foundation — Leios rides the Dijkstra era); [ADR-0008](0008-confine-native-access.md)
-  (confine native access — the BLS leaf); [ADR-0009](0009-extract-consensus-module.md)
-  (consensus separation — the model for the `leios` sub-packages); BLS native path
-  [../research/mithril/native-mithril-support.md](../research/mithril/native-mithril-support.md).
-  Spec grounded upstream: CIP-0164 (`cardano-foundation/CIPs`, merged 2026-01,
-  **byte details pre-freeze**).
+  (confine native access — the BLS scheme rides the existing `crypto-ffi-sodium`
+  native leaf, which already hosts the blst-backed `Bls12381`);
+  [ADR-0009](0009-extract-consensus-module.md) (consensus separation — the model for
+  the `leios` sub-packages). Spec grounded upstream: CIP-0164
+  (`cardano-foundation/CIPs`, merged 2026-01, **byte details pre-freeze**).
 
 ## Context
 
@@ -28,11 +28,16 @@ mini-protocols), **crypto** (BLS12-381 aggregate signatures + certificates),
 **consensus** (committee selection, vote/cert verification, EB forging), and
 **ledger** (a dual RB/EB state, an enlarged mempool). Two facts force decisions:
 
-1. **bean has no usable BLS signature scheme.** `crypto/Bls12381.java` is the
-   *Plutus-builtin* flavour — a *simplified* final-exponentiation and a *stub*
-   hash-to-curve, with `gXVerifyAggregate` throwing `UnsupportedOperationException`.
-   It cannot produce or verify spec-conformant BLS signatures, and rule 10 forbids
-   rolling our own primitive.
+1. **bean has the BLS12-381 *primitives* but no BLS *signature scheme*.**
+   `crypto-ffi-sodium/Bls12381.java` is blst-backed (it replaced an earlier
+   hand-rolled pure-Java tower-field — see the rule-10 entry in CLAUDE.md) and
+   exposes the Plutus builtins: G1/G2 add/neg/scalar-mul/MSM, compress/uncompress
+   with subgroup checks, **hash-to-curve with a DST**, and the optimal-ate pairing
+   (`millerLoop`/`finalVerify`). What it does *not* expose is a signature scheme —
+   `sign`/`verify`/`aggregate`/`fast-aggregate-verify`/proof-of-possession — which
+   Leios voting needs. Rule 10 forbids rolling our own *primitive*, but composing a
+   signature scheme **over** these vetted blst primitives is exactly the sanctioned
+   pattern (KES over Ed25519, Schnorr over BC EC).
 2. **The byte formats are pre-freeze.** CIP-0164's CDDL, the four mini-protocols'
    mux IDs, the BLS ciphersuite/DST/PoP, and the voting-key registration are not
    final; the Dijkstra block-body composition (Leios `eb_certificate` + Peras
@@ -43,13 +48,13 @@ mini-protocols), **crypto** (BLS12-381 aggregate signatures + certificates),
 
 1. **Module shape — split along existing seams, not a monolith** (mirrors how
    `consensus` was extracted, ADR-0009):
-   - **`crypto-ffi-blst`** — a new native leaf with **FFM bindings to `blst`**, the
-     only new native dependency, **confined** per ADR-0008 (the
-     `--enable-native-access` flag goes to this leaf, `storage`, and the app — not
-     every module). A thin `crypto.BlsVote` API composes the Leios BLS *scheme*
-     (sign / verify / aggregate / fast-aggregate-verify / proof-of-possession)
-     **over** blst primitives, exactly as `Sum6Kes` composes over BouncyCastle
-     Ed25519. The existing pure-Java `Bls12381` (Plutus) is **not** extended.
+   - **`crypto-ffi-sodium` (no new module)** — a `BlsVote` class composes the Leios
+     BLS *scheme* (sign / verify / aggregate / fast-aggregate-verify /
+     proof-of-possession) **over** the existing blst-backed `Bls12381` primitives,
+     exactly as `Sum6Kes` composes over Ed25519 and `SchnorrBip340` over BC EC. blst
+     is already a dependency here and native access is already **confined** to this
+     leaf (ADR-0008) — so Leios adds **no new native module and no flake change**, a
+     simplification over the originally-planned `crypto-ffi-blst` leaf.
    - **`network-protocols/leios/`** — the wire value types (`EndorserBlock`,
      `LeiosVote`, `LeiosCertificate`, the RB-header extension) + their CBOR codecs +
      the four mini-protocol state machines, alongside the other mini-protocols.
@@ -74,13 +79,15 @@ mini-protocols), **crypto** (BLS12-381 aggregate signatures + certificates),
 
 - **+** bean gains the full Leios role (follow → validate → vote → produce) without a
   rewrite; each new surface sits in the module that already owns its concern; the BLS
-  primitive is shared with Mithril (`crypto-ffi-blst`).
-- **+** M8.0 (blst binding, scheme logic, committee, quorum, value types) is decoupled
-  from the spec freeze, so safe progress starts immediately.
-- **−** A new native leaf + new sub-packages across four modules is real surface area;
-  the BLS scheme, the four mini-protocols, the dual ledger state, and the block-body
-  hash are each non-trivial and must be golden-tested against upstream before byte
-  formats are claimed correct.
+  primitive (blst) is reused — the scheme is the only new crypto, shared with any future
+  Mithril signer.
+- **+** M8.0 (BLS scheme over existing blst, committee, quorum, value types) is decoupled
+  from the spec freeze, so safe progress starts immediately — and needs no new module or
+  nix change.
+- **−** New sub-packages across `crypto-ffi-sodium`/`network-protocols`/`consensus`/
+  `ledger` are real surface area; the BLS scheme, the four mini-protocols, the dual
+  ledger state, and the block-body hash are each non-trivial and must be golden-tested
+  against upstream before byte formats are claimed correct.
 - **−** Pre-freeze: the wire/ledger codecs must be (re-)pinned at implementation time,
   not now; provisional codecs written for M8.0 carry round-trip tests only (encode∘
   decode = id) until upstream golden vectors exist.
