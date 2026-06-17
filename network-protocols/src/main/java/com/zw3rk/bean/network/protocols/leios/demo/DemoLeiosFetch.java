@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -74,10 +75,20 @@ public sealed interface DemoLeiosFetch {
   /** {@code [0, point]} — request the EB body at this point. */
   record BlockRequest(DemoPoint point) implements DemoLeiosFetch {}
 
-  /** {@code [1, { txHash => size }]} — the EB body: its ordered transaction references. */
-  record Block(List<TxRef> references) implements DemoLeiosFetch {
+  /**
+   * {@code [1, { txHash => size }]} — the EB body: its ordered transaction references plus the
+   * <b>verbatim</b> CBOR bytes of the {@code eb} map as received ({@code ebBytes}). The EB hash is
+   * taken over those exact bytes (never a re-encoding — CLAUDE.md), so they are preserved.
+   */
+  record Block(List<TxRef> references, byte[] ebBytes) implements DemoLeiosFetch {
     public Block {
       references = List.copyOf(references);
+      ebBytes = ebBytes.clone();
+    }
+
+    /** Construct from references alone, reconstructing the canonical testnet EB-body bytes. */
+    public Block(List<TxRef> references) {
+      this(references, encodeEbBody(references));
     }
 
     /** Total byte size of the referenced transactions. */
@@ -88,6 +99,41 @@ public sealed interface DemoLeiosFetch {
       }
       return sum;
     }
+
+    /** WARNING: returns the internal array by reference; do not mutate. */
+    @Override
+    public byte[] ebBytes() {
+      return ebBytes;
+    }
+
+    /**
+     * The EB hash the testnet addresses this block by: {@code Blake2b256(eb-map bytes)}. Computed
+     * over the <b>verbatim</b> {@link #ebBytes}, so it equals the {@code ebHash} in the {@link
+     * DemoPoint} the relay offered/served (verified live; a re-encoding does <em>not</em> match).
+     */
+    public byte[] computeEbHash() {
+      return Blake2b.hash256(ebBytes);
+    }
+  }
+
+  /**
+   * Encode an EB body the way the testnet's {@code encodeLeiosEb} does — a definite CBOR map {@code
+   * encodeMapLen N <> (encodeBytes txHash <> encodeWord32 size)*} in reference order, where {@code
+   * encodeWord32} is the <b>fixed 4-byte</b> form (cborg, non-canonical). Used to reconstruct
+   * {@code ebBytes} for a {@link Block} built from references; a decoded block keeps the verbatim
+   * wire bytes.
+   */
+  static byte[] encodeEbBody(List<TxRef> references) {
+    CborWriter w = new CborWriter();
+    w.writeMapHeader(references.size());
+    for (TxRef r : references) {
+      w.writeBytes(r.txHash());
+      long sz = r.txSize();
+      // encodeWord32: 0x1a + 4 big-endian bytes (always 4-byte, even for small values).
+      w.writeEncoded(
+          new byte[] {0x1a, (byte) (sz >>> 24), (byte) (sz >>> 16), (byte) (sz >>> 8), (byte) sz});
+    }
+    return w.toByteArray();
   }
 
   /** {@code [2, point, bitmaps]} — request the EB's transactions selected by {@code bitmaps}. */
@@ -136,10 +182,7 @@ public sealed interface DemoLeiosFetch {
       }
       case Block m -> {
         w.writeArrayHeader(2).writeUInt(1);
-        w.writeMapHeader(m.references().size());
-        for (TxRef r : m.references()) {
-          w.writeBytes(r.txHash()).writeUInt(r.txSize());
-        }
+        w.writeEncoded(m.ebBytes()); // verbatim eb map — preserves the hashable bytes
       }
       case BlockTxsRequest m -> {
         w.writeArrayHeader(3).writeUInt(2);
@@ -170,6 +213,7 @@ public sealed interface DemoLeiosFetch {
     return switch (key) {
       case 0 -> new BlockRequest(DemoPoint.decode(r));
       case 1 -> {
+        int ebStart = r.position(); // capture the verbatim eb-map bytes for hashing
         long n = r.readMapLen(); // eb = map { txHash => size }
         List<TxRef> refs = new ArrayList<>((int) Math.min(n, 1 << 16));
         for (long i = 0; i < n; i++) {
@@ -177,7 +221,7 @@ public sealed interface DemoLeiosFetch {
           long size = r.readUInt();
           refs.add(new TxRef(hash, size));
         }
-        yield new Block(refs);
+        yield new Block(refs, r.slice(ebStart, r.position()));
       }
       case 2 -> new BlockTxsRequest(DemoPoint.decode(r), decodeBitmaps(r));
       case 3 -> {

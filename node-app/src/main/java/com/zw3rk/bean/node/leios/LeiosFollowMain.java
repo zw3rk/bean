@@ -257,9 +257,15 @@ public final class LeiosFollowMain {
                       instanceof DemoLeiosFetch.Block eb)) {
                     continue;
                   }
+                  // Verify the EB body integrity: bean's Blake2b256 over the verbatim eb bytes must
+                  // match the ebHash the relay addressed it by (byte-exact compatibility).
+                  boolean hashOk = java.util.Arrays.equals(eb.computeEbHash(), p.ebHash());
                   System.out.printf(
-                      "  ⤓ fetched EB slot=%d: %d tx refs, %d B%n",
-                      p.slot(), eb.references().size(), eb.totalTxBytes());
+                      "  ⤓ fetched EB slot=%d: %d tx refs, %d B (hash %s)%n",
+                      p.slot(),
+                      eb.references().size(),
+                      eb.totalTxBytes(),
+                      hashOk ? "ok" : "MISMATCH");
                   // For a tx-offered EB, pull the actual tx bodies for (up to) the first 64 refs.
                   int want = Math.min(eb.references().size(), 64);
                   if (job.wantTxs() && want > 0) {

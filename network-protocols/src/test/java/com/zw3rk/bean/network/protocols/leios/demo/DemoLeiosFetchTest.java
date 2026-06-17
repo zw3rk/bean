@@ -95,4 +95,23 @@ final class DemoLeiosFetchTest {
     assertArrayEquals(new byte[] {1, 2, 3}, back.txs().get(0));
     assertEquals(0b101L, back.bitmaps().get(0).bitmap());
   }
+
+  @Test
+  void encodesEbBodyTheTestnetWayWithFixedWord32Sizes() {
+    // One entry { (0x01 * 32) => 5 } → encodeMapLen(1)=0xa1, encodeBytes(32)=0x5820 + 32×0x01,
+    // encodeWord32(5)=0x1a 00 00 00 05 (always 4-byte, NOT the canonical 0x05).
+    byte[] hash = new byte[32];
+    java.util.Arrays.fill(hash, (byte) 0x01);
+    var block = new DemoLeiosFetch.Block(List.of(new DemoLeiosFetch.TxRef(hash, 5)));
+    byte[] body = block.ebBytes();
+    byte[] expected = new byte[1 + 2 + 32 + 5];
+    expected[0] = (byte) 0xa1; // map(1)
+    expected[1] = 0x58; // bytes, 1-byte length follows
+    expected[2] = 0x20; // length 32
+    java.util.Arrays.fill(expected, 3, 35, (byte) 0x01);
+    expected[35] = 0x1a; // uint32 marker
+    expected[39] = 0x05; // fixed 4-byte big-endian size = 5
+    assertArrayEquals(expected, body, "EB body must match the testnet encodeLeiosEb byte-for-byte");
+    assertEquals(32, block.computeEbHash().length); // Blake2b-256 over exactly those bytes
+  }
 }

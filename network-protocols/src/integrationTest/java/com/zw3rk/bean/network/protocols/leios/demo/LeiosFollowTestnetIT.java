@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.leios.demo;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -122,6 +123,16 @@ final class LeiosFollowTestnetIT {
       System.out.printf(
           "[LeiosFollowIT] fetched EB body: %d tx references, %d total tx bytes%n",
           eb.references().size(), eb.totalTxBytes());
+      // Byte-exact compatibility: bean computes the EB hash (Blake2b256 over the verbatim eb map
+      // bytes it preserved) and it must equal the ebHash the relay addressed the EB by.
+      System.out.printf(
+          "[LeiosFollowIT] ebHash offered=%s computed=%s%n",
+          hex8(offerPoint.ebHash()), hex8(eb.computeEbHash()));
+      assertArrayEquals(
+          offerPoint.ebHash(),
+          eb.computeEbHash(),
+          "bean's computed EB hash must equal the offered point's ebHash");
+      System.out.println("[LeiosFollowIT] EB hash verified byte-exact against the offered point");
 
       // ---- (3) EB transaction bodies: for a tx-offered EB, fetch its body to learn the tx count,
       // then download (up to) the first 64 tx bodies via TxBitmaps selection. ----
@@ -175,5 +186,13 @@ final class LeiosFollowTestnetIT {
       running.set(false);
       mux.close();
     }
+  }
+
+  private static String hex8(byte[] b) {
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < Math.min(8, b.length); i++) {
+      sb.append(String.format("%02x", b[i]));
+    }
+    return sb + "…";
   }
 }

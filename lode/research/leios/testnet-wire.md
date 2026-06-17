@@ -121,9 +121,14 @@ divergence table below.)
   encodeEbHash <> encodeVoterId(word16) <> encodeSigDSIGN`. **voterId is word16; signature
   is DSIGN/Ed25519 (mocked — not BLS).** Points are flattened into the vote for size.
 - **`LeiosEb`** = a CBOR **map** `{ txHash => word32 size }` — `encodeMapLen N <> (encodeBytes
-  txHash <> encodeWord32 size)*`. **EB hash = `Hash(serialize'(encodeLeiosEb eb))`.**
-  (bean's `EndorserBlock` already uses a `tx_hash → tx_size` map + hash-of-encoding — the
-  closest match of any type; only the value width — `word32` vs unbounded uint — differs.)
+  txHash <> encodeWord32 size)*`, where **`encodeWord32` is the fixed 4-byte form** (cborg,
+  non-canonical). **EB hash = `Blake2b256(serialize'(encodeLeiosEb eb))`** — over those exact bytes.
+  **VERIFIED byte-exact live:** bean preserves the verbatim `eb` map bytes from the `MsgLeiosBlock`
+  message and `Blake2b256`-hashes them; the result equals the `ebHash` in the offered/served point
+  (`DemoLeiosFetch.Block.computeEbHash` / `LeiosFollowTestnetIT`). Crucially the hash must be over
+  the **original bytes, not a re-encoding** — bean's canonical re-encode (minimal-width sizes)
+  produces a *different* hash, so the fixed `word32` width matters (CLAUDE.md tag-24 principle
+  applies to the EB map too). bean's `EndorserBlock` uses the same `tx_hash → tx_size` map shape.
 - **`LeiosTx`** = `newtype { cbor :: ByteString }` — the raw tx bytes.
 - **`LeiosCertificate`** = `{ leiosCertificateEbPoint :: LeiosPoint }` — **mocked**
   (`trustNoVerifyLeiosCertificate`); a CertRB just names the certified EB point.
