@@ -44,12 +44,51 @@ import java.util.Optional;
  * ({@code DijkstraEra ProtVerLow=ProtVerHigh=12}, {@code ConwayEra} 9..11).
  *
  * <p>{@link #codecsImplemented} is {@code true} only for eras whose block/tx/pparams codecs and
- * validation this node actually implements. Conway is fully implemented; Dijkstra is <b>recognised
- * but not yet decodable</b> — its byte codecs are deliberately deferred until the Dijkstra ledger
- * CDDL freezes (plan §7). Decode sites use this to <em>name</em> Dijkstra and fail/skip explicitly,
- * rather than treating it as an unknown era index.
+ * validation this node actually implements. <b>Conway is fully implemented.</b> Every other
+ * modelled era — Byron through Babbage (backward) and Dijkstra (forward) — is <b>recognised but not
+ * yet decodable</b>: its byte codecs + consensus/validation are staged per the genesis-sync plan
+ * ({@code lode/plan/sync-from-genesis.md}, M8 — backward to Byron) and the Dijkstra plan ({@code
+ * lode/plan/dijkstra-hardfork.md}, M7 — forward). Decode sites use this flag to <em>name</em> an
+ * era and fail/skip explicitly, rather than treating it as an unknown index. Adding the era here
+ * (its wire identity) is M7.0/M8.0a; flipping {@link #codecsImplemented} happens when that era's
+ * codec stage lands.
  */
 public enum Era {
+
+  /**
+   * Byron — the genesis era (Ouroboros-Classic / Permissive-BFT, protocol major 0–1). Recognised on
+   * the wire; block/tx codecs + OBFT consensus are deferred to the genesis-sync plan (M8.8). Byron
+   * is the {@code cardanoBlock} arm <b>0</b> with no arm 1 — the one era where {@link #blockArm}
+   * equals {@link #telescopeIndex} rather than index + 1.
+   */
+  BYRON("Byron", 0, 0, 0, 1, false),
+
+  /**
+   * Shelley — first Praos-family era (TPraos, protocol major 2). Recognised; codecs + TPraos
+   * consensus deferred (M8.7).
+   */
+  SHELLEY("Shelley", 1, 2, 2, 2, false),
+
+  /**
+   * Allegra — Shelley + timelock scripts (TPraos, protocol major 3). Recognised; deferred (M8.6).
+   */
+  ALLEGRA("Allegra", 2, 3, 3, 3, false),
+
+  /** Mary — Allegra + multi-asset (TPraos, protocol major 4). Recognised; deferred (M8.5). */
+  MARY("Mary", 3, 4, 4, 4, false),
+
+  /**
+   * Alonzo — Mary + Plutus V1 (still TPraos, protocol major 5–6). Recognised; codecs + Plutus V1
+   * deferred (M8.4).
+   */
+  ALONZO("Alonzo", 4, 5, 5, 6, false),
+
+  /**
+   * Babbage — Alonzo + Plutus V2, and the TPraos→Praos consensus switch (protocol major 7–8).
+   * Recognised; codecs + Plutus V2 deferred (M8.3). Its Praos header reuses bean's existing
+   * validator.
+   */
+  BABBAGE("Babbage", 5, 6, 7, 8, false),
 
   /** Conway — the current mainnet era; fully implemented. */
   CONWAY("Conway", 6, 7, 9, 11, true),

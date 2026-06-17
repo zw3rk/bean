@@ -23,8 +23,77 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
-/** The era model: wire identity (upstream-confirmed) + the decode-support policy. */
+/**
+ * The era model: wire identity (upstream-confirmed) + the decode-support policy.
+ *
+ * <p>Covers the full era set Byron→Dijkstra. The pre-Conway eras (Byron…Babbage) were added in
+ * M8.0a (the genesis-sync foundation, {@code lode/plan/sync-from-genesis.md}) as <b>recognised but
+ * not yet decodable</b> arms — exactly as M7.0 added Dijkstra. Earlier revisions of this test
+ * asserted those indices were <em>unmodelled</em> (e.g. {@code forTelescopeIndex(5)} empty); those
+ * scope-assertions necessarily moved when the model was extended.
+ */
 final class EraTest {
+
+  @Test
+  void byronWireIdentity() {
+    assertEquals("Byron", Era.BYRON.displayName());
+    assertEquals(0, Era.BYRON.telescopeIndex());
+    assertEquals(0, Era.BYRON.blockArm()); // Byron is arm 0 with no arm 1 (the exception)
+    assertEquals(0, Era.BYRON.protocolMajorLow());
+    assertEquals(1, Era.BYRON.protocolMajorHigh());
+    assertFalse(Era.BYRON.codecsImplemented(), "Byron recognised, OBFT + codecs deferred (M8.8)");
+  }
+
+  @Test
+  void shelleyWireIdentity() {
+    assertEquals("Shelley", Era.SHELLEY.displayName());
+    assertEquals(1, Era.SHELLEY.telescopeIndex());
+    assertEquals(2, Era.SHELLEY.blockArm());
+    assertEquals(2, Era.SHELLEY.protocolMajorLow());
+    assertEquals(2, Era.SHELLEY.protocolMajorHigh());
+    assertFalse(
+        Era.SHELLEY.codecsImplemented(), "Shelley recognised, TPraos + codecs deferred (M8.7)");
+  }
+
+  @Test
+  void allegraWireIdentity() {
+    assertEquals("Allegra", Era.ALLEGRA.displayName());
+    assertEquals(2, Era.ALLEGRA.telescopeIndex());
+    assertEquals(3, Era.ALLEGRA.blockArm());
+    assertEquals(3, Era.ALLEGRA.protocolMajorLow());
+    assertEquals(3, Era.ALLEGRA.protocolMajorHigh());
+    assertFalse(Era.ALLEGRA.codecsImplemented());
+  }
+
+  @Test
+  void maryWireIdentity() {
+    assertEquals("Mary", Era.MARY.displayName());
+    assertEquals(3, Era.MARY.telescopeIndex());
+    assertEquals(4, Era.MARY.blockArm());
+    assertEquals(4, Era.MARY.protocolMajorLow());
+    assertEquals(4, Era.MARY.protocolMajorHigh());
+    assertFalse(Era.MARY.codecsImplemented());
+  }
+
+  @Test
+  void alonzoWireIdentity() {
+    assertEquals("Alonzo", Era.ALONZO.displayName());
+    assertEquals(4, Era.ALONZO.telescopeIndex());
+    assertEquals(5, Era.ALONZO.blockArm());
+    assertEquals(5, Era.ALONZO.protocolMajorLow());
+    assertEquals(6, Era.ALONZO.protocolMajorHigh()); // intra-era HF 5→6
+    assertFalse(Era.ALONZO.codecsImplemented());
+  }
+
+  @Test
+  void babbageWireIdentity() {
+    assertEquals("Babbage", Era.BABBAGE.displayName());
+    assertEquals(5, Era.BABBAGE.telescopeIndex());
+    assertEquals(6, Era.BABBAGE.blockArm());
+    assertEquals(7, Era.BABBAGE.protocolMajorLow());
+    assertEquals(8, Era.BABBAGE.protocolMajorHigh()); // Vasil 7, Valentine 8
+    assertFalse(Era.BABBAGE.codecsImplemented());
+  }
 
   @Test
   void conwayWireIdentity() {
@@ -47,27 +116,65 @@ final class EraTest {
   }
 
   @Test
+  void byronIsBlockArmZeroTheOneException() {
+    // Byron occupies cardanoBlock arm 0 with no arm 1, so its block arm equals its telescope index.
+    assertEquals(Era.BYRON.telescopeIndex(), Era.BYRON.blockArm());
+    assertEquals(0, Era.BYRON.blockArm());
+  }
+
+  @Test
   void blockArmIsTelescopeIndexPlusOneForShelleyBasedEras() {
-    // Byron (arm 0, no arm 1) is the exception; every modelled era is Shelley-based.
+    // Every Shelley-based era (Shelley…Dijkstra) is arm = telescope + 1; Byron is the exception.
     for (Era e : Era.values()) {
+      if (e == Era.BYRON) {
+        continue;
+      }
       assertEquals(e.telescopeIndex() + 1, e.blockArm(), e.displayName());
     }
   }
 
   @Test
+  void onlyConwayHasCodecsImplemented() {
+    for (Era e : Era.values()) {
+      assertEquals(e == Era.CONWAY, e.codecsImplemented(), e.displayName());
+    }
+  }
+
+  @Test
   void resolvesByTelescopeIndex() {
+    assertEquals(Optional.of(Era.BYRON), Era.forTelescopeIndex(0));
+    assertEquals(Optional.of(Era.SHELLEY), Era.forTelescopeIndex(1));
+    assertEquals(Optional.of(Era.ALLEGRA), Era.forTelescopeIndex(2));
+    assertEquals(Optional.of(Era.MARY), Era.forTelescopeIndex(3));
+    assertEquals(Optional.of(Era.ALONZO), Era.forTelescopeIndex(4));
+    assertEquals(Optional.of(Era.BABBAGE), Era.forTelescopeIndex(5));
     assertEquals(Optional.of(Era.CONWAY), Era.forTelescopeIndex(6));
     assertEquals(Optional.of(Era.DIJKSTRA), Era.forTelescopeIndex(7));
   }
 
   @Test
   void resolvesByBlockArm() {
+    assertEquals(Optional.of(Era.BYRON), Era.forBlockArm(0));
+    assertEquals(Optional.of(Era.SHELLEY), Era.forBlockArm(2));
+    assertEquals(Optional.of(Era.ALLEGRA), Era.forBlockArm(3));
+    assertEquals(Optional.of(Era.MARY), Era.forBlockArm(4));
+    assertEquals(Optional.of(Era.ALONZO), Era.forBlockArm(5));
+    assertEquals(Optional.of(Era.BABBAGE), Era.forBlockArm(6));
     assertEquals(Optional.of(Era.CONWAY), Era.forBlockArm(7));
     assertEquals(Optional.of(Era.DIJKSTRA), Era.forBlockArm(8));
   }
 
   @Test
   void resolvesByProtocolMajor() {
+    assertEquals(Optional.of(Era.BYRON), Era.forProtocolMajor(0));
+    assertEquals(Optional.of(Era.BYRON), Era.forProtocolMajor(1));
+    assertEquals(Optional.of(Era.SHELLEY), Era.forProtocolMajor(2));
+    assertEquals(Optional.of(Era.ALLEGRA), Era.forProtocolMajor(3));
+    assertEquals(Optional.of(Era.MARY), Era.forProtocolMajor(4));
+    assertEquals(Optional.of(Era.ALONZO), Era.forProtocolMajor(5));
+    assertEquals(Optional.of(Era.ALONZO), Era.forProtocolMajor(6));
+    assertEquals(Optional.of(Era.BABBAGE), Era.forProtocolMajor(7));
+    assertEquals(Optional.of(Era.BABBAGE), Era.forProtocolMajor(8));
     assertEquals(Optional.of(Era.CONWAY), Era.forProtocolMajor(9));
     assertEquals(Optional.of(Era.CONWAY), Era.forProtocolMajor(11));
     assertEquals(Optional.of(Era.DIJKSTRA), Era.forProtocolMajor(12));
@@ -75,13 +182,13 @@ final class EraTest {
 
   @Test
   void unknownIndicesAreEmptyNotMisattributed() {
-    // Babbage (telescope 5 / arm 6) and pre-Conway versions are not modelled → empty, never Conway.
-    assertEquals(Optional.empty(), Era.forTelescopeIndex(5));
+    // Block arm 1 genuinely does not exist (Byron is arm 0, Shelley jumps to arm 2).
+    assertEquals(Optional.empty(), Era.forBlockArm(1));
+    // Beyond the modelled range, and negatives, resolve to empty — never misattributed.
     assertEquals(Optional.empty(), Era.forTelescopeIndex(8));
     assertEquals(Optional.empty(), Era.forTelescopeIndex(-1));
-    assertEquals(Optional.empty(), Era.forBlockArm(6));
     assertEquals(Optional.empty(), Era.forBlockArm(9));
-    assertEquals(Optional.empty(), Era.forProtocolMajor(8)); // Babbage-era version
     assertEquals(Optional.empty(), Era.forProtocolMajor(13)); // beyond Dijkstra
+    assertEquals(Optional.empty(), Era.forProtocolMajor(-1));
   }
 }
