@@ -1,0 +1,127 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.byron;
+
+import com.zw3rk.bean.cbor.CborReader;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.zip.CRC32;
+
+/**
+ * A decoded Byron address (CIP-0019 Byron CDDL):
+ *
+ * <pre>
+ *   BYRON_ADDRESS  = [ #6.24(bstr &lt;&lt;payload&gt;&gt;), uint32 crc32 ]
+ *   payload        = [ bytes .size 28, attributes, addr_type ]   ; root = blake2b224(sha3_256(..))
+ * </pre>
+ *
+ * <p>The {@code crc32} covers the <b>serialized payload</b> (the inner bytestring content), so a
+ * correct decode reproduces it — {@link #decode} fails loud on a mismatch, which makes the CRC the
+ * structural-integrity check that validates the Base58 + CBOR decode against real addresses.
+ *
+ * <p>This is decode-only: it reads the 28-byte {@code root} (which is itself the address hash — the
+ * spending-data preimage is <em>not</em> carried by an address), the raw {@code attributes} map,
+ * and the {@code addrType}. Recomputing the root from a public key (the {@code
+ * blake2b224(sha3_256(..))} double hash, {@link com.zw3rk.bean.crypto.Sha3}) belongs to
+ * bootstrap-witness verification (genesis-sync plan M8.8) and is added with a witness golden
+ * vector.
+ *
+ * <p><b>byte[] accessors return internal references</b> — treat {@link #raw()}, {@link #root()},
+ * and {@link #attributesCbor()} as read-only; use {@link #toCbor()} for a defensive copy of the
+ * wire bytes.
+ */
+public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int addrType, long crc) {
+
+  public ByronAddress {
+    raw = raw.clone();
+    root = root.clone();
+    attributesCbor = attributesCbor.clone();
+  }
+
+  /** Decode a Byron address from its Base58 text form. */
+  public static ByronAddress fromBase58(String base58) {
+    return decode(Base58.decode(base58));
+  }
+
+  /**
+   * Decode a Byron address from its CBOR bytes, validating the embedded CRC32.
+   *
+   * @throws IllegalArgumentException if the bytes are not a CRC-valid Byron address
+   */
+  public static ByronAddress decode(byte[] cbor) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+      if (r.readArrayHeader() != 2) {
+        throw new IllegalArgumentException("Byron address must be a 2-element array");
+      }
+      byte[] payload = r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE); // tag-24 bstr content
+      long crc = r.readUInt();
+      long recomputed = crc32(payload);
+      if (recomputed != crc) {
+        throw new IllegalArgumentException(
+            "Byron address CRC32 mismatch: encoded "
+                + crc
+                + " but payload hashes to "
+                + recomputed);
+      }
+      CborReader p = new CborReader(MemorySegment.ofArray(payload));
+      if (p.readArrayHeader() != 3) {
+        throw new IllegalArgumentException("Byron address payload must be a 3-element array");
+      }
+      byte[] root = p.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      if (root.length != 28) {
+        throw new IllegalArgumentException(
+            "Byron address root must be 28 bytes, got " + root.length);
+      }
+      byte[] attributes = p.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      int addrType = Math.toIntExact(p.readUInt());
+      return new ByronAddress(cbor, root, attributes, addrType, crc);
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("malformed Byron address CBOR", e);
+    }
+  }
+
+  /**
+   * Recompute the CRC32 over the payload and compare to the encoded value (an invariant of decode).
+   */
+  public boolean crcValid() {
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    r.readArrayHeader();
+    byte[] payload = r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+    return crc32(payload) == crc;
+  }
+
+  /**
+   * Whether the attribute map is empty (a plain Yoroi-style address with no derivation path/magic).
+   */
+  public boolean attributesEmpty() {
+    return new CborReader(MemorySegment.ofArray(attributesCbor)).readMapHeader() == 0;
+  }
+
+  /** A defensive copy of the original wire (CBOR) bytes. */
+  public byte[] toCbor() {
+    return raw.clone();
+  }
+
+  private static long crc32(byte[] data) {
+    CRC32 crc = new CRC32();
+    crc.update(data);
+    return crc.getValue();
+  }
+}

@@ -1,0 +1,84 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.byron;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * Byron address decode, validated by the embedded CRC32. The CRC covers the serialized address
+ * payload (CIP-0019 Byron CDDL: {@code BYRON_ADDRESS = [#6.24(bstr <<payload>>), uint32]}), so a
+ * correct decode reproduces it and a corrupted address does not — this self-validates the Base58 +
+ * CBOR-structure decode against real mainnet/testnet addresses without trusting any
+ * hand-transcribed byte layout.
+ *
+ * <p>Golden addresses: cardano-wallet Byron address-format docs (a Yoroi mainnet address with empty
+ * attributes; a Daedalus testnet address carrying a derivation-path + network-magic attribute map).
+ */
+final class ByronAddressTest {
+
+  // Yoroi-style mainnet address, empty attribute map, type 0.
+  private static final String YOROI_MAINNET =
+      "Ae2tdPwUPEZFRbyhz3cpfC2CumGzNkFBN2L42rcUc2yjQpEkxDbkPodpMAi";
+
+  // Daedalus-style testnet address: attributes carry the (encrypted) derivation path + network
+  // magic.
+  private static final String DAEDALUS_TESTNET =
+      "37btjrVyb4KEB2STADSsj3MYSAdj52X5FrFWpw2r7Wmj2GDzXjFRsHWuZqrw7zSkwopv8Ci3VWeg6bisU9dgJxW5hb2MZYeduNKbQJrqz3zVBsu9nT";
+
+  @Test
+  void decodesYoroiMainnetAddressWithEmptyAttributes() {
+    ByronAddress a = ByronAddress.fromBase58(YOROI_MAINNET);
+    assertTrue(a.crcValid(), "embedded CRC32 must match a recomputed CRC over the payload");
+    assertEquals(0, a.addrType(), "public-key spending address");
+    assertEquals(28, a.root().length, "address root is blake2b224(sha3_256(.)) — 28 bytes");
+    assertTrue(a.attributesEmpty(), "Yoroi address carries no attributes");
+  }
+
+  @Test
+  void decodesDaedalusTestnetAddressWithAttributes() {
+    ByronAddress a = ByronAddress.fromBase58(DAEDALUS_TESTNET);
+    assertTrue(a.crcValid());
+    assertEquals(0, a.addrType());
+    assertEquals(28, a.root().length);
+    assertFalse(
+        a.attributesEmpty(), "Daedalus address carries a derivation-path + network attr map");
+  }
+
+  @Test
+  void roundTripsBase58ThenBack() {
+    // Decoding then re-Base58-encoding the original CBOR must reproduce the address string exactly.
+    assertEquals(YOROI_MAINNET, Base58.encode(ByronAddress.fromBase58(YOROI_MAINNET).toCbor()));
+  }
+
+  @Test
+  void rejectsCorruptedAddress() {
+    // Flip one interior Base58 symbol: the payload bytes change, so the CRC32 no longer matches.
+    String corrupt = YOROI_MAINNET.substring(0, 20) + "X" + YOROI_MAINNET.substring(21);
+    assertThrows(IllegalArgumentException.class, () -> ByronAddress.fromBase58(corrupt));
+  }
+
+  @Test
+  void rejectsNonByronCbor() {
+    // A bare CBOR integer is not a 2-element Byron address envelope.
+    assertThrows(IllegalArgumentException.class, () -> ByronAddress.decode(new byte[] {0x01}));
+  }
+}
