@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
@@ -284,8 +285,19 @@ public final class LeiosFollowMain {
                     if (DemoLeiosFetch.decode(fetch.receiveItem())
                         instanceof DemoLeiosFetch.BlockTxs txs) {
                       long bytes = txs.txs().stream().mapToLong(t -> t.length).sum();
+                      // Verify-before-apply: each tx hashes (Blake2b256 of its full bytes — IOG's
+                      // tx_hash convention) to its EB reference (selectFirst preserves index
+                      // order).
+                      int verified = 0;
+                      for (int i = 0; i < txs.txs().size(); i++) {
+                        if (java.util.Arrays.equals(
+                            Blake2b.hash256(txs.txs().get(i)), eb.references().get(i).txHash())) {
+                          verified++;
+                        }
+                      }
                       System.out.printf(
-                          "    ⤓ EB tx bodies: %d/%d txs, %d B%n", txs.txs().size(), want, bytes);
+                          "    ⤓ EB tx bodies: %d/%d txs, %d B (%d/%d hash-verified)%n",
+                          txs.txs().size(), want, bytes, verified, txs.txs().size());
                     }
                   }
                 }
