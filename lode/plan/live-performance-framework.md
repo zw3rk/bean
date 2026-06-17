@@ -28,6 +28,35 @@ title: "Live performance & diffusion measurement framework — rivalling IOG's, 
 
 ---
 
+## Status — implemented (2026-06-17)
+
+All five phases landed, TDD, JDK-only (no new runtime dependency); `make verify-rules` green.
+
+- **A — substrate:** `Cdf` (p50/p90/p99/MAD, node-app), the `bean.*` JFR event vocabulary +
+  `JfrStageTimer`, and block-lifecycle emission on the live adopt path (`NodeFollower`:
+  Noticed/Requested/Fetched/Validated/Adopted).
+- **B — analyser (`bean-perf`, :benchmark):** `blockprop` (propagation CDFs + chain quality) and
+  `machperf` (per-stage + GC/pinning) from a `.jfr`; the two `.jfc` profiles (`bean-live` /
+  `bean-forensic`); `make perf-analyse`, `make node-record`.
+- **C — live surface:** `LiveMetrics` (in-proc `RecordingStream` aggregator) → `/metrics`
+  (JDK httpserver, Prometheus text) + a 10 s summary, wired into `FullNodeMain` behind
+  `--metrics-port` (off by default); `make perf-serve`.
+- **D — forge & cluster:** `bean.forge.*` events (first-byte delay) + `bean-perf forge`; the
+  cross-host diffusion CDF (`make perf-cluster`); the `perf-diff` parity gate vs cardano-node+locli
+  (comparison done; the devnet leg is owner-gated — `scripts/perf-diff.sh`).
+- **E — productionise:** always-on bounded JFR via `make node-record` (`-XX:StartFlightRecording`,
+  `maxsize=512m`); the no-recording-allocates-far-less invariant is allocation-probe-tested.
+
+**Deviations (and why):** `Cdf`/`LiveMetrics` live in `node-app`, not `testkit` (testkit is
+test-scoped, so a `testkit` home would invert the dependency — `:benchmark` imports `node-app`).
+The per-block follow `printf` is **kept** (a soak script greps it,
+`../research/ledger/vanrossem-soak-result.md`), so the periodic summary augments rather than
+replaces it. The metrics surface is **opt-in** (`--metrics-port`) rather than always-on, so the
+default `make node` keeps zero overhead. `bean.block.Announced` (downstream serving) is defined but
+not yet emitted (its serving path's module placement is deferred).
+
+---
+
 ## 0. Reframing — "live performance" is latency + footprint + diffusion, NOT throughput
 
 The two-regimes analysis ([../research/performance/chain-sync-and-block-adoption.md](../research/performance/chain-sync-and-block-adoption.md) §0)
