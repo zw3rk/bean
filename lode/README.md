@@ -70,6 +70,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0016-extract-data-cbor-from-builtins.md](decisions/0016-extract-data-cbor-from-builtins.md) — ADR-0016: Extract the Data-CBOR codec from `Builtins` into `DataCbor`
 - [decisions/0017-unified-n2n-diffusion-layer.md](decisions/0017-unified-n2n-diffusion-layer.md) — ADR-0017: Unified N2N diffusion layer — the duplex `N2nDuplex` bundle
 - [decisions/0018-genesis-sync-full-historical-validation.md](decisions/0018-genesis-sync-full-historical-validation.md) — ADR-0018: Sync from genesis — full historical validation
+- [decisions/0019-adopt-okf-for-lode.md](decisions/0019-adopt-okf-for-lode.md) — ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`
 - [glossary.md](glossary.md) — Glossary
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
 - [plan/block-producer-readiness.md](plan/block-producer-readiness.md) — Block-producer readiness — what's missing, and the plan to get there
