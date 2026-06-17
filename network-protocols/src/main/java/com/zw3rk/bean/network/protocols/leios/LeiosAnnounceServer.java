@@ -18,65 +18,51 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
-import com.zw3rk.bean.network.protocols.ProtocolException;
-import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
-import com.zw3rk.bean.network.protocols.Responders;
-import java.util.Optional;
+import java.util.List;
 
-/** Responder side of the LeiosAnnounce mini-protocol. */
+/**
+ * Producer (responder) side of {@link LeiosAnnounce}: on each credit grant, send the next batch of
+ * EB announcements from a {@link Source}; when the source is exhausted, end the stream with Done.
+ *
+ * <p>PIN-AT-BUILD: wire + credit semantics per {@link LeiosAnnounce}; exercised over a real mux via
+ * loopback ({@code LeiosAnnounceLoopbackTest}), the same harness the other mini-protocols use.
+ */
 public final class LeiosAnnounceServer {
 
+  /** Supplies EB announcements to diffuse. */
   public interface Source {
-    Optional<LeiosAnnounce.BlockAnnouncement> awaitNext() throws InterruptedException;
+    /** Up to {@code max} announcements to send now (may be empty if none are ready yet). */
+    List<LeiosAnnounce.BlockAnnouncement> poll(int max);
+
+    /** Whether no further announcements will ever come (ends the stream with Done). */
+    boolean finished();
   }
 
   private final MuxChannel channel;
   private final Source source;
-  private final String peer;
-  private final ProtocolViolationLog violations;
 
   public LeiosAnnounceServer(MuxChannel channel, Source source) {
-    this(channel, source, "?", ProtocolViolationLog.shared());
-  }
-
-  public LeiosAnnounceServer(
-      MuxChannel channel, Source source, String peer, ProtocolViolationLog violations) {
     this.channel = channel;
     this.source = source;
-    this.peer = peer;
-    this.violations = violations;
   }
 
+  /** Serve announcements until the source is exhausted or the channel closes. */
   public void run() {
     try {
       while (channel.isOpen()) {
         LeiosAnnounce msg = channel.receive(LeiosAnnounce::decode);
-        switch (msg) {
-          case LeiosAnnounce.RequestNext request -> serve(request.credit());
-          case LeiosAnnounce.Done ignored -> {
+        if (msg instanceof LeiosAnnounce.RequestNext rn) {
+          for (LeiosAnnounce.BlockAnnouncement a : source.poll(rn.credit())) {
+            channel.send(a.encode());
+          }
+          if (source.finished()) {
+            channel.send(new LeiosAnnounce.Done().encode());
             return;
           }
-          case LeiosAnnounce.BlockAnnouncement ignored ->
-              throw new ProtocolException("LeiosAnnounce server received BlockAnnouncement");
         }
       }
     } catch (MuxException closed) {
-      // peer disconnected
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
-    } catch (RuntimeException violation) {
-      Responders.endOnViolation(violations, peer, "leios-announce", violation);
-    }
-  }
-
-  private void serve(int credit) throws InterruptedException {
-    for (int served = 0; served < credit; served++) {
-      Optional<LeiosAnnounce.BlockAnnouncement> next = source.awaitNext();
-      if (next.isEmpty()) {
-        channel.send(new LeiosAnnounce.Done().encode());
-        return;
-      }
-      channel.send(next.get().encode());
+      // peer/channel went away — nothing more to serve.
     }
   }
 }
