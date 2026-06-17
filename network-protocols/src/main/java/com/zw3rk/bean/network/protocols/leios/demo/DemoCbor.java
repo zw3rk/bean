@@ -127,11 +127,25 @@ public final class DemoCbor {
     }
   }
 
+  /** Consume a break marker (0xFF) if next; used to terminate an indefinite-length container. */
+  public boolean tryBreak() {
+    if (pos < b.length && (b[pos] & 0xFF) == 0xFF) {
+      pos++;
+      return true;
+    }
+    return false;
+  }
+
   private long readContainer(int expectedMajor) {
-    int major = (b[pos] & 0xFF) >>> 5;
+    int initial = b[pos] & 0xFF;
+    int major = initial >>> 5;
     if (major != expectedMajor) {
       throw new IllegalStateException(
           "expected major " + expectedMajor + " but found major " + major);
+    }
+    if ((initial & 0x1F) == 31) { // indefinite-length container
+      pos++;
+      return -1;
     }
     return readArg();
   }

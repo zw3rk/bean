@@ -333,6 +333,18 @@ public final class MuxChannel {
     int ib = b[p++] & 0xFF;
     int major = ib >>> 5;
     int ai = ib & 0x1F;
+
+    if (ai == 31) { // indefinite-length container (array/map/string) — items until a break (0xFF)
+      return switch (major) {
+        case 2, 3, 4 -> scanUntilBreak(b, p, limit, false);
+        case 5 -> scanUntilBreak(b, p, limit, true); // map: key+value pairs
+        default ->
+            throw new MuxException("unexpected break/indefinite (major " + major + ") in scan");
+      };
+    }
+    if (ai == 28 || ai == 29 || ai == 30) {
+      throw new MuxException("reserved CBOR additional-info " + ai + " in lenient scan");
+    }
     long arg;
     if (ai < 24) {
       arg = ai;
@@ -348,12 +360,10 @@ public final class MuxChannel {
       if (p + 4 > limit) return -1;
       arg = beLong(b, p, 4);
       p += 4;
-    } else if (ai == 27) {
+    } else { // ai == 27
       if (p + 8 > limit) return -1;
       arg = beLong(b, p, 8);
       p += 8;
-    } else {
-      throw new MuxException("unsupported CBOR additional-info " + ai + " in lenient scan");
     }
     switch (major) {
       case 0, 1, 7:
@@ -383,6 +393,21 @@ public final class MuxChannel {
         return scanItem(b, p, limit);
       default:
         throw new MuxException("invalid CBOR major " + major + " in lenient scan");
+    }
+  }
+
+  /** Scan an indefinite-length container's items until the break marker (0xFF); {@code pairs} for maps. */
+  private static int scanUntilBreak(byte[] b, int p, int limit, boolean pairs) {
+    while (true) {
+      if (p >= limit) return -1;
+      if ((b[p] & 0xFF) == 0xFF) return p + 1; // consume the break
+      p = scanItem(b, p, limit);
+      if (p < 0) return -1;
+      if (pairs) {
+        if (p >= limit) return -1;
+        p = scanItem(b, p, limit); // the value of this map pair
+        if (p < 0) return -1;
+      }
     }
   }
 

@@ -46,12 +46,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * counterpart to the integration probes. Over one mux connection it follows the <b>RB chain</b>
  * (chain-sync forward → decode each Dijkstra/Leios ranking-block header → block-fetch → persist to
  * the {@link ChainDb}) <em>and</em> the <b>EB layer</b> (LeiosNotify offers/votes + LeiosFetch EB
- * bodies). Reconnects with backoff; resumes from the chain store's tip.
+ * bodies <em>and</em> EB transaction bodies). Reconnects with backoff; resumes from the chain
+ * store's tip.
  *
  * <p><b>Mocked/throwaway demo wire</b> matching the prototype testnet (mocked DSIGN votes,
  * trust-no-verify certs; see {@code lode/research/leios/testnet-wire.md}). It follows + persists
- * the chain and downloads EBs, but does <em>not</em> apply EB transactions to ledger state (that
- * needs the Dijkstra ledger codec) — "enough to properly follow the network". Usage:
+ * the chain and downloads EB bodies + their transaction bodies, but does <em>not</em> apply EB
+ * transactions to ledger state (that needs the Dijkstra ledger codec) — "enough to properly follow
+ * the network". Usage:
  *
  * <pre>gradle :node-app:leiosFollow -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR]"
  * </pre>
@@ -171,11 +173,18 @@ public final class LeiosFollowMain {
   }
 
   /**
-   * Follow the EB layer: log LeiosNotify offers/votes and download offered EB bodies via
-   * LeiosFetch.
+   * A queued LeiosFetch job: fetch the EB body, and (when {@code wantTxs}) its transaction bodies.
+   */
+  private record FetchJob(DemoPoint point, boolean wantTxs) {}
+
+  /**
+   * Follow the EB layer: log LeiosNotify offers/votes and download via LeiosFetch. A {@code
+   * BlockOffer} (key 2) enqueues an EB-body fetch; a {@code BlockTxsOffer} (key 3) enqueues a
+   * tx-body fetch — the relay only serves {@code BlockTxs} for an EB it has <em>offered txs</em>
+   * for (the offer-driven {@code missingEbTxs} flow; verified live against the testnet).
    */
   private static void startEbLayer(Mux mux, AtomicBoolean running) {
-    LinkedBlockingQueue<DemoPoint> toFetch = new LinkedBlockingQueue<>();
+    LinkedBlockingQueue<FetchJob> toFetch = new LinkedBlockingQueue<>();
 
     Thread.ofVirtual()
         .name("leios-notify")
@@ -190,7 +199,11 @@ public final class LeiosFollowMain {
                     case DemoLeiosNotify.BlockOffer o -> {
                       System.out.printf(
                           "  ⊕ EB offer slot=%d size=%d%n", o.point().slot(), o.ebSize());
-                      toFetch.offer(o.point());
+                      toFetch.offer(new FetchJob(o.point(), false));
+                    }
+                    case DemoLeiosNotify.BlockTxsOffer to -> {
+                      System.out.printf("  ⊞ EB tx-offer slot=%d%n", to.point().slot());
+                      toFetch.offer(new FetchJob(to.point(), true));
                     }
                     case DemoLeiosNotify.Votes v ->
                         System.out.println("  ✎ " + v.votes().size() + " vote(s)");
@@ -199,7 +212,7 @@ public final class LeiosFollowMain {
                       return;
                     }
                     default -> {
-                      /* announcement / txs-offer */
+                      /* announcement */
                     }
                   }
                 }
@@ -217,16 +230,31 @@ public final class LeiosFollowMain {
               MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
               try {
                 while (running.get()) {
-                  DemoPoint p = toFetch.poll(2, TimeUnit.SECONDS);
-                  if (p == null) {
+                  FetchJob job = toFetch.poll(2, TimeUnit.SECONDS);
+                  if (job == null) {
                     continue;
                   }
+                  DemoPoint p = job.point();
                   fetch.send(new DemoLeiosFetch.BlockRequest(p).encode());
-                  if (DemoLeiosFetch.decode(fetch.receiveItem())
-                      instanceof DemoLeiosFetch.Block eb) {
-                    System.out.printf(
-                        "  ⤓ fetched EB slot=%d: %d tx refs, %d B%n",
-                        p.slot(), eb.references().size(), eb.totalTxBytes());
+                  if (!(DemoLeiosFetch.decode(fetch.receiveItem())
+                      instanceof DemoLeiosFetch.Block eb)) {
+                    continue;
+                  }
+                  System.out.printf(
+                      "  ⤓ fetched EB slot=%d: %d tx refs, %d B%n",
+                      p.slot(), eb.references().size(), eb.totalTxBytes());
+                  // For a tx-offered EB, pull the actual tx bodies for (up to) the first 64 refs.
+                  int want = Math.min(eb.references().size(), 64);
+                  if (job.wantTxs() && want > 0) {
+                    fetch.send(
+                        new DemoLeiosFetch.BlockTxsRequest(p, DemoLeiosFetch.selectFirst(want))
+                            .encode());
+                    if (DemoLeiosFetch.decode(fetch.receiveItem())
+                        instanceof DemoLeiosFetch.BlockTxs txs) {
+                      long bytes = txs.txs().stream().mapToLong(t -> t.length).sum();
+                      System.out.printf(
+                          "    ⤓ EB tx bodies: %d/%d txs, %d B%n", txs.txs().size(), want, bytes);
+                    }
                   }
                 }
               } catch (InterruptedException e) {

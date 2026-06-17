@@ -42,9 +42,10 @@ import org.junit.jupiter.api.Timeout;
  * Full live follow of the Leios testnet — bean <b>properly follows the network</b>: it (1) follows
  * the <b>RB chain forward</b>, decoding each Dijkstra (Leios) ranking-block header (now parsed via
  * the Praos layout) and block-fetching it; and (2) follows the <b>EB layer</b> — discovers an EB
- * via {@code LeiosNotify} (mux 18) and downloads its body (transaction references) via {@code
- * LeiosFetch} (mux 19). Mocked/throwaway demo wire against the prototype testnet (magic 164).
- * Opt-in; skipped if unreachable. Override via {@code -Dleios.relay.host/port/magic}.
+ * via {@code LeiosNotify} (mux 18), downloads its body (transaction references), and then pulls the
+ * actual transaction bodies via {@code LeiosFetch} (mux 19) {@code BlockTxsRequest}/{@code
+ * BlockTxs} (TxBitmaps selection). Mocked/throwaway demo wire against the prototype testnet (magic
+ * 164). Opt-in; skipped if unreachable. Override via {@code -Dleios.relay.host/port/magic}.
  */
 final class LeiosFollowTestnetIT {
 
@@ -84,26 +85,63 @@ final class LeiosFollowTestnetIT {
                 }
               });
 
-      // ---- (2) EB layer: discover an EB via LeiosNotify, fetch its body via LeiosFetch ----
+      // ---- (2) EB layer: drain LeiosNotify until we have both an EB body offer (key 2) and a
+      // tx-body offer (key 3). The relay only serves LeiosFetch BlockTxs for an EB it has *offered
+      // txs* for (the offer-driven missingEbTxs flow), so we must learn a BlockTxsOffer point. ----
       MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
-      DemoPoint ebPoint = null;
-      for (int i = 0; i < 16 && ebPoint == null; i++) {
+      DemoPoint offerPoint = null;
+      DemoPoint txOfferPoint = null;
+      for (int i = 0; i < 50 && (offerPoint == null || txOfferPoint == null); i++) {
         notify.send(new DemoLeiosNotify.RequestNext().encode());
-        if (DemoLeiosNotify.decode(notify.receiveItem()) instanceof DemoLeiosNotify.BlockOffer bo) {
-          ebPoint = bo.point();
-          System.out.println(
-              "[LeiosFollowIT] discovered EB offer: " + bo.point() + " size=" + bo.ebSize());
+        switch (DemoLeiosNotify.decode(notify.receiveItem())) {
+          case DemoLeiosNotify.BlockOffer bo -> {
+            if (offerPoint == null) {
+              offerPoint = bo.point();
+              System.out.println(
+                  "[LeiosFollowIT] EB offer: " + bo.point() + " size=" + bo.ebSize());
+            }
+          }
+          case DemoLeiosNotify.BlockTxsOffer to -> {
+            if (txOfferPoint == null) {
+              txOfferPoint = to.point();
+              System.out.println("[LeiosFollowIT] EB tx-offer: " + to.point());
+            }
+          }
+          default -> {
+            /* announcement / votes / done */
+          }
         }
       }
-      assertTrue(ebPoint != null, "expected a LeiosNotify block offer from the testnet");
+      assertTrue(offerPoint != null, "expected a LeiosNotify block offer from the testnet");
 
+      // (2a) Fetch the EB body (transaction references) for the offered EB.
       MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
-      fetch.send(new DemoLeiosFetch.BlockRequest(ebPoint).encode());
+      fetch.send(new DemoLeiosFetch.BlockRequest(offerPoint).encode());
       DemoLeiosFetch.Block eb =
           assertInstanceOf(DemoLeiosFetch.Block.class, DemoLeiosFetch.decode(fetch.receiveItem()));
       System.out.printf(
           "[LeiosFollowIT] fetched EB body: %d tx references, %d total tx bytes%n",
           eb.references().size(), eb.totalTxBytes());
+
+      // ---- (3) EB transaction bodies: for a tx-offered EB, fetch its body to learn the tx count,
+      // then download (up to) the first 64 tx bodies via TxBitmaps selection. ----
+      assertTrue(txOfferPoint != null, "expected a LeiosNotify BlockTxsOffer from the testnet");
+      fetch.send(new DemoLeiosFetch.BlockRequest(txOfferPoint).encode());
+      DemoLeiosFetch.Block txEb =
+          assertInstanceOf(DemoLeiosFetch.Block.class, DemoLeiosFetch.decode(fetch.receiveItem()));
+      int want = Math.min(txEb.references().size(), 64);
+      assertTrue(want > 0, "tx-offered EB has at least one tx");
+      fetch.send(
+          new DemoLeiosFetch.BlockTxsRequest(txOfferPoint, DemoLeiosFetch.selectFirst(want))
+              .encode());
+      DemoLeiosFetch.BlockTxs txs =
+          assertInstanceOf(
+              DemoLeiosFetch.BlockTxs.class, DemoLeiosFetch.decode(fetch.receiveItem()));
+      long bytes = txs.txs().stream().mapToLong(t -> t.length).sum();
+      System.out.printf(
+          "[LeiosFollowIT] fetched EB tx bodies: %d/%d txs, %d bytes%n",
+          txs.txs().size(), want, bytes);
+      assertTrue(!txs.txs().isEmpty(), "expected at least one tx body for the tx-offered EB");
 
       // ---- (1) RB chain: follow forward, decoding each Dijkstra header + fetching the block ----
       ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
