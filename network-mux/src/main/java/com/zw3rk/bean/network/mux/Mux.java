@@ -99,8 +99,10 @@ public final class Mux implements AutoCloseable {
       // FIN, so a half-open connection does not pin the mux-ingress thread forever (MUX-3,
       // partial).
       socket.setKeepAlive(true);
-      // App-level dead-upstream backstop (much faster than SO_KEEPALIVE's default probe interval); a
-      // read that blocks past the timeout throws SocketTimeoutException → the ingress loop tears the
+      // App-level dead-upstream backstop (much faster than SO_KEEPALIVE's default probe interval);
+      // a
+      // read that blocks past the timeout throws SocketTimeoutException → the ingress loop tears
+      // the
       // connection down → the follow loop reconnects. See DEFAULT_READ_TIMEOUT_MILLIS.
       if (readTimeoutMillis > 0) {
         socket.setSoTimeout(readTimeoutMillis);
@@ -160,9 +162,7 @@ public final class Mux implements AutoCloseable {
     MuxChannel channel =
         channels.computeIfAbsent(
             key(protocolId, responder),
-            k ->
-                new MuxChannel(
-                    this, protocolId, responder, MuxChannel.ingressCapFor(protocolId)));
+            k -> new MuxChannel(this, protocolId, responder, MuxChannel.ingressCapFor(protocolId)));
     // If the mux has already torn down, a freshly-created channel must reflect
     // that so a subsequent receive() fails fast instead of blocking forever.
     if (closed) {
@@ -222,9 +222,24 @@ public final class Mux implements AutoCloseable {
       // SDUs/bytes, short-to-medium uptime) from an idle-timeout close (low traffic), which the
       // catch-up relay-drop investigation needs.
       long upMillis = (System.nanoTime() - startNanos) / 1_000_000L;
-      System.err.printf(
-          "mux ingress loop terminated after %d ms (%d SDUs, %d bytes, %d channel(s) open): %s%n",
-          upMillis, sdus, bytes, channels.size(), describeCause(terminated));
+      // Quiet KNOWN junk: a connection whose VERY FIRST framed read names an unassigned
+      // mini-protocol
+      // (sdus == 0) never spoke the mux protocol at all — a port scanner / HTTP probe (e.g. proto
+      // id
+      // 0x2F31 = the bytes "/1" from an HTTP request line), routine on a publicly reachable relay
+      // endpoint. The framing guard (MUX-1) already dropped it; it is not a peer drop worth a
+      // diagnostic dump. Everything else — real peer resets, EOF, mid-stream framing faults — still
+      // logs the full one-liner the catch-up/drop investigations rely on.
+      boolean junkProbe =
+          sdus == 0
+              && terminated instanceof MuxException
+              && terminated.getMessage() != null
+              && terminated.getMessage().startsWith("SDU for unassigned mini-protocol");
+      if (!junkProbe) {
+        System.err.printf(
+            "mux ingress loop terminated after %d ms (%d SDUs, %d bytes, %d channel(s) open): %s%n",
+            upMillis, sdus, bytes, channels.size(), describeCause(terminated));
+      }
     } finally {
       running = false;
       closed = true;

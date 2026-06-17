@@ -216,13 +216,15 @@ public final class RelayServer implements AutoCloseable {
           "relay peer connection dropped: "
               + (e.getMessage() != null ? e.getMessage() : e.toString()));
     } catch (RuntimeException e) {
-      // The handshake/serve threw unchecked — almost always a MuxException because the peer closed
-      // channel 0 before completing the handshake (a port probe or the tunnel's health-check) or
-      // dropped mid-serve. Log one clean line per peer instead of letting it surface as an uncaught
-      // stack trace on this virtual thread (which is what hid the inbound surface before).
-      System.out.printf(
-          "inbound peer %s: handshake/serve incomplete (%s)%n",
-          peer, e.getMessage() != null ? e.getMessage() : e.toString());
+      // The handshake/serve threw unchecked — almost always the peer closing channel 0 before it
+      // sent a proposal: a port probe / HTTP scanner on the public relay endpoint (the mux already
+      // classified + quietly dropped its non-protocol SDU). Stay silent for that expected junk
+      // symptom; surface anything else (so a genuine inbound fault still shows, without a stack
+      // trace). This catch is what stops an uncaught MuxException spamming the virtual thread.
+      String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+      if (!msg.contains("channel 0 closed")) {
+        System.out.printf("inbound peer %s: handshake/serve failed (%s)%n", peer, msg);
+      }
     } finally {
       if (mux != null) {
         mux.close();
@@ -235,14 +237,22 @@ public final class RelayServer implements AutoCloseable {
 
   /**
    * Atomically reserve a per-IP slot; {@code false} (no reservation made) when the IP is at cap.
+   *
+   * <p>The cap is <b>loopback-aware</b>: the inbound tunnel (an {@code ssh -R} reverse forward)
+   * terminates <em>every</em> remote peer on {@code 127.0.0.1}, so loopback carries the whole
+   * legitimate inbound surface — our ~10 registered relays plus churn — collapsed to a single IP.
+   * The per-IP eclipse cap would wrongly throttle that, so loopback is bounded only by the global
+   * {@link #MAX_CONNECTIONS}. A genuine <em>external</em> IP keeps {@link #MAX_CONNECTIONS_PER_IP}:
+   * there, many connections from one source IS the eclipse/flood signal the cap defends against.
    */
   boolean tryAcquireIp(InetAddress ip) {
+    int cap = ip.isLoopbackAddress() ? MAX_CONNECTIONS : MAX_CONNECTIONS_PER_IP;
     boolean[] acquired = {false};
     connectionsPerIp.compute(
         ip,
         (k, cur) -> {
           int c = cur == null ? 0 : cur;
-          if (c < MAX_CONNECTIONS_PER_IP) {
+          if (c < cap) {
             acquired[0] = true;
             return c + 1;
           }
