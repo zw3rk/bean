@@ -1,0 +1,83 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.io.InputStream;
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@link GenesisVrfReplay} on the real Preview epoch-0 Alonzo blocks: starting from η₀ = {@code
+ * Blake2b256(shelley-genesis bytes)}, the first two blocks' VRFs verify against the reconstructed
+ * epoch nonce. (Multi-epoch + the TPraos→Praos boundary are exercised end-to-end over the real DB
+ * by {@code PreviewGenesisVrfIT}; this is the fast, self-contained unit check.)
+ */
+final class GenesisVrfReplayTest {
+
+  // Preview shelley-genesis consensus params.
+  private static final long EPOCH_LENGTH = 86_400;
+  private static final long SECURITY_PARAM = 432;
+  private static final double ACTIVE_SLOT_COEFF = 0.05;
+
+  private static byte[] resource(String path) throws IOException {
+    try (InputStream in = GenesisVrfReplayTest.class.getResourceAsStream(path)) {
+      if (in == null) {
+        throw new IllegalStateException("fixture not found: " + path);
+      }
+      return in.readAllBytes();
+    }
+  }
+
+  private static SegwitBlock block(String name) throws IOException {
+    return SegwitBlock.decode(resource("/block/" + name));
+  }
+
+  private static byte[] eta0() throws IOException {
+    return TPraosVrf.initialNonce(resource("/genesis/preview-shelley-genesis.json"));
+  }
+
+  @Test
+  void verifiesEpoch0AlonzoBlocksFromGenesisNonce() throws IOException {
+    GenesisVrfReplay replay =
+        new GenesisVrfReplay(eta0(), EPOCH_LENGTH, SECURITY_PARAM, ACTIVE_SLOT_COEFF);
+
+    assertTrue(
+        replay.verifyAndAdvance(block("preview-alonzo-fullblock-slot0.cbor")),
+        "the slot-0 Alonzo block's VRF verifies against η₀");
+    assertEquals(0, replay.currentEpoch(), "still in epoch 0");
+
+    assertTrue(
+        replay.verifyAndAdvance(block("preview-alonzo-fullblock-slot20.cbor")),
+        "the slot-20 Alonzo block's VRF verifies after advancing the nonce");
+    assertEquals(0, replay.currentEpoch());
+  }
+
+  @Test
+  void rejectsBlocksUnderAWrongInitialNonce() throws IOException {
+    byte[] wrong = eta0();
+    wrong[0] ^= 0x01; // perturb η₀
+    GenesisVrfReplay replay =
+        new GenesisVrfReplay(wrong, EPOCH_LENGTH, SECURITY_PARAM, ACTIVE_SLOT_COEFF);
+    assertFalse(
+        replay.verifyAndAdvance(block("preview-alonzo-fullblock-slot0.cbor")),
+        "a wrong η₀ makes the epoch-0 VRF fail to verify");
+  }
+}

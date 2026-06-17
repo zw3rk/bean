@@ -1,0 +1,151 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus;
+
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
+import java.util.Arrays;
+import java.util.Optional;
+
+/**
+ * From-genesis VRF leadership verification (genesis-sync M8.2): reconstruct the chain's epoch nonce
+ * from the genesis initial nonce η₀ and verify <em>every</em> block's VRF certificate against it,
+ * across the TPraos→Praos era boundary. This is the consensus half of validating a chain from
+ * genesis — the leadership randomness — pairing with the ledger replay ({@code UtxoProjection}).
+ *
+ * <p><b>How the nonce reconstructs.</b> The state is a {@link PraosNonces} (evolving / candidate /
+ * epoch / lab / lastEpochBlock), seeded at η₀ ({@code evolving = candidate = epoch = η₀}, lab and
+ * lastEpochBlock neutral — cardano-ledger {@code initialChainDepState}). Per block it (1) ticks any
+ * crossed epoch boundaries ({@code epochNonce = candidate ⭒ lastEpochBlock}), (2) verifies the VRF
+ * against the current epoch nonce, then (3) folds the block's contribution into the evolving nonce
+ * and freezes the candidate a stability window before the epoch ends.
+ *
+ * <p><b>Era differences</b> (both confirmed against the real Preview chain — all 4,367,141 blocks,
+ * Alonzo→Babbage→Conway, verify):
+ *
+ * <ul>
+ *   <li><b>VRF</b>: TPraos (arm ≤ 5) carries two certs (nonce + leader), verified by {@link
+ *       TPraosVrf}; Praos (arm ≥ 6) carries one, verified via {@link LeaderElection#vrfInput} +
+ *       {@link SodiumVrf}.
+ *   <li><b>Nonce contribution</b>: TPraos folds {@link Nonce#fromTPraosNonceVrf} (the nonce VRF
+ *       output, single hash); Praos folds {@link Nonce#fromVrfOutput} (the leader VRF output, "N"
+ *       double hash).
+ *   <li><b>Candidate-freeze window</b>: <b>3k/f</b> for TPraos <em>and</em> Babbage (erratum 17.3
+ *       backwards-compatibility — ouroboros-consensus {@code partialConsensusConfigBabbage}),
+ *       <b>4k/f</b> for Conway.
+ * </ul>
+ *
+ * <p>This verifies the VRF's cryptographic validity and the nonce chain; it does <em>not</em> check
+ * the leader-stake <em>threshold</em> (that the issuer's σ cleared the bar), which needs the
+ * per-epoch stake distribution — the remaining piece of the full leadership check ({@link
+ * LeaderElection#isLeader}). Not thread-safe: drive blocks in chain order from one thread.
+ */
+public final class GenesisVrfReplay {
+
+  private final long epochLength;
+  private final long tpraosBabbageWindow; // ceil(3k/f) — TPraos + Babbage candidate freeze
+  private final long conwayWindow; // ceil(4k/f) — Conway candidate freeze
+
+  private PraosNonces nonces;
+  private long currentEpoch;
+
+  /**
+   * @param initialNonce η₀ — the chain's initial nonce (see {@link TPraosVrf#initialNonce})
+   * @param epochLength slots per epoch (Preview: 86400)
+   * @param securityParam k (Preview: 432)
+   * @param activeSlotCoeff f (Preview: 0.05)
+   */
+  public GenesisVrfReplay(
+      byte[] initialNonce, long epochLength, long securityParam, double activeSlotCoeff) {
+    this.epochLength = epochLength;
+    this.tpraosBabbageWindow = (long) Math.ceil(3.0 * securityParam / activeSlotCoeff);
+    this.conwayWindow = (long) Math.ceil(4.0 * securityParam / activeSlotCoeff);
+    Nonce e0 = new Nonce(initialNonce);
+    this.nonces = new PraosNonces(e0, e0, e0, Nonce.NEUTRAL, Nonce.NEUTRAL);
+    this.currentEpoch = 0;
+  }
+
+  /** The epoch nonce currently in effect (after the last applied block's epoch ticks). */
+  public Nonce epochNonce() {
+    return nonces.epoch();
+  }
+
+  /** The epoch of the last applied block. */
+  public long currentEpoch() {
+    return currentEpoch;
+  }
+
+  /**
+   * Verify {@code block}'s VRF against the reconstructed epoch nonce, then advance the nonce state.
+   * Blocks must be supplied in chain (slot) order. Returns {@code false} iff the VRF does not
+   * verify (a wrong nonce reconstruction or a forged/invalid certificate).
+   */
+  public boolean verifyAndAdvance(SegwitBlock block) {
+    int arm = block.blockArm();
+    boolean tpraos = arm <= 5;
+
+    long slot;
+    byte[] vrfVkey;
+    Optional<byte[]> prevHash;
+    Nonce contribution;
+    // Decode the era's header, capturing slot / VRF inputs / the nonce contribution.
+    TPraosHeader tHeader = null;
+    PraosHeader pHeader = null;
+    if (tpraos) {
+      tHeader = TPraosHeader.decode(block.header());
+      slot = tHeader.slot();
+      vrfVkey = tHeader.vrfVkey();
+      prevHash = tHeader.prevHash();
+      contribution = Nonce.fromTPraosNonceVrf(tHeader.nonceVrf().output());
+    } else {
+      pHeader = PraosHeader.decode(block.header());
+      slot = pHeader.slot();
+      vrfVkey = pHeader.vrfVkey();
+      prevHash = pHeader.prevHash();
+      contribution = Nonce.fromVrfOutput(pHeader.vrfResult().output());
+    }
+
+    // Tick across any epoch boundaries this block crosses.
+    long epoch = slot / epochLength;
+    while (currentEpoch < epoch) {
+      nonces = nonces.tickEpoch();
+      currentEpoch++;
+    }
+
+    byte[] epochNonce = nonces.epoch().isNeutral() ? new byte[0] : nonces.epoch().value();
+
+    boolean ok;
+    if (tpraos) {
+      ok = TPraosVrf.verify(tHeader, epochNonce).isPresent();
+    } else {
+      Optional<byte[]> out =
+          SodiumVrf.verify(
+              vrfVkey, LeaderElection.vrfInput(slot, epochNonce), pHeader.vrfResult().proof());
+      ok = out.isPresent() && Arrays.equals(out.get(), pHeader.vrfResult().output());
+    }
+    if (!ok) {
+      return false;
+    }
+
+    // Advance: fold the contribution, freeze the candidate with the era's window (erratum 17.3).
+    long window = arm <= 6 ? tpraosBabbageWindow : conwayWindow;
+    Nonce lab = prevHash.map(Nonce::new).orElse(Nonce.NEUTRAL);
+    nonces = nonces.applyContribution(contribution, lab, slot, (epoch + 1) * epochLength, window);
+    return true;
+  }
+}
