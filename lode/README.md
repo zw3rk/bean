@@ -79,6 +79,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
 - [plan/increment-6-handoff.md](plan/increment-6-handoff.md) — Increment 6 (live pparams via governance) — session handoff & continuation
+- [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)
 - [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
 - [plan/n2n-multipeer-diffusion.md](plan/n2n-multipeer-diffusion.md) — N2N multi-peer + block/mempool diffusion — scope, design, plan

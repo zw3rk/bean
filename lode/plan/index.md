@@ -15,6 +15,7 @@ title: "plan/ index"
 - [Conway → Dijkstra hard-fork readiness — implementation plan](dijkstra-hardfork.md)
 - [Hardening implementation plan — for the engineers building it](hardening-implementation-plan.md)
 - [Increment 6 (live pparams via governance) — session handoff & continuation](increment-6-handoff.md)
+- [Live performance & diffusion measurement framework (JFR-native)](live-performance-framework.md)
 - [Plan — in-node Mithril snapshot verification (ADR-0013 track 1)](mithril-in-node-verification.md)
 - [Module-boundaries refactor — restore native confinement + consensus separation](module-boundaries-refactor.md)
 - [N2N multi-peer + block/mempool diffusion — scope, design, plan](n2n-multipeer-diffusion.md)
