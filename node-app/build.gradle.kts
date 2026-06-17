@@ -243,6 +243,23 @@ tasks.register<JavaExec>("leiosFollow") {
     }
 }
 
+// Generate a Leios committee BLS voting key (CIP-0164) into a directory, never clobbering existing
+// keys (incl. the Preview SPO keys in devnet/data/preview-pool). Default out: devnet/data/leios-keys.
+//   gradle :node-app:leiosKeyGen -PleiosArgs="[--out DIR]"
+tasks.register<JavaExec>("leiosKeyGen") {
+    group = "application"
+    description = "Generate a Leios BLS committee voting key (no-clobber; separate from Preview keys)."
+    mainClass.set("com.zw3rk.bean.node.leios.LeiosKeyGenMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // Resolve relative paths (devnet/data/leios-keys) against the repo root — next to the Preview
+    // pool keys (devnet/data/preview-pool), not the node-app subproject dir.
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("leiosArgs")) {
+        args((project.property("leiosArgs") as String).split(" ").filter { it.isNotBlank() })
+    }
+}
+
 // Measurement harness (lode/plan/sync-measurement-harness.md): export a fixed block corpus from a
 // local ImmutableDb (the blocks a prior `make node` run settled).
 //   gradle :node-app:corpusExport -PcorpusArgs="--immutable <file> --out <dir> --from-block N --count M"
