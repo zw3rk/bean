@@ -542,6 +542,7 @@ fabricated.
 | **M8.0c/8.8 (genesis UTxO)** | `ByronGenesis` — the from-genesis initial-UTxO source (`nonAvvmBalances`; `avvmDistr` deferred) | real Preview byron-genesis: 8 funded addrs all CRC-valid; total 30e15 < 45e15 max |
 | **M8.2 (TPraos authorship)** | `TPraosHeaderVerify` — opcert (cold→hot) + KES signature over the bhbody, reusing `OperationalCert`+`Sum6Kes` | real Preview Alonzo headers' opcert+KES **verify**; tampered header rejected |
 | **M8.3 (genesis UTxO)** | `GenesisUtxo` — initial UTxO from byron-genesis; TxId=Blake2b256(addr CBOR)@0 (upstream `fromBalances`) | real Preview: 8 entries, 30e15, deterministic distinct TxIns; end-to-end via the replay gate |
+| **M8.3/4 (apply)** | `UtxoReplay.applyBlock` — per-block UTxO state transition (consume inputs, produce `(txId,i)`→output), reusing `ConwayTx.decodeBodies` | real 1-tx Preview Conway block: inputs consumed, outputs produced; empty block no-op |
 | **M8.8 fdn** | new `ledger-byron` module + `Base58` codec | canonical Bitcoin `base58_encode_decode.json` KATs |
 | **M8.8 fdn** | `crypto/Sha3` (SHA3-256) — Byron address-root hash (`Blake2b224(SHA3-256(·))`) | NIST FIPS-202 KATs (`""`, `"abc"`) |
 | **M8.8 fdn** | `ByronAddress` decode **+ encode** (CIP-0019 envelope), CRC32-validated | real Yoroi mainnet + Daedalus testnet addresses; CRC self-validates; component re-encode reproduces wire bytes |

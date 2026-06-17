@@ -1,0 +1,67 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.replay;
+
+import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The UTxO state-transition core of the from-genesis replay (genesis-sync plan M8.3/M8.4): apply a
+ * block's transactions to the UTxO, in chain order. Each transaction removes the inputs it spends
+ * and adds the outputs it creates, keyed by {@code TxIn = (txId, outputIndex)} — the same
+ * production rule bean's live {@code LedgerValidator} uses ({@code Input(tx.txId(), i) →
+ * output[i]}). It reuses {@code ledger-conway}'s body decode, which covers the Alonzo→Conway tx
+ * shapes (Alonzo/Babbage tx bodies are Conway-compatible — the genesis-sync digest §3).
+ *
+ * <p>This is the <em>state transition</em>, not validation — it does not check that a spent input
+ * exists or that value is conserved (that is the validator's job, layered on top when the full
+ * replay runs against the snapshot oracle). Phase-2-invalid transactions (the {@code
+ * invalid_transactions} segment) consume only collateral; that refinement is wired with the full
+ * replay. The starting state is {@link GenesisUtxo}; the gate is the resulting UTxO vs a snapshot.
+ *
+ * <p>Operates on a <b>mutable</b> {@link Map} for replay throughput (millions of entries); the map
+ * is the caller's UTxO and is updated in place — the documented exception to the immutable-default.
+ */
+public final class UtxoReplay {
+
+  private UtxoReplay() {}
+
+  /**
+   * Apply every transaction in {@code block} to {@code utxo}, in order: remove each tx's inputs,
+   * then add its outputs as {@code (txId, index)} entries. A header-only/non-segwit block is a
+   * no-op.
+   */
+  public static void applyBlock(
+      Map<Transaction.Input, Transaction.Output> utxo, SegwitBlock block) {
+    if (block.segments().isEmpty()) {
+      return;
+    }
+    for (Transaction tx : ConwayTx.decodeBodies(block.segments().get(0))) {
+      for (Transaction.Input spent : tx.inputs()) {
+        utxo.remove(spent);
+      }
+      byte[] txId = tx.txId();
+      List<Transaction.Output> outputs = tx.outputs();
+      for (int index = 0; index < outputs.size(); index++) {
+        utxo.put(new Transaction.Input(txId, index), outputs.get(index));
+      }
+    }
+  }
+}
