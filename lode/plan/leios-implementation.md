@@ -10,8 +10,8 @@
 > (CIP-0164 digest — read it first). **Depends on:**
 > [dijkstra-hardfork.md](dijkstra-hardfork.md) (M7.1+ Dijkstra wire/follow);
 > **crypto path:** [../research/mithril/native-mithril-support.md](../research/mithril/native-mithril-support.md)
-> (`crypto-ffi-blst`). **Decision:** a new ADR-0013 (Leios architecture) — drafted
-> from §3 below.
+> (`crypto-ffi-blst`). **Decision:** [ADR-0013](../decisions/0013-leios-architecture.md)
+> (Leios architecture).
 >
 > **Status:** **plan only — not started.** Leios byte formats are **pre-freeze**
 > (cip-0164.md §0); commit no Leios codecs against a moving CDDL. The mainnet fork is
