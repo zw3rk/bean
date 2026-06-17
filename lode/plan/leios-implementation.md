@@ -13,16 +13,21 @@
 > (blst-backed); Leios adds only the *signature scheme* over them.
 > **Decision:** [ADR-0018](../decisions/0018-leios-architecture.md) (Leios architecture).
 >
-> **Status:** **M8.0 done; the freeze-independent consensus logic of M8.1/M8.3/M8.4
-> landed.** Built + tested (real blst): the `BlsVote` scheme, the wire value types +
-> codecs, the Fait-Accompli `LeiosCommittee` + quorum, `EbCertVerifier` (M8.1 cert
-> verify), `LeiosVoter` (M8.3 vote), `EbCertifier` (M8.4 vote→cert aggregation), and
-> `LeiosParams` (timing). **What remains is gated, not skipped:** the wire mini-protocol
-> byte codecs + mux IDs, the Dijkstra header/block integration, the ledger dual-state +
-> mempool, and the live follow/forge + devnet soak all depend on the **CIP-0164/Dijkstra
-> CDDL freeze**, **mux-ID assignment in `ouroboros-network`**, and a **cardano-node Leios
-> devnet** — none of which exist yet (cip-0164.md §0). Leios byte formats are **pre-freeze**;
-> commit no wire/ledger codecs against a moving CDDL. The mainnet fork is ~Q1–Q2 2027.
+> **Status:** **M8.0 done; the freeze-independent logic + wire codecs of M8.1–M8.5 all
+> landed.** Built + tested (real blst), all governance gates green: the `BlsVote` scheme;
+> the wire value types + codecs; the four N2N mini-protocol codecs (`LeiosAnnounce`,
+> `LeiosVotes`, `LeiosBlockNotify`, `LeiosFetch`) + RB-field codec; the Fait-Accompli
+> `LeiosCommittee` + quorum; `EbCertVerifier` (cert verify), `LeiosVoter` (vote),
+> `EbCertifier` (vote→cert); `LeiosParams` (timing); `FreshestFirstFetchPolicy` +
+> `LeiosEquivocationGuard` (M8.5) + `LeiosSeenTxSet` (M8.2 reuse set). **What remains is
+> the LIVE integration, gated not skipped:** the mux Client/Server drivers + follow-loop
+> wiring, the Dijkstra header/block + `ledger-dijkstra` dual-state + mempool resize, the
+> forge/vote loops, on-chain key registration, and the devnet/byte-for-byte interop + soak
+> gates. These depend on the **CIP-0164/Dijkstra CDDL freeze**, **mux-ID assignment in
+> `ouroboros-network`**, **`ledger-dijkstra` (M7.1+, itself CDDL-gated)**, and a
+> **cardano-node Leios devnet** — none of which exist yet (cip-0164.md §0). All wire/ledger
+> byte formats are **pin-at-build** (round-trip-tested only); re-pin with golden vectors at
+> the freeze. The mainnet fork is ~Q1–Q2 2027.
 
 ---
 
@@ -158,7 +163,7 @@ Definition-of-Done (CLAUDE.md).
 - **Risk:** lowest. blst is already integrated + stable; only the *codecs* depend on the CDDL freeze
   → kept round-trip-only and unused until M8.1.
 
-### M8.1 — Passive Leios follow *(no voting/producing)* — ◑ logic landed (`EbCertVerifier`, `LeiosParams`); wire/follow gated on the CDDL freeze + mux IDs
+### M8.1 — Passive Leios follow *(no voting/producing)* — ◑ logic + wire codecs landed (`EbCertVerifier`, `LeiosParams`, the 4 mini-protocol codecs, RB-field codec); **live mux/follow wiring + Dijkstra-header integration gated** on the CDDL freeze + mux-ID assignment
 **Goal:** bean correctly **follows** a Leios chain — the relay/wallet-backend role at high throughput.
 1. **Header recognition:** extend the Dijkstra header codec to read the RB Leios fields.
 2. **Mini-protocols (consumer side):** implement LeiosAnnounce, LeiosBlockNotify, LeiosFetch, and
@@ -177,7 +182,7 @@ Definition-of-Done (CLAUDE.md).
   zero divergence** vs a stock-node oracle on `tip` / `query utxo` / applied-EB set; rejects forged
   bad certs; survives an equivocation burst without applying a split EB.
 
-### M8.2 — Leios phase-1 validation of EB contents
+### M8.2 — Leios phase-1 validation of EB contents — ◑ reuse-set landed (`LeiosSeenTxSet`); **dual ledger-state apply + mempool resize gated** on `ledger-dijkstra` (M7.1+) + a live ledger
 **Goal:** don't merely trust a certified EB — **validate** its transactions.
 1. **Full Dijkstra phase-1** (UTXO/UTXOW) of every EB-referenced tx against the **EB ledger state**;
    detect conflicts/double-spends (front-running threat); Plutus phase-2 stays deferred (M5), V4
@@ -212,7 +217,7 @@ Definition-of-Done (CLAUDE.md).
   stock committee **certifies bean's EB**, and the cert **lands on-chain** — byte-for-byte
   cross-checked (the inverse of M3.5 / M4.5).
 
-### M8.5 — Hardening, performance, optimisation
+### M8.5 — Hardening, performance, optimisation — ◑ fetch-policy hybrid + equivocation guard landed (`FreshestFirstFetchPolicy`, `LeiosEquivocationGuard`); **throughput soak + live DoS tests gated** on a cardano-node Leios devnet
 1. **Fetch policy:** hybridise FreshestFirst to survive non-malicious **protocol storms** (§8 digest);
    tune token/credit flow-control; eager non-voter prefetch in parallel with voters.
 2. **DoS resilience:** equivocation refusal, late-release quorum-failure, FA-voter masking topology.
