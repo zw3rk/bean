@@ -128,6 +128,33 @@ divergence table below.)
 - **`LeiosCertificate`** = `{ leiosCertificateEbPoint :: LeiosPoint }` — **mocked**
   (`trustNoVerifyLeiosCertificate`); a CertRB just names the certified EB point.
 
+## On-chain Ranking Block (Dijkstra block arm 8) — VERIFIED live
+
+The Leios EB layer is **not purely off-chain**: the testnet **Ranking Block is a Dijkstra-era
+block** that embeds the Leios fields on-chain as extra segregated-witness body segments. Captured +
+decoded from the live relay (`DijkstraBlock` + golden fixture `rb-81117`; `make` test
+`DijkstraBlockTest` / live `LeiosRankingBlockIT`):
+
+```
+#6.24( [ 8, [ praos_header,                                  ← block arm 8 (Conway=7)
+              tx_bodies, tx_witness_sets,                     ← the 4 Conway body segments
+              auxiliary_data_set, invalid_transactions,
+              announced_eb, certificate ] ] )                 ← 2 Leios body segments
+```
+
+- The block-fetch result is **CBOR-in-CBOR (tag 24)** wrapped, like every era.
+- The header is a **standard Praos `[header_body(10), kes_sig]`** — same layout as Conway, only the
+  era label differs (`BlockHeader.decodeDijkstra`). So bean parses it via the existing Praos reader.
+- The era block is a **6-segment segwit body** (Conway has 4). The two extra segments are
+  `announced_eb` and `certificate`, each a `StrictMaybe`: CBOR **`null` (`0xf6`)** when absent, else
+  the field bytes (observed `announced_eb = []` `0x80` on some RBs; `certificate` null in the sample).
+- **`block_body_hash` binds all six segments** the usual segwit way — `Blake2b256( ‖ Blake2b256(segᵢ) )`.
+  bean's `SegwitBlock.computedBodyHash()` matches the header's declared hash **byte-for-byte on real
+  testnet RBs, including blocks with transactions** — proving the whole structure is understood. This
+  is the on-chain link from the RB chain back to the off-chain EB layer.
+- The inner shape of `announced_eb`/`certificate` is still mocked + pre-freeze (the cert is
+  `trustNoVerify`), so `DijkstraBlock` preserves them as raw CBOR rather than parsing them.
+
 ## bean (CIP-faithful) vs the testnet demo
 
 | Aspect | bean today (M9, CIP-0164) | testnet demo (PR #2074) |
