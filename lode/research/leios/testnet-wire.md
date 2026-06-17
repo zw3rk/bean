@@ -44,6 +44,15 @@
 > EB's transaction-reference map (e.g. one EB: **304 tx refs, 60800 B**). So bean **properly follows
 > the live Leios network** (RB chain + EB layer) today. Still mocked/throwaway demo wire; *applying*
 > certified EBs to ledger state needs the Dijkstra ledger codec + the CIP BLS cert path.
+>
+> **Runnable follower (`make leios-follow` / `LeiosFollowMain`):** bean runs as a live follower —
+> handshakes (v14) and **follows + persists the RB chain to `ChainDb`** (e.g. blockNo 80819→80832),
+> reconnecting with backoff. The EB-layer consumers (LeiosNotify/Fetch) are wired + IT-proven, but in
+> the running multi-protocol follower the prototype relay was observed **not to stream LeiosNotify**
+> on that connection (it does in the focused IT) — a relay/peer-state behaviour, not a codec bug.
+> **OPEN:** why the relay withholds LeiosNotify when bean also runs continuous chain-sync/block-fetch
+> (likely peer-state / pipelining expectations); the EB-layer follow is best demonstrated via the IT
+> until then.
 
 > **Headline:** the testnet is a **prototype with mocked crypto** — the module names say
 > `…DemoOnlyTest…`, votes are signed with **DSIGN (Ed25519)** not BLS (`encodeSigDSIGN`),
