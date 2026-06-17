@@ -61,15 +61,26 @@ public final class Mux implements AutoCloseable {
 
   /**
    * The mini-protocol ids valid on an N2N bearer (MUX-A2): handshake(0), chain-sync(2),
-   * block-fetch(3), tx-submission2(4), keep-alive(8), peer-sharing(10).
+   * block-fetch(3), tx-submission2(4), keep-alive(8), peer-sharing(10), and the provisional
+   * Ouroboros Leios (CIP-0164) range LeiosAnnounce(16)..LeiosVotes(19).
    */
-  public static final Set<Integer> N2N_PROTOCOLS = Set.of(0, 2, 3, 4, 8, 10);
+  public static final Set<Integer> N2N_PROTOCOLS = Set.of(0, 2, 3, 4, 8, 10, 16, 17, 18, 19);
 
   /**
    * The mini-protocol ids valid on an N2C bearer (MUX-A2): handshake(0), local-chain-sync(5),
    * local-tx-submission(6), local-state-query(7), local-tx-monitor(9).
    */
   public static final Set<Integer> N2C_PROTOCOLS = Set.of(0, 5, 6, 7, 9);
+
+  /**
+   * Provisional Ouroboros Leios (CIP-0164) N2N mini-protocol id range (LeiosAnnounce 16 ..
+   * LeiosVotes 19; see {@link MiniProtocolId}). Admitted by the demuxer alongside 0..10; the gap
+   * 11..15 stays rejected, so MUX-1's bound is ≤15 channels, not the full 15-bit space.
+   * PIN-AT-BUILD: re-pin once {@code ouroboros-network} assigns the real numbers.
+   */
+  private static final int LEIOS_PROTOCOL_MIN = 16;
+
+  private static final int LEIOS_PROTOCOL_MAX = 19;
 
   private final MuxBearer bearer;
   private final ConcurrentHashMap<Integer, MuxChannel> channels = new ConcurrentHashMap<>();
@@ -359,11 +370,13 @@ public final class Mux implements AutoCloseable {
         // (e.g. an N2C protocol on an N2N bearer). A peer could otherwise force a per-id channel
         // (each with a buffer) for ids we never serve — a pre-auth heap-exhaustion DoS. A bad id is
         // a fatal framing violation: tear the whole connection down (propagates to the outer
-        // catch).
+        // catch). The trusted path (allowedProtocols == null) admits every assigned id plus the
+        // provisional Leios range [LEIOS_PROTOCOL_MIN, LEIOS_PROTOCOL_MAX] (CIP-0164).
         boolean valid =
             allowedProtocols != null
                 ? allowedProtocols.contains(protocolId)
-                : protocolId <= MAX_KNOWN_PROTOCOL;
+                : protocolId <= MAX_KNOWN_PROTOCOL
+                    || (protocolId >= LEIOS_PROTOCOL_MIN && protocolId <= LEIOS_PROTOCOL_MAX);
         if (!valid) {
           throw new MuxException(
               "SDU for mini-protocol " + protocolId + " not valid on this bearer");
