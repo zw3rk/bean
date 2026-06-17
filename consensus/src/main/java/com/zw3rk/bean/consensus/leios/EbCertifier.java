@@ -28,7 +28,7 @@ import java.util.TreeMap;
 /**
  * Collects committee votes for one Endorser Block and, once a quorum of stake has signed,
  * aggregates them into a {@link LeiosCertificate} — the producer-side counterpart to {@link
- * EbCertVerifier} (CIP-0164 §5; ADR-0018). The RB producer that next extends the chain embeds the
+ * EbCertVerifier} (CIP-0164 §5; ADR-0020). The RB producer that next extends the chain embeds the
  * resulting certificate to anchor the EB.
  *
  * <p>Each accepted vote must target this certifier's {@code (slot, ebHash)}, come from a committee

@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Leios testnet wire — the live prototype (vs the CIP / bean)"
+---
+
 # Leios testnet wire — the live prototype (vs the CIP / bean)
 
 - **Status:** research (source-verified against the running testnet's code).
