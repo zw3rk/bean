@@ -1,0 +1,255 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Run bean as a <b>follower of the live Ouroboros Leios testnet</b> (CIP-0164; M9.1) — the running
+ * counterpart to the integration probes. Over one mux connection it follows the <b>RB chain</b>
+ * (chain-sync forward → decode each Dijkstra/Leios ranking-block header → block-fetch → persist to
+ * the {@link ChainDb}) <em>and</em> the <b>EB layer</b> (LeiosNotify offers/votes + LeiosFetch EB
+ * bodies). Reconnects with backoff; resumes from the chain store's tip.
+ *
+ * <p><b>Mocked/throwaway demo wire</b> matching the prototype testnet (mocked DSIGN votes,
+ * trust-no-verify certs; see {@code lode/research/leios/testnet-wire.md}). It follows + persists
+ * the chain and downloads EBs, but does <em>not</em> apply EB transactions to ledger state (that
+ * needs the Dijkstra ledger codec) — "enough to properly follow the network". Usage:
+ *
+ * <pre>gradle :node-app:leiosFollow -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR]"
+ * </pre>
+ */
+public final class LeiosFollowMain {
+
+  private LeiosFollowMain() {}
+
+  private static final int SECURITY_PARAM_K = 2160;
+  private static final int KEEP_ALIVE_COOKIE = 0x1234;
+
+  public static void main(String[] args) throws Exception {
+    String host = "leios-node.play.dev.cardano.org";
+    int port = 3001;
+    long magic = 164L;
+    Path dbDir = Path.of("db", "leios");
+    for (int i = 0; i < args.length; i++) {
+      switch (args[i]) {
+        case "--host" -> host = args[++i];
+        case "--port" -> port = Integer.parseInt(args[++i]);
+        case "--magic" -> magic = Long.parseLong(args[++i]);
+        case "--db" -> dbDir = Path.of(args[++i]);
+        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+      }
+    }
+    Files.createDirectories(dbDir);
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), SECURITY_PARAM_K);
+    AtomicBoolean running = new AtomicBoolean(true);
+    Runtime.getRuntime()
+        .addShutdownHook(
+            new Thread(
+                () -> {
+                  running.set(false);
+                  chainDb.close();
+                },
+                "leios-follow-shutdown"));
+
+    System.out.printf(
+        "🫘 cardano-bean: following the Leios testnet %s:%d (magic %d) — RB chain + EB layer%n",
+        host, port, magic);
+
+    while (running.get()) {
+      try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
+        HandshakeResult hs =
+            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
+        if (!(hs instanceof HandshakeResult.Accepted accepted)) {
+          System.err.println("handshake refused: " + hs);
+          break;
+        }
+        System.out.println("✓ handshake accepted — N2N version " + accepted.version());
+
+        KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+        keepAlive.probe(KEEP_ALIVE_COOKIE);
+        Thread.ofVirtual().name("leios-keepalive").start(() -> keepAliveLoop(keepAlive, running));
+
+        startEbLayer(mux, running);
+        followRbChain(mux, chainDb, running);
+      } catch (RuntimeException disconnected) {
+        System.err.println("⚠ connection ended: " + disconnected.getMessage());
+      }
+      if (running.get()) {
+        sleep(5_000);
+        System.out.println("↻ reconnecting…");
+      }
+    }
+  }
+
+  /**
+   * Follow the RB chain forward from our tip (or the relay's tip on a cold start), persisting each.
+   */
+  private static void followRbChain(Mux mux, ChainDb chainDb, AtomicBoolean running) {
+    ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+    BlockFetchClient bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
+
+    Point resume = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(null);
+    Tip tip = ((ChainSyncMessage.IntersectFound) cs.findIntersect(List.of(Point.ORIGIN))).tip();
+    Point start = resume;
+    if (start == null
+        || !(cs.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)) {
+      // Cold start (or our tip was pruned): follow forward from the relay's current tip — we do not
+      // replay pre-Dijkstra history (those eras are not decodable here).
+      start = tip.point();
+      cs.findIntersect(List.of(start));
+    }
+    System.out.printf(
+        "▶ following RB chain from slot %d (relay tip blockNo %d)%n",
+        start.slotNo(), tip.blockNo());
+    cs.requestNext(); // initial RollBackward to the intersection
+
+    while (running.get()) {
+      ChainSyncMessage msg = cs.requestNext();
+      if (msg instanceof ChainSyncMessage.RollForward rf) {
+        BlockHeader h = BlockHeader.decode(rf.header());
+        if (h.eraIndex() != BlockHeader.DIJKSTRA_ERA && !h.isConway()) {
+          System.out.println("  · skipping unparsed era " + h.eraIndex());
+          continue;
+        }
+        Point point = Point.at(h.slot(), h.headerHash());
+        List<byte[]> blocks = bf.fetchRange(point, point);
+        byte[] raw = blocks.isEmpty() ? new byte[0] : blocks.get(0);
+        boolean stored =
+            chainDb.addBlock(
+                new ChainDb.Block(
+                    h.blockNo(), h.slot(), h.headerHash(), h.prevHash(), h.rawHeader(), raw));
+        System.out.printf(
+            "  ↳ RB blockNo=%d slot=%d %dB%s%n",
+            h.blockNo(), h.slot(), raw.length, stored ? "" : " (not linked)");
+      } else if (msg instanceof ChainSyncMessage.RollBackward rb) {
+        System.out.println("  ⟲ rollback to " + rb.point());
+      }
+    }
+  }
+
+  /**
+   * Follow the EB layer: log LeiosNotify offers/votes and download offered EB bodies via
+   * LeiosFetch.
+   */
+  private static void startEbLayer(Mux mux, AtomicBoolean running) {
+    LinkedBlockingQueue<DemoPoint> toFetch = new LinkedBlockingQueue<>();
+
+    Thread.ofVirtual()
+        .name("leios-notify")
+        .start(
+            () -> {
+              MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
+              System.out.println("  · EB-layer: LeiosNotify(18) consumer started");
+              try {
+                while (running.get()) {
+                  notify.send(new DemoLeiosNotify.RequestNext().encode());
+                  switch (DemoLeiosNotify.decode(notify.receiveItem())) {
+                    case DemoLeiosNotify.BlockOffer o -> {
+                      System.out.printf(
+                          "  ⊕ EB offer slot=%d size=%d%n", o.point().slot(), o.ebSize());
+                      toFetch.offer(o.point());
+                    }
+                    case DemoLeiosNotify.Votes v ->
+                        System.out.println("  ✎ " + v.votes().size() + " vote(s)");
+                    case DemoLeiosNotify.Done ignored -> {
+                      System.out.println("  · EB-layer: LeiosNotify producer sent Done");
+                      return;
+                    }
+                    default -> {
+                      /* announcement / txs-offer */
+                    }
+                  }
+                }
+              } catch (MuxException closed) {
+                // connection ended — the outer loop reconnects
+              } catch (Throwable t) {
+                System.err.println("[leios-notify] stopped: " + t);
+              }
+            });
+
+    Thread.ofVirtual()
+        .name("leios-fetch")
+        .start(
+            () -> {
+              MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+              try {
+                while (running.get()) {
+                  DemoPoint p = toFetch.poll(2, TimeUnit.SECONDS);
+                  if (p == null) {
+                    continue;
+                  }
+                  fetch.send(new DemoLeiosFetch.BlockRequest(p).encode());
+                  if (DemoLeiosFetch.decode(fetch.receiveItem())
+                      instanceof DemoLeiosFetch.Block eb) {
+                    System.out.printf(
+                        "  ⤓ fetched EB slot=%d: %d tx refs, %d B%n",
+                        p.slot(), eb.references().size(), eb.totalTxBytes());
+                  }
+                }
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              } catch (MuxException closed) {
+                // connection ended — the outer loop reconnects
+              }
+            });
+  }
+
+  private static void keepAliveLoop(KeepAliveClient keepAlive, AtomicBoolean running) {
+    try {
+      while (running.get()) {
+        Thread.sleep(15_000);
+        if (running.get()) {
+          keepAlive.probe(KEEP_ALIVE_COOKIE);
+        }
+      }
+    } catch (InterruptedException | RuntimeException ignored) {
+      // connection ended / shutting down
+    }
+  }
+
+  private static void sleep(long millis) {
+    try {
+      Thread.sleep(millis);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+}
