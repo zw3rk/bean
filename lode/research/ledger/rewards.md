@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Conway epoch rewards (verified bit-exact)"
+---
+
 # Conway epoch rewards (verified bit-exact)
 
 How `cardano-bean` recomputes a Conway epoch's rewards and how we verified it.

@@ -1,3 +1,8 @@
+---
+type: Research
+title: "cardano-node (Haskell) — the canonical node"
+---
+
 # cardano-node (Haskell) — the canonical node
 
 Local: `/Users/angerman/Projects/iohk/cardano-node` (+ `cardano-base`,

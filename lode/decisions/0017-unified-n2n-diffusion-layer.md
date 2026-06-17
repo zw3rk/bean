@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0017: Unified N2N diffusion layer — the duplex `N2nDuplex` bundle"
+---
+
 # ADR-0017: Unified N2N diffusion layer — the duplex `N2nDuplex` bundle
 
 - **Status:** Accepted (Stage 0/1 shipped — plan

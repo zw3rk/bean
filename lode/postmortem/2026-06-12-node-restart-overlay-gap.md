@@ -1,3 +1,8 @@
+---
+type: Postmortem
+title: "Postmortem: a node restart silently dropped post-snapshot UTxOs from `query utxo`"
+---
+
 # Postmortem: a node restart silently dropped post-snapshot UTxOs from `query utxo`
 
 - **Date:** 2026-06-12

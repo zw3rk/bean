@@ -1,3 +1,8 @@
+---
+type: Runbook
+title: "Runbook — diagnosing a phase-2 (Plutus) divergence"
+---
+
 # Runbook — diagnosing a phase-2 (Plutus) divergence
 
 **When to use:** the live monitor logs `⚠ block phase-2 divergence … bean phase-2 INVALID but

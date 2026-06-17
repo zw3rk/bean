@@ -1,3 +1,8 @@
+---
+type: Research
+title: "G1/G3 soak result — header validation across the epoch boundary (2026-06-15)"
+---
+
 # G1/G3 soak result — header validation across the epoch boundary (2026-06-15)
 
 A local Preview soak run that **empirically confirms and quantifies the G1 gap**

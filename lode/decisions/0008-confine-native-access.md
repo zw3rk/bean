@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0008: Confine native access to a `crypto-ffi-sodium` leaf module"
+---
+
 # ADR-0008: Confine native access to a `crypto-ffi-sodium` leaf module
 
 - **Status:** Accepted (implemented — see Update)

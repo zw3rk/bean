@@ -1,3 +1,8 @@
+---
+type: Review
+title: "REVIEW — Praos chain selection (rule 11 reconciliation)"
+---
+
 # REVIEW — Praos chain selection (rule 11 reconciliation)
 
 Two independent passes over `IntersectMBO/ouroboros-consensus` **`main`**

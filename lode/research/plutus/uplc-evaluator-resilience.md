@@ -1,3 +1,8 @@
+---
+type: Research
+title: "UPLC/CEK evaluator — attack surface, resource runaway & test hardening"
+---
+
 # UPLC/CEK evaluator — attack surface, resource runaway & test hardening
 
 > **Purpose.** The UPLC evaluator is *the* place attacker-controlled code runs on

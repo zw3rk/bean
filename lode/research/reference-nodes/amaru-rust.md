@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Amaru (Rust, PRAGMA) — the snapshot-bootstrap model"
+---
+
 # Amaru (Rust, PRAGMA) — the snapshot-bootstrap model
 
 Web research (not checked out locally): <https://github.com/pragma-org/amaru>.

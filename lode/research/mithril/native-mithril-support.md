@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Native Mithril support for cardano-bean — research"
+---
+
 # Native Mithril support for cardano-bean — research
 
 - **Status:** research (2026-06-09). **Superseded in part:** the "current baseline /

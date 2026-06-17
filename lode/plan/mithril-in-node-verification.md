@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Plan — in-node Mithril snapshot verification (ADR-0013 track 1)"
+---
+
 # Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 
 - **Status:** DONE — Tier 1 + Tier 2 implemented + the cardano-database Merkle-root

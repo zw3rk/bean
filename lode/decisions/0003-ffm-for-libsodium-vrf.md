@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0003: VRF via the IOG libsodium fork through Java FFM"
+---
+
 # ADR-0003: VRF via the IOG libsodium fork through Java FFM
 
 - **Status:** Accepted

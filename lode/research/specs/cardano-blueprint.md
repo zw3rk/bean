@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Cardano Blueprint — spec digest"
+---
+
 # Cardano Blueprint — spec digest
 
 The **Cardano Blueprint** is the vendor-neutral, *implementation-independent*

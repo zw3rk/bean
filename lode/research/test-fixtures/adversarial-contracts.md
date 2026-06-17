@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Adversarial smart-contract corpus (phase-2)"
+---
+
 # Adversarial smart-contract corpus (phase-2)
 
 **Goal.** When we reach Plutus **phase-2** validation (M3+), our script

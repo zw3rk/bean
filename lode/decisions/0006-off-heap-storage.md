@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0006 — Off-heap storage: implement, or rescope the claim"
+---
+
 # ADR-0006 — Off-heap storage: implement, or rescope the claim
 
 - **Status:** Accepted — direction (1), staged. The settled block store no longer holds block bytes

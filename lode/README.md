@@ -1,3 +1,8 @@
+---
+type: Overview
+title: "lode/ — living documentation"
+---
+
 # lode/ — living documentation
 
 > *Lode*: a vein of ore. This is where we mine and refine knowledge about
@@ -24,9 +29,22 @@
 - Every non-obvious design choice gets an ADR.
 - Mark open questions explicitly with **OPEN:** so they are easy to grep.
 
+## OKF conformance (ADR-0019)
+
+`lode/` is an [Open Knowledge Format v0.1](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
+bundle — readable by humans, parseable by agents, diffable in git. Every concept
+doc carries YAML frontmatter with a required `type` (`ADR`, `Research`, `Plan`,
+`Runbook`, `Review`, `Audit`, `Overview`, …) and a `title`; the taxonomy and
+rationale are in [decisions/0019](decisions/0019-adopt-okf-for-lode.md). Each
+directory has a generated `index.md` for *progressive disclosure* (survey a
+subtree without loading the global index below). `make docs` injects/refreshes
+frontmatter and indices; `make docs-check` fails the build on any non-conformant
+doc (a mechanical gate, like the 16 rules).
+
 ## Index
 
-Run `make docs` to regenerate the block below.
+Run `make docs` to regenerate the block below. (Per-directory `index.md` files —
+also generated — give an agent the same listing scoped to one subtree.)
 
 <!-- INDEX:BEGIN -->
 
@@ -47,37 +65,56 @@ Run `make docs` to regenerate the block below.
 - [decisions/0011-bean-index-component.md](decisions/0011-bean-index-component.md) — ADR-0011: A separate `bean-index` component for transaction history
 - [decisions/0012-era-agnostic-architecture.md](decisions/0012-era-agnostic-architecture.md) — ADR-0012: Era-agnostic architecture (Conway → Dijkstra hard-fork readiness)
 - [decisions/0013-genesis-sync-and-bootstrap-trust.md](decisions/0013-genesis-sync-and-bootstrap-trust.md) — ADR-0013: Genesis sync vs hardening snapshot-bootstrap trust
+- [decisions/0014-in-node-mithril-download.md](decisions/0014-in-node-mithril-download.md) — ADR-0014: In-node Mithril snapshot download
+- [decisions/0015-split-ledger-validator-utxo-utxow.md](decisions/0015-split-ledger-validator-utxo-utxow.md) — ADR-0015: Split `LedgerValidator` into UTXO and UTXOW sub-validators
+- [decisions/0016-extract-data-cbor-from-builtins.md](decisions/0016-extract-data-cbor-from-builtins.md) — ADR-0016: Extract the Data-CBOR codec from `Builtins` into `DataCbor`
+- [decisions/0017-unified-n2n-diffusion-layer.md](decisions/0017-unified-n2n-diffusion-layer.md) — ADR-0017: Unified N2N diffusion layer — the duplex `N2nDuplex` bundle
+- [decisions/0018-genesis-sync-full-historical-validation.md](decisions/0018-genesis-sync-full-historical-validation.md) — ADR-0018: Sync from genesis — full historical validation
 - [glossary.md](glossary.md) — Glossary
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
+- [plan/block-producer-readiness.md](plan/block-producer-readiness.md) — Block-producer readiness — what's missing, and the plan to get there
+- [plan/chain-selection-multi-peer.md](plan/chain-selection-multi-peer.md) — Phase 5 — Chain selection + multi-peer: step-by-step plan
 - [plan/conway-governance-pparam-enactment.md](plan/conway-governance-pparam-enactment.md) — Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)
 - [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
 - [plan/increment-6-handoff.md](plan/increment-6-handoff.md) — Increment 6 (live pparams via governance) — session handoff & continuation
-- [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — In-node Mithril snapshot verification (ADR-0013 track 1) — harden snapshot-bootstrap trust
+- [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
+- [plan/n2n-multipeer-diffusion.md](plan/n2n-multipeer-diffusion.md) — N2N multi-peer + block/mempool diffusion — scope, design, plan
+- [plan/p2p-node-wiring-handoff.md](plan/p2p-node-wiring-handoff.md) — P2P go-live handoff — ledger-peer source + node wiring
+- [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
+- [plan/sync-from-genesis.md](plan/sync-from-genesis.md) — Sync from genesis — full historical validation (M8)
 - [plan/sync-measurement-harness.md](plan/sync-measurement-harness.md) — Sync measurement harness — reliable, precise, comparable numbers for chain validation & block adoption
 - [plan/vanrossum-uplc-support.md](plan/vanrossum-uplc-support.md) — VanRossum (PV11) UPLC support — implementation plan
 - [plan/wallet-next.md](plan/wallet-next.md) — bean-wallet — checkpoint & next design
 - [postmortem/2026-06-12-node-restart-overlay-gap.md](postmortem/2026-06-12-node-restart-overlay-gap.md) — Postmortem: a node restart silently dropped post-snapshot UTxOs from `query utxo`
+- [reports/2026-06-16-oracle-match-validation.md](reports/2026-06-16-oracle-match-validation.md) — Oracle-match validation — phase-1, phase-2, and G1 cross-boundary
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/cbor/non-canonical-integer-leniency.md](research/cbor/non-canonical-integer-leniency.md) — CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)
+- [research/consensus/block-producer-identity.md](research/consensus/block-producer-identity.md) — Block-producer identity — how a forged block reveals (or hides) its implementation
+- [research/consensus/chain-selection.md](research/consensus/chain-selection.md) — Praos chain selection — the exact, source-grounded order
+- [research/consensus/g1-nonce-soak-2026-06-15.md](research/consensus/g1-nonce-soak-2026-06-15.md) — G1/G3 soak result — header validation across the epoch boundary (2026-06-15)
+- [research/consensus/g1c-rewards-block-count-seed.md](research/consensus/g1c-rewards-block-count-seed.md) — G1c-rewards-live — the σ-drift root cause: bootstrap discards `nesBcur` (2026-06-16)
 - [research/consensus/header-and-forge.md](research/consensus/header-and-forge.md) — Praos header: forge & validation (M3.5)
+- [research/consensus/REVIEW.md](research/consensus/REVIEW.md) — REVIEW — Praos chain selection (rule 11 reconciliation)
 - [research/crypto/hashing-signing.md](research/crypto/hashing-signing.md) — Hashing & signing (pure-JVM via BouncyCastle)
 - [research/crypto/praos-nonce.md](research/crypto/praos-nonce.md) — Praos nonce evolution + snapshot headerState (source-verified)
 - [research/crypto/vrf-kes.md](research/crypto/vrf-kes.md) — VRF & KES (rule 10 reference trail)
 - [research/devnet/conway-devnet-and-crosscheck.md](research/devnet/conway-devnet-and-crosscheck.md) — Conway devnet & the M3 interop cross-check
-- [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take (Byron + TPraos + eras), and what it buys vs snapshot-bootstrap
+- [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
 - [research/ledger/rewards.md](research/ledger/rewards.md) — Conway epoch rewards (verified bit-exact)
 - [research/ledger/snapshot-format.md](research/ledger/snapshot-format.md) — Conway ledger snapshot — format, acquisition, decode (M2)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
-- [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2 (concatenation BLS+Merkle)
+- [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2
 - [research/ouroboros-network/handshake.md](research/ouroboros-network/handshake.md) — Handshake (N2N, mini-protocol 0)
 - [research/ouroboros-network/mini-protocols.md](research/ouroboros-network/mini-protocols.md) — Mini-protocols (N2N)
 - [research/ouroboros-network/mux-wire-format.md](research/ouroboros-network/mux-wire-format.md) — Mux wire format (SDU framing)
 - [research/ouroboros-network/network-resilience-and-hardening.md](research/ouroboros-network/network-resilience-and-hardening.md) — Network resilience, adversarial tests & the P2P gap
 - [research/ouroboros-network/node-to-client.md](research/ouroboros-network/node-to-client.md) — Node-to-client (N2C)
+- [research/ouroboros-network/peer-selection-governor.md](research/ouroboros-network/peer-selection-governor.md) — Peer-selection governor + ledger peers (P2P slices 2–3)
+- [research/ouroboros-network/peer-sharing.md](research/ouroboros-network/peer-sharing.md) — PeerSharing mini-protocol (N2N id 10)
 - [research/ouroboros-network/REVIEW.md](research/ouroboros-network/REVIEW.md) — Review — Ouroboros network research (rule 11)
 - [research/ouroboros-network/spec-digest.md](research/ouroboros-network/spec-digest.md) — Ouroboros network — spec digest
 - [research/ouroboros-network/tx-submission2.md](research/ouroboros-network/tx-submission2.md) — TxSubmission2 (N2N mini-protocol 4) — implementation digest
@@ -88,6 +125,8 @@ Run `make docs` to regenerate the block below.
 - [research/plutus/onchain-differential.md](research/plutus/onchain-differential.md) — On-chain script differential (real Plutus validators)
 - [research/plutus/oracle-divergences.md](research/plutus/oracle-divergences.md) — Oracle divergences — bean vs PluC vs canonical Haskell `uplc`
 - [research/plutus/phase-2.md](research/plutus/phase-2.md) — Plutus phase-2 (M5) — research scaffold
+- [research/plutus/phase2-live-differential.md](research/plutus/phase2-live-differential.md) — Phase-2 live differential — first measurement (2026-06-14)
+- [research/plutus/scriptcontext-encoding.md](research/plutus/scriptcontext-encoding.md) — ScriptContext encoding — byte-exact reference (V1 / V2 / V3)
 - [research/plutus/uplc-evaluator-resilience.md](research/plutus/uplc-evaluator-resilience.md) — UPLC/CEK evaluator — attack surface, resource runaway & test hardening
 - [research/plutus/vanrossum-uplc.md](research/plutus/vanrossum-uplc.md) — VanRossum (PV11) — UPLC deliverables (source-verified)
 - [research/pooltool/tip-notification.md](research/pooltool/tip-notification.md) — Native pooltool.io tip notification for cardano-bean — research
@@ -107,9 +146,13 @@ Run `make docs` to regenerate the block below.
 - [research/wallet/bean-wallet.md](research/wallet/bean-wallet.md) — Native bean-wallet — Java HD wallet for cardano-bean
 - [review/2026-06-08_1_full-codebase-review.md](review/2026-06-08_1_full-codebase-review.md) — Full codebase review — cardano-bean (M3.5 state)
 - [review/2026-06-09_2_full-codebase-review.md](review/2026-06-09_2_full-codebase-review.md) — Full codebase review — cardano-bean (M4.x state, follow-up)
+- [review/2026-06-16_tech-debt-sweep-5.md](review/2026-06-16_tech-debt-sweep-5.md) — Tech-debt sweep #5 (2026-06-16)
 - [roadmap.md](roadmap.md) — Roadmap — cardano-bean
 - [runbooks/connect-to-preview.md](runbooks/connect-to-preview.md) — Runbook — connect to Preview
+- [runbooks/fork-choice-differential.md](runbooks/fork-choice-differential.md) — Fork-choice differential (Stage F2)
+- [runbooks/genesis-sync-fixtures.md](runbooks/genesis-sync-fixtures.md) — Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced
 - [runbooks/m6-soak-crosscheck.md](runbooks/m6-soak-crosscheck.md) — Runbook — M6 zero-divergence soak (`make soak`)
+- [runbooks/phase2-divergence-forensics.md](runbooks/phase2-divergence-forensics.md) — Runbook — diagnosing a phase-2 (Plutus) divergence
 - [runbooks/preprod-vanrossem-fork-soak.md](runbooks/preprod-vanrossem-fork-soak.md) — Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge
 - [runbooks/tech-debt-ritual.md](runbooks/tech-debt-ritual.md) — Runbook — the 50-commit tech-debt ritual (rule 7)

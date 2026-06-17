@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Plutus phase-2 (M5) — research scaffold"
+---
+
 # Plutus phase-2 (M5) — research scaffold
 
 > **Scaffold, deferred.** M5 is post-M4; this records the *spine* + a rough breakdown

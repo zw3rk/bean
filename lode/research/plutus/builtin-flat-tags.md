@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Builtin flat tags — the bug that real on-chain scripts caught (2026-06-12)"
+---
+
 # Builtin flat tags — the bug that real on-chain scripts caught (2026-06-12)
 
 A subtle, conformance-invisible bug: bean's UPLC **flat decoder mapped builtin

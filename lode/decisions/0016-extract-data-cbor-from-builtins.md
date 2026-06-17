@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0016: Extract the Data-CBOR codec from `Builtins` into `DataCbor`"
+---
+
 # ADR-0016: Extract the Data-CBOR codec from `Builtins` into `DataCbor`
 
 - **Status:** Proposed (decision-framing; implementation gated on the M5 phase-2 churn

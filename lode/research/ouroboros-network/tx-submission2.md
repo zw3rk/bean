@@ -1,3 +1,8 @@
+---
+type: Research
+title: "TxSubmission2 (N2N mini-protocol 4) — implementation digest"
+---
+
 # TxSubmission2 (N2N mini-protocol 4) — implementation digest
 
 Byte-exact reference for cardano-bean's TxSubmission2. Sources: the

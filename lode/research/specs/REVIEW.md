@@ -1,3 +1,8 @@
+---
+type: Review
+title: "Review — external specs research (rule 11)"
+---
+
 # Review — external specs research (rule 11)
 
 Reconciliation of independent research passes before we rely on a third-party

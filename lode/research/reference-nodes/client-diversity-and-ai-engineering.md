@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Cardano client diversity & AI-assisted node engineering"
+---
+
 # Cardano client diversity & AI-assisted node engineering
 
 > **Provenance.** External technical evaluation, provided by the maintainer and

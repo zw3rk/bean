@@ -1,3 +1,8 @@
+---
+type: Overview
+title: "Genesis sync — what it would take, and what it buys"
+---
+
 # Genesis sync — what it would take, and what it buys
 
 Research digest reconciling four independent passes (2026-06-15) on the question

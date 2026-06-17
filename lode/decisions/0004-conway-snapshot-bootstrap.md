@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0004: Bootstrap from a Conway ledger snapshot (skip Byron)"
+---
+
 # ADR-0004: Bootstrap from a Conway ledger snapshot (skip Byron)
 
 - **Status:** **Superseded by [ADR-0018](0018-genesis-sync-full-historical-validation.md)**

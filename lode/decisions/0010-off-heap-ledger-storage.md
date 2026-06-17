@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0010 — UTxO/LedgerDb off-heap store via MemorySegment (FFM)"
+---
+
 # ADR-0010 — UTxO/LedgerDb off-heap store via MemorySegment (FFM)
 
 - **Status:** Accepted — implementation in progress. **On-disk format revised

@@ -1,3 +1,8 @@
+---
+type: Report
+title: "Oracle-match validation — phase-1, phase-2, and G1 cross-boundary"
+---
+
 # Oracle-match validation — phase-1, phase-2, and G1 cross-boundary
 
 **Date:** 2026-06-16

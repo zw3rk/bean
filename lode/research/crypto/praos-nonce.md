@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Praos nonce evolution + snapshot headerState (source-verified)"
+---
+
 # Praos nonce evolution + snapshot headerState (source-verified)
 
 Verified against `ouroboros-consensus` (`Ouroboros.Consensus.Protocol.Praos`,

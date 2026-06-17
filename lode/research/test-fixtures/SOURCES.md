@@ -1,3 +1,8 @@
+---
+type: Research
+title: "SOURCES.md — Test Fixture Provenance"
+---
+
 # SOURCES.md — Test Fixture Provenance
 
 Every vendored test fixture must be logged here with its source commit

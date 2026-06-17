@@ -1,3 +1,8 @@
+---
+type: Audit
+title: "Deep Security Audit #2 — cardano-bean (2026-06-13)"
+---
+
 # Deep Security Audit #2 — cardano-bean (2026-06-13)
 
 **Scope:** the network-facing node — transaction acceptance, block following, the

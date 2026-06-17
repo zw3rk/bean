@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Sync measurement harness — reliable, precise, comparable numbers for chain validation & block adoption"
+---
+
 # Sync measurement harness — reliable, precise, comparable numbers for chain validation & block adoption
 
 > **What this delivers.** A harness that turns "is the node faster now?" into a

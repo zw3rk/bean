@@ -1,3 +1,8 @@
+---
+type: Runbook
+title: "Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced"
+---
+
 # Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced
 
 > **Purpose.** The byte-level stages of the genesis-sync plan

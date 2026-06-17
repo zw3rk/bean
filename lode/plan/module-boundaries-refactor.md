@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Module-boundaries refactor — restore native confinement + consensus separation"
+---
+
 # Module-boundaries refactor — restore native confinement + consensus separation
 
 > **Purpose.** Converge the codebase back onto two boundaries the original design

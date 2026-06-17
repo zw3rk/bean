@@ -1,3 +1,8 @@
+---
+type: Research
+title: "On-chain script differential (real Plutus validators)"
+---
+
 # On-chain script differential (real Plutus validators)
 
 `OnChainScriptDifferentialTest` runs bean's evaluator against **real on-chain

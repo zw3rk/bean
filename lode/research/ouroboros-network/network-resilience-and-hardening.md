@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Network resilience, adversarial tests & the P2P gap"
+---
+
 # Network resilience, adversarial tests & the P2P gap
 
 > **Purpose.** Analyse bean's network stack against the attacks the Cardano

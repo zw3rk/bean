@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Conway devnet & the M3 interop cross-check"
+---
+
 # Conway devnet & the M3 interop cross-check
 
 The M3 acceptance gate (CLAUDE.md milestones): a **stock cardano-node accepts a

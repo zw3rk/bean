@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Conway → Dijkstra hard-fork readiness — implementation plan"
+---
+
 # Conway → Dijkstra hard-fork readiness — implementation plan
 
 > **Purpose.** A step-by-step, reasoned plan to take cardano-bean from a

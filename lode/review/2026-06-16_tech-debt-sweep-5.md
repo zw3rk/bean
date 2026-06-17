@@ -1,3 +1,8 @@
+---
+type: Review
+title: "Tech-debt sweep #5 (2026-06-16)"
+---
+
 # Tech-debt sweep #5 (2026-06-16)
 
 Rule-7 sweep (`make tech-debt-check` DUE: baseline 648, current ~776 — 128 commits).

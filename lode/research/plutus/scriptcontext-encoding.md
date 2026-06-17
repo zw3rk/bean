@@ -1,3 +1,8 @@
+---
+type: Research
+title: "ScriptContext encoding — byte-exact reference (V1 / V2 / V3)"
+---
+
 # ScriptContext encoding — byte-exact reference (V1 / V2 / V3)
 
 > **Why this doc.** bean's CEK machine, builtins, and cost model are proven (UPLC

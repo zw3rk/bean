@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Cross-client test/golden/conformance inventory — what bean can port"
+---
+
 # Cross-client test/golden/conformance inventory — what bean can port
 
 > **Purpose.** A reuse audit (rules 4/8 — port, don't reinvent): catalog the

@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Native bean-wallet — Java HD wallet for cardano-bean"
+---
+
 # Native bean-wallet — Java HD wallet for cardano-bean
 
 - **Status:** research (not yet an ADR)

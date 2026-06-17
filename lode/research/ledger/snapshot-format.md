@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Conway ledger snapshot — format, acquisition, decode (M2)"
+---
+
 # Conway ledger snapshot — format, acquisition, decode (M2)
 
 Multi-agent research (web + local cardano-ledger source), reconciled here. The

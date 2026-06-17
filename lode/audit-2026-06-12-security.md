@@ -1,3 +1,8 @@
+---
+type: Audit
+title: "Deep Security Audit — cardano-bean (2026-06-12)"
+---
+
 # Deep Security Audit — cardano-bean (2026-06-12)
 
 > **Remediation in progress** — see [§Remediation status](#remediation-status-2026-06-12)

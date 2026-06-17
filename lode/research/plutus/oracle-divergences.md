@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Oracle divergences — bean vs PluC vs canonical Haskell `uplc`"
+---
+
 # Oracle divergences — bean vs PluC vs canonical Haskell `uplc`
 
 When bean and the PluC C reference disagreed on the on-chain validation corpus, I

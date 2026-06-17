@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Node-to-client (N2C)"
+---
+
 # Node-to-client (N2C)
 
 The protocols local clients (`cardano-cli`, `cardano-db-sync`, wallets) speak to a node

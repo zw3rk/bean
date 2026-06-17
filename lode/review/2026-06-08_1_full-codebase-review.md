@@ -1,3 +1,8 @@
+---
+type: Review
+title: "Full codebase review — cardano-bean (M3.5 state)"
+---
+
 # Full codebase review — cardano-bean (M3.5 state)
 
 - **Date:** 2026-06-08

@@ -1,3 +1,8 @@
+---
+type: Research
+title: "ChainDB + relay (M2.7)"
+---
+
 # ChainDB + relay (M2.7)
 
 How `cardano-bean` stores the chain and serves it to peers (acts as a relay).

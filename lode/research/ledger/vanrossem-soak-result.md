@@ -1,3 +1,8 @@
+---
+type: Research
+title: "van Rossem cross-fork soak — RESULT (2026-06-12): PASSED"
+---
+
 # van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
 
 > **Outcome.** cardano-bean, built with the full Conway-governance live-pparams machinery

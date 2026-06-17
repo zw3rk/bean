@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0013: Genesis sync vs hardening snapshot-bootstrap trust"
+---
+
 # ADR-0013: Genesis sync vs hardening snapshot-bootstrap trust
 
 - **Status:** **Superseded by [ADR-0018](0018-genesis-sync-full-historical-validation.md)**

@@ -1,3 +1,8 @@
+---
+type: Research
+title: "CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)"
+---
+
 # CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)
 
 > **Decision (2026-06-12):** `CborReader` **decodes** integer arguments leniently — it

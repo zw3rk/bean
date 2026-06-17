@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "bean-wallet — checkpoint & next design"
+---
+
 # bean-wallet — checkpoint & next design
 
 Pinned 2026-06-11. The bean-wallet feature line is paused here in a known-good

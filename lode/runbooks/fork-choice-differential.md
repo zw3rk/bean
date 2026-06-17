@@ -1,3 +1,8 @@
+---
+type: Runbook
+title: "Fork-choice differential (Stage F2)"
+---
+
 # Fork-choice differential (Stage F2)
 
 > The decisive correctness gate for chain selection (plan

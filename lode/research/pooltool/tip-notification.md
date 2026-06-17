@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Native pooltool.io tip notification for cardano-bean — research"
+---
+
 # Native pooltool.io tip notification for cardano-bean — research
 
 - **Status:** research

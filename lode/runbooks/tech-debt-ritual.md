@@ -1,4 +1,6 @@
 ---
+type: Runbook
+title: "Runbook — the 50-commit tech-debt ritual (rule 7)"
 jupyter:
   jupytext:
     formats: md,ipynb

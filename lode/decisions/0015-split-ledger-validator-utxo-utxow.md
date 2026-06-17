@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0015: Split `LedgerValidator` into UTXO and UTXOW sub-validators"
+---
+
 # ADR-0015: Split `LedgerValidator` into UTXO and UTXOW sub-validators
 
 - **Status:** Proposed (decision-framing; implementation gated on the M5 phase-2 churn

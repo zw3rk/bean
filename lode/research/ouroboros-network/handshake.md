@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Handshake (N2N, mini-protocol 0)"
+---
+
 # Handshake (N2N, mini-protocol 0)
 
 **Verified** against

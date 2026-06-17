@@ -1,3 +1,8 @@
+---
+type: Overview
+title: "Replay-benchmark baselines"
+---
+
 # Replay-benchmark baselines
 
 Committed reference numbers for the network-free replay benchmark

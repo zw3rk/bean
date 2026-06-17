@@ -1,3 +1,8 @@
+---
+type: Research
+title: "PeerSharing mini-protocol (N2N id 10)"
+---
+
 # PeerSharing mini-protocol (N2N id 10)
 
 The first slice of the P2P stack (eclipse resistance): a node asks a peer for *more*

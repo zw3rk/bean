@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Block-producer readiness — what's missing, and the plan to get there"
+---
+
 # Block-producer readiness — what's missing, and the plan to get there
 
 > Status: plan (2026-06-14). Supersedes the implicit "M3 done ⇒ we are a block

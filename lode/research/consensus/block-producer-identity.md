@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Block-producer identity — how a forged block reveals (or hides) its implementation"
+---
+
 # Block-producer identity — how a forged block reveals (or hides) its implementation
 
 How does a Cardano block say "I was produced by implementation X"? Short answer: the

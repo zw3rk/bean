@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "N2N multi-peer + block/mempool diffusion — scope, design, plan"
+---
+
 # N2N multi-peer + block/mempool diffusion — scope, design, plan
 
 Status: **implemented** (Stages 0/1 + Stage 3 inbound shipped; architecture recorded in

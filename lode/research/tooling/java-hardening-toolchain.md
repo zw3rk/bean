@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Java code-hardening toolchain — the ASan/UBSan analogues, and what to deploy"
+---
+
 # Java code-hardening toolchain — the ASan/UBSan analogues, and what to deploy
 
 > **Purpose.** Decide which static-analysis / dynamic-analysis / quality tools to

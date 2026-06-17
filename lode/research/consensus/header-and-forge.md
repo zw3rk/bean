@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Praos header: forge & validation (M3.5)"
+---
+
 # Praos header: forge & validation (M3.5)
 
 How cardano-bean produces and checks Conway block headers. Reference trail:

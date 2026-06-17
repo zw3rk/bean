@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Ouroboros network — spec digest"
+---
+
 # Ouroboros network — spec digest
 
 Authoritative spec: **Ouroboros Network Specification** (Coutts, Davies,

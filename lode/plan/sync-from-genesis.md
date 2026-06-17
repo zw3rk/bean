@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Sync from genesis — full historical validation (M8)"
+---
+
 # Sync from genesis — full historical validation (M8)
 
 > **Purpose.** A step-by-step, gated plan to take cardano-bean from a

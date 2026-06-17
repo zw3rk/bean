@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0001: Default branch is `master`"
+---
+
 # ADR-0001: Default branch is `master`
 
 - **Status:** Accepted

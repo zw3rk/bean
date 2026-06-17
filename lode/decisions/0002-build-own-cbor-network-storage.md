@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0002: Build our own CBOR, networking, and storage"
+---
+
 # ADR-0002: Build our own CBOR, networking, and storage
 
 - **Status:** Accepted

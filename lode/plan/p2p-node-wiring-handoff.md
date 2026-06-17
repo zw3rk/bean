@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "P2P go-live handoff — ledger-peer source + node wiring"
+---
+
 # P2P go-live handoff — ledger-peer source + node wiring
 
 > **STATUS 2026-06-15 — Gates 1 & 2 IMPLEMENTED** (golden-spinning-simon cleared the coordination

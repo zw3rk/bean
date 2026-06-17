@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Plan — live protocol parameters via Conway governance enactment (the \"(3)\" fix)"
+---
+
 # Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)
 
 > **Goal.** Make bean's served protocol parameters (and `protocolVersion`) **follow the

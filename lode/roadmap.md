@@ -1,3 +1,8 @@
+---
+type: Roadmap
+title: "Roadmap — cardano-bean"
+---
+
 # Roadmap — cardano-bean
 
 > **⚠ STALE — read §9 first.** §0–§8 below are a **2026-06-10 snapshot** and are now

@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Phase-2 live differential — first measurement (2026-06-14)"
+---
+
 # Phase-2 live differential — first measurement (2026-06-14)
 
 The M5.5 cross-check, run for real: deploy bean (M5 stage-A byte-exact ScriptContext encoder +

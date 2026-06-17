@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Peer-selection governor + ledger peers (P2P slices 2–3)"
+---
+
 # Peer-selection governor + ledger peers (P2P slices 2–3)
 
 Authoritative digest from **IntersectMBO/ouroboros-network@1671947b** (verified vs live

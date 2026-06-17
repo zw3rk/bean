@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Dingo / gouroboros (Go, Blink Labs)"
+---
+
 # Dingo / gouroboros (Go, Blink Labs)
 
 Web research (not checked out locally):

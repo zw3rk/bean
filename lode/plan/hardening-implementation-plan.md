@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Hardening implementation plan — for the engineers building it"
+---
+
 # Hardening implementation plan — for the engineers building it
 
 > **Who this is for.** Eager engineers, newer to this codebase, implementing the

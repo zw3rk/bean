@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Praos chain selection — the exact, source-grounded order"
+---
+
 # Praos chain selection — the exact, source-grounded order
 
 > Phase 5 / Stage A1 of [chain-selection-multi-peer.md](../../plan/chain-selection-multi-peer.md).

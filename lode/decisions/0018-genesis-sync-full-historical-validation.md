@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0018: Sync from genesis — full historical validation"
+---
+
 # ADR-0018: Sync from genesis — full historical validation
 
 - **Status:** Accepted — **supersedes [ADR-0004](0004-conway-snapshot-bootstrap.md)

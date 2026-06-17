@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "bean-wallet — Implementation Plan"
+---
+
 # bean-wallet — Implementation Plan
 
 - **Date:** 2026-06-09

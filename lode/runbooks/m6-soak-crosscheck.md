@@ -1,3 +1,8 @@
+---
+type: Runbook
+title: "Runbook — M6 zero-divergence soak (`make soak`)"
+---
+
 # Runbook — M6 zero-divergence soak (`make soak`)
 
 Gate for **M6a**: cardano-bean follows a network for **≥1 epoch with zero

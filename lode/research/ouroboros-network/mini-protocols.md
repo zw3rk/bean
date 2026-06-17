@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Mini-protocols (N2N)"
+---
+
 # Mini-protocols (N2N)
 
 Each mini-protocol is a typed state machine with **agency** (who may send next).

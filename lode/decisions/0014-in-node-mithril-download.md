@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0014: In-node Mithril snapshot download"
+---
+
 # ADR-0014: In-node Mithril snapshot download
 
 - **Status:** Accepted (implemented) — `make snapshot` downloads + lays out the

@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Mux wire format (SDU framing)"
+---
+
 # Mux wire format (SDU framing)
 
 **Verified** against `foliage/_cache/network-mux/0.1.0.0/src/Network/Mux/Codec.hs`.

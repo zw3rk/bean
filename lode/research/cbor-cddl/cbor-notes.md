@@ -1,3 +1,8 @@
+---
+type: Research
+title: "CBOR — the subset we implement"
+---
+
 # CBOR — the subset we implement
 
 We build our own CBOR (rule 10; [ADR-0002](../../decisions/0002-build-own-cbor-network-storage.md)).

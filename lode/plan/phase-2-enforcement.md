@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "M5 phase-2 Plutus enforcement — staged plan"
+---
+
 # M5 phase-2 Plutus enforcement — staged plan
 
 > **Status 2026-06-14.** CBOR-DEPTH: **done** (master `6f1af87` — iterative

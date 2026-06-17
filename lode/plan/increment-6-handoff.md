@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Increment 6 (live pparams via governance) — session handoff & continuation"
+---
+
 # Increment 6 (live pparams via governance) — session handoff & continuation
 
 > **✅✅ UPDATE 2026-06-12 (SOAK PASSED — definition of done met):** deployed to darwin-1

@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Hashing & signing (pure-JVM via BouncyCastle)"
+---
+
 # Hashing & signing (pure-JVM via BouncyCastle)
 
 These are the pure-Java primitives; no native code. License: BouncyCastle (MIT).

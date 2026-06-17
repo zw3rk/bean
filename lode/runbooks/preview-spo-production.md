@@ -1,4 +1,6 @@
 ---
+type: Runbook
+title: "Runbook — register a Preview stake pool → hand off to the forge"
 jupyter:
   jupytext:
     formats: md,ipynb

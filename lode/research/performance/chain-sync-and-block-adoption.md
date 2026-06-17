@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Chain sync & block adoption — where the time goes, and how to get it back"
+---
+
 # Chain sync & block adoption — where the time goes, and how to get it back
 
 > **Thesis.** bean's live follow path is fast today mainly because it does **no

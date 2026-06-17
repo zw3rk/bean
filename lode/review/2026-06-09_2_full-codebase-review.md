@@ -1,3 +1,8 @@
+---
+type: Review
+title: "Full codebase review — cardano-bean (M4.x state, follow-up)"
+---
+
 # Full codebase review — cardano-bean (M4.x state, follow-up)
 
 - **Date:** 2026-06-09

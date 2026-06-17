@@ -1,3 +1,8 @@
+---
+type: Research
+title: "VanRossum (PV11) — UPLC deliverables (source-verified)"
+---
+
 # VanRossum (PV11) — UPLC deliverables (source-verified)
 
 > **Verified 2026-06-12** against `IntersectMBO/plutus` `master`

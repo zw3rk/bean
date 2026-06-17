@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Phase 5 — Chain selection + multi-peer: step-by-step plan"
+---
+
 # Phase 5 — Chain selection + multi-peer: step-by-step plan
 
 > Status: plan (2026-06-14). Implements Phase 5 of

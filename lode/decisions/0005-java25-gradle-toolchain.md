@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0005: Java 25 LTS + Gradle 9, provisioned by nix"
+---
+
 # ADR-0005: Java 25 LTS + Gradle 9, provisioned by nix
 
 - **Status:** Accepted

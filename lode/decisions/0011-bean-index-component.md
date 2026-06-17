@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0011: A separate `bean-index` component for transaction history"
+---
+
 # ADR-0011: A separate `bean-index` component for transaction history
 
 - **Status:** Proposed (scoping only; not implemented)

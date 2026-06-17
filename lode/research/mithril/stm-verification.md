@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Mithril STM certificate verification — spec for Tier 2"
+---
+
 # Mithril STM certificate verification — spec for Tier 2
 
 Source-grounded spec for verifying a Mithril certificate's STM multi-signature

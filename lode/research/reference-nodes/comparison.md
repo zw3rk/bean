@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Reference node comparison"
+---
+
 # Reference node comparison
 
 | Aspect | cardano-node (Haskell) | Amaru (Rust) | Dingo (Go) | **cardano-bean (us)** |

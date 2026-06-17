@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Where the CDDL lives (our conformance oracle)"
+---
+
 # Where the CDDL lives (our conformance oracle)
 
 We vendor/track these CDDLs as the conformance corpus for `cbor` and the codecs

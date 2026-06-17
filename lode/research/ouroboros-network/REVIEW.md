@@ -1,3 +1,8 @@
+---
+type: Review
+title: "Review — Ouroboros network research (rule 11)"
+---
+
 # Review — Ouroboros network research (rule 11)
 
 Reconciliation of independent research passes (web research + direct reading of

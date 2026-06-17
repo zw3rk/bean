@@ -1,3 +1,8 @@
+---
+type: Research
+title: "VRF & KES (rule 10 reference trail)"
+---
+
 # VRF & KES (rule 10 reference trail)
 
 Reference: `cardano-base` (crypto-class, crypto-praos) and

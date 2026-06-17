@@ -1,3 +1,8 @@
+---
+type: Research
+title: "G1c-rewards-live — the σ-drift root cause: bootstrap discards `nesBcur` (2026-06-16)"
+---
+
 # G1c-rewards-live — the σ-drift root cause: bootstrap discards `nesBcur` (2026-06-16)
 
 RCA + fix for the **sporadic (~0.9%) leadership-header divergence** that appeared a

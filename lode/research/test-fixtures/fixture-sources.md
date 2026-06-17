@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Reusable test fixtures — port, don't reinvent"
+---
+
 # Reusable test fixtures — port, don't reinvent
 
 **Policy.** Our TDD corpus (rule 0, rules 4/8) should *reuse* battle-tested

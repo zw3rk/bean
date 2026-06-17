@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0000: <short title>"
+---
+
 # ADR-0000: <short title>
 
 - **Status:** Proposed | Accepted | Superseded by ADR-XXXX

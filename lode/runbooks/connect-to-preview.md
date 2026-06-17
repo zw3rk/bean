@@ -1,4 +1,6 @@
 ---
+type: Runbook
+title: "Runbook — connect to Preview"
 jupyter:
   jupytext:
     formats: md,ipynb

@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0009: Extract a `consensus` module from `ledger-conway`"
+---
+
 # ADR-0009: Extract a `consensus` module from `ledger-conway`
 
 - **Status:** Accepted (implemented — see Update)

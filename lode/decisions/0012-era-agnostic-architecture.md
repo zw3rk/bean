@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0012: Era-agnostic architecture (Conway → Dijkstra hard-fork readiness)"
+---
+
 # ADR-0012: Era-agnostic architecture (Conway → Dijkstra hard-fork readiness)
 
 <!-- Numbered 0012: 0011 is taken by the in-flight bean-wallet branch's

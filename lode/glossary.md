@@ -1,3 +1,8 @@
+---
+type: Glossary
+title: "Glossary"
+---
+
 # Glossary
 
 - **UTxO** — Unspent Transaction Output. Cardano's accounting model (eUTxO).

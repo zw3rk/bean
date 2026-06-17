@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Plutus UPLC cost model (execution budget)"
+---
+
 # Plutus UPLC cost model (execution budget)
 
 How cardano-bean computes the **execution budget** (CPU + memory ex-units) of a

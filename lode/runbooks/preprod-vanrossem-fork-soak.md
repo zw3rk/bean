@@ -1,3 +1,8 @@
+---
+type: Runbook
+title: "Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd"
+---
+
 # Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd
 
 > **✅ RESULT 2026-06-12 — PASSED (pparams gate).** bean (increment-6 build, commit `436355c`)

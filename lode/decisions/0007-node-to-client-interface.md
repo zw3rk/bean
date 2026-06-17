@@ -1,3 +1,8 @@
+---
+type: ADR
+title: "ADR-0007 — Node-to-client (N2C): be the node `cardano-cli` talks to"
+---
+
 # ADR-0007 — Node-to-client (N2C): be the node `cardano-cli` talks to
 
 - **Status:** Accepted (implemented) — M4 complete; the M4.5 gate passed 2026-06-09 (a
