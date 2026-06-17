@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,6 +26,7 @@ import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -60,6 +62,25 @@ final class OverlayLeadershipTest {
     assertTrue(
         OverlayLeadership.isRegisteredGenesisDelegate(
             genesisBlockHeader().issuerVkey(), previewGenesis()));
+  }
+
+  @Test
+  void realIssuersMatchTheExactOverlaySchedule() throws IOException {
+    // For each real chunk-0 block (epoch 0, d=1), the issuer must be EXACTLY the genesis delegate
+    // the overlay schedule assigns to that slot — not merely some delegate. Grounds the full
+    // classifyOverlaySlot arithmetic (ascInv spacing, position, sorted-gkeys rotation) on real
+    // data.
+    ShelleyGenesis g = previewGenesis();
+    for (ImmutableChunk.Block raw :
+        ImmutableChunk.blocks(bytes("/immutable/preview-alonzo-head.cbor"))) {
+      TPraosHeader h = TPraosHeader.decode(SegwitBlock.decode(raw.raw()).header());
+      Optional<String> scheduled = OverlayLeadership.expectedActiveOverlayDelegate(h.slot(), g);
+      assertTrue(scheduled.isPresent(), "slot " + h.slot() + " is an active overlay slot");
+      assertEquals(
+          scheduled.get(),
+          OverlayLeadership.issuerKeyHash(h.issuerVkey()),
+          "issuer at slot " + h.slot() + " == the scheduled overlay delegate");
+    }
   }
 
   @Test

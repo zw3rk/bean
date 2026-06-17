@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * TPraos overlay (BFT/{@code d}-schedule) leadership — the genesis-sync plan's M8.2 leadership
@@ -28,10 +30,11 @@ import java.util.HexFormat;
  * leadership condition for an overlay block is that its issuer's cold key is a registered genesis
  * delegate.
  *
- * <p>This checks that membership condition (cold-key hash = {@code Blake2b224(issuer_vkey)} ∈ the
- * genesis delegates). The full overlay <em>schedule</em> (which delegate is assigned to which slot)
- * and the stake VRF lottery ({@code d < 1}) are the remaining leadership work; this is the part
- * that grounds cleanly against real blocks today.
+ * <p>{@link #isRegisteredGenesisDelegate} checks the membership condition; {@link
+ * #expectedActiveOverlayDelegate} computes the <em>exact</em> slot→delegate assignment (faithful to
+ * cardano-ledger {@code classifyOverlaySlot}), verified to match real Preview blocks at {@code
+ * d == 1}. The remaining leadership work is the stake VRF lottery (at {@code d == 0}) and the
+ * {@code 0 < d < 1} overlay-vs-stake split (exact-rational {@code d} + {@code isOverlaySlot}).
  */
 public final class OverlayLeadership {
 
@@ -44,5 +47,49 @@ public final class OverlayLeadership {
   public static boolean isRegisteredGenesisDelegate(byte[] issuerColdVkey, ShelleyGenesis genesis) {
     String coldKeyHash = HexFormat.of().formatHex(Blake2b.hash224(issuerColdVkey));
     return genesis.delegateKeyHashes().contains(coldKeyHash);
+  }
+
+  /**
+   * The cold-key hash of the genesis delegate the TPraos overlay schedule assigns to {@code slot},
+   * or empty if {@code slot} is not an <em>active</em> overlay slot. Faithful to cardano-ledger
+   * {@code classifyOverlaySlot}: with {@code d = decentralisationParam}, {@code asc =
+   * activeSlotsCoeff}, and the epoch's first slot,
+   *
+   * <pre>
+   *   ascInv     = floor(1 / asc)
+   *   position   = ceil((slot - firstSlotOfEpoch) * d)
+   *   active     = position mod ascInv == 0
+   *   delegate   = sorted(genDelegs.keys)[(position / ascInv) mod n]  -&gt; its delegate cold-key hash
+   * </pre>
+   *
+   * <p>Exact for {@code d == 1} (every slot is an overlay slot — Preview at genesis). For {@code 0
+   * < d < 1} the overlay-vs-stake distinction also needs {@code isOverlaySlot} and exact-rational
+   * {@code d}; that, and the stake VRF lottery at {@code d == 0}, are the remaining leadership
+   * work.
+   */
+  public static Optional<String> expectedActiveOverlayDelegate(long slot, ShelleyGenesis genesis) {
+    double d = genesis.decentralisationParam();
+    double asc = genesis.activeSlotsCoeff();
+    if (d <= 0.0 || asc <= 0.0) {
+      return Optional.empty(); // fully decentralised, or no overlay
+    }
+    long epochLength = genesis.epochLength();
+    long firstSlotOfEpoch = Math.floorDiv(slot, epochLength) * epochLength;
+    long ascInv = (long) Math.floor(1.0 / asc);
+    long position = (long) Math.ceil((double) (slot - firstSlotOfEpoch) * d);
+    if (ascInv <= 0 || Math.floorMod(position, ascInv) != 0) {
+      return Optional.empty(); // not an active overlay slot
+    }
+    List<String> gkeys = genesis.genDelegs().keySet().stream().sorted().toList();
+    if (gkeys.isEmpty()) {
+      return Optional.empty();
+    }
+    int index = (int) Math.floorMod(position / ascInv, (long) gkeys.size());
+    return Optional.of(genesis.genDelegs().get(gkeys.get(index)).delegateKeyHash());
+  }
+
+  /** The cold-key hash (hex) of a TPraos header's issuer vkey. */
+  public static String issuerKeyHash(byte[] issuerColdVkey) {
+    return HexFormat.of().formatHex(Blake2b.hash224(issuerColdVkey));
   }
 }
