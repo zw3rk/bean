@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 # excluded by the implementation/api-only parse below.
 declare -A RANK=(
   [cbor]=0 [crypto]=0
-  [testkit]=1 [crypto-ffi-sodium]=1 [network-mux]=1
+  [testkit]=1 [crypto-ffi-sodium]=1 [network-mux]=1 [ledger-api]=1
   [network-protocols]=2 [plutus-uplc]=2
   [ledger-byron]=3 [ledger-conway]=3
   [storage]=4 [bean-wallet]=4

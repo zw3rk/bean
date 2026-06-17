@@ -8,6 +8,7 @@ include(
     "crypto-ffi-sodium",
     "network-mux",
     "network-protocols",
+    "ledger-api",
     "ledger-byron",
     "ledger-conway",
     "consensus",
