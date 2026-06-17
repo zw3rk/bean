@@ -56,6 +56,20 @@ final class ChainIntegrityTest {
   }
 
   @Test
+  void verifiesARealConwayBlockViaThePraosPath() throws IOException {
+    // A real Conway (Praos, arm 7) block — exercises ChainIntegrity's Praos header dispatch and the
+    // segwit body-hash check on a single block (first-in-run, so no predecessor link to check).
+    byte[] conway;
+    try (InputStream in =
+        ChainIntegrityTest.class.getResourceAsStream("/block/preview-conway-block.cbor")) {
+      conway = in.readAllBytes();
+    }
+    ChainIntegrity.Result r = ChainIntegrity.verify(List.of(conway));
+    assertEquals(1, r.blocksVerified());
+    assertEquals(32, r.tipHeaderHash().length);
+  }
+
+  @Test
   void detectsABrokenChainLink() throws IOException {
     // Reorder the blocks so block 1 no longer follows block 0 — the prev-hash link must break.
     List<byte[]> blocks = previewAlonzoBlocks();

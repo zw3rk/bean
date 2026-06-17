@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.consensus.ConsensusProtocol;
+import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -33,9 +34,9 @@ import java.util.Optional;
  * chain spine — header verification (leadership: VRF + overlay/{@code d}) and ledger application
  * layer on top of it.
  *
- * <p>Pure + side-effect-free. Today it decodes <b>TPraos</b> headers (Shelley→Alonzo), the eras of
- * the local Preview chain's early blocks; Praos-header dispatch (Babbage/Conway) is the next step
- * (it plugs into the same per-block loop via {@link ConsensusProtocol}).
+ * <p>Pure + side-effect-free. Era-dispatched via {@link ConsensusProtocol}: it decodes
+ * <b>TPraos</b> headers (Shelley→Alonzo) and <b>Praos</b> headers (Babbage→Conway/Dijkstra), so the
+ * spine spans the TPraos→Praos boundary. Byron OBFT headers are the remaining protocol (M8.8).
  */
 public final class ChainIntegrity {
 
@@ -89,9 +90,13 @@ public final class ChainIntegrity {
         TPraosHeader h = TPraosHeader.decode(headerBytes);
         yield new HeaderLink(h.prevHash(), h.blockBodyHash());
       }
-      case PRAOS, BYRON_OBFT ->
+      case PRAOS -> {
+        PraosHeader h = PraosHeader.decode(headerBytes);
+        yield new HeaderLink(h.prevHash(), h.blockBodyHash());
+      }
+      case BYRON_OBFT ->
           throw new IllegalArgumentException(
-              protocol.displayName() + " header dispatch not yet wired (TPraos only so far)");
+              "Byron OBFT header dispatch not yet wired (TPraos + Praos so far)");
     };
   }
 }

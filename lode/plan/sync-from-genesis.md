@@ -530,7 +530,8 @@ fabricated.
 | **M8.2 seam** | `consensus/ConsensusProtocol` — exhaustive `Era`→{OBFT, TPraos, Praos}; `implemented()`=Praos only | digest §3; `ConsensusProtocolTest` (Vasil boundary, per-era) |
 | **M8.2 (TPraos hdr)** | `consensus/TPraosHeader` — decode the 15-field/two-VRF-cert header (vs Praos's 10) | real Preview Alonzo headers; **chain link** `block1.prevHash == Blake2b256(block0 header)` verified |
 | **M8.3/4 (block body)** | `consensus/SegwitBlock` — decode `[arm,[header,seg…]]` + recompute the segwit body hash | real Preview Alonzo block; **recomputed bodyHash == header's `blockBodyHash`** |
-| **M8.1/2 (chain spine)** | `node/replay/ChainIntegrity` — body-hash + `prevHash==Blake2b256(prev header)` over a block run | real 3-block Preview run verified; broken-link detected |
+| **M8.2/3 (Praos hdr)** | `consensus/PraosHeader` — decode the 10-field/single-VRF Praos header (Babbage→Conway/Dijkstra) | real Preview Conway header + block; bodyHash==header commitment; rejects TPraos |
+| **M8.1/2 (chain spine)** | `node/replay/ChainIntegrity` — body-hash + `prevHash==Blake2b256(prev header)`, **era-dispatched TPraos+Praos** | real Preview Alonzo run + a real Conway block verified; broken-link detected |
 | **M8.8 fdn** | new `ledger-byron` module + `Base58` codec | canonical Bitcoin `base58_encode_decode.json` KATs |
 | **M8.8 fdn** | `crypto/Sha3` (SHA3-256) — Byron address-root hash (`Blake2b224(SHA3-256(·))`) | NIST FIPS-202 KATs (`""`, `"abc"`) |
 | **M8.8 fdn** | `ByronAddress` decode **+ encode** (CIP-0019 envelope), CRC32-validated | real Yoroi mainnet + Daedalus testnet addresses; CRC self-validates; component re-encode reproduces wire bytes |
