@@ -18,8 +18,11 @@ package com.zw3rk.bean.node.genesis;
 
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.mithril.MithrilJson;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * The Shelley-era genesis parameters — the clock + consensus constants a node needs to bootstrap
@@ -34,9 +37,9 @@ import java.util.Optional;
  * carries a Byron prefix is determined by its byron-genesis + hard-fork schedule, not by this
  * field.
  *
- * <p>Only the scalar fields are modelled; the {@code genDelegs} map (the federated overlay
- * delegates that drive TPraos's {@code d}-schedule) is summarised by {@link #genDelegsCount()} for
- * now — the delegate/VRF keys are read when TPraos header verification lands (M8.2/M8.7).
+ * <p>{@code genDelegs} are the federated genesis delegates that drive TPraos's overlay/{@code d}
+ * schedule: while {@code d > 0} a fraction of slots are reserved for them (at {@code d == 1}, all
+ * blocks are theirs), so an overlay block's issuer must be one of {@link #delegateKeyHashes()}.
  */
 public record ShelleyGenesis(
     long networkMagic,
@@ -53,7 +56,14 @@ public record ShelleyGenesis(
     int protocolMajor,
     int protocolMinor,
     double decentralisationParam,
-    int genDelegsCount) {
+    Map<String, GenDelegate> genDelegs) {
+
+  /** A genesis key's delegation: the delegate's cold-key hash and its VRF key hash (hex). */
+  public record GenDelegate(String delegateKeyHash, String vrfKeyHash) {}
+
+  public ShelleyGenesis {
+    genDelegs = Map.copyOf(genDelegs);
+  }
 
   /** Parse a {@code shelley-genesis.json} document. */
   public static ShelleyGenesis parse(String json) {
@@ -63,6 +73,13 @@ public record ShelleyGenesis(
     }
     Map<?, ?> pp = map(m, "protocolParams");
     Map<?, ?> pv = map(pp, "protocolVersion");
+    Map<?, ?> gdJson = map(m, "genDelegs");
+    Map<String, GenDelegate> genDelegs = new LinkedHashMap<>();
+    for (Map.Entry<?, ?> e : gdJson.entrySet()) {
+      Map<?, ?> v = asObject(e.getValue());
+      genDelegs.put(
+          String.valueOf(e.getKey()), new GenDelegate(string(v, "delegate"), string(v, "vrf")));
+    }
     return new ShelleyGenesis(
         longField(m, "networkMagic"),
         string(m, "networkId"),
@@ -78,7 +95,7 @@ public record ShelleyGenesis(
         Math.toIntExact(longField(pv, "major")),
         Math.toIntExact(longField(pv, "minor")),
         doubleField(pp, "decentralisationParam"),
-        map(m, "genDelegs").size());
+        genDelegs);
   }
 
   /**
@@ -90,6 +107,21 @@ public record ShelleyGenesis(
    */
   public Optional<Era> protocolVersionEra() {
     return Era.forProtocolMajor(protocolMajor);
+  }
+
+  /** Number of federated genesis delegates. */
+  public int genDelegsCount() {
+    return genDelegs.size();
+  }
+
+  /**
+   * The set of genesis-delegate cold-key hashes (hex). An overlay (BFT/{@code d}-schedule) block's
+   * issuer hashes to one of these — the necessary leadership condition while {@code d > 0}.
+   */
+  public Set<String> delegateKeyHashes() {
+    return genDelegs.values().stream()
+        .map(GenDelegate::delegateKeyHash)
+        .collect(Collectors.toUnmodifiableSet());
   }
 
   private static Number number(Map<?, ?> m, String key) {
@@ -117,9 +149,12 @@ public record ShelleyGenesis(
   }
 
   private static Map<?, ?> map(Map<?, ?> m, String key) {
-    Object v = m.get(key);
+    return asObject(m.get(key));
+  }
+
+  private static Map<?, ?> asObject(Object v) {
     if (!(v instanceof Map<?, ?> mm)) {
-      throw new IllegalArgumentException("shelley-genesis: expected an object for '" + key + "'");
+      throw new IllegalArgumentException("shelley-genesis: expected a JSON object");
     }
     return mm;
   }
