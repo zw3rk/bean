@@ -543,6 +543,7 @@ fabricated.
 | **M8.2 (TPraos authorship)** | `TPraosHeaderVerify` — opcert (cold→hot) + KES signature over the bhbody, reusing `OperationalCert`+`Sum6Kes` | real Preview Alonzo headers' opcert+KES **verify**; tampered header rejected |
 | **M8.2 (TPraos VRF from genesis)** | `TPraosVrf` — two-seed (`seedEta`/`seedL`) `mkSeed` + `SodiumVrf` verify of the nonce + leader VRF; **η₀ = Blake2b256(raw shelley-genesis bytes)** (ouroboros-consensus) | real Preview slot-0 + slot-20 **Alonzo** headers: both VRFs **verify** against η₀ (`363498d1…`); wrong/neutral nonce rejected. The earlier "not derivable" finding was a fixture-vs-config preimage bug |
 | **M8.2 (VRF lottery — WHOLE CHAIN)** | `GenesisVrfReplay` — reconstruct the epoch nonce from η₀ (era-aware contribution + era-dependent freeze: 3k/f TPraos+Babbage, 4k/f Conway, erratum 17.3) and verify every block's VRF (TPraos two-seed / Praos single) | **all 4,367,141 Preview blocks verify from genesis** (13,012 TPraos + 4,354,129 Praos), Alonzo→Babbage→Conway, zero failures. `GenesisVrfReplayTest` (epoch-0 + wrong-η₀ reject) + `PreviewGenesisVrfIT` (25,932 blocks/120 chunks crossing TPraos→Praos; full-chain offline) |
+| **M8.6–M8.8 (Shelley/Allegra/Mary VRF)** | same `GenesisVrfReplay` on the real **preprod** chain (Byron-prefix; `EpochBoundaries`/`EpochSchedule.forMagic(1)` for the Byron slot offset) — the pre-Alonzo TPraos eras Preview lacks | preprod Shelley η₀ = `162d29c4…` cracked; **Shelley 21,599 + Allegra 21,598 + Mary 21,660 block VRFs verify from genesis** (`PreprodGenesisVrfIT`, opt-in on a preprod DB; genesis vendored). Data via Mithril (`make snapshot-mithril-client NET=preprod`) |
 | **M8.3 (genesis UTxO)** | `GenesisUtxo` — initial UTxO from byron-genesis; TxId=Blake2b256(addr CBOR)@0 (upstream `fromBalances`) | real Preview: 8 entries, 30e15, deterministic distinct TxIns; end-to-end via the replay gate |
 | **M8.3/4 (apply)** | `UtxoReplay.applyBlock` — per-block UTxO state transition (consume inputs, produce `(txId,i)`→output), reusing `ConwayTx.decodeBodies` | real 1-tx Preview Conway block: inputs consumed, outputs produced; empty block no-op |
 | **M8.4 (cross-era apply)** | same `applyBlock`, proven across the TPraos→Praos era boundary — Alonzo's legacy `[addr,value]` output form decodes + replays, not just Conway's map form | real 1-tx Preview **Alonzo** block (arm 5, chunk 0): pinned input/txId/29B-enterprise-output/coin; input consumed, legacy output produced, unrelated entry untouched |
@@ -608,5 +609,13 @@ end (each pinned empirically against the real chain):
   — correct for Conway, the era it follows; *not* a bug.) `GenesisVrfReplay`
   (+ `GenesisVrfReplayTest`, `PreviewGenesisVrfIT`).
 
-**Still needs non-local data:** Byron + Shelley/Allegra/Mary (M8.5–M8.8) and mainnet
-(M8.11) require a **preprod** (full Byron→Conway) or **mainnet** node DB.
+**Data is no longer the blocker (2026-06-18).** The full **preprod** Byron→Conway
+immutable DB is downloadable via Mithril (`make snapshot-mithril-client NET=preprod`,
+~3 GB compressed → ~19 GB; in-node-verifiable). With it on an external disk, the
+pre-Alonzo **TPraos** eras' VRF (M8.6–M8.8 Shelley/Allegra/Mary) is now grounded — see
+above. Remaining:
+- **M8.5 Byron** — Byron is OBFT with a wholly different (non-segwit) block format;
+  bean has no Byron block decoder yet. The genuinely large remaining piece.
+- **Pre-Alonzo ledger** (Shelley/Allegra/Mary UTXOW) + **validated replay** — the
+  multi-era `LedgerValidator` effort.
+- **M8.11 mainnet** — same approach, a larger DB (mainnet Mithril ~150 GB).
