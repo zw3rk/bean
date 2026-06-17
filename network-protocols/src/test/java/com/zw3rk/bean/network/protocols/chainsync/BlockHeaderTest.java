@@ -144,17 +144,21 @@ final class BlockHeaderTest {
   }
 
   @Test
-  void recognisesDijkstraEraAndNamesIt() {
-    // Dijkstra (ns8 index 7): recognised AND named, but not parsed — its codecs are deferred until
-    // the ledger CDDL freezes (M7.0/plan §7). The follower can identify it rather than seeing a
-    // bare
-    // index; Conway-only operations still fail loudly with the era name.
-    byte[] header = ns8(Era.DIJKSTRA.telescopeIndex(), new CborWriter().writeUInt(0).toByteArray());
+  void parsesDijkstraHeaderAsPraos() {
+    // Dijkstra (ns8 index 7) Leios RB header is Praos-shaped, so bean now PARSES it with the same
+    // reader to follow the network (M9.1 — supersedes the earlier fail-soft sentinel; the block
+    // body + Leios header extensions are still not validated). It stays named Dijkstra, and
+    // Conway-only operations still fail loudly with the era name.
+    byte[] bodyHash = filled(32, 0xCD);
+    byte[] header = ns8(Era.DIJKSTRA.telescopeIndex(), conwayHeader(555L, 777L, 2048L, bodyHash));
     BlockHeader decoded = BlockHeader.decode(header);
     assertFalse(decoded.isConway());
     assertEquals(7, decoded.eraIndex());
-    assertEquals(-1, decoded.blockNo()); // body fields left unparsed
+    assertEquals(555L, decoded.blockNo()); // now parsed (was a sentinel -1)
+    assertEquals(777L, decoded.slot());
+    assertArrayEquals(bodyHash, decoded.bodyHash());
     assertEquals(Optional.of(Era.DIJKSTRA), decoded.era());
+    assertEquals(32, decoded.headerHash().length); // hashable now (Praos header bytes)
     IllegalStateException ex = assertThrows(IllegalStateException.class, decoded::requireConway);
     assertTrue(ex.getMessage().contains("Dijkstra"), ex.getMessage());
   }
