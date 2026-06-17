@@ -125,8 +125,13 @@ public final class MultiPeerFollower {
         throw new ProtocolException("handshake refused by " + address + ": " + handshake);
       }
       // Diffusion: serve our chain + push/pull the mempool over this same connection (Stage 1).
+      // Wrap the reader per-connection so this peer pulling our blocks is logged (diffusion
+      // signal).
       if (reader != null) {
-        com.zw3rk.bean.node.relay.N2nDuplex.start(mux, reader, mempool);
+        com.zw3rk.bean.node.relay.N2nDuplex.start(
+            mux,
+            new com.zw3rk.bean.node.relay.LoggingChainReader(reader, "outbound:" + address),
+            mempool);
       }
       ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));

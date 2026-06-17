@@ -1,0 +1,119 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.relay;
+
+import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+
+/**
+ * A {@link ChainReader} decorator that makes <b>block diffusion observable</b>: it logs when a peer
+ * <em>pulls our blocks</em> over BlockFetch — the concrete signal that a block we forged is
+ * reaching the network. Wrapped per-connection around the real reader on both serve paths (the
+ * inbound {@link RelayServer} and the outbound duplex {@link N2nResponders}), so the node log
+ * shows, per peer, whether and how far it is syncing our chain. Without this the only diffusion
+ * evidence is indirect (does a forged block later appear on the canonical chain?), and an inbound
+ * peer that fails could go unnoticed.
+ *
+ * <p>BlockFetch is pull-based: a peer that wants our chain calls {@link #block}/{@link
+ * #blockRange}; a peer that never promotes us to "hot" never does, so silence here is itself the
+ * diagnosis. To avoid drowning the log during a peer's bulk catch-up, it logs the peer's
+ * <em>first</em> fetch and then at most once per {@link #LOG_INTERVAL_MS}, always carrying the
+ * running count and the latest slot served (a latest slot at the chain tip = our freshly forged
+ * block being diffused). The delegate's own {@code blockRange} is used (preserving any optimised
+ * store scan); only the observation is added.
+ */
+public final class LoggingChainReader implements ChainReader {
+
+  /** Minimum spacing between progress lines for one peer (the first fetch always logs). */
+  private static final long LOG_INTERVAL_MS = 15_000;
+
+  private final ChainReader delegate;
+  private final String peer;
+  private final Consumer<String> log;
+  private final AtomicLong served = new AtomicLong();
+  private final AtomicLong lastLogMs = new AtomicLong();
+
+  /** Log block-fetch activity by {@code peer} to stdout. */
+  public LoggingChainReader(ChainReader delegate, String peer) {
+    this(delegate, peer, System.out::println);
+  }
+
+  /** As above, with an injectable log sink (for tests). */
+  LoggingChainReader(ChainReader delegate, String peer, Consumer<String> log) {
+    this.delegate = delegate;
+    this.peer = peer;
+    this.log = log;
+  }
+
+  @Override
+  public Tip tip() {
+    return delegate.tip();
+  }
+
+  @Override
+  public Optional<Point> findIntersect(List<Point> points) {
+    return delegate.findIntersect(points);
+  }
+
+  @Override
+  public Optional<ServedHeader> nextHeader(Point cursor) {
+    return delegate.nextHeader(cursor);
+  }
+
+  @Override
+  public Optional<byte[]> block(Point point) {
+    Optional<byte[]> b = delegate.block(point);
+    if (b.isPresent()) {
+      note(1, point.slotNo());
+    }
+    return b;
+  }
+
+  @Override
+  public List<byte[]> blockRange(Point from, Point to) {
+    List<byte[]> blocks =
+        delegate.blockRange(from, to); // keep the delegate's (possibly optimised) scan
+    if (!blocks.isEmpty()) {
+      note(blocks.size(), to.slotNo());
+    }
+    return blocks;
+  }
+
+  /**
+   * Record {@code count} blocks served (latest at {@code latestSlot}); log the first + throttled.
+   */
+  private void note(int count, long latestSlot) {
+    long total = served.addAndGet(count);
+    long now = System.currentTimeMillis();
+    long last = lastLogMs.get();
+    boolean first = total == count; // served went 0 → count on this peer's first fetch
+    if (first || (now - last >= LOG_INTERVAL_MS && lastLogMs.compareAndSet(last, now))) {
+      if (first) {
+        lastLogMs.set(now);
+      }
+      log.accept(
+          String.format(
+              "📤 [diffuse] %s is pulling our chain — %d block(s) served, latest at slot %d",
+              peer, total, latestSlot));
+    }
+  }
+}

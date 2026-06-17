@@ -1,0 +1,129 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.relay;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@link LoggingChainReader} must be a transparent {@link ChainReader} decorator that emits a
+ * diffusion line when a peer pulls our blocks: it returns exactly what the delegate returns, logs
+ * the peer's <b>first</b> block fetch (so an inbound peer syncing our chain is visible), and
+ * throttles thereafter so a bulk catch-up does not flood the log.
+ */
+final class LoggingChainReaderTest {
+
+  /** A delegate that serves a block for any point and counts how often each method was called. */
+  private static final class FakeReader implements ChainReader {
+    int blockCalls;
+    int rangeCalls;
+
+    @Override
+    public Tip tip() {
+      return new Tip(Point.ORIGIN, 0);
+    }
+
+    @Override
+    public Optional<Point> findIntersect(List<Point> points) {
+      return Optional.of(Point.ORIGIN);
+    }
+
+    @Override
+    public Optional<ServedHeader> nextHeader(Point cursor) {
+      return Optional.empty();
+    }
+
+    @Override
+    public Optional<byte[]> block(Point point) {
+      blockCalls++;
+      return Optional.of(new byte[] {(byte) point.slotNo()});
+    }
+
+    @Override
+    public List<byte[]> blockRange(Point from, Point to) {
+      rangeCalls++;
+      return List.of(new byte[] {1}, new byte[] {2}, new byte[] {3});
+    }
+  }
+
+  @Test
+  void logsThePeersFirstBlockFetchAndDelegates() {
+    FakeReader delegate = new FakeReader();
+    List<String> logs = new ArrayList<>();
+    LoggingChainReader reader = new LoggingChainReader(delegate, "inbound:1.2.3.4:3001", logs::add);
+
+    Optional<byte[]> served = reader.block(Point.at(115031802, new byte[32]));
+
+    assertTrue(served.isPresent(), "delegates the fetch");
+    assertEquals(1, delegate.blockCalls, "delegate called exactly once");
+    assertEquals(1, logs.size(), "the first fetch is logged");
+    assertTrue(logs.get(0).contains("inbound:1.2.3.4:3001"), "log names the peer");
+    assertTrue(logs.get(0).contains("115031802"), "log carries the latest slot");
+    assertTrue(logs.get(0).contains("diffuse"), "log marks it a diffusion event");
+  }
+
+  @Test
+  void throttlesAfterTheFirstFetch() {
+    FakeReader delegate = new FakeReader();
+    List<String> logs = new ArrayList<>();
+    LoggingChainReader reader = new LoggingChainReader(delegate, "peer", logs::add);
+
+    for (int i = 0; i < 500; i++) {
+      reader.block(Point.at(100 + i, new byte[32]));
+    }
+
+    assertEquals(500, delegate.blockCalls, "every fetch is delegated");
+    assertEquals(1, logs.size(), "only the first is logged within the throttle window (no flood)");
+  }
+
+  @Test
+  void logsAndDelegatesBatchFetches() {
+    FakeReader delegate = new FakeReader();
+    List<String> logs = new ArrayList<>();
+    LoggingChainReader reader = new LoggingChainReader(delegate, "peer", logs::add);
+
+    List<byte[]> batch =
+        reader.blockRange(Point.at(100, new byte[32]), Point.at(102, new byte[32]));
+
+    assertEquals(3, batch.size(), "delegates the batch (the delegate's own scan)");
+    assertEquals(1, delegate.rangeCalls, "uses the delegate's blockRange, not the default walk");
+    assertEquals(0, delegate.blockCalls, "does not also call block() (no double scan)");
+    assertEquals(1, logs.size(), "the batch fetch is logged");
+    assertTrue(logs.get(0).contains("3 block"), "log carries the batch size");
+  }
+
+  @Test
+  void passesThroughTipFindIntersectNextHeaderWithoutLogging() {
+    FakeReader delegate = new FakeReader();
+    List<String> logs = new ArrayList<>();
+    LoggingChainReader reader = new LoggingChainReader(delegate, "peer", logs::add);
+
+    assertEquals(0, reader.tip().blockNo());
+    assertSame(Point.ORIGIN, reader.findIntersect(List.of(Point.ORIGIN)).orElseThrow());
+    assertTrue(reader.nextHeader(Point.ORIGIN).isEmpty());
+    assertTrue(logs.isEmpty(), "read-position queries are not diffusion events — not logged");
+  }
+}

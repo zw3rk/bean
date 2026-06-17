@@ -34,6 +34,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.N2nDuplex;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.VolatileDb;
@@ -203,7 +204,11 @@ public final class NodeFollower {
         // — and pull OUR mempool txs, while the provider pushes our submitted txs to the peer. The
         // peer runs its initiators against these once the link is hot. One shared composition with
         // the multi-peer follow (N2nDuplex); it ends when this connection drops.
-        N2nDuplex.start(mux, new ChainDbChainReader(chainDb), mempool);
+        N2nDuplex.start(
+            mux,
+            new LoggingChainReader(
+                new ChainDbChainReader(chainDb), "outbound:" + host + ":" + port),
+            mempool);
 
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
         BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
