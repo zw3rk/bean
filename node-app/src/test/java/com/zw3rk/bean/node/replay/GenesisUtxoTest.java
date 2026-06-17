@@ -56,9 +56,15 @@ final class GenesisUtxoTest {
   }
 
   @Test
-  void buildsOneEntryPerBalanceWithTheFullFundingTotal() throws IOException {
+  void buildsOneEntryPerFundedBalanceWithTheFullFundingTotal() throws IOException {
+    // Preview's byron-genesis lists 8 nonAvvmBalances, but 7 are 0-lovelace bootstrap placeholders
+    // (not UTxOs — Shelley+ outputs require positive_coin); only the funded balance becomes an
+    // entry.
+    // Proven by the genesis→snapshot cross-check (see GenesisUtxo's javadoc): carrying the 7 zeros
+    // was the *only* difference (EXTRA=7) from cardano-node's UTxO. So: exactly one entry.
     List<GenesisUtxo.Entry> utxo = GenesisUtxo.fromByronGenesis(previewByron());
-    assertEquals(8, utxo.size(), "one genesis output per nonAvvmBalances entry");
+    assertEquals(
+        1, utxo.size(), "one genesis output per FUNDED balance (zero-coin balances skipped)");
     assertEquals(30_000_000_000_000_000L, GenesisUtxo.totalLovelace(utxo), "genesis funding total");
   }
 
@@ -68,19 +74,21 @@ final class GenesisUtxoTest {
     for (GenesisUtxo.Entry e : GenesisUtxo.fromByronGenesis(previewByron())) {
       assertEquals(0, e.outputIndex());
       assertEquals(32, e.txId().length, "Byron TxId is Blake2b-256 (32 bytes)");
+      assertTrue(e.lovelace() > 0, "only funded balances become UTxO entries");
       // The TxId is exactly Blake2b256 of the output address's CBOR (upstream fromBalances).
       assertArrayEquals(Blake2b.hash256(e.address().toCbor()), e.txId());
       txIds.add(java.util.HexFormat.of().formatHex(e.txId()));
     }
-    assertEquals(8, txIds.size(), "distinct genesis TxIns (distinct addresses)");
+    assertEquals(1, txIds.size(), "Preview: the single funded genesis TxIn");
   }
 
   @Test
-  void exactlyOneEntryHoldsTheWholeSupply() throws IOException {
-    long funded =
-        GenesisUtxo.fromByronGenesis(previewByron()).stream().filter(e -> e.lovelace() > 0).count();
-    assertEquals(1, funded, "Preview: one funded genesis output, the rest zero placeholders");
-    assertTrue(GenesisUtxo.totalLovelace(GenesisUtxo.fromByronGenesis(previewByron())) > 0);
+  void zeroCoinBalancesAreNotUtxoEntries() throws IOException {
+    // Every produced entry is funded; the 7 zero-coin nonAvvmBalances produce no UTxO at all.
+    List<GenesisUtxo.Entry> utxo = GenesisUtxo.fromByronGenesis(previewByron());
+    assertEquals(1, utxo.stream().filter(e -> e.lovelace() > 0).count(), "one funded entry");
+    assertEquals(0, utxo.stream().filter(e -> e.lovelace() == 0).count(), "no zero-coin entries");
+    assertTrue(GenesisUtxo.totalLovelace(utxo) > 0);
   }
 
   /**

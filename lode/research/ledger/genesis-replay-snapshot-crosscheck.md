@@ -52,12 +52,12 @@ domains **identical**.
 
 ## Findings / follow-ups
 
-1. **`GenesisUtxo` should skip zero-coin balances.** The cross-check proves a 0-coin
-   byron-genesis balance produces no UTxO. The fix is a one-line filter in
-   `GenesisUtxo.fromByronGenesis` (skip `lovelace == 0`). It changes the existing
-   golden assertions (`GenesisUtxoTest` expects 8 entries / "7 zero placeholders"),
-   so it is **pending owner approval** to change those tests (per the test-change
-   policy) — the rationale is this empirical cross-check.
+1. **`GenesisUtxo` now skips zero-coin balances. (DONE)** The cross-check proves a
+   0-coin byron-genesis balance produces no UTxO, so `GenesisUtxo.fromByronGenesis`
+   filters `lovelace == 0`. The genesis UTxO domain now matches cardano-node's exactly
+   (the 7-entry `EXTRA` is eliminated). The `GenesisUtxoTest` golden assertions were
+   updated (Preview: 1 funded entry, not 8) with this cross-check as the rationale
+   (owner-approved per the test-change policy).
 
 2. **`ConwayTx.decodeTxOutEntry` multiasset edge case.** The *value* tally (a
    secondary check, not the domain) hit **846** `decodeMultiAsset` failures over the
