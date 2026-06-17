@@ -24,10 +24,13 @@
 > wiring, the Dijkstra header/block + `ledger-dijkstra` dual-state + mempool resize, the
 > forge/vote loops, on-chain key registration, and the devnet/byte-for-byte interop + soak
 > gates. These depend on the **CIP-0164/Dijkstra CDDL freeze**, **mux-ID assignment in
-> `ouroboros-network`**, **`ledger-dijkstra` (M7.1+, itself CDDL-gated)**, and a
-> **cardano-node Leios devnet** — none of which exist yet (cip-0164.md §0). All wire/ledger
-> byte formats are **pin-at-build** (round-trip-tested only); re-pin with golden vectors at
-> the freeze. The mainnet fork is ~Q1–Q2 2027.
+> `ouroboros-network`**, and **`ledger-dijkstra` (M7.1+, itself CDDL-gated)** — and on a real
+> Leios peer to talk to. **That peer is now imminent:** the **Leios public testnet launches
+> ~2026-06-23**, run by a **`cardano-node` 11.x+ Leios release** (IOG) with **Amaru** (PRAGMA)
+> tracking (cip-0164.md §11). So the live wiring is gated on *pinning the testnet's published
+> wire/CDDL*, not on a peer that doesn't exist — the interop target lands mid-2026; the **mainnet
+> fork** is ~Q1–Q2 2027. All wire/ledger byte formats are **pin-at-build** (round-trip-tested
+> only) until then; re-pin against the testnet node + golden vectors.
 
 ---
 
@@ -254,9 +257,12 @@ Definition-of-Done (CLAUDE.md).
   `crypto-benchmarks.rs`; EB/vote/cert/merged-block CBOR from CIP-0164 Appendix B + `ouroboros-leios`;
   header/body/translation from `ouroboros-consensus` once Dijkstra+Leios examples exist. Pin the
   upstream commit in each vector.
-- **Leios devnet.** Extend the Conway/Dijkstra devnet recipe (`create-testnet-data`) to a multi-node
-  Leios-enabled network once a `cardano-node` build supports it; run bean as follower, then voter, then
-  producer.
+- **Leios testnet + devnet.** The **public Leios testnet (~2026-06-23)** runs a `cardano-node` 11.x+
+  Leios release (IOG) with **Amaru** (PRAGMA) tracking — the first real wire peer + cross-check oracle
+  (cip-0164.md §11). Pull that release's CDDL + observe its wire to **re-pin** bean's pin-at-build
+  codecs, then run bean as a follower against the testnet. For controlled tests, also extend the
+  Conway/Dijkstra `create-testnet-data` recipe to a local multi-node Leios devnet; run bean as
+  follower → voter → producer.
 - **Oracle cross-check.** Reuse the soak harness ([m6-soak-crosscheck](../runbooks/m6-soak-crosscheck.md)):
   bean vs a stock node, gating ≥1 epoch of zero divergence on tip/pparams/utxo **and** on the
   applied-EB / certificate set under EB-heavy load.
