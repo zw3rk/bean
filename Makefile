@@ -213,6 +213,10 @@ perf-serve: ## 📈 Run the full node with the live metrics surface on /metrics 
 	 printf "$(C_B)📈 metrics will be on http://localhost:%s/metrics$(C_RST)\n" "$$P" >&2; \
 	 NODE_EXTRA_ARGS="--metrics-port $$P $(NODE_EXTRA_ARGS)" $(NIX) bash ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
 
+perf-cluster: ## 🌐 Cross-host diffusion CDF from per-node .jfr recordings (RECS=<dir> [OUT=<json>])
+	@test -n "$(strip $(RECS))" || { printf "$(C_B)perf-cluster needs RECS=<dir of per-node .jfr>$(C_RST)\n"; exit 2; }
+	$(GRADLE) :benchmark:perfCluster -Dbean.perf.recs="$(strip $(RECS))"$(if $(strip $(OUT)), -Dbean.perf.out="$(strip $(OUT))",) --console=plain
+
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices (OKF frontmatter + per-dir index.md — ADR-0019)
 	$(NIX) ./scripts/lode-frontmatter.sh
