@@ -289,6 +289,111 @@ public final class MuxChannel {
     }
   }
 
+  /**
+   * Return the raw bytes of the next inbound CBOR item, blocking until one is fully buffered.
+   * Unlike {@link #receive}, the item boundary is found by a <b>lenient</b> scan that accepts
+   * non-canonical (fixed-width) integers — needed for protocols whose peer (e.g. the Leios
+   * testnet's cborg node) does not emit canonical CBOR. The caller decodes the returned bytes with
+   * its own lenient codec. Throws {@link MuxException} if the channel closes first.
+   */
+  public byte[] receiveItem() {
+    lock.lock();
+    try {
+      while (true) {
+        if (writePos > readPos) {
+          int len = cborItemLength(buf, readPos, writePos);
+          if (len > 0) {
+            byte[] out = Arrays.copyOfRange(buf, readPos, readPos + len);
+            readPos += len;
+            compact();
+            return out;
+          }
+        }
+        if (closed) {
+          throw new MuxException("mux channel " + protocolId + " closed");
+        }
+        more.awaitUninterruptibly();
+      }
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** Byte length of the first complete CBOR item in {@code b[off,limit)}, or -1 if incomplete. */
+  private static int cborItemLength(byte[] b, int off, int limit) {
+    int end = scanItem(b, off, limit);
+    return end < 0 ? -1 : end - off;
+  }
+
+  /** Lenient single-item CBOR scan: returns the end offset, or -1 if more bytes are needed. */
+  private static int scanItem(byte[] b, int p, int limit) {
+    if (p >= limit) {
+      return -1;
+    }
+    int ib = b[p++] & 0xFF;
+    int major = ib >>> 5;
+    int ai = ib & 0x1F;
+    long arg;
+    if (ai < 24) {
+      arg = ai;
+    } else if (ai == 24) {
+      if (p + 1 > limit) return -1;
+      arg = b[p] & 0xFFL;
+      p += 1;
+    } else if (ai == 25) {
+      if (p + 2 > limit) return -1;
+      arg = beLong(b, p, 2);
+      p += 2;
+    } else if (ai == 26) {
+      if (p + 4 > limit) return -1;
+      arg = beLong(b, p, 4);
+      p += 4;
+    } else if (ai == 27) {
+      if (p + 8 > limit) return -1;
+      arg = beLong(b, p, 8);
+      p += 8;
+    } else {
+      throw new MuxException("unsupported CBOR additional-info " + ai + " in lenient scan");
+    }
+    switch (major) {
+      case 0, 1, 7:
+        return p; // integer / simple+float (arg bytes already consumed)
+      case 2, 3:
+        { // byte/text string
+          long e = p + arg;
+          return e > limit ? -1 : (int) e;
+        }
+      case 4:
+        { // array
+          for (long i = 0; i < arg; i++) {
+            p = scanItem(b, p, limit);
+            if (p < 0) return -1;
+          }
+          return p;
+        }
+      case 5:
+        { // map
+          for (long i = 0; i < 2 * arg; i++) {
+            p = scanItem(b, p, limit);
+            if (p < 0) return -1;
+          }
+          return p;
+        }
+      case 6: // tag, then one tagged item
+        return scanItem(b, p, limit);
+      default:
+        throw new MuxException("invalid CBOR major " + major + " in lenient scan");
+    }
+  }
+
+  private static long beLong(byte[] b, int p, int n) {
+    long v = 0;
+    for (int i = 0; i < n; i++) {
+      v = (v << 8) | (b[p + i] & 0xFFL);
+    }
+    return v;
+  }
+
   private void append(byte[] data, int off, int len) {
     // Bound the un-decoded reassembly: a peer that never completes a message (or sends an oversized
     // one) must not grow the buffer without limit (remote OOM). Tear the channel down instead.
