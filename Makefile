@@ -465,6 +465,9 @@ ed25519-batch-lib: ## 🦀 Build the in-repo ed25519-dalek batch cdylib (settled
 	cd crypto-ffi-sodium/native/ed25519-batch && nix shell nixpkgs#cargo nixpkgs#rustc -c cargo build --release
 	@printf "$(C_B)✓ crypto-ffi-sodium/native/ed25519-batch/target/release/$(C_RST)\n"
 
+leios-keygen: ## 🔑 Generate a Leios BLS committee voting key (no-clobber; LEIOS_KEYS=<dir>, default devnet/data/leios-keys)
+	$(GRADLE) :node-app:leiosKeyGen -PleiosArgs="$(if $(strip $(LEIOS_KEYS)),--out $(strip $(LEIOS_KEYS)),)"
+
 snapshot: ## 📦 Download + verify a bean-loadable Conway snapshot via Mithril, in-node (no mithril-client)
 	# In-node download (ADR-0014): JDK HttpClient + commons-compress/zstd-jni, no external binary.
 	# --db is ABSOLUTE ($(CURDIR)) because the JavaExec task's CWD is node-app/, but the snapshot must

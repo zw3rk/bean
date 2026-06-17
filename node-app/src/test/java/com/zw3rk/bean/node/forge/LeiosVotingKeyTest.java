@@ -1,0 +1,110 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.forge;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.network.protocols.leios.LeiosVote;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The Leios committee <b>BLS voting key</b> (CIP-0164; the testnet's votes are 48-byte BLS12-381 G1
+ * sigs — see {@code LeiosVoteBlsTest}). Generation is deterministic from a 32-byte seed; the key
+ * carries a proof of possession; it signs a vote message that verifies under its public key; and it
+ * round-trips through TextEnvelope files <b>without ever clobbering existing keys</b>.
+ */
+final class LeiosVotingKeyTest {
+
+  @Test
+  void fromSeedIsDeterministic() {
+    byte[] seed = new byte[32];
+    for (int i = 0; i < 32; i++) {
+      seed[i] = (byte) (i + 1);
+    }
+    LeiosVotingKey a = LeiosVotingKey.fromSeed(seed);
+    LeiosVotingKey b = LeiosVotingKey.fromSeed(seed);
+    assertEquals(a.secretKey(), b.secretKey());
+    assertArrayEquals(a.publicKey(), b.publicKey());
+    assertArrayEquals(a.proofOfPossession(), b.proofOfPossession());
+    assertEquals(96, a.publicKey().length, "BLS G2 public key is 96 bytes (min-sig)");
+    assertEquals(48, a.proofOfPossession().length, "PoP is a 48-byte G1 point");
+  }
+
+  @Test
+  void proofOfPossessionVerifies() {
+    LeiosVotingKey key = LeiosVotingKey.fromSeed(seed(7));
+    assertTrue(key.verifiesPoP(), "the generated key's proof of possession must verify");
+  }
+
+  @Test
+  void signsAVoteThatVerifiesUnderThePublicKey() {
+    LeiosVotingKey key = LeiosVotingKey.fromSeed(seed(9));
+    byte[] msg = LeiosVote.signingMessage(123L, new byte[32]);
+    byte[] sig = BlsVote.sign(key.secretKey(), msg);
+    assertEquals(48, sig.length, "a Leios vote signature is a 48-byte BLS12-381 G1 point");
+    assertTrue(BlsVote.verify(key.publicKey(), msg, sig), "vote signature verifies under the vkey");
+  }
+
+  @Test
+  void writeAndLoadRoundTrips(@TempDir Path dir) throws Exception {
+    LeiosVotingKey key = LeiosVotingKey.fromSeed(seed(13));
+    Path keyDir = dir.resolve("leios-keys");
+    key.writeTo(keyDir);
+    LeiosVotingKey loaded = LeiosVotingKey.loadFrom(keyDir);
+    assertEquals(key.secretKey(), loaded.secretKey());
+    assertArrayEquals(key.publicKey(), loaded.publicKey());
+    assertArrayEquals(key.proofOfPossession(), loaded.proofOfPossession());
+  }
+
+  @Test
+  void refusesToClobberExistingKeys(@TempDir Path dir) throws Exception {
+    Path keyDir = dir.resolve("leios-keys");
+    LeiosVotingKey.fromSeed(seed(1)).writeTo(keyDir);
+    // A different key must NOT overwrite the existing one.
+    assertThrows(
+        FileAlreadyExistsException.class, () -> LeiosVotingKey.fromSeed(seed(2)).writeTo(keyDir));
+    // The original key is intact.
+    assertEquals(
+        LeiosVotingKey.fromSeed(seed(1)).secretKey(), LeiosVotingKey.loadFrom(keyDir).secretKey());
+  }
+
+  @Test
+  void loadFromEmptyDirThrows(@TempDir Path dir) {
+    assertThrows(Exception.class, () -> LeiosVotingKey.loadFrom(dir));
+  }
+
+  @Test
+  void toStringRedactsTheSecret() {
+    LeiosVotingKey key = LeiosVotingKey.fromSeed(seed(5));
+    String s = key.toString();
+    assertTrue(
+        s.contains("redacted") || !s.contains(key.secretKey().toString()), "secret not leaked");
+  }
+
+  private static byte[] seed(int n) {
+    byte[] s = new byte[32];
+    java.util.Arrays.fill(s, (byte) n);
+    return s;
+  }
+}
