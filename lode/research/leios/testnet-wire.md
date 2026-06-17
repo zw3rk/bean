@@ -1,0 +1,104 @@
+# Leios testnet wire — the live prototype (vs the CIP / bean)
+
+- **Status:** research (source-verified against the running testnet's code).
+- **Date:** 2026-06-17
+- **Relay:** `leios-node.play.dev.cardano.org:3001` (`3.131.54.190`), the bootstrap relay;
+  fans out via ledger peers after sync. Local relay default port 3010.
+- **Network magic = 164.** **Confirmed live (2026-06-17):** an N2N handshake from a probe
+  was **ACCEPTed at version 15** with magic 164 (`[1, 15, [164, False, 0, False]]` —
+  InitiatorAndResponder, PeerSharing enabled); a wrong-magic propose was refused with the
+  reason leaking `networkMagic = 164`. Also stated in the testnet README and
+  `buddhisthead/leios-tools` `net-rs/.../leios-dev.toml` (`network_magic = 164`). So **bean
+  can already negotiate the handshake** against the testnet with `--magic 164`.
+- **Genesis / timing:** `slot_duration_ms = 1000` (1 s slots), `genesis_time_unix =
+  1780012800`, `security_param_k = 2160`, `leios_enabled = true`. The live node uses the
+  **cardano-playground `next-2026-05-15`** config (`testnet/config/`); the net-rs toml adds
+  sim params: `stage_length_slots = 20`, committee `StakeCentile top_centile_of_stake = 0.99`
+  (σ_c ≈ 0.99), `vote_generation_probability = 0.8`, `rb_generation_probability = 0.05`.
+- **Node implementations:** the testnet runs **`cardano-node` patched on the
+  `leios-prototype` branch** (Haskell; this is the `ouroboros-consensus` code below). A
+  separate **Rust `net-rs` / net-node** (`buddhisthead/leios-tools`) is the other tooling.
+  Live trace events `LeiosFetch.Remote` + `LeiosNotify.Remote` confirm the two mini-protocols.
+- **Code behind it:** `IntersectMBO/ouroboros-consensus` PR **#2074**
+  (`ch1bo/staging-area-fixes`, "Leios: EB Fetching and staging area fixes"), modules
+  `LeiosDemoOnlyTestNotify`, `LeiosDemoOnlyTestFetch`, `LeiosDemoTypes`, `LeiosDemoLogic`,
+  `LeiosDemoDb`, `LeiosStagingArea`, `LeiosVoteState`, `LeiosVoting`.
+
+> **Headline:** the testnet is a **prototype with mocked crypto** — the module names say
+> `…DemoOnlyTest…`, votes are signed with **DSIGN (Ed25519)** not BLS (`encodeSigDSIGN`),
+> and the certificate is **`trustNoVerify` — `LeiosCertificate { ebPoint }` ("FIXME
+> Mocked")** with no aggregate/quorum check. So the on-the-wire protocol **diverges from
+> both CIP-0164 and bean's CIP-faithful implementation**. The wire here is itself
+> **pre-freeze and will change** when the testnet adopts the real BLS scheme.
+
+## Mini-protocols — TWO, not four
+
+The prototype combines announcements+offers+votes into **one** protocol:
+
+| Protocol | Mux id | Carries |
+|---|---|---|
+| **LeiosNotify** | **18** | `MsgLeiosNotificationRequestNext`, `MsgLeiosBlockAnnouncement`, `MsgLeiosBlockOffer`, `MsgLeiosBlockTxsOffer`, `MsgLeiosVotes`, `MsgDone` |
+| **LeiosFetch** | **19** | `MsgLeiosBlockRequest`, `MsgLeiosBlock`, `MsgLeiosBlockTxsRequest`, `MsgLeiosBlockTxs`, `MsgDone` |
+
+(bean currently has **four** at ids 16–19 — Announce/BlockNotify/Fetch/Votes — see the
+divergence table below.)
+
+## LeiosNotify wire (`codecLeiosNotify`, mux 18) — `[key, …]`
+
+- `MsgLeiosNotificationRequestNext` = `[0]`
+- `MsgLeiosBlockAnnouncement ann` = `[1, ann]`
+- `MsgLeiosBlockOffer point sz` = `[2, point, word32 sz]`
+- `MsgLeiosBlockTxsOffer point` = `[3, point]`
+- `MsgLeiosVotes [vote]` = `[4, [* vote]]`
+- `MsgDone` = `[5]`
+
+## LeiosFetch wire (`codecLeiosFetch`, mux 19) — `[key, …]`
+
+- `MsgLeiosBlockRequest point` = `[0, point]`
+- `MsgLeiosBlock eb` = `[1, eb]`
+- `MsgLeiosBlockTxsRequest point txBitmaps` = `[2, point, txBitmaps]`
+- `MsgLeiosBlockTxs point txBitmaps [tx]` = `[3, point, txBitmaps, [* tx]]`
+- `MsgDone` = `[9]`  *(note: 9, not 4/5)*
+- **`TxBitmaps`** = a list of `(word16 chunk, word64 bitmap)` pairs — roaring-bitmap-style
+  selection of tx indices within an EB (`decodeWord16 <*> decodeWord64`).
+
+## Type encodings (`LeiosDemoTypes`)
+
+- **`LeiosPoint`** = `[slot, ebHash]` — `encodeListLen 2 <> slot <> ebHash` (32-byte hash).
+  *Everything is point-addressed (slot+hash), not bare ebHash.*
+- **`EbAnnouncement`** = `[ebHash, ebSize]` (`toCBOR`).
+- **`LeiosVote`** = `[slot, ebHash, voterId, sig]` — `encodeListLen 4 <> slot <>
+  encodeEbHash <> encodeVoterId(word16) <> encodeSigDSIGN`. **voterId is word16; signature
+  is DSIGN/Ed25519 (mocked — not BLS).** Points are flattened into the vote for size.
+- **`LeiosEb`** = a CBOR **map** `{ txHash => word32 size }` — `encodeMapLen N <> (encodeBytes
+  txHash <> encodeWord32 size)*`. **EB hash = `Hash(serialize'(encodeLeiosEb eb))`.**
+  (bean's `EndorserBlock` already uses a `tx_hash → tx_size` map + hash-of-encoding — the
+  closest match of any type; only the value width — `word32` vs unbounded uint — differs.)
+- **`LeiosTx`** = `newtype { cbor :: ByteString }` — the raw tx bytes.
+- **`LeiosCertificate`** = `{ leiosCertificateEbPoint :: LeiosPoint }` — **mocked**
+  (`trustNoVerifyLeiosCertificate`); a CertRB just names the certified EB point.
+
+## bean (CIP-faithful) vs the testnet demo
+
+| Aspect | bean today (M9, CIP-0164) | testnet demo (PR #2074) |
+|---|---|---|
+| mini-protocols | 4 (Announce 16 / BlockNotify 17 / Fetch 18 / Votes 19) | **2** (Notify **18** / Fetch **19**) |
+| point | bare `ebHash` (32B) | **`[slot, ebHash]`** |
+| announcement | `[slot, ebHash, height]` | **`[ebHash, ebSize]`** |
+| vote | `[slot, ebHash, voterId, sig]`, **BLS** | `[slot, ebHash, word16, **DSIGN**]` |
+| certificate | bitfield + **BLS aggregate**, quorum-verified | **`trustNoVerify { ebPoint }`** (mocked) |
+| EB | map `{hash → uint}` ✓ | map `{hash → word32}` |
+| fetch | `MultiBlockRequest([ebHash])` + index list | **point-addressed + `TxBitmaps`** (word16/word64) |
+| fetch Done tag | 5 | **9** |
+
+## Implication — a decision (see plan §10 / OPEN)
+
+bean's Leios is **CIP-faithful** (the real BLS scheme, real certificates, 4 protocols) — the
+correct *end state*, but **not what the testnet speaks today**. Following the live testnet
+requires a **demo-wire compatibility layer** (2 protocols at 18/19, point/`TxBitmaps`
+addressing, DSIGN votes, trust-no-verify certs) that is **throwaway** the moment the testnet
+moves to the real protocol. **OPEN:** reshape bean to the demo wire to follow the live
+testnet now, vs. keep bean CIP-faithful and track the testnet until it adopts the real
+scheme. bean's `EndorserBlock` (map hash→size + hash-of-encoding) is already wire-close; the
+rest (protocol split, point shape, vote crypto, cert, fetch addressing) would need a demo
+adapter.

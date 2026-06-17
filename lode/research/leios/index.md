@@ -9,3 +9,4 @@ title: "research/leios/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Ouroboros Linear Leios (CIP-0164) — spec digest](cip-0164.md)
+- [Leios testnet wire — the live prototype (vs the CIP / bean)](testnet-wire.md)
