@@ -1,6 +1,6 @@
 # ADR-0018: Ouroboros Leios (Linear, CIP-0164) architecture
 
-- **Status:** Proposed — **M8.0 (foundation) starting**; M8.1+ (wire/ledger
+- **Status:** Proposed — **M9.0 (foundation) starting**; M9.1+ (wire/ledger
   codecs) deferred until the Leios + Dijkstra CDDL freezes. Implementation plan
   [../plan/leios-implementation.md](../plan/leios-implementation.md); spec digest
   [../research/leios/cip-0164.md](../research/leios/cip-0164.md).
@@ -66,12 +66,12 @@ mini-protocols), **crypto** (BLS12-381 aggregate signatures + certificates),
 2. **Certificate verification is consensus-relevant.** An RB whose `eb_certificate`
    fails BLS-verify / committee-membership / quorum (τ) / EB-hash binding is
    **invalid** and rejected (fail-loud), exactly like a bad KES/VRF header. So the
-   read/follow path (M8.1) carries cert verification + committee selection, and most
+   read/follow path (M9.1) carries cert verification + committee selection, and most
    correctness value lands before any SPO feature.
-3. **Staged, owner-gated rollout** (plan §5): **M8.0** foundation (freeze-independent
-   crypto + value types) now; **M8.1** follow → **M8.2** validate (the relay/wallet
-   role); **M8.3** vote → **M8.4** produce, **owner-gated** like M3.x/M4.5; **M8.5**
-   hardening. **No Leios byte codec is committed against a moving CDDL** — gate M8.1+
+3. **Staged, owner-gated rollout** (plan §5): **M9.0** foundation (freeze-independent
+   crypto + value types) now; **M9.1** follow → **M9.2** validate (the relay/wallet
+   role); **M9.3** vote → **M9.4** produce, **owner-gated** like M3.x/M4.5; **M9.5**
+   hardening. **No Leios byte codec is committed against a moving CDDL** — gate M9.1+
    on the freeze, re-pin to an upstream commit at build, golden-test positive +
    negative (rules 4/8), with the block-body-hash as its own pinned-vector task.
 
@@ -81,7 +81,7 @@ mini-protocols), **crypto** (BLS12-381 aggregate signatures + certificates),
   rewrite; each new surface sits in the module that already owns its concern; the BLS
   primitive (blst) is reused — the scheme is the only new crypto, shared with any future
   Mithril signer.
-- **+** M8.0 (BLS scheme over existing blst, committee, quorum, value types) is decoupled
+- **+** M9.0 (BLS scheme over existing blst, committee, quorum, value types) is decoupled
   from the spec freeze, so safe progress starts immediately — and needs no new module or
   nix change.
 - **−** New sub-packages across `crypto-ffi-sodium`/`network-protocols`/`consensus`/
@@ -89,7 +89,7 @@ mini-protocols), **crypto** (BLS12-381 aggregate signatures + certificates),
   ledger state, and the block-body hash are each non-trivial and must be golden-tested
   against upstream before byte formats are claimed correct.
 - **−** Pre-freeze: the wire/ledger codecs must be (re-)pinned at implementation time,
-  not now; provisional codecs written for M8.0 carry round-trip tests only (encode∘
+  not now; provisional codecs written for M9.0 carry round-trip tests only (encode∘
   decode = id) until upstream golden vectors exist.
 
 Does **not** cover full (decoupled-IB) Leios, SNARK/DAS scaling, or CIP-118 grouping —
