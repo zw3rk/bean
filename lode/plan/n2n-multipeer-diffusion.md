@@ -1,8 +1,31 @@
 # N2N multi-peer + block/mempool diffusion — scope, design, plan
 
-Status: **proposed** (design for review; not yet implemented). Owner: producer/consensus
-stream. Relates to G6 (chain selection + multi-peer) in
+Status: **implemented** (Stages 0/1 + Stage 3 inbound shipped; architecture recorded in
+[../decisions/0017-unified-n2n-diffusion-layer.md](../decisions/0017-unified-n2n-diffusion-layer.md)).
+Owner: producer/consensus stream. Relates to G6 (chain selection + multi-peer) in
 [block-producer-readiness.md](block-producer-readiness.md).
+
+**Done:**
+- **Stage 0** ✓ — `NodeFollower` runs the duplex bundle on its outbound connection
+  (`N2nDuplex`); forged blocks diffuse to the upstream relay behind NAT.
+- **Stage 1** ✓ — extracted the bundle into `N2nDuplex`; `MultiPeerFollower.tcpFactory`
+  starts it on every peer connection (multi-peer follow **with** diffusion), sharing one
+  `ChainDb` + `Mempool`. Praos fork choice (`MultiPeerSelection`) was already in place.
+  Tests: `N2nDuplexTest`, `N2nRespondersTest` (loopback `Mux` — a peer syncs our chain +
+  fetches our tip block).
+- **Stage 2** ≈ — peer governor is the *flat* stake-weighted ledger-peer set
+  (`GovernorPeerProvider`) + dynamic churn + reconnect/ban/bounds in `MultiPeerFollower`.
+  The ouroboros-network hot/warm/cold **tiering** is a deliberate simplification (ADR-0017).
+- **Stage 3 inbound** ✓ — `FullNodeMain --listen <port>` runs `RelayServer` so the network
+  can dial us (paired with the `x.zw3rkpool.com:3001` forward) and sync our chain.
+
+**Deferred as optional (ADR-0017):** following inbound peers (vs only serving them); the
+PeerSharing mini-protocol (ledger peers already cover discovery).
+
+**Deploy/validate (operational, pending):** redeploy the diffusing build to darwin-2 with
+`--ledger-peers` (multi-peer diffusion) + `--listen 3001`, gated on the σ-fix forge
+validation and the inbound tunnel coming up. KPI: the share of forged blocks that land on
+the canonical chain (Koios).
 
 ---
 
