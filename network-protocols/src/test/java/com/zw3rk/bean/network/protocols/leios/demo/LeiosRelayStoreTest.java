@@ -1,0 +1,107 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.leios.demo;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The store-and-forward backing for bean as a Leios relay: holds the EBs / EB-tx bodies / votes it
+ * has, serves them by {@link DemoPoint} (honouring the requested {@code TxBitmaps} selection), and
+ * exposes a notification queue so the {@link DemoLeiosNotifyServer} can push offers/votes onward.
+ */
+final class LeiosRelayStoreTest {
+
+  private static byte[] h(int seed) {
+    byte[] b = new byte[32];
+    for (int i = 0; i < 32; i++) {
+      b[i] = (byte) (seed + i);
+    }
+    return b;
+  }
+
+  @Test
+  void selectedIndicesAreLsbFirstAcrossChunks() {
+    // chunk 0 bits {0,2} → indices 0,2; chunk 1 bit {2} → index 66. Sorted ascending.
+    List<Integer> idx =
+        LeiosRelayStore.selectedIndices(
+            List.of(
+                new DemoLeiosFetch.ChunkBitmap(0, 0b101L),
+                new DemoLeiosFetch.ChunkBitmap(1, 1L << 2)));
+    assertEquals(List.of(0, 2, 66), idx);
+  }
+
+  @Test
+  void servesEbBodyAndTxsBySelection() {
+    LeiosRelayStore store = new LeiosRelayStore();
+    DemoLeiosFetch.Block eb =
+        new DemoLeiosFetch.Block(
+            List.of(
+                new DemoLeiosFetch.TxRef(h(1), 3),
+                new DemoLeiosFetch.TxRef(h(2), 2),
+                new DemoLeiosFetch.TxRef(h(3), 4)));
+    DemoPoint point = new DemoPoint(7, eb.computeEbHash());
+    byte[] t0 = {1, 2, 3};
+    byte[] t1 = {4, 5};
+    byte[] t2 = {6, 7, 8, 9};
+    store.putEb(point, eb);
+    store.putTxs(point, List.of(t0, t1, t2));
+
+    assertTrue(store.block(point).isPresent());
+    assertEquals(3, store.block(point).orElseThrow().references().size());
+
+    // selectFirst(2) → first two txs; a single high-index bit → just that tx.
+    List<byte[]> first2 = store.txs(point, DemoLeiosFetch.selectFirst(2));
+    assertEquals(2, first2.size());
+    assertArrayEquals(t0, first2.get(0));
+    assertArrayEquals(t1, first2.get(1));
+
+    List<byte[]> justThird = store.txs(point, List.of(new DemoLeiosFetch.ChunkBitmap(0, 1L << 2)));
+    assertEquals(1, justThird.size());
+    assertArrayEquals(t2, justThird.get(0));
+  }
+
+  @Test
+  void unknownPointServesNothing() {
+    LeiosRelayStore store = new LeiosRelayStore();
+    DemoPoint unknown = new DemoPoint(1, h(9));
+    assertFalse(store.block(unknown).isPresent());
+    assertTrue(store.txs(unknown, DemoLeiosFetch.selectFirst(4)).isEmpty());
+  }
+
+  @Test
+  void putEnqueuesNotificationsForPush() throws Exception {
+    LeiosRelayStore store = new LeiosRelayStore();
+    DemoLeiosFetch.Block eb = new DemoLeiosFetch.Block(List.of(new DemoLeiosFetch.TxRef(h(1), 5)));
+    DemoPoint point = new DemoPoint(9, eb.computeEbHash());
+    store.putEb(point, eb); // → a BlockOffer
+    store.putTxs(point, List.of(new byte[] {1})); // → a BlockTxsOffer
+    store.putVotes(
+        List.of(new DemoLeiosNotify.Vote(9, point.ebHash(), 0, new byte[48]))); // → Votes
+
+    DemoLeiosNotifyServer.Source source = store.notificationSource();
+    assertEquals(
+        DemoLeiosNotify.BlockOffer.class, source.next().getClass(), "EB offer pushed first");
+    assertEquals(DemoLeiosNotify.BlockTxsOffer.class, source.next().getClass());
+    assertEquals(DemoLeiosNotify.Votes.class, source.next().getClass());
+  }
+}

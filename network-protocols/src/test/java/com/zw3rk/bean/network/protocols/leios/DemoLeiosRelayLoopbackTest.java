@@ -27,9 +27,8 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import java.util.List;
-import java.util.Optional;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -66,25 +65,11 @@ final class DemoLeiosRelayLoopbackTest {
     List<byte[]> txBodies =
         List.of(new byte[] {1, 2, 3}, new byte[] {4, 5}, new byte[] {6, 7, 8, 9});
 
-    DemoLeiosFetchServer.Store store =
-        new DemoLeiosFetchServer.Store() {
-          @Override
-          public Optional<DemoLeiosFetch.Block> block(DemoPoint p) {
-            return p.equals(point) ? Optional.of(eb) : Optional.empty();
-          }
-
-          @Override
-          public List<byte[]> txs(DemoPoint p, List<DemoLeiosFetch.ChunkBitmap> bitmaps) {
-            return txBodies; // serve all (the loopback requests selectFirst(3))
-          }
-        };
-
-    // Notify source: announce the EB (a BlockOffer) then a vote bundle, then end.
-    LinkedBlockingQueue<DemoLeiosNotify> notifications = new LinkedBlockingQueue<>();
-    notifications.add(new DemoLeiosNotify.BlockOffer(point, eb.totalTxBytes()));
-    notifications.add(
-        new DemoLeiosNotify.Votes(
-            List.of(new DemoLeiosNotify.Vote(4242, point.ebHash(), 7, new byte[48]))));
+    // Store-and-forward relay state: what bean acquired (e.g. while following), now served onward.
+    LeiosRelayStore store = new LeiosRelayStore();
+    store.putEb(point, eb); // enqueues a BlockOffer
+    store.putTxs(point, txBodies); // enqueues a BlockTxsOffer
+    store.putVotes(List.of(new DemoLeiosNotify.Vote(4242, point.ebHash(), 7, new byte[48])));
 
     AtomicBoolean running = new AtomicBoolean(true);
     try (LoopbackMuxes muxes = new LoopbackMuxes()) {
@@ -95,7 +80,7 @@ final class DemoLeiosRelayLoopbackTest {
       Thread.ofVirtual()
           .start(
               () ->
-                  new DemoLeiosNotifyServer(notifyResponder, notifications::take)
+                  new DemoLeiosNotifyServer(notifyResponder, store.notificationSource())
                       .serve(running::get));
 
       // ---- client (follower) side ----
@@ -107,6 +92,9 @@ final class DemoLeiosRelayLoopbackTest {
       assertEquals(point.slot(), offer.point().slot());
       assertArrayEquals(point.ebHash(), offer.point().ebHash());
 
+      notify.send(new DemoLeiosNotify.RequestNext().encode());
+      assertInstanceOf(
+          DemoLeiosNotify.BlockTxsOffer.class, DemoLeiosNotify.decode(notify.receiveItem()));
       notify.send(new DemoLeiosNotify.RequestNext().encode());
       DemoLeiosNotify.Votes votes =
           assertInstanceOf(
