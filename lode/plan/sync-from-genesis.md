@@ -518,11 +518,17 @@ fabricated.
 | Step | What landed | Vector / proof |
 |---|---|---|
 | **M8.0a** | `Era` registry extended backward (`BYRON…BABBAGE`, `codecsImplemented=false`) — recognised + named on the wire, still gated out of decoding | behaviour-preserving; decode sites filter on `codecsImplemented`; `EraTest` |
-| **M8 crypto** | `crypto/Sha3` (SHA3-256) — the hash Byron's address root adds (`Blake2b224(SHA3-256(·))`) | NIST FIPS-202 KATs (`""`, `"abc"`) |
-| **M8.0b** | new `ledger-byron` module + `Base58` codec (Byron address text form) | canonical Bitcoin `base58_encode_decode.json` KATs |
-| **M8 byron** | `ByronAddress` decode (CIP-0019 envelope), CRC32-validated | real Yoroi mainnet + Daedalus testnet addresses; CRC self-validates the decode |
+| **M8.0b** | new `ledger-api` module + `BootstrapMode {SNAPSHOT,GENESIS,VERIFY}` seam (ADR-0018); `defaultMode()==SNAPSHOT` keeps turbodaedalus the default | `BootstrapModeTest` (flag parse, default, negatives) |
+| **M8.2 seam** | `consensus/ConsensusProtocol` — exhaustive `Era`→{OBFT, TPraos, Praos}; `implemented()`=Praos only | digest §3; `ConsensusProtocolTest` (Vasil boundary, per-era) |
+| **M8.8 fdn** | new `ledger-byron` module + `Base58` codec | canonical Bitcoin `base58_encode_decode.json` KATs |
+| **M8.8 fdn** | `crypto/Sha3` (SHA3-256) — Byron address-root hash (`Blake2b224(SHA3-256(·))`) | NIST FIPS-202 KATs (`""`, `"abc"`) |
+| **M8.8 fdn** | `ByronAddress` decode **+ encode** (CIP-0019 envelope), CRC32-validated | real Yoroi mainnet + Daedalus testnet addresses; CRC self-validates; component re-encode reproduces wire bytes |
+
+Full `verify-rules` (license, commit-trailers, tech-debt, docs, native-access,
+dependency-direction) is green across all of the above.
 
 **Next (fixture-gated):** the Byron address-root composition (needs a key→address
 vector), then M8.0c/d (network genesis configs + the snapshot-bracket fixture
 tooling), then M8.2 consensus golden vectors (Byron OBFT, TPraos) and the per-era
-codecs. These require the upstream-fixture porting that the gates mandate.
+codecs. These require the upstream-fixture porting + per-era snapshot generation that
+the G-CODEC/G-CONSENSUS/G-REPLAY gates mandate — built, not fabricated.
