@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
@@ -47,32 +48,40 @@ final class LiveEpochNonceTest {
   void returnsTheNonceOnlyForThePublishedEpoch() {
     LiveEpochNonce holder = new LiveEpochNonce();
     byte[] eta = filled(32, 0xAB);
-    holder.set(1331, eta);
+    byte[] next = filled(32, 0xCD);
+    holder.set(1331, eta, next);
 
     assertArrayEquals(eta, holder.forEpoch(1331), "η for the published epoch");
     assertNull(holder.forEpoch(1330), "null for an earlier epoch");
     assertNull(holder.forEpoch(1332), "null for a not-yet-reached epoch");
+    assertEquals(1331, holder.currentEpoch(), "the published current epoch");
+    assertArrayEquals(
+        next, holder.nextEpochNonce(), "the next epoch's η (for the schedule emitter)");
   }
 
   @Test
   void lastPublishWins() {
     LiveEpochNonce holder = new LiveEpochNonce();
-    holder.set(1331, filled(32, 0x01));
-    holder.set(1332, filled(32, 0x02));
+    holder.set(1331, filled(32, 0x01), filled(32, 0x11));
+    holder.set(1332, filled(32, 0x02), filled(32, 0x22));
 
     assertNull(holder.forEpoch(1331), "the previous epoch's η is no longer served");
     assertArrayEquals(filled(32, 0x02), holder.forEpoch(1332));
+    assertArrayEquals(filled(32, 0x22), holder.nextEpochNonce(), "next-epoch η also updates");
   }
 
   @Test
   void setDefensivelyCopiesSoLaterMutationOfTheCallerArrayDoesNotLeak() {
     LiveEpochNonce holder = new LiveEpochNonce();
     byte[] eta = filled(32, 0x07);
-    holder.set(1331, eta);
-    java.util.Arrays.fill(eta, (byte) 0x00); // mutate the caller's array after publishing
+    byte[] next = filled(32, 0x70);
+    holder.set(1331, eta, next);
+    java.util.Arrays.fill(eta, (byte) 0x00); // mutate the caller's arrays after publishing
+    java.util.Arrays.fill(next, (byte) 0x00);
 
     assertArrayEquals(
         filled(32, 0x07), holder.forEpoch(1331), "stored η is insulated from the caller");
+    assertArrayEquals(filled(32, 0x70), holder.nextEpochNonce(), "stored next-η is insulated too");
   }
 
   @Test
@@ -81,7 +90,7 @@ final class LiveEpochNonceTest {
     // forEpoch hands back the stored array rather than copying on every per-slot read.
     LiveEpochNonce holder = new LiveEpochNonce();
     byte[] eta = filled(32, 0x09);
-    holder.set(1331, eta);
+    holder.set(1331, eta, filled(32, 0x90));
     assertSame(holder.forEpoch(1331), holder.forEpoch(1331));
   }
 }

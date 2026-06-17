@@ -242,9 +242,10 @@ public final class MultiPeerFollower {
   /**
    * A peer validator's (epoch, η), captured in the peer's own thread for safe cross-thread publish.
    */
-  private record EpochNonceSnapshot(long epoch, byte[] nonce) {
+  private record EpochNonceSnapshot(long epoch, byte[] nonce, byte[] nextNonce) {
     EpochNonceSnapshot {
       nonce = nonce.clone();
+      nextNonce = nextNonce.clone();
     }
   }
 
@@ -597,7 +598,10 @@ public final class MultiPeerFollower {
     if (liveEpochNonce != null) {
       nonceByPeer.put(
           peer,
-          new EpochNonceSnapshot(state.validator.currentEpoch(), state.validator.epochNonce()));
+          new EpochNonceSnapshot(
+              state.validator.currentEpoch(),
+              state.validator.epochNonce(),
+              state.validator.nextEpochNonce()));
     }
     selectAndMaybeSwitch();
   }
@@ -635,7 +639,7 @@ public final class MultiPeerFollower {
         if (liveEpochNonce != null) {
           EpochNonceSnapshot snap = nonceByPeer.get(peer);
           if (snap != null) {
-            liveEpochNonce.set(snap.epoch(), snap.nonce());
+            liveEpochNonce.set(snap.epoch(), snap.nonce(), snap.nextNonce());
           }
         }
         // One line per adopted run (each is a batch of up to BATCH_HEADERS blocks, seconds apart).

@@ -305,6 +305,15 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     return nonces.epoch().value();
   }
 
+  /**
+   * The η projected for the <b>next</b> epoch (candidate ⭒ last-epoch-block). Determined once the
+   * chain is past the randomness-stabilisation window; used to compute the upcoming epoch's
+   * leadership schedule from the live state (see {@code LeadershipScheduleEmitter}).
+   */
+  byte[] nextEpochNonce() {
+    return nonces.nextEpochNonce().value();
+  }
+
   /** The epoch this validator's candidate tip is in (pairs with {@link #epochNonce()}). */
   long currentEpoch() {
     return currentEpoch;

@@ -47,14 +47,17 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce {
   // stale (epoch, nonce) pair are harmless — forEpoch only returns when epoch matches the query.
   private volatile long epoch = Long.MIN_VALUE;
   private volatile byte[] nonce = null;
+  private volatile byte[] nextNonce = null;
 
   /**
-   * Publish the selected chain's epoch nonce. Called by the follow after an adoption with the
-   * winning validator's current epoch + η. The bytes are defensively copied.
+   * Publish the selected chain's nonces. Called by the follow after an adoption with the winning
+   * validator's current epoch, its η, and the projected η of the <b>next</b> epoch (for the
+   * leadership-schedule emitter). The bytes are defensively copied.
    */
-  public void set(long epoch, byte[] nonce) {
+  public void set(long epoch, byte[] nonce, byte[] nextNonce) {
     this.nonce = nonce.clone();
-    this.epoch = epoch; // publish last: a reader seeing this epoch sees the nonce written above
+    this.nextNonce = nextNonce.clone();
+    this.epoch = epoch; // publish last: a reader seeing this epoch sees the nonces written above
   }
 
   /**
@@ -65,5 +68,18 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce {
   @Override
   public byte[] forEpoch(long epoch) {
     return this.epoch == epoch ? nonce : null;
+  }
+
+  /** The epoch the selected chain is in, or {@code Long.MIN_VALUE} before the first publish. */
+  public long currentEpoch() {
+    return epoch;
+  }
+
+  /**
+   * The projected η for the epoch <em>after</em> {@link #currentEpoch()} (for the next-epoch
+   * leadership schedule), or {@code null} before the first publish. Internal reference — read-only.
+   */
+  public byte[] nextEpochNonce() {
+    return nextNonce;
   }
 }

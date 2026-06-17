@@ -104,6 +104,11 @@ public final class FullNodeMain {
     String network = "preview";
     Path socket = null;
     Path snapshotState = null; // optional Conway snapshot `state` file → real pparams over N2C
+    // --leadership-ical <file>: emit our pools' leadership schedule for the UPCOMING epoch
+    // (computed
+    // from the live η + σ the producer forges with) to an iCalendar file, refreshed each epoch.
+    // Requires --producer + --ledger-peers (the live next-epoch η source). null ⇒ off.
+    Path leadershipIcal = null;
     // CONS-2 enforce flip: when set, the phase-1 block monitor REJECTS a followed block whose
     // transactions bean's phase-1 (incl. the TX-8/9/10 + GOV checks) would reject, instead of only
     // logging the divergence. OFF by default — gate it on a divergence-clean soak (see
@@ -162,6 +167,7 @@ public final class FullNodeMain {
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
         case "--metrics-port" -> metricsPort = Integer.parseInt(args[++i]);
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
+        case "--leadership-ical" -> leadershipIcal = Path.of(args[++i]);
         case "--enforce-validation" -> enforceValidation = true;
         case "--peers" -> peers = List.of(args[++i].split(","));
         case "--ledger-peers" -> ledgerPeerTarget = Integer.parseInt(args[++i]);
@@ -407,8 +413,10 @@ public final class FullNodeMain {
             relay.port());
       }
       // Live performance metrics surface (opt-in via --metrics-port; lode/plan/live-performance-
-      // framework.md §4 C8). LiveMetrics opens its own RecordingStream over the bean.block events and
-      // aggregates the propagation/adoption CDFs; MetricsServer exposes them on /metrics; a periodic
+      // framework.md §4 C8). LiveMetrics opens its own RecordingStream over the bean.block events
+      // and
+      // aggregates the propagation/adoption CDFs; MetricsServer exposes them on /metrics; a
+      // periodic
       // thread logs the one-line summary. All null (and zero overhead) when the port is 0. Declared
       // final here so the shutdown hook can close them.
       final LiveMetrics liveMetrics = metricsPort > 0 ? new LiveMetrics(2048) : null;
@@ -631,6 +639,69 @@ public final class FullNodeMain {
             enforceValidation,
             liveEpochNonce, // multi-peer η source; null ⇒ single-peer uses the HeaderMonitor
             running::get);
+      }
+
+      // --leadership-ical: emit our pools' UPCOMING-epoch leadership schedule from the live state.
+      // The next epoch's η (liveEpochNonce.nextEpochNonce()) is determined once past the
+      // randomness-stabilisation window, and σ comes from the ledger tracker's self-frozen mark —
+      // so
+      // the running node can write the schedule directly (no Mithril snapshot at the prior epoch
+      // needed). A virtual thread polls until both are available, emits for currentEpoch+1, and
+      // re-emits when the epoch advances. Needs the multi-peer η source (liveEpochNonce).
+      if (leadershipIcal != null && producerMode && liveEpochNonce != null) {
+        Optional<Instant> sysStart = networkSystemStart(target.magic());
+        if (sysStart.isEmpty()) {
+          System.err.println(
+              "--leadership-ical disabled: no system start configured for " + network);
+        } else {
+          final Path icalOut = leadershipIcal;
+          final LiveEpochNonce nonces = liveEpochNonce;
+          final LedgerStateTracker tracker = ledgerStateTracker;
+          final java.util.List<Path> keyDirs =
+              poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
+          final EpochSchedule scheduleEpochs = EpochSchedule.forNetwork(network);
+          final Instant start = sysStart.get();
+          Thread.ofVirtual()
+              .name("leadership-ical")
+              .start(
+                  () -> {
+                    long emitted = Long.MIN_VALUE;
+                    while (running.get()) {
+                      long cur = nonces.currentEpoch();
+                      byte[] nextEta = nonces.nextEpochNonce();
+                      long tgt = cur + 1;
+                      if (cur != Long.MIN_VALUE
+                          && nextEta != null
+                          && tgt != emitted
+                          && tracker.poolDistributionForEpoch(tgt).isPresent()) {
+                        try {
+                          LeadershipScheduleEmitter.emit(
+                              icalOut,
+                              tgt,
+                              nextEta,
+                              keyDirs,
+                              tracker,
+                              scheduleEpochs,
+                              start,
+                              Ratio.of(1, SLOT_COEFF_INVERSE));
+                          emitted = tgt;
+                        } catch (Exception e) {
+                          System.err.println("⚠ leadership-ical emit failed: " + e.getMessage());
+                        }
+                      }
+                      try {
+                        Thread.sleep(30_000);
+                      } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                      }
+                    }
+                  });
+          System.out.printf(
+              "📅 --leadership-ical: emitting the upcoming epoch's schedule to %s (once caught"
+                  + " up)%n",
+              icalOut);
+        }
       }
 
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
