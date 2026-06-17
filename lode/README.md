@@ -71,6 +71,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0016-extract-data-cbor-from-builtins.md](decisions/0016-extract-data-cbor-from-builtins.md) — ADR-0016: Extract the Data-CBOR codec from `Builtins` into `DataCbor`
 - [decisions/0017-unified-n2n-diffusion-layer.md](decisions/0017-unified-n2n-diffusion-layer.md) — ADR-0017: Unified N2N diffusion layer — the duplex `N2nDuplex` bundle
 - [decisions/0018-genesis-sync-full-historical-validation.md](decisions/0018-genesis-sync-full-historical-validation.md) — ADR-0018: Sync from genesis — full historical validation
+- [decisions/0018-leios-architecture.md](decisions/0018-leios-architecture.md) — ADR-0013: Ouroboros Leios (Linear, CIP-0164) architecture
 - [decisions/0019-adopt-okf-for-lode.md](decisions/0019-adopt-okf-for-lode.md) — ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`
 - [decisions/0020-history-truncation.md](decisions/0020-history-truncation.md) — ADR-0020: Configurable history truncation (chunked block store + pruning)
 - [decisions/0021-indexer-memory-rca.md](decisions/0021-indexer-memory-rca.md) — ADR-0021 — Indexer memory: RCA and the path to a lean index
@@ -130,6 +131,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/kalxas-tokenized-access-passes-prd.md](plan/kalxas-tokenized-access-passes-prd.md) — Kalxas tokenized access passes - Cardano-native credentials for bounded intelligence access
 - [plan/koios-parity-out-of-substrate-increments.md](plan/koios-parity-out-of-substrate-increments.md) — Koios parity — the 6 out-of-substrate endpoint increments
 - [plan/koios-parity-roadmap.md](plan/koios-parity-roadmap.md) — Koios parity roadmap — bring Kalxas to full Koios API coverage
+- [plan/leios-implementation.md](plan/leios-implementation.md) — Ouroboros Leios (Linear, CIP-0164) — implementation plan
 - [plan/light-relay-build-handoff.md](plan/light-relay-build-handoff.md) — Light bean-relay — build + deploy handoff (#58)
 - [plan/light-relay-roadmap.md](plan/light-relay-roadmap.md) — Light relay — remaining-work roadmap (#58)
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)
@@ -337,6 +339,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/ledger/sigma-undercount-158-rca.md](research/ledger/sigma-undercount-158-rca.md) — The σ under-count that false-rejects marginal canonical blocks (#158)
 - [research/ledger/snapshot-format.md](research/ledger/snapshot-format.md) — Conway ledger snapshot — format, acquisition, decode (M2)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
+- [research/leios/cip-0164.md](research/leios/cip-0164.md) — Ouroboros Linear Leios (CIP-0164) — spec digest
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
 - [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2
 - [research/networking/diffusion-reach-and-peer-selection.md](research/networking/diffusion-reach-and-peer-selection.md) — Diffusion reach — what peer-selection favours, and where bean stands

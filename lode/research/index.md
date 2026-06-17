@@ -21,6 +21,7 @@ title: "research/ index"
 - 📁 [genesis-sync/](genesis-sync/index.md)
 - 📁 [indexer/](indexer/index.md)
 - 📁 [ledger/](ledger/index.md)
+- 📁 [leios/](leios/index.md)
 - 📁 [mithril/](mithril/index.md)
 - 📁 [networking/](networking/index.md)
 - 📁 [ouroboros-network/](ouroboros-network/index.md)
