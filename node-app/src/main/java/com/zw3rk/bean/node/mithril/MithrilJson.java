@@ -24,7 +24,7 @@ import java.util.Map;
  * artifacts node bootstrap consumes: the Mithril {@code ancillary_manifest.json} / certificate
  * chain, and the network <b>genesis</b> configs (genesis-sync M8.0c, {@link
  * com.zw3rk.bean.node.genesis.ShelleyGenesis}). Parses objects, arrays, strings (with the
- * standard escapes incl. {@code \\uXXXX}), numbers, and the literals — returning {@link Map}
+ * standard escapes incl. {@code \\uHHHH}), numbers, and the literals — returning {@link Map}
  * ({@link LinkedHashMap}, insertion order preserved), {@link java.util.List}, {@link String},
  * {@link Long} (integral) or {@link Double} (fractional), {@link Boolean}, or {@code null}. It is
  * not a general-purpose codec (bean speaks CBOR on the wire); it exists solely so node bootstrap
