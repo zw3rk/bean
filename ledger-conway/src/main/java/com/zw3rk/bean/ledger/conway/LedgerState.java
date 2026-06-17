@@ -446,6 +446,22 @@ public final class LedgerState {
     rewardBalances.putAll(balances);
   }
 
+  /**
+   * Seed the live <b>delegation map</b> (staking credential → pool id) from the bootstrap
+   * snapshot's accounts ({@code SnapshotLoader#loadAccounts}, the DState {@code poolDelegation}
+   * field). <b>Required for leadership past the snapshot epoch+1:</b> {@link #freezeLiveSnapshot}
+   * iterates this map to build each self-frozen stake snapshot. The snapshot's <em>stored</em>
+   * mark/set/go carry the per-pool σ for the snapshot epoch and +1 (used directly), but every later
+   * epoch's σ is a mark bean <em>self-freezes</em> from the live delegation map — so without this
+   * seed the live map holds only post-bootstrap delegation certs, the self-frozen σ is (almost)
+   * empty, and the producer leads nothing from epoch+2 on. Each seeded credential is also a
+   * registered staker.
+   */
+  public void seedDelegations(Map<Credential, byte[]> delegationsByCredential) {
+    delegations.putAll(delegationsByCredential);
+    registeredStake.addAll(delegationsByCredential.keySet());
+  }
+
   /** Accrue a block's transaction fees into the fees pot (consumed by the next reward update). */
   public void accrueFees(long fees) {
     if (pots != null && fees != 0) {

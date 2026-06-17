@@ -240,7 +240,8 @@ final class LedgerStateTest {
 
     s.tickEpoch(); // set ← old mark; now in epoch 301
     long after = s.poolDistributionForEpoch(301L).orElseThrow().pools().get(0).stakeNumerator();
-    assertEquals(before, after, "pd for epoch 301 is identical before the tick (mark) and after (set)");
+    assertEquals(
+        before, after, "pd for epoch 301 is identical before the tick (mark) and after (set)");
 
     // beyond the +1 window there is no answer (consumer falls back)
     assertTrue(s.poolDistributionForEpoch(303L).isEmpty());
@@ -264,6 +265,30 @@ final class LedgerStateTest {
     s.tickEpoch(); // set ← the live-frozen mark
     PoolDistribution pd = s.poolDistributionForEpoch(302L).get();
     assertEquals(1, pd.pools().size());
+    assertEquals(100L, pd.pools().get(0).stakeNumerator());
+  }
+
+  @Test
+  void bootstrapSeededDelegationsSurviveIntoTheSelfFrozenDistribution() {
+    // Regression: a delegation present in the BOOTSTRAP snapshot (seeded via seedDelegations from
+    // SnapshotLoader.loadAccounts' poolDelegation) — NOT a followed cert — must appear in bean's
+    // SELF-FROZEN σ. The snapshot's stored mark/set carry σ for the snapshot epoch + 1, but every
+    // later epoch is a mark bean freezes from the live delegation map; without seeding that map the
+    // producer leads nothing from epoch+2 on (observed live: BEAN1 forged at e+1 from the seeded
+    // snapshot, but BEAN2-10 — active at e+2 — never forged because the self-frozen σ was empty).
+    byte[] poolA = filled(28, 0xAA);
+    Credential c = key(0x55); // == Addresses.stakeCredentialOf(baseAddress(0x55))
+    LedgerState s = new LedgerState();
+    s.seedPoolVrf(vrfSeed(poolA, vrf(0x01)));
+    s.seedDelegations(Map.of(c, poolA)); // the bootstrap seed (the fix), instead of applyStakeCerts
+    s.seedUtxo(new Transaction.Input(filled(32, 0xA0), 0), baseAddress(0x55), 100L);
+    s.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 300L);
+
+    s.tickEpoch(); // mark ← live {c→poolA, 100} (the first self-freeze)
+    s.tickEpoch(); // set ← that mark → governs epoch 302
+    PoolDistribution pd = s.poolDistributionForEpoch(302L).orElseThrow();
+    assertEquals(
+        1, pd.pools().size(), "bootstrap-seeded delegation must appear in the self-frozen σ");
     assertEquals(100L, pd.pools().get(0).stakeNumerator());
   }
 

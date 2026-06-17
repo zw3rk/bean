@@ -1042,9 +1042,20 @@ public final class FullNodeMain {
       // the discarded blocks — a per-pool deficit that drifts σ low (BlockCountSeedDriftIT).
       ls.seedBlocksThisEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, false));
       java.util.Map<Credential, Long> rewardBalances = new java.util.HashMap<>();
+      // Seed the live delegation map too (cred → pool): freezeLiveSnapshot iterates it to build the
+      // self-frozen σ for every epoch past snapshot+1. Without it the producer leads nothing from
+      // epoch+2 on (the self-frozen mark is empty). Same loadAccounts pass as the reward balances.
+      java.util.Map<Credential, byte[]> delegations = new java.util.HashMap<>();
       SnapshotLoader.loadAccounts(snapshotStateBytes)
-          .forEach((cred, account) -> rewardBalances.put(cred, account.rewards()));
+          .forEach(
+              (cred, account) -> {
+                rewardBalances.put(cred, account.rewards());
+                if (account.poolDelegation() != null) {
+                  delegations.put(cred, account.poolDelegation());
+                }
+              });
       ls.seedRewards(rewardBalances);
+      ls.seedDelegations(delegations);
       snapshotUtxo.forEachLiveOutput(ls::seedUtxo); // incremental stake: one-time O(n) UTxO scan
       System.out.printf("📊 live ledger-state tracker seeded at epoch %d%n", snapshotEpoch);
       return new LedgerStateTracker(
