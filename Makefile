@@ -399,6 +399,8 @@ node-record: ## 🎥 Run the full node with always-on JFR (PROFILE=live|forensic
 
 genesis-replay: ## 🧬 Validate the chain from genesis (witnesses + value conservation) over IMMUTABLE=<dir> GENESIS=<byron-genesis.json> [CHUNKS=N]
 	$(GRADLE) :node-app:genesisReplay -PgenesisArgs="--immutable $(strip $(IMMUTABLE)) --byron-genesis $(strip $(GENESIS)) $(if $(strip $(CHUNKS)),--chunks $(strip $(CHUNKS)),)"
+leios-follow: ## 🧅 Follow the live Leios testnet (RB chain + EB layer; LEIOS_ARGS="--host H --magic N")
+	$(GRADLE) :node-app:leiosFollow -PleiosArgs="$(strip $(LEIOS_ARGS))"
 
 genesis-ratify: ## ⚖️  From-genesis recurring-RATIFY cert: IMMUTABLE=<dir> NETWORK=<n> SHELLEY/GENESIS(byron)/ALONZO/CONWAY_GENESIS=<json> RATIFY_FROM=<epoch> [CONWAY_PV=<n> | PPARAMS=<hex>] [CHUNKS=N] [GENESIS_HEAP=18g]
 	$(GRADLE) :node-app:genesisRatify $(if $(strip $(GENESIS_HEAP)),-PgenesisHeap=$(strip $(GENESIS_HEAP)),) -PratifyArgs="--immutable $(strip $(IMMUTABLE)) --shelley-genesis $(strip $(SHELLEY_GENESIS)) --byron-genesis $(strip $(GENESIS)) --network $(strip $(NETWORK)) $(if $(strip $(CONWAY_GENESIS)),--conway-genesis $(strip $(CONWAY_GENESIS)),) $(if $(strip $(ALONZO_GENESIS)),--alonzo-genesis $(strip $(ALONZO_GENESIS)),) $(if $(strip $(PPARAMS)),--pparams $(strip $(PPARAMS)),) $(if $(strip $(RATIFY_FROM)),--ratify-from $(strip $(RATIFY_FROM)),) $(if $(strip $(CONWAY_PV)),--conway-pv $(strip $(CONWAY_PV)),) $(if $(strip $(CHUNKS)),--chunks $(strip $(CHUNKS)),)"

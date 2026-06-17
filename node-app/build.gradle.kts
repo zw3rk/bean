@@ -228,6 +228,21 @@ tasks.register<JavaExec>("captureStakingQueries") {
     }
 }
 
+// Follow the live Ouroboros Leios testnet (M9.1): chain-sync the Dijkstra RB chain + the Leios EB
+// layer (LeiosNotify offers/votes + LeiosFetch EB bodies) over the mocked/demo wire. Defaults to the
+// public Leios relay (leios-node.play.dev.cardano.org:3001, magic 164).
+//   gradle :node-app:leiosFollow -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR]"
+tasks.register<JavaExec>("leiosFollow") {
+    group = "application"
+    description = "Follow the live Leios testnet: RB chain (chain-sync/block-fetch) + EB layer."
+    mainClass.set("com.zw3rk.bean.node.leios.LeiosFollowMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("leiosArgs")) {
+        args((project.property("leiosArgs") as String).split(" "))
+    }
+}
+
 // Measurement harness (lode/plan/sync-measurement-harness.md): export a fixed block corpus from a
 // local ImmutableDb (the blocks a prior `make node` run settled).
 //   gradle :node-app:corpusExport -PcorpusArgs="--immutable <file> --out <dir> --from-block N --count M"
