@@ -34,6 +34,8 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
 import com.zw3rk.bean.node.bench.StageTimer;
+import com.zw3rk.bean.node.leios.LeiosFollow;
+import com.zw3rk.bean.node.leios.LeiosFollowSink;
 import com.zw3rk.bean.node.perf.jfr.BlockEvents;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
@@ -181,6 +183,42 @@ public final class NodeFollower {
       BlockSink ledger,
       BlockValidator blockValidator,
       HeaderMonitor headerMonitor) {
+    follow(
+        host,
+        port,
+        networkMagic,
+        chainDb,
+        running,
+        reconnectBackoffMillis,
+        mempool,
+        fallbackStart,
+        ledger,
+        blockValidator,
+        headerMonitor,
+        null);
+  }
+
+  /**
+   * As above, plus an optional {@link LeiosFollowSink}: when non-null, layer the Ouroboros Leios
+   * consumer mini-protocols (CIP-0164; M8.1) onto the same connection, so the node also pulls
+   * Endorser Blocks + their transactions and receives committee votes. <b>Only pass a sink when the
+   * peer speaks Leios</b> (the Leios testnet's {@code cardano-node} 11.x+) — against a non-Leios
+   * relay the Leios mini-protocol ids would trip the peer's unassigned-protocol guard and drop the
+   * connection, so it stays {@code null} (off) for today's Preview/mainnet follow.
+   */
+  public static void follow(
+      String host,
+      int port,
+      long networkMagic,
+      ChainDb chainDb,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      Mempool mempool,
+      Point fallbackStart,
+      BlockSink ledger,
+      BlockValidator blockValidator,
+      HeaderMonitor headerMonitor,
+      LeiosFollowSink leiosSink) {
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).
@@ -225,6 +263,14 @@ public final class NodeFollower {
             new LoggingChainReader(
                 new ChainDbChainReader(chainDb), "outbound:" + host + ":" + port),
             mempool);
+
+        // Ouroboros Leios (CIP-0164; M8.1): when a sink is supplied (a Leios peer), layer the four
+        // Leios consumer mini-protocols onto this connection — learn/fetch EBs + their txs, receive
+        // votes. Off (null) against non-Leios relays, which would otherwise drop us for naming the
+        // Leios ids. Ends with the connection, like the diffusion bundle above.
+        if (leiosSink != null) {
+          LeiosFollow.start(mux, leiosSink, running);
+        }
 
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
         BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
