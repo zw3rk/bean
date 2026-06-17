@@ -561,10 +561,14 @@ chain begins at **Alonzo** (verified: chunk-0 block is `[5, alonzo]` with a 15-f
 TPraos header) and runs Alonzo→Babbage→Conway — **no Byron/Shelley/Allegra/Mary blocks**.
 
 **Next (the §10 table above lists what has since landed — overlay exact schedule,
-Praos-header dispatch, KES/opcert authorship, genesis UTxO, `applyBlock`):**
-- **Validated full replay (M8.10)** — reuse `LedgerValidator` (not the naive
-  `applyBlock`) from `GenesisUtxo` over all chunks, gated against the Preview
-  `ledger/` snapshot. One slow end-to-end run; the remaining replay assembly.
+Praos-header dispatch, KES/opcert authorship, genesis UTxO, `applyBlock`, and now the
+era-agnostic `UtxoProjection` that replays the WHOLE Preview chain from genesis with
+zero dangling inputs):**
+- **Validated full replay (M8.10)** — the *tracking* replay is done (`UtxoProjection`
+  over all chunks, no-dangling-input verified). What remains is a *validating* replay:
+  per-tx witness/fee/script checks per era (a multi-era `LedgerValidator`; today's is
+  Conway-only) + a UTxO-state cross-check against the Preview `ledger/` snapshot. This
+  is the substantial multi-era validator effort.
 - **Two-seed VRF stake lottery** — see the finding below.
 
 **VRF finding (2026-06-17).** The `mkSeed` construction is confirmed from upstream
