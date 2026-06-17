@@ -525,6 +525,8 @@ fabricated.
 | **M8.0a** | `Era` registry extended backward (`BYRON…BABBAGE`, `codecsImplemented=false`) — recognised + named on the wire, still gated out of decoding | behaviour-preserving; decode sites filter on `codecsImplemented`; `EraTest` |
 | **M8.0b** | new `ledger-api` module + `BootstrapMode {SNAPSHOT,GENESIS,VERIFY}` seam (ADR-0018); `defaultMode()==SNAPSHOT` keeps turbodaedalus the default | `BootstrapModeTest` (flag parse, default, negatives) |
 | **M8.0c** | `node-app/genesis/ShelleyGenesis` config parser (clock + consensus constants; `protocolVersionEra()` via M8.0a) | real Preview `shelley-genesis.json` fixture; scalars cross-check bean's constants |
+| **M8.0d** | fixture-generation [runbook](../runbooks/genesis-sync-fixtures.md) + first vendored real-block slice (Preview chunk-0 Alonzo blocks) | local synced Preview node DB |
+| **M8.1** | `node-app/replay/ImmutableChunk` — iterate a cardano-node ImmutableDB chunk into era-tagged blocks | real Preview chunk-0 slice; concat==chunk byte-exact round-trip |
 | **M8.2 seam** | `consensus/ConsensusProtocol` — exhaustive `Era`→{OBFT, TPraos, Praos}; `implemented()`=Praos only | digest §3; `ConsensusProtocolTest` (Vasil boundary, per-era) |
 | **M8.8 fdn** | new `ledger-byron` module + `Base58` codec | canonical Bitcoin `base58_encode_decode.json` KATs |
 | **M8.8 fdn** | `crypto/Sha3` (SHA3-256) — Byron address-root hash (`Blake2b224(SHA3-256(·))`) | NIST FIPS-202 KATs (`""`, `"abc"`) |
@@ -533,8 +535,21 @@ fabricated.
 Full `verify-rules` (license, commit-trailers, tech-debt, docs, native-access,
 dependency-direction) is green across all of the above.
 
-**Next (fixture-gated):** the Byron address-root composition (needs a key→address
-vector), then M8.0c/d (network genesis configs + the snapshot-bracket fixture
-tooling), then M8.2 consensus golden vectors (Byron OBFT, TPraos) and the per-era
-codecs. These require the upstream-fixture porting + per-era snapshot generation that
-the G-CODEC/G-CONSENSUS/G-REPLAY gates mandate — built, not fabricated.
+**Local data available (2026-06-17):** a **synced Preview cardano-node DB** (`db/preview/db/`
+— ~14 GB immutable, chunks `00000`–`26487`, + `ledger/` snapshots + all genesis
+configs) and a Conway devnet. Preview hard-forks Shelley→Alonzo **at epoch 0**, so its
+chain begins at **Alonzo** (verified: chunk-0 block is `[5, alonzo]` with a 15-field
+TPraos header) and runs Alonzo→Babbage→Conway — **no Byron/Shelley/Allegra/Mary blocks**.
+
+**Next, now grounded on the local Preview DB (no fabrication):**
+- **M8.2 (TPraos header)** — real Alonzo TPraos headers are in the vendored slice; decode
+  the 15-field/2-VRF body, then verify leadership against the ledger nonce/stake.
+- **M8.4 (Alonzo) + M8.3 (Babbage)** — codec round-trips against real Preview blocks; the
+  Preview `ledger/` snapshots are the G-REPLAY oracle.
+- **M8.10 (Preview)** — a *Preview-from-genesis* replay (Alonzo→Conway, incl. the
+  TPraos→Praos discontinuity) is fully achievable + locally gated.
+
+**Still needs non-local data:** Byron + Shelley/Allegra/Mary (M8.5–M8.8) and mainnet
+(M8.11) require a **preprod** (full Byron→Conway) or **mainnet** node DB — sync one, or
+vendor specific ranges later. The address-root composition still needs a key→address
+vector.
