@@ -1,0 +1,164 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.protocols.leios.FreshestFirstFetchPolicy;
+import com.zw3rk.bean.network.protocols.leios.FreshestFirstFetchPolicy.Offer;
+import com.zw3rk.bean.network.protocols.leios.LeiosAnnounceClient;
+import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotify;
+import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotifyClient;
+import com.zw3rk.bean.network.protocols.leios.LeiosFetch;
+import com.zw3rk.bean.network.protocols.leios.LeiosFetchClient;
+import com.zw3rk.bean.network.protocols.leios.LeiosVotesClient;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+
+/**
+ * The Leios consumer half of the follow loop (CIP-0164; M8.1): over a handshaken {@link Mux}, run the
+ * four Leios mini-protocol consumers and a freshest-first fetch worker so the node learns which
+ * Endorser Blocks exist, pulls their bodies + referenced transactions, and receives committee votes —
+ * handing each to a {@link LeiosFollowSink} (which verifies certs + applies certified EBs to the
+ * ledger). Mirrors how {@code N2nDuplex.start} layers the diffusion bundle onto the same connection.
+ *
+ * <p><b>Flag-gated by construction:</b> {@link NodeFollower} only calls this when a sink is supplied,
+ * because opening the Leios mini-protocol ids against a peer that does not speak Leios (today's
+ * Preview/mainnet relays) would trip the peer's unassigned-protocol guard and tear the connection
+ * down. It is wired and loopback-proven now, ready to enable against the Leios testnet
+ * (cardano-node 11.x+, ~2026-06-23) once its wire/ids are pinned.
+ *
+ * <p>PIN-AT-BUILD: the mux ids + message wire are provisional (see {@code network-protocols/leios}).
+ */
+public final class LeiosFollow {
+
+  private LeiosFollow() {}
+
+  /** Default per-stream credit granted to upstream producers. */
+  public static final int DEFAULT_CREDIT = 64;
+
+  /** Start the Leios consumers + fetch worker on virtual threads; returns immediately. */
+  public static void start(Mux mux, LeiosFollowSink sink, BooleanSupplier running) {
+    start(mux, sink, running, DEFAULT_CREDIT);
+  }
+
+  /** As {@link #start(Mux, LeiosFollowSink, BooleanSupplier)} with an explicit stream credit. */
+  public static void start(Mux mux, LeiosFollowSink sink, BooleanSupplier running, int credit) {
+    OfferQueue offers = new OfferQueue(running);
+
+    Thread.ofVirtual()
+        .name("leios-announce")
+        .start(
+            () ->
+                new LeiosAnnounceClient(mux.channel(MiniProtocolId.LEIOS_ANNOUNCE), credit)
+                    .run(
+                        a -> {
+                          sink.announced(a);
+                          offers.add(new Offer(a.slot(), a.ebHash(), 0));
+                        }));
+
+    Thread.ofVirtual()
+        .name("leios-notify")
+        .start(
+            () ->
+                new LeiosBlockNotifyClient(mux.channel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), credit)
+                    .run(
+                        offer -> {
+                          if (offer instanceof LeiosBlockNotify.BlockOffer bo) {
+                            offers.add(new Offer(bo.slot(), bo.ebHash(), bo.ebSize()));
+                          }
+                          // BlockTxsOffer is handled implicitly: an EB's txs come with its Block.
+                        }));
+
+    Thread.ofVirtual()
+        .name("leios-votes")
+        .start(
+            () ->
+                new LeiosVotesClient(mux.channel(MiniProtocolId.LEIOS_VOTES), credit)
+                    .run(sink::voteReceived));
+
+    LeiosFetchClient fetch = new LeiosFetchClient(mux.channel(MiniProtocolId.LEIOS_FETCH));
+    Thread.ofVirtual().name("leios-fetch").start(() -> fetchLoop(offers, fetch, sink, running));
+  }
+
+  /** Pull the freshest outstanding EB, deliver it to the sink, repeat until shutdown. */
+  private static void fetchLoop(
+      OfferQueue offers, LeiosFetchClient fetch, LeiosFollowSink sink, BooleanSupplier running) {
+    try {
+      while (running.getAsBoolean()) {
+        Offer next = offers.takeFreshest();
+        if (next == null) {
+          return; // shutdown
+        }
+        for (LeiosFetch.Block block : fetch.fetchBlocks(List.of(next.ebHash()))) {
+          sink.ebFetched(block.eb(), block.txs());
+        }
+      }
+    } catch (RuntimeException channelGone) {
+      // the connection dropped — the follow loop will reconnect and restart us.
+    }
+  }
+
+  /**
+   * Outstanding fetch offers, de-duplicated by EB hash, with freshest-first selection. An offer can
+   * arrive from both LeiosAnnounce and LeiosBlockNotify; the one with the known (larger) size wins.
+   * Guarded by an intrinsic lock; the fetch worker blocks on {@link #takeFreshest} until work or
+   * shutdown.
+   */
+  private static final class OfferQueue {
+    private final Object lock = new Object();
+    private final Map<String, Offer> byHash = new HashMap<>();
+    private final BooleanSupplier running;
+
+    OfferQueue(BooleanSupplier running) {
+      this.running = running;
+    }
+
+    void add(Offer offer) {
+      synchronized (lock) {
+        byHash.merge(
+            HexFormat.of().formatHex(offer.ebHash()),
+            offer,
+            (existing, incoming) -> incoming.ebSize() > existing.ebSize() ? incoming : existing);
+        lock.notifyAll();
+      }
+    }
+
+    /** Block until an offer is available (return the freshest, removing it) or shutdown (null). */
+    Offer takeFreshest() {
+      synchronized (lock) {
+        while (byHash.isEmpty()) {
+          if (!running.getAsBoolean()) {
+            return null;
+          }
+          try {
+            lock.wait(200);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+          }
+        }
+        Offer best = FreshestFirstFetchPolicy.pickFreshest(byHash.values()).orElseThrow();
+        byHash.remove(HexFormat.of().formatHex(best.ebHash()));
+        return best;
+      }
+    }
+  }
+}
