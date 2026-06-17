@@ -245,3 +245,60 @@ a full relay.
   (latency/in-flight aware) is a later refinement.
 - Warrants an **ADR** to record the unified-diffusion-layer architecture decision once
   Stage 0/1 shape is confirmed.
+
+---
+
+## 9. Live results (Preview, 2026-06-17/18) — the whole pipeline works; reach is the ceiling
+
+A multi-session live push took a producing BEAN pool from "forged blocks never reach the
+network" to "forged blocks reach real peers but lose the propagation race." Every layer of
+the diffusion pipeline now works; what remains is **not code** — it is stake/reach.
+
+**Fixes landed (each its own commit + tests):**
+- **Producer η under multi-peer.** `--producer` + `--ledger-peers` silently forged nothing:
+  the producer's live η came from the shared `HeaderMonitor`, which `followMultiPeer` never
+  fed → η null at the live epoch → every slot skipped (BEAN6's predicted slot 115024658 was
+  missed at lag 0). Fix: the multi-peer follow publishes the **selected chain's** η (the
+  winning rollback-correct `PeerHeaderValidator`'s) to a `LiveEpochNonce` the producer reads
+  in place of the monitor. Self-maintained η is NOT a substitute (folds only our own blocks →
+  forks on a multi-producer chain). Validated live: BEAN8 then forged its exact predicted slot.
+- **Block-diffusion logging** (`LoggingChainReader`, wrapped per connection on inbound
+  `RelayServer` + outbound `N2nDuplex`). BlockFetch is pull-based, so a peer calling
+  `block()` is the concrete diffusion signal — without it we were blind. It immediately
+  revealed the next two problems.
+- **Inbound handshake handling.** The `x.zw3rkpool.com:3001 → darwin-2` reverse-SSH tunnel
+  IS live and delivering inbound peers, but a port-probe's first SDU decodes to an unassigned
+  mini-protocol (e.g. `0x2F31` = `"/1"` of an HTTP line) → `MuxException` that propagated
+  **uncaught**, drowning real signal. The handshake itself was fine (a real peer completed it
+  at v14). Fix: catch it; quiet *known* junk (first SDU unassigned, `sdus==0`) at the mux.
+- **Loopback-aware per-IP cap.** The tunnel terminates every peer on `127.0.0.1`, so the
+  per-IP eclipse cap (32) throttled our whole inbound surface. Loopback is now bounded only by
+  the global cap; external IPs keep the eclipse guard. Inbound handshakes then climbed
+  1 → 14 → 26 → 40 → 56+.
+- **Self-loop.** The governor stake-weighted-samples ledger-pool relays, **including our own
+  pools** (all registered `x.zw3rkpool.com:3001` → the tunnel's public IP → back to us). So
+  bean dialed itself. Fix: exclude our own pool ids (Blake2b-224 of each producer cold key)
+  from the ledger sample. After this, inbound handshakes are all *genuine external* peers.
+
+**Proven:** real external peers DO pull our forged blocks (`📤 [diffuse] … is pulling our
+chain`). First time `block-pulls > 0`.
+
+**The ceiling — every forge still orphans on reach:**
+
+| forge | our slot | canonical winner | forged-block pulls |
+|---|---|---|---|
+| BEAN8 4391167 | …677 | competitor +1 slot | 3 |
+| BEAN2 4391467 | …445 | competitor +8 | 0 |
+| BEAN10 4391787 | …375 | competitor +30 | 3 |
+
+BEAN10's block existed **30 slots before** the competitor's at the same height and still lost
+— proof it barely propagated. Two compounding causes: (1) at ~1M ADA/pool, stake-weighted
+sampling means few of the network's nodes ever ChainSync from us; (2) the diffusion window is
+short — once our *own* multi-peer fork choice sees the (wider-propagated) competitor block it
+reorgs away from our forged tip, so `RelayServer` stops serving it.
+
+**Remaining levers (operational, not code):**
+1. **Consolidate stake** onto 1–2 pools — the decisive lever (more sampling + chain-selection
+   preference).
+2. **Breadth** — a few well-connected relays peering with us directly (deterministic
+   downstreams that always relay our blocks).
