@@ -556,19 +556,22 @@ configs) and a Conway devnet. Preview hard-forks Shelley→Alonzo **at epoch 0**
 chain begins at **Alonzo** (verified: chunk-0 block is `[5, alonzo]` with a 15-field
 TPraos header) and runs Alonzo→Babbage→Conway — **no Byron/Shelley/Allegra/Mary blocks**.
 
-**Next, now grounded on the local Preview DB (no fabrication):**
-- **TPraos leadership** — the chain *spine* (links + body hash) is verified
-  (`ChainIntegrity`); leadership remains: at Preview genesis `d=1`, slots are
-  genesis-delegate *overlay* slots (identity check vs `genDelegs` + η₀), not yet the
-  VRF stake lottery.
-- **Praos header dispatch** — wire a Praos header into `ChainIntegrity` so the spine
-  spans the TPraos→Praos boundary (Babbage/Conway blocks deeper in the Preview chain).
-- **M8.4 (Alonzo) + M8.3 (Babbage) tx/ledger** — tx-body codecs + ledger application
-  against real Preview blocks; the Preview `ledger/` snapshots are the G-REPLAY oracle.
-- **M8.10 (Preview)** — a *Preview-from-genesis* replay (Alonzo→Conway, incl. the
-  TPraos→Praos discontinuity) is fully achievable + locally gated.
+**Next (the §10 table above lists what has since landed — overlay exact schedule,
+Praos-header dispatch, KES/opcert authorship, genesis UTxO, `applyBlock`):**
+- **Validated full replay (M8.10)** — reuse `LedgerValidator` (not the naive
+  `applyBlock`) from `GenesisUtxo` over all chunks, gated against the Preview
+  `ledger/` snapshot. One slow end-to-end run; the remaining replay assembly.
+- **Two-seed VRF stake lottery** — see the finding below.
+
+**VRF finding (2026-06-17).** The `mkSeed` construction is confirmed from upstream
+(`BHeader.hs`): `seed = xor( Blake2b256(word64BE(slot) ‖ η₀), mkNonceFromNumber(0|1) )`.
+But a systematic `SodiumVrf` verify of block 0's real nonce VRF cert over η₀ ∈
+{neutral, Blake2b256(shelley-genesis)} × tag ∈ {none, Blake2b256(cbor 0),
+Blake2b256(be64 0)} **rejected every combination**. So Preview's epoch-0 nonce η₀ is
+**not offline-derivable from shelley-genesis**; grounding the VRF needs the true
+initial nonce (the ledger-state `TPraosState`/initial-nonce, or an authoritative
+vector). A SodiumVrf PASS would be cryptographically definitive — none was found, so
+nothing was committed (the verify is the anti-fabrication safeguard).
 
 **Still needs non-local data:** Byron + Shelley/Allegra/Mary (M8.5–M8.8) and mainnet
-(M8.11) require a **preprod** (full Byron→Conway) or **mainnet** node DB — sync one, or
-vendor specific ranges later. The address-root composition still needs a key→address
-vector.
+(M8.11) require a **preprod** (full Byron→Conway) or **mainnet** node DB.
