@@ -47,6 +47,8 @@ import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotUtxo;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.node.relay.MempoolTxConsumer;
+import com.zw3rk.bean.node.relay.RelayServer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.RawUtxoStore;
@@ -139,10 +141,19 @@ public final class FullNodeMain {
     // nothing. -1 ⇒ fall back to ForgeServeMain.forgeProtocolMajor() (the devnet default / its own
     // -D, which the standalone forge-serve task does honour).
     int producerProtocolMajor = -1;
+    // --listen <port> (Stage 3 inbound): accept inbound N2N peers and serve each our selected chain
+    // (RelayServer) so the network can sync our forged blocks by dialing us — the reliable
+    // diffusion
+    // path for a registered, reachable relay address. 0 ⇒ off (outbound-only; Stage 0 still
+    // diffuses
+    // best-effort over the outbound duplex). Behind NAT, pair with a public forward (e.g. the
+    // x.zw3rkpool.com tunnel) that delivers inbound connections to this port.
+    int listenPort = 0;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
         case "--socket" -> socket = Path.of(args[++i]);
+        case "--listen" -> listenPort = Integer.parseInt(args[++i]);
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
         case "--enforce-validation" -> enforceValidation = true;
         case "--peers" -> peers = List.of(args[++i].split(","));
@@ -368,8 +379,26 @@ public final class FullNodeMain {
 
     AtomicBoolean running = new AtomicBoolean(true);
     try (NodeToClientServer localClient =
-        new NodeToClientServer(socket, target.magic(), mempool, queries, reader)) {
+            new NodeToClientServer(socket, target.magic(), mempool, queries, reader);
+        // Stage 3 inbound: when --listen is set, accept inbound N2N peers and serve each our chain
+        // (and pull their txs into the shared mempool), so the network syncs our forged blocks by
+        // dialing us. A null resource is a no-op in try-with-resources (outbound-only otherwise).
+        RelayServer relay =
+            listenPort > 0
+                ? new RelayServer(
+                    listenPort,
+                    target.magic(),
+                    reader,
+                    mempool != null ? new MempoolTxConsumer(mempool) : null)
+                : null) {
       localClient.start();
+      if (relay != null) {
+        relay.start();
+        System.out.printf(
+            "📡 N2N relay listening on port %d — inbound peers sync our chain (forged blocks"
+                + " diffuse to whoever dials us)%n",
+            relay.port());
+      }
       Path servedSocket = socket;
       Runtime.getRuntime()
           .addShutdownHook(
