@@ -27,11 +27,11 @@
 > noted; re-confirm against upstream master at implementation time (local checkouts
 > are 2023-stale).
 >
-> **Status:** PLAN (not started). A standalone-node-scale effort (Byron alone ≈
-> 20–22k LOC upstream; "comparable to a large fraction of the original M1–M6").
-> Sequenced to de-risk: testnets before mainnet, per-era-boundary snapshot brackets
-> before contiguous replay, phase-1 before phase-2-exact, and **the snapshot reused
-> as the replay oracle** at every step.
+> **Status:** IN PROGRESS — the M8.0 foundation has begun (see §10 Progress log). A
+> standalone-node-scale effort (Byron alone ≈ 20–22k LOC upstream; "comparable to a
+> large fraction of the original M1–M6"). Sequenced to de-risk: testnets before
+> mainnet, per-era-boundary snapshot brackets before contiguous replay, phase-1
+> before phase-2-exact, and **the snapshot reused as the replay oracle** at every step.
 >
 > **Relation to the other era plan.** [M7 / ADR-0012](dijkstra-hardfork.md) extends
 > the chain *forward* (Conway→Dijkstra). M8 extends it *backward* (Byron…Babbage).
@@ -504,3 +504,25 @@ plutus-uplc ◄──────┴────────────┴─�
   so *queryable* history and *validated* history are one decoder set, two consumers.
 - **Phase-2 testnet policy** — scripts deferred-authorized until M8.9, or block each
   Alonzo+ stage on its Plutus version.
+
+## 10. Progress log
+
+The foundation (M8.0) and the first grounded Byron primitives have landed —
+behaviour-preserving, each pinned to a canonical golden vector, all gates green
+(`verify-rules`: dep-direction, native-access, license, docs-check). Sequenced
+bottom-up because the byte-level era codecs + consensus (the bulk of M8.1–M8.11) are
+**gated on porting upstream golden-vector corpora and generating per-era ledger
+snapshots** (the G-CODEC/G-CONSENSUS/G-REPLAY fixtures, M8.0d) — built, not
+fabricated.
+
+| Step | What landed | Vector / proof |
+|---|---|---|
+| **M8.0a** | `Era` registry extended backward (`BYRON…BABBAGE`, `codecsImplemented=false`) — recognised + named on the wire, still gated out of decoding | behaviour-preserving; decode sites filter on `codecsImplemented`; `EraTest` |
+| **M8 crypto** | `crypto/Sha3` (SHA3-256) — the hash Byron's address root adds (`Blake2b224(SHA3-256(·))`) | NIST FIPS-202 KATs (`""`, `"abc"`) |
+| **M8.0b** | new `ledger-byron` module + `Base58` codec (Byron address text form) | canonical Bitcoin `base58_encode_decode.json` KATs |
+| **M8 byron** | `ByronAddress` decode (CIP-0019 envelope), CRC32-validated | real Yoroi mainnet + Daedalus testnet addresses; CRC self-validates the decode |
+
+**Next (fixture-gated):** the Byron address-root composition (needs a key→address
+vector), then M8.0c/d (network genesis configs + the snapshot-bracket fixture
+tooling), then M8.2 consensus golden vectors (Byron OBFT, TPraos) and the per-era
+codecs. These require the upstream-fixture porting that the gates mandate.
