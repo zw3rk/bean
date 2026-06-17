@@ -125,6 +125,7 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) ./scripts/check-test-pairing.sh
 	$(NIX) bash scripts/test/json-match-test.sh
 	$(NIX) bash scripts/test/bench-compare-test.sh
+	$(NIX) bash scripts/test/perf-diff-test.sh
 
 format: ## 🎨 Auto-format Java (google-java-format) + nix
 	$(NIX) bash -c 'fs=$$(git ls-files "*.java"); if [ -n "$$fs" ]; then google-java-format --replace $$fs; else echo "no java files"; fi'
@@ -216,6 +217,10 @@ perf-serve: ## 📈 Run the full node with the live metrics surface on /metrics 
 perf-cluster: ## 🌐 Cross-host diffusion CDF from per-node .jfr recordings (RECS=<dir> [OUT=<json>])
 	@test -n "$(strip $(RECS))" || { printf "$(C_B)perf-cluster needs RECS=<dir of per-node .jfr>$(C_RST)\n"; exit 2; }
 	$(GRADLE) :benchmark:perfCluster -Dbean.perf.recs="$(strip $(RECS))"$(if $(strip $(OUT)), -Dbean.perf.out="$(strip $(OUT))",) --console=plain
+
+perf-diff: ## 🔀 Cross-check bean blockprop vs a cardano-node+locli reference (BEAN_JSON= REF_JSON=); devnet leg owner-gated
+	@test -n "$(strip $(BEAN_JSON))" -a -n "$(strip $(REF_JSON))" || { printf "$(C_B)perf-diff needs BEAN_JSON= and REF_JSON= (see scripts/perf-diff.sh for the gated devnet procedure)$(C_RST)\n"; exit 2; }
+	$(NIX) ./scripts/perf-diff.sh "$(strip $(BEAN_JSON))" "$(strip $(REF_JSON))"
 
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices (OKF frontmatter + per-dir index.md — ADR-0019)
