@@ -38,11 +38,17 @@ public final class BeanPerfMain {
   public static void main(String[] args) throws Exception {
     String recProp = prop("bean.perf.rec", args, 0);
     if (recProp == null || recProp.isBlank()) {
-      System.err.println("usage: bean-perf  REC=<recording.jfr>  [MODE=blockprop|machperf|all]");
+      System.err.println(
+          "usage: bean-perf  REC=<recording.jfr>  [MODE=blockprop|machperf|forge|all]");
       System.exit(2);
       return;
     }
     Path rec = Path.of(recProp);
+    if (!Files.isRegularFile(rec)) {
+      System.err.println("bean-perf: not a readable recording: " + rec);
+      System.exit(2);
+      return;
+    }
     String mode = orDefault(prop("bean.perf.mode", args, 1), "blockprop");
     List<RecordedEvent> events = RecordingFile.readAllEvents(rec);
 
@@ -65,7 +71,7 @@ public final class BeanPerfMain {
       json.append(r.toJson()).append('\n');
     }
     if (text.isEmpty()) {
-      System.err.println("unknown MODE '" + mode + "' (blockprop|machperf|all)");
+      System.err.println("unknown MODE '" + mode + "' (blockprop|machperf|forge|all)");
       System.exit(2);
       return;
     }

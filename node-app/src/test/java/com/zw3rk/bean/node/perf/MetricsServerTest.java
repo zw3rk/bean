@@ -69,4 +69,25 @@ final class MetricsServerTest {
       assertTrue(resp.body().contains("bean_blocks_adopted_total 3"), resp.body());
     }
   }
+
+  @Test
+  void returns500WhenRenderingFailsRatherThanHanging() throws Exception {
+    // A snapshot supplier that throws must yield a 500 (and a completed/closed exchange), not a
+    // dangling connection the scraper waits on until timeout.
+    try (MetricsServer server =
+            new MetricsServer(
+                0,
+                () -> {
+                  throw new IllegalStateException("boom");
+                });
+        HttpClient client = HttpClient.newHttpClient()) {
+      server.start();
+      HttpResponse<String> resp =
+          client.send(
+              HttpRequest.newBuilder(URI.create("http://localhost:" + server.port() + "/metrics"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertEquals(500, resp.statusCode());
+    }
+  }
 }

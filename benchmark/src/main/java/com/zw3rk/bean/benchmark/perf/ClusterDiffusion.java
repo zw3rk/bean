@@ -117,12 +117,19 @@ public final class ClusterDiffusion {
     }
   }
 
-  /** Combine per-node recordings into per-block diffusion (keyed by hash). */
+  /**
+   * Combine per-node recordings into per-block diffusion (keyed by hash). Each node contributes at
+   * most ONE adoption time per block — its <b>earliest</b> — so a node that re-adopts after a reorg
+   * (NodeFollower emits bean.block.Adopted again on re-application) does not inflate the adopter
+   * count past the distinct-node count, which would otherwise let {@link #reduce} over-report reach.
+   */
   public static Map<String, BlockDiffusion> ingest(Map<String, List<RecordedEvent>> byNode) {
-    Map<String, List<Instant>> adoptions = new LinkedHashMap<>();
+    // hash → (node → earliest adoption instant)
+    Map<String, Map<String, Instant>> byHashNode = new LinkedHashMap<>();
     Map<String, Long> slotByHash = new HashMap<>();
-    for (List<RecordedEvent> events : byNode.values()) {
-      for (RecordedEvent e : events) {
+    for (Map.Entry<String, List<RecordedEvent>> nodeEntry : byNode.entrySet()) {
+      String node = nodeEntry.getKey();
+      for (RecordedEvent e : nodeEntry.getValue()) {
         if (!e.getEventType().getName().equals(ADOPTED)) {
           continue;
         }
@@ -130,14 +137,19 @@ public final class ClusterDiffusion {
         if (hash == null) {
           continue;
         }
-        adoptions.computeIfAbsent(hash, k -> new ArrayList<>()).add(e.getStartTime());
+        byHashNode
+            .computeIfAbsent(hash, k -> new LinkedHashMap<>())
+            .merge(node, e.getStartTime(), (a, b) -> a.isBefore(b) ? a : b); // earliest per node
         slotByHash.put(hash, e.getLong("slot"));
       }
     }
     Map<String, BlockDiffusion> out = new LinkedHashMap<>();
-    adoptions.forEach(
-        (hash, times) ->
-            out.put(hash, new BlockDiffusion(hash, slotByHash.getOrDefault(hash, -1L), times)));
+    byHashNode.forEach(
+        (hash, perNode) ->
+            out.put(
+                hash,
+                new BlockDiffusion(
+                    hash, slotByHash.getOrDefault(hash, -1L), new ArrayList<>(perNode.values()))));
     return out;
   }
 

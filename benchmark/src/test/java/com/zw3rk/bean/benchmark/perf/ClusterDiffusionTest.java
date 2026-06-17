@@ -92,16 +92,42 @@ final class ClusterDiffusionTest {
     assertEquals(1, r.blocks());
   }
 
+  @Test
+  void aNodeReAdoptingTheSameBlockCountsOnce() throws Exception {
+    // node0 adopts "z" TWICE (a reorg re-application); node1 adopts it once → 2 distinct adopters.
+    Map<String, List<RecordedEvent>> byNode = new LinkedHashMap<>();
+    byNode.put("node0", adoptedRecording("z", 5, 2));
+    byNode.put("node1", adoptedRecording("z", 5, 1));
+
+    Map<String, BlockDiffusion> blocks = ClusterDiffusion.ingest(byNode);
+    assertEquals(
+        2,
+        blocks.get("z").adoptions().size(),
+        "node0's re-adoption is deduped to one (earliest), so 2 distinct adopters not 3");
+
+    // 2-node cluster, both distinct nodes adopted → fully reached; not over-counted past nodeCount.
+    Report r = ClusterDiffusion.reduce(blocks.values(), 2);
+    assertEquals(1, r.fullyReached());
+  }
+
   private static List<RecordedEvent> adoptedRecording(String hash, long slot) throws Exception {
+    return adoptedRecording(hash, slot, 1);
+  }
+
+  /** A recording that adopts {@code hash} {@code times} times (to exercise per-node dedup). */
+  private static List<RecordedEvent> adoptedRecording(String hash, long slot, int times)
+      throws Exception {
     Path jfr = Files.createTempFile("bean-cluster", ".jfr");
     try (Recording r = new Recording()) {
       r.enable("bean.block.Adopted");
       r.start();
-      BlockEvents.Adopted a = new BlockEvents.Adopted();
-      a.blockHash = hash;
-      a.slot = slot;
-      a.blockNo = 1;
-      a.commit();
+      for (int i = 0; i < times; i++) {
+        BlockEvents.Adopted a = new BlockEvents.Adopted();
+        a.blockHash = hash;
+        a.slot = slot;
+        a.blockNo = 1;
+        a.commit();
+      }
       r.stop();
       r.dump(jfr);
       return RecordingFile.readAllEvents(jfr);
