@@ -33,6 +33,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.node.bench.StageTimer;
+import com.zw3rk.bean.node.perf.jfr.BlockEvents;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.N2nDuplex;
@@ -40,6 +41,7 @@ import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.VolatileDb;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
@@ -314,6 +316,7 @@ public final class NodeFollower {
             }
             received = header.blockNo();
             batch.add(new BufferedHeader(rollForward, header));
+            emitNoticed(header, rollForward.header().length); // bean.block.Noticed (live timeline)
             if (batch.size() >= FETCH_BATCH_BLOCKS) {
               blocksThisConnection +=
                   flushBatch(
@@ -417,6 +420,9 @@ public final class NodeFollower {
     }
     Point from = batch.get(0).point();
     Point to = batch.get(batch.size() - 1).point();
+    for (BufferedHeader bh : batch) {
+      emitRequested(bh.header()); // bean.block.Requested (one per block in the fetched run)
+    }
     List<DecodedBlock> decoded = null;
     RuntimeException lastError = null;
     Point badPoint = null;
@@ -533,6 +539,7 @@ public final class NodeFollower {
           () -> {
             blockValidator.check(slot, body);
           });
+      emitValidated(header); // bean.block.Validated (CONS-2 ran)
     }
     ChainDb.Block block =
         new ChainDb.Block(
@@ -557,6 +564,64 @@ public final class NodeFollower {
             // the working overlay so it stays bounded by the current mempool.
             mempool.revalidate();
           });
+    }
+    emitAdopted(header); // bean.block.Adopted (adoption pipeline complete for this block)
+  }
+
+  // --- bean.block.* JFR emission (live-performance framework A3). Each guards on
+  // shouldCommit() so it is a cheap volatile read (no field writes, no String alloc) when no
+  // recording is active — the §9 no-recording invariant. Announced (downstream serving) is wired
+  // separately with the cluster work (D10), where the serving path's module placement is settled.
+  private static String hex(byte[] b) {
+    return HexFormat.of().formatHex(b);
+  }
+
+  private static void emitNoticed(BlockHeader header, int headerBytes) {
+    BlockEvents.Noticed ev = new BlockEvents.Noticed();
+    if (ev.shouldCommit()) {
+      ev.blockHash = hex(header.headerHash());
+      ev.slot = header.slot();
+      ev.blockNo = header.blockNo();
+      ev.headerBytes = headerBytes;
+      ev.commit();
+    }
+  }
+
+  private static void emitRequested(BlockHeader header) {
+    BlockEvents.Requested ev = new BlockEvents.Requested();
+    if (ev.shouldCommit()) {
+      ev.blockHash = hex(header.headerHash());
+      ev.slot = header.slot();
+      ev.commit();
+    }
+  }
+
+  private static void emitFetched(BlockView view, int bodyBytes) {
+    BlockEvents.Fetched ev = new BlockEvents.Fetched();
+    if (ev.shouldCommit()) {
+      ev.blockHash = hex(view.headerHash());
+      ev.slot = view.header().slot();
+      ev.bodyBytes = bodyBytes;
+      ev.commit();
+    }
+  }
+
+  private static void emitValidated(BlockHeader header) {
+    BlockEvents.Validated ev = new BlockEvents.Validated();
+    if (ev.shouldCommit()) {
+      ev.blockHash = hex(header.headerHash());
+      ev.validateMode = "check";
+      ev.commit();
+    }
+  }
+
+  private static void emitAdopted(BlockHeader header) {
+    BlockEvents.Adopted ev = new BlockEvents.Adopted();
+    if (ev.shouldCommit()) {
+      ev.blockHash = hex(header.headerHash());
+      ev.slot = header.slot();
+      ev.blockNo = header.blockNo();
+      ev.commit();
     }
   }
 
@@ -619,6 +684,7 @@ public final class NodeFollower {
     // Decode the body here (also rejects a truncated/garbled body) and hand it back so the adopt
     // path reuses this single decode rather than re-parsing the transactions.
     ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
+    emitFetched(view, raw.length); // bean.block.Fetched (bytes received + integrity-checked)
     return new DecodedBlock(view, body);
   }
 
