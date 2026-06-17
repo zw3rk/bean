@@ -166,7 +166,7 @@ Definition-of-Done (CLAUDE.md).
 - **Risk:** lowest. blst is already integrated + stable; only the *codecs* depend on the CDDL freeze
   → kept round-trip-only and unused until M8.1.
 
-### M8.1 — Passive Leios follow *(no voting/producing)* — ◑ logic + wire codecs landed (`EbCertVerifier`, `LeiosParams`, the 4 mini-protocol codecs, RB-field codec); **live mux/follow wiring + Dijkstra-header integration gated** on the CDDL freeze + mux-ID assignment
+### M8.1 — Passive Leios follow *(no voting/producing)* — ◑ logic + wire codecs + **loopback-proven mux drivers** landed (`EbCertVerifier`, `LeiosParams`, the 4 mini-protocol codecs **and their consumer+producer Client/Server drivers** over the real mux, RB-field codec); **NodeFollower wiring + Dijkstra-header integration + apply-certified-EB gated** on the CDDL freeze / mux-ID assignment / `ledger-dijkstra` (the testnet node, ~2026-06-23, is the re-pin + interop target)
 **Goal:** bean correctly **follows** a Leios chain — the relay/wallet-backend role at high throughput.
 1. **Header recognition:** extend the Dijkstra header codec to read the RB Leios fields.
 2. **Mini-protocols (consumer side):** implement LeiosAnnounce, LeiosBlockNotify, LeiosFetch, and
