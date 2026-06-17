@@ -24,6 +24,9 @@ import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -49,6 +52,51 @@ final class LeadershipScheduleIT {
 
   private static final HexFormat HEX = HexFormat.of();
   private static final long PREVIEW_EPOCH_LEN = 86_400L;
+  // Preview is Shelley-from-genesis with 1-second slots: wall-clock(slot) = systemStart + slot·1s.
+  private static final Instant PREVIEW_SYSTEM_START = Instant.parse("2022-10-25T00:00:00Z");
+  private static final DateTimeFormatter ICAL_UTC =
+      DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
+
+  /** wall-clock of a Preview slot. */
+  private static Instant slotTime(long slot) {
+    return PREVIEW_SYSTEM_START.plusSeconds(slot);
+  }
+
+  /** One VEVENT for a leader slot — a 2-minute calendar block at the slot's wall-clock time. */
+  private static void appendEvent(
+      StringBuilder ics, String pool, String poolId, long epoch, long slot) {
+    Instant start = slotTime(slot);
+    ics.append("BEGIN:VEVENT\r\n")
+        .append("UID:bean-")
+        .append(pool)
+        .append('-')
+        .append(slot)
+        .append("@cardano-bean\r\n")
+        .append("DTSTAMP:")
+        .append(ICAL_UTC.format(Instant.now()))
+        .append("\r\n")
+        .append("DTSTART:")
+        .append(ICAL_UTC.format(start))
+        .append("\r\n")
+        .append("DTEND:")
+        .append(ICAL_UTC.format(start.plusSeconds(120)))
+        .append("\r\n")
+        .append("SUMMARY:")
+        .append(pool)
+        .append(" block (slot ")
+        .append(slot)
+        .append(")\r\n")
+        .append("DESCRIPTION:cardano-bean pool ")
+        .append(pool)
+        .append(" (")
+        .append(poolId)
+        .append(") is a Praos slot leader at slot ")
+        .append(slot)
+        .append(", epoch ")
+        .append(epoch)
+        .append(".\r\n")
+        .append("END:VEVENT\r\n");
+  }
 
   @Test
   @Timeout(600)
@@ -76,6 +124,13 @@ final class LeadershipScheduleIT {
         "%n=== bean leadership schedule: epoch %d  η=%s…  slots [%d, %d) ===%n",
         target, HEX.formatHex(eta).substring(0, 16), from, to);
 
+    StringBuilder ics = new StringBuilder();
+    ics.append("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n")
+        .append("PRODID:-//cardano-bean//leadership-schedule//EN\r\nCALSCALE:GREGORIAN\r\n")
+        .append("X-WR-CALNAME:cardano-bean leader slots (epoch ")
+        .append(target)
+        .append(")\r\n");
+
     String pools = System.getProperty("cardano.bean.sched.pools", "");
     Assumptions.assumeTrue(!pools.isBlank(), "set -Dcardano.bean.sched.pools=<dir,dir,…>");
     for (String d : pools.split(",")) {
@@ -102,6 +157,16 @@ final class LeadershipScheduleIT {
       System.out.printf(
           "%-12s pool %s…  σ=%d/%d  → %d leader slot(s): %s%n",
           dir.getFileName(), poolId.substring(0, 12), stake, totalActive, slots.size(), slots);
+      for (long ls : slots) {
+        appendEvent(ics, dir.getFileName().toString(), poolId, target, ls);
+      }
     }
+
+    ics.append("END:VCALENDAR\r\n");
+    Path out =
+        Path.of(System.getProperty("cardano.bean.sched.ical", "leadership-schedule.ics"))
+            .toAbsolutePath();
+    Files.writeString(out, ics.toString());
+    System.out.printf("%n📅 wrote iCalendar: %s%n", out);
   }
 }
