@@ -46,6 +46,8 @@ import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotUtxo;
+import com.zw3rk.bean.node.perf.LiveMetrics;
+import com.zw3rk.bean.node.perf.MetricsServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.node.relay.RelayServer;
@@ -148,11 +150,17 @@ public final class FullNodeMain {
     // best-effort over the outbound duplex). Behind NAT, pair with a public forward (e.g. the
     // x.zw3rkpool.com tunnel) that delivers inbound connections to this port.
     int listenPort = 0;
+    // --metrics-port <port> (live performance, lode/plan/live-performance-framework.md §4 C8):
+    // expose the bean.block propagation/adoption CDFs + resource gauges on /metrics (Prometheus
+    // text via the JDK httpserver — no new dependency) and print a periodic one-line summary. 0 ⇒
+    // off (zero overhead: no RecordingStream is opened; the per-block follow log is unchanged).
+    int metricsPort = parseIntEnv(System.getenv("BEAN_METRICS_PORT"), 0);
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
         case "--socket" -> socket = Path.of(args[++i]);
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
+        case "--metrics-port" -> metricsPort = Integer.parseInt(args[++i]);
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
         case "--enforce-validation" -> enforceValidation = true;
         case "--peers" -> peers = List.of(args[++i].split(","));
@@ -398,12 +406,34 @@ public final class FullNodeMain {
                 + " diffuse to whoever dials us)%n",
             relay.port());
       }
+      // Live performance metrics surface (opt-in via --metrics-port; lode/plan/live-performance-
+      // framework.md §4 C8). LiveMetrics opens its own RecordingStream over the bean.block events and
+      // aggregates the propagation/adoption CDFs; MetricsServer exposes them on /metrics; a periodic
+      // thread logs the one-line summary. All null (and zero overhead) when the port is 0. Declared
+      // final here so the shutdown hook can close them.
+      final LiveMetrics liveMetrics = metricsPort > 0 ? new LiveMetrics(2048) : null;
+      final MetricsServer metricsServer =
+          liveMetrics != null ? new MetricsServer(metricsPort, liveMetrics::snapshot) : null;
+      if (liveMetrics != null) {
+        liveMetrics.start();
+        metricsServer.start();
+        startSummaryLoop(liveMetrics, running::get);
+        System.out.printf(
+            "📈 live metrics on http://localhost:%d/metrics (one-line summary every 10s)%n",
+            metricsServer.port());
+      }
       Path servedSocket = socket;
       Runtime.getRuntime()
           .addShutdownHook(
               new Thread(
                   () -> {
                     running.set(false);
+                    if (metricsServer != null) {
+                      metricsServer.close();
+                    }
+                    if (liveMetrics != null) {
+                      liveMetrics.close();
+                    }
                     if (snapshotUtxo != null) {
                       snapshotUtxo.persist(); // checkpoint the live UTxO so the next start resumes
                     }
@@ -791,6 +821,44 @@ public final class FullNodeMain {
   private static boolean isEnvTrue(String value) {
     return value != null
         && (value.equals("1") || value.equalsIgnoreCase("true") || value.equalsIgnoreCase("yes"));
+  }
+
+  /** Parse an integer env value, falling back to {@code dflt} when unset/blank/malformed. */
+  private static int parseIntEnv(String value, int dflt) {
+    if (value == null || value.isBlank()) {
+      return dflt;
+    }
+    try {
+      return Integer.parseInt(value.trim());
+    } catch (NumberFormatException e) {
+      return dflt;
+    }
+  }
+
+  /**
+   * Print the live-metrics one-line summary every 10s on a virtual thread until shutdown (the
+   * throttled live-performance view that augments the per-block follow log). Only started when
+   * {@code --metrics-port} is set.
+   */
+  private static void startSummaryLoop(
+      LiveMetrics metrics, java.util.function.BooleanSupplier running) {
+    Thread.ofVirtual()
+        .name("perf-summary")
+        .start(
+            () -> {
+              while (running.getAsBoolean()) {
+                try {
+                  Thread.sleep(10_000);
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+                LiveMetrics.Snapshot s = metrics.snapshot();
+                if (s.adoptedCount() > 0) {
+                  System.out.println(MetricsServer.summaryLine(s));
+                }
+              }
+            });
   }
 
   /**

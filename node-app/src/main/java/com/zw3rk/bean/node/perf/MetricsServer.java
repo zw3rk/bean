@@ -1,0 +1,122 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.perf;
+
+import com.sun.net.httpserver.HttpServer;
+import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.function.Supplier;
+
+/**
+ * Exposes {@link LiveMetrics} over a dependency-free {@code /metrics} endpoint in Prometheus text
+ * format, using only the JDK's {@link HttpServer} (lode/plan/live-performance-framework.md §4 — "no
+ * new runtime dependency"). Also renders the one-line operator summary that replaces the per-block
+ * {@code printf} on the follow path.
+ *
+ * <p>{@link #renderPrometheus} and {@link #summaryLine} are pure (unit-testable); the server is a
+ * thin wrapper that calls a {@code Supplier<Snapshot>} per scrape.
+ */
+public final class MetricsServer implements AutoCloseable {
+
+  private final HttpServer server;
+
+  public MetricsServer(int port, Supplier<Snapshot> snapshot) throws IOException {
+    server = HttpServer.create(new InetSocketAddress(port), 0);
+    server.createContext(
+        "/metrics",
+        exchange -> {
+          byte[] body = renderPrometheus(snapshot.get()).getBytes(StandardCharsets.UTF_8);
+          exchange.getResponseHeaders().add("Content-Type", "text/plain; version=0.0.4");
+          exchange.sendResponseHeaders(200, body.length);
+          try (OutputStream os = exchange.getResponseBody()) {
+            os.write(body);
+          }
+        });
+    server.setExecutor(null); // a small default executor is fine for scrape traffic
+  }
+
+  /** The bound port (useful when constructed with port 0). */
+  public int port() {
+    return server.getAddress().getPort();
+  }
+
+  public void start() {
+    server.start();
+  }
+
+  @Override
+  public void close() {
+    server.stop(0);
+  }
+
+  /** Render a snapshot as Prometheus exposition text (latency summaries in milliseconds). */
+  public static String renderPrometheus(Snapshot s) {
+    StringBuilder b = new StringBuilder(1024);
+    counter(b, "bean_blocks_noticed_total", "Block headers noticed (cumulative)", s.noticedCount());
+    counter(b, "bean_blocks_adopted_total", "Blocks adopted (cumulative)", s.adoptedCount());
+    gauge(b, "bean_last_adopted_slot", "Slot of the most recently adopted block", s.lastAdoptedSlot());
+    summaryMs(b, "bean_noticed_to_adopted_ms", "Noticed→Adopted latency", s.noticedToAdoptedNs());
+    summaryMs(b, "bean_fetched_to_adopted_ms", "Fetched→Adopted latency", s.fetchedToAdoptedNs());
+    gauge(b, "bean_heap_used_bytes", "JVM heap in use", s.heapUsedBytes());
+    return b.toString();
+  }
+
+  /** A compact single-line operator summary (replaces the per-block printf). */
+  public static String summaryLine(Snapshot s) {
+    return String.format(
+        "🫘 perf: adopted=%d noticed=%d adopt_p50=%.0fms adopt_p99=%.0fms heap=%dMiB slot=%d",
+        s.adoptedCount(),
+        s.noticedCount(),
+        s.noticedToAdoptedNs().p50() / 1_000_000.0,
+        s.noticedToAdoptedNs().p99() / 1_000_000.0,
+        s.heapUsedBytes() / (1024 * 1024),
+        s.lastAdoptedSlot());
+  }
+
+  private static void counter(StringBuilder b, String name, String help, long v) {
+    b.append("# HELP ").append(name).append(' ').append(help).append('\n');
+    b.append("# TYPE ").append(name).append(" counter\n");
+    b.append(name).append(' ').append(v).append('\n');
+  }
+
+  private static void gauge(StringBuilder b, String name, String help, long v) {
+    b.append("# HELP ").append(name).append(' ').append(help).append('\n');
+    b.append("# TYPE ").append(name).append(" gauge\n");
+    b.append(name).append(' ').append(v).append('\n');
+  }
+
+  private static void summaryMs(StringBuilder b, String name, String help, Cdf c) {
+    b.append("# HELP ").append(name).append(' ').append(help).append('\n');
+    b.append("# TYPE ").append(name).append(" summary\n");
+    quantile(b, name, "0.5", c.p50());
+    quantile(b, name, "0.9", c.p90());
+    quantile(b, name, "0.99", c.p99());
+    b.append(name).append("_count ").append(c.count()).append('\n');
+  }
+
+  private static void quantile(StringBuilder b, String name, String q, double nanos) {
+    b.append(name)
+        .append("{quantile=\"")
+        .append(q)
+        .append("\"} ")
+        .append(String.format("%.3f", nanos / 1_000_000.0))
+        .append('\n');
+  }
+}
