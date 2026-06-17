@@ -62,6 +62,12 @@ public record BlockHeader(
   /** Conway's index in the ns8 era union (see base.cddl); from the era registry. */
   public static final int CONWAY_ERA = Era.CONWAY.telescopeIndex();
 
+  /**
+   * Dijkstra's ns8 index. Its (Leios) Ranking-Block header carries a <b>Praos-shaped 10-field
+   * header_body</b> positionally identical to Conway for the fields a follower needs — so it is
+   * parsed with the same reader (a <em>mocked</em> Dijkstra header decode; the block body + Leios
+   * extensions are not validated). Verified live against the Leios testnet (M9.1).
+   */
   public static final int DIJKSTRA_ERA = Era.DIJKSTRA.telescopeIndex();
 
   /** An empty hash, used for the genesis successor's null prev_hash. */
@@ -69,14 +75,6 @@ public record BlockHeader(
 
   public boolean isConway() {
     return eraIndex == CONWAY_ERA;
-  }
-
-  public boolean isDijkstra() {
-    return eraIndex == DIJKSTRA_ERA;
-  }
-
-  public boolean isPraosRankingBlock() {
-    return isConway() || isDijkstra();
   }
 
   /** The era of this header, if it is one the registry recognises (Conway, Dijkstra, …). */
@@ -113,9 +111,11 @@ public record BlockHeader(
     }
     r.readArrayHeader(); // [eraIndex, eraHeader]
     int era = (int) r.readUInt();
+    // Conway and Dijkstra (Leios) both carry a Praos-shaped header_body, positionally identical for
+    // the fields a follower reads (block/slot/prev/issuer/vrf/bodySize/bodyHash/opcert/protocol);
+    // any Leios header extensions sit after field 9 and are ignored. Parse both; other/unknown eras
+    // stay a sentinel (era index only) so the follower can recognise and skip them.
     if (era != CONWAY_ERA && era != DIJKSTRA_ERA) {
-      // A recognised-but-not-yet-decodable non-Praos-ranking era or an unknown one: keep the era
-      // index only, so the follower can identify and skip it.
       return new BlockHeader(
           era,
           -1,
@@ -134,7 +134,7 @@ public record BlockHeader(
     // ChainSync sends the era header as a bare array; the "Serialised" form used
     // on disk and in BlockFetch wraps it in tag-24. Handle both (verified live).
     CborReader h = (r.peekMajorType() == 6) ? new CborReader(r.readCborInCbor()) : r;
-    return readPraosFields(era, h);
+    return readPraosFields(h, era);
   }
 
   /**
@@ -142,15 +142,7 @@ public record BlockHeader(
    * fetched block (already era-resolved, not era-tagged).
    */
   public static BlockHeader decodeConway(byte[] conwayHeaderBytes) {
-    return decodePraos(Era.CONWAY, conwayHeaderBytes);
-  }
-
-  public static BlockHeader decodePraos(Era era, byte[] headerBytes) {
-    if (era != Era.CONWAY && era != Era.DIJKSTRA) {
-      throw new IllegalArgumentException("not a Praos ranking-block era: " + era);
-    }
-    return readPraosFields(
-        era.telescopeIndex(), new CborReader(MemorySegment.ofArray(headerBytes)));
+    return readPraosFields(new CborReader(MemorySegment.ofArray(conwayHeaderBytes)), CONWAY_ERA);
   }
 
   /**
@@ -159,7 +151,17 @@ public record BlockHeader(
    * Point needed to BlockFetch this block.
    */
   public byte[] headerHash() {
-    requireParsedPraos();
+    // The hash is over the parsed [header_body, body_signature] bytes; valid for any Praos-shaped
+    // (parsed) header — Conway or Dijkstra. An unparsed era's rawHeader is the era-tagged outer
+    // bytes, not a header to hash, so reject those.
+    if (eraIndex != CONWAY_ERA && eraIndex != DIJKSTRA_ERA) {
+      throw new IllegalStateException(
+          "headerHash on an unparsed era "
+              + era().map(Era::displayName).orElse("unknown")
+              + " (ns8 index "
+              + eraIndex
+              + ")");
+    }
     return Blake2b.hash256(rawHeader);
   }
 
@@ -180,18 +182,7 @@ public record BlockHeader(
     return Blake2b.hash224(issuerVkey);
   }
 
-  private void requireParsedPraos() {
-    if (!isPraosRankingBlock() || blockNo < 0 || rawHeader.length == 0) {
-      throw new IllegalStateException(
-          "expected a parsed Praos ranking-block header but got "
-              + era().map(Era::displayName).orElse("an unknown era")
-              + " (ns8 era index "
-              + eraIndex
-              + ")");
-    }
-  }
-
-  private static BlockHeader readPraosFields(int era, CborReader source) {
+  private static BlockHeader readPraosFields(CborReader source, int eraIndex) {
     // Capture the [header_body, body_signature] bytes verbatim so we can hash
     // them for the block identity, then decode the fields we need from a copy.
     byte[] headerBytes = source.readRawItem().toArray(ValueLayout.JAVA_BYTE);
@@ -220,7 +211,7 @@ public record BlockHeader(
     long protocolMajor = h.readUInt();
     long protocolMinor = h.readUInt();
     return new BlockHeader(
-        era,
+        eraIndex,
         blockNo,
         slot,
         prevHash,

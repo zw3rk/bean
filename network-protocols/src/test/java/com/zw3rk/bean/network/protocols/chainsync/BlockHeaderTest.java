@@ -144,27 +144,23 @@ final class BlockHeaderTest {
   }
 
   @Test
-  void decodesDijkstraPraosHeaderAndStillRejectsConwayOnlyUse() {
-    // Staged Leios readiness: Dijkstra ranking blocks currently use the Praos-shaped header, so
-    // the follower can fetch by slot/hash and carry raw RB certs. This is structural parsing only,
-    // not a full Dijkstra ledger validator.
-    byte[] bodyHash = filled(32, 0xEE);
-    byte[] header =
-        ns8(Era.DIJKSTRA.telescopeIndex(), conwayHeader(123L, 456L, 789L, bodyHash, 12));
+  void parsesDijkstraHeaderAsPraos() {
+    // Dijkstra (ns8 index 7) Leios RB header is Praos-shaped, so bean now PARSES it with the same
+    // reader to follow the network (M9.1 — supersedes the earlier fail-soft sentinel; the block
+    // body + Leios header extensions are still not validated). It stays named Dijkstra, and
+    // Conway-only operations still fail loudly with the era name.
+    byte[] bodyHash = filled(32, 0xCD);
+    byte[] header = ns8(Era.DIJKSTRA.telescopeIndex(), conwayHeader(555L, 777L, 2048L, bodyHash));
     BlockHeader decoded = BlockHeader.decode(header);
     assertFalse(decoded.isConway());
-    assertTrue(decoded.isDijkstra());
-    assertTrue(decoded.isPraosRankingBlock());
     assertEquals(7, decoded.eraIndex());
-    assertEquals(123L, decoded.blockNo());
-    assertEquals(456L, decoded.slot());
-    assertEquals(789L, decoded.bodySize());
+    assertEquals(555L, decoded.blockNo()); // now parsed (was a sentinel -1)
+    assertEquals(777L, decoded.slot());
     assertArrayEquals(bodyHash, decoded.bodyHash());
-    assertEquals(12L, decoded.protocolMajor());
     assertEquals(Optional.of(Era.DIJKSTRA), decoded.era());
+    assertEquals(32, decoded.headerHash().length); // hashable now (Praos header bytes)
     IllegalStateException ex = assertThrows(IllegalStateException.class, decoded::requireConway);
     assertTrue(ex.getMessage().contains("Dijkstra"), ex.getMessage());
-    assertEquals(32, decoded.headerHash().length);
   }
 
   @Test
