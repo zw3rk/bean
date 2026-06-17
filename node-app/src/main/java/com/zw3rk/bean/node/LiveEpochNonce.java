@@ -1,0 +1,69 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.node.forge.BlockProducer;
+
+/**
+ * A thread-safe holder for the <b>live epoch nonce η of the currently-selected chain</b> — the
+ * bridge that lets the block {@link BlockProducer} read the network η under the <b>multi-peer</b>
+ * follow path, mirroring what the single-peer path gets from {@code
+ * HeaderMonitor.liveEpochNonce()}.
+ *
+ * <p>Why this exists: the producer forges with the FOLLOW's η (the network's, folded from every
+ * block of the selected chain — never a self-evolved one, which would fork on a multi-producer
+ * chain). On the single-peer path {@code NodeFollower} feeds {@code HeaderMonitor}, whose forward
+ * fold gives that η. {@code MultiPeerFollower} cannot reuse that monitor — it reorgs across peers,
+ * and the monitor's fold has no rollback — so each peer instead carries its own rollback-correct
+ * {@link PeerHeaderValidator}. After the cross-peer fork choice adopts a run, the <em>winning</em>
+ * validator's η is, by construction, the selected chain's η: the follower publishes it here and the
+ * producer reads it. Implements {@link BlockProducer.FollowEpochNonce} directly so it drops into
+ * the producer in place of the single-peer lambda.
+ *
+ * <p>η is per-epoch (constant within an epoch, finalised at the boundary from settled history), so
+ * a value published on one adoption stays correct for every slot of that epoch; {@link #forEpoch}
+ * returns it only when the selected chain has reached the queried epoch, else {@code null} ⇒ the
+ * producer skips the slot (better a missed slot than a block with a stale η the network rejects).
+ */
+public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce {
+
+  // Published together: `nonce` is written before `epoch`, and read after `epoch`, so a reader that
+  // sees a given epoch sees the matching nonce (volatile establishes the happens-before). Reads of
+  // a
+  // stale (epoch, nonce) pair are harmless — forEpoch only returns when epoch matches the query.
+  private volatile long epoch = Long.MIN_VALUE;
+  private volatile byte[] nonce = null;
+
+  /**
+   * Publish the selected chain's epoch nonce. Called by the follow after an adoption with the
+   * winning validator's current epoch + η. The bytes are defensively copied.
+   */
+  public void set(long epoch, byte[] nonce) {
+    this.nonce = nonce.clone();
+    this.epoch = epoch; // publish last: a reader seeing this epoch sees the nonce written above
+  }
+
+  /**
+   * The selected chain's η for {@code epoch}, or {@code null} when the selected chain has not yet
+   * reached it (the producer then skips the slot). The returned array is the internal reference —
+   * callers must not mutate it (matches {@code HeaderMonitor.liveEpochNonce()}'s contract).
+   */
+  @Override
+  public byte[] forEpoch(long epoch) {
+    return this.epoch == epoch ? nonce : null;
+  }
+}

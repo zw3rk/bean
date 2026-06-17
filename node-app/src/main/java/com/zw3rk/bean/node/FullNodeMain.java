@@ -569,6 +569,11 @@ public final class FullNodeMain {
       // on the shared ChainDb tip with the live η (maintained across epochs) + this pool's live σ
       // (from the tracker); the produced block is appended to the ChainDb the node serves, so peers
       // adopt it. Forges only slots the pool leads — needs active stake on a real network.
+      // Multi-peer producer η feed (LiveEpochNonce): under the multi-peer follow the shared
+      // HeaderMonitor is NOT fed headers, so the producer reads the network η of the selected chain
+      // from the winning per-peer validator, published here on each adoption (the single-peer path
+      // instead feeds the HeaderMonitor and uses its liveEpochNonce). null ⇒ single-peer.
+      LiveEpochNonce liveEpochNonce = peers.isEmpty() ? null : new LiveEpochNonce();
       if (producerMode) {
         startBlockProducer(
             poolKeysDirs,
@@ -577,11 +582,15 @@ public final class FullNodeMain {
             target,
             chainDb,
             ledgerStateTracker,
-            headerMonitor,
+            // The G3 tip-divergence gate consults the HeaderMonitor; under multi-peer the per-peer
+            // validators already enforce-validate every adopted header, so pass null (the gate then
+            // skips — see startBlockProducer's mayForge) and feed η via liveEpochNonce instead.
+            peers.isEmpty() ? headerMonitor : null,
             snapshotStateBytes,
             snapshotQueryState != null ? snapshotQueryState::protocolParametersCbor : null,
             mempool,
             enforceValidation,
+            liveEpochNonce, // multi-peer η source; null ⇒ single-peer uses the HeaderMonitor
             running::get);
       }
 
@@ -599,6 +608,7 @@ public final class FullNodeMain {
             snapshotStateBytes,
             snapshotPoint,
             mempool, // Stage 1: diffuse our chain + mempool over every peer connection
+            liveEpochNonce, // multi-peer producer η feed (null when not producing)
             running::get,
             dynamicPeers); // --ledger-peers: re-sample the follow set live (null ⇒ static --peers)
       } else {
@@ -638,6 +648,7 @@ public final class FullNodeMain {
       byte[] snapshotStateBytes,
       Point snapshotPoint,
       Mempool mempool,
+      LiveEpochNonce liveEpochNonce,
       java.util.function.BooleanSupplier running,
       java.util.function.Supplier<List<String>> dynamicPeers) {
     if (snapshotStateBytes == null) {
@@ -688,6 +699,11 @@ public final class FullNodeMain {
             MultiPeerFollower.tcpFactory(target.magic(), new ChainDbChainReader(chainDb), mempool),
             snapshotPoint,
             5_000);
+    // Producer η feed: publish the selected chain's η to the producer after each adoption (the
+    // multi-peer equivalent of NodeFollower feeding the HeaderMonitor). No-op when not producing.
+    if (liveEpochNonce != null) {
+      follower.setLiveEpochNonce(liveEpochNonce);
+    }
     if (dynamicPeers != null) {
       long reconcileMillis = 60_000L;
       System.out.printf(
@@ -819,6 +835,7 @@ public final class FullNodeMain {
       java.util.function.Supplier<byte[]> servedPParams,
       Mempool mempool,
       boolean enforce,
+      BlockProducer.FollowEpochNonce overrideEpochNonce,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -861,16 +878,20 @@ public final class FullNodeMain {
       return;
     }
     // Shared across all pools: the FOLLOW's live, network-matching η (G1a-verified), not a
-    // self-evolved one — correct across epoch boundaries on a multi-producer chain. The header
-    // monitor maintains η from every followed block; return it only when the follow is at the
-    // slot's
-    // epoch (it lags the tip by seconds at a boundary), else null ⇒ the producer skips that slot.
-    // Null monitor (e.g. the --peers path, which has no single η source) ⇒ self-maintained η.
+    // self-evolved one — correct across epoch boundaries on a multi-producer chain. On the
+    // single-peer path the HeaderMonitor maintains η from every followed block; return it only when
+    // the follow is at the slot's epoch (it lags the tip by seconds at a boundary), else null ⇒ the
+    // producer skips that slot. The MULTI-PEER path supplies overrideEpochNonce instead — the same
+    // network η, published from the selected chain's winning validator (the monitor is not fed
+    // there; see LiveEpochNonce). A null override + null monitor ⇒ self-maintained η (sole-producer
+    // devnet only — it folds just our own blocks, so it forks on a multi-producer chain).
     BlockProducer.FollowEpochNonce followEpochNonce =
-        headerMonitor == null
-            ? null
-            : epoch ->
-                headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
+        overrideEpochNonce != null
+            ? overrideEpochNonce
+            : (headerMonitor == null
+                ? null
+                : epoch ->
+                    headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null);
     // G3 enforce-prep: gate forging on the current tip being one bean's header validation accepted.
     // Shared across pools (it depends only on the tip + the monitor). Logs once per divergent tip
     // (throttled by hash). In enforce mode it returns false ⇒ the producer skips the slot rather

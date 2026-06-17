@@ -18,6 +18,8 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -248,6 +250,70 @@ final class MultiPeerFollowerTest {
 
     assertEquals(5, db.tip().orElseThrow().blockNo(), "the longer chain was adopted");
     assertArrayEquals(hashOf(h5), db.tip().orElseThrow().hash());
+  }
+
+  /**
+   * Bug (2026-06-17): under the multi-peer follow the block producer's η came from the shared
+   * HeaderMonitor — which {@code followMultiPeer} never feeds — so {@code forEpoch} returned null
+   * at the live epoch and the producer forged NOTHING (a predicted BEAN6 slot was silently missed
+   * on Preview). The follower must publish the SELECTED chain's η — by construction the winning
+   * validator's, which folded every block of that chain — to a {@link LiveEpochNonce} the producer
+   * reads, the multi-peer equivalent of {@code NodeFollower} feeding the HeaderMonitor.
+   */
+  @Test
+  @Timeout(10)
+  void publishesTheSelectedChainEpochNonceToTheProducerAfterAdoption(
+      @TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir);
+    byte[] tip = db.tip().orElseThrow().hash();
+    byte[] h4 = hdr(4, 400, tip, 0x40);
+    byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                new ChainSyncMessage.RollForward(h5, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    // Capture the per-peer validator the factory hands out, so we can read the η it evolved to.
+    Supplier<PeerHeaderValidator> base = validatorFactory(true);
+    List<PeerHeaderValidator> created = new ArrayList<>();
+    Supplier<PeerHeaderValidator> capturing =
+        () -> {
+          PeerHeaderValidator v = base.get();
+          created.add(v);
+          return v;
+        };
+
+    LiveEpochNonce producerEta = new LiveEpochNonce();
+    MultiPeerFollower follower =
+        new MultiPeerFollower(
+            db,
+            new ReorgCoordinator(db, new NoopSink()),
+            new MultiPeerSelection(ChainOrder.conway()),
+            capturing,
+            8,
+            address -> peer,
+            Point.ORIGIN,
+            0L);
+    follower.setLiveEpochNonce(producerEta);
+
+    follower.runPeer("peerA", () -> !peer.exhausted());
+
+    assertEquals(5, db.tip().orElseThrow().blockNo(), "adopted the longer chain");
+    PeerHeaderValidator winner = created.get(0);
+    byte[] published = producerEta.forEpoch(winner.currentEpoch());
+    assertNotNull(
+        published,
+        "producer η is available for the selected chain's epoch after adoption (was null — the"
+            + " bug)");
+    assertArrayEquals(
+        winner.epochNonce(), published, "published η == the winning validator's selected-chain η");
+    assertNull(
+        producerEta.forEpoch(winner.currentEpoch() + 1),
+        "η is epoch-gated: null for an epoch the selected chain has not reached");
   }
 
   @Test

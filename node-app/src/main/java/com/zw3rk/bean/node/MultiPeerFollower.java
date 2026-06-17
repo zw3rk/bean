@@ -225,6 +225,33 @@ public final class MultiPeerFollower {
   private final Object selectionMonitor = new Object();
   private long adopted; // guarded by selectionMonitor; for throttled progress logging
 
+  // Multi-peer producer η feed: after each adoption the WINNING validator's η — by construction the
+  // selected chain's η — is published to `liveEpochNonce` for the block producer to forge with (the
+  // single-peer equivalent of HeaderMonitor.liveEpochNonce(); see LiveEpochNonce). Each peer
+  // captures its own validator's η in its OWN thread (nonceByPeer), so the cross-peer publish in
+  // the
+  // selection monitor never races a peer thread mutating its validator.
+  private volatile LiveEpochNonce liveEpochNonce; // nullable ⇒ no producer ⇒ no feed
+  private final Map<String, EpochNonceSnapshot> nonceByPeer = new ConcurrentHashMap<>();
+
+  /**
+   * A peer validator's (epoch, η), captured in the peer's own thread for safe cross-thread publish.
+   */
+  private record EpochNonceSnapshot(long epoch, byte[] nonce) {
+    EpochNonceSnapshot {
+      nonce = nonce.clone();
+    }
+  }
+
+  /**
+   * Wire the producer's live epoch-nonce holder: after each adoption the selected chain's η (the
+   * winning validator's) is published here, so the block producer forges with the network η under
+   * the multi-peer path. No-op feed when never set (a non-producing follow).
+   */
+  public void setLiveEpochNonce(LiveEpochNonce holder) {
+    this.liveEpochNonce = holder;
+  }
+
   /**
    * @param validatorFactory builds a fresh per-peer {@link PeerHeaderValidator} (each peer evolves
    *     its own nonce/opcert state along its candidate chain — see that class).
@@ -417,6 +444,9 @@ public final class MultiPeerFollower {
         }
       } finally {
         sessions.remove(peer);
+        // Drop this connection's η snapshot; a disconnected peer (no session) is never a select
+        // winner, so a stale entry would never be read — removing it just keeps the map bounded.
+        nonceByPeer.remove(peer);
       }
       if (registry.isBanned(peer)) {
         return; // never reconnect to a banned peer
@@ -496,11 +526,11 @@ public final class MultiPeerFollower {
       boolean cursorPositioned) {
     switch (message) {
       case ChainSyncMessage.AwaitReply ignored -> {
-        flush(state); // peer at its tip — adopt the buffered run now (one batched fetch)
+        flush(peer, state); // peer at its tip — adopt the buffered run now (one batched fetch)
         return true;
       }
       case ChainSyncMessage.Done ignored -> {
-        flush(state); // adopt what is buffered before reconnecting
+        flush(peer, state); // adopt what is buffered before reconnecting
         return false;
       }
       case ChainSyncMessage.IntersectFound ignored -> {
@@ -531,7 +561,7 @@ public final class MultiPeerFollower {
         // its chain freezes between flushes.)
         boolean reachedPeerTip = header.slot() >= rollForward.tip().point().slotNo();
         if (++state.pending >= BATCH_HEADERS || reachedPeerTip) {
-          flush(state);
+          flush(peer, state);
         }
         return true;
       }
@@ -550,11 +580,20 @@ public final class MultiPeerFollower {
   }
 
   /** Adopt the buffered run (if any): run the cross-peer select, which fetches it in one batch. */
-  private void flush(PeerState state) {
+  private void flush(String peer, PeerState state) {
     if (state.pending == 0) {
       return;
     }
     state.pending = 0;
+    // Capture this peer's validator η in ITS OWN thread (this runs on the peer's runPeer thread),
+    // so
+    // the cross-peer publish in selectAndMaybeSwitch never races a peer mutating its validator. The
+    // map always holds each peer's latest η; the winner's is published to the producer on adoption.
+    if (liveEpochNonce != null) {
+      nonceByPeer.put(
+          peer,
+          new EpochNonceSnapshot(state.validator.currentEpoch(), state.validator.epochNonce()));
+    }
     selectAndMaybeSwitch();
   }
 
@@ -584,6 +623,16 @@ public final class MultiPeerFollower {
         System.err.printf("[multipeer] peer %s BANNED — fork deeper than k%n", peer);
       } else if (outcome == ChainSelection.Outcome.SWITCHED) {
         adopted++;
+        // Publish the selected chain's η to the producer (multi-peer η feed): the winner's
+        // validator
+        // — captured in its own thread — folded every block of the now-selected chain, so its η IS
+        // this chain's network η. The producer reads it via LiveEpochNonce#forEpoch.
+        if (liveEpochNonce != null) {
+          EpochNonceSnapshot snap = nonceByPeer.get(peer);
+          if (snap != null) {
+            liveEpochNonce.set(snap.epoch(), snap.nonce());
+          }
+        }
         // One line per adopted run (each is a batch of up to BATCH_HEADERS blocks, seconds apart).
         chainDb
             .tip()

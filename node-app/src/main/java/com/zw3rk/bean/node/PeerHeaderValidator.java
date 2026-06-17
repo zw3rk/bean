@@ -96,12 +96,13 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   private final Deque<Step> steps = new ArrayDeque<>();
 
   /**
-   * The live per-epoch stake-pool distribution (the shared ledger-state tracker), preferred over the
-   * static snapshot distribution past the snapshot epoch (G1b). Shared across peers' validators: the
-   * leadership σ for epoch E is the set/mark snapshot frozen ~1 epoch earlier, identical across the
-   * short (≤k) candidate forks the multi-peer follow compares, so the adopted-chain tracker's
-   * per-epoch distribution is the correct σ for any peer's candidate header in that epoch. Empty
-   * until wired (then leadership outside the snapshot epoch is deferred, the prior behaviour).
+   * The live per-epoch stake-pool distribution (the shared ledger-state tracker), preferred over
+   * the static snapshot distribution past the snapshot epoch (G1b). Shared across peers'
+   * validators: the leadership σ for epoch E is the set/mark snapshot frozen ~1 epoch earlier,
+   * identical across the short (≤k) candidate forks the multi-peer follow compares, so the
+   * adopted-chain tracker's per-epoch distribution is the correct σ for any peer's candidate header
+   * in that epoch. Empty until wired (then leadership outside the snapshot epoch is deferred, the
+   * prior behaviour).
    */
   private Optional<PoolDistributionSource> liveDistribution = Optional.empty();
 
@@ -277,7 +278,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   /** Fold one block's VRF output + lab nonce into the evolving/candidate nonce. */
   private void foldBlock(BlockHeader header) {
     // The lab nonce is the header's PREV-hash (the parent's hash) cast directly to a nonce —
-    // ouroboros-consensus reupdateChainDepState: praosStateLabNonce = prevHashToNonce(hvPrevHash b),
+    // ouroboros-consensus reupdateChainDepState: praosStateLabNonce = prevHashToNonce(hvPrevHash
+    // b),
     // NOT this header's own hash (the genesis successor's empty prev-hash → the neutral nonce). lab
     // becomes the next epoch boundary's lastEpochBlock, so using the own hash here off-set every
     // self-computed epoch nonce by one block (the same bug HeaderMonitor fixed; the constant-hash
@@ -293,12 +295,17 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
             randomnessStabilisationWindow);
   }
 
-  /** The current epoch nonce (for tests). */
+  /**
+   * The current epoch nonce η this validator has evolved to (folding every header of its
+   * candidate). After the cross-peer fork choice adopts this peer's run, this is the selected
+   * chain's η — the follower publishes it to the producer (see {@link LiveEpochNonce}). The
+   * returned array is the internal reference; callers must not mutate it. Also used by tests.
+   */
   byte[] epochNonce() {
     return nonces.epoch().value();
   }
 
-  /** The current epoch (for tests). */
+  /** The epoch this validator's candidate tip is in (pairs with {@link #epochNonce()}). */
   long currentEpoch() {
     return currentEpoch;
   }
