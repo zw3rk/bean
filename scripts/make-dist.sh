@@ -28,7 +28,7 @@ DISTLIB="node-app/build/install/node-app/lib"
 
 rm -rf "$OUT"; mkdir -p "$OUT/lib" "$OUT/lib-native" "$OUT/bin"
 cp "$DISTLIB"/*.jar "$OUT/lib/"
-echo "    $(find "$OUT/lib" -type f | wc -l | tr -d ' ') jars"
+echo "    $(find "$OUT/lib" -maxdepth 1 -type f | wc -l | tr -d ' ') jars"
 
 echo "▶ [2/5] bundling native crypto libs…"
 # Each crypto dylib resolves from the dev-shell library path; copy the REAL file (deref symlinks).
