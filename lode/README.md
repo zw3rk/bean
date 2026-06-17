@@ -104,6 +104,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/crypto/vrf-kes.md](research/crypto/vrf-kes.md) — VRF & KES (rule 10 reference trail)
 - [research/devnet/conway-devnet-and-crosscheck.md](research/devnet/conway-devnet-and-crosscheck.md) — Conway devnet & the M3 interop cross-check
 - [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
+- [research/ledger/genesis-replay-snapshot-crosscheck.md](research/ledger/genesis-replay-snapshot-crosscheck.md) — Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)
 - [research/ledger/rewards.md](research/ledger/rewards.md) — Conway epoch rewards (verified bit-exact)
 - [research/ledger/snapshot-format.md](research/ledger/snapshot-format.md) — Conway ledger snapshot — format, acquisition, decode (M2)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
@@ -121,6 +122,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/ouroboros-network/tx-submission2.md](research/ouroboros-network/tx-submission2.md) — TxSubmission2 (N2N mini-protocol 4) — implementation digest
 - [research/performance/baselines/README.md](research/performance/baselines/README.md) — Replay-benchmark baselines
 - [research/performance/chain-sync-and-block-adoption.md](research/performance/chain-sync-and-block-adoption.md) — Chain sync & block adoption — where the time goes, and how to get it back
+- [research/performance/iog-perf-frameworks.md](research/performance/iog-perf-frameworks.md) — IOG node performance & diffusion testing frameworks — inventory
 - [research/plutus/builtin-flat-tags.md](research/plutus/builtin-flat-tags.md) — Builtin flat tags — the bug that real on-chain scripts caught (2026-06-12)
 - [research/plutus/cost-model.md](research/plutus/cost-model.md) — Plutus UPLC cost model (execution budget)
 - [research/plutus/onchain-differential.md](research/plutus/onchain-differential.md) — On-chain script differential (real Plutus validators)

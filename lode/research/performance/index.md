@@ -10,3 +10,4 @@ title: "research/performance/ index"
 
 - 📁 [baselines/](baselines/index.md)
 - [Chain sync & block adoption — where the time goes, and how to get it back](chain-sync-and-block-adoption.md)
+- [IOG node performance & diffusion testing frameworks — inventory](iog-perf-frameworks.md)
