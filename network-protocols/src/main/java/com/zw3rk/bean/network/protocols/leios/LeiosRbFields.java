@@ -72,6 +72,45 @@ public record LeiosRbFields(
     return announcedEb.isPresent();
   }
 
+  /**
+   * Encode as a CBOR array {@code [announced_eb / nil, announced_eb_size, certified_eb]} — a
+   * standalone form for tests + the eventual Dijkstra header integration (M8.1). PIN-AT-BUILD: the
+   * real placement is inside the Dijkstra {@code header_body}, frozen with the ledger CDDL.
+   */
+  public byte[] encode() {
+    com.zw3rk.bean.cbor.CborWriter w = new com.zw3rk.bean.cbor.CborWriter();
+    w.writeArrayHeader(3);
+    if (announcedEb.isPresent()) {
+      w.writeBytes(announcedEb.get());
+    } else {
+      w.writeNull();
+    }
+    w.writeUInt(announcedEbSize);
+    w.writeBool(certifiedEb);
+    return w.toByteArray();
+  }
+
+  /** Decode the {@link #encode()} form. */
+  public static LeiosRbFields decode(byte[] bytes) {
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(bytes));
+    long n = r.readArrayHeader();
+    if (n != 3) {
+      throw new com.zw3rk.bean.cbor.CborException(
+          "expected a 3-element LeiosRbFields array but found " + n);
+    }
+    Optional<byte[]> eb;
+    if (r.peekMajorType() == 7) { // simple value → nil
+      r.readNull();
+      eb = Optional.empty();
+    } else {
+      eb = Optional.of(r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+    }
+    long size = r.readUInt();
+    boolean certified = r.readBool();
+    return new LeiosRbFields(eb, size, certified);
+  }
+
   @Override
   public boolean equals(Object o) {
     return o instanceof LeiosRbFields f
