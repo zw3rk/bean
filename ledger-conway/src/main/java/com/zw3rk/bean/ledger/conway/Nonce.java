@@ -44,8 +44,11 @@ public record Nonce(byte[] value) {
     value = value.clone();
   }
 
-  /** The neutral nonce (empty value): the identity of {@link #combine}.
-   * <p>Immutable; the empty array is shared and must never be mutated. */
+  /**
+   * The neutral nonce (empty value): the identity of {@link #combine}.
+   *
+   * <p>Immutable; the empty array is shared and must never be mutated.
+   */
   public static final Nonce NEUTRAL = new Nonce(new byte[0]);
 
   private static final byte NONCE_PREFIX = 0x4E; // 'N'
@@ -69,14 +72,26 @@ public record Nonce(byte[] value) {
   }
 
   /**
-   * A block's nonce contribution from its VRF output: {@code Blake2b-256(Blake2b-256("N" ‖
-   * output))}.
+   * A <em>Praos</em> (Babbage+) block's nonce contribution from its single VRF output: {@code
+   * Blake2b-256(Blake2b-256("N" ‖ output))} — a double hash (range-extension, then nonce), per
+   * ouroboros-consensus {@code vrfNonceValue}/{@code hashVRF SVRFNonce}.
    */
   public static Nonce fromVrfOutput(byte[] vrfOutput) {
     byte[] prefixed = new byte[1 + vrfOutput.length];
     prefixed[0] = NONCE_PREFIX;
     System.arraycopy(vrfOutput, 0, prefixed, 1, vrfOutput.length);
     return new Nonce(Blake2b.hash256(Blake2b.hash256(prefixed)));
+  }
+
+  /**
+   * A <em>TPraos</em> (Shelley→Alonzo) block's nonce contribution from its dedicated <b>nonce</b>
+   * VRF output: {@code Blake2b-256(output)} — a single hash, per cardano-ledger {@code
+   * mkNonceFromOutputVRF}. TPraos carries a separate nonce VRF (Praos collapsed it into one VRF
+   * with the {@code "N"}-domain double hash above), so the contribution is the plain hash of that
+   * output.
+   */
+  public static Nonce fromTPraosNonceVrf(byte[] nonceVrfOutput) {
+    return new Nonce(Blake2b.hash256(nonceVrfOutput));
   }
 
   /** Decode a {@code Nonce} from its CBOR ({@code [0]} neutral / {@code [1, bstr32]} a value). */

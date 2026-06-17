@@ -68,7 +68,26 @@ public record PraosNonces(
    */
   public PraosNonces applyBlock(
       byte[] vrfOutput, Nonce labNonce, long slot, long firstSlotNextEpoch, long stabilityWindow) {
-    Nonce evolved = evolving.combine(Nonce.fromVrfOutput(vrfOutput));
+    return applyContribution(
+        Nonce.fromVrfOutput(vrfOutput), labNonce, slot, firstSlotNextEpoch, stabilityWindow);
+  }
+
+  /**
+   * As {@link #applyBlock} but with the block's nonce <em>contribution</em> supplied directly, so
+   * the caller chooses the era-appropriate derivation: {@link Nonce#fromVrfOutput} for Praos
+   * (Babbage+), {@link Nonce#fromTPraosNonceVrf} for TPraos (Shelley→Alonzo). Used by a
+   * from-genesis replay that crosses the TPraos→Praos boundary; the rest of the transition (evolve,
+   * candidate freeze, lab) is identical across eras. The {@code stabilityWindow} is also
+   * era-dependent — 3k/f for TPraos and Babbage (erratum 17.3), 4k/f for Conway — and is the
+   * caller's choice.
+   */
+  public PraosNonces applyContribution(
+      Nonce contribution,
+      Nonce labNonce,
+      long slot,
+      long firstSlotNextEpoch,
+      long stabilityWindow) {
+    Nonce evolved = evolving.combine(contribution);
     boolean beforeFreeze = slot + stabilityWindow < firstSlotNextEpoch;
     Nonce frozenCandidate = beforeFreeze ? evolved : candidate;
     return new PraosNonces(epoch, evolved, frozenCandidate, labNonce, lastEpochBlock);
