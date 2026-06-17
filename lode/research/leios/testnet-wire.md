@@ -36,8 +36,14 @@
 > the testnet and decodes **real EB block-offers + committee votes** (e.g. EBs @ slots
 > 1675781/1675795, ~62–65 KB; voters 0/1/2) via the demo codec + a lenient reader — the testnet's
 > cborg emits **non-canonical fixed-width ints** that bean's strict reader rejects, so
-> `MuxChannel.receiveItem()` + `DemoCbor` do lenient framing/decoding. So bean **follows the live
-> Leios EB layer today** (observation); applying certified EBs still needs the Dijkstra ledger codec.
+> `MuxChannel.receiveItem()` + `DemoCbor` do lenient framing/decoding.
+>
+> **Full follow proven (`LeiosFollowTestnetIT`):** bean (1) **follows the RB chain forward** —
+> decodes the Dijkstra header (now parsed via the Praos layout, `BlockHeader`) and block-fetches
+> each RB; and (2) **downloads EB bodies** — `LeiosFetch` (mux 19) `BlockRequest → Block` returns the
+> EB's transaction-reference map (e.g. one EB: **304 tx refs, 60800 B**). So bean **properly follows
+> the live Leios network** (RB chain + EB layer) today. Still mocked/throwaway demo wire; *applying*
+> certified EBs to ledger state needs the Dijkstra ledger codec + the CIP BLS cert path.
 
 > **Headline:** the testnet is a **prototype with mocked crypto** — the module names say
 > `…DemoOnlyTest…`, votes are signed with **DSIGN (Ed25519)** not BLS (`encodeSigDSIGN`),
