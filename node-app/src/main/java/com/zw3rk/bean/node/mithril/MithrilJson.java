@@ -20,16 +20,17 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * A tiny, dependency-free JSON reader — just enough to parse the Mithril {@code
- * ancillary_manifest.json} (a flat {@code {"data": {string: string}, "signature": string}}). Parses
- * objects, arrays, strings (with the standard escapes incl. {@code \\uXXXX}), numbers, and the
- * literals — returning {@link Map} ({@link LinkedHashMap}, insertion order preserved), {@link
- * java.util.List}, {@link String}, {@link Long} (integral) or {@link Double} (fractional), {@link
- * Boolean}, or {@code null}. It is not a
- * general-purpose codec (bean speaks CBOR on the wire); it exists solely so node bootstrap can read
- * the small JSON artifacts Mithril ships without a third-party dependency.
+ * A tiny, dependency-free JSON reader — the shared minimal JSON parser for the small structured
+ * artifacts node bootstrap consumes: the Mithril {@code ancillary_manifest.json} / certificate
+ * chain, and the network <b>genesis</b> configs (genesis-sync M8.0c, {@link
+ * com.zw3rk.bean.node.genesis.ShelleyGenesis}). Parses objects, arrays, strings (with the
+ * standard escapes incl. {@code \\uXXXX}), numbers, and the literals — returning {@link Map}
+ * ({@link LinkedHashMap}, insertion order preserved), {@link java.util.List}, {@link String},
+ * {@link Long} (integral) or {@link Double} (fractional), {@link Boolean}, or {@code null}. It is
+ * not a general-purpose codec (bean speaks CBOR on the wire); it exists solely so node bootstrap
+ * can read those small JSON files without a third-party dependency.
  */
-final class MithrilJson {
+public final class MithrilJson {
 
   /**
    * Maximum object/array nesting depth. This parser consumes UNTRUSTED snapshot artifacts; a
@@ -48,7 +49,7 @@ final class MithrilJson {
   }
 
   /** Parse a complete JSON document; throws {@link IllegalArgumentException} on malformed input. */
-  static Object parse(String json) {
+  public static Object parse(String json) {
     MithrilJson p = new MithrilJson(json);
     p.ws();
     Object v = p.value(0);
