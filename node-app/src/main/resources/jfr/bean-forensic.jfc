@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  bean-forensic — the high-detail JFR profile for investigations (lode/plan/live-performance-framework.md
+  §8 B6). Everything bean-live records PLUS the high-frequency bean.mux.Sdu and the JVM
+  allocation/execution/lock sampling. Higher overhead — use on demand, not always-on.
+-->
+<configuration version="2.0" label="Bean Forensic" description="High-detail bean node performance recording (investigations)">
+
+  <event name="bean.block.Noticed"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.block.Requested"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.block.Fetched"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.block.Validated"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.block.Adopted"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.block.Announced"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+
+  <event name="bean.stage.Stage"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.forge.Leadership"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.forge.Forged"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.mempool.Tx"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+
+  <!-- High-frequency mux SDU sampling ON for forensics. -->
+  <event name="bean.mux.Sdu"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+
+  <!-- Resources + deeper JVM sampling. -->
+  <event name="jdk.GarbageCollection"><setting name="enabled">true</setting></event>
+  <event name="jdk.GCPhasePause"><setting name="enabled">true</setting></event>
+  <event name="jdk.GCHeapSummary"><setting name="enabled">true</setting></event>
+  <event name="jdk.VirtualThreadPinned"><setting name="enabled">true</setting><setting name="threshold">10 ms</setting><setting name="stackTrace">true</setting></event>
+  <event name="jdk.CPULoad"><setting name="enabled">true</setting><setting name="period">1 s</setting></event>
+  <event name="jdk.NativeMemoryUsage"><setting name="enabled">true</setting><setting name="period">1 s</setting></event>
+  <event name="jdk.ObjectAllocationSample"><setting name="enabled">true</setting><setting name="throttle">150/s</setting><setting name="stackTrace">true</setting></event>
+  <event name="jdk.ExecutionSample"><setting name="enabled">true</setting><setting name="period">10 ms</setting></event>
+  <event name="jdk.JavaMonitorEnter"><setting name="enabled">true</setting><setting name="threshold">10 ms</setting><setting name="stackTrace">true</setting></event>
+  <event name="jdk.ThreadPark"><setting name="enabled">true</setting><setting name="threshold">10 ms</setting><setting name="stackTrace">true</setting></event>
+</configuration>

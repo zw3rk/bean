@@ -73,6 +73,18 @@ tasks.register<JavaExec>("fullNode") {
     System.getProperty("cardano.bean.phase2.capture")?.let {
         systemProperty("cardano.bean.phase2.capture", it)
     }
+    // Always-on JDK Flight Recording (lode/plan/live-performance-framework.md §8 B6/E12). With
+    // -PbeanJfr=<live|forensic>, start a recording on THIS forked JVM (not the Gradle JVM) using the
+    // bundled bean .jfc profile, dumping on exit to -PbeanJfrOut. `maxsize` bounds a long SPO run.
+    if (project.hasProperty("beanJfr")) {
+        val profile = project.property("beanJfr") as String
+        val jfc = file("src/main/resources/jfr/bean-$profile.jfc")
+        val out = (project.findProperty("beanJfrOut") as String?) ?: "bean-$profile.jfr"
+        jvmArgs(
+            "-XX:StartFlightRecording=settings=${jfc.absolutePath},filename=$out," +
+                "dumponexit=true,name=bean,maxsize=512m",
+        )
+    }
     if (project.hasProperty("nodeArgs")) {
         args((project.property("nodeArgs") as String).split(" "))
     }

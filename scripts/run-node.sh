@@ -66,5 +66,15 @@ if [ -n "${BEAN_PHASE2_CAPTURE:-}" ]; then
   CAPTURE_PROP=("-Dcardano.bean.phase2.capture=$BEAN_PHASE2_CAPTURE")
 fi
 
-echo "🫘 cardano-bean: starting full node on $NET ($SNAP)${ENFORCE:+ [ENFORCE]}${EXTRA:+ [$EXTRA]}" >&2
-exec gradle --no-daemon :node-app:fullNode "${LIBSODIUM_PROP[@]}" "${CAPTURE_PROP[@]}" -PnodeArgs="--network $NET --snapshot $SNAP$ENFORCE${EXTRA:+ $EXTRA}"
+# Optional always-on JDK Flight Recording (lode/plan/live-performance-framework.md §8 B6/E12).
+# BEAN_JFR=<live|forensic> selects the bundled .jfc profile; BEAN_JFR_OUT is the dump file (absolute,
+# so it lands where the caller expects regardless of the fullNode task's CWD). Forwarded as Gradle
+# -P properties the fullNode task reads to add -XX:StartFlightRecording to the FORK (not the daemon).
+JFR_PROP=()
+if [ -n "${BEAN_JFR:-}" ]; then
+  JFR_PROP=("-PbeanJfr=$BEAN_JFR")
+  [ -n "${BEAN_JFR_OUT:-}" ] && JFR_PROP+=("-PbeanJfrOut=$BEAN_JFR_OUT")
+fi
+
+echo "🫘 cardano-bean: starting full node on $NET ($SNAP)${ENFORCE:+ [ENFORCE]}${EXTRA:+ [$EXTRA]}${BEAN_JFR:+ [JFR:$BEAN_JFR]}" >&2
+exec gradle --no-daemon :node-app:fullNode "${LIBSODIUM_PROP[@]}" "${CAPTURE_PROP[@]}" "${JFR_PROP[@]}" -PnodeArgs="--network $NET --snapshot $SNAP$ENFORCE${EXTRA:+ $EXTRA}"

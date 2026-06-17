@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  bean-live — the always-on, low-overhead JFR profile for a production bean relay/SPO
+  (lode/plan/live-performance-framework.md §8 B6/E12). Enables the bean.* block/stage/forge/mempool
+  events plus the cheap built-in JVM resource events (GC, virtual-thread pinning). The high-frequency
+  bean.mux.Sdu and JVM allocation/execution sampling are left OFF here — see bean-forensic.jfc.
+-->
+<configuration version="2.0" label="Bean Live" description="Always-on bean node performance recording (low overhead)">
+
+  <!-- Block lifecycle (the propagation/adoption timeline). -->
+  <event name="bean.block.Noticed"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.block.Requested"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.block.Fetched"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.block.Validated"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.block.Adopted"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.block.Announced"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+
+  <!-- Adoption stage timings + forge timeliness + mempool dynamics. -->
+  <event name="bean.stage.Stage"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.forge.Leadership"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.forge.Forged"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+  <event name="bean.mempool.Tx"><setting name="enabled">true</setting><setting name="stackTrace">false</setting></event>
+
+  <!-- High-frequency mux SDU sampling is OFF in the live profile. -->
+  <event name="bean.mux.Sdu"><setting name="enabled">false</setting></event>
+
+  <!-- Resource telemetry — free from the JVM (bean's trace-resources). -->
+  <event name="jdk.GarbageCollection"><setting name="enabled">true</setting></event>
+  <event name="jdk.GCPhasePause"><setting name="enabled">true</setting></event>
+  <event name="jdk.GCHeapSummary"><setting name="enabled">true</setting></event>
+  <event name="jdk.VirtualThreadPinned"><setting name="enabled">true</setting><setting name="threshold">20 ms</setting><setting name="stackTrace">true</setting></event>
+  <event name="jdk.CPULoad"><setting name="enabled">true</setting><setting name="period">1 s</setting></event>
+  <event name="jdk.NativeMemoryUsage"><setting name="enabled">true</setting><setting name="period">5 s</setting></event>
+</configuration>

@@ -152,6 +152,13 @@ node: ## 🌐 Run as a full node: follow $(NETWORK), diffuse the mempool over N2
 	# `bash run-node.sh` ⇒ DYLD set, libsodium resolves, full Mithril verify + follow pass.)
 	$(NIX) bash ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
 
+node-record: ## 🎥 Run the full node with always-on JFR (PROFILE=live|forensic, OUT=<file>); analyse with `make perf-analyse REC=<file>`
+	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
+	@P="$(strip $(PROFILE))"; P="$${P:-live}"; \
+	 O="$(strip $(OUT))"; O="$${O:-bean-$$P.jfr}"; \
+	 printf "$(C_B)🎥 recording JFR profile '%s' → %s$(C_RST)\n" "$$P" "$(CURDIR)/$$O" >&2; \
+	 BEAN_JFR="$$P" BEAN_JFR_OUT="$(CURDIR)/$$O" $(NIX) bash ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
+
 snapshot: ## 📦 Download + verify a bean-loadable Conway snapshot via Mithril, in-node (no mithril-client)
 	# In-node download (ADR-0014): JDK HttpClient + commons-compress/zstd-jni, no external binary.
 	# --db is ABSOLUTE ($(CURDIR)) because the JavaExec task's CWD is node-app/, but the snapshot must
