@@ -69,6 +69,35 @@ final class LedgerPeerSourceTest {
   }
 
   @Test
+  void excludesOurOwnPoolsSoWeNeverDialOurOwnRelay() {
+    // Two pools, both with a relay. Pool 1 is "ours" — excluded, so its relay is never sampled
+    // (behind the inbound tunnel our own relay loops straight back to us — a useless self-dial).
+    PoolDistribution.PoolStake ours =
+        new PoolDistribution.PoolStake(poolId(1), new byte[32], 1, 2, 1_000_000L);
+    PoolDistribution.PoolStake other =
+        new PoolDistribution.PoolStake(poolId(2), new byte[32], 1, 2, 1_000_000L);
+    PoolDistribution dist = new PoolDistribution(List.of(ours, other), 2_000_000L);
+
+    HexFormat hex = HexFormat.of();
+    Map<String, List<Relay>> relaysById =
+        Map.of(
+            hex.formatHex(poolId(1)), List.of(new Relay.Host("self.relay", 3001)),
+            hex.formatHex(poolId(2)), List.of(new Relay.Host("other.relay", 3001)));
+
+    List<PoolRelays> out =
+        LedgerPeerSource.poolRelays(
+            dist,
+            id -> relaysById.getOrDefault(id, List.of()),
+            java.util.Set.of(hex.formatHex(poolId(1))));
+
+    assertEquals(1, out.size(), "our own pool is excluded; only the other pool remains");
+    assertEquals(
+        List.of(new RelayAccessPoint.Domain("other.relay", 3001)),
+        out.get(0).relays(),
+        "only the non-self pool's relay is sampled");
+  }
+
+  @Test
   void mapsHostRelayToDomain() {
     PoolDistribution.PoolStake p =
         new PoolDistribution.PoolStake(poolId(1), new byte[32], 1, 1, 1L);

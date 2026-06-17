@@ -28,6 +28,7 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -51,24 +52,46 @@ public final class LedgerPeerSource {
 
   /** The ledger peers for the live state: the current epoch's pool distribution × its relays. */
   public static List<PoolRelays> poolRelays(LedgerState ledgerState) {
+    return poolRelays(ledgerState, Set.of());
+  }
+
+  /**
+   * As above, but <b>excluding</b> pools whose pool-id hex is in {@code excludePoolIdsHex}. Used to
+   * drop bean's OWN pools so the node never dials its own registered relay — behind a reverse-SSH
+   * tunnel that relay address loops straight back to us, a wasteful self-connection that inflates
+   * the inbound surface and never syncs anything (same chain).
+   */
+  public static List<PoolRelays> poolRelays(
+      LedgerState ledgerState, Set<String> excludePoolIdsHex) {
     return ledgerState
         .poolDistributionForEpoch(ledgerState.currentEpoch())
-        .map(dist -> poolRelays(dist, ledgerState::relaysOf))
+        .map(dist -> poolRelays(dist, ledgerState::relaysOf, excludePoolIdsHex))
         .orElse(List.of());
+  }
+
+  /** The testable core, excluding nothing. */
+  public static List<PoolRelays> poolRelays(
+      PoolDistribution dist, Function<String, List<Relay>> relaysLookup) {
+    return poolRelays(dist, relaysLookup, Set.of());
   }
 
   /**
    * The testable core: map each pool in {@code dist} to {@code (relativeStake, relays)}, looking up
-   * its relays via {@code relaysLookup} (keyed by the pool id's hex). Relay-less pools are omitted.
+   * its relays via {@code relaysLookup} (keyed by the pool id's hex). Relay-less pools are omitted,
+   * as are pools whose id hex is in {@code excludePoolIdsHex} (our own — no self-dialing).
    */
   public static List<PoolRelays> poolRelays(
-      PoolDistribution dist, Function<String, List<Relay>> relaysLookup) {
+      PoolDistribution dist,
+      Function<String, List<Relay>> relaysLookup,
+      Set<String> excludePoolIdsHex) {
     List<PoolRelays> out = new ArrayList<>();
     for (PoolDistribution.PoolStake ps : dist.pools()) {
+      String poolIdHex = HEX.formatHex(ps.poolId());
+      if (excludePoolIdsHex.contains(poolIdHex)) {
+        continue; // our own pool — don't sample our own relay (it loops back through the tunnel)
+      }
       List<RelayAccessPoint> relays =
-          relaysLookup.apply(HEX.formatHex(ps.poolId())).stream()
-              .map(LedgerPeerSource::toRelayAccessPoint)
-              .toList();
+          relaysLookup.apply(poolIdHex).stream().map(LedgerPeerSource::toRelayAccessPoint).toList();
       if (!relays.isEmpty()) {
         out.add(new PoolRelays(Rational.of(ps.stakeNumerator(), ps.stakeDenominator()), relays));
       }

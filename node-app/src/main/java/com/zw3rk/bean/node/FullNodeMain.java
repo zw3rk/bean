@@ -562,14 +562,23 @@ public final class FullNodeMain {
         final var rng = new java.util.Random();
         final var tracker = ledgerStateTracker;
         final int peerTarget = ledgerPeerTarget;
+        // Self-loop guard: exclude OUR OWN pools' relays from the ledger-peer sample, so the
+        // governor
+        // never dials our own registered relay — which, behind the inbound reverse-SSH tunnel,
+        // loops
+        // straight back to us as a useless self-connection (inflates the inbound surface, syncs
+        // nothing). Our pool ids are the producer's cold-key Blake2b-224 hashes.
+        final java.util.Set<String> ownPoolIds =
+            producerMode ? ownPoolIds(poolKeysDirs, network) : java.util.Set.of();
         ledgerPeerSupplier =
             () ->
                 com.zw3rk.bean.node.p2p.GovernorPeerProvider.peers(
-                    roots, tracker.ledgerState(), dns, peerTarget, rng);
+                    roots, tracker.ledgerState(), dns, peerTarget, rng, ownPoolIds);
         peers = ledgerPeerSupplier.get(); // seed the initial follow set (also sizes the registry)
         System.out.printf(
-            "🌐 governor peer set: %d peers (config roots + ledger pools), live churn ON%n",
-            peers.size());
+            "🌐 governor peer set: %d peers (config roots + ledger pools%s), live churn ON%n",
+            peers.size(),
+            ownPoolIds.isEmpty() ? "" : ", excluding " + ownPoolIds.size() + " own pool(s)");
       }
       final java.util.function.Supplier<List<String>> dynamicPeers = ledgerPeerSupplier;
 
@@ -891,6 +900,30 @@ public final class FullNodeMain {
    * false divergence would otherwise waste a legitimate leader slot — flip it only after a
    * divergence-clean soak.
    */
+  /**
+   * Our own pools' ids (hex Blake2b-224 of each cold verification key), to exclude from the
+   * ledger-peer sample so we never dial our own registered relay (a tunnel self-loop). Mirrors the
+   * producer's key-dir resolution: the {@code --pool-keys} dirs, or {@code wallet/<network>}
+   * default. A key dir that fails to load is skipped (no exclusion for it) rather than aborting the
+   * follow.
+   */
+  private static java.util.Set<String> ownPoolIds(
+      java.util.List<Path> poolKeysDirs, String network) {
+    java.util.List<Path> keyDirs =
+        poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
+    java.util.Set<String> ids = new java.util.HashSet<>();
+    for (Path d : keyDirs) {
+      try {
+        ids.add(
+            HexFormat.of().formatHex(Blake2b.hash224(PoolKeys.loadFrom(d).coldVerificationKey())));
+      } catch (Exception e) {
+        System.err.println(
+            "⚠ could not load pool id from " + d + " for self-exclusion: " + e.getMessage());
+      }
+    }
+    return ids;
+  }
+
   private static void startBlockProducer(
       java.util.List<Path> poolKeysDirs,
       int protocolMajorArg,

@@ -53,7 +53,28 @@ public final class GovernorPeerProvider {
       DnsResolver resolver,
       int targetCount,
       RandomGenerator rng) {
-    return peers(rootPeers, LedgerPeerSource.poolRelays(ledgerState), resolver, targetCount, rng);
+    return peers(rootPeers, ledgerState, resolver, targetCount, rng, java.util.Set.of());
+  }
+
+  /**
+   * As above, excluding our own pools' relays ({@code excludePoolIdsHex}) from the ledger sample,
+   * so a producing node never dials its own registered relay (which loops back through the inbound
+   * tunnel as a useless self-connection — see {@link LedgerPeerSource#poolRelays(LedgerState,
+   * java.util.Set)}).
+   */
+  public static List<String> peers(
+      List<String> rootPeers,
+      LedgerState ledgerState,
+      DnsResolver resolver,
+      int targetCount,
+      RandomGenerator rng,
+      java.util.Set<String> excludePoolIdsHex) {
+    return peers(
+        rootPeers,
+        LedgerPeerSource.poolRelays(ledgerState, excludePoolIdsHex),
+        resolver,
+        targetCount,
+        rng);
   }
 
   /**
