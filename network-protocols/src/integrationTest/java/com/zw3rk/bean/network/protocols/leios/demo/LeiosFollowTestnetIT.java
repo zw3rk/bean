@@ -92,7 +92,10 @@ final class LeiosFollowTestnetIT {
       MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
       DemoPoint offerPoint = null;
       DemoPoint txOfferPoint = null;
-      for (int i = 0; i < 50 && (offerPoint == null || txOfferPoint == null); i++) {
+      int votesSeen = 0;
+      for (int i = 0;
+          i < 50 && (offerPoint == null || txOfferPoint == null || votesSeen == 0);
+          i++) {
         notify.send(new DemoLeiosNotify.RequestNext().encode());
         switch (DemoLeiosNotify.decode(notify.receiveItem())) {
           case DemoLeiosNotify.BlockOffer bo -> {
@@ -108,12 +111,28 @@ final class LeiosFollowTestnetIT {
               System.out.println("[LeiosFollowIT] EB tx-offer: " + to.point());
             }
           }
+          case DemoLeiosNotify.Votes vs -> {
+            // Committee votes: each [slot, ebHash(32), word16 voterId, sig]. Structurally validate so
+            // we know bean decodes the full vote stream. NOTE (verified live): the signature is
+            // 48 bytes — BLS12-381 G1 compressed (min-sig), NOT the 64-byte Ed25519 the older
+            // LeiosDemoTypes snapshot suggested. The live testnet uses BLS votes.
+            for (DemoLeiosNotify.Vote v : vs.votes()) {
+              assertEquals(32, v.ebHash().length, "vote ebHash is a 32-byte Blake2b-256");
+              assertEquals(
+                  48, v.signature().length, "vote signature is a 48-byte BLS12-381 G1 (min-sig)");
+              assertTrue(v.voterId() >= 0, "voterId is a word16 seat index");
+            }
+            votesSeen += vs.votes().size();
+          }
           default -> {
-            /* announcement / votes / done */
+            /* announcement / done */
           }
         }
       }
       assertTrue(offerPoint != null, "expected a LeiosNotify block offer from the testnet");
+      assertTrue(votesSeen > 0, "expected committee votes from the testnet");
+      System.out.println(
+          "[LeiosFollowIT] committee votes received + structurally valid: " + votesSeen);
 
       // (2a) Fetch the EB body (transaction references) for the offered EB.
       MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);

@@ -70,12 +70,15 @@ title: "Leios testnet wire — the live prototype (vs the CIP / bean)"
 > (likely peer-state / pipelining expectations); the EB-layer follow is best demonstrated via the IT
 > until then.
 
-> **Headline:** the testnet is a **prototype with mocked crypto** — the module names say
-> `…DemoOnlyTest…`, votes are signed with **DSIGN (Ed25519)** not BLS (`encodeSigDSIGN`),
-> and the certificate is **`trustNoVerify` — `LeiosCertificate { ebPoint }` ("FIXME
-> Mocked")** with no aggregate/quorum check. So the on-the-wire protocol **diverges from
-> both CIP-0164 and bean's CIP-faithful implementation**. The wire here is itself
-> **pre-freeze and will change** when the testnet adopts the real BLS scheme.
+> **Headline:** the testnet is a **prototype** — the module names say `…DemoOnlyTest…` and the
+> certificate is **`trustNoVerify` — `LeiosCertificate { ebPoint }` ("FIXME Mocked")** with no
+> aggregate/quorum check. **CORRECTION (verified live 2026-06-18):** the committee **votes are
+> signed with real BLS12-381** — each vote signature is a **48-byte G1 point** (min-sig) that bean's
+> blst-backed `Bls12381.g1Uncompress` accepts (on-curve + prime-order subgroup;
+> `LeiosVoteIT`/`LeiosVoteBlsTest`). The older `LeiosDemoTypes` snapshot said `encodeSigDSIGN`
+> (Ed25519, 64B); the **live testnet supersedes it with BLS G1 (48B)**. The *certificate* layer is
+> still mocked (trustNoVerify), so the protocol still **diverges from CIP-0164** there. The wire is
+> **pre-freeze and will change**.
 
 ## Mini-protocols — TWO, not four
 
@@ -118,8 +121,9 @@ divergence table below.)
   *Everything is point-addressed (slot+hash), not bare ebHash.*
 - **`EbAnnouncement`** = `[ebHash, ebSize]` (`toCBOR`).
 - **`LeiosVote`** = `[slot, ebHash, voterId, sig]` — `encodeListLen 4 <> slot <>
-  encodeEbHash <> encodeVoterId(word16) <> encodeSigDSIGN`. **voterId is word16; signature
-  is DSIGN/Ed25519 (mocked — not BLS).** Points are flattened into the vote for size.
+  encodeEbHash <> encodeVoterId(word16) <> sig`. **voterId is word16; the signature is a
+  48-byte BLS12-381 G1 point (min-sig) — verified live (NOT the Ed25519/DSIGN the older snapshot
+  showed).** Points are flattened into the vote for size.
 - **`LeiosEb`** = a CBOR **map** `{ txHash => word32 size }` — `encodeMapLen N <> (encodeBytes
   txHash <> encodeWord32 size)*`, where **`encodeWord32` is the fixed 4-byte form** (cborg,
   non-canonical). **EB hash = `Blake2b256(serialize'(encodeLeiosEb eb))`** — over those exact bytes.
@@ -167,7 +171,7 @@ decoded from the live relay (`DijkstraBlock` + golden fixture `rb-81117`; `make`
 | mini-protocols | 4 (Announce 16 / BlockNotify 17 / Fetch 18 / Votes 19) | **2** (Notify **18** / Fetch **19**) |
 | point | bare `ebHash` (32B) | **`[slot, ebHash]`** |
 | announcement | `[slot, ebHash, height]` | **`[ebHash, ebSize]`** |
-| vote | `[slot, ebHash, voterId, sig]`, **BLS** | `[slot, ebHash, word16, **DSIGN**]` |
+| vote | `[slot, ebHash, voterId, sig]`, **BLS** | `[slot, ebHash, word16, **BLS G1 48B**]` (verified) |
 | certificate | bitfield + **BLS aggregate**, quorum-verified | **`trustNoVerify { ebPoint }`** (mocked) |
 | EB | map `{hash → uint}` ✓ | map `{hash → word32}` |
 | fetch | `MultiBlockRequest([ebHash])` + index list | **point-addressed + `TxBitmaps`** (word16/word64) |
