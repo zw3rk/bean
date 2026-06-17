@@ -31,6 +31,13 @@
 > *sentinels* (header/body unparsed), since Dijkstra codecs are deferred. So: bean's **base
 > N2N works against the live testnet today**; following the RB chain needs the **Dijkstra
 > header/block codec (M7.1)**, and the Leios EB layer (mux 18/19 below) rides on top of that.
+>
+> **EB layer observed live (`LeiosNotifyTestnetIT`):** bean opens **LeiosNotify (mux 18)** against
+> the testnet and decodes **real EB block-offers + committee votes** (e.g. EBs @ slots
+> 1675781/1675795, ~62–65 KB; voters 0/1/2) via the demo codec + a lenient reader — the testnet's
+> cborg emits **non-canonical fixed-width ints** that bean's strict reader rejects, so
+> `MuxChannel.receiveItem()` + `DemoCbor` do lenient framing/decoding. So bean **follows the live
+> Leios EB layer today** (observation); applying certified EBs still needs the Dijkstra ledger codec.
 
 > **Headline:** the testnet is a **prototype with mocked crypto** — the module names say
 > `…DemoOnlyTest…`, votes are signed with **DSIGN (Ed25519)** not BLS (`encodeSigDSIGN`),
