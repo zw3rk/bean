@@ -27,7 +27,7 @@ while IFS= read -r adr; do
     echo "⚠ ADR numbering gap: expected $expected, found $(basename "$adr")"
   fi
   n=$((n + 1))
-done < <(git ls-files 'lode/decisions/*.md' | sort)
+done < <(git ls-files 'lode/decisions/*.md' | grep -vE '/(index|log)\.md$' | sort)
 
 # OKF v0.1 conformance (ADR-0019): every non-reserved lode/ doc carries YAML
 # frontmatter with a non-empty `type`. Reserved filenames (index.md, log.md)
