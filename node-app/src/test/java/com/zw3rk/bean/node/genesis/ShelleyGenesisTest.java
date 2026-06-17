@@ -71,11 +71,14 @@ final class ShelleyGenesisTest {
   }
 
   @Test
-  void genesisEraIsAlonzoForPreview() throws IOException {
-    // major 6 → Alonzo via the Era registry (M8.0a): Preview bootstraps post-Byron, no Shelley/
-    // Allegra/Mary history — exactly the "Preview is era-truncated" note in the plan.
+  void protocolVersionEraIsAlonzoForPreview() throws IOException {
+    // major 6 → Alonzo via the Era registry (M8.0a): Preview's Shelley ledger initialises at
+    // Alonzo.
+    // This is the shelley-genesis protocol-version's era, NOT a claim about a Byron prefix —
+    // mainnet
+    // declares major 2 (Shelley) yet its chain genesis is Byron.
     ShelleyGenesis g = ShelleyGenesis.parse(previewGenesisJson());
-    assertEquals(Optional.of(Era.ALONZO), g.genesisEra());
+    assertEquals(Optional.of(Era.ALONZO), g.protocolVersionEra());
   }
 
   @Test

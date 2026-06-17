@@ -26,11 +26,13 @@ import java.util.Optional;
  * and to map slots↔time, parsed from {@code shelley-genesis.json} (genesis-sync plan M8.0c). This
  * is the config that anchors both the snapshot ("turbodaedalus") and genesis bootstrap paths.
  *
- * <p>The {@code protocolParams.protocolVersion.major} is the protocol version the chain
- * <em>begins</em> under — which, via the {@link Era} registry (M8.0a), tells us the genesis era.
- * Mainnet's shelley-genesis declares major 2 (Shelley); Preview declares major <b>6</b> (Alonzo),
- * i.e. Preview bootstraps directly into Alonzo with no Byron/Shelley/Allegra/Mary history —
- * confirming the plan's "Preview is era-truncated" note ({@link #genesisEra()}).
+ * <p>The {@code protocolParams.protocolVersion.major} is the version the Shelley-based ledger
+ * <em>initialises</em> at — this network's Shelley-hard-fork version, <b>not</b> the chain's
+ * genesis era. Mainnet declares major 2 (Shelley) yet its chain genesis is <b>Byron</b>; Preview
+ * declares major <b>6</b> (Alonzo), i.e. its Shelley ledger starts at Alonzo. {@link
+ * #protocolVersionEra()} maps it via the {@link Era} registry (M8.0a). Whether a network actually
+ * carries a Byron prefix is determined by its byron-genesis + hard-fork schedule, not by this
+ * field.
  *
  * <p>Only the scalar fields are modelled; the {@code genDelegs} map (the federated overlay
  * delegates that drive TPraos's {@code d}-schedule) is summarised by {@link #genDelegsCount()} for
@@ -80,10 +82,13 @@ public record ShelleyGenesis(
   }
 
   /**
-   * The era the chain begins under, from {@link #protocolMajor} via the {@link Era} registry — e.g.
-   * Preview (major 6) → Alonzo, mainnet (major 2) → Shelley.
+   * The era of the shelley-genesis {@code protocolVersion}, via the {@link Era} registry — this
+   * network's Shelley-hard-fork version's era (mainnet major 2 → Shelley; Preview major 6 →
+   * Alonzo). <b>Not</b> necessarily the chain's genesis era: a Byron-genesis network (mainnet)
+   * begins at Byron despite this returning Shelley. Determining a Byron prefix needs the
+   * byron-genesis + HF schedule.
    */
-  public Optional<Era> genesisEra() {
+  public Optional<Era> protocolVersionEra() {
     return Era.forProtocolMajor(protocolMajor);
   }
 
