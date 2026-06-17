@@ -528,6 +528,7 @@ fabricated.
 | **M8.0d** | fixture-generation [runbook](../runbooks/genesis-sync-fixtures.md) + first vendored real-block slice (Preview chunk-0 Alonzo blocks) | local synced Preview node DB |
 | **M8.1** | `node-app/replay/ImmutableChunk` — iterate a cardano-node ImmutableDB chunk into era-tagged blocks | real Preview chunk-0 slice; concat==chunk byte-exact round-trip |
 | **M8.2 seam** | `consensus/ConsensusProtocol` — exhaustive `Era`→{OBFT, TPraos, Praos}; `implemented()`=Praos only | digest §3; `ConsensusProtocolTest` (Vasil boundary, per-era) |
+| **M8.2 (TPraos hdr)** | `consensus/TPraosHeader` — decode the 15-field/two-VRF-cert header (vs Praos's 10) | real Preview Alonzo headers; **chain link** `block1.prevHash == Blake2b256(block0 header)` verified |
 | **M8.8 fdn** | new `ledger-byron` module + `Base58` codec | canonical Bitcoin `base58_encode_decode.json` KATs |
 | **M8.8 fdn** | `crypto/Sha3` (SHA3-256) — Byron address-root hash (`Blake2b224(SHA3-256(·))`) | NIST FIPS-202 KATs (`""`, `"abc"`) |
 | **M8.8 fdn** | `ByronAddress` decode **+ encode** (CIP-0019 envelope), CRC32-validated | real Yoroi mainnet + Daedalus testnet addresses; CRC self-validates; component re-encode reproduces wire bytes |

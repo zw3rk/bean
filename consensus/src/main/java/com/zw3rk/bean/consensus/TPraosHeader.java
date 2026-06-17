@@ -1,0 +1,152 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus;
+
+import com.zw3rk.bean.cbor.CborReader;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.Optional;
+
+/**
+ * A decoded <b>TPraos</b> block header (Shelley/Allegra/Mary/Alonzo — genesis-sync plan M8.2). A
+ * TPraos {@code header = [header_body, kes_signature]} where {@code header_body} is a
+ * <b>15-field</b> array (vs Praos's 10): it carries <b>two</b> VRF certs ({@code nonce_vrf}, {@code
+ * leader_vrf}) instead of one, and inlines the operational cert (4 fields) and protocol version (2
+ * fields):
+ *
+ * <pre>
+ *   header_body = [ block_no, slot, prev_hash/null, issuer_vkey(32), vrf_vkey(32),
+ *                   nonce_vrf=[out,proof], leader_vrf=[out,proof], block_body_size,
+ *                   block_body_hash(32),
+ *                   ocert_hot_vkey(32), ocert_n, ocert_kes_period, ocert_sigma(64),
+ *                   protocol_major, protocol_minor ]
+ * </pre>
+ *
+ * <p>This is decode-only (structural). Leadership verification (the two-seed VRF + overlay/{@code
+ * d} schedule) needs the epoch nonce + stake distribution and lands next in M8.2. The 15-field
+ * shape and field sizes were verified against a real Preview Alonzo header.
+ *
+ * <p><b>Note:</b> {@link #protocolMajor()} is read verbatim and is <em>not</em> an era indicator —
+ * on a forced-hard-fork testnet (Preview) an Alonzo block's header can carry a protocol version
+ * that does not match the mainnet era↔version mapping. Resolve the era from the block's wire tag,
+ * never from this field.
+ *
+ * <p>{@code byte[]} accessors return internal references — treat as read-only.
+ */
+public record TPraosHeader(
+    long blockNo,
+    long slot,
+    Optional<byte[]> prevHash,
+    byte[] issuerVkey,
+    byte[] vrfVkey,
+    VrfCert nonceVrf,
+    VrfCert leaderVrf,
+    long blockBodySize,
+    byte[] blockBodyHash,
+    byte[] ocertHotVkey,
+    long ocertN,
+    long ocertKesPeriod,
+    byte[] ocertSigma,
+    int protocolMajor,
+    int protocolMinor,
+    byte[] kesSignature) {
+
+  /** A certified-VRF value: the 64-byte output and its 80-byte (draft-03) proof. */
+  public record VrfCert(byte[] output, byte[] proof) {
+    public VrfCert {
+      output = output.clone();
+      proof = proof.clone();
+    }
+  }
+
+  /** Number of fields in a TPraos {@code header_body} (vs Praos's 10). */
+  public static final int HEADER_BODY_FIELDS = 15;
+
+  /**
+   * Decode a TPraos header from its CBOR bytes ({@code [header_body(15), kes_signature]}).
+   *
+   * @throws IllegalArgumentException if the bytes are not a 15-field TPraos header
+   */
+  public static TPraosHeader decode(byte[] headerCbor) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(headerCbor));
+      if (r.readArrayHeader() != 2) {
+        throw new IllegalArgumentException("TPraos header is [header_body, kes_signature]");
+      }
+      if (r.readArrayHeader() != HEADER_BODY_FIELDS) {
+        throw new IllegalArgumentException(
+            "TPraos header_body must have " + HEADER_BODY_FIELDS + " fields (Praos has 10)");
+      }
+      long blockNo = r.readUInt();
+      long slot = r.readUInt();
+      Optional<byte[]> prevHash =
+          r.peekMajorType() == 2 // byte string ⇒ a real prev hash; otherwise null (genesis)
+              ? Optional.of(bytes(r))
+              : skipNull(r);
+      byte[] issuerVkey = bytes(r);
+      byte[] vrfVkey = bytes(r);
+      VrfCert nonceVrf = vrfCert(r);
+      VrfCert leaderVrf = vrfCert(r);
+      long blockBodySize = r.readUInt();
+      byte[] blockBodyHash = bytes(r);
+      byte[] ocertHotVkey = bytes(r);
+      long ocertN = r.readUInt();
+      long ocertKesPeriod = r.readUInt();
+      byte[] ocertSigma = bytes(r);
+      int protocolMajor = Math.toIntExact(r.readUInt());
+      int protocolMinor = Math.toIntExact(r.readUInt());
+      byte[] kesSignature = bytes(r);
+      return new TPraosHeader(
+          blockNo,
+          slot,
+          prevHash,
+          issuerVkey,
+          vrfVkey,
+          nonceVrf,
+          leaderVrf,
+          blockBodySize,
+          blockBodyHash,
+          ocertHotVkey,
+          ocertN,
+          ocertKesPeriod,
+          ocertSigma,
+          protocolMajor,
+          protocolMinor,
+          kesSignature);
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("malformed TPraos header", e);
+    }
+  }
+
+  private static byte[] bytes(CborReader r) {
+    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  private static Optional<byte[]> skipNull(CborReader r) {
+    r.readNull();
+    return Optional.empty();
+  }
+
+  private static VrfCert vrfCert(CborReader r) {
+    if (r.readArrayHeader() != 2) {
+      throw new IllegalArgumentException("VRF cert is [output, proof]");
+    }
+    return new VrfCert(bytes(r), bytes(r));
+  }
+}
