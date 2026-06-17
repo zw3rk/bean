@@ -13,8 +13,7 @@ repository without an entry in this file.
 
 | Fixture | Source | Commit | License |
 |---------|--------|--------|---------|
-| `plutus-conformance/uplc/evaluation/` | PluC (local clone) | `~/Projects/zw3rk/pluc-claude-code/` | Apache-2.0 |
-| UPLC evaluation vectors (~2,476) | PluC `data/conformance-tests/uplc/evaluation/` | Work-in-progress — pin SHA after audit | Apache-2.0 |
+| `plutus-uplc/conformance/uplc/evaluation/` — 999 cases (`.uplc` + `.uplc.expected` + `.uplc.budget.expected`) | upstream `IntersectMBO/plutus` `plutus-conformance/test-cases/uplc/evaluation/` | `252301cbb76fab8b764f26338e9c0682275b05a4` | Apache-2.0 |
 
 ## Reference Implementations (read-only, not vendored)
 

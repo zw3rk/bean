@@ -244,7 +244,8 @@ upstream path · license · copied/derived. Plus:
   ouroboros-mock `[config,init,final,events]` CBOR replayer, and the
   plutus-conformance directory walker. (Extends the loader OPEN in
   [fixture-sources.md](fixture-sources.md).)
-- **OPEN:** decide the pinned upstream commit for the plutus-conformance corpus so
-  budgets are included; record in [SOURCES.md](SOURCES.md).
+- **RESOLVED (sweep #6):** the plutus-conformance corpus is pinned to upstream
+  `IntersectMBO/plutus@252301c` (999 cases incl. `.uplc.budget.expected`), recorded
+  in [SOURCES.md](SOURCES.md) and `plutus-uplc/conformance/README.md`.
 - **OPEN (gated):** full Conway `NewEpochState` (de)serialization in
   `ledger-conway` unlocks items 8 (ouroboros-mock) and the GOV/RATIFY/ENACT arms.

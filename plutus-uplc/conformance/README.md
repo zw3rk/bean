@@ -7,9 +7,10 @@ upstream **`IntersectMBO/plutus`** (Apache-2.0):
 - Upstream commit: `252301cbb76fab8b764f26338e9c0682275b05a4`
 - Contents: the `.uplc` programs and their `.uplc.expected` results (999 cases
   across `term`, `example`, and `builtin/{constant,semantics,interleaving}`).
-- The `.uplc.budget.expected` files are **not** vendored (we do not yet validate
-  execution budgets — that is the M5 cost-model work); fetch the full corpus,
-  budgets included, with `scripts/fetch-plutus-conformance.sh`.
+- The `.uplc.budget.expected` files **are** vendored (999) and asserted by
+  `ConformanceTest` (CPU + memory) on every succeeding case — the M5 cost-model
+  work is complete. Re-vendor the full corpus with
+  `scripts/fetch-plutus-conformance.sh`.
 
 This corpus is the **current** conformance oracle, run by `ConformanceTest`
 (`plutus-uplc/build.gradle.kts` defaults `pluc.conformance.dir` here). It
