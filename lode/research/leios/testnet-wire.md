@@ -24,6 +24,14 @@
   `LeiosDemoOnlyTestNotify`, `LeiosDemoOnlyTestFetch`, `LeiosDemoTypes`, `LeiosDemoLogic`,
   `LeiosDemoDb`, `LeiosStagingArea`, `LeiosVoteState`, `LeiosVoting`.
 
+> **Live probe (2026-06-17, `LeiosTestnetIT`):** bean **handshakes** the relay (N2N v14
+> negotiated — bean's max; the relay offers v15), **chain-syncs the tip** (e.g. blockNo
+> 80633 @ slot 1674308), and **block-fetches** the tip (869 B). The RB chain is **era index
+> 7 / block-arm 8 = DIJKSTRA** — bean's Era registry names it correctly but returns
+> *sentinels* (header/body unparsed), since Dijkstra codecs are deferred. So: bean's **base
+> N2N works against the live testnet today**; following the RB chain needs the **Dijkstra
+> header/block codec (M7.1)**, and the Leios EB layer (mux 18/19 below) rides on top of that.
+
 > **Headline:** the testnet is a **prototype with mocked crypto** — the module names say
 > `…DemoOnlyTest…`, votes are signed with **DSIGN (Ed25519)** not BLS (`encodeSigDSIGN`),
 > and the certificate is **`trustNoVerify` — `LeiosCertificate { ebPoint }` ("FIXME
