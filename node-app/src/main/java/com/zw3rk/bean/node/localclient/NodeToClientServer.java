@@ -37,6 +37,7 @@ import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.HexFormat;
 import java.util.concurrent.Semaphore;
 
 /**
@@ -248,14 +249,20 @@ public final class NodeToClientServer implements AutoCloseable {
     try {
       standaloneTx = GenTx.extractStandaloneTx(genTx);
     } catch (RuntimeException malformed) {
+      System.err.println("📥 [n2c-submit] REJECTED (malformed GenTx): " + malformed.getMessage());
       return LocalTxSubmitHandler.Verdict.reject(
           new CborWriter().writeText("malformed GenTx: " + malformed.getMessage()).toByteArray());
     }
     Mempool.Result result = mempool.admit(standaloneTx);
-    if (result instanceof Mempool.Accepted) {
+    if (result instanceof Mempool.Accepted accepted) {
+      System.out.printf(
+          "📥 [n2c-submit] ACCEPTED txid %s%n", HexFormat.of().formatHex(accepted.txId()));
       return LocalTxSubmitHandler.Verdict.accept();
     }
     String reason = result instanceof Mempool.Rejected r ? r.reason() : "rejected";
+    // Log the verdict — until this was added, a client-submitted tx that bean rejected left NO trace
+    // in the node log, so an operator could not see why `cardano-cli transaction submit` failed.
+    System.err.println("📥 [n2c-submit] REJECTED: " + reason);
     // The reject reason should be the era's ApplyTxErr; until that is modelled we carry the
     // human-readable reason as a CBOR text string (the accept path — a valid tx — is unaffected).
     return LocalTxSubmitHandler.Verdict.reject(new CborWriter().writeText(reason).toByteArray());
