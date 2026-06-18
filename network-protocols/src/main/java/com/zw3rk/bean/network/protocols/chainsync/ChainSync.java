@@ -44,15 +44,26 @@ public final class ChainSync {
 
   private ChainSync() {}
 
+  // ChainSync message tags — the leading uint of each message array (see the class Javadoc's msg
+  // numbering). Named here so the encoders and the decode switch share one definition.
+  private static final int MSG_REQUEST_NEXT = 0;
+  private static final int MSG_AWAIT_REPLY = 1;
+  private static final int MSG_ROLL_FORWARD = 2;
+  private static final int MSG_ROLL_BACKWARD = 3;
+  private static final int MSG_FIND_INTERSECT = 4;
+  private static final int MSG_INTERSECT_FOUND = 5;
+  private static final int MSG_INTERSECT_NOT_FOUND = 6;
+  private static final int MSG_CLIENT_DONE = 7;
+
   // ----- encode (initiator messages) -----
 
   public static byte[] requestNext() {
-    return new CborWriter().writeArrayHeader(1).writeUInt(0).toByteArray();
+    return new CborWriter().writeArrayHeader(1).writeUInt(MSG_REQUEST_NEXT).toByteArray();
   }
 
   public static byte[] findIntersect(List<Point> points) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(2).writeUInt(4).writeArrayHeader(points.size());
+    w.writeArrayHeader(2).writeUInt(MSG_FIND_INTERSECT).writeArrayHeader(points.size());
     for (Point p : points) {
       writePoint(w, p);
     }
@@ -60,7 +71,7 @@ public final class ChainSync {
   }
 
   public static byte[] done() {
-    return new CborWriter().writeArrayHeader(1).writeUInt(7).toByteArray();
+    return new CborWriter().writeArrayHeader(1).writeUInt(MSG_CLIENT_DONE).toByteArray();
   }
 
   public static void writePoint(CborWriter w, Point p) {
@@ -74,20 +85,20 @@ public final class ChainSync {
   // ----- encode (responder messages) -----
 
   public static byte[] awaitReply() {
-    return new CborWriter().writeArrayHeader(1).writeUInt(1).toByteArray();
+    return new CborWriter().writeArrayHeader(1).writeUInt(MSG_AWAIT_REPLY).toByteArray();
   }
 
   /** {@code header} is the verbatim era-tagged CBOR item, spliced in unchanged. */
   public static byte[] rollForward(byte[] header, Tip tip) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(3).writeUInt(2).writeEncoded(header);
+    w.writeArrayHeader(3).writeUInt(MSG_ROLL_FORWARD).writeEncoded(header);
     writeTip(w, tip);
     return w.toByteArray();
   }
 
   public static byte[] rollBackward(Point point, Tip tip) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(3).writeUInt(3);
+    w.writeArrayHeader(3).writeUInt(MSG_ROLL_BACKWARD);
     writePoint(w, point);
     writeTip(w, tip);
     return w.toByteArray();
@@ -95,7 +106,7 @@ public final class ChainSync {
 
   public static byte[] intersectFound(Point point, Tip tip) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(3).writeUInt(5);
+    w.writeArrayHeader(3).writeUInt(MSG_INTERSECT_FOUND);
     writePoint(w, point);
     writeTip(w, tip);
     return w.toByteArray();
@@ -103,7 +114,7 @@ public final class ChainSync {
 
   public static byte[] intersectNotFound(Tip tip) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(2).writeUInt(6);
+    w.writeArrayHeader(2).writeUInt(MSG_INTERSECT_NOT_FOUND);
     writeTip(w, tip);
     return w.toByteArray();
   }
@@ -120,12 +131,12 @@ public final class ChainSync {
     long arity = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 0 -> {
+      case MSG_REQUEST_NEXT -> {
         if (arity != 1) throw new ProtocolException(
             "RequestNext: expected arity 1, got " + arity);
         yield new ChainSyncRequest.RequestNext();
       }
-      case 4 -> {
+      case MSG_FIND_INTERSECT -> {
         if (arity != 2) throw new ProtocolException(
             "FindIntersect: expected arity 2, got " + arity);
         // The points are a list of Point; a real node encodes it as an indefinite-length array
@@ -143,7 +154,7 @@ public final class ChainSync {
         }
         yield new ChainSyncRequest.FindIntersect(points);
       }
-      case 7 -> {
+      case MSG_CLIENT_DONE -> {
         if (arity != 1) throw new ProtocolException(
             "ClientDone: expected arity 1, got " + arity);
         yield new ChainSyncRequest.ClientDone();
@@ -158,12 +169,12 @@ public final class ChainSync {
     long arity = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 1 -> {
+      case MSG_AWAIT_REPLY -> {
         if (arity != 1) throw new ProtocolException(
             "AwaitReply: expected arity 1, got " + arity);
         yield new ChainSyncMessage.AwaitReply();
       }
-      case 2 -> {
+      case MSG_ROLL_FORWARD -> {
         if (arity != 3) throw new ProtocolException(
             "RollForward: expected arity 3, got " + arity);
         // Capture the header item verbatim (it may be a bare [eraIdx, header]
@@ -171,22 +182,22 @@ public final class ChainSync {
         byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
         yield new ChainSyncMessage.RollForward(header, readTip(r));
       }
-      case 3 -> {
+      case MSG_ROLL_BACKWARD -> {
         if (arity != 3) throw new ProtocolException(
             "RollBackward: expected arity 3, got " + arity);
         yield new ChainSyncMessage.RollBackward(readPoint(r), readTip(r));
       }
-      case 5 -> {
+      case MSG_INTERSECT_FOUND -> {
         if (arity != 3) throw new ProtocolException(
             "IntersectFound: expected arity 3, got " + arity);
         yield new ChainSyncMessage.IntersectFound(readPoint(r), readTip(r));
       }
-      case 6 -> {
+      case MSG_INTERSECT_NOT_FOUND -> {
         if (arity != 2) throw new ProtocolException(
             "IntersectNotFound: expected arity 2, got " + arity);
         yield new ChainSyncMessage.IntersectNotFound(readTip(r));
       }
-      case 7 -> {
+      case MSG_CLIENT_DONE -> {
         if (arity != 1) throw new ProtocolException(
             "Done: expected arity 1, got " + arity);
         yield new ChainSyncMessage.Done();
