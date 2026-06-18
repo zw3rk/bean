@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -213,5 +214,38 @@ final class StakeDelegationCertsTest {
     PoolDelegation pd = new PoolDelegation(Credential.keyHash(filled(28, 0x11)), poolId);
     pd.poolId()[0] = 0x00; // mutating the returned array must not affect the record
     assertArrayEquals(filled(28, 0xAA), pd.poolId());
+  }
+
+  @Test
+  void decodesPoolRegistrationWithASingleHostNameRelay_realCardanoCliCert() {
+    // A verbatim `cardano-cli conway stake-pool registration-certificate` output (BEAN2: relay
+    // x.zw3rkpool.com:3001, margin 1/1, metadata), wrapped in a 1-element certificates array.
+    // Conway-encoded: owners is a tag-258 set (d90102), relays a [* relay] array carrying one
+    // single_host_name [1, 3001, "x.zw3rkpool.com"]. The other pool-reg test uses an EMPTY relay
+    // list, so the non-empty relay decode (which feeds LedgerState.poolRelays for peer discovery)
+    // was never exercised — this is the regression for bean's poolRelays-from-followed-cert gap.
+    byte[] cert =
+        HexFormat.of()
+            .parseHex(
+                "8a03581c83232a31a7f369620d6102f0b4aab06a7d057f655f0e60d843cca00b58206265a2219d"
+                    + "098abd483ea83f8bfb9fe0050555e42e75c2c34922803a24f43f96001a3ccbf700d81e820101"
+                    + "581de0ea49f1d461a2dc77fbfcc0c1c1881aeaeebdefbe0c390748b1e0ea8cd9010281581cea"
+                    + "49f1d461a2dc77fbfcc0c1c1881aeaeebdefbe0c390748b1e0ea8c818301190bb96f782e7a77"
+                    + "33726b706f6f6c2e636f6d82784068747470733a2f2f7261772e67697468756275736572636f"
+                    + "6e74656e742e636f6d2f616e6765726d616e2f6175782f6d61737465722f4245414e322e6a73"
+                    + "6f6e582046c5140eb2a74abde8d689a19825d9d6720f6b920943bad43869320425210df2");
+    byte[] certs = new byte[cert.length + 1];
+    certs[0] = (byte) 0x81; // certificates = [ cert ]
+    System.arraycopy(cert, 0, certs, 1, cert.length);
+
+    TxStakeCerts c = StakeDelegationCerts.decodeCertificates(reader(certs));
+
+    assertEquals(1, c.poolRegistrations().size());
+    StakeDelegationCerts.PoolRegistration reg = c.poolRegistrations().get(0);
+    assertEquals(Ratio.of(1, 1), reg.params().margin(), "margin 1/1 = 100%");
+    assertEquals(
+        List.of(new Relay.Host("x.zw3rkpool.com", 3001)),
+        reg.params().relays(),
+        "the single_host_name relay must survive the decode (feeds poolRelays)");
   }
 }

@@ -22,6 +22,10 @@ SOCK="${CARDANO_NODE_SOCKET_PATH:-/tmp/oracle.socket}"
 MAGIC="${TESTNET_MAGIC:-2}"                 # Preview
 COUNT="${COUNT:-9}"                         # BEAN2..BEAN10
 FIRST="${FIRST:-2}"
+PREFIX="${PREFIX:-BEAN}"                    # pool name prefix (e.g. JAVA for JAVA0..JAVA9)
+MARGIN="${MARGIN:-0}"                       # pool margin in the registration cert (1 = 100%)
+RELAY_DNS="${RELAY_DNS:-}"                  # optional single-host-name relay to register
+RELAY_PORT="${RELAY_PORT:-3001}"
 OUT="${OUT:-$ROOT/wallet/preview-pools}"
 SLOTS_PER_KES_PERIOD=129600                 # Preview shelley-genesis
 
@@ -38,7 +42,7 @@ KEY_DEPOSIT=$(jq -r '.stakeAddressDeposit // .keyDeposit // 2000000' <<<"$PP")
 echo "▶ slot $SLOT → KES period $KES_PERIOD ; minPoolCost=$MIN_POOL_COST poolDeposit=$POOL_DEPOSIT keyDeposit=$KEY_DEPOSIT"
 
 for i in $(seq "$FIRST" $(( FIRST + COUNT - 1 ))); do
-  NAME="BEAN$i"
+  NAME="${PREFIX}$i"
   KEYS="$OUT/$NAME"
   mkdir -p "$KEYS"
   echo "▶ $NAME ($KEYS)"
@@ -73,16 +77,19 @@ for i in $(seq "$FIRST" $(( FIRST + COUNT - 1 ))); do
     --stake-verification-key-file "$KEYS/stake.vkey" \
     --testnet-magic "$MAGIC" --out-file "$KEYS/stake.addr"
 
-  # Certs the operator submits on-chain (no pledge, zero margin — test pools).
+  # Certs the operator submits on-chain (no pledge; margin + optional relay from env).
   "$CLI" conway stake-address registration-certificate \
     --stake-verification-key-file "$KEYS/stake.vkey" \
     --key-reg-deposit-amt "$KEY_DEPOSIT" --out-file "$KEYS/stake-reg.cert"
+  RELAY_ARGS=()
+  [ -n "$RELAY_DNS" ] && RELAY_ARGS=(--single-host-pool-relay "$RELAY_DNS" --pool-relay-port "$RELAY_PORT")
   "$CLI" conway stake-pool registration-certificate \
     --cold-verification-key-file "$KEYS/cold.vkey" \
     --vrf-verification-key-file "$KEYS/vrf.vkey" \
-    --pool-pledge 0 --pool-cost "$MIN_POOL_COST" --pool-margin 0 \
+    --pool-pledge 0 --pool-cost "$MIN_POOL_COST" --pool-margin "$MARGIN" \
     --pool-reward-account-verification-key-file "$KEYS/stake.vkey" \
     --pool-owner-stake-verification-key-file "$KEYS/stake.vkey" \
+    "${RELAY_ARGS[@]}" \
     --testnet-magic "$MAGIC" --out-file "$KEYS/pool-reg.cert"
   "$CLI" conway stake-address stake-delegation-certificate \
     --stake-verification-key-file "$KEYS/stake.vkey" \
