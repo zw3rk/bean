@@ -1237,7 +1237,9 @@ public final class FullNodeMain {
    * and reward balances, and the incremental stake from the snapshot UTxO (a one-time O(n) scan).
    * Defensive: a seeding failure logs and returns {@code null} rather than stalling startup.
    */
-  private static LedgerStateTracker buildLedgerStateTracker(
+  // Package-private (not private) so the σ-drift replay harness (BeanSigmaDriftReplayIT) seeds a
+  // tracker byte-for-byte as production does, then replays real blocks through it.
+  static LedgerStateTracker buildLedgerStateTracker(
       byte[] snapshotStateBytes, SnapshotUtxo snapshotUtxo, String network, long magic) {
     if (snapshotStateBytes == null || snapshotUtxo == null || networkSystemStart(magic).isEmpty()) {
       return null;

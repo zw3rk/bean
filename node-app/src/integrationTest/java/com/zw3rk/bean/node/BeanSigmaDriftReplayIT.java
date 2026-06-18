@@ -1,0 +1,299 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
+import com.zw3rk.bean.node.localclient.SnapshotUtxo;
+import com.zw3rk.bean.node.replay.ImmutableChunk;
+import com.zw3rk.bean.storage.RawUtxoStore;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * §35 σ-drift reproduction harness: seed a {@link LedgerStateTracker} from the epoch-1329 Preview
+ * snapshot <em>byte-for-byte as {@code FullNodeMain} does</em>, then replay the real on-chain
+ * blocks (read from the local cardano-node ImmutableDB chunks via {@link ImmutableChunk}) through
+ * it — crossing the 1329→1330→1331→1332 boundaries (each a real {@code freezeLiveSnapshot} + reward
+ * update) — and inspect bean's self-frozen pool distribution for epoch 1332.
+ *
+ * <p>Live evidence (the fresh certified epoch-1332 snapshot) shows pools BEAN1/2/3/4/10 hold real
+ * delegated stake at epoch 1332. BEAN2–10 were delegated <em>after</em> epoch 1329 (the certified
+ * 1329 distribution lists only BEAN1), so they enter bean only via the replayed blocks. The bug:
+ * bean's self-frozen mark drops these followed pools, so by epoch 1332 the producer leads ~0 slots.
+ * Reproduces that offline (RED before the fix), becomes the regression once green.
+ *
+ * <p>Heavy + fixture-gated: needs the epoch-1329 snapshot (state+tables) and the local ImmutableDB
+ * chunk directory spanning through epoch 1332. Skipped if absent. Point with {@code
+ * -Dsigma.snapshot=…/ledger/<slot>} and {@code -Dsigma.immutable=…/db/immutable}.
+ */
+final class BeanSigmaDriftReplayIT {
+
+  private static final long TARGET_EPOCH = 1332;
+  private static final long PREVIEW_MAGIC = 2;
+  private static final int TESTNET = 0;
+  private static final long PREVIEW_EPOCH_LENGTH = 86_400L;
+  // Preview cardano-node ImmutableDB chunk ≈ epoch/20 slots (immutable file 26636 ≈ epoch 1332);
+  // only used as a search seed — the start chunk is then pinned by first-block slot.
+  private static final long APPROX_SLOTS_PER_CHUNK = 4_320L;
+
+  // BEAN pool-id prefixes (first 6 bytes of the 28-byte pool id), from the producer log. BEAN2–10
+  // have real certified stake at epoch 1332; BEAN5/7 legitimately σ=0 (no delegators).
+  private static final Map<String, String> BEAN =
+      Map.ofEntries(
+          Map.entry("49ce724ccef4", "BEAN1"), Map.entry("83232a31a7f3", "BEAN2"),
+          Map.entry("f1944857489a", "BEAN3"), Map.entry("e5344c3cc284", "BEAN4"),
+          Map.entry("98c8abb2d4bc", "BEAN5"), Map.entry("d5854d7bc2e5", "BEAN6"),
+          Map.entry("25267055211d", "BEAN7"), Map.entry("0505176ec91c", "BEAN8"),
+          Map.entry("e28eb38204b5", "BEAN9"), Map.entry("63284bbf1e56", "BEAN10"));
+
+  private static final String ROOT =
+      "/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/golden-spinning-simon/";
+  private static final Path SNAPSHOT =
+      Path.of(System.getProperty("sigma.snapshot", ROOT + "db/preview-deploy/db/ledger/114911284"));
+  private static final Path IMMUTABLE =
+      Path.of(System.getProperty("sigma.immutable", ROOT + "db/preview/db/immutable"));
+
+  private static String beanLabel(byte[] poolId) {
+    String hex = HexFormat.of().formatHex(poolId);
+    for (Map.Entry<String, String> e : BEAN.entrySet()) {
+      if (hex.startsWith(e.getKey())) {
+        return e.getValue();
+      }
+    }
+    return null;
+  }
+
+  /** Sorted chunk numbers in the ImmutableDB directory. */
+  private static long[] chunkNumbers() throws Exception {
+    try (var s = Files.list(IMMUTABLE)) {
+      return s.map(p -> p.getFileName().toString())
+          .filter(n -> n.endsWith(".chunk"))
+          .mapToLong(n -> Long.parseLong(n.substring(0, n.length() - ".chunk".length())))
+          .sorted()
+          .toArray();
+    }
+  }
+
+  private static List<ImmutableChunk.Block> readChunk(long n) throws Exception {
+    String name = String.format("%05d.chunk", n);
+    return ImmutableChunk.blocks(Files.readAllBytes(IMMUTABLE.resolve(name)));
+  }
+
+  /** Slot of the first decodable block in chunk {@code n}, or {@code -1} if empty. */
+  private static long firstSlot(long n) throws Exception {
+    for (ImmutableChunk.Block b : readChunk(n)) {
+      try {
+        return BlockView.decode(b.raw()).header().slot();
+      } catch (RuntimeException ignore) {
+        // skip an undecodable leading item; try the next
+      }
+    }
+    return -1;
+  }
+
+  @Test
+  @Timeout(1800)
+  void replayReproducesBeanSigmaDriftAtEpoch1332() throws Exception {
+    Path stateFile = SNAPSHOT.resolve("state");
+    Path tablesFile = SNAPSHOT.resolve("tables");
+    Assumptions.assumeTrue(Files.isRegularFile(stateFile), "snapshot state absent: " + stateFile);
+    Assumptions.assumeTrue(
+        Files.isRegularFile(tablesFile), "snapshot tables absent: " + tablesFile);
+    Assumptions.assumeTrue(Files.isDirectory(IMMUTABLE), "immutable db absent: " + IMMUTABLE);
+
+    byte[] state = Files.readAllBytes(stateFile);
+    LedgerPoint basePoint = SnapshotLoader.loadChainPoint(state);
+    long snapSlot = basePoint.slot();
+    long snapEpoch = SnapshotLoader.loadEpoch(state);
+    System.out.printf(
+        "[σ-drift] snapshot epoch=%d slot=%d → replaying to epoch %d%n",
+        snapEpoch, snapSlot, TARGET_EPOCH);
+
+    // Pin the start chunk: binary-search by first-block slot in a window around the seed guess, so
+    // we never read the 14G of pre-snapshot chunks (and never touch pre-Conway low chunks).
+    long[] chunks = chunkNumbers();
+    Assumptions.assumeTrue(chunks.length > 0, "no .chunk files in " + IMMUTABLE);
+    long guess = snapSlot / APPROX_SLOTS_PER_CHUNK;
+    int lo = idx(chunks, guess - 60), hi = idx(chunks, guess + 60);
+    int startIdx = lo;
+    while (lo <= hi) {
+      int mid = (lo + hi) >>> 1;
+      long fs = firstSlot(chunks[mid]);
+      if (fs >= 0 && fs <= snapSlot) {
+        startIdx = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    startIdx = Math.max(0, startIdx - 1); // one extra chunk of margin before the snapshot point
+    System.out.printf(
+        "[σ-drift] start chunk %05d (firstSlot=%d) of %d chunks%n",
+        chunks[startIdx], firstSlot(chunks[startIdx]), chunks.length);
+
+    Path tmp = Files.createTempDirectory("sigma-drift");
+    try (RawUtxoStore rawUtxo =
+        RawUtxoBootstrap.fromTables(tablesFile, TESTNET, tmp.resolve("u"))) {
+      SnapshotUtxo utxo = new SnapshotUtxo(tablesFile, TESTNET, tmp.resolve("overlay"), basePoint);
+      utxo.attachBaseStore(rawUtxo);
+      LedgerStateTracker tracker =
+          FullNodeMain.buildLedgerStateTracker(state, utxo, "preview", PREVIEW_MAGIC);
+      assertNotNull(tracker, "tracker must seed from the snapshot");
+
+      // Fold forward, buffering each applied (point, raw) so we can replay a reorg across the
+      // 1330→1331 boundary. Stop ~80 blocks past the boundary so the boundary is well within the
+      // bounded undo journal (k=2160), i.e. a realistic ≤k reorg.
+      long boundarySlot = (TARGET_EPOCH - 1) * PREVIEW_EPOCH_LENGTH; // 1331 start = 114998400
+      java.util.List<LedgerPoint> pts = new java.util.ArrayList<>();
+      java.util.List<byte[]> raws = new java.util.ArrayList<>();
+      int crossIdx = -1;
+      long applied = 0;
+      boolean stop = false;
+      for (int ci = startIdx; ci < chunks.length && !stop; ci++) {
+        for (ImmutableChunk.Block raw : readChunk(chunks[ci])) {
+          BlockView bv;
+          try {
+            bv = BlockView.decode(raw.raw());
+          } catch (RuntimeException e) {
+            continue;
+          }
+          if (!bv.isConway()) {
+            continue;
+          }
+          long slot = bv.header().slot();
+          if (slot <= snapSlot) {
+            continue; // pre-snapshot block in the boundary chunk
+          }
+          if (slot / PREVIEW_EPOCH_LENGTH >= TARGET_EPOCH) {
+            stop = true; // never fold epoch-1332 blocks; pd(1332) is the mark at epoch 1331
+            break;
+          }
+          LedgerPoint point = new LedgerPoint(slot, bv.headerHash());
+          tracker.applyBlock(point, raw.raw());
+          pts.add(point);
+          raws.add(raw.raw());
+          applied++;
+          if (crossIdx < 0 && slot >= boundarySlot) {
+            crossIdx = pts.size() - 1; // first epoch-1331 block
+          }
+          if (crossIdx >= 0 && pts.size() - crossIdx >= 80) {
+            stop = true; // stopped ~80 blocks into epoch 1331
+            break;
+          }
+        }
+      }
+      long reached = tracker.ledgerState().currentEpoch();
+      System.out.printf(
+          "[σ-drift] replayed %d blocks; tracker at epoch %d (crossIdx=%d)%n",
+          applied, reached, crossIdx);
+      // pd(1332) is the mark once the tracker is at epoch 1331 (current+1 → mark, frozen at the
+      // 1330→1331 boundary) — the identical second self-freeze the live node uses as its set at
+      // epoch 1332. So reaching 1331 suffices; crossing into 1332 is not required (and the local
+      // chunks end at that boundary anyway).
+      Assumptions.assumeTrue(
+          reached >= TARGET_EPOCH - 1, "chunks did not reach epoch " + (TARGET_EPOCH - 1));
+
+      // (1) Forward fold across the boundary — the certified-correct baseline (proven elsewhere).
+      Map<String, Long> forward = beanStakes(tracker, "forward (no reorg)");
+      for (String lbl : List.of("BEAN2", "BEAN3", "BEAN4", "BEAN10")) {
+        assertTrue(
+            forward.getOrDefault(lbl, 0L) > 0,
+            lbl + " must be present in the forward self-freeze (baseline)");
+      }
+      Assumptions.assumeTrue(crossIdx >= 0, "did not cross into epoch " + (TARGET_EPOCH - 1));
+
+      // (2) Reorg across the 1330→1331 boundary: roll back ~40 blocks BEFORE the boundary (still
+      // epoch 1330, well within k), then re-apply the identical blocks. A precise rollback makes
+      // this an identity — pd(1332) (the mark re-frozen at the re-crossed boundary) must be
+      // byte-identical. If followed pools drop here, the σ-drift is in the reorg/rollback path.
+      int anchor = Math.max(0, crossIdx - 40);
+      System.out.printf(
+          "[σ-drift] reorg: rollback to block %d (slot %d, epoch %d), re-apply %d blocks across the"
+              + " boundary%n",
+          anchor,
+          pts.get(anchor).slot(),
+          pts.get(anchor).slot() / PREVIEW_EPOCH_LENGTH,
+          pts.size() - anchor - 1);
+      tracker.rollbackTo(pts.get(anchor));
+      for (int i = anchor + 1; i < pts.size(); i++) {
+        tracker.applyBlock(pts.get(i), raws.get(i));
+      }
+      Map<String, Long> afterReorg = beanStakes(tracker, "after reorg (rollback+re-apply)");
+
+      // The reorg must be an identity for the leadership distribution.
+      for (String lbl : List.of("BEAN1", "BEAN2", "BEAN3", "BEAN4", "BEAN6", "BEAN10")) {
+        assertTrue(
+            afterReorg.getOrDefault(lbl, 0L).equals(forward.getOrDefault(lbl, 0L)),
+            lbl
+                + " stake changed across a rollback+re-apply: forward="
+                + forward.getOrDefault(lbl, 0L)
+                + " afterReorg="
+                + afterReorg.getOrDefault(lbl, 0L)
+                + " (σ-drift #35 — imprecise reorg rollback)");
+      }
+    } finally {
+      try (var paths = Files.walk(tmp)) {
+        paths.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+      }
+    }
+  }
+
+  /** Capture + dump the BEAN pools' stake in the tracker's pd(TARGET_EPOCH). */
+  private static Map<String, Long> beanStakes(LedgerStateTracker tracker, String label) {
+    Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(TARGET_EPOCH);
+    assertTrue(
+        pd.isPresent(),
+        "epoch " + TARGET_EPOCH + " distribution must be derivable (" + label + ")");
+    Map<String, Long> bean = new java.util.TreeMap<>();
+    for (PoolDistribution.PoolStake p : pd.get().pools()) {
+      String lbl = beanLabel(p.poolId());
+      if (lbl != null) {
+        bean.put(lbl, p.totalStake());
+      }
+    }
+    System.out.printf(
+        "[σ-drift] %s: epoch %d pd has %d pools, totalActiveStake=%d%n",
+        label, TARGET_EPOCH, pd.get().pools().size(), pd.get().totalActiveStake());
+    for (String lbl : List.of("BEAN1", "BEAN2", "BEAN3", "BEAN4", "BEAN5", "BEAN6", "BEAN10")) {
+      System.out.printf("[σ-drift]   %-7s stake=%d%n", lbl, bean.getOrDefault(lbl, 0L));
+    }
+    return bean;
+  }
+
+  /** Index of the first chunk number >= {@code target} (clamped into range). */
+  private static int idx(long[] chunks, long target) {
+    int i = 0;
+    while (i < chunks.length && chunks[i] < target) {
+      i++;
+    }
+    return Math.min(Math.max(i, 0), chunks.length - 1);
+  }
+}
