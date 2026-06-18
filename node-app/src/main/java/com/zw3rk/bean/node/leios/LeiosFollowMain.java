@@ -34,6 +34,9 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.node.relay.RelayServer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Files;
@@ -51,13 +54,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * bodies <em>and</em> EB transaction bodies). Reconnects with backoff; resumes from the chain
  * store's tip.
  *
- * <p><b>Mocked/throwaway demo wire</b> matching the prototype testnet (mocked DSIGN votes,
+ * <p><b>Mocked/throwaway demo wire</b> matching the prototype testnet (real BLS12-381 G1 votes,
  * trust-no-verify certs; see {@code lode/research/leios/testnet-wire.md}). It follows + persists
  * the chain and downloads EB bodies + their transaction bodies, but does <em>not</em> apply EB
  * transactions to ledger state (that needs the Dijkstra ledger codec) — "enough to properly follow
- * the network". Usage:
+ * the network". With {@code --listen <port>} it additionally <b>serves as a dial-able Leios
+ * relay</b> (participation Level 1): inbound peers pull our followed RB chain
+ * (ChainSync/BlockFetch) <em>and</em> the Leios layer (LeiosNotify/LeiosFetch) from a {@link
+ * LeiosRelayStore} the follow keeps current. Usage:
  *
- * <pre>gradle :node-app:leiosFollow -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR]"
+ * <pre>gradle :node-app:leiosFollow \
+ *     -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR] [--listen PORT]"
  * </pre>
  */
 public final class LeiosFollowMain {
@@ -72,17 +79,22 @@ public final class LeiosFollowMain {
     int port = 3001;
     long magic = 164L;
     Path dbDir = Path.of("db", "leios");
+    int listenPort = 0; // 0 = follow only; >0 = also serve as a Leios relay
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--host" -> host = args[++i];
         case "--port" -> port = Integer.parseInt(args[++i]);
         case "--magic" -> magic = Long.parseLong(args[++i]);
         case "--db" -> dbDir = Path.of(args[++i]);
+        case "--listen" -> listenPort = Integer.parseInt(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
     Files.createDirectories(dbDir);
     ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), SECURITY_PARAM_K);
+    // Store-and-forward state: the EBs/txs/votes we follow, re-served to downstream peers (Level
+    // 1).
+    LeiosRelayStore relayStore = new LeiosRelayStore();
     AtomicBoolean running = new AtomicBoolean(true);
     Runtime.getRuntime()
         .addShutdownHook(
@@ -96,6 +108,18 @@ public final class LeiosFollowMain {
     System.out.printf(
         "🫘 cardano-bean: following the Leios testnet %s:%d (magic %d) — RB chain + EB layer%n",
         host, port, magic);
+
+    // Level 1: when --listen is set, accept inbound peers and serve them our followed RB chain
+    // (ChainDb) + the Leios layer (relayStore) — bean as a dial-able Leios relay.
+    if (listenPort > 0) {
+      RelayServer relay =
+          new RelayServer(listenPort, magic, new ChainDbChainReader(chainDb))
+              .leiosRelay(relayStore);
+      relay.start();
+      Runtime.getRuntime().addShutdownHook(new Thread(relay::close, "leios-relay-shutdown"));
+      System.out.printf(
+          "📡 serving as a Leios relay on port %d (RB chain + EB layer)%n", relay.port());
+    }
 
     while (running.get()) {
       try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
@@ -114,7 +138,7 @@ public final class LeiosFollowMain {
         // followRbChain establishes chain-sync first, then starts the EB layer (the relay appears
         // to
         // offer LeiosNotify only once ChainSync is established — the order the focused IT used).
-        followRbChain(mux, chainDb, running);
+        followRbChain(mux, chainDb, relayStore, running);
       } catch (RuntimeException disconnected) {
         System.err.println("⚠ connection ended: " + disconnected.getMessage());
       }
@@ -128,7 +152,8 @@ public final class LeiosFollowMain {
   /**
    * Follow the RB chain forward from our tip (or the relay's tip on a cold start), persisting each.
    */
-  private static void followRbChain(Mux mux, ChainDb chainDb, AtomicBoolean running) {
+  private static void followRbChain(
+      Mux mux, ChainDb chainDb, LeiosRelayStore relayStore, AtomicBoolean running) {
     ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
     BlockFetchClient bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
 
@@ -147,8 +172,9 @@ public final class LeiosFollowMain {
         start.slotNo(), tip.blockNo());
     cs.requestNext(); // initial RollBackward to the intersection
 
-    // Now that chain-sync is established, start the EB-layer consumers (LeiosNotify/Fetch).
-    startEbLayer(mux, running);
+    // Now that chain-sync is established, start the EB-layer consumers (LeiosNotify/Fetch),
+    // depositing each verified EB/txs/vote into the relay store for onward serving (Level 1).
+    startEbLayer(mux, relayStore, running);
 
     while (running.get()) {
       ChainSyncMessage msg = cs.requestNext();
@@ -201,10 +227,11 @@ public final class LeiosFollowMain {
    * tx-body fetch — the relay only serves {@code BlockTxs} for an EB it has <em>offered txs</em>
    * for (the offer-driven {@code missingEbTxs} flow; verified live against the testnet).
    */
-  private static void startEbLayer(Mux mux, AtomicBoolean running) {
+  private static void startEbLayer(Mux mux, LeiosRelayStore relayStore, AtomicBoolean running) {
     LinkedBlockingQueue<FetchJob> toFetch = new LinkedBlockingQueue<>();
-    // Tally committee votes per EB hash (the testnet's votes are mocked DSIGN; we track, not
-    // verify).
+    // Tally committee votes per EB hash (the testnet's votes are real BLS12-381 G1; here we only
+    // track + forward — quorum/cert verification is gated on the committee key registry + cert
+    // format freeze).
     java.util.concurrent.ConcurrentHashMap<String, Integer> votesByEb =
         new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -231,6 +258,7 @@ public final class LeiosFollowMain {
                       for (DemoLeiosNotify.Vote vote : v.votes()) {
                         votesByEb.merge(hex(vote.ebHash()), 1, Integer::sum);
                       }
+                      relayStore.putVotes(v.votes()); // forward to downstream peers (relay)
                       System.out.printf(
                           "  ✎ %d vote(s) over %d EB(s)%n", v.votes().size(), votesByEb.size());
                     }
@@ -270,6 +298,11 @@ public final class LeiosFollowMain {
                   // Verify the EB body integrity: bean's Blake2b256 over the verbatim eb bytes must
                   // match the ebHash the relay addressed it by (byte-exact compatibility).
                   boolean hashOk = java.util.Arrays.equals(eb.computeEbHash(), p.ebHash());
+                  // Store-and-forward (relay): only re-serve EBs that are byte-exact (hash back to
+                  // the offered point) — never propagate a corrupt body downstream.
+                  if (hashOk) {
+                    relayStore.putEb(p, eb);
+                  }
                   System.out.printf(
                       "  ⤓ fetched EB slot=%d: %d tx refs, %d B (hash %s)%n",
                       p.slot(),
@@ -294,6 +327,13 @@ public final class LeiosFollowMain {
                             Blake2b.hash256(txs.txs().get(i)), eb.references().get(i).txHash())) {
                           verified++;
                         }
+                      }
+                      // Store-and-forward (relay): only re-serve a tx set that fully hash-verifies
+                      // against the (byte-exact) EB's references, so the indices we serve
+                      // downstream
+                      // are exactly the references the EB binds.
+                      if (hashOk && verified == txs.txs().size()) {
+                        relayStore.putTxs(p, txs.txs());
                       }
                       System.out.printf(
                           "    ⤓ EB tx bodies: %d/%d txs, %d B (%d/%d hash-verified)%n",

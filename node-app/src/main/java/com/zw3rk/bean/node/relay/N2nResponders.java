@@ -24,6 +24,11 @@ import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 
 /**
@@ -51,7 +56,7 @@ public final class N2nResponders {
    * the tx-consumer is not started (chain diffusion only).
    */
   public static void start(Mux mux, ChainReader reader, Mempool mempool) {
-    start(mux, reader, mempool, ProtocolViolationLog.shared());
+    start(mux, reader, mempool, ProtocolViolationLog.shared(), null);
   }
 
   /**
@@ -61,6 +66,33 @@ public final class N2nResponders {
    */
   public static void start(
       Mux mux, ChainReader reader, Mempool mempool, ProtocolViolationLog violations) {
+    start(mux, reader, mempool, violations, null);
+  }
+
+  /**
+   * Start the responder bundle plus, when {@code leiosStore} is non-null, the <b>Leios relay</b>
+   * responders — {@code DemoLeiosNotify} (mux 18, offers/votes) + {@code DemoLeiosFetch} (mux 19,
+   * EB bodies + txs) served from a {@link LeiosRelayStore} — so a downstream peer that dials us can
+   * fetch the Leios layer we followed (bean as a Leios relay; participation Level 1). Off (null) for
+   * non-Leios links. Each responder runs on its own virtual thread and ends with the mux.
+   */
+  public static void start(
+      Mux mux, ChainReader reader, Mempool mempool, LeiosRelayStore leiosStore) {
+    start(mux, reader, mempool, ProtocolViolationLog.shared(), leiosStore);
+  }
+
+  /**
+   * The full responder bundle: serve the chain (ChainSync/BlockFetch) attributing any peer protocol
+   * violation to {@code violations}, answer KeepAlive, consume the peer's txs into {@code mempool}
+   * (when non-null), and — when {@code leiosStore} is non-null — also serve the Leios relay layer
+   * (DemoLeiosNotify + DemoLeiosFetch). The narrower overloads delegate here.
+   */
+  public static void start(
+      Mux mux,
+      ChainReader reader,
+      Mempool mempool,
+      ProtocolViolationLog violations,
+      LeiosRelayStore leiosStore) {
     String peer = mux.peerLabel();
     Thread.ofVirtual()
         .name("serve-chainsync")
@@ -90,6 +122,24 @@ public final class N2nResponders {
                       peer,
                       violations)
                   ::run);
+    }
+    // Leios relay (participation Level 1): serve the followed Leios layer to downstream peers.
+    if (leiosStore != null) {
+      Thread.ofVirtual()
+          .name("serve-leios-fetch")
+          .start(
+              () ->
+                  new DemoLeiosFetchServer(
+                          mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID), leiosStore)
+                      .serve(() -> true));
+      Thread.ofVirtual()
+          .name("serve-leios-notify")
+          .start(
+              () ->
+                  new DemoLeiosNotifyServer(
+                          mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                          leiosStore.notificationSource())
+                      .serve(() -> true));
     }
   }
 }
