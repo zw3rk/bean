@@ -121,23 +121,32 @@ public final class MultiEraReplay {
     Set<Integer> invalid =
         items.size() >= 5 ? ConwayTx.decodeInvalidTransactions(items.get(4)) : Set.of();
 
+    // UTXOW witness pre-pass: every vkey witness signs its tx id (= Blake2b256 of the body). The
+    // Ed25519 verifications are independent and CPU-bound, so verify the whole block's witnesses at
+    // once across cores (the documented ~4× win at a busy block) ahead of the sequential UTxO fold,
+    // rather than one at a time. A block with any invalid witness is counted as a violation.
+    List<Witnessing.TxWitnesses> batch = new ArrayList<>();
+    for (int i = 0; i < txs.size(); i++) {
+      if (!invalid.contains(i)) {
+        batch.add(new Witnessing.TxWitnesses(txs.get(i), witnessSets.get(i)));
+      }
+    }
+    if (!batch.isEmpty() && !Witnessing.allVkeyWitnessesValid(batch)) {
+      witnessViolations++;
+    }
+
     for (int i = 0; i < txs.size(); i++) {
       Transaction tx = txs.get(i);
-      WitnessSet ws = witnessSets.get(i);
       if (invalid.contains(i)) {
         applyInvalid(tx);
       } else {
-        applyValid(tx, ws);
+        applyValid(tx);
       }
     }
   }
 
-  private void applyValid(Transaction tx, WitnessSet ws) {
+  private void applyValid(Transaction tx) {
     txApplied++;
-    // UTXOW: every vkey witness signs the tx id (= Blake2b256 of the body).
-    if (!Witnessing.vkeyWitnessesValid(tx.txId(), ws)) {
-      witnessViolations++;
-    }
     long resolvedInputCoin = 0;
     boolean allResolved = true;
     for (Transaction.Input in : tx.inputs()) {
@@ -206,6 +215,7 @@ public final class MultiEraReplay {
     return conservationChecked;
   }
 
+  /** Blocks containing at least one invalid vkey witness (0 for a valid chain). */
   public long witnessViolations() {
     return witnessViolations;
   }
