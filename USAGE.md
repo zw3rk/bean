@@ -393,3 +393,23 @@ on a fresh checkout with:
 mkdir -p /Volumes/Cardano/leios/testnet-164
 ln -snf /Volumes/Cardano/leios/testnet-164 db/leios
 ```
+
+## Offload chain data off the main disk (`/`)
+
+The main volume fills up; the `/Volumes/Cardano` volume has room. `make offload-db`
+moves **this worktree's** Cardano chain/db dirs (`db`, `node-app/db`, `snapshots`)
+onto the Cardano volume and symlinks them back, so growing chain data never fills
+`/`. It is **safe across the many shared worktrees**:
+
+```sh
+make offload-db                                   # offload the current worktree
+nix develop -c bash scripts/offload-db-to-cardano.sh /path/to/other/worktree
+```
+
+- per-worktree target `/Volumes/Cardano/cardano-bean/<worktree-name>/<sub>` — two
+  worktrees never clobber each other's read-write databases;
+- idempotent (skips an already-symlinked sub-dir) and skips empty ones;
+- **refuses to move a database a running process holds open** (`lsof`) and refuses
+  to clobber an existing destination — so it won't step on another worktree that
+  is mid-offload or running a node. Run it per-worktree (each session offloads its
+  own); it leaves active worktrees untouched.

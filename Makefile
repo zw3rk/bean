@@ -87,7 +87,7 @@ C_CY  := \033[36m
         repo-init ci-local tech-debt-check license-check commit-check verify-rules verify-rejects \
         native-access-check dep-direction-check reject-diff scan-diff scan-sweep scan-capture \
         wallet wallet-cli wallet-test soak \
-        corpus-export bench-replay bench bench-compare sync-master prune-branches \
+        corpus-export bench-replay bench bench-compare sync-master prune-branches offload-db \
         genesis-replay genesis-ratify genesis-ratify-compare genesis-phase2 ed25519-batch-lib forge-graph forge-graph-aggregate forge-graph-watch forge-attribution-test \
         bean-index-query-profile-graph \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
@@ -621,6 +621,9 @@ sync-master: ## 🔀 Checkpoint: rebase this worktree onto master + fast-forward
 	$(if $(strip $(VERIFY)),VERIFY="$(strip $(VERIFY))",) $(NIX) ./scripts/sync-master.sh
 
 #=== Housekeeping ==============================================================
+offload-db: ## 💾 Move this worktree's Cardano chain/db data onto /Volumes/Cardano (symlinked; safe, idempotent, lsof-guarded)
+	$(NIX) bash scripts/offload-db-to-cardano.sh
+
 clean: ## 🧽 Remove build outputs and generated FFM sources
 	$(GRADLE) clean || true
 	rm -rf */build build .gradle
