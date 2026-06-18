@@ -53,17 +53,30 @@ pulls the seeded offers + a forwarded vote over `LeiosNotify`, and fetches the E
 tx bodies over `LeiosFetch`. The only remaining **external** bit is being dialed: the testnet
 topology must list us (owner/operator action; there is no bean code left for Level 1).
 
-### Level 2 — Committee **voter** (cast BLS votes) — *bean code + owner registration*
+### Level 2 — Committee **voter** (cast BLS votes) — *vote-cast + diffusion DONE (bean code); membership/registration gated*
 
-- **bean code:** (a) compute the live Fait-Accompli `LeiosCommittee` from the magic-164 stake
-  distribution and find our `voter_id` — the algorithm exists; the live **stake distribution** does
-  not (bean tracks UTxO, not the full stake/deleg snapshot). (b) a vote-casting loop: on a validated
-  EB, `LeiosVoter.vote(slot‖ebHash, votingKey)` (done) then **diffuse** the vote, which on this wire
-  means pushing it over `LeiosNotify` (Level 1's serve side + an injection into the store's queue).
+- **bean code — DONE (2026-06-18):** the **vote-cast + diffusion loop**. `LeiosVoteCaster`
+  BLS-signs the bound message `slot ‖ eb_hash` ([`LeiosVote.signingMessage`](../../network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/LeiosVote.java))
+  under the node's voting key and emits a wire `DemoLeiosNotify.Vote` (at most once per EB — no
+  equivocation); `LeiosFollowMain --vote-key <dir> --voter-id <n>` casts on each validated EB and
+  **diffuses** it over `LeiosNotify` (Level 1's serve side + `store.putVotes`). Proven by
+  `LeiosVoteCasterTest` (cast → verifies under our own key → valid G1 point → dedup → slot/EB
+  binding) and `LeiosVoteDiffuseTcpTest` (cast → diffuse through a listening `RelayServer` → a
+  dialing peer structurally checks **and** fully verifies under our published key).
 - **owner-gated:** register bean as an SPO on **magic 164** (cold/VRF/KES + the BLS vote key from
   `make leios-keygen`), fund + delegate stake, and **register the BLS vote key on-chain**. The
   vote-key-registration mechanism is **pre-freeze** — the key unknown (how a pool is bound to its
   BLS voting key; needs Leios-aware cli/cert support on the testnet node).
+- **gated — committee membership / `voter_id`:** the live Fait-Accompli `LeiosCommittee` derives
+  from the magic-164 **stake distribution**, which bean does not track (it tracks UTxO, not the
+  stake/deleg snapshot). `LeiosCommittee.voterId(poolId)` (the algorithm) exists; until the snapshot
+  is available, `--voter-id` is supplied explicitly.
+- **uncertain (PIN-AT-BUILD, following upstream)** — see `lode/research/leios/testnet-wire.md`
+  §"Casting votes": the exact **signing-message preimage**, the BLS **ciphersuite/DST**, and whether
+  the vote's `slot` is the EB's slot or the announcing RB's slot are unconfirmed; the prototype relay
+  does not expose the committee key registry, so a live vote cannot be verified to reverse them.
+  bean follows its working convention; re-pin against the prototype source
+  (ouroboros-consensus PR #2074 `LeiosDemoTypes`) + `crypto-benchmarks.rs` at the freeze.
 
 ### Level 3 — Block **producer** (forge EBs/RBs) — *freeze- + stake-gated*
 
@@ -84,11 +97,12 @@ to relay or to vote on the `trustNoVerify` prototype.
 | Capability | bean code | owner-gated | freeze-gated |
 |---|---|---|---|
 | **Relay** (Level 1) | ✅ done — servers+store wired into `RelayServer`/follower (`--listen`) | be dialed (topology) | — |
-| **Vote** (Level 2) | live committee snapshot + vote-diffusion loop | SPO + stake + vote-key registration on magic 164 | vote-key registration cert format |
+| **Vote** (Level 2) | ✅ done — cast (`LeiosVoteCaster`) + diffuse (`--vote-key`); committee snapshot for real `voter_id` still gated | SPO + stake + vote-key registration on magic 164 | vote-key registration cert format + vote signing-message/ciphersuite |
 | **Produce** (Level 3) | leader/forge wiring (most logic exists) | stake to be elected | RB `announced_eb`/`certificate` write format |
 | **Validate** (Level 4) | EB-tx → ledger apply (logic exists) | — | magic-164 ledger snapshot + Dijkstra tx codec |
 
-**Bottom line:** Level 1 (a dial-able Leios relay) is **done** in bean — the only remaining bit is
-operator/topology action (being dialed). Voting/producing/validating are owner- and freeze-gated.
-Level 2 (committee voter) is the next bean-code target, once a live committee snapshot + the
-vote-key registration cert format are available on magic 164.
+**Bottom line:** Level 1 (a dial-able Leios relay) **and** the Level 2 **vote-cast + diffusion**
+path are **done** in bean. What remains for Level 2 is external: being a *real* committee member
+(needs the magic-164 stake snapshot for our `voter_id`), on-chain vote-key registration, and the
+live node *accepting* our vote (needs the frozen signing-message/ciphersuite). Producing (Level 3)
+and validating (Level 4) are freeze- and stake-gated.
