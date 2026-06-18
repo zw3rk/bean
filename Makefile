@@ -229,6 +229,12 @@ perf-diff-devnet: ## 🔀 Parity gate end-to-end: bean recording (BEAN_JFR=) →
 perf-cluster-harness: ## 🧪 Local K-follower diffusion run → perf-cluster (K= PRODUCER=host:port:magic RUN_SECS=); owner-gated, needs a running producer + dist (lode/plan/cluster-perf-harness.md)
 	K="$(strip $(K))" PRODUCER="$(strip $(PRODUCER))" RUN_SECS="$(strip $(RUN_SECS))" OUTDIR="$(strip $(OUTDIR))" $(NIX) ./scripts/perf-cluster-harness.sh
 
+perf-cluster-netem: ## 🧪 P2: run the harness under injected tc-netem latency (DELAY_MS=); Linux+root, owner-gated (lode/plan/cluster-perf-harness.md)
+	DELAY_MS="$(strip $(DELAY_MS))" OUTDIR="$(strip $(OUTDIR))" $(NIX) ./scripts/perf-cluster-netem.sh
+
+perf-cluster-parity: ## 🔀 P3: automated bean↔cardano-node+locli parity on a local devnet (PRODUCER= RUN_SECS= REF_JSON=); locli leg owner-gated (lode/runbooks/perf-diff-parity.md)
+	PRODUCER="$(strip $(PRODUCER))" RUN_SECS="$(strip $(RUN_SECS))" REF_JSON="$(strip $(REF_JSON))" $(NIX) ./scripts/perf-cluster-parity.sh
+
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices (OKF frontmatter + per-dir index.md — ADR-0019)
 	$(NIX) ./scripts/lode-frontmatter.sh

@@ -9,10 +9,15 @@ title: "Local multi-node cluster perf harness — the IOG-workbench analogue (sk
 > `make perf-cluster` over them — the realistic, cluster-scale validation of the diffusion
 > measurement framework and bean's analogue of IOG's `nix/workbench` + supervisor backend +
 > tx-generator + locli ([../research/performance/iog-perf-frameworks.md](../research/performance/iog-perf-frameworks.md)).
-> **Status:** phase **P1 (star cluster, follow-only) is implemented** — `make perf-cluster-harness`;
-> **P2/P3 remain a sketch.** The closed-loop *single-process* ground-truth was already done
-> (`PerfMeasurementGroundTruthTest`, `ClusterGroundTruthTest`); P1 is the step up to *real processes
-> over real sockets*.
+> **Status:** phase **P1 (star cluster, follow-only) is implemented and exercised against a live
+> Conway devnet** — `make perf-cluster-harness`. **P2 and P3 are now scripted but owner-gated /
+> untested** — `make perf-cluster-netem` (`scripts/perf-cluster-netem.sh`, Linux + root for `tc
+> netem`) and `make perf-cluster-parity` (`scripts/perf-cluster-parity.sh`, needs a built `locli`
+> or a supplied `REF_JSON`). They wrap P1 with, respectively, injected loopback latency and the
+> bean↔(cardano-node+locli) propagation parity gate; neither can run unattended on this macOS host
+> (no `tc`; no locli build), so they `die` with instructions rather than guess a fragile command.
+> The closed-loop *single-process* ground-truth was already done (`PerfMeasurementGroundTruthTest`,
+> `ClusterGroundTruthTest`); P1 is the step up to *real processes over real sockets*.
 >
 > Builds on: [live-performance-framework.md](live-performance-framework.md) (the framework + `make
 > node-record`/`perf-cluster`/`perf-diff`), [../research/devnet/conway-devnet-and-crosscheck.md](../research/devnet/conway-devnet-and-crosscheck.md)
@@ -74,13 +79,24 @@ optionally, each other — `--listen` + `--peers` — for true peer-to-peer fan-
   - Owner-gated **run**: needs a running producer (the devnet — `scripts/devnet/{setup,run}.sh`) and a
     buildable dist; like `make soak`/`fork-choice-diff`, it is not a CI test. The orchestration itself
     is shellcheck-gated.
-- **P2 — controlled-latency experiments.** Inject inter-node delay (`tc netem` on Linux; `dnctl`/
-  `pfctl` on macOS) and assert the measured diffusion CDF tracks the injected latency — the
-  multi-process analogue of the in-process ground-truth tests, the strongest "measures reality" gate.
-- **P3 — self-hosted producer + parity.** Replace/augment the producer with a **bean `--producer`**
-  (bean forges, the others follow) for a fully self-hosted workbench; and run the **`perf-diff`
-  parity leg** ([live-performance-framework.md](live-performance-framework.md) §6, D11) — a stock
-  cardano-node + locli on the same blocks, gating bean's blockprop CDF against locli's.
+- **P2 — controlled-latency experiments. SCRIPTED, OWNER-GATED — `make perf-cluster-netem`
+  (`scripts/perf-cluster-netem.sh`).** Adds `tc qdisc … netem delay $DELAY_MS` on `lo`, runs the P1
+  harness under it, removes the qdisc, and prints each follower's `blockprop` — `noticed→fetched`
+  p50 should grow by ~`DELAY_MS` vs a `DELAY_MS=0` baseline. The multi-process analogue of the
+  in-process ground-truth, on a real socket. **Linux + root only** (`tc`/`NET_ADMIN`); on macOS it
+  `die`s (use `dnctl`/`pfctl` manually, or rely on the in-process ground-truth). A *uniform* `lo`
+  delay shifts every follower equally, so it proves latency-*tracking* but not cross-host *spread*;
+  per-follower differential latency (one netns + veth + netem each) is the still-open **P2b**.
+- **P3 — self-hosted producer + parity. SCRIPTED, OWNER-GATED — `make perf-cluster-parity`
+  (`scripts/perf-cluster-parity.sh`).** Captures a bean recording against the devnet producer (the
+  P1 harness, `K=1`), derives the **locli** propagation reference, and runs the `perf-diff` gate
+  ([live-performance-framework.md](live-performance-framework.md) §6, D11) — a stock cardano-node +
+  locli on the same blocks, gating bean's blockprop CDF against locli's. The bean side and the gate
+  are automated; the **locli leg is gated** (needs a built `locli` from `$CARDANO_NODE/bench/locli`
+  whose exact block-propagation invocation depends on the node's trace layout —
+  [../runbooks/perf-diff-parity.md](../runbooks/perf-diff-parity.md)), so the script `die`s with
+  instructions unless given `REF_JSON=`. (A bean `--producer` self-hosted workbench — bean forges,
+  the others follow — remains the next increment beyond this parity leg.)
 
 ## Open questions / risks
 
@@ -92,7 +108,8 @@ optionally, each other — `--listen` + `--peers` — for true peer-to-peer fan-
 - **OPEN:** clock alignment across nodes is moot locally (one host, one clock); on multi-host it needs
   NTP, and `ClusterDiffusion` already anchors on the earliest adopter to tolerate loose sync.
 - **Effort:** P1 took one small node change (`--target`) plus the orchestration script; P2/P3 are
-  larger and owner-gated (network shaping, locli acquisition).
+  scripted (`perf-cluster-netem.sh`/`perf-cluster-parity.sh`) but owner-gated — their *runs* need
+  network shaping (Linux `tc`) and a locli build respectively, neither available unattended here.
 
 ## Definition of done
 
@@ -100,8 +117,11 @@ optionally, each other — `--listen` + `--peers` — for true peer-to-peer fan-
   self-contained dist followers against the producer, records a `.jfr` each, stops them gracefully,
   and runs `perf-cluster` over the recordings. Shellcheck-gated; the **run** is owner-gated (needs a
   running producer + a built dist), like `make soak`. The `--target` enabler is unit-tested.
-- **Still open:** P2 (`tc netem`/`dnctl` latency injection, asserting the cluster CDF tracks the
-  injected delay — the multi-process analogue of the in-process ground-truth) and P3 (bean
-  `--producer` cluster + the automated `perf-diff` parity leg).
+- **P2/P3 (scripted, owner-gated):** `make perf-cluster-netem` injects `tc netem` latency and shows
+  each follower's `noticed→fetched` p50 tracking the injected delay (Linux + root); `make
+  perf-cluster-parity` runs the bean↔(cardano-node+locli) blockprop parity gate (locli leg gated on
+  a built `locli`/supplied `REF_JSON`). Both shellcheck-clean; their runs are owner-gated like
+  `make soak`. **Still open:** P2b (per-follower *differential* latency via netns+veth) and a bean
+  `--producer` self-hosted workbench.
 - Cross-check: on loopback (P1) a quiet run shows near-zero inter-node spread; P2 makes it track
   injected latency.
