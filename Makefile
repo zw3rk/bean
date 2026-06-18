@@ -385,7 +385,7 @@ node-record: ## 🎥 Run the full node with always-on JFR (PROFILE=live|forensic
 
 genesis-replay: ## 🧬 Validate the chain from genesis (witnesses + value conservation) over IMMUTABLE=<dir> GENESIS=<byron-genesis.json> [CHUNKS=N]
 	$(GRADLE) :node-app:genesisReplay -PgenesisArgs="--immutable $(strip $(IMMUTABLE)) --byron-genesis $(strip $(GENESIS)) $(if $(strip $(CHUNKS)),--chunks $(strip $(CHUNKS)),)"
-leios-follow: ## 🧅 Follow the live Leios testnet (RB chain + EB layer; LEIOS_ARGS="--host H --magic N")
+leios-follow: ## 🧅 Follow the live Leios testnet (RB chain + EB layer; add --listen PORT to also relay; LEIOS_ARGS="--host H --magic N --listen 3001")
 	$(GRADLE) :node-app:leiosFollow -PleiosArgs="$(strip $(LEIOS_ARGS))"
 
 genesis-ratify: ## ⚖️  From-genesis recurring-RATIFY cert: IMMUTABLE=<dir> NETWORK=<n> SHELLEY/GENESIS(byron)/ALONZO/CONWAY_GENESIS=<json> RATIFY_FROM=<epoch> [CONWAY_PV=<n> | PPARAMS=<hex>] [CHUNKS=N] [GENESIS_HEAP=18g]

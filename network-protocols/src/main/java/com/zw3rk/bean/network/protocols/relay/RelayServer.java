@@ -29,6 +29,11 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
@@ -132,6 +137,7 @@ public final class RelayServer implements AutoCloseable {
   // eclipse cap would wrongly throttle the whole legitimate inbound surface. When set, the per-IP
   // cap is waived (bounded only by the global {@link #maxConnections}), exactly as loopback is.
   private final boolean forwardedInbound;
+  private volatile LeiosRelayStore leiosStore; // nullable: when set, also serve the Leios layer
   private final Semaphore connectionSlots;
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
       new ConcurrentHashMap<>();
@@ -184,6 +190,16 @@ public final class RelayServer implements AutoCloseable {
   /** Shorten the steady-state (post-handshake) read timeout (ms) — package-private, for tests. */
   void steadyStateReadTimeoutMillis(int ms) {
     this.steadyStateReadTimeoutMillis = ms;
+  }
+
+  /**
+   * Also serve the <b>Leios relay</b> responders ({@code DemoLeiosNotify} mux 18 + {@code
+   * DemoLeiosFetch} mux 19) from {@code store} to each inbound peer — bean as a dial-able Leios relay
+   * (participation Level 1). Returns {@code this} for chaining. Off until set.
+   */
+  public RelayServer leiosRelay(LeiosRelayStore store) {
+    this.leiosStore = store;
+    return this;
   }
 
   public RelayServer(int port, long networkMagic, ChainReader reader) throws IOException {
@@ -461,6 +477,30 @@ public final class RelayServer implements AutoCloseable {
                             peer,
                             vlog)
                         ::run);
+        // Leios relay (participation Level 1): when a store is configured, also serve the EB layer —
+        // LeiosNotify (offers/votes) + LeiosFetch (EB bodies + txs) — so this peer can pull what we
+        // followed. Each responder runs on a virtual thread that closes the mux on ANY exit (MUX-W2),
+        // matching the chain/block responders above.
+        LeiosRelayStore relayStore = this.leiosStore;
+        DemoLeiosFetchServer leiosFetchSrv =
+            relayStore == null
+                ? null
+                : new DemoLeiosFetchServer(
+                    liveMux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID), relayStore);
+        DemoLeiosNotifyServer leiosNotifySrv =
+            relayStore == null
+                ? null
+                : new DemoLeiosNotifyServer(
+                    liveMux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                    relayStore.notificationSource());
+        Thread leiosFetch =
+            leiosFetchSrv == null
+                ? null
+                : startResponder(liveMux, () -> leiosFetchSrv.serve(() -> true));
+        Thread leiosNotify =
+            leiosNotifySrv == null
+                ? null
+                : startResponder(liveMux, () -> leiosNotifySrv.serve(() -> true));
         chainSync.join(); // all return once any responder closes the mux (MUX-W2)
         blockFetch.join();
         keepAlive.join();
@@ -469,6 +509,12 @@ public final class RelayServer implements AutoCloseable {
         }
         if (peerSharing != null) {
           peerSharing.join();
+        }
+        if (leiosFetch != null) {
+          leiosFetch.join();
+        }
+        if (leiosNotify != null) {
+          leiosNotify.join();
         }
         System.out.printf("📥 %s disconnected (was syncing our chain)%n", peer);
       } else if (handshake instanceof HandshakeResult.Refused refused) {
