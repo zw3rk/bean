@@ -17,7 +17,9 @@
 package com.zw3rk.bean.ledger.byron;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.Sha3;
 import java.io.ByteArrayOutputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -44,12 +46,12 @@ import java.util.Optional;
  * is a 32-byte Ed25519 key ‖ 32-byte chain code; only the key half signs/verifies). Cracked +
  * confirmed {@code true} against real preprod Byron main blocks.
  *
- * <p>{@link #verifyBlockSignature} checks the full crypto chain: (a) the delegate signed the block,
- * <em>and</em> (b) the genesis key {@code issuerVK} authorized that delegate via the heavyweight
- * certificate ({@link #verifyCertificate}). The remaining OBFT checks — {@code issuerVK} is a
- * registered genesis delegate, and that delegate is the round-robin slot leader — are the next M8.5
- * layers (they need the Byron genesis). EBBs carry no such signature (deterministic boundary
- * blocks) and verify trivially here.
+ * <p>{@link #verify} is the full OBFT check: (a) the delegate signed the block, (b) the genesis key
+ * {@code issuerVK} authorized that delegate (the heavyweight cert), (c) {@code issuerVK} is a
+ * registered genesis delegate, and (d) it is the round-robin slot leader (the genesis key at sorted
+ * index {@code absSlot mod N}). {@link #verifyBlockSignature} is the genesis-free subset (a)+(b).
+ * EBBs carry no such signature (deterministic boundary blocks) and verify trivially. All four
+ * checks confirmed against real preprod Byron main blocks.
  */
 public final class ByronObft {
 
@@ -65,23 +67,96 @@ public final class ByronObft {
       byte[] certificate,
       byte[] signature) {}
 
+  /** A Byron block parsed for OBFT verification: its to-sign bytes, signature, and epoch/slot. */
+  private record Parsed(
+      boolean ebb, byte[] toSign, BlockSignature sig, long epoch, long slotInEpoch) {}
+
   /**
-   * Verify a Byron block's OBFT signature. EBBs (tag 0) are unsigned boundary blocks → {@code
-   * true}. For a main block, reconstructs the to-sign from the header's verbatim field bytes,
-   * prepends the {@code SignBlock(issuerVK)} tag, and checks the delegate's Ed25519 signature.
-   * Returns {@code false} on any malformed structure or a bad signature.
+   * Full OBFT verification of a Byron block — the consensus check a from-genesis mainnet sync
+   * needs:
+   *
+   * <ol>
+   *   <li>the delegate's block signature is valid (see {@link #verifyBlockSignature});
+   *   <li>the heavyweight delegation certificate is valid ({@link #verifyCertificate});
+   *   <li>the issuer ({@code dlg.issuer}) is a registered genesis delegate — its key hash {@code
+   *       Blake2b224(SHA3-256(CBOR(issuerXPub)))} is in {@code sortedGenesisKeyHashes};
+   *   <li>that issuer is the round-robin <b>slot leader</b>: the genesis key at sorted index {@code
+   *       absSlot mod N} (ouroboros-consensus PBFT {@code n mod numCoreNodes}).
+   * </ol>
+   *
+   * EBBs (tag 0) are deterministic boundary blocks with no leader signature → {@code true}.
+   *
+   * @param sortedGenesisKeyHashes the genesis delegate key hashes, <b>sorted ascending</b> (the
+   *     bootStakeholders / heavyDelegation keys from the Byron genesis), indexed for the
+   *     round-robin
+   * @param byronSlotsPerEpoch Byron slots per epoch (10·k; 21600 on mainnet/preprod)
+   */
+  public static boolean verify(
+      byte[] rawBlock,
+      long protocolMagic,
+      java.util.List<byte[]> sortedGenesisKeyHashes,
+      long byronSlotsPerEpoch) {
+    Optional<Parsed> parsed = parse(rawBlock);
+    if (parsed.isEmpty()) {
+      return false;
+    }
+    Parsed p = parsed.get();
+    if (p.ebb()) {
+      return true;
+    }
+    if (!verifySignatureChain(p, protocolMagic)) {
+      return false;
+    }
+    byte[] issuerHash = genesisKeyHash(p.sig().issuerVk());
+    int n = sortedGenesisKeyHashes.size();
+    if (n == 0) {
+      return false;
+    }
+    long absSlot = p.epoch() * byronSlotsPerEpoch + p.slotInEpoch();
+    byte[] leader = sortedGenesisKeyHashes.get((int) Math.floorMod(absSlot, n));
+    // (3) issuer is a genesis delegate AND (4) it is this slot's round-robin leader.
+    return java.util.Arrays.equals(issuerHash, leader)
+        && contains(sortedGenesisKeyHashes, issuerHash);
+  }
+
+  /**
+   * Verify only a Byron block's signature chain — the delegate signed it and the genesis key
+   * authorized that delegate — without the genesis (so no membership / slot-leader check). EBBs →
+   * {@code true}. Use {@link #verify} for the full OBFT check.
    */
   public static boolean verifyBlockSignature(byte[] rawBlock, long protocolMagic) {
+    Optional<Parsed> parsed = parse(rawBlock);
+    if (parsed.isEmpty()) {
+      return false;
+    }
+    Parsed p = parsed.get();
+    return p.ebb() || verifySignatureChain(p, protocolMagic);
+  }
+
+  /** (a) the delegate signed the to-sign under SignBlock(issuer), and (b) the cert is valid. */
+  private static boolean verifySignatureChain(Parsed p, long protocolMagic) {
+    BlockSignature bs = p.sig();
+    byte[] blockTag =
+        concat(new byte[] {0x30, 0x31}, bs.issuerVk(), new byte[] {0x09}, cborUInt(protocolMagic));
+    if (!Ed25519.verify(
+        ed25519Key(bs.delegateVk()), concat(blockTag, p.toSign()), bs.signature())) {
+      return false;
+    }
+    return verifyCertificate(bs, protocolMagic);
+  }
+
+  /** Parse a Byron block's header into its to-sign, signature, and decoded epoch/slot. */
+  private static Optional<Parsed> parse(byte[] rawBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
     if (r.readArrayHeader() != 2) {
-      return false;
+      return Optional.empty();
     }
     long tag = r.readUInt();
     if (tag == 0) {
-      return true; // EBB: no block signature
+      return Optional.of(new Parsed(true, null, null, 0, 0));
     }
     if (tag != 1) {
-      return false;
+      return Optional.empty();
     }
     byte[] inner = bytes(r.readRawItem()); // [header, body, extra]
     CborReader ir = new CborReader(MemorySegment.ofArray(inner));
@@ -101,25 +176,36 @@ public final class ByronObft {
     // consensusData = [slotid, pubkey, difficulty, blocksig]
     CborReader cr = new CborReader(MemorySegment.ofArray(consensus));
     cr.readArrayHeader();
-    byte[] slot = bytes(cr.readRawItem());
-    cr.readByteString(); // leader pubkey (the delegate; we take it from the cert below)
+    byte[] slot = bytes(cr.readRawItem()); // verbatim slotid (for the to-sign)
+    cr.readByteString(); // leader pubkey (the delegate; taken from the cert below)
     byte[] difficulty = bytes(cr.readRawItem());
-
     Optional<BlockSignature> sig = readHeavyweightSignature(cr);
     if (sig.isEmpty()) {
-      return false; // only heavyweight delegation ([2, …]) occurs on real Byron chains
+      return Optional.empty(); // only heavyweight delegation ([2, …]) occurs on real Byron chains
     }
-    BlockSignature bs = sig.get();
 
-    // (a) the delegate signed the block (SignBlock(issuerVK) tag over the to-sign)…
+    // slotid = [epoch, slot] — decode for the round-robin leader index
+    CborReader sr = new CborReader(MemorySegment.ofArray(slot));
+    sr.readArrayHeader();
+    long epoch = sr.readUInt();
+    long slotInEpoch = sr.readUInt();
+
     byte[] toSign = concat(new byte[] {(byte) 0x85}, prev, proof, slot, difficulty, extra);
-    byte[] blockTag =
-        concat(new byte[] {0x30, 0x31}, bs.issuerVk(), new byte[] {0x09}, cborUInt(protocolMagic));
-    if (!Ed25519.verify(ed25519Key(bs.delegateVk()), concat(blockTag, toSign), bs.signature())) {
-      return false;
+    return Optional.of(new Parsed(false, toSign, sig.get(), epoch, slotInEpoch));
+  }
+
+  /** The genesis-key hash: {@code Blake2b224(SHA3-256(CBOR(xpub)))} (Byron {@code hashKey}). */
+  private static byte[] genesisKeyHash(byte[] xpub) {
+    return Blake2b.hash224(Sha3.hash256(cborByteString(xpub)));
+  }
+
+  private static boolean contains(java.util.List<byte[]> hashes, byte[] h) {
+    for (byte[] x : hashes) {
+      if (java.util.Arrays.equals(x, h)) {
+        return true;
+      }
     }
-    // …and (b) the genesis key (issuerVK) authorized that delegate (the heavyweight cert).
-    return verifyCertificate(bs, protocolMagic);
+    return false;
   }
 
   /**
