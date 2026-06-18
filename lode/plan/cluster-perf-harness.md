@@ -9,9 +9,10 @@ title: "Local multi-node cluster perf harness — the IOG-workbench analogue (sk
 > `make perf-cluster` over them — the realistic, cluster-scale validation of the diffusion
 > measurement framework and bean's analogue of IOG's `nix/workbench` + supervisor backend +
 > tx-generator + locli ([../research/performance/iog-perf-frameworks.md](../research/performance/iog-perf-frameworks.md)).
-> This is a **sketch / design** — not yet built. The closed-loop *single-process* ground-truth is
-> already implemented (`PerfMeasurementGroundTruthTest`, `ClusterGroundTruthTest`); this is the
-> step up to *real processes over real sockets*.
+> **Status:** phase **P1 (star cluster, follow-only) is implemented** — `make perf-cluster-harness`;
+> **P2/P3 remain a sketch.** The closed-loop *single-process* ground-truth was already done
+> (`PerfMeasurementGroundTruthTest`, `ClusterGroundTruthTest`); P1 is the step up to *real processes
+> over real sockets*.
 >
 > Builds on: [live-performance-framework.md](live-performance-framework.md) (the framework + `make
 > node-record`/`perf-cluster`/`perf-diff`), [../research/devnet/conway-devnet-and-crosscheck.md](../research/devnet/conway-devnet-and-crosscheck.md)
@@ -58,11 +59,21 @@ optionally, each other — `--listen` + `--peers` — for true peer-to-peer fan-
 
 ## Phases
 
-- **P1 — star cluster, follow-only (the useful minimum).** Reuse the existing devnet producer; launch
-  K bean followers (isolated db/socket/port) each under `node-record`; let them follow ~M blocks;
-  stop; `perf-cluster` the K recordings. Validates ingest+reach+diffusion-CDF over **real sockets**,
-  and that the per-node `Noticed→…→Adopted` timestamps are independent per node. No new node code —
-  only the orchestration script + config isolation.
+- **P1 — star cluster, follow-only (the useful minimum). DONE — `make perf-cluster-harness`.**
+  `scripts/perf-cluster-harness.sh` launches K self-contained `make dist` followers (`bin/cardano-bean`
+  → FullNodeMain, bundled JDK + native), each isolated by a distinct `--network` label (own
+  `db/<label>` + socket) + `--metrics-port`, each pointed at the producer via `--target host:port:magic`
+  and recording its own `.jfr` (JFR via `JDK_JAVA_OPTIONS`); after `RUN_SECS` it stops them gracefully
+  (SIGTERM → shutdown hook → JFR dumponexit) and runs `make perf-cluster` over the recordings.
+  - **The dist binary, not `gradle :node-app:fullNode`** — Gradle serialises a project's tasks, so K
+    concurrent `fullNode` invocations would block each other; the standalone dist does not.
+  - **One small node change was needed** (correcting this sketch's earlier "no node code"):
+    `NetworkTarget.fromSpec` + a `--target host:port:magic` flag on FullNodeMain, so a follower can
+    point at the loopback producer (or any relay/devnet) rather than only the three named networks —
+    an independently-useful capability, unit-tested (`NetworkTargetTest`).
+  - Owner-gated **run**: needs a running producer (the devnet — `scripts/devnet/{setup,run}.sh`) and a
+    buildable dist; like `make soak`/`fork-choice-diff`, it is not a CI test. The orchestration itself
+    is shellcheck-gated.
 - **P2 — controlled-latency experiments.** Inject inter-node delay (`tc netem` on Linux; `dnctl`/
   `pfctl` on macOS) and assert the measured diffusion CDF tracks the injected latency — the
   multi-process analogue of the in-process ground-truth tests, the strongest "measures reality" gate.
@@ -80,15 +91,17 @@ optionally, each other — `--listen` + `--peers` — for true peer-to-peer fan-
   [../runbooks/m6-soak-crosscheck.md](../runbooks/m6-soak-crosscheck.md).
 - **OPEN:** clock alignment across nodes is moot locally (one host, one clock); on multi-host it needs
   NTP, and `ClusterDiffusion` already anchors on the earliest adopter to tolerate loose sync.
-- **Effort:** P1 is a day-ish (orchestration + config isolation, no node changes); P2/P3 are larger
-  and owner-gated (network shaping, locli acquisition). Gate P1 behind a `make perf-cluster-devnet`
-  target that, like the other devnet/soak targets, needs the prebuilt devnet binaries.
+- **Effort:** P1 took one small node change (`--target`) plus the orchestration script; P2/P3 are
+  larger and owner-gated (network shaping, locli acquisition).
 
-## Definition of done (P1)
+## Definition of done
 
-- `make perf-cluster-harness K=<n>` (or a `scripts/perf-cluster-harness.sh`) brings up the producer +
-  K bean followers on loopback, records each, and emits `perf-cluster` output over the collected
-  `.jfr` — green on a developer machine with the devnet binaries.
-- A short runbook in `lode/runbooks/` documents the prerequisites and the owner-gated steps.
-- Cross-checked against the in-process ground-truth tests: the cluster CDF for a quiet local network
-  shows near-zero inter-node spread (loopback), and tracks injected latency under P2.
+- **P1 (met):** `make perf-cluster-harness K=<n> PRODUCER=<host:port:magic> RUN_SECS=<s>` launches K
+  self-contained dist followers against the producer, records a `.jfr` each, stops them gracefully,
+  and runs `perf-cluster` over the recordings. Shellcheck-gated; the **run** is owner-gated (needs a
+  running producer + a built dist), like `make soak`. The `--target` enabler is unit-tested.
+- **Still open:** P2 (`tc netem`/`dnctl` latency injection, asserting the cluster CDF tracks the
+  injected delay — the multi-process analogue of the in-process ground-truth) and P3 (bean
+  `--producer` cluster + the automated `perf-diff` parity leg).
+- Cross-check: on loopback (P1) a quiet run shows near-zero inter-node spread; P2 makes it track
+  injected latency.

@@ -226,6 +226,9 @@ perf-diff-devnet: ## 🔀 Parity gate end-to-end: bean recording (BEAN_JFR=) →
 	@test -n "$(strip $(BEAN_JFR))" -a -n "$(strip $(REF_JSON))" || { printf "$(C_B)perf-diff-devnet needs BEAN_JFR= and REF_JSON= (see lode/runbooks/perf-diff-parity.md)$(C_RST)\n"; exit 2; }
 	BEAN_JFR="$(strip $(BEAN_JFR))" REF_JSON="$(strip $(REF_JSON))" OUT="$(strip $(OUT))" $(NIX) ./scripts/perf-diff-devnet.sh
 
+perf-cluster-harness: ## 🧪 Local K-follower diffusion run → perf-cluster (K= PRODUCER=host:port:magic RUN_SECS=); owner-gated, needs a running producer + dist (lode/plan/cluster-perf-harness.md)
+	K="$(strip $(K))" PRODUCER="$(strip $(PRODUCER))" RUN_SECS="$(strip $(RUN_SECS))" OUTDIR="$(strip $(OUTDIR))" $(NIX) ./scripts/perf-cluster-harness.sh
+
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices (OKF frontmatter + per-dir index.md — ADR-0019)
 	$(NIX) ./scripts/lode-frontmatter.sh
