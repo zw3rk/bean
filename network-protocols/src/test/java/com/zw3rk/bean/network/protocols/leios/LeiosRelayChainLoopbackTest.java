@@ -78,7 +78,7 @@ final class LeiosRelayChainLoopbackTest {
               ab.client.channel(DemoLeiosNotify.MINI_PROTOCOL_ID),
               ab.client.channel(DemoLeiosFetch.MINI_PROTOCOL_ID),
               relay,
-              3); // BlockOffer, BlockTxsOffer, Votes
+              2); // B's subscription is seeded with A's held EB: BlockOffer + BlockTxsOffer
       assertEquals(1, stats.ebsStored(), "B stored the EB it followed");
       assertEquals(2, stats.verifiedTxs(), "B hash-verified both EB txs");
       assertTrue(relay.block(point).isPresent(), "the EB is now in B's store");

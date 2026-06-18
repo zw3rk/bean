@@ -89,19 +89,36 @@ final class LeiosRelayStoreTest {
   }
 
   @Test
-  void putEnqueuesNotificationsForPush() throws Exception {
+  void aLateSubscriberIsSeededWithOffersForHeldEbs() throws Exception {
     LeiosRelayStore store = new LeiosRelayStore();
     DemoLeiosFetch.Block eb = new DemoLeiosFetch.Block(List.of(new DemoLeiosFetch.TxRef(h(1), 5)));
     DemoPoint point = new DemoPoint(9, eb.computeEbHash());
-    store.putEb(point, eb); // → a BlockOffer
-    store.putTxs(point, List.of(new byte[] {1})); // → a BlockTxsOffer
-    store.putVotes(
-        List.of(new DemoLeiosNotify.Vote(9, point.ebHash(), 0, new byte[48]))); // → Votes
+    store.putEb(point, eb);
+    store.putTxs(point, List.of(new byte[] {1}));
 
+    // Subscribing AFTER the puts still yields offers for what the relay already holds.
     DemoLeiosNotifyServer.Source source = store.notificationSource();
-    assertEquals(
-        DemoLeiosNotify.BlockOffer.class, source.next().getClass(), "EB offer pushed first");
+    assertEquals(DemoLeiosNotify.BlockOffer.class, source.next().getClass());
     assertEquals(DemoLeiosNotify.BlockTxsOffer.class, source.next().getClass());
-    assertEquals(DemoLeiosNotify.Votes.class, source.next().getClass());
+  }
+
+  @Test
+  void liveNotificationsFanOutToEverySubscriber() throws Exception {
+    LeiosRelayStore store = new LeiosRelayStore();
+    // Two downstream peers subscribe first; both must get the full stream (not split between them).
+    DemoLeiosNotifyServer.Source a = store.notificationSource();
+    DemoLeiosNotifyServer.Source b = store.notificationSource();
+
+    DemoLeiosFetch.Block eb = new DemoLeiosFetch.Block(List.of(new DemoLeiosFetch.TxRef(h(1), 5)));
+    DemoPoint point = new DemoPoint(9, eb.computeEbHash());
+    store.putEb(point, eb);
+    store.putTxs(point, List.of(new byte[] {1}));
+    store.putVotes(List.of(new DemoLeiosNotify.Vote(9, point.ebHash(), 0, new byte[48])));
+
+    for (DemoLeiosNotifyServer.Source s : List.of(a, b)) {
+      assertEquals(DemoLeiosNotify.BlockOffer.class, s.next().getClass());
+      assertEquals(DemoLeiosNotify.BlockTxsOffer.class, s.next().getClass());
+      assertEquals(DemoLeiosNotify.Votes.class, s.next().getClass());
+    }
   }
 }
