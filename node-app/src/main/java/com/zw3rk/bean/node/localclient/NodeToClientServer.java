@@ -260,7 +260,8 @@ public final class NodeToClientServer implements AutoCloseable {
       return LocalTxSubmitHandler.Verdict.accept();
     }
     String reason = result instanceof Mempool.Rejected r ? r.reason() : "rejected";
-    // Log the verdict — until this was added, a client-submitted tx that bean rejected left NO trace
+    // Log the verdict — until this was added, a client-submitted tx that bean rejected left NO
+    // trace
     // in the node log, so an operator could not see why `cardano-cli transaction submit` failed.
     System.err.println("📥 [n2c-submit] REJECTED: " + reason);
     // The reject reason should be the era's ApplyTxErr; until that is modelled we carry the
