@@ -208,4 +208,19 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
   public synchronized LedgerState ledgerState() {
     return ledgerState;
   }
+
+  /** σ-drift instrumentation (#35): live active stake delegated to {@code poolIdHex} right now. */
+  public synchronized long liveDelegatedStake(String poolIdHex) {
+    return ledgerState.liveDelegatedStake(poolIdHex);
+  }
+
+  /** σ-drift instrumentation (#35): live count of credentials delegating to {@code poolIdHex}. */
+  public synchronized int liveDelegatorCount(String poolIdHex) {
+    return ledgerState.liveDelegatorCount(poolIdHex);
+  }
+
+  /** The point of the last applied block — for the multi-peer tracker/chainDb consistency check. */
+  public synchronized Optional<LedgerPoint> trackerPoint() {
+    return Optional.ofNullable(currentPoint);
+  }
 }

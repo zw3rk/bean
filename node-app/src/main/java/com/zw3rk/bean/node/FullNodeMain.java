@@ -1125,10 +1125,12 @@ public final class FullNodeMain {
           return true;
         };
     int started = 0;
+    java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
     for (Path keysDir : keyDirs) {
       try {
         PoolKeys keys = PoolKeys.loadFrom(keysDir);
         String beanPoolId = HexFormat.of().formatHex(Blake2b.hash224(keys.coldVerificationKey()));
+        watchedPools.add(beanPoolId);
         // This pool's live relative stake σ for an epoch, from the maintained pool distribution
         // (σ = 0 ⇒ no stake yet ⇒ leads nothing — correct before stake activation).
         java.util.function.LongFunction<Ratio> sigmaForEpoch =
@@ -1197,6 +1199,55 @@ public final class FullNodeMain {
     } else if (started > 1) {
       System.out.printf("⚒️  --producer: %d pools forging on the shared chain%n", started);
     }
+    startSigmaDriftMonitor(tracker, chainDb, watchedPools, running);
+  }
+
+  /**
+   * σ-drift monitor (#35): a virtual-thread heartbeat that, every 10 s, reads each watched pool's
+   * <em>live</em> delegated stake from the tracker and logs a {@code DROP} the moment it falls —
+   * the follow-path event that (a freeze later) becomes a σ=0 leadership miss. Cross-referenced
+   * with the {@code [reorg] rollback depth=…} lines, a DROP pins the exact reorg that mis-applied a
+   * delegation under the multi-peer adoption (the path the offline replay harness proved correct
+   * for strict forward + clean rollback, so the bug is a live transient-fork interaction). Pure
+   * observation — never mutates state.
+   */
+  private static void startSigmaDriftMonitor(
+      LedgerStateTracker tracker,
+      ChainDb chainDb,
+      java.util.List<String> watchedPools,
+      java.util.function.BooleanSupplier running) {
+    if (tracker == null || watchedPools.isEmpty()) {
+      return;
+    }
+    Thread.ofVirtual()
+        .name("sigma-drift-monitor")
+        .start(
+            () -> {
+              java.util.Map<String, Long> last = new java.util.HashMap<>();
+              while (running.getAsBoolean()) {
+                try {
+                  Thread.sleep(10_000);
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+                long tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+                for (String pid : watchedPools) {
+                  long stake = tracker.liveDelegatedStake(pid);
+                  Long prev = last.put(pid, stake);
+                  if (prev != null && stake < prev) {
+                    System.out.printf(
+                        "[σ-watch] DROP pool %s… live stake %d → %d (delegators=%d) at tip slot"
+                            + " %d%n",
+                        pid.substring(0, Math.min(12, pid.length())),
+                        prev,
+                        stake,
+                        tracker.liveDelegatorCount(pid),
+                        tipSlot);
+                  }
+                }
+              }
+            });
   }
 
   private static BlockSink composeFollowSink(

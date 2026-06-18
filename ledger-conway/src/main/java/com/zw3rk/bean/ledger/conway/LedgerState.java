@@ -347,6 +347,36 @@ public final class LedgerState {
     return pool == null ? Optional.empty() : Optional.of(HEX.formatHex(pool));
   }
 
+  /**
+   * The live count of credentials delegating to {@code poolIdHex} right now — σ-drift
+   * instrumentation (#35): a watched pool's count dropping mid-epoch pinpoints a follow-path block
+   * that mis-applied a delegation, before the next freeze turns it into a σ=0 leadership miss.
+   */
+  public int liveDelegatorCount(String poolIdHex) {
+    int n = 0;
+    for (byte[] pool : delegations.values()) {
+      if (HEX.formatHex(pool).equals(poolIdHex)) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /**
+   * The live total <b>active</b> stake (UTxO-controlled + reward balance) delegated to {@code
+   * poolIdHex} — what {@link #freezeLiveSnapshot} would freeze for this pool right now. σ-drift
+   * instrumentation (#35).
+   */
+  public long liveDelegatedStake(String poolIdHex) {
+    long total = 0;
+    for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
+      if (HEX.formatHex(e.getValue()).equals(poolIdHex)) {
+        total += stake.stakeOf(e.getKey()) + rewardBalances.getOrDefault(e.getKey(), 0L);
+      }
+    }
+    return total;
+  }
+
   /** Whether {@code staker} is currently a registered staking credential. */
   public boolean isRegistered(Credential staker) {
     return registeredStake.contains(staker);

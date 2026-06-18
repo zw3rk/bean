@@ -65,9 +65,21 @@ public final class ReorgCoordinator {
    */
   public synchronized boolean reorg(
       byte[] commonAncestorHash, LedgerPoint commonAncestorPoint, List<ForkBlock> newBranch) {
+    // σ-drift instrumentation (#35): a real rollback (the prior tip leads the common ancestor) is
+    // the only follow-path event that can drop derived state. Log its depth so a watched-pool stake
+    // drop can be correlated with the exact reorg that caused it. Extensions (depth 0) are silent.
+    long priorTipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
     List<ChainDb.Block> stored = newBranch.stream().map(ForkBlock::stored).toList();
     if (!chainDb.switchToFork(commonAncestorHash, stored)) {
       return false; // refused: chain (and therefore derived state) untouched
+    }
+    if (commonAncestorPoint != null && priorTipSlot > commonAncestorPoint.slot()) {
+      System.out.printf(
+          "[reorg] rollback depth=%d (tip slot %d → ancestor slot %d), +%d new block(s)%n",
+          priorTipSlot - commonAncestorPoint.slot(),
+          priorTipSlot,
+          commonAncestorPoint.slot(),
+          newBranch.size());
     }
     if (sink != null) {
       if (commonAncestorPoint != null) {
