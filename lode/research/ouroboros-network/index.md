@@ -14,6 +14,7 @@ title: "research/ouroboros-network/ index"
 - [Mux wire format (SDU framing)](mux-wire-format.md)
 - [Network resilience, adversarial tests & the P2P gap](network-resilience-and-hardening.md)
 - [Node-to-client (N2C)](node-to-client.md)
+- [LocalTxSubmission reject-reason encoding + UTxO-view mismatch (#42)](localtxsubmission-reject-reason.md)
 - [Peer-selection governor + ledger peers (P2P slices 2–3)](peer-selection-governor.md)
 - [PeerSharing mini-protocol (N2N id 10)](peer-sharing.md)
 - [Review — Ouroboros network research (rule 11)](REVIEW.md)
