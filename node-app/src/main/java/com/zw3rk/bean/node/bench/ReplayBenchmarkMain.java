@@ -90,7 +90,30 @@ public final class ReplayBenchmarkMain {
       // across the replayed range — should be zero across real epoch boundaries.
       long headerDivergences,
       long ocertViolations,
-      long futureProtocolVersions) {}
+      long futureProtocolVersions) {
+
+    /** A copy with {@code correct} replaced (the rest unchanged). */
+    public ReplayResult withCorrect(boolean correct) {
+      return new ReplayResult(
+          blocks, slots, bytes, wallNanos, stageNanos, correct, tipSlot, tipBlockNo, heapUsedBytes,
+          gcMillis, headerDivergences, ocertViolations, futureProtocolVersions);
+    }
+
+    /** A copy with the heap/GC measurements filled in. */
+    public ReplayResult withHeapGc(long heapUsedBytes, long gcMillis) {
+      return new ReplayResult(
+          blocks, slots, bytes, wallNanos, stageNanos, correct, tipSlot, tipBlockNo, heapUsedBytes,
+          gcMillis, headerDivergences, ocertViolations, futureProtocolVersions);
+    }
+
+    /** A copy with the header-monitor stats filled in. */
+    public ReplayResult withHeaderStats(
+        long headerDivergences, long ocertViolations, long futureProtocolVersions) {
+      return new ReplayResult(
+          blocks, slots, bytes, wallNanos, stageNanos, correct, tipSlot, tipBlockNo, heapUsedBytes,
+          gcMillis, headerDivergences, ocertViolations, futureProtocolVersions);
+    }
+  }
 
   // ── the driver (no snapshot dependency; unit-tested) ─────────────────────
 
@@ -339,20 +362,12 @@ public final class ReplayBenchmarkMain {
       ReplayResult r = replayOnce(corpus, chainDb, sink, mempool, validator, headerMonitor, timer);
       long gc = gcMillis() - gc0;
       long heap = heapUsedBytes(); // after the pass (a GC is forced inside)
-      return new ReplayResult(
-          r.blocks(),
-          r.slots(),
-          r.bytes(),
-          r.wallNanos(),
-          r.stageNanos(),
-          r.correct() && utxo.currentPoint().slot() == corpus.tipSlot(),
-          r.tipSlot(),
-          r.tipBlockNo(),
-          heap,
-          gc,
-          headerMonitor != null ? headerMonitor.divergenceCount() : 0,
-          headerMonitor != null ? headerMonitor.ocertViolationCount() : 0,
-          headerMonitor != null ? headerMonitor.futureProtocolVersionCount() : 0);
+      return r.withCorrect(r.correct() && utxo.currentPoint().slot() == corpus.tipSlot())
+          .withHeapGc(heap, gc)
+          .withHeaderStats(
+              headerMonitor != null ? headerMonitor.divergenceCount() : 0,
+              headerMonitor != null ? headerMonitor.ocertViolationCount() : 0,
+              headerMonitor != null ? headerMonitor.futureProtocolVersionCount() : 0);
     } finally {
       deleteRecursively(tmp);
     }
