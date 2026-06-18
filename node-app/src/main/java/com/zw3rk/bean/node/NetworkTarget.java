@@ -31,4 +31,22 @@ public record NetworkTarget(String host, int port, long magic) {
       default -> throw new IllegalArgumentException("unknown network: " + network);
     };
   }
+
+  /**
+   * A custom target from a {@code host:port:magic} spec — for a relay or local devnet that is not one
+   * of the named networks (e.g. {@code 127.0.0.1:3001:42} for the Conway devnet, used by the
+   * multi-node perf-cluster harness). Magic must be given explicitly, since it is not implied by an
+   * arbitrary host.
+   */
+  public static NetworkTarget fromSpec(String spec) {
+    String[] parts = spec.split(":");
+    if (parts.length != 3) {
+      throw new IllegalArgumentException("expected host:port:magic, got: " + spec);
+    }
+    try {
+      return new NetworkTarget(parts[0], Integer.parseInt(parts[1]), Long.parseLong(parts[2]));
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException("expected host:port:magic with numeric port+magic: " + spec);
+    }
+  }
 }

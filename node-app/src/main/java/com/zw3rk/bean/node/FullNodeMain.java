@@ -160,9 +160,14 @@ public final class FullNodeMain {
     // text via the JDK httpserver — no new dependency) and print a periodic one-line summary. 0 ⇒
     // off (zero overhead: no RecordingStream is opened; the per-block follow log is unchanged).
     int metricsPort = parseIntEnv(System.getenv("BEAN_METRICS_PORT"), 0);
+    // --target host:port:magic overrides the named-network relay — to follow a specific relay or a
+    // local devnet (e.g. 127.0.0.1:3001:42), as the multi-node perf-cluster harness does. --network
+    // stays the label (db dir + era config); without --snapshot a devnet target is follow-only.
+    String targetSpec = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
+        case "--target" -> targetSpec = args[++i];
         case "--socket" -> socket = Path.of(args[++i]);
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
         case "--metrics-port" -> metricsPort = Integer.parseInt(args[++i]);
@@ -186,7 +191,8 @@ public final class FullNodeMain {
       }
     }
 
-    NetworkTarget target = NetworkTarget.resolve(network);
+    NetworkTarget target =
+        targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
     Path dbDir = Path.of("db", network);
     Files.createDirectories(dbDir);
     if (socket == null) {
