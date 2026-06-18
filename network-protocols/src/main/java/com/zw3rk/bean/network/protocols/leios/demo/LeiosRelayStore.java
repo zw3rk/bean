@@ -126,7 +126,29 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
       }
     }
     subscribers.add(queue);
-    return queue::take;
+    return new Subscription(queue);
+  }
+
+  /**
+   * A downstream peer's notification subscription. {@link DemoLeiosNotifyServer} closes it when the
+   * connection ends, so a disconnected peer's queue is dropped from the broadcast set (no leak).
+   */
+  private final class Subscription implements DemoLeiosNotifyServer.Source, AutoCloseable {
+    private final BlockingQueue<DemoLeiosNotify> queue;
+
+    private Subscription(BlockingQueue<DemoLeiosNotify> queue) {
+      this.queue = queue;
+    }
+
+    @Override
+    public DemoLeiosNotify next() throws InterruptedException {
+      return queue.take();
+    }
+
+    @Override
+    public void close() {
+      subscribers.remove(queue);
+    }
   }
 
   /**

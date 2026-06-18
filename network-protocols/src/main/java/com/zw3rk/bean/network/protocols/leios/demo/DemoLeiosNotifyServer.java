@@ -69,6 +69,15 @@ public final class DemoLeiosNotifyServer {
       // peer disconnected — nothing to serve
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+    } finally {
+      // Release the subscription (if any) so a disconnected peer's queue leaves the broadcast set.
+      if (source instanceof AutoCloseable closeable) {
+        try {
+          closeable.close();
+        } catch (Exception ignored) {
+          // best-effort cleanup
+        }
+      }
     }
   }
 }
