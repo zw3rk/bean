@@ -168,6 +168,22 @@ final class BeanSigmaDriftReplayIT {
           FullNodeMain.buildLedgerStateTracker(state, utxo, "preview", PREVIEW_MAGIC);
       assertNotNull(tracker, "tracker must seed from the snapshot");
 
+      // Seed-vs-follow: which BEAN pools are in the snapshot's nesPd (so seedPoolVrf registers
+      // their
+      // VRF key)? Those NOT here must be registered by a FOLLOWED pool-registration cert during the
+      // replay. The live multi-peer drops BEAN2-10 with registered=false despite their delegations
+      // —
+      // so the question is whether their registration is seeded (then a seed bug) or followed.
+      java.util.Set<String> seededRegistered = new java.util.TreeSet<>();
+      for (PoolDistribution.PoolStake p : SnapshotLoader.loadPoolDistr(state).pools()) {
+        String lbl = beanLabel(p.poolId());
+        if (lbl != null) {
+          seededRegistered.add(lbl);
+        }
+      }
+      System.out.println(
+          "[σ-drift] BEAN pools registered in the SEED nesPd (seedPoolVrf): " + seededRegistered);
+
       // Fold forward, buffering each applied (point, raw) so we can replay a reorg across the
       // 1330→1331 boundary. Stop ~80 blocks past the boundary so the boundary is well within the
       // bounded undo journal (k=2160), i.e. a realistic ≤k reorg.

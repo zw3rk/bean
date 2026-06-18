@@ -85,8 +85,40 @@ public final class ReorgCoordinator {
       if (commonAncestorPoint != null) {
         sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks are at the snapshot)
       }
-      for (ForkBlock fb : newBranch) {
-        sink.applyBlock(fb.point(), fb.rawBlock());
+      for (int i = 0; i < newBranch.size(); i++) {
+        ReorgCoordinator.ForkBlock fb = newBranch.get(i);
+        try {
+          sink.applyBlock(fb.point(), fb.rawBlock());
+        } catch (RuntimeException applyFailed) {
+          // INVARIANT (matching NodeFollower#persistFollowedBlock): the chain store must never lead
+          // the derived sinks. The follow sink is a CompositeBlockSink applied in order
+          // (UTxO → LedgerDb → governance → … → LedgerStateTracker LAST); a sink that throws
+          // mid-branch leaves the chainDb advanced (switchToFork already ran) while the sinks after
+          // it — crucially the LedgerStateTracker — never apply this block. A LATER adoption then
+          // computes its common ancestor from the (advanced) chainDb and GAP-SKIPS the unapplied
+          // blocks via the per-sink idempotency guard, so e.g. a pool registration's putPool is
+          // dropped and the pool falls out of the leader distribution (σ-drift #35;
+          // MultiPeerFollower
+          // swallows the throw as a peer disconnect, so the gap is silent). Roll BOTH the sinks and
+          // the chain store back to the last fully-applied block so the failed block is re-fetched
+          // +
+          // re-applied next adoption instead of being skipped, then rethrow.
+          LedgerPoint backPoint = i == 0 ? commonAncestorPoint : newBranch.get(i - 1).point();
+          if (backPoint != null) {
+            sink.rollbackTo(backPoint);
+          }
+          byte[] backHash = i == 0 ? commonAncestorHash : newBranch.get(i - 1).stored().hash();
+          chainDb.rollbackTo(backHash);
+          System.err.printf(
+              "[reorg] sink apply FAILED at slot %d (block %d/%d) — rolled chain+sinks back to slot"
+                  + " %d to avoid a silent gap-skip (σ-drift #35): %s%n",
+              fb.point().slot(),
+              i + 1,
+              newBranch.size(),
+              backPoint != null ? backPoint.slot() : -1L,
+              applyFailed);
+          throw applyFailed;
+        }
       }
     }
     return true;

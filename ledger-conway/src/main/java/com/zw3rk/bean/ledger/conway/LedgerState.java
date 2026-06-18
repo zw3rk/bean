@@ -365,7 +365,8 @@ public final class LedgerState {
   /**
    * The live total <b>active</b> stake (UTxO-controlled + reward balance) delegated to {@code
    * poolIdHex} — what {@link #freezeLiveSnapshot} would freeze for this pool right now. σ-drift
-   * instrumentation (#35).
+   * instrumentation (#35). A positive value with {@link #isPoolRegistered} false is the σ=0 symptom
+   * ({@link StakeSnapshots#distributionOf} drops a pool whose VRF key is unknown).
    */
   public long liveDelegatedStake(String poolIdHex) {
     long total = 0;

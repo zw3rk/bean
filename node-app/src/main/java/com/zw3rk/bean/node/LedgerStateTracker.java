@@ -219,6 +219,13 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     return ledgerState.liveDelegatorCount(poolIdHex);
   }
 
+  /**
+   * σ-drift instrumentation (#35): whether {@code poolIdHex}'s VRF key is in the registered set.
+   */
+  public synchronized boolean isPoolRegistered(String poolIdHex) {
+    return ledgerState.isPoolRegistered(poolIdHex);
+  }
+
   /** The point of the last applied block — for the multi-peer tracker/chainDb consistency check. */
   public synchronized Optional<LedgerPoint> trackerPoint() {
     return Optional.ofNullable(currentPoint);

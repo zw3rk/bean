@@ -1224,6 +1224,7 @@ public final class FullNodeMain {
         .start(
             () -> {
               java.util.Map<String, Long> last = new java.util.HashMap<>();
+              long ticks = 0;
               while (running.getAsBoolean()) {
                 try {
                   Thread.sleep(10_000);
@@ -1232,18 +1233,31 @@ public final class FullNodeMain {
                   return;
                 }
                 long tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+                boolean fullDump = (ticks++ % 3) == 0; // a full per-pool snapshot every ~30s
                 for (String pid : watchedPools) {
                   long stake = tracker.liveDelegatedStake(pid);
+                  int cnt = tracker.liveDelegatorCount(pid);
+                  boolean reg = tracker.isPoolRegistered(pid);
+                  String tag = pid.substring(0, Math.min(12, pid.length()));
                   Long prev = last.put(pid, stake);
                   if (prev != null && stake < prev) {
                     System.out.printf(
-                        "[σ-watch] DROP pool %s… live stake %d → %d (delegators=%d) at tip slot"
-                            + " %d%n",
-                        pid.substring(0, Math.min(12, pid.length())),
-                        prev,
-                        stake,
-                        tracker.liveDelegatorCount(pid),
-                        tipSlot);
+                        "[σ-watch] DROP pool %s… live stake %d → %d (delegators=%d, registered=%b)"
+                            + " at tip slot %d%n",
+                        tag, prev, stake, cnt, reg, tipSlot);
+                  }
+                  // The σ=0 symptom is delegated stake present but VRF key absent (distributionOf
+                  // drops such a pool). Log it the moment it holds — the precise root-cause signal.
+                  if (stake > 0 && !reg) {
+                    System.out.printf(
+                        "[σ-watch] UNREGISTERED pool %s… liveStake=%d (delegators=%d) but NO VRF"
+                            + " key → σ=0 at tip slot %d%n",
+                        tag, stake, cnt, tipSlot);
+                  }
+                  if (fullDump) {
+                    System.out.printf(
+                        "[σ-watch] pool %s… liveStake=%d delegators=%d registered=%b (tip %d)%n",
+                        tag, stake, cnt, reg, tipSlot);
                   }
                 }
               }

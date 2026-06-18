@@ -455,6 +455,13 @@ public final class MultiPeerFollower {
         if (!running.getAsBoolean()) {
           return;
         }
+        // A bare relay drop is routine (logged elsewhere as "mux ingress loop terminated"), but a
+        // sink-apply failure rethrown by ReorgCoordinator (which now rolls chain+sinks back to stay
+        // consistent, σ-drift #35) reaches here too — surface it so the trigger is never silent.
+        if (disconnect.getClass() != com.zw3rk.bean.network.mux.MuxException.class) {
+          System.err.printf(
+              "[multipeer] peer %s adoption error (reconnecting): %s%n", peer, disconnect);
+        }
       } finally {
         sessions.remove(peer);
         // Drop this connection's η snapshot; a disconnected peer (no session) is never a select
