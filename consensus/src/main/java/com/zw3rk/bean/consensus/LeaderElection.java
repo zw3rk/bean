@@ -17,14 +17,9 @@
 package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.math.BigInteger;
-import com.zw3rk.bean.ledger.conway.RawTx;
-import com.zw3rk.bean.ledger.conway.Ratio;
 import java.nio.ByteBuffer;
-import com.zw3rk.bean.ledger.conway.RawTx;
-import com.zw3rk.bean.ledger.conway.Ratio;
 
 /**
  * Praos slot-leadership: turn a slot's VRF output into a leader value and decide whether a pool
@@ -81,8 +76,8 @@ public final class LeaderElection {
     if (f.compareTo(Ratio.ONE) >= 0) {
       return true;
     }
-    // c = ln(1 − f) < 0. Safe because f < 1 (enforced by early return at line 76).
-    // x = −σ·c > 0 (σ > 0 enforced by early return at line 72).
+    // c = ln(1 − f) < 0. Safe because f < 1 (enforced by the f ≥ 1 early return above).
+    // x = −σ·c > 0 (σ > 0 enforced by the σ ≤ 0 early return above).
     FixedPoint c = NonIntegral.ln(FixedPoint.ONE.subtract(FixedPoint.ofRational(f.numerator(), f.denominator())));
     FixedPoint x = FixedPoint.ofRational(sigma.numerator(), sigma.denominator()).negate().multiply(c);
     FixedPoint recipQ = FixedPoint.ofRational(CERT_NAT_MAX, CERT_NAT_MAX.subtract(leaderValue));

@@ -62,7 +62,13 @@ public final class BlockForge {
   public static final int BEAN_PROTOCOL_MINOR = 67;
 
   /** A slot's VRF certificate: the 64-byte output and the 80-byte draft-03 proof. */
-  public record VrfCert(byte[] output, byte[] proof) {}
+  public record VrfCert(byte[] output, byte[] proof) {
+    /** Defensively copy the cert bytes; accessors return the internal (read-only) arrays. */
+    public VrfCert {
+      output = output.clone();
+      proof = proof.clone();
+    }
+  }
 
   /**
    * The four parallel segments of a Conway block body, each already CBOR-encoded: {@code
