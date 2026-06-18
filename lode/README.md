@@ -138,6 +138,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/koios-parity-out-of-substrate-increments.md](plan/koios-parity-out-of-substrate-increments.md) — Koios parity — the 6 out-of-substrate endpoint increments
 - [plan/koios-parity-roadmap.md](plan/koios-parity-roadmap.md) — Koios parity roadmap — bring Kalxas to full Koios API coverage
 - [plan/leios-implementation.md](plan/leios-implementation.md) — Ouroboros Leios (Linear, CIP-0164) — implementation plan
+- [plan/leios-participation.md](plan/leios-participation.md) — Leios testnet participation — what's left to *actively* take part
 - [plan/light-relay-build-handoff.md](plan/light-relay-build-handoff.md) — Light bean-relay — build + deploy handoff (#58)
 - [plan/light-relay-roadmap.md](plan/light-relay-roadmap.md) — Light relay — remaining-work roadmap (#58)
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)

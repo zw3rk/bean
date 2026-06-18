@@ -40,11 +40,19 @@ import java.util.List;
  * See {@code lode/research/leios/cip-0164.md} §5 and {@code
  * lode/decisions/0020-leios-architecture.md}.
  *
- * <p><b>PIN-AT-BUILD (pre-freeze).</b> The exact Leios ciphersuite — the min-sig/min-pk choice, the
- * domain-separation tags below, the IETF KeyGen, and whether proof-of-possession is mandatory — is
- * not frozen in CIP-0164. These are bean's working conventions (the IETF {@code
- * BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_} ciphersuite); re-pin against {@code
- * crypto-benchmarks.rs} + cardano-base, with golden vectors, at the CDDL freeze.
+ * <p><b>Two schemes live here during the migration.</b> The <b>real Leios vote scheme</b> ({@link
+ * #signLeios}/{@link #verifyLeios}, {@link #genVote}, {@link #signVoteMessage}/{@link
+ * #signEligibility}) is pinned to the reference ouroboros-leios {@code
+ * crypto-benchmarks.rs/src/bls_vote.rs}: DST {@code "Leios"}, the <b>election id as the
+ * hash-to-curve augmentation</b> ({@code sk · H_{"Leios"}(eid ‖ m)}), a non-persistent vote as the
+ * pair {@code (sigma_eid, sigma_m)}, a persistent vote as {@code sigma_m} alone. It is byte-exact
+ * with the reference by construction (same blst {@code hash_to_g1}; blst's {@code aug} is a literal
+ * message prefix). The legacy single-sig {@link #sign}/{@link #verify}/{@link #proofOfPossession}
+ * (the IETF {@code BLS_SIG_..._POP_} DST) was bean's earlier PIN-AT-BUILD guess; it remains only
+ * until the vote/cert consumers migrate onto the Leios methods, then it is removed. Still
+ * outstanding for full parity: the certificate's Fait-Accompli aggregation (per-signer {@code
+ * hash_index} scalar transform) and the proof-of-possession over the 192-byte uncompressed public
+ * key (needs a G2 uncompressed-serialize primitive). See {@code lode/research/leios/bls-vote.md}.
  */
 public final class BlsVote {
 
@@ -57,6 +65,19 @@ public final class BlsVote {
   /** Domain-separation tag for proofs of possession. PIN-AT-BUILD. */
   private static final byte[] POP_DST =
       "BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_".getBytes(StandardCharsets.US_ASCII);
+
+  /**
+   * The <b>real Leios domain-separation tag</b> used by the live protocol — {@code const DST:
+   * &[u8;5] = b"Leios"} in ouroboros-leios {@code crypto-benchmarks.rs/src/bls_vote.rs} (the
+   * reference CIP-0164 §5 vote/cert scheme). This supersedes the IETF {@link #SIG_DST}/{@link
+   * #POP_DST} above (bean's earlier PIN-AT-BUILD guess), which remain only for the legacy
+   * single-sig path ({@link #sign}/{@link #verify}) until the vote consumers migrate onto the
+   * methods below.
+   */
+  private static final byte[] LEIOS_DST = "Leios".getBytes(StandardCharsets.US_ASCII);
+
+  /** Empty bytestring — the message of a Leios eligibility signature ({@code sigma_eid}). */
+  private static final byte[] EMPTY = new byte[0];
 
   /** Compressed G2 generator (96 bytes) — the base point public keys are derived from. */
   private static final byte[] G2_GENERATOR = Bls12381.g2Generator();
@@ -90,6 +111,101 @@ public final class BlsVote {
   public static byte[] sign(BigInteger secretKey, byte[] message) {
     byte[] h = Bls12381.g1HashToGroup(message, SIG_DST);
     return Bls12381.g1ScalarMul(h, reduce(secretKey));
+  }
+
+  // ---- Leios vote scheme (CIP-0164 §5; ouroboros-leios crypto-benchmarks.rs/src/bls_vote.rs) ----
+  //
+  // A vote signs under DST "Leios" with the election id (eid) as the hash-to-curve AUGMENTATION:
+  //   sign(sk, eid, m) = sk · H_{"Leios"}(eid ‖ m)
+  // blst's `aug` argument is literally prepended to the message before hash-to-curve, so passing
+  // (eid ‖ m) to g1HashToGroup yields the identical preimage — i.e. byte-exact with the reference's
+  // `sk.sign(m, DST, eid)`. A non-persistent vote is the pair (sigma_eid, sigma_m):
+  //   sigma_eid = sign(sk, eid, "")        — the eligibility/sortition proof (gen_sigma_eid)
+  //   sigma_m   = sign(sk, eid, eb_hash)   — the message signature (gen_sig)
+  // A persistent committee member casts sigma_m alone. eb_hash is the hash of the RB header that
+  // announces the EB (CIP-0164), not the EB body. Sigs are 48-byte G1 (min-sig); keys 96-byte G2.
+
+  /**
+   * The core Leios signature {@code sigma = sk · H_{"Leios"}(aug ‖ message)} (48-byte G1) — the
+   * reference {@code bls_vote::sign(m, DST, aug=eid)}. {@code aug} is the election id (or {@code
+   * "PoP"}); {@code message} is the EB hash (or empty for an eligibility signature).
+   */
+  public static byte[] signLeios(BigInteger secretKey, byte[] aug, byte[] message) {
+    byte[] h = Bls12381.g1HashToGroup(concat(aug, message), LEIOS_DST);
+    return Bls12381.g1ScalarMul(h, reduce(secretKey));
+  }
+
+  /**
+   * Verify a Leios signature — the pairing equality {@code e(sig, g2) == e(H_{"Leios"}(aug ‖
+   * message), pk)}. The public key (G2) and signature (G1) are full-validated (encoding, on-curve,
+   * prime-order subgroup, non-identity) via {@link #validG1}/{@link #validG2} before the pairing,
+   * so a rogue/small-subgroup point cannot bypass it. Returns {@code false} (never throws) on
+   * malformed input.
+   */
+  public static boolean verifyLeios(
+      byte[] publicKey, byte[] aug, byte[] message, byte[] signature) {
+    try {
+      byte[] pk = validG2(publicKey);
+      byte[] sig = validG1(signature);
+      byte[] h = Bls12381.g1HashToGroup(concat(aug, message), LEIOS_DST);
+      byte[] lhs = Bls12381.millerLoop(h, pk);
+      byte[] rhs = Bls12381.millerLoop(sig, G2_GENERATOR);
+      return Bls12381.finalVerify(lhs, rhs);
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  /**
+   * The eligibility / sortition signature {@code sigma_eid = sign(sk, eid, "")} (reference {@code
+   * gen_sigma_eid}) — a non-persistent voter's proof it is on the committee for election {@code
+   * eid}.
+   */
+  public static byte[] signEligibility(BigInteger secretKey, byte[] eid) {
+    return signLeios(secretKey, eid, EMPTY);
+  }
+
+  /**
+   * A vote's message signature {@code sigma_m = sign(sk, eid, eb_hash)} (reference {@code gen_sig})
+   * — this is the whole signature of a <b>persistent</b> vote, and the second half of a
+   * non-persistent one.
+   */
+  public static byte[] signVoteMessage(BigInteger secretKey, byte[] eid, byte[] ebHash) {
+    return signLeios(secretKey, eid, ebHash);
+  }
+
+  /**
+   * A full <b>non-persistent</b> vote {@code (sigma_eid, sigma_m)} (reference {@code gen_vote}).
+   * Returns {@code {sigma_eid, sigma_m}}.
+   */
+  public static byte[][] genVote(BigInteger secretKey, byte[] eid, byte[] ebHash) {
+    return new byte[][] {signEligibility(secretKey, eid), signVoteMessage(secretKey, eid, ebHash)};
+  }
+
+  /**
+   * Verify a <b>persistent</b> vote: {@code sigma_m} over election {@code eid} and {@code ebHash}.
+   */
+  public static boolean verifyPersistentVote(
+      byte[] publicKey, byte[] eid, byte[] ebHash, byte[] sigmaM) {
+    return verifyLeios(publicKey, eid, ebHash, sigmaM);
+  }
+
+  /**
+   * Verify a <b>non-persistent</b> vote (reference {@code verify_vote}): the eligibility signature
+   * {@code sigma_eid} over {@code (eid, "")} AND the message signature {@code sigma_m} over {@code
+   * (eid, ebHash)} — both must hold.
+   */
+  public static boolean verifyNonpersistentVote(
+      byte[] publicKey, byte[] eid, byte[] ebHash, byte[] sigmaEid, byte[] sigmaM) {
+    return verifyLeios(publicKey, eid, EMPTY, sigmaEid)
+        && verifyLeios(publicKey, eid, ebHash, sigmaM);
+  }
+
+  private static byte[] concat(byte[] a, byte[] b) {
+    byte[] out = new byte[a.length + b.length];
+    System.arraycopy(a, 0, out, 0, a.length);
+    System.arraycopy(b, 0, out, a.length, b.length);
+    return out;
   }
 
   /**
