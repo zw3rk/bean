@@ -718,9 +718,9 @@ public final class FullNodeMain {
                     }
                   });
           System.out.printf(
-              "📅 --leadership-ical: emitting the upcoming epoch's schedule to %s (once caught"
-                  + " up)%n",
-              icalOut);
+              "📅 --leadership-ical: emitting one schedule per epoch to %s/leadership-<epoch>.ics"
+                  + " (current + next, once caught up)%n",
+              icalOut.toAbsolutePath().getParent());
         }
       }
 
