@@ -554,6 +554,7 @@ fabricated.
 | **M8.8 fdn** | new `ledger-byron` module + `Base58` codec | canonical Bitcoin `base58_encode_decode.json` KATs |
 | **M8.8 fdn** | `crypto/Sha3` (SHA3-256) — Byron address-root hash (`Blake2b224(SHA3-256(·))`) | NIST FIPS-202 KATs (`""`, `"abc"`) |
 | **M8.8 fdn** | `ByronAddress` decode **+ encode** (CIP-0019 envelope), CRC32-validated | real Yoroi mainnet + Daedalus testnet addresses; CRC self-validates; component re-encode reproduces wire bytes |
+| **M8.5 (Byron block decode + hash)** | `ByronBlock.decode` — the pre-Shelley non-segwit `[tag, [header,body,extra]]` form (EBB tag 0 / main tag 1); header → protocolMagic, prevHash, epoch, slot, issuer pubkey; **block hash = `Blake2b256(CBOR [tag, header])`** | real **preprod** Byron blocks (chunk 0): genesis EBB + first main blocks decode; **chain links across EBB→main** (each `prevHash` == computed predecessor hash). The gateway to mainnet-from-genesis; OBFT + Byron UTxO are the next M8.5 steps |
 
 Full `verify-rules` (license, commit-trailers, tech-debt, docs, native-access,
 dependency-direction) is green across all of the above.
