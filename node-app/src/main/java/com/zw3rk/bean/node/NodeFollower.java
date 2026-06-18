@@ -485,7 +485,7 @@ public final class NodeFollower {
     for (int i = 0; i < batch.size(); i++) {
       BufferedHeader bh = batch.get(i);
       if (headerMonitor != null) {
-        headerMonitor.check(bh.header().rawHeader()); // CONS-1, in chain order, before adopt
+        headerMonitor.check(bh.header()); // CONS-1, in chain order, before adopt (no re-decode)
       }
       adoptDecodedBlock(
           chainDb,

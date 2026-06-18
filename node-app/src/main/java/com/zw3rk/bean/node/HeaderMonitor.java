@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
@@ -228,52 +229,40 @@ public final class HeaderMonitor {
   }
 
   /**
-   * Validate one followed header (the verbatim {@code [header_body, kes_signature]} CBOR), evolving
-   * the Praos nonces, and log a divergence if it fails. Never throws and never rejects — monitor
-   * mode. Returns the validation verdict ({@code true} = passed / {@code false} = failed or
-   * undecodable); callers ignore it in monitor mode (it is returned for tests).
+   * Convenience for tests / byte[] callers: decode the Conway header, then validate it. The monitor
+   * must never disrupt the follow loop, so a malformed/non-Conway header is logged and treated as
+   * "not validated" ({@code false}) rather than throwing.
    */
-  public boolean check(byte[] header) {
-    long slot;
-    byte[] prevHash; // 2 prev_hash — the PARENT header's hash; null at the genesis successor
-    byte[] issuerVkey;
-    byte[] vrfOutput;
-    long opcertCounter;
-    long protocolMajor;
+  public boolean check(byte[] conwayHeader) {
+    BlockHeader decoded;
     try {
-      CborReader r = new CborReader(MemorySegment.ofArray(header));
-      r.readArrayHeader(); // [header_body, kes_signature]
-      byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-      CborReader h = new CborReader(MemorySegment.ofArray(headerBody));
-      h.readArrayHeader(); // 10-field header_body
-      h.readUInt(); // 0 block_number
-      slot = h.readUInt(); // 1 slot
-      if (h.peekMajorType() == 7) {
-        h.readNull(); // 2 prev_hash = null (the genesis successor)
-        prevHash = null;
-      } else {
-        prevHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 2 prev_hash (parent's hash)
-      }
-      issuerVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 3 issuer cold vkey
-      h.readByteString(); // 4 vrf_vkey
-      h.readArrayHeader(); // 5 vrf_cert = [output, proof]
-      vrfOutput = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // the VRF output
-      h.readByteString(); // 5 vrf_cert proof
-      h.readUInt(); // 6 block_body_size
-      h.readByteString(); // 7 block_body_hash
-      h.readArrayHeader(); // 8 operational_cert = [hot_vkey, counter, kes_period, sigma]
-      h.readByteString(); // hot_vkey
-      opcertCounter = h.readUInt(); // the operational-cert counter (CONS-5)
-      h.readUInt(); // kes_period
-      h.readByteString(); // sigma
-      h.readArrayHeader(); // 9 protocol_version = [major, minor]
-      protocolMajor = h.readUInt(); // the block's protocol major version (CONS-10)
+      decoded = BlockHeader.decodeConway(conwayHeader);
     } catch (RuntimeException malformed) {
-      // The follower already validated the header's hash/structure before calling us; a decode
-      // failure here is unexpected, but the monitor must never disrupt the follow loop.
       System.err.println("[hdrmon] could not decode header for monitoring: " + malformed);
       return false;
     }
+    return check(decoded);
+  }
+
+  /**
+   * Validate one followed header (already decoded by the follower), evolving the Praos nonces and
+   * logging a divergence if it fails. Never throws and never rejects — monitor mode. Returns the
+   * validation verdict ({@code true} = passed / {@code false} = failed); callers ignore it in
+   * monitor mode (it is returned for tests).
+   *
+   * <p>Reads the header fields off the {@link BlockHeader} record the follower already decoded,
+   * rather than re-walking the 10-field {@code header_body} CBOR a second time (the network layer
+   * already parsed it). The raw bytes ({@link BlockHeader#rawHeader()}) are still needed for the
+   * Praos header validator and the divergence hash.
+   */
+  public boolean check(BlockHeader header) {
+    byte[] raw = header.rawHeader();
+    long slot = header.slot();
+    // The parent header's hash, or null at the genesis successor (BlockHeader uses an empty array).
+    byte[] prevHash = header.prevHash().length == 0 ? null : header.prevHash();
+    byte[] vrfOutput = header.vrfOutput();
+    long opcertCounter = header.opcertCounter();
+    long protocolMajor = header.protocolMajor();
 
     // Idempotency guard: the follow loop can re-deliver a block already folded (catch-up→live
     // overlap, batch re-fetch). Re-folding would double-count this header's VRF contribution into
@@ -293,7 +282,7 @@ public final class HeaderMonitor {
       currentEpoch++;
     }
     byte[] epochNonce = nonces.epoch().value();
-    String issuerHex = HexFormat.of().formatHex(Blake2b.hash224(issuerVkey)); // poolId = hash(cold)
+    String issuerHex = HexFormat.of().formatHex(header.issuerVkeyHash()); // poolId = hash(cold vkey)
 
     // CONS-10: flag when the followed chain's protocol major version increases — an (intra-era)
     // hard fork whose new rules bean's frozen validation may predate. Logged once per new major.
@@ -349,7 +338,7 @@ public final class HeaderMonitor {
         ocertViolations++;
         // A bad opcert counter is also a header the producer must not build on (G3 enforce-prep) —
         // record its hash, the same as a crypto/leadership failure.
-        flagDivergentHeader(header);
+        flagDivergentHeader(raw);
         System.err.printf(
             "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %d, expected"
                 + " %d..%d — a replayed/stale or skipped KES key the network rejects (CONS-5)%n",
@@ -383,7 +372,7 @@ public final class HeaderMonitor {
       Ratio sigma = Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
       ok =
           HeaderValidator.verify(
-              header,
+              raw,
               epochNonce,
               sigma,
               activeSlotCoeff,
@@ -407,7 +396,7 @@ public final class HeaderMonitor {
       }
       ok =
           HeaderValidator.verify(
-              header,
+              raw,
               epochNonce,
               Ratio.ZERO,
               activeSlotCoeff,
@@ -418,7 +407,7 @@ public final class HeaderMonitor {
     checked++;
     if (!ok) {
       divergences++;
-      flagDivergentHeader(header);
+      flagDivergentHeader(raw);
       System.err.printf(
           "[hdrmon] DIVERGENCE: header at slot %d (epoch %d%s) failed Praos header validation that"
               + " the network accepted — investigate before enforce mode%n",
