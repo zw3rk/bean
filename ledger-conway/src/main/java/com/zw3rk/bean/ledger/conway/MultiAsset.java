@@ -33,13 +33,26 @@ import java.util.Map;
  */
 public record MultiAsset(Map<AssetId, BigInteger> quantities) {
 
+  /**
+   * Snapshots {@code quantities} into an unmodifiable copy, so the bundle is a true immutable value
+   * and {@link #quantities()} cannot be used to mutate it. The encoders re-sort by their own
+   * comparator, so the (unordered) copy's iteration order is irrelevant.
+   */
+  public MultiAsset {
+    quantities = Map.copyOf(quantities);
+  }
+
   public static final MultiAsset EMPTY = new MultiAsset(Map.of());
 
   public boolean isEmpty() {
     return quantities.isEmpty();
   }
 
-  /** Add {@code sign * quantity} of each asset in this bundle into {@code accumulator}. */
+  /**
+   * Add {@code sign * quantity} of each asset in this bundle into {@code accumulator}. This is a
+   * deliberate, value-conservation fold that mutates the caller-supplied {@code accumulator} (not
+   * this bundle, which is immutable) — the hot path that nets many bundles into one map.
+   */
   public void addInto(Map<AssetId, BigInteger> accumulator, int sign) {
     for (Map.Entry<AssetId, BigInteger> entry : quantities.entrySet()) {
       BigInteger signed = sign < 0 ? entry.getValue().negate() : entry.getValue();

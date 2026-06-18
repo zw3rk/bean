@@ -122,7 +122,10 @@ public record UtxoEntry(
     this.stakingCredential = stakingCredential;
     this.assets = assets;
     this.referenceScript = referenceScript;
-    this.referenceScriptHash = referenceScriptHash;
+    // Defensive copy (CLAUDE.md byte[]-in-record rule); the referenceScriptHash() accessor returns
+    // this internal array by reference and callers must treat it as read-only. Cloning here in the
+    // canonical constructor protects every delegating constructor.
+    this.referenceScriptHash = referenceScriptHash == null ? null : referenceScriptHash.clone();
     this.datum = datum;
     this.refScriptSize = refScriptSize;
   }

@@ -27,6 +27,14 @@ package com.zw3rk.bean.ledger.conway;
  */
 public record StakeAccount(long rewards, byte[] poolDelegation) {
 
+  /**
+   * Defensively copies {@code poolDelegation} (may be {@code null} when undelegated); the
+   * {@link #poolDelegation()} accessor returns the internal array, which must not be mutated.
+   */
+  public StakeAccount {
+    poolDelegation = poolDelegation == null ? null : poolDelegation.clone();
+  }
+
   public boolean isDelegated() {
     return poolDelegation != null;
   }

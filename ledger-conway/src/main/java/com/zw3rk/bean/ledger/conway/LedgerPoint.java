@@ -27,6 +27,14 @@ import java.util.HexFormat;
  */
 public record LedgerPoint(long slot, byte[] hash) {
 
+  /**
+   * Defensively copies {@code hash} so the value type cannot be mutated through a retained
+   * reference; the {@link #hash()} accessor returns the internal array, which must not be mutated.
+   */
+  public LedgerPoint {
+    hash = hash == null ? null : hash.clone();
+  }
+
   @Override
   public boolean equals(Object o) {
     return o instanceof LedgerPoint p && p.slot == slot && Arrays.equals(p.hash, hash);

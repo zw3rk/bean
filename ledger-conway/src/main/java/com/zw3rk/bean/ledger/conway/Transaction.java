@@ -314,6 +314,15 @@ public record Transaction(
       int refScriptSize) {
 
     /**
+     * Defensively copies the byte[] components ({@code address}, {@code referenceScriptHash}); the
+     * generated accessors return the internal arrays, which callers must treat as read-only.
+     */
+    public Output {
+      address = address == null ? null : address.clone();
+      referenceScriptHash = referenceScriptHash == null ? null : referenceScriptHash.clone();
+    }
+
+    /**
      * Back-compat: an output without the separate reference-script hash or size. {@code
      * referenceScriptHash} carries <em>any</em> reference-script type into the Plutus {@code
      * ScriptContext}'s {@code Maybe ScriptHash} field (native scripts too); when only the typed
@@ -365,7 +374,13 @@ public record Transaction(
      * ({@code [0, hash]}) or an {@code inline} datum's Plutus-data CBOR ({@code [1, #6.24(bytes
      * .cbor plutus_data)]}, unwrapped to the inner plutus_data). Exactly one is non-null.
      */
-    public record OutputDatum(byte[] hash, byte[] inline) {}
+    public record OutputDatum(byte[] hash, byte[] inline) {
+      /** Defensively copies both arrays (exactly one is non-null); accessors return references. */
+      public OutputDatum {
+        hash = hash == null ? null : hash.clone();
+        inline = inline == null ? null : inline.clone();
+      }
+    }
   }
 
   /**

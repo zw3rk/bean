@@ -43,8 +43,34 @@ public record PoolDistribution(List<PoolStake> pools, long totalActiveStake) {
   public record PoolStake(
       byte[] poolId, byte[] vrfKeyHash, long stakeNumerator, long stakeDenominator, long totalStake) {
 
+    /** Defensively copies the hash arrays; the accessors return the internal (read-only) arrays. */
+    public PoolStake {
+      poolId = poolId == null ? null : poolId.clone();
+      vrfKeyHash = vrfKeyHash == null ? null : vrfKeyHash.clone();
+    }
+
     public double relativeStake() {
       return stakeDenominator == 0 ? 0.0 : (double) stakeNumerator / stakeDenominator;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof PoolStake p
+          && java.util.Arrays.equals(p.poolId, poolId)
+          && java.util.Arrays.equals(p.vrfKeyHash, vrfKeyHash)
+          && p.stakeNumerator == stakeNumerator
+          && p.stakeDenominator == stakeDenominator
+          && p.totalStake == totalStake;
+    }
+
+    @Override
+    public int hashCode() {
+      int h = java.util.Arrays.hashCode(poolId);
+      h = 31 * h + java.util.Arrays.hashCode(vrfKeyHash);
+      h = 31 * h + Long.hashCode(stakeNumerator);
+      h = 31 * h + Long.hashCode(stakeDenominator);
+      h = 31 * h + Long.hashCode(totalStake);
+      return h;
     }
   }
 }
