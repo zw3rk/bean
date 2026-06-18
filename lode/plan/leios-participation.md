@@ -1,0 +1,86 @@
+---
+type: Plan
+title: "Leios testnet participation — from follower to relay, voter, producer"
+---
+
+# Leios testnet participation — what's left to *actively* take part
+
+> **Purpose.** bean already **follows + validates** the live Ouroboros Leios testnet
+> (`leios-node.play.dev.cardano.org:3001`, magic 164) byte-for-byte, and **relays it over
+> loopback**. This doc maps the gap from *following* to *participating* — being a dial-able
+> **relay**, a committee **voter**, and a block **producer** — separating what is **bean code**
+> (we can write) from what is **owner-gated** (registration/stake) or **freeze-gated** (pre-freeze
+> wire formats). Companion to [leios-implementation.md](leios-implementation.md) (the M9.x plan) and
+> [../research/leios/testnet-wire.md](../research/leios/testnet-wire.md) (the verified wire).
+
+## Where we are (done, verified)
+
+- **Follow** — handshake (magic 164, N2N v14), RB chain (Dijkstra header parse + block-fetch +
+  persist), RB **body** decode (`DijkstraBlock`: 6-segment segwit, `block_body_hash` validated),
+  EB body + EB **tx** download (offer-driven), **byte-exact EB hashing**, EB-tx integrity (each tx
+  hashes to its EB reference), committee **votes are real BLS12-381 G1** (verified).
+- **Relay (loopback-proven)** — `DemoLeiosFetchServer` (mux 19) + `DemoLeiosNotifyServer` (mux 18) +
+  `LeiosRelayStore` (store-and-forward, `TxBitmaps` selection) + `LeiosEbFollower` (follow→verify→
+  store); the full follow→store→serve chain is proven across two hops (`LeiosRelayChainLoopbackTest`).
+- **Crypto** — `BlsVote` (min-sig) hardened: every attacker-supplied point is subgroup-checked +
+  identity-rejected before any pairing/aggregation. `make leios-keygen` mints a BLS voting key.
+- **Live serving infra (base protocols)** — `RelayServer` already **listens** (`--listen <port>`)
+  and serves handshake/chain-sync/block-fetch/keepalive/tx-submission2 responders (`N2nResponders`),
+  wired into `FullNodeMain`. The Leios responders are **not** yet in that path.
+
+What bean does **not** yet do: serve the *Leios* mini-protocols on a live inbound link, cast votes,
+or forge EBs/RBs. `LeiosVoter`/`EbForge`/`EbCertifier` are library-only — nothing drives them.
+
+## The four levels of participation (cheapest → hardest)
+
+### Level 1 — Live Leios **relay** (diffuse the layer; no stake) — *bean code, all parts built*
+
+The closest real participation: bean accepts an inbound peer and serves the Leios layer it has
+followed. Remaining is wiring (no new subsystem):
+
+1. Register the demo Leios responders on each inbound mux: add `DemoLeiosFetchServer` (mux 19) +
+   `DemoLeiosNotifyServer` (mux 18) to `N2nResponders`, backed by a shared `LeiosRelayStore`.
+2. Populate that store from the upstream follow: drive `LeiosEbFollower` (follow → verify → store)
+   so the store holds real EBs/txs/votes to re-serve.
+3. Run `--listen`; the only **external** bit is being dialed (the testnet topology must include us).
+
+Every component is built + loopback-proven; this connects the follow→store→serve pipeline into the
+existing `RelayServer` listen path, plus a live IT. **This is the first implementation target.**
+
+### Level 2 — Committee **voter** (cast BLS votes) — *bean code + owner registration*
+
+- **bean code:** (a) compute the live Fait-Accompli `LeiosCommittee` from the magic-164 stake
+  distribution and find our `voter_id` — the algorithm exists; the live **stake distribution** does
+  not (bean tracks UTxO, not the full stake/deleg snapshot). (b) a vote-casting loop: on a validated
+  EB, `LeiosVoter.vote(slot‖ebHash, votingKey)` (done) then **diffuse** the vote, which on this wire
+  means pushing it over `LeiosNotify` (Level 1's serve side + an injection into the store's queue).
+- **owner-gated:** register bean as an SPO on **magic 164** (cold/VRF/KES + the BLS vote key from
+  `make leios-keygen`), fund + delegate stake, and **register the BLS vote key on-chain**. The
+  vote-key-registration mechanism is **pre-freeze** — the key unknown (how a pool is bound to its
+  BLS voting key; needs Leios-aware cli/cert support on the testnet node).
+
+### Level 3 — Block **producer** (forge EBs/RBs) — *freeze- + stake-gated*
+
+VRF leader election + KES-signing on magic 164 (Praos-shaped → reuses bean's path), forge the EB
+(`EbForge`, done) + aggregate votes into a certificate (`EbCertifier`, done). The hard gate:
+**writing** the RB's `announced_eb`/`certificate` segments needs their exact on-chain encoding, which
+is **pre-freeze** — every sampled RB carried a *null* cert, so the non-null format is unobserved.
+Plus registered stake large enough to be VRF-elected.
+
+### Level 4 — *Validating* participant (apply EB txs to ledger)
+
+Needs a **magic-164 ledger snapshot** (none exists — a fresh Dijkstra-genesis network, not the
+Conway-snapshot path bean bootstraps from) + the Dijkstra tx codec (CDDL-freeze-gated). Not required
+to relay or to vote on the `trustNoVerify` prototype.
+
+## The gates, summarised
+
+| Capability | bean code | owner-gated | freeze-gated |
+|---|---|---|---|
+| **Relay** (Level 1) | wire servers+store into `RelayServer`/follower | be dialed (topology) | — |
+| **Vote** (Level 2) | live committee snapshot + vote-diffusion loop | SPO + stake + vote-key registration on magic 164 | vote-key registration cert format |
+| **Produce** (Level 3) | leader/forge wiring (most logic exists) | stake to be elected | RB `announced_eb`/`certificate` write format |
+| **Validate** (Level 4) | EB-tx → ledger apply (logic exists) | — | magic-164 ledger snapshot + Dijkstra tx codec |
+
+**Bottom line:** Level 1 (a dial-able Leios relay) is buildable today without external
+prerequisites; voting/producing are owner- and freeze-gated. Implement Level 1 first.
