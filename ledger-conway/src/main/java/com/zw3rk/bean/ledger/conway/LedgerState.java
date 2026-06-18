@@ -422,6 +422,19 @@ public final class LedgerState {
   }
 
   /**
+   * Seed the VRF key of <b>every</b> registered pool ({@link SnapshotLoader#loadStakePoolVrfKeys},
+   * the full {@code psStakePools}), not just those with active stake in {@code nesPd}. σ-drift #35:
+   * a pool registered with zero stake at the snapshot epoch is absent from {@code nesPd}, so
+   * without this its VRF key is never seeded and {@link StakeSnapshots#distributionOf} drops it
+   * (σ=0) once it gains delegated stake — until a followed re-registration re-adds it (which the
+   * multi-peer follow can miss). Adds only the missing ones (the nesPd seed already carries the
+   * active pools).
+   */
+  public void seedPoolVrfKeys(Map<String, byte[]> poolIdToVrfKeyHash) {
+    poolIdToVrfKeyHash.forEach(registeredPools::putIfAbsent);
+  }
+
+  /**
    * Seed the pool → {@link PoolParameters} map from the bootstrap snapshot ({@code
    * SnapshotLoader#loadPoolParameters}) so the reward calculation has parameters for pools
    * registered <em>before</em> the snapshot (post-snapshot registrations populate it from their

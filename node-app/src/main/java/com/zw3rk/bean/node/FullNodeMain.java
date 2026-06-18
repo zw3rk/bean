@@ -1319,6 +1319,11 @@ public final class FullNodeMain {
           SnapshotLoader.loadStakeSnapshot(snapshotStateBytes, 2),
           snapshotEpoch);
       ls.seedPoolVrf(SnapshotLoader.loadPoolDistr(snapshotStateBytes));
+      // σ-drift #35: also seed the VRF key of every registered pool (full psStakePools), not just
+      // those with active stake in nesPd — so a pool registered with zero stake at the snapshot
+      // epoch still leads once it gains delegated stake, without depending on a followed
+      // re-registration the multi-peer follow can drop.
+      ls.seedPoolVrfKeys(SnapshotLoader.loadStakePoolVrfKeys(snapshotStateBytes));
       // The reward calculation uses the go snapshot (index 2) — stake + pool params,
       // snapshot-format.md.
       ls.seedPoolParams(SnapshotLoader.loadPoolParameters(snapshotStateBytes, 2));

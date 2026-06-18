@@ -194,6 +194,33 @@ final class BeanSigmaDriftReplayIT {
         }
       }
       System.out.println("[σ-drift] BEAN pools registered after ALL seed calls: " + seedRegBean);
+      // Decisive for the fix direction: are BEAN2-10 in the snapshot's FULL registered-pool set
+      // (psStakePools, the source of loadStakePoolParams) even though they are absent from nesPd?
+      // If
+      // so, seeding VRF keys from psStakePools — not just nesPd — registers them deterministically
+      // at
+      // bootstrap, independent of any followed re-registration the multi-peer follow drops.
+      java.util.Set<String> inPsStakePools = new java.util.TreeSet<>();
+      for (String pid : SnapshotLoader.loadStakePoolParams(state).keySet()) {
+        String lbl = beanLabel(HexFormat.of().parseHex(pid));
+        if (lbl != null) {
+          inPsStakePools.add(lbl);
+        }
+      }
+      System.out.println(
+          "[σ-drift] BEAN pools in psStakePools (full registered set): " + inPsStakePools);
+
+      // σ-drift #35 regression: every pool registered in the snapshot (psStakePools) must have its
+      // VRF key seeded into registeredPools at bootstrap — otherwise a zero-stake-at-snapshot pool
+      // is dropped from the leader distribution the moment it gains delegated stake. Before the fix
+      // only BEAN1 (the one in nesPd) was seeded; the FullNodeMain seedPoolVrfKeys(loadStakePool-
+      // VrfKeys) call now seeds the full set.
+      assertTrue(
+          seedRegBean.containsAll(inPsStakePools),
+          "every registered pool's VRF key must be seeded (σ-drift #35): psStakePools="
+              + inPsStakePools
+              + " but only seeded="
+              + seedRegBean);
 
       // Fold forward, buffering each applied (point, raw) so we can replay a reorg across the
       // 1330→1331 boundary. Stop ~80 blocks past the boundary so the boundary is well within the

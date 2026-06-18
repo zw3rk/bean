@@ -688,6 +688,49 @@ public final class SnapshotLoader {
   }
 
   /**
+   * The VRF key hash of <b>every</b> currently-registered stake pool — {@code PState → psStakePools
+   * → {poolId => StakePoolState}}, reading {@code spsVrf} (index 0). Unlike {@link #loadPoolDistr}
+   * (the {@code nesPd}, which the snapshot lists only for pools with <em>active stake</em>), this
+   * is the FULL registered set, so it carries the VRF key of a pool registered with zero active
+   * stake at the snapshot epoch — the σ-drift #35 fix: without it such a pool's VRF key is unseeded
+   * and the pool is dropped from the leader distribution the moment it gains delegated stake, until
+   * a followed re-registration adds it (which the multi-peer follow can miss). Keyed by pool-id
+   * hex.
+   */
+  public static Map<String, byte[]> loadStakePoolVrfKeys(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    enterAndSkipTo(r, 1); // EpochState    -> LedgerState
+    r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
+    r.readArrayHeader(); // CertState   = [VState, PState, DState]
+    r.skipValue(); // VState (index 0)
+    r.readArrayHeader(); // PState = [psVRFKeyHashes, psStakePools, …]
+    r.skipValue(); // psVRFKeyHashes (index 0)
+    HexFormat hex = HexFormat.of();
+    Map<String, byte[]> vrf = new HashMap<>();
+    long n = r.readMapHeader(); // psStakePools = {poolId => StakePoolState}
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      vrf.put(hex.formatHex(poolId), stakePoolStateVrf(r));
+    }
+    return vrf;
+  }
+
+  /**
+   * The {@code spsVrf} (index 0) of one {@code StakePoolState}; the remaining fields are skipped.
+   */
+  static byte[] stakePoolStateVrf(CborReader r) {
+    long len = r.readArrayHeader();
+    byte[] vrf = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // index 0 spsVrf
+    for (long i = 1; i < len; i++) {
+      r.skipValue();
+    }
+    return vrf;
+  }
+
+  /**
    * The relays of one {@code StakePoolState = [spsVrf, spsPledge, spsCost, spsMargin, spsAccountId,
    * spsOwners, spsRelays, spsMetadata]} (index 6, a {@code [* relay]}). Fields 0-5 + the trailing
    * metadata are skipped by structure. Package-visible for the unit test.
