@@ -35,7 +35,6 @@ import java.lang.foreign.ValueLayout;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.AbstractMap;
 import java.util.ArrayDeque;
@@ -430,83 +429,24 @@ public final class SnapshotUtxo implements BlockSink {
     currentPoint = base;
   }
 
-  /** Write {@code [version, base, current, created, spent]} atomically (temp file + rename). */
+  /** Checkpoint the overlay {@code [version, base, current, created, spent]} atomically. */
   private void writeOverlay() {
-    CborWriter w = new CborWriter().writeArrayHeader(5);
-    w.writeUInt(1); // format version
-    writePoint(w, basePoint);
-    writePoint(w, currentPoint == null ? basePoint : currentPoint);
-    w.writeMapHeader(created.size());
-    created.forEach((in, out) -> writeInput(w, in).writeBytes(out));
-    w.writeArrayHeader(spent.size());
-    for (Transaction.Input in : spent) {
-      writeInput(w, in);
-    }
-    try {
-      Path tmp = overlayFile.resolveSibling(overlayFile.getFileName() + ".tmp");
-      Files.write(tmp, w.toByteArray());
-      // STOR-11: fsync the temp file's data before the atomic rename, so a power loss cannot leave
-      // a present-but-zero/partial checkpoint (which STOR-8 would then have to discard on restart).
-      try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
-        ch.force(true);
-      }
-      Files.move(
-          tmp, overlayFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-    } catch (IOException e) {
-      throw new UncheckedIOException("persisting UTxO overlay " + overlayFile + " failed", e);
-    }
+    OverlayCheckpoint.write(overlayFile, basePoint, currentPoint, created, spent);
   }
 
-  /** Reload a saved overlay iff it was built on our base point (else leave it empty). */
+  /**
+   * Reload a saved overlay iff it was built on our base point. A mismatch or a corrupt/torn
+   * checkpoint yields empty, leaving the overlay empty at {@code basePoint} (set in the
+   * constructor) — i.e. rebuilt from the snapshot base.
+   */
   private void loadOverlay() {
-    try {
-      CborReader r = new CborReader(MemorySegment.ofArray(Files.readAllBytes(overlayFile)));
-      r.readArrayHeader(); // [version, base, current, created, spent]
-      r.readUInt(); // version
-      LedgerPoint base = readPoint(r);
-      LedgerPoint current = readPoint(r);
-      if (!base.equals(basePoint)) {
-        return; // a different snapshot (full point, not slot-only) — ignore, rebuild from basePoint
-      }
-      long n = r.readMapHeader();
-      for (long i = 0; i < n; i++) {
-        Transaction.Input in = readInput(r);
-        created.put(in, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
-      }
-      long s = r.readArrayHeader();
-      for (long i = 0; i < s; i++) {
-        spent.add(readInput(r));
-      }
-      currentPoint = current;
-    } catch (IOException | RuntimeException e) {
-      // STOR-8: a corrupt/unreadable checkpoint (truncated bytes → IOException, or garbled CBOR →
-      // CborException/RuntimeException from a crash mid-write) must NOT crash startup — discard any
-      // partial state and rebuild the overlay from the snapshot base. (Previously only IOException
-      // was caught, so a torn-but-readable file threw past the constructor and aborted the node.)
-      created.clear();
-      spent.clear();
-      currentPoint = basePoint;
-    }
-  }
-
-  private static CborWriter writePoint(CborWriter w, LedgerPoint p) {
-    return w.writeArrayHeader(2).writeUInt(p.slot()).writeBytes(p.hash());
-  }
-
-  private static LedgerPoint readPoint(CborReader r) {
-    r.readArrayHeader();
-    long slot = r.readUInt();
-    return new LedgerPoint(slot, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
-  }
-
-  private static CborWriter writeInput(CborWriter w, Transaction.Input in) {
-    return w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
-  }
-
-  private static Transaction.Input readInput(CborReader r) {
-    r.readArrayHeader();
-    byte[] txid = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    return new Transaction.Input(txid, r.readUInt());
+    OverlayCheckpoint.load(overlayFile, basePoint)
+        .ifPresent(
+            state -> {
+              created.putAll(state.created());
+              spent.addAll(state.spent());
+              currentPoint = state.current();
+            });
   }
 
   /** Spend an input: drop a post-snapshot output if it was one, else mark a base input spent. */
