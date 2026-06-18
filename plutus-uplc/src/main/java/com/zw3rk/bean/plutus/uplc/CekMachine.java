@@ -26,11 +26,11 @@ import java.util.List;
  * a linked-list environment for de Bruijn index lookup, a stack of frames for continuation, and a
  * state-driven evaluation loop.
  *
- * <p>Everything is immutable — values, environments, frames — and all evaluation is driven by an
- * exhaustive pattern-matching switch on the current state.
- *
- * <p>For now, builtin evaluation throws {@link UnsupportedOperationException}; builtins will be
- * wired up in a subsequent step.
+ * <p>CEK values, environments, and frames are immutable records; the continuation is a mutable
+ * {@link java.util.ArrayList} stack used as a per-evaluation scratch buffer for performance. All
+ * evaluation is driven by an exhaustive pattern-matching switch on the current state, in a single
+ * stepper ({@link #step}) shared by {@link #evaluate} and {@link #forceToConst} — so there is
+ * exactly one place that interprets terms (no duplicated, drift-prone second evaluator).
  *
  * @see <a href="https://plutus.readthedocs.io/en/latest/">Plutus Core specification</a>
  */
@@ -280,79 +280,18 @@ public final class CekMachine {
    * @throws CekException on error
    */
   static CekValue evaluate(UplcAst.Term term, CekEnvironment initialEnv, CostModel costModel) {
-    CekState state = new CekState.Computing(term, initialEnv);
-    List<CekFrame> stack = new ArrayList<>();
+    return run(new CekState.Computing(term, initialEnv), new ArrayList<>(), costModel);
+  }
 
+  /**
+   * Drive the CEK machine from {@code state} (with {@code stack} as the initial continuation) until
+   * it halts, returning the final value. This is the single driver loop: {@link #evaluate} starts
+   * it with an empty stack; {@link #forceToConst} reuses it with a {@link CekFrame.Force} frame
+   * already pushed — so there is exactly one stepper and no duplicated, drift-prone evaluator.
+   */
+  private static CekValue run(CekState state, List<CekFrame> stack, CostModel costModel) {
     while (true) {
-      state =
-          switch (state) {
-            case CekState.Computing(UplcAst.Term t, CekEnvironment env) -> {
-              if (costModel != null) {
-                costModel.addTermCost(t);
-              }
-              yield switch (t) {
-                case UplcAst.Term.Variable(var name) -> {
-                  CekValue val = env != null ? env.lookup(name.deBruijnIndex()) : null;
-                  if (val == null) {
-                    yield new CekState.Error(
-                        "Unbound variable at de Bruijn index " + name.deBruijnIndex());
-                  }
-                  yield new CekState.Returning(val);
-                }
-
-                case UplcAst.Term.Lambda(var name, var body) ->
-                    new CekState.Returning(new CekValue.Delayed(t, env));
-
-                case UplcAst.Term.Apply(var fn, var arg) -> {
-                  stack.add(new CekFrame.ApplyFun(env, arg));
-                  yield new CekState.Computing(fn, env);
-                }
-
-                case UplcAst.Term.Constant(var constVal) ->
-                    new CekState.Returning(new CekValue.Con(constVal));
-
-                case UplcAst.Term.Builtin(int index, var forceTypes) -> {
-                  var builtin = UplcAst.BuiltinFunction.byIndex(index);
-                  yield new CekState.Returning(new CekValue.BuiltinApp(builtin, List.of()));
-                }
-
-                case UplcAst.Term.Delay(var body) ->
-                    new CekState.Returning(new CekValue.Delayed(body, env, true));
-
-                case UplcAst.Term.Force(var body) -> {
-                  stack.add(new CekFrame.Force());
-                  yield new CekState.Computing(body, env);
-                }
-
-                case UplcAst.Term.Error() -> new CekState.Error("Encountered error term");
-
-                case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> {
-                  if (fields.isEmpty()) {
-                    yield new CekState.Returning(new CekValue.ConstrApp(tag, List.of()));
-                  }
-                  var remaining = new ArrayList<>(fields);
-                  var first = remaining.removeFirst();
-                  stack.add(new CekFrame.ConstrArg(env, tag, List.of(), remaining));
-                  yield new CekState.Computing(first, env);
-                }
-                case UplcAst.Term.Case(var scrutinee, var branches) -> {
-                  stack.add(new CekFrame.Case(env, branches));
-                  yield new CekState.Computing(scrutinee, env);
-                }
-              };
-            }
-
-            case CekState.Returning(CekValue value) -> {
-              if (stack.isEmpty()) {
-                yield new CekState.Halted(value);
-              }
-              var frame = stack.removeLast();
-              yield handleReturn(value, frame, stack, costModel);
-            }
-
-            case CekState.Halted _, CekState.Error _ -> state;
-          };
-
+      state = step(state, stack, costModel);
       if (state instanceof CekState.Halted(var result)) {
         if (result instanceof CekValue.BuiltinApp(var b, var args, var f)) {
           int req = requiredForceCount(b);
@@ -375,6 +314,80 @@ public final class CekMachine {
         throw new CekException(message);
       }
     }
+  }
+
+  /**
+   * Perform a single CEK transition: interpret the current {@code state} against the continuation
+   * {@code stack}. The only place UPLC terms are interpreted.
+   */
+  private static CekState step(CekState state, List<CekFrame> stack, CostModel costModel) {
+    return switch (state) {
+      case CekState.Computing(UplcAst.Term t, CekEnvironment env) -> {
+        if (costModel != null) {
+          costModel.addTermCost(t);
+        }
+        yield switch (t) {
+          case UplcAst.Term.Variable(var name) -> {
+            CekValue val = env != null ? env.lookup(name.deBruijnIndex()) : null;
+            if (val == null) {
+              yield new CekState.Error(
+                  "Unbound variable at de Bruijn index " + name.deBruijnIndex());
+            }
+            yield new CekState.Returning(val);
+          }
+
+          case UplcAst.Term.Lambda(var name, var body) ->
+              new CekState.Returning(new CekValue.Delayed(t, env));
+
+          case UplcAst.Term.Apply(var fn, var arg) -> {
+            stack.add(new CekFrame.ApplyFun(env, arg));
+            yield new CekState.Computing(fn, env);
+          }
+
+          case UplcAst.Term.Constant(var constVal) ->
+              new CekState.Returning(new CekValue.Con(constVal));
+
+          case UplcAst.Term.Builtin(int index, var forceTypes) -> {
+            var builtin = UplcAst.BuiltinFunction.byIndex(index);
+            yield new CekState.Returning(new CekValue.BuiltinApp(builtin, List.of()));
+          }
+
+          case UplcAst.Term.Delay(var body) ->
+              new CekState.Returning(new CekValue.Delayed(body, env, true));
+
+          case UplcAst.Term.Force(var body) -> {
+            stack.add(new CekFrame.Force());
+            yield new CekState.Computing(body, env);
+          }
+
+          case UplcAst.Term.Error() -> new CekState.Error("Encountered error term");
+
+          case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> {
+            if (fields.isEmpty()) {
+              yield new CekState.Returning(new CekValue.ConstrApp(tag, List.of()));
+            }
+            var remaining = new ArrayList<>(fields);
+            var first = remaining.removeFirst();
+            stack.add(new CekFrame.ConstrArg(env, tag, List.of(), remaining));
+            yield new CekState.Computing(first, env);
+          }
+          case UplcAst.Term.Case(var scrutinee, var branches) -> {
+            stack.add(new CekFrame.Case(env, branches));
+            yield new CekState.Computing(scrutinee, env);
+          }
+        };
+      }
+
+      case CekState.Returning(CekValue value) -> {
+        if (stack.isEmpty()) {
+          yield new CekState.Halted(value);
+        }
+        var frame = stack.removeLast();
+        yield handleReturn(value, frame, stack, costModel);
+      }
+
+      case CekState.Halted _, CekState.Error _ -> state;
+    };
   }
 
   /** Handle a value being returned against the top-of-stack frame. */
@@ -427,14 +440,12 @@ public final class CekMachine {
       case CekFrame.Case(CekEnvironment env, List<UplcAst.Term.Branch> branches) -> {
         yield switch (value) {
           case CekValue.ConstrApp(java.math.BigInteger tag, List<CekValue> args) -> {
-            // Find branch by constrTag, not by list index
-            UplcAst.Term.Branch branch = null;
-            for (var b : branches) {
-              if (b.constrTag() == tag.longValue()) {
-                branch = b;
-                break;
-              }
-            }
+            // Find branch by constrTag (a BigInteger-exact match), not by list index.
+            UplcAst.Term.Branch branch =
+                branches.stream()
+                    .filter(b -> java.math.BigInteger.valueOf(b.constrTag()).equals(tag))
+                    .findFirst()
+                    .orElse(null);
             if (branch == null) {
               yield new CekState.Error("Case: no branch for constr tag " + tag);
             }
@@ -612,59 +623,64 @@ public final class CekMachine {
     if (costModel != null && isSpecialBuiltin(builtin)) {
       costModel.addBuiltinCost(builtin, List.of());
     }
-    // ifThenElse: select branch (returns Delayed, caller forces it)
-    if (builtin == UplcAst.BuiltinFunction.IF_THEN_ELSE) {
-      if (args.size() != 3) throw new CekException("ifThenElse expects 3 args");
-      boolean cond =
-          switch (args.get(0)) {
-            case CekValue.Con(UplcAst.Const.BoolValue(var b)) -> b;
-            default -> throw new CekException("ifThenElse condition must be BoolValue");
-          };
-      return cond ? args.get(1) : args.get(2);
-    }
-    // chooseUnit: the second argument is returned as-is (may be non-constant)
-    if (builtin == UplcAst.BuiltinFunction.CHOOSE_UNIT) {
-      if (args.size() != 2) throw new CekException("chooseUnit expects 2 args");
-      UplcAst.Const u = forceToConst(args.get(0));
-      if (!(u instanceof UplcAst.Const.UnitValue))
-        throw new CekException("chooseUnit first arg must be unit");
-      return args.get(1);
-    }
-    // trace: return second argument as-is (may be non-constant)
-    if (builtin == UplcAst.BuiltinFunction.TRACE) {
-      if (args.size() != 2) throw new CekException("trace expects 2 args");
-      return args.get(1);
-    }
-    // chooseList: may have non-constant arguments
-    if (builtin == UplcAst.BuiltinFunction.CHOOSE_LIST) {
-      if (args.size() != 3) throw new CekException("chooseList expects 3 args");
-      var list = forceToConst(args.get(0));
-      if (!(list instanceof UplcAst.Const.ProtoList))
-        throw new CekException("chooseList first arg must be list");
-      var pList = (UplcAst.Const.ProtoList) list;
-      if (pList.elements().isEmpty()) return args.get(1); // nil case
-      return args.get(2); // cons case
-    }
-    // chooseData: may have non-constant arguments (case functions)
-    if (builtin == UplcAst.BuiltinFunction.CHOOSE_DATA) {
-      if (args.size() != 6) throw new CekException("chooseData expects 6 args");
-      var data = forceToConst(args.get(0));
-      if (data instanceof UplcAst.Const.DataValue dv) {
-        int mt = (dv.cbor().length > 0) ? (dv.cbor()[0] & 0xFF) >> 5 : -1;
-        if ((dv.cbor().length > 0
-            && ((dv.cbor()[0] & 0xFF) == 0xD8 || (dv.cbor()[0] & 0xFF) == 0xD9 || mt == 6)))
-          return args.get(1); // Constr
-        if (mt == 5) return args.get(2); // Map
-        if (mt == 4) return args.get(3); // List
-        if (mt == 0 || mt == 1) return args.get(4); // Integer
-        if (mt == 2) return args.get(5); // ByteString
-        return args.get(1); // default
+    switch (builtin) {
+      // ifThenElse: select branch (returns Delayed, caller forces it)
+      case IF_THEN_ELSE -> {
+        if (args.size() != 3) throw new CekException("ifThenElse expects 3 args");
+        boolean cond =
+            switch (args.get(0)) {
+              case CekValue.Con(UplcAst.Const.BoolValue(var b)) -> b;
+              default -> throw new CekException("ifThenElse condition must be BoolValue");
+            };
+        return cond ? args.get(1) : args.get(2);
       }
-      return args.get(1); // fallback
+      // chooseUnit: the second argument is returned as-is (may be non-constant)
+      case CHOOSE_UNIT -> {
+        if (args.size() != 2) throw new CekException("chooseUnit expects 2 args");
+        UplcAst.Const u = forceToConst(args.get(0), costModel);
+        if (!(u instanceof UplcAst.Const.UnitValue))
+          throw new CekException("chooseUnit first arg must be unit");
+        return args.get(1);
+      }
+      // trace: return second argument as-is (may be non-constant)
+      case TRACE -> {
+        if (args.size() != 2) throw new CekException("trace expects 2 args");
+        return args.get(1);
+      }
+      // chooseList: may have non-constant arguments
+      case CHOOSE_LIST -> {
+        if (args.size() != 3) throw new CekException("chooseList expects 3 args");
+        var list = forceToConst(args.get(0), costModel);
+        if (!(list instanceof UplcAst.Const.ProtoList))
+          throw new CekException("chooseList first arg must be list");
+        var pList = (UplcAst.Const.ProtoList) list;
+        if (pList.elements().isEmpty()) return args.get(1); // nil case
+        return args.get(2); // cons case
+      }
+      // chooseData: may have non-constant arguments (case functions)
+      case CHOOSE_DATA -> {
+        if (args.size() != 6) throw new CekException("chooseData expects 6 args");
+        var data = forceToConst(args.get(0), costModel);
+        if (data instanceof UplcAst.Const.DataValue dv) {
+          int mt = (dv.cbor().length > 0) ? (dv.cbor()[0] & 0xFF) >> 5 : -1;
+          if ((dv.cbor().length > 0
+              && ((dv.cbor()[0] & 0xFF) == 0xD8 || (dv.cbor()[0] & 0xFF) == 0xD9 || mt == 6)))
+            return args.get(1); // Constr
+          if (mt == 5) return args.get(2); // Map
+          if (mt == 4) return args.get(3); // List
+          if (mt == 0 || mt == 1) return args.get(4); // Integer
+          if (mt == 2) return args.get(5); // ByteString
+          return args.get(1); // default
+        }
+        return args.get(1); // fallback
+      }
+      default -> {
+        // not special — fall through to the generic const-argument path below
+      }
     }
     List<UplcAst.Const> constArgs = new ArrayList<>(args.size());
     for (CekValue arg : args) {
-      UplcAst.Const c = forceToConst(arg);
+      UplcAst.Const c = forceToConst(arg, costModel);
       if (c == null) {
         throw new CekException(
             "Builtin argument must be a constant, got " + arg.getClass().getSimpleName());
@@ -746,74 +762,28 @@ public final class CekMachine {
     };
   }
 
-  private static UplcAst.Const forceToConst(CekValue v) {
+  /**
+   * Force a CEK value to its underlying constant. A {@link CekValue.Con} is returned directly; a
+   * {@link CekValue.Delayed} wrapping a bare constant is unwrapped; any other delayed thunk is
+   * force-evaluated by running the single CEK stepper ({@link #run}) with a {@link CekFrame.Force}
+   * frame pre-pushed — threading {@code costModel} so the forced sub-evaluation is charged exactly
+   * as the main loop charges it. Returns {@code null} for a value that is neither a constant nor a
+   * forceable thunk.
+   */
+  private static UplcAst.Const forceToConst(CekValue v, CostModel costModel) {
     return switch (v) {
       case CekValue.Con(var c) -> c;
       case CekValue.Delayed(UplcAst.Term.Constant(var c), var _, boolean _) -> c;
       case CekValue.Delayed(var body, var env, boolean _) -> {
-        // Force-evaluate by pushing a Force frame, then evaluating
         var stack = new ArrayList<CekFrame>();
         stack.add(new CekFrame.Force());
-        CekState state = new CekState.Computing(body, env);
-        // Run until terminal
-        while (true) {
-          if (state instanceof CekState.Halted(var r)) {
-            if (r instanceof CekValue.Con(var fc)) yield fc;
-            throw new CekException("Delayed value forced to non-constant: " + r);
-          }
-          if (state instanceof CekState.Error(var m)) throw new CekException(m);
-          state =
-              switch (state) {
-                case CekState.Computing(var t, var e) -> stepComputing(t, e, stack);
-                case CekState.Returning(var rv) -> {
-                  if (stack.isEmpty()) yield new CekState.Halted(rv);
-                  var frame = stack.removeLast();
-                  yield handleReturn(rv, frame, stack, null);
-                }
-                default -> state;
-              };
+        CekValue r = run(new CekState.Computing(body, env), stack, costModel);
+        if (r instanceof CekValue.Con(var fc)) {
+          yield fc;
         }
+        throw new CekException("Delayed value forced to non-constant: " + r);
       }
       default -> null;
-    };
-  }
-
-  /** Single computing step, extracted for forceToConst. */
-  private static CekState stepComputing(UplcAst.Term t, CekEnvironment env, List<CekFrame> stack) {
-    return switch (t) {
-      case UplcAst.Term.Variable(var name) -> {
-        CekValue val = env != null ? env.lookup(name.deBruijnIndex()) : null;
-        yield val != null
-            ? new CekState.Returning(val)
-            : new CekState.Error("Unbound variable at " + name.deBruijnIndex());
-      }
-      case UplcAst.Term.Lambda n -> new CekState.Returning(new CekValue.Delayed(t, env));
-      case UplcAst.Term.Apply(var fn, var arg) -> {
-        stack.add(new CekFrame.ApplyFun(env, arg));
-        yield new CekState.Computing(fn, env);
-      }
-      case UplcAst.Term.Constant(var c) -> new CekState.Returning(new CekValue.Con(c));
-      case UplcAst.Term.Builtin(int idx, var _) ->
-          new CekState.Returning(
-              new CekValue.BuiltinApp(UplcAst.BuiltinFunction.byIndex(idx), List.of()));
-      case UplcAst.Term.Delay(var body) ->
-          new CekState.Returning(new CekValue.Delayed(body, env, true));
-      case UplcAst.Term.Force(var body) -> {
-        stack.add(new CekFrame.Force());
-        yield new CekState.Computing(body, env);
-      }
-      case UplcAst.Term.Error() -> new CekState.Error("error term");
-      case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> {
-        if (fields.isEmpty()) yield new CekState.Returning(new CekValue.ConstrApp(tag, List.of()));
-        var remaining = new ArrayList<>(fields);
-        var first = remaining.removeFirst();
-        stack.add(new CekFrame.ConstrArg(env, tag, List.of(), remaining));
-        yield new CekState.Computing(first, env);
-      }
-      case UplcAst.Term.Case(var scrutinee, var branches) -> {
-        stack.add(new CekFrame.Case(env, branches));
-        yield new CekState.Computing(scrutinee, env);
-      }
     };
   }
 
