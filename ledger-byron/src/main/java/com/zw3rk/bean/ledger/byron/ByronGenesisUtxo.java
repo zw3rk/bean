@@ -105,7 +105,12 @@ public final class ByronGenesisUtxo {
    * @return the 32-byte Blake2b-256 genesis transaction id
    */
   public static byte[] redeemTxId(byte[] redeemPubKey) {
-    return Blake2b.hash256(redeemAddress(redeemPubKey));
+    return txIdOfAddress(redeemAddress(redeemPubKey));
+  }
+
+  /** The genesis tx id of an already-built Byron address: {@code Blake2b256(CBOR address)}. */
+  private static byte[] txIdOfAddress(byte[] address) {
+    return Blake2b.hash256(address);
   }
 
   /**
@@ -118,7 +123,7 @@ public final class ByronGenesisUtxo {
   public static GenesisEntry avvmEntry(byte[] redeemPubKey, long coin) {
     byte[] address = redeemAddress(redeemPubKey);
     return new GenesisEntry(
-        new ByronTx.Input(Blake2b.hash256(address), 0), new ByronTx.Output(address, coin));
+        new ByronTx.Input(txIdOfAddress(address), 0), new ByronTx.Output(address, coin));
   }
 
   /** A genesis UTxO entry: the unspent {@link ByronTx.Input} and the {@link ByronTx.Output}. */

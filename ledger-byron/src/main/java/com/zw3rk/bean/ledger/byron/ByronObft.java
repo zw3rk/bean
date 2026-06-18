@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.byron;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.Sha3;
@@ -249,46 +250,14 @@ public final class ByronObft {
     return key;
   }
 
-  /** Canonical CBOR of an unsigned integer (protocol magic, epoch) — major type 0. */
+  /** Canonical CBOR of an unsigned integer (protocol magic, epoch), via the shared codec. */
   private static byte[] cborUInt(long v) {
-    if (v < 24) {
-      return new byte[] {(byte) v};
-    }
-    if (v < 256) {
-      return new byte[] {0x18, (byte) v};
-    }
-    if (v < 65536) {
-      return new byte[] {0x19, (byte) (v >> 8), (byte) v};
-    }
-    if (v < 4294967296L) {
-      return new byte[] {0x1a, (byte) (v >> 24), (byte) (v >> 16), (byte) (v >> 8), (byte) v};
-    }
-    return new byte[] {
-      0x1b,
-      (byte) (v >> 56),
-      (byte) (v >> 48),
-      (byte) (v >> 40),
-      (byte) (v >> 32),
-      (byte) (v >> 24),
-      (byte) (v >> 16),
-      (byte) (v >> 8),
-      (byte) v
-    };
+    return new CborWriter().writeUInt(v).toByteArray();
   }
 
-  /** CBOR byte-string (major type 2): the length header followed by the bytes. */
+  /** CBOR byte-string (major type 2): minimal length header followed by the bytes. */
   private static byte[] cborByteString(byte[] x) {
-    return concat(cborByteStringHeader(x.length), x);
-  }
-
-  private static byte[] cborByteStringHeader(int n) {
-    if (n < 24) {
-      return new byte[] {(byte) (0x40 | n)};
-    }
-    if (n < 256) {
-      return new byte[] {0x58, (byte) n};
-    }
-    return new byte[] {0x59, (byte) (n >> 8), (byte) n};
+    return new CborWriter().writeBytes(x).toByteArray();
   }
 
   private static byte[] concat(byte[]... parts) {

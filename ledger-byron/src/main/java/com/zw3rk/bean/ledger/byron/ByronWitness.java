@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.byron;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.Sha3;
@@ -113,31 +114,14 @@ public record ByronWitness(boolean redeem, byte[] key, byte[] sig) {
     return Blake2b.hash224(Sha3.hash256(addrPrime));
   }
 
-  /** Minimal-form CBOR unsigned integer (the protocol magic can be any {@code u32}). */
+  /** Minimal-form CBOR unsigned integer, via the shared {@link CborWriter} codec. */
   private static byte[] cborUInt(long v) {
-    if (v < 24) {
-      return new byte[] {(byte) v};
-    }
-    if (v < 0x100) {
-      return new byte[] {0x18, (byte) v};
-    }
-    if (v < 0x10000) {
-      return new byte[] {0x19, (byte) (v >>> 8), (byte) v};
-    }
-    return new byte[] {0x1a, (byte) (v >>> 24), (byte) (v >>> 16), (byte) (v >>> 8), (byte) v};
+    return new CborWriter().writeUInt(v).toByteArray();
   }
 
-  /** CBOR byte-string header (definite, minimal length form) ‖ the bytes. */
+  /** Definite-length CBOR byte-string (minimal length header ‖ bytes), via the shared codec. */
   private static byte[] cborByteString(byte[] bytes) {
-    byte[] header;
-    if (bytes.length < 24) {
-      header = new byte[] {(byte) (0x40 | bytes.length)};
-    } else if (bytes.length < 0x100) {
-      header = new byte[] {0x58, (byte) bytes.length};
-    } else {
-      header = new byte[] {0x59, (byte) (bytes.length >>> 8), (byte) bytes.length};
-    }
-    return concat(header, bytes);
+    return new CborWriter().writeBytes(bytes).toByteArray();
   }
 
   private static byte[] concat(byte[]... parts) {
