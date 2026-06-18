@@ -227,9 +227,9 @@ public final class Mempool {
   }
 
   /**
-   * /** A relaxed mempool that admits any transaction that decodes and whose vkey witnesses are
-   * valid signatures — for a node with no ledger state loaded (e.g. a forge/devnet node), so a
-   * local client can still get its transactions accepted, forged and diffused.
+   * A relaxed mempool that admits any transaction that decodes and whose vkey witnesses are valid
+   * signatures — for a node with no ledger state loaded (e.g. a forge/devnet node), so a local
+   * client can still get its transactions accepted, forged and diffused.
    */
   public static Mempool witnessesValid(long maxBytes) {
     return new Mempool(maxBytes);
