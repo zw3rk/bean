@@ -89,11 +89,7 @@ public final class MuxChannel {
   private boolean closed;
   private final int maxMessageBytes;
 
-  MuxChannel(Mux mux, int protocolId, boolean responder) {
-    this(mux, protocolId, responder, MAX_MESSAGE_BYTES);
-  }
-
-  /** Package-private: a custom reassembly bound, for tests. */
+  /** Package-private: a custom reassembly bound (callers pass {@link #ingressCapFor}). */
   MuxChannel(Mux mux, int protocolId, boolean responder, int maxMessageBytes) {
     this.mux = mux;
     this.protocolId = protocolId;

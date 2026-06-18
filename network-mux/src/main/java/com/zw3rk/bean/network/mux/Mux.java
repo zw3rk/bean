@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.mux;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -58,7 +59,6 @@ public final class Mux implements AutoCloseable {
   private final Object egressLock = new Object();
   private volatile boolean running;
   private volatile boolean closed;
-  private volatile Thread ingress;
 
   public Mux(MuxBearer bearer) {
     this.bearer = bearer;
@@ -174,7 +174,8 @@ public final class Mux implements AutoCloseable {
   /** Start the ingress demux loop on a virtual thread. */
   public void start() {
     running = true;
-    ingress = Thread.ofVirtual().name("mux-ingress").start(this::ingressLoop);
+    // Fire-and-forget: the loop self-terminates when close() closes the bearer (the read throws).
+    Thread.ofVirtual().name("mux-ingress").start(this::ingressLoop);
   }
 
   private void ingressLoop() {
@@ -270,19 +271,27 @@ public final class Mux implements AutoCloseable {
   /** Write one message as one or more SDUs (serialized across protocols). */
   void writeSdu(int protocolId, boolean responder, byte[] payload, int off, int len) {
     synchronized (egressLock) {
+      // Frame the whole message (every SDU's 8-byte header ‖ its chunk) into one buffer and write
+      // it with a single writeFully — one syscall + one flush per message — rather than two
+      // unbuffered flushed syscalls per SDU (a large BlockFetch reply is ~1900 SDUs). The whole
+      // message is still emitted atomically under egressLock, so SDU interleaving across protocols
+      // is preserved and the wire bytes are identical.
+      int sduCount = Math.max(1, (len + MAX_SDU_PAYLOAD - 1) / MAX_SDU_PAYLOAD);
+      ByteArrayOutputStream framed = new ByteArrayOutputStream(len + sduCount * SduHeader.SIZE);
       int pos = off;
       int remaining = len;
       do {
         int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
         int timestamp = (int) ((System.nanoTime() / 1000L) & 0xFFFF_FFFFL);
-        byte[] header = new SduHeader(timestamp, protocolId, responder, chunk).encode();
-        bearer.writeFully(header, 0, SduHeader.SIZE);
+        framed.writeBytes(new SduHeader(timestamp, protocolId, responder, chunk).encode());
         if (chunk > 0) {
-          bearer.writeFully(payload, pos, chunk);
+          framed.write(payload, pos, chunk);
         }
         pos += chunk;
         remaining -= chunk;
       } while (remaining > 0);
+      byte[] bytes = framed.toByteArray();
+      bearer.writeFully(bytes, 0, bytes.length);
     }
   }
 
