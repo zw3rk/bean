@@ -325,14 +325,20 @@ public final class LeiosFollowMain {
                   // Verify the EB body integrity: bean's Blake2b256 over the verbatim eb bytes must
                   // match the ebHash the relay addressed it by (byte-exact compatibility).
                   boolean hashOk = java.util.Arrays.equals(eb.computeEbHash(), p.ebHash());
+                  System.out.printf(
+                      "  ⤓ fetched EB slot=%d: %d tx refs, %d B (hash %s)%n",
+                      p.slot(),
+                      eb.references().size(),
+                      eb.totalTxBytes(),
+                      hashOk ? "ok" : "MISMATCH");
                   // Store-and-forward (relay): only re-serve EBs that are byte-exact (hash back to
                   // the offered point) — never propagate a corrupt body downstream.
                   if (hashOk) {
                     relayStore.putEb(p, eb);
-                    // Level 2: an available, byte-exact EB is a valid voting target. Cast our
-                    // committee vote (at most once per EB) and diffuse it over LeiosNotify. NB:
-                    // full tx-content validation before voting needs the Dijkstra ledger (Level 4);
-                    // here EB availability + byte-exactness is the voting precondition.
+                    // Level 2: an available, byte-exact EB (verified just above) is a valid voting
+                    // target. Cast our committee vote (at most once per EB) and diffuse it over
+                    // LeiosNotify. NB: full tx-content validation before voting needs the Dijkstra
+                    // ledger (Level 4); here EB availability + byte-exactness is the precondition.
                     if (voteCaster != null) {
                       voteCaster
                           .castFor(p.slot(), p.ebHash())
@@ -345,12 +351,6 @@ public final class LeiosFollowMain {
                               });
                     }
                   }
-                  System.out.printf(
-                      "  ⤓ fetched EB slot=%d: %d tx refs, %d B (hash %s)%n",
-                      p.slot(),
-                      eb.references().size(),
-                      eb.totalTxBytes(),
-                      hashOk ? "ok" : "MISMATCH");
                   // For a tx-offered EB, pull the actual tx bodies for (up to) the first 64 refs.
                   int want = Math.min(eb.references().size(), 64);
                   if (job.wantTxs() && want > 0) {
