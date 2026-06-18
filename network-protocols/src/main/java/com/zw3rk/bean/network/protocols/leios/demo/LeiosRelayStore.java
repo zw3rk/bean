@@ -20,15 +20,24 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * In-memory <b>store-and-forward</b> backing for bean as a Leios relay: it holds the EB bodies, EB
  * transaction bodies, and votes the node has acquired (e.g. while following), serves them by {@link
- * DemoPoint} to {@link DemoLeiosFetchServer}, and feeds a notification queue that {@link
- * DemoLeiosNotifyServer} drains to push offers/votes onward. This is the bridge that turns a
- * <em>follower</em> into a <em>relay</em>: follow → store → serve.
+ * DemoPoint} to {@link DemoLeiosFetchServer}, and <b>fans out</b> notifications to each downstream
+ * {@link DemoLeiosNotifyServer}. This is the bridge that turns a <em>follower</em> into a
+ * <em>relay</em>: follow → store → serve.
+ *
+ * <p><b>Multi-peer pub/sub.</b> Each downstream peer calls {@link #notificationSource()} to get its
+ * own subscription — seeded with a {@code BlockOffer} (and {@code BlockTxsOffer}) for every EB the
+ * relay already holds, then fed every new offer/vote as it is stored. A single shared queue would
+ * be wrong (peers would <em>split</em> the offers); per-subscriber queues give each peer the full
+ * stream. Fetch ({@link #block}/{@link #txs}) is naturally multi-peer-safe (request/response over
+ * the shared maps).
  *
  * <p>Transactions are kept in EB-reference order (index-aligned with {@link
  * DemoLeiosFetch.Block#references}), so a {@code TxBitmaps} request selects exactly the right
@@ -39,30 +48,46 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
 
   private final Map<DemoPoint, DemoLeiosFetch.Block> ebs = new ConcurrentHashMap<>();
   private final Map<DemoPoint, List<byte[]>> ebTxs = new ConcurrentHashMap<>();
-  private final LinkedBlockingQueue<DemoLeiosNotify> notifications = new LinkedBlockingQueue<>();
 
-  /** Store an EB body and enqueue a {@link DemoLeiosNotify.BlockOffer} for downstream peers. */
-  public void putEb(DemoPoint point, DemoLeiosFetch.Block eb) {
-    ebs.put(point, eb);
-    notifications.add(new DemoLeiosNotify.BlockOffer(point, eb.totalTxBytes()));
+  /** EB points in arrival order — seeds a new subscriber with offers for everything held. */
+  private final List<DemoPoint> ebOrder = new CopyOnWriteArrayList<>();
+
+  private final java.util.Set<DemoPoint> haveTxs = ConcurrentHashMap.newKeySet();
+
+  /** One queue per connected downstream peer; notifications fan out to all of them. */
+  private final List<BlockingQueue<DemoLeiosNotify>> subscribers = new CopyOnWriteArrayList<>();
+
+  /** Store an EB body and offer it to downstream peers. */
+  public synchronized void putEb(DemoPoint point, DemoLeiosFetch.Block eb) {
+    if (ebs.put(point, eb) == null) {
+      ebOrder.add(point);
+    }
+    broadcast(new DemoLeiosNotify.BlockOffer(point, eb.totalTxBytes()));
   }
 
   /**
    * Store an EB's transaction bodies in reference order (index 0 = {@code references().get(0)}),
-   * and enqueue a {@link DemoLeiosNotify.BlockTxsOffer} so peers know they can be fetched.
+   * and offer them ({@code BlockTxsOffer}) to downstream peers.
    */
-  public void putTxs(DemoPoint point, List<byte[]> txsInReferenceOrder) {
+  public synchronized void putTxs(DemoPoint point, List<byte[]> txsInReferenceOrder) {
     List<byte[]> copy = new ArrayList<>(txsInReferenceOrder.size());
     for (byte[] t : txsInReferenceOrder) {
       copy.add(t.clone());
     }
     ebTxs.put(point, List.copyOf(copy));
-    notifications.add(new DemoLeiosNotify.BlockTxsOffer(point));
+    haveTxs.add(point);
+    broadcast(new DemoLeiosNotify.BlockTxsOffer(point));
   }
 
-  /** Enqueue committee votes to push to downstream peers. */
-  public void putVotes(List<DemoLeiosNotify.Vote> votes) {
-    notifications.add(new DemoLeiosNotify.Votes(votes));
+  /** Forward committee votes to all downstream peers. */
+  public synchronized void putVotes(List<DemoLeiosNotify.Vote> votes) {
+    broadcast(new DemoLeiosNotify.Votes(votes));
+  }
+
+  private void broadcast(DemoLeiosNotify notification) {
+    for (BlockingQueue<DemoLeiosNotify> q : subscribers) {
+      q.add(notification);
+    }
   }
 
   @Override
@@ -82,9 +107,26 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
     return out;
   }
 
-  /** A blocking source of the next notification to push (for {@link DemoLeiosNotifyServer}). */
-  public DemoLeiosNotifyServer.Source notificationSource() {
-    return notifications::take;
+  /**
+   * Register a new downstream subscriber and return its notification {@link
+   * DemoLeiosNotifyServer.Source}. The subscription is <b>seeded</b> with a {@code BlockOffer} (and
+   * a {@code BlockTxsOffer} where the txs are held) for every EB the relay already has, so a peer
+   * that connects late still learns the full set; thereafter it receives each new offer/vote in
+   * order.
+   */
+  public synchronized DemoLeiosNotifyServer.Source notificationSource() {
+    BlockingQueue<DemoLeiosNotify> queue = new LinkedBlockingQueue<>();
+    for (DemoPoint p : ebOrder) {
+      DemoLeiosFetch.Block eb = ebs.get(p);
+      if (eb != null) {
+        queue.add(new DemoLeiosNotify.BlockOffer(p, eb.totalTxBytes()));
+        if (haveTxs.contains(p)) {
+          queue.add(new DemoLeiosNotify.BlockTxsOffer(p));
+        }
+      }
+    }
+    subscribers.add(queue);
+    return queue::take;
   }
 
   /**

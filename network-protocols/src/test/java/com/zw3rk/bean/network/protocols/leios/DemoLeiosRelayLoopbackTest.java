@@ -67,21 +67,22 @@ final class DemoLeiosRelayLoopbackTest {
 
     // Store-and-forward relay state: what bean acquired (e.g. while following), now served onward.
     LeiosRelayStore store = new LeiosRelayStore();
-    store.putEb(point, eb); // enqueues a BlockOffer
-    store.putTxs(point, txBodies); // enqueues a BlockTxsOffer
-    store.putVotes(List.of(new DemoLeiosNotify.Vote(4242, point.ebHash(), 7, new byte[48])));
+    store.putEb(point, eb); // held → seeds a BlockOffer for a subscriber
+    store.putTxs(point, txBodies); // held → seeds a BlockTxsOffer
 
     AtomicBoolean running = new AtomicBoolean(true);
     try (LoopbackMuxes muxes = new LoopbackMuxes()) {
       MuxChannel fetchResponder = muxes.server.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID);
       MuxChannel notifyResponder = muxes.server.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID);
+      // Subscribe this peer (seeded with offers for the held EB) before forwarding the vote, so the
+      // vote arrives on its live stream after the seeded offers.
+      DemoLeiosNotifyServer.Source notifySource = store.notificationSource();
+      store.putVotes(List.of(new DemoLeiosNotify.Vote(4242, point.ebHash(), 7, new byte[48])));
       Thread.ofVirtual()
           .start(() -> new DemoLeiosFetchServer(fetchResponder, store).serve(running::get));
       Thread.ofVirtual()
           .start(
-              () ->
-                  new DemoLeiosNotifyServer(notifyResponder, store.notificationSource())
-                      .serve(running::get));
+              () -> new DemoLeiosNotifyServer(notifyResponder, notifySource).serve(running::get));
 
       // ---- client (follower) side ----
       MuxChannel notify = muxes.client.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
