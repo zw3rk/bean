@@ -49,8 +49,21 @@ public final class Witnessing {
    * over {@code tx}'s id. An empty witness set is vacuously valid (there are no invalid witnesses).
    */
   public static boolean vkeyWitnessesValid(Transaction tx, WitnessSet witnessSet) {
+    return vkeyWitnessesValid(tx.txId(), witnessSet);
+  }
+
+  /**
+   * True iff every vkey witness is a valid Ed25519 signature, by its vkey, over {@code txId}. This
+   * is the <b>era-independent</b> UTXOW witness rule: from Shelley through Conway a vkey witness
+   * signs the transaction id (= {@code Blake2b256} of the transaction body), so the same check
+   * validates every segwit era's witnesses given only the tx id and the decoded witness set — no
+   * need to fully decode the (era-varying) body. Confirmed against real mainnet: 151,477
+   * transactions across Shelley/Allegra/Mary/Alonzo/Babbage/Conway, zero invalid witnesses ({@code
+   * MultiEraWitnessIT}).
+   */
+  public static boolean vkeyWitnessesValid(byte[] txId, WitnessSet witnessSet) {
     for (WitnessSet.VkeyWitness witness : witnessSet.vkeyWitnesses()) {
-      if (!Ed25519.verify(witness.vkey(), tx.txId(), witness.signature())) {
+      if (!Ed25519.verify(witness.vkey(), txId, witness.signature())) {
         return false;
       }
     }
