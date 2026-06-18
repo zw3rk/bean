@@ -47,6 +47,21 @@ Mithril only publishes **epoch-boundary** snapshots. Any re-fold to the current 
 the freeze) therefore crosses the divergence. **The producer cannot reach the tip until epoch 1333
 starts** (a 1333-boundary snapshot + a tip briefly before 1333's own freeze) **or #37 is fixed.**
 
+## Recovery recipe (verified 2026-06-19)
+
+If the producer is already wedged, recover with a snapshot taken **past the wedge point**:
+
+1. Download a fresh Mithril snapshot in-node: `BEAN_MAIN=com.zw3rk.bean.node.SnapshotMain
+   <bundle>/bin/cardano-bean --network preview --db ~/bean/dl<N>`. Check its ledger slot
+   (`ls ~/bean/dl<N>/ledger`) is **greater than the wedge slot** (Mithril lags the tip by only
+   ~10k slots, so a fresh snapshot is often already past it — no need to wait for the next epoch).
+2. **Clear the stale ChainDb**: `mv ~/bean/db/preview aside`. This is essential — the stale db's
+   resume checkpoint points at an old slot (ledger ahead of chain → the same `non-linking` bans).
+3. Restart with `--snapshot ~/bean/dl<N>/ledger/<slot>`. The node rebuilds a fresh ChainDb and
+   follows from the snapshot point to the tip with **0 bans**.
+
+(In this incident: `dl1333/ledger/115149360` > wedge 115135364; clean db/preview → recovered to tip.)
+
 ## Operational rule (until #37 is fixed)
 
 **Do NOT cold-restart the producer mid-epoch past the candidate-freeze point.** It stays healthy on
