@@ -137,14 +137,27 @@ public final class CborReader {
    * #readIndefiniteString}).
    */
   public MemorySegment readByteString() {
-    if (pos < limit && (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) == 0x5F) { // indefinite bstr
-      pos++; // consume the 0x5F marker
+    if (atIndefiniteString(2)) { // 0x5F … chunks … 0xFF
       return MemorySegment.ofArray(readIndefiniteString(2));
     }
     long len = readLength(2);
     long start = pos;
     advance(len);
-    return src.asSlice(start, len);
+    return src.asSlice(start, len); // zero-copy slice for the definite-length form (hot path)
+  }
+
+  /**
+   * If the cursor sits on the indefinite-length string marker for {@code major}
+   * ({@code (major<<5)|0x1F}: 0x5F byte-string, 0x7F text), consume it and return {@code true};
+   * otherwise leave the cursor and return {@code false}. Shared peek for {@link #readByteString}
+   * and {@link #readTextString}.
+   */
+  private boolean atIndefiniteString(int major) {
+    if (pos < limit && (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) == ((major << 5) | 0x1F)) {
+      pos++; // consume the indefinite marker
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -155,8 +168,7 @@ public final class CborReader {
    * construction requires a {@code byte[]} (or equivalent) input.
    */
   public String readTextString() {
-    if (pos < limit && (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) == 0x7F) { // indefinite tstr
-      pos++; // consume the 0x7F marker
+    if (atIndefiniteString(3)) { // 0x7F … chunks … 0xFF
       return new String(readIndefiniteString(3), StandardCharsets.UTF_8);
     }
     long len = readLength(3);
@@ -494,6 +506,9 @@ public final class CborReader {
       case 25 -> readBytesBigEndian(2);
       case 26 -> readBytesBigEndian(4);
       case 27 -> readBytesBigEndian(8);
+      case 31 ->
+          throw new CborException(
+              "indefinite-length marker (0x1f) is not a valid argument for this item");
       default -> throw new CborException("reserved additional information " + additionalInfo);
     };
   }
