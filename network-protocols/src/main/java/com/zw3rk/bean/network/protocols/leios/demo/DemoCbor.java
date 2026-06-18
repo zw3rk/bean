@@ -54,15 +54,6 @@ public final class DemoCbor {
     return java.util.Arrays.copyOfRange(b, from, to);
   }
 
-  public boolean hasRemaining() {
-    return pos < b.length;
-  }
-
-  /** Major type of the next item without consuming it. */
-  public int peekMajor() {
-    return (b[pos] & 0xFF) >>> 5;
-  }
-
   /** Read an unsigned integer (major 0), accepting any (even non-canonical) width. */
   public long readUInt() {
     int major = (b[pos] & 0xFF) >>> 5;
@@ -105,33 +96,6 @@ public final class DemoCbor {
       default ->
           throw new IllegalStateException("expected bool but found 0x" + Integer.toHexString(v));
     };
-  }
-
-  /** Skip one complete item (uint/bytes/text/array/map/bool/null), recursively. */
-  public void skip() {
-    int initial = b[pos] & 0xFF;
-    int major = initial >>> 5;
-    switch (major) {
-      case 0, 1 -> readArg();
-      case 2, 3 -> {
-        long n = readArg();
-        pos += Math.toIntExact(n);
-      }
-      case 4 -> {
-        long n = readContainer(4);
-        for (long i = 0; i < n; i++) {
-          skip();
-        }
-      }
-      case 5 -> {
-        long n = readContainer(5);
-        for (long i = 0; i < 2 * n; i++) {
-          skip();
-        }
-      }
-      case 7 -> pos++; // simple/bool/null (no multi-byte demo cases)
-      default -> throw new IllegalStateException("cannot skip major " + major);
-    }
   }
 
   /** Consume a break marker (0xFF) if next; used to terminate an indefinite-length container. */

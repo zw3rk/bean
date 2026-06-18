@@ -19,7 +19,6 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import java.util.Arrays;
-import java.util.List;
 
 /**
  * The <b>EB-layer follower</b> client driver: drains {@code LeiosNotify} (mux 18) and, for each
@@ -101,10 +100,5 @@ public final class LeiosEbFollower {
       return block;
     }
     throw new IllegalStateException("expected a Block for " + point + " but got " + reply);
-  }
-
-  /** Convenience: a fresh selection of all of {@code count} indices (delegates to the codec). */
-  public static List<DemoLeiosFetch.ChunkBitmap> selectAll(int count) {
-    return DemoLeiosFetch.selectFirst(count);
   }
 }
