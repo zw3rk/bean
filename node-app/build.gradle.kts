@@ -249,6 +249,21 @@ tasks.register<JavaExec>("leiosFollow") {
     }
 }
 
+// Export node-app's runtime classpath to a file so the node can be launched as a *plain* java
+// process — not through `gradle run`, which would hold a Gradle daemon for the whole (open-ended)
+// run and contend with other builds. Use: `gradle :node-app:leiosClasspath` then
+// `java -cp "$(cat node-app/build/leios-classpath.txt)" --enable-native-access=ALL-UNNAMED \
+//   com.zw3rk.bean.node.leios.LeiosFollowMain <args>` from the repo root.
+tasks.register("leiosClasspath") {
+    group = "application"
+    description = "Write node-app's runtime classpath to build/leios-classpath.txt (run the node standalone)."
+    val out = layout.buildDirectory.file("leios-classpath.txt")
+    val cp = sourceSets["main"].runtimeClasspath
+    inputs.files(cp)
+    outputs.file(out)
+    doLast { out.get().asFile.writeText(cp.asPath) }
+}
+
 // Generate a Leios committee BLS voting key (CIP-0164) into a directory, never clobbering existing
 // keys (incl. the Preview SPO keys in devnet/data/preview-pool). Default out: devnet/data/leios-keys.
 //   gradle :node-app:leiosKeyGen -PleiosArgs="[--out DIR]"
