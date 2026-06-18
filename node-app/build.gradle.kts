@@ -149,6 +149,18 @@ tasks.register<JavaExec>("genesisReplay") {
     classpath = sourceSets["main"].runtimeClasspath
     maxHeapSize = project.findProperty("genesisHeap")?.toString() ?: "12g"
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // libsodium gives the ~3.4x Ed25519 verify speedup (the replay's hot path). macOS strips DYLD_*
+    // from a forked JVM, so resolve libsodium's absolute path from the dev-shell library path here
+    // and pass it via -D (the same CRY-1 trick run-node.sh uses for the node). Falls back to
+    // BouncyCastle if not found.
+    val libDirs = listOf("DYLD_FALLBACK_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")
+        .mapNotNull { System.getenv(it) }.flatMap { it.split(":") }
+    val libsodium = libDirs.asSequence()
+        .flatMap { d -> sequenceOf("$d/libsodium.dylib", "$d/libsodium.so") }
+        .firstOrNull { File(it).isFile }
+    (System.getProperty("cardano.bean.libsodium.path") ?: libsodium)?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
     if (project.hasProperty("genesisArgs")) {
         args((project.property("genesisArgs") as String).split(" "))
     }

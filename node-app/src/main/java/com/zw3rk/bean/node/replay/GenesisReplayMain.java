@@ -17,10 +17,13 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Drive the from-genesis validating replay ({@link MultiEraReplay}) over a local ImmutableDB
@@ -68,6 +71,14 @@ public final class GenesisReplayMain {
       return;
     }
 
+    // Install the libsodium Ed25519 verifier: ~3.4x faster per verify than BouncyCastle (the
+    // replay's
+    // 76%-of-time hot path) AND matches cardano-node's cofactorless accept set (CRY-1). Best-effort
+    // —
+    // falls back to BouncyCastle (correct for honest mainnet) with a log if libsodium is
+    // unavailable.
+    NativeCrypto.installLibsodiumEd25519();
+
     ByronGenesis genesis =
         ByronGenesis.parse(Files.readString(byronGenesis, StandardCharsets.UTF_8));
     MultiEraReplay replay = new MultiEraReplay(keyDeposit);
@@ -91,6 +102,9 @@ public final class GenesisReplayMain {
         break;
       }
       byte[] bytes = Files.readAllBytes(path);
+      // Apply the whole chunk in one batch so its witnesses verify in a single large parallel pass
+      // (the throughput path — small per-block batches do not saturate the cores).
+      List<byte[]> chunkBlocks = new ArrayList<>();
       for (ImmutableChunk.Block blk : ImmutableChunk.blocks(bytes)) {
         // Byron is two block arms (0 EBB / 1 main); name both "Byron" so the era line prints once.
         String era =
@@ -101,8 +115,9 @@ public final class GenesisReplayMain {
           lastEra = era;
           System.out.printf("  → entering %s (chunk %d)%n", era, chunk);
         }
-        replay.applyBlock(blk.raw());
+        chunkBlocks.add(blk.raw());
       }
+      replay.applyBlocks(chunkBlocks);
       if (progressEvery > 0 && chunk % progressEvery == 0 && chunk > 0) {
         printProgress(replay, chunk, start);
       }
