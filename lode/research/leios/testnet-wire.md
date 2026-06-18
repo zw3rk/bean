@@ -189,6 +189,39 @@ permits, mirroring IOG's demo wire:
   BLS aggregate + quorum) ready for the freeze. Following IOG, we do **not** build a speculative cert
   decoder ahead of an observed format (every sampled RB cert segment was `null`).
 
+## Casting votes (participation Level 2) — what bean does + what is unconfirmed
+
+bean can **cast + diffuse** its own committee votes (`LeiosVoteCaster` + `LeiosFollowMain
+--vote-key <dir> --voter-id <n>`): on each validated EB it BLS-signs the bound message and pushes a
+`DemoLeiosNotify.Vote` over `LeiosNotify` (Level 1's serve side + `store.putVotes`). The crypto +
+diffusion are pure bean code and tested end-to-end — a cast vote verifies under bean's own voting key
+and is a valid prime-order G1 point, the same structural check the live relay applies
+(`LeiosVoteCasterTest`, `LeiosVoteDiffuseTcpTest`).
+
+**What is unconfirmed (PIN-AT-BUILD — following bean's working convention until we can read upstream
+/ the freeze lands):**
+
+- **Signing-message preimage.** bean signs `slot_no` as **8-byte big-endian** ‖ the **32-byte
+  `eb_hash`** (`LeiosVote.signingMessage`, mirroring the Praos VRF `word64BE(slot)`). The prototype's
+  exact preimage is **not** confirmed: the relay does not expose the committee key registry, so a
+  live vote cannot be verified against a known key to reverse the message. **To confirm:** read the
+  vote-signing in ouroboros-consensus **PR #2074** (`LeiosDemoTypes` / the demo voting code) — the
+  exact bytes fed to the BLS sign.
+- **Vote `slot` semantics.** Whether the vote's `slot` is the **EB's** slot (what bean uses, from
+  the EB point) or the **announcing RB's** slot is unconfirmed. Same source to confirm.
+- **BLS ciphersuite / DST.** bean uses IETF `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_` (min-sig;
+  `BlsVote`). The prototype's ciphersuite is unconfirmed. **To confirm:** `crypto-benchmarks.rs` +
+  cardano-base — re-pin with golden vectors at the freeze.
+- **`voter_id` derivation.** It is the index into the epoch's Fait-Accompli committee, which derives
+  from the magic-164 **stake distribution** bean does not track (UTxO-only). `LeiosCommittee.voterId`
+  (the algorithm) exists; `--voter-id` is supplied explicitly until the snapshot is available.
+- **On-chain vote-key registration.** How a pool binds to its BLS voting key on-chain is pre-freeze
+  (needs Leios-aware cli/cert support on the testnet node).
+
+Consequence: bean's votes are **well-formed and self-consistent**, but the live node will only
+*accept* them once (a) the key is registered and (b) the signing-message/ciphersuite match. Until
+then this is validated by bean↔bean (cast → diffuse → a peer verifies), not against the live relay.
+
 ## bean (CIP-faithful) vs the testnet demo
 
 | Aspect | bean today (M9, CIP-0164) | testnet demo (PR #2074) |
