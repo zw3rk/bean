@@ -29,7 +29,7 @@ public final class CoinSelector {
 
   private CoinSelector() {}
 
-  public record Utxo(byte[] txId, int index, long lovelace, int txOutSize, byte[] address) {
+  public record Utxo(byte[] txId, int index, long lovelace, byte[] address) {
     /** Defensively copy the byte[] components; accessors return the internal (read-only) arrays. */
     public Utxo {
       txId = txId == null ? null : txId.clone();
@@ -42,7 +42,6 @@ public final class CoinSelector {
           && Arrays.equals(txId, u.txId)
           && index == u.index
           && lovelace == u.lovelace
-          && txOutSize == u.txOutSize
           && Arrays.equals(address, u.address);
     }
     @Override
@@ -50,7 +49,6 @@ public final class CoinSelector {
       int result = Arrays.hashCode(txId);
       result = 31 * result + Integer.hashCode(index);
       result = 31 * result + Long.hashCode(lovelace);
-      result = 31 * result + Integer.hashCode(txOutSize);
       result = 31 * result + Arrays.hashCode(address);
       return result;
     }

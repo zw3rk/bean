@@ -40,7 +40,7 @@ final class SignerMultiAccountTest {
   }
 
   private static CoinSelector.Utxo utxo(int seed, long lovelace, byte[] addr) {
-    return new CoinSelector.Utxo(Blake2b.hash256(new byte[] {(byte) seed}), 0, lovelace, 60, addr);
+    return new CoinSelector.Utxo(Blake2b.hash256(new byte[] {(byte) seed}), 0, lovelace, addr);
   }
 
   @Test

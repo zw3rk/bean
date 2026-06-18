@@ -52,7 +52,7 @@ final class Regression_tx_fee_covers_full_signed_size {
   @Test
   void feeEqualsMinFeeOverTheFullSignedTransaction() {
     CoinSelector.Utxo utxo =
-        new CoinSelector.Utxo(new byte[32], 0, 10_000_000L, 60, enterpriseAddr(0x11));
+        new CoinSelector.Utxo(new byte[32], 0, 10_000_000L, enterpriseAddr(0x11));
     BuiltTransaction built =
         TransactionBuilder.build(
             List.of(utxo),

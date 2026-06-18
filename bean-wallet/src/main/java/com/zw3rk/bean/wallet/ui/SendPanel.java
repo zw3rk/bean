@@ -438,7 +438,7 @@ final class SendPanel {
               : null;
       utxos.add(
           new CoinSelector.Utxo(
-              HEX.parseHex(entry.txIdHex()), entry.index(), entry.lovelace(), 60, addr));
+              HEX.parseHex(entry.txIdHex()), entry.index(), entry.lovelace(), addr));
     }
     return utxos;
   }

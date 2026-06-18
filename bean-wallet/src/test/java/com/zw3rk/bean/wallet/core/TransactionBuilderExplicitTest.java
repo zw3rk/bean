@@ -42,7 +42,7 @@ final class TransactionBuilderExplicitTest {
   }
 
   private static CoinSelector.Utxo utxo(int seed, long lovelace) {
-    return new CoinSelector.Utxo(Blake2b.hash256(new byte[] {(byte) seed}), 0, lovelace, 60, addr(1));
+    return new CoinSelector.Utxo(Blake2b.hash256(new byte[] {(byte) seed}), 0, lovelace, addr(1));
   }
 
   @Test

@@ -741,7 +741,7 @@ final class UtxoGraphView {
       }
       byte[] addr =
           (u.address() != null && !u.address().isEmpty()) ? HEX.parseHex(u.address()) : null;
-      inputs.add(new CoinSelector.Utxo(HEX.parseHex(u.txIdHex()), u.index(), u.lovelace(), 60, addr));
+      inputs.add(new CoinSelector.Utxo(HEX.parseHex(u.txIdHex()), u.index(), u.lovelace(), addr));
       int acct = accountOfKey.getOrDefault(key, store.current().activeAccount());
       accountByTxIn.put(u.txIdHex() + "#" + u.index(), acct);
       accounts.add(acct);

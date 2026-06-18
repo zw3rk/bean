@@ -53,7 +53,7 @@ public final class UtxoParser {
       byte[] txId = r.readByteString().toArray(BYTE);
       int index = (int) r.readUInt();
       ParsedTxOut txOut = parseTxOut(r);
-      utxos.add(new CoinSelector.Utxo(txId, index, txOut.lovelace(), 60, txOut.address()));
+      utxos.add(new CoinSelector.Utxo(txId, index, txOut.lovelace(), txOut.address()));
     }
     return utxos;
   }

@@ -51,7 +51,7 @@ final class SendPanelTest {
   @Test
   void pendingEntryRemovesItsInputsAndOffersChangeForTheNextSend() {
     byte[] inputTxId = filled(0xAA); // the 9984-ADA change we are now spending
-    CoinSelector.Utxo selected = new CoinSelector.Utxo(inputTxId, 1, 9_984_000_000L, 60, null);
+    CoinSelector.Utxo selected = new CoinSelector.Utxo(inputTxId, 1, 9_984_000_000L, null);
     BuiltTransaction built =
         new BuiltTransaction(
             new byte[300], // body bytes (size only matters here)
