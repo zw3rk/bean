@@ -19,7 +19,7 @@ package com.zw3rk.bean.crypto;
 import java.math.BigInteger;
 import java.util.Arrays;
 import org.bouncycastle.asn1.ASN1Integer;
-import org.bouncycastle.asn1.DERSequence;
+import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.crypto.params.ECDomainParameters;
 import org.bouncycastle.crypto.params.ECPublicKeyParameters;
 import org.bouncycastle.crypto.signers.ECDSASigner;
@@ -78,8 +78,10 @@ public final class Secp256k1 {
       r = new BigInteger(1, Arrays.copyOfRange(signature, 0, 32));
       s = new BigInteger(1, Arrays.copyOfRange(signature, 32, 64));
     } else {
-      // DER format
-      DERSequence seq = (DERSequence) DERSequence.fromByteArray(signature);
+      // DER format. ASN1Sequence.getInstance validates the structure and accepts both DER and DL
+      // sequence encodings — the old (DERSequence) cast threw ClassCastException on a non-DER
+      // sequence form (which the lenient catch in verify() then turned into a spurious "false").
+      ASN1Sequence seq = ASN1Sequence.getInstance(signature);
       r = ((ASN1Integer) seq.getObjectAt(0)).getValue();
       s = ((ASN1Integer) seq.getObjectAt(1)).getValue();
     }
