@@ -36,6 +36,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
@@ -116,7 +117,11 @@ final class ForgeDiffuseTest {
     // --- store it in the ChainDB (ns8-tagged header for ChainSync, block for BlockFetch) ---
     byte[] blockHash = Blake2b.hash256(headerBody);
     byte[] ns8Header =
-        new CborWriter().writeArrayHeader(2).writeUInt(6).writeCborInCbor(header).toByteArray();
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(Era.CONWAY.telescopeIndex())
+            .writeCborInCbor(header)
+            .toByteArray();
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
     chainDb.addBlock(new ChainDb.Block(10, slot, blockHash, bytes(0, 32), ns8Header, block));
 

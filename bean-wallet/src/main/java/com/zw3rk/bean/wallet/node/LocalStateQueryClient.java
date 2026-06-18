@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQuery;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryMessage;
 import java.lang.foreign.MemorySegment;
@@ -97,7 +98,7 @@ public final class LocalStateQueryClient implements AutoCloseable {
     return new CborWriter()
         .writeArrayHeader(2).writeUInt(0)
         .writeArrayHeader(2).writeUInt(0)
-        .writeArrayHeader(2).writeUInt(6)
+        .writeArrayHeader(2).writeUInt(Era.CONWAY.telescopeIndex()) // QueryIfCurrent era index
         .writeArrayHeader(1).writeUInt(3)
         .toByteArray();
   }
@@ -106,8 +107,8 @@ public final class LocalStateQueryClient implements AutoCloseable {
     return new CborWriter()
         .writeArrayHeader(2).writeUInt(0)
         .writeArrayHeader(2).writeUInt(0)
-        .writeArrayHeader(2).writeUInt(6)
-        .writeArrayHeader(2).writeUInt(6)
+        .writeArrayHeader(2).writeUInt(Era.CONWAY.telescopeIndex()) // QueryIfCurrent era index
+        .writeArrayHeader(2).writeUInt(6) // GetUTxOByAddress query tag (not an era index)
         .writeEncoded(addrSetCbor)
         .toByteArray();
   }

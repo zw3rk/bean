@@ -17,6 +17,7 @@
 package com.zw3rk.bean.wallet;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
@@ -297,7 +298,11 @@ public final class App {
       byte[] txId = Signer.txId(built.bodyCbor());
 
       byte[] genTx =
-          new CborWriter().writeArrayHeader(2).writeUInt(6).writeEncoded(signedTx).toByteArray();
+          new CborWriter()
+              .writeArrayHeader(2)
+              .writeUInt(Era.CONWAY.telescopeIndex())
+              .writeEncoded(signedTx)
+              .toByteArray();
 
       LocalTxSubmissionMessage msg = LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
       if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {

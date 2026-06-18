@@ -19,6 +19,7 @@ package com.zw3rk.bean.wallet.ui;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
@@ -381,7 +382,7 @@ final class SendPanel {
             byte[] genTx =
                 new CborWriter()
                     .writeArrayHeader(2)
-                    .writeUInt(6)
+                    .writeUInt(Era.CONWAY.telescopeIndex())
                     .writeEncoded(signedTx)
                     .toByteArray();
             try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2)) {

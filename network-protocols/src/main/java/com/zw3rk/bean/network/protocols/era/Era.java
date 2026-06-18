@@ -22,8 +22,8 @@ import java.util.Optional;
  * A Cardano ledger era as it appears on the Hard Fork Combinator wire, and whether this node can
  * yet decode/validate it. This is the single source of truth for "which eras exist" and their wire
  * identity — replacing the scattered {@code CONWAY_ERA = 6}/{@code CONWAY_BLOCK = 7} constants
- * (M7.0, the era-agnostic foundation; see {@code lode/plan/dijkstra-hardfork.md} + {@link
- * ../decisions ADR-0012}).
+ * (M7.0, the era-agnostic foundation; see {@code lode/plan/dijkstra-hardfork.md} and {@code
+ * lode/decisions/0012-era-agnostic-architecture.md}).
  *
  * <p>Two distinct indices, both confirmed against upstream master (the local checkouts are stale):
  *
