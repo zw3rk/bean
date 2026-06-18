@@ -33,19 +33,25 @@ or forge EBs/RBs. `LeiosVoter`/`EbForge`/`EbCertifier` are library-only — noth
 
 ## The four levels of participation (cheapest → hardest)
 
-### Level 1 — Live Leios **relay** (diffuse the layer; no stake) — *bean code, all parts built*
+### Level 1 — Live Leios **relay** (diffuse the layer; no stake) — *DONE (bean code)*
 
 The closest real participation: bean accepts an inbound peer and serves the Leios layer it has
-followed. Remaining is wiring (no new subsystem):
+followed. **Implemented** (2026-06-18):
 
-1. Register the demo Leios responders on each inbound mux: add `DemoLeiosFetchServer` (mux 19) +
-   `DemoLeiosNotifyServer` (mux 18) to `N2nResponders`, backed by a shared `LeiosRelayStore`.
-2. Populate that store from the upstream follow: drive `LeiosEbFollower` (follow → verify → store)
-   so the store holds real EBs/txs/votes to re-serve.
-3. Run `--listen`; the only **external** bit is being dialed (the testnet topology must include us).
+1. ✅ The demo Leios responders run on each inbound mux: `RelayServer.leiosRelay(store)` (and the
+   `N2nResponders.start(.., LeiosRelayStore)` overload) start `DemoLeiosFetchServer` (mux 19) +
+   `DemoLeiosNotifyServer` (mux 18) per connection, backed by a shared `LeiosRelayStore`.
+2. ✅ The store is populated from the upstream follow: `LeiosFollowMain` deposits each **byte-exact**
+   EB body, its hash-verified tx bodies, and forwarded committee votes into the store as it follows,
+   then re-serves them (only material that hashes back to the offered point / EB references).
+3. ✅ `LeiosFollowMain --listen <port>` runs the follow + a `RelayServer` over the followed `ChainDb`
+   + the live store. `LeiosRelayStore` is multi-peer (per-subscriber notification fan-out, with
+   subscription cleanup on disconnect).
 
-Every component is built + loopback-proven; this connects the follow→store→serve pipeline into the
-existing `RelayServer` listen path, plus a live IT. **This is the first implementation target.**
+Proven by `RelayLeiosTcpTest` — a peer dials the real listening `RelayServer` over TCP, handshakes,
+pulls the seeded offers + a forwarded vote over `LeiosNotify`, and fetches the EB (byte-exact hash) +
+tx bodies over `LeiosFetch`. The only remaining **external** bit is being dialed: the testnet
+topology must list us (owner/operator action; there is no bean code left for Level 1).
 
 ### Level 2 — Committee **voter** (cast BLS votes) — *bean code + owner registration*
 
@@ -77,10 +83,12 @@ to relay or to vote on the `trustNoVerify` prototype.
 
 | Capability | bean code | owner-gated | freeze-gated |
 |---|---|---|---|
-| **Relay** (Level 1) | wire servers+store into `RelayServer`/follower | be dialed (topology) | — |
+| **Relay** (Level 1) | ✅ done — servers+store wired into `RelayServer`/follower (`--listen`) | be dialed (topology) | — |
 | **Vote** (Level 2) | live committee snapshot + vote-diffusion loop | SPO + stake + vote-key registration on magic 164 | vote-key registration cert format |
 | **Produce** (Level 3) | leader/forge wiring (most logic exists) | stake to be elected | RB `announced_eb`/`certificate` write format |
 | **Validate** (Level 4) | EB-tx → ledger apply (logic exists) | — | magic-164 ledger snapshot + Dijkstra tx codec |
 
-**Bottom line:** Level 1 (a dial-able Leios relay) is buildable today without external
-prerequisites; voting/producing are owner- and freeze-gated. Implement Level 1 first.
+**Bottom line:** Level 1 (a dial-able Leios relay) is **done** in bean — the only remaining bit is
+operator/topology action (being dialed). Voting/producing/validating are owner- and freeze-gated.
+Level 2 (committee voter) is the next bean-code target, once a live committee snapshot + the
+vote-key registration cert format are available on magic 164.
