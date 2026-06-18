@@ -17,7 +17,7 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.crypto.Bls12381;
+import com.zw3rk.bean.crypto.sodium.Bls12381;
 import java.io.ByteArrayOutputStream;
 
 /**

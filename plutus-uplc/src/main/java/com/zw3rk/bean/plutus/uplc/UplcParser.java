@@ -660,7 +660,7 @@ public final class UplcParser {
                     // off-curve or out-of-subgroup literal is a parse error.
                     byte[] g1Canonical;
                     try {
-                        g1Canonical = com.zw3rk.bean.crypto.Bls12381.g1Uncompress(bytes);
+                        g1Canonical = com.zw3rk.bean.crypto.sodium.Bls12381.g1Uncompress(bytes);
                     } catch (RuntimeException e) {
                         throw error("BLS12-381 G1 element: " + e.getMessage());
                     }
@@ -682,7 +682,7 @@ public final class UplcParser {
                     // Full validation via blst (CIP-0381): on-curve AND in subgroup G2.
                     byte[] g2Canonical;
                     try {
-                        g2Canonical = com.zw3rk.bean.crypto.Bls12381.g2Uncompress(bytes);
+                        g2Canonical = com.zw3rk.bean.crypto.sodium.Bls12381.g2Uncompress(bytes);
                     } catch (RuntimeException e) {
                         throw error("BLS12-381 G2 element: " + e.getMessage());
                     }

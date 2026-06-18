@@ -17,7 +17,7 @@
 package com.zw3rk.bean.plutus.uplc;
 
 import static org.junit.jupiter.api.Assertions.*;
-import com.zw3rk.bean.crypto.Bls12381;
+import com.zw3rk.bean.crypto.sodium.Bls12381;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;

@@ -809,9 +809,9 @@ class BuiltinsTest {
         UplcAst.BuiltinFunction.BLS12_381_MILLER_LOOP,
         List.<UplcAst.Const>of(
             new UplcAst.Const.Bls12_381_G1_Element(
-                com.zw3rk.bean.crypto.Bls12381.g1HashToGroup(new byte[]{1})),
+                com.zw3rk.bean.crypto.sodium.Bls12381.g1HashToGroup(new byte[]{1})),
             new UplcAst.Const.Bls12_381_G2_Element(
-                com.zw3rk.bean.crypto.Bls12381.g2Generator())));
+                com.zw3rk.bean.crypto.sodium.Bls12381.g2Generator())));
     assertInstanceOf(UplcAst.Const.Bls12_381_MlResult.class, result);
   }
 

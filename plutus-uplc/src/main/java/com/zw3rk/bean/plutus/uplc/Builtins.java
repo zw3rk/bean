@@ -2376,27 +2376,27 @@ public final class Builtins {
   private static UplcAst.Const blsG1Add(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_add"), args, 2);
     return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.Bls12381.g1Add(g1Elem(args, 0), g1Elem(args, 1)));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g1Add(g1Elem(args, 0), g1Elem(args, 1)));
   }
 
   private static UplcAst.Const blsG1Neg(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_neg"), args, 1);
     return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.Bls12381.g1Neg(g1Elem(args, 0)));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g1Neg(g1Elem(args, 0)));
   }
 
   private static UplcAst.Const blsG1ScalarMul(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_scalarMul"), args, 2);
     BigInteger s = getInteger(args, 0, "bls12_381_G1_scalarMul");
     return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.Bls12381.g1ScalarMul(g1Elem(args, 1), s));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g1ScalarMul(g1Elem(args, 1), s));
   }
 
   private static UplcAst.Const blsG1Equal(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_equal"), args, 2);
     byte[] a = getBlsG1Element(args, 0, "bls12_381_G1_equal");
     byte[] b = getBlsG1Element(args, 1, "bls12_381_G1_equal");
-    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.Bls12381.g1Equal(a, b));
+    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.sodium.Bls12381.g1Equal(a, b));
   }
 
   private static UplcAst.Const blsG1HashToGroup(List<UplcAst.Const> args) {
@@ -2406,45 +2406,45 @@ public final class Builtins {
     if (dst.length > 255)
       throw new CekMachine.CekException("bls12_381_G1_hashToGroup: DST must be <= 255 bytes");
     return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.Bls12381.g1HashToGroup(msg, dst));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g1HashToGroup(msg, dst));
   }
 
   private static UplcAst.Const blsG1Compress(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_compress"), args, 1);
     byte[] p = getBlsG1Element(args, 0, "bls12_381_G1_compress");
-    return new UplcAst.Const.ByteStringValue(com.zw3rk.bean.crypto.Bls12381.g1Compress(p));
+    return new UplcAst.Const.ByteStringValue(com.zw3rk.bean.crypto.sodium.Bls12381.g1Compress(p));
   }
 
   private static UplcAst.Const blsG1Uncompress(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_uncompress"), args, 1);
     byte[] c = getByteString(args, 0, "bls12_381_G1_uncompress");
     return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.Bls12381.g1Uncompress(c));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g1Uncompress(c));
   }
 
   private static UplcAst.Const blsG2Add(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_add"), args, 2);
     return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.Bls12381.g2Add(g2Elem(args, 0), g2Elem(args, 1)));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g2Add(g2Elem(args, 0), g2Elem(args, 1)));
   }
 
   private static UplcAst.Const blsG2Neg(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_neg"), args, 1);
     return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.Bls12381.g2Neg(g2Elem(args, 0)));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g2Neg(g2Elem(args, 0)));
   }
 
   private static UplcAst.Const blsG2ScalarMul(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_scalarMul"), args, 2);
     BigInteger s = getInteger(args, 0, "bls12_381_G2_scalarMul");
     return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.Bls12381.g2ScalarMul(g2Elem(args, 1), s));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g2ScalarMul(g2Elem(args, 1), s));
   }
 
   private static UplcAst.Const blsG2Equal(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_equal"), args, 2);
     return new UplcAst.Const.BoolValue(
-        com.zw3rk.bean.crypto.Bls12381.g2Equal(g2Elem(args, 0), g2Elem(args, 1)));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g2Equal(g2Elem(args, 0), g2Elem(args, 1)));
   }
 
   private static UplcAst.Const blsG2HashToGroup(List<UplcAst.Const> args) {
@@ -2454,19 +2454,19 @@ public final class Builtins {
     if (dst.length > 255)
       throw new CekMachine.CekException("bls12_381_G2_hashToGroup: DST must be <= 255 bytes");
     return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.Bls12381.g2HashToGroup(msg, dst));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g2HashToGroup(msg, dst));
   }
 
   private static UplcAst.Const blsG2Compress(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_compress"), args, 1);
     return new UplcAst.Const.ByteStringValue(
-        com.zw3rk.bean.crypto.Bls12381.g2Compress(g2Elem(args, 0)));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g2Compress(g2Elem(args, 0)));
   }
 
   private static UplcAst.Const blsG2Uncompress(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G2_uncompress"), args, 1);
     return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.Bls12381.g2Uncompress(
+        com.zw3rk.bean.crypto.sodium.Bls12381.g2Uncompress(
             getByteString(args, 0, "bls12_381_G2_uncompress")));
   }
 
@@ -2488,39 +2488,39 @@ public final class Builtins {
   private static UplcAst.Const blsMillerLoop(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_millerLoop", args, 2);
     return new UplcAst.Const.Bls12_381_MlResult(
-        com.zw3rk.bean.crypto.Bls12381.millerLoop(g1Elem(args, 0), g2Elem(args, 1)));
+        com.zw3rk.bean.crypto.sodium.Bls12381.millerLoop(g1Elem(args, 0), g2Elem(args, 1)));
   }
 
   private static UplcAst.Const blsMulMlResult(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_mulMlResult", args, 2);
     return new UplcAst.Const.Bls12_381_MlResult(
-        com.zw3rk.bean.crypto.Bls12381.mulMlResult(
+        com.zw3rk.bean.crypto.sodium.Bls12381.mulMlResult(
             mlResultBytes(args, 0), mlResultBytes(args, 1)));
   }
 
   private static UplcAst.Const blsFinalVerify(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_finalVerify", args, 2);
     return new UplcAst.Const.BoolValue(
-        com.zw3rk.bean.crypto.Bls12381.finalVerify(
+        com.zw3rk.bean.crypto.sodium.Bls12381.finalVerify(
             mlResultBytes(args, 0), mlResultBytes(args, 1)));
   }
 
   private static UplcAst.Const blsG1AddAggregate(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_G1_addAggregate", args, 1);
     return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.Bls12381.g1AddAggregate(g1Elem(args, 0), new byte[48]));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g1AddAggregate(g1Elem(args, 0), new byte[48]));
   }
 
   private static UplcAst.Const blsG2AddAggregate(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_G2_addAggregate", args, 1);
     return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.Bls12381.g2AddAggregate(g2Elem(args, 0), new byte[96]));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g2AddAggregate(g2Elem(args, 0), new byte[96]));
   }
 
   private static UplcAst.Const blsG1VerifyAggregate(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_G1_verifyAggregate", args, 2);
     return new UplcAst.Const.BoolValue(
-        com.zw3rk.bean.crypto.Bls12381.g1VerifyAggregate(
+        com.zw3rk.bean.crypto.sodium.Bls12381.g1VerifyAggregate(
             getByteString(args, 0, "bls12_381_G1_verifyAggregate"),
             getByteString(args, 1, "bls12_381_G1_verifyAggregate")));
   }
@@ -2528,7 +2528,7 @@ public final class Builtins {
   private static UplcAst.Const blsG2VerifyAggregate(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_G2_verifyAggregate", args, 2);
     return new UplcAst.Const.BoolValue(
-        com.zw3rk.bean.crypto.Bls12381.g2VerifyAggregate(
+        com.zw3rk.bean.crypto.sodium.Bls12381.g2VerifyAggregate(
             getByteString(args, 0, "bls12_381_G2_verifyAggregate"),
             getByteString(args, 1, "bls12_381_G2_verifyAggregate")));
   }
@@ -2536,7 +2536,7 @@ public final class Builtins {
   private static UplcAst.Const blsGgVerifyAggregate(List<UplcAst.Const> args) {
     checkArgCount("bls12_381_GG_verifyAggregate", args, 3);
     return new UplcAst.Const.BoolValue(
-        com.zw3rk.bean.crypto.Bls12381.ggVerifyAggregate(
+        com.zw3rk.bean.crypto.sodium.Bls12381.ggVerifyAggregate(
             getByteString(args, 0, "bls12_381_GG_verifyAggregate"),
             getByteString(args, 1, "bls12_381_GG_verifyAggregate")));
   }
@@ -2559,7 +2559,7 @@ public final class Builtins {
       p[i] = constG1(points.elements().get(i), "bls12_381_G1_multiScalarMul");
     }
     return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.Bls12381.g1MultiScalarMul(s, p));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g1MultiScalarMul(s, p));
   }
 
   private static UplcAst.Const blsG2MultiScalarMul(List<UplcAst.Const> args) {
@@ -2575,7 +2575,7 @@ public final class Builtins {
       p[i] = constG2(points.elements().get(i), "bls12_381_G2_multiScalarMul");
     }
     return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.Bls12381.g2MultiScalarMul(s, p));
+        com.zw3rk.bean.crypto.sodium.Bls12381.g2MultiScalarMul(s, p));
   }
 
   // CIP-133: a multi-scalar-mul scalar must fit a signed 4096-bit range,
