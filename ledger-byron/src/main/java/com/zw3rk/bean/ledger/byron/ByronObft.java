@@ -111,7 +111,10 @@ public final class ByronObft {
     byte[] issuerHash = genesisKeyHash(p.sig().issuerVk());
     int n = sortedGenesisKeyHashes.size();
     if (n == 0) {
-      return false;
+      // A configuration error (no genesis delegates supplied), NOT a consensus-invalid block: fail
+      // loudly rather than silently rejecting every block as if it lost the slot-leader check.
+      throw new IllegalArgumentException(
+          "no genesis delegate key hashes — Byron OBFT needs at least one");
     }
     long absSlot = p.epoch() * byronSlotsPerEpoch + p.slotInEpoch();
     byte[] leader = sortedGenesisKeyHashes.get((int) Math.floorMod(absSlot, n));
