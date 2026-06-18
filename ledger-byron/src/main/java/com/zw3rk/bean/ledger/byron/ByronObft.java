@@ -44,10 +44,12 @@ import java.util.Optional;
  * is a 32-byte Ed25519 key ‖ 32-byte chain code; only the key half signs/verifies). Cracked +
  * confirmed {@code true} against real preprod Byron main blocks.
  *
- * <p>This is the signature link. The remaining OBFT checks — the delegation certificate is itself
- * signed by {@code issuerVK}, {@code issuerVK} is a registered genesis delegate, and that delegate
- * is the round-robin slot leader — are the next M8.5 layers (they need the Byron genesis). EBBs
- * carry no such signature (deterministic boundary blocks) and verify trivially here.
+ * <p>{@link #verifyBlockSignature} checks the full crypto chain: (a) the delegate signed the block,
+ * <em>and</em> (b) the genesis key {@code issuerVK} authorized that delegate via the heavyweight
+ * certificate ({@link #verifyCertificate}). The remaining OBFT checks — {@code issuerVK} is a
+ * registered genesis delegate, and that delegate is the round-robin slot leader — are the next M8.5
+ * layers (they need the Byron genesis). EBBs carry no such signature (deterministic boundary
+ * blocks) and verify trivially here.
  */
 public final class ByronObft {
 
@@ -109,11 +111,29 @@ public final class ByronObft {
     }
     BlockSignature bs = sig.get();
 
+    // (a) the delegate signed the block (SignBlock(issuerVK) tag over the to-sign)…
     byte[] toSign = concat(new byte[] {(byte) 0x85}, prev, proof, slot, difficulty, extra);
-    byte[] signTag =
-        concat(new byte[] {0x30, 0x31}, bs.issuerVk(), new byte[] {0x09}, cborMagic(protocolMagic));
-    byte[] message = concat(signTag, toSign);
-    return Ed25519.verify(ed25519Key(bs.delegateVk()), message, bs.signature());
+    byte[] blockTag =
+        concat(new byte[] {0x30, 0x31}, bs.issuerVk(), new byte[] {0x09}, cborUInt(protocolMagic));
+    if (!Ed25519.verify(ed25519Key(bs.delegateVk()), concat(blockTag, toSign), bs.signature())) {
+      return false;
+    }
+    // …and (b) the genesis key (issuerVK) authorized that delegate (the heavyweight cert).
+    return verifyCertificate(bs, protocolMagic);
+  }
+
+  /**
+   * Verify the heavyweight delegation certificate: the issuer (a genesis key) Ed25519-signed, under
+   * the {@code SignCertificate} tag, the CBOR byte-string of {@code "00" ‖ delegateXPub ‖
+   * CBOR(epoch)} (cardano-ledger {@code Delegation.Certificate.signCertificate} + {@code safeSign},
+   * which CBOR-wraps the message before signing). This binds the delegate to a genesis key —
+   * without it the block signature alone proves nothing.
+   */
+  public static boolean verifyCertificate(BlockSignature bs, long protocolMagic) {
+    byte[] body = concat(new byte[] {0x30, 0x30}, bs.delegateVk(), cborUInt(bs.delegationEpoch()));
+    byte[] certTag = concat(new byte[] {0x0a}, cborUInt(protocolMagic));
+    byte[] message = concat(certTag, cborByteString(body));
+    return Ed25519.verify(ed25519Key(bs.issuerVk()), message, bs.certificate());
   }
 
   /**
@@ -143,20 +163,46 @@ public final class ByronObft {
     return key;
   }
 
-  /** CBOR of the protocol magic (a Word32) — small ints inline, larger as a 4-byte uint. */
-  private static byte[] cborMagic(long magic) {
-    if (magic < 24) {
-      return new byte[] {(byte) magic};
+  /** Canonical CBOR of an unsigned integer (protocol magic, epoch) — major type 0. */
+  private static byte[] cborUInt(long v) {
+    if (v < 24) {
+      return new byte[] {(byte) v};
     }
-    if (magic < 256) {
-      return new byte[] {0x18, (byte) magic};
+    if (v < 256) {
+      return new byte[] {0x18, (byte) v};
     }
-    if (magic < 65536) {
-      return new byte[] {0x19, (byte) (magic >> 8), (byte) magic};
+    if (v < 65536) {
+      return new byte[] {0x19, (byte) (v >> 8), (byte) v};
+    }
+    if (v < 4294967296L) {
+      return new byte[] {0x1a, (byte) (v >> 24), (byte) (v >> 16), (byte) (v >> 8), (byte) v};
     }
     return new byte[] {
-      0x1a, (byte) (magic >> 24), (byte) (magic >> 16), (byte) (magic >> 8), (byte) magic
+      0x1b,
+      (byte) (v >> 56),
+      (byte) (v >> 48),
+      (byte) (v >> 40),
+      (byte) (v >> 32),
+      (byte) (v >> 24),
+      (byte) (v >> 16),
+      (byte) (v >> 8),
+      (byte) v
     };
+  }
+
+  /** CBOR byte-string (major type 2): the length header followed by the bytes. */
+  private static byte[] cborByteString(byte[] x) {
+    return concat(cborByteStringHeader(x.length), x);
+  }
+
+  private static byte[] cborByteStringHeader(int n) {
+    if (n < 24) {
+      return new byte[] {(byte) (0x40 | n)};
+    }
+    if (n < 256) {
+      return new byte[] {0x58, (byte) n};
+    }
+    return new byte[] {0x59, (byte) (n >> 8), (byte) n};
   }
 
   private static byte[] concat(byte[]... parts) {
