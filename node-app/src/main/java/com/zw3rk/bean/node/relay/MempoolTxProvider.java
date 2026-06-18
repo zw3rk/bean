@@ -50,4 +50,14 @@ public final class MempoolTxProvider implements TxProvider {
     }
     return out;
   }
+
+  @Override
+  public long changeVersion() {
+    return mempool.changeVersion();
+  }
+
+  @Override
+  public void awaitChange(long lastSeenVersion, java.time.Duration timeout) {
+    mempool.awaitChange(lastSeenVersion, timeout);
+  }
 }

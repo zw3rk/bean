@@ -31,7 +31,13 @@ public interface TxProvider {
    * A mempool entry to announce: the txid (32-byte Blake2b-256 of the tx body), the transaction's
    * wire size in bytes, and the inner standalone Conway tx CBOR (for {@code MsgReplyTxs}).
    */
-  record Entry(byte[] txId, long size, byte[] tx) {}
+  record Entry(byte[] txId, long size, byte[] tx) {
+    /** Defensively copies the tx-id and tx bytes; accessors return the internal (read-only) arrays. */
+    public Entry {
+      txId = txId.clone();
+      tx = tx.clone();
+    }
+  }
 
   /**
    * Up to {@code max} entries at mempool positions {@code [fromIndex, …)}, in arrival order (fewer,
@@ -39,4 +45,30 @@ public interface TxProvider {
    * announces; a static mempool simply runs dry.
    */
   List<Entry> entriesFrom(int fromIndex, int max);
+
+  /**
+   * A monotone version bumped whenever the underlying mempool gains a transaction. Capture it
+   * before an {@link #entriesFrom} check, then pass it to {@link #awaitChange}. The default (for a
+   * static/test provider with no change signal) is a constant, so {@link #awaitChange} simply
+   * waits out the timeout; the mempool-backed provider overrides both to be event-driven. Keeping a
+   * default here also preserves {@code TxProvider}'s single-abstract-method (lambda) form.
+   */
+  default long changeVersion() {
+    return 0L;
+  }
+
+  /**
+   * Block until {@link #changeVersion()} differs from {@code lastSeenVersion} (a transaction
+   * arrived) or {@code timeout} elapses — the event-driven wait that replaces polling {@link
+   * #entriesFrom} while a blocking request is held open (no poll latency before diffusion). The
+   * default sleeps the timeout (a periodic re-check for providers without a change signal); the
+   * mempool-backed provider overrides it to wake the instant a tx is accepted.
+   */
+  default void awaitChange(long lastSeenVersion, java.time.Duration timeout) {
+    try {
+      Thread.sleep(Math.max(0L, timeout.toMillis()));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
 }

@@ -75,14 +75,17 @@ public final class LocalNodeMain {
           socket.toAbsolutePath(), magic, socket);
 
       // Report each transaction as it is admitted (so a live submit is visible), then idle.
+      // Event-driven: block on the mempool's change signal (no 250ms poll); capture the version
+      // before reading so a tx admitted between the read and the wait is not missed.
       HexFormat hex = HexFormat.of();
       int reported = 0;
       while (!Thread.currentThread().isInterrupted()) {
+        long version = mempool.changeVersion();
         List<byte[]> ids = mempool.txIds();
         for (; reported < ids.size(); reported++) {
           System.out.printf("  ✓ admitted tx %s%n", hex.formatHex(ids.get(reported)));
         }
-        Thread.sleep(250);
+        mempool.awaitChange(version, java.time.Duration.ofSeconds(5));
       }
     }
   }

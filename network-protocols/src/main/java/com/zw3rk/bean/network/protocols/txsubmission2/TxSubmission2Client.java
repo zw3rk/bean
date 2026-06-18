@@ -42,8 +42,12 @@ import java.util.Set;
  */
 public final class TxSubmission2Client {
 
-  /** How often to re-check the mempool while holding a blocking reply open. */
-  private static final long MEMPOOL_POLL_MILLIS = 200;
+  /**
+   * Liveness re-check interval while holding a blocking reply open. This is NOT a latency-poll: a
+   * tx accepted into the mempool wakes {@link TxProvider#awaitChange} at once (event-driven); the
+   * timeout only bounds how often we re-check that the channel is still open while idle.
+   */
+  private static final java.time.Duration MEMPOOL_RECHECK = java.time.Duration.ofMillis(200);
 
   /**
    * The {@code [txsub]} diffusion trace — the operational signal for whether a relay is pulling our
@@ -164,13 +168,15 @@ public final class TxSubmission2Client {
               + request.reqNo()
               + " blocking) — mempool empty; holding the reply open until a tx arrives");
       while (channel.isOpen() && fresh.isEmpty()) {
-        try {
-          Thread.sleep(MEMPOOL_POLL_MILLIS);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
-          return false;
-        }
+        // Event-driven: capture the change-version, re-check, then block on the mempool's change
+        // signal. A tx accepted after the check bumps the version, so awaitChange returns at once
+        // (no poll latency); the timeout only bounds how often we re-check that the channel is open.
+        long version = provider.changeVersion();
         fresh = provider.entriesFrom(cursor, request.reqNo());
+        if (!fresh.isEmpty()) {
+          break;
+        }
+        provider.awaitChange(version, MEMPOOL_RECHECK);
       }
       if (fresh.isEmpty()) {
         return false; // the connection closed while waiting — end quietly (a send would fail)

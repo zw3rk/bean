@@ -175,6 +175,11 @@ public final class Mempool {
   private LedgerValidator validator;
   private long bytes;
 
+  // Monotone version bumped (under the synchronized monitor) whenever a tx is accepted; lets
+  // awaitChange() wake TxSubmission2 / N2C waiters the instant the mempool grows, with no poll
+  // latency (mirrors storage ChainDb.tipVersion/awaitTipChange for chain growth).
+  private long changeVersion;
+
   /**
    * The base UTxO the working overlay is layered over (POOL-1/POOL-4). In a full node this is the
    * <em>live</em> view kept current by followed blocks, so re-wrapping it on {@link #revalidate()}
@@ -616,12 +621,45 @@ public final class Mempool {
     return Optional.empty();
   }
 
+  /**
+   * A monotone version bumped each time a transaction is accepted. Capture it <em>before</em> a
+   * {@link #snapshot}/{@link #txIds} read, then pass it to {@link #awaitChange} so a tx accepted in
+   * the meantime wakes the waiter immediately rather than being missed.
+   */
+  public synchronized long changeVersion() {
+    return changeVersion;
+  }
+
+  /**
+   * Block until {@link #changeVersion()} differs from {@code lastSeenVersion} (a transaction was
+   * accepted) or {@code timeout} elapses — the event-driven replacement for a mempool poll. The
+   * {@code notifyAll} in {@link #store} releases waiters the instant the mempool grows, so a
+   * locally-submitted tx is announced for N2N diffusion with no poll latency.
+   */
+  public synchronized void awaitChange(long lastSeenVersion, java.time.Duration timeout) {
+    long deadlineNanos = System.nanoTime() + timeout.toNanos();
+    while (changeVersion == lastSeenVersion) {
+      long remainingMillis = (deadlineNanos - System.nanoTime()) / 1_000_000L;
+      if (remainingMillis <= 0) {
+        return;
+      }
+      try {
+        wait(remainingMillis);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
+  }
+
   private void store(Tx tx, byte[] txId) {
     accepted.add(tx);
     String idHex = HEX.formatHex(txId);
     acceptedIds.add(idHex);
     acceptedById.put(idHex, tx);
     bytes += tx.size();
+    changeVersion++;
+    notifyAll(); // release awaitChange() waiters — a new tx is available to announce/diffuse
   }
 
   private void setTip(Map<Transaction.Input, UtxoEntry> tipUtxo) {
