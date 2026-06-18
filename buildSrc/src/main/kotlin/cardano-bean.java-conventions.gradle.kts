@@ -67,8 +67,10 @@ listOf("propertyTest", "integrationTest").forEach { suite ->
 // FFM (Panama) is finalized in JDK 25; enabling native access pre-empts the
 // runtime restriction warnings for the modules that call libsodium-vrf.
 tasks.withType<Test>().configureEach {
-    // Headroom for loading a snapshot UTxO set into memory (integration tests).
-    maxHeapSize = "2g"
+    // Headroom for loading a snapshot UTxO set into memory (integration tests). Overridable for the
+    // memory-heavy from-genesis replays (e.g. -Dcardano.bean.test.maxHeap=8g for the full mainnet
+    // Byron UTxO replay, which holds millions of live outputs).
+    maxHeapSize = System.getProperty("cardano.bean.test.maxHeap") ?: "2g"
     jvmArgs(
         // Harden: deny native access unless explicitly enabled per-module (ADR-0008).
         // Crash on OOM rather than limping with partial state.

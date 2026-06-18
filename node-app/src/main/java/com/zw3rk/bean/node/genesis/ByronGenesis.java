@@ -35,13 +35,19 @@ import java.util.Map;
  * against real genesis data. The genesis UTxO is these (address, lovelace) pairs; the rest of the
  * max supply is the reserves.
  *
- * <p>AVVM redeem-address construction ({@code avvmDistr}) is added when a network with AVVM funding
- * (mainnet) is replayed — it needs the {@code Blake2b224(SHA3-256(...))} redeem-address derivation.
+ * <p>The {@code avvmDistr} map is keyed by the base64url-encoded 32-byte Ed25519 redeem public key;
+ * the redeem-address + genesis-TxId derivation ({@code Blake2b224(SHA3-256(...))}) lives in {@code
+ * ByronGenesisUtxo} and is wired into the genesis UTxO by {@code GenesisUtxo.fromByronGenesis}.
  */
-public record ByronGenesis(long protocolMagic, long startTime, Map<String, Long> nonAvvmBalances) {
+public record ByronGenesis(
+    long protocolMagic,
+    long startTime,
+    Map<String, Long> nonAvvmBalances,
+    Map<String, Long> avvmDistr) {
 
   public ByronGenesis {
     nonAvvmBalances = Map.copyOf(nonAvvmBalances);
+    avvmDistr = Map.copyOf(avvmDistr);
   }
 
   /** Parse a {@code byron-genesis.json} document. */
@@ -52,13 +58,22 @@ public record ByronGenesis(long protocolMagic, long startTime, Map<String, Long>
     }
     long magic = longField(map(m, "protocolConsts"), "protocolMagic");
     long startTime = longField(m, "startTime");
-    Map<?, ?> nav = map(m, "nonAvvmBalances");
-    Map<String, Long> balances = new LinkedHashMap<>();
-    for (Map.Entry<?, ?> e : nav.entrySet()) {
-      // Byron genesis encodes lovelace as JSON strings (values can exceed a safe integer).
-      balances.put(String.valueOf(e.getKey()), longOf(e.getValue()));
+    return new ByronGenesis(
+        magic, startTime, balances(m, "nonAvvmBalances"), balances(m, "avvmDistr"));
+  }
+
+  /** Parse a funding map ({@code nonAvvmBalances} or {@code avvmDistr}); absent ⇒ empty. */
+  private static Map<String, Long> balances(Map<?, ?> root, String key) {
+    Object v = root.get(key);
+    if (!(v instanceof Map<?, ?> mm)) {
+      return Map.of(); // a network may lack one of the two funding maps entirely
     }
-    return new ByronGenesis(magic, startTime, balances);
+    Map<String, Long> out = new LinkedHashMap<>();
+    for (Map.Entry<?, ?> e : mm.entrySet()) {
+      // Byron genesis encodes lovelace as JSON strings (values can exceed a safe integer).
+      out.put(String.valueOf(e.getKey()), longOf(e.getValue()));
+    }
+    return out;
   }
 
   /**

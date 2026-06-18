@@ -18,8 +18,10 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.byron.ByronAddress;
+import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -73,7 +75,9 @@ public final class GenesisUtxo {
    * them.)
    */
   public static List<Entry> fromByronGenesis(ByronGenesis genesis) {
-    List<Entry> entries = new ArrayList<>(genesis.nonAvvmBalances().size());
+    List<Entry> entries =
+        new ArrayList<>(genesis.nonAvvmBalances().size() + genesis.avvmDistr().size());
+    // nonAvvmBalances: a real Byron address per key; TxId = Blake2b256(address-CBOR).
     for (Map.Entry<String, Long> balance : genesis.nonAvvmBalances().entrySet()) {
       long lovelace = balance.getValue();
       if (lovelace == 0) {
@@ -82,6 +86,19 @@ public final class GenesisUtxo {
       ByronAddress address = ByronAddress.fromBase58(balance.getKey());
       byte[] txId = Blake2b.hash256(address.toCbor());
       entries.add(new Entry(txId, 0, address, lovelace));
+    }
+    // avvmDistr (mainnet): each key is a base64url Ed25519 redeem pubkey funding a redeem address.
+    // ByronGenesisUtxo derives the address + its TxId = Blake2b256(redeem-address-CBOR); pinned by
+    // the no-dangling replay over real mainnet Byron (MainnetByronUtxoReplayIT).
+    for (Map.Entry<String, Long> balance : genesis.avvmDistr().entrySet()) {
+      long lovelace = balance.getValue();
+      if (lovelace == 0) {
+        continue;
+      }
+      byte[] redeemPubKey = Base64.getUrlDecoder().decode(balance.getKey());
+      byte[] addressCbor = ByronGenesisUtxo.redeemAddress(redeemPubKey);
+      ByronAddress address = ByronAddress.decode(addressCbor);
+      entries.add(new Entry(Blake2b.hash256(addressCbor), 0, address, lovelace));
     }
     return entries;
   }
