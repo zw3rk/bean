@@ -51,9 +51,10 @@ import javafx.stage.Stage;
 
 public final class WalletUiApp extends Application {
 
-  private static String sSocketPath;
-  private static String sInitialMnemonic;
-  private static int sNetwork = AddressBuilder.NETWORK_TESTNET;
+  // Per-session config, read from the JavaFX launch parameters in start() (no mutable static state).
+  // socketPath is genuinely mutable session state — the settings dialog reassigns it.
+  private String socketPath;
+  private int network = AddressBuilder.NETWORK_TESTNET;
 
   private WalletFxStore store;
   private SyncEngine syncEngine;
@@ -80,13 +81,18 @@ public final class WalletUiApp extends Application {
   private StackPane tabContent;
 
   public static void launch(String mnemonic, String socketPath) {
-    sInitialMnemonic = mnemonic;
-    sSocketPath = socketPath;
-    Application.launch(WalletUiApp.class);
+    // Pass the bootstrap config through JavaFX's launch parameters rather than mutable static
+    // fields (Application.launch instantiates the class reflectively, so getParameters() in start()
+    // is the supported handoff).
+    Application.launch(
+        WalletUiApp.class, mnemonic == null ? "" : mnemonic, socketPath == null ? "" : socketPath);
   }
 
   @Override
   public void start(Stage stage) {
+    java.util.List<String> launchArgs = getParameters().getRaw();
+    String initialMnemonic = launchArgs.isEmpty() ? "" : launchArgs.get(0);
+    this.socketPath = launchArgs.size() > 1 ? launchArgs.get(1) : "";
     store = new WalletFxStore();
     accountLabels =
         new AccountLabels(
@@ -128,8 +134,8 @@ public final class WalletUiApp extends Application {
 
     // Auto-connect if a mnemonic was provided on the CLI; otherwise offer to unlock a saved vault.
     // Failing both, the sidebar "+ Add/Import" button drives the GUI flow.
-    if (sInitialMnemonic != null && !sInitialMnemonic.isEmpty()) {
-      Thread.startVirtualThread(() -> initWallet(sInitialMnemonic));
+    if (!initialMnemonic.isEmpty()) {
+      Thread.startVirtualThread(() -> initWallet(initialMnemonic));
     } else if (WalletVault.exists(vaultPath())) {
       unlockVault();
     }
@@ -185,7 +191,7 @@ public final class WalletUiApp extends Application {
 
   private void showSettings() {
     javafx.scene.control.TextInputDialog dialog =
-        new javafx.scene.control.TextInputDialog(sSocketPath);
+        new javafx.scene.control.TextInputDialog(socketPath);
     dialog.setTitle("Settings");
     dialog.setHeaderText("Node Socket Path");
     dialog.setContentText("Socket:");
@@ -194,7 +200,7 @@ public final class WalletUiApp extends Application {
         .showAndWait()
         .ifPresent(
             path -> {
-              sSocketPath = path;
+              socketPath = path;
               syncLabel.setText("Socket: " + path);
               syncLabel.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
             });
@@ -258,7 +264,7 @@ public final class WalletUiApp extends Application {
         int account = s.activeAccount();
         String address =
             AddressBuilder.buildEnterpriseAddress(
-                s.activeHdWallet().paymentKeyHash(account, 0, 0), sNetwork);
+                s.activeHdWallet().paymentKeyHash(account, 0, 0), network);
         heroBanner.showAccount(
             accountLabels.label(account), address, s.account(account).lovelaceBalance());
       }
@@ -287,9 +293,9 @@ public final class WalletUiApp extends Application {
    */
   private void startEngines(HdWallet active) {
     stopEngines();
-    syncEngine = new SyncEngine(store, active, sSocketPath, sNetwork);
+    syncEngine = new SyncEngine(store, active, socketPath, network);
     syncEngine.startAutoSync();
-    chainFollower = new ChainFollower(store, active, sSocketPath, sNetwork);
+    chainFollower = new ChainFollower(store, active, socketPath, network);
     chainFollower.start();
   }
 
@@ -436,7 +442,7 @@ public final class WalletUiApp extends Application {
         new SendPanel(
             store,
             () -> store.current().activeHdWallet(),
-            sSocketPath,
+            socketPath,
             () -> {
               if (syncEngine != null) {
                 syncEngine.triggerSync(true);
@@ -446,7 +452,7 @@ public final class WalletUiApp extends Application {
     sendView.setVisible(false);
     tabContent.getChildren().add(sendView);
 
-    receiveView = new ReceivePanel(store, sNetwork).build();
+    receiveView = new ReceivePanel(store, network).build();
     receiveView.setVisible(false);
     tabContent.getChildren().add(receiveView);
 
@@ -454,7 +460,7 @@ public final class WalletUiApp extends Application {
         new TransactionHistoryPanel(
             store,
             () -> store.current().activeHdWallet(),
-            sSocketPath,
+            socketPath,
             () -> {
               if (syncEngine != null) {
                 syncEngine.triggerSync(true);
