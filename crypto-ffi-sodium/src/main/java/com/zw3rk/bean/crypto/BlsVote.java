@@ -96,12 +96,20 @@ public final class BlsVote {
    * Verify a single signature against a public key and message: the pairing equality {@code
    * e(H(message), pk) == e(sig, g2)}. Returns {@code false} (never throws) on a malformed key or
    * signature, so adversarial wire input is rejected, not crashed.
+   *
+   * <p><b>The public key (G2) and signature (G1) are full-validated</b> before the pairing —
+   * correct encoding, on-curve, in the prime-order subgroup, and not the identity ({@link
+   * #validG1}/{@link #validG2}). The pairing alone would accept a small-subgroup / rogue point
+   * (e.g. an identity key "verifies" an identity signature for any message), so skipping these
+   * checks is a verification bypass; doing them here closes it.
    */
   public static boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
     try {
+      byte[] pk = validG2(publicKey);
+      byte[] sig = validG1(signature);
       byte[] h = Bls12381.g1HashToGroup(message, SIG_DST);
-      byte[] lhs = Bls12381.millerLoop(h, publicKey);
-      byte[] rhs = Bls12381.millerLoop(signature, G2_GENERATOR);
+      byte[] lhs = Bls12381.millerLoop(h, pk);
+      byte[] rhs = Bls12381.millerLoop(sig, G2_GENERATOR);
       return Bls12381.finalVerify(lhs, rhs);
     } catch (RuntimeException e) {
       return false;
@@ -146,12 +154,18 @@ public final class BlsVote {
     return Bls12381.g1ScalarMul(h, reduce(secretKey));
   }
 
-  /** Verify a proof of possession for a public key. Returns {@code false} on malformed input. */
+  /**
+   * Verify a proof of possession for a public key. Returns {@code false} on malformed input. The
+   * public key (G2) and proof (G1) are full-validated (subgroup + non-identity) before the pairing
+   * — the PoP is itself the rogue-key defence, so it must not accept a rogue/small-subgroup point.
+   */
   public static boolean verifyProofOfPossession(byte[] publicKey, byte[] proof) {
     try {
+      byte[] pk = validG2(publicKey);
+      byte[] pop = validG1(proof);
       byte[] h = Bls12381.g1HashToGroup(publicKey, POP_DST);
-      byte[] lhs = Bls12381.millerLoop(h, publicKey);
-      byte[] rhs = Bls12381.millerLoop(proof, G2_GENERATOR);
+      byte[] lhs = Bls12381.millerLoop(h, pk);
+      byte[] rhs = Bls12381.millerLoop(pop, G2_GENERATOR);
       return Bls12381.finalVerify(lhs, rhs);
     } catch (RuntimeException e) {
       return false;
@@ -168,13 +182,52 @@ public final class BlsVote {
     return m;
   }
 
+  /**
+   * CBOR/ZCash compressed-point encoding: bit 6 (0x40) of the first byte flags the point at
+   * infinity.
+   */
+  private static final int INFINITY_FLAG = 0x40;
+
+  /**
+   * Validate an attacker-supplied compressed G1 point and return its canonical bytes: correct
+   * length, canonical encoding, on-curve, in the prime-order subgroup, and not the identity. {@link
+   * Bls12381#g1Uncompress} performs the encoding/on-curve/subgroup checks (throwing otherwise); the
+   * identity (which <em>is</em> in the subgroup) is rejected explicitly so a rogue identity element
+   * cannot be smuggled into a pairing.
+   */
+  private static byte[] validG1(byte[] point) {
+    if (point.length != SIGNATURE_SIZE) {
+      throw new IllegalArgumentException("G1 point must be " + SIGNATURE_SIZE + " bytes");
+    }
+    if ((point[0] & INFINITY_FLAG) != 0) {
+      throw new IllegalArgumentException("G1 point is the identity (point at infinity)");
+    }
+    return Bls12381.g1Uncompress(point); // on-curve + prime-order subgroup, else throws
+  }
+
+  /**
+   * Validate an attacker-supplied compressed G2 point and return its canonical bytes; see {@link
+   * #validG1}.
+   */
+  private static byte[] validG2(byte[] point) {
+    if (point.length != PUBLIC_KEY_SIZE) {
+      throw new IllegalArgumentException("G2 point must be " + PUBLIC_KEY_SIZE + " bytes");
+    }
+    if ((point[0] & INFINITY_FLAG) != 0) {
+      throw new IllegalArgumentException("G2 point is the identity (point at infinity)");
+    }
+    return Bls12381.g2Uncompress(point); // on-curve + prime-order subgroup, else throws
+  }
+
+  // Aggregation validates every input point (subgroup + non-identity) before adding it, so an
+  // off-subgroup or identity component cannot be folded into an aggregate signature / public key.
   private static byte[] foldG1(List<byte[]> points, String what) {
     if (points.isEmpty()) {
       throw new IllegalArgumentException("cannot aggregate an empty set of " + what);
     }
-    byte[] acc = points.get(0);
+    byte[] acc = validG1(points.get(0));
     for (int i = 1; i < points.size(); i++) {
-      acc = Bls12381.g1Add(acc, points.get(i));
+      acc = Bls12381.g1Add(acc, validG1(points.get(i)));
     }
     return acc;
   }
@@ -183,9 +236,9 @@ public final class BlsVote {
     if (points.isEmpty()) {
       throw new IllegalArgumentException("cannot aggregate an empty set of " + what);
     }
-    byte[] acc = points.get(0);
+    byte[] acc = validG2(points.get(0));
     for (int i = 1; i < points.size(); i++) {
-      acc = Bls12381.g2Add(acc, points.get(i));
+      acc = Bls12381.g2Add(acc, validG2(points.get(i)));
     }
     return acc;
   }

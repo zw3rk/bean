@@ -159,4 +159,95 @@ final class BlsVoteTest {
     byte[] voteOverPk = BlsVote.sign(sk, pk);
     assertFalse(BlsVote.verifyProofOfPossession(pk, voteOverPk));
   }
+
+  // ---- subgroup / identity / rogue-point hardening (security review) ----------------------------
+  //
+  // Verification must reject points that are not in the prime-order subgroup, and the identity
+  // (point at infinity). The on-curve-only pairing path would otherwise accept them — the off-
+  // subgroup rejection is delegated to Bls12381.g1Uncompress/g2Uncompress (the P1_IN_G1/P2_IN_G2
+  // check), which validG1/validG2 invoke; these tests cover the identity element (a concrete
+  // forgery), rogue keys that sum to the identity, and malformed encodings.
+
+  /** blst-compressed point at infinity: compression flag (0x80) + infinity flag (0x40), x = 0. */
+  private static byte[] g1Identity() {
+    byte[] p = new byte[BlsVote.SIGNATURE_SIZE];
+    p[0] = (byte) 0xc0;
+    return p;
+  }
+
+  private static byte[] g2Identity() {
+    byte[] p = new byte[BlsVote.PUBLIC_KEY_SIZE];
+    p[0] = (byte) 0xc0;
+    return p;
+  }
+
+  @Test
+  void verifyRejectsTheIdentityPointForgery() {
+    // Before hardening, verify(identity_pk, ANY message, identity_sig) returned TRUE — a universal
+    // forgery, since e(H(m), O) == e(O, g2) == 1 for every message. It must now be rejected.
+    byte[] m = msg("any message at all");
+    assertFalse(
+        BlsVote.verify(g2Identity(), m, g1Identity()),
+        "identity pk + identity sig must not verify");
+
+    BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
+    byte[] pk = BlsVote.publicKey(sk);
+    byte[] sig = BlsVote.sign(sk, m);
+    assertFalse(BlsVote.verify(g2Identity(), m, sig), "identity pk must not verify a real sig");
+    assertFalse(
+        BlsVote.verify(pk, m, g1Identity()), "identity sig must not verify under a real key");
+  }
+
+  @Test
+  void verifyProofOfPossessionRejectsIdentity() {
+    assertFalse(BlsVote.verifyProofOfPossession(g2Identity(), g1Identity()));
+  }
+
+  @Test
+  void verifyRejectsWrongLengthPublicKey() {
+    BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
+    byte[] m = msg("m");
+    byte[] sig = BlsVote.sign(sk, m);
+    assertFalse(BlsVote.verify(new byte[BlsVote.PUBLIC_KEY_SIZE - 1], m, sig));
+    assertFalse(BlsVote.verify(new byte[BlsVote.PUBLIC_KEY_SIZE + 1], m, sig));
+  }
+
+  @Test
+  void aggregateRejectsAnIdentityComponent() {
+    byte[] realSig = BlsVote.sign(BlsVote.secretKeyFromSeed(msg("c-0")), msg("m"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> BlsVote.aggregateSignatures(List.of(realSig, g1Identity())));
+    byte[] realPk = BlsVote.publicKey(BlsVote.secretKeyFromSeed(msg("c-0")));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> BlsVote.aggregatePublicKeys(List.of(realPk, g2Identity())));
+  }
+
+  @Test
+  void fastAggregateVerifyRejectsIdentityInTheKeySet() {
+    byte[] m = msg("slot=1|eb=00");
+    List<byte[]> pks = new ArrayList<>();
+    List<byte[]> sigs = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      BigInteger sk = BlsVote.secretKeyFromSeed(msg("c-" + i));
+      pks.add(BlsVote.publicKey(sk));
+      sigs.add(BlsVote.sign(sk, m));
+    }
+    byte[] aggSig = BlsVote.aggregateSignatures(sigs);
+    pks.add(g2Identity()); // a rogue identity key smuggled into the committee key set
+    assertFalse(BlsVote.fastAggregateVerify(pks, m, aggSig));
+  }
+
+  @Test
+  void fastAggregateVerifyRejectsRogueKeysSummingToIdentity() {
+    // pk and -pk are each a valid subgroup point, but their aggregate is the identity — which the
+    // verify path must reject (an aggregate public key of the point at infinity).
+    byte[] m = msg("m");
+    BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
+    byte[] pk = BlsVote.publicKey(sk);
+    byte[] negPk = Bls12381.g2Neg(pk);
+    byte[] sig = BlsVote.sign(sk, m);
+    assertFalse(BlsVote.fastAggregateVerify(List.of(pk, negPk), m, sig));
+  }
 }
