@@ -140,21 +140,28 @@ public final class TxSubmission2 {
   /** Read the 32-byte txid out of its {@code [6, bstr32]} era arm. */
   private static byte[] readTxId(CborReader r) {
     r.readArrayHeader();
-    long era = r.readUInt();
-    if (era != CONWAY_ERA) {
-      throw new ProtocolException("non-Conway txid era index " + era);
-    }
+    requireConwayEra(r.readUInt(), "txid");
     return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
   }
 
   /** Read the inner Conway tx CBOR out of its {@code [6, #6.24(tx)]} era arm. */
   private static byte[] readTx(CborReader r) {
     r.readArrayHeader();
-    long era = r.readUInt();
-    if (era != CONWAY_ERA) {
-      throw new ProtocolException("non-Conway tx era index " + era);
-    }
+    requireConwayEra(r.readUInt(), "tx");
     return r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  /**
+   * Enforce the Conway era arm, naming the era via the registry: a recognised-but-not-yet-decodable
+   * era vs an unknown index get distinct, clearer messages than a bare "non-Conway ... index N".
+   */
+  private static void requireConwayEra(long era, String what) {
+    if (era != CONWAY_ERA) {
+      throw new ProtocolException(
+          Era.forTelescopeIndex((int) era)
+              .map(e -> what + " era " + e + " (index " + era + ") is not yet decodable")
+              .orElse("unknown " + what + " era index " + era));
+    }
   }
 
   /** Read a CBOR list (definite or indefinite) applying {@code item} per element. */
