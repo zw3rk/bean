@@ -297,7 +297,7 @@ public final class ConwayTx {
             case 3 -> validityEnd[0] = r.readUInt(); // invalid_hereafter (ttl)
             case 4 ->
                 certificates[0] =
-                    decodeCertificates(r, requiredKeyWitnesses, requiredScriptWitnesses);
+                    decodeCertificates(r, requiredKeyWitnesses, requiredScriptWitnesses, preConway);
             case 5 -> // {reward_account => coin}
                 withdrawals[0] = sumWithdrawals(r, requiredKeyWitnesses, withdrawalEntries);
             case 6 -> {
@@ -472,7 +472,7 @@ public final class ConwayTx {
   }
 
   private static Certificates decodeCertificates(
-      CborReader r, List<byte[]> witnesses, List<byte[]> scriptWitnesses) {
+      CborReader r, List<byte[]> witnesses, List<byte[]> scriptWitnesses, boolean preConway) {
     int[] keyRegs = {0};
     int[] keyDeregs = {0};
     boolean[] poolReg = {false};
@@ -627,6 +627,26 @@ public final class ConwayTx {
               deposits[0] += deposit;
               certs.add(new Cert.RegDeleg(c, new Cert.Delegatee.StakeVote(pool, drep), deposit));
               skipItems(r, rest - 4);
+            }
+            case 5 -> {
+              // genesis_key_delegation [5, genesishash, genesis_delegate_hash, vrf_keyhash] —
+              // Shelley→Babbage only (removed in Conway). No deposit; not modelled for
+              // conservation.
+              if (!preConway) {
+                throw new IllegalStateException(
+                    "certificate tag 5 (genesis_key_delegation) is not valid in Conway");
+              }
+              skipItems(r, rest);
+            }
+            case 6 -> {
+              // move_instantaneous_rewards [6, {pot, {credential => coin}}] — Shelley→Babbage only
+              // (removed in Conway). Moves reserves/treasury into reward accounts; no tx UTxO
+              // deposit, so it does not enter the (UTxO) value-conservation balance.
+              if (!preConway) {
+                throw new IllegalStateException(
+                    "certificate tag 6 (move_instantaneous_rewards) is not valid in Conway");
+              }
+              skipItems(r, rest);
             }
             default -> throw new IllegalStateException("unknown certificate tag " + tag);
           }
@@ -1148,7 +1168,7 @@ public final class ConwayTx {
                 BigInteger amount = r.readBigInteger();
                 if (preConway && amount.signum() == 0) {
                   return; // pre-Conway decoded with decodeWord64 then pruned zeros (see
-                          // decodeBodies)
+                  // decodeBodies)
                 }
                 requireAmountDomain(amount, mint);
                 quantities.merge(new AssetId(policyId, assetName), amount, BigInteger::add);

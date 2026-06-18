@@ -97,4 +97,48 @@ final class PreConwayDecodeTest {
     assertEquals(1, tx.inputs().size(), "the body still decodes; the update field is skipped");
     assertEquals(100, tx.fee(), "the fee after the skipped key is read correctly");
   }
+
+  // {…, 4:[[6,[0,{}]]]} — a move_instantaneous_rewards (MIR) certificate (tag 6).
+  private static final String MIR_CERT_BODY =
+      "a4"
+          + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
+          + "01 81 82 4100 1a000f4240"
+          + "02 1864"
+          + "04 81 82 06 82 00 a0";
+
+  // {…, 4:[[5,h28,h28,h32]]} — a genesis_key_delegation certificate (tag 5).
+  private static final String GENESIS_DELEG_BODY =
+      "a4"
+          + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
+          + "01 81 82 4100 1a000f4240"
+          + "02 1864"
+          + "04 81 84 05 581c 11111111111111111111111111111111111111111111111111111111"
+          + " 581c 22222222222222222222222222222222222222222222222222222222"
+          + " 5820 0000000000000000000000000000000000000000000000000000000000000000";
+
+  @Test
+  void mirCertTag6IsAcceptedPreConwayButRejectedInConway() {
+    assertThrows(
+        IllegalStateException.class,
+        () -> ConwayTx.decodeBody(hex(MIR_CERT_BODY), false),
+        "Conway removed certificate tag 6 (move_instantaneous_rewards)");
+
+    Transaction tx = ConwayTx.decodeBody(hex(MIR_CERT_BODY), true);
+    assertEquals(0, tx.certificates().keyRegistrations(), "MIR carries no stake deposit");
+    assertEquals(0, tx.certificates().explicitDeposits(), "MIR contributes no tx deposit");
+    assertEquals(100, tx.fee(), "the body decodes past the MIR certificate");
+  }
+
+  @Test
+  void genesisKeyDelegationTag5IsAcceptedPreConwayButRejectedInConway() {
+    assertThrows(
+        IllegalStateException.class,
+        () -> ConwayTx.decodeBody(hex(GENESIS_DELEG_BODY), false),
+        "Conway removed certificate tag 5 (genesis_key_delegation)");
+
+    Transaction tx = ConwayTx.decodeBody(hex(GENESIS_DELEG_BODY), true);
+    assertEquals(
+        0, tx.certificates().explicitDeposits(), "genesis delegation contributes no deposit");
+    assertEquals(100, tx.fee(), "the body decodes past the genesis-delegation certificate");
+  }
 }

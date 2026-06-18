@@ -1,0 +1,80 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.HexFormat;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The ADA value-preservation equation ({@link ValueConservation}). Synthetic transactions exercise
+ * the balance {@code Σin + withdrawals + refunds == Σout + fee + deposits + donation}, including
+ * the stake-registration deposit term. The full rule is verified on 1.8M real mainnet transactions
+ * by {@code MultiEraConservationIT}.
+ */
+final class ValueConservationTest {
+
+  private static final long KEY_DEPOSIT = 2_000_000L;
+
+  private static byte[] hex(String h) {
+    return HexFormat.of().parseHex(h.replace(" ", ""));
+  }
+
+  // {0:[input], 1:[[h'00', 900000]], 2:100000} — a plain payment.
+  private static final String PAYMENT =
+      "a3"
+          + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
+          + "01 81 82 4100 1a000dbba0"
+          + "02 1a000186a0";
+
+  // {…, 4:[[0,[0,h28]]]} — payment plus a stake_registration certificate (+keyDeposit).
+  private static final String PAYMENT_WITH_STAKE_REG =
+      "a4"
+          + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
+          + "01 81 82 4100 1a000dbba0"
+          + "02 1a000186a0"
+          + "04 81 82 00 82 00 581c 11111111111111111111111111111111111111111111111111111111";
+
+  @Test
+  void plainPaymentConservesWhenInputEqualsOutputPlusFee() {
+    Transaction tx = ConwayTx.decodeBody(hex(PAYMENT), false);
+    // output 900000 + fee 100000 = 1000000.
+    assertEquals(1_000_000, ValueConservation.produced(tx, KEY_DEPOSIT), "produced = out + fee");
+    assertTrue(
+        ValueConservation.isConserved(1_000_000, tx, KEY_DEPOSIT),
+        "input 1_000_000 conserves exactly");
+    assertFalse(
+        ValueConservation.isConserved(999_999, tx, KEY_DEPOSIT), "a short input is not conserved");
+  }
+
+  @Test
+  void stakeRegistrationAddsAKeyDepositToTheProducedSide() {
+    Transaction tx = ConwayTx.decodeBody(hex(PAYMENT_WITH_STAKE_REG), false);
+    assertEquals(1, tx.certificates().keyRegistrations(), "one stake registration");
+    // produced = output 900000 + fee 100000 + keyDeposit 2_000_000.
+    assertEquals(3_000_000, ValueConservation.produced(tx, KEY_DEPOSIT), "deposit enters produced");
+    assertTrue(
+        ValueConservation.isConserved(3_000_000, tx, KEY_DEPOSIT),
+        "input must also cover the deposit");
+    assertFalse(
+        ValueConservation.isConserved(1_000_000, tx, KEY_DEPOSIT),
+        "without the deposit the balance fails");
+  }
+}
