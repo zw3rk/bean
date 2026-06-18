@@ -147,28 +147,17 @@ public final class ScriptDataBuilder {
     if (includeAda) {
       outer.add(new byte[][] {b(EMPTY), map(List.<byte[][]>of(new byte[][] {b(EMPTY), i(coin)}))});
     }
-    // Group asset quantities by policy id, both levels ascending by unsigned bytes.
-    List<byte[]> policies = new ArrayList<>();
-    for (AssetId aid : assets.quantities().keySet()) {
-      if (policies.stream().noneMatch(p -> java.util.Arrays.equals(p, aid.policyId()))) {
-        policies.add(aid.policyId());
-      }
-    }
-    policies.sort((x, y) -> java.util.Arrays.compareUnsigned(x, y));
-    for (byte[] policy : policies) {
-      List<AssetId> names = new ArrayList<>();
-      for (AssetId aid : assets.quantities().keySet()) {
-        if (java.util.Arrays.equals(aid.policyId(), policy)) {
-          names.add(aid);
-        }
-      }
-      names.sort((x, y) -> java.util.Arrays.compareUnsigned(x.assetName(), y.assetName()));
-      List<byte[][]> inner = new ArrayList<>(names.size());
-      for (AssetId aid : names) {
-        inner.add(new byte[][] {b(aid.assetName()), iBig(assets.quantities().get(aid))});
-      }
-      outer.add(new byte[][] {b(policy), map(inner)});
-    }
+    // Group asset quantities by policy id, both levels ascending by unsigned bytes (Plutus
+    // consensus order) — via the shared MultiAsset.grouped combinator (one O(n log n) pass, where
+    // this previously re-derived the groups with quadratic stream/keySet scans).
+    assets
+        .grouped(java.util.Arrays::compareUnsigned)
+        .forEach(
+            (policy, names) -> {
+              List<byte[][]> inner = new ArrayList<>(names.size());
+              names.forEach((name, qty) -> inner.add(new byte[][] {b(name), iBig(qty)}));
+              outer.add(new byte[][] {b(policy), map(inner)});
+            });
     return map(outer);
   }
 

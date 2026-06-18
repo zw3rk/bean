@@ -17,7 +17,10 @@
 package com.zw3rk.bean.ledger.conway;
 
 import java.math.BigInteger;
+import java.util.Comparator;
 import java.util.Map;
+import java.util.NavigableMap;
+import java.util.TreeMap;
 
 /**
  * A bundle of native-asset quantities keyed by {@link AssetId}. An empty bundle
@@ -58,5 +61,22 @@ public record MultiAsset(Map<AssetId, BigInteger> quantities) {
       BigInteger signed = sign < 0 ? entry.getValue().negate() : entry.getValue();
       accumulator.merge(entry.getKey(), signed, BigInteger::add);
     }
+  }
+
+  /**
+   * Regroup the flat {@code (policyId, assetName) -> quantity} map into the nested {@code policyId
+   * -> (assetName -> quantity)} form the wire/Plutus encoders need, with both levels ordered by
+   * {@code order}. The single grouping primitive the three encoders share — they vary only by the
+   * comparator (CBOR length-first canonical, Haskell {@code Ord} lexicographic, or Plutus consensus
+   * order), so the ordering is now an explicit argument rather than three copy-pasted regroupings.
+   */
+  public NavigableMap<byte[], NavigableMap<byte[], BigInteger>> grouped(Comparator<byte[]> order) {
+    NavigableMap<byte[], NavigableMap<byte[], BigInteger>> byPolicy = new TreeMap<>(order);
+    quantities.forEach(
+        (id, amount) ->
+            byPolicy
+                .computeIfAbsent(id.policyId(), p -> new TreeMap<>(order))
+                .put(id.assetName(), amount));
+    return byPolicy;
   }
 }

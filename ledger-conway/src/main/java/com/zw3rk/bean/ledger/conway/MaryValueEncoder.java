@@ -20,8 +20,6 @@ import com.zw3rk.bean.cbor.CborWriter;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.Map;
-import java.util.TreeMap;
 
 /**
  * A byte-identical re-encoder for a Conway/Mary {@code value} (coin + native-asset bundle),
@@ -90,22 +88,17 @@ public final class MaryValueEncoder {
   private static void encodeMultiAsset(CborWriter w, MultiAsset ma) {
     // Regroup the flat (policyId, assetName) -> qty map into policyId -> (assetName -> qty), with
     // both levels sorted by lexicographic unsigned-byte order (the reference's Map key order).
-    TreeMap<byte[], TreeMap<byte[], BigInteger>> byPolicy = new TreeMap<>(LEX);
-    for (Map.Entry<AssetId, BigInteger> entry : ma.quantities().entrySet()) {
-      AssetId id = entry.getKey();
-      byPolicy
-          .computeIfAbsent(id.policyId(), p -> new TreeMap<>(LEX))
-          .put(id.assetName(), entry.getValue());
-    }
+    var byPolicy = ma.grouped(LEX);
     w.writeMapHeader(byPolicy.size());
-    for (Map.Entry<byte[], TreeMap<byte[], BigInteger>> policy : byPolicy.entrySet()) {
-      w.writeBytes(policy.getKey());
-      TreeMap<byte[], BigInteger> assets = policy.getValue();
-      w.writeMapHeader(assets.size());
-      for (Map.Entry<byte[], BigInteger> asset : assets.entrySet()) {
-        w.writeBytes(asset.getKey());
-        w.writeInteger(asset.getValue());
-      }
-    }
+    byPolicy.forEach(
+        (policy, assets) -> {
+          w.writeBytes(policy);
+          w.writeMapHeader(assets.size());
+          assets.forEach(
+              (name, amount) -> {
+                w.writeBytes(name);
+                w.writeInteger(amount);
+              });
+        });
   }
 }

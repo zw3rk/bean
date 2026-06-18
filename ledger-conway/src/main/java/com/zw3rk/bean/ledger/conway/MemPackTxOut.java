@@ -22,7 +22,6 @@ import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.TreeMap;
 
 /**
  * Re-encode a UTxO-HD MemPack {@code TxOut} (a value in the snapshot's {@code tables} map) as a
@@ -276,14 +275,7 @@ public final class MemPackTxOut {
    * Group {@code {AssetId => amount}} into {@code {policy => {name => amount}}} in canonical order.
    */
   private static void writeMultiAsset(CborWriter w, MultiAsset multiAsset) {
-    TreeMap<byte[], TreeMap<byte[], BigInteger>> byPolicy = new TreeMap<>(CANONICAL);
-    multiAsset
-        .quantities()
-        .forEach(
-            (id, amount) ->
-                byPolicy
-                    .computeIfAbsent(id.policyId(), k -> new TreeMap<>(CANONICAL))
-                    .put(id.assetName(), amount));
+    var byPolicy = multiAsset.grouped(CANONICAL);
     w.writeMapHeader(byPolicy.size());
     byPolicy.forEach(
         (policy, assets) -> {
