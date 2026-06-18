@@ -1,0 +1,184 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.replay;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.ValueConservation;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.Witnessing;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * A unified multi-era <b>validating</b> UTxO replay (genesis-sync goal #5) — the segwit-era
+ * orchestration that ties together the individually-verified validation components into a single
+ * value-carrying pass, era-aware:
+ *
+ * <ul>
+ *   <li><b>decode</b> — {@link ConwayTx#decodeBodies} with the era's value domain ({@code
+ *       preConway} for arm &lt; 7: pruned zero assets, deduped set inputs, the {@code update}
+ *       field);
+ *   <li><b>witnesses (UTXOW)</b> — every vkey witness is a valid Ed25519 signature over the tx id
+ *       ({@link Witnessing#vkeyWitnessesValid}; the tx id is {@code Blake2b256} of the body, so one
+ *       decode feeds both this and the value check);
+ *   <li><b>value conservation</b> — {@code consumed == produced} ({@link ValueConservation}) for
+ *       every transaction whose inputs resolve in the carried UTxO;
+ *   <li><b>UTxO transition</b> — a valid tx consumes its inputs and produces its outputs; a phase-2
+ *       failure (in {@code invalid_transactions}) consumes collateral and produces the collateral
+ *       return instead (the Babbage rule), mirroring {@link UtxoProjection}.
+ * </ul>
+ *
+ * <p>The carried UTxO maps {@code (txId, index) -> coin}. Seeded from the (Byron/Shelley) genesis
+ * or a snapshot, this is the engine of a from-genesis validated replay; it is the segwit complement
+ * to the Byron-era {@code ByronUtxoReplay}. Native-script and phase-2 validation are layered
+ * separately (verified by {@code MultiEraNativeScriptIT} and the phase-2 differential).
+ *
+ * <p><b>Mutable accumulator.</b> A replay is an inherently sequential fold; the mutable UTxO is
+ * confined here and is not thread-safe (drive from one replay thread). Pool-registration
+ * transactions are excluded from the ADA conservation check (their deposit depends on untracked
+ * pool state).
+ */
+public final class MultiEraReplay {
+
+  private record Ref(ByteBuffer txId, long index) {}
+
+  private final Map<Ref, Long> utxo = new HashMap<>();
+  private final long keyDeposit;
+
+  private long txApplied;
+  private long conservationChecked;
+  private long witnessViolations;
+  private long conservationViolations;
+
+  /**
+   * @param keyDeposit the protocol stake-key deposit (mainnet 2_000_000) for the conservation rule
+   */
+  public MultiEraReplay(long keyDeposit) {
+    this.keyDeposit = keyDeposit;
+  }
+
+  /** Seed one genesis/snapshot output: its {@code (txId, index)} and coin. */
+  public void seedOutput(byte[] txId, long index, long coin) {
+    utxo.put(new Ref(ByteBuffer.wrap(txId.clone()), index), coin);
+  }
+
+  /**
+   * Validate and apply one era-tagged segwit block ({@code [arm, [header, bodies, witnessSets,
+   * …]]}). Byron blocks (arm &lt; 2) are not handled here (see {@code ByronUtxoReplay}). Witness or
+   * conservation failures are counted ({@link #witnessViolations}/{@link #conservationViolations});
+   * a strict driver would instead reject the block.
+   */
+  public void applyBlock(byte[] rawBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
+    r.readArrayHeader(); // [arm, block]
+    int arm = (int) r.readUInt();
+    if (arm < 2) {
+      return; // Byron — replayed by ByronUtxoReplay
+    }
+    boolean preConway = arm < 7;
+    long n = r.readArrayHeader(); // [header, bodies, witnessSets, aux, invalid?]
+    List<byte[]> items = new ArrayList<>();
+    for (long i = 0; i < n; i++) {
+      items.add(bytes(r.readRawItem()));
+    }
+    List<Transaction> txs = ConwayTx.decodeBodies(items.get(1), preConway);
+    List<WitnessSet> witnessSets = ConwayTx.decodeWitnessSets(items.get(2));
+    Set<Integer> invalid =
+        items.size() >= 5 ? ConwayTx.decodeInvalidTransactions(items.get(4)) : Set.of();
+
+    for (int i = 0; i < txs.size(); i++) {
+      Transaction tx = txs.get(i);
+      WitnessSet ws = witnessSets.get(i);
+      if (invalid.contains(i)) {
+        applyInvalid(tx);
+      } else {
+        applyValid(tx, ws);
+      }
+    }
+  }
+
+  private void applyValid(Transaction tx, WitnessSet ws) {
+    txApplied++;
+    // UTXOW: every vkey witness signs the tx id (= Blake2b256 of the body).
+    if (!Witnessing.vkeyWitnessesValid(tx.txId(), ws)) {
+      witnessViolations++;
+    }
+    long resolvedInputCoin = 0;
+    boolean allResolved = true;
+    for (Transaction.Input in : tx.inputs()) {
+      Long coin = utxo.remove(new Ref(ByteBuffer.wrap(in.txId()), in.index()));
+      if (coin == null) {
+        allResolved = false;
+      } else {
+        resolvedInputCoin += coin;
+      }
+    }
+    for (int j = 0; j < tx.outputs().size(); j++) {
+      utxo.put(new Ref(ByteBuffer.wrap(tx.txId()), j), tx.outputs().get(j).value().coin());
+    }
+    if (allResolved && !tx.certificates().poolRegistration()) {
+      conservationChecked++;
+      if (!ValueConservation.isConserved(resolvedInputCoin, tx, keyDeposit)) {
+        conservationViolations++;
+      }
+    }
+  }
+
+  private void applyInvalid(Transaction tx) {
+    // Phase-2 failure: collateral consumed, collateral return produced at TxIx = number of outputs.
+    for (Transaction.Input in : tx.collateral().inputs()) {
+      utxo.remove(new Ref(ByteBuffer.wrap(in.txId()), in.index()));
+    }
+    if (tx.collateral().returnOutput() != null) {
+      utxo.put(
+          new Ref(ByteBuffer.wrap(tx.txId()), tx.outputs().size()),
+          tx.collateral().returnOutput().value().coin());
+    }
+  }
+
+  public int utxoSize() {
+    return utxo.size();
+  }
+
+  public long txApplied() {
+    return txApplied;
+  }
+
+  public long conservationChecked() {
+    return conservationChecked;
+  }
+
+  public long witnessViolations() {
+    return witnessViolations;
+  }
+
+  public long conservationViolations() {
+    return conservationViolations;
+  }
+
+  private static byte[] bytes(MemorySegment s) {
+    return s.toArray(ValueLayout.JAVA_BYTE);
+  }
+}
