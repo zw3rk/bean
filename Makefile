@@ -222,6 +222,10 @@ perf-diff: ## 🔀 Cross-check bean blockprop vs a cardano-node+locli reference 
 	@test -n "$(strip $(BEAN_JSON))" -a -n "$(strip $(REF_JSON))" || { printf "$(C_B)perf-diff needs BEAN_JSON= and REF_JSON= (see scripts/perf-diff.sh for the gated devnet procedure)$(C_RST)\n"; exit 2; }
 	$(NIX) ./scripts/perf-diff.sh "$(strip $(BEAN_JSON))" "$(strip $(REF_JSON))"
 
+perf-diff-devnet: ## 🔀 Parity gate end-to-end: bean recording (BEAN_JFR=) → blockprop → vs locli REF_JSON=; locli leg owner-gated (lode/runbooks/perf-diff-parity.md)
+	@test -n "$(strip $(BEAN_JFR))" -a -n "$(strip $(REF_JSON))" || { printf "$(C_B)perf-diff-devnet needs BEAN_JFR= and REF_JSON= (see lode/runbooks/perf-diff-parity.md)$(C_RST)\n"; exit 2; }
+	BEAN_JFR="$(strip $(BEAN_JFR))" REF_JSON="$(strip $(REF_JSON))" OUT="$(strip $(OUT))" $(NIX) ./scripts/perf-diff-devnet.sh
+
 #=== Living documentation (rule 2) =============================================
 docs: ## 📚 Refresh lode/ indices (OKF frontmatter + per-dir index.md — ADR-0019)
 	$(NIX) ./scripts/lode-frontmatter.sh
