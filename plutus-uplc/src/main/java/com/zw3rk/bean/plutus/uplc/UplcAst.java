@@ -76,11 +76,7 @@ public final class UplcAst {
     record Constant(Const value) implements Term {}
 
     /** A reference to a builtin function by index. */
-    record Builtin(int index, java.util.List<Type> forceTypes) implements Term {
-      public Builtin(int index) {
-        this(index, java.util.List.of());
-      }
-    }
+    record Builtin(int index) implements Term {}
 
     /** Suspends (delays) a computation: {@code (delay term)}. */
     record Delay(Term term) implements Term {}

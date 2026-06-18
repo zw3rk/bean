@@ -242,7 +242,7 @@ class OnChainScriptDifferentialTest {
     /** Collect the textual names of every builtin referenced in a term. */
     private static void collectBuiltins(UplcAst.Term t, Set<String> out) {
         switch (t) {
-            case UplcAst.Term.Builtin(int idx, var ignored) ->
+            case UplcAst.Term.Builtin(int idx) ->
                 out.add(UplcParser.builtinName(UplcAst.BuiltinFunction.byIndex(idx)));
             case UplcAst.Term.Apply(var f, var a) -> { collectBuiltins(f, out); collectBuiltins(a, out); }
             case UplcAst.Term.Lambda(var n, var b) -> collectBuiltins(b, out);

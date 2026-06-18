@@ -347,7 +347,7 @@ public final class CekMachine {
           case UplcAst.Term.Constant(var constVal) ->
               new CekState.Returning(new CekValue.Con(constVal));
 
-          case UplcAst.Term.Builtin(int index, var forceTypes) -> {
+          case UplcAst.Term.Builtin(int index) -> {
             var builtin = UplcAst.BuiltinFunction.byIndex(index);
             yield new CekState.Returning(new CekValue.BuiltinApp(builtin, List.of()));
           }

@@ -249,7 +249,7 @@ class ConformanceTest {
       case UplcAst.Term.Delay(var body) -> "(delay " + formatTermResolvedDepth(body, depth) + ")";
       case UplcAst.Term.Force(var body) -> "(force " + formatTermResolvedDepth(body, depth) + ")";
       case UplcAst.Term.Error() -> "(error)";
-      case UplcAst.Term.Builtin(int idx, var _) ->
+      case UplcAst.Term.Builtin(int idx) ->
           "(builtin " + snakeToCamel(camelToKebab(UplcAst.BuiltinFunction.byIndex(idx).name())) + ")";
       case UplcAst.Term.Variable(var name) -> {
         // 1-based de Bruijn → outermost-based binder level for printing:
@@ -300,7 +300,7 @@ class ConformanceTest {
       case UplcAst.Term.Delay(var body) -> "(delay " + formatTerm(body) + ")";
       case UplcAst.Term.Force(var body) -> "(force " + formatTerm(body) + ")";
       case UplcAst.Term.Error() -> "(error)";
-      case UplcAst.Term.Builtin(int idx, var _) ->
+      case UplcAst.Term.Builtin(int idx) ->
           "(builtin " + snakeToCamel(camelToKebab(UplcAst.BuiltinFunction.byIndex(idx).name())) + ")";
       case UplcAst.Term.Variable(var name) -> varName(name);
       case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> formatConstrTerm(tag, fields);

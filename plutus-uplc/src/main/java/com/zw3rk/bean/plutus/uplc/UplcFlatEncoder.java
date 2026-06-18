@@ -176,7 +176,7 @@ public final class UplcFlatEncoder {
         encodeTerm(w, body);
       }
       case UplcAst.Term.Error() -> w.writeBits(6, 4);
-      case UplcAst.Term.Builtin(int idx, var _) -> {
+      case UplcAst.Term.Builtin(int idx) -> {
         w.writeBits(7, 4);
         encodeBuiltinIndex(w, idx);
       }

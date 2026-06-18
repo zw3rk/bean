@@ -183,7 +183,7 @@ class Regression_builtin_flat_tags {
                 new UplcAst.Term.Builtin(tag));
             byte[] flat = UplcFlatEncoder.encode(program);
             var decoded = UplcFlatDecoder.decode(flat).term();
-            if (decoded instanceof UplcAst.Term.Builtin(int idx, var forceTypes)) {
+            if (decoded instanceof UplcAst.Term.Builtin(int idx)) {
                 assertEquals(tag, idx, "flat round-trip changed the builtin tag");
             } else {
                 fail("flat round-trip of tag " + tag + " did not decode to a builtin: " + decoded);

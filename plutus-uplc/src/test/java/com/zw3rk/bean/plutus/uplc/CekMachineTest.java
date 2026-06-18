@@ -104,7 +104,7 @@ class CekMachineTest {
                 }
                 case UplcAst.Term.Constant(var c) ->
                     new CekMachine.CekState.Returning(new CekMachine.CekValue.Con(c));
-                case UplcAst.Term.Builtin(int idx, var ft) -> {
+                case UplcAst.Term.Builtin(int idx) -> {
                   var b = UplcAst.BuiltinFunction.byIndex(idx);
                   yield new CekMachine.CekState.Returning(
                       new CekMachine.CekValue.BuiltinApp(b, List.of()));
