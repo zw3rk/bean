@@ -35,6 +35,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.node.forge.LeiosVotingKey;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.RelayServer;
 import com.zw3rk.bean.storage.ChainDb;
@@ -61,10 +62,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * the network". With {@code --listen <port>} it additionally <b>serves as a dial-able Leios
  * relay</b> (participation Level 1): inbound peers pull our followed RB chain
  * (ChainSync/BlockFetch) <em>and</em> the Leios layer (LeiosNotify/LeiosFetch) from a {@link
- * LeiosRelayStore} the follow keeps current. Usage:
+ * LeiosRelayStore} the follow keeps current. With {@code --vote-key <dir>} it additionally <b>casts
+ * committee votes</b> (participation Level 2): on each validated EB it BLS-signs a {@link
+ * LeiosVoteCaster} vote and diffuses it over LeiosNotify. (Real committee membership + {@code
+ * --voter-id} are owner-gated — see {@code lode/plan/leios-participation.md}.) Usage:
  *
- * <pre>gradle :node-app:leiosFollow \
- *     -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR] [--listen PORT]"
+ * <pre>gradle :node-app:leiosFollow -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR] \
+ *     [--listen PORT] [--vote-key DIR --voter-id N]"
  * </pre>
  */
 public final class LeiosFollowMain {
@@ -80,6 +84,8 @@ public final class LeiosFollowMain {
     long magic = 164L;
     Path dbDir = Path.of("db", "leios");
     int listenPort = 0; // 0 = follow only; >0 = also serve as a Leios relay
+    Path voteKeyDir = null; // when set, cast committee votes on validated EBs (Level 2)
+    int voterId = 0; // our Fait-Accompli committee index (word16) — owner-supplied for now
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--host" -> host = args[++i];
@@ -87,6 +93,8 @@ public final class LeiosFollowMain {
         case "--magic" -> magic = Long.parseLong(args[++i]);
         case "--db" -> dbDir = Path.of(args[++i]);
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
+        case "--vote-key" -> voteKeyDir = Path.of(args[++i]);
+        case "--voter-id" -> voterId = Integer.parseInt(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -95,6 +103,19 @@ public final class LeiosFollowMain {
     // Store-and-forward state: the EBs/txs/votes we follow, re-served to downstream peers (Level
     // 1).
     LeiosRelayStore relayStore = new LeiosRelayStore();
+
+    // Level 2: when a BLS voting key is given, cast a committee vote on each validated EB and
+    // diffuse it over LeiosNotify (via the relay store). Real committee membership + the voter_id
+    // are owner-gated (they derive from the magic-164 stake distribution bean does not track), so
+    // voter_id is supplied explicitly here. Print our voting public key for on-chain registration.
+    LeiosVoteCaster voteCaster = null;
+    if (voteKeyDir != null) {
+      LeiosVotingKey key = LeiosVotingKey.loadFrom(voteKeyDir);
+      voteCaster = new LeiosVoteCaster(key.secretKey(), voterId);
+      System.out.printf(
+          "🗳  Leios voter enabled: voterId=%d, voting public key (register on-chain) = %s%n",
+          voterId, java.util.HexFormat.of().formatHex(voteCaster.publicKey()));
+    }
     AtomicBoolean running = new AtomicBoolean(true);
     Runtime.getRuntime()
         .addShutdownHook(
@@ -138,7 +159,7 @@ public final class LeiosFollowMain {
         // followRbChain establishes chain-sync first, then starts the EB layer (the relay appears
         // to
         // offer LeiosNotify only once ChainSync is established — the order the focused IT used).
-        followRbChain(mux, chainDb, relayStore, running);
+        followRbChain(mux, chainDb, relayStore, voteCaster, running);
       } catch (RuntimeException disconnected) {
         System.err.println("⚠ connection ended: " + disconnected.getMessage());
       }
@@ -153,7 +174,11 @@ public final class LeiosFollowMain {
    * Follow the RB chain forward from our tip (or the relay's tip on a cold start), persisting each.
    */
   private static void followRbChain(
-      Mux mux, ChainDb chainDb, LeiosRelayStore relayStore, AtomicBoolean running) {
+      Mux mux,
+      ChainDb chainDb,
+      LeiosRelayStore relayStore,
+      LeiosVoteCaster voteCaster,
+      AtomicBoolean running) {
     ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
     BlockFetchClient bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
 
@@ -173,8 +198,9 @@ public final class LeiosFollowMain {
     cs.requestNext(); // initial RollBackward to the intersection
 
     // Now that chain-sync is established, start the EB-layer consumers (LeiosNotify/Fetch),
-    // depositing each verified EB/txs/vote into the relay store for onward serving (Level 1).
-    startEbLayer(mux, relayStore, running);
+    // depositing each verified EB/txs/vote into the relay store for onward serving (Level 1) and,
+    // when a voting key is configured, casting + diffusing our own committee vote (Level 2).
+    startEbLayer(mux, relayStore, voteCaster, running);
 
     while (running.get()) {
       ChainSyncMessage msg = cs.requestNext();
@@ -227,7 +253,8 @@ public final class LeiosFollowMain {
    * tx-body fetch — the relay only serves {@code BlockTxs} for an EB it has <em>offered txs</em>
    * for (the offer-driven {@code missingEbTxs} flow; verified live against the testnet).
    */
-  private static void startEbLayer(Mux mux, LeiosRelayStore relayStore, AtomicBoolean running) {
+  private static void startEbLayer(
+      Mux mux, LeiosRelayStore relayStore, LeiosVoteCaster voteCaster, AtomicBoolean running) {
     LinkedBlockingQueue<FetchJob> toFetch = new LinkedBlockingQueue<>();
     // Tally committee votes per EB hash (the testnet's votes are real BLS12-381 G1; here we only
     // track + forward — quorum/cert verification is gated on the committee key registry + cert
@@ -302,6 +329,21 @@ public final class LeiosFollowMain {
                   // the offered point) — never propagate a corrupt body downstream.
                   if (hashOk) {
                     relayStore.putEb(p, eb);
+                    // Level 2: an available, byte-exact EB is a valid voting target. Cast our
+                    // committee vote (at most once per EB) and diffuse it over LeiosNotify. NB:
+                    // full tx-content validation before voting needs the Dijkstra ledger (Level 4);
+                    // here EB availability + byte-exactness is the voting precondition.
+                    if (voteCaster != null) {
+                      voteCaster
+                          .castFor(p.slot(), p.ebHash())
+                          .ifPresent(
+                              v -> {
+                                relayStore.putVotes(List.of(v));
+                                System.out.printf(
+                                    "  🗳 cast + diffused vote for EB slot=%d voterId=%d%n",
+                                    p.slot(), voteCaster.voterId());
+                              });
+                    }
                   }
                   System.out.printf(
                       "  ⤓ fetched EB slot=%d: %d tx refs, %d B (hash %s)%n",
