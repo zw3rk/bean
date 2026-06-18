@@ -119,7 +119,19 @@ The inbound funnel is `x.zw3rkpool.com:3001` → `65.108.201.157` (x86_64-linux-
 to darwin-2's `--listen 3001`. Ad-hoc self-check (from a host *other* than darwin-2): DNS resolves,
 TCP 3001 is open, and bean logs fresh `🤝 inbound … handshake OK` lines — so the path is up
 end-to-end. The observed pull "dead zones" tracked bean's own restart/catch-up windows (it wasn't
-serving its tip), **not** a dropped tunnel. **Gap / TODO:** there is no bean-native reachability
-probe — inbound peers all appear as `127.0.0.1` (the forward NATs them), so we can neither tell
-distinct inbound peers apart nor self-verify reachability from inside the node. A small "dial our own
-registered relay and confirm the handshake (+ a ChainSync intersect)" self-check would close this.
+serving its tip), **not** a dropped tunnel.
+
+### Built-in relay self-health check
+
+`RelayHealthCheck` (`node-app/.../relay/`) makes this a first-class, in-node check **for the pools
+the node forges for**: for each forged pool it reads the relays that pool currently advertises
+on-chain (`LedgerStateTracker.relaysOf` → the live `LedgerState.poolRelays`, updated from followed
+pool-registration certs — the *freshest* source, not the snapshot), and probes each: TCP connect →
+N2N handshake (reachable? on our magic?) → one ChainSync `findIntersect` on our tip. A relay that
+returns `IntersectFound` at our tip **carries our chain** — and because the node dials its *own*
+registered address, that round-trips out over the public relay and back to our `RelayServer`, so a
+found intersect is an end-to-end proof the public inbound path terminates at *this* node. `FullNodeMain`
+runs it on a virtual thread ~1 min after start, then every ~10 min (producer mode only), logging one
+`🩺 [relay] <pool> <host:port> ✓ reaches us / ⚠ no-our-tip / ✗ UNREACHABLE` line per relay. Remaining
+limitation: inbound peers still all appear as `127.0.0.1` through the forward, so we still can't count
+distinct *external* inbound peers — only confirm our own reachability.

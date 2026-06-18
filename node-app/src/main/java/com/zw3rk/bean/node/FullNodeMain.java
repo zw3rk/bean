@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.Relay;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
@@ -50,6 +51,7 @@ import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
+import com.zw3rk.bean.node.relay.RelayHealthCheck;
 import com.zw3rk.bean.node.relay.RelayServer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -722,6 +724,75 @@ public final class FullNodeMain {
                   + " (current + next, once caught up)%n",
               icalOut.toAbsolutePath().getParent());
         }
+      }
+
+      // Relay self-health check (producer only): periodically probe each forged pool's REGISTERED
+      // relays (from the live ledger) — reachable? carries our chain? N2N is pull-based, so if the
+      // address a pool advertises on-chain is unreachable or the inbound path doesn't terminate at
+      // this node, every forged block orphans silently. Dialing our own registered address round-
+      // trips the public relay back to our RelayServer, so a found intersect is an end-to-end proof
+      // the inbound path reaches us. Runs on a virtual thread once caught up, then every ~10 min.
+      if (producerMode && ledgerStateTracker != null) {
+        final LedgerStateTracker selfCheckTracker = ledgerStateTracker;
+        final ChainDbChainReader selfCheckReader = reader;
+        final long selfCheckMagic = target.magic();
+        final List<Path> selfCheckDirs =
+            poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
+        Thread.ofVirtual()
+            .name("relay-selfcheck")
+            .start(
+                () -> {
+                  try {
+                    Thread.sleep(60_000); // let the initial catch-up settle
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                  }
+                  while (running.get()) {
+                    Point tip = selfCheckReader.tip().point();
+                    if (!tip.isOrigin()) {
+                      for (Path dir : selfCheckDirs) {
+                        if (!Files.isDirectory(dir)) {
+                          continue;
+                        }
+                        String pool = dir.getFileName().toString();
+                        String poolId;
+                        try {
+                          poolId =
+                              HexFormat.of()
+                                  .formatHex(
+                                      Blake2b.hash224(PoolKeys.loadFrom(dir).coldVerificationKey()));
+                        } catch (Exception e) {
+                          continue; // not a pool-key dir
+                        }
+                        List<Relay> relays = selfCheckTracker.relaysOf(poolId);
+                        if (relays.isEmpty()) {
+                          System.out.printf(
+                              "🩺 [relay] %s — no registered relay known yet (id %s…)%n",
+                              pool, poolId.substring(0, 12));
+                          continue;
+                        }
+                        for (Relay poolRelay : relays) {
+                          System.out.println(
+                              RelayHealthCheck.probe(
+                                      pool,
+                                      poolId,
+                                      poolRelay,
+                                      selfCheckMagic,
+                                      tip,
+                                      Duration.ofSeconds(8))
+                                  .describe());
+                        }
+                      }
+                    }
+                    try {
+                      Thread.sleep(600_000); // re-check every ~10 minutes
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                      return;
+                    }
+                  }
+                });
       }
 
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on

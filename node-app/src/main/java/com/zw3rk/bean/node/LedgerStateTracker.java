@@ -214,6 +214,15 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     return ledgerState.liveDelegatedStake(poolIdHex);
   }
 
+  /**
+   * The relays {@code poolIdHex} currently advertises on-chain (from the latest pool registration we
+   * have applied), for the relay self-health check. Empty if the pool is unknown / has no relay.
+   */
+  public synchronized java.util.List<com.zw3rk.bean.ledger.conway.Relay> relaysOf(
+      String poolIdHex) {
+    return ledgerState.relaysOf(poolIdHex);
+  }
+
   /** σ-drift instrumentation (#35): live count of credentials delegating to {@code poolIdHex}. */
   public synchronized int liveDelegatorCount(String poolIdHex) {
     return ledgerState.liveDelegatorCount(poolIdHex);
