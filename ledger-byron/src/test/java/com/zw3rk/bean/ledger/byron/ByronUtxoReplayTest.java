@@ -52,7 +52,8 @@ final class ByronUtxoReplayTest {
             txid(1),
             List.of(genesisInput),
             List.of(
-                new ByronTx.Output(new byte[] {1}, 600), new ByronTx.Output(new byte[] {2}, 300)));
+                new ByronTx.Output(new byte[] {1}, 600), new ByronTx.Output(new byte[] {2}, 300)),
+            List.of());
 
     assertEquals(0, replay.apply(spend), "the genesis input resolves — no dangling");
     assertEquals(2, replay.utxoSize(), "genesis output consumed, two new outputs produced");
@@ -67,7 +68,8 @@ final class ByronUtxoReplayTest {
         new ByronTx(
             txid(9),
             List.of(new ByronTx.Input(txid(42), 0)),
-            List.of(new ByronTx.Output(new byte[] {1}, 50)));
+            List.of(new ByronTx.Output(new byte[] {1}, 50)),
+            List.of());
 
     assertEquals(1, replay.apply(orphan), "an input with no matching UTxO is dangling");
     assertEquals(1, replay.utxoSize(), "the output is still produced");

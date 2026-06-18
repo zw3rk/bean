@@ -41,11 +41,13 @@ import java.util.List;
  * outputs). Real mainnet Byron uses <b>indefinite-length</b> CBOR arrays, so the decoder is
  * length-form agnostic.
  *
- * <p>Decode only — the UTxO replay consumes {@link Input}s and produces {@link Output}s keyed by
- * {@code (txId, index)}; witness/fee validation is the next M8.5 ledger layer. {@code byte[]}
- * accessors return internal references; treat as read-only.
+ * <p>The UTxO replay consumes {@link Input}s and produces {@link Output}s keyed by {@code (txId,
+ * index)}; each input is authorised by the parallel {@link #witnesses} ({@link ByronWitness} —
+ * Ed25519 signature + address binding). {@code byte[]} accessors return internal references; treat
+ * as read-only.
  */
-public record ByronTx(byte[] txId, List<Input> inputs, List<Output> outputs) {
+public record ByronTx(
+    byte[] txId, List<Input> inputs, List<Output> outputs, List<ByronWitness> witnesses) {
 
   /** A spent input: a previous tx's id and output index. */
   public record Input(byte[] txId, long index) {}
@@ -77,14 +79,40 @@ public record ByronTx(byte[] txId, List<Input> inputs, List<Output> outputs) {
         () -> {
           br.readArrayHeader(); // [tx, witnesses]
           byte[] txBytes = bytes(br.readRawItem());
-          br.readRawItem(); // witnesses — not needed for the UTxO transition
-          txs.add(decodeTx(txBytes));
+          List<ByronWitness> witnesses = decodeWitnesses(bytes(br.readRawItem()));
+          txs.add(decodeTx(txBytes, witnesses));
         });
     return txs;
   }
 
+  /**
+   * Decode a tx's witness list: each {@code [tag, #6.24(bstr .cbor [key, sig])]} (tag 0 VK / 2
+   * redeem).
+   */
+  private static List<ByronWitness> decodeWitnesses(byte[] witnessCbor) {
+    CborReader wr = new CborReader(MemorySegment.ofArray(witnessCbor));
+    List<ByronWitness> witnesses = new ArrayList<>();
+    forEach(
+        wr,
+        () -> {
+          wr.readArrayHeader(); // [tag, payload]
+          long tag = wr.readUInt();
+          if (tag == 0 || tag == 2) {
+            wr.readTag(); // #6.24
+            CborReader ir = new CborReader(MemorySegment.ofArray(bytes(wr.readByteString())));
+            ir.readArrayHeader(); // [key, sig]
+            byte[] key = bytes(ir.readByteString());
+            byte[] sig = bytes(ir.readByteString());
+            witnesses.add(new ByronWitness(tag == 2, key, sig));
+          } else {
+            wr.readRawItem(); // script/unknown witness forms (not on the real chain) — skip
+          }
+        });
+    return witnesses;
+  }
+
   /** Decode one Byron {@code tx = [[+ txin], [+ txout], attributes]} from its verbatim bytes. */
-  private static ByronTx decodeTx(byte[] txBytes) {
+  private static ByronTx decodeTx(byte[] txBytes, List<ByronWitness> witnesses) {
     byte[] txId = Blake2b.hash256(txBytes);
     CborReader tr = new CborReader(MemorySegment.ofArray(txBytes));
     tr.readArrayHeader(); // [inputs, outputs, attrs]
@@ -117,7 +145,7 @@ public record ByronTx(byte[] txId, List<Input> inputs, List<Output> outputs) {
           outputs.add(new Output(address, coin));
         });
 
-    return new ByronTx(txId, inputs, outputs);
+    return new ByronTx(txId, inputs, outputs, witnesses);
   }
 
   /** Iterate a CBOR array, definite or indefinite (real mainnet Byron uses indefinite arrays). */
