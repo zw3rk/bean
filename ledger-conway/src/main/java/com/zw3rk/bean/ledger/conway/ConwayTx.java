@@ -229,14 +229,34 @@ public final class ConwayTx {
 
   /** Decode the {@code transaction_bodies} block segment into transactions. */
   public static List<Transaction> decodeBodies(byte[] segment) {
+    return decodeBodies(segment, false);
+  }
+
+  /**
+   * Decode a transaction_bodies segment. {@code preConway} selects the value domain: pre-Conway
+   * eras (Shelley through Babbage) decoded multi-asset/mint amounts with {@code decodeWord64} and
+   * then pruned zeros, so real pre-Conway blocks carry 0-quantity output assets and 0 mint amounts
+   * that Conway forbids ({@code positive_coin}/{@code nonZeroInt64}). Pass {@code true} when
+   * decoding a pre-Conway block so those zero entries are pruned rather than rejected; the default
+   * ({@code false}) is the strict Conway domain bean enforces at the tip.
+   */
+  public static List<Transaction> decodeBodies(byte[] segment, boolean preConway) {
     CborReader r = new CborReader(MemorySegment.ofArray(segment));
     List<Transaction> txs = new ArrayList<>();
-    forEachItem(r, () -> txs.add(decodeBody(bytes(r.readRawItem()))));
+    forEachItem(r, () -> txs.add(decodeBody(bytes(r.readRawItem()), preConway)));
     return txs;
   }
 
-  /** Decode one transaction_body (its raw bytes also give the transaction id). */
+  /** Decode one transaction_body (its raw bytes also give the transaction id) — strict Conway. */
   public static Transaction decodeBody(byte[] body) {
+    return decodeBody(body, false);
+  }
+
+  /**
+   * Decode one transaction_body; {@code preConway} selects the value domain (see {@link
+   * #decodeBodies(byte[], boolean)}).
+   */
+  public static Transaction decodeBody(byte[] body, boolean preConway) {
     CborReader r = new CborReader(MemorySegment.ofArray(body));
     List<Transaction.Input> inputs = new ArrayList<>();
     List<Transaction.Output> outputs = new ArrayList<>();
@@ -271,8 +291,8 @@ public final class ConwayTx {
         r,
         key -> {
           switch (key) {
-            case 0 -> inputs.addAll(decodeInputs(r));
-            case 1 -> outputs.addAll(decodeOutputs(r));
+            case 0 -> inputs.addAll(decodeInputs(r, preConway));
+            case 1 -> outputs.addAll(decodeOutputs(r, preConway));
             case 2 -> fee[0] = r.readUInt();
             case 3 -> validityEnd[0] = r.readUInt(); // invalid_hereafter (ttl)
             case 4 ->
@@ -280,17 +300,30 @@ public final class ConwayTx {
                     decodeCertificates(r, requiredKeyWitnesses, requiredScriptWitnesses);
             case 5 -> // {reward_account => coin}
                 withdrawals[0] = sumWithdrawals(r, requiredKeyWitnesses, withdrawalEntries);
+            case 6 -> {
+              // update (protocol-parameter update proposals) — present Shelley→Babbage, REMOVED in
+              // Conway (governance replaced it). Skip it for a pre-Conway body; Conway has no key
+              // 6,
+              // so it is an unknown/malformed key there.
+              if (!preConway) {
+                throw new IllegalStateException(
+                    "transaction_body key 6 (update) is not valid in Conway");
+              }
+              r.skipValue();
+            }
             case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
             case 8 -> validityStart[0] = r.readUInt(); // invalid_before
-            case 9 -> mint[0] = decodeMultiAsset(r, true); // mint/burn (signed, non-zero)
+            case 9 ->
+                mint[0] = decodeMultiAsset(r, true, preConway); // mint/burn (signed, non-zero)
             case 11 -> r.skipValue(); // script_data_hash (phase-2 / deferred)
-            case 13 -> collateralInputs.addAll(decodeInputs(r)); // collateral inputs
+            case 13 -> collateralInputs.addAll(decodeInputs(r, preConway)); // collateral inputs
             case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
             case 15 -> networkId[0] = (int) r.readUInt(); // network_id (0 testnet / 1 mainnet)
-            case 16 -> collateralReturn[0] = decodeSizedOutput(r); // collateral return output
+            case 16 -> collateralReturn[0] = decodeSizedOutput(r, preConway); // collateral return
             case 17 -> totalCollateral[0] = r.readUInt(); // total collateral coin
             case 18 ->
-                referenceInputs.addAll(decodeInputs(r)); // reference_inputs (read, not spent)
+                referenceInputs.addAll(
+                    decodeInputs(r, preConway)); // reference_inputs (read, not spent)
             case 19 -> { // voting_procedures: script voters (committee/drep) are scripts needed
               hasGovernanceActions[0] = true;
               collectVotingScriptNeeds(bytes(r.readRawItem()), requiredScriptWitnesses);
@@ -810,7 +843,7 @@ public final class ConwayTx {
 
   // ----- internals -----
 
-  private static List<Transaction.Input> decodeInputs(CborReader r) {
+  private static List<Transaction.Input> decodeInputs(CborReader r, boolean preConway) {
     List<Transaction.Input> inputs = new ArrayList<>();
     if (r.peekMajorType() == 6) {
       r.readTag(); // optional set tag (258)
@@ -822,6 +855,10 @@ public final class ConwayTx {
     // network rejects (TX-14, audit 2026-06-13). Applies to inputs (key 0), collateral inputs
     // (key 13) and reference inputs (key 18), the three set-typed input fields. (Transaction.Input
     // is a record over a byte[]: its equals is reference-based, so we dedupe on a content key.)
+    //
+    // Pre-Conway (preConway=true) those fields used plain decodeSet, which silently COLLAPSES
+    // duplicate elements — real historical Babbage transactions carry duplicate input array
+    // elements — so for a multi-era replay we dedupe (skip the repeat) instead of rejecting.
     Set<String> seen = new HashSet<>();
     forEachItem(
         r,
@@ -830,6 +867,9 @@ public final class ConwayTx {
           byte[] txId = bytes(r.readByteString());
           long index = r.readUInt();
           if (!seen.add(HexFormat.of().formatHex(txId) + ':' + index)) {
+            if (preConway) {
+              return; // pre-Conway decodeSet collapses duplicates
+            }
             throw new IllegalStateException(
                 "duplicate transaction input in set (Conway sets enforce no duplicates)");
           }
@@ -838,9 +878,9 @@ public final class ConwayTx {
     return inputs;
   }
 
-  private static List<Transaction.Output> decodeOutputs(CborReader r) {
+  private static List<Transaction.Output> decodeOutputs(CborReader r, boolean preConway) {
     List<Transaction.Output> outputs = new ArrayList<>();
-    forEachItem(r, () -> outputs.add(decodeSizedOutput(r)));
+    forEachItem(r, () -> outputs.add(decodeSizedOutput(r, preConway)));
     return outputs;
   }
 
@@ -851,7 +891,8 @@ public final class ConwayTx {
    * construction mirrors {@code LedgerDbBlockSink}'s from a block output.
    */
   public static UtxoEntry decodeTxOutEntry(byte[] conwayTxOut) {
-    Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(conwayTxOut)));
+    // The off-heap UTxO holds Conway-normalized outputs (no zero-amount assets) — strict domain.
+    Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(conwayTxOut)), false);
     return new UtxoEntry(
         o.value().coin(),
         Addresses.paymentCredentialOf(o.address()),
@@ -919,9 +960,9 @@ public final class ConwayTx {
   }
 
   /** Decode an output and record its serialized CBOR size (used by the min-UTxO check). */
-  private static Transaction.Output decodeSizedOutput(CborReader r) {
+  private static Transaction.Output decodeSizedOutput(CborReader r, boolean preConway) {
     byte[] raw = bytes(r.readRawItem());
-    Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(raw)));
+    Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(raw)), preConway);
     // Keep the value's own size (TX-8) alongside the whole-output size + the phase-2 fields (B1),
     // and the reference script's originalBytes size (TX-3) — measured from the raw bytes so it is
     // present for native ref scripts too (referenceScript() is null for those). A block-created
@@ -1008,7 +1049,7 @@ public final class ConwayTx {
     }
   }
 
-  private static Transaction.Output decodeOutput(CborReader r) {
+  private static Transaction.Output decodeOutput(CborReader r, boolean preConway) {
     if (r.peekMajorType() == 5) { // post-alonzo map form
       byte[][] address = {new byte[0]};
       Transaction.Value[] value = {Transaction.Value.ada(0)};
@@ -1023,7 +1064,7 @@ public final class ConwayTx {
               case 1 -> {
                 // Capture the value's serialized byte size for the maxValueSize check (TX-8).
                 byte[] rawValue = bytes(r.readRawItem());
-                value[0] = decodeValue(new CborReader(MemorySegment.ofArray(rawValue)));
+                value[0] = decodeValue(new CborReader(MemorySegment.ofArray(rawValue)), preConway);
                 valueSize[0] = rawValue.length;
               }
               case 2 -> datum[0] = decodeDatumOption(r); // datum hash or inline datum
@@ -1047,7 +1088,8 @@ public final class ConwayTx {
     long len = r.readArrayHeader();
     byte[] address = bytes(r.readByteString());
     byte[] rawValue = bytes(r.readRawItem());
-    Transaction.Value value = decodeValue(new CborReader(MemorySegment.ofArray(rawValue)));
+    Transaction.Value value =
+        decodeValue(new CborReader(MemorySegment.ofArray(rawValue)), preConway);
     Transaction.Output.OutputDatum datum = null;
     if (len > 2) {
       datum = new Transaction.Output.OutputDatum(bytes(r.readByteString()), null);
@@ -1058,13 +1100,13 @@ public final class ConwayTx {
     return new Transaction.Output(address, value, 0, rawValue.length, null, null, datum, 0);
   }
 
-  private static Transaction.Value decodeValue(CborReader r) {
+  private static Transaction.Value decodeValue(CborReader r, boolean preConway) {
     if (r.peekMajorType() == 0) {
       return Transaction.Value.ada(r.readUInt()); // ada-only
     }
     r.readArrayHeader(); // [coin, multiasset]
     long coin = r.readUInt();
-    MultiAsset multiAsset = decodeMultiAsset(r, false);
+    MultiAsset multiAsset = decodeMultiAsset(r, false, preConway);
     if (multiAsset.isEmpty()) {
       // Canonically an ada-only value is the bare coin, but some encoders emit the [coin, {}] form
       // with an empty multiasset map — and the Haskell ledger accepts it (such outputs are
@@ -1083,20 +1125,18 @@ public final class ConwayTx {
    * wrap a value ≥ 2^63 to negative and silently corrupt conservation (H-1). An empty inner asset
    * map is malformed (Conway's CDDL requires at least one asset per policy).
    *
-   * <p><b>This is the Conway rule and it is deliberately strict.</b> A 0-quantity <em>output</em>
-   * asset is rejected, matching cardano-ledger's Conway {@code decodeValue} → {@code
-   * decodePositiveCoin} ("Expected a positive Coin. Got 0"). Pre-Conway (Babbage and earlier)
-   * decoded output amounts with {@code decodeWord64} and then {@code prune}d zeros — so real
-   * Babbage blocks <em>do</em> carry 0-quantity output assets — but bean never decodes a pre-Conway
-   * output <em>value</em> in production: it validates the Conway tip, and the snapshot/queries read
-   * Conway- normalized outputs (which never contain zeros). The genesis replay ({@link
-   * com.zw3rk.bean.node.replay.UtxoProjection}) crosses Babbage but uses the raw output
-   * bytes, not this decoder. A future multi-era <em>validator</em> that decodes Babbage output
-   * values would need the pre-Conway prune behaviour; this Conway decoder must stay strict so bean
-   * never admits a 0-quantity Conway output cardano-node rejects. See
+   * <p><b>{@code preConway} selects the value domain.</b> Conway is strict: a 0-quantity
+   * <em>output</em> asset is rejected, matching cardano-ledger's Conway {@code decodeValue} →
+   * {@code decodePositiveCoin} ("Expected a positive Coin. Got 0"), so bean never admits a
+   * 0-quantity Conway output cardano-node rejects. Pre-Conway (Babbage and earlier) decoded amounts
+   * with {@code decodeWord64} and then {@code prune}d zeros — and real Mary/Alonzo/Babbage blocks
+   * <em>do</em> carry 0-quantity output assets and 0 mint amounts (found while validating mainnet
+   * across eras: {@code MultiEraWitnessIT}). With {@code preConway=true} those zero entries (and a
+   * policy left empty by pruning) are pruned rather than rejected, so the multi-era validator
+   * decodes real pre-Conway blocks; the default ({@code false}) stays Conway-strict. See
    * lode/research/ledger/genesis-replay-snapshot-crosscheck.md.
    */
-  private static MultiAsset decodeMultiAsset(CborReader r, boolean mint) {
+  private static MultiAsset decodeMultiAsset(CborReader r, boolean mint, boolean preConway) {
     Map<AssetId, BigInteger> quantities = new HashMap<>();
     forEachByteKey(
         r,
@@ -1106,11 +1146,19 @@ public final class ConwayTx {
               r,
               assetName -> {
                 BigInteger amount = r.readBigInteger();
+                if (preConway && amount.signum() == 0) {
+                  return; // pre-Conway decoded with decodeWord64 then pruned zeros (see
+                          // decodeBodies)
+                }
                 requireAmountDomain(amount, mint);
                 quantities.merge(new AssetId(policyId, assetName), amount, BigInteger::add);
                 assetCount[0]++;
               });
-          if (assetCount[0] == 0) {
+          // A policy whose assets were all pruned to nothing is fine pre-Conway (it pruned to
+          // empty);
+          // Conway's CDDL requires at least one asset per policy, so an empty map is malformed
+          // there.
+          if (!preConway && assetCount[0] == 0) {
             throw new IllegalStateException(
                 "native-asset policy with an empty asset map is malformed");
           }
