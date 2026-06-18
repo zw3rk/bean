@@ -178,7 +178,26 @@ Definition-of-Done (CLAUDE.md).
 - **Votes are REAL BLS12-381 G1** (48-byte min-sig points), verified via `Bls12381.g1Uncompress` (`LeiosVoteIT` live + `LeiosVoteBlsTest` golden) — correcting the older "DSIGN" snapshot note.
 - **Runnable follower** `make leios-follow` (`LeiosFollowMain`): live-follows + persists the RB chain, decodes each RB body (tx count, announce/certify, body-hash ok), downloads EB bodies + tx bodies with EB-hash verification, and tallies votes per EB.
 
-Also: `EbCertVerifier`, `LeiosParams`, the CIP-faithful 4 mini-protocol codecs + drivers, `LeiosFollow` (flag-gated `NodeFollower` consumer, loopback-proven). **Still gated:** *applying* EB transactions to ledger state (`ledger-dijkstra` / CDDL freeze) and the *certificate*-quorum path (testnet cert is `trustNoVerify`; full vote verification needs the committee key registry, which the prototype doesn't expose). Producing/serving on the testnet is owner-gated (registered stake/keys). The testnet wire is a **pre-freeze prototype**; the CIP-faithful BLS path is the end state. See [../research/leios/testnet-wire.md](../research/leios/testnet-wire.md).
+Also: `EbCertVerifier`, `LeiosParams`, the CIP-faithful 4 mini-protocol codecs + drivers, `LeiosFollow` (flag-gated `NodeFollower` consumer, loopback-proven).
+
+**Relay (serving) + keys — done as far as a non-peered node can prove (loopback):** bean serves the
+Leios layer too — `DemoLeiosFetchServer` (mux 19) + `DemoLeiosNotifyServer` (mux 18) are IOG's
+demo-wire responders; `LeiosRelayStore` is the store-and-forward state (serves by point, honours
+`TxBitmaps` selection, feeds the push queue); `LeiosEbFollower` is the reusable follow-into-store
+driver (verify-as-you-go). The full **follow → store → serve** pipeline is proven byte-exact across
+two hops (`LeiosRelayChainLoopbackTest`: upstream A → bean B → downstream C). `make leios-keygen`
+generates the BLS committee voting key (`LeiosVotingKey`), separate from the Preview SPO keys,
+no-clobber. The live relay won't *dial* us (peering is owner-gated), so serving is loopback-proven,
+not live.
+
+**Still gated (external, not code):** *applying* EB transactions to ledger state needs a ledger
+snapshot for the Leios network (magic 164 — none exists for this fresh prototype net) + the Dijkstra
+tx codec at CDDL freeze; the *certificate*-quorum path's live leg needs the committee key registry
+(not exposed) and an observed on-chain cert format (every sampled RB cert was `null`) — the cert is
+`trustNoVerify` upstream anyway, and bean keeps the CIP-faithful `EbCertVerifier`/`EbCertifier`
+ready. Block/vote *production* on the testnet is owner-gated (registered stake). The testnet wire is
+a **pre-freeze prototype**; the CIP-faithful BLS path is the end state. See
+[../research/leios/testnet-wire.md](../research/leios/testnet-wire.md).
 **Goal:** bean correctly **follows** a Leios chain — the relay/wallet-backend role at high throughput.
 1. **Header recognition:** extend the Dijkstra header codec to read the RB Leios fields.
 2. **Mini-protocols (consumer side):** implement LeiosAnnounce, LeiosBlockNotify, LeiosFetch, and
