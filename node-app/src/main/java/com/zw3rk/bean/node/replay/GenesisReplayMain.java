@@ -1,0 +1,149 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.replay;
+
+import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.genesis.ByronGenesis;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/**
+ * Drive the from-genesis validating replay ({@link MultiEraReplay}) over a local ImmutableDB
+ * (genesis-sync goal #5) — the runnable tool behind {@code make genesis-replay}. Seeds the Byron
+ * AVVM genesis UTxO, then replays chunks in chain order, validating vkey witnesses and ADA value
+ * conservation while carrying the UTxO across the Byron→Shelley boundary and on through the segwit
+ * eras, reporting progress, throughput, and any violation.
+ *
+ * <pre>
+ *   --immutable &lt;dir&gt;        the ImmutableDB chunk directory (…/db/immutable)
+ *   --byron-genesis &lt;file&gt;   byron-genesis.json (its avvmDistr/nonAvvmBalances seed the UTxO)
+ *   --chunks &lt;N&gt;             stop after chunk N-1 (default: all chunks)
+ *   --key-deposit &lt;n&gt;        protocol stake-key deposit (default 2_000_000, mainnet)
+ *   --progress &lt;N&gt;           print a progress line every N chunks (default 100)
+ * </pre>
+ *
+ * Exits non-zero if any dangling input, witness violation, or conservation violation is seen — so
+ * it doubles as a from-genesis validation gate.
+ */
+public final class GenesisReplayMain {
+
+  private GenesisReplayMain() {}
+
+  public static void main(String[] args) throws Exception {
+    Path immutable = null;
+    Path byronGenesis = null;
+    int maxChunks = Integer.MAX_VALUE;
+    long keyDeposit = 2_000_000L;
+    int progressEvery = 100;
+    for (int i = 0; i < args.length; i++) {
+      switch (args[i]) {
+        case "--immutable" -> immutable = Path.of(args[++i]);
+        case "--byron-genesis" -> byronGenesis = Path.of(args[++i]);
+        case "--chunks" -> maxChunks = Integer.parseInt(args[++i]);
+        case "--key-deposit" -> keyDeposit = Long.parseLong(args[++i]);
+        case "--progress" -> progressEvery = Integer.parseInt(args[++i]);
+        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+      }
+    }
+    if (immutable == null || byronGenesis == null) {
+      System.err.println(
+          "usage: GenesisReplayMain --immutable <dir> --byron-genesis <file>"
+              + " [--chunks N] [--key-deposit n] [--progress N]");
+      System.exit(2);
+      return;
+    }
+
+    ByronGenesis genesis =
+        ByronGenesis.parse(Files.readString(byronGenesis, StandardCharsets.UTF_8));
+    MultiEraReplay replay = new MultiEraReplay(keyDeposit);
+    int seeded = 0;
+    for (GenesisUtxo.Entry e : GenesisUtxo.fromByronGenesis(genesis)) {
+      replay.seedOutput(e.txId(), e.outputIndex(), e.lovelace());
+      seeded++;
+    }
+    System.out.printf(
+        "[genesis-replay] seeded %d genesis outputs (magic %d); replaying %s…%n",
+        seeded,
+        genesis.protocolMagic(),
+        maxChunks == Integer.MAX_VALUE ? "all chunks" : maxChunks + " chunks");
+
+    long start = System.nanoTime();
+    String lastEra = "";
+    int chunk = 0;
+    for (; chunk < maxChunks; chunk++) {
+      Path path = immutable.resolve(String.format("%05d.chunk", chunk));
+      if (!Files.isRegularFile(path)) {
+        break;
+      }
+      byte[] bytes = Files.readAllBytes(path);
+      for (ImmutableChunk.Block blk : ImmutableChunk.blocks(bytes)) {
+        // Byron is two block arms (0 EBB / 1 main); name both "Byron" so the era line prints once.
+        String era =
+            blk.eraTag() < 2
+                ? "Byron"
+                : Era.forBlockArm(blk.eraTag()).map(Era::displayName).orElse("arm " + blk.eraTag());
+        if (!era.equals(lastEra)) {
+          lastEra = era;
+          System.out.printf("  → entering %s (chunk %d)%n", era, chunk);
+        }
+        replay.applyBlock(blk.raw());
+      }
+      if (progressEvery > 0 && chunk % progressEvery == 0 && chunk > 0) {
+        printProgress(replay, chunk, start);
+      }
+    }
+
+    double seconds = (System.nanoTime() - start) / 1e9;
+    long totalTx = replay.byronTxApplied() + replay.txApplied();
+    System.out.printf(
+        "[genesis-replay] done: chunks=%d byronTx=%d segwitTx=%d conservationChecked=%d"
+            + " liveUtxo=%d in %.1fs (%.0f tx/s)%n",
+        chunk,
+        replay.byronTxApplied(),
+        replay.txApplied(),
+        replay.conservationChecked(),
+        replay.utxoSize(),
+        seconds,
+        totalTx / Math.max(seconds, 1e-9));
+    long violations =
+        replay.danglingInputs() + replay.witnessViolations() + replay.conservationViolations();
+    System.out.printf(
+        "[genesis-replay] violations: dangling=%d witness=%d conservation=%d%n",
+        replay.danglingInputs(), replay.witnessViolations(), replay.conservationViolations());
+    if (violations != 0) {
+      System.err.println("[genesis-replay] FAILED — chain did not validate from genesis");
+      System.exit(1);
+    }
+    System.out.println("[genesis-replay] OK — validated from genesis with no violations");
+  }
+
+  private static void printProgress(MultiEraReplay replay, int chunk, long start) {
+    double seconds = (System.nanoTime() - start) / 1e9;
+    long totalTx = replay.byronTxApplied() + replay.txApplied();
+    System.out.printf(
+        "    chunk %d: byronTx=%d segwitTx=%d liveUtxo=%d (%.0f tx/s) viol(d=%d,w=%d,c=%d)%n",
+        chunk,
+        replay.byronTxApplied(),
+        replay.txApplied(),
+        replay.utxoSize(),
+        totalTx / Math.max(seconds, 1e-9),
+        replay.danglingInputs(),
+        replay.witnessViolations(),
+        replay.conservationViolations());
+  }
+}

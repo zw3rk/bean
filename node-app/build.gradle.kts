@@ -137,3 +137,19 @@ tasks.register<JavaExec>("replayBench") {
         args((project.property("replayArgs") as String).split(" "))
     }
 }
+
+// From-genesis validating replay over a local ImmutableDB (genesis-sync #5): seed the Byron AVVM
+// genesis, replay genesis→tip validating vkey witnesses + ADA value conservation, carrying the UTxO
+// across era boundaries. The heap default is large because the live UTxO grows toward the tip.
+//   gradle :node-app:genesisReplay -PgenesisArgs="--immutable <dir> --byron-genesis <file> --chunks N"
+tasks.register<JavaExec>("genesisReplay") {
+    group = "application"
+    description = "Validate the chain from genesis (witnesses + value conservation) over an ImmutableDB."
+    mainClass.set("com.zw3rk.bean.node.replay.GenesisReplayMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("genesisHeap")?.toString() ?: "12g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("genesisArgs")) {
+        args((project.property("genesisArgs") as String).split(" "))
+    }
+}

@@ -160,6 +160,9 @@ node-record: ## 🎥 Run the full node with always-on JFR (PROFILE=live|forensic
 	 printf "$(C_B)🎥 recording JFR profile '%s' → %s$(C_RST)\n" "$$P" "$(CURDIR)/$$O" >&2; \
 	 BEAN_JFR="$$P" BEAN_JFR_OUT="$(CURDIR)/$$O" $(NIX) bash ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
 
+genesis-replay: ## 🧬 Validate the chain from genesis (witnesses + value conservation) over IMMUTABLE=<dir> GENESIS=<byron-genesis.json> [CHUNKS=N]
+	$(GRADLE) :node-app:genesisReplay -PgenesisArgs="--immutable $(strip $(IMMUTABLE)) --byron-genesis $(strip $(GENESIS)) $(if $(strip $(CHUNKS)),--chunks $(strip $(CHUNKS)),)"
+
 snapshot: ## 📦 Download + verify a bean-loadable Conway snapshot via Mithril, in-node (no mithril-client)
 	# In-node download (ADR-0014): JDK HttpClient + commons-compress/zstd-jni, no external binary.
 	# --db is ABSOLUTE ($(CURDIR)) because the JavaExec task's CWD is node-app/, but the snapshot must
