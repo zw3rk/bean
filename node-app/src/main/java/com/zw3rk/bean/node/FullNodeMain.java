@@ -647,13 +647,13 @@ public final class FullNodeMain {
             running::get);
       }
 
-      // --leadership-ical: emit our pools' UPCOMING-epoch leadership schedule from the live state.
-      // The next epoch's η (liveEpochNonce.nextEpochNonce()) is determined once past the
-      // randomness-stabilisation window, and σ comes from the ledger tracker's self-frozen mark —
-      // so
-      // the running node can write the schedule directly (no Mithril snapshot at the prior epoch
-      // needed). A virtual thread polls until both are available, emits for currentEpoch+1, and
-      // re-emits when the epoch advances. Needs the multi-peer η source (liveEpochNonce).
+      // --leadership-ical: emit our pools' leadership schedule from the live state, one file per
+      // epoch (leadership-<epoch>.ics beside the --ical path) — the current epoch and the next.
+      // Each epoch's η comes from liveEpochNonce (the next epoch's once past the
+      // randomness-stabilisation window), and σ from the ledger tracker's self-frozen mark — so the
+      // running node writes the schedules directly (no Mithril snapshot at the prior epoch needed).
+      // A virtual thread polls until both epochs' inputs are available and re-emits when the epoch
+      // advances. Needs the multi-peer η source (liveEpochNonce).
       if (leadershipIcal != null && producerMode && liveEpochNonce != null) {
         Optional<Instant> sysStart = networkSystemStart(target.magic());
         if (sysStart.isEmpty()) {
@@ -682,22 +682,28 @@ public final class FullNodeMain {
                           && cur != emitted
                           && tracker.poolDistributionForEpoch(cur + 1).isPresent()) {
                         try {
-                          // From the current slot (wall-clock) so the iCal lists only the soonest
-                          // still-upcoming blocks of the current epoch + all of the next epoch.
-                          long fromSlot =
-                              Math.max(
-                                  0, java.time.Duration.between(start, Instant.now()).getSeconds());
-                          LeadershipScheduleEmitter.emitUpcoming(
-                              icalOut,
+                          // One iCalendar per epoch — leadership-<epoch>.ics beside the --ical path
+                          // — for the current epoch (full schedule) and the next, each with its own
+                          // η.
+                          Ratio asc = Ratio.of(1, SLOT_COEFF_INVERSE);
+                          LeadershipScheduleEmitter.emit(
+                              icalOut.resolveSibling("leadership-" + cur + ".ics"),
                               cur,
                               curEta,
-                              nextEta,
-                              fromSlot,
                               keyDirs,
                               tracker,
                               scheduleEpochs,
                               start,
-                              Ratio.of(1, SLOT_COEFF_INVERSE));
+                              asc);
+                          LeadershipScheduleEmitter.emit(
+                              icalOut.resolveSibling("leadership-" + (cur + 1) + ".ics"),
+                              cur + 1,
+                              nextEta,
+                              keyDirs,
+                              tracker,
+                              scheduleEpochs,
+                              start,
+                              asc);
                           emitted = cur;
                         } catch (Exception e) {
                           System.err.println("⚠ leadership-ical emit failed: " + e.getMessage());
