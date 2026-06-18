@@ -188,7 +188,12 @@ public final class NodeFollower {
       long blocksThisConnection = 0;
       try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
         HandshakeResult handshake =
-            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+            HandshakeClient.negotiate(
+                mux.channel(MiniProtocolId.HANDSHAKE),
+                networkMagic,
+                // DIFF-1: this connection ALSO serves our chain (N2nDuplex below), so declare
+                // InitiatorAndResponder so the upstream may ChainSync our forged blocks back.
+                false);
         if (!(handshake instanceof HandshakeResult.Accepted)) {
           throw new ProtocolException("handshake refused: " + handshake);
         }

@@ -63,15 +63,30 @@ public final class Handshake {
    * with the given network magic and a client-style (initiator-only) version data.
    */
   public static byte[] proposeVersions(long networkMagic, int minVersion, int maxVersion) {
+    return proposeVersions(networkMagic, minVersion, maxVersion, true);
+  }
+
+  /**
+   * As above, but the dialer declares its <b>diffusion mode</b>: {@code initiatorOnly=false}
+   * advertises <em>InitiatorAndResponder</em> — "I also serve" — so the peer may
+   * ChainSync/BlockFetch back from us over this same connection. <b>Required for an outbound
+   * connection on which we run the responder bundle</b> (the diffusing followers): with the default
+   * {@code initiatorOnly=true} the peer is told we never serve and so never pulls our chain — which
+   * is why forged blocks never reached the relays we dial (DIFF-1). A pure client (one-shot follow,
+   * peer-sharing probe) keeps {@code initiatorOnly=true}.
+   */
+  public static byte[] proposeVersions(
+      long networkMagic, int minVersion, int maxVersion, boolean initiatorOnly) {
     if (minVersion < MIN_VERSION || maxVersion < minVersion) {
       throw new IllegalArgumentException("invalid version range " + minVersion + ".." + maxVersion);
     }
+    VersionData self = new VersionData(networkMagic, initiatorOnly, 0, false);
     CborWriter w = new CborWriter();
     w.writeArrayHeader(2).writeUInt(TAG_PROPOSE); // MsgProposeVersions tag
     w.writeMapHeader(maxVersion - minVersion + 1);
     for (int v = minVersion; v <= maxVersion; v++) { // ascending => canonical map keys
       w.writeUInt(v);
-      writeVersionData(w, v, VersionData.client(networkMagic));
+      writeVersionData(w, v, self);
     }
     return w.toByteArray();
   }

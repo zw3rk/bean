@@ -29,15 +29,39 @@ public final class HandshakeClient {
 
   private HandshakeClient() {}
 
-  /** Negotiate over the full known version range {@code [MIN_VERSION, MAX_VERSION]}. */
+  /** Negotiate over the full known version range as a pure initiator (we do not serve). */
   public static HandshakeResult negotiate(MuxChannel handshakeChannel, long networkMagic) {
-    return negotiate(handshakeChannel, networkMagic, Handshake.MIN_VERSION, MAX_VERSION);
+    return negotiate(handshakeChannel, networkMagic, true);
   }
 
-  /** Negotiate proposing versions {@code [minVersion, maxVersion]}. */
+  /**
+   * Negotiate over the full version range, declaring our diffusion mode: pass {@code
+   * initiatorOnly=false} when this outbound connection ALSO runs the responder bundle (the
+   * diffusing followers), so the peer may sync our chain back over it. Without it the peer is told
+   * we never serve and never pulls our forged blocks (DIFF-1). See {@link
+   * Handshake#proposeVersions(long, int, int, boolean)}.
+   */
+  public static HandshakeResult negotiate(
+      MuxChannel handshakeChannel, long networkMagic, boolean initiatorOnly) {
+    return negotiate(
+        handshakeChannel, networkMagic, Handshake.MIN_VERSION, MAX_VERSION, initiatorOnly);
+  }
+
+  /** Negotiate proposing versions {@code [minVersion, maxVersion]} as a pure initiator. */
   public static HandshakeResult negotiate(
       MuxChannel handshakeChannel, long networkMagic, int minVersion, int maxVersion) {
-    handshakeChannel.send(Handshake.proposeVersions(networkMagic, minVersion, maxVersion));
+    return negotiate(handshakeChannel, networkMagic, minVersion, maxVersion, true);
+  }
+
+  /** As above, declaring the diffusion mode ({@code initiatorOnly}). */
+  public static HandshakeResult negotiate(
+      MuxChannel handshakeChannel,
+      long networkMagic,
+      int minVersion,
+      int maxVersion,
+      boolean initiatorOnly) {
+    handshakeChannel.send(
+        Handshake.proposeVersions(networkMagic, minVersion, maxVersion, initiatorOnly));
     HandshakeResult result = handshakeChannel.receive(Handshake::decodeResponse);
     return validateAccepted(result, networkMagic, minVersion, maxVersion);
   }

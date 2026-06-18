@@ -119,7 +119,14 @@ public final class MultiPeerFollower {
       int port = Integer.parseInt(address.substring(colon + 1));
       Mux mux = Mux.connectTcp(host, port, 10_000);
       HandshakeResult handshake =
-          HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+          HandshakeClient.negotiate(
+              mux.channel(MiniProtocolId.HANDSHAKE),
+              networkMagic,
+              // DIFF-1: we ALSO serve our chain on this outbound connection (N2nDuplex below), so
+              // declare InitiatorAndResponder — otherwise the relay is told we don't serve and
+              // never
+              // ChainSyncs our forged blocks back (the cause of 0 outbound pulls).
+              false);
       if (!(handshake instanceof HandshakeResult.Accepted)) {
         mux.close();
         throw new ProtocolException("handshake refused by " + address + ": " + handshake);
