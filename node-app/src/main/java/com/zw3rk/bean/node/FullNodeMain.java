@@ -349,26 +349,9 @@ public final class FullNodeMain {
       }
     }
 
-    // Phase 3: optional mmap-backed LedgerDb for off-heap UTxO. STOR-9: MmappedUtxo is the
-    // documented-lossy/retired store (drops multi-assets, fragile end-of-map sentinel), so do NOT
-    // activate it merely because a stray db/<net>/utxo.mmap file exists — that could silently
-    // switch
-    // block application onto a corrupting store. Require an explicit opt-in
-    // (-Dcardano.bean.experimental.mmapUtxo=true) until it is fixed or removed.
-    Path mmapFile = dbDir.resolve("utxo.mmap");
-    boolean mmapOptIn = Boolean.getBoolean("cardano.bean.experimental.mmapUtxo");
-    // Single assignment on every path → effectively final, so the shutdown-hook lambda can capture
-    // it.
-    final LedgerDbBlockSink mmapSink;
-    if (snapshotUtxo != null && mmapOptIn && Files.exists(mmapFile)) {
-      var mmapDb =
-          com.zw3rk.bean.storage.MmappedUtxo.createLedgerDb(
-              mmapFile, 10_000_000L, basePoint, SECURITY_PARAM_K);
-      mmapSink = new LedgerDbBlockSink(mmapDb);
-      System.out.println("using EXPERIMENTAL mmap-backed UTxO (" + mmapFile + ") — lossy, opt-in");
-    } else {
-      mmapSink = null;
-    }
+    // (The experimental mmap-backed LedgerDb / MmappedUtxo has been retired per ADR-0010 / STOR-9 —
+    // it was lossy, and RawUtxoStore is the clean off-heap successor; storage is a ledger-free leaf.)
+
     // A reloaded overlay may put us past the snapshot: resume from its point and align the ChainDb
     // to it; if the ChainDb can't be aligned, discard the overlay and rebuild from the snapshot.
     if (snapshotUtxo != null
@@ -452,15 +435,6 @@ public final class FullNodeMain {
                     }
                     if (snapshotUtxo != null) {
                       snapshotUtxo.persist(); // checkpoint the live UTxO so the next start resumes
-                    }
-                    // Phase 3: persist mmap-backed LedgerDb as full snapshot
-                    if (mmapSink != null) {
-                      try {
-                        var snapshot = dbDir.resolve("snapshot");
-                        Files.write(snapshot, mmapSink.db().writeSnapshot());
-                      } catch (Exception e) {
-                        System.err.println("failed to persist mmap snapshot: " + e);
-                      }
                     }
                     if (rawUtxo != null) {
                       rawUtxo.close(); // release the mmap'd off-heap UTxO segments
@@ -618,7 +592,6 @@ public final class FullNodeMain {
       BlockSink followSink =
           composeFollowSink(
               snapshotUtxo,
-              mmapSink,
               governanceTracker,
               pvEnactor,
               govEnactor,
@@ -1358,7 +1331,6 @@ public final class FullNodeMain {
 
   private static BlockSink composeFollowSink(
       SnapshotUtxo utxo,
-      LedgerDbBlockSink mmap,
       GovernanceTracker governance,
       ProtocolVersionEnactor pvEnactor,
       GovernanceEnactor govEnactor,
@@ -1374,9 +1346,6 @@ public final class FullNodeMain {
     // mempool accumulates already-on-chain txs and the forge produces invalid (orphaned) blocks.
     if (mempool != null) {
       sinks.add(new MempoolPruneBlockSink(mempool));
-    }
-    if (mmap != null) {
-      sinks.add(mmap);
     }
     if (governance != null) {
       sinks.add(governance);

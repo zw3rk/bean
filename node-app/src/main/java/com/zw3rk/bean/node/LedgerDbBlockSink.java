@@ -29,10 +29,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * A {@link BlockSink} backed by a {@link LedgerDb} with an off-heap {@link
- * com.zw3rk.bean.storage.MmappedUtxo}. Decodes each Conway block, extracts spends/creates,
- * builds a {@link LedgerDiff}, and applies it — keeping the live UTxO current for queries and
- * mempool validation.
+ * A {@link BlockSink} backed by a {@link LedgerDb}. Decodes each Conway block, extracts
+ * spends/creates, builds a {@link LedgerDiff}, and applies it — keeping the live UTxO current for
+ * queries and mempool validation.
  */
 public final class LedgerDbBlockSink implements BlockSink {
 

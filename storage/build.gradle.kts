@@ -3,7 +3,9 @@ plugins {
 }
 
 dependencies {
-    implementation(project(":ledger-conway"))
+    // storage is a clean leaf: it depends on no ledger module (ADR-0010). The off-heap UTxO store
+    // (RawUtxoStore) is byte-oriented and ledger-type-free; the old MmappedUtxo that needed
+    // ledger-conway has been retired (STOR-9).
     testImplementation(project(":testkit"))
 }
 
