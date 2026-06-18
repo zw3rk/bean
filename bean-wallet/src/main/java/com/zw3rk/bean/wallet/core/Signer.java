@@ -46,12 +46,12 @@ public final class Signer {
     List<TxCborEncoder.VkeyWitness> witnesses = new ArrayList<>();
     for (int i = 0; i < built.selectedUtxos().size(); i++) {
       CoinSelector.Utxo utxo = built.selectedUtxos().get(i);
-      int[] path = {HdWallet.ROLE_EXTERNAL, i};
+      HdWallet.DerivationPath path = new HdWallet.DerivationPath(HdWallet.ROLE_EXTERNAL, i);
       if (utxo.address() != null) {
-        path = wallet.findPaymentAddressPath(utxo.address(), account, network, 200);
+        path = wallet.findPaymentAddressPath(utxo.address(), account, network, 200).orElse(path);
       }
-      int role = path[0] >= 0 ? path[0] : HdWallet.ROLE_EXTERNAL;
-      int index = path[1] >= 0 ? path[1] : i;
+      int role = path.role();
+      int index = path.index();
       byte[] signingKey = wallet.paymentSigningKey(account, role, index);
       byte[] vkey = Ed25519.derivePublicKey(signingKey);
       byte[] signature = Ed25519.sign(signingKey, txId);
@@ -84,12 +84,12 @@ public final class Signer {
     for (CoinSelector.Utxo utxo : built.selectedUtxos()) {
       String key = HEX.formatHex(utxo.txId()) + "#" + utxo.index();
       int account = accountByTxIn.getOrDefault(key, 0);
-      int[] path = {HdWallet.ROLE_EXTERNAL, 0};
+      HdWallet.DerivationPath path = new HdWallet.DerivationPath(HdWallet.ROLE_EXTERNAL, 0);
       if (utxo.address() != null) {
-        path = wallet.findPaymentAddressPath(utxo.address(), account, network, 200);
+        path = wallet.findPaymentAddressPath(utxo.address(), account, network, 200).orElse(path);
       }
-      int role = path[0] >= 0 ? path[0] : HdWallet.ROLE_EXTERNAL;
-      int index = path[1] >= 0 ? path[1] : 0;
+      int role = path.role();
+      int index = path.index();
       byte[] signingKey = wallet.paymentSigningKey(account, role, index);
       byte[] vkey = Ed25519.derivePublicKey(signingKey);
       if (!seen.add(HEX.formatHex(vkey))) {

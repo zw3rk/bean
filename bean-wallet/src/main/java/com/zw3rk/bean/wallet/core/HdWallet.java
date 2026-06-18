@@ -21,6 +21,7 @@ import com.zw3rk.bean.crypto.Ed25519;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * CIP-1852 hierarchical deterministic wallet for Cardano.
@@ -33,7 +34,7 @@ public final class HdWallet {
   private static final HexFormat HEX = HexFormat.of();
 
   // Lazily populated: account → network → hex(address) → {role, index}
-  private final Map<Integer, Map<Integer, Map<String, int[]>>> pathCache = new HashMap<>();
+  private final Map<Integer, Map<Integer, Map<String, DerivationPath>>> pathCache = new HashMap<>();
 
   public static final long PURPOSE = 1852;
   public static final long COIN_TYPE = 1815;
@@ -99,21 +100,24 @@ public final class HdWallet {
     return deriveStakingKey(account).key();
   }
 
+  /** A BIP-44 derivation path component pair: the chain {@code role} (external/internal) + index. */
+  public record DerivationPath(int role, int index) {}
+
   /**
-   * Find the derivation path (role, index) for the given raw address bytes.
+   * Find the derivation path (role, index) for the given raw address bytes, or {@link
+   * Optional#empty()} if the address is not one of this wallet's first {@code scanLimit} addresses.
    * Uses a lazily-built O(1) cache keyed by hex-encoded address bytes.
-   * Returns {@code [-1, -1]} if not found.
    */
-  public int[] findPaymentAddressPath(byte[] addressBytes, int account, int network, int scanLimit) {
+  public Optional<DerivationPath> findPaymentAddressPath(
+      byte[] addressBytes, int account, int network, int scanLimit) {
     String key = HEX.formatHex(addressBytes);
-    Map<String, int[]> cache = ensureCache(account, network, scanLimit);
-    int[] cached = cache.get(key);
-    return cached != null ? cached : new int[]{-1, -1};
+    return Optional.ofNullable(ensureCache(account, network, scanLimit).get(key));
   }
 
-  private Map<String, int[]> ensureCache(int account, int network, int scanLimit) {
-    Map<Integer, Map<String, int[]>> netCache = pathCache.computeIfAbsent(account, k -> new HashMap<>());
-    Map<String, int[]> cache = netCache.get(network);
+  private Map<String, DerivationPath> ensureCache(int account, int network, int scanLimit) {
+    Map<Integer, Map<String, DerivationPath>> netCache =
+        pathCache.computeIfAbsent(account, k -> new HashMap<>());
+    Map<String, DerivationPath> cache = netCache.get(network);
     if (cache != null) return cache;
     cache = new HashMap<>();
     for (int role : new int[]{ROLE_EXTERNAL, ROLE_INTERNAL}) {
@@ -122,7 +126,7 @@ public final class HdWallet {
         String addr = AddressBuilder.buildEnterpriseAddress(pkHash, network);
         Bech32.Bech32Data decoded = Bech32.decode(addr);
         if (decoded != null) {
-          cache.put(HEX.formatHex(decoded.data()), new int[]{role, i});
+          cache.put(HEX.formatHex(decoded.data()), new DerivationPath(role, i));
         }
       }
     }
