@@ -694,13 +694,6 @@ public final class UplcParser {
             return new UplcAst.Term.Constant(value);
         }
 
-        /** Skip a compound type annotation like (list (pair bool string)) or (array integer).
-         *  Enters with current pointing at the LPAREN that starts the type.
-         *  Returns with current pointing at the first token after the type's closing paren. */
-        private void skipCompoundType() {
-            parseCompoundTypeAnnotation(); // parse but discard
-        }
-
         /** Parse a compound type annotation like (array bool) or (pair integer (pair bool unit)).
          *  Returns the element type as a simple string for display purposes. */
         private String parseCompoundTypeAnnotation() {

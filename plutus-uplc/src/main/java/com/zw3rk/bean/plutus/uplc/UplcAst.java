@@ -407,7 +407,6 @@ public final class UplcAst {
 
     public int index() { return index; }
     public int arity() { return arity; }
-    public int forceCount() { return 0; } // Most builtins are not forced
 
     // Resolve by the wire tag (the `index` field), NOT by declaration ordinal,
     // so the flat mapping is decoupled from enum order and tolerates gaps (e.g.
