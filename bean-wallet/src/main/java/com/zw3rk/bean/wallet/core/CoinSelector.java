@@ -30,6 +30,12 @@ public final class CoinSelector {
   private CoinSelector() {}
 
   public record Utxo(byte[] txId, int index, long lovelace, int txOutSize, byte[] address) {
+    /** Defensively copy the byte[] components; accessors return the internal (read-only) arrays. */
+    public Utxo {
+      txId = txId == null ? null : txId.clone();
+      address = address == null ? null : address.clone();
+    }
+
     @Override
     public boolean equals(Object o) {
       return o instanceof Utxo u

@@ -31,6 +31,11 @@ public record BuiltTransaction(
     long change,
     long ttlSlot) {
 
+  /** Defensively copy the raw body CBOR; the {@link #bodyCbor()} accessor returns the reference. */
+  public BuiltTransaction {
+    bodyCbor = bodyCbor == null ? null : bodyCbor.clone();
+  }
+
   @Override
   public boolean equals(Object o) {
     return o instanceof BuiltTransaction b
