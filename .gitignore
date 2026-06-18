@@ -28,9 +28,9 @@ result-*
 /config/preview/
 /config/preprod/
 /config/mainnet/
-/db/
+# chain/db data (real dirs, or symlinks when offloaded via `make offload-db`)
 /db
-/snapshots/
+/snapshots
 /.cache/
 /wallet/
 /wallet.log
@@ -54,8 +54,8 @@ lode/runbooks/*.ipynb
 lode/runbooks/.ipynb_checkpoints/
 lode/runbooks/.jupyter/
 
-# node-app local follow/run state (VolatileDb) — regenerable
-node-app/db/
+# node-app local follow/run state (VolatileDb) — regenerable (real dir or offload symlink)
+node-app/db
 .claude/worktrees/
 
 # soak / cross-check divergence artifacts (run output)
