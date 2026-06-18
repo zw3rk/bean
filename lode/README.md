@@ -75,6 +75,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
 - [plan/block-producer-readiness.md](plan/block-producer-readiness.md) — Block-producer readiness — what's missing, and the plan to get there
 - [plan/chain-selection-multi-peer.md](plan/chain-selection-multi-peer.md) — Phase 5 — Chain selection + multi-peer: step-by-step plan
+- [plan/cluster-perf-harness.md](plan/cluster-perf-harness.md) — Local multi-node cluster perf harness (sketch)
 - [plan/conway-governance-pparam-enactment.md](plan/conway-governance-pparam-enactment.md) — Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)
 - [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
@@ -156,6 +157,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/fork-choice-differential.md](runbooks/fork-choice-differential.md) — Fork-choice differential (Stage F2)
 - [runbooks/genesis-sync-fixtures.md](runbooks/genesis-sync-fixtures.md) — Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced
 - [runbooks/m6-soak-crosscheck.md](runbooks/m6-soak-crosscheck.md) — Runbook — M6 zero-divergence soak (`make soak`)
+- [runbooks/perf-diff-parity.md](runbooks/perf-diff-parity.md) — Runbook — block-propagation parity (bean vs cardano-node + locli)
 - [runbooks/phase2-divergence-forensics.md](runbooks/phase2-divergence-forensics.md) — Runbook — diagnosing a phase-2 (Plutus) divergence
 - [runbooks/preprod-vanrossem-fork-soak.md](runbooks/preprod-vanrossem-fork-soak.md) — Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge

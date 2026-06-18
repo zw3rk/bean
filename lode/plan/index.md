@@ -11,6 +11,7 @@ title: "plan/ index"
 - [bean-wallet — Implementation Plan](bean-wallet.md)
 - [Block-producer readiness — what's missing, and the plan to get there](block-producer-readiness.md)
 - [Phase 5 — Chain selection + multi-peer: step-by-step plan](chain-selection-multi-peer.md)
+- [Local multi-node cluster perf harness (sketch)](cluster-perf-harness.md)
 - [Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)](conway-governance-pparam-enactment.md)
 - [Conway → Dijkstra hard-fork readiness — implementation plan](dijkstra-hardfork.md)
 - [Hardening implementation plan — for the engineers building it](hardening-implementation-plan.md)

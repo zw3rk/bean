@@ -12,6 +12,7 @@ title: "runbooks/ index"
 - [Fork-choice differential (Stage F2)](fork-choice-differential.md)
 - [Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced](genesis-sync-fixtures.md)
 - [Runbook — M6 zero-divergence soak (`make soak`)](m6-soak-crosscheck.md)
+- [Runbook — block-propagation parity (bean vs cardano-node + locli)](perf-diff-parity.md)
 - [Runbook — diagnosing a phase-2 (Plutus) divergence](phase2-divergence-forensics.md)
 - [Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd](preprod-vanrossem-fork-soak.md)
 - [Runbook — register a Preview stake pool → hand off to the forge](preview-spo-production.md)
