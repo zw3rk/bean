@@ -96,11 +96,25 @@ topology must list us (owner/operator action; there is no bean code left for Lev
   enough to be VRF-elected. `EbCertifier` can aggregate votes into a certificate but cannot run
   against the live prototype (no committee key registry to verify the votes).
 
-### Level 4 — *Validating* participant (apply EB txs to ledger)
+### Level 4 — *Validating* participant (apply EB txs to ledger) — *decode + state-transition DONE (bean code); validation + starting state gated*
 
-Needs a **magic-164 ledger snapshot** (none exists — a fresh Dijkstra-genesis network, not the
-Conway-snapshot path bean bootstraps from) + the Dijkstra tx codec (CDDL-freeze-gated). Not required
-to relay or to vote on the `trustNoVerify` prototype.
+- **bean code — DONE (2026-06-18):** bean **reads + applies** the EB layer's transactions.
+  `LeiosEbTx.inspect` decodes each fetched EB transaction — they are **standalone Conway txs**
+  (`serialize' tx`), so bean's `ConwayTx.decodeTransaction` handles them (Dijkstra tx = Conway +
+  Leios additions) — surfacing inputs/outputs/fee/txid; the live follower now reports them
+  (`⊢ EB txs decoded: n/n (… in, … out, … fees)`). `LeiosEbTx.COIN_UTXO_APPLIER` is the concrete
+  `LeiosEbApplicator.TxApplier` the generic applicator was built to accept, so
+  `LeiosEbApplicator.applyEb` (with its work-reuse set + dual-state pick) runs the phase-1 **UTXO
+  state transition** (consume inputs, produce outputs) on real decoded txs — `LeiosEbTxTest`.
+- **gated — validation:** full phase-1 *validation* — witnesses, fees, value conservation, the full
+  `UtxoEntry` (multi-asset, datum, reference scripts) — is the byte-exact **Dijkstra validator**
+  (`ledger-dijkstra`), CDDL-freeze-gated. `LeiosEbApplicator`'s generic shape means this drops in as
+  the `TxApplier` without a rewrite.
+- **gated — starting state:** applying *live* EBs needs a **magic-164 ledger snapshot** — none
+  exists (the prototype is a fresh Dijkstra-genesis network, not the Conway-snapshot path bean
+  bootstraps from). So the apply is demonstrated against a synthetic UTxO; the live apply is one
+  wiring step from the two gated pieces. Not required to relay or to vote on the `trustNoVerify`
+  prototype.
 
 ## The gates, summarised
 
@@ -109,11 +123,13 @@ to relay or to vote on the `trustNoVerify` prototype.
 | **Relay** (Level 1) | ✅ done — servers+store wired into `RelayServer`/follower (`--listen`) | be dialed (topology) | — |
 | **Vote** (Level 2) | ✅ done — cast (`LeiosVoteCaster`) + diffuse (`--vote-key`); committee snapshot for real `voter_id` still gated | SPO + stake + vote-key registration on magic 164 | vote-key registration cert format + vote signing-message/ciphersuite |
 | **Produce** (Level 3) | ✅ EB forge + serve done (`LeiosEbProducer`); cert aggregation (`EbCertifier`) ready; RB header/embed wiring pending | stake to be VRF-elected | RB `certificate` write format (announced_eb observed) |
-| **Validate** (Level 4) | EB-tx → ledger apply (logic exists) | — | magic-164 ledger snapshot + Dijkstra tx codec |
+| **Validate** (Level 4) | ✅ decode (`LeiosEbTx.inspect`) + UTXO state-transition apply (`COIN_UTXO_APPLIER`) done | — | magic-164 ledger snapshot (starting state) + Dijkstra validator (full validation) |
 
-**Bottom line:** the bean-code, freeze-independent parts of Levels 1–3 are **done**: a dial-able
-relay (L1), vote-cast + diffusion (L2), and EB forge + serve (L3) — plus the certificate
-aggregation machinery (`EbCertifier`) ready for the freeze. What remains is external: real committee
-membership (the magic-164 stake snapshot, for both `voter_id` and VRF election), on-chain key/cert
-registration, the unobserved RB `certificate` write format, and a magic-164 ledger snapshot for L4.
-Each is gated on either operator action or the CDDL/ciphersuite freeze, not on bean code.
+**Bottom line:** the bean-code, freeze-independent parts of **all four levels** are **done**: a
+dial-able relay (L1), vote-cast + diffusion (L2), EB forge + serve (L3), and EB-tx decode + the
+UTXO state-transition apply (L4) — plus the certificate aggregation machinery (`EbCertifier`) ready
+for the freeze. What remains is external, not bean code: real committee membership (the magic-164
+stake snapshot, for both `voter_id` and VRF election), on-chain key/cert registration, the unobserved
+RB `certificate` write format, the Dijkstra validator for full phase-1 validation, and a magic-164
+ledger snapshot to apply live EBs against. Each is gated on operator action or the CDDL/ciphersuite
+freeze.
