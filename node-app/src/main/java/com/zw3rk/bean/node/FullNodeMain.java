@@ -674,23 +674,31 @@ public final class FullNodeMain {
                     long emitted = Long.MIN_VALUE;
                     while (running.get()) {
                       long cur = nonces.currentEpoch();
+                      byte[] curEta = cur != Long.MIN_VALUE ? nonces.forEpoch(cur) : null;
                       byte[] nextEta = nonces.nextEpochNonce();
-                      long tgt = cur + 1;
                       if (cur != Long.MIN_VALUE
+                          && curEta != null
                           && nextEta != null
-                          && tgt != emitted
-                          && tracker.poolDistributionForEpoch(tgt).isPresent()) {
+                          && cur != emitted
+                          && tracker.poolDistributionForEpoch(cur + 1).isPresent()) {
                         try {
-                          LeadershipScheduleEmitter.emit(
+                          // From the current slot (wall-clock) so the iCal lists only the soonest
+                          // still-upcoming blocks of the current epoch + all of the next epoch.
+                          long fromSlot =
+                              Math.max(
+                                  0, java.time.Duration.between(start, Instant.now()).getSeconds());
+                          LeadershipScheduleEmitter.emitUpcoming(
                               icalOut,
-                              tgt,
+                              cur,
+                              curEta,
                               nextEta,
+                              fromSlot,
                               keyDirs,
                               tracker,
                               scheduleEpochs,
                               start,
                               Ratio.of(1, SLOT_COEFF_INVERSE));
-                          emitted = tgt;
+                          emitted = cur;
                         } catch (Exception e) {
                           System.err.println("⚠ leadership-ical emit failed: " + e.getMessage());
                         }
@@ -1233,7 +1241,7 @@ public final class FullNodeMain {
                   return;
                 }
                 long tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
-                boolean fullDump = (ticks++ % 3) == 0; // a full per-pool snapshot every ~30s
+                boolean fullDump = (ticks++ % 30) == 0; // a full per-pool heartbeat every ~5 min
                 for (String pid : watchedPools) {
                   long stake = tracker.liveDelegatedStake(pid);
                   int cnt = tracker.liveDelegatorCount(pid);

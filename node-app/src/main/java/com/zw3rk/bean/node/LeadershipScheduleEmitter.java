@@ -129,6 +129,103 @@ public final class LeadershipScheduleEmitter {
         targetEpoch, totalSlots, icalOut.toAbsolutePath());
   }
 
+  /**
+   * Emit the schedule for the <b>current</b> epoch's remaining slots ({@code currentEpoch}, only
+   * slots ≥ {@code fromSlot} — the ones still to come) <em>and</em> the next epoch ({@code
+   * currentEpoch + 1}) into one iCalendar, so the file always shows the soonest upcoming blocks
+   * (the current epoch can still hold many leader slots ahead of the live tip; emitting only the
+   * next epoch hid them). Each VEVENT carries its own epoch.
+   */
+  public static void emitUpcoming(
+      Path icalOut,
+      long currentEpoch,
+      byte[] currentNonce,
+      byte[] nextNonce,
+      long fromSlot,
+      List<Path> keyDirs,
+      PoolDistributionSource sigmaSource,
+      EpochSchedule epochs,
+      Instant systemStart,
+      Ratio activeSlotCoeff)
+      throws Exception {
+    List<PoolLeaders> all = new ArrayList<>();
+    all.addAll(
+        computeLeaders(
+            currentEpoch, currentNonce, fromSlot, keyDirs, sigmaSource, epochs, activeSlotCoeff));
+    all.addAll(
+        computeLeaders(
+            currentEpoch + 1, nextNonce, fromSlot, keyDirs, sigmaSource, epochs, activeSlotCoeff));
+    int total = all.stream().mapToInt(p -> p.slots().size()).sum();
+    String calName =
+        "cardano-bean leader slots (epochs " + currentEpoch + "–" + (currentEpoch + 1) + ")";
+    Files.writeString(icalOut, buildIcal(calName, all, epochs.shelleyEpochLength(), systemStart));
+    System.out.printf(
+        "📅 wrote leadership iCalendar for epochs %d–%d (%d upcoming leader slot(s)): %s%n",
+        currentEpoch, currentEpoch + 1, total, icalOut.toAbsolutePath());
+  }
+
+  /**
+   * Compute one epoch's leader slots (≥ {@code fromSlot}) for each pool in {@code keyDirs} — the
+   * inner VRF leadership loop, shared by {@link #emit} and {@link #emitUpcoming}. σ = 0 ⇒ no slots.
+   */
+  public static List<PoolLeaders> computeLeaders(
+      long targetEpoch,
+      byte[] epochNonce,
+      long fromSlot,
+      List<Path> keyDirs,
+      PoolDistributionSource sigmaSource,
+      EpochSchedule epochs,
+      Ratio activeSlotCoeff)
+      throws Exception {
+    long from = Math.max(fromSlot, epochs.firstSlotOf(targetEpoch));
+    long to = epochs.firstSlotOf(targetEpoch + 1);
+    List<PoolLeaders> leaders = new ArrayList<>();
+    for (Path dir : keyDirs) {
+      if (!Files.isDirectory(dir)) {
+        continue;
+      }
+      String pool = dir.getFileName().toString();
+      PoolKeys keys = PoolKeys.loadFrom(dir);
+      String poolId = HEX.formatHex(Blake2b.hash224(keys.coldVerificationKey()));
+      Ratio sigma = sigmaFor(sigmaSource, targetEpoch, poolId);
+      if (sigma.numerator().signum() == 0) {
+        continue;
+      }
+      List<Long> slots = new ArrayList<>();
+      for (long slot = from; slot < to; slot++) {
+        BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, epochNonce, keys.vrfSecretKey());
+        if (BlockForge.isLeader(cert, sigma, activeSlotCoeff)) {
+          slots.add(slot);
+        }
+      }
+      System.out.printf(
+          "📅 epoch %d: %s (%s…) → %d upcoming leader slot(s): %s%n",
+          targetEpoch, pool, poolId.substring(0, 12), slots.size(), slots);
+      leaders.add(new PoolLeaders(pool, poolId, slots));
+    }
+    return leaders;
+  }
+
+  /**
+   * As {@link #buildIcal(long, List, Instant)} but spanning epochs: each slot's epoch is derived.
+   */
+  public static String buildIcal(
+      String calName, List<PoolLeaders> leaders, long epochLength, Instant systemStart) {
+    StringBuilder ics = new StringBuilder();
+    ics.append("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n")
+        .append("PRODID:-//cardano-bean//leadership-schedule//EN\r\nCALSCALE:GREGORIAN\r\n")
+        .append("X-WR-CALNAME:")
+        .append(calName)
+        .append("\r\n");
+    for (PoolLeaders pl : leaders) {
+      for (long slot : pl.slots()) {
+        appendEvent(ics, pl.pool(), pl.poolId(), slot / epochLength, slot, systemStart);
+      }
+    }
+    ics.append("END:VCALENDAR\r\n");
+    return ics.toString();
+  }
+
   /** This pool's relative stake σ for {@code epoch} — identical to the producer's sigmaForEpoch. */
   private static Ratio sigmaFor(PoolDistributionSource source, long epoch, String poolIdHex) {
     return source
