@@ -17,6 +17,8 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
+import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.ValueConservation;
@@ -71,6 +73,8 @@ public final class MultiEraReplay {
   private long conservationChecked;
   private long witnessViolations;
   private long conservationViolations;
+  private long byronTxApplied;
+  private long danglingInputs;
 
   /**
    * @param keyDeposit the protocol stake-key deposit (mainnet 2_000_000) for the conservation rule
@@ -85,6 +89,14 @@ public final class MultiEraReplay {
   }
 
   /**
+   * Seed an AVVM (Byron) genesis balance: the redeem key's genesis output {@code (redeemTxId, 0)}.
+   */
+  public void seedByronAvvm(byte[] redeemPubKey, long coin) {
+    ByronGenesisUtxo.GenesisEntry e = ByronGenesisUtxo.avvmEntry(redeemPubKey, coin);
+    utxo.put(new Ref(ByteBuffer.wrap(e.input().txId()), e.input().index()), e.output().coin());
+  }
+
+  /**
    * Validate and apply one era-tagged segwit block ({@code [arm, [header, bodies, witnessSets,
    * …]]}). Byron blocks (arm &lt; 2) are not handled here (see {@code ByronUtxoReplay}). Witness or
    * conservation failures are counted ({@link #witnessViolations}/{@link #conservationViolations});
@@ -95,7 +107,8 @@ public final class MultiEraReplay {
     r.readArrayHeader(); // [arm, block]
     int arm = (int) r.readUInt();
     if (arm < 2) {
-      return; // Byron — replayed by ByronUtxoReplay
+      applyByronBlock(rawBlock); // Byron (EBB/main): UTxO carry into the segwit eras
+      return;
     }
     boolean preConway = arm < 7;
     long n = r.readArrayHeader(); // [header, bodies, witnessSets, aux, invalid?]
@@ -146,6 +159,29 @@ public final class MultiEraReplay {
     }
   }
 
+  /**
+   * Apply a Byron block's transactions to the carried UTxO: consume each input, produce each output
+   * (Byron {@code TxOut = (address, coin)}). Byron's fee is implicit (input − output), so there is
+   * no stated value to check; the structural invariant is no-dangling, carried forward so a later
+   * Shelley transaction can spend a Byron-era output. Byron witness verification is a separate
+   * scheme (see {@code ByronWitness}/{@code MainnetByronWitnessIT}); this engine handles the UTxO
+   * carry.
+   */
+  private void applyByronBlock(byte[] rawBlock) {
+    for (ByronTx tx : ByronTx.decodeBlockTxs(rawBlock)) {
+      byronTxApplied++;
+      for (ByronTx.Input in : tx.inputs()) {
+        if (utxo.remove(new Ref(ByteBuffer.wrap(in.txId()), in.index())) == null) {
+          danglingInputs++;
+        }
+      }
+      List<ByronTx.Output> outs = tx.outputs();
+      for (int j = 0; j < outs.size(); j++) {
+        utxo.put(new Ref(ByteBuffer.wrap(tx.txId()), j), outs.get(j).coin());
+      }
+    }
+  }
+
   private void applyInvalid(Transaction tx) {
     // Phase-2 failure: collateral consumed, collateral return produced at TxIx = number of outputs.
     for (Transaction.Input in : tx.collateral().inputs()) {
@@ -176,6 +212,18 @@ public final class MultiEraReplay {
 
   public long conservationViolations() {
     return conservationViolations;
+  }
+
+  /** Byron transactions applied (UTxO carry only). */
+  public long byronTxApplied() {
+    return byronTxApplied;
+  }
+
+  /**
+   * Inputs that did not resolve to a carried UTxO entry (0 for a well-formed from-genesis replay).
+   */
+  public long danglingInputs() {
+    return danglingInputs;
   }
 
   private static byte[] bytes(MemorySegment s) {
