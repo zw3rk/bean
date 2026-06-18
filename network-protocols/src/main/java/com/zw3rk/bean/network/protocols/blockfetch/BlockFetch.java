@@ -39,35 +39,48 @@ public final class BlockFetch {
 
   private BlockFetch() {}
 
+  // BlockFetch message tags — the leading uint of each message array (mux mini-protocol 3). Named
+  // here so the encoders and the decode switches share one definition.
+  private static final int MSG_REQUEST_RANGE = 0;
+  private static final int MSG_CLIENT_DONE = 1;
+  private static final int MSG_START_BATCH = 2;
+  private static final int MSG_NO_BLOCKS = 3;
+  private static final int MSG_BLOCK = 4;
+  private static final int MSG_BATCH_DONE = 5;
+
   public static byte[] requestRange(Point from, Point to) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(3).writeUInt(0);
+    w.writeArrayHeader(3).writeUInt(MSG_REQUEST_RANGE);
     ChainSync.writePoint(w, from);
     ChainSync.writePoint(w, to);
     return w.toByteArray();
   }
 
   public static byte[] clientDone() {
-    return new CborWriter().writeArrayHeader(1).writeUInt(1).toByteArray();
+    return new CborWriter().writeArrayHeader(1).writeUInt(MSG_CLIENT_DONE).toByteArray();
   }
 
   // ----- encode (responder messages) -----
 
   public static byte[] startBatch() {
-    return new CborWriter().writeArrayHeader(1).writeUInt(2).toByteArray();
+    return new CborWriter().writeArrayHeader(1).writeUInt(MSG_START_BATCH).toByteArray();
   }
 
   public static byte[] noBlocks() {
-    return new CborWriter().writeArrayHeader(1).writeUInt(3).toByteArray();
+    return new CborWriter().writeArrayHeader(1).writeUInt(MSG_NO_BLOCKS).toByteArray();
   }
 
   /** {@code block} is the era-tagged block bytes; sent wrapped as {@code #6.24(bytes)}. */
   public static byte[] block(byte[] block) {
-    return new CborWriter().writeArrayHeader(2).writeUInt(4).writeCborInCbor(block).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(MSG_BLOCK)
+        .writeCborInCbor(block)
+        .toByteArray();
   }
 
   public static byte[] batchDone() {
-    return new CborWriter().writeArrayHeader(1).writeUInt(5).toByteArray();
+    return new CborWriter().writeArrayHeader(1).writeUInt(MSG_BATCH_DONE).toByteArray();
   }
 
   // ----- decode (initiator requests, when we are the server) -----
@@ -76,12 +89,12 @@ public final class BlockFetch {
     long arity = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 0 -> {
+      case MSG_REQUEST_RANGE -> {
         if (arity != 3) throw new ProtocolException(
             "RequestRange: expected arity 3, got " + arity);
         yield new BlockFetchRequest.RequestRange(ChainSync.readPoint(r), ChainSync.readPoint(r));
       }
-      case 1 -> {
+      case MSG_CLIENT_DONE -> {
         if (arity != 1) throw new ProtocolException(
             "ClientDone: expected arity 1, got " + arity);
         yield new BlockFetchRequest.ClientDone();
@@ -94,22 +107,22 @@ public final class BlockFetch {
     long arity = r.readArrayHeader();
     long tag = r.readUInt();
     return switch ((int) tag) {
-      case 2 -> {
+      case MSG_START_BATCH -> {
         if (arity != 1) throw new ProtocolException(
             "StartBatch: expected arity 1, got " + arity);
         yield new BlockFetchMessage.StartBatch();
       }
-      case 3 -> {
+      case MSG_NO_BLOCKS -> {
         if (arity != 1) throw new ProtocolException(
             "NoBlocks: expected arity 1, got " + arity);
         yield new BlockFetchMessage.NoBlocks();
       }
-      case 4 -> {
+      case MSG_BLOCK -> {
         if (arity != 2) throw new ProtocolException(
             "Block: expected arity 2, got " + arity);
         yield new BlockFetchMessage.Block(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
       }
-      case 5 -> {
+      case MSG_BATCH_DONE -> {
         if (arity != 1) throw new ProtocolException(
             "BatchDone: expected arity 1, got " + arity);
         yield new BlockFetchMessage.BatchDone();
