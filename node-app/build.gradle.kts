@@ -230,16 +230,22 @@ tasks.register<JavaExec>("captureStakingQueries") {
 
 // Follow the live Ouroboros Leios testnet (M9.1): chain-sync the Dijkstra RB chain + the Leios EB
 // layer (LeiosNotify offers/votes + LeiosFetch EB bodies) over the mocked/demo wire. Defaults to the
-// public Leios relay (leios-node.play.dev.cardano.org:3001, magic 164).
-//   gradle :node-app:leiosFollow -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR]"
+// public Leios relay (leios-node.play.dev.cardano.org:3001, magic 164). With --listen it also relays
+// (Level 1); with --vote-key DIR --voter-id N it also casts committee votes (Level 2).
+//   gradle :node-app:leiosFollow \
+//     -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR] [--listen PORT] [--vote-key DIR --voter-id N]"
 tasks.register<JavaExec>("leiosFollow") {
     group = "application"
     description = "Follow the live Leios testnet: RB chain (chain-sync/block-fetch) + EB layer."
     mainClass.set("com.zw3rk.bean.node.leios.LeiosFollowMain")
     classpath = sourceSets["main"].runtimeClasspath
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // Resolve relative paths (--db db/leios, --vote-key devnet/data/leios-keys) against the repo
+    // root — next to the voting keys (devnet/data/leios-keys), not the node-app subproject dir —
+    // matching leiosKeyGen so the key a `make leios-keygen` wrote is found by `make leios-follow`.
+    workingDir = rootProject.projectDir
     if (project.hasProperty("leiosArgs")) {
-        args((project.property("leiosArgs") as String).split(" "))
+        args((project.property("leiosArgs") as String).split(" ").filter { it.isNotBlank() })
     }
 }
 
