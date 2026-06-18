@@ -201,7 +201,6 @@ public final class SodiumVrf {
     }
   }
 
-  /** Query a no-argument {@code size_t} constant function (e.g. {@code ..._ietfdraft03_bytes}). */
   /**
    * Fail fast at class init if a queried native size does not match the expected draft-03 value.
    */
