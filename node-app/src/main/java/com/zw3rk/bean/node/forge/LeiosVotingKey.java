@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -169,7 +170,11 @@ public record LeiosVotingKey(
             + "\",\n    \"cborHex\": \""
             + cborHex
             + "\"\n}\n";
-    Files.writeString(file, json, StandardCharsets.UTF_8);
+    // CREATE_NEW makes the no-clobber guarantee atomic: the write itself fails with
+    // FileAlreadyExistsException rather than overwriting, even if the pre-check raced or was bypassed
+    // (writeString's default options truncate-and-overwrite — never use them for a key file).
+    Files.writeString(
+        file, json, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
     if (secret) {
       trySetOwnerOnly(file);
     }
