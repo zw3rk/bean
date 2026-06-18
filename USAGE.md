@@ -329,3 +329,33 @@ clickhouse-client --query "SELECT tx_id, count(DISTINCT sensor_id) s FROM sentry
 nix develop -c make sentry-forktracker FORK_DATA=sentry-ingest-data FORK_OUT=sentry-forks
 cat sentry-forks/fork_events.jsonl     # {"kind":"fork_created",...} / {"kind":"rollback_observed",...}
 ```
+
+## Leios testnet — follow / relay / vote (M9.x, participation Levels 1–4)
+
+Run the follower as a **plain java process**, not `gradle :node-app:leiosFollow`
+(that holds a Gradle daemon for the whole open-ended run and contends with other
+builds). Build the runtime classpath once, then launch from the repo root:
+
+```sh
+nix develop -c gradle :node-app:leiosClasspath   # → node-app/build/leios-classpath.txt
+# RE-RUN leiosClasspath after ANY library-module change: it rebuilds the runtime
+# JARs. A plain `:node-app:compileJava` leaves a stale consensus jar on the
+# classpath → NoClassDefFoundError (e.g. for a freshly added consensus class).
+nix develop -c java -cp "$(cat node-app/build/leios-classpath.txt)" \
+  --enable-native-access=ALL-UNNAMED \
+  com.zw3rk.bean.node.leios.LeiosFollowMain \
+  --listen 4001 --vote-key devnet/data/leios-keys --voter-id 0
+# flags: --host H  --port P  --magic N (default 164)  --db DIR
+#        --listen PORT            also serve as a relay  (Level 1)
+#        --vote-key DIR --voter-id N   also cast committee votes (Level 2)
+```
+
+**Chain data is offloaded to the big Cardano volume** so it never fills `/`:
+`db/leios` is a symlink → `/Volumes/Cardano/leios/testnet-164` (the worktree `db/`
+is gitignored, so the symlink is a local, machine-specific artifact). Recreate it
+on a fresh checkout with:
+
+```sh
+mkdir -p /Volumes/Cardano/leios/testnet-164
+ln -snf /Volumes/Cardano/leios/testnet-164 db/leios
+```
