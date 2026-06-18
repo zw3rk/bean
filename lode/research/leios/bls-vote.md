@@ -1,0 +1,81 @@
+---
+type: Research
+title: "Leios BLS vote + certificate scheme (crypto-benchmarks.rs)"
+---
+
+# Leios BLS vote + certificate scheme — the real upstream reference
+
+Transcribed from the authoritative reference **`ouroboros-leios/crypto-benchmarks.rs/src`**
+(`bls_vote.rs`, `vote.rs`, `cert.rs`, `key.rs`, `sortition.rs`, `fait_accompli.rs`) — the BLS
+cryptography CIP-0164 §5 and the live testnet's certificate layer will freeze on. This supersedes
+bean's earlier PIN-AT-BUILD guess (the IETF `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_` DST,
+single-sig votes, `slot ‖ eb_hash` message). The public Leios testnet launches **2026-06-23**.
+
+## Curve + DST
+
+- **min-sig**: signatures are **G1** (48-byte compressed), public keys are **G2** (96-byte
+  compressed). `blst::min_sig`.
+- **Domain separation tag: `DST = b"Leios"`** (5 bytes). One DST for everything (votes, eligibility,
+  PoP, cert) — the *augmentation* distinguishes uses, not the DST.
+
+## Signing — the election id is the augmentation
+
+`bls_vote::sign(sk, m, DST, aug)` = `sk · hash_to_g1(aug ‖ m, DST)`. blst's `aug` is **literally
+prepended to the message** before hash-to-curve, so `g1HashToGroup(aug ‖ m, "Leios")` is byte-exact.
+
+- `gen_sigma_eid(sk, eid)` = `sign(sk, EMPTY, DST, eid)` → `sigma_eid = sk · H_{"Leios"}(eid)`.
+  The **eligibility / sortition** proof.
+- `gen_sig(sk, eid, m)` = `sign(sk, m, DST, eid)` → `sigma_m = sk · H_{"Leios"}(eid ‖ m)`.
+  The **message** signature, where `m` = the **EB hash**.
+- `gen_vote(sk, eid, m)` = `(sigma_eid, sigma_m)`.
+
+`m` (the `eb`) is the hash of the **RB header that announces the EB** (CIP-0164), not the EB body.
+
+## Verifying
+
+- `verify_sig(pk, eid, m, sig)` = `e(sig, g2) == e(H_{"Leios"}(eid ‖ m), pk)` (persistent vote).
+- `verify_vote(pk, eid, m, (sigma_eid, sigma_m))` = `verify_sig(pk, eid, EMPTY, sigma_eid)` **and**
+  `verify_sig(pk, eid, m, sigma_m)` (non-persistent).
+- Inputs MUST be subgroup-checked (bean routes through `validG1`/`validG2`).
+
+## Vote structure (`vote.rs`)
+
+```
+Vote::Persistent    { persistent: PersistentId(2B), eid: Eid(8B), eb: EbHash(32B), sigma_m: 48B }   // 90B
+Vote::Nonpersistent { pool: PoolKeyhash(28B), eid: 8B, eb: 32B, sigma_eid: 48B, sigma_m: 48B }       // 164B
+```
+
+- **Persistent** voters = the top-stake pools fixed for the epoch (Fait-Accompli), identified by a
+  2-byte index; they need no eligibility proof.
+- **Non-persistent** voters are chosen by **VRF sortition** on `sigma_eid` (`do_voting` /
+  `voter_check` in `vote.rs`, `sortition.rs`), identified by their 28-byte pool key hash.
+
+## Proof of possession (`make_pop`/`check_pop`)
+
+`mu1 = sign(sk, pk.serialize()[192B], DST, "PoP")`, `mu2 = sign(sk, EMPTY, DST, EMPTY)`.
+`pk.serialize()` is the **192-byte uncompressed** G2 — bean's `Bls12381` only exposes the 96-byte
+compressed form, so byte-exact PoP needs a new G2 uncompressed-serialize primitive (outstanding).
+
+## Certificate — Fait-Accompli aggregation (`gen_cert_fa`/`verify_cert_fa`)
+
+Rogue-key defence is **not** PoP-only; each signer's contribution is scaled by a per-index scalar:
+
+- `h = SHA256( ‖ serialize(sigma_eid_i) )` over the non-persistent eligibility sigs.
+- `h_i = SHA256(h ‖ i_le32)` (`hash_index`), a per-index scalar.
+- `sigma_tilde_eid = Σ_i (h_i · sigma_eid_i)` (transformed aggregate, over non-persistent voters);
+  `sigma_tilde_m = Σ sigma_m` (plain aggregate, all voters).
+- Verify: `sigma_tilde_eid` against `Σ_i (h_i · pk_i)` over (eid, EMPTY); `sigma_tilde_m` against
+  `Σ pk` over (eid, eb). Persistent voters contribute `sigma_m` only.
+
+## bean status
+
+- ✅ **Vote sign/verify** pinned: `BlsVote.signLeios/verifyLeios`, `genVote`, `signEligibility`,
+  `signVoteMessage`, `verifyPersistentVote`, `verifyNonpersistentVote` (`BlsLeiosVoteTest`).
+  Byte-exact by construction (same blst hash-to-g1, eid as the prepended augmentation).
+- ⏳ **Consumers** (`LeiosVote` wire, `LeiosVoter`, `LeiosVoteCaster`, `EbCertifier`,
+  `EbCertVerifier`) still on the legacy single-sig path — migrate next (CDDL step), then delete the
+  IETF `sign`/`verify`/`proofOfPossession`.
+- ⏳ **Certificate FA aggregation** (`hash_index` transform) + **PoP over 192B pubkey** outstanding
+  (the latter needs a G2 uncompressed-serialize FFM primitive).
+- Election id (`eid`, 8B) derivation + persistent/non-persistent committee assignment: see
+  `sortition.rs`/`fait_accompli.rs`/`registry.rs` (Fait-Accompli committee step).

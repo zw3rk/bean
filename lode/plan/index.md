@@ -51,6 +51,7 @@ title: "plan/ index"
 - [Koios parity — the 6 out-of-substrate endpoint increments](koios-parity-out-of-substrate-increments.md)
 - [Koios parity roadmap — bring Kalxas to full Koios API coverage](koios-parity-roadmap.md)
 - [Ouroboros Leios (Linear, CIP-0164) — implementation plan](leios-implementation.md)
+- [Leios testnet participation — what's left to *actively* take part](leios-participation.md)
 - [Light bean-relay — build + deploy handoff (#58)](light-relay-build-handoff.md)
 - [Light relay — remaining-work roadmap (#58)](light-relay-roadmap.md)
 - [Live performance & diffusion measurement framework (JFR-native)](live-performance-framework.md)
