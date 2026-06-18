@@ -28,10 +28,23 @@ era's `ApplyTxErr`. bean encodes it as a **CBOR text string** (`NodeToClientServ
 `HardForkApplyTxErrFromEra`/`WrongEra`). A text string where a list is expected ⇒ `expected list len`
 at byte 2. So **every rejection breaks the client** (the accept path `[1]` is fine — M4.2).
 
-**Fix:** encode the reject reason as a decodable era-wrapped `HardForkApplyTxErr` — minimally a
-list `[conwayEraIndex, <Conway ApplyTxErr>]`. cardano-cli decodes the full structure, so the inner
-Conway error must be structurally valid (the deep ledger-error sum); a faithful subset that
-round-trips through the cardano-cli decoder is the goal.
+**Fix — exact wire shape (from `ouroboros-consensus` HardFork/Combinator/Serialisation):**
+`encodeNodeToClient (HardForkApplyTxErr) = dispatchEncoderErr = encodeEitherMismatch version ·
+encodeNS`. For a normal single-era error (`HardForkApplyTxErrFromEra`, the common case):
+- `encodeNS` (`Common.hs`) = `encodeListLen 2 ‖ encodeWord8 eraIndex ‖ <eraApplyTxErr>` — a 2-element
+  array `[eraIndex, eraApplyTxErr]`. Conway's `eraIndex` = 6 (Byron 0 … Conway 6, Dijkstra 7).
+- `encodeEitherMismatch` wraps that (the `Right`/era-error branch vs the `Left`/`MismatchEraInfo`
+  wrong-era branch); confirm its exact framing against `encodeEitherMismatch` before implementing.
+- the inner `<eraApplyTxErr>` = Conway `ApplyTxError (NonEmpty ConwayLedgerPredFailure)` — the deep
+  ledger-error sum. cardano-cli decodes it fully, so it must be structurally valid.
+
+**Two-part implementation (non-trivial):** (1) bean's `Mempool`/`LedgerValidator` must emit
+*structured* failures (it currently returns reason **strings** — `Mempool.Rejected(String)`), at
+least for the errors it actually produces (e.g. `BadInputsUTxO`, fee/value, witness); (2) encode them
+in the shape above. Get a **reference CBOR vector** from a real cardano-node reject (oracle) or the
+ledger test vectors to pin the inner Conway encoding exactly. Until then, the **accept path is
+unaffected** and is the only path the on-chain tooling exercises (proven: 10 BEAN margin re-regs +
+JAVA0–9 registrations all accepted + landed via bean).
 
 ## (A) Why bean rejected — `input not found in UTxO`
 
