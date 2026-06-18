@@ -1466,15 +1466,6 @@ public final class Builtins {
     throw new IllegalArgumentException("invalid CBOR uint encoding");
   }
 
-  private static int determinePosLen(byte[] cbor, int pos, int additional) {
-    if (additional < 24) return pos;
-    if (additional == 24) return pos + 1;
-    if (additional == 25) return pos + 2;
-    if (additional == 26) return pos + 4;
-    if (additional == 27) return pos + 8;
-    throw new IllegalArgumentException("invalid CBOR additional info: " + additional);
-  }
-
   static byte[] decodeCborByteString(byte[] cbor) {
     if (cbor.length == 0) {
       throw new IllegalArgumentException("empty CBOR data for bytestring");
@@ -2358,15 +2349,6 @@ public final class Builtins {
       base = invBase;
     }
     return new UplcAst.Const.IntegerValue(base.modPow(exp, mod));
-  }
-
-  private static byte[] stripLeadingZeros(byte[] arr) {
-    int start = 0;
-    while (start < arr.length && arr[start] == 0) start++;
-    if (start == arr.length) return new byte[0];
-    byte[] result = new byte[arr.length - start];
-    System.arraycopy(arr, start, result, 0, result.length);
-    return result;
   }
 
   // ===========================================================================
