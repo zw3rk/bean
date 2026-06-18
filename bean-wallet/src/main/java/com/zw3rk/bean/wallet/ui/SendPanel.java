@@ -17,10 +17,7 @@
 package com.zw3rk.bean.wallet.ui;
 
 import com.zw3rk.bean.cbor.CborDiagnostic;
-import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
@@ -30,7 +27,7 @@ import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.core.Signer;
 import com.zw3rk.bean.wallet.core.TransactionBuilder;
-import com.zw3rk.bean.wallet.node.BeanConnection;
+import com.zw3rk.bean.wallet.node.WalletSubmitter;
 import com.zw3rk.bean.wallet.state.MempoolUtxos;
 import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
@@ -390,38 +387,28 @@ final class SendPanel {
             // a submitted tx is or isn't accepted by the network.
             System.out.println("[send] signed tx (hex): " + HEX.formatHex(signedTx));
             byte[] txId = Blake2b.hash256(built.bodyCbor());
-            byte[] genTx =
-                new CborWriter()
-                    .writeArrayHeader(2)
-                    .writeUInt(Era.CONWAY.telescopeIndex())
-                    .writeEncoded(signedTx)
-                    .toByteArray();
-            try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2)) {
-              LocalTxSubmissionMessage msg =
-                  LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
-              String txIdHex = HEX.formatHex(txId);
-              Platform.runLater(
-                  () -> {
-                    sendBtn.setDisable(false);
-                    if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
-                      log("Submitted " + ada(lovelace) + " → " + toAddr);
-                      log("Tx id: " + txIdHex);
-                      reflectPending(built, txId, toAddr, wallet, account, lovelace);
-                      showResult(
-                          "Transaction submitted",
-                          "Sent " + ada(lovelace) + " to:\n" + toAddr + "\n\nTx id:\n" + txIdHex);
-                    } else if (msg instanceof LocalTxSubmissionMessage.RejectTx rej) {
-                      String detail = describeReject(rej.reason());
-                      log("Rejected by node.");
-                      showResult(
-                          "Transaction rejected",
-                          "The node rejected this transaction:\n\n" + detail);
-                    } else {
-                      log("Unexpected response: " + msg);
-                      showResult("Transaction not accepted", String.valueOf(msg));
-                    }
-                  });
-            }
+            LocalTxSubmissionMessage msg = WalletSubmitter.submit(signedTx, Path.of(socketPath));
+            String txIdHex = HEX.formatHex(txId);
+            Platform.runLater(
+                () -> {
+                  sendBtn.setDisable(false);
+                  if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
+                    log("Submitted " + ada(lovelace) + " → " + toAddr);
+                    log("Tx id: " + txIdHex);
+                    reflectPending(built, txId, toAddr, wallet, account, lovelace);
+                    showResult(
+                        "Transaction submitted",
+                        "Sent " + ada(lovelace) + " to:\n" + toAddr + "\n\nTx id:\n" + txIdHex);
+                  } else if (msg instanceof LocalTxSubmissionMessage.RejectTx rej) {
+                    String detail = describeReject(rej.reason());
+                    log("Rejected by node.");
+                    showResult(
+                        "Transaction rejected", "The node rejected this transaction:\n\n" + detail);
+                  } else {
+                    log("Unexpected response: " + msg);
+                    showResult("Transaction not accepted", String.valueOf(msg));
+                  }
+                });
           } catch (Exception e) {
             Platform.runLater(
                 () -> {
