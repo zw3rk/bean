@@ -18,6 +18,8 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import org.junit.jupiter.api.Test;
@@ -132,5 +134,45 @@ final class SnapshotLoaderTest {
             .toByteArray();
 
     assertArrayEquals(pparams, SnapshotLoader.rawProtocolParams(state));
+  }
+
+  @Test
+  void loadChainPointReadsConwayAnnTip() {
+    byte[] hash = {1, 2, 3, 4};
+    LedgerPoint point = SnapshotLoader.loadChainPoint(headerStateWithEra(6, 12345L, hash));
+    assertEquals(12345L, point.slot());
+    assertArrayEquals(hash, point.hash());
+  }
+
+  @Test
+  void loadChainPointRejectsNonConwayAnnTip() {
+    // A future-era (Dijkstra, ns8 index 7) AnnTip must fail loudly, not parse silently as Conway.
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () -> SnapshotLoader.loadChainPoint(headerStateWithEra(7, 12345L, new byte[] {1})));
+    assertTrue(ex.getMessage().contains("era index 7"), ex.getMessage());
+  }
+
+  /**
+   * Minimal snapshot {@code state} whose headerState carries an "At" AnnTip in the given era —
+   * mirrors the nesting {@code loadChainPoint} walks: {@code [version, [ledgerState, [ [ [era,
+   * [slot, hash, blockNo]] ] ]]]}.
+   */
+  private static byte[] headerStateWithEra(long eraIndex, long slot, byte[] hash) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(1) // snapshot version
+        .writeArrayHeader(2) // [ledgerState, headerState]
+        .writeUInt(0) // ledgerState (skipped)
+        .writeArrayHeader(1) // headerState = [tip]
+        .writeArrayHeader(1) // tip = [annTipPair] (WithOrigin "At" => size 1)
+        .writeArrayHeader(2) // [eraIndex, annTip]
+        .writeUInt(eraIndex)
+        .writeArrayHeader(3) // annTip = [slot, hash, blockNo]
+        .writeUInt(slot)
+        .writeBytes(hash)
+        .writeUInt(99) // blockNo (present for well-formedness; loadChainPoint stops after hash)
+        .toByteArray();
   }
 }

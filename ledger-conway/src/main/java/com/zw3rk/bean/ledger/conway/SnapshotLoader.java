@@ -48,6 +48,13 @@ import java.util.Map;
  */
 public final class SnapshotLoader {
 
+  /**
+   * Conway's index in the HFC {@code ns8} telescope (Byron 0 … Conway 6). Kept local because {@code
+   * ledger-conway} does not depend on {@code network-protocols}, where the {@code Era} wire-identity
+   * registry (M7.0) lives; the value is the same as {@code Era.CONWAY.telescopeIndex()}.
+   */
+  private static final long CONWAY_ERA_INDEX = 6;
+
   private SnapshotLoader() {}
 
   /**
@@ -465,7 +472,17 @@ public final class SnapshotLoader {
       // follow
     }
     r.readArrayHeader(); // [eraIndex, annTip]
-    r.readUInt(); // era index (Conway = 6)
+    long eraIndex = r.readUInt(); // ns8 telescope index
+    if (eraIndex != CONWAY_ERA_INDEX) {
+      // We only decode Conway snapshots (CLAUDE.md: assert Conway, fail loudly). A future-era
+      // (e.g. Dijkstra, telescope index 7) AnnTip would otherwise mis-parse silently as Conway.
+      throw new IllegalStateException(
+          "snapshot headerState AnnTip is era index "
+              + eraIndex
+              + ", expected Conway ("
+              + CONWAY_ERA_INDEX
+              + ")");
+    }
     r.readArrayHeader(); // annTip = [slot, hash, blockNo]
     long slot = r.readUInt();
     byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
