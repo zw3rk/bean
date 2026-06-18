@@ -67,6 +67,39 @@ Rogue-key defence is **not** PoP-only; each signer's contribution is scaled by a
 - Verify: `sigma_tilde_eid` against `Σ_i (h_i · pk_i)` over (eid, EMPTY); `sigma_tilde_m` against
   `Σ pk` over (eid, eb). Persistent voters contribute `sigma_m` only.
 
+## Wire CDDL (CIP-0164 Appendix B) — verbatim
+
+```cddl
+leios_vote = persistent_vote / non_persistent_vote
+persistent_vote =
+  [ 0, election_id, persistent_voter_id, endorser_block_hash, vote_signature : leios_bls_signature ]
+non_persistent_vote =
+  [ 1, election_id, pool_id, eligibility_signature : leios_bls_signature,
+    endorser_block_hash, vote_signature : leios_bls_signature ]
+
+leios_certificate =
+  [ election_id
+  , endorser_block_hash   : hash32
+  , persistent_voters     : [* persistent_voter_id]
+  , nonpersistent_voters  : {* pool_id => leios_bls_signature}
+  , aggregated_vote_sig   : leios_bls_signature
+  ]
+
+endorser_block = [ transaction_references : omap<hash32, uint16> ]   ; uint16 sizes, array-wrapped
+
+leios_bls_verification_key = bytes .size 96    ; G2 compressed
+leios_bls_signature        = bytes .size 48    ; G1 compressed
+leios_bls_pop              = bytes .size 96    ; mu1(48) ‖ mu2(48)
+```
+
+RB **header_body** gains `? (announced_eb: hash32, announced_eb_size: uint32)` then
+`? certified_eb: bool` (after `block_body_hash`); the RB **body** gains a trailing
+`? eb_certificate : leios_certificate`. `endorser_block_hash` = the announcing RB header's hash.
+
+> NB vs the **demo wire** bean currently follows: the live prototype uses a simplified vote
+> `[slot, ebHash, voterId, sig]` and a bare EB map with **fixed word32** sizes + `trustNoVerify`
+> cert. The CIP above is the freeze target; the demo stays throwaway.
+
 ## bean status
 
 - ✅ **Vote sign/verify** pinned: `BlsVote.signLeios/verifyLeios`, `genVote`, `signEligibility`,
