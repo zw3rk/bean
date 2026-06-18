@@ -40,6 +40,7 @@ final class LoggingChainReaderTest {
   private static final class FakeReader implements ChainReader {
     int blockCalls;
     int rangeCalls;
+    int awaitCalls;
 
     @Override
     public Tip tip() {
@@ -54,6 +55,14 @@ final class LoggingChainReaderTest {
     @Override
     public Optional<ServedHeader> nextHeader(Point cursor) {
       return Optional.empty();
+    }
+
+    // A distinct, event-driven await override so a forwarding test can tell it apart from the
+    // interface's polling default (which would loop on the empty nextHeader above).
+    @Override
+    public Optional<ServedHeader> awaitNextHeader(Point cursor, java.time.Duration timeout) {
+      awaitCalls++;
+      return Optional.of(new ServedHeader(Point.at(42, new byte[32]), new byte[] {7}));
     }
 
     @Override
@@ -125,5 +134,25 @@ final class LoggingChainReaderTest {
     assertSame(Point.ORIGIN, reader.findIntersect(List.of(Point.ORIGIN)).orElseThrow());
     assertTrue(reader.nextHeader(Point.ORIGIN).isEmpty());
     assertTrue(logs.isEmpty(), "read-position queries are not diffusion events — not logged");
+  }
+
+  @Test
+  void forwardsAwaitNextHeaderToTheDelegateEventDrivenPath() {
+    FakeReader delegate = new FakeReader();
+    List<String> logs = new ArrayList<>();
+    LoggingChainReader reader = new LoggingChainReader(delegate, "peer", logs::add);
+
+    Optional<ChainReader.ServedHeader> served =
+        reader.awaitNextHeader(Point.ORIGIN, java.time.Duration.ofSeconds(1));
+
+    assertEquals(
+        1,
+        delegate.awaitCalls,
+        "must use the delegate's event-driven await, not the polling default");
+    assertTrue(served.isPresent(), "returns what the delegate served");
+    assertEquals(
+        42, served.orElseThrow().point().slotNo(), "returns the delegate's header verbatim");
+    assertTrue(
+        logs.isEmpty(), "awaiting the next header is not itself a block-pull diffusion event");
   }
 }

@@ -19,6 +19,7 @@ package com.zw3rk.bean.storage;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -174,8 +175,10 @@ final class ChainDbTest {
   void concurrentAppendAndRead(@TempDir Path dir) throws Exception {
     try (ChainDb db = open(dir, 5)) {
       int n = 100;
-      java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean(false);
-      java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+      java.util.concurrent.atomic.AtomicBoolean done =
+          new java.util.concurrent.atomic.AtomicBoolean(false);
+      java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+          new java.util.concurrent.atomic.AtomicReference<>();
 
       // Writer thread appends blocks.
       Thread writer =
@@ -201,10 +204,13 @@ final class ChainDbTest {
                 () -> {
                   try {
                     while (!done.get()) {
-                      db.tip().ifPresent(tip -> {
-                        // Verify the block can be read back by hash.
-                        assertTrue(db.get(tip.hash()).isPresent(), "tip must be readable by hash");
-                      });
+                      db.tip()
+                          .ifPresent(
+                              tip -> {
+                                // Verify the block can be read back by hash.
+                                assertTrue(
+                                    db.get(tip.hash()).isPresent(), "tip must be readable by hash");
+                              });
                     }
                   } catch (Throwable e) {
                     failure.compareAndSet(null, e);
@@ -225,5 +231,70 @@ final class ChainDbTest {
       assertEquals(n, db.size());
       assertEquals(n - 1, db.tip().orElseThrow().blockNo());
     }
+  }
+
+  @Test
+  void tipVersionBumpsOnAppendAndAwaitTipChangeWakesPromptly(@TempDir Path dir) throws Exception {
+    try (ChainDb db = open(dir, 4)) {
+      long v0 = db.tipVersion();
+      db.addBlock(block(0));
+      assertNotEquals(v0, db.tipVersion(), "addBlock must bump the tip version");
+      long v1 = db.tipVersion();
+
+      // A waiter parks on the tip-change event; it must stay blocked until the chain actually
+      // grows,
+      // then wake on the very next append (event-driven, not a poll tick).
+      var woke = new java.util.concurrent.CompletableFuture<Long>();
+      Thread waiter =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    db.awaitTipChange(v1, java.time.Duration.ofSeconds(5));
+                    woke.complete(db.tipVersion());
+                  });
+      Thread.sleep(50);
+      assertFalse(woke.isDone(), "must still be blocked before the chain grows");
+
+      db.addBlock(block(1));
+      assertEquals(
+          v1 + 1,
+          woke.get(2, java.util.concurrent.TimeUnit.SECONDS),
+          "the waiter wakes on the new tip");
+      waiter.join();
+    }
+  }
+
+  @Test
+  void awaitTipChangeReturnsOnTimeoutWhenIdle(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 4)) {
+      db.addBlock(block(0));
+      long v = db.tipVersion();
+      long startNanos = System.nanoTime();
+      db.awaitTipChange(v, java.time.Duration.ofMillis(120)); // nothing else appended → times out
+      long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+      assertTrue(elapsedMs >= 100, "must block ~the timeout, got " + elapsedMs + "ms");
+      assertEquals(v, db.tipVersion(), "an idle wait leaves the version unchanged");
+    }
+  }
+
+  @Test
+  void closeReleasesAParkedWaiter(@TempDir Path dir) throws Exception {
+    ChainDb db = open(dir, 4);
+    db.addBlock(block(0));
+    long v = db.tipVersion();
+    var returned = new java.util.concurrent.CompletableFuture<Boolean>();
+    Thread waiter =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  db.awaitTipChange(v, java.time.Duration.ofSeconds(10));
+                  returned.complete(true);
+                });
+    Thread.sleep(50);
+    assertFalse(returned.isDone(), "blocked until close");
+    db.close();
+    assertTrue(
+        returned.get(2, java.util.concurrent.TimeUnit.SECONDS), "close must release the waiter");
+    waiter.join();
   }
 }

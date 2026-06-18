@@ -21,6 +21,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
@@ -71,5 +72,29 @@ public final class ChainDbChainReader implements ChainReader {
   @Override
   public Optional<byte[]> block(Point point) {
     return chainDb.get(point.hash()).map(StoredBlock::body);
+  }
+
+  /**
+   * Event-driven: blocks on the ChainDB's tip-change signal rather than polling, so a forged block
+   * is rolled forward to a parked peer the instant {@code addBlock} adopts it (zero poll latency).
+   * Reading the tip version <em>before</em> the {@link #nextHeader} check closes the race — a block
+   * that lands in between bumps the version, so {@code awaitTipChange} returns at once instead of
+   * sleeping through a missed wakeup.
+   */
+  @Override
+  public Optional<ServedHeader> awaitNextHeader(Point cursor, Duration timeout) {
+    long deadlineNanos = System.nanoTime() + timeout.toNanos();
+    while (true) {
+      long version = chainDb.tipVersion();
+      Optional<ServedHeader> header = nextHeader(cursor);
+      if (header.isPresent()) {
+        return header;
+      }
+      long remainingNanos = deadlineNanos - System.nanoTime();
+      if (remainingNanos <= 0) {
+        return Optional.empty();
+      }
+      chainDb.awaitTipChange(version, Duration.ofNanos(remainingNanos));
+    }
   }
 }

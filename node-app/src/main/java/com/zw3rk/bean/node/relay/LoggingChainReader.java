@@ -80,6 +80,13 @@ public final class LoggingChainReader implements ChainReader {
   }
 
   @Override
+  public Optional<ServedHeader> awaitNextHeader(Point cursor, java.time.Duration timeout) {
+    // Forward to the delegate so the event-driven (non-polling) wait is preserved through this
+    // logging decorator — otherwise the wrapper would silently fall back to the polling default.
+    return delegate.awaitNextHeader(cursor, timeout);
+  }
+
+  @Override
   public Optional<byte[]> block(Point point) {
     Optional<byte[]> b = delegate.block(point);
     if (b.isPresent()) {

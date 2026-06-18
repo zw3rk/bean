@@ -20,6 +20,8 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
+import java.time.Duration;
+import java.util.Optional;
 
 /**
  * Responder side of ChainSync (we serve our chain to a peer, acting as a relay). Drives the agency
@@ -32,16 +34,20 @@ import com.zw3rk.bean.network.protocols.Point;
  * peer back to the intersection point before any roll-forward. Run {@link #run} on its own
  * (virtual) thread; it returns when the peer says it is done or the channel closes.
  *
- * <p>TODO(S18): This class and {@link com.zw3rk.bean.network.protocols.localchainsync.LocalChainSyncServer}
- * share the same chain-sync state machine. The only difference is that N2N ChainSync sends the
- * header bytes directly in RollForward (CBOR-in-CBOR wrapping is handled by the codec), while
- * LocalChainSync wraps the whole <em>block</em> in CBOR-in-CBOR. Extract the common logic (the
- * handler state machine) so both servers reuse it.
+ * <p>TODO(S18): This class and {@link
+ * com.zw3rk.bean.network.protocols.localchainsync.LocalChainSyncServer} share the same
+ * chain-sync state machine. The only difference is that N2N ChainSync sends the header bytes
+ * directly in RollForward (CBOR-in-CBOR wrapping is handled by the codec), while LocalChainSync
+ * wraps the whole <em>block</em> in CBOR-in-CBOR. Extract the common logic (the handler state
+ * machine) so both servers reuse it.
  */
 public final class ChainSyncServer {
 
-  /** Poll cadence while holding a reply open at the tip, waiting for the chain to grow. */
-  private static final long TIP_POLL_MILLIS = 50;
+  // While holding a reply open at the tip we block on the reader's tip-change event (no polling),
+  // so
+  // a forged block rolls forward with ~zero added latency. This bounded timeout only caps how soon
+  // we notice a peer disconnect between blocks — it does NOT add latency to the announce path.
+  private static final Duration LIVENESS_RECHECK = Duration.ofSeconds(1);
 
   private final MuxChannel channel;
   private final ChainReader reader;
@@ -105,18 +111,18 @@ public final class ChainSyncServer {
     channel.send(ChainSync.rollForward(header.header(), reader.tip()));
   }
 
-  /** Block (polling) until a header past the cursor is available, or the channel closes. */
+  /**
+   * Block until a header past the cursor is available, or the channel closes — <b>event-driven</b>:
+   * the reader wakes us the instant our chain grows (no polling), so we roll the new block forward
+   * immediately. {@link #LIVENESS_RECHECK} only bounds how soon we re-check {@link
+   * MuxChannel#isOpen} to notice a peer that disconnected while we were parked; it adds no latency
+   * to the roll-forward.
+   */
   private ChainReader.ServedHeader awaitNextHeader() {
     while (channel.isOpen()) {
-      ChainReader.ServedHeader header = reader.nextHeader(cursor).orElse(null);
-      if (header != null) {
-        return header;
-      }
-      try {
-        Thread.sleep(TIP_POLL_MILLIS);
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        return null;
+      Optional<ChainReader.ServedHeader> header = reader.awaitNextHeader(cursor, LIVENESS_RECHECK);
+      if (header.isPresent()) {
+        return header.get();
       }
     }
     return null;

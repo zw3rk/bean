@@ -58,6 +58,13 @@ public final class ChainDb implements AutoCloseable {
   private final Map<String, StoredBlock> recentByHash = new HashMap<>();
   private final Map<Long, StoredBlock> recentByNumber = new HashMap<>();
 
+  // Tip-change event source. A monotone counter, bumped under the instance monitor on every forward
+  // append, lets a reader BLOCK until the chain grows instead of polling: ChainSync serves a forged
+  // block to every parked peer the instant addBlock fires notifyAll, with no poll latency. Guarded
+  // by `this` — the same monitor that already serialises every mutation and volatile-fragment read.
+  private long tipVersion;
+  private boolean closed;
+
   public ChainDb(ImmutableDb immutable, int k) {
     this.immutable = immutable;
     this.k = k;
@@ -95,7 +102,41 @@ public final class ChainDb implements AutoCloseable {
       immutable.append(
           settled.blockNo(), settled.slotNo(), settled.hash(), settled.header(), settled.body());
     }
+    tipVersion++;
+    notifyAll(); // wake ChainSync servers parked in awaitTipChange — announce the new tip at once
     return true;
+  }
+
+  /**
+   * Monotone version of the tip; changes on every forward append (see {@link #addBlock}). Read it
+   * <em>before</em> a {@link #nextHeader} check, then pass it to {@link #awaitTipChange} so a block
+   * that lands in between is not missed.
+   */
+  public synchronized long tipVersion() {
+    return tipVersion;
+  }
+
+  /**
+   * Block until {@link #tipVersion()} differs from {@code lastSeenVersion} (the chain grew), the db
+   * is closed, or {@code timeout} elapses — event-driven, no polling. Makes no guarantee about
+   * which of those woke it; the caller re-checks {@link #nextHeader}. This is the low-latency
+   * replacement for a poll loop: the {@code notifyAll} in {@link #addBlock} releases waiters the
+   * instant a block is adopted/forged.
+   */
+  public synchronized void awaitTipChange(long lastSeenVersion, java.time.Duration timeout) {
+    long deadlineNanos = System.nanoTime() + timeout.toNanos();
+    while (tipVersion == lastSeenVersion && !closed) {
+      long remainingMillis = (deadlineNanos - System.nanoTime()) / 1_000_000L;
+      if (remainingMillis <= 0) {
+        return; // timed out
+      }
+      try {
+        wait(remainingMillis);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
   }
 
   /**
@@ -300,7 +341,9 @@ public final class ChainDb implements AutoCloseable {
   }
 
   @Override
-  public void close() {
+  public synchronized void close() {
+    closed = true;
+    notifyAll(); // release any ChainSync server parked in awaitTipChange so it can shut down
     immutable.close();
   }
 

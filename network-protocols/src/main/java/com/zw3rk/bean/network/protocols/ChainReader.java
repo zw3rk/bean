@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -50,15 +51,50 @@ public interface ChainReader {
   Optional<byte[]> block(Point point);
 
   /**
+   * Fallback poll cadence for the default {@link #awaitNextHeader} (event-driven readers override).
+   */
+  long AWAIT_POLL_FALLBACK_MILLIS = 25;
+
+  /**
+   * Block until a header strictly after {@code cursor} is available, or {@code timeout} elapses;
+   * returns it (as {@link #nextHeader}) or empty on timeout. The ChainSync server uses this to hold
+   * a reply open once a peer has caught up to our tip: an <b>event-driven</b> implementation (the
+   * {@code ChainDbChainReader}) wakes the instant the chain grows, so a freshly forged block is
+   * rolled forward to that peer with no polling delay — which directly shrinks the window in which
+   * a competing block can win the height race.
+   *
+   * <p>The default polls {@link #nextHeader} every {@link #AWAIT_POLL_FALLBACK_MILLIS} ms —
+   * correct, but adds up to that much latency; it exists so simple/in-memory readers need not
+   * implement waiting. Production diffusion paths must use an event-driven override.
+   */
+  default Optional<ServedHeader> awaitNextHeader(Point cursor, Duration timeout) {
+    long deadlineNanos = System.nanoTime() + timeout.toNanos();
+    while (true) {
+      Optional<ServedHeader> header = nextHeader(cursor);
+      if (header.isPresent()) {
+        return header;
+      }
+      if (System.nanoTime() >= deadlineNanos) {
+        return Optional.empty();
+      }
+      try {
+        Thread.sleep(AWAIT_POLL_FALLBACK_MILLIS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return Optional.empty();
+      }
+    }
+  }
+
+  /**
    * The blocks of the inclusive range {@code [from, to]}, in chain order, for a BlockFetch batch.
    * Empty if {@code from} is not on our chain. The default walks forward with {@link #nextHeader}
    * from {@code from} to {@code to} (or the tip); an adapter may override it with a direct store
    * scan.
    *
-   * <p><b>Note:</b> Blocks where {@link #block(Point)} returns empty are silently skipped.
-   * The caller must ensure data integrity — if a point is reachable via {@link #nextHeader}
-   * but its block is missing, the returned list will contain fewer entries than the range
-   * implies.
+   * <p><b>Note:</b> Blocks where {@link #block(Point)} returns empty are silently skipped. The
+   * caller must ensure data integrity — if a point is reachable via {@link #nextHeader} but its
+   * block is missing, the returned list will contain fewer entries than the range implies.
    */
   default List<byte[]> blockRange(Point from, Point to) {
     List<byte[]> batch = new ArrayList<>();
