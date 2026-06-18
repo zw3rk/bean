@@ -251,6 +251,16 @@ public final class MemPackTxOut {
     return addr;
   }
 
+  /**
+   * Package-private test seam: the Conway CBOR encoding of an output value ({@code coin} or {@code
+   * [coin, multiasset]}), exercising {@link #writeMultiAsset} without a full MemPack fixture.
+   */
+  static byte[] valueCbor(Transaction.Value value) {
+    CborWriter w = new CborWriter();
+    writeValue(w, value);
+    return w.toByteArray();
+  }
+
   /** Conway output value: a bare coin, or {@code [coin, {policy => {name => amount}}]}. */
   private static void writeValue(CborWriter w, Transaction.Value value) {
     if (value.multiAsset().isEmpty()) {
@@ -282,14 +292,13 @@ public final class MemPackTxOut {
           assets.forEach(
               (name, amount) -> {
                 w.writeBytes(name);
-                if (amount.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
-                  // Amount exceeds uint64 range for writeUInt — encode as positive bignum (tag 2).
-                  byte[] bigEndian = amount.toByteArray();
-                  w.writeTag(2);
-                  w.writeBytes(bigEndian);
-                } else {
-                  w.writeUInt(amount.longValue());
-                }
+                // Canonical integer encoding (cborg / cardano-binary encodeInteger): a plain uint
+                // for the full unsigned-64-bit range [0, 2^64-1], a tag-2/3 bignum only beyond it,
+                // with minimal big-endian magnitude. The previous hand-rolled branch wrongly emitted
+                // a tag-2 bignum for amounts in (2^63-1, 2^64-1] — legal native-asset quantities —
+                // diverging byte-for-byte from the node. writeInteger is the reference encoder also
+                // used by MaryValueEncoder.
+                w.writeInteger(amount);
               });
         });
   }
