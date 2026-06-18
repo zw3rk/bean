@@ -78,13 +78,23 @@ topology must list us (owner/operator action; there is no bean code left for Lev
   bean follows its working convention; re-pin against the prototype source
   (ouroboros-consensus PR #2074 `LeiosDemoTypes`) + `crypto-benchmarks.rs` at the freeze.
 
-### Level 3 — Block **producer** (forge EBs/RBs) — *freeze- + stake-gated*
+### Level 3 — Block **producer** (forge EBs/RBs) — *EB forge DONE (bean code); RB embed freeze- + stake-gated*
 
-VRF leader election + KES-signing on magic 164 (Praos-shaped → reuses bean's path), forge the EB
-(`EbForge`, done) + aggregate votes into a certificate (`EbCertifier`, done). The hard gate:
-**writing** the RB's `announced_eb`/`certificate` segments needs their exact on-chain encoding, which
-is **pre-freeze** — every sampled RB carried a *null* cert, so the non-null format is unobserved.
-Plus registered stake large enough to be VRF-elected.
+- **bean code — DONE (2026-06-18):** forge an EB on the **live demo wire** + serve it.
+  `LeiosEbProducer.forge(txs, slot, budget)` packs tx bodies (mempool order, byte budget) into a
+  byte-exact demo EB — each reference `(Blake2b256(tx), size)`, the convention the follower verifies
+  — and `forgeInto(store, …)` deposits it into a `LeiosRelayStore` so it is announced
+  (`BlockOffer`/`BlockTxsOffer`) and served (EB body + tx bodies over `LeiosFetch`). Producer ↔
+  follower agree on the EB hash byte-exact (`LeiosEbProducerTest`). The vote-aggregation half of a
+  certificate (`EbCertifier`/`EbCertVerifier`) and the CIP-faithful `EbForge` (`EndorserBlock`) are
+  also built + tested.
+- **gated — RB embed:** putting the EB *on-chain* needs VRF leader election + KES-signing the
+  Dijkstra RB header on magic 164 (Praos-shaped → reuses bean's path) **and** writing the RB's
+  `announced_eb` (segment `[eb_hash, eb_size]`, **observed** — bean decodes it live) and
+  `certificate` segments. The `certificate` format is **pre-freeze** — every sampled RB carried a
+  *null*/`trustNoVerify` cert, so the non-null encoding is unobserved. Plus registered stake large
+  enough to be VRF-elected. `EbCertifier` can aggregate votes into a certificate but cannot run
+  against the live prototype (no committee key registry to verify the votes).
 
 ### Level 4 — *Validating* participant (apply EB txs to ledger)
 
@@ -98,11 +108,12 @@ to relay or to vote on the `trustNoVerify` prototype.
 |---|---|---|---|
 | **Relay** (Level 1) | ✅ done — servers+store wired into `RelayServer`/follower (`--listen`) | be dialed (topology) | — |
 | **Vote** (Level 2) | ✅ done — cast (`LeiosVoteCaster`) + diffuse (`--vote-key`); committee snapshot for real `voter_id` still gated | SPO + stake + vote-key registration on magic 164 | vote-key registration cert format + vote signing-message/ciphersuite |
-| **Produce** (Level 3) | leader/forge wiring (most logic exists) | stake to be elected | RB `announced_eb`/`certificate` write format |
+| **Produce** (Level 3) | ✅ EB forge + serve done (`LeiosEbProducer`); cert aggregation (`EbCertifier`) ready; RB header/embed wiring pending | stake to be VRF-elected | RB `certificate` write format (announced_eb observed) |
 | **Validate** (Level 4) | EB-tx → ledger apply (logic exists) | — | magic-164 ledger snapshot + Dijkstra tx codec |
 
-**Bottom line:** Level 1 (a dial-able Leios relay) **and** the Level 2 **vote-cast + diffusion**
-path are **done** in bean. What remains for Level 2 is external: being a *real* committee member
-(needs the magic-164 stake snapshot for our `voter_id`), on-chain vote-key registration, and the
-live node *accepting* our vote (needs the frozen signing-message/ciphersuite). Producing (Level 3)
-and validating (Level 4) are freeze- and stake-gated.
+**Bottom line:** the bean-code, freeze-independent parts of Levels 1–3 are **done**: a dial-able
+relay (L1), vote-cast + diffusion (L2), and EB forge + serve (L3) — plus the certificate
+aggregation machinery (`EbCertifier`) ready for the freeze. What remains is external: real committee
+membership (the magic-164 stake snapshot, for both `voter_id` and VRF election), on-chain key/cert
+registration, the unobserved RB `certificate` write format, and a magic-164 ledger snapshot for L4.
+Each is gated on either operator action or the CDDL/ciphersuite freeze, not on bean code.
