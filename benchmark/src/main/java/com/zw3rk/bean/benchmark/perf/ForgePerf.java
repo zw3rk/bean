@@ -88,8 +88,8 @@ public final class ForgePerf {
         case LEADERSHIP -> slotsEvaluated++;
         case FORGED -> {
           forged++;
-          long d = e.getLong("firstByteDelayMs");
-          if (d >= 0) { // drop a negative delay (forged before slot start — clock skew, not latency)
+          long d = JfrFields.longOr(e, "firstByteDelayMs", -1);
+          if (d >= 0) { // drop a negative/absent delay (clock skew or a foreign event), not latency
             delays.add(d);
             if (d > LATE_MS) {
               late++;

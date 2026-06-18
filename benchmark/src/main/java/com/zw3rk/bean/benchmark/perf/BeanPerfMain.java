@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.benchmark.perf;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -50,7 +51,16 @@ public final class BeanPerfMain {
       return;
     }
     String mode = orDefault(prop("bean.perf.mode", args, 1), "blockprop");
-    List<RecordedEvent> events = RecordingFile.readAllEvents(rec);
+    List<RecordedEvent> events;
+    try {
+      events = RecordingFile.readAllEvents(rec);
+    } catch (IOException unreadable) {
+      // A truncated (crash-dumped) or non-JFR file — exit 2 with a clear message rather than a
+      // raw EOFException/IOException stack trace.
+      System.err.println("bean-perf: could not read recording " + rec + ": " + unreadable);
+      System.exit(2);
+      return;
+    }
 
     StringBuilder json = new StringBuilder();
     StringBuilder text = new StringBuilder();

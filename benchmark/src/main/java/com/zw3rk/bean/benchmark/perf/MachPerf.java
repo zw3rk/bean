@@ -102,10 +102,14 @@ public final class MachPerf {
     long pinned = 0;
     for (RecordedEvent e : events) {
       switch (e.getEventType().getName()) {
-        case STAGE ->
+        case STAGE -> {
+          String stage = JfrFields.stringOrNull(e, "stage");
+          if (stage != null) {
             stages
-                .computeIfAbsent(e.getString("stage"), k -> new ArrayList<>())
-                .add(e.getDuration("nanos").toNanos());
+                .computeIfAbsent(stage, k -> new ArrayList<>())
+                .add(JfrFields.durationNanosOr(e, "nanos", 0));
+          }
+        }
         case GC_PAUSE -> gcPauses.add(e.getDuration().toNanos()); // event's own duration = the pause
         case VT_PINNED -> pinned++;
         default -> {

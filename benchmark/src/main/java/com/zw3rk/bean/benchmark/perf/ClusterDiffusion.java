@@ -133,14 +133,14 @@ public final class ClusterDiffusion {
         if (!e.getEventType().getName().equals(ADOPTED)) {
           continue;
         }
-        String hash = e.getString("blockHash");
+        String hash = JfrFields.stringOrNull(e, "blockHash");
         if (hash == null) {
           continue;
         }
         byHashNode
             .computeIfAbsent(hash, k -> new LinkedHashMap<>())
             .merge(node, e.getStartTime(), (a, b) -> a.isBefore(b) ? a : b); // earliest per node
-        slotByHash.put(hash, e.getLong("slot"));
+        slotByHash.put(hash, JfrFields.longOr(e, "slot", -1));
       }
     }
     Map<String, BlockDiffusion> out = new LinkedHashMap<>();

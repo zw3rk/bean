@@ -196,7 +196,7 @@ public final class BlockProp {
       if (!name.startsWith("bean.block.")) {
         continue;
       }
-      String hash = e.getString("blockHash");
+      String hash = JfrFields.stringOrNull(e, "blockHash");
       if (hash == null) {
         continue;
       }
@@ -205,26 +205,26 @@ public final class BlockProp {
       switch (name) {
         case NOTICED -> {
           m.noticed = Mark.earliest(m.noticed, t);
-          m.slot = e.getLong("slot");
-          m.blockNo = e.getLong("blockNo");
+          m.slot = JfrFields.longOr(e, "slot", -1);
+          m.blockNo = JfrFields.longOr(e, "blockNo", -1);
         }
         case REQUESTED -> {
           m.requested = Mark.earliest(m.requested, t);
           if (m.slot < 0) {
-            m.slot = e.getLong("slot");
+            m.slot = JfrFields.longOr(e, "slot", -1);
           }
         }
         case FETCHED -> {
           m.fetched = Mark.earliest(m.fetched, t);
           if (m.slot < 0) {
-            m.slot = e.getLong("slot");
+            m.slot = JfrFields.longOr(e, "slot", -1);
           }
         }
         case VALIDATED -> m.validated = Mark.earliest(m.validated, t);
         case ADOPTED -> {
           m.adopted = Mark.earliest(m.adopted, t);
-          m.slot = e.getLong("slot");
-          m.blockNo = e.getLong("blockNo");
+          m.slot = JfrFields.longOr(e, "slot", -1);
+          m.blockNo = JfrFields.longOr(e, "blockNo", -1);
         }
         case ANNOUNCED -> m.announced = Mark.earliest(m.announced, t);
         default -> {
