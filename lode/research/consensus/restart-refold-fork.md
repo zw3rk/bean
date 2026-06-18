@@ -68,6 +68,38 @@ If the producer is already wedged, recover with a snapshot taken **past the wedg
 the live fold indefinitely; a restart for *any* reason (deploy, crash) risks this wedge. Deploy
 producer changes near an epoch boundary, or land #37 first.
 
+## Root-cause hypothesis (#37 investigation, 2026-06-19)
+
+The snapshot's nonces — including the frozen `candidate` — **are** loaded (`SnapshotLoader.loadNonces`
+reads `evolving`/`candidate` from the headerState `PraosState`) and **are** seeded into each
+`PeerHeaderValidator` (multi-peer path) / `HeaderMonitor` (single-peer). So it is *not* a missing
+candidate. The decisive evidence is the recovery: a snapshot taken **past** the freeze point (candidate
+already frozen in its `PraosState`) re-folds cleanly to the tip; snapshots **before** the freeze
+(snapshot-1329, dl1332) diverge. That isolates the bug to the **candidate-freeze recomputation during
+re-fold** — `PraosNonces.applyContribution`: `beforeFreeze = slot + stabilityWindow < firstSlotNextEpoch`
+(`candidate' = evolved` before freeze, else keep). If `stabilityWindow` (Praos
+`RandomnessStabilisationWindow`, ~`4k/f`) or the freeze condition is even slightly off, re-folding a
+*before-freeze* snapshot freezes the candidate at the wrong slot → wrong next-epoch η → bean's VRF/header
+check rejects the canonical chain → minority fork. A snapshot whose candidate is *already* frozen
+side-steps the recomputation, which is exactly why the past-freeze recovery worked.
+
+**Refined (numbers):** `stabilityWindow = 80k = 34560` slots (Preview k=432; both `HeaderMonitor` and
+the multi-peer `PeerHeaderValidator` use this — verified equal). The 1333-candidate freeze =
+`firstSlot1333 − 34560 = 115171200 − 34560 = 115136640`. The wedge (115135364) is just **before** it;
+the recovery snapshot dl1333 (115149360) is **past** it **and in the tip's own epoch (1332)**. So the
+true discriminator is **crossing an epoch boundary on re-fold**: a snapshot from a *prior* epoch
+(snapshot-1329 = epoch 1329, 3 boundaries back; dl1332 = epoch 1331, 1 boundary back) must
+re-accumulate `evolving`, freeze the candidate, and compute each crossed epoch's η = `candidate ⭒
+lastEpochBlock` — and that **diverges from the live continuous accumulation**, so by the tip's epoch
+bean's η is wrong and it rejects the canonical chain. A snapshot in the **tip's own epoch** crosses no
+boundary, loads the correct η directly, and folds cleanly (this is precisely why dl1333 recovered).
+
+**Next (fix):** reproduce the cross-boundary divergence in a replay test (fold a prior-epoch snapshot
+across ≥1 boundary, compare the re-folded η at each boundary to the live/oracle η), then pin which of
+`{evolving accumulation, candidate freeze at `firstSlot − 34560`, `tickEpoch` combine `candidate ⭒
+lastEpochBlock`, `loadNonces` field mapping of epoch/lab/lastEpochBlock}` is off. The recovery
+work-around (snapshot in the tip's epoch + clear `db/preview`) is the interim mitigation.
+
 ## Test + fix plan (user-requested +/- + regression)
 
 - **Regression (the real prize):** extend `node-app/src/integrationTest/.../BeanSigmaDriftReplayIT`
