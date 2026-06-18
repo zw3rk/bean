@@ -25,6 +25,7 @@ result-*
 /config/preprod/
 /config/mainnet/
 /db/
+/db
 /snapshots/
 /.cache/
 /wallet/
@@ -54,3 +55,6 @@ artifacts/
 
 # Deployable bundles (make dist)
 /dist/
+# db/ and dist/ may be symlinks to an external volume (offloaded to free disk); the trailing-slash
+# patterns above match only the real dirs, so also ignore them as plain entries (symlinks).
+/dist
