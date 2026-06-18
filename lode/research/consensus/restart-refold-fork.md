@@ -54,6 +54,43 @@ matches consensus, and `loadNonces` reads `epoch`(field 5) correctly (epoch-curr
 so the divergence is specifically in the **loaded frozen `candidate`(4)/`lastEpochBlock`(8)** vs what a
 self-accumulating fold produces. **Not yet root-caused to a line.**
 
+### Source re-verification (2026-06-19) — #37 is likely a MISATTRIBUTION, not a nonce bug
+
+A line-by-line cross-check against `ouroboros-consensus` `Praos.hs` (the deployed encoder + tick) says
+the **opposite** of #37's claim — a *loaded frozen candidate yields the CORRECT η*:
+
+1. **`loadNonces` field mapping is correct.** `Praos.hs:314-338` encodes `PraosState` with
+   `enforceSize "PraosState" 8`: `[lastSlot, ocertCounters, evolving, candidate, epoch,
+   previousEpochNonce, lab, lastEpochBlock]`. bean skips fields 1,2,6 and reads 3,4,5,7,8 — exact match.
+   (Field 6 is `previousEpochNonce`, genuinely present in the deployed encoding — not "Peras-only".)
+2. **`tickEpoch` matches `tickChainDepState`** (`Praos.hs:456-462`): `epoch' = candidate ⭒
+   lastEpochBlock`, `lastEpochBlock' = lab`, `candidate`/`evolving` unchanged. (bean drops
+   `previousEpochNonce'` — correct; it feeds Peras cert validation only, not leadership.)
+3. **`applyBlock` matches `reupdateChainDepState`** (`Praos.hs:510-531`): `evolving' = evolving ⭒ eta`,
+   candidate freeze at `slot + window < firstSlotNextEpoch`.
+
+Derivation: for a *past-freeze* snapshot, `loaded_candidate` **is** the consensus frozen candidate, and
+`loaded_lastEpochBlock` is the consensus value — so `η = loaded_candidate ⭒ loaded_lastEpochBlock`
+equals the value a before-freeze self-accumulation reaches. **So past-freeze η should be correct.**
+
+This is independently corroborated by `praos-nonce.md` (the §9.1 RCA): *"Epoch 1330 stayed clean only
+because its η comes straight from the snapshot's **frozen** candidate, not bean's accumulation."* The
+real historical nonce bug was in *self-accumulation* (a duplicate double-fold, fixed by the
+`lastFoldedSlot` guard) — **not** in loading a frozen candidate.
+
+And #37's "wrong η" was only ever **inferred from the dl1332 wedge** (reject + bans), never *measured*
+(the memory says so: *"Needs a controlled repro: compare bean's η_1332 to the network's"*). The
+recorded reject was *"rejects the first canonical epoch-1332 block"* with **no reason captured** —
+i.e. it could equally be Hazard 1 / ledger-chain alignment, exactly the confound that fooled the
+session-wedge analysis. dl1332's reject slot (115084824) is *ahead* of its ledger point (115073967),
+so not the *classic* stale-checkpoint-behind-ledger form, but an alignment/validation issue at the
+boundary remains the most likely non-η explanation.
+
+**Prediction (to be settled by the live test below): dl1333 crosses the 1333 boundary cleanly.** If it
+does, #37 is reclassified — *not* a nonce-resumption bug; the dl1332 wedge was misattributed. If it
+*wedges*, capture the **reason** + bean's η_1333 (= loaded `candidate ⭒ lastEpochBlock`) vs the
+canonical (epoch-1333 snapshot field 5) to find the real subtlety.
+
 ### LIVE test in progress (2026-06-19)
 
 The production node is currently on **dl1333/ledger/115149360** — epoch 1332, *past* the **1333**
