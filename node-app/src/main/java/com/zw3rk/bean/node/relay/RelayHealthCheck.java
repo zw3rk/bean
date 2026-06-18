@@ -36,13 +36,13 @@ import java.util.Optional;
  * a pool advertises on-chain is unreachable, or the inbound path does not actually terminate at our
  * node, every forged block silently orphans. This probe makes that observable from inside the node.
  *
- * <p>For one registered relay endpoint it: opens a TCP connection, completes the N2N <b>handshake</b>
- * (proving the endpoint is reachable and speaks our protocol on our network magic), then runs one
- * ChainSync <b>findIntersect</b> on our current tip. A relay that returns {@code IntersectFound} at
- * our tip <em>carries our chain</em> — and when the node probes its own registered address, that
- * round-trips out over the public relay and back to our {@link RelayServer}, so a found intersect is
- * an end-to-end proof that the public inbound path reaches this very node. The reply's tip also
- * tells us how far the relay itself is synced.
+ * <p>For one registered relay endpoint it: opens a TCP connection, completes the N2N
+ * <b>handshake</b> (proving the endpoint is reachable and speaks our protocol on our network
+ * magic), then runs one ChainSync <b>findIntersect</b> on our current tip. A relay that returns
+ * {@code IntersectFound} at our tip <em>carries our chain</em> — and when the node probes its own
+ * registered address, that round-trips out over the public relay and back to our {@link
+ * RelayServer}, so a found intersect is an end-to-end proof that the public inbound path reaches
+ * this very node. The reply's tip also tells us how far the relay itself is synced.
  *
  * <p>Pure-ish and side-effect-free per call (one short-lived connection, always closed); never
  * throws — every failure becomes a {@link Result} so a self-check loop keeps running.
@@ -105,7 +105,8 @@ public final class RelayHealthCheck {
       // One ChainSync intersect on our tip: IntersectFound at our point ⇒ the relay carries our
       // chain (when probing our own registered address, the loop reached this node).
       ChainSyncMessage reply =
-          new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC)).findIntersect(List.of(ourTip));
+          new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC))
+              .findIntersect(List.of(ourTip));
       boolean carries =
           reply instanceof ChainSyncMessage.IntersectFound found && found.point().equals(ourTip);
       long relayTipSlot =
@@ -119,7 +120,15 @@ public final class RelayHealthCheck {
               ? "carries our tip (inbound path reaches this node)"
               : "reachable, but does not carry our tip yet";
       return new Result(
-          pool, poolId, label, true, accepted.version(), carries, relayTipSlot, millis(start), detail);
+          pool,
+          poolId,
+          label,
+          true,
+          accepted.version(),
+          carries,
+          relayTipSlot,
+          millis(start),
+          detail);
     } catch (Exception e) {
       String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
       return new Result(pool, poolId, label, false, 0, false, -1, millis(start), msg);

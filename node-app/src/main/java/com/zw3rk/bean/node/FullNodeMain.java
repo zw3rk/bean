@@ -761,7 +761,8 @@ public final class FullNodeMain {
                           poolId =
                               HexFormat.of()
                                   .formatHex(
-                                      Blake2b.hash224(PoolKeys.loadFrom(dir).coldVerificationKey()));
+                                      Blake2b.hash224(
+                                          PoolKeys.loadFrom(dir).coldVerificationKey()));
                         } catch (Exception e) {
                           continue; // not a pool-key dir
                         }
