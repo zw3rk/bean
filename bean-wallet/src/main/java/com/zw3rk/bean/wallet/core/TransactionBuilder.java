@@ -30,7 +30,7 @@ public final class TransactionBuilder {
   // a safe conservative threshold for an ada-only output under current Conway protocol parameters.
   public static final long MIN_UTXO_LOVELACE = 1_000_000;
 
-  public static BuiltTransaction build(
+  public static BuildResult build(
       List<CoinSelector.Utxo> utxos,
       byte[] recipientAddr,
       long recipientAmount,
@@ -40,9 +40,12 @@ public final class TransactionBuilder {
       long ttlSlot) {
 
     // Single coin-selection call; CoinSelector retries internally.
-    CoinSelector.Selection selection =
-        CoinSelector.largestFirst(utxos, recipientAmount + minFeeB, minFeeA);
-    if (selection == null) return null;
+    var maybeSelection = CoinSelector.largestFirst(utxos, recipientAmount + minFeeB, minFeeA);
+    if (maybeSelection.isEmpty()) {
+      long available = utxos.stream().mapToLong(CoinSelector.Utxo::lovelace).sum();
+      return new BuildResult.InsufficientFunds(available, recipientAmount + minFeeB);
+    }
+    CoinSelector.Selection selection = maybeSelection.get();
 
     List<TxCborEncoder.TxInput> txIns = new ArrayList<>();
     for (CoinSelector.Utxo u : selection.inputs()) {
@@ -74,7 +77,10 @@ public final class TransactionBuilder {
     for (int iter = 0; iter < 10; iter++) {
       long prevFee = fee;
       change = selection.totalLovelace() - recipientAmount - fee;
-      if (change < 0) return null;
+      if (change < 0) {
+        return new BuildResult.InsufficientFunds(
+            selection.totalLovelace(), recipientAmount + fee);
+      }
       byte[] body =
           TxCborEncoder.encodeTxBody(
               txIns,
@@ -97,11 +103,18 @@ public final class TransactionBuilder {
                 change > 0 ? change : 0,
                 fee,
                 ttlSlot);
-        return new BuiltTransaction(
-            finalBody, txIns, selection.inputs(), fee, selection.totalLovelace(), change, ttlSlot);
+        return new BuildResult.Built(
+            new BuiltTransaction(
+                finalBody,
+                txIns,
+                selection.inputs(),
+                fee,
+                selection.totalLovelace(),
+                change,
+                ttlSlot));
       }
     }
-    return null;
+    return new BuildResult.FeeDidNotConverge();
   }
 
   /**
@@ -109,10 +122,11 @@ public final class TransactionBuilder {
    * sub-selection): every input is an input of the tx. When {@code sendAll} the recipient receives
    * the whole input value minus the fee and there is no change output; otherwise the recipient
    * receives {@code recipientAmount} and the remainder (minus fee) returns to {@code changeAddr}.
-   * Returns {@code null} when the inputs can't cover the amount + fee, or when a partial send would
-   * leave non-zero change below {@link #MIN_UTXO_LOVELACE} (dust the node would reject).
+   * Returns an {@link BuildResult.InsufficientFunds} when the inputs can't cover the amount + fee,
+   * or a {@link BuildResult.DustChange} when a partial send would leave non-zero change below {@link
+   * #MIN_UTXO_LOVELACE} (dust the node would reject).
    */
-  public static BuiltTransaction buildExplicit(
+  public static BuildResult buildExplicit(
       List<CoinSelector.Utxo> inputs,
       byte[] recipientAddr,
       long recipientAmount,
@@ -122,7 +136,7 @@ public final class TransactionBuilder {
       long minFeeB,
       long ttlSlot) {
     if (inputs.isEmpty()) {
-      return null;
+      return new BuildResult.InsufficientFunds(0, recipientAmount);
     }
     long total = 0;
     List<TxCborEncoder.TxInput> txIns = new ArrayList<>();
@@ -151,7 +165,7 @@ public final class TransactionBuilder {
       long amount = sendAll ? total - fee : recipientAmount;
       long change = sendAll ? 0 : total - recipientAmount - fee;
       if (amount <= 0 || change < 0) {
-        return null;
+        return new BuildResult.InsufficientFunds(total, recipientAmount + fee);
       }
       byte[] body =
           TxCborEncoder.encodeTxBody(txIns, recipientAddr, amount, changeAddr, change, fee, ttlSlot);
@@ -161,17 +175,19 @@ public final class TransactionBuilder {
         amount = sendAll ? total - fee : recipientAmount;
         change = sendAll ? 0 : total - recipientAmount - fee;
         if (amount <= 0 || change < 0) {
-          return null;
+          return new BuildResult.InsufficientFunds(total, recipientAmount + fee);
         }
         if (!sendAll && change > 0 && change < MIN_UTXO_LOVELACE) {
-          return null; // dust change — caller should send more or select fewer inputs
+          // dust change — caller should send more or select fewer inputs
+          return new BuildResult.DustChange(change, MIN_UTXO_LOVELACE);
         }
         byte[] finalBody =
             TxCborEncoder.encodeTxBody(
                 txIns, recipientAddr, amount, changeAddr, change, fee, ttlSlot);
-        return new BuiltTransaction(finalBody, txIns, inputs, fee, total, change, ttlSlot);
+        return new BuildResult.Built(
+            new BuiltTransaction(finalBody, txIns, inputs, fee, total, change, ttlSlot));
       }
     }
-    return null;
+    return new BuildResult.FeeDidNotConverge();
   }
 }

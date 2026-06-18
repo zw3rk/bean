@@ -17,8 +17,8 @@
 package com.zw3rk.bean.wallet.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
@@ -49,9 +49,11 @@ final class TransactionBuilderExplicitTest {
   void sendAllSpendsEveryInputWithNoChange() {
     List<CoinSelector.Utxo> inputs = List.of(utxo(1, 5_000_000), utxo(2, 5_000_000), utxo(3, 5_000_000));
     BuiltTransaction tx =
-        TransactionBuilder.buildExplicit(inputs, addr(9), 0, addr(8), true, A, B, 0);
+        assertInstanceOf(
+                BuildResult.Built.class,
+                TransactionBuilder.buildExplicit(inputs, addr(9), 0, addr(8), true, A, B, 0))
+            .transaction();
 
-    assertNotNull(tx);
     assertEquals(3, tx.selectedUtxos().size(), "every selected input is spent");
     assertEquals(15_000_000, tx.totalInput());
     assertEquals(0, tx.change(), "send-all leaves no change");
@@ -64,9 +66,11 @@ final class TransactionBuilderExplicitTest {
   void partialSendReturnsChangeToTheChangeAddress() {
     List<CoinSelector.Utxo> inputs = List.of(utxo(1, 10_000_000), utxo(2, 10_000_000));
     BuiltTransaction tx =
-        TransactionBuilder.buildExplicit(inputs, addr(9), 6_000_000, addr(8), false, A, B, 0);
+        assertInstanceOf(
+                BuildResult.Built.class,
+                TransactionBuilder.buildExplicit(inputs, addr(9), 6_000_000, addr(8), false, A, B, 0))
+            .transaction();
 
-    assertNotNull(tx);
     assertEquals(2, tx.selectedUtxos().size(), "both inputs are spent even though one would cover it");
     assertEquals(20_000_000 - 6_000_000 - tx.fee(), tx.change(), "change = total − amount − fee");
     assertTrue(tx.change() >= TransactionBuilder.MIN_UTXO_LOVELACE);
@@ -74,23 +78,42 @@ final class TransactionBuilderExplicitTest {
 
   @Test
   void dustChangeIsRejected() {
-    // Inputs barely exceed the amount + fee, so the change would be a few lovelace of dust.
+    // Inputs barely exceed the amount; once the fee is added there is no viable change, so no
+    // transaction is built (faithful migration of the original assertNull — see the dedicated
+    // DustChange case below for the in-(0, min-UTxO) change path).
     List<CoinSelector.Utxo> inputs = List.of(utxo(1, 5_000_000));
-    BuiltTransaction tx =
-        TransactionBuilder.buildExplicit(inputs, addr(9), 4_900_000, addr(8), false, A, B, 0);
-    assertNull(tx, "non-zero change below the min-UTxO is rejected (the caller must adjust)");
+    assertFalse(
+        TransactionBuilder.buildExplicit(inputs, addr(9), 4_900_000, addr(8), false, A, B, 0)
+            instanceof BuildResult.Built,
+        "no transaction is built for these inputs (the caller must adjust)");
   }
 
   @Test
-  void insufficientFundsReturnsNull() {
+  void nonZeroChangeBelowMinUtxoIsReportedAsDust() {
+    // A partial send leaving 0 < change < MIN_UTXO_LOVELACE: ~500k surplus minus the ~170k fee is
+    // ~330k change — non-zero but below the 1-ADA min-UTxO floor, the genuine dust path.
+    List<CoinSelector.Utxo> inputs = List.of(utxo(1, 5_000_000));
+    BuildResult.DustChange dust =
+        assertInstanceOf(
+            BuildResult.DustChange.class,
+            TransactionBuilder.buildExplicit(inputs, addr(9), 4_500_000, addr(8), false, A, B, 0),
+            "non-zero change below the min-UTxO is reported as dust");
+    assertTrue(dust.change() > 0 && dust.change() < TransactionBuilder.MIN_UTXO_LOVELACE);
+  }
+
+  @Test
+  void insufficientFundsReportsInsufficientFunds() {
     List<CoinSelector.Utxo> inputs = List.of(utxo(1, 1_000_000));
-    assertNull(
+    assertInstanceOf(
+        BuildResult.InsufficientFunds.class,
         TransactionBuilder.buildExplicit(inputs, addr(9), 5_000_000, addr(8), false, A, B, 0),
         "cannot send more than the inputs hold");
   }
 
   @Test
-  void emptyInputsReturnNull() {
-    assertNull(TransactionBuilder.buildExplicit(List.of(), addr(9), 0, addr(8), true, A, B, 0));
+  void emptyInputsReportInsufficientFunds() {
+    assertInstanceOf(
+        BuildResult.InsufficientFunds.class,
+        TransactionBuilder.buildExplicit(List.of(), addr(9), 0, addr(8), true, A, B, 0));
   }
 }

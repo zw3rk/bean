@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClien
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
+import com.zw3rk.bean.wallet.core.BuildResult;
 import com.zw3rk.bean.wallet.core.BuiltTransaction;
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.HdWallet;
@@ -757,7 +758,7 @@ final class UtxoGraphView {
                     wallet.paymentKeyHash(changeAccount, HdWallet.ROLE_INTERNAL, 0), NETWORK))
             .data();
     long amount = sendAll ? 0 : amountLovelace;
-    BuiltTransaction built =
+    BuildResult result =
         TransactionBuilder.buildExplicit(
             inputs,
             toDecoded.data(),
@@ -767,14 +768,24 @@ final class UtxoGraphView {
             TransactionBuilder.DEFAULT_MIN_FEE_A,
             TransactionBuilder.DEFAULT_MIN_FEE_B,
             System.currentTimeMillis() / 1000 + 7200);
-    if (built == null) {
+    if (!(result instanceof BuildResult.Built ok)) {
       alert(
           Alert.AlertType.WARNING,
           "Couldn't build the transaction",
-          "The selected inputs can't cover that amount plus the fee, or the change would be dust"
-              + " (below 1 ADA). Tick send-all, lower the amount, or change the selection.");
+          switch (result) {
+            case BuildResult.DustChange d ->
+                "The change would be dust (below 1 ADA). Tick send-all, raise the amount, or"
+                    + " select fewer inputs.";
+            case BuildResult.FeeDidNotConverge f ->
+                "Could not compute a stable network fee for that selection — adjust the amount or"
+                    + " the inputs.";
+            default ->
+                "The selected inputs can't cover that amount plus the fee. Tick send-all, lower the"
+                    + " amount, or change the selection.";
+          });
       return;
     }
+    BuiltTransaction built = ok.transaction();
 
     long sent = sendAll ? built.totalInput() - built.fee() : amount;
     Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);

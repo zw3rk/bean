@@ -17,9 +17,10 @@
 package com.zw3rk.bean.wallet.core.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.wallet.core.BuildResult;
 import com.zw3rk.bean.wallet.core.BuiltTransaction;
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.TransactionBuilder;
@@ -54,15 +55,18 @@ final class Regression_tx_fee_covers_full_signed_size {
     CoinSelector.Utxo utxo =
         new CoinSelector.Utxo(new byte[32], 0, 10_000_000L, enterpriseAddr(0x11));
     BuiltTransaction built =
-        TransactionBuilder.build(
-            List.of(utxo),
-            enterpriseAddr(0x22), // recipient
-            5_000_000L,
-            enterpriseAddr(0x33), // change
-            TransactionBuilder.DEFAULT_MIN_FEE_A,
-            TransactionBuilder.DEFAULT_MIN_FEE_B,
-            1_000_000L);
-    assertNotNull(built, "the transaction builds");
+        assertInstanceOf(
+                BuildResult.Built.class,
+                TransactionBuilder.build(
+                    List.of(utxo),
+                    enterpriseAddr(0x22), // recipient
+                    5_000_000L,
+                    enterpriseAddr(0x33), // change
+                    TransactionBuilder.DEFAULT_MIN_FEE_A,
+                    TransactionBuilder.DEFAULT_MIN_FEE_B,
+                    1_000_000L),
+                "the transaction builds")
+            .transaction();
 
     // The exact min-fee size: the body + a one-vkey witness set (Signer emits one witness per
     // input — vkey 32B, signature 64B, both fixed-size), in the 3-element [body, wits, is_valid]

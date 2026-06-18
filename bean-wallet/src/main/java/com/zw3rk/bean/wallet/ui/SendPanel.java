@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClien
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
+import com.zw3rk.bean.wallet.core.BuildResult;
 import com.zw3rk.bean.wallet.core.BuiltTransaction;
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.HdWallet;
@@ -228,11 +229,11 @@ final class SendPanel {
     // balance — the same figures Review will confirm — so the summary never disagrees with Review.
     // Until a valid recipient is entered we can't size the tx, so fall back to the flat estimate.
     int account = store.current().activeAccount();
-    Optional<BuiltTransaction> built = buildForCurrentForm();
-    if (built.isPresent()) {
+    // Only a fully Built transaction yields an exact fee; any failure falls back to the estimate.
+    if (buildForCurrentForm().orElse(null) instanceof BuildResult.Built ok) {
       long balance = availableBalance(account);
-      long newBalance = Math.max(0, balance - sendLovelace - built.get().fee());
-      feeLabel.setText(ada(built.get().fee()));
+      long newBalance = Math.max(0, balance - sendLovelace - ok.transaction().fee());
+      feeLabel.setText(ada(ok.transaction().fee()));
       newBalanceLabel.setText(ada(newBalance));
       return;
     }
@@ -242,12 +243,13 @@ final class SendPanel {
   }
 
   /**
-   * Build the transaction for the current form fields locally (no network), or empty when it can't
-   * be built yet: no wallet, no/invalid recipient, a non-positive or unparsable amount, no UTxOs,
-   * or insufficient funds. Shared by the live summary and Review so both show the identical real
-   * fee.
+   * Build the transaction for the current form fields locally (no network). Empty when the form is
+   * not yet buildable (no wallet, no/invalid recipient, a non-positive or unparsable amount, no
+   * UTxOs); otherwise the typed {@link BuildResult} — {@code Built} on success, or a specific
+   * failure (insufficient funds / dust change / fee did not converge). Shared by the live summary
+   * and Review so both show the identical real fee.
    */
-  private Optional<BuiltTransaction> buildForCurrentForm() {
+  private Optional<BuildResult> buildForCurrentForm() {
     HdWallet wallet = walletSupplier.get();
     if (wallet == null) {
       return Optional.empty();
@@ -273,7 +275,7 @@ final class SendPanel {
     var changePkHash = wallet.paymentKeyHash(account, HdWallet.ROLE_INTERNAL, 0);
     byte[] changeAddrBytes =
         Bech32.decode(AddressBuilder.buildEnterpriseAddress(changePkHash, NETWORK)).data();
-    return Optional.ofNullable(
+    return Optional.of(
         TransactionBuilder.build(
             utxos,
             toDecoded.data(),
@@ -324,14 +326,25 @@ final class SendPanel {
     }
 
     // Build the same way the live summary does, so the confirmed fee matches what was shown.
-    Optional<BuiltTransaction> maybe = buildForCurrentForm();
-    if (maybe.isEmpty()) {
+    BuildResult result = buildForCurrentForm().orElse(null);
+    if (!(result instanceof BuildResult.Built ok)) {
       feeLabel.setText("—");
-      newBalanceLabel.setText("insufficient");
-      log("Insufficient funds for that amount plus the network fee.");
+      // Report the REAL reason — the build pipeline now distinguishes insufficient funds from a
+      // dust change and from a fee that did not converge, instead of collapsing all to "insufficient".
+      newBalanceLabel.setText(result instanceof BuildResult.InsufficientFunds ? "insufficient" : "—");
+      log(
+          switch (result) {
+            case BuildResult.InsufficientFunds f ->
+                "Insufficient funds for that amount plus the network fee.";
+            case BuildResult.DustChange d ->
+                "The change would be dust (below 1 ADA) — send a different amount.";
+            case BuildResult.FeeDidNotConverge f ->
+                "Could not compute a stable network fee — try a different amount.";
+            case null, default -> "Enter a valid recipient and amount first.";
+          });
       return;
     }
-    BuiltTransaction built = maybe.get();
+    BuiltTransaction built = ok.transaction();
 
     long balance = availableBalance(account);
     long newBalance = Math.max(0, balance - lovelace - built.fee());

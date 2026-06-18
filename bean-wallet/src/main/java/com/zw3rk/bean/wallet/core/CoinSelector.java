@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * UTxO coin selection: choose inputs to cover a target ADA amount + fee.
@@ -59,10 +60,12 @@ public final class CoinSelector {
   private static final Comparator<Utxo> BY_LARGEST = Comparator.comparingLong(Utxo::lovelace).reversed();
 
   /**
-   * Largest-first selection: sort UTxOs by value descending, take until the target is met.
-   * If change goes negative, retry by including one more UTxO.
+   * Largest-first selection: sort UTxOs by value descending, take until the target is met. If change
+   * goes negative, retry by including one more UTxO. Empty when the inputs cannot cover the target
+   * plus the estimated fee (the sole failure mode — insufficient funds).
    */
-  public static Selection largestFirst(List<Utxo> utxos, long targetLovelace, long feePerByte) {
+  public static Optional<Selection> largestFirst(
+      List<Utxo> utxos, long targetLovelace, long feePerByte) {
     List<Utxo> sorted = new ArrayList<>(utxos);
     sorted.sort(BY_LARGEST);
     long total = 0;
@@ -72,7 +75,7 @@ public final class CoinSelector {
       total += sorted.get(i).lovelace();
       used = i + 1;
     }
-    if (total < targetLovelace) return null;
+    if (total < targetLovelace) return Optional.empty();
     List<Utxo> selected = new ArrayList<>(sorted.subList(0, used));
     long fee = estimateFee(selected.size(), 2, feePerByte);
     long change = total - targetLovelace - fee;
@@ -84,8 +87,8 @@ public final class CoinSelector {
       fee = estimateFee(selected.size(), 2, feePerByte);
       change = total - targetLovelace - fee;
     }
-    if (change < 0) return null;
-    return new Selection(selected, total, change, fee);
+    if (change < 0) return Optional.empty();
+    return Optional.of(new Selection(selected, total, change, fee));
   }
 
   private static long estimateFee(int inputCount, int outputCount, long feePerByte) {

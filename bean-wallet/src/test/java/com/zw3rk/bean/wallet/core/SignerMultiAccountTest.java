@@ -17,6 +17,7 @@
 package com.zw3rk.bean.wallet.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
@@ -52,15 +53,18 @@ final class SignerMultiAccountTest {
     CoinSelector.Utxo u1 = utxo(2, 10_000_000, a1);
 
     BuiltTransaction tx =
-        TransactionBuilder.buildExplicit(
-            List.of(u0, u1),
-            a0,
-            5_000_000,
-            a0,
-            false,
-            TransactionBuilder.DEFAULT_MIN_FEE_A,
-            TransactionBuilder.DEFAULT_MIN_FEE_B,
-            0);
+        assertInstanceOf(
+                BuildResult.Built.class,
+                TransactionBuilder.buildExplicit(
+                    List.of(u0, u1),
+                    a0,
+                    5_000_000,
+                    a0,
+                    false,
+                    TransactionBuilder.DEFAULT_MIN_FEE_A,
+                    TransactionBuilder.DEFAULT_MIN_FEE_B,
+                    0))
+            .transaction();
 
     Map<String, Integer> accountByTxIn =
         Map.of(
@@ -94,15 +98,18 @@ final class SignerMultiAccountTest {
     CoinSelector.Utxo u1 = utxo(2, 6_000_000, a0); // same address, different output
 
     BuiltTransaction tx =
-        TransactionBuilder.buildExplicit(
-            List.of(u0, u1),
-            a0,
-            0,
-            a0,
-            true,
-            TransactionBuilder.DEFAULT_MIN_FEE_A,
-            TransactionBuilder.DEFAULT_MIN_FEE_B,
-            0);
+        assertInstanceOf(
+                BuildResult.Built.class,
+                TransactionBuilder.buildExplicit(
+                    List.of(u0, u1),
+                    a0,
+                    0,
+                    a0,
+                    true,
+                    TransactionBuilder.DEFAULT_MIN_FEE_A,
+                    TransactionBuilder.DEFAULT_MIN_FEE_B,
+                    0))
+            .transaction();
     Map<String, Integer> accountByTxIn =
         Map.of(HEX.formatHex(u0.txId()) + "#0", 0, HEX.formatHex(u1.txId()) + "#0", 0);
 

@@ -23,6 +23,7 @@ import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessa
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.Bip39;
+import com.zw3rk.bean.wallet.core.BuildResult;
 import com.zw3rk.bean.wallet.core.BuiltTransaction;
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.HdWallet;
@@ -277,7 +278,7 @@ public final class App {
               wallet.paymentKeyHash(0, HdWallet.ROLE_INTERNAL, 0), NETWORK);
       byte[] changeAddrBytes = Bech32.decode(changeAddr).data();
 
-      BuiltTransaction built =
+      BuildResult result =
           TransactionBuilder.build(
               utxos,
               toDecoded.data(),
@@ -286,10 +287,17 @@ public final class App {
               TransactionBuilder.DEFAULT_MIN_FEE_A,
               TransactionBuilder.DEFAULT_MIN_FEE_B,
               System.currentTimeMillis() / 1000 + 7200);
-      if (built == null) {
-        System.err.println("Insufficient funds");
+      if (!(result instanceof BuildResult.Built ok)) {
+        System.err.println(
+            switch (result) {
+              case BuildResult.InsufficientFunds f -> "Insufficient funds";
+              case BuildResult.FeeDidNotConverge f -> "Could not compute a stable fee";
+              case BuildResult.DustChange d -> "Change would be dust (below 1 ADA)";
+              case BuildResult.Built b -> ""; // unreachable: handled by the guard above
+            });
         return;
       }
+      BuiltTransaction built = ok.transaction();
 
       System.out.printf("Fee: %.6f ADA%n", built.fee() / 1_000_000.0);
       System.out.printf("Change: %.6f ADA%n", built.change() / 1_000_000.0);
