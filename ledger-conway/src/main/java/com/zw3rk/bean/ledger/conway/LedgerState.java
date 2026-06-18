@@ -393,6 +393,11 @@ public final class LedgerState {
     return registeredPools.containsKey(poolIdHex);
   }
 
+  /** A snapshot of the currently-registered pool ids (hex) — σ-drift instrumentation (#35). */
+  public java.util.Set<String> registeredPoolIds() {
+    return new java.util.HashSet<>(registeredPools.keySet());
+  }
+
   /**
    * Seed the rotating mark/set/go snapshots loaded from the bootstrap snapshot ({@link
    * SnapshotLoader#loadStakeSnapshot} indices 0/1/2) for operating in {@code currentEpoch}. {@code

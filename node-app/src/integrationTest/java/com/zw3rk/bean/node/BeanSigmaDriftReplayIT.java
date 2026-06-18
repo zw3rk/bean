@@ -183,6 +183,17 @@ final class BeanSigmaDriftReplayIT {
       }
       System.out.println(
           "[σ-drift] BEAN pools registered in the SEED nesPd (seedPoolVrf): " + seededRegistered);
+      // After ALL seed calls (seedPoolVrf + seedPoolParams + …): which BEAN pools are actually in
+      // registeredPools? If BEAN2-10 are absent here, their VRF key must come from a FOLLOWED
+      // pool-registration cert during the replay (then the multi-peer follow is what drops it).
+      java.util.Set<String> seedRegBean = new java.util.TreeSet<>();
+      for (String pid : tracker.ledgerState().registeredPoolIds()) {
+        String lbl = beanLabel(HexFormat.of().parseHex(pid));
+        if (lbl != null) {
+          seedRegBean.add(lbl);
+        }
+      }
+      System.out.println("[σ-drift] BEAN pools registered after ALL seed calls: " + seedRegBean);
 
       // Fold forward, buffering each applied (point, raw) so we can replay a reorg across the
       // 1330→1331 boundary. Stop ~80 blocks past the boundary so the boundary is well within the
