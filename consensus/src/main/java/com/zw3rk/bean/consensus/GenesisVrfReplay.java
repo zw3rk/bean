@@ -19,6 +19,7 @@ package com.zw3rk.bean.consensus;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.Arrays;
 import java.util.Optional;
 
@@ -39,9 +40,9 @@ import java.util.Optional;
  * Alonzo→Babbage→Conway, verify):
  *
  * <ul>
- *   <li><b>VRF</b>: TPraos (arm ≤ 5) carries two certs (nonce + leader), verified by {@link
- *       TPraosVrf}; Praos (arm ≥ 6) carries one, verified via {@link LeaderElection#vrfInput} +
- *       {@link SodiumVrf}.
+ *   <li><b>VRF</b>: TPraos (Shelley–Alonzo) carries two certs (nonce + leader), verified by {@link
+ *       TPraosVrf}; Praos (Babbage onward) carries one, verified via {@link
+ *       LeaderElection#vrfInput} + {@link SodiumVrf}.
  *   <li><b>Nonce contribution</b>: TPraos folds {@link Nonce#fromTPraosNonceVrf} (the nonce VRF
  *       output, single hash); Praos folds {@link Nonce#fromVrfOutput} (the leader VRF output, "N"
  *       double hash).
@@ -98,8 +99,17 @@ public final class GenesisVrfReplay {
    * verify (a wrong nonce reconstruction or a forged/invalid certificate).
    */
   public boolean verifyAndAdvance(SegwitBlock block) {
-    int arm = block.blockArm();
-    boolean tpraos = arm <= 5;
+    // Resolve the era once and dispatch on it (via the Era registry / ConsensusProtocol), rather
+    // than on raw block-arm thresholds — so the TPraos/Praos choice and the candidate-freeze window
+    // are exhaustive over Era and a newly added era forces a compile-time decision here.
+    Era era =
+        block
+            .era()
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "GenesisVrfReplay: unrecognised block arm " + block.blockArm()));
+    boolean tpraos = ConsensusProtocol.forEra(era) == ConsensusProtocol.TPRAOS;
 
     long slot;
     byte[] vrfVkey;
@@ -145,7 +155,12 @@ public final class GenesisVrfReplay {
     }
 
     // Advance: fold the contribution, freeze the candidate with the era's window (erratum 17.3).
-    long window = arm <= 6 ? tpraosBabbageWindow : conwayWindow;
+    // Shelley..Babbage use the 3k/f TPraos+Babbage window; Conway onward the 4k/f window.
+    long window =
+        switch (era) {
+          case BYRON, SHELLEY, ALLEGRA, MARY, ALONZO, BABBAGE -> tpraosBabbageWindow;
+          case CONWAY, DIJKSTRA -> conwayWindow;
+        };
     Nonce lab = prevHash.map(Nonce::new).orElse(Nonce.NEUTRAL);
     nonces =
         nonces.applyContribution(contribution, lab, slot, epochs.firstSlotOf(epoch + 1), window);
