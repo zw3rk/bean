@@ -145,9 +145,9 @@ public final class SnapshotUtxo implements BlockSink {
   // base lookup is O(log n) per input), so it does not block block adoption the way a full
   // by-address scan would; that is why byAddress is left unsynchronized (documented below).
   public synchronized byte[] byTxIn(byte[] txInSetCbor) {
-    Set<Transaction.Input> wanted = decodeTxInSet(txInSetCbor);
+    Set<Transaction.Input> wanted = UtxoCodec.decodeTxInSet(txInSetCbor);
     if (wanted.isEmpty()) {
-      return encodeUtxoMap(Map.of());
+      return UtxoCodec.encodeUtxoMap(Map.of());
     }
     Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
     Set<Transaction.Input> fromBase = new HashSet<>();
@@ -175,7 +175,7 @@ public final class SnapshotUtxo implements BlockSink {
             });
       }
     }
-    return encodeUtxoMap(result);
+    return UtxoCodec.encodeUtxoMap(result);
   }
 
   /**
@@ -250,28 +250,28 @@ public final class SnapshotUtxo implements BlockSink {
    * lookup.
    */
   public byte[] byAddress(byte[] addressSetCbor) {
-    Set<AddrKey> wanted = decodeAddressSet(addressSetCbor);
+    Set<UtxoCodec.AddrKey> wanted = UtxoCodec.decodeAddressSet(addressSetCbor);
     if (wanted.isEmpty()) {
-      return encodeUtxoMap(Map.of());
+      return UtxoCodec.encodeUtxoMap(Map.of());
     }
     Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
     // Base snapshot outputs paying these addresses, excluding any spent since the snapshot.
     scanTable(
         (input, value) -> {
           if (!spent.contains(input)
-              && wanted.contains(new AddrKey(MemPackTxOut.addressOf(value, networkId)))) {
+              && wanted.contains(new UtxoCodec.AddrKey(MemPackTxOut.addressOf(value, networkId)))) {
             result.put(input, MemPackTxOut.toConwayTxOut(value, networkId));
           }
         });
     // Post-snapshot outputs paying these addresses.
     created.forEach(
         (input, txOut) -> {
-          byte[] address = addressOfConway(txOut);
-          if (address != null && wanted.contains(new AddrKey(address))) {
+          byte[] address = UtxoCodec.addressOfConway(txOut);
+          if (address != null && wanted.contains(new UtxoCodec.AddrKey(address))) {
             result.put(input, txOut);
           }
         });
-    return encodeUtxoMap(result);
+    return UtxoCodec.encodeUtxoMap(result);
   }
 
   /**
@@ -301,7 +301,7 @@ public final class SnapshotUtxo implements BlockSink {
         });
     created.forEach(
         (input, txOut) ->
-            visitor.visit(input, addressOfConway(txOut), ConwayTx.decodeTxOutEntry(txOut).coin()));
+            visitor.visit(input, UtxoCodec.addressOfConway(txOut), ConwayTx.decodeTxOutEntry(txOut).coin()));
   }
 
   // ------------------------------------------------------- block application
@@ -548,76 +548,6 @@ public final class SnapshotUtxo implements BlockSink {
     } catch (IOException e) {
       throw new UncheckedIOException("scanning UTxO table " + tables + " failed", e);
     }
-  }
-
-  /** Assemble a {@code UTxO} CBOR map {@code { [txid, ix] => txOut }}. */
-  private static byte[] encodeUtxoMap(Map<Transaction.Input, byte[]> utxo) {
-    CborWriter w = new CborWriter().writeMapHeader(utxo.size());
-    utxo.forEach(
-        (in, txOut) -> {
-          w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn key
-          w.writeEncoded(txOut); // TxOut value (verbatim)
-        });
-    return w.toByteArray();
-  }
-
-  /** A {@code Set TxIn} (optional set tag 258) of {@code [txid, ix]} pairs. */
-  private static Set<Transaction.Input> decodeTxInSet(byte[] cbor) {
-    Set<Transaction.Input> ins = new HashSet<>();
-    if (cbor == null) {
-      return ins;
-    }
-    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
-    if (r.peekMajorType() == 6) {
-      r.readTag(); // 258 (set)
-    }
-    long n = r.readArrayHeader();
-    boolean indef = n < 0;
-    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-      r.readArrayHeader(); // [txid, ix]
-      byte[] txid = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-      ins.add(new Transaction.Input(txid, r.readUInt()));
-    }
-    return ins;
-  }
-
-  /** A {@code Set Addr} (optional set tag 258) of address byte strings. */
-  private static Set<AddrKey> decodeAddressSet(byte[] cbor) {
-    Set<AddrKey> addrs = new HashSet<>();
-    if (cbor == null) {
-      return addrs;
-    }
-    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
-    if (r.peekMajorType() == 6) {
-      r.readTag(); // 258 (set)
-    }
-    long n = r.readArrayHeader();
-    boolean indef = n < 0;
-    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-      addrs.add(new AddrKey(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
-    }
-    return addrs;
-  }
-
-  /**
-   * The address of a Conway TxOut: map form {@code {0: addr, …}} or legacy array {@code [addr, …]}.
-   */
-  private static byte[] addressOfConway(byte[] txOut) {
-    CborReader r = new CborReader(MemorySegment.ofArray(txOut));
-    if (r.peekMajorType() == 5) { // post-Alonzo map form
-      long n = r.readMapHeader();
-      boolean indef = n < 0;
-      for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-        long key = r.readUInt();
-        if (key == 0) {
-          return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-        }
-        r.skipValue();
-      }
-      return null;
-    }
-    r.readArrayHeader(); // legacy [address, value, …]
-    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
   }
 
   private static Transaction.Input inputOf(byte[] key) {
