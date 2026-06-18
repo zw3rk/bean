@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
+import com.zw3rk.bean.consensus.leios.LeiosEbTx;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
@@ -57,13 +58,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p><b>Mocked/throwaway demo wire</b> matching the prototype testnet (real BLS12-381 G1 votes,
  * trust-no-verify certs; see {@code lode/research/leios/testnet-wire.md}). It follows + persists
- * the chain and downloads EB bodies + their transaction bodies, but does <em>not</em> apply EB
- * transactions to ledger state (that needs the Dijkstra ledger codec) — "enough to properly follow
- * the network". With {@code --listen <port>} it additionally <b>serves as a dial-able Leios
- * relay</b> (participation Level 1): inbound peers pull our followed RB chain
- * (ChainSync/BlockFetch) <em>and</em> the Leios layer (LeiosNotify/LeiosFetch) from a {@link
- * LeiosRelayStore} the follow keeps current. With {@code --vote-key <dir>} it additionally <b>casts
- * committee votes</b> (participation Level 2): on each validated EB it BLS-signs a {@link
+ * the chain, downloads EB bodies + their transaction bodies, and <b>decodes</b> those transactions
+ * ({@link LeiosEbTx} — they are standalone Conway txs; participation Level 4), reporting their
+ * phase-1 content. It does <em>not</em> apply them to ledger state — that needs a magic-164 ledger
+ * snapshot (none exists) + the Dijkstra validator. With {@code --listen <port>} it additionally
+ * <b>serves as a dial-able Leios relay</b> (participation Level 1): inbound peers pull our followed
+ * RB chain (ChainSync/BlockFetch) <em>and</em> the Leios layer (LeiosNotify/LeiosFetch) from a
+ * {@link LeiosRelayStore} the follow keeps current. With {@code --vote-key <dir>} it additionally
+ * <b>casts committee votes</b> (participation Level 2): on each validated EB it BLS-signs a {@link
  * LeiosVoteCaster} vote and diffuses it over LeiosNotify. (Real committee membership + {@code
  * --voter-id} are owner-gated — see {@code lode/plan/leios-participation.md}.) Usage:
  *
@@ -380,6 +382,28 @@ public final class LeiosFollowMain {
                       System.out.printf(
                           "    ⤓ EB tx bodies: %d/%d txs, %d B (%d/%d hash-verified)%n",
                           txs.txs().size(), want, bytes, verified, txs.txs().size());
+                      // Level 4: read (decode) the EB's transactions — they are standalone Conway
+                      // txs — and summarise their phase-1 content. Applying them to ledger state is
+                      // gated on a magic-164 ledger snapshot + the Dijkstra validator (see
+                      // LeiosEbTx); here we prove bean can decode the live EB layer's transactions.
+                      int decoded = 0;
+                      long ins = 0;
+                      long outs = 0;
+                      long fees = 0;
+                      for (byte[] txBytes : txs.txs()) {
+                        try {
+                          LeiosEbTx.Info info = LeiosEbTx.inspect(txBytes);
+                          decoded++;
+                          ins += info.inputs();
+                          outs += info.outputs();
+                          fees += info.fee();
+                        } catch (RuntimeException notConway) {
+                          // a non-Conway-shaped EB tx — count it, do not abort the batch
+                        }
+                      }
+                      System.out.printf(
+                          "    ⊢ EB txs decoded: %d/%d (%d in, %d out, %d lovelace fees)%n",
+                          decoded, txs.txs().size(), ins, outs, fees);
                     }
                   }
                 }
