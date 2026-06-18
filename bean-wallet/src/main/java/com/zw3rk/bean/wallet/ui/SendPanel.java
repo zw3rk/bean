@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.wallet.ui;
 
-import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborDiagnostic;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -33,8 +33,6 @@ import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.state.MempoolUtxos;
 import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -574,58 +572,11 @@ final class SendPanel {
   static String describeReject(byte[] reason) {
     String diag;
     try {
-      diag = cborDiagnostic(new CborReader(MemorySegment.ofArray(reason)), 0);
+      diag = CborDiagnostic.toDiagnostic(reason);
     } catch (RuntimeException e) {
       diag = "(could not decode)";
     }
     return diag + "\n\nraw CBOR: " + HEX.formatHex(reason);
-  }
-
-  /** A compact CBOR diagnostic walk — enough to make a structured ledger error legible. */
-  private static String cborDiagnostic(CborReader r, int depth) {
-    if (depth > 16) {
-      r.readRawItem();
-      return "…";
-    }
-    switch (r.peekMajorType()) {
-      case 0 -> {
-        return Long.toString(r.readUInt());
-      }
-      case 2 -> {
-        return "h'" + HEX.formatHex(r.readByteString().toArray(ValueLayout.JAVA_BYTE)) + "'";
-      }
-      case 3 -> {
-        return '"' + r.readTextString() + '"';
-      }
-      case 4 -> {
-        long n = r.readArrayHeader();
-        StringBuilder sb = new StringBuilder("[");
-        boolean indef = n < 0;
-        for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-          if (i > 0) sb.append(", ");
-          sb.append(cborDiagnostic(r, depth + 1));
-        }
-        return sb.append(']').toString();
-      }
-      case 5 -> {
-        long n = r.readMapHeader();
-        StringBuilder sb = new StringBuilder("{");
-        boolean indef = n < 0;
-        for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-          if (i > 0) sb.append(", ");
-          sb.append(cborDiagnostic(r, depth + 1)).append(": ").append(cborDiagnostic(r, depth + 1));
-        }
-        return sb.append('}').toString();
-      }
-      case 6 -> {
-        long tag = r.readTag();
-        return tag + "(" + cborDiagnostic(r, depth + 1) + ")";
-      }
-      default -> {
-        // negative ints, bool/null/simple, floats — show the raw bytes
-        return "0x" + HEX.formatHex(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      }
-    }
   }
 
   private void log(String message) {
