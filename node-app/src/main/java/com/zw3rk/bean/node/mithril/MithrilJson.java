@@ -149,7 +149,15 @@ public final class MithrilJson {
           case 'r' -> b.append('\r');
           case 't' -> b.append('\t');
           case 'u' -> {
-            b.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+            if (i + 4 > s.length()) {
+              throw new IllegalArgumentException("truncated \\u escape");
+            }
+            String hex4 = s.substring(i, i + 4);
+            try {
+              b.append((char) Integer.parseInt(hex4, 16));
+            } catch (NumberFormatException nfe) {
+              throw new IllegalArgumentException("bad \\u escape: \\u" + hex4, nfe);
+            }
             i += 4;
           }
           default -> throw new IllegalArgumentException("bad escape \\" + e);

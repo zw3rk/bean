@@ -58,8 +58,23 @@ public final class MithrilStmVerifier {
   /** The aggregate verification key: the Merkle commitment (root + leaf count) + total stake. */
   private record Avk(byte[] root, int nrLeaves, long totalStake) {}
 
-  /** Verify the certificate's multi-signature over its protocol message. */
+  /**
+   * Verify the certificate's multi-signature over its protocol message. <b>Fail-closed:</b> any
+   * failure — including a malformed or unexpected certificate JSON shape — returns {@code false}
+   * (logged), never propagates. This is the documented "any failure ⇒ false" contract for an
+   * untrusted-input security verifier (the parse helpers navigate aggregator JSON with casts that
+   * would otherwise throw on a shape mismatch).
+   */
   public static boolean verify(MithrilCertificate cert) {
+    try {
+      return verifyChecked(cert);
+    } catch (RuntimeException e) {
+      System.err.println("[mithril] STM certificate verification failed (malformed cert?): " + e);
+      return false;
+    }
+  }
+
+  private static boolean verifyChecked(MithrilCertificate cert) {
     Avk avk = parseAvk(cert.aggregateVerificationKeyHex());
     ConcatProof proof = parseMultiSignature(cert.multiSignatureHex());
 
