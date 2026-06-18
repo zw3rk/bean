@@ -83,6 +83,9 @@ public final class ImmutableDb implements AutoCloseable {
   private final FileChannel channel;
   private final ConcurrentHashMap<String, Entry> byHash = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Long, Entry> byNumber = new ConcurrentHashMap<>();
+  // An explicit block count: ConcurrentHashMap.size() is int-capped, but size() advertises long.
+  // Written under the append lock / single-threaded rebuild; volatile for visibility to readers.
+  private volatile long blockCount;
   private volatile Entry tip; // last appended block, null when empty
   private volatile long firstNumber; // block number of the first block (chain start)
   private long appendOffset;
@@ -178,7 +181,7 @@ public final class ImmutableDb implements AutoCloseable {
 
   /** Number of blocks stored. */
   public long size() {
-    return byHash.size();
+    return blockCount;
   }
 
   @Override
@@ -213,7 +216,9 @@ public final class ImmutableDb implements AutoCloseable {
     if (tip == null) {
       firstNumber = block.blockNo();
     }
-    byHash.put(HEX.formatHex(block.hash()), block);
+    if (byHash.put(HEX.formatHex(block.hash()), block) == null) {
+      blockCount++;
+    }
     byNumber.put(block.blockNo(), block);
     tip = block;
   }
