@@ -32,7 +32,11 @@ public sealed interface ChainSyncRequest
   record RequestNext() implements ChainSyncRequest {}
 
   /** The client proposes intersection points to position its cursor. */
-  record FindIntersect(List<Point> points) implements ChainSyncRequest {}
+  record FindIntersect(List<Point> points) implements ChainSyncRequest {
+    public FindIntersect {
+      points = List.copyOf(points); // immutable defensive copy
+    }
+  }
 
   /** The client is leaving. */
   record ClientDone() implements ChainSyncRequest {}

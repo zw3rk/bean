@@ -115,6 +115,15 @@ public interface ChainReader {
     return batch;
   }
 
-  /** A header served by ChainSync: the block's point and its raw header item. */
-  record ServedHeader(Point point, byte[] header) {}
+  /**
+   * A header served by ChainSync: the block's point and its raw header item.
+   *
+   * <p>The {@code header} byte[] is defensively copied on construction; the {@link #header()}
+   * accessor returns the internal reference (do not mutate it).
+   */
+  record ServedHeader(Point point, byte[] header) {
+    public ServedHeader {
+      header = header.clone();
+    }
+  }
 }
