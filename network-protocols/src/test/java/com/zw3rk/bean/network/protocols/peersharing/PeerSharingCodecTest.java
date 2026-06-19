@@ -64,9 +64,11 @@ final class PeerSharingCodecTest {
   @Test
   void encodesEmptyAndNonEmptySharePeers() {
     assertArrayEquals(hex("820180"), PeerSharing.sharePeers(List.of())); // [1, []]
-    // [1, [ [0, 0x7F000001, 3001] ]] — IPv4 127.0.0.1:3001, definite array.
+    // [1, [ [0, addrWord, 3001] ]] — IPv4 127.0.0.1:3001, definite array. The wire word is the
+    // byte-swapped 0100007f (cardano's network-order HostAddress), not the canonical 7f000001 —
+    // see Regression_peersharing_ipv4_octet_order.
     assertArrayEquals(
-        hex("82018183001a7f000001190bb9"),
+        hex("82018183001a0100007f190bb9"),
         PeerSharing.sharePeers(List.of(new PeerAddress.Ipv4(0x7F000001L, 3001))));
   }
 
@@ -84,13 +86,15 @@ final class PeerSharingCodecTest {
 
   @Test
   void decodesIndefiniteSharePeers() {
-    // What a real node sends: [1, <indef> peer1 peer2 break]. peer1 = IPv4 1.2.3.4:1234,
+    // What a real node sends: [1, <indef> peer1 peer2 break]. peer1 = IPv4 wire word 01020304,
+    // which is the byte-swapped form of IP 4.3.2.1:1234 (see
+    // Regression_peersharing_ipv4_octet_order);
     // peer2 = IPv6 (1,2,3,4):5. 9f starts the indefinite array, ff is the break.
     List<PeerAddress> peers =
         PeerSharing.decodeSharePeers(
             reader("82019f83001a01020304" + "1904d2" + "86010102030405" + "ff"));
     assertEquals(
-        List.of(new PeerAddress.Ipv4(0x01020304L, 1234), new PeerAddress.Ipv6(1L, 2L, 3L, 4L, 5)),
+        List.of(new PeerAddress.Ipv4(0x04030201L, 1234), new PeerAddress.Ipv6(1L, 2L, 3L, 4L, 5)),
         peers);
   }
 

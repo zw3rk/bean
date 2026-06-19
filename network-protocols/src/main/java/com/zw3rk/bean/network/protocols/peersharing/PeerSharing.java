@@ -83,7 +83,7 @@ public final class PeerSharing {
   static void encodePeerAddress(CborWriter w, PeerAddress address) {
     switch (address) {
       case PeerAddress.Ipv4 v4 ->
-          w.writeArrayHeader(3).writeUInt(0).writeUInt(v4.addr()).writeUInt(v4.port());
+          w.writeArrayHeader(3).writeUInt(0).writeUInt(ipv4Swap(v4.addr())).writeUInt(v4.port());
       case PeerAddress.Ipv6 v6 ->
           w.writeArrayHeader(6)
               .writeUInt(1)
@@ -135,7 +135,7 @@ public final class PeerSharing {
         if (arity != 3) {
           throw new ProtocolException("IPv4 peerAddress expected arity 3, got " + arity);
         }
-        long addr = readWord32(r, "ipv4 addr");
+        long addr = ipv4Swap(readWord32(r, "ipv4 addr"));
         int port = readPort(r);
         yield new PeerAddress.Ipv4(addr, port);
       }
@@ -189,6 +189,19 @@ public final class PeerSharing {
   }
 
   // ---- decode helpers: reject non-conformant wire values as protocol errors ---------------
+
+  /**
+   * Byte-swap an IPv4 {@code peerAddress} word between bean's canonical big-endian {@code addr}
+   * (0x7F000001 == 127.0.0.1) and the wire. cardano-node encodes the word from {@code
+   * Network.Socket}'s {@code HostAddress}, which holds the address in network byte order — so on
+   * the little-endian hosts relays run on, the CBOR Word32's numeric value carries the octets
+   * reversed. Symmetric, so it applies to both decode and encode ({@code
+   * Regression_peersharing_ipv4_octet_order}). IPv6 is unaffected: {@code HostAddress6} is read as
+   * four network-order words, not a byte-swapped scalar.
+   */
+  private static long ipv4Swap(long word) {
+    return Integer.reverseBytes((int) word) & 0xFFFF_FFFFL;
+  }
 
   private static long readWord32(CborReader r, String field) {
     long v = r.readUInt();
