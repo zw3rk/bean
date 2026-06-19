@@ -55,6 +55,9 @@ import java.util.Properties;
  * @param peerShareAmount addresses to request per PeerSharing round
  * @param peerShareIntervalMillis how often to ask a connected peer for more addresses
  * @param targetPeers how many peers to follow concurrently (the {@code peers} list seeds discovery)
+ * @param collectorUrl bean-sentry-ingest base URL; when empty the local-dir uploader is used
+ * @param collectorToken optional bearer token for the collector
+ * @param collectorMaxBatchBytes byte cap per upload batch (keeps under the server's body limit)
  */
 public record SentryConfig(
     String sensorId,
@@ -77,7 +80,10 @@ public record SentryConfig(
     boolean peerSharing,
     int peerShareAmount,
     long peerShareIntervalMillis,
-    int targetPeers) {
+    int targetPeers,
+    String collectorUrl,
+    String collectorToken,
+    long collectorMaxBatchBytes) {
 
   /** The {@link CaptureConfig} this config's profile selects. */
   public CaptureConfig captureConfig() {
@@ -136,7 +142,10 @@ public record SentryConfig(
         Boolean.parseBoolean(p.getProperty("peer.sharing", "true")),
         (int) longProp(p, "peer.share.amount", 10),
         longProp(p, "peer.share.interval.millis", 60_000),
-        (int) longProp(p, "target.peers", 10));
+        (int) longProp(p, "target.peers", 10),
+        p.getProperty("collector.url", "").trim(),
+        p.getProperty("collector.token", "").trim(),
+        longProp(p, "collector.max.batch.bytes", 16L << 20));
   }
 
   private static List<PeerAddress> parsePeers(String csv) {

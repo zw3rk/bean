@@ -28,6 +28,9 @@ WALLET_ARGS   ?=                     # Additional args for `make wallet-cli` (e.
 WALLET_SOCKET ?= db/node.socket      # N2C socket path for `make wallet` — match with `make n2c-serve`
 SENTRY_CONF   ?= config/sentry.properties  # bean-sentry config file (see config/sentry.properties.example)
 SENTRY_PEERS  ?=                     # `make sentry` peers override (host:port,host:port); else from SENTRY_CONF
+INGEST_CONF   ?= config/sentry-ingest.properties  # bean-sentry-ingest config (see *.example)
+INGEST_PORT   ?=                     # `make sentry-ingest` port override; else from INGEST_CONF (default 8666)
+INGEST_DATA   ?=                     # `make sentry-ingest` data-dir override (raw/ + events.jsonl)
 # Benchmark / measurement harness — lode/plan/sync-measurement-harness.md
 IMMUTABLE     ?=                     # `corpus-export` ImmutableDb file (e.g. node-app/db/preview/immutable)
 FROM_BLOCK    ?=                     # `corpus-export` first block number (its predecessor = the snapshot point)
@@ -57,7 +60,8 @@ C_CY  := \033[36m
         native-access-check dep-direction-check \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master \
-        genesis-replay ed25519-batch-lib forge-graph
+        genesis-replay ed25519-batch-lib forge-graph \
+        sentry sentry-ingest
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -153,6 +157,11 @@ sentry: ## 🛰  Run the bean-sentry edge capture agent (SENTRY_PEERS=host:port,
 	$(GRADLE) :sentry-agent:run --args="$(strip $(SENTRY_CONF))" \
 	  -Dsentry.network=$(strip $(NETWORK)) \
 	  $(if $(strip $(SENTRY_PEERS)),-Dsentry.peers=$(strip $(SENTRY_PEERS)),)
+
+sentry-ingest: ## 📥 Run the bean-sentry central ingest collector (INGEST_PORT= INGEST_DATA= INGEST_CONF=)
+	$(GRADLE) :sentry-ingest:run --args="$(strip $(INGEST_CONF))" \
+	  $(if $(strip $(INGEST_PORT)),-Dsentry.ingest.port=$(strip $(INGEST_PORT)),) \
+	  $(if $(strip $(INGEST_DATA)),-Dsentry.ingest.data.dir=$(strip $(INGEST_DATA)),)
 
 forge-serve: ## ⛏  Forge as a pool over wall-clock slots + serve N2N (POOL_DIR, EPOCH_NONCE=<hex>)
 	@test -n "$(strip $(EPOCH_NONCE))" || { printf "$(C_B)forge-serve needs EPOCH_NONCE$(C_RST) — the genesis epoch nonce (hex), e.g.\n  cardano-cli query protocol-state --testnet-magic $(strip $(FORGE_MAGIC)) | jq -r .csNonce\n"; exit 2; }

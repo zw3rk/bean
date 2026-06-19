@@ -39,3 +39,9 @@ hmac.key.id = 2026-06-19
 # target.peers = 10                 # follow this many peers concurrently (the seed list bootstraps)
 # peer.share.amount = 10            # addresses to request per PeerSharing round
 # peer.share.interval.millis = 60000
+
+# --- central collector (bean-sentry-ingest) ---
+# collector.url = https://ingest.example.internal   # if set, the agent uploads here (mTLS via proxy);
+#                                                    # if empty, events go to <out.dir>/events.jsonl locally
+# collector.token =                                 # optional bearer token (matches ingest.auth.token)
+# collector.max.batch.bytes = 16777216

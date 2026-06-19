@@ -1,0 +1,19 @@
+# bean-sentry-ingest configuration (Java .properties).
+# Copy to config/sentry-ingest.properties and edit. Runs on the central box; caddy/nginx
+# terminates TLS/mTLS in front and proxies to 127.0.0.1:<port>.
+# Override any key at launch with -Dsentry.ingest.<key>=<value>, e.g.
+#   make sentry-ingest INGEST_PORT=8666 INGEST_DATA=/srv/sentry
+
+ingest.host = 127.0.0.1
+ingest.port = 8666
+
+# Object store (raw tx/block CBOR) + metadata (events.jsonl) live under here.
+ingest.data.dir = sentry-ingest-data
+
+# Optional shared-secret check (Authorization: Bearer <token>) — use when there's no
+# reverse-proxy mTLS. Leave empty for an open/proxied deployment.
+ingest.auth.token =
+
+# Reject request bodies larger than this (DoS guard). Match the edge's collector.max.batch.bytes.
+# ingest.max.body.bytes = 67108864
+# ingest.dedup.size = 1000000

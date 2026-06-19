@@ -129,6 +129,11 @@ public final class SpoolingEventSink implements SentryEventSink {
     }
   }
 
+  /** The sensor identity stamped on events — the uploader reads it to label its batches. */
+  public SensorIdentity identity() {
+    return identity;
+  }
+
   /** The events spool — for the uploader to drain (it must coordinate via {@link #lock()}). */
   public Spool eventSpool() {
     return eventSpool;

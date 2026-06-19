@@ -122,3 +122,19 @@ tail -f sentry-data/out/events.jsonl
 # first-peer bodies) or light-id (ids + headers only, cheapest). compute.txid=true computes
 # the Cardano txid at the edge (default off — the central enricher recomputes it from raw bytes).
 ```
+
+## bean-sentry-ingest — central collector
+
+```bash
+# Run the central ingest collector (lode/plan/bean-sentry-infrastructure.md §2). It receives
+# batched observations from edge agents over HTTP, dedupes by event_id, stores raw tx/block
+# CBOR under <data>/raw/<kind>/<sha>.cbor and decoded metadata as one JSON object per line in
+# <data>/events.jsonl. Plain HTTP — put caddy/nginx in front for TLS/mTLS on the central box.
+cp config/sentry-ingest.properties.example config/sentry-ingest.properties   # then edit
+nix develop -c make sentry-ingest INGEST_PORT=8666 INGEST_DATA=sentry-ingest-data
+curl -s localhost:8666/v1/health    # {"status":"ok","batches":N,"events":N,"raw":N,"deduped":N}
+
+# Point an edge agent at it: set collector.url in the sentry config (else it writes locally).
+nix develop -c make sentry SENTRY_PEERS=<relay:port> NETWORK=preview \
+  -Dsentry.collector.url=http://localhost:8666
+```

@@ -55,7 +55,16 @@ public final class SentryMain {
       return;
     }
 
-    SentryAgent agent = new SentryAgent(config, new LocalDirUploader(config.outDir()));
+    EventUploader uploader =
+        config.collectorUrl().isEmpty()
+            ? new LocalDirUploader(config.outDir())
+            : new HttpEventUploader(
+                config.collectorUrl(),
+                config.collectorToken(),
+                config.collectorMaxBatchBytes(),
+                java.time.Duration.ofMillis(config.connectTimeoutMillis()),
+                java.time.Duration.ofSeconds(30));
+    SentryAgent agent = new SentryAgent(config, uploader);
     CountDownLatch shutdown = new CountDownLatch(1);
     Runtime.getRuntime()
         .addShutdownHook(
