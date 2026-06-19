@@ -10,4 +10,5 @@ title: "research/performance/ index"
 
 - 📁 [baselines/](baselines/index.md)
 - [Chain sync & block adoption — where the time goes, and how to get it back](chain-sync-and-block-adoption.md)
+- [From-genesis validating sync — full-mainnet result, profile, and speed levers](genesis-sync-profile.md)
 - [IOG node performance & diffusion testing frameworks — inventory](iog-perf-frameworks.md)
