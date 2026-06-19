@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Single-board-computer (Raspberry Pi / RockPi) feasibility"
+---
+
 # Single-board-computer (Raspberry Pi / RockPi) feasibility
 
 - **Date:** 2026-06-19
@@ -73,20 +78,23 @@ Two halves, two answers:
   then worked once the builder was brought online), so confirm it is up before
   relying on it. ⇒ The Pi's native libs (libsodium-vrf, blst, secp256k1) — and,
   with a packaged flake output, a whole closure — can be built **here**.
-- **A *runnable Linux/aarch64 bundle* via `make dist` — not directly.** `make dist`
-  (`scripts/make-dist.sh`) assembles in the *current shell* (aarch64-darwin): it
-  runs the host `gradle`, copies `$JAVA_HOME`, and copies the dev-shell dylibs, so
-  it emits a **darwin/arm64** bundle. The daemon's aarch64-linux build capability
-  does not change that. To produce a Pi bundle from this Mac, either:
-  1. **Add a `packages.aarch64-linux.<bundle>` derivation to the flake** (it exposes
-     only `devShells` today) and `nix build` it — it builds on the aarch64-linux
-     path above, yielding a Pi-ready closure here, then `nix copy`/zip to the board.
-  2. Run `make dist` / `make node` **in an aarch64-linux context** — the Pi itself,
-     any arm64 Linux box, or a linux-builder VM shell.
+- **A *runnable Linux/aarch64 bundle* from this Mac — `make dist-linux-aarch64`.**
+  Plain `make dist` (`scripts/make-dist.sh`) assembles in the *current shell*
+  (aarch64-darwin) — host `gradle` + `$JAVA_HOME` + dev-shell dylibs — so it emits a
+  **darwin/arm64** bundle. The cross target instead builds the arch-neutral jars on
+  the host and pulls the **aarch64-linux** JDK + native libs from the flake's
+  `packages.bean-runtime-linux-aarch64` derivation (`scripts/make-dist-cross.sh`),
+  then zips a Pi-ready bundle here.
 
-  (The remaining options if the local builder is down: cross-compile via the
-  `x86_64-linux` remote builder — `pkgsCross.aarch64-multiplatform.<pkg>`, fine for
-  the C libs, messy for a JDK bundle — or pull from a binary cache.)
+  **Caveat (verified 2026-06-19):** this needs a *healthy* aarch64-linux builder. On
+  this host the runtime layer fails building **libsodium-vrf** — a nixpkgs
+  `patch-shebangs` *"Permission denied"* on the `-debug` output's copied `install-sh`
+  (the `.so` compiles fine; `blst`/`secp256k1`/JDK all build). That is a
+  linux-builder VM filesystem/permission quirk, not a flake bug, and it is *not*
+  cached on `cache.iog.io`/`cache.nixos.org`. Until the builder is fixed, build the
+  bundle **on the Pi** (Path A: `make build` then `make dist`) or on a healthy
+  arm64-linux box. (Cross-compiling the C libs via the `x86_64-linux` remote builder
+  with `pkgsCross.aarch64-multiplatform` remains a fallback for the libs alone.)
 
 ## The memory reality (the real constraint)
 

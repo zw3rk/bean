@@ -1,3 +1,8 @@
+---
+type: Runbook
+title: "Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)"
+---
+
 # Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)
 
 Step-by-step deployment to a 64-bit ARM SBC. For the *why* (feasibility,
@@ -43,15 +48,26 @@ make node NETWORK=preview           # follow + diffuse mempool + serve N2C
 application jars + the **native crypto libs** + a **Temurin JDK** + a launcher,
 zipped as `dist/cardano-bean-<version>-<os>-<arch>.zip`.
 
-> **The bundle is built for the *host* OS/arch** (`uname -m`). To deploy to a Pi
-> you must run `make dist` **on an aarch64-linux machine** — the Pi itself, or any
-> arm64 Linux box with Nix. Running it on an x86/macOS host yields the *wrong*
-> bundle. Build once on one arm64-linux host, distribute the zip to many boards.
+> **`make dist` builds for the *host* OS/arch** (`uname -m`). Run it **on an
+> aarch64-linux machine** (the Pi, or any arm64 Linux box with Nix) to target a Pi.
+
+**Cross-build a Pi bundle from any host (incl. an Apple-Silicon Mac):**
 
 ```bash
-# on an aarch64-linux build host (inside the repo):
-make dist                           # → dist/cardano-bean-<ver>-linux-aarch64.zip
+make dist-linux-aarch64             # → dist/cardano-bean-<ver>-linux-aarch64.zip
+```
 
+`make dist-linux-aarch64` (→ `scripts/make-dist-cross.sh`) builds the
+architecture-neutral jars on the host and pulls the **aarch64-linux** JDK + native
+crypto libs from the flake's `packages.bean-runtime-linux-aarch64` derivation, then
+zips a Pi-ready bundle — **provided the host's nix-daemon can build aarch64-linux**
+(an Apple-Silicon Mac with a healthy nix-darwin `linux-builder`; see the feasibility
+note). On a degraded builder this can fail building **libsodium-vrf** (a nixpkgs
+`patch-shebangs` *Permission denied* on the `-debug` output — the `.so` itself
+compiles); if so, fix the builder or build the bundle on the Pi (Path A's
+`make build`, then `make dist`).
+
+```bash
 # ship + run on each board (no nix/jdk needed there):
 scp dist/cardano-bean-*-linux-aarch64.zip  pi@board:~
 ssh pi@board 'unzip cardano-bean-*-linux-aarch64.zip && cd cardano-bean-*-linux-aarch64'
