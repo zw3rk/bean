@@ -17,12 +17,15 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.node.forge.BlockProducer;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A thread-safe holder for the <b>live epoch nonce η of the currently-selected chain</b> — the
  * bridge that lets the block {@link BlockProducer} read the network η under the <b>multi-peer</b>
  * follow path, mirroring what the single-peer path gets from {@code
- * HeaderMonitor.liveEpochNonce()}.
+ * HeaderMonitor.liveEpochNonce()}. It also carries the <b>best network tip slot</b> a peer has
+ * announced ({@link #observeNetworkTip}/{@link #networkTipSlot}), the same follow→producer bridge
+ * the producer's caught-up gate ({@link ForgeSyncGate}) reads to avoid forging on a stale tip.
  *
  * <p>Why this exists: the producer forges with the FOLLOW's η (the network's, folded from every
  * block of the selected chain — never a self-evolved one, which would fork on a multi-producer
@@ -48,6 +51,22 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce {
   private volatile long epoch = Long.MIN_VALUE;
   private volatile byte[] nonce = null;
   private volatile byte[] nextNonce = null;
+
+  // The best (highest) tip slot any peer has announced over ChainSync — the network's best-known
+  // tip. Multi-writer (one virtual thread per peer), so a running max under an atomic.
+  // Long.MIN_VALUE
+  // until the first announcement, which the gate treats as "unknown ⇒ caught up" (fail-open).
+  private final AtomicLong networkTipSlot = new AtomicLong(Long.MIN_VALUE);
+
+  /** Observe a peer's announced ChainSync tip slot; keeps the running max across peers. */
+  public void observeNetworkTip(long slot) {
+    networkTipSlot.accumulateAndGet(slot, Math::max);
+  }
+
+  /** The best network tip slot a peer has announced, or {@code Long.MIN_VALUE} before any. */
+  public long networkTipSlot() {
+    return networkTipSlot.get();
+  }
 
   /**
    * Publish the selected chain's nonces. Called by the follow after an adoption with the winning

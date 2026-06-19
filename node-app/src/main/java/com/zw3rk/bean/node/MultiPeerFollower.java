@@ -579,7 +579,14 @@ public final class MultiPeerFollower {
         // (requestNext absorbs AwaitReply internally, so the peer's tip in RollForward is the only
         // "caught up" signal we get — without this, bean buffers up to a full batch at the tip and
         // its chain freezes between flushes.)
-        boolean reachedPeerTip = header.slot() >= rollForward.tip().point().slotNo();
+        long peerTipSlot = rollForward.tip().point().slotNo();
+        // Publish the peer's announced tip to the producer's caught-up gate (ForgeSyncGate): the
+        // best announced tip across peers is the network's best-known tip, so the producer skips a
+        // leader slot rather than forging on a tip that lags it (a born-orphan). Best-effort hint.
+        if (liveEpochNonce != null) {
+          liveEpochNonce.observeNetworkTip(peerTipSlot);
+        }
+        boolean reachedPeerTip = header.slot() >= peerTipSlot;
         if (++state.pending >= BATCH_HEADERS || reachedPeerTip) {
           flush(peer, state);
         }

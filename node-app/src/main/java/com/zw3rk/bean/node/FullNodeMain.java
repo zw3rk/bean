@@ -742,6 +742,10 @@ public final class FullNodeMain {
             mempool,
             enforceValidation,
             liveEpochNonce, // multi-peer η source; null ⇒ single-peer uses the HeaderMonitor
+            // Network-tip source for the caught-up gate: the best tip peers announce (published on
+            // liveEpochNonce). Null bridge (single-peer) ⇒ unknown ⇒ the gate stays open
+            // (fail-open).
+            liveEpochNonce != null ? liveEpochNonce::networkTipSlot : () -> Long.MIN_VALUE,
             running::get);
       }
 
@@ -1196,6 +1200,7 @@ public final class FullNodeMain {
       Mempool mempool,
       boolean enforce,
       BlockProducer.FollowEpochNonce overrideEpochNonce,
+      java.util.function.LongSupplier networkTipSlot,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -1237,6 +1242,9 @@ public final class FullNodeMain {
       System.err.println("--producer disabled: no system start configured for " + network);
       return;
     }
+    // Caught-up gate: map wall-clock → current slot (Shelley/Praos 1s slots) to clamp the announced
+    // network tip, so a peer cannot suppress forging with a future-slot tip (see ForgeSyncGate).
+    SlotClock forgeSlotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
     // Shared across all pools: the FOLLOW's live, network-matching η (G1a-verified), not a
     // self-evolved one — correct across epoch boundaries on a multi-producer chain. On the
     // single-peer path the HeaderMonitor maintains η from every followed block; return it only when
@@ -1261,8 +1269,28 @@ public final class FullNodeMain {
         new java.util.concurrent.atomic.AtomicReference<>("");
     java.util.concurrent.atomic.AtomicBoolean warnedTooOld =
         new java.util.concurrent.atomic.AtomicBoolean(false);
+    java.util.concurrent.atomic.AtomicLong lastSyncWarnSlot =
+        new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
     java.util.function.BooleanSupplier mayForge =
         () -> {
+          // Caught-up gate (make forging always up-to-date): lead only when bean's adopted tip is
+          // level with the network. networkTipSlot is the best a peer announced; clamp it to the
+          // wall-clock slot so a future-slot lie can't suppress us, and an unknown tip never blocks
+          // (fail-open). Forging on a lagging tip is a born-orphan that loses fork choice — the
+          // re-fold catch-up orphans. Policy + cases in ForgeSyncGate / ForgeSyncGateTest.
+          long wallClockSlot = forgeSlotClock.currentSlot(Clock.systemUTC());
+          long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
+          long beanTip = chainDb.tip().map(b -> b.slotNo()).orElse(Long.MIN_VALUE);
+          if (!ForgeSyncGate.caughtUp(beanTip, netTip, ForgeSyncGate.MAX_SLOTS_BEHIND)) {
+            long w = lastSyncWarnSlot.get();
+            if (wallClockSlot - w >= 30 && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
+              System.err.printf(
+                  "⚒️  not leading slot %d: %d slots behind the network tip (bean %d, network %d) —"
+                      + " catching up before forging%n",
+                  wallClockSlot, netTip - beanTip, beanTip, netTip);
+            }
+            return false;
+          }
           // Hard-fork safety (new-era refuse): stop forging once the ENACTED protocol major exceeds
           // the version bean implements. A new-era fork (e.g. Conway→Dijkstra) changes the block
           // format/rules, so bean cannot produce a valid block for it — it must refuse, not stamp a
