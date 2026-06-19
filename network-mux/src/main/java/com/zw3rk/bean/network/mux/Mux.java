@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -58,10 +59,25 @@ public final class Mux implements AutoCloseable {
    */
   private static final int MAX_KNOWN_PROTOCOL = 10;
 
+  /**
+   * The mini-protocol ids valid on an N2N bearer (MUX-A2): handshake(0), chain-sync(2),
+   * block-fetch(3), tx-submission2(4), keep-alive(8), peer-sharing(10).
+   */
+  public static final Set<Integer> N2N_PROTOCOLS = Set.of(0, 2, 3, 4, 8, 10);
+
+  /**
+   * The mini-protocol ids valid on an N2C bearer (MUX-A2): handshake(0), local-chain-sync(5),
+   * local-tx-submission(6), local-state-query(7), local-tx-monitor(9).
+   */
+  public static final Set<Integer> N2C_PROTOCOLS = Set.of(0, 5, 6, 7, 9);
+
   private final MuxBearer bearer;
   private final ConcurrentHashMap<Integer, MuxChannel> channels = new ConcurrentHashMap<>();
   private final Object egressLock = new Object();
   private final int writeTimeoutMillis;
+  // The mini-protocol ids valid on this bearer (MUX-A2); null = all assigned ids (≤ the max),
+  // the prior behaviour, kept for tests and the trusted-outbound path.
+  private final Set<Integer> allowedProtocols;
   private volatile boolean running;
   private volatile boolean closed;
 
@@ -75,8 +91,20 @@ public final class Mux implements AutoCloseable {
    * #DEFAULT_WRITE_TIMEOUT_MILLIS} (MUX-W1).
    */
   public Mux(MuxBearer bearer, int writeTimeoutMillis) {
+    this(bearer, writeTimeoutMillis, null);
+  }
+
+  /**
+   * As above but restricting the bearer to a specific set of mini-protocol ids (MUX-A2): an SDU
+   * naming any id outside {@code allowedProtocols} is a fatal framing violation. Pass {@link
+   * #N2N_PROTOCOLS} on an N2N bearer / {@link #N2C_PROTOCOLS} on an N2C bearer so a peer cannot
+   * address the other direction's protocols (and force a 16 MiB channel buffer for them). {@code
+   * null} allows every assigned id (≤ {@value #MAX_KNOWN_PROTOCOL}).
+   */
+  public Mux(MuxBearer bearer, int writeTimeoutMillis, Set<Integer> allowedProtocols) {
     this.bearer = bearer;
     this.writeTimeoutMillis = writeTimeoutMillis;
+    this.allowedProtocols = allowedProtocols;
   }
 
   /**
@@ -245,12 +273,32 @@ public final class Mux implements AutoCloseable {
         bearer.readFully(header, 0, SduHeader.SIZE);
         SduHeader sdu = SduHeader.decode(header, 0);
         int protocolId = sdu.protocolId();
-        // MUX-1: refuse an SDU naming an unassigned mini-protocol rather than allocating a channel
-        // for it. A peer could otherwise name up to 32767 distinct ids and force a per-id channel
-        // (each with a buffer) — a pre-auth heap-exhaustion DoS. An unknown id is a fatal framing
-        // violation: tear the whole connection down (propagates to the outer catch / finally).
-        if (protocolId > MAX_KNOWN_PROTOCOL) {
-          throw new MuxException("SDU for unassigned mini-protocol " + protocolId);
+        // MUX-1 / MUX-A2: refuse an SDU naming a mini-protocol that is not valid on THIS bearer —
+        // an unassigned id, or (when the bearer's id set is known) an id for the other direction
+        // (e.g. an N2C protocol on an N2N bearer). A peer could otherwise force a per-id channel
+        // (each with a buffer) for ids we never serve — a pre-auth heap-exhaustion DoS. A bad id is
+        // a fatal framing violation: tear the whole connection down (propagates to the outer
+        // catch).
+        boolean valid =
+            allowedProtocols != null
+                ? allowedProtocols.contains(protocolId)
+                : protocolId <= MAX_KNOWN_PROTOCOL;
+        if (!valid) {
+          throw new MuxException(
+              "SDU for mini-protocol " + protocolId + " not valid on this bearer");
+        }
+        // MUX-A1: a single SDU cannot legitimately exceed the protocol's reassembly cap (the node's
+        // per-protocol ingress queue bounds it the same way), so reject an over-cap SDU before
+        // allocating its payload — a conformant SDU is at most the egress SDU size, under the cap.
+        int sduCap = MuxChannel.ingressCapFor(protocolId);
+        if (sdu.length() > sduCap) {
+          throw new MuxException(
+              "SDU length "
+                  + sdu.length()
+                  + " for mini-protocol "
+                  + protocolId
+                  + " exceeds cap "
+                  + sduCap);
         }
         byte[] payload = new byte[sdu.length()];
         if (sdu.length() > 0) {

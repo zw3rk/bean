@@ -203,7 +203,13 @@ public final class RelayServer implements AutoCloseable {
       // Slow-loris: bound the time a peer can hold a slot without completing the handshake. Cleared
       // below once a version is agreed, so steady-state idle (ChainSync at tip) is not torn down.
       socket.setSoTimeout(handshakeTimeoutMillis);
-      mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+      // MUX-A2: an inbound N2N peer may only address N2N mini-protocols — an SDU for an N2C
+      // protocol (or any other id) is rejected at the framing layer, not buffered into a channel.
+      mux =
+          new Mux(
+              new StreamBearer(socket.getInputStream(), socket.getOutputStream()),
+              Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
+              Mux.N2N_PROTOCOLS);
       mux.start();
       // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
       HandshakeResult handshake =

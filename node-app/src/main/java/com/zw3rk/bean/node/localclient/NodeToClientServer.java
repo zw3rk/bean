@@ -171,10 +171,13 @@ public final class NodeToClientServer implements AutoCloseable {
   private void serve(SocketChannel channel) {
     Mux mux = null;
     try {
+      // MUX-A2: an N2C client may only address N2C mini-protocols — an SDU for an N2N protocol (or
+      // any other id) is rejected at the framing layer rather than buffered into a 16 MiB channel.
       mux =
           new Mux(
-              new StreamBearer(
-                  Channels.newInputStream(channel), Channels.newOutputStream(channel)));
+              new StreamBearer(Channels.newInputStream(channel), Channels.newOutputStream(channel)),
+              Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
+              Mux.N2C_PROTOCOLS);
       mux.start();
       NodeToClientHandshake.Result handshake =
           NodeToClientHandshake.respond(mux.responderChannel(HANDSHAKE), networkMagic);
