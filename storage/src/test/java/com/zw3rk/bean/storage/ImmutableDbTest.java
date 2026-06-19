@@ -23,7 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -246,6 +248,52 @@ final class ImmutableDbTest {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
       assertTrue(db.atNumber(0).isEmpty());
       assertTrue(db.atNumber(42).isEmpty());
+    }
+  }
+
+  @Test
+  void persistsAndLoadsTheIndexSidecar(@TempDir Path dir) {
+    // M8-net #30: close writes a <db>.idx sidecar; the next open loads it (skipping the full-file
+    // rebuildIndex scan) and reproduces the exact state.
+    Path file = dir.resolve("immutable");
+    for (int i = 0; i < 5; i++) {
+      try (ImmutableDb db = new ImmutableDb(file)) {
+        if (i == 0) {
+          for (int b = 0; b < 5; b++) {
+            db.append(b, 100L * b, hash(b), header(b), body(b));
+          }
+        }
+      }
+    }
+    assertTrue(Files.exists(dir.resolve("immutable.idx")), "the index sidecar is written on close");
+    try (ImmutableDb db = new ImmutableDb(file)) {
+      assertEquals(5, db.size(), "loaded from the sidecar");
+      assertEquals(4, db.tip().orElseThrow().blockNo());
+      assertArrayEquals(
+          body(2), db.get(hash(2)).orElseThrow().body(), "entries resolve via offsets");
+      assertEquals(2, db.atNumber(2).orElseThrow().blockNo());
+    }
+  }
+
+  @Test
+  void staleSidecarFallsBackToRebuild(@TempDir Path dir) throws Exception {
+    // If the data file changed since the sidecar was written (e.g. a crash left an un-indexed
+    // tail),
+    // the size check rejects the sidecar and a full rebuild runs — so the index always matches
+    // disk.
+    Path file = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(file)) {
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1));
+    }
+    // Append a half-written/garbage tail straight to the data file → size now exceeds the
+    // sidecar's.
+    Files.write(file, new byte[] {1, 2, 3, 4, 5, 6, 7, 8}, StandardOpenOption.APPEND);
+    try (ImmutableDb db = new ImmutableDb(file)) {
+      // The sidecar (stale size) is ignored; rebuildIndex recovers the 2 complete records, dropping
+      // the garbage tail.
+      assertEquals(2, db.size(), "rebuilt, not loaded from the stale sidecar");
+      assertEquals(1, db.tip().orElseThrow().blockNo());
     }
   }
 }

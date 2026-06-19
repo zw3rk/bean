@@ -16,10 +16,16 @@
  */
 package com.zw3rk.bean.storage;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.HexFormat;
 import java.util.List;
@@ -80,6 +86,12 @@ public final class ImmutableDb implements AutoCloseable {
 
   private static final HexFormat HEX = HexFormat.of();
 
+  // Persisted-index sidecar (M8-net #30): written on close, loaded on open to skip the full-file
+  // rebuildIndex scan — the dominant startup cost for a large (near-tip) db.
+  private static final int INDEX_MAGIC = 0x42454149; // "BEAI"
+  private static final int INDEX_VERSION = 1;
+
+  private final Path dbFile;
   private final FileChannel channel;
   private final ConcurrentHashMap<String, Entry> byHash = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Long, Entry> byNumber = new ConcurrentHashMap<>();
@@ -91,11 +103,16 @@ public final class ImmutableDb implements AutoCloseable {
   private long appendOffset;
 
   public ImmutableDb(Path file) {
+    this.dbFile = file;
     try {
       channel =
           FileChannel.open(
               file, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
-      rebuildIndex();
+      // Load the persisted index if it is consistent with the data file; else rebuild by scanning
+      // (a crash with an un-indexed tail, or a never-cleanly-closed db). (M8-net #30.)
+      if (!loadIndex()) {
+        rebuildIndex();
+      }
     } catch (IOException e) {
       throw new StorageException("opening ImmutableDb at " + file + " failed", e);
     }
@@ -219,10 +236,109 @@ public final class ImmutableDb implements AutoCloseable {
   public void close() {
     try {
       channel.force(true);
+      writeIndex(); // persist the index so the next open skips the full-file scan (M8-net #30)
       channel.close();
     } catch (IOException e) {
       throw new StorageException("closing ImmutableDb failed", e);
     }
+  }
+
+  /** The sidecar index path ({@code <db>.idx}). */
+  private Path indexPath() {
+    return dbFile.resolveSibling(dbFile.getFileName() + ".idx");
+  }
+
+  /**
+   * Load the persisted offset index (M8-net #30) to skip the full-file {@link #rebuildIndex} scan —
+   * the dominant startup cost for a large db (a ~100 GB store scans for minutes). The sidecar
+   * records the data length it was written at; if that does not equal the current file size — a
+   * crash left an un-indexed tail, or the data otherwise changed — the sidecar is ignored and a
+   * full rebuild runs, so the in-memory index is always consistent with the data on disk. Returns
+   * true iff loaded.
+   */
+  private boolean loadIndex() throws IOException {
+    Path idx = indexPath();
+    if (!Files.exists(idx)) {
+      return false;
+    }
+    try (DataInputStream in =
+        new DataInputStream(new BufferedInputStream(Files.newInputStream(idx)))) {
+      if (in.readInt() != INDEX_MAGIC || in.readInt() != INDEX_VERSION) {
+        return false;
+      }
+      long savedAppendOffset = in.readLong();
+      if (savedAppendOffset != channel.size()) {
+        return false; // stale (crash tail / changed data) → full rebuild
+      }
+      long savedFirst = in.readLong();
+      long savedCount = in.readLong();
+      long tipBlockNo = in.readLong();
+      int n = in.readInt();
+      Entry tipEntry = null;
+      for (int i = 0; i < n; i++) {
+        long blockNo = in.readLong();
+        long slotNo = in.readLong();
+        int hashLen = in.readInt();
+        if (hashLen < 0 || hashLen > MAX_HASH_LEN) {
+          throw new IOException("corrupt index entry");
+        }
+        byte[] hash = new byte[hashLen];
+        in.readFully(hash);
+        long headerOffset = in.readLong();
+        int headerLen = in.readInt();
+        long bodyOffset = in.readLong();
+        int bodyLen = in.readInt();
+        Entry e = new Entry(blockNo, slotNo, hash, headerOffset, headerLen, bodyOffset, bodyLen);
+        byHash.put(HEX.formatHex(hash), e);
+        byNumber.put(blockNo, e);
+        if (blockNo == tipBlockNo) {
+          tipEntry = e;
+        }
+      }
+      this.firstNumber = savedFirst;
+      this.blockCount = savedCount;
+      this.tip = tipEntry;
+      this.appendOffset = savedAppendOffset;
+      return true;
+    } catch (IOException corrupt) {
+      // A partial / corrupt sidecar: discard any partial load and fall back to the full rebuild.
+      byHash.clear();
+      byNumber.clear();
+      blockCount = 0;
+      tip = null;
+      return false;
+    }
+  }
+
+  /**
+   * Persist the offset index to the sidecar (atomic temp+rename) so the next open can {@link
+   * #loadIndex} instead of scanning the whole file (M8-net #30). Written on {@link #close}; a crash
+   * before this leaves no/stale sidecar and the next open rebuilds.
+   */
+  private void writeIndex() throws IOException {
+    Path idx = indexPath();
+    Path tmp = idx.resolveSibling(idx.getFileName() + ".tmp");
+    try (DataOutputStream out =
+        new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
+      out.writeInt(INDEX_MAGIC);
+      out.writeInt(INDEX_VERSION);
+      out.writeLong(appendOffset);
+      out.writeLong(firstNumber);
+      out.writeLong(blockCount);
+      out.writeLong(tip == null ? -1 : tip.blockNo());
+      out.writeInt(byNumber.size());
+      for (Entry e : byNumber.values()) {
+        out.writeLong(e.blockNo());
+        out.writeLong(e.slotNo());
+        out.writeInt(e.hash().length);
+        out.write(e.hash());
+        out.writeLong(e.headerOffset());
+        out.writeInt(e.headerLen());
+        out.writeLong(e.bodyOffset());
+        out.writeInt(e.bodyLen());
+      }
+    }
+    Files.move(tmp, idx, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
   }
 
   /** Materialise an index entry into a {@link StoredBlock} by reading its header/body from disk. */
