@@ -111,22 +111,29 @@ pA <- ggplot(long, aes(forge, ms, fill = stage)) +
 # ── panel B: mean time per stage, ranked ─────────────────────────────────────
 means <- long %>%
   group_by(stage) %>%
-  summarise(mean_ms = mean(ms), .groups = "drop")
+  summarise(mean_ms = mean(ms), sd_ms = sd(ms), n = n(), .groups = "drop") %>%
+  # sd() is NA for a single sample; treat as 0 so the bar still renders (no error bar).
+  mutate(sd_ms = ifelse(is.na(sd_ms), 0, sd_ms))
 mean_total <- sum(means$mean_ms)
-means <- means %>% mutate(pct = 100 * mean_ms / mean_total)
+means <- means %>%
+  mutate(pct = 100 * mean_ms / mean_total,
+         lo = pmax(0, mean_ms - sd_ms), hi = mean_ms + sd_ms)
 pB <- ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
   geom_col(width = 0.7) +
+  geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.25,
+                colour = "grey30", linewidth = 0.45) +
   geom_text(
-    aes(label = sprintf("%.1f ms · %.0f%%", mean_ms, pct)),
+    aes(y = hi, label = sprintf("%.1f ± %.1f ms · %.0f%%", mean_ms, sd_ms, pct)),
     hjust = -0.08, size = 3.2, colour = "grey25"
   ) +
   coord_flip() +
   scale_fill_manual(values = stage_colors, guide = "none") +
   scale_x_discrete(labels = stage_labels) +
-  scale_y_continuous(expand = expansion(mult = c(0, 0.28))) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.42))) +
   labs(
     title = "mean time per stage — what dominates",
-    subtitle = sprintf("averaged over %d forge(s) · total ≈ %.0f ms", nrow(f), mean_total),
+    subtitle = sprintf("averaged over %d forge(s) · total ≈ %.0f ms · error bars = ±1 SD",
+                       nrow(f), mean_total),
     x = NULL, y = "mean milliseconds"
   ) +
   theme_minimal(base_size = 12) +
