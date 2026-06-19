@@ -16,6 +16,11 @@ dependencies {
     implementation(project(":network-protocols")) // LocalTxSubmission client — blast a live N2C socket
 
     testImplementation(project(":testkit")) // jqwik + CDDL conformance
+
+    // The over-the-wire integration test spins up the real N2C server in-process and blasts it.
+    // node-app is a test-only dep here (the runnable blaster connects to an external socket and
+    // needs only network-protocols); keeping it out of `implementation` keeps the tool lean.
+    "integrationTestImplementation"(project(":node-app"))
 }
 
 application {

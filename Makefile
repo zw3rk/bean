@@ -118,6 +118,9 @@ fork-choice-diff: ## ⑂ Fork-choice differential: the Praos chain-order on comp
 		:node-app:test --tests "com.zw3rk.bean.node.AdversarialFollowTest" \
 		--rerun-tasks
 
+fuzz: ## 🎯 Blast a running node's N2C tx-submission with adversarial txs (SOCKET=<path> [COUNT=<n>] [MAGIC=<n>]; no SOCKET = dry-run corpus listing — see lode/research/fuzzing/)
+	$(GRADLE) :tx-fuzzer:fuzz $(if $(SOCKET),-PfuzzArgs="--socket $(SOCKET) --count $(or $(COUNT),100000) --magic $(or $(MAGIC),2)",)
+
 #=== Quality ===================================================================
 lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash -c 'shopt -s nullglob; shellcheck scripts/*.sh scripts/test/*.sh scripts/hooks/*'
