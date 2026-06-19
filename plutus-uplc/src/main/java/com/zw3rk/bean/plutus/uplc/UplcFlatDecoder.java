@@ -60,13 +60,8 @@ public final class UplcFlatDecoder {
     // evaluator's budget ever runs — a cheap phase-2 DoS, and -Xss-dependent ⇒ a consensus
     // divergence. The big worker stack guarantees the cap fires first, failing closed with a clean
     // exception. (lode/research/fuzzing/uplc-attack-surface.md U-1.)
-    return onDeepStack(() -> decodeProgram(bytes));
+    return DeepStack.run("uplc-flat-decode", () -> decodeProgram(bytes));
   }
-
-  /**
-   * A fixed worker stack sized well above {@link #MAX_TERM_DEPTH} frames (reserved, not committed).
-   */
-  private static final long DECODE_STACK_BYTES = 128L << 20; // 128 MiB
 
   /**
    * The maximum term-nesting depth the decoder descends before failing closed. Far above any real
@@ -81,44 +76,6 @@ public final class UplcFlatDecoder {
     UplcAst.Term term = decodeTerm(r, false);
     r.requireEndAfterFiller(); // U-4: reject trailing bytes (RemainderError)
     return new UplcAst.Program(version, term);
-  }
-
-  /**
-   * Run {@code task} on a fresh thread with {@link #DECODE_STACK_BYTES} of stack; propagate result.
-   */
-  private static UplcAst.Program onDeepStack(java.util.function.Supplier<UplcAst.Program> task) {
-    var result = new java.util.concurrent.atomic.AtomicReference<UplcAst.Program>();
-    var error = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-    Thread t =
-        new Thread(
-            null,
-            () -> {
-              try {
-                result.set(task.get());
-              } catch (Throwable e) {
-                error.set(e);
-              }
-            },
-            "uplc-flat-decode",
-            DECODE_STACK_BYTES);
-    t.start();
-    try {
-      t.join();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IllegalStateException("flat decode interrupted", e);
-    }
-    Throwable e = error.get();
-    if (e instanceof RuntimeException re) {
-      throw re;
-    }
-    if (e instanceof Error er) {
-      throw er;
-    }
-    if (e != null) {
-      throw new IllegalStateException(e);
-    }
-    return result.get();
   }
 
   // ---- FlatReader -----------------------------------------------------------

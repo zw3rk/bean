@@ -649,6 +649,13 @@ public final class Builtins {
 
   /** Structural equality of two CBOR-encoded Plutus {@code Data} values. */
   private static boolean dataStructEquals(byte[] a, byte[] b) {
+    return dataStructEquals(a, b, 0);
+  }
+
+  private static boolean dataStructEquals(byte[] a, byte[] b, int depth) {
+    if (depth > MAX_DATA_DEPTH) {
+      throw new CekMachine.CekException("equalsData: Data nesting exceeds " + MAX_DATA_DEPTH);
+    }
     int ca = classifyData(a);
     int cb = classifyData(b);
     if (ca != cb) {
@@ -657,7 +664,7 @@ public final class Builtins {
     return switch (ca) {
       case 4 -> decodeCborInteger(a).equals(decodeCborInteger(b)); // I
       case 5 -> Arrays.equals(decodeCborByteString(a), decodeCborByteString(b)); // B
-      case 3 -> dataListEquals(decodeCborList(a), decodeCborList(b)); // List
+      case 3 -> dataListEquals(decodeCborList(a), decodeCborList(b), depth); // List
       case 1 -> { // Constr: tag + fields
         var pa = decodeCborConstr(a);
         var pb = decodeCborConstr(b);
@@ -665,7 +672,7 @@ public final class Builtins {
                 .value()
                 .equals(((UplcAst.Const.IntegerValue) pb.fst()).value())
             && dataListEquals(
-                (UplcAst.Const.ProtoList) pa.snd(), (UplcAst.Const.ProtoList) pb.snd());
+                (UplcAst.Const.ProtoList) pa.snd(), (UplcAst.Const.ProtoList) pb.snd(), depth);
       }
       case 2 -> { // Map: positional list of (Data, Data) pairs
         var ma = decodeCborMap(a).elements();
@@ -676,8 +683,8 @@ public final class Builtins {
         for (int i = 0; i < ma.size(); i++) {
           var pa = (UplcAst.Const.ProtoPair) ma.get(i);
           var pb = (UplcAst.Const.ProtoPair) mb.get(i);
-          if (!dataStructEquals(dataBytes(pa.fst()), dataBytes(pb.fst()))
-              || !dataStructEquals(dataBytes(pa.snd()), dataBytes(pb.snd()))) {
+          if (!dataStructEquals(dataBytes(pa.fst()), dataBytes(pb.fst()), depth + 1)
+              || !dataStructEquals(dataBytes(pa.snd()), dataBytes(pb.snd()), depth + 1)) {
             yield false;
           }
         }
@@ -687,12 +694,14 @@ public final class Builtins {
     };
   }
 
-  private static boolean dataListEquals(UplcAst.Const.ProtoList la, UplcAst.Const.ProtoList lb) {
+  private static boolean dataListEquals(
+      UplcAst.Const.ProtoList la, UplcAst.Const.ProtoList lb, int depth) {
     if (la.elements().size() != lb.elements().size()) {
       return false;
     }
     for (int i = 0; i < la.elements().size(); i++) {
-      if (!dataStructEquals(dataBytes(la.elements().get(i)), dataBytes(lb.elements().get(i)))) {
+      if (!dataStructEquals(
+          dataBytes(la.elements().get(i)), dataBytes(lb.elements().get(i)), depth + 1)) {
         return false;
       }
     }
@@ -726,13 +735,27 @@ public final class Builtins {
    * Idempotent on already-canonical input.
    */
   static byte[] canonicalizeData(byte[] cbor) {
+    return canonicalizeData(cbor, 0);
+  }
+
+  /**
+   * Generous {@code Data} nesting backstop. The phase-2 eval runs on a large stack (DeepStack), so
+   * realistic-deep Data (a ~8 000-deep redeemer) is handled like cardano-node; this cap only fails
+   * closed on a truly-pathological depth, keeping the worker stack from overflowing (U-2).
+   */
+  private static final int MAX_DATA_DEPTH = 100_000;
+
+  private static byte[] canonicalizeData(byte[] cbor, int depth) {
+    if (depth > MAX_DATA_DEPTH) {
+      throw new CekMachine.CekException("serialiseData: Data nesting exceeds " + MAX_DATA_DEPTH);
+    }
     return switch (classifyData(cbor)) {
       case 1 -> { // Constr
         UplcAst.Const.ProtoPair p = decodeCborConstr(cbor);
         BigInteger tag = ((UplcAst.Const.IntegerValue) p.fst()).value();
         List<byte[]> fields = new ArrayList<>();
         for (UplcAst.Const e : ((UplcAst.Const.ProtoList) p.snd()).elements()) {
-          fields.add(canonicalizeData(((UplcAst.Const.DataValue) e).cbor()));
+          fields.add(canonicalizeData(((UplcAst.Const.DataValue) e).cbor(), depth + 1));
         }
         yield canonicalConstr(tag, fields);
       }
@@ -744,15 +767,15 @@ public final class Builtins {
         out.writeBytes(header);
         for (UplcAst.Const e : entries) {
           UplcAst.Const.ProtoPair kv = (UplcAst.Const.ProtoPair) e;
-          out.writeBytes(canonicalizeData(((UplcAst.Const.DataValue) kv.fst()).cbor()));
-          out.writeBytes(canonicalizeData(((UplcAst.Const.DataValue) kv.snd()).cbor()));
+          out.writeBytes(canonicalizeData(((UplcAst.Const.DataValue) kv.fst()).cbor(), depth + 1));
+          out.writeBytes(canonicalizeData(((UplcAst.Const.DataValue) kv.snd()).cbor(), depth + 1));
         }
         yield out.toByteArray();
       }
       case 3 -> { // List
         List<byte[]> elems = new ArrayList<>();
         for (UplcAst.Const e : decodeCborList(cbor).elements()) {
-          elems.add(canonicalizeData(((UplcAst.Const.DataValue) e).cbor()));
+          elems.add(canonicalizeData(((UplcAst.Const.DataValue) e).cbor(), depth + 1));
         }
         yield canonicalArray(elems);
       }

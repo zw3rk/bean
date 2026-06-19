@@ -263,10 +263,21 @@ public final class CekMachine {
    * @throws CekException on evaluation error
    */
   public static EvalResult evaluateWithinBudget(UplcAst.Term term, ExBudget limit) {
-    CostModel cost = new CostModel(limit);
-    cost.chargeStartup(); // one-time CEK machine startup cost (may already exceed a tiny limit)
-    CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
-    return new EvalResult(val, cost.total());
+    // Run on a large fixed stack (DeepStack): the CEK loop is iterative, but several Data builtins
+    // (serialiseData/equalsData via canonicalizeData/dataStructEquals) recurse over the Data tree,
+    // whose depth is attacker-influenced (a ~16 KiB redeemer can encode a ~8 000-deep Data, which
+    // cardano-node — with its large Haskell stack — serialises fine). On a default platform stack
+    // that would StackOverflow (~7k frames), crashing phase-2 and diverging from the node. The big
+    // stack lets bean handle realistic-deep Data like the node (no wedge), with MAX_DATA_DEPTH as
+    // the explicit fail-closed backstop. (lode/research/fuzzing/uplc-attack-surface.md U-2.)
+    return DeepStack.run(
+        "uplc-eval",
+        () -> {
+          CostModel cost = new CostModel(limit);
+          cost.chargeStartup(); // one-time CEK startup cost (may already exceed a tiny limit)
+          CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
+          return new EvalResult(val, cost.total());
+        });
   }
 
   /**
