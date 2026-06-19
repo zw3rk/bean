@@ -26,6 +26,8 @@ EPOCHS        ?= 1                   # `make soak` gate: epoch boundaries with z
 INTERVAL      ?= 60                  # `make soak` seconds between tip/pparams cross-checks
 WALLET_ARGS   ?=                     # Additional args for `make wallet-cli` (e.g. "mnemonic-gen")
 WALLET_SOCKET ?= db/node.socket      # N2C socket path for `make wallet` — match with `make n2c-serve`
+SENTRY_CONF   ?= config/sentry.properties  # bean-sentry config file (see config/sentry.properties.example)
+SENTRY_PEERS  ?=                     # `make sentry` peers override (host:port,host:port); else from SENTRY_CONF
 # Benchmark / measurement harness — lode/plan/sync-measurement-harness.md
 IMMUTABLE     ?=                     # `corpus-export` ImmutableDb file (e.g. node-app/db/preview/immutable)
 FROM_BLOCK    ?=                     # `corpus-export` first block number (its predecessor = the snapshot point)
@@ -146,6 +148,11 @@ format: ## 🎨 Auto-format Java (google-java-format) + nix
 run: ## 🚀 Run the node against $(NETWORK) (fetches genesis/topology if absent)
 	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
 	$(GRADLE) :node-app:run --args="--network $(NETWORK)"
+
+sentry: ## 🛰  Run the bean-sentry edge capture agent (SENTRY_PEERS=host:port,… NETWORK= SENTRY_CONF=)
+	$(GRADLE) :sentry-agent:run --args="$(strip $(SENTRY_CONF))" \
+	  -Dsentry.network=$(strip $(NETWORK)) \
+	  $(if $(strip $(SENTRY_PEERS)),-Dsentry.peers=$(strip $(SENTRY_PEERS)),)
 
 forge-serve: ## ⛏  Forge as a pool over wall-clock slots + serve N2N (POOL_DIR, EPOCH_NONCE=<hex>)
 	@test -n "$(strip $(EPOCH_NONCE))" || { printf "$(C_B)forge-serve needs EPOCH_NONCE$(C_RST) — the genesis epoch nonce (hex), e.g.\n  cardano-cli query protocol-state --testnet-magic $(strip $(FORGE_MAGIC)) | jq -r .csNonce\n"; exit 2; }

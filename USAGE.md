@@ -101,3 +101,24 @@ nix develop -c make node NETWORK=preview SNAPSHOT=db/preview/db/ledger/<slot>
 # e.g. exercise live ledger-peer churn against the network (6 peers, skip Mithril verify):
 NODE_EXTRA_ARGS="--ledger-peers 6 --insecure-snapshot" nix develop -c make node NETWORK=preview
 ```
+
+## bean-sentry — lightweight network-capture agent
+
+```bash
+# Run the edge capture agent (lode/plan/bean-sentry-design.md). It dials the configured
+# peers as InitiatorAndResponder, captures the txs they push + the headers/blocks they
+# serve, spools durably, and writes captured events to <out.dir>/events.jsonl (one JSON
+# object per line) + raw tx/block CBOR under <out.dir>/raw/. NO ledger, NO chain DB.
+cp config/sentry.properties.example config/sentry.properties   # then edit peers/network
+nix develop -c make sentry                                     # uses config/sentry.properties
+
+# Quick run with no config file (overrides forwarded via -Dsentry.<key>):
+nix develop -c make sentry NETWORK=preview SENTRY_PEERS=preview-node.world.dev.cardano.org:30002
+
+# Watch the live capture stream:
+tail -f sentry-data/out/events.jsonl
+
+# Capture profiles (profile= in the config): light-body (default; tx ids+bodies, headers+
+# first-peer bodies) or light-id (ids + headers only, cheapest). compute.txid=true computes
+# the Cardano txid at the edge (default off — the central enricher recomputes it from raw bytes).
+```

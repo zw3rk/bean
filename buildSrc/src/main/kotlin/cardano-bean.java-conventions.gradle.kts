@@ -20,7 +20,7 @@ repositories {
 // / opt-in (devnet./pluc./onchain./preview.) property works without extending a per-key allow-list.
 // Consumed by the Test + JavaExec configureEach blocks below.
 val FORWARDED_PROPERTY_PREFIXES =
-    listOf("cardano.bean.", "bean.", "devnet.", "pluc.", "onchain.", "preview.")
+    listOf("cardano.bean.", "bean.", "devnet.", "pluc.", "onchain.", "preview.", "sentry.")
 
 java {
     toolchain {

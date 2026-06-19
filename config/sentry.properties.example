@@ -1,0 +1,35 @@
+# bean-sentry edge agent configuration (Java .properties).
+# Copy to config/sentry.properties and edit. Every key has a default; only
+# sensor.id / network / peers are really required. See lode/plan/bean-sentry-design.md.
+#
+# Any key can also be overridden at launch with -Dsentry.<key>=<value>, e.g.
+#   make sentry SENTRY_PEERS=relay.example:3001 NETWORK=preview
+
+# --- identity & network ---
+sensor.id = sentry-local
+network = preview
+profile = light-body
+
+# --- peers to follow (comma-separated host:port) ---
+peers = preview-node.world.dev.cardano.org:30002
+
+# --- storage ---
+spool.dir = sentry-data/spool
+out.dir   = sentry-data/out
+
+# --- privacy: the daily HMAC secret for peer ids (NEVER a raw IP on the wire) ---
+hmac.secret = change-me-to-a-rotating-daily-secret
+hmac.key.id = 2026-06-19
+
+# --- capture tuning (defaults shown) ---
+# compute.txid = false       # compute the Cardano txid at the edge (central recomputes by default)
+# upload.interval.millis = 5000
+# reconnect.backoff.millis = 2000
+# connect.timeout.millis = 10000
+# clock.error.bound.micros = 5000
+
+# --- spool bounds ---
+# event.segment.bytes = 8388608
+# event.max.bytes = 536870912
+# raw.segment.bytes = 16777216
+# raw.max.bytes = 4294967296
