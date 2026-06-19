@@ -19,6 +19,7 @@ declare -A RANK=(
   [storage]=4 [bean-wallet]=4
   [consensus]=5
   [node-app]=6
+  [bean-index]=6
   [benchmark]=7
   [tx-fuzzer]=8
 )

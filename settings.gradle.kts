@@ -18,6 +18,9 @@ include(
     "bean-wallet",
     "plutus-uplc",
     "benchmark",
+    // Standalone history/analytics indexer (ADR-0011): tiered, rollback-aware, native-asset aware.
+    // Optional leaf consumer — the node never depends on it.
+    "bean-index",
     // Adversarial transaction fuzzer: blasts the N2C/N2N tx-admission paths to prove a strict
     // mempool never admits a fundamentally invalid tx and the node never misbehaves. Leaf module.
     "tx-fuzzer",
