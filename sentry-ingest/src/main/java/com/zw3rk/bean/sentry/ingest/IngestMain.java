@@ -26,9 +26,9 @@ import java.util.concurrent.CountDownLatch;
 /**
  * Entry point for {@code bean-sentry-ingest}. Configuration layers an optional {@code .properties}
  * file (first arg, default {@code config/sentry-ingest.properties}) under any {@code
- * -Dsentry.<key>=<value>} override — so a quick run needs no file ({@code -Dsentry.ingest.port=8666}).
- * Wires the MVP sinks (local FS object store + JSONL metadata); swap them for R2/ClickHouse behind
- * the same interfaces without touching the server.
+ * -Dsentry.<key>=<value>} override — so a quick run needs no file ({@code
+ * -Dsentry.ingest.port=8666}). Wires the MVP sinks (local FS object store + JSONL metadata); swap
+ * them for R2/ClickHouse behind the same interfaces without touching the server.
  */
 public final class IngestMain {
 
@@ -47,11 +47,14 @@ public final class IngestMain {
     overlaySystemProperties(props);
 
     IngestConfig config = IngestConfig.fromProperties(props);
+    // Write both feeds: events.jsonl (human / direct ClickHouse load) and events.cbor.log
+    // (machine-readable, replayed by downstream consumers like the fork-tracker).
+    MetadataSink metadata =
+        new CompositeMetadataSink(
+            new JsonlMetadataSink(config.metadataFile()),
+            new CborLogMetadataSink(config.eventLogFile()));
     IngestServer server =
-        new IngestServer(
-            config,
-            new LocalFsObjectStore(config.objectRoot()),
-            new JsonlMetadataSink(config.metadataFile()));
+        new IngestServer(config, new LocalFsObjectStore(config.objectRoot()), metadata);
     CountDownLatch shutdown = new CountDownLatch(1);
     Runtime.getRuntime()
         .addShutdownHook(
@@ -70,7 +73,10 @@ public final class IngestMain {
     shutdown.await();
   }
 
-  /** Overlay {@code -Dsentry.<key>=<value>} onto {@code props} (stripping the {@code sentry.} prefix). */
+  /**
+   * Overlay {@code -Dsentry.<key>=<value>} onto {@code props} (stripping the {@code sentry.}
+   * prefix).
+   */
   private static void overlaySystemProperties(Properties props) {
     String prefix = "sentry.";
     for (String name : System.getProperties().stringPropertyNames()) {

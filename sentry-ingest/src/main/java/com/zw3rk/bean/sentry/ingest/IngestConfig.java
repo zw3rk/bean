@@ -50,9 +50,16 @@ public record IngestConfig(
     return dataDir.resolve("raw");
   }
 
-  /** The metadata file ({@code <dataDir>/events.jsonl}). */
+  /** The human-readable metadata file ({@code <dataDir>/events.jsonl}). */
   public Path metadataFile() {
     return dataDir.resolve("events.jsonl");
+  }
+
+  /**
+   * The machine-readable event feed ({@code <dataDir>/events.cbor.log}) for downstream consumers.
+   */
+  public Path eventLogFile() {
+    return dataDir.resolve("events.cbor.log");
   }
 
   private static long longProp(Properties p, String key, long dflt) {

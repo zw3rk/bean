@@ -1,0 +1,76 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.sentry.event;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+final class CborEventLogTest {
+
+  private static SentryEvent event(long seq) {
+    byte[] id = new byte[32];
+    id[31] = (byte) seq;
+    return new SentryEvent(
+        SentryEvent.SCHEMA_VERSION,
+        "ev-" + seq,
+        "s",
+        "b",
+        seq,
+        1,
+        1,
+        0,
+        "c",
+        "h",
+        "k",
+        "preview",
+        "light-body",
+        "v",
+        new SentryPayload.TxIdSeen(id, 10, "n2n", true));
+  }
+
+  @Test
+  void appendsAndReplaysInOrderAndToleratesTornTail(@TempDir Path dir) throws IOException {
+    Path log = dir.resolve("events.cbor.log");
+    try (FileChannel ch =
+        FileChannel.open(
+            log, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+      for (long i = 0; i < 3; i++) {
+        CborEventLog.append(ch, SentryEventCodec.encode(event(i)));
+      }
+      ch.force(true);
+    }
+
+    List<SentryEvent> replayed = new ArrayList<>();
+    assertEquals(3, CborEventLog.replay(log, replayed::add));
+    assertEquals("ev-0", replayed.get(0).eventId());
+    assertEquals("ev-2", replayed.get(2).eventId());
+    assertEquals(2, replayed.get(2).eventSeq());
+
+    // A crash mid-append leaves a torn record — replay stops at the last intact one.
+    Files.write(log, new byte[] {0x00, 0x00, 0x10, 0x00, 0x01, 0x02}, StandardOpenOption.APPEND);
+    assertEquals(3, CborEventLog.replay(log, e -> {}), "torn tail ignored");
+  }
+}
