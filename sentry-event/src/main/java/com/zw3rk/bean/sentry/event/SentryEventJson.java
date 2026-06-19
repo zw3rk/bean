@@ -14,10 +14,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.sentry.agent;
+package com.zw3rk.bean.sentry.event;
 
-import com.zw3rk.bean.sentry.event.SentryEvent;
-import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.util.HexFormat;
 
 /**
@@ -25,11 +23,11 @@ import java.util.HexFormat;
  * uploader's {@code events.jsonl}. Byte arrays render as lower-case hex; the payload's
  * kind-specific fields nest under {@code "payload"}.
  */
-final class SentryEventJson {
+public final class SentryEventJson {
 
   private SentryEventJson() {}
 
-  static String toJson(SentryEvent e) {
+  public static String toJson(SentryEvent e) {
     StringBuilder b = new StringBuilder(256);
     b.append('{');
     num(b, "schema_version", e.schemaVersion());

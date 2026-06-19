@@ -31,4 +31,7 @@ include(
     "sentry-spool",
     "sentry-protocol",
     "sentry-agent",
+    // bean-sentry-ingest: the central collector — receives batched observations from edge agents,
+    // dedupes, and writes raw CBOR + decoded metadata to pluggable sinks. Runs on the central box.
+    "sentry-ingest",
 )

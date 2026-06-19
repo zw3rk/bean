@@ -18,6 +18,7 @@ package com.zw3rk.bean.sentry.agent;
 
 import com.zw3rk.bean.sentry.event.RawObject;
 import com.zw3rk.bean.sentry.event.SentryEventCodec;
+import com.zw3rk.bean.sentry.event.SentryEventJson;
 import com.zw3rk.bean.sentry.protocol.SpoolingEventSink;
 import com.zw3rk.bean.sentry.spool.Spool;
 import java.io.IOException;

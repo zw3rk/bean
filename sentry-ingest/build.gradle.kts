@@ -1,0 +1,17 @@
+plugins {
+    id("cardano-bean.java-conventions")
+    application
+}
+
+// bean-sentry-ingest: the central collection gateway. Receives batched observations from edge
+// agents over HTTP (JDK HttpServer — caddy/nginx terminates TLS in front per the infra design),
+// validates + dedupes, and writes raw tx/block CBOR to an object store and decoded metadata to a
+// metadata sink (both pluggable: local FS / JSONL for MVP, R2 / ClickHouse later). See
+// lode/plan/bean-sentry-infrastructure.md §2.
+dependencies {
+    implementation(project(":sentry-event"))
+}
+
+application {
+    mainClass = "com.zw3rk.bean.sentry.ingest.IngestMain"
+}
