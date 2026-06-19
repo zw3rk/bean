@@ -1,0 +1,222 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.http;
+
+import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.LedgerProjection;
+import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.index.cnt.Bech32;
+import com.zw3rk.bean.index.cnt.CardanoAddress;
+import com.zw3rk.bean.index.node.ConwayGenTx;
+import com.zw3rk.bean.index.node.TxSubmitter;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import java.math.BigInteger;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * The Ogmios JSON-RPC 2.0 request/response dispatch (ADR-0011), shared by the HTTP bridge ({@link
+ * OgmiosServer}) and the WebSocket bridge ({@link OgmiosWebSocketServer}) — Ogmios serves identical
+ * JSON-RPC bodies on both transports, so the method handling lives here, transport-agnostic. It
+ * answers the methods the index can serve from its own state ({@code queryNetwork/tip}, {@code
+ * queryLedgerState/utxo}, {@code queryLedgerState/governanceProposals}) and, with a {@link
+ * TxSubmitter} wired, {@code submitTransaction} (proxied to a node's LocalTxSubmission). The
+ * chain-sync firehose ({@code nextBlock}) is transport-specific and handled by the WebSocket server.
+ */
+final class OgmiosRpc {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private final InMemoryIndex index;
+  private final LedgerProjection projection; // nullable: governance/pool queries need Tier-2
+  private final TxSubmitter submitter; // nullable: submitTransaction proxies to a node when set
+
+  OgmiosRpc(InMemoryIndex index, LedgerProjection projection, TxSubmitter submitter) {
+    this.index = Objects.requireNonNull(index, "index");
+    this.projection = projection;
+    this.submitter = submitter;
+  }
+
+  InMemoryIndex index() {
+    return index;
+  }
+
+  /** Parse a JSON-RPC request body and produce the JSON-RPC response (result or error). */
+  @SuppressWarnings("unchecked")
+  String handleRequest(String body) {
+    Object idValue = null;
+    String method = null;
+    try {
+      Map<String, Object> request = (Map<String, Object>) JsonParser.parse(body);
+      idValue = request.get("id");
+      method = (String) request.get("method");
+      Map<String, Object> params =
+          request.get("params") instanceof Map<?, ?> p ? (Map<String, Object>) p : Map.of();
+
+      String result;
+      synchronized (index) {
+        result = dispatch(method, params);
+      }
+      if (result == null) {
+        return error(method, idValue, -32601, "method not found: " + method);
+      }
+      return Json.obj()
+          .str("jsonrpc", "2.0")
+          .str("method", method)
+          .raw("result", result)
+          .raw("id", idJson(idValue))
+          .build();
+    } catch (JsonRpcError e) {
+      return error(method, idValue, e.code, e.getMessage());
+    } catch (RuntimeException bad) {
+      return error(null, idValue, -32700, "parse error: " + bad.getMessage());
+    }
+  }
+
+  /** Whether {@code method} is one this RPC answers (vs. a transport-specific firehose method). */
+  static boolean isQueryMethod(String method) {
+    return switch (method == null ? "" : method) {
+      case "queryNetwork/tip", "queryLedgerState/utxo", "queryLedgerState/governanceProposals", "submitTransaction" ->
+          true;
+      default -> false;
+    };
+  }
+
+  /** A JSON-RPC error a handler raises (e.g. a tx rejection) — mapped to the error object. */
+  static final class JsonRpcError extends RuntimeException {
+    final int code;
+
+    JsonRpcError(int code, String message) {
+      super(message);
+      this.code = code;
+    }
+  }
+
+  /** Returns the JSON result fragment, or null if the method is unknown. */
+  private String dispatch(String method, Map<String, Object> params) {
+    return switch (method == null ? "" : method) {
+      case "queryNetwork/tip" -> tip();
+      case "queryLedgerState/utxo" -> utxo(params);
+      case "queryLedgerState/governanceProposals" -> governanceProposals();
+      case "submitTransaction" -> submitTransaction(params);
+      default -> null;
+    };
+  }
+
+  String tip() {
+    return index
+        .tip()
+        .map(t -> Json.obj().num("slot", t.slot()).str("id", t.hashHex()).build())
+        .orElse(Json.string("origin"));
+  }
+
+  private String utxo(Map<String, Object> params) {
+    Json.Arr arr = Json.arr();
+    if (params.get("addresses") instanceof List<?> addresses) {
+      for (Object a : addresses) {
+        byte[] address = Bech32.decode(String.valueOf(a)).data();
+        for (Match m : index.matchesByAddress(address)) {
+          if (m.isUnspent()) {
+            arr.raw(utxoEntry(m));
+          }
+        }
+      }
+    }
+    return arr.build();
+  }
+
+  private static String utxoEntry(Match m) {
+    return Json.obj()
+        .raw("transaction", Json.obj().str("id", m.ref().txIdHex()).build())
+        .num("index", m.ref().index())
+        .str("address", CardanoAddress.toBech32(m.address()))
+        .raw("value", value(m.coin(), m.assets().quantities()))
+        .build();
+  }
+
+  private static String value(long coin, Map<AssetId, BigInteger> assets) {
+    Json.Obj v = Json.obj().raw("ada", Json.obj().num("lovelace", coin).build());
+    Map<String, Json.Obj> byPolicy = new LinkedHashMap<>();
+    for (Map.Entry<AssetId, BigInteger> e : assets.entrySet()) {
+      byPolicy
+          .computeIfAbsent(HEX.formatHex(e.getKey().policyId()), p -> Json.obj())
+          .num(HEX.formatHex(e.getKey().assetName()), e.getValue());
+    }
+    byPolicy.forEach((policy, obj) -> v.raw(policy, obj.build()));
+    return v.build();
+  }
+
+  private String governanceProposals() {
+    int count = projection == null ? 0 : projection.tabledProposalCount();
+    return Json.obj().num("proposalCount", count).build();
+  }
+
+  /**
+   * Ogmios {@code submitTransaction}: proxy the serialized transaction to the wired node's
+   * LocalTxSubmission. Params {@code {transaction:{cbor:"<hex>"}}}; accept → {@code
+   * {transaction:{id:"<txid>"}}}, reject → a JSON-RPC error with the raw {@code ApplyTxErr} hex.
+   * Requires a {@link TxSubmitter} (else {@code -32601}): the index has no mempool of its own.
+   */
+  private String submitTransaction(Map<String, Object> params) {
+    if (submitter == null) {
+      return null; // not configured → method not found
+    }
+    byte[] txCbor;
+    try {
+      txCbor = HEX.parseHex(txCborHex(params));
+    } catch (RuntimeException bad) {
+      throw new JsonRpcError(-32602, "invalid transaction cbor: " + bad.getMessage());
+    }
+    Optional<byte[]> rejection = submitter.submitTx(ConwayGenTx.wrap(txCbor));
+    if (rejection.isPresent()) {
+      throw new JsonRpcError(3122, "transaction rejected: " + HEX.formatHex(rejection.get()));
+    }
+    String txid = HEX.formatHex(ConwayGenTx.txId(txCbor));
+    return Json.obj().raw("transaction", Json.obj().str("id", txid).build()).build();
+  }
+
+  private static String txCborHex(Map<String, Object> params) {
+    if (params.get("transaction") instanceof Map<?, ?> tx && tx.get("cbor") instanceof String hex) {
+      return hex;
+    }
+    throw new JsonRpcError(-32602, "missing params.transaction.cbor");
+  }
+
+  static String error(String method, Object id, int code, String message) {
+    Json.Obj o = Json.obj().str("jsonrpc", "2.0");
+    if (method != null) {
+      o.str("method", method);
+    }
+    return o.raw("error", Json.obj().num("code", code).str("message", message).build())
+        .raw("id", idJson(id))
+        .build();
+  }
+
+  static String idJson(Object id) {
+    if (id instanceof String s) {
+      return Json.string(s);
+    }
+    if (id instanceof Number n) {
+      return n.toString();
+    }
+    return "null";
+  }
+}
