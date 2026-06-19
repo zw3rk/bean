@@ -111,17 +111,21 @@ public final class ChainStore {
   public void applyAndStore(List<byte[]> eraTaggedBlocks) {
     // Phase 1 — ledger validation (UTXOW + conservation + UTxO fold) over the whole batch.
     replay.applyBlocks(eraTaggedBlocks);
-    // Phase 2 — chain-link + persist, in order. Append the whole batch without a per-block fsync,
+    // Phase 2 — compute each block's (slot, hash, prevHash, header) in PARALLEL. The per-block
+    // Blake2b header hash is pure + independent and was a serial store cost; the parallel map keeps
+    // encounter order so the in-order append below is unchanged (M8-net #29).
+    List<Meta> metas = eraTaggedBlocks.parallelStream().map(this::decodeMeta).toList();
+    // Phase 3 — chain-link + persist, in order. Append the whole batch without a per-block fsync,
     // then fsync once at the end — the throughput lever for tiny (Byron) blocks, where a fsync per
     // block otherwise dominates. Crash-safe for a bulk sync: a power loss drops the un-fsync'd
     // tail,
     // which the next run re-fetches from the last stored block.
-    for (byte[] block : eraTaggedBlocks) {
-      Meta m = decodeMeta(block);
+    for (int i = 0; i < metas.size(); i++) {
+      Meta m = metas.get(i);
       if (lastHash != null && m.prevHash().length > 0 && !Arrays.equals(m.prevHash(), lastHash)) {
         chainLinkViolations++;
       }
-      db.append(nextBlockNo, m.slot(), m.hash(), m.header(), block, false);
+      db.append(nextBlockNo, m.slot(), m.hash(), m.header(), eraTaggedBlocks.get(i), false);
       nextBlockNo++;
       storedBlocks++;
       lastHash = m.hash();
