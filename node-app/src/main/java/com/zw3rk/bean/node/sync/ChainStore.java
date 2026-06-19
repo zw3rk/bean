@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.byron.ByronBlock;
+import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -25,6 +26,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * The streaming validate-and-store core of the from-genesis sync (M8-net, stage 1). A batch of
@@ -74,8 +76,28 @@ public final class ChainStore {
     this.replay = replay;
     this.db = db;
     this.byronSlotsPerEpoch = byronSlotsPerEpoch;
-    this.nextBlockNo = db.size(); // resume: continue numbering after whatever is already stored
+    // Resume: continue numbering after the stored TIP — `tip.blockNo()+1`, exactly what
+    // ImmutableDb.append expects next. NOT db.size() (the distinct-hash count): if a buggy run ever
+    // re-appended already-stored blocks, their duplicate hashes leave size() frozen below the tip,
+    // so size() would mis-number the next append and crash with an out-of-order append (M8-net
+    // #28).
+    this.nextBlockNo = db.tip().map(b -> b.blockNo() + 1).orElse(0L);
     this.lastHash = db.tip().map(ImmutableDb.StoredBlock::hash).orElse(null);
+  }
+
+  /**
+   * The ChainSync intersect point to resume the header stream from — the stored tip (its slot +
+   * header hash) — or empty for a fresh store. Resuming the header stream <em>at the tip</em> (not
+   * at {@link Point#ORIGIN}) is what makes a restart fetch only the new blocks instead of
+   * re-streaming the whole chain from genesis and re-appending what is already stored (M8-net #28).
+   */
+  public Optional<Point> resumePoint() {
+    return db.tip().map(b -> Point.at(b.slotNo(), b.hash()));
+  }
+
+  /** The block number the next {@link #applyAndStore} append will use (the resumed tip + 1). */
+  public long nextBlockNo() {
+    return nextBlockNo;
   }
 
   /** One block's chain-point metadata + its verbatim header bytes (for re-serving). */

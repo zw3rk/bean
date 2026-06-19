@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Semaphore;
@@ -114,8 +115,14 @@ public final class FromGenesisSync {
     BlockingQueue<Unit> unitQueue = new ArrayBlockingQueue<>(2 * fetchConnections + 2);
     Semaphore inFlight = new Semaphore(3 * fetchConnections + 2); // bounds produced-but-unconsumed
     try {
-      // Header connection — the first pool peer that connects AND accepts the origin intersection.
-      // (Discovered peers are a mixed bag: many are firewalled or won't serve from origin.)
+      // Header connection — the first pool peer that connects AND accepts our intersection. On a
+      // RESUME we intersect at the stored tip so the stream yields only the new blocks; on a fresh
+      // store, at origin. Re-streaming from origin onto a non-empty store re-fetches the whole
+      // chain
+      // and re-appends what is already stored (M8-net #28). (Discovered peers are a mixed bag —
+      // many
+      // are firewalled or won't serve, so we try each until one accepts.)
+      List<Point> intersect = resumeIntersect(store.resumePoint());
       ChainSyncClient cs = null;
       int headerIdx = -1;
       for (int i = 0; i < peers.size() && cs == null; i++) {
@@ -124,7 +131,7 @@ public final class FromGenesisSync {
           continue;
         }
         ChainSyncClient c = new ChainSyncClient(m.channel(MiniProtocolId.CHAIN_SYNC));
-        if (c.findIntersect(List.of(Point.ORIGIN)) instanceof ChainSyncMessage.IntersectFound) {
+        if (c.findIntersect(intersect) instanceof ChainSyncMessage.IntersectFound) {
           muxes.add(m);
           threads.add(keepAlive(new KeepAliveClient(m.channel(MiniProtocolId.KEEP_ALIVE)), stop));
           cs = c;
@@ -134,10 +141,10 @@ public final class FromGenesisSync {
         }
       }
       if (cs == null) {
-        throw new ProtocolException("no peer accepted the origin intersection");
+        throw new ProtocolException("no peer accepted the resume/origin intersection " + intersect);
       }
       final ChainSyncClient header = cs;
-      cs.requestNext(); // the cursor's RollBackward to origin (consume it)
+      cs.requestNext(); // consume the cursor's initial RollBackward (to the intersect point)
 
       // Header stage: collect ordered point-units, bounded by the in-flight semaphore.
       threads.add(
@@ -399,6 +406,15 @@ public final class FromGenesisSync {
       System.err.println("[peer] " + peer + " skipped: " + e.getMessage());
       return null;
     }
+  }
+
+  /**
+   * The ChainSync intersect points to (re)start the header stream from: the stored tip when
+   * resuming (so the stream yields only new blocks), else {@link Point#ORIGIN} for a fresh store.
+   * Package-private and pure for unit testing (M8-net #28).
+   */
+  static List<Point> resumeIntersect(Optional<Point> resumePoint) {
+    return resumePoint.map(p -> List.<Point>of(p)).orElse(List.of(Point.ORIGIN));
   }
 
   private static void fail(AtomicReference<Throwable> failure, AtomicBoolean stop, Throwable t) {

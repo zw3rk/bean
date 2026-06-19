@@ -18,9 +18,11 @@ package com.zw3rk.bean.node.sync;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.replay.ImmutableChunk;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -30,6 +32,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -84,6 +87,46 @@ final class ChainStoreTest {
           headerHash(blocks.get(2)),
           db.tip().orElseThrow().hash(),
           "the store tip is the last block, keyed by its header hash");
+    }
+  }
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  @Test
+  void resumePointIsTheStoredTipOrEmptyForAFreshStore(@TempDir Path dir) throws IOException {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("chain.db"))) {
+      ChainStore store = new ChainStore(new MultiEraReplay(2_000_000L), db);
+      assertTrue(store.resumePoint().isEmpty(), "a fresh store has no resume point");
+      List<byte[]> blocks = alonzoBlocks();
+      store.applyAndStore(blocks);
+      Point rp = store.resumePoint().orElseThrow();
+      ImmutableDb.StoredBlock tip = db.tip().orElseThrow();
+      assertEquals(tip.slotNo(), rp.slotNo(), "resume point slot == stored tip slot");
+      assertArrayEquals(tip.hash(), rp.hash(), "resume point hash == stored tip header hash");
+    }
+  }
+
+  @Test
+  void nextBlockNoFollowsTheTipNotTheDistinctHashCount(@TempDir Path dir) {
+    // Regression (M8-net #28): a buggy run that re-streamed from origin re-appended already-stored
+    // blocks; their duplicate hashes leave db.size() (the distinct-hash count) frozen below the tip
+    // block number. A resume that numbered the next append from size() then crashed with an
+    // out-of-order append. ChainStore must number from tip.blockNo()+1, the authoritative counter.
+    byte[] hashA = filled(32, 0xAA);
+    byte[] header = filled(8, 0x01);
+    byte[] body = filled(16, 0x02);
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("chain.db"))) {
+      db.append(0, 0, hashA, header, body);
+      db.append(
+          1, 10, hashA, header, body); // same hash → blockCount stays 1, but the tip is block 1
+      assertEquals(1, db.size(), "distinct-hash count is frozen at 1");
+      assertEquals(1, db.tip().orElseThrow().blockNo(), "but the stored tip is block 1");
+      ChainStore store = new ChainStore(new MultiEraReplay(2_000_000L), db);
+      assertEquals(2, store.nextBlockNo(), "resume numbers from tip+1 (2), not size() (1)");
     }
   }
 
