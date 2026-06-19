@@ -39,6 +39,9 @@ import static com.zw3rk.bean.fuzzer.TxTemplates.vkeyWits;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -277,13 +280,87 @@ public final class ConwayTxFuzzer {
 
   /** A random adversarial transaction for high-volume no-crash fuzzing. */
   public static byte[] nextRandom(Random rng) {
-    return switch (rng.nextInt(5)) {
+    return switch (rng.nextInt(6)) {
       case 0 -> randomFlips(rng);
       case 1 -> randomTruncation(rng);
       case 2 -> randomWrongLengthWitness(rng);
       case 3 -> randomGarbage(rng);
-      default -> randomNestingBomb(rng);
+      case 4 -> randomNestingBomb(rng);
+      default -> randomSeedMutation(rng);
     };
+  }
+
+  /**
+   * Real on-chain Conway transactions extracted from a captured Preview block, to mutate from — far
+   * richer than the synthetic baseline (real certs, governance, multiasset, datums, witnesses). The
+   * seed file is a copy of {@code node-app/.../block/preview-conway-block-txs.cbor}. Loaded and
+   * cached once; empty if the resource is absent (the synthetic mutators then cover the gap).
+   */
+  public static List<byte[]> realSeeds() {
+    List<byte[]> seeds = realSeeds;
+    if (seeds == null) {
+      seeds = loadRealSeeds();
+      realSeeds = seeds;
+    }
+    return seeds;
+  }
+
+  private static volatile List<byte[]> realSeeds; // lazily loaded + cached
+
+  private static List<byte[]> loadRealSeeds() {
+    try (InputStream in =
+        ConwayTxFuzzer.class.getResourceAsStream("/seeds/preview-conway-block.cbor")) {
+      if (in == null) {
+        return List.of();
+      }
+      ConwayBlockBody body =
+          ConwayBlockBody.decode(BlockView.decode(in.readAllBytes()).bodySegments());
+      List<byte[]> seeds = new ArrayList<>();
+      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        seeds.add(standaloneFromBlockTx(bt));
+      }
+      return List.copyOf(seeds);
+    } catch (Exception e) {
+      return List.of(); // a missing/garbled seed file must never break the fuzzer
+    }
+  }
+
+  /**
+   * Reassemble a block transaction into standalone {@code [body, wits, is_valid, aux/null]} CBOR.
+   */
+  private static byte[] standaloneFromBlockTx(ConwayBlockBody.BlockTransaction bt) {
+    CborWriter w =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(bt.bodyBytes())
+            .writeEncoded(bt.witnessBytes())
+            .writeBool(bt.valid());
+    if (bt.auxBytes() != null) {
+      w.writeEncoded(bt.auxBytes());
+    } else {
+      w.writeNull();
+    }
+    return w.toByteArray();
+  }
+
+  /** A real on-chain tx with random byte flips or a truncation — realistic structure, mutated. */
+  static byte[] randomSeedMutation(Random rng) {
+    List<byte[]> seeds = realSeeds();
+    if (seeds.isEmpty()) {
+      return randomFlips(rng); // no seeds available — fall back to the synthetic baseline
+    }
+    byte[] tx = seeds.get(rng.nextInt(seeds.size())).clone();
+    if (tx.length == 0) {
+      return tx;
+    }
+    if (rng.nextBoolean()) {
+      int flips = 1 + rng.nextInt(8);
+      for (int i = 0; i < flips; i++) {
+        tx[rng.nextInt(tx.length)] ^= (byte) (1 << rng.nextInt(8));
+      }
+      return tx;
+    }
+    return truncate(tx, rng.nextInt(tx.length + 1));
   }
 
   /** The valid baseline with a handful of random single-byte flips. */
