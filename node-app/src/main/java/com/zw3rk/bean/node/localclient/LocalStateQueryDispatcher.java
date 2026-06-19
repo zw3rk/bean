@@ -28,6 +28,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Answers LocalStateQuery queries (M4.3). Decodes the nested {@code Query} envelope and produces
@@ -55,17 +56,37 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private final long networkMagic;
   private final NodeQueryState state;
 
+  /**
+   * The era of the chain tip — Conway before the Conway→Dijkstra hard fork, Dijkstra after. Drives
+   * {@code GetCurrentEra} (so a cardano-cli builds a tx in the right era) and which {@code
+   * QueryIfCurrent} era the dispatcher serves. A function so it tracks the live tip as the node
+   * crosses the fork; defaults to Conway for the snapshot/stub paths.
+   */
+  private final Supplier<Era> currentEra;
+
   /** A stub node (genesis tip, empty UTxO, default pparams). */
   public LocalStateQueryDispatcher(long networkMagic) {
     this(networkMagic, NodeQueryState.GENESIS);
   }
 
   /**
-   * Serve from {@code state} — a chain-following / snapshot-loaded node's real tip/UTxO/pparams.
+   * Serve from {@code state} — a chain-following / snapshot-loaded node's real tip/UTxO/pparams —
+   * with the era fixed to Conway.
    */
   public LocalStateQueryDispatcher(long networkMagic, NodeQueryState state) {
+    this(networkMagic, state, () -> Era.CONWAY);
+  }
+
+  /**
+   * As above, with the current era tracked from the followed tip ({@code currentEra}) so the node
+   * serves {@code GetCurrentEra} and era-tagged {@code QueryIfCurrent} for the live era — Dijkstra
+   * once the chain has crossed the hard fork.
+   */
+  public LocalStateQueryDispatcher(
+      long networkMagic, NodeQueryState state, Supplier<Era> currentEra) {
     this.networkMagic = networkMagic;
     this.state = state;
+    this.currentEra = currentEra;
   }
 
   @Override
@@ -110,9 +131,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private byte[] queryIfCurrent(CborReader r) {
     r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
     long eraIndex = r.readUInt();
-    if (eraIndex != CONWAY_ERA_INDEX) {
+    if (eraIndex != CONWAY_ERA_INDEX && eraIndex != currentEra.get().telescopeIndex()) {
+      // The inner Shelley query (pparams/utxo/deleg) is era-independent, so we serve both Conway
+      // and
+      // the live tip era (Dijkstra after the hard fork) — a cardano-cli queries the current era.
       throw new UnsupportedOperationException(
-          "only Conway-era queries are served; era " + eraIndex);
+          "only Conway / current-era ("
+              + currentEra.get().displayName()
+              + ") queries are served; era "
+              + eraIndex);
     }
     long innerLen = r.readArrayHeader(); // inner Shelley query: [tag] or [tag, arg]
     long tag = r.readUInt();
@@ -319,7 +346,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     long hf = r.readUInt();
     return switch ((int) hf) {
       case 0 -> interpreter(); // GetInterpreter (era history)
-      case 1 -> new CborWriter().writeUInt(CONWAY_ERA_INDEX).toByteArray(); // GetCurrentEra (bare)
+      // GetCurrentEra (bare era index) — the live tip era (Dijkstra after the hard fork).
+      case 1 -> new CborWriter().writeUInt(currentEra.get().telescopeIndex()).toByteArray();
       default -> throw new UnsupportedOperationException("unsupported QueryHardFork tag " + hf);
     };
   }
