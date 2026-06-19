@@ -143,9 +143,22 @@ BadInputsUTxO = [ [6, [ [1,[0,[1, 258([ [txid,ix], … ]) ]]] ]] ]
 
 Implemented + golden/structural tests updated (`HardForkApplyTxErrCodecTest`, 7/7 green;
 `Regression_42` green). The `FeeTooSmall` Mismatch field order is source-derived (swapped → expected,
-supplied) but flagged in-code as not-yet-oracle-confirmed. **Live oracle re-verify** (the same
-forward + bad-input submit, expecting cardano-cli to print the decoded `BadInputsUTxO` instead of a
-`DeserialiseFailure`) is the final gate — run it on the next bean redeploy / a throwaway instance.
+supplied) but flagged in-code as not-yet-oracle-confirmed.
+
+**Live oracle re-verify — PASSED ✅ (2026-06-19).** Ran a **throwaway second bean** (`667b0e9e`, the
+#45 build) on darwin-2 in its own dir (`~/bean2`, separate db/socket, no `--listen`/`--producer`, so
+the forging producer was untouched), forwarded its N2C socket, and submitted the bad-input tx with
+`cardano-cli 10.15.1`. It now decodes the reject **completely**:
+
+```
+ShelleyTxValidationError ShelleyBasedEraConway (ConwayApplyTxError (ConwayUtxowFailure
+  (UtxoFailure (BadInputsUTxO (NonEmptySet (fromList [TxIn (TxId "000…000") (TxIx 0)])))) :| []))
+```
+
+No more `DeserialiseFailure` — the structured `BadInputsUTxO` (and the offending input) print in
+human-readable form. So the Conway-native nesting (UtxoFailure 0, BadInputsUTxO 1) **and the set-258
+tag** are confirmed correct end-to-end. #42(B) is complete for `BadInputsUTxO` (the M4.5 primary
+reject); `FeeTooSmall`'s Mismatch order remains the only un-oracle-confirmed structured error.
 
 **Implementation plan (TDD, smallest-useful-first):**
 1. `ConwayApplyTxErr` sealed type in `ledger-conway` (start: `BadInputsUtxo(List<TxIn>)`), + a
