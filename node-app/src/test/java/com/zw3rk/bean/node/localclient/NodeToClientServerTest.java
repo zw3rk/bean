@@ -29,6 +29,7 @@ import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClien
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Path;
@@ -46,7 +47,9 @@ final class NodeToClientServerTest {
   private static final int HANDSHAKE = 0;
   private static final int LOCAL_TX_SUBMISSION = 6;
 
-  /** A standalone Conway tx [body, wits, true, null] with an empty witness set (relaxed-admissible). */
+  /**
+   * A standalone Conway tx [body, wits, true, null] with an empty witness set (relaxed-admissible).
+   */
   private static byte[] standaloneConwayTx() {
     byte[] body =
         new CborWriter()
@@ -110,6 +113,29 @@ final class NodeToClientServerTest {
 
         LocalTxSubmissionClient.done(mux.channel(LOCAL_TX_SUBMISSION));
         mux.close();
+      }
+    }
+  }
+
+  /**
+   * HS-1: a client that connects but never completes the handshake must be dropped after the
+   * handshake timeout — not pin an N2C slot indefinitely. Without the watchdog this hangs until the
+   * {@code @Timeout} fires.
+   */
+  @Test
+  @Timeout(15)
+  void silentClientDroppedAfterHandshakeTimeout() throws Exception {
+    Path socket = Path.of("/tmp", "cb-n2c-hs-" + System.nanoTime() + ".sock");
+    try (NodeToClientServer server =
+        new NodeToClientServer(socket, 42, Mempool.witnessesValid(1 << 20))) {
+      server.handshakeTimeoutMillis(300); // shorten for the test
+      server.start();
+      try (SocketChannel channel = SocketChannel.open(StandardProtocolFamily.UNIX)) {
+        channel.connect(UnixDomainSocketAddress.of(socket));
+        // Send nothing. The server must close us after the handshake timeout, so this blocking read
+        // returns EOF (-1) rather than parking forever.
+        int eof = channel.read(ByteBuffer.allocate(1));
+        assertEquals(-1, eof, "a silent client must be dropped (EOF) after the handshake timeout");
       }
     }
   }

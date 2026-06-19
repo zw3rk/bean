@@ -72,6 +72,19 @@ public final class NodeToClientServer implements AutoCloseable {
    */
   private static final int MAX_CONNECTIONS = 64;
 
+  /**
+   * Handshake read timeout (ms) for an N2C client (HS-1): a client that connects but is slow/silent
+   * to complete the version handshake is dropped, rather than pinning one of the {@link
+   * #MAX_CONNECTIONS} slots (slow-loris). Matches the N2N relay's handshake timeout. {@code
+   * SocketChannel}-derived streams don't honour {@code setSoTimeout}, so a watchdog enforces it.
+   */
+  private volatile int handshakeTimeoutMillis = 10_000;
+
+  /** Shorten the handshake timeout (ms) — package-private, for tests. */
+  void handshakeTimeoutMillis(int ms) {
+    this.handshakeTimeoutMillis = ms;
+  }
+
   private final ServerSocketChannel serverChannel;
   private final Path socketPath;
   private final long networkMagic;
@@ -179,8 +192,38 @@ public final class NodeToClientServer implements AutoCloseable {
               Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
               Mux.N2C_PROTOCOLS);
       mux.start();
-      NodeToClientHandshake.Result handshake =
-          NodeToClientHandshake.respond(mux.responderChannel(HANDSHAKE), networkMagic);
+      // HS-1: bound the handshake — a watchdog closes the channel if the client does not complete
+      // it
+      // within HANDSHAKE_TIMEOUT_MILLIS (SocketChannel streams ignore setSoTimeout), cancelled the
+      // instant the handshake settles; the AtomicBoolean makes the cancel race-free.
+      final SocketChannel armed = channel;
+      java.util.concurrent.atomic.AtomicBoolean settled =
+          new java.util.concurrent.atomic.AtomicBoolean(false);
+      Thread handshakeWatchdog =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    try {
+                      Thread.sleep(handshakeTimeoutMillis);
+                    } catch (InterruptedException woken) {
+                      return; // handshake settled in time
+                    }
+                    if (settled.compareAndSet(false, true)) {
+                      try {
+                        armed.close(); // drops the connection → the handshake read throws
+                      } catch (IOException ignored) {
+                        // best-effort
+                      }
+                    }
+                  });
+      NodeToClientHandshake.Result handshake;
+      try {
+        handshake = NodeToClientHandshake.respond(mux.responderChannel(HANDSHAKE), networkMagic);
+      } finally {
+        if (settled.compareAndSet(false, true)) {
+          handshakeWatchdog.interrupt(); // handshake settled first — cancel the watchdog
+        }
+      }
       if (handshake.accepted()) {
         // A client uses LocalTxSubmission (submit) or LocalStateQuery (query) — usually one per
         // connection; serve both on virtual threads and wait. Each returns when the peer
