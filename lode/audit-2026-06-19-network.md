@@ -98,6 +98,19 @@ rejects trailing bytes) and re-checked against the real-tx/golden/block-decode s
 limit — 1:1 echo, no amplification, matches cardano-node), MUX-Q1 (reassembly cap is a
 buffer bound, not a backpressure queue — bounded, by design).
 
+> MUX-Q1 — a backpressure queue would be **worse here, and would diverge from cardano-node**.
+> Verified against the foliage mux source: cardano-node's single-thread demuxer
+> (`Network/Mux/Ingress.hs`) does **not** backpressure — on a full per-protocol ingress queue
+> it `throwSTM MuxIngressQueueOverRun` (tears the connection down), byte-for-byte what bean's
+> `MuxChannel.append` does. That is deliberate: (1) with one shared demuxer per bearer,
+> blocking on a full channel would head-of-line-block <em>every</em> protocol on the
+> connection; (2) flow control belongs at the protocol layer — the windowed protocols
+> (BlockFetch in-flight, TxSubmission2 ack/req, ChainSync pipelining) size the generous
+> per-protocol cap so it is never approached under correct operation, so an overrun signals a
+> flow-control <em>violation</em> that should drop the peer, not be masked by stalling; (3)
+> throw-on-overrun is deterministic (no indefinite stall needing a separate reaper). bean is
+> already faithful; no change.
+
 ---
 
 ## Deployment framing (decides every severity)
