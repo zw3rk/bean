@@ -13,6 +13,8 @@ dependencies {
     implementation(project(":ledger-conway"))
     implementation(project(":plutus-uplc"))
     implementation(project(":storage"))
+    // For the ingest path: BlockView (era-tagged block decode) + the N2C chain-sync client.
+    implementation(project(":network-protocols"))
 
     testImplementation(project(":testkit"))
 }
