@@ -1,0 +1,169 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.sentry.event;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import com.zw3rk.bean.sentry.event.SentryPayload.VerifyStatus;
+import java.util.Arrays;
+import org.junit.jupiter.api.Test;
+
+/** Round-trip (positive) and malformed-input (negative) tests for the sentry event CBOR codec. */
+final class SentryEventCodecTest {
+
+  private static byte[] hash(int b, int n) {
+    byte[] out = new byte[n];
+    Arrays.fill(out, (byte) b);
+    return out;
+  }
+
+  private static SentryEvent env(SentryPayload payload) {
+    return new SentryEvent(
+        SentryEvent.SCHEMA_VERSION,
+        "01J-event-uuid",
+        "fra-light-02",
+        "01J-boot",
+        9_918_273L,
+        1_780_000_000_000_000_000L,
+        991_827_362_100L,
+        250L,
+        "01J-conn",
+        "hmac-abc",
+        "2026-06-19",
+        "preview",
+        "light-body",
+        "bean-sentry/0.1",
+        payload);
+  }
+
+  /** encode→decode→encode must be byte-identical (record equals can't compare byte[] arrays). */
+  private static void assertRoundTrips(SentryEvent e) {
+    byte[] bytes = SentryEventCodec.encode(e);
+    SentryEvent decoded = SentryEventCodec.decode(bytes);
+    assertArrayEquals(bytes, SentryEventCodec.encode(decoded), "round-trip not byte-identical");
+    assertEquals(e.payload().kind(), decoded.payload().kind());
+    assertEquals(e.eventKind(), decoded.eventKind());
+    assertEquals(e.eventSeq(), decoded.eventSeq());
+    assertEquals(e.sensorId(), decoded.sensorId());
+  }
+
+  @Test
+  void txIdSeenRoundTrips() {
+    assertRoundTrips(
+        env(new SentryPayload.TxIdSeen(hash(0xAB, 32), 1440, "n2n_tx_submission", true)));
+  }
+
+  @Test
+  void txBodySeenRoundTrips() {
+    SentryEvent e =
+        env(
+            new SentryPayload.TxBodySeen(
+                hash(0x11, 32), hash(0x22, 32), 1440, VerifyStatus.UNKNOWN, "tx/aa.cbor", "ok"));
+    assertRoundTrips(e);
+    SentryPayload.TxBodySeen p = (SentryPayload.TxBodySeen) SentryEventCodec.decode(SentryEventCodec.encode(e)).payload();
+    assertArrayEquals(hash(0x11, 32), p.txId());
+    assertEquals(VerifyStatus.UNKNOWN, p.hashVerified());
+  }
+
+  @Test
+  void blockHeaderSeenRoundTrips() {
+    assertRoundTrips(
+        env(
+            new SentryPayload.BlockHeaderSeen(
+                hash(1, 32), hash(2, 32), 123456789L, 9876543L, hash(3, 32), hash(4, 28))));
+  }
+
+  @Test
+  void blockBodySeenRoundTrips() {
+    assertRoundTrips(
+        env(
+            new SentryPayload.BlockBodySeen(
+                hash(5, 32), hash(6, 32), 123456789L, 9876543L, 42, "block/cc.cbor", VerifyStatus.OK)));
+  }
+
+  @Test
+  void chainRollbackRoundTrips() {
+    assertRoundTrips(
+        env(new SentryPayload.ChainRollback(hash(7, 32), 123456700L, hash(8, 32), 123456789L)));
+  }
+
+  @Test
+  void peerEventRoundTrips() {
+    assertRoundTrips(
+        env(
+            new SentryPayload.PeerEvent(
+                "peer_handshake_complete", "outbound", "14", 0, 0, "")));
+  }
+
+  @Test
+  void sensorHealthRoundTripsWithNegativeNtpOffset() {
+    // NTP offset is signed; assert it survives the int (not uint) path.
+    SentryEvent e =
+        env(
+            new SentryPayload.SensorHealth(8, 100, 40, 12, 3, 1_000_000, 8_000_000_000L, 0, -37, 120));
+    assertRoundTrips(e);
+    SentryPayload.SensorHealth h = (SentryPayload.SensorHealth) SentryEventCodec.decode(SentryEventCodec.encode(e)).payload();
+    assertEquals(-37, h.ntpOffsetMicros());
+  }
+
+  // ── negative ──────────────────────────────────────────────────────────────
+
+  @Test
+  void truncatedBytesThrow() {
+    byte[] bytes = SentryEventCodec.encode(env(new SentryPayload.TxIdSeen(hash(1, 32), 10, "x", false)));
+    byte[] truncated = Arrays.copyOf(bytes, bytes.length / 2);
+    assertThrows(RuntimeException.class, () -> SentryEventCodec.decode(truncated));
+  }
+
+  @Test
+  void emptyInputThrows() {
+    assertThrows(RuntimeException.class, () -> SentryEventCodec.decode(new byte[0]));
+  }
+
+  @Test
+  void wrongEnvelopeArityThrows() {
+    // A 2-element top-level array is not a valid envelope.
+    byte[] bad = new com.zw3rk.bean.cbor.CborWriter().writeArrayHeader(2).writeUInt(1).writeUInt(2).toByteArray();
+    assertThrows(IllegalArgumentException.class, () -> SentryEventCodec.decode(bad));
+  }
+
+  @Test
+  void unknownPayloadKindThrows() {
+    // A well-formed envelope (14 scalar fields then payload) whose payload kind is 99.
+    var w2 = new com.zw3rk.bean.cbor.CborWriter();
+    w2.writeArrayHeader(15);
+    w2.writeUInt(1); // schemaVersion
+    w2.writeText("e"); // eventId
+    w2.writeText("s"); // sensorId
+    w2.writeText("b"); // sensorBootId
+    w2.writeUInt(1); // eventSeq
+    w2.writeUInt(1); // unix
+    w2.writeUInt(1); // mono
+    w2.writeUInt(0); // clockErr
+    w2.writeText("c"); // connectionId
+    w2.writeText("h"); // peerIdHmac
+    w2.writeText("k"); // peerHmacKeyId
+    w2.writeText("n"); // network
+    w2.writeText("p"); // captureProfile
+    w2.writeText("v"); // agentVersion
+    w2.writeArrayHeader(2).writeUInt(99).writeUInt(0); // payload [99, 0]
+    byte[] bad = w2.toByteArray();
+    assertThrows(IllegalArgumentException.class, () -> SentryEventCodec.decode(bad));
+  }
+}

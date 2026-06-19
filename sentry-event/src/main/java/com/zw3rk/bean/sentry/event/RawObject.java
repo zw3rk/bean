@@ -1,0 +1,52 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.sentry.event;
+
+import java.util.HexFormat;
+
+/**
+ * A raw binary artifact captured off the wire — a transaction or block's CBOR — stored once by
+ * content hash and referenced from events by {@link #key()} (lode/plan/bean-sentry-design.md §6,
+ * §13). The edge spools these verbatim; the central object store dedups by content address.
+ *
+ * <p><b>Note:</b> {@link #sha256()} and {@link #bytes()} return the internal arrays by reference
+ * (defensively copied on construction); callers must not mutate them.
+ */
+public record RawObject(Kind kind, byte[] sha256, byte[] bytes) {
+
+  /** The kind of artifact, which selects the object-store prefix. */
+  public enum Kind {
+    TX,
+    BLOCK,
+    HEADER
+  }
+
+  public RawObject {
+    sha256 = sha256.clone();
+    bytes = bytes.clone();
+  }
+
+  /** Content-addressed object key, e.g. {@code tx/<sha256-hex>.cbor}. */
+  public String key() {
+    return kind.name().toLowerCase() + "/" + HexFormat.of().formatHex(sha256) + ".cbor";
+  }
+
+  /** A {@code local-spool://}-scheme reference for an artifact not yet uploaded. */
+  public String localRef() {
+    return "local-spool://" + key();
+  }
+}

@@ -24,4 +24,11 @@ include(
     // Adversarial transaction fuzzer: blasts the N2C/N2N tx-admission paths to prove a strict
     // mempool never admits a fundamentally invalid tx and the node never misbehaves. Leaf module.
     "tx-fuzzer",
+    // bean-sentry — a lightweight, non-validating N2N network-capture agent (mempool diffusion /
+    // block propagation / fork intelligence). Edge-only modules: event model, local spool, the
+    // capture protocol layer, and the executable agent. See lode/plan/bean-sentry-design.md.
+    "sentry-event",
+    "sentry-spool",
+    "sentry-protocol",
+    "sentry-agent",
 )

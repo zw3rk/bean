@@ -1,0 +1,224 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.sentry.event;
+
+/**
+ * The body of a {@link SentryEvent} — a sealed sum over the observation kinds the edge agent emits.
+ * Mirrors the design's event model (lode/plan/bean-sentry-design.md §6). Each variant is an
+ * immutable record; the wire discriminator {@link #kind()} pins the CBOR layout in {@link
+ * SentryEventCodec}.
+ *
+ * <p>Absence is represented by sentinels, not {@code null}: an absent text is the empty string and
+ * an absent hash is a zero-length array (the central side interprets them as "not present"). This
+ * keeps the wire records and the codec free of {@link java.util.Optional} ceremony at this I/O
+ * boundary. <b>Note:</b> the {@code byte[]} accessors of these records return the internal array by
+ * reference (defensively copied on construction); callers must not mutate it.
+ */
+public sealed interface SentryPayload
+    permits SentryPayload.TxIdSeen,
+        SentryPayload.TxBodySeen,
+        SentryPayload.BlockHeaderSeen,
+        SentryPayload.BlockBodySeen,
+        SentryPayload.PeerEvent,
+        SentryPayload.ChainRollback,
+        SentryPayload.SensorHealth {
+
+  /** The stable wire discriminator for this payload (the leading CBOR array element). */
+  int kind();
+
+  /** The {@code event_kind} string carried in the envelope, for human/SQL convenience. */
+  String eventKind();
+
+  /** Whether the edge verified a body hashed to its announced id; UNKNOWN at the lightweight edge. */
+  enum VerifyStatus {
+    UNKNOWN,
+    OK,
+    MISMATCH;
+
+    /** Encode as a small uint for the wire. */
+    public int wire() {
+      return ordinal();
+    }
+
+    /** Decode from the wire uint (out-of-range → UNKNOWN, fail-open: a label is never a gate). */
+    public static VerifyStatus fromWire(long w) {
+      VerifyStatus[] v = values();
+      return (w >= 0 && w < v.length) ? v[(int) w] : UNKNOWN;
+    }
+  }
+
+  // ── tx-submission plane ─────────────────────────────────────────────────────
+
+  /** A peer announced a transaction id (ReplyTxIds) — emitted for <em>every</em> announcement. */
+  record TxIdSeen(byte[] txId, long txSizeBytes, String sourceProtocol, boolean bodyRequested)
+      implements SentryPayload {
+    public TxIdSeen {
+      txId = txId.clone();
+    }
+
+    @Override
+    public int kind() {
+      return 0;
+    }
+
+    @Override
+    public String eventKind() {
+      return "tx_id_seen";
+    }
+  }
+
+  /** A peer supplied a full transaction body (ReplyTxs); the raw CBOR is spooled by reference. */
+  record TxBodySeen(
+      byte[] txId,
+      byte[] txCborSha256,
+      long txSizeBytes,
+      VerifyStatus hashVerified,
+      String rawObjectKey,
+      String decodeStatus)
+      implements SentryPayload {
+    public TxBodySeen {
+      txId = txId.clone();
+      txCborSha256 = txCborSha256.clone();
+    }
+
+    @Override
+    public int kind() {
+      return 1;
+    }
+
+    @Override
+    public String eventKind() {
+      return "tx_body_seen";
+    }
+  }
+
+  // ── chain plane ─────────────────────────────────────────────────────────────
+
+  /** A peer rolled forward to a header (chain-sync). */
+  record BlockHeaderSeen(
+      byte[] blockHash, byte[] prevHash, long slotNo, long blockNo, byte[] bodyHash, byte[] issuerVkeyHash)
+      implements SentryPayload {
+    public BlockHeaderSeen {
+      blockHash = blockHash.clone();
+      prevHash = prevHash.clone();
+      bodyHash = bodyHash.clone();
+      issuerVkeyHash = issuerVkeyHash.clone();
+    }
+
+    @Override
+    public int kind() {
+      return 2;
+    }
+
+    @Override
+    public String eventKind() {
+      return "block_header_seen";
+    }
+  }
+
+  /** A fetched block body; the raw block CBOR is spooled by reference. */
+  record BlockBodySeen(
+      byte[] blockHash,
+      byte[] blockCborSha256,
+      long slotNo,
+      long blockNo,
+      long txCount,
+      String rawObjectKey,
+      VerifyStatus bodyHashVerified)
+      implements SentryPayload {
+    public BlockBodySeen {
+      blockHash = blockHash.clone();
+      blockCborSha256 = blockCborSha256.clone();
+    }
+
+    @Override
+    public int kind() {
+      return 3;
+    }
+
+    @Override
+    public String eventKind() {
+      return "block_body_seen";
+    }
+  }
+
+  /** A peer rolled its chain back (chain-sync RollBackward). */
+  record ChainRollback(
+      byte[] rollbackToHash, long rollbackToSlot, byte[] previousTipHash, long previousTipSlot)
+      implements SentryPayload {
+    public ChainRollback {
+      rollbackToHash = rollbackToHash.clone();
+      previousTipHash = previousTipHash.clone();
+    }
+
+    @Override
+    public int kind() {
+      return 4;
+    }
+
+    @Override
+    public String eventKind() {
+      return "peer_chain_rollback";
+    }
+  }
+
+  // ── peer + health planes ────────────────────────────────────────────────────
+
+  /** A peer connection lifecycle event (connect / handshake / disconnect). */
+  record PeerEvent(
+      String peerEventKind,
+      String direction,
+      String negotiatedVersion,
+      long bytesIn,
+      long bytesOut,
+      String closeReason)
+      implements SentryPayload {
+    @Override
+    public int kind() {
+      return 5;
+    }
+
+    @Override
+    public String eventKind() {
+      return peerEventKind;
+    }
+  }
+
+  /** Periodic sensor self-report (clock + throughput + spool pressure). */
+  record SensorHealth(
+      long activePeerCount,
+      long txIdsSeen1m,
+      long txBodiesSeen1m,
+      long headersSeen1m,
+      long blockBodiesSeen1m,
+      long spoolBytesUsed,
+      long spoolMaxBytes,
+      long uploadLagEvents,
+      long ntpOffsetMicros,
+      long ntpErrorBoundMicros)
+      implements SentryPayload {
+    @Override
+    public int kind() {
+      return 6;
+    }
+
+    @Override
+    public String eventKind() {
+      return "sensor_health";
+    }
+  }
+}
