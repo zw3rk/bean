@@ -14,7 +14,8 @@ cd "$(dirname "$0")/.."
 #   node-app           loads the VRF + zstd-jni (Mithril download) at runtime
 #   benchmark          runs the node JVM
 #   bean-wallet        grandfathered — ADR-0008 item 6 flagged it for possible removal (no native dep)
-ALLOW="crypto-ffi-sodium plutus-uplc storage node-app benchmark bean-wallet"
+#   bean-index         off-heap IndexSegment (storage's mmap) backs the index off-heap (ADR-0011)
+ALLOW="crypto-ffi-sodium plutus-uplc storage node-app benchmark bean-wallet bean-index"
 
 fail=0
 

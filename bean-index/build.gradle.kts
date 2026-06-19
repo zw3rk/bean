@@ -19,6 +19,13 @@ dependencies {
     testImplementation(project(":testkit"))
 }
 
+// bean-index backs the index off-heap with storage's IndexSegment (mmap via the Foreign Function &
+// Memory API), a restricted method — grant native access on the test/exec JVMs (ADR-0008 allow-list;
+// bean-index is registered in scripts/check-native-access.sh).
+tasks.withType<Test>().configureEach {
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
 // Run the indexer: backfill an optional ImmutableDb and serve the Kupo / Ogmios / UtxoRPC surfaces.
 // Pass args via -PindexArgs="--immutabledb=node-app/db/preview/db/immutable --kupo-port=1442".
 tasks.register<JavaExec>("indexServe") {
