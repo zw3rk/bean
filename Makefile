@@ -111,6 +111,10 @@ onchain-diff: ## 🔗 Differential the evaluator vs PluC on real on-chain Plutus
 		--tests "com.zw3rk.bean.plutus.uplc.OnChainScriptDifferentialTest" \
 		$(if $(SAMPLE),-Donchain.sample=$(SAMPLE),) --rerun-tasks --no-build-cache
 
+uplc-fuzz: ## 🧨 Fuzz the UPLC engine for robustness/DoS invariants (no-crash, decode-safety, determinism, charge-before-allocate)
+	$(GRADLE) :plutus-uplc:propertyTest \
+		--tests "com.zw3rk.bean.plutus.uplc.UplcFuzzProperties" --rerun-tasks --no-build-cache
+
 fork-choice-diff: ## ⑂ Fork-choice differential: the Praos chain-order on competing chains (F2; live-oracle leg owner-gated — see lode/runbooks/fork-choice-differential.md)
 	$(GRADLE) --no-daemon \
 		:consensus:test --tests "com.zw3rk.bean.consensus.ChainOrderTest" \

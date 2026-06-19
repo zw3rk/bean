@@ -596,6 +596,13 @@ public final class CekMachine {
               traceBuiltin(builtin, saturated.args(), r);
             }
             yield new CekState.Returning(r);
+          } catch (CostModel.BudgetExhausted e) {
+            // A builtin's cost is charged inside evalBuiltin (before it allocates — U-5), so the
+            // overrun surfaces here. Budget exhaustion is NOT a builtin failure: re-throw so it
+            // propagates out of the CEK loop as BudgetExhausted (its documented contract), exactly
+            // as a per-step overrun in addTermCost does — never masked as a generic "Builtin
+            // failed".
+            throw e;
           } catch (UnsupportedOperationException e) {
             yield new CekState.Error("Builtin not implemented: " + builtin.name());
           } catch (RuntimeException e) {
