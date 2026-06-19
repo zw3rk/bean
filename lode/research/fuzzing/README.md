@@ -13,6 +13,16 @@ status: design
 > accept-invalid / reject-valid). Motivated by π Lanningham's Dugite bounty
 > evaluation and the Nov-2025 "Poison Piggy" mainnet partition.
 
+> **Status — DELIVERED.** Strict/lenient `AdmissionMode` + `TxObserver` seam landed and
+> wired into both node entrypoints (`--admission-mode`). The `tx-fuzzer` module ships a
+> 23-case by-construction oracle, jqwik no-crash properties, and a runnable N2C blaster
+> (`make fuzz`) with an over-the-wire integration test. Outcomes: bean is **not** vulnerable
+> to the Dugite signature-truncation bug (C1/C3) and is **already hardened** against the
+> deep-nesting/length-bomb DoS class (C8); the fuzzer **found + fixed** one real over-lenient
+> divergence — a wrong-length input `transaction_id` (the Poison-Piggy class, C2). See §8 for
+> the per-phase record and the remaining follow-ups (broader hash-site sweep, N2N + mux-frame
+> fuzzing, the Pallas/cardano-node differential).
+
 ---
 
 ## 1. Is there an existing Cardano transaction fuzzer? (the survey)
@@ -275,21 +285,33 @@ Each phase is independently valuable; TDD throughout (rule 0); each fixed defect
   (default-strict, observer-sees-every-verdict, lenient-records-invalid-without-forging,
   throwing-observer-can't-break-admission); `:ledger-conway:check` green. *Node-level
   wiring (`--admission-mode` flag) deferred to a later phase.*
-- **P1 — Crash/DoS hardening (C8) via Jazzer on `Tx.decode`/`admit`.** Wrap `Error`/hang
-  at the admission boundary (so an OOM/StackOverflow on one tx can't wedge the
-  `synchronized` mempool); add depth/array-length/multiasset bounds matching the ledger.
-  Seed from golden blocks. Fix every crash/hang found.
-- **P2 — Crypto-field hardening (C1/C2/C3).** Enforce exact lengths (Ed25519 32/64,
-  hash32/28) at decode, never truncate; targeted generator for short/long/wrong-key
-  witnesses + over-length hashes. **Directly closes the Dugite + Poison-Piggy classes.**
-- **P3 — Structure-aware generator (jqwik) over the full §5 surface.** by-construction
-  oracle; assert STRICT rejects every L0/L1/L2-stateless defect cleanly. Integrated
-  shrinking → regression corpus.
-- **P4 — Protocol harness.** Drive `LocalTxSubmissionServer` / `TxSubmission2Server` over
-  loopback mux; hunt hang/wedge + TxSubmission2 window-accounting.
-- **P5 — Differential oracle (C6/C7).** Shared-UTxO-snapshot differential vs Pallas
-  (offline, easy) and/or cardano-node (LocalTxSubmission). Catches **both** accept-invalid
-  and reject-valid (the follower-wedge direction).
+- **P1 — Crash/DoS hardening (C8). ✅ DONE (verified already hardened).** Implemented as
+  jqwik no-crash properties (`MempoolFuzzProperties`: raw garbage, seed-driven mutations
+  incl. a 200k-deep nesting bomb, the full wrong-length-witness space) rather than Jazzer —
+  the existing `propertyTest` infra, no new dep, reproducible seeds. **Finding: bean is
+  already hardened.** `CborReader.skipValue` is iterative over a heap work-stack (cannot
+  `StackOverflow`) + a `MAX_NESTING_DEPTH=65536` clean-throw backstop + declared lengths
+  bounds-checked, not pre-allocated. Locked in by corpus probes (deep-nesting + length
+  bombs) that assert clean rejection.
+- **P2 — Crypto/hash hardening (C1/C2/C3). ✅ DONE.** C1/C3: **verified not vulnerable** —
+  `Ed25519.verify` length-checks (32/64) and returns false (corpus `crypto-vkey-31`,
+  `crypto-sig-63/65`, `crypto-wrong-message`). **C2: found + fixed** a real over-lenient
+  divergence — `ConwayTx.decodeInputs` accepted a wrong-length input `transaction_id` where
+  cardano-node rejects it (the Poison-Piggy class); now enforces hash32 at decode
+  (`Regression_input_txid_length`, corpus `l1-input-txid-33`). *Follow-up: a broader
+  per-decode-site hash-length sweep (pool-id/vrf/anchor/reward-account in cert decoding) —
+  deferred deliberately, it needs a block-replay re-verification to avoid an over-strict
+  regression that would wedge the follower (the conway-decode-leniency hazard).*
+- **P3 — Structure-aware generator + by-construction oracle. ✅ DONE.** `ConwayTxFuzzer`
+  (23-case layer-tagged corpus) + `MempoolOracleTest` over relaxed + full mempools.
+- **P4 — Protocol harness. ✅ DONE.** `N2cBlaster` + `FuzzerMain` (`make fuzz`) blast a live
+  node's N2C `LocalTxSubmission` over the real socket+mux+handshake+GenTx path; `N2cBlastIT`
+  proves it end-to-end against an in-process `NodeToClientServer`. *N2N TxSubmission2 and
+  malformed-message-frame (mux-level) fuzzing remain future work.*
+- **P5 — Differential oracle (C6/C7).** *Future.* The by-construction oracle already gives
+  the accept/reject verdict for state-independent defects with no external infra; a
+  shared-UTxO-snapshot differential vs Pallas / cardano-node would extend coverage to
+  state-dependent (L3) verdicts and the reject-valid (follower-wedge) direction.
 
 ---
 
