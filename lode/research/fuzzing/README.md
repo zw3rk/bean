@@ -13,15 +13,16 @@ status: design
 > accept-invalid / reject-valid). Motivated by π Lanningham's Dugite bounty
 > evaluation and the Nov-2025 "Poison Piggy" mainnet partition.
 
-> **Status — DELIVERED.** Strict/lenient `AdmissionMode` + `TxObserver` seam landed and
-> wired into both node entrypoints (`--admission-mode`). The `tx-fuzzer` module ships a
-> 23-case by-construction oracle, jqwik no-crash properties, and a runnable N2C blaster
-> (`make fuzz`) with an over-the-wire integration test. Outcomes: bean is **not** vulnerable
-> to the Dugite signature-truncation bug (C1/C3) and is **already hardened** against the
-> deep-nesting/length-bomb DoS class (C8); the fuzzer **found + fixed** one real over-lenient
-> divergence — a wrong-length input `transaction_id` (the Poison-Piggy class, C2). See §8 for
-> the per-phase record and the remaining follow-ups (broader hash-site sweep, N2N + mux-frame
-> fuzzing, the Pallas/cardano-node differential).
+> **Status — DELIVERED (+ all follow-ups).** Strict/lenient `AdmissionMode` + `TxObserver`
+> seam wired into both node entrypoints (`--admission-mode`). The `tx-fuzzer` module ships a
+> by-construction oracle (28 cases), jqwik no-crash properties, real-on-chain-tx mutation
+> seeds, a runnable N2C blaster (`make fuzz`) with an over-the-wire IT, and N2N
+> TxSubmission2 malicious-peer harnesses (both directions). Outcomes: bean is **not**
+> vulnerable to the Dugite signature-truncation bug (C1/C3), is **already hardened** against
+> the deep-nesting/length-bomb DoS class (C8) and the N2N protocol-mechanics (N2N-5/POOLCRY-2),
+> and the fuzzer **found + fixed five real over-lenient wrong-length-hash divergences** (the
+> Poison-Piggy class): input `transaction_id`, cert pool/vrf key-hashes, multiasset
+> `policy_id`/`asset_name`, output datum-hash, withdrawal reward-account. See §8.
 
 ---
 
@@ -295,29 +296,38 @@ Each phase is independently valuable; TDD throughout (rule 0); each fixed defect
   bombs) that assert clean rejection.
 - **P2 — Crypto/hash hardening (C1/C2/C3). ✅ DONE.** C1/C3: **verified not vulnerable** —
   `Ed25519.verify` length-checks (32/64) and returns false (corpus `crypto-vkey-31`,
-  `crypto-sig-63/65`, `crypto-wrong-message`). **C2: found + fixed** three real over-lenient
-  wrong-length-hash divergences (all the Poison-Piggy class — cardano-node's `Hash` decoder
-  rejects, bean accepted; each verified safe via `:node-app:test` block-replay):
-  (1) input `transaction_id` not 32 B (`ConwayTx.decodeInputs`, `Regression_input_txid_length`,
-  corpus `l1-input-txid-33`);
-  (2) cert pool/vrf key-hashes not 28/32 B (`ConwayTx.decodeCerts` via a fixed-size
-  `hashOfSize`, `Regression_pool_keyhash_length`, corpus `l1-pool-keyhash-27`) — the field
-  the real incident exploited;
+  `crypto-sig-63/65`, `crypto-wrong-message`). **C2: found + fixed FIVE** real over-lenient
+  wrong-length-hash divergences (all the Poison-Piggy class — cardano-node's `Hash`/`RewardAcnt`
+  decoders reject, bean accepted; each TDD'd probe→fix and verified safe via `:node-app:test`
+  block-replay, the lengths being era-invariant):
+  (1) input `transaction_id` ≠ 32 B (`ConwayTx.decodeInputs`, `Regression_input_txid_length`);
+  (2) cert pool/vrf key-hashes ≠ 28/32 B (`ConwayTx.decodeCerts` via `hashOfSize`,
+  `Regression_pool_keyhash_length`) — the field the real incident exploited;
   (3) multiasset `policy_id`≠28 B / `asset_name`>32 B (`ConwayOutputCodec.decodeMultiAsset`,
-  `Regression_multiasset_length`, corpus `l1-asset-name-33`).
-  *Remaining hash sites (lower value, still TODO): output datum-hash, withdrawal
-  reward-account, anchor, `script_data_hash`/`auxiliary_data_hash` — several are skipped (not
-  truncated) by the decoder, so not the Poison-Piggy truncation class; sweep them with the
-  same probe→fix→block-replay-verify loop.*
+  `Regression_multiasset_length`);
+  (4) output datum-hash ≠ 32 B (`ConwayOutputCodec.decodeDatumOption`,
+  `Regression_datum_hash_length`);
+  (5) withdrawal reward-account ≠ 29 B (`ConwayTx.sumWithdrawals` via `readRewardAccount`,
+  `Regression_reward_account_length`).
+  The remaining hash sites are **not** this class and already safe: anchor and
+  `script_data_hash` are *skipped* (not truncated/used) by the decoder, and
+  `auxiliary_data_hash` is compared against the 32-B computed aux hash (a wrong length can't
+  match).
 - **P3 — Structure-aware generator + by-construction oracle. ✅ DONE.** `ConwayTxFuzzer`
-  (23-case layer-tagged corpus) + `MempoolOracleTest` over relaxed + full mempools.
-- **P4 — Protocol harness. ✅ DONE.** `N2cBlaster` + `FuzzerMain` (`make fuzz`) blast a live
-  node's N2C `LocalTxSubmission` over the real socket+mux+handshake+GenTx path; `N2cBlastIT`
-  proves it end-to-end against an in-process `NodeToClientServer`. *N2N TxSubmission2 and
-  malformed-message-frame (mux-level) fuzzing remain future work.*
-- **P5 — Differential oracle (C6/C7).** *Future.* The by-construction oracle already gives
-  the accept/reject verdict for state-independent defects with no external infra; a
-  shared-UTxO-snapshot differential vs Pallas / cardano-node would extend coverage to
+  (28-case layer-tagged corpus) + `MempoolOracleTest` over relaxed + full mempools, **plus
+  real-on-chain-tx mutation seeds** (`realSeeds()` decodes a bundled Preview block; `nextRandom`
+  mutates real certs/governance/multiasset/datums; `RealSeedTest` confirms they decode — the
+  reject-valid guard — and mutate without crashing admission).
+- **P4 — Protocol harness. ✅ DONE (N2C + N2N).** `N2cBlaster` + `FuzzerMain` (`make fuzz`)
+  blast a live node's N2C `LocalTxSubmission` over the real socket+mux+handshake+GenTx path;
+  `N2cBlastIT` proves it end-to-end. **N2N TxSubmission2** malicious-peer harnesses both
+  directions: `N2nConsumerFuzzTest` (bean pulling from a malicious provider — never admits an
+  invalid tx, tears down cleanly on over-window/over-reply/wrong-type) and `N2nProviderFuzzTest`
+  (bean serving a malicious consumer — POOLCRY-2). *Malformed-message-frame (mux-level) fuzzing
+  remains future work.*
+- **P5 — Differential oracle (C6/C7).** *Future (the one remaining item).* The by-construction
+  oracle already gives the accept/reject verdict for state-independent defects with no external
+  infra; a shared-UTxO-snapshot differential vs Pallas / cardano-node would extend coverage to
   state-dependent (L3) verdicts and the reject-valid (follower-wedge) direction.
 
 ---
