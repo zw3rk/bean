@@ -1426,44 +1426,58 @@ public final class Builtins {
     }
   }
 
-  private static BigInteger decodeCborUintValue(byte[] cbor, int[] posRef, int additional) {
+  /**
+   * Read a <em>definite</em> CBOR length/value at {@code posRef[0]} (positioned just past the
+   * initial byte) given that byte's {@code additional} bits, advancing posRef past the length
+   * bytes. Returns the raw value as a {@code long} — the 8-byte ({@code additional == 27}) form may
+   * be a negative long for an unsigned value ≥ 2^63, which callers needing the magnitude correct.
+   * Throws on a truncated encoding or any non-definite {@code additional} (only 0-27 are definite;
+   * 31/indefinite must be handled by the caller <em>before</em> calling).
+   *
+   * <p>The single definite-length unroll the Data codec shares, so the 24/25/26/27 cursor advance
+   * and the bounds guard live in exactly one place (the prior per-method copies had subtly
+   * divergent guards — an off-by-one hazard in a consensus-critical decoder). The deliberately
+   * narrower unrolls — {@code decodeCborConstr}'s tag and {@code decodeCborArrayElements}' count cap
+   * at 26 bytes, and {@code readCborLength} is lenient on truncation — keep their own form: routing
+   * them here would widen what they accept.
+   */
+  private static long decodeCborLength(byte[] data, int[] posRef, int additional) {
     int pos = posRef[0];
     if (additional < 24) {
-      posRef[0] = pos;
-      return BigInteger.valueOf(additional);
-    } else if (additional == 24 && pos < cbor.length) {
+      return additional;
+    } else if (additional == 24 && pos < data.length) {
       posRef[0] = pos + 1;
-      return BigInteger.valueOf(cbor[pos] & 0xFF);
-    } else if (additional == 25 && pos + 1 < cbor.length) {
+      return data[pos] & 0xFF;
+    } else if (additional == 25 && pos + 1 < data.length) {
       posRef[0] = pos + 2;
-      return BigInteger.valueOf(((cbor[pos] & 0xFF) << 8) | (cbor[pos + 1] & 0xFF));
-    } else if (additional == 26 && pos + 3 < cbor.length) {
+      return ((data[pos] & 0xFF) << 8) | (data[pos + 1] & 0xFF);
+    } else if (additional == 26 && pos + 3 < data.length) {
       posRef[0] = pos + 4;
-      long v =
-          ((long) (cbor[pos] & 0xFF) << 24)
-              | ((long) (cbor[pos + 1] & 0xFF) << 16)
-              | ((long) (cbor[pos + 2] & 0xFF) << 8)
-              | (cbor[pos + 3] & 0xFF);
-      return BigInteger.valueOf(v);
-    } else if (additional == 27 && pos + 7 < cbor.length) {
+      return ((long) (data[pos] & 0xFF) << 24)
+          | ((long) (data[pos + 1] & 0xFF) << 16)
+          | ((long) (data[pos + 2] & 0xFF) << 8)
+          | (data[pos + 3] & 0xFF);
+    } else if (additional == 27 && pos + 7 < data.length) {
       posRef[0] = pos + 8;
-      long v =
-          ((long) (cbor[pos] & 0xFF) << 56)
-              | ((long) (cbor[pos + 1] & 0xFF) << 48)
-              | ((long) (cbor[pos + 2] & 0xFF) << 40)
-              | ((long) (cbor[pos + 3] & 0xFF) << 32)
-              | ((long) (cbor[pos + 4] & 0xFF) << 24)
-              | ((long) (cbor[pos + 5] & 0xFF) << 16)
-              | ((long) (cbor[pos + 6] & 0xFF) << 8)
-              | (cbor[pos + 7] & 0xFF);
-      if (v >= 0) {
-        return BigInteger.valueOf(v);
-      } else {
-        // Unsigned 64-bit: overflowed signed long, correct by adding 2^64
-        return BigInteger.valueOf(v).add(BigInteger.ONE.shiftLeft(64));
-      }
+      return ((long) (data[pos] & 0xFF) << 56)
+          | ((long) (data[pos + 1] & 0xFF) << 48)
+          | ((long) (data[pos + 2] & 0xFF) << 40)
+          | ((long) (data[pos + 3] & 0xFF) << 32)
+          | ((long) (data[pos + 4] & 0xFF) << 24)
+          | ((long) (data[pos + 5] & 0xFF) << 16)
+          | ((long) (data[pos + 6] & 0xFF) << 8)
+          | (data[pos + 7] & 0xFF);
     }
-    throw new IllegalArgumentException("invalid CBOR uint encoding");
+    throw new IllegalArgumentException("invalid CBOR length encoding");
+  }
+
+  private static BigInteger decodeCborUintValue(byte[] cbor, int[] posRef, int additional) {
+    long v = decodeCborLength(cbor, posRef, additional);
+    // additional==27 may carry an unsigned 64-bit value that overflowed signed long: correct it.
+    if (additional == 27 && v < 0) {
+      return BigInteger.valueOf(v).add(BigInteger.ONE.shiftLeft(64));
+    }
+    return BigInteger.valueOf(v);
   }
 
   static byte[] decodeCborByteString(byte[] cbor) {
@@ -1502,36 +1516,9 @@ public final class Builtins {
       return out.toByteArray();
     }
 
-    long len;
-    if (additional < 24) {
-      len = additional;
-    } else if (additional == 24 && pos < cbor.length) {
-      len = cbor[pos] & 0xFF;
-      pos++;
-    } else if (additional == 25 && pos + 1 < cbor.length) {
-      len = ((cbor[pos] & 0xFF) << 8) | (cbor[pos + 1] & 0xFF);
-      pos += 2;
-    } else if (additional == 26 && pos + 3 < cbor.length) {
-      len =
-          ((long) (cbor[pos] & 0xFF) << 24)
-              | ((long) (cbor[pos + 1] & 0xFF) << 16)
-              | ((long) (cbor[pos + 2] & 0xFF) << 8)
-              | (cbor[pos + 3] & 0xFF);
-      pos += 4;
-    } else if (additional == 27 && pos + 7 < cbor.length) {
-      len =
-          ((long) (cbor[pos] & 0xFF) << 56)
-              | ((long) (cbor[pos + 1] & 0xFF) << 48)
-              | ((long) (cbor[pos + 2] & 0xFF) << 40)
-              | ((long) (cbor[pos + 3] & 0xFF) << 32)
-              | ((long) (cbor[pos + 4] & 0xFF) << 24)
-              | ((long) (cbor[pos + 5] & 0xFF) << 16)
-              | ((long) (cbor[pos + 6] & 0xFF) << 8)
-              | (cbor[pos + 7] & 0xFF);
-      pos += 8;
-    } else {
-      throw new IllegalArgumentException("invalid CBOR bytestring length encoding");
-    }
+    int[] lenRef = {pos};
+    long len = decodeCborLength(cbor, lenRef, additional);
+    pos = lenRef[0];
 
     if (pos + len > cbor.length) {
       throw new IllegalArgumentException("CBOR bytestring truncated");
@@ -1635,36 +1622,12 @@ public final class Builtins {
     }
 
     long numPairs;
-    if (additional < 24) {
-      numPairs = additional;
-    } else if (additional == 31) {
-      // Indefinite map - process until break
-      numPairs = Long.MAX_VALUE; // sentinel
-    } else if (additional == 24 && pos < cbor.length) {
-      numPairs = cbor[pos++] & 0xFF;
-    } else if (additional == 25 && pos + 1 < cbor.length) {
-      numPairs = ((cbor[pos] & 0xFF) << 8) | (cbor[pos + 1] & 0xFF);
-      pos += 2;
-    } else if (additional == 26 && pos + 3 < cbor.length) {
-      numPairs =
-          ((long) (cbor[pos] & 0xFF) << 24)
-              | ((long) (cbor[pos + 1] & 0xFF) << 16)
-              | ((long) (cbor[pos + 2] & 0xFF) << 8)
-              | (cbor[pos + 3] & 0xFF);
-      pos += 4;
-    } else if (additional == 27 && pos + 7 < cbor.length) {
-      numPairs =
-          ((long) (cbor[pos] & 0xFF) << 56)
-              | ((long) (cbor[pos + 1] & 0xFF) << 48)
-              | ((long) (cbor[pos + 2] & 0xFF) << 40)
-              | ((long) (cbor[pos + 3] & 0xFF) << 32)
-              | ((long) (cbor[pos + 4] & 0xFF) << 24)
-              | ((long) (cbor[pos + 5] & 0xFF) << 16)
-              | ((long) (cbor[pos + 6] & 0xFF) << 8)
-              | (cbor[pos + 7] & 0xFF);
-      pos += 8;
+    if (additional == 31) {
+      numPairs = Long.MAX_VALUE; // indefinite map — sentinel, terminated by a break below
     } else {
-      throw new IllegalArgumentException("unMapData: invalid map length encoding");
+      int[] lenRef = {pos};
+      numPairs = decodeCborLength(cbor, lenRef, additional);
+      pos = lenRef[0];
     }
 
     List<UplcAst.Const> pairList = new ArrayList<>();
