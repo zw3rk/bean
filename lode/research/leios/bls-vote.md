@@ -165,11 +165,17 @@ A non-persistent voter is eligible iff its eligibility signature wins a Poisson 
   non-persistent). `EbCertVerifierFaTest` covers the round trip + eid/eb/sortition/registration/
   quorum rejections. **Decision taken:** kept both — `LeiosCommittee` for the simple path,
   `LeiosRegistry`+`FaCommittee` for the full FA path; a later unification can subsume the former.
-- ⏳ **Remaining** (smaller): the **producer** side — `EbCertifier` still only collects persistent
-  votes; add a registry-based FA mode (accept `LeiosVote.NonPersistent`, build the cert via
-  `genCertFa`) so bean can *emit* mixed certs (verifier-side is done, the consensus-critical half).
-  Then migrate the demo-wire **consumers** (`LeiosVote` wire, `LeiosVoter`, `LeiosVoteCaster`) off
-  the legacy single-sig path and delete the IETF `sign`/`verify`/`proofOfPossession`.
+- ✅ **Mixed-committee cert production** done: `FaEbCertifier` (registry-based) admits both
+  persistent and non-persistent `LeiosVote`s (each non-persistent vote gated on sortition +
+  signature), and aggregates accepted votes into a `LeiosCertificate` (`sigma_tilde_m` = plain sum
+  of all `sigma_m`, per-pool `sigma_eid`s carried). `FaEbCertifierTest` proves the `gen_cert` →
+  `verify_cert` round trip (a self-produced cert passes `verifyFa`) + the quorum/target/equivocation/
+  sortition rejections. `EbCertifier` (the persistent-only, `LeiosCommittee`-based collector) is
+  unchanged.
+- ⏳ **Remaining** (cleanup, lower priority): migrate the demo-wire **consumers** (`LeiosVote` wire
+  caster `LeiosVoteCaster`, `LeiosVoter`) onto the registry/FA path, then delete the legacy IETF
+  single-sig `sign`/`verify`/`proofOfPossession`. The live prototype's demo wire is throwaway, so
+  this is not gating.
 - **Quorum** uses a stake-based proxy pending the frozen seat-weight rule (`verify_cert` itself
   doesn't enforce quorum; `weigh_persistent`/`weigh_nonpersistent` are a separate consensus calc).
 - Election id (`eid`, 8B) derivation is the only remaining un-ported reference bit.
