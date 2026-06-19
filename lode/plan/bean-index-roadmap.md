@@ -11,6 +11,45 @@ title: "bean-index — remaining-work roadmap (post-implementation)"
   first used.
 - **Date:** 2026-06-20
 
+## Progress — roadmap execution (2026-06-20)
+
+**Landed (in-module, tested):**
+
+- **Property tests** (jqwik): IndexSegment-vs-TreeMap differential; index rollback-idempotence.
+- **Spend-redeemer attribution** — `Match.spentAt.redeemer` by sorted-input order (ledger RdmrPtr).
+- **Block-bytes retention** — `BlockStore` SPI (`ImmutableDbBlockStore` on-disk / `InMemoryBlockStore` bounded).
+- **Off-heap match store** — `MatchCodec` (byte-exact) + `SegmentMatchStore` over `storage.IndexSegment` (mmap);
+  bean-index added to the ADR-0008 native-access allow-list.
+- **Persistence + resume** — `IndexSnapshot` (off-heap matches + tip/supply; secondaries rebuilt on load).
+- **Concurrency** — `InMemoryIndex.snapshot()` isolated lock-free read view (tested under concurrent ingest).
+- **UtxoRPC** `FetchBlock`/`DumpHistory` (over `BlockStore`) + **`WatchTx`** (over a `ChainEventBus`) + `Pattern.matches`.
+- **Kupo** `/metrics` (Prometheus); **CIP-25** `files()`; **CIP-26** registry HTTPS fetch (`Cip26Fetcher`).
+
+**Landed + live-validated:**
+
+- **Live N2N follower** (`N2nBlockSource`) — composed from `Mux.connectTcp` + `HandshakeClient` + `ChainSyncClient`
+  + `BlockFetchClient` (no node-app dep). The gated IT **PASSED against the public Preview relay**: connected,
+  handshook, chain-synced, block-fetched and decoded 50 live wire blocks with no error.
+- **Oracle cross-check harness** (`OracleCrossCheck`) — diffs the index's unspent UTxO against an oracle's.
+
+**Remaining — documented seams (blocked on external resources, not in-module-completable):**
+
+- **Binary gRPC/HTTP-2 UtxoRPC transport** — needs the grpc-java/protobuf codegen toolchain. The **Connect-protocol
+  JSON transport is built** (a real U5C transport).
+- **Ogmios WebSocket firehose + `submitTransaction`** — needs a WebSocket server + the node's mini-protocols. The
+  **HTTP-POST JSON-RPC query subset is built**.
+- **Native-script bodies in `/scripts`** — needs `ledger-conway` to retain the raw native-script CBOR at decode
+  (the scriptHash is over the original bytes; re-encoding risks a hash mismatch). Plutus + reference scripts work.
+- **Tx submit/eval (#37) + reward/stake/treasury via LSQ (#38)** — need a node N2C/LSQ connection (darwin-2). The
+  N2C client lives in `node-app`; bean-index stays a leaf, so a co-located runner wires these.
+- **Production DEX (#40) / NFT-marketplace (#41) adapters** — need each protocol's live (mainnet) script addresses +
+  exact datum schemas from its contract repo; Preview has few/none. The **adapter framework + a worked
+  constant-product pricer + NFT-floor decoder are built** — production adapters register protocol-specific data.
+- **Kupo `--prune-utxo` + runtime `PUT/DELETE /patterns`** — Kupo extras (the static-pattern + full-history modes work).
+- **bean-wallet gap-backfill (#42)** — a bean-wallet runtime feature (HTTP-querying bean-index's `/matches` by its
+  addresses); `bean-wallet` cannot compile-depend on `bean-index` (that's an upward edge), so it's an HTTP-client
+  change in the wallet, not in bean-index.
+
 ## The correction — what actually needs a node
 
 Most remaining work is **in-module** (no node). Of the genuinely node-coupled items, all can run against the
