@@ -216,6 +216,13 @@ tasks.register<JavaExec>("fromGenesisSync") {
         .flatMap { d -> sequenceOf("$d/libsodium.dylib", "$d/libsodium.so") }
         .firstOrNull { File(it).isFile }
         ?.let { systemProperty("cardano.bean.libsodium.path", it) }
+    // The in-repo ed25519-dalek batch cdylib (make ed25519-batch-lib) — the settled-history witness
+    // fast path (~2-3x). Optional: the sync keeps the libsodium per-verify if it is not built.
+    val batchLib = project(":crypto-ffi-sodium")
+        .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
+    if (batchLib.exists()) {
+        systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
+    }
     if (project.hasProperty("syncArgs")) {
         args((project.property("syncArgs") as String).split(" "))
     }
