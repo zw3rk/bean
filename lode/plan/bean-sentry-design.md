@@ -5,11 +5,22 @@ title: "bean-sentry — lightweight Cardano network-capture agent (design + stag
 
 # bean-sentry — lightweight Cardano network-capture agent
 
-Status: **proposed** (design only; no code yet). Owner: networking stream.
+Status: **implemented** (the lightweight edge agent, S0–S6 below, is built + tested —
+modules `sentry-event`, `sentry-spool`, `sentry-protocol`, `sentry-agent`; run it with
+`make sentry`). Owner: networking stream.
 Scope of *this* document: the **lightweight edge agent** — the cheap, non-validating
 capture peer we deploy on many edge nodes. The central collection/analytics pipeline
 and all deployment economics are deliberately split out into the companion
 [bean-sentry-infrastructure.md](bean-sentry-infrastructure.md).
+
+> **Implementation note (built):** one deviation from §6's sketch — the event model is
+> encoded with bean's own **CBOR** codec, not protobuf, so the edge stays within the four
+> modules §2 promises (no new runtime dep). Tx-body capture is **decode-tolerant** (a
+> malformed/adversarial tx is still captured, never thrown on); follower tests run over a
+> real localhost socket (piped streams break when a short-lived writer thread exits). The
+> default uploader (`LocalDirUploader`) ships to `events.jsonl` + content-addressed raw
+> files so the agent is runnable with no central service; wire-format gateway uploaders
+> are the infra doc's concern.
 
 > One-line thesis, grounded in the code below: **a bean-sentry edge agent is a
 > capturing *subset* of the diffusion bundle bean already runs on every outbound
@@ -466,6 +477,13 @@ comparable wall-clock.
 Each stage is independently shippable and gated like every other bean milestone:
 **red→green, positive + negative tests, and (from S2) a live cross-check against a
 stock node or a bean full node.** A stage is not "done" until its gate is green.
+
+> **Status — all stages S0–S6 implemented + tested** (deterministic loopback/real-socket
+> tests in `sentry-*/src/test`). The one gate deferred to a live network is the S2 *live*
+> cross-check (overlap with a stock node's mempool) and S3's Koios/bean tip cross-check —
+> these belong in `integrationTest` against a reachable relay; the deterministic
+> equivalents (capture every offered tx incl. malformed; capture the real Conway-block
+> fixture with a verified body hash) are green in CI.
 
 ### S0 — Skeleton: event schema + spool + uploader stub (no network)
 **Deliver:** `sentry-event` protobuf + serializers; `sentry-spool` append-only segments;
