@@ -30,6 +30,9 @@ suppressPackageStartupMessages({
 args <- commandArgs(trailingOnly = TRUE)
 csv  <- if (length(args) >= 1) args[[1]] else "forge-metrics.csv"
 out  <- if (length(args) >= 2) args[[2]] else "forge-metrics.pdf"
+# The diffusion CSV (forge→network propagation) is optional: 3rd arg, else derived from the forge
+# CSV path (forge-metrics → forge-diffusion), else the conventional name next to it.
+dcsv <- if (length(args) >= 3) args[[3]] else sub("forge-metrics", "forge-diffusion", csv)
 
 if (!file.exists(csv)) stop(sprintf("no such file: %s (run a forge first)", csv))
 f <- read.csv(csv, stringsAsFactors = FALSE)
@@ -145,6 +148,47 @@ pB <- ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
 cap <- sprintf("cardano-bean · forge-metrics.csv · n=%d · generated %s",
                nrow(f), format(Sys.time(), "%Y-%m-%d %H:%M"))
 
+# ── panel C: block propagation (optional — only if forge-diffusion.csv exists) ─
+# forge = 0 (bytes ready) → announce (we rolled the header to a peer) → the first peer pulls.
+pC <- NULL
+if (file.exists(dcsv)) {
+  d <- read.csv(dcsv, stringsAsFactors = FALSE)
+  if (nrow(d) > 0) {
+    dord <- unique(d[order(d$slot), "block_no"])
+    pull_cols <- grep("^pull[0-9]+_ms$", names(d), value = TRUE)
+    pulls <- d %>%
+      select(block_no, all_of(pull_cols)) %>%
+      pivot_longer(all_of(pull_cols), names_to = "which", values_to = "ms",
+                   values_drop_na = TRUE) %>%
+      mutate(event = "pull")
+    ann <- d %>%
+      transmute(block_no, ms = announce_ms, event = "announce") %>%
+      filter(!is.na(ms))
+    events <- bind_rows(ann, pulls) %>%
+      mutate(forge = factor(as.character(block_no), levels = as.character(dord)))
+    span <- events %>%  # forge(0) → last pull, the propagation timeline rule
+      group_by(forge) %>%
+      summarise(maxms = max(ms), .groups = "drop")
+    pC <- ggplot(events, aes(ms, forge)) +
+      geom_segment(data = span, aes(x = 0, xend = maxms, y = forge, yend = forge),
+                   inherit.aes = FALSE, colour = "grey80", linewidth = 1.1) +
+      geom_vline(xintercept = 0, colour = "grey60", linetype = "dashed") +
+      geom_point(aes(colour = event, shape = event, size = event)) +
+      scale_colour_manual(values = c(announce = "#E69F00", pull = "#0072B2"), name = NULL) +
+      scale_shape_manual(values = c(announce = 18, pull = 16), name = NULL) +
+      scale_size_manual(values = c(announce = 3.6, pull = 2.2), guide = "none") +
+      labs(
+        title = "block propagation: forge → announce → first pulls",
+        subtitle =
+          "each row a forged block · t=0 is forge (bytes ready) · ◆ announce, ● peer pulls",
+        x = "milliseconds after forge", y = "forged block"
+      ) +
+      theme_minimal(base_size = 12) +
+      theme(plot.title = element_text(face = "bold"), panel.grid.major.y = element_blank())
+    cat(sprintf("\ndiffusion: %d forged block(s) from %s\n", nrow(d), dcsv))
+  }
+}
+
 # ── compose + save (PDF is vector/pretty; also a PNG for quick viewing) ───────
 # Use cairo devices when available — they render the UTF-8 glyphs (σ, ≈, →, em-dash)
 # the default pdf()/png() devices drop. Fall back to the plain devices otherwise.
@@ -158,18 +202,27 @@ save_png <- function(file, plot, ...) {
     ggsave(file, plot, ..., dpi = 150, bg = "white")
   }
 }
+cap_theme <- theme(plot.caption = element_text(colour = "grey50"))
 if (requireNamespace("patchwork", quietly = TRUE)) {
   library(patchwork)
-  fig <- (pA / pB) +
-    plot_layout(heights = c(2, 1.1)) +
-    plot_annotation(caption = cap,
-                    theme = theme(plot.caption = element_text(colour = "grey50")))
-  ggsave(out, fig, width = 11, height = 9, device = pdf_dev)
-  save_png(png_out, fig, width = 11, height = 9)
+  if (is.null(pC)) {
+    fig <- (pA / pB) + plot_layout(heights = c(2, 1.1))
+    h <- 9
+  } else {
+    fig <- (pA / pB / pC) + plot_layout(heights = c(2, 1.1, 1.4)) # + diffusion timeline
+    h <- 12.5
+  }
+  fig <- fig + plot_annotation(caption = cap, theme = cap_theme)
+  ggsave(out, fig, width = 11, height = h, device = pdf_dev)
+  save_png(png_out, fig, width = 11, height = h)
 } else {
-  message("patchwork not installed — writing a 2-page PDF instead.")
+  message("patchwork not installed — writing a multi-page PDF instead.")
   pA <- pA + labs(caption = cap)
-  pdf_dev(out, width = 11, height = 6.5); print(pA); print(pB); dev.off()
+  pdf_dev(out, width = 11, height = 6.5)
+  print(pA)
+  print(pB)
+  if (!is.null(pC)) print(pC)
+  dev.off()
   save_png(png_out, pA, width = 11, height = 6.5)
 }
 cat(sprintf("\nwrote %s and %s\n", out, png_out))
