@@ -7,11 +7,17 @@ title: "From-genesis validating sync — full-mainnet result, profile, and speed
 
 > **Result.** A single `make genesis-replay` validated **all of mainnet from
 > genesis to the tip** — 8,803 immutable chunks, **121,759,698 transactions**,
-> every era (Byron→Shelley→Allegra→Mary→Alonzo→Babbage→Conway) — in **2 h 10 m at
-> 15,545 tx/s**, with **dangling=0, witness=0, conservation=0**. Every UTxO input
-> resolves, every Ed25519 vkey witness verifies, and value is conserved on all
-> ~122M txs. This document records the run, the throughput/profile data, the one
-> bug the full run exposed (and fixed), and the speed levers (with measurements).
+> every era (Byron→Shelley→Allegra→Mary→Alonzo→Babbage→Conway), 11.1M live UTxO —
+> with **dangling=0, witness=0, conservation=0**. Every UTxO input resolves, every
+> Ed25519 vkey witness verifies, and value is conserved on all ~122M txs.
+>
+> The first clean-sweep ran in **2 h 10 m at 15,545 tx/s**. After the speed levers
+> below (libsodium Ed25519 + `CoinUtxoMap` + native Blake2b + zero-copy chunk
+> slices + ed25519-dalek settled-history batch verify), the same full validation
+> now runs in **37.5 min at 54,111 tx/s — a 3.48× end-to-end speed-up**, still with
+> **0 violations** (re-verified 2026-06-19). This document records the run, the
+> throughput/profile data, the one bug the full run exposed (and fixed), and the
+> speed levers (with measurements).
 
 The engine is `MultiEraReplay` (`node-app/.../replay/`), driven by
 `GenesisReplayMain` / `make genesis-replay IMMUTABLE=<dir> GENESIS=<byron-genesis>`.
