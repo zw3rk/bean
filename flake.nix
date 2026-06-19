@@ -177,11 +177,22 @@
 
         # bean-sentry pipeline apps (ingest/enricher/fork-tracker/agent) — pure JDK, JRE bundled,
         # so importing systems need no JDK of their own. The NixOS module below runs these.
-        # (Building targets the host system; the deps hash is platform-independent.)
-        packages.bean-sentry = pkgs.callPackage ./nix/bean-sentry.nix {
-          inherit jdk gradle;
-          src = self;
-        };
+        #
+        # Packaged as a FOD over the pre-built `make sentry-release` bundle, NOT by building gradle
+        # in the nix sandbox (gradle can't TLS to the plugin portal there for its kotlin-dsl
+        # buildSrc plugin). The bundle is built where gradle works — `nix develop -c make
+        # sentry-release` (the .github workflow does this on a tag) — and published to a GitHub
+        # release; here we just fetch + JRE-wrap it. Bump `version` + `hash` per release
+        # (make sentry-release prints the hash). The bundle is platform-independent.
+        packages.bean-sentry =
+          let version = "4334ce13"; in
+          pkgs.callPackage ./nix/bean-sentry.nix {
+            inherit jdk;
+            bundle = pkgs.fetchurl {
+              url = "https://github.com/angerman/cardano-bean/releases/download/bean-sentry-${version}/bean-sentry-dist-${version}.tar.gz";
+              hash = "sha256-VA1AyaI2vZn4XZtKe+1c1QvKZAZTEFXuhkqjqXvloEk=";
+            };
+          };
       }) // {
         # System-independent output: the NixOS module an importing host wires in via
         #   imports = [ inputs.cardano-bean.nixosModules.bean-sentry ];

@@ -70,7 +70,7 @@ C_CY  := \033[36m
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master \
         genesis-replay ed25519-batch-lib forge-graph \
-        sentry sentry-ingest sentry-enricher sentry-forktracker sentry-dist
+        sentry sentry-ingest sentry-enricher sentry-forktracker sentry-dist sentry-release
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -194,6 +194,14 @@ sentry-dist: ## 📦 Build deployable distributions (installDist) for all sentry
 	@for a in $(SENTRY_APPS); do cp -r "$$a/build/install/$$a" "$(SENTRY_DIST)/"; done
 	@printf "$(C_B)✓ sentry distributions in $(SENTRY_DIST)/$(C_RST) — each <app>/bin/<app> (pure JDK, no native)\n"
 	@ls -1 $(SENTRY_DIST)
+
+SENTRY_VERSION ?= $(shell git rev-parse --short HEAD)
+SENTRY_TARBALL ?= build/bean-sentry-dist-$(SENTRY_VERSION).tar.gz
+sentry-release: sentry-dist ## 🚀 Tar the sentry bundle for a GitHub release + print its FOD hash
+	@tar --numeric-owner --owner=0 --group=0 --sort=name --mtime='@0' \
+	     -C "$(SENTRY_DIST)" -czf "$(SENTRY_TARBALL)" .
+	@printf "$(C_B)✓ $(SENTRY_TARBALL)$(C_RST)\n  url:  releases/download/<tag>/$(notdir $(SENTRY_TARBALL))\n  hash: "
+	@$(NIX) nix hash file --sri --type sha256 "$(SENTRY_TARBALL)"
 
 forge-serve: ## ⛏  Forge as a pool over wall-clock slots + serve N2N (POOL_DIR, EPOCH_NONCE=<hex>)
 	@test -n "$(strip $(EPOCH_NONCE))" || { printf "$(C_B)forge-serve needs EPOCH_NONCE$(C_RST) — the genesis epoch nonce (hex), e.g.\n  cardano-cli query protocol-state --testnet-magic $(strip $(FORGE_MAGIC)) | jq -r .csNonce\n"; exit 2; }

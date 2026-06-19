@@ -63,10 +63,21 @@ services.bean-sentry = {
 > (`wrapProgram --set-default JAVA_HOME`), built from cardano-bean's nixpkgs (which ships
 > `temurin-bin-25`). The importing host's nixpkgs needs nothing — `jrePackage` is an optional
 > override only. (`services.bean-sentry.jrePackage`, if set, must be ≥ 25; an assertion checks it.)
->
-> The package's gradle dependency cache is a fixed-output derivation; its `depsHash` is pinned in
-> `nix/bean-sentry.nix` and re-pinned when dependencies change (build once with `lib.fakeHash`, copy
-> the printed `got:` hash).
+
+#### Packaging = FOD over a pre-built bundle (not gradle-in-nix)
+
+`packages.bean-sentry` does **not** build gradle inside the nix sandbox — gradle can't TLS to the
+plugin portal there to fetch its `kotlin-dsl` buildSrc plugin (verified: even the dev shell fails
+offline on a fresh cache, so it's a portal download the sandbox blocks). Instead the bundle is built
+where gradle works and fetched as a FOD:
+
+1. **Build + publish** (CI does this on a `bean-sentry-<ver>` tag — `.github/workflows/bean-sentry-release.yml`):
+   `nix develop -c make sentry-release` → `build/bean-sentry-dist-<ver>.tar.gz` (+ prints the SRI hash)
+   → uploaded to a GitHub release. Verified end-to-end: the resulting nix package's launchers run
+   with a fully clean env (bundled JRE, no dev shell).
+2. **Consume**: `flake.nix` `packages.bean-sentry` `fetchurl`s that tarball and JRE-wraps it. Bump
+   `version` + `hash` there per release (the values `make sentry-release` printed). The bundle is
+   platform-independent — one tarball serves every system; each wraps its own JDK.
 
 ## 2. Resource budget (64 GB · 4c/8t)
 

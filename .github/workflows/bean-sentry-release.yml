@@ -1,0 +1,38 @@
+# Publish the pre-built bean-sentry bundle on a `bean-sentry-*` tag, so the flake's FOD just
+# fetches it (nix never rebuilds gradle — gradle can't reach the plugin portal in the nix sandbox).
+# Build happens in the dev shell, where gradle works normally.
+#
+# Flow: tag `bean-sentry-<ver>` → this builds `bean-sentry-dist-<ver>.tar.gz` + uploads it to the
+# release → paste the printed hash + bump `version` in flake.nix's packages.bean-sentry.
+name: bean-sentry release
+
+on:
+  push:
+    tags:
+      - 'bean-sentry-*'
+
+permissions:
+  contents: write # create the release + upload the asset
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v27
+        with:
+          extra_nix_config: |
+            accept-flake-config = true
+
+      - name: Build the sentry bundle (gradle, in the dev shell)
+        run: |
+          VERSION="${GITHUB_REF_NAME#bean-sentry-}"
+          nix develop --accept-flake-config -c make sentry-release SENTRY_VERSION="$VERSION"
+          echo "Bundle hash (paste into flake.nix packages.bean-sentry):"
+          nix hash file --sri --type sha256 build/bean-sentry-dist-"$VERSION".tar.gz
+
+      - name: Publish the bundle to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/bean-sentry-dist-*.tar.gz
