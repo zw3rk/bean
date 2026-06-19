@@ -22,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.crypto.Bls12381;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.crypto.sodium.Bls12381;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
 import java.util.Arrays;

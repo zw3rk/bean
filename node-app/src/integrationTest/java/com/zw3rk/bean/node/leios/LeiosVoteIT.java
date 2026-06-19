@@ -19,7 +19,7 @@ package com.zw3rk.bean.node.leios;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.crypto.Bls12381;
+import com.zw3rk.bean.crypto.sodium.Bls12381;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
