@@ -19,6 +19,8 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Small CBOR-iteration combinators shared by the Conway codecs. The Conway wire format is full of
@@ -82,6 +84,27 @@ final class ConwayCbor {
         entry.read((int) r.readUInt());
       }
     }
+  }
+
+  /**
+   * As {@link #forEachMapEntry} but rejects a repeated integer key (F3). This matches the Haskell
+   * ledger's {@code SparseKeyed} decoder, whose {@code applyField} raises {@code "Duplicate key:"}
+   * on a key it has already seen (cardano-ledger-binary {@code Decoding/Coders.hs}). Use it
+   * <b>only</b> for the keyed wire maps the node decodes that way — the {@code transaction_body}
+   * and {@code witness_set} — never for value maps (withdrawals, multiasset, cost-models,
+   * governance/committee maps), where the node's decoder is not {@code SparseKeyed} and rejecting a
+   * duplicate would over-strictly diverge.
+   */
+  static void forEachMapEntryNoDuplicateKeys(CborReader r, EntryReader entry) {
+    Set<Integer> seen = new HashSet<>();
+    forEachMapEntry(
+        r,
+        key -> {
+          if (!seen.add(key)) {
+            throw new IllegalStateException("duplicate key " + key + " in a keyed transaction map");
+          }
+          entry.read(key);
+        });
   }
 
   /** Iterate a map whose keys are byte strings, leaving the reader at each value. */

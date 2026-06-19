@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.bytes;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntryNoDuplicateKeys;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -86,6 +87,16 @@ public final class ConwayTx {
       r.readNull(); // no auxiliary data
     } else {
       rawAuxiliaryData = bytes(r.readRawItem());
+    }
+    // F2: reject trailing bytes after the transaction. The node decodes a standalone tx / GenTx
+    // with
+    // decodeFull, which fails on any leftover; bean must too, so it never admits or diffuses a tx
+    // the
+    // network drops at deserialization. This is the standalone path only — the in-block decoder
+    // reads
+    // each tx via decodeBody/decodeWitnessSet on already-sliced bytes, so it is unaffected.
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after transaction");
     }
     return new DecodedTransaction(
         decodeBody(rawBody),
@@ -299,7 +310,8 @@ public final class ConwayTx {
     // The withdrawals (reward account ‖ coin): the network-id check (TX-6, phase-1) needs the
     // account headers; the phase-2 TxInfo withdrawals map needs the per-account coin (B3).
     List<Transaction.Withdrawal> withdrawalEntries = new ArrayList<>();
-    forEachMapEntry(
+    // F3: the transaction_body is a SparseKeyed map in the node — a duplicate key is rejected.
+    forEachMapEntryNoDuplicateKeys(
         r,
         key -> {
           switch (key) {
@@ -992,7 +1004,8 @@ public final class ConwayTx {
     List<WitnessSet.PlutusScript> plutusV3 = new ArrayList<>();
     List<byte[]> plutusDatums = new ArrayList<>();
     List<WitnessSet.Redeemer> redeemers = new ArrayList<>();
-    forEachMapEntry(
+    // F3: the witness_set is a SparseKeyed map in the node — a duplicate key is rejected.
+    forEachMapEntryNoDuplicateKeys(
         r,
         key -> {
           switch (key) {
@@ -1055,7 +1068,10 @@ public final class ConwayTx {
                           new WitnessSet.PlutusScript(
                               WitnessSet.PlutusScript.Language.V3, bytes(r.readByteString()))));
             }
-            default -> r.skipValue();
+            // F4: the witness_set is a SparseKeyed map in the node — an unknown key is rejected,
+            // not
+            // skipped (mirrors the strict transaction_body default above).
+            default -> throw new IllegalStateException("unknown witness_set key " + key);
           }
         });
     return new WitnessSet(
