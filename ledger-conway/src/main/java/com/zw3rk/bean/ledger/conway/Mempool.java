@@ -26,6 +26,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -180,6 +181,14 @@ public final class Mempool {
   // latency (mirrors storage ChainDb.tipVersion/awaitTipChange for chain growth).
   private long changeVersion;
 
+  // Admission policy (STRICT by default) and the optional observer the admit path notifies on every
+  // submission. Orthogonal to full/relaxed validation: the forge/diffuse set holds only valid txs
+  // in
+  // every mode; the mode/observer only decide whether a rejected tx is recorded or dropped. See
+  // AdmissionMode / TxObserver.
+  private AdmissionMode admissionMode = AdmissionMode.STRICT;
+  private TxObserver observer = TxObserver.NONE;
+
   /**
    * The base UTxO the working overlay is layered over (POOL-1/POOL-4). In a full node this is the
    * <em>live</em> view kept current by followed blocks, so re-wrapping it on {@link #revalidate()}
@@ -298,42 +307,117 @@ public final class Mempool {
             : new LedgerValidator(working, updated, networkId, slotTime);
   }
 
+  /** The current admission mode ({@link AdmissionMode#STRICT} by default). */
+  public synchronized AdmissionMode admissionMode() {
+    return admissionMode;
+  }
+
+  /**
+   * Set the admission mode. {@link AdmissionMode#STRICT} (the default) is the only stance a
+   * forging/relaying node should run; {@link AdmissionMode#LENIENT} is the substrate for a passive
+   * sentry. Neither admits an invalid transaction to the forge/diffuse set.
+   */
+  public synchronized void setAdmissionMode(AdmissionMode mode) {
+    this.admissionMode = Objects.requireNonNull(mode, "mode");
+  }
+
+  /**
+   * Register the observer notified on every {@link #admit} attempt with the mempool's verdict — the
+   * seam a passive sentry uses to record transactions (including invalid ones) without the node
+   * admitting or forging them. Pass {@code null} to clear (back to {@link TxObserver#NONE}).
+   */
+  public synchronized void observe(TxObserver observer) {
+    this.observer = observer == null ? TxObserver.NONE : observer;
+  }
+
   /**
    * Admit a standalone Conway transaction CBOR ({@code [body, wits, is_valid, aux/null]}). Returns
    * {@link Accepted} (also, idempotently, for a transaction already held) or {@link Rejected} with
-   * a human-readable reason (malformed, failed validation, mempool full).
+   * a human-readable reason (malformed, failed validation, mempool full). Every outcome — in any
+   * {@link AdmissionMode} — is reported to the registered {@link TxObserver} before it is returned,
+   * so a passive listener records even rejected transactions instead of dropping them silently. A
+   * rejected transaction is never stored, regardless of mode.
    */
   public synchronized Result admit(byte[] standaloneTxCbor) {
     // POOL-6: reject an oversized blob before spending decode/validation effort on it. The mux caps
     // a single message at 16 MiB; a valid Conway tx is at most maxTxSize (tens of KB), so a 1 MiB
     // ceiling is far above any real tx yet bounds wasted work on a hostile submission.
     if (standaloneTxCbor.length > MAX_TX_BYTES) {
-      return new Rejected(
-          "transaction too large (" + standaloneTxCbor.length + " > " + MAX_TX_BYTES + " bytes)");
+      return observed(
+          standaloneTxCbor,
+          null,
+          new Rejected(
+              "transaction too large ("
+                  + standaloneTxCbor.length
+                  + " > "
+                  + MAX_TX_BYTES
+                  + " bytes)"),
+          TxObserver.Verdict.RESOURCE);
     }
     Tx tx;
     try {
       tx = Tx.decode(standaloneTxCbor);
     } catch (RuntimeException e) {
-      return new Rejected("malformed transaction: " + e.getMessage());
+      return observed(
+          standaloneTxCbor,
+          null,
+          new Rejected("malformed transaction: " + e.getMessage()),
+          TxObserver.Verdict.MALFORMED);
     }
     byte[] txId = tx.transaction().txId();
     if (acceptedIds.contains(HEX.formatHex(txId))) {
-      return new Accepted(txId); // already held — accept idempotently
+      // already held — accept idempotently
+      return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
     }
     if (bytes + tx.size() > maxBytes) {
-      return new Rejected("mempool byte budget exceeded (" + maxBytes + ")");
+      return observed(
+          standaloneTxCbor,
+          txId,
+          new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
+          TxObserver.Verdict.RESOURCE);
     }
     try {
       Optional<Reject> reason = validate(tx);
       if (reason.isPresent()) {
-        return new Rejected(reason.get().message(), reason.get().structured());
+        return observed(
+            standaloneTxCbor,
+            txId,
+            new Rejected(reason.get().message(), reason.get().structured()),
+            TxObserver.Verdict.INVALID);
       }
     } catch (RuntimeException e) {
-      return new Rejected("internal validation error: " + e.getMessage());
+      return observed(
+          standaloneTxCbor,
+          txId,
+          new Rejected("internal validation error: " + e.getMessage()),
+          TxObserver.Verdict.INVALID);
     }
     store(tx, txId);
-    return new Accepted(txId);
+    return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+  }
+
+  /**
+   * Notify the registered observer of an admission outcome, then return that outcome unchanged. A
+   * no-op (and allocation-free) when no observer is registered. An observer that throws is ignored:
+   * a sentry sink must never break admission.
+   */
+  private Result observed(byte[] rawTx, byte[] txId, Result result, TxObserver.Verdict verdict) {
+    if (observer != TxObserver.NONE) {
+      String reason = "";
+      Optional<ConwayApplyTxErr> structured = Optional.empty();
+      if (result instanceof Rejected r) {
+        reason = r.reason();
+        structured = r.structured();
+      }
+      try {
+        observer.observed(
+            new TxObserver.Observation(
+                rawTx, Optional.ofNullable(txId), verdict, admissionMode, reason, structured));
+      } catch (RuntimeException ignored) {
+        // An observer (e.g. a sentry sink) must never break admission. Swallow its failure.
+      }
+    }
+    return result;
   }
 
   /**

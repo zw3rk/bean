@@ -28,6 +28,7 @@ import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
 import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
 import com.zw3rk.bean.plutus.uplc.UplcParser;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -577,5 +578,100 @@ final class MempoolTest {
     mempool.revalidate(new HashMap<>());
     assertEquals(0, mempool.size(), "a tx whose input is gone is dropped on revalidation");
     assertEquals(0, mempool.byteSize());
+  }
+
+  // ---- P0: AdmissionMode + TxObserver (strict/lenient + the record-don't-drop sentry door) ----
+
+  /** A bad-witness (decodable but invalid) standalone tx spending {@code input}. */
+  private static byte[] invalidWitnessTx(Transaction.Input input) {
+    byte[] secret = filled(32, 0x42);
+    byte[] vkey = Ed25519.derivePublicKey(secret);
+    byte[] wrongSig = Ed25519.sign(secret, Blake2b.hash256(new byte[] {9})); // signs the wrong msg
+    byte[] badWits =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(vkey)
+            .writeBytes(wrongSig)
+            .toByteArray();
+    return standaloneTx(input, 1000, badWits);
+  }
+
+  @Test
+  void admissionModeDefaultsToStrict() {
+    assertEquals(AdmissionMode.STRICT, Mempool.witnessesValid(1 << 20).admissionMode());
+    assertEquals(
+        AdmissionMode.STRICT, new Mempool(new HashMap<>(), null, -1, 1 << 20).admissionMode());
+  }
+
+  @Test
+  void observerSeesEveryVerdictWithRawBytesAndId() {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    List<TxObserver.Observation> seen = new ArrayList<>();
+    mempool.observe(seen::add);
+
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] good = standaloneTx(a, 1000, noWits);
+
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(good)); // ACCEPTED
+    mempool.admit(new byte[] {0x00, 0x01}); // MALFORMED (undecodable)
+    mempool.admit(invalidWitnessTx(new Transaction.Input(filled(32, 0x0B), 0))); // INVALID
+
+    assertEquals(3, seen.size(), "the observer is notified once per admission attempt");
+
+    TxObserver.Observation accepted = seen.get(0);
+    assertEquals(TxObserver.Verdict.ACCEPTED, accepted.verdict());
+    assertTrue(accepted.txId().isPresent(), "an accepted tx carries its id");
+    assertArrayEquals(good, accepted.rawTx(), "the observer receives the exact submitted bytes");
+    assertEquals(AdmissionMode.STRICT, accepted.mode());
+
+    TxObserver.Observation malformed = seen.get(1);
+    assertEquals(TxObserver.Verdict.MALFORMED, malformed.verdict());
+    assertFalse(malformed.txId().isPresent(), "undecodable bytes have no id");
+
+    TxObserver.Observation invalid = seen.get(2);
+    assertEquals(TxObserver.Verdict.INVALID, invalid.verdict());
+    assertTrue(invalid.txId().isPresent(), "a decodable-but-invalid tx still has an id");
+    assertFalse(invalid.reason().isBlank(), "a rejection carries a human-readable reason");
+  }
+
+  @Test
+  void lenientModeRecordsInvalidTxWithoutAdmittingItToTheForgeSet() {
+    // The sentry substrate: a lenient node surfaces even an invalid (but decodable) tx to the
+    // observer rather than dropping it silently — yet it must NEVER hold it in the forge/diffuse
+    // set. No mode may make the node forge a fundamentally invalid transaction.
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    mempool.setAdmissionMode(AdmissionMode.LENIENT);
+    List<TxObserver.Observation> seen = new ArrayList<>();
+    mempool.observe(seen::add);
+
+    Mempool.Result result =
+        mempool.admit(invalidWitnessTx(new Transaction.Input(filled(32, 0x0A), 0)));
+
+    assertInstanceOf(
+        Mempool.Rejected.class, result, "an invalid tx is never admitted to the forge set");
+    assertEquals(
+        0, mempool.size(), "a lenient node still keeps invalid txs out of the forge/diffuse set");
+    assertEquals(1, seen.size(), "but the invalid tx is recorded, not dropped silently");
+    assertEquals(TxObserver.Verdict.INVALID, seen.get(0).verdict());
+    assertEquals(AdmissionMode.LENIENT, seen.get(0).mode());
+  }
+
+  @Test
+  void aThrowingObserverNeverBreaksAdmission() {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    mempool.observe(
+        observation -> {
+          throw new RuntimeException("observer blew up");
+        });
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
+    Mempool.Result result = mempool.admit(standaloneTx(a, 1000, noWits));
+    assertInstanceOf(
+        Mempool.Accepted.class, result, "a misbehaving observer cannot fail admission");
+    assertEquals(1, mempool.size());
   }
 }
