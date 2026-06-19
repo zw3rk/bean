@@ -100,7 +100,11 @@ final class ChainSyncCodecTest {
   @Test
   void decodesRollForwardPreservingHeaderBytes() {
     byte[] header =
-        new CborWriter().writeArrayHeader(2).writeUInt(6).writeCborInCbor(new byte[] {1, 2, 3}).toByteArray();
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(6)
+            .writeCborInCbor(new byte[] {1, 2, 3})
+            .toByteArray();
     byte[] msg =
         new CborWriter()
             .writeArrayHeader(3)
@@ -115,6 +119,23 @@ final class ChainSyncCodecTest {
     assertArrayEquals(header, rf.header());
     assertEquals(7, rf.tip().blockNo());
     assertTrue(rf.tip().point().isOrigin());
+  }
+
+  @Test
+  void rejectsAnOversizedRollForwardHeader() {
+    // CONS-9: a followed header above the 16 kB DoS cap (a real Conway header is ~1 kB) is rejected
+    // before it is materialised. Here the header item is a >16 kB byte string.
+    byte[] bigHeader = new CborWriter().writeBytes(new byte[16 * 1024 + 1]).toByteArray();
+    byte[] msg =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(2)
+            .writeEncoded(bigHeader)
+            .writeArrayHeader(2)
+            .writeArrayHeader(0)
+            .writeUInt(7) // tip [origin, 7]
+            .toByteArray();
+    assertThrows(ProtocolException.class, () -> ChainSync.decode(reader(msg)));
   }
 
   @Test

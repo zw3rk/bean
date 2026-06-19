@@ -55,6 +55,15 @@ public final class ChainSync {
   private static final int MSG_INTERSECT_NOT_FOUND = 6;
   private static final int MSG_CLIENT_DONE = 7;
 
+  /**
+   * Generous DoS bound on a followed RollForward header (CONS-9). The ChainSync ingress cap (462
+   * kB) already bounds the whole message, but a real Conway header is ~1 kB (the node's {@code
+   * maxBlockHeaderSize} is ~1100), so an explicit 16 kB cap rejects an absurdly-oversized header
+   * before it is materialised/decoded/hashed — a framing/DoS guard, well above any header the
+   * network produces (never a false reject), not a consensus-validity rule.
+   */
+  private static final int MAX_HEADER_BYTES = 16 * 1024;
+
   // ----- encode (initiator messages) -----
 
   public static byte[] requestNext() {
@@ -176,6 +185,10 @@ public final class ChainSync {
         // Capture the header item verbatim (it may be a bare [eraIdx, header]
         // array or a tag-24-wrapped form); BlockHeader.decode peels it.
         byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+        if (header.length > MAX_HEADER_BYTES) {
+          throw new ProtocolException(
+              "RollForward header " + header.length + " bytes exceeds cap " + MAX_HEADER_BYTES);
+        }
         yield new ChainSyncMessage.RollForward(header, readTip(r));
       }
       case MSG_ROLL_BACKWARD -> {
