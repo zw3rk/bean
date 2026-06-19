@@ -1,0 +1,215 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.http;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import com.zw3rk.bean.index.IndexQuery;
+import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.index.MatchFilter;
+import com.zw3rk.bean.index.Pattern;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.Executors;
+
+/**
+ * A Kupo-compatible HTTP read API over the index (ADR-0011) — drop-in for tooling that already
+ * speaks Kupo. Routes: {@code GET /matches[/{pattern}]} (with {@code spent}/{@code unspent}/{@code
+ * order}/{@code created_*}/{@code spent_*} query params), {@code GET /datums/{hash}}, {@code GET
+ * /scripts/{hash}}, {@code GET /metadata/{slot}}, {@code GET /checkpoints}, {@code GET /patterns},
+ * {@code GET /health}.
+ *
+ * <p>The index is single-writer; every handler reads under {@code synchronized(index)}, so a
+ * co-running ingest driver must mutate under the same monitor. Backed by the JDK HTTP server with a
+ * virtual-thread executor — no third-party web dependency (ADR-0011 dep policy).
+ */
+public final class KupoHttpServer implements AutoCloseable {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private final InMemoryIndex index;
+  private final IndexQuery query;
+  private volatile boolean connected = true;
+  private HttpServer server;
+
+  public KupoHttpServer(InMemoryIndex index) {
+    this.index = Objects.requireNonNull(index, "index");
+    this.query = new IndexQuery(index);
+  }
+
+  /** Start on {@code port} (0 = ephemeral); returns the bound port. */
+  public int start(int port) throws IOException {
+    server = HttpServer.create(new InetSocketAddress(port), 0);
+    server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+    server.createContext("/", this::dispatch);
+    server.start();
+    return server.getAddress().getPort();
+  }
+
+  public void setConnected(boolean connected) {
+    this.connected = connected;
+  }
+
+  @Override
+  public void close() {
+    if (server != null) {
+      server.stop(0);
+    }
+  }
+
+  private void dispatch(HttpExchange ex) throws IOException {
+    try {
+      if (!"GET".equals(ex.getRequestMethod())) {
+        respond(ex, 405, Json.obj().str("error", "method not allowed").build());
+        return;
+      }
+      String path = ex.getRequestURI().getPath();
+      Map<String, String> q = queryParams(ex);
+      synchronized (index) {
+        route(ex, path, q);
+      }
+    } catch (IllegalArgumentException bad) {
+      respond(ex, 400, Json.obj().str("error", String.valueOf(bad.getMessage())).build());
+    } catch (RuntimeException err) {
+      respond(ex, 500, Json.obj().str("error", String.valueOf(err.getMessage())).build());
+    }
+  }
+
+  private void route(HttpExchange ex, String path, Map<String, String> q) throws IOException {
+    if (path.equals("/health")) {
+      respond(ex, 200, KupoJson.health(index.tip().orElse(null), connected));
+    } else if (path.equals("/matches")) {
+      respond(ex, 200, KupoJson.matches(query.query(Pattern.any(), filterOf(q))));
+    } else if (path.startsWith("/matches/")) {
+      Pattern pattern = KupoPattern.parse(segment(path, "/matches/"));
+      respond(ex, 200, KupoJson.matches(query.query(pattern, filterOf(q))));
+    } else if (path.startsWith("/datums/")) {
+      Optional<byte[]> d = index.datum(HEX.parseHex(segment(path, "/datums/")));
+      if (d.isPresent()) {
+        respond(ex, 200, KupoJson.datum(d.get()));
+      } else {
+        respond(ex, 404, Json.obj().nul("datum").build());
+      }
+    } else if (path.startsWith("/scripts/")) {
+      Optional<com.zw3rk.bean.index.ScriptEntry> s =
+          index.script(HEX.parseHex(segment(path, "/scripts/")));
+      if (s.isPresent()) {
+        respond(ex, 200, KupoJson.script(s.get()));
+      } else {
+        respond(ex, 404, Json.obj().nul("script").build());
+      }
+    } else if (path.startsWith("/metadata/")) {
+      long slot = Long.parseLong(segment(path, "/metadata/"));
+      Json.Arr arr = Json.arr();
+      for (InMemoryIndex.MetadataEntry m : index.metadata(slot)) {
+        arr.raw(
+            Json.obj()
+                .str("transaction_id", m.txId())
+                .str("raw_metadata", HEX.formatHex(m.bytes()))
+                .build());
+      }
+      respond(ex, 200, arr.build());
+    } else if (path.equals("/checkpoints")) {
+      Json.Arr arr = Json.arr();
+      index
+          .tip()
+          .ifPresent(
+              t -> arr.raw(Json.obj().num("slot_no", t.slot()).str("header_hash", t.hashHex()).build()));
+      respond(ex, 200, arr.build());
+    } else if (path.equals("/patterns")) {
+      respond(ex, 200, Json.arr().str("*").build());
+    } else {
+      respond(ex, 404, Json.obj().str("error", "not found").build());
+    }
+  }
+
+  /** Build a {@link MatchFilter} from the Kupo query parameters. */
+  private static MatchFilter filterOf(Map<String, String> q) {
+    MatchFilter f = MatchFilter.ALL;
+    if (q.containsKey("unspent")) {
+      f = f.withSpentness(MatchFilter.Spentness.UNSPENT);
+    } else if (q.containsKey("spent")) {
+      f = f.withSpentness(MatchFilter.Spentness.SPENT);
+    }
+    if ("most_recent_first".equals(q.get("order"))) {
+      f = f.withOrder(MatchFilter.Order.MOST_RECENT_FIRST);
+    }
+    if (q.containsKey("created_after")) {
+      f = f.withCreatedAfter(slot(q.get("created_after")));
+    }
+    if (q.containsKey("created_before")) {
+      f = f.withCreatedBefore(slot(q.get("created_before")));
+    }
+    if (q.containsKey("spent_after")) {
+      f = f.withSpentAfter(slot(q.get("spent_after")));
+    }
+    if (q.containsKey("spent_before")) {
+      f = f.withSpentBefore(slot(q.get("spent_before")));
+    }
+    return f;
+  }
+
+  /** A Kupo slot bound is {@code slot_no} or {@code slot_no.header_hash}; take the slot. */
+  private static long slot(String value) {
+    int dot = value.indexOf('.');
+    return Long.parseLong(dot < 0 ? value : value.substring(0, dot));
+  }
+
+  private static String segment(String path, String prefix) {
+    return URLDecoder.decode(path.substring(prefix.length()), StandardCharsets.UTF_8);
+  }
+
+  private static Map<String, String> queryParams(HttpExchange ex) {
+    Map<String, String> map = new java.util.HashMap<>();
+    String raw = ex.getRequestURI().getRawQuery();
+    if (raw == null || raw.isEmpty()) {
+      return map;
+    }
+    for (String pair : raw.split("&")) {
+      int eq = pair.indexOf('=');
+      String key = URLDecoder.decode(eq < 0 ? pair : pair.substring(0, eq), StandardCharsets.UTF_8);
+      String val = eq < 0 ? "" : URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+      map.put(key, val);
+    }
+    return map;
+  }
+
+  private static void respond(HttpExchange ex, int status, String body) throws IOException {
+    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+    ex.getResponseHeaders().set("Content-Type", "application/json");
+    ex.sendResponseHeaders(status, bytes.length);
+    try (OutputStream os = ex.getResponseBody()) {
+      os.write(bytes);
+    }
+  }
+
+  /** Exposed for tests: the matches a pattern+params would return, as JSON. */
+  List<Match> queryMatches(String pattern, Map<String, String> params) {
+    synchronized (index) {
+      return query.query(KupoPattern.parse(pattern), filterOf(params));
+    }
+  }
+}

@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.index.cnt;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -124,5 +126,68 @@ public final class Bech32 {
       r[i] = out.get(i);
     }
     return r;
+  }
+
+  /** A decoded bech32 string: its human-readable prefix and the raw 8-bit data payload. */
+  public record Decoded(String hrp, byte[] data) {
+    public Decoded {
+      data = data.clone();
+    }
+
+    /** The decoded payload (for a Cardano address, the raw address bytes). <b>Returns a copy.</b> */
+    @Override
+    public byte[] data() {
+      return data.clone();
+    }
+  }
+
+  /**
+   * Decode a bech32 string and verify its checksum (constant 1). Lowercase is expected (the Cardano
+   * convention); a bad separator, character, checksum, or padding throws {@link
+   * IllegalArgumentException}.
+   */
+  public static Decoded decode(String bech) {
+    Objects.requireNonNull(bech, "bech");
+    int sep = bech.lastIndexOf('1');
+    if (sep < 1 || sep + 7 > bech.length()) {
+      throw new IllegalArgumentException("invalid bech32: missing/short data part");
+    }
+    String hrp = bech.substring(0, sep);
+    String dataPart = bech.substring(sep + 1);
+    int[] values = new int[dataPart.length()];
+    for (int i = 0; i < dataPart.length(); i++) {
+      int v = CHARSET.indexOf(dataPart.charAt(i));
+      if (v < 0) {
+        throw new IllegalArgumentException("invalid bech32 character: " + dataPart.charAt(i));
+      }
+      values[i] = v;
+    }
+    int[] exp = hrpExpand(hrp);
+    int[] combined = new int[exp.length + values.length];
+    System.arraycopy(exp, 0, combined, 0, exp.length);
+    System.arraycopy(values, 0, combined, exp.length, values.length);
+    if (polymod(combined) != 1) {
+      throw new IllegalArgumentException("invalid bech32 checksum");
+    }
+    return new Decoded(hrp, toBytes(Arrays.copyOf(values, values.length - 6)));
+  }
+
+  /** Re-pack 5-bit groups into 8-bit bytes, requiring zero padding (BIP-173 decode). */
+  private static byte[] toBytes(int[] data5) {
+    int acc = 0;
+    int bits = 0;
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (int v : data5) {
+      acc = (acc << 5) | v;
+      bits += 5;
+      if (bits >= 8) {
+        bits -= 8;
+        out.write((acc >>> bits) & 0xFF);
+      }
+    }
+    if (bits >= 5 || ((acc << (8 - bits)) & 0xFF) != 0) {
+      throw new IllegalArgumentException("invalid bech32 padding");
+    }
+    return out.toByteArray();
   }
 }

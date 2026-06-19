@@ -30,49 +30,49 @@ import java.util.List;
 import java.util.Map;
 
 /** Small deterministic builders shared across bean-index tests. */
-final class Fixtures {
+public final class Fixtures {
 
   private Fixtures() {}
 
-  static byte[] bytes(int len, int fill) {
+  public static byte[] bytes(int len, int fill) {
     byte[] b = new byte[len];
     Arrays.fill(b, (byte) fill);
     return b;
   }
 
   /** A 32-byte transaction id / block hash filled with {@code fill}. */
-  static byte[] txId(int fill) {
+  public static byte[] txId(int fill) {
     return bytes(32, fill);
   }
 
   /** A 32-byte hash. */
-  static byte[] hash32(int fill) {
+  public static byte[] hash32(int fill) {
     return bytes(32, fill);
   }
 
   /** A 28-byte credential / policy / script hash. */
-  static byte[] hash28(int fill) {
+  public static byte[] hash28(int fill) {
     return bytes(28, fill);
   }
 
-  static IndexPoint point(long slot, int hashFill) {
+  public static IndexPoint point(long slot, int hashFill) {
     return new IndexPoint(slot, hash32(hashFill));
   }
 
   /** An asset under a one-byte-repeated policy id with a UTF-8 asset name. */
-  static AssetId asset(int policyFill, String name) {
+  public static AssetId asset(int policyFill, String name) {
     return new AssetId(hash28(policyFill), name.getBytes(StandardCharsets.UTF_8));
   }
 
   /** A single-asset bundle of {@code qty}. */
-  static MultiAsset oneAsset(AssetId id, long qty) {
+  public static MultiAsset oneAsset(AssetId id, long qty) {
     Map<AssetId, BigInteger> m = new LinkedHashMap<>();
     m.put(id, BigInteger.valueOf(qty));
     return new MultiAsset(m);
   }
 
   /** A fake but well-formed Shelley base-address byte string (header + payment + stake). */
-  static byte[] baseAddress(int paymentFill, int stakeFill) {
+  public static byte[] baseAddress(int paymentFill, int stakeFill) {
     byte[] a = new byte[1 + 28 + 28];
     a[0] = 0x00; // type 0: payment key-hash + stake key-hash, testnet
     System.arraycopy(hash28(paymentFill), 0, a, 1, 28);
@@ -82,29 +82,31 @@ final class Fixtures {
 
   // ---- transaction / block builders ------------------------------------------------------------
 
-  static Transaction.Input input(int txidFill, long index) {
+  public static Transaction.Input input(int txidFill, long index) {
     return new Transaction.Input(txId(txidFill), index);
   }
 
-  static Transaction.Output adaOut(byte[] address, long coin) {
+  public static Transaction.Output adaOut(byte[] address, long coin) {
     return new Transaction.Output(address, Transaction.Value.ada(coin));
   }
 
-  static Transaction.Output assetOut(byte[] address, long coin, MultiAsset assets) {
+  public static Transaction.Output assetOut(byte[] address, long coin, MultiAsset assets) {
     return new Transaction.Output(address, new Transaction.Value(coin, assets));
   }
 
-  static Transaction.Output datumOut(byte[] address, long coin, Transaction.Output.OutputDatum datum) {
+  public static Transaction.Output datumOut(
+      byte[] address, long coin, Transaction.Output.OutputDatum datum) {
     return new Transaction.Output(address, Transaction.Value.ada(coin), 0, 0, null, datum);
   }
 
   /** A plain transaction with no mint / certificates / collateral. */
-  static Transaction tx(int txidFill, List<Transaction.Input> inputs, List<Transaction.Output> outputs) {
+  public static Transaction tx(
+      int txidFill, List<Transaction.Input> inputs, List<Transaction.Output> outputs) {
     return new Transaction(txId(txidFill), inputs, outputs, 0L);
   }
 
   /** A transaction that mints/burns {@code mint}. */
-  static Transaction txMint(
+  public static Transaction txMint(
       int txidFill,
       List<Transaction.Input> inputs,
       List<Transaction.Output> outputs,
@@ -124,27 +126,27 @@ final class Fixtures {
   }
 
   /** A transaction with collateral (for the phase-2-failed / invalid path). */
-  static Transaction txWithCollateral(
+  public static Transaction txWithCollateral(
       int txidFill, List<Transaction.Output> outputs, Transaction.Collateral collateral) {
     return new Transaction(
         txId(txidFill), List.of(), outputs, 0L, 0L, 0L, Certificates.NONE, collateral);
   }
 
-  static WitnessSet emptyWits() {
+  public static WitnessSet emptyWits() {
     return new WitnessSet(List.of());
   }
 
-  static WitnessSet.PlutusScript plutusScript(WitnessSet.PlutusScript.Language lang, int fill) {
+  public static WitnessSet.PlutusScript plutusScript(WitnessSet.PlutusScript.Language lang, int fill) {
     return new WitnessSet.PlutusScript(lang, bytes(20, fill));
   }
 
   /** A validity-tagged block transaction with the given witness set + optional aux data. */
-  static BlockTransaction btx(Transaction tx, WitnessSet wits, byte[] aux, boolean valid) {
+  public static BlockTransaction btx(Transaction tx, WitnessSet wits, byte[] aux, boolean valid) {
     return new BlockTransaction(tx, tx.txId(), wits, new byte[0], aux, valid);
   }
 
   /** A valid block transaction with an empty witness set and no metadata. */
-  static BlockTransaction btx(Transaction tx) {
+  public static BlockTransaction btx(Transaction tx) {
     return btx(tx, emptyWits(), null, true);
   }
 }
