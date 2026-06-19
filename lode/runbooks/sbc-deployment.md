@@ -68,16 +68,36 @@ glibc ≥ 2.36 (the binaries need ≤ 2.33). Statically verified; **do one on-de
 smoke-test the first time** (the build host can't run aarch64-Linux binaries). See the
 feasibility note for the `separateDebugInfo` / virtiofs root-cause that this resolves.
 
+**First run on the board (no nix/JDK needed there).** The bundle carries the JDK +
+all native libs; you still provide two things at runtime — the network config and a
+Conway snapshot — both fetchable on the board:
+
 ```bash
-# ship + run on each board (no nix/jdk needed there):
 scp dist/cardano-bean-*-linux-aarch64.zip  pi@board:~
-ssh pi@board 'unzip cardano-bean-*-linux-aarch64.zip && cd cardano-bean-*-linux-aarch64'
-BEAN_JAVA_OPTS="-Xmx3g" ./bin/cardano-bean --network preview --snapshot <snapshot-dir>
+ssh pi@board
+unzip cardano-bean-*-linux-aarch64.zip && cd cardano-bean-*-linux-aarch64
+
+# 1. network config (genesis/topology) — magic + system-start live in shelley-genesis.
+#    Simplest: copy config/<net>/ from the build host (it has it from `make node`):
+#       scp -r buildhost:cardano-bean/config/preview ./config/preview
+#    Or fetch it on the board (static JSON from the IOG mirror — what
+#    scripts/fetch-network-config.sh does): config.json names the genesis files.
+mkdir -p config/preview && cd config/preview
+for f in config.json topology.json; do curl -fsSLO "https://book.world.dev.cardano.org/environments/preview/$f"; done
+for f in $(jq -r 'to_entries[]|select(.key|endswith("File"))|.value|select(type=="string" and endswith(".json") and (contains("/")|not))' config.json); do curl -fsSLO "https://book.world.dev.cardano.org/environments/preview/$f"; done
+cd ../..
+
+# 2. download a Conway snapshot in-node (Mithril; no mithril-client binary needed):
+BEAN_MAIN=com.zw3rk.bean.node.SnapshotMain ./bin/cardano-bean --network preview
+#    → db/preview/db/...  (ledger snapshot under db/preview/db/ledger/<slot>)
+
+# 3. run the node (cap the heap for the board; runs from this dir — config/ + db/ are CWD-relative):
+BEAN_JAVA_OPTS="-Xmx3g" ./bin/cardano-bean --network preview \
+  --snapshot "$(ls -dt db/preview/db/ledger/* | head -1)"
 ```
 
-Provide at runtime (not bundled): a Conway snapshot dir (`--snapshot`) and, to
-produce, the pool key dirs (`--pool-keys`). Everything else — JDK, all native
-crypto libs — is inside the bundle.
+To **produce** blocks, also pass `--producer --pool-keys <dir>` (the pool keys are
+yours, not bundled). On boot, CRY-1 must NOT print a libsodium error.
 
 ---
 
@@ -111,6 +131,40 @@ cardano-cli query tip --testnet-magic 2 --socket-path <bean-socket>
 apply unchanged. See [m6-soak-crosscheck.md](m6-soak-crosscheck.md) for the
 oracle-diff harness.
 
+## Run as a service (systemd)
+
+For an always-on board, run the bundle under systemd. Install the unzipped bundle at
+a fixed path (e.g. `/opt/bean`) with its `config/` and `db/` beside `bin/`, then:
+
+```ini
+# /etc/systemd/system/cardano-bean.service
+[Unit]
+Description=cardano-bean node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bean
+WorkingDirectory=/opt/bean
+Environment=BEAN_JAVA_OPTS=-Xmx3g
+# The snapshot is the bootstrap point; after the first sync the node resumes from db/.
+ExecStart=/bin/sh -c '/opt/bean/bin/cardano-bean --network preview --snapshot "$(ls -dt /opt/bean/db/preview/db/ledger/* | head -1)"'
+Restart=on-failure
+RestartSec=10
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now cardano-bean
+journalctl -u cardano-bean -f          # follow logs (watch for the tip advancing)
+```
+
+Put `db/` on the NVMe; size `-Xmx` to the board (see *Heap tuning*).
+
 ## Troubleshooting
 
 - **CRY-1 libsodium error at boot / `sodium_init` fails** — wrong or missing
@@ -123,3 +177,10 @@ oracle-diff harness.
 - **Sync crawls** — you are on an SD card. Move `db/` to NVMe.
 - **`UnsatisfiedLinkError` for blst/secp256k1** — only on the Plutus phase-2 path;
   the Path-B bundle includes them. Not needed to follow/validate phase-1.
+- **Missing/cannot-read genesis or "no config" at boot** — the `config/<network>/`
+  dir (esp. `shelley-genesis.json`, which carries the magic + system start) is not in
+  the run dir. It is CWD-relative: run from the dir that holds `config/<network>/`
+  (step 1 above), or copy it from the build host.
+- **`bad interpreter` / `cannot execute: required file not found`** — a 32-bit OS, or
+  a bundle built for the wrong arch. Confirm `uname -m` is `aarch64` and the OS is
+  64-bit; the loader `/lib/ld-linux-aarch64.so.1` must exist.
