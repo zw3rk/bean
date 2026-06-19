@@ -19,7 +19,10 @@ package com.zw3rk.bean.node.relay;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
 import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The TxSubmission2 provider (initiator) source backed by the node's {@link Mempool}: announces and
@@ -27,13 +30,25 @@ import java.util.List;
  * node (over N2C or N2N) diffuses to peers. The mirror of {@link MempoolTxConsumer}; together they
  * make the mempool the single hub for both directions of N2N tx-submission.
  *
- * <p>The index is into a current mempool snapshot; if the mempool drains (a tx lands in a block)
- * mid-session the cursor can skip an entry — acceptable for diffusion (the peer re-learns it via
- * the block). A stable mempool reader/snapshot cursor is the production refinement.
+ * <p><b>Announce by txid, not by position.</b> The mempool snapshot RE-INDEXES whenever a tx drains
+ * (lands in a block), so a positional cursor would skip a tx submitted <em>after</em> a drain: e.g.
+ * announce txA (cursor→1), txA lands and the snapshot empties, then txB is submitted at index 0 —
+ * but {@code entriesFrom(1,…)} on a 1-element snapshot returns nothing, so txB is never announced.
+ * That is fatal for a tx that <b>originates here</b> (an N2C submission): it is never re-learned
+ * from a block because it is never diffused in the first place — the exact bug that silently
+ * dropped the 2nd of a run of pool-registration txs on the magic-164 testnet. So this provider
+ * tracks the set of txids it has already announced and serves any snapshot entry not yet announced,
+ * regardless of position. Instance state is per connection (a fresh provider per peer), so a
+ * reconnect re-announces the whole mempool.
  */
 public final class MempoolTxProvider implements TxProvider {
 
+  private static final HexFormat HEX = HexFormat.of();
+
   private final Mempool mempool;
+  // Txids already announced to this peer (by this provider instance) — never re-announced, and
+  // immune to snapshot re-indexing when the mempool drains. Iteration order = announce order.
+  private final Set<String> announced = new LinkedHashSet<>();
 
   public MempoolTxProvider(Mempool mempool) {
     this.mempool = mempool;
@@ -41,12 +56,24 @@ public final class MempoolTxProvider implements TxProvider {
 
   @Override
   public List<Entry> entriesFrom(int fromIndex, int max) {
+    // fromIndex (the consumer's positional cursor) is intentionally ignored — see the class doc: we
+    // de-duplicate by txid so a drain cannot make us skip a freshly-submitted tx.
     List<Mempool.Tx> snapshot = mempool.snapshot();
     List<Entry> out = new ArrayList<>();
-    for (int i = fromIndex; i < snapshot.size() && out.size() < max; i++) {
-      Mempool.Tx tx = snapshot.get(i);
-      tx.standaloneCbor()
-          .ifPresent(cbor -> out.add(new Entry(tx.transaction().txId(), cbor.length, cbor)));
+    for (Mempool.Tx tx : snapshot) {
+      if (out.size() >= max) {
+        break;
+      }
+      byte[] txId = tx.transaction().txId();
+      String key = HEX.formatHex(txId);
+      if (announced.contains(key)) {
+        continue;
+      }
+      var cbor = tx.standaloneCbor();
+      if (cbor.isPresent()) {
+        announced.add(key);
+        out.add(new Entry(txId, cbor.get().length, cbor.get()));
+      }
     }
     return out;
   }
