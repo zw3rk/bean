@@ -48,8 +48,28 @@ public record BlockView(
   /** Conway's arm in the cardanoBlock union (block-fetch/block.cddl); from the era registry. */
   public static final int CONWAY_BLOCK = Era.CONWAY.blockArm();
 
+  /** Dijkstra's (Leios) arm in the cardanoBlock union; from the era registry. */
+  public static final int DIJKSTRA_BLOCK = Era.DIJKSTRA.blockArm();
+
   public boolean isConway() {
     return eraIndex == CONWAY_BLOCK;
+  }
+
+  /** A Dijkstra (Leios) ranking block — a Praos header + four Conway + two Leios body segments. */
+  public boolean isDijkstra() {
+    return eraIndex == DIJKSTRA_BLOCK;
+  }
+
+  /**
+   * A block whose Praos header and segwit body segments bean parses — Conway <em>or</em> Dijkstra.
+   * Both carry the 10-field Praos header layout and the four Conway body segments (Dijkstra appends
+   * two Leios {@code StrictMaybe} segments: the announced EB and its certificate). Eras bean does
+   * not yet parse are returned by {@link #decode} as an un-parsed sentinel (null header). The
+   * follower must adopt every parsed block — skipping Dijkstra here would silently wedge a follower
+   * at the Conway→Dijkstra hard fork.
+   */
+  public boolean isParsed() {
+    return isConway() || isDijkstra();
   }
 
   /** The era of this block, if it is one the registry recognises (Conway, Dijkstra, …). */
@@ -58,15 +78,16 @@ public record BlockView(
   }
 
   /**
-   * Fail loudly if this is not a Conway block. {@link #decode} returns a non-Conway block un-parsed
-   * (era index only, empty header/segments) so a follower can recognise and skip it; the
-   * header/body hashes below are meaningless then, so they assert Conway first (CLAUDE.md: assert
-   * Conway, fail loudly otherwise). The message names the era when the registry knows it.
+   * Fail loudly if this is not a parsed era (neither Conway nor Dijkstra). {@link #decode} returns
+   * an un-parsed era as a sentinel (era index only, empty header/segments) so a follower can
+   * recognise and skip it; the header/body hashes below are meaningless then, so they assert a
+   * parsed era first (CLAUDE.md: assert the era, fail loudly otherwise). The message names the era
+   * when the registry knows it.
    */
-  public void requireConway() {
-    if (!isConway()) {
+  public void requireParsed() {
+    if (!isParsed()) {
       throw new IllegalStateException(
-          "expected a Conway block but got "
+          "expected a parsed (Conway or Dijkstra) block but got "
               + era().map(Era::displayName).orElse("an unknown era")
               + " (cardanoBlock arm "
               + eraIndex
@@ -82,20 +103,28 @@ public record BlockView(
     }
     r.readArrayHeader(); // cardanoBlock = [eraIdx, eraBlock]
     int era = (int) r.readUInt();
-    if (Era.forBlockArm(era).filter(Era::codecsImplemented).isEmpty()) {
-      // A recognised-but-not-yet-decodable era (e.g. Dijkstra, arm 8 — codecs pending the CDDL
-      // freeze) or an unknown one: header is null, empty headerCbor, no body segments — a follower
-      // can identify and skip this era. Conway is currently the only era we fully parse.
+    if (era != CONWAY_BLOCK && era != DIJKSTRA_BLOCK) {
+      // A recognised-but-not-yet-parsed era (Byron..Babbage backward, or a future arm) or an
+      // unknown one: header is null, empty headerCbor, no body segments — a follower can identify
+      // and skip it. Conway and Dijkstra (Leios) are the eras we parse; both carry a Praos-shaped
+      // header and segregated-witness body segments.
       return new BlockView(era, null, new byte[0], List.of(), blockBytes);
     }
-    long elements = r.readArrayHeader(); // conway.block = [header, ...4 body segments]
+    long elements = r.readArrayHeader(); // [header, ...body segments] (Conway 4, Dijkstra 6)
     byte[] headerCbor = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     List<byte[]> segments = new ArrayList<>();
     for (long i = 1; i < elements; i++) {
       segments.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
     }
-    return new BlockView(
-        era, BlockHeader.decodeConway(headerCbor), headerCbor, segments, blockBytes);
+    // Conway and Dijkstra share the 10-field Praos header layout; only the era label differs. The
+    // extra Dijkstra body segments (announced_eb, certificate) are kept verbatim so
+    // computedBodyHash
+    // — Blake2b256(‖ Blake2b256(segᵢ)) over ALL segments — matches the header's committed hash.
+    BlockHeader header =
+        era == CONWAY_BLOCK
+            ? BlockHeader.decodeConway(headerCbor)
+            : BlockHeader.decodeDijkstra(headerCbor);
+    return new BlockView(era, header, headerCbor, segments, blockBytes);
   }
 
   /**
@@ -103,7 +132,7 @@ public record BlockView(
    * the relay uses to name this block.
    */
   public byte[] headerHash() {
-    requireConway(); // a non-Conway view has empty headerCbor — refuse to hash nothing
+    requireParsed(); // an un-parsed era has empty headerCbor — refuse to hash nothing
     return Blake2b.hash256(headerCbor);
   }
 
@@ -113,7 +142,7 @@ public record BlockView(
    * invalid_transactions), in order. Must equal the header's declared body hash.
    */
   public byte[] computedBodyHash() {
-    requireConway(); // a non-Conway view has no body segments — refuse to fabricate a body hash
+    requireParsed(); // an un-parsed era has no body segments — refuse to fabricate a body hash
     byte[] concat = new byte[bodySegments.size() * 32];
     int offset = 0;
     for (byte[] segment : bodySegments) {

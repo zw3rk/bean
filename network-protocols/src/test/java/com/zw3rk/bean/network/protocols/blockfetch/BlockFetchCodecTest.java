@@ -143,22 +143,25 @@ final class BlockFetchCodecTest {
   }
 
   @Test
-  void recognisesDijkstraBlockArmAndNamesIt() {
-    // Dijkstra (cardanoBlock arm 8): recognised AND named, but not parsed — its codecs are deferred
-    // until the ledger CDDL freezes (M7.0/plan §7). The follower can identify it; Conway-only
-    // operations fail loudly with the era name rather than a bare index.
+  void recognisesAnUnparsedEraArmAndNamesIt() {
+    // An era bean does not parse (Byron, arm 0 — backward-era codecs deferred to the genesis-sync
+    // plan): recognised AND named, but left unparsed (null header). The follower can identify it;
+    // parsed-only operations fail loudly with the era name rather than a bare index. NOTE: Dijkstra
+    // (arm 8) is now PARSED — bean must adopt Dijkstra ranking blocks to follow across the
+    // Conway→Dijkstra hard fork — so it is covered by BlockViewDijkstraTest, not here.
     byte[] block =
         new CborWriter()
             .writeArrayHeader(2)
-            .writeUInt(Era.DIJKSTRA.blockArm())
+            .writeUInt(Era.BYRON.blockArm())
             .writeUInt(0)
             .toByteArray();
     BlockView view = BlockView.decode(block);
     assertFalse(view.isConway());
-    assertEquals(8, view.eraIndex());
-    assertEquals(Optional.of(Era.DIJKSTRA), view.era());
-    assertNull(view.header(), "Dijkstra block is recognised but left unparsed");
-    IllegalStateException ex = assertThrows(IllegalStateException.class, view::requireConway);
-    assertTrue(ex.getMessage().contains("Dijkstra"), ex.getMessage());
+    assertFalse(view.isParsed());
+    assertEquals(Era.BYRON.blockArm(), view.eraIndex());
+    assertEquals(Optional.of(Era.BYRON), view.era());
+    assertNull(view.header(), "an unparsed era is recognised but left unparsed");
+    IllegalStateException ex = assertThrows(IllegalStateException.class, view::headerHash);
+    assertTrue(ex.getMessage().contains("Byron"), ex.getMessage());
   }
 }
