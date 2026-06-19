@@ -55,11 +55,14 @@ cat >"$OUT/bin/cardano-bean" <<'LAUNCH'
 # native crypto libs; all args pass through. Example:
 #   ./bin/cardano-bean --network preview --snapshot <snapshot-dir> --producer --pool-keys <d1,d2,...>
 # Override the main class with BEAN_MAIN=<fqcn> (e.g. the forge-serve devnet driver).
+# Pass JVM options (heap etc.) with BEAN_JAVA_OPTS — needed on memory-constrained boards, where the
+# JVM's default heap (¼ of RAM) is too small for the on-heap UTxO; e.g. BEAN_JAVA_OPTS="-Xmx3g".
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 EXT="$([ "$(uname -s)" = Darwin ] && echo dylib || echo so)"
 MAIN="${BEAN_MAIN:-com.zw3rk.bean.node.FullNodeMain}"
 exec "$HERE/jdk/bin/java" --enable-native-access=ALL-UNNAMED \
+  ${BEAN_JAVA_OPTS:-} \
   -Dcardano.bean.libsodium.path="$HERE/lib-native/libsodium.23.$EXT" \
   -Dcardano.bean.libblst.path="$HERE/lib-native/libblst.$EXT" \
   -Dcardano.bean.libsecp256k1.path="$HERE/lib-native/libsecp256k1.$EXT" \
@@ -86,6 +89,14 @@ jdk/                Temurin JDK 25 runtime
 \`\`\`
 Provide at runtime (not bundled): a Conway snapshot dir (\`--snapshot\`) and the pool key dirs
 (\`--pool-keys\`). On boot, CRY-1 must NOT print a libsodium error (consensus needs libsodium Ed25519).
+
+## Memory-constrained hosts (single-board computers)
+The UTxO is on-heap today; the JVM default heap (¼ of RAM) is tight on a 4–8 GB board. Cap it:
+\`\`\`
+BEAN_JAVA_OPTS="-Xmx3g" ./bin/cardano-bean --network preview --snapshot <snapshot-dir>
+\`\`\`
+Mainnet validating is not yet supported on small boards (on-heap UTxO ≈ 24 GB until ADR-0010 lands).
+See lode/runbooks/sbc-deployment.md.
 EOF
 
 echo "▶ [5/5] zipping…"
