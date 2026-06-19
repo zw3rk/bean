@@ -427,18 +427,33 @@ public final class UplcAst {
     // the sentinel-tagged *_AGGREGATE builtins leave 101..199 empty).
     private static final BuiltinFunction[] BY_INDEX = buildByIndex();
 
+    /**
+     * Flat tags at/above this are non-canonical sentinels (the {@code *_AGGREGATE} helpers) — NOT
+     * real {@code DefaultFun} members. They must never resolve from a wire/on-chain builtin index:
+     * cardano-node rejects an unknown/unavailable builtin tag at script decode, so resolving one
+     * here would let a flat script run an uncosted (ZERO-budget) builtin the network rejects — a
+     * DoS + a consensus divergence (lode/research/fuzzing/uplc-attack-surface.md U-3). They stay
+     * addressable by NAME (the textual parser uses the name map, not {@code byIndex}).
+     */
+    static final int FIRST_NON_CANONICAL_INDEX = 200;
+
     private static BuiltinFunction[] buildByIndex() {
       int max = 0;
       for (BuiltinFunction b : values()) {
-        max = Math.max(max, b.index);
+        if (b.index < FIRST_NON_CANONICAL_INDEX) {
+          max = Math.max(max, b.index);
+        }
       }
       BuiltinFunction[] arr = new BuiltinFunction[max + 1];
       for (BuiltinFunction b : values()) {
-        arr[b.index] = b;
+        if (b.index < FIRST_NON_CANONICAL_INDEX) {
+          arr[b.index] = b;
+        }
       }
       return arr;
     }
 
+    /** Resolve a wire/on-chain builtin tag; rejects unknown and non-canonical (sentinel) tags. */
     public static BuiltinFunction byIndex(int index) {
       if (index < 0 || index >= BY_INDEX.length || BY_INDEX[index] == null) {
         throw new IllegalArgumentException("unknown builtin index " + index);

@@ -445,9 +445,13 @@ public final class UplcFlatDecoder {
   private static int decodeBuiltinIndex(FlatReader r) {
     // Builtins: first 7 bits. If all 1s (127), followed by more data.
     int tag = r.readBits(7);
-    if (tag < 127) return tag;
-    // Extended builtin: read natural number and add 127
-    return (int) (127 + r.readNaturalLong());
+    int idx = tag < 127 ? tag : (int) (127 + r.readNaturalLong());
+    // U-3: reject a builtin tag that is not a canonical DefaultFun at DECODE (cardano-node rejects
+    // an unknown/unavailable builtin tag at script deserialization). This throws for the
+    // non-canonical sentinel-tagged *_AGGREGATE helpers (≥200) and any unassigned tag, so a flat
+    // script can never run an uncosted, network-rejected builtin.
+    UplcAst.BuiltinFunction.byIndex(idx);
+    return idx;
   }
 
   // ---- Term list ------------------------------------------------------------
