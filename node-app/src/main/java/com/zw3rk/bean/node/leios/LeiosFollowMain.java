@@ -58,10 +58,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p><b>Mocked/throwaway demo wire</b> matching the prototype testnet (real BLS12-381 G1 votes,
  * trust-no-verify certs; see {@code lode/research/leios/testnet-wire.md}). It follows + persists
- * the chain, downloads EB bodies + their transaction bodies, and <b>decodes</b> those transactions
- * ({@link LeiosEbTx} — they are standalone Conway txs; participation Level 4), reporting their
- * phase-1 content. It does <em>not</em> apply them to ledger state — that needs a magic-164 ledger
- * snapshot (none exists) + the Dijkstra validator. With {@code --listen <port>} it additionally
+ * the chain, downloads EB bodies + their transaction bodies, and <b>attempts to decode</b> those
+ * transactions ({@link LeiosEbTx}; participation Level 4), reporting their phase-1 content.
+ * <b>NB:</b> the live <em>prototype</em>'s EB tx payloads <em>hash-verify</em> against the EB
+ * references but do <em>not</em> parse as Conway transactions (observed {@code 0/N decoded}) — they
+ * appear to be synthetic load, not real ledger txs — so the count is {@code 0/N} on the demo wire;
+ * the decode (and the would-be apply) are correct for the real CIP/Dijkstra transactions. It does
+ * <em>not</em> apply them to ledger state — that needs a magic-164 ledger snapshot (none exists) +
+ * the Dijkstra validator. With {@code --listen <port>} it additionally
  * <b>serves as a dial-able Leios relay</b> (participation Level 1): inbound peers pull our followed
  * RB chain (ChainSync/BlockFetch) <em>and</em> the Leios layer (LeiosNotify/LeiosFetch) from a
  * {@link LeiosRelayStore} the follow keeps current. With {@code --vote-key <dir>} it additionally
@@ -79,6 +83,12 @@ public final class LeiosFollowMain {
 
   private static final int SECURITY_PARAM_K = 2160;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
+
+  /**
+   * One-shot diagnostic: dump the first EB tx that fails to decode, to learn the demo wire's form.
+   */
+  private static final java.util.concurrent.atomic.AtomicBoolean EB_TX_DUMPED =
+      new java.util.concurrent.atomic.AtomicBoolean();
 
   public static void main(String[] args) throws Exception {
     String host = "leios-node.play.dev.cardano.org";
@@ -398,7 +408,18 @@ public final class LeiosFollowMain {
                           outs += info.outputs();
                           fees += info.fee();
                         } catch (RuntimeException notConway) {
-                          // a non-Conway-shaped EB tx — count it, do not abort the batch
+                          // a non-Conway-shaped EB tx — count it, do not abort the batch.
+                          // One-shot diagnostic dump to learn what the demo wire's tx bytes are.
+                          if (EB_TX_DUMPED.compareAndSet(false, true)) {
+                            int show = Math.min(160, txBytes.length);
+                            System.out.printf(
+                                "    🔬 EB tx decode failed (%s): %d bytes; hex[0..%d]=%s%n",
+                                notConway.getMessage(),
+                                txBytes.length,
+                                show,
+                                java.util.HexFormat.of()
+                                    .formatHex(java.util.Arrays.copyOf(txBytes, show)));
+                          }
                         }
                       }
                       System.out.printf(
