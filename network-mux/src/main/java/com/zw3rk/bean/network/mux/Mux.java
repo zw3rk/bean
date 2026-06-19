@@ -70,8 +70,8 @@ public final class Mux implements AutoCloseable {
   }
 
   /**
-   * As {@link #Mux(MuxBearer)} but with an explicit egress write deadline (ms); a non-positive value
-   * disables the write watchdog (the prior, unbounded blocking-write behaviour). See {@link
+   * As {@link #Mux(MuxBearer)} but with an explicit egress write deadline (ms); a non-positive
+   * value disables the write watchdog (the prior, unbounded blocking-write behaviour). See {@link
    * #DEFAULT_WRITE_TIMEOUT_MILLIS} (MUX-W1).
    */
   public Mux(MuxBearer bearer, int writeTimeoutMillis) {
@@ -99,8 +99,8 @@ public final class Mux implements AutoCloseable {
    * mini-protocol's egress on the connection (and, ×N connections, parking that many serving
    * threads). A per-write watchdog closes the bearer if a message does not finish writing within
    * this deadline, unblocking the stuck write (which then throws) and tearing the connection down.
-   * Set generously above any healthy peer's drain time — 60 s matches ouroboros-network's BlockFetch
-   * streaming {@code longWait}.
+   * Set generously above any healthy peer's drain time — 60 s matches ouroboros-network's
+   * BlockFetch streaming {@code longWait}.
    */
   public static final int DEFAULT_WRITE_TIMEOUT_MILLIS = 60_000;
 
@@ -108,8 +108,8 @@ public final class Mux implements AutoCloseable {
    * One shared daemon scheduler arms every egress write watchdog (MUX-W1). A single {@code static
    * final} timer is deliberate, justified infrastructure (per CLAUDE.md's allowance for documented
    * shared state with a performance rationale): scheduling — then cancelling on completion — a
-   * lightweight timeout on one shared queue costs far less than spawning a thread per message or per
-   * connection, and a watchdog only ever <em>fires</em> on a genuinely stalled write (rare).
+   * lightweight timeout on one shared queue costs far less than spawning a thread per message or
+   * per connection, and a watchdog only ever <em>fires</em> on a genuinely stalled write (rare).
    * {@code removeOnCancelPolicy} keeps the queue from accumulating the cancelled timeouts of the
    * overwhelming majority of writes that complete in microseconds. The reference is final and the
    * service holds no per-connection state — each write closes over its own bearer.
@@ -349,13 +349,13 @@ public final class Mux implements AutoCloseable {
   }
 
   /**
-   * Write the fully-framed message to the bearer under a deadline (MUX-W1). Called only under {@link
-   * #egressLock}. A per-write watchdog (a cheap virtual thread) closes the bearer if the write does
-   * not complete within {@link #writeTimeoutMillis}, unblocking a write stuck on a non-draining peer
-   * (it then throws) and tearing the connection down. The watchdog is cancelled the instant the
-   * write settles; the {@link AtomicBoolean} makes that cancel race-free — whichever of the writer
-   * and the watchdog flips it first wins, so a write that finishes at the deadline is never closed
-   * out from under a healthy connection.
+   * Write the fully-framed message to the bearer under a deadline (MUX-W1). Called only under
+   * {@link #egressLock}. A per-write watchdog (a cheap virtual thread) closes the bearer if the
+   * write does not complete within {@link #writeTimeoutMillis}, unblocking a write stuck on a
+   * non-draining peer (it then throws) and tearing the connection down. The watchdog is cancelled
+   * the instant the write settles; the {@link AtomicBoolean} makes that cancel race-free —
+   * whichever of the writer and the watchdog flips it first wins, so a write that finishes at the
+   * deadline is never closed out from under a healthy connection.
    */
   private void writeWithDeadline(byte[] bytes) {
     if (writeTimeoutMillis <= 0) {

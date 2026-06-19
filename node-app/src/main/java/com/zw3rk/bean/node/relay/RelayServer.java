@@ -75,20 +75,22 @@ public final class RelayServer implements AutoCloseable {
   private volatile int handshakeTimeoutMillis = 10_000;
 
   /**
-   * Steady-state read timeout (ms) applied <em>after</em> a successful handshake (HS-2). A peer that
-   * completes the handshake then goes silently dead (no FIN/RST — it just stops) otherwise held its
-   * global + per-IP slot until OS {@code SO_KEEPALIVE} fired (≈2 h default); this bounds it to a few
-   * minutes. Set generously above any reasonable KeepAlive cadence: a protocol-compliant N2N peer is
-   * the KeepAlive <em>initiator</em> and sends us periodic keep-alives (which {@link
-   * com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer} answers), so a healthy peer —
-   * even one idling on ChainSync caught up at the tip — keeps this read alive well within the window;
-   * only a peer sending <em>nothing at all</em> for the whole window is reaped. The prior value was
-   * 0 (infinite), which is what left a silent peer pinned. Replaces that with a bounded backstop.
+   * Steady-state read timeout (ms) applied <em>after</em> a successful handshake (HS-2). A peer
+   * that completes the handshake then goes silently dead (no FIN/RST — it just stops) otherwise
+   * held its global + per-IP slot until OS {@code SO_KEEPALIVE} fired (≈2 h default); this bounds
+   * it to a few minutes. Set generously above any reasonable KeepAlive cadence: a
+   * protocol-compliant N2N peer is the KeepAlive <em>initiator</em> and sends us periodic
+   * keep-alives (which {@link com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer}
+   * answers), so a healthy peer — even one idling on ChainSync caught up at the tip — keeps this
+   * read alive well within the window; only a peer sending <em>nothing at all</em> for the whole
+   * window is reaped. The prior value was 0 (infinite), which is what left a silent peer pinned.
+   * Replaces that with a bounded backstop.
    *
    * <p>Note: the mux-ingress read already in flight when the handshake completes still observes the
    * (shorter) {@link #handshakeTimeoutMillis}; this value governs every read after the first
    * post-handshake message. Either way the slot-hold is bounded — a peer that goes silent the
-   * instant the handshake completes is reaped within the handshake window, the rest within this one.
+   * instant the handshake completes is reaped within the handshake window, the rest within this
+   * one.
    */
   private volatile int steadyStateReadTimeoutMillis = 300_000;
 

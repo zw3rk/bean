@@ -403,7 +403,8 @@ final class SnapshotUtxoTest {
   @Test
   @Timeout(15)
   void byAddressScansAreBoundedToTheConcurrencyCap() throws InterruptedException {
-    SnapshotUtxo utxo = new SnapshotUtxo(Path.of("no-such-tables"), 0); // guard never touches tables
+    SnapshotUtxo utxo =
+        new SnapshotUtxo(Path.of("no-such-tables"), 0); // guard never touches tables
     int cap = SnapshotUtxo.MAX_CONCURRENT_BY_ADDRESS_SCANS;
     int callers = cap + 3;
     AtomicInteger inFlight = new AtomicInteger();

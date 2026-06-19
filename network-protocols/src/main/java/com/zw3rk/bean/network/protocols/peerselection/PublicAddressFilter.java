@@ -38,10 +38,10 @@ public final class PublicAddressFilter {
   private PublicAddressFilter() {}
 
   /**
-   * True iff {@code address} is a routable public address we may dial: rejects loopback
-   * (127/8, ::1), any-local ({@code 0.0.0.0}, ::), link-local (169.254/16, fe80::/10), multicast
-   * (224/4, ff00::/8), site-local (RFC1918 10/8, 172.16/12, 192.168/16, + deprecated fec0::/10), and
-   * IPv6 unique-local (fc00::/7).
+   * True iff {@code address} is a routable public address we may dial: rejects loopback (127/8,
+   * ::1), any-local ({@code 0.0.0.0}, ::), link-local (169.254/16, fe80::/10), multicast (224/4,
+   * ff00::/8), site-local (RFC1918 10/8, 172.16/12, 192.168/16, + deprecated fec0::/10), and IPv6
+   * unique-local (fc00::/7).
    */
   public static boolean isPublic(InetAddress address) {
     if (address == null) {
@@ -57,7 +57,10 @@ public final class PublicAddressFilter {
     return !isUniqueLocalV6(address);
   }
 
-  /** True iff this discovered peer's address is routable/public (see {@link #isPublic(InetAddress)}). */
+  /**
+   * True iff this discovered peer's address is routable/public (see {@link
+   * #isPublic(InetAddress)}).
+   */
   public static boolean isPublic(PeerAddress peer) {
     return peer != null && isPublic(addressOf(peer));
   }
@@ -71,7 +74,10 @@ public final class PublicAddressFilter {
     }
   }
 
-  /** IPv6 unique-local fc00::/7 — {@link InetAddress#isSiteLocalAddress} only covers the old fec0::/10. */
+  /**
+   * IPv6 unique-local fc00::/7 — {@link InetAddress#isSiteLocalAddress} only covers the old
+   * fec0::/10.
+   */
   private static boolean isUniqueLocalV6(InetAddress address) {
     byte[] b = address.getAddress();
     return b.length == 16 && (b[0] & 0xFE) == 0xFC;

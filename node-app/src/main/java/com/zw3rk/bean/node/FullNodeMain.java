@@ -315,7 +315,9 @@ public final class FullNodeMain {
         (t, e) ->
             System.err.printf(
                 "[uncaught] thread %s died: %s%n",
-                t.getName(), e.getMessage() != null ? e.getClass().getName() + ": " + e.getMessage()
+                t.getName(),
+                e.getMessage() != null
+                    ? e.getClass().getName() + ": " + e.getMessage()
                     : e.toString()));
     NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)

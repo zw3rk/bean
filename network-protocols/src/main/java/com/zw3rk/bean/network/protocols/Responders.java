@@ -24,9 +24,9 @@ public final class Responders {
   /**
    * Log that an N2N responder loop is ending because an <em>untrusted</em> peer sent something
    * malformed or out-of-protocol — a {@link com.zw3rk.bean.cbor.CborException} or {@link
-   * ProtocolException} (both unchecked). The {@code *Server.run} loops catch {@code RuntimeException}
-   * and call this so the responder <b>returns</b> rather than dying on a bare virtual thread with no
-   * uncaught-exception handler — a silent half-dead connection (F1, see
+   * ProtocolException} (both unchecked). The {@code *Server.run} loops catch {@code
+   * RuntimeException} and call this so the responder <b>returns</b> rather than dying on a bare
+   * virtual thread with no uncaught-exception handler — a silent half-dead connection (F1, see
    * lode/audit-2026-06-19-network.md §3). The supervisor closes the mux on the responder's exit
    * (MUX-W2), tearing the whole connection down, as cardano-node does on a protocol violation.
    *
@@ -36,7 +36,9 @@ public final class Responders {
   public static void endOnViolation(String protocol, RuntimeException violation) {
     String reason = violation.getMessage() != null ? violation.getMessage() : violation.toString();
     System.err.println(
-        "[n2n] " + protocol + " responder ended (peer protocol violation, connection dropped): "
+        "[n2n] "
+            + protocol
+            + " responder ended (peer protocol violation, connection dropped): "
             + reason);
   }
 }

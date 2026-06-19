@@ -168,7 +168,8 @@ final class LocalTxMonitorLoopbackTest {
         .start(
             () -> {
               try {
-                new LocalTxMonitorServer(serverMux.responderChannel(LOCAL_TX_MONITOR), handler).run();
+                new LocalTxMonitorServer(serverMux.responderChannel(LOCAL_TX_MONITOR), handler)
+                    .run();
               } catch (Throwable t) {
                 escaped.set(t);
               } finally {

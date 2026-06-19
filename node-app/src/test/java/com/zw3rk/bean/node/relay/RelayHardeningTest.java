@@ -127,12 +127,14 @@ final class RelayHardeningTest {
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         // Complete the handshake, then send NOTHING further.
-        HandshakeResult hs = HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), MAGIC);
+        HandshakeResult hs =
+            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), MAGIC);
         assertInstanceOf(HandshakeResult.Accepted.class, hs);
         // One KeepAlive exchange first, so the relay completes its in-flight (handshake-timeout)
         // read and its NEXT read is governed by the steady-state timeout — then we go silent. A
         // compliant peer keeps sending these; here we stop, so the relay must reap us within the
-        // steady-state window. (Without HS-2 the post-handshake timeout was infinite and this hangs.)
+        // steady-state window. (Without HS-2 the post-handshake timeout was infinite and this
+        // hangs.)
         assertEquals(7, new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(7));
         // The relay closing us makes our mux ingress die and close every channel, so a blocking
         // receive on any responder channel unblocks with a closed-channel MuxException.

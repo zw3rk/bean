@@ -56,8 +56,8 @@ final class PeerSelectionLoopTest {
 
   /**
    * A routable public test peer (8.8.8.n). Used where PS-1's public-address filter applies — i.e.
-   * for <em>discovered</em> (peer-shared) addresses — since the default {@link #peer} range is
-   * 10.x (RFC1918 private), which the filter drops from discovery.
+   * for <em>discovered</em> (peer-shared) addresses — since the default {@link #peer} range is 10.x
+   * (RFC1918 private), which the filter drops from discovery.
    */
   private static PeerAddress publicPeer(int n) {
     return new PeerAddress.Ipv4(0x08080800L + n, 3001);
@@ -184,7 +184,8 @@ final class PeerSelectionLoopTest {
 
   @Test
   void peerSharedNonPublicAddressesAreFiltered() {
-    // PS-1: a malicious peer shares non-routable addresses — a loopback and an RFC1918 private one —
+    // PS-1: a malicious peer shares non-routable addresses — a loopback and an RFC1918 private one
+    // —
     // which must be dropped; only the public address is admitted to `known`.
     PeerAddress loopback = new PeerAddress.Ipv4(0x7F000001L, 3001); // 127.0.0.1
     PeerAddress privateAddr = new PeerAddress.Ipv4(0x0A000063L, 3001); // 10.0.0.99

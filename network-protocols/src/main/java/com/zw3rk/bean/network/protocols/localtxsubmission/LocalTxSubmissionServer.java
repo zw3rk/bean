@@ -22,8 +22,8 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
 
 /**
  * The responder (node) side of LocalTxSubmission: in {@code Idle} the client either submits a
- * transaction — which we hand to the {@link LocalTxSubmitHandler} (the mempool) and answer
- * {@code MsgAcceptTx}/{@code MsgRejectTx} — or signals {@code MsgDone} and we stop. A client such as
+ * transaction — which we hand to the {@link LocalTxSubmitHandler} (the mempool) and answer {@code
+ * MsgAcceptTx}/{@code MsgRejectTx} — or signals {@code MsgDone} and we stop. A client such as
  * {@code cardano-cli transaction submit} drives exactly one SubmitTx then Done.
  */
 public final class LocalTxSubmissionServer {

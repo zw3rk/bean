@@ -29,12 +29,15 @@ import org.junit.jupiter.api.Timeout;
  * MUX-W1: a peer that stops draining its socket (zero TCP receive window) must not pin the mux
  * egress lock forever. A blocking TCP {@code write} has no OS send timeout, so the mux applies an
  * application-level write deadline: if a framed message does not finish writing within {@link
- * Mux#DEFAULT_WRITE_TIMEOUT_MILLIS}, a watchdog closes the bearer, unblocking the stuck write (which
- * then throws) and tearing the connection down. Without the watchdog this test hangs forever.
+ * Mux#DEFAULT_WRITE_TIMEOUT_MILLIS}, a watchdog closes the bearer, unblocking the stuck write
+ * (which then throws) and tearing the connection down. Without the watchdog this test hangs
+ * forever.
  */
 final class MuxWriteTimeoutTest {
 
-  /** A bearer whose {@code writeFully} blocks until {@code close()} is called — a non-draining peer. */
+  /**
+   * A bearer whose {@code writeFully} blocks until {@code close()} is called — a non-draining peer.
+   */
   private static final class StallingBearer implements MuxBearer {
     final CountDownLatch writeEntered = new CountDownLatch(1);
     final CountDownLatch closed = new CountDownLatch(1);
@@ -84,6 +87,7 @@ final class MuxWriteTimeoutTest {
             () -> mux.writeSdu(MiniProtocolId.CHAIN_SYNC.number(), true, new byte[8], 0, 8));
     // The watchdog must have closed the bearer to unblock the stuck write.
     assertTrue(bearer.wasClosed.get(), "watchdog should close the bearer on a stalled write");
-    assertTrue(thrown.getMessage().contains("write"), "stuck write should surface as a write failure");
+    assertTrue(
+        thrown.getMessage().contains("write"), "stuck write should surface as a write failure");
   }
 }

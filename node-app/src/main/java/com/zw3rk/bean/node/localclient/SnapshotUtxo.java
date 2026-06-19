@@ -87,13 +87,14 @@ public final class SnapshotUtxo implements BlockSink {
   private final int maxHistory;
 
   /**
-   * Maximum concurrent whole-table by-address scans (N2C-A2). {@link #byAddress} is an O(total-UTxO)
-   * mmap scan; without a bound a local client could spam it (or run one per N2C connection — up to
-   * the 64-connection cap) and peg every core. This caps the in-flight scans so the CPU/IO cost is
-   * bounded regardless of how many clients ask at once; excess scans queue briefly rather than
-   * fanning out. Generous for legitimate use (a wallet/cli batches all addresses into one query at a
-   * time) while removing the amplification. N2C is local-only (0600) and byAddress is unsynchronised
-   * w.r.t. the follow loop, so this is a CPU/IO bound, not a correctness gate.
+   * Maximum concurrent whole-table by-address scans (N2C-A2). {@link #byAddress} is an
+   * O(total-UTxO) mmap scan; without a bound a local client could spam it (or run one per N2C
+   * connection — up to the 64-connection cap) and peg every core. This caps the in-flight scans so
+   * the CPU/IO cost is bounded regardless of how many clients ask at once; excess scans queue
+   * briefly rather than fanning out. Generous for legitimate use (a wallet/cli batches all
+   * addresses into one query at a time) while removing the amplification. N2C is local-only (0600)
+   * and byAddress is unsynchronised w.r.t. the follow loop, so this is a CPU/IO bound, not a
+   * correctness gate.
    */
   static final int MAX_CONCURRENT_BY_ADDRESS_SCANS = 4;
 

@@ -26,9 +26,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * PS-5: a DNS lookup must not stall the selection loop. {@link SystemDnsResolver#withTimeout} bounds
- * a resolution and yields an empty result if it overruns, so a slow/unresponsive resolver costs the
- * caller at most the deadline (and just fewer candidates), never an indefinite block.
+ * PS-5: a DNS lookup must not stall the selection loop. {@link SystemDnsResolver#withTimeout}
+ * bounds a resolution and yields an empty result if it overruns, so a slow/unresponsive resolver
+ * costs the caller at most the deadline (and just fewer candidates), never an indefinite block.
  */
 final class SystemDnsResolverTest {
 
@@ -49,7 +49,8 @@ final class SystemDnsResolverTest {
             150);
     long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
     assertTrue(result.isEmpty(), "a resolution slower than the deadline yields empty");
-    assertTrue(elapsedMillis < 1_500, "the caller is released at the deadline, not after the sleep");
+    assertTrue(
+        elapsedMillis < 1_500, "the caller is released at the deadline, not after the sleep");
   }
 
   @Test

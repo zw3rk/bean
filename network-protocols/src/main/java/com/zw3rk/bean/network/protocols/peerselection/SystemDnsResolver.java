@@ -40,8 +40,8 @@ import javax.naming.directory.InitialDirContext;
  *
  * <p>PS-5 (lode/audit-2026-06-19-network.md §6): each lookup is bounded by {@link
  * #DNS_TIMEOUT_MILLIS} so a slow/unresponsive DNS server cannot stall the selection loop, and the
- * number of addresses taken from one name is capped at {@link #MAX_RESOLVED_PER_NAME} so a malicious
- * answer with thousands of A/AAAA or SRV records cannot fan out without bound.
+ * number of addresses taken from one name is capped at {@link #MAX_RESOLVED_PER_NAME} so a
+ * malicious answer with thousands of A/AAAA or SRV records cannot fan out without bound.
  */
 public final class SystemDnsResolver implements DnsResolver {
 
@@ -86,7 +86,10 @@ public final class SystemDnsResolver implements DnsResolver {
     }
   }
 
-  /** A/AAAA: up to {@link #MAX_RESOLVED_PER_NAME} resolved addresses of {@code host}, each with {@code port}. */
+  /**
+   * A/AAAA: up to {@link #MAX_RESOLVED_PER_NAME} resolved addresses of {@code host}, each with
+   * {@code port}.
+   */
   private static List<PeerAddress> resolveHost(String host, int port) {
     try {
       List<PeerAddress> out = new ArrayList<>();
@@ -112,7 +115,8 @@ public final class SystemDnsResolver implements DnsResolver {
     try {
       Hashtable<String, String> env = new Hashtable<>();
       env.put("java.naming.factory.initial", "com.sun.jndi.dns.DnsContextFactory");
-      // PS-5: bound the SRV lookup itself so a slow DNS server cannot block (the withTimeout wrapper
+      // PS-5: bound the SRV lookup itself so a slow DNS server cannot block (the withTimeout
+      // wrapper
       // is the outer backstop; these keep the JNDI call from sitting on the OS default).
       env.put("com.sun.jndi.dns.timeout.initial", String.valueOf(DNS_TIMEOUT_MILLIS));
       env.put("com.sun.jndi.dns.timeout.retries", "2");
@@ -139,7 +143,9 @@ public final class SystemDnsResolver implements DnsResolver {
         }
         // A single SRV target's resolveHost is capped, but several targets can together overshoot;
         // clamp the combined result to the per-name cap.
-        return out.size() > MAX_RESOLVED_PER_NAME ? List.copyOf(out.subList(0, MAX_RESOLVED_PER_NAME)) : out;
+        return out.size() > MAX_RESOLVED_PER_NAME
+            ? List.copyOf(out.subList(0, MAX_RESOLVED_PER_NAME))
+            : out;
       } finally {
         ctx.close();
       }
