@@ -138,8 +138,8 @@ is validated; I/O measured at only ~11% on the 555 MB/s disk, so it overlaps awa
 |---|---|---|
 | **More cores** | ~linear | Witness parallel scaled 5.9×/8 cores; a 32-core box ⇒ sub-15-min sync. Zero code — biggest untapped lever (nothing to do *right now*). |
 | **`ConwayTx` segment overloads** | ✅ **landed** — −8% decode alloc | Additive `MemorySegment` overloads on `ConwayTx.decodeBodies`/`decodeWitnessSets`/`decodeInvalidTransactions`; `MultiEraReplay.decodeOne` passes the chunk block slices straight in, removing the top-level bodies/witness-set/invalid copies. Measured (`decodeBench`, Babbage): slice-path decode alloc 2704 → 2495 MB/pass (on top of the slices' 3505 → 2704). Existing `byte[]` API untouched — live node safe. |
-| **off-heap chunk buffers** | **not worth it (decode-neutral; correction)** | Reading chunks into off-heap direct buffers and decoding through `MemorySegment.ofBuffer` removes the ~25 MB/chunk heap `byte[]`. An earlier *sequential* whole-replay A/B suggested a ~35% regression — that was a **system-load/thermal confound** (cold-after-recompile vs warm). A **controlled interleaved RAM-only A/B** (`decodeBench`: heap `ofArray` vs off-heap `ofBuffer`, same `decodeOneSlice`, passes interleaved, best-of-N) shows off-heap decode is **0.92×–1.05× heap across runs — within noise**, with identical allocation; absolute throughput itself swings 88→145 MB/s by load. So off-heap is decode-neutral, *not* slow. It is still **not shipped**: the only benefit is removing the per-chunk read `byte[]` (≈10% of replay-loop alloc; G1 collects it cheaply), and whole-replay timing is too noisy to confirm a net win — marginal, not worth the direct-buffer plumbing. Lesson: only **interleaved same-process** A/Bs are trustworthy here; cross-run whole-replay comparisons are dominated by load. |
-| **mmap chunks** | ⚠ untested cleanly (USB confound) | mmap (`FileChannel.map`) of chunks on the **external volume** page-faults from slow storage during decode — the bench stalled, so segment-read cost couldn't be isolated from disk latency. Off-heap (which mmap is) is decode-neutral per above, but mmap adds page-fault risk on slow/cold storage. Not pursued. |
+| **off-heap chunk buffers** | ❌ **net loss ~3–4% (settled on a quiet box)** | Reading chunks into off-heap direct buffers + decoding through `MemorySegment.ofBuffer` removes the ~25 MB/chunk heap `byte[]`. Resolved definitively on a **dedicated quiet machine** (`aarch64-darwin-4`, 97% idle — laptop whole-replay A/Bs are useless, swinging 23→39 s by thermal load). There, with a runtime toggle (`-Dcardano.bean.replay.offheap`) so one build does both, **best-of-4 alternating** over chunks 0–299: heap **12.8 s** (201k tx/s) vs off-heap **13.3 s** (194k tx/s) — off-heap is **consistently ~3–4% slower, heap < off-heap in all four pairs** (witness=0 throughout). Decode itself is *neutral* (interleaved `decodeBench`: 1.03× heap), so the penalty is the `FileChannel.read`+`ofBuffer` I/O path under the parallel decode, not the access cost. The chunk-read heap `byte[]` is **not** a bottleneck (G1 collects it cheaply). So the heap path wins; the off-heap toggle stays **default-off** (kept only as the A/B mechanism). (Earlier sequential-laptop runs reported a bogus ~35% "regression" — pure thermal confound; the real effect is ~3–4%.) Lesson: settle perf on a quiet box with best-of-N, not laptop cross-run A/Bs. |
+| **mmap chunks** | ❌ not pursued | mmap is off-heap, which just measured a ~3–4% net loss (above), and it adds page-fault latency on slow/cold storage (an mmap bench over the external volume stalled on faults). No path to a win. |
 | **Per-body txid-hash copy** | floor, not worth removing | `decodeBody` hashes the body for its txid; on a heap segment the one `byte[]` already serves both the reader and the hash, so a `MemorySegment` overload trades it for an equal hash-time copy — no net win. The rest of the ~2.5 GB/pass is the irreducible decoded object graph (records + key/sig arrays + value amounts). |
 | **Ed25519 batch via curve25519-dalek** | ✅ **landed** — 1.98–2.82×/chunk on the witness path | **Done, settled-history replay only.** dalek `verify_batch` bound over FFM (`Ed25519BatchNative`), injected per-replay-instance (`MultiEraReplay.BatchVerifier`/`DalekBatchVerifier`), installed by `GenesisReplayMain`; the live node keeps libsodium per-verify on its volatile window. Cofactored batch ≡ strict on torsion-free settled history (the ImmutableDB), so `witness=0` is preserved. Build: `make ed25519-batch-lib`. Full model + measurements: [ed25519-batch.md](ed25519-batch.md). |
 | **Ed25519 batch via libsodium** | ❌ net loss | `crypto_scalarmult_ed25519_noclamp` ≈ per-verify; a composed batch is ~2× slower (no fused MSM). |
@@ -147,12 +147,18 @@ is validated; I/O measured at only ~11% on the 555 MB/s disk, so it overlaps awa
 Net: the witness-heavy microbench is **~10× over the original baseline**, and the
 **full from-genesis validation is 3.48× end-to-end** (2 h 10 m → 37.5 min; see the
 headline). The decode allocation is now down to the irreducible object graph; the
-off-heap/mmap direction is **decode-neutral** (a controlled interleaved A/B corrected an
-earlier load-confounded "regression") but its only gain — dropping the per-chunk read
-`byte[]` — is too marginal to confirm against whole-replay timing noise, so it is not
-shipped. Further decode gains would need a **leaner replay-only decoder** (skip the fields
-a value+witness replay ignores), not zero-copy plumbing. The biggest untapped lever remains
-**more cores** (the witness + decode passes are already parallel).
+off-heap/mmap direction was **settled on a quiet box as a ~3–4% net loss** (decode-neutral,
+but the off-heap I/O path costs a few percent under the parallel decode) — heap + zero-copy
+slices is the sweet spot. Further decode gains would need a **leaner replay-only decoder**
+(skip the fields a value+witness replay ignores), not zero-copy plumbing. The biggest
+untapped lever remains **more cores** (witness + decode are already parallel).
+
+> **Measurement venue.** Perf A/Bs must run on a **dedicated quiet machine** with best-of-N,
+> not the laptop: the laptop's whole-replay timing swings ~1.7× (23→39 s for the same 300
+> chunks) from thermal throttling + GUI load, which manufactured a phantom "35% off-heap
+> regression". On `aarch64-darwin-4` (97% idle) the same 300-chunk replay is a rock-steady
+> **12.8 s / 201k tx/s** and the off-heap delta resolves to a clean, consistent ~3–4%.
+> dalek batch reconfirmed there at **2.56×** (320k vs 125k verify/s, Babbage window).
 
 ## Provenance
 
