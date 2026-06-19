@@ -17,11 +17,13 @@ title: "Preview pool & wallet registry"
 
 ## Delegation & funds snapshot
 
-> **Last updated 2026-06-19 02:49Z** — Preview **epoch 1333**, Preprod **epoch 295**. Source: Koios
+> **Last updated 2026-06-19 03:22Z** — Preview **epoch 1333**, Preprod **epoch 295**. Source: Koios
 > (`pool_info` + `address_info`). On Preview, every pool's `live` stake **equals** its `active` stake
-> ⇒ **no in-flight / pending delegation** right now. The same keys are reused on **Preprod**, but the
-> pools are **NOT registered there** (no pool-registration cert submitted — `pool_info` returns none),
-> so they carry no Preprod stake; the Preprod wallet is funded and ready to register them.
+> ⇒ **no in-flight / pending delegation** right now (a faucet **delegation to BEAN5 was requested but
+> is not yet on-chain** — Koios still reports BEAN5 live=active=0). On **Preprod**, the same keys are
+> reused and **all 20 pools are now REGISTERED** (`pool_info` 20/20) — registered but **0 stake yet**
+> (undelegated; fund each pool's address to give it stake). Submitted via Koios `submittx` reusing the
+> network-agnostic certs (confirm-each to avoid the load-balancer's mempool-chain race).
 
 **Wallet funds**
 
@@ -29,24 +31,27 @@ title: "Preview pool & wallet registry"
 |---|---|---|---|
 | Preview | `addr_test1vq06amqep…` (enterprise) | tx-funding wallet | **10,950.21 ADA** |
 | Preview | `addr_test1qq06amqep…` (base) | BEAN1 fund / self-delegated | **19,000.00 ADA** |
-| Preprod | `addr_test1vq06amqep…` (enterprise) | tx-funding wallet | 0 ADA |
-| Preprod | `addr_test1qq06amqep…` (base) | funded; pools not yet registered | **10,000.00 ADA** |
+| Preprod | `addr_test1vq06amqep…` (enterprise) | tx-funding wallet | 458.49 ADA |
+| Preprod | `addr_test1qq06amqep…` (base) | funded | 9,497.81 ADA |
+
+Preprod started at 20,000 ADA; **9,956.31 ADA liquid** remains after registering all 20 pools
+(**10,040 ADA = 20 × (500 pool + 2 key) deposits** are locked but **refundable** on de-registration).
 
 **Pool delegation (Preview)** — `live` = `active` for all (settled, nothing in-flight):
 
 | pool | live = active stake | delegators | status | Preprod |
 |---|---|---|---|---|
-| BEAN1 | 1,009,004.60 ADA | 2 | registered | not registered |
-| BEAN2 | 1,000,005.75 ADA | 1 | registered | not registered |
-| BEAN3 | 1,000,008.06 ADA | 1 | registered | not registered |
-| BEAN4 | 1,000,014.60 ADA | 1 | registered | not registered |
-| BEAN5 | **0 ADA** | 0 | registered (needs delegation) | not registered |
-| BEAN6 | 1,000,004.60 ADA | 1 | registered | not registered |
-| BEAN7 | 1,000,000.00 ADA | 1 | registered | not registered |
-| BEAN8 | 1,000,002.30 ADA | 1 | registered | not registered |
-| BEAN9 | 1,116,270.38 ADA | 1 | registered | not registered |
-| BEAN10 | 1,000,001.15 ADA | 1 | registered | not registered |
-| JAVA0–9 | **0 ADA** (each) | 0 | registered (needs delegation) | not registered |
+| BEAN1 | 1,009,004.60 ADA | 2 | registered | registered ✓ |
+| BEAN2 | 1,000,005.75 ADA | 1 | registered | registered ✓ |
+| BEAN3 | 1,000,008.06 ADA | 1 | registered | registered ✓ |
+| BEAN4 | 1,000,014.60 ADA | 1 | registered | registered ✓ |
+| BEAN5 | **0 ADA** | 0 | registered (needs delegation) | registered ✓ |
+| BEAN6 | 1,000,004.60 ADA | 1 | registered | registered ✓ |
+| BEAN7 | 1,000,000.00 ADA | 1 | registered | registered ✓ |
+| BEAN8 | 1,000,002.30 ADA | 1 | registered | registered ✓ |
+| BEAN9 | 1,116,270.38 ADA | 1 | registered | registered ✓ |
+| BEAN10 | 1,000,001.15 ADA | 1 | registered | registered ✓ |
+| JAVA0–9 | **0 ADA** (each) | 0 | registered (needs delegation) | registered ✓ |
 
 Totals: **~9.125 M ADA** delegated across the 9 funded BEAN pools; **BEAN5 + all 10 JAVA pools have 0
 stake** (registered but not delegated — faucet-delegate their *fund address* to activate, [[#44]]).
