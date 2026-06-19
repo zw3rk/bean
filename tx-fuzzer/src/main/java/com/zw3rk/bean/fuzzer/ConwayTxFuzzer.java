@@ -181,6 +181,22 @@ public final class ConwayTxFuzzer {
     // caught against the real chain. ----
     c.add(
         new AdversarialTx(
+            "l1-reward-account-28",
+            standalone(bodyWithWithdrawal(28), emptyWits(), true, null),
+            L1_CDDL,
+            REJECT_ANY,
+            "a withdrawal reward_account of 28 bytes (a stake address is 29: header + hash28) —"
+                + " off-grammar, a strict node rejects it"));
+    c.add(
+        new AdversarialTx(
+            "l1-datum-hash-33",
+            standalone(bodyWithDatumHash(33), emptyWits(), true, null),
+            L1_CDDL,
+            REJECT_ANY,
+            "an output datum hash of 33 bytes (datum_option [0, hash32]) — off-grammar, a strict"
+                + " node rejects the wrong-length hash"));
+    c.add(
+        new AdversarialTx(
             "l1-asset-name-33",
             standalone(bodyWithAssetName(33), emptyWits(), true, null),
             L1_CDDL,
@@ -593,6 +609,65 @@ public final class ConwayTxFuzzer {
             .writeBytes(filled(29, 0x10))
             .writeUInt(1)
             .writeEncoded(value)
+            .toByteArray();
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(INPUT_ID)
+        .writeUInt(INPUT_INDEX)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeEncoded(output)
+        .writeUInt(2)
+        .writeUInt(GOOD_FEE)
+        .toByteArray();
+  }
+
+  /**
+   * A valid body whose single (babbage-map) output carries a datum hash of {@code hashLen} bytes.
+   */
+  /**
+   * A valid body with one withdrawal whose reward_account is {@code accountLen} bytes (body key 5).
+   */
+  private static byte[] bodyWithWithdrawal(int accountLen) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(INPUT_ID)
+        .writeUInt(INPUT_INDEX)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(filled(29, 0x10))
+        .writeUInt(1)
+        .writeUInt(INPUT_COIN - GOOD_FEE)
+        .writeUInt(2)
+        .writeUInt(GOOD_FEE)
+        .writeUInt(5) // withdrawals { reward_account => coin }
+        .writeMapHeader(1)
+        .writeBytes(
+            filled(accountLen, 0xe1)) // reward_account (length under test; 0xe1 = stake hdr)
+        .writeUInt(1_000)
+        .toByteArray();
+  }
+
+  private static byte[] bodyWithDatumHash(int hashLen) {
+    byte[] output =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x10))
+            .writeUInt(1)
+            .writeUInt(INPUT_COIN - GOOD_FEE)
+            .writeUInt(2) // datum_option
+            .writeArrayHeader(2)
+            .writeUInt(0) // [0, hash32] = a datum hash
+            .writeBytes(filled(hashLen, 0x77))
             .toByteArray();
     return new CborWriter()
         .writeMapHeader(3)

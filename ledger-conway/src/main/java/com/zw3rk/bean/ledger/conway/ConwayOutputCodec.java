@@ -141,7 +141,14 @@ final class ConwayOutputCodec {
     r.readArrayHeader(); // [tag, ...]
     int tag = (int) r.readUInt();
     if (tag == 0) {
-      return new Transaction.Output.OutputDatum(bytes(r.readByteString()), null); // datum hash
+      byte[] datumHash = bytes(r.readByteString());
+      // The datum hash is hash32 (exactly 32 bytes); cardano-node's Hash decoder rejects any other
+      // length (never truncates — the Poison-Piggy class). Found by the tx-fuzzer.
+      if (datumHash.length != 32) {
+        throw new IllegalStateException(
+            "output datum hash must be 32 bytes (hash32), got " + datumHash.length);
+      }
+      return new Transaction.Output.OutputDatum(datumHash, null);
     }
     // tag 1: inline datum, wrapped #6.24(bytes .cbor plutus_data); unwrap to the inner plutus_data.
     byte[] inline = r.peekMajorType() == 6 ? bytes(r.readCborInCbor()) : bytes(r.readRawItem());

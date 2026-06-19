@@ -712,7 +712,7 @@ public final class ConwayTx {
     long n = r.readMapHeader();
     if (n < 0) {
       while (!r.tryReadBreak()) {
-        byte[] account = bytes(r.readByteString()); // reward_account
+        byte[] account = readRewardAccount(r);
         long coin = r.readUInt();
         entries.add(new Transaction.Withdrawal(account, coin));
         addRewardAccountWitness(account, witnesses);
@@ -720,7 +720,7 @@ public final class ConwayTx {
       }
     } else {
       for (long i = 0; i < n; i++) {
-        byte[] account = bytes(r.readByteString());
+        byte[] account = readRewardAccount(r);
         long coin = r.readUInt();
         entries.add(new Transaction.Withdrawal(account, coin));
         addRewardAccountWitness(account, witnesses);
@@ -728,6 +728,21 @@ public final class ConwayTx {
       }
     }
     return total;
+  }
+
+  /**
+   * Read a {@code reward_account} — a 29-byte stake address (1 header byte ‖ 28-byte credential) —
+   * rejecting any other length. cardano-node's {@code RewardAcnt} decoder requires it (the
+   * wrong-length-hash / Poison-Piggy class); accepting a malformed one would admit a withdrawal the
+   * network rejects at decode. Found by the tx-fuzzer (lode/research/fuzzing/).
+   */
+  private static byte[] readRewardAccount(CborReader r) {
+    byte[] account = bytes(r.readByteString());
+    if (account.length != 29) {
+      throw new IllegalStateException(
+          "reward_account must be 29 bytes (header + hash28), got " + account.length);
+    }
+    return account;
   }
 
   /**
