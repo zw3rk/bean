@@ -39,10 +39,16 @@ public final class BlockDag {
   /** A block in the tree. */
   public record Node(String hash, String prevHash, long slot, long blockNo) {}
 
+  private final String network;
   private final Map<String, Node> byHash = new HashMap<>();
   private final Map<String, List<String>> childrenOf =
       new HashMap<>(); // prevHash hex -> child hashes
   private final Set<String> reportedForks = new HashSet<>();
+
+  /** A DAG for <em>one</em> network's blocks — networks must never share a tree. */
+  public BlockDag(String network) {
+    this.network = network;
+  }
 
   /**
    * Record a header; returns a {@code fork_created} event the first time its parent gains a second
@@ -61,7 +67,8 @@ public final class BlockDag {
     List<String> siblings = childrenOf.computeIfAbsent(parent, k -> new ArrayList<>());
     siblings.add(h);
     if (siblings.size() >= 2 && reportedForks.add(parent)) {
-      return Optional.of(ForkEvent.forkCreated(parent, List.copyOf(siblings), slot, blockNo));
+      return Optional.of(
+          ForkEvent.forkCreated(network, parent, List.copyOf(siblings), slot, blockNo));
     }
     return Optional.empty();
   }

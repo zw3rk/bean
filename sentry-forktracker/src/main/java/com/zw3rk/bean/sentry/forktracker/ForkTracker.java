@@ -25,15 +25,18 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 
 /**
- * Replays the ingest's {@code events.cbor.log} into a {@link BlockDag}, surfacing competing tips
- * (chain splits) and observed rollbacks (design §9/§11.6). Each {@link #run} rebuilds the DAG from
- * the whole feed and atomically rewrites {@code fork_events.jsonl} — idempotent, so the service can
- * poll the growing log. (Rebuilding from scratch is fine for the MVP; the recent-fork window is
- * what matters, and the feed is small relative to the raw block bytes.)
+ * Replays the ingest's {@code events.cbor.log} into a <b>per-network</b> {@link BlockDag},
+ * surfacing competing tips (chain splits) and observed rollbacks (design §9/§11.6). A shared
+ * central store can hold many networks (preview/preprod/mainnet/leios/…); each event's {@code
+ * network} tag selects its own DAG so blocks from different networks never share a tree. Each
+ * {@link #run} rebuilds the DAGs from the whole feed and atomically rewrites {@code
+ * fork_events.jsonl} — idempotent, so the service can poll the growing log.
  */
 public final class ForkTracker {
 
@@ -54,18 +57,21 @@ public final class ForkTracker {
    * Replay the feed, detect forks/rollbacks, rewrite {@code fork_events.jsonl}; returns the count.
    */
   public int run() {
-    BlockDag dag = new BlockDag();
+    Map<String, BlockDag> dags = new HashMap<>(); // one tree per network tag
     List<ForkEvent> events = new ArrayList<>();
     CborEventLog.replay(
         eventLog,
         event -> {
+          String network = event.network();
           switch (event.payload()) {
             case SentryPayload.BlockHeaderSeen h ->
-                dag.addHeader(h.blockHash(), h.prevHash(), h.slotNo(), h.blockNo())
+                dags.computeIfAbsent(network, BlockDag::new)
+                    .addHeader(h.blockHash(), h.prevHash(), h.slotNo(), h.blockNo())
                     .ifPresent(events::add);
             case SentryPayload.ChainRollback r ->
                 events.add(
                     ForkEvent.rollbackObserved(
+                        network,
                         hex(r.rollbackToHash()),
                         hex(r.previousTipHash()),
                         r.rollbackToSlot(),

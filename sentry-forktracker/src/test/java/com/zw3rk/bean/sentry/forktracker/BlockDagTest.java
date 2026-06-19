@@ -33,12 +33,13 @@ final class BlockDagTest {
 
   @Test
   void secondChildOfAParentIsAFork() {
-    BlockDag dag = new BlockDag();
+    BlockDag dag = new BlockDag("preview");
     byte[] parent = h(0x01);
     assertTrue(dag.addHeader(h(0x0A), parent, 100, 10).isEmpty(), "first child: no fork yet");
 
     Optional<ForkEvent> fork = dag.addHeader(h(0x0B), parent, 100, 10);
     assertTrue(fork.isPresent(), "a second distinct child of the same parent is a fork");
+    assertEquals("preview", fork.get().network());
     assertEquals("fork_created", fork.get().kind());
     assertEquals("01".repeat(32), fork.get().anchorHash());
     assertEquals(2, fork.get().related().size());
@@ -48,7 +49,7 @@ final class BlockDagTest {
 
   @Test
   void duplicateSightingsAndGenesisDoNotFork() {
-    BlockDag dag = new BlockDag();
+    BlockDag dag = new BlockDag("preview");
     byte[] parent = h(0x01);
     dag.addHeader(h(0x0A), parent, 100, 10);
     assertTrue(
@@ -56,7 +57,7 @@ final class BlockDagTest {
         "re-sighting the same block is not a fork");
 
     // Two genesis successors (empty parent) are not a fork.
-    BlockDag genesis = new BlockDag();
+    BlockDag genesis = new BlockDag("preview");
     genesis.addHeader(h(0x0A), new byte[0], 1, 0);
     assertTrue(genesis.addHeader(h(0x0B), new byte[0], 1, 0).isEmpty());
   }

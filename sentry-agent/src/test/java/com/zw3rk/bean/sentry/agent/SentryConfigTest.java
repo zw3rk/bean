@@ -18,6 +18,7 @@ package com.zw3rk.bean.sentry.agent;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.sentry.protocol.CapturePolicy;
@@ -68,6 +69,23 @@ final class SentryConfigTest {
     p.setProperty("network", "MAINNET");
     assertEquals(Network.MAINNET, SentryConfig.fromProperties(p).network());
     assertEquals(764824073L, SentryConfig.fromProperties(p).network().magic());
+  }
+
+  @Test
+  void customNetworkTagWithExplicitMagic() {
+    Properties p = new Properties();
+    p.setProperty("network", "leios");
+    p.setProperty("network.magic", "164");
+    Network n = SentryConfig.fromProperties(p).network();
+    assertEquals("leios", n.tag());
+    assertEquals(164L, n.magic());
+  }
+
+  @Test
+  void unknownNetworkWithoutMagicIsRejected() {
+    Properties p = new Properties();
+    p.setProperty("network", "some-devnet");
+    assertThrows(IllegalArgumentException.class, () -> SentryConfig.fromProperties(p));
   }
 
   @Test

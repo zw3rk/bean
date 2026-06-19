@@ -113,7 +113,15 @@ public record SentryConfig(
   /** Build from already-parsed properties (so tests need not touch the filesystem). */
   public static SentryConfig fromProperties(Properties p) {
     String sensorId = p.getProperty("sensor.id", "sentry-local");
-    Network network = Network.fromName(p.getProperty("network", "preview"));
+    // network = a tag (any label); network.magic pairs with it for custom nets (leios/devnets).
+    String networkTag = p.getProperty("network", "preview");
+    String magicStr = p.getProperty("network.magic");
+    Network network =
+        Network.resolve(
+            networkTag,
+            magicStr == null
+                ? java.util.OptionalLong.empty()
+                : java.util.OptionalLong.of(Long.parseLong(magicStr.trim())));
     String profile = p.getProperty("profile", "light-body");
     List<PeerAddress> peers = parsePeers(p.getProperty("peers", ""));
     Path spoolDir = Path.of(p.getProperty("spool.dir", "sentry-data/spool"));

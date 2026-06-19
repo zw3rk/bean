@@ -23,15 +23,18 @@ CREATE TABLE IF NOT EXISTS sentry.events
     connection_id               String,
     peer_id_hmac                String,
     peer_hmac_key_id            LowCardinality(String),
-    network                     LowCardinality(String),
+    network                     LowCardinality(String),  -- the network tag: preview/preprod/mainnet/leios/…
+    network_magic               UInt64,                  -- the network's handshake magic (protocol id)
     capture_profile             LowCardinality(String),
     agent_version               LowCardinality(String),
     payload                     String,           -- the kind-specific JSON object, verbatim
     observed_at                 DateTime64(9, 'UTC') MATERIALIZED toDateTime64(observed_at_unix_nanos / 1e9, 9, 'UTC')
 )
 ENGINE = ReplacingMergeTree           -- event_id dedup if a batch is double-ingested
-PARTITION BY toDate(observed_at)
-ORDER BY (event_kind, observed_at_unix_nanos, sensor_id, event_id);
+-- One shared store holds every network; partition by (network, day) and lead the sort key with
+-- `network` so per-network scans (the common case) stay cheap and networks never intermix.
+PARTITION BY (network, toDate(observed_at))
+ORDER BY (network, event_kind, observed_at_unix_nanos, sensor_id, event_id);
 
 -- Typed views over the two highest-value event kinds.
 CREATE VIEW IF NOT EXISTS sentry.tx_id_seen AS

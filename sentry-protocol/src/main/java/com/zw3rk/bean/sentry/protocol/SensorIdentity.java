@@ -30,12 +30,22 @@ import java.util.UUID;
  * @param agentVersion the agent build version
  */
 public record SensorIdentity(
-    String sensorId, String bootId, String network, String captureProfile, String agentVersion) {
+    String sensorId,
+    String bootId,
+    String network,
+    long networkMagic,
+    String captureProfile,
+    String agentVersion) {
 
   /** Build an identity with a freshly-generated boot id. */
   public static SensorIdentity boot(
       String sensorId, Network network, String captureProfile, String agentVersion) {
     return new SensorIdentity(
-        sensorId, UUID.randomUUID().toString(), network.wireName(), captureProfile, agentVersion);
+        sensorId,
+        UUID.randomUUID().toString(),
+        network.tag(),
+        network.magic(),
+        captureProfile,
+        agentVersion);
   }
 }

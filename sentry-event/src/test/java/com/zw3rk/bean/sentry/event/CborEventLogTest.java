@@ -46,6 +46,7 @@ final class CborEventLogTest {
         "h",
         "k",
         "preview",
+        2L,
         "light-body",
         "v",
         new SentryPayload.TxIdSeen(id, 10, "n2n", true));

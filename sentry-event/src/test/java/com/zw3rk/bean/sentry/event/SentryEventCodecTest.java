@@ -47,6 +47,7 @@ final class SentryEventCodecTest {
         "hmac-abc",
         "2026-06-19",
         "preview",
+        2L,
         "light-body",
         "bean-sentry/0.1",
         payload);
@@ -76,7 +77,8 @@ final class SentryEventCodecTest {
             new SentryPayload.TxBodySeen(
                 hash(0x11, 32), hash(0x22, 32), 1440, VerifyStatus.UNKNOWN, "tx/aa.cbor", "ok"));
     assertRoundTrips(e);
-    SentryPayload.TxBodySeen p = (SentryPayload.TxBodySeen) SentryEventCodec.decode(SentryEventCodec.encode(e)).payload();
+    SentryPayload.TxBodySeen p =
+        (SentryPayload.TxBodySeen) SentryEventCodec.decode(SentryEventCodec.encode(e)).payload();
     assertArrayEquals(hash(0x11, 32), p.txId());
     assertEquals(VerifyStatus.UNKNOWN, p.hashVerified());
   }
@@ -94,7 +96,13 @@ final class SentryEventCodecTest {
     assertRoundTrips(
         env(
             new SentryPayload.BlockBodySeen(
-                hash(5, 32), hash(6, 32), 123456789L, 9876543L, 42, "block/cc.cbor", VerifyStatus.OK)));
+                hash(5, 32),
+                hash(6, 32),
+                123456789L,
+                9876543L,
+                42,
+                "block/cc.cbor",
+                VerifyStatus.OK)));
   }
 
   @Test
@@ -106,9 +114,7 @@ final class SentryEventCodecTest {
   @Test
   void peerEventRoundTrips() {
     assertRoundTrips(
-        env(
-            new SentryPayload.PeerEvent(
-                "peer_handshake_complete", "outbound", "14", 0, 0, "")));
+        env(new SentryPayload.PeerEvent("peer_handshake_complete", "outbound", "14", 0, 0, "")));
   }
 
   @Test
@@ -116,9 +122,11 @@ final class SentryEventCodecTest {
     // NTP offset is signed; assert it survives the int (not uint) path.
     SentryEvent e =
         env(
-            new SentryPayload.SensorHealth(8, 100, 40, 12, 3, 1_000_000, 8_000_000_000L, 0, -37, 120));
+            new SentryPayload.SensorHealth(
+                8, 100, 40, 12, 3, 1_000_000, 8_000_000_000L, 0, -37, 120));
     assertRoundTrips(e);
-    SentryPayload.SensorHealth h = (SentryPayload.SensorHealth) SentryEventCodec.decode(SentryEventCodec.encode(e)).payload();
+    SentryPayload.SensorHealth h =
+        (SentryPayload.SensorHealth) SentryEventCodec.decode(SentryEventCodec.encode(e)).payload();
     assertEquals(-37, h.ntpOffsetMicros());
   }
 
@@ -126,7 +134,8 @@ final class SentryEventCodecTest {
 
   @Test
   void truncatedBytesThrow() {
-    byte[] bytes = SentryEventCodec.encode(env(new SentryPayload.TxIdSeen(hash(1, 32), 10, "x", false)));
+    byte[] bytes =
+        SentryEventCodec.encode(env(new SentryPayload.TxIdSeen(hash(1, 32), 10, "x", false)));
     byte[] truncated = Arrays.copyOf(bytes, bytes.length / 2);
     assertThrows(RuntimeException.class, () -> SentryEventCodec.decode(truncated));
   }
@@ -139,15 +148,20 @@ final class SentryEventCodecTest {
   @Test
   void wrongEnvelopeArityThrows() {
     // A 2-element top-level array is not a valid envelope.
-    byte[] bad = new com.zw3rk.bean.cbor.CborWriter().writeArrayHeader(2).writeUInt(1).writeUInt(2).toByteArray();
+    byte[] bad =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeUInt(2)
+            .toByteArray();
     assertThrows(IllegalArgumentException.class, () -> SentryEventCodec.decode(bad));
   }
 
   @Test
   void unknownPayloadKindThrows() {
-    // A well-formed envelope (14 scalar fields then payload) whose payload kind is 99.
+    // A well-formed envelope (15 scalar fields then payload) whose payload kind is 99.
     var w2 = new com.zw3rk.bean.cbor.CborWriter();
-    w2.writeArrayHeader(15);
+    w2.writeArrayHeader(16);
     w2.writeUInt(1); // schemaVersion
     w2.writeText("e"); // eventId
     w2.writeText("s"); // sensorId
@@ -160,6 +174,7 @@ final class SentryEventCodecTest {
     w2.writeText("h"); // peerIdHmac
     w2.writeText("k"); // peerHmacKeyId
     w2.writeText("n"); // network
+    w2.writeUInt(2); // networkMagic
     w2.writeText("p"); // captureProfile
     w2.writeText("v"); // agentVersion
     w2.writeArrayHeader(2).writeUInt(99).writeUInt(0); // payload [99, 0]

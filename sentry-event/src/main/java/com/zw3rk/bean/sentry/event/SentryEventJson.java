@@ -43,6 +43,7 @@ public final class SentryEventJson {
     str(b, "peer_id_hmac", e.peerIdHmac());
     str(b, "peer_hmac_key_id", e.peerHmacKeyId());
     str(b, "network", e.network());
+    num(b, "network_magic", e.networkMagic());
     str(b, "capture_profile", e.captureProfile());
     str(b, "agent_version", e.agentVersion());
     b.append(",\"payload\":");

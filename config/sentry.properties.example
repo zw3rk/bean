@@ -7,6 +7,10 @@
 
 # --- identity & network ---
 sensor.id = sentry-local
+# network = a tag (the analytics partition key). preview/preprod/mainnet resolve their magic
+# automatically; for ANY other network (leios, a devnet, …) give it a tag AND its magic:
+#   network = leios
+#   network.magic = 164
 network = preview
 profile = light-body
 

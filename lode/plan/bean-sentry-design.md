@@ -415,7 +415,9 @@ message SentryEvent {
   string connection_id = 10;
   string peer_id_hmac = 11;       // HMAC(daily_secret, ip:port:magic) — never raw IP by default
   string peer_hmac_key_id = 12;
-  string network = 13; string capture_profile = 14; string agent_version = 15;
+  string network = 13;            // the network TAG (analytics partition key): preview/preprod/mainnet/leios/…
+  uint64 network_magic = 14;      // the handshake magic (the protocol id)
+  string capture_profile = 15; string agent_version = 16;
   oneof payload {
     TxIdSeen tx_id_seen = 100; TxBodySeen tx_body_seen = 101;
     BlockHeaderSeen block_header_seen = 102; BlockBodySeen block_body_seen = 103;
@@ -426,6 +428,16 @@ message SentryEvent {
 
 Raw tx/block CBOR is stored **once by content hash** and referenced (`raw_object_key`);
 events never inline large payloads.
+
+**Multi-network by design.** The fleet can collect from *any* network at once — the three
+well-known ones plus leios, devnets, or any future tag. An agent's network is a free-form
+**tag** (the partition key) paired with its handshake **magic** (`network` config; for a custom
+network set `network.magic` too — `Network.resolve`). Every event is stamped with both, so a
+single shared central store keeps networks cleanly separated: ClickHouse partitions/sorts by
+`network`, and the fork-tracker keeps a **separate block DAG per network tag** (blocks from
+different networks must never share a tree). The implemented envelope is CBOR, not protobuf
+(`SentryEventCodec`; the deviation is recorded in the infra doc) — the field set above is the
+contract either way.
 
 ### 6.1 Local edge state (small, bounded)
 

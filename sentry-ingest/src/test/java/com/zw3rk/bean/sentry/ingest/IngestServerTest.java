@@ -49,11 +49,26 @@ final class IngestServerTest {
   private static byte[] eventRecord(long seq, SentryPayload p) {
     return SentryEventCodec.encode(
         new SentryEvent(
-            SentryEvent.SCHEMA_VERSION, "ev-" + seq, "fra-01", "boot", seq, 1, 1, 0, "c", "hmac",
-            "k", "preview", "light-body", "bean-sentry/0.1", p));
+            SentryEvent.SCHEMA_VERSION,
+            "ev-" + seq,
+            "fra-01",
+            "boot",
+            seq,
+            1,
+            1,
+            0,
+            "c",
+            "hmac",
+            "k",
+            "preview",
+            2L,
+            "light-body",
+            "bean-sentry/0.1",
+            p));
   }
 
-  private static HttpResponse<String> post(int port, byte[] body) throws IOException, InterruptedException {
+  private static HttpResponse<String> post(int port, byte[] body)
+      throws IOException, InterruptedException {
     return HttpClient.newHttpClient()
         .send(
             HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/ingest/batch"))
@@ -123,7 +138,8 @@ final class IngestServerTest {
 
   @Test
   @Timeout(30)
-  void requiresBearerTokenWhenConfigured(@TempDir Path dir) throws IOException, InterruptedException {
+  void requiresBearerTokenWhenConfigured(@TempDir Path dir)
+      throws IOException, InterruptedException {
     IngestConfig config = new IngestConfig("127.0.0.1", 0, dir, 64L << 20, "s3cr3t", 1000);
     try (IngestServer server =
         new IngestServer(

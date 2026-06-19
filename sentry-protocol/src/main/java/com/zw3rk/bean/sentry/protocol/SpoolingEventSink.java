@@ -33,8 +33,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * design's priority shedding for free (§6.2): when the raw spool fills, bodies are dropped while
  * ids/headers keep flowing to the still-roomy events spool.
  *
- * <p>Disk appends are fast and guarded by a single lock — this never blocks a protocol thread on the
- * (slow, async) network upload, which is a separate concern that drains the same spools. {@code
+ * <p>Disk appends are fast and guarded by a single lock — this never blocks a protocol thread on
+ * the (slow, async) network upload, which is a separate concern that drains the same spools. {@code
  * eventSeq} is a per-sensor monotonic counter for central gap detection.
  */
 public final class SpoolingEventSink implements SentryEventSink {
@@ -163,6 +163,7 @@ public final class SpoolingEventSink implements SentryEventSink {
         peer.peerIdHmac(),
         peer.peerHmacKeyId(),
         identity.network(),
+        identity.networkMagic(),
         identity.captureProfile(),
         identity.agentVersion(),
         payload);

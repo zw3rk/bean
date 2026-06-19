@@ -25,20 +25,20 @@ import java.lang.foreign.ValueLayout;
 /**
  * Definite-length CBOR codec for {@link SentryEvent} and its {@link SentryPayload} variants
  * (lode/plan/bean-sentry-design.md §6). The envelope is a 15-element array (14 scalar fields then
- * the payload); each payload is a {@code [kind, …fields]} array whose leading discriminator pins the
- * layout. Self-describing and stable: the central pipeline decodes the same bytes.
+ * the payload); each payload is a {@code [kind, …fields]} array whose leading discriminator pins
+ * the layout. Self-describing and stable: the central pipeline decodes the same bytes.
  *
- * <p>Decoding is strict on the wire shape (a malformed envelope throws), which is correct here — the
- * spool's own per-record checksum gates whether bytes ever reach {@link #decode}. This is distinct
- * from the capture path's decode-tolerance, which concerns untrusted <em>Cardano</em> tx/block bytes
- * (those are spooled raw, never decoded at the edge).
+ * <p>Decoding is strict on the wire shape (a malformed envelope throws), which is correct here —
+ * the spool's own per-record checksum gates whether bytes ever reach {@link #decode}. This is
+ * distinct from the capture path's decode-tolerance, which concerns untrusted <em>Cardano</em>
+ * tx/block bytes (those are spooled raw, never decoded at the edge).
  */
 public final class SentryEventCodec {
 
   private SentryEventCodec() {}
 
   /** Number of leading scalar fields before the payload in the envelope array. */
-  private static final int ENVELOPE_SCALARS = 14;
+  private static final int ENVELOPE_SCALARS = 15;
 
   public static byte[] encode(SentryEvent e) {
     CborWriter w = new CborWriter();
@@ -55,6 +55,7 @@ public final class SentryEventCodec {
     w.writeText(e.peerIdHmac());
     w.writeText(e.peerHmacKeyId());
     w.writeText(e.network());
+    w.writeUInt(e.networkMagic());
     w.writeText(e.captureProfile());
     w.writeText(e.agentVersion());
     encodePayload(w, e.payload());
@@ -65,7 +66,8 @@ public final class SentryEventCodec {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     long n = r.readArrayHeader();
     if (n != ENVELOPE_SCALARS + 1) {
-      throw new IllegalArgumentException("SentryEvent: expected " + (ENVELOPE_SCALARS + 1) + " elements, got " + n);
+      throw new IllegalArgumentException(
+          "SentryEvent: expected " + (ENVELOPE_SCALARS + 1) + " elements, got " + n);
     }
     int schemaVersion = (int) r.readUInt();
     String eventId = r.readTextString();
@@ -79,6 +81,7 @@ public final class SentryEventCodec {
     String peerIdHmac = r.readTextString();
     String peerHmacKeyId = r.readTextString();
     String network = r.readTextString();
+    long networkMagic = r.readUInt();
     String captureProfile = r.readTextString();
     String agentVersion = r.readTextString();
     SentryPayload payload = decodePayload(r);
@@ -95,6 +98,7 @@ public final class SentryEventCodec {
         peerIdHmac,
         peerHmacKeyId,
         network,
+        networkMagic,
         captureProfile,
         agentVersion,
         payload);

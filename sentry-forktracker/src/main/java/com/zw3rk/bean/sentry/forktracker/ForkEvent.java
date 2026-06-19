@@ -23,6 +23,7 @@ import java.util.List;
  * MVP: {@code fork_created} (a common ancestor with two competing children — a chain split) and
  * {@code rollback_observed} (a peer abandoned its tip). All hashes are lower-case hex.
  *
+ * @param network the network tag this finding belongs to (per-network forks never mix)
  * @param kind {@code fork_created} | {@code rollback_observed}
  * @param anchorHash the common ancestor (fork) or the rollback target (rollback)
  * @param related the competing tips (fork) or the abandoned tip (rollback)
@@ -31,6 +32,7 @@ import java.util.List;
  * @param valueName the JSON key for {@code value}
  */
 public record ForkEvent(
+    String network,
     String kind,
     String anchorHash,
     List<String> related,
@@ -39,14 +41,19 @@ public record ForkEvent(
     String valueName) {
 
   static ForkEvent forkCreated(
-      String commonAncestor, List<String> competingTips, long slotNo, long blockNo) {
+      String network,
+      String commonAncestor,
+      List<String> competingTips,
+      long slotNo,
+      long blockNo) {
     return new ForkEvent(
-        "fork_created", commonAncestor, competingTips, slotNo, blockNo, "block_no");
+        network, "fork_created", commonAncestor, competingTips, slotNo, blockNo, "block_no");
   }
 
   static ForkEvent rollbackObserved(
-      String rollbackTo, String abandonedTip, long slotNo, long depthSlots) {
+      String network, String rollbackTo, String abandonedTip, long slotNo, long depthSlots) {
     return new ForkEvent(
+        network,
         "rollback_observed",
         rollbackTo,
         List.of(abandonedTip),
@@ -58,7 +65,8 @@ public record ForkEvent(
   /** One JSON object on a line (hex/identifier fields need no escaping). */
   public String toJson() {
     StringBuilder b = new StringBuilder(128);
-    b.append("{\"kind\":\"").append(kind).append('"');
+    b.append("{\"network\":\"").append(network).append('"');
+    b.append(",\"kind\":\"").append(kind).append('"');
     b.append(",\"anchor_hash\":\"").append(anchorHash).append('"');
     b.append(",\"related\":[");
     for (int i = 0; i < related.size(); i++) {

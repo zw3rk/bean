@@ -47,6 +47,7 @@ final class IngestBatchCodecTest {
         "h",
         "k",
         "preview",
+        2L,
         "light-body",
         "bean-sentry/0.1",
         p);

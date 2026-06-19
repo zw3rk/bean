@@ -42,6 +42,10 @@ final class ForkTrackerTest {
   }
 
   private static SentryEvent envelope(SentryPayload payload) {
+    return envelope("preview", 2L, payload);
+  }
+
+  private static SentryEvent envelope(String network, long magic, SentryPayload payload) {
     return new SentryEvent(
         SentryEvent.SCHEMA_VERSION,
         "id",
@@ -54,7 +58,8 @@ final class ForkTrackerTest {
         "c",
         "hmac",
         "k",
-        "preview",
+        network,
+        magic,
         "light-body",
         "v",
         payload);
@@ -62,6 +67,12 @@ final class ForkTrackerTest {
 
   private static SentryEvent header(byte[] hash, byte[] prev, long slot, long blockNo) {
     return envelope(new SentryPayload.BlockHeaderSeen(hash, prev, slot, blockNo, h(0xEE), h(0xDD)));
+  }
+
+  private static SentryEvent header(
+      String network, long magic, byte[] hash, byte[] prev, long slot) {
+    return envelope(
+        network, magic, new SentryPayload.BlockHeaderSeen(hash, prev, slot, 10, h(0xEE), h(0xDD)));
   }
 
   @Test
@@ -99,5 +110,25 @@ final class ForkTrackerTest {
     // Idempotent: a re-run over the same feed yields the same output.
     assertEquals(2, tracker.run());
     assertEquals(2, Files.readAllLines(outDir.resolve("fork_events.jsonl")).size());
+  }
+
+  @Test
+  void forksDoNotCrossNetworks(@TempDir Path dataDir, @TempDir Path outDir) throws IOException {
+    Path log = dataDir.resolve("events.cbor.log");
+    byte[] parent = h(0x01);
+    try (FileChannel ch =
+        FileChannel.open(
+            log, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+      // Same parent + same child hash, but on TWO different networks. If the DAGs were shared this
+      // parent would (wrongly) show two children → a phantom fork. Per-network DAGs keep them
+      // apart.
+      CborEventLog.append(ch, SentryEventCodec.encode(header("preview", 2L, h(0x0A), parent, 100)));
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(header("mainnet", 764824073L, h(0x0B), parent, 100)));
+      ch.force(true);
+    }
+
+    ForkTracker tracker = new ForkTracker(dataDir, outDir);
+    assertEquals(0, tracker.run(), "one child each on two networks is not a fork");
   }
 }
