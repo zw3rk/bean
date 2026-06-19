@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.index.cnt;
 
+import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.Optional;
 
 /**
  * Render a raw CIP-19 address to its CIP-5 bech32 form ({@code addr1…} / {@code addr_test1…} /
@@ -45,5 +47,24 @@ public final class CardanoAddress {
       case 14, 15 -> Bech32.encode(network == MAINNET ? "stake" : "stake_test", address);
       default -> HexFormat.of().formatHex(address); // type 8 = Byron (base58), or malformed
     };
+  }
+
+  /**
+   * The payment credential (28-byte hash) hex of a CIP-19 payment address (types 0–7), or empty for
+   * a reward/Byron/malformed address. The credential occupies bytes 1..29 (after the header), and —
+   * for a base/pointer/enterprise address — identifies the spending key or script independent of the
+   * staking part. It is the robust key for "is this one of protocol X's script outputs", since a DEX
+   * or marketplace deploys one payment-script credential but its outputs carry many staking parts
+   * (Minswap's per-pool batching credential, jpg.store listings, …).
+   */
+  public static Optional<String> paymentCredentialHex(byte[] address) {
+    if (address.length < 29) {
+      return Optional.empty();
+    }
+    int type = (address[0] & 0xFF) >>> 4;
+    if (type > 7) {
+      return Optional.empty(); // reward (14/15), Byron (8), or malformed — no payment credential
+    }
+    return Optional.of(HexFormat.of().formatHex(Arrays.copyOfRange(address, 1, 29)));
   }
 }
