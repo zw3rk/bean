@@ -20,6 +20,7 @@ declare -A RANK=(
   [consensus]=5
   [node-app]=6
   [benchmark]=7
+  [tx-fuzzer]=8
 )
 
 fail=0

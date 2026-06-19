@@ -18,4 +18,7 @@ include(
     "bean-wallet",
     "plutus-uplc",
     "benchmark",
+    // Adversarial transaction fuzzer: blasts the N2C/N2N tx-admission paths to prove a strict
+    // mempool never admits a fundamentally invalid tx and the node never misbehaves. Leaf module.
+    "tx-fuzzer",
 )
