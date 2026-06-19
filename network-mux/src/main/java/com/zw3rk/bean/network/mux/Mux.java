@@ -21,6 +21,10 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The Ouroboros multiplexer over a single {@link MuxBearer}. A single ingress virtual thread reads
@@ -57,11 +61,22 @@ public final class Mux implements AutoCloseable {
   private final MuxBearer bearer;
   private final ConcurrentHashMap<Integer, MuxChannel> channels = new ConcurrentHashMap<>();
   private final Object egressLock = new Object();
+  private final int writeTimeoutMillis;
   private volatile boolean running;
   private volatile boolean closed;
 
   public Mux(MuxBearer bearer) {
+    this(bearer, DEFAULT_WRITE_TIMEOUT_MILLIS);
+  }
+
+  /**
+   * As {@link #Mux(MuxBearer)} but with an explicit egress write deadline (ms); a non-positive value
+   * disables the write watchdog (the prior, unbounded blocking-write behaviour). See {@link
+   * #DEFAULT_WRITE_TIMEOUT_MILLIS} (MUX-W1).
+   */
+  public Mux(MuxBearer bearer, int writeTimeoutMillis) {
     this.bearer = bearer;
+    this.writeTimeoutMillis = writeTimeoutMillis;
   }
 
   /**
@@ -75,6 +90,44 @@ public final class Mux implements AutoCloseable {
    * randomized 135–269 s ChainSync timeout.
    */
   public static final int DEFAULT_READ_TIMEOUT_MILLIS = 135_000;
+
+  /**
+   * Egress write deadline (ms) applied to every framed message (MUX-W1). A blocking TCP {@code
+   * write} has <em>no</em> OS-level send timeout ({@code SO_TIMEOUT} governs reads only), so a peer
+   * that stops draining its socket — opening a zero TCP receive window — would otherwise pin the
+   * writing thread, and {@link #egressLock} with it, indefinitely, starving every other
+   * mini-protocol's egress on the connection (and, ×N connections, parking that many serving
+   * threads). A per-write watchdog closes the bearer if a message does not finish writing within
+   * this deadline, unblocking the stuck write (which then throws) and tearing the connection down.
+   * Set generously above any healthy peer's drain time — 60 s matches ouroboros-network's BlockFetch
+   * streaming {@code longWait}.
+   */
+  public static final int DEFAULT_WRITE_TIMEOUT_MILLIS = 60_000;
+
+  /**
+   * One shared daemon scheduler arms every egress write watchdog (MUX-W1). A single {@code static
+   * final} timer is deliberate, justified infrastructure (per CLAUDE.md's allowance for documented
+   * shared state with a performance rationale): scheduling — then cancelling on completion — a
+   * lightweight timeout on one shared queue costs far less than spawning a thread per message or per
+   * connection, and a watchdog only ever <em>fires</em> on a genuinely stalled write (rare).
+   * {@code removeOnCancelPolicy} keeps the queue from accumulating the cancelled timeouts of the
+   * overwhelming majority of writes that complete in microseconds. The reference is final and the
+   * service holds no per-connection state — each write closes over its own bearer.
+   */
+  private static final ScheduledThreadPoolExecutor WRITE_WATCHDOG = newWriteWatchdog();
+
+  private static ScheduledThreadPoolExecutor newWriteWatchdog() {
+    ScheduledThreadPoolExecutor exec =
+        new ScheduledThreadPoolExecutor(
+            1,
+            r -> {
+              Thread t = new Thread(r, "mux-write-watchdog");
+              t.setDaemon(true);
+              return t;
+            });
+    exec.setRemoveOnCancelPolicy(true);
+    return exec;
+  }
 
   /**
    * Open a TCP connection to {@code host:port}, wrap it in a {@link Mux}, and start the ingress
@@ -291,7 +344,41 @@ public final class Mux implements AutoCloseable {
         remaining -= chunk;
       } while (remaining > 0);
       byte[] bytes = framed.toByteArray();
+      writeWithDeadline(bytes);
+    }
+  }
+
+  /**
+   * Write the fully-framed message to the bearer under a deadline (MUX-W1). Called only under {@link
+   * #egressLock}. A per-write watchdog (a cheap virtual thread) closes the bearer if the write does
+   * not complete within {@link #writeTimeoutMillis}, unblocking a write stuck on a non-draining peer
+   * (it then throws) and tearing the connection down. The watchdog is cancelled the instant the
+   * write settles; the {@link AtomicBoolean} makes that cancel race-free — whichever of the writer
+   * and the watchdog flips it first wins, so a write that finishes at the deadline is never closed
+   * out from under a healthy connection.
+   */
+  private void writeWithDeadline(byte[] bytes) {
+    if (writeTimeoutMillis <= 0) {
+      bearer.writeFully(bytes, 0, bytes.length); // watchdog disabled: prior blocking behaviour
+      return;
+    }
+    AtomicBoolean settled = new AtomicBoolean(false);
+    ScheduledFuture<?> watchdog =
+        WRITE_WATCHDOG.schedule(
+            () -> {
+              if (settled.compareAndSet(false, true)) {
+                bearer.close(); // deadline exceeded: peer not draining — tear the bearer down
+              }
+            },
+            writeTimeoutMillis,
+            TimeUnit.MILLISECONDS);
+    try {
       bearer.writeFully(bytes, 0, bytes.length);
+    } finally {
+      if (settled.compareAndSet(false, true)) {
+        watchdog.cancel(false); // the write settled first — cancel the (un-fired) watchdog
+      }
+      // else: the watchdog already fired and closed the bearer; writeFully threw.
     }
   }
 
