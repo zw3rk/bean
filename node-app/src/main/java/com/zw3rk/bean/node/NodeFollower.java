@@ -364,10 +364,14 @@ public final class NodeFollower {
             cursorPositioned = true;
             BlockHeader header = BlockHeader.decode(rollForward.header());
             tip = Math.max(tip, rollForward.tip().blockNo());
-            if (!header.isConway()) {
-              // A legacy-era header (only near origin; never on a Conway-snapshot follow). Flush
-              // the
-              // Conway run we have and skip it, keeping each batch all-Conway.
+            if (!header.isParsed()) {
+              // An era bean does not parse (a legacy header near origin; never on a Conway-snapshot
+              // follow). Flush the parsed run we have and skip it. Conway AND Dijkstra (Leios
+              // ranking blocks) are parsed and adopted — skipping Dijkstra here would silently
+              // wedge
+              // the follower at the Conway→Dijkstra hard fork (the magic-164 testnet forks at epoch
+              // 4). A batch may now mix Conway and Dijkstra; flushBatch validates each block by its
+              // own era, so a mixed run fetches and adopts correctly.
               blocksThisConnection +=
                   flushBatch(
                       chainDb, blockFetch, batch, ledger, mempool, blockValidator, headerMonitor);
@@ -730,20 +734,27 @@ public final class NodeFollower {
    */
   static DecodedBlock validateFetchedBlock(byte[] raw, byte[] expectedHeaderHash, Point point) {
     BlockView view = BlockView.decode(raw);
-    if (!view.isConway()) {
-      throw new ProtocolException("block-fetch returned a non-Conway block at " + point);
+    if (!view.isParsed()) {
+      // An era bean does not parse (Byron..Babbage backward, or a future arm). Conway and Dijkstra
+      // (Leios ranking blocks) are both adopted — skipping Dijkstra here would silently wedge a
+      // follower at the Conway→Dijkstra hard fork.
+      throw new ProtocolException("block-fetch returned an unparsed-era block at " + point);
     }
     if (!Arrays.equals(view.headerHash(), expectedHeaderHash)) {
       throw new ProtocolException("block-fetch returned the wrong block at " + point);
     }
     // The body must match the header's committed block_body_hash, so a peer cannot substitute a
-    // different body under the announced header.
+    // different body under the announced header. For Dijkstra this covers all six segments (four
+    // Conway + the two Leios StrictMaybe segments), exactly what the header commits to.
     if (!Arrays.equals(view.computedBodyHash(), view.header().bodyHash())) {
       throw new ProtocolException("block-fetch body hash mismatch at " + point);
     }
-    // Decode the body here (also rejects a truncated/garbled body) and hand it back so the adopt
-    // path reuses this single decode rather than re-parsing the transactions.
-    ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
+    // Decode the transaction-bearing body — the FIRST FOUR segwit segments (tx_bodies,
+    // tx_witness_sets, auxiliary_data_set, invalid_transactions) for both Conway (which has exactly
+    // four) and Dijkstra (four Conway + two Leios segments that carry no transactions). Also
+    // rejects
+    // a truncated/garbled body; handed back so the adopt path reuses this single decode.
+    ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments().subList(0, 4));
     emitFetched(view, raw.length); // bean.block.Fetched (bytes received + integrity-checked)
     return new DecodedBlock(view, body);
   }

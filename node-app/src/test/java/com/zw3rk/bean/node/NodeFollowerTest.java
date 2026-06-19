@@ -329,6 +329,29 @@ final class NodeFollowerTest {
         () -> NodeFollower.validateFetchedBlock(raw, wrongExpected, Point.at(42, wrongExpected)));
   }
 
+  @Test
+  void acceptsAndDecodesADijkstraRankingBlock() throws Exception {
+    // A real magic-164 Leios ranking block (Dijkstra arm 8): bean must accept it on the N2N follow
+    // path so a follower crosses the Conway→Dijkstra hard fork. The transaction-bearing body is the
+    // first four (Conway) segwit segments; the two Leios segments (announced_eb, certificate) carry
+    // no transactions. Regression for the silent HF stall — before this, validateFetchedBlock threw
+    // "non-Conway block" and the follower wedged at epoch 4.
+    byte[] raw;
+    try (var in = getClass().getResourceAsStream("/leios/rb-81117-dijkstra.cbor")) {
+      raw = in.readAllBytes();
+    }
+    BlockView view = BlockView.decode(raw);
+    byte[] expectedHeaderHash = view.headerHash();
+    NodeFollower.DecodedBlock decoded =
+        NodeFollower.validateFetchedBlock(
+            raw, expectedHeaderHash, Point.at(view.header().slot(), expectedHeaderHash));
+    assertTrue(decoded.view().isDijkstra(), "decoded as a Dijkstra ranking block");
+    assertEquals(
+        81117L, decoded.view().header().blockNo(), "block_number from the Dijkstra header");
+    assertTrue(
+        decoded.body() != null, "the Conway-shaped body (4 segments) is decoded for the UTxO");
+  }
+
   // ---- T1.1: decode-once seam — adoptDecodedBlock drives adoption from a pre-decoded block ------
 
   /** A recording {@link BlockSink} that captures the single applyBlock call. */
