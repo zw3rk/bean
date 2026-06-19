@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.sodium.SodiumBlake2b;
 import com.zw3rk.bean.crypto.sodium.SodiumEd25519;
 
 /**
@@ -65,6 +67,24 @@ public final class NativeCrypto {
               + "(CRY-1/POOLCRY-1) but could not be loaded; refusing to run on the BouncyCastle "
               + "fallback, whose accept set diverges from cardano-node. Ensure libsodium is on the "
               + "native library path (the nix dev shell provides it).");
+    }
+  }
+
+  /**
+   * Install the libsodium Blake2b backend — byte-identical to BouncyCastle, ~1.5× faster on the
+   * from-genesis replay's per-tx txid hashing. Best-effort: keeps the BouncyCastle default on
+   * failure. (Safe to install process-wide because the output is identical; only the speed
+   * changes.)
+   *
+   * @return {@code true} if installed, {@code false} on fallback.
+   */
+  public static boolean installLibsodiumBlake2b() {
+    try {
+      Blake2b.setBackend(new SodiumBlake2b());
+      return true;
+    } catch (Throwable t) {
+      System.err.println("Blake2b: libsodium unavailable, using BouncyCastle (" + t + ")");
+      return false;
     }
   }
 }

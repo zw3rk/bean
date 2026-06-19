@@ -22,12 +22,43 @@ import java.util.Objects;
 import org.bouncycastle.crypto.digests.Blake2bDigest;
 
 /**
- * Blake2b hashing via BouncyCastle (rule 10 — never hand-rolled). Cardano uses Blake2b-256 ({@code
- * HASH}: block/header/tx ids) and Blake2b-224 ({@code ADDRHASH}: key/script hashes).
+ * Blake2b hashing via a pluggable {@link Backend} (rule 10 — never hand-rolled). Cardano uses
+ * Blake2b-256 ({@code HASH}: block/header/tx ids) and Blake2b-224 ({@code ADDRHASH}: key/script
+ * hashes). The default backend is BouncyCastle; the app may install the libsodium-backed one
+ * ({@code SodiumBlake2b}) — byte-identical and ~1.5× faster on the from-genesis replay's per-tx
+ * txid hashing (lode/research/performance/genesis-sync-profile.md). Native access stays confined to
+ * {@code crypto-ffi-sodium} (ADR-0008): this module stays BouncyCastle-only; the app injects.
  */
 public final class Blake2b {
 
   private Blake2b() {}
+
+  /**
+   * A hashing backend: {@code bits} ∈ {128, 224, 256, 512}, returning a {@code bits/8}-byte digest.
+   */
+  public interface Backend {
+    byte[] hash(byte[] data, int bits);
+  }
+
+  /** The BouncyCastle backend — the rule-10 default when no native backend is installed. */
+  public static final Backend BOUNCY_CASTLE =
+      (data, bits) -> {
+        Blake2bDigest digest = new Blake2bDigest(bits);
+        digest.update(data, 0, data.length);
+        byte[] out = new byte[bits / 8];
+        digest.doFinal(out, 0);
+        return out;
+      };
+
+  // Static mutable backend, deliberately (mirrors Ed25519): set once at startup, before hashing.
+  private static volatile Backend backend = BOUNCY_CASTLE;
+
+  /**
+   * Install the hashing backend (e.g. the libsodium one). Must be byte-identical to BouncyCastle.
+   */
+  public static void setBackend(Backend newBackend) {
+    backend = Objects.requireNonNull(newBackend, "backend must not be null");
+  }
 
   /** Blake2b-256 (32-byte) digest. */
   public static byte[] hash256(byte[] data) {
@@ -66,10 +97,6 @@ public final class Blake2b {
   }
 
   private static byte[] hash(byte[] data, int bits) {
-    Blake2bDigest digest = new Blake2bDigest(bits);
-    digest.update(data, 0, data.length);
-    byte[] out = new byte[bits / 8];
-    digest.doFinal(out, 0);
-    return out;
+    return backend.hash(data, bits);
   }
 }

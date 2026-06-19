@@ -78,6 +78,7 @@ public final class GenesisReplayMain {
     // falls back to BouncyCastle (correct for honest mainnet) with a log if libsodium is
     // unavailable.
     NativeCrypto.installLibsodiumEd25519();
+    NativeCrypto.installLibsodiumBlake2b(); // ~1.5x faster per-tx txid hashing, byte-identical
 
     ByronGenesis genesis =
         ByronGenesis.parse(Files.readString(byronGenesis, StandardCharsets.UTF_8));
