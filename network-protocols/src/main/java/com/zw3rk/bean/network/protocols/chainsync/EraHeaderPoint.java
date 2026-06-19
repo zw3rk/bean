@@ -124,9 +124,13 @@ public record EraHeaderPoint(
       byte[] byronHeader = r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
       return fromByronHeader(tag, byronHeader, byronSlotsPerEpoch);
     }
-    // segwit: eraHeader is #6.24(header) (Serialised) or the bare [header_body, body_signature]
+    // segwit: eraHeader is #6.24(header) (Serialised) or the bare [header_body, body_signature].
+    // The ns8 header telescope keeps Byron as a single arm 0 (segwit eras 1..7), but the
+    // cardanoBlock union arm (what fromSegwitHeader/ChainStore use) splits Byron into EBB=0/main=1
+    // (segwit eras 2..8). So map the ns8 header era to the block arm by +1 — Shelley 1→2 … Conway
+    // 6→7 — keeping the eraArm stamped here identical to the block path's.
     CborReader h = (r.peekMajorType() == 6) ? new CborReader(r.readCborInCbor()) : r;
-    return fromSegwitHeader(era, h.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    return fromSegwitHeader(era + 1, h.readRawItem().toArray(ValueLayout.JAVA_BYTE));
   }
 
   /**
