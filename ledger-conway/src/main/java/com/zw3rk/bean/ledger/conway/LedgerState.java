@@ -243,9 +243,15 @@ public final class LedgerState {
           }
         });
     poolParams.put(hex, params);
-    if (!params.relays().isEmpty()) {
-      poolRelays.put(hex, params.relays()); // best-effort discovery data, not rolled back
-    }
+    // #38: a pool-registration certificate is the *authoritative* declaration of the pool's relays,
+    // so a followed (re-)registration must overwrite whatever the bootstrap snapshot seeded — even
+    // to
+    // the empty list when the pool re-registers with no dialable relay. The earlier `if
+    // (!isEmpty())`
+    // guard meant a relay *change/removal* on a followed cert was silently ignored, leaving stale
+    // discovery data. Best-effort discovery data: intentionally NOT rolled back on a reorg (a rare
+    // orphaned re-registration leaves at worst a stale peer address, never a validity error).
+    poolRelays.put(hex, params.relays());
   }
 
   private void recordedProduce(Transaction.Input ref, byte[] address, long coin) {
