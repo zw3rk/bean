@@ -29,6 +29,8 @@ import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.stream.IntStream;
 
 /**
  * A unified multi-era <b>validating</b> UTxO replay (genesis-sync goal #5) — the segwit-era
@@ -78,11 +80,17 @@ public final class MultiEraReplay {
 
   // Primitive open-addressing (txId,index)->coin map — no ByteBuffer keys / boxed Long / per-entry
   // objects (those were ~20% of CPU + the GC driver at ~11M entries; see CoinUtxoMap).
-  private final CoinUtxoMap utxo;
+  private final ShardedCoinUtxoMap utxo;
   private final long keyDeposit;
   // Confined to this replay instance — never a global backend (which would leak the cofactored
   // accept set into the live node's volatile-window verification). null ⇒ safe per-verify path.
   private BatchVerifier batchVerifier;
+
+  // Test-only: force the serial UTxO fold even for an all-segwit batch, to assert the
+  // shard-parallel
+  // fold is bit-equivalent (ShardedParallelFoldEquivalenceTest). Production always leaves this
+  // false.
+  private boolean forceSerialFold;
 
   private long txApplied;
   private long conservationChecked;
@@ -104,7 +112,7 @@ public final class MultiEraReplay {
    */
   public MultiEraReplay(long keyDeposit, int expectedUtxo) {
     this.keyDeposit = keyDeposit;
-    this.utxo = new CoinUtxoMap(expectedUtxo);
+    this.utxo = new ShardedCoinUtxoMap(expectedUtxo);
   }
 
   /**
@@ -113,6 +121,11 @@ public final class MultiEraReplay {
    */
   public void useBatchVerifier(BatchVerifier verifier) {
     this.batchVerifier = verifier;
+  }
+
+  /** Test-only: force the serial UTxO fold (see {@link #forceSerialFold}). */
+  void forceSerialFold(boolean serial) {
+    this.forceSerialFold = serial;
   }
 
   /**
@@ -292,9 +305,34 @@ public final class MultiEraReplay {
       witnessViolations++;
     }
 
-    // Phase 3 — SERIAL UTxO mutation, in chain order (an input must see prior txs' outputs), but
-    // collecting each valid tx's deferred value-conservation check. Identical state to applying
-    // block-at-a-time.
+    // Phase 3 — UTxO mutation (consume inputs, produce outputs), collecting each valid tx's
+    // deferred
+    // conservation check. SHARD-PARALLEL when the whole batch is segwit (the deep-chain hot path
+    // where the serial fold was the last single-core bottleneck); SERIAL otherwise (a mixed batch
+    // with Byron blocks — early chain, header-bound anyway). Both yield identical UTxO state +
+    // checks.
+    boolean allSegwit = true;
+    for (Object block : decoded) {
+      if (!(block instanceof Segwit)) {
+        allSegwit = false;
+        break;
+      }
+    }
+    List<ConsCheck> checks =
+        (allSegwit && !forceSerialFold) ? shardParallelFold(decoded) : serialFold(decoded);
+
+    // Phase 4 — PARALLEL value conservation. isConserved is a pure function of the resolved input
+    // coin + the tx body (no UTxO access), so the checks are independent across cores — lifting the
+    // conservation arithmetic off the single serial-fold thread (M8-net #29).
+    conservationChecked += checks.size();
+    conservationViolations +=
+        checks.parallelStream()
+            .filter(c -> !ValueConservation.isConserved(c.resolvedInputCoin(), c.tx(), keyDeposit))
+            .count();
+  }
+
+  /** The serial UTxO fold (mixed Byron+segwit batches): in chain order, collecting conservation. */
+  private List<ConsCheck> serialFold(List<Object> decoded) {
     List<ConsCheck> checks = new ArrayList<>();
     for (Object block : decoded) {
       if (block instanceof byte[] raw) {
@@ -313,14 +351,87 @@ public final class MultiEraReplay {
         }
       }
     }
-    // Phase 4 — PARALLEL value conservation. isConserved is a pure function of the resolved input
-    // coin + the tx body (no UTxO access), so the checks are independent across cores — lifting the
-    // conservation arithmetic off the single serial-fold thread (M8-net #29).
-    conservationChecked += checks.size();
-    conservationViolations +=
-        checks.parallelStream()
-            .filter(c -> !ValueConservation.isConserved(c.resolvedInputCoin(), c.tx(), keyDeposit))
-            .count();
+    return checks;
+  }
+
+  /**
+   * The SHARD-PARALLEL UTxO fold (M8-net #29, all-segwit batch): {@value ShardedCoinUtxoMap#SHARDS}
+   * threads, one per shard, each doing a full in-order pass over the batch but applying only the
+   * operations on <em>its</em> keys (an output and every input spending it share a shard — see
+   * {@link ShardedCoinUtxoMap}), so the result is bit-identical to the serial fold while the
+   * cache-miss-bound map probes run across cores. Each valid tx's resolved input-coin sum is
+   * gathered across shards ({@link AtomicLongArray}; a tx's inputs may span shards), and an
+   * unresolved input flags the tx out of the conservation check. The {@code vi} valid-tx index
+   * advances identically on every thread, so the gather arrays line up.
+   */
+  private List<ConsCheck> shardParallelFold(List<Object> decoded) {
+    List<Transaction> validTxs = new ArrayList<>();
+    for (Object block : decoded) {
+      Segwit s = (Segwit) block;
+      for (int i = 0; i < s.txs().size(); i++) {
+        if (!s.invalid().contains(i)) {
+          validTxs.add(s.txs().get(i));
+        }
+      }
+    }
+    txApplied += validTxs.size();
+    int n = validTxs.size();
+    AtomicLongArray resolved = new AtomicLongArray(n);
+    boolean[] unresolved = new boolean[n]; // write-true idempotent; visible after the parallel join
+
+    IntStream.range(0, ShardedCoinUtxoMap.SHARDS)
+        .parallel()
+        .forEach(
+            shardIdx -> {
+              CoinUtxoMap shard = utxo.shard(shardIdx);
+              int vi = 0;
+              for (Object block : decoded) {
+                Segwit s = (Segwit) block;
+                for (int i = 0; i < s.txs().size(); i++) {
+                  Transaction tx = s.txs().get(i);
+                  if (s.invalid().contains(i)) {
+                    for (Transaction.Input in : tx.collateral().inputs()) {
+                      if (ShardedCoinUtxoMap.shardOf(in.txId()) == shardIdx) {
+                        shard.remove(in.txId(), in.index());
+                      }
+                    }
+                    if (tx.collateral().returnOutput() != null
+                        && ShardedCoinUtxoMap.shardOf(tx.txId()) == shardIdx) {
+                      shard.put(
+                          tx.txId(),
+                          tx.outputs().size(),
+                          tx.collateral().returnOutput().value().coin());
+                    }
+                  } else {
+                    for (Transaction.Input in : tx.inputs()) {
+                      if (ShardedCoinUtxoMap.shardOf(in.txId()) == shardIdx) {
+                        long c = shard.remove(in.txId(), in.index());
+                        if (c == CoinUtxoMap.NOT_FOUND) {
+                          unresolved[vi] = true;
+                        } else {
+                          resolved.addAndGet(vi, c);
+                        }
+                      }
+                    }
+                    if (ShardedCoinUtxoMap.shardOf(tx.txId()) == shardIdx) {
+                      for (int j = 0; j < tx.outputs().size(); j++) {
+                        shard.put(tx.txId(), j, tx.outputs().get(j).value().coin());
+                      }
+                    }
+                    vi++;
+                  }
+                }
+              }
+            });
+
+    List<ConsCheck> checks = new ArrayList<>();
+    for (int vi = 0; vi < n; vi++) {
+      Transaction tx = validTxs.get(vi);
+      if (!unresolved[vi] && !tx.certificates().poolRegistration()) {
+        checks.add(new ConsCheck(tx, resolved.get(vi)));
+      }
+    }
+    return checks;
   }
 
   /** A conservation check deferred to the parallel pass: the tx + its resolved input-coin sum. */
@@ -340,7 +451,7 @@ public final class MultiEraReplay {
     boolean allResolved = true;
     for (Transaction.Input in : tx.inputs()) {
       long coin = utxo.remove(in.txId(), in.index());
-      if (coin == CoinUtxoMap.NOT_FOUND) {
+      if (coin == ShardedCoinUtxoMap.NOT_FOUND) {
         allResolved = false;
       } else {
         resolvedInputCoin += coin;
@@ -366,7 +477,7 @@ public final class MultiEraReplay {
     for (ByronTx tx : ByronTx.decodeBlockTxs(rawBlock)) {
       byronTxApplied++;
       for (ByronTx.Input in : tx.inputs()) {
-        if (utxo.remove(in.txId(), in.index()) == CoinUtxoMap.NOT_FOUND) {
+        if (utxo.remove(in.txId(), in.index()) == ShardedCoinUtxoMap.NOT_FOUND) {
           danglingInputs++;
         }
       }
