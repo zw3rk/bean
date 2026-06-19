@@ -22,17 +22,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
-import com.zw3rk.bean.network.protocols.leios.LeiosVote;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * End-to-end tests for {@link EbCertVerifier}: build a committee, derive a registered BLS key per
- * member, have a quorum sign the bound message, aggregate into a certificate, and verify — plus the
- * adversarial negatives (below quorum, non-member signer, tampered signature, wrong EB hash,
- * key-set mismatch). Uses real blst (native).
+ * End-to-end tests for {@link EbCertVerifier} against the CIP-0164 {@link LeiosCertificate}: build
+ * a committee, derive a registered BLS key per member, have a quorum sign the bound {@code
+ * (election_id, eb_hash)}, aggregate {@code sigma_m} into a certificate, and verify — plus the
+ * adversarial negatives (below quorum, non-member signer, tampered signature, wrong EB hash, wrong
+ * election id, key-set mismatch, empty signer set). Uses real blst (native).
  */
 final class EbCertVerifierTest {
 
@@ -41,6 +41,10 @@ final class EbCertVerifierTest {
 
   private static byte[] pid(int n) {
     return new byte[] {(byte) (n >>> 24), (byte) (n >>> 16), (byte) (n >>> 8), (byte) n};
+  }
+
+  private static byte[] eid(int seed) {
+    return new byte[] {0, 0, 0, 0, 0, 0, 0, (byte) seed};
   }
 
   /** A committee of 5 pools (stakes 100,80,60,40,20; total 300) with full coverage. */
@@ -73,27 +77,27 @@ final class EbCertVerifierTest {
     return pks;
   }
 
-  /** Build a certificate: the given signers each sign slot‖ebHash; aggregate into the cert. */
+  /** Build a certificate: persistent signers each sign sigma_m over (eid,ebHash); aggregate. */
   private static LeiosCertificate certify(
-      LeiosCommittee c, List<BigInteger> sks, List<Integer> signers, long slot, byte[] ebHash) {
-    byte[] msg = LeiosVote.signingMessage(slot, ebHash);
-    List<byte[]> sigs = new ArrayList<>();
+      LeiosCommittee c, List<BigInteger> sks, List<Integer> signers, byte[] eid, byte[] ebHash) {
+    List<byte[]> sigmaMs = new ArrayList<>();
     for (int id : signers) {
-      sigs.add(BlsVote.sign(sks.get(id), msg));
+      sigmaMs.add(BlsVote.signVoteMessage(sks.get(id), eid, ebHash));
     }
-    return LeiosCertificate.fromSigners(signers, c.size(), BlsVote.aggregateSignatures(sigs));
+    byte[] aggregate = BlsVote.aggregateSignatures(sigmaMs);
+    return new LeiosCertificate(eid, ebHash, signers, List.of(), aggregate);
   }
 
   @Test
   void validQuorumCertificateVerifies() {
     LeiosCommittee c = committee();
     List<BigInteger> sks = secretKeys(c);
-    long slot = 4242;
+    byte[] eid = eid(42);
     byte[] ebHash = new byte[32];
     // signers {0,1,2} = 240 ≥ 0.75·300 = 225.
-    LeiosCertificate cert = certify(c, sks, List.of(0, 1, 2), slot, ebHash);
+    LeiosCertificate cert = certify(c, sks, List.of(0, 1, 2), eid, ebHash);
     EbCertVerifier.Result r =
-        EbCertVerifier.verify(c, publicKeys(sks), cert, ebHash, slot, TAU_NUM, TAU_DEN);
+        EbCertVerifier.verify(c, publicKeys(sks), cert, ebHash, eid, TAU_NUM, TAU_DEN);
     assertTrue(r.valid(), r.reason());
   }
 
@@ -101,12 +105,12 @@ final class EbCertVerifierTest {
   void belowQuorumRejected() {
     LeiosCommittee c = committee();
     List<BigInteger> sks = secretKeys(c);
-    long slot = 1;
+    byte[] eid = eid(1);
     byte[] ebHash = new byte[32];
     // signers {0,1} = 180 < 225.
-    LeiosCertificate cert = certify(c, sks, List.of(0, 1), slot, ebHash);
+    LeiosCertificate cert = certify(c, sks, List.of(0, 1), eid, ebHash);
     EbCertVerifier.Result r =
-        EbCertVerifier.verify(c, publicKeys(sks), cert, ebHash, slot, TAU_NUM, TAU_DEN);
+        EbCertVerifier.verify(c, publicKeys(sks), cert, ebHash, eid, TAU_NUM, TAU_DEN);
     assertFalse(r.valid());
     assertTrue(r.reason().contains("below quorum"), r.reason());
   }
@@ -115,14 +119,14 @@ final class EbCertVerifierTest {
   void tamperedAggregateSignatureRejected() {
     LeiosCommittee c = committee();
     List<BigInteger> sks = secretKeys(c);
-    long slot = 7;
+    byte[] eid = eid(7);
     byte[] ebHash = new byte[32];
-    LeiosCertificate good = certify(c, sks, List.of(0, 1, 2), slot, ebHash);
-    byte[] sig = good.aggregateSignature();
+    LeiosCertificate good = certify(c, sks, List.of(0, 1, 2), eid, ebHash);
+    byte[] sig = good.aggregatedVoteSig();
     sig[0] ^= 0x01; // flip a bit
-    LeiosCertificate tampered = LeiosCertificate.fromSigners(List.of(0, 1, 2), c.size(), sig);
+    LeiosCertificate tampered = new LeiosCertificate(eid, ebHash, List.of(0, 1, 2), List.of(), sig);
     EbCertVerifier.Result r =
-        EbCertVerifier.verify(c, publicKeys(sks), tampered, ebHash, slot, TAU_NUM, TAU_DEN);
+        EbCertVerifier.verify(c, publicKeys(sks), tampered, ebHash, eid, TAU_NUM, TAU_DEN);
     assertFalse(r.valid());
     assertTrue(r.reason().contains("signature"), r.reason());
   }
@@ -131,26 +135,39 @@ final class EbCertVerifierTest {
   void wrongEbHashRejected() {
     LeiosCommittee c = committee();
     List<BigInteger> sks = secretKeys(c);
-    long slot = 9;
+    byte[] eid = eid(9);
     byte[] ebHash = new byte[32];
-    LeiosCertificate cert = certify(c, sks, List.of(0, 1, 2), slot, ebHash);
+    LeiosCertificate cert = certify(c, sks, List.of(0, 1, 2), eid, ebHash);
     byte[] otherHash = new byte[32];
     otherHash[31] = 1;
     EbCertVerifier.Result r =
-        EbCertVerifier.verify(c, publicKeys(sks), cert, otherHash, slot, TAU_NUM, TAU_DEN);
+        EbCertVerifier.verify(c, publicKeys(sks), cert, otherHash, eid, TAU_NUM, TAU_DEN);
     assertFalse(r.valid());
+  }
+
+  @Test
+  void wrongElectionIdRejected() {
+    LeiosCommittee c = committee();
+    List<BigInteger> sks = secretKeys(c);
+    byte[] ebHash = new byte[32];
+    LeiosCertificate cert = certify(c, sks, List.of(0, 1, 2), eid(9), ebHash);
+    EbCertVerifier.Result r =
+        EbCertVerifier.verify(c, publicKeys(sks), cert, ebHash, eid(10), TAU_NUM, TAU_DEN);
+    assertFalse(r.valid());
+    assertTrue(r.reason().contains("election_id"), r.reason());
   }
 
   @Test
   void nonMemberSignerRejected() {
     LeiosCommittee c = committee();
     List<BigInteger> sks = secretKeys(c);
-    // Hand-craft a bitfield naming index 5 (= committee size, out of range), bypassing fromSigners.
-    byte[] bitfield = new byte[(c.size() + 7) >>> 3];
-    bitfield[5 >>> 3] |= (byte) (1 << (5 & 7));
-    LeiosCertificate cert = new LeiosCertificate(bitfield, new byte[BlsVote.SIGNATURE_SIZE]);
+    byte[] eid = eid(1);
+    byte[] ebHash = new byte[32];
+    // Name index 5 (= committee size, out of range) as a persistent signer.
+    LeiosCertificate cert =
+        new LeiosCertificate(eid, ebHash, List.of(5), List.of(), new byte[BlsVote.SIGNATURE_SIZE]);
     EbCertVerifier.Result r =
-        EbCertVerifier.verify(c, publicKeys(sks), cert, new byte[32], 1, TAU_NUM, TAU_DEN);
+        EbCertVerifier.verify(c, publicKeys(sks), cert, ebHash, eid, TAU_NUM, TAU_DEN);
     assertFalse(r.valid());
     assertTrue(r.reason().contains("non-member"), r.reason());
   }
@@ -159,10 +176,12 @@ final class EbCertVerifierTest {
   void keySetSizeMismatchRejected() {
     LeiosCommittee c = committee();
     List<BigInteger> sks = secretKeys(c);
-    LeiosCertificate cert = certify(c, sks, List.of(0, 1, 2), 1, new byte[32]);
+    byte[] eid = eid(1);
+    byte[] ebHash = new byte[32];
+    LeiosCertificate cert = certify(c, sks, List.of(0, 1, 2), eid, ebHash);
     List<byte[]> tooFewKeys = publicKeys(sks).subList(0, 3);
     EbCertVerifier.Result r =
-        EbCertVerifier.verify(c, tooFewKeys, cert, new byte[32], 1, TAU_NUM, TAU_DEN);
+        EbCertVerifier.verify(c, tooFewKeys, cert, ebHash, eid, TAU_NUM, TAU_DEN);
     assertFalse(r.valid());
     assertTrue(r.reason().contains("size"), r.reason());
   }
@@ -171,10 +190,12 @@ final class EbCertVerifierTest {
   void emptySignerSetRejected() {
     LeiosCommittee c = committee();
     List<BigInteger> sks = secretKeys(c);
+    byte[] eid = eid(1);
+    byte[] ebHash = new byte[32];
     LeiosCertificate cert =
-        new LeiosCertificate(new byte[(c.size() + 7) >>> 3], new byte[BlsVote.SIGNATURE_SIZE]);
+        new LeiosCertificate(eid, ebHash, List.of(), List.of(), new byte[BlsVote.SIGNATURE_SIZE]);
     EbCertVerifier.Result r =
-        EbCertVerifier.verify(c, publicKeys(sks), cert, new byte[32], 1, TAU_NUM, TAU_DEN);
+        EbCertVerifier.verify(c, publicKeys(sks), cert, ebHash, eid, TAU_NUM, TAU_DEN);
     assertFalse(r.valid());
     assertEquals("certificate names no signers", r.reason());
   }

@@ -47,9 +47,9 @@ import org.junit.jupiter.api.Timeout;
 /**
  * End-to-end test of {@link LeiosFollow} over a loopback TCP socket pair: bean's own Leios
  * <em>servers</em> (announce, votes, fetch) act as the peer, and {@link LeiosFollow} (the consumer
- * half wired into {@code NodeFollower}) learns the announced EB, pulls it + its transactions via the
- * fetch worker, and receives the votes — delivering all to a {@link LeiosFollowSink}. Proves the
- * follow-loop Leios plumbing works without a live testnet node.
+ * half wired into {@code NodeFollower}) learns the announced EB, pulls it + its transactions via
+ * the fetch worker, and receives the votes — delivering all to a {@link LeiosFollowSink}. Proves
+ * the follow-loop Leios plumbing works without a live testnet node.
  */
 final class LeiosFollowLoopbackTest {
 
@@ -100,7 +100,8 @@ final class LeiosFollowLoopbackTest {
     serverMux.start();
   }
 
-  private static <T> LeiosAnnounceServer.Source onceAnnounce(List<LeiosAnnounce.BlockAnnouncement> a) {
+  private static <T> LeiosAnnounceServer.Source onceAnnounce(
+      List<LeiosAnnounce.BlockAnnouncement> a) {
     return new LeiosAnnounceServer.Source() {
       private boolean drained = false;
 
@@ -142,8 +143,8 @@ final class LeiosFollowLoopbackTest {
             }
             drained = true;
             return List.of(
-                new LeiosVote(100, ebHash, 0, new byte[] {9}),
-                new LeiosVote(100, ebHash, 1, new byte[] {8}));
+                new LeiosVote.Persistent(new byte[8], 0, ebHash, new byte[48]),
+                new LeiosVote.Persistent(new byte[8], 1, ebHash, new byte[48]));
           }
 
           @Override

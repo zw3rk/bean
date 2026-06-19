@@ -51,7 +51,7 @@ final class LeiosDriverLoopbackTest {
     int n = 3;
     var votes = new java.util.ArrayList<LeiosVote>();
     for (int i = 0; i < n; i++) {
-      votes.add(new LeiosVote(50 + i, h(1), i, new byte[] {(byte) i}));
+      votes.add(new LeiosVote.Persistent(new byte[8], i, h(1), new byte[48]));
     }
     LeiosVotesServer.Source source =
         new LeiosVotesServer.Source() {
@@ -91,7 +91,7 @@ final class LeiosDriverLoopbackTest {
       assertTrue(done.await(10, TimeUnit.SECONDS), "all votes drained");
     }
     assertEquals(n, received.size());
-    assertEquals(0, received.get(0).voterId());
+    assertEquals(0, ((LeiosVote.Persistent) received.get(0)).persistentVoterId());
   }
 
   @Test

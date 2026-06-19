@@ -68,7 +68,7 @@ final class LeiosMiniProtocolCodecTest {
 
   @Test
   void votesRoundTrip() {
-    LeiosVote vote = new LeiosVote(5, h(2), 3, new byte[] {1, 2, 3});
+    LeiosVote vote = new LeiosVote.Persistent(new byte[8], 3, h(2), new byte[48]);
     var back =
         assertInstanceOf(
             LeiosVotes.Vote.class, LeiosVotes.decode(new LeiosVotes.Vote(vote).encode()));

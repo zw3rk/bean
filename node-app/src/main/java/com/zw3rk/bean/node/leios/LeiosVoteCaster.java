@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.crypto.BlsVote;
-import com.zw3rk.bean.network.protocols.leios.LeiosVote;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
 import java.util.HexFormat;
@@ -28,10 +27,12 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Casts this node's <b>Leios committee votes</b> (CIP-0164 §5; participation Level 2) — the
  * SPO-side vote-casting + diffusion policy on top of the pure {@link BlsVote} signing step. On each
- * <em>validated</em> Endorser Block it BLS-signs the bound message {@code slot ‖ eb_hash} ({@link
- * LeiosVote#signingMessage}) under the node's registered voting secret key and emits a wire {@link
- * DemoLeiosNotify.Vote} (slot, eb_hash, voter_id, 48-byte G1 signature) — the same shape the live
- * testnet relays — for diffusion over {@code LeiosNotify} (inject into a {@code LeiosRelayStore}).
+ * <em>validated</em> Endorser Block it BLS-signs under the real Leios scheme ({@link
+ * BlsVote#signLeios}, DST {@code "Leios"}) with the demo wire's {@code slot} as the signing
+ * augmentation, and emits a wire {@link DemoLeiosNotify.Vote} (slot, eb_hash, voter_id, 48-byte G1
+ * signature) — the demo-wire shape the prototype relays — for diffusion over {@code LeiosNotify}
+ * (inject into a {@code LeiosRelayStore}). (The CIP-faithful eid-keyed {@code LeiosVote} is the
+ * non-demo path; the demo wire is throwaway and the prototype is trust-no-verify.)
  *
  * <p><b>At most one vote per EB.</b> A committee member equivocates if it signs two different votes
  * for the same EB; this caster votes once per {@code eb_hash} (a concurrent dedup set) so the
@@ -81,15 +82,24 @@ public final class LeiosVoteCaster {
   /**
    * Cast a committee vote for the Endorser Block {@code ebHash} (at {@code slot}), at most once per
    * EB. Returns empty when this caster has already voted for that {@code ebHash} (no equivocation).
-   * The returned vote's signature verifies under {@link #publicKey()} against {@link
-   * LeiosVote#signingMessage(long, byte[])}.
+   * The returned vote's signature verifies under {@link #publicKey()} via {@link
+   * BlsVote#verifyLeios}{@code (pk, slotAug(slot), ebHash, sig)}.
    */
   public Optional<DemoLeiosNotify.Vote> castFor(long slot, byte[] ebHash) {
     if (!voted.add(HexFormat.of().formatHex(ebHash))) {
       return Optional.empty(); // already voted for this EB — do not equivocate
     }
-    byte[] signature = BlsVote.sign(secretKey, LeiosVote.signingMessage(slot, ebHash));
+    byte[] signature = BlsVote.signLeios(secretKey, slotAug(slot), ebHash);
     return Optional.of(new DemoLeiosNotify.Vote(slot, ebHash, voterId, signature));
+  }
+
+  /** The demo wire's signing augmentation: the slot as 8 big-endian bytes (stands in for eid). */
+  public static byte[] slotAug(long slot) {
+    byte[] a = new byte[8];
+    for (int i = 0; i < 8; i++) {
+      a[i] = (byte) (slot >>> (56 - 8 * i));
+    }
+    return a;
   }
 
   /** This node's BLS voting public key (96-byte compressed G2) — what gets registered on-chain. */
