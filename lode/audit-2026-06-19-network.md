@@ -76,11 +76,27 @@ rejects trailing bytes) and re-checked against the real-tx/golden/block-decode s
 | §5 F2/F3/F4 | trailing-byte / dup-key / unknown-witness-key rejection | `ledger-conway: tighten standalone tx decode…` |
 | §2 CONS-1 | **no change** — owner-gated on the G1 soak; `--peers` already enforces | — |
 
-**Residual (not in the prioritized scope, §7 LOW/defense-in-depth, still open):** HS-1
-(N2C handshake timeout), TxSub Word16 truncation, MUX-A1 (inbound per-SDU cap), MUX-A2
-(per-bearer protocol allow-list), CONS-9 (explicit header-size bound), F5 (set-tag 258
-strictness — consensus-sensitive, verify before tightening), F6 (`Builtins.skipCborValue`
-depth cap).
+**Residual §7 LOW/defense-in-depth — now also DONE** (second remediation pass, commits
+`3cf94d5c`..`326e3eec`; each TDD'd, formatted, module checks green):
+
+| Item | Fix | Commit |
+|---|---|---|
+| TxSub Word16 (Finding A) | range-validate ack/req (reject > 65535) | `txsubmission2: range-validate Word16…` |
+| §5 F5 | reject a non-258 tag on a set field (verified node-rejects via `decodeSet` ≥9) | `ledger-conway: reject a non-258 tag…` |
+| §7 F6 | explicit depth cap on `Builtins.skipCborValue` | `plutus-uplc: explicit depth cap…` |
+| §7 MUX-A1 / MUX-A2 | per-SDU cap (per-protocol) + per-bearer protocol allow-set | `mux: per-bearer protocol allow-set…` |
+| §1 HS-1 | N2C handshake timeout watchdog | `n2c: bound the handshake…` |
+| §7 CONS-9 | explicit 16 kB DoS bound on a followed header | `chainsync: explicit DoS size bound…` |
+| §7 HS-3 / PS-2 | IPv6 /64 per-IP grouping + cap peer-share reply | `relay/peersharing: IPv6 /64…` |
+
+> MUX-A1 note: the audit's "enforce the 12288 SDU max on ingress" was **wrong** — foliage
+> `decodeMuxSDU` reads SDUs up to the 16-bit max with no read-side 12288 limit, so a flat cap
+> would break interop. The implemented fix instead bounds a single SDU at the protocol's
+> reassembly cap (what the node's per-protocol ingress queue enforces).
+
+**Genuinely left as INFO / by-design** (not "fix" items): N2N-KA-1 (KeepAlive has no rate
+limit — 1:1 echo, no amplification, matches cardano-node), MUX-Q1 (reassembly cap is a
+buffer bound, not a backpressure queue — bounded, by design).
 
 ---
 
