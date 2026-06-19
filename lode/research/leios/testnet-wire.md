@@ -231,25 +231,36 @@ Consequence: bean's votes are **well-formed and self-consistent**, but the live 
 *accept* them once (a) the key is registered and (b) the signing-message/ciphersuite match. Until
 then this is validated by bean↔bean (cast → diffuse → a peer verifies), not against the live relay.
 
-## Onboarding reality — a CLOSED devnet (verified 2026-06-19, `ouroboros-leios/demo/proto-devnet`)
+## Onboarding reality (2026-06-19) — two distinct artifacts; the deployed net IS registerable
 
-The public relay is **not** an open testnet you can register a pool on. It is a **3-pool prototype
-devnet**: `cardano-cli conway genesis create-testnet-data --testnet-magic 164 --pools 3
---total-supply 2000000000000`, with **pre-generated keys committed** under `config/pools-keys/poolN/`
-and **no faucet / no self-registration**. `leios-node.play.dev.cardano.org:3001` is one of those 3
-nodes exposed for *following*.
+**Do not confuse two things** in `input-output-hk/ouroboros-leios`:
 
-- Each pool dir has **only Praos keys** (`cold/kes/vrf/opcert` + staking-reward) — **no BLS voting-key
-  file**, and `config.yaml` has **no Leios committee/vote-key config**. ⇒ the prototype's BLS vote key
-  is **derived from existing material or node-managed**; **no on-chain vote-key registration** exists
-  in the prototype (unlike the CIP-0164 end state). Confirm the derivation in PR #2074.
-- **Credentials:** the cold/VRF/KES key *files* are network-agnostic (reuse across preview/preprod/
-  Leios is fine), but participating needs per-network pool registration + stake (closed here) **plus**
-  a new BLS key — not unlocked by existing credentials.
-- **P2P:** Leios reuses Praos P2P (ledger peers / stake-weighted discovery / VRF + Fait-Accompli are
-  all stake-driven) — **no Leios-specific topology**. On an *open* net, enough stake ⇒ discovered +
-  committee + leader-eligible automatically; on this *closed* net, you must be operator-provisioned or
-  run your own devnet. See [../../plan/leios-participation.md](../../plan/leios-participation.md)
+- **`demo/proto-devnet`** — a *local, reproducible* 3-pool demo (`create-testnet-data --pools 3`,
+  committed keys, no faucet). This is **not** the deployed network — an early review mistook it for it.
+- **`testnet/`** — the *deployed* magic-164 network behind `leios-node.play.dev.cardano.org:3001`.
+  Its genesis/config is **pinned from `cardano-playground` branch `next-2026-05-15`,
+  `docs/environments-pre/leios/`** (`testnet/pin-config.sh`) — the same place Preview/Preprod
+  environments live. Standard Byron→Dijkstra genesis; `shelley-genesis.json` has a **~30-quadrillion-
+  lovelace genesis reserve (the faucet account)** + a bootstrap genesis pool + a 3-delegate federation.
+  systemStart 2026-05-29, epochLength 86400, k=432, magic 164. The `testnet/` README ships a
+  **non-block-producing relay** (no KES/VRF/opcert), but the *network* is an ordinary registerable
+  Cardano testnet — a faucet + standard genesis ⇒ **you can fund an address and register a pool**,
+  exactly like Preview/Preprod (registration is a permissionless ledger feature, not gated).
+
+- **Credentials:** the cold/VRF/KES key *files* are network-agnostic — reuse across
+  preview/preprod/Leios. With **faucet access** you fund a magic-164 payment+stake address, submit a
+  pool-registration cert (deposit from faucet funds), and delegate stake — the standard SPO flow
+  (bean did the analogue on Preview at M4.5). Caveat the **`d`/decentralisation** param: if `d>0`,
+  registered (non-federation) pools may vote but not yet *forge* RBs — check it in the pinned config.
+- **The one genuinely-new credential is the Leios BLS voting key.** The genesis/config carries **no
+  committee/vote-key material** and the demo pools have **no BLS file**, so the patched node either
+  **derives** the vote key from existing pool key material (ideal — then your existing keys suffice)
+  **or** expects a new registration cert. **This is THE open question** — pin it from PR #2074 /
+  the patched `cardano-cli`.
+- **P2P:** Leios reuses Praos P2P (ledger peers / stake-weighted discovery; VRF + Fait-Accompli are
+  stake-driven) — **no Leios-specific topology**. So on this net, **enough faucet-funded stake ⇒
+  discovered + committee + leader-eligible** (declare relays in the reg cert + be reachable; add the
+  bootstrap relay to `localRoots`). See [../../plan/leios-participation.md](../../plan/leios-participation.md)
   §"Deep review (2026-06-19)".
 
 ## bean (CIP-faithful) vs the testnet demo
