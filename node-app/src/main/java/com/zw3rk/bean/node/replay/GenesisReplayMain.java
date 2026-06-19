@@ -81,7 +81,9 @@ public final class GenesisReplayMain {
 
     ByronGenesis genesis =
         ByronGenesis.parse(Files.readString(byronGenesis, StandardCharsets.UTF_8));
-    MultiEraReplay replay = new MultiEraReplay(keyDeposit);
+    // Pre-size the UTxO map for the mainnet tip (~12M live entries) to avoid resizes during the
+    // run.
+    MultiEraReplay replay = new MultiEraReplay(keyDeposit, 16_000_000);
     int seeded = 0;
     for (GenesisUtxo.Entry e : GenesisUtxo.fromByronGenesis(genesis)) {
       replay.seedOutput(e.txId(), e.outputIndex(), e.lovelace());

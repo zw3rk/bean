@@ -26,11 +26,8 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -64,9 +61,9 @@ import java.util.Set;
  */
 public final class MultiEraReplay {
 
-  private record Ref(ByteBuffer txId, long index) {}
-
-  private final Map<Ref, Long> utxo = new HashMap<>();
+  // Primitive open-addressing (txId,index)->coin map — no ByteBuffer keys / boxed Long / per-entry
+  // objects (those were ~20% of CPU + the GC driver at ~11M entries; see CoinUtxoMap).
+  private final CoinUtxoMap utxo;
   private final long keyDeposit;
 
   private long txApplied;
@@ -80,12 +77,21 @@ public final class MultiEraReplay {
    * @param keyDeposit the protocol stake-key deposit (mainnet 2_000_000) for the conservation rule
    */
   public MultiEraReplay(long keyDeposit) {
+    this(keyDeposit, 1 << 20);
+  }
+
+  /**
+   * @param keyDeposit the protocol stake-key deposit for the conservation rule
+   * @param expectedUtxo a sizing hint for the UTxO map (mainnet tip ≈ 12M) to avoid resizes
+   */
+  public MultiEraReplay(long keyDeposit, int expectedUtxo) {
     this.keyDeposit = keyDeposit;
+    this.utxo = new CoinUtxoMap(expectedUtxo);
   }
 
   /** Seed one genesis/snapshot output: its {@code (txId, index)} and coin. */
   public void seedOutput(byte[] txId, long index, long coin) {
-    utxo.put(new Ref(ByteBuffer.wrap(txId.clone()), index), coin);
+    utxo.put(txId, index, coin);
   }
 
   /**
@@ -93,7 +99,7 @@ public final class MultiEraReplay {
    */
   public void seedByronAvvm(byte[] redeemPubKey, long coin) {
     ByronGenesisUtxo.GenesisEntry e = ByronGenesisUtxo.avvmEntry(redeemPubKey, coin);
-    utxo.put(new Ref(ByteBuffer.wrap(e.input().txId()), e.input().index()), e.output().coin());
+    utxo.put(e.input().txId(), e.input().index(), e.output().coin());
   }
 
   /** A decoded segwit block: its transactions, witness sets, and phase-2-invalid indices. */
@@ -188,15 +194,15 @@ public final class MultiEraReplay {
     long resolvedInputCoin = 0;
     boolean allResolved = true;
     for (Transaction.Input in : tx.inputs()) {
-      Long coin = utxo.remove(new Ref(ByteBuffer.wrap(in.txId()), in.index()));
-      if (coin == null) {
+      long coin = utxo.remove(in.txId(), in.index());
+      if (coin == CoinUtxoMap.NOT_FOUND) {
         allResolved = false;
       } else {
         resolvedInputCoin += coin;
       }
     }
     for (int j = 0; j < tx.outputs().size(); j++) {
-      utxo.put(new Ref(ByteBuffer.wrap(tx.txId()), j), tx.outputs().get(j).value().coin());
+      utxo.put(tx.txId(), j, tx.outputs().get(j).value().coin());
     }
     if (allResolved && !tx.certificates().poolRegistration()) {
       conservationChecked++;
@@ -218,13 +224,13 @@ public final class MultiEraReplay {
     for (ByronTx tx : ByronTx.decodeBlockTxs(rawBlock)) {
       byronTxApplied++;
       for (ByronTx.Input in : tx.inputs()) {
-        if (utxo.remove(new Ref(ByteBuffer.wrap(in.txId()), in.index())) == null) {
+        if (utxo.remove(in.txId(), in.index()) == CoinUtxoMap.NOT_FOUND) {
           danglingInputs++;
         }
       }
       List<ByronTx.Output> outs = tx.outputs();
       for (int j = 0; j < outs.size(); j++) {
-        utxo.put(new Ref(ByteBuffer.wrap(tx.txId()), j), outs.get(j).coin());
+        utxo.put(tx.txId(), j, outs.get(j).coin());
       }
     }
   }
@@ -232,12 +238,10 @@ public final class MultiEraReplay {
   private void applyInvalid(Transaction tx) {
     // Phase-2 failure: collateral consumed, collateral return produced at TxIx = number of outputs.
     for (Transaction.Input in : tx.collateral().inputs()) {
-      utxo.remove(new Ref(ByteBuffer.wrap(in.txId()), in.index()));
+      utxo.remove(in.txId(), in.index());
     }
     if (tx.collateral().returnOutput() != null) {
-      utxo.put(
-          new Ref(ByteBuffer.wrap(tx.txId()), tx.outputs().size()),
-          tx.collateral().returnOutput().value().coin());
+      utxo.put(tx.txId(), tx.outputs().size(), tx.collateral().returnOutput().value().coin());
     }
   }
 
