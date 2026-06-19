@@ -36,6 +36,8 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
@@ -519,7 +521,19 @@ public final class FullNodeMain {
             : null;
     NodeQueryState queryState =
         snapshotQueryState != null ? snapshotQueryState : new ChainNodeQueryState(reader);
-    LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(target.magic(), queryState);
+    LocalStateQueryDispatcher queries =
+        new LocalStateQueryDispatcher(
+            target.magic(),
+            queryState,
+            // The served era follows the chain tip — Dijkstra after the Conway→Dijkstra fork — so a
+            // cardano-cli builds its tx (and its pparams/utxo queries) in the current era, which
+            // the
+            // post-fork ledger accepts (a Conway-era tx would be rejected as a mismatch).
+            () ->
+                chainDb
+                    .tip()
+                    .flatMap(b -> BlockHeader.decode(b.header()).era())
+                    .orElse(Era.CONWAY));
 
     AtomicBoolean running = new AtomicBoolean(true);
 
