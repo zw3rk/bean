@@ -41,10 +41,67 @@ encodeNS`. For a normal single-era error (`HardForkApplyTxErrFromEra`, the commo
 **Two-part implementation (non-trivial):** (1) bean's `Mempool`/`LedgerValidator` must emit
 *structured* failures (it currently returns reason **strings** — `Mempool.Rejected(String)`), at
 least for the errors it actually produces (e.g. `BadInputsUTxO`, fee/value, witness); (2) encode them
-in the shape above. Get a **reference CBOR vector** from a real cardano-node reject (oracle) or the
-ledger test vectors to pin the inner Conway encoding exactly. Until then, the **accept path is
-unaffected** and is the only path the on-chain tooling exercises (proven: 10 BEAN margin re-regs +
-JAVA0–9 registrations all accepted + landed via bean).
+in the shape above. Until then, the **accept path is unaffected** and is the only path the on-chain
+tooling exercises (proven: 10 BEAN margin re-regs + JAVA0–9 registrations all accepted + landed via
+bean).
+
+## Complete wire spec — derived end-to-end from source (2026-06-19)
+
+Traced the full nesting for the **primary** reject bean produces (`input not found in UTxO` =
+`BadInputsUTxO`), reading the actual encoders (not inferred). Every level uses the ledger `Sum n !> To`
+coder = `encodeListLen (1+args) ‖ encodeWord tag ‖ args`, i.e. a `[tag, …]` array.
+
+| Level | Type . constructor | Source | Wire |
+|---|---|---|---|
+| outer | `encodeEitherMismatch` `Right` (enabled) | `Common.hs:556` | `encodeListLen 1 ‖ enc` → `[ … ]` |
+| NS | `encodeNS` | `Common.hs:409` | `encodeListLen 2 ‖ word8 idx ‖ inner` → `[idx, inner]`; **Conway idx = 6** |
+| ApplyTxError | `ApplyTxError [pf]` (enc ver ≥9) | `Shelley/API/Mempool.hs:245` | `encCBOR failures` = **def-len list** `[pf, …]` |
+| LEDGER | `ConwayLedgerPredFailure.ConwayUtxowFailure x` | `Conway/Rules/Ledger.hs:161` | `Sum 1` → `[1, x]` |
+| UTXOW | `BabbageUtxowPredFailure.UtxoFailure x` | `Babbage/Rules/Utxow.hs:156` | `Sum 2` → `[2, x]` |
+| UTXO | `BabbageUtxoPredFailure.AlonzoInBabbageUtxoPredFailure x` | `Babbage/Rules/Utxo.hs:451` | `Sum 1` → `[1, x]` |
+| UTXO (Alonzo) | `AlonzoUtxoPredFailure.BadInputsUTxO ins` | `Alonzo/Rules/Utxo.hs:609` | `Sum 0` → `[0, ins]` |
+| Set | `EncCBOR (Set a)` = `encodeSet` | `Encoder.hs:476`, `EncCBOR.hs:785` | enc ver **≥2 ⇒ plain array, NO 258 tag** (exact-len ≤23 elems, indef >23) |
+| TxIn | `TxIn txId ix` | `core/TxIn.hs:108` | `encodeListLen 2 ‖ encCBOR txId ‖ encCBOR ix` → `[bstr32, uint]` |
+
+So a single-input `BadInputsUTxO` rejection encodes to:
+
+```
+81                      # [1]  encodeEitherMismatch Right
+  82                    #   [2]  encodeNS
+    06                  #     6   Conway era index
+    81                  #     [1]  ApplyTxError — 1 failure (def-len)
+      82                #       [2]  ConwayUtxowFailure
+        01            #         1
+        82            #         [2]  UtxoFailure
+          02          #           2
+          82          #           [2]  AlonzoInBabbageUtxoPredFailure
+            01        #             1
+            82        #             [2]  BadInputsUTxO
+              00      #               0
+              81      #               [1]  Set TxIn (1 elem, no 258 tag)
+                82    #                 [2]  TxIn
+                  58 20 <32-byte txid>  #   bstr32 TxId
+                  <uint ix>             #   output index
+```
+
+`Set`-tag caveat resolved: the ledger `encodeSet` only prefixes tag 258 for encoding version **< 2**;
+Conway (≥9) emits a **plain array**. (Tx-*body* sets in Conway do carry 258 via a different era codec —
+not this predicate-failure path.)
+
+**Still recommend** validating the assembled bytes against a **real cardano-node reject** (oracle:
+submit a known-bad-input tx to the stock node, capture the `MsgRejectTx` mux bytes) before flipping the
+default — cheap insurance on the deep nesting. The structure + tags above are read directly from the
+pinned source, so the encoder can be built + unit-tested against this spec now; the oracle check is the
+final gate.
+
+**Implementation plan (TDD, smallest-useful-first):**
+1. `ConwayApplyTxErr` sealed type in `ledger-conway` (start: `BadInputsUtxo(List<TxIn>)`), + a
+   `HardForkApplyTxErrCodec` producing the bytes above. Unit test = the structural golden above.
+2. Refactor `Mempool.Rejected(String)` → carry the structured error for the cases bean produces
+   (BadInputsUTxO first; keep a string fallback for the long tail).
+3. Wire `NodeToClientServer.admit` to emit the HardFork wrapper instead of `writeText(reason)`.
+4. Live verify: `cardano-cli` submit a bad-input tx through bean → it prints the decoded
+   `BadInputsUTxO` instead of dying with `expected list len`.
 
 ## (A) Why bean rejected — `input not found in UTxO`
 
