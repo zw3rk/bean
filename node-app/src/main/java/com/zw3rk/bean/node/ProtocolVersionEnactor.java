@@ -81,7 +81,11 @@ public final class ProtocolVersionEnactor implements BlockSink {
    * (the producer's software signal). Package-visible for unit testing without a full block.
    */
   synchronized void observe(long newMajor, long newMinor) {
-    long enactedMajor = Enact.protocolVersionOf(currentPParams.get()).major();
+    byte[] served = currentPParams.get();
+    if (served == null) {
+      return; // no served pparams (from-genesis, no snapshot) — no enacted major to compare against
+    }
+    long enactedMajor = Enact.protocolVersionOf(served).major();
     if (newMajor > enactedMajor && !loggedSignal) {
       loggedSignal = true;
       System.out.printf(
