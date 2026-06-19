@@ -67,6 +67,15 @@ mismatch or a reject is itself a signal — fed to the origin/fork analytics, ne
 | `bean-sentry-fork-tracker` | block DAG, competing tips, rollbacks, branch winner/loser, lost-branch tx fate | stream worker over header/body events |
 | `bean-sentry-api` | tx timeline / diffusion / block propagation / forks / sensor health, with public-aggregate vs research vs restricted access tiers | HTTP API + Grafana |
 
+> **Built: `bean-sentry-ingest`** (module `sentry-ingest`, `make sentry-ingest`). JDK
+> `HttpServer` (no framework/gRPC dep) — `POST /v1/ingest/batch` decodes the CBOR
+> `IngestBatch`, stores raw CBOR content-addressed + deduped, writes decoded events to a
+> metadata sink, and makes metadata durable *before* a 200 (a non-200 ⇒ the edge retries
+> from its intact spool, idempotent via `event_id` dedup). Sinks are pluggable —
+> `LocalFsObjectStore` + `JsonlMetadataSink` for the MVP, **R2 + ClickHouse slot in behind
+> the same `RawObjectStore`/`MetadataSink` interfaces.** The edge `HttpEventUploader` is the
+> client. Plain HTTP; caddy/nginx terminates TLS/mTLS in front, or an optional bearer token.
+
 **Validator quarantine rule (critical):** captured transactions must **not** be fed into
 a normally-connected node via ordinary local submission — that would accelerate
 diffusion and destroy the signal we measure. Use offline ledger **dry-run** (best for
