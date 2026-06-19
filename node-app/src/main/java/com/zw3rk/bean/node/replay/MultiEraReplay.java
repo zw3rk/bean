@@ -292,7 +292,10 @@ public final class MultiEraReplay {
       witnessViolations++;
     }
 
-    // Sequential UTxO application, in chain order — identical result to block-at-a-time.
+    // Phase 3 — SERIAL UTxO mutation, in chain order (an input must see prior txs' outputs), but
+    // collecting each valid tx's deferred value-conservation check. Identical state to applying
+    // block-at-a-time.
+    List<ConsCheck> checks = new ArrayList<>();
     for (Object block : decoded) {
       if (block instanceof byte[] raw) {
         applyByronBlock(raw);
@@ -302,14 +305,36 @@ public final class MultiEraReplay {
           if (s.invalid().contains(i)) {
             applyInvalid(s.txs().get(i));
           } else {
-            applyValid(s.txs().get(i));
+            ConsCheck c = applyValidMutate(s.txs().get(i));
+            if (c != null) {
+              checks.add(c);
+            }
           }
         }
       }
     }
+    // Phase 4 — PARALLEL value conservation. isConserved is a pure function of the resolved input
+    // coin + the tx body (no UTxO access), so the checks are independent across cores — lifting the
+    // conservation arithmetic off the single serial-fold thread (M8-net #29).
+    conservationChecked += checks.size();
+    conservationViolations +=
+        checks.parallelStream()
+            .filter(c -> !ValueConservation.isConserved(c.resolvedInputCoin(), c.tx(), keyDeposit))
+            .count();
   }
 
-  private void applyValid(Transaction tx) {
+  /** A conservation check deferred to the parallel pass: the tx + its resolved input-coin sum. */
+  private record ConsCheck(Transaction tx, long resolvedInputCoin) {}
+
+  /**
+   * Apply a valid transaction's UTxO mutation (consume inputs, produce outputs) in chain order, and
+   * return the {@link ConsCheck} for the parallel value-conservation pass — or {@code null} when no
+   * check applies (an unresolved input, or a pool-registration deposit that needs pool state). The
+   * mutation MUST stay serial (an input must see prior txs' outputs); the conservation check is a
+   * pure function of the resolved coin sum + the tx body, so it is split out and parallelized
+   * (M8-net #29). Behaviour is identical to checking inline.
+   */
+  private ConsCheck applyValidMutate(Transaction tx) {
     txApplied++;
     long resolvedInputCoin = 0;
     boolean allResolved = true;
@@ -324,12 +349,9 @@ public final class MultiEraReplay {
     for (int j = 0; j < tx.outputs().size(); j++) {
       utxo.put(tx.txId(), j, tx.outputs().get(j).value().coin());
     }
-    if (allResolved && !tx.certificates().poolRegistration()) {
-      conservationChecked++;
-      if (!ValueConservation.isConserved(resolvedInputCoin, tx, keyDeposit)) {
-        conservationViolations++;
-      }
-    }
+    return allResolved && !tx.certificates().poolRegistration()
+        ? new ConsCheck(tx, resolvedInputCoin)
+        : null;
   }
 
   /**
