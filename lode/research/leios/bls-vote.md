@@ -147,9 +147,20 @@ A non-persistent voter is eligible iff its eligibility signature wins a Poisson 
   candidates (the rest, with `rho`-normalised stake fractions) — `FaCommitteeTest`. Feeds the
   persistent cert path and `LeiosSortition` for the non-persistent path.
 - ✅ **Non-persistent sortition** ported: `LeiosSortition` (see the section above).
-- ⏳ **Certificate FA aggregation** (`hash_index` transform) + **non-persistent cert verification**
-  (registry + per-signer sortition re-check, so `EbCertVerifier` stops rejecting
-  `nonpersistent_voters`) + **PoP over 192B pubkey** outstanding (the last needs a G2
-  uncompressed-serialize FFM primitive).
-- Election id (`eid`, 8B) derivation + the committee-key **registry** (pool→BLS key, for the
-  non-persistent verification path): see `registry.rs` (still to port).
+- ✅ **Certificate FA aggregation** ported byte-exact: `BlsVote.genCertFa`/`verifyCertFa` +
+  `hashSigs`/`hashIndexScalar` (the per-signer `hash_index` scalar transform), over the new
+  `Bls12381.g1Serialize`/`g2Serialize` (96B/192B uncompressed) FFM primitives — `BlsCertFaTest`.
+  The persistent-only (pure) path was already byte-identical (`aggregateSignatures` +
+  `fastAggregateVerifyLeios` = `*_fa_pure`).
+- ✅ **PoP over 192B pubkey** done: `BlsVote.makeLeiosPop`/`verifyLeiosPop` (`mu1 ‖ mu2`, 96B),
+  unblocked by `g2Serialize`.
+- ⏳ **Wire it into the cert flow.** Remaining step-3 work is plumbing, not crypto:
+  - `EbCertifier`/`EbCertVerifier` accept **only** persistent votes today (built on the simpler
+    `LeiosCommittee` coverage model). To admit/verify non-persistent signers they must move to (or
+    compose with) `FaCommittee` + a committee-key **registry** (pool→BLS key, `registry.rs`) +
+    `LeiosSortition.isEligible`, then call `verifyCertFa` for a mixed committee. This needs a
+    committee-model decision (unify on `FaCommittee` + quorum accounting, vs. keep both) — **decide
+    deliberately**; no production caller uses these classes yet, so nothing is blocked meanwhile.
+  - Migrate the demo-wire **consumers** (`LeiosVote` wire, `LeiosVoter`, `LeiosVoteCaster`) off the
+    legacy single-sig path, then delete the IETF `sign`/`verify`/`proofOfPossession`.
+- Election id (`eid`, 8B) derivation + the registry are the only un-ported reference bits.
