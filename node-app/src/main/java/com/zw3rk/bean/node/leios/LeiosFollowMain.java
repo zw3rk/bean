@@ -65,17 +65,23 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * appear to be synthetic load, not real ledger txs — so the count is {@code 0/N} on the demo wire;
  * the decode (and the would-be apply) are correct for the real CIP/Dijkstra transactions. It does
  * <em>not</em> apply them to ledger state — that needs a magic-164 ledger snapshot (none exists) +
- * the Dijkstra validator. With {@code --listen <port>} it additionally
- * <b>serves as a dial-able Leios relay</b> (participation Level 1): inbound peers pull our followed
- * RB chain (ChainSync/BlockFetch) <em>and</em> the Leios layer (LeiosNotify/LeiosFetch) from a
- * {@link LeiosRelayStore} the follow keeps current. With {@code --vote-key <dir>} it additionally
- * <b>casts committee votes</b> (participation Level 2): on each validated EB it BLS-signs a {@link
+ * the Dijkstra validator. With {@code --listen <port>} it additionally <b>serves as a dial-able
+ * Leios relay</b> (participation Level 1): inbound peers pull our followed RB chain
+ * (ChainSync/BlockFetch) <em>and</em> the Leios layer (LeiosNotify/LeiosFetch) from a {@link
+ * LeiosRelayStore} the follow keeps current. With {@code --vote-key <dir>} it additionally <b>casts
+ * committee votes</b> (participation Level 2): on each validated EB it BLS-signs a {@link
  * LeiosVoteCaster} vote and diffuses it over LeiosNotify. (Real committee membership + {@code
  * --voter-id} are owner-gated — see {@code lode/plan/leios-participation.md}.) Usage:
  *
  * <pre>gradle :node-app:leiosFollow -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR] \
- *     [--listen PORT] [--vote-key DIR --voter-id N]"
+ *     [--listen PORT] [--pool-id HEX --voter-id N] [--committee-pool-ids HEX,HEX,…] \
+ *     [--vote-key DIR --voter-id N]"
  * </pre>
+ *
+ * <p>{@code --pool-id} (the pool's cold-key hash) is the testnet voter path — the BLS vote key is
+ * derived from it (the prototype's scheme). {@code --committee-pool-ids} arms live-vote
+ * verification (confirms the scheme against the live wire + reveals the voter_id↔pool mapping).
+ * {@code --vote-key} is the CIP/standalone (loopback) path.
  */
 public final class LeiosFollowMain {
 
@@ -96,8 +102,10 @@ public final class LeiosFollowMain {
     long magic = 164L;
     Path dbDir = Path.of("db", "leios");
     int listenPort = 0; // 0 = follow only; >0 = also serve as a Leios relay
-    Path voteKeyDir = null; // when set, cast committee votes on validated EBs (Level 2)
-    int voterId = 0; // our Fait-Accompli committee index (word16) — owner-supplied for now
+    Path voteKeyDir = null; // CIP/standalone vote key (loopback); --pool-id is the testnet path
+    byte[] poolId = null; // our pool id (cold-key hash) — vote key is DERIVED from it (prototype)
+    int voterId = 0; // our committee index (word16) — owner-supplied until the stake snapshot lands
+    java.util.List<byte[]> committeePoolIds = new java.util.ArrayList<>(); // verify live votes
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--host" -> host = args[++i];
@@ -106,7 +114,15 @@ public final class LeiosFollowMain {
         case "--db" -> dbDir = Path.of(args[++i]);
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
         case "--vote-key" -> voteKeyDir = Path.of(args[++i]);
+        case "--pool-id" -> poolId = java.util.HexFormat.of().parseHex(args[++i]);
         case "--voter-id" -> voterId = Integer.parseInt(args[++i]);
+        case "--committee-pool-ids" -> {
+          for (String h : args[++i].split(",")) {
+            if (!h.isBlank()) {
+              committeePoolIds.add(java.util.HexFormat.of().parseHex(h.trim()));
+            }
+          }
+        }
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -121,12 +137,31 @@ public final class LeiosFollowMain {
     // are owner-gated (they derive from the magic-164 stake distribution bean does not track), so
     // voter_id is supplied explicitly here. Print our voting public key for on-chain registration.
     LeiosVoteCaster voteCaster = null;
-    if (voteKeyDir != null) {
+    if (poolId != null) {
+      // Testnet path: the vote key is DERIVED from the pool id (cold-key hash) — the prototype's
+      // getLeiosCommittee scheme. bean votes AS that pool with no extra credential.
+      voteCaster = LeiosVoteCaster.fromPoolId(poolId, voterId);
+      committeePoolIds.add(poolId); // verify our own diffused votes too
+      System.out.printf(
+          "🗳  Leios voter enabled (pool-id derived): voterId=%d, voting key = %s%n",
+          voterId, java.util.HexFormat.of().formatHex(voteCaster.publicKey()));
+    } else if (voteKeyDir != null) {
       LeiosVotingKey key = LeiosVotingKey.loadFrom(voteKeyDir);
       voteCaster = new LeiosVoteCaster(key.secretKey(), voterId);
       System.out.printf(
-          "🗳  Leios voter enabled: voterId=%d, voting public key (register on-chain) = %s%n",
+          "🗳  Leios voter enabled (standalone key): voterId=%d, voting public key = %s%n",
           voterId, java.util.HexFormat.of().formatHex(voteCaster.publicKey()));
+    }
+
+    // (a) Live-vote verification: derive each candidate pool's voting key and check observed votes
+    // —
+    // confirms bean's vote scheme byte-exact against the live wire (no registration) + reveals the
+    // voter_id ↔ pool mapping. Candidates come from --committee-pool-ids (+ our own --pool-id).
+    LeiosVoteVerifier voteVerifier = LeiosVoteVerifier.of(committeePoolIds);
+    if (!voteVerifier.isEmpty()) {
+      System.out.printf(
+          "🔎 live-vote verification armed for %d candidate pool(s)%n",
+          voteVerifier.candidateCount());
     }
     AtomicBoolean running = new AtomicBoolean(true);
     Runtime.getRuntime()
@@ -171,7 +206,7 @@ public final class LeiosFollowMain {
         // followRbChain establishes chain-sync first, then starts the EB layer (the relay appears
         // to
         // offer LeiosNotify only once ChainSync is established — the order the focused IT used).
-        followRbChain(mux, chainDb, relayStore, voteCaster, running);
+        followRbChain(mux, chainDb, relayStore, voteCaster, voteVerifier, running);
       } catch (RuntimeException disconnected) {
         System.err.println("⚠ connection ended: " + disconnected.getMessage());
       }
@@ -190,6 +225,7 @@ public final class LeiosFollowMain {
       ChainDb chainDb,
       LeiosRelayStore relayStore,
       LeiosVoteCaster voteCaster,
+      LeiosVoteVerifier voteVerifier,
       AtomicBoolean running) {
     ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
     BlockFetchClient bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
@@ -212,7 +248,7 @@ public final class LeiosFollowMain {
     // Now that chain-sync is established, start the EB-layer consumers (LeiosNotify/Fetch),
     // depositing each verified EB/txs/vote into the relay store for onward serving (Level 1) and,
     // when a voting key is configured, casting + diffusing our own committee vote (Level 2).
-    startEbLayer(mux, relayStore, voteCaster, running);
+    startEbLayer(mux, relayStore, voteCaster, voteVerifier, running);
 
     while (running.get()) {
       ChainSyncMessage msg = cs.requestNext();
@@ -266,7 +302,11 @@ public final class LeiosFollowMain {
    * for (the offer-driven {@code missingEbTxs} flow; verified live against the testnet).
    */
   private static void startEbLayer(
-      Mux mux, LeiosRelayStore relayStore, LeiosVoteCaster voteCaster, AtomicBoolean running) {
+      Mux mux,
+      LeiosRelayStore relayStore,
+      LeiosVoteCaster voteCaster,
+      LeiosVoteVerifier voteVerifier,
+      AtomicBoolean running) {
     LinkedBlockingQueue<FetchJob> toFetch = new LinkedBlockingQueue<>();
     // Tally committee votes per EB hash (the testnet's votes are real BLS12-381 G1; here we only
     // track + forward — quorum/cert verification is gated on the committee key registry + cert
@@ -296,6 +336,24 @@ public final class LeiosFollowMain {
                     case DemoLeiosNotify.Votes v -> {
                       for (DemoLeiosNotify.Vote vote : v.votes()) {
                         votesByEb.merge(hex(vote.ebHash()), 1, Integer::sum);
+                        // (a) Confirm the scheme against the live wire: a candidate pool whose
+                        // DERIVED voting key verifies this vote proves bean signs exactly as the
+                        // network does (and reveals which pool owns this voter_id).
+                        if (!voteVerifier.isEmpty()) {
+                          voteVerifier
+                              .whichPool(vote.slot(), vote.ebHash(), vote.signature())
+                              .ifPresentOrElse(
+                                  pool ->
+                                      System.out.printf(
+                                          "  🔎 ✓ live vote voterId=%d verified — scheme matches;"
+                                              + " pool=%s%n",
+                                          vote.voterId(), hex(pool)),
+                                  () ->
+                                      System.out.printf(
+                                          "  🔎 · live vote voterId=%d not matched by any candidate"
+                                              + " pool%n",
+                                          vote.voterId()));
+                        }
                       }
                       relayStore.putVotes(v.votes()); // forward to downstream peers (relay)
                       System.out.printf(
