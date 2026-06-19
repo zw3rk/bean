@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -80,6 +81,35 @@ final class LocalStateQueryDispatcherTest {
   void currentEraIsConwayBare() {
     // BlockQuery [0,…] → QueryHardFork [2,…] → GetCurrentEra [1] ⇒ bare era index 6.
     assertArrayEquals(hex("06"), preview.answer(hex("82 00 82 02 81 01")));
+  }
+
+  @Test
+  void currentEraFollowsTheTipEraDijkstra() {
+    // After the Conway→Dijkstra hard fork the tip era is Dijkstra: GetCurrentEra must return its
+    // telescope index (7), so a Dijkstra-aware cardano-cli builds a Dijkstra-era tx. A Conway-era
+    // tx submitted to a Dijkstra ledger is rejected as an era mismatch.
+    LocalStateQueryDispatcher dijkstra =
+        new LocalStateQueryDispatcher(2, NodeQueryState.GENESIS, () -> Era.DIJKSTRA);
+    assertArrayEquals(hex("07"), dijkstra.answer(hex("82 00 82 02 81 01")));
+  }
+
+  @Test
+  void servesDijkstraEraQueryIfCurrentPParams() {
+    // Once GetCurrentEra says Dijkstra, the cli issues its protocol-params/utxo queries tagged with
+    // era 7 (QueryIfCurrent). The dispatcher must serve those (same inner Shelley query), not
+    // reject
+    // them as "only Conway-era queries are served".
+    NodeQueryState withPparams =
+        new NodeQueryState() {
+          @Override
+          public byte[] protocolParametersCbor() {
+            return hex("a0"); // a sentinel pparams blob (empty map) — we assert the envelope
+          }
+        };
+    LocalStateQueryDispatcher dijkstra =
+        new LocalStateQueryDispatcher(2, withPparams, () -> Era.DIJKSTRA);
+    // BlockQuery[0] → QueryIfCurrent[0] → NS[era=7, [3] GetCurrentPParams] ⇒ success [1, pparams].
+    assertArrayEquals(hex("81 a0"), dijkstra.answer(hex("82 00 82 00 82 07 81 03")));
   }
 
   @Test
