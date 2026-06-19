@@ -1,0 +1,487 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index;
+
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.math.BigInteger;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Set;
+
+/**
+ * The Tier-1 multi-key index, held in memory (ADR-0011). It folds decoded Conway blocks into the
+ * shared core primitive — a set of {@link Match}es (outputs with create/spend lifecycle) keyed many
+ * ways (output-ref, address, payment/stake credential, policy, asset) — plus the side tables a Kupo
+ * surface needs (datum-by-hash, script-by-hash, metadata-by-slot, tx-by-id) and the running asset
+ * supply. It is the reference implementation behind {@link OutputRef}/{@link Match}; the off-heap
+ * mmap backing ({@code IndexSegment}, ADR-0011 Tier&nbsp;0) is a separate, behaviour-identical store
+ * differential-tested against this one.
+ *
+ * <p><b>Rollback.</b> Every applied block records an inverse-op journal (bounded to {@code
+ * maxRollbackDepth} ≈ k); {@link #rollbackTo} replays the inverses LIFO to undo a reorg precisely,
+ * mirroring the node's {@code LedgerDb} undo logs / {@code ReorgCoordinator} discipline. A rollback
+ * deeper than the retained window is impossible by Praos and is rejected.
+ *
+ * <p><b>Concurrency.</b> This holds mutable state, confined to a single ingest writer (CLAUDE.md
+ * §functional-style: mutable state is permitted when confined and documented). Concurrent readers
+ * must synchronise externally (the HTTP/gRPC surfaces serialise queries against ingest).
+ */
+public final class InMemoryIndex {
+
+  /** The default rollback window: the Praos security parameter k. */
+  public static final int DEFAULT_MAX_ROLLBACK_DEPTH = 2160;
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  // --- the match set + its secondary indexes (mutable, single-writer) ---------------------------
+  private final Map<OutputRef, Match> matches = new HashMap<>();
+  private final Map<String, Set<OutputRef>> byAddress = new HashMap<>();
+  private final Map<Credential, Set<OutputRef>> byPaymentCred = new HashMap<>();
+  private final Map<Credential, Set<OutputRef>> byStakeCred = new HashMap<>();
+  private final Map<AssetId, Set<OutputRef>> byAsset = new HashMap<>();
+  private final Map<String, Set<OutputRef>> byPolicy = new HashMap<>();
+
+  // --- side tables ------------------------------------------------------------------------------
+  private final Map<String, TxRecord> txById = new HashMap<>();
+  private final Map<String, byte[]> datumByHash = new HashMap<>();
+  private final Map<String, ScriptEntry> scriptByHash = new HashMap<>();
+  private final Map<Long, List<MetadataEntry>> metadataBySlot = new HashMap<>();
+  private final Map<AssetId, BigInteger> assetSupply = new HashMap<>();
+  private final Map<AssetId, Long> assetFirstMint = new HashMap<>();
+
+  // --- rollback journal -------------------------------------------------------------------------
+  private final Deque<BlockUndo> undoLog = new ArrayDeque<>();
+  private final int maxRollbackDepth;
+  private IndexPoint tip; // null == origin (no block applied)
+
+  public InMemoryIndex() {
+    this(DEFAULT_MAX_ROLLBACK_DEPTH);
+  }
+
+  public InMemoryIndex(int maxRollbackDepth) {
+    if (maxRollbackDepth < 1) {
+      throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
+    }
+    this.maxRollbackDepth = maxRollbackDepth;
+  }
+
+  // ================================ ingest ======================================================
+
+  /**
+   * Fold one block into the index (forward). Blocks must arrive in strictly increasing point order;
+   * a rollback must go through {@link #rollbackTo}/{@link #rollbackToOrigin} first.
+   */
+  public void apply(IngestBlock block) {
+    Objects.requireNonNull(block, "block");
+    if (tip != null && block.point().compareTo(tip) <= 0) {
+      throw new IllegalArgumentException(
+          "non-monotonic apply: block " + block.point() + " is not after tip " + tip);
+    }
+    BlockUndo undo = new BlockUndo(tip);
+    List<BlockTransaction> txs = block.transactions();
+    for (int i = 0; i < txs.size(); i++) {
+      ingestTx(undo, txs.get(i), block.point(), block.blockNo(), i);
+    }
+    undoLog.addLast(undo);
+    while (undoLog.size() > maxRollbackDepth) {
+      undoLog.removeFirst(); // settled beyond k — can never be rolled back
+    }
+    tip = block.point();
+  }
+
+  private void ingestTx(
+      BlockUndo undo, BlockTransaction btx, IndexPoint point, long blockNo, int blockIndex) {
+    Transaction tx = btx.tx();
+    String txIdHex = HEX.formatHex(tx.txId());
+
+    putTx(undo, txIdHex, new TxRecord(point, blockNo, blockIndex, btx.bodyBytes()));
+    if (btx.auxBytes() != null) {
+      putMetadata(undo, point.slot(), new MetadataEntry(txIdHex, btx.auxBytes()));
+    }
+    indexWitnessDatumsAndScripts(undo, btx.witnessSet());
+
+    if (btx.valid()) {
+      // Phase-2-valid (or script-free): the regular inputs are spent and outputs created; mint applies.
+      List<Transaction.Input> inputs = tx.inputs();
+      for (int k = 0; k < inputs.size(); k++) {
+        spendOutput(undo, OutputRef.of(inputs.get(k)), point, tx.txId(), k);
+      }
+      List<Transaction.Output> outputs = tx.outputs();
+      for (int j = 0; j < outputs.size(); j++) {
+        createOutput(undo, new OutputRef(tx.txId(), j), blockIndex, outputs.get(j), point);
+      }
+      tx.mint()
+          .quantities()
+          .forEach((asset, qty) -> applyMint(undo, asset, qty, point.slot()));
+    } else {
+      // Phase-2-failed: only collateral is consumed; the collateral return output is placed at the
+      // index just past the regular outputs (cardano-ledger Babbage CollateralReturn). No mint.
+      Transaction.Collateral coll = tx.collateral();
+      List<Transaction.Input> cin = coll.inputs();
+      for (int k = 0; k < cin.size(); k++) {
+        spendOutput(undo, OutputRef.of(cin.get(k)), point, tx.txId(), k);
+      }
+      if (coll.returnOutput() != null) {
+        createOutput(
+            undo, new OutputRef(tx.txId(), tx.outputs().size()), blockIndex, coll.returnOutput(), point);
+      }
+    }
+  }
+
+  private void indexWitnessDatumsAndScripts(BlockUndo undo, WitnessSet wits) {
+    for (byte[] datum : wits.plutusDatums()) {
+      putDatum(undo, Blake2b.hash256(datum), datum);
+    }
+    for (WitnessSet.PlutusScript s : wits.plutusV1Scripts()) {
+      putScript(undo, s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V1, s.cbor()));
+    }
+    for (WitnessSet.PlutusScript s : wits.plutusV2Scripts()) {
+      putScript(undo, s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V2, s.cbor()));
+    }
+    for (WitnessSet.PlutusScript s : wits.plutusV3Scripts()) {
+      putScript(undo, s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V3, s.cbor()));
+    }
+    // Native-script bodies are not re-encoded here yet (the witness keeps the decoded tree, not the
+    // raw CBOR) — script-by-hash currently covers Plutus + reference scripts. TODO: native re-encode.
+  }
+
+  private void createOutput(
+      BlockUndo undo, OutputRef ref, int blockIndex, Transaction.Output out, IndexPoint point) {
+    byte[] address = out.address();
+    Transaction.Value value = out.value();
+    Match.DatumRef datum = datumOf(undo, out.datum());
+    byte[] scriptHash = out.referenceScriptHash();
+    if (out.referenceScript() != null) {
+      WitnessSet.PlutusScript rs = out.referenceScript();
+      putScript(undo, rs.scriptHash(), new ScriptEntry(plutusLang(rs), rs.cbor()));
+    }
+    Match match =
+        Match.created(
+            ref, blockIndex, address, value.coin(), value.multiAsset(), datum, scriptHash, point);
+
+    matches.put(ref, match);
+    undo.add(() -> matches.remove(ref));
+
+    addToIndex(undo, byAddress, HEX.formatHex(address), ref);
+    Credential pay = Addresses.paymentCredentialOf(address);
+    if (pay != null) {
+      addToIndex(undo, byPaymentCred, pay, ref);
+    }
+    Credential stake = Addresses.stakeCredentialOf(address);
+    if (stake != null) {
+      addToIndex(undo, byStakeCred, stake, ref);
+    }
+    for (AssetId asset : value.multiAsset().quantities().keySet()) {
+      addToIndex(undo, byAsset, asset, ref);
+      addToIndex(undo, byPolicy, HEX.formatHex(asset.policyId()), ref);
+    }
+  }
+
+  /** Map a Conway {@code datum_option} to a {@link Match.DatumRef}, registering inline datums. */
+  private Match.DatumRef datumOf(BlockUndo undo, Transaction.Output.OutputDatum od) {
+    if (od == null) {
+      return Match.DatumRef.NONE;
+    }
+    if (od.hash() != null) {
+      return Match.DatumRef.ofHash(od.hash());
+    }
+    byte[] inline = od.inline();
+    byte[] hash = Blake2b.hash256(inline);
+    putDatum(undo, hash, inline); // an inline datum is resolvable by its hash too
+    return Match.DatumRef.ofInline(hash, inline);
+  }
+
+  private void spendOutput(
+      BlockUndo undo, OutputRef ref, IndexPoint point, byte[] spendingTxId, int inputIndex) {
+    Match existing = matches.get(ref);
+    if (existing == null || !existing.isUnspent()) {
+      // Spends an output created before our origin (backfill start), or already spent — nothing to
+      // mark. (Redeemer attribution for the spend is deferred; spent_at.redeemer stays absent.)
+      return;
+    }
+    Match spent =
+        existing.withSpend(new Match.Spend(point, spendingTxId, inputIndex, null));
+    matches.put(ref, spent);
+    undo.add(() -> matches.put(ref, existing));
+  }
+
+  private void applyMint(BlockUndo undo, AssetId asset, BigInteger qty, long slot) {
+    BigInteger before = assetSupply.getOrDefault(asset, BigInteger.ZERO);
+    assetSupply.put(asset, before.add(qty));
+    boolean firstMintSet = qty.signum() > 0 && !assetFirstMint.containsKey(asset);
+    if (firstMintSet) {
+      assetFirstMint.put(asset, slot);
+    }
+    undo.add(
+        () -> {
+          assetSupply.put(asset, before);
+          if (before.signum() == 0) {
+            assetSupply.remove(asset);
+          }
+          if (firstMintSet) {
+            assetFirstMint.remove(asset);
+          }
+        });
+  }
+
+  // --- mutation primitives with inverse journalling ---------------------------------------------
+
+  private void putTx(BlockUndo undo, String txIdHex, TxRecord rec) {
+    TxRecord prev = txById.put(txIdHex, rec);
+    undo.add(() -> restore(txById, txIdHex, prev));
+  }
+
+  private void putDatum(BlockUndo undo, byte[] hash, byte[] datum) {
+    String key = HEX.formatHex(hash);
+    if (!datumByHash.containsKey(key)) {
+      datumByHash.put(key, datum.clone());
+      undo.add(() -> datumByHash.remove(key));
+    }
+  }
+
+  private void putScript(BlockUndo undo, byte[] hash, ScriptEntry entry) {
+    String key = HEX.formatHex(hash);
+    if (!scriptByHash.containsKey(key)) {
+      scriptByHash.put(key, entry);
+      undo.add(() -> scriptByHash.remove(key));
+    }
+  }
+
+  private void putMetadata(BlockUndo undo, long slot, MetadataEntry entry) {
+    metadataBySlot.computeIfAbsent(slot, s -> new ArrayList<>()).add(entry);
+    undo.add(
+        () -> {
+          List<MetadataEntry> list = metadataBySlot.get(slot);
+          if (list != null) {
+            list.remove(entry);
+            if (list.isEmpty()) {
+              metadataBySlot.remove(slot);
+            }
+          }
+        });
+  }
+
+  private <K> void addToIndex(BlockUndo undo, Map<K, Set<OutputRef>> index, K key, OutputRef ref) {
+    index.computeIfAbsent(key, k -> new HashSet<>()).add(ref);
+    undo.add(
+        () -> {
+          Set<OutputRef> set = index.get(key);
+          if (set != null) {
+            set.remove(ref);
+            if (set.isEmpty()) {
+              index.remove(key);
+            }
+          }
+        });
+  }
+
+  private static <K, V> void restore(Map<K, V> map, K key, V prev) {
+    if (prev == null) {
+      map.remove(key);
+    } else {
+      map.put(key, prev);
+    }
+  }
+
+  private static String plutusLang(WitnessSet.PlutusScript s) {
+    return switch (s.language()) {
+      case V1 -> ScriptEntry.PLUTUS_V1;
+      case V2 -> ScriptEntry.PLUTUS_V2;
+      case V3 -> ScriptEntry.PLUTUS_V3;
+    };
+  }
+
+  // ================================ rollback ====================================================
+
+  /** Roll back so the tip becomes {@code target}, which must be a retained, previously-applied point. */
+  public void rollbackTo(IndexPoint target) {
+    Objects.requireNonNull(target, "target");
+    while (tip != null && tip.compareTo(target) > 0 && !undoLog.isEmpty()) {
+      BlockUndo undo = undoLog.removeLast();
+      undo.undoAll();
+      tip = undo.previousTip();
+    }
+    if (!target.equals(tip)) {
+      throw new IllegalArgumentException(
+          "cannot roll back to " + target + ": not in retained history (tip now " + tip + ")");
+    }
+  }
+
+  /** Roll back every retained block, returning the index to the origin (empty). */
+  public void rollbackToOrigin() {
+    while (!undoLog.isEmpty()) {
+      undoLog.removeLast().undoAll();
+    }
+    tip = null;
+  }
+
+  // ================================ queries =====================================================
+
+  public Optional<IndexPoint> tip() {
+    return Optional.ofNullable(tip);
+  }
+
+  public Optional<Match> getMatch(OutputRef ref) {
+    return Optional.ofNullable(matches.get(ref));
+  }
+
+  public List<Match> matchesByAddress(byte[] address) {
+    return resolve(byAddress.get(HEX.formatHex(address)));
+  }
+
+  public List<Match> matchesByPaymentCredential(Credential cred) {
+    return resolve(byPaymentCred.get(cred));
+  }
+
+  public List<Match> matchesByStakeCredential(Credential cred) {
+    return resolve(byStakeCred.get(cred));
+  }
+
+  public List<Match> matchesByAsset(AssetId asset) {
+    return resolve(byAsset.get(asset));
+  }
+
+  public List<Match> matchesByPolicy(byte[] policyId) {
+    return resolve(byPolicy.get(HEX.formatHex(policyId)));
+  }
+
+  public Optional<byte[]> datum(byte[] hash) {
+    byte[] d = datumByHash.get(HEX.formatHex(hash));
+    return d == null ? Optional.empty() : Optional.of(d.clone());
+  }
+
+  public Optional<ScriptEntry> script(byte[] hash) {
+    return Optional.ofNullable(scriptByHash.get(HEX.formatHex(hash)));
+  }
+
+  public List<MetadataEntry> metadata(long slot) {
+    List<MetadataEntry> list = metadataBySlot.get(slot);
+    return list == null ? List.of() : List.copyOf(list);
+  }
+
+  public Optional<TxRecord> tx(byte[] txId) {
+    return Optional.ofNullable(txById.get(HEX.formatHex(txId)));
+  }
+
+  public BigInteger assetSupply(AssetId asset) {
+    return assetSupply.getOrDefault(asset, BigInteger.ZERO);
+  }
+
+  public OptionalLong assetFirstMintSlot(AssetId asset) {
+    Long slot = assetFirstMint.get(asset);
+    return slot == null ? OptionalLong.empty() : OptionalLong.of(slot);
+  }
+
+  /** Every match (created output), spent or not — the backing set for the {@code /matches} surface. */
+  public List<Match> allMatches() {
+    List<Match> all = new ArrayList<>(matches.values());
+    all.sort(MATCH_ORDER);
+    return all;
+  }
+
+  public int matchCount() {
+    return matches.size();
+  }
+
+  /** Resolve a set of refs to their (sorted) matches; tolerates a null/absent set. */
+  private List<Match> resolve(Set<OutputRef> refs) {
+    if (refs == null || refs.isEmpty()) {
+      return List.of();
+    }
+    List<Match> out = new ArrayList<>(refs.size());
+    for (OutputRef ref : refs) {
+      Match m = matches.get(ref);
+      if (m != null) {
+        out.add(m);
+      }
+    }
+    out.sort(MATCH_ORDER);
+    return out;
+  }
+
+  /** Deterministic order for query results: by creation point, then output ref. */
+  private static final Comparator<Match> MATCH_ORDER =
+      Comparator.comparing(Match::createdAt).thenComparing(Match::ref);
+
+  /** A transaction's auxiliary-data (metadata) blob, tagged with the owning transaction id. */
+  public record MetadataEntry(String txId, byte[] bytes) {
+    public MetadataEntry {
+      Objects.requireNonNull(txId, "txId");
+      Objects.requireNonNull(bytes, "bytes");
+      bytes = bytes.clone();
+    }
+
+    /** The raw auxiliary-data CBOR. <b>Returns a copy.</b> */
+    @Override
+    public byte[] bytes() {
+      return bytes.clone();
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof MetadataEntry m
+          && txId.equals(m.txId)
+          && java.util.Arrays.equals(bytes, m.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * txId.hashCode() + java.util.Arrays.hashCode(bytes);
+    }
+  }
+
+  /** A block's inverse-op journal: the tip before it, and the undo actions to run LIFO. */
+  private static final class BlockUndo {
+    private final IndexPoint previousTip;
+    private final Deque<Runnable> inverse = new ArrayDeque<>();
+
+    BlockUndo(IndexPoint previousTip) {
+      this.previousTip = previousTip;
+    }
+
+    void add(Runnable r) {
+      inverse.push(r); // LIFO: most recent mutation undone first
+    }
+
+    void undoAll() {
+      while (!inverse.isEmpty()) {
+        inverse.pop().run();
+      }
+    }
+
+    IndexPoint previousTip() {
+      return previousTip;
+    }
+  }
+}

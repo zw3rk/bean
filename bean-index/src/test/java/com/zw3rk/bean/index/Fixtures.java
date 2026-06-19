@@ -17,11 +17,16 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Certificates;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Small deterministic builders shared across bean-index tests. */
@@ -73,5 +78,73 @@ final class Fixtures {
     System.arraycopy(hash28(paymentFill), 0, a, 1, 28);
     System.arraycopy(hash28(stakeFill), 0, a, 29, 28);
     return a;
+  }
+
+  // ---- transaction / block builders ------------------------------------------------------------
+
+  static Transaction.Input input(int txidFill, long index) {
+    return new Transaction.Input(txId(txidFill), index);
+  }
+
+  static Transaction.Output adaOut(byte[] address, long coin) {
+    return new Transaction.Output(address, Transaction.Value.ada(coin));
+  }
+
+  static Transaction.Output assetOut(byte[] address, long coin, MultiAsset assets) {
+    return new Transaction.Output(address, new Transaction.Value(coin, assets));
+  }
+
+  static Transaction.Output datumOut(byte[] address, long coin, Transaction.Output.OutputDatum datum) {
+    return new Transaction.Output(address, Transaction.Value.ada(coin), 0, 0, null, datum);
+  }
+
+  /** A plain transaction with no mint / certificates / collateral. */
+  static Transaction tx(int txidFill, List<Transaction.Input> inputs, List<Transaction.Output> outputs) {
+    return new Transaction(txId(txidFill), inputs, outputs, 0L);
+  }
+
+  /** A transaction that mints/burns {@code mint}. */
+  static Transaction txMint(
+      int txidFill,
+      List<Transaction.Input> inputs,
+      List<Transaction.Output> outputs,
+      MultiAsset mint) {
+    return new Transaction(
+        txId(txidFill),
+        inputs,
+        outputs,
+        0L,
+        0L,
+        0L,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        mint);
+  }
+
+  /** A transaction with collateral (for the phase-2-failed / invalid path). */
+  static Transaction txWithCollateral(
+      int txidFill, List<Transaction.Output> outputs, Transaction.Collateral collateral) {
+    return new Transaction(
+        txId(txidFill), List.of(), outputs, 0L, 0L, 0L, Certificates.NONE, collateral);
+  }
+
+  static WitnessSet emptyWits() {
+    return new WitnessSet(List.of());
+  }
+
+  static WitnessSet.PlutusScript plutusScript(WitnessSet.PlutusScript.Language lang, int fill) {
+    return new WitnessSet.PlutusScript(lang, bytes(20, fill));
+  }
+
+  /** A validity-tagged block transaction with the given witness set + optional aux data. */
+  static BlockTransaction btx(Transaction tx, WitnessSet wits, byte[] aux, boolean valid) {
+    return new BlockTransaction(tx, tx.txId(), wits, new byte[0], aux, valid);
+  }
+
+  /** A valid block transaction with an empty witness set and no metadata. */
+  static BlockTransaction btx(Transaction tx) {
+    return btx(tx, emptyWits(), null, true);
   }
 }
