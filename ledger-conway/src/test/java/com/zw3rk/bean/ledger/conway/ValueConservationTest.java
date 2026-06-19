@@ -64,6 +64,36 @@ final class ValueConservationTest {
         ValueConservation.isConserved(999_999, tx, KEY_DEPOSIT), "a short input is not conserved");
   }
 
+  // {0:[input], 1:[[h'00',900000]], 2:100000, 20:[[100000000, reward_account, [6 info], anchor]]}
+  // — a payment that also tables a Conway governance proposal (deposit 100,000,000).
+  private static final String PAYMENT_WITH_PROPOSAL =
+      "a4"
+          + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
+          + "01 81 82 4100 1a000dbba0"
+          + "02 1a000186a0"
+          + "14 81 84 1a05f5e100"
+          + " 581d e100000000000000000000000000000000000000000000000000000000"
+          + " 8106 826040";
+
+  @Test
+  void governanceProposalDepositEntersTheProducedSide() {
+    // The full from-genesis replay caught this: Conway proposal txs were the only conservation
+    // outliers because the proposal deposit (body key 20) was not on the produced side.
+    Transaction tx = ConwayTx.decodeBody(hex(PAYMENT_WITH_PROPOSAL), false);
+    assertEquals(1, tx.governanceProposals().size(), "one tabled proposal");
+    assertEquals(
+        100_000_000L, tx.governanceProposals().get(0).deposit(), "the proposal deposit decodes");
+    // produced = output 900000 + fee 100000 + proposal deposit 100000000.
+    assertEquals(
+        101_000_000L, ValueConservation.produced(tx, KEY_DEPOSIT), "proposal deposit is produced");
+    assertTrue(
+        ValueConservation.isConserved(101_000_000L, tx, KEY_DEPOSIT),
+        "input must also cover the proposal deposit");
+    assertFalse(
+        ValueConservation.isConserved(1_000_000L, tx, KEY_DEPOSIT),
+        "without the deposit the balance fails (the bug the replay found)");
+  }
+
   @Test
   void stakeRegistrationAddsAKeyDepositToTheProducedSide() {
     Transaction tx = ConwayTx.decodeBody(hex(PAYMENT_WITH_STAKE_REG), false);

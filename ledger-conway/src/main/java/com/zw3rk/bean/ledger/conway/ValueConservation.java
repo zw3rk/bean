@@ -23,7 +23,7 @@ package com.zw3rk.bean.ledger.conway;
  *
  * <pre>
  *   consumed = Σ resolved-input coin  +  Σ withdrawals  +  key-deregistration refunds  +  explicit refunds
- *   produced = Σ output coin          +  fee            +  key-registration deposits     +  explicit deposits  +  treasury donation
+ *   produced = Σ output coin  +  fee  +  key-registration deposits  +  explicit deposits  +  governance proposal deposits  +  treasury donation
  * </pre>
  *
  * <p>This is <b>era-independent</b> given the protocol's {@code keyDeposit}: pre-Conway eras charge
@@ -67,19 +67,32 @@ public final class ValueConservation {
 
   /**
    * The produced side: output coin + fee + deposits charged by this tx's certificates (implicit
-   * pre-Conway {@code keyDeposit} per registration, plus Conway explicit deposits) + treasury
-   * donation.
+   * pre-Conway {@code keyDeposit} per registration, plus Conway explicit cert deposits) + Conway
+   * <b>governance proposal deposits</b> + treasury donation.
+   *
+   * <p>The governance proposal deposit (Conway {@code proposal_procedure}, body key 20) is part of
+   * preservation of value just like a certificate deposit — each tabled proposal locks {@code
+   * govActionDeposit} into the deposit pot (refunded later to its return account). It is
+   * <em>not</em> a certificate, so it is summed here from {@link
+   * Transaction#governanceProposals()}. (Found by the full from-genesis replay: Conway proposal txs
+   * were the only conservation outliers — the windowed check missed them because those txs' inputs
+   * did not resolve within a sample window.)
    */
   public static long produced(Transaction tx, long keyDeposit) {
     long outputCoin = 0;
     for (Transaction.Output o : tx.outputs()) {
       outputCoin += o.value().coin();
     }
+    long proposalDeposits = 0;
+    for (Governance.ProposalProcedure p : tx.governanceProposals()) {
+      proposalDeposits += p.deposit();
+    }
     Certificates c = tx.certificates();
     return outputCoin
         + tx.fee()
         + (long) c.keyRegistrations() * keyDeposit
         + c.explicitDeposits()
+        + proposalDeposits
         + tx.donation();
   }
 
