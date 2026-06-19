@@ -338,7 +338,14 @@ public final class PeerSelectionLoop {
     // PS-1: a peer-shared address is untrusted — admit only routable public ones, so a malicious
     // peer cannot steer us at our own loopback, an internal/RFC1918 host (SSRF), a multicast group,
     // 0.0.0.0, or use us to reflect traffic at a victim (amplification / peer-set poisoning).
+    // PS-3: never let peer-shares push `known` past the target — excess is dropped at insert time,
+    // so a peer feeding fresh addresses every round cannot inflate `known` (a burst can otherwise
+    // outpace ForgetCold's per-tick trim). Roots/local peers are seeded in the constructor and are
+    // exempt from both gates.
     for (PeerAddress peer : shared) {
+      if (known.size() >= targets.known()) {
+        break;
+      }
       if (PublicAddressFilter.isPublic(peer)) {
         known.add(peer);
       }

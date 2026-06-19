@@ -198,6 +198,22 @@ final class PeerSelectionLoopTest {
   }
 
   @Test
+  void peerShareNeverPushesKnownPastTheTarget() {
+    // PS-3: a peer that floods far more addresses than the known-target must not inflate `known`,
+    // even transiently — the cap is at insert time, not left to ForgetCold's per-tick trim. Asserts
+    // the invariant after EVERY tick: without the insert cap, the share tick spikes known above the
+    // target before ForgetCold can trim it.
+    FakeCm cm = new FakeCm(Set.of(), List.copyOf(publicPeers(10, 11, 12, 13, 14, 15, 16, 17)));
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(2, 1, 0), peers(1)); // known target 2
+    for (int i = 0; i < 50; i++) {
+      loop.tick();
+      assertTrue(
+          loop.knownPeers().size() <= 2,
+          "known must never exceed the target (PS-3), even right after a peer-share flood");
+    }
+  }
+
+  @Test
   void failingPeerForgottenAfterRetries() {
     FakeCm cm = new FakeCm(peers(2), List.of());
     PeerSelectionLoop loop = loop(INLINE, cm, targets(3, 2, 0), peers(1, 2, 3));
