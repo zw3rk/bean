@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.node.DiffusionObserver;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -154,5 +155,35 @@ final class LoggingChainReaderTest {
         42, served.orElseThrow().point().slotNo(), "returns the delegate's header verbatim");
     assertTrue(
         logs.isEmpty(), "awaiting the next header is not itself a block-pull diffusion event");
+  }
+
+  @Test
+  void feedsDiffusionObserverAnnounceOnAwaitAndPullOnBlock() {
+    FakeReader delegate = new FakeReader();
+    List<Long> announces = new ArrayList<>();
+    List<Long> pulls = new ArrayList<>();
+    DiffusionObserver obs =
+        new DiffusionObserver() {
+          @Override
+          public void onAnnounce(byte[] h, long slot, String peer) {
+            announces.add(slot);
+          }
+
+          @Override
+          public void onPull(byte[] h, long slot, String peer) {
+            pulls.add(slot);
+          }
+        };
+    LoggingChainReader reader = new LoggingChainReader(delegate, "peer", obs);
+
+    reader.block(Point.at(115230955L, new byte[32])); // a BlockFetch pull
+    reader.awaitNextHeader(Point.ORIGIN, java.time.Duration.ofSeconds(1)); // a ChainSync announce
+    reader.nextHeader(Point.ORIGIN); // BlockFetch's internal cursor walk — must NOT announce
+
+    assertEquals(List.of(115230955L), pulls, "block() feeds exactly one pull, with that slot");
+    assertEquals(
+        List.of(42L),
+        announces,
+        "only awaitNextHeader announces (the delegate's served slot); nextHeader does not");
   }
 }

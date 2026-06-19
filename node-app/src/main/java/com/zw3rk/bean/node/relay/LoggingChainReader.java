@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.relay;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.node.DiffusionObserver;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
@@ -49,19 +50,31 @@ public final class LoggingChainReader implements ChainReader {
   private final ChainReader delegate;
   private final String peer;
   private final Consumer<String> log;
+  private final DiffusionObserver diffusion;
   private final AtomicLong served = new AtomicLong();
   private final AtomicLong lastLogMs = new AtomicLong();
 
-  /** Log block-fetch activity by {@code peer} to stdout. */
+  /** Log block-fetch activity by {@code peer} to stdout (no diffusion timing). */
   public LoggingChainReader(ChainReader delegate, String peer) {
-    this(delegate, peer, System.out::println);
+    this(delegate, peer, System.out::println, DiffusionObserver.NOOP);
+  }
+
+  /** As above, plus a {@link DiffusionObserver} fed forge-relative announce/pull timings. */
+  public LoggingChainReader(ChainReader delegate, String peer, DiffusionObserver diffusion) {
+    this(delegate, peer, System.out::println, diffusion);
   }
 
   /** As above, with an injectable log sink (for tests). */
   LoggingChainReader(ChainReader delegate, String peer, Consumer<String> log) {
+    this(delegate, peer, log, DiffusionObserver.NOOP);
+  }
+
+  LoggingChainReader(
+      ChainReader delegate, String peer, Consumer<String> log, DiffusionObserver diffusion) {
     this.delegate = delegate;
     this.peer = peer;
     this.log = log;
+    this.diffusion = diffusion;
   }
 
   @Override
@@ -83,7 +96,12 @@ public final class LoggingChainReader implements ChainReader {
   public Optional<ServedHeader> awaitNextHeader(Point cursor, java.time.Duration timeout) {
     // Forward to the delegate so the event-driven (non-polling) wait is preserved through this
     // logging decorator — otherwise the wrapper would silently fall back to the polling default.
-    return delegate.awaitNextHeader(cursor, timeout);
+    Optional<ServedHeader> header = delegate.awaitNextHeader(cursor, timeout);
+    // Diffusion announce: awaitNextHeader is the ChainSync tip-follow serve (a rollForward to a
+    // caught-up peer) — the real-time announce of a freshly forged block. BlockFetch's internal
+    // cursor walk uses nextHeader, not this, so there are no false announces here.
+    header.ifPresent(h -> diffusion.onAnnounce(h.point().hash(), h.point().slotNo(), peer));
+    return header;
   }
 
   @Override
@@ -91,6 +109,9 @@ public final class LoggingChainReader implements ChainReader {
     Optional<byte[]> b = delegate.block(point);
     if (b.isPresent()) {
       note(1, point.slotNo());
+      // Diffusion pull: BlockFetchServer serves each block via block(point), so this fires once
+      // per block a peer pulls, carrying that block's exact hash.
+      diffusion.onPull(point.hash(), point.slotNo(), peer);
     }
     return b;
   }

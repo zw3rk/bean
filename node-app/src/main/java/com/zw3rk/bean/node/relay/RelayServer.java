@@ -98,6 +98,7 @@ public final class RelayServer implements AutoCloseable {
   private final long networkMagic;
   private final ChainReader reader;
   private final TxConsumer txConsumer; // nullable: when set, pull peers' txs via TxSubmission2
+  private final com.zw3rk.bean.node.DiffusionObserver diffusion;
   private final Semaphore connectionSlots = new Semaphore(MAX_CONNECTIONS);
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
       new ConcurrentHashMap<>();
@@ -123,10 +124,25 @@ public final class RelayServer implements AutoCloseable {
    */
   public RelayServer(int port, long networkMagic, ChainReader reader, TxConsumer txConsumer)
       throws IOException {
+    this(port, networkMagic, reader, txConsumer, com.zw3rk.bean.node.DiffusionObserver.NOOP);
+  }
+
+  /**
+   * As above, plus a {@link com.zw3rk.bean.node.DiffusionObserver} fed forge-relative
+   * announce/pull timings as inbound peers sync our forged blocks.
+   */
+  public RelayServer(
+      int port,
+      long networkMagic,
+      ChainReader reader,
+      TxConsumer txConsumer,
+      com.zw3rk.bean.node.DiffusionObserver diffusion)
+      throws IOException {
     this.serverSocket = new ServerSocket(port);
     this.networkMagic = networkMagic;
     this.reader = reader;
     this.txConsumer = txConsumer;
+    this.diffusion = diffusion;
   }
 
   /** The bound port (useful when constructed with port 0 for an ephemeral port). */
@@ -221,8 +237,9 @@ public final class RelayServer implements AutoCloseable {
         socket.setSoTimeout(steadyStateReadTimeoutMillis);
         System.out.printf(
             "🤝 [diffuse] %s handshake OK (v%d) — serving our chain%n", peer, accepted.version());
-        // Diffusion observability: wrap the chain reader so this peer pulling our blocks is logged.
-        ChainReader peerReader = new LoggingChainReader(reader, peer);
+        // Diffusion observability: wrap the chain reader so this peer pulling our blocks is logged
+        // and timed (forge-relative announce/pull via the DiffusionObserver).
+        ChainReader peerReader = new LoggingChainReader(reader, peer, diffusion);
         // MUX-W2: each responder runs on a virtual thread that closes the mux on ANY exit, so a
         // single responder ending (clean disconnect, a peer protocol violation that ends its loop,
         // or the egress write watchdog closing the bearer) tears the whole connection down and

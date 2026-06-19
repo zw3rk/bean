@@ -516,6 +516,10 @@ public final class FullNodeMain {
     LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(target.magic(), queryState);
 
     AtomicBoolean running = new AtomicBoolean(true);
+    // Diffusion timing (perf D10): the producer registers each forged block; the serve paths
+    // (RelayServer inbound + MultiPeerFollower outbound duplex) feed it announce/pull timings via
+    // LoggingChainReader → it writes forge-diffusion.csv. A single shared instance.
+    DiffusionTracker diffusion = new DiffusionTracker();
     try (NodeToClientServer localClient =
             new NodeToClientServer(socket, target.magic(), mempool, queries, reader);
         // Stage 3 inbound: when --listen is set, accept inbound N2N peers and serve each our chain
@@ -527,7 +531,8 @@ public final class FullNodeMain {
                     listenPort,
                     target.magic(),
                     reader,
-                    mempool != null ? new MempoolTxConsumer(mempool) : null)
+                    mempool != null ? new MempoolTxConsumer(mempool) : null,
+                    diffusion)
                 : null) {
       localClient.start();
       if (relay != null) {
@@ -761,6 +766,7 @@ public final class FullNodeMain {
             // (fail-open).
             liveEpochNonce != null ? liveEpochNonce::networkTipSlot : () -> Long.MIN_VALUE,
             latency,
+            diffusion,
             running::get);
       }
 
@@ -927,7 +933,8 @@ public final class FullNodeMain {
             mempool, // Stage 1: diffuse our chain + mempool over every peer connection
             liveEpochNonce, // multi-peer producer η feed (null when not producing)
             running::get,
-            dynamicPeers); // --ledger-peers: re-sample the follow set live (null ⇒ static --peers)
+            dynamicPeers, // --ledger-peers: re-sample the follow set live (null ⇒ static --peers)
+            diffusion);
       } else {
         NodeFollower.follow(
             target.host(),
@@ -967,7 +974,8 @@ public final class FullNodeMain {
       Mempool mempool,
       LiveEpochNonce liveEpochNonce,
       java.util.function.BooleanSupplier running,
-      java.util.function.Supplier<List<String>> dynamicPeers) {
+      java.util.function.Supplier<List<String>> dynamicPeers,
+      DiffusionObserver diffusion) {
     if (snapshotStateBytes == null) {
       throw new IllegalStateException(
           "--peers requires --snapshot: the per-peer header validators are seeded from the"
@@ -1013,7 +1021,8 @@ public final class FullNodeMain {
             // Stage 1 diffusion: every peer connection also serves our chain (forged blocks
             // diffuse)
             // and pushes/pulls the shared mempool over the same mux (N2nDuplex via the factory).
-            MultiPeerFollower.tcpFactory(target.magic(), new ChainDbChainReader(chainDb), mempool),
+            MultiPeerFollower.tcpFactory(
+                target.magic(), new ChainDbChainReader(chainDb), mempool, diffusion),
             snapshotPoint,
             5_000);
     // Producer η feed: publish the selected chain's η to the producer after each adoption (the
@@ -1217,6 +1226,7 @@ public final class FullNodeMain {
       BlockProducer.FollowEpochNonce overrideEpochNonce,
       java.util.function.LongSupplier networkTipSlot,
       LatencyStats latency,
+      DiffusionTracker diffusion,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -1422,6 +1432,9 @@ public final class FullNodeMain {
             };
         java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
             forged -> {
+              // Diffusion timing: start tracking this block's fan-out the instant it's forged, so
+              // the serve paths can attribute announce/pull deltas against its forge instant.
+              diffusion.register(forged.hash(), forged.slot(), forged.blockNo());
               List<Mempool.Tx> included = capturedBody.get();
               if (!included.isEmpty()) {
                 mempool.remove(included.stream().map(t -> t.transaction().txId()).toList());

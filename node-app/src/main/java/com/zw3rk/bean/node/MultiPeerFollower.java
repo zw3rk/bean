@@ -96,7 +96,7 @@ public final class MultiPeerFollower {
    * single-direction follow.
    */
   public static PeerSessionFactory tcpFactory(long networkMagic) {
-    return tcpFactory(networkMagic, null, null);
+    return tcpFactory(networkMagic, null, null, DiffusionObserver.NOOP);
   }
 
   /**
@@ -112,7 +112,8 @@ public final class MultiPeerFollower {
   public static PeerSessionFactory tcpFactory(
       long networkMagic,
       com.zw3rk.bean.network.protocols.ChainReader reader,
-      com.zw3rk.bean.ledger.conway.Mempool mempool) {
+      com.zw3rk.bean.ledger.conway.Mempool mempool,
+      DiffusionObserver diffusion) {
     return address -> {
       int colon = address.lastIndexOf(':');
       String host = address.substring(0, colon);
@@ -137,7 +138,8 @@ public final class MultiPeerFollower {
       if (reader != null) {
         com.zw3rk.bean.node.relay.N2nDuplex.start(
             mux,
-            new com.zw3rk.bean.node.relay.LoggingChainReader(reader, "outbound:" + address),
+            new com.zw3rk.bean.node.relay.LoggingChainReader(
+                reader, "outbound:" + address, diffusion),
             mempool);
       }
       ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
