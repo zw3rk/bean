@@ -31,6 +31,7 @@ public record NodeConfig(
     String network,
     Path socket,
     Path snapshotState,
+    Path shelleyGenesis,
     Path leadershipIcal,
     boolean enforceValidation,
     List<String> peers,
@@ -163,6 +164,10 @@ public record NodeConfig(
     String network = "preview";
     Path socket = null;
     Path snapshotState = null; // optional Conway snapshot `state` file → real pparams over N2C
+    // --shelley-genesis <file>: for a snapshot-less create-testnet-data net (the magic-164 Leios
+    // devnet) — seed the UTxO from its initialFunds + follow from genesis, so query utxo + submit
+    // work over node.socket with no Mithril snapshot. Ignored when --snapshot is given.
+    Path shelleyGenesis = null;
     // --leadership-ical <file>: emit our pools' leadership schedule for the UPCOMING epoch
     // (computed
     // from the live η + σ the producer forges with) to an iCalendar file, refreshed each epoch.
@@ -313,6 +318,7 @@ public record NodeConfig(
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
         case "--metrics-port" -> metricsPort = Integer.parseInt(args[++i]);
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
+        case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
         case "--leadership-ical" -> leadershipIcal = Path.of(args[++i]);
         case "--enforce-validation" -> enforceValidation = true;
         case "--monitor", "--no-enforce-validation" -> enforceValidation = false; // kill-switch
@@ -359,6 +365,7 @@ public record NodeConfig(
         network,
         socket,
         snapshotState,
+        shelleyGenesis,
         leadershipIcal,
         enforceValidation,
         peers,
