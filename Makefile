@@ -174,6 +174,9 @@ node-record: ## 🎥 Run the full node with always-on JFR (PROFILE=live|forensic
 genesis-replay: ## 🧬 Validate the chain from genesis (witnesses + value conservation) over IMMUTABLE=<dir> GENESIS=<byron-genesis.json> [CHUNKS=N]
 	$(GRADLE) :node-app:genesisReplay -PgenesisArgs="--immutable $(strip $(IMMUTABLE)) --byron-genesis $(strip $(GENESIS)) $(if $(strip $(CHUNKS)),--chunks $(strip $(CHUNKS)),)"
 
+turbo-sync: ## 🚀 Turbo bulk-chunk sync (no ChainSync): DIR=<immutable> or MIRROR=<url> CHUNKS=<n>, GENESIS=<byron-genesis.json>, DB=<file>
+	$(GRADLE) :node-app:turboSync -PturboArgs="$(if $(strip $(DIR)),--dir $(strip $(DIR)),)$(if $(strip $(MIRROR)), --mirror $(strip $(MIRROR)) --chunks $(strip $(CHUNKS)),) --byron-genesis $(strip $(GENESIS)) --db $(strip $(DB))$(if $(strip $(FROM)), --from-chunk $(strip $(FROM)),)"
+
 ed25519-batch-lib: ## 🦀 Build the in-repo ed25519-dalek batch cdylib (settled-history replay witness fast path, #21)
 	@printf "$(C_B)🦀 building libed25519batch (ed25519-dalek verify_batch)…$(C_RST)\n"
 	cd crypto-ffi-sodium/native/ed25519-batch && nix shell nixpkgs#cargo nixpkgs#rustc -c cargo build --release

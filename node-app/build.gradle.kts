@@ -228,6 +228,33 @@ tasks.register<JavaExec>("fromGenesisSync") {
     }
 }
 
+// M8-net #29: turbo bulk-chunk sync — bypass the ChainSync header limit by pulling whole chunk
+// files in parallel (local dir or HTTP mirror) and validating them with the sharded fold.
+//   gradle :node-app:turboSync -PturboArgs="--dir <immutable> --byron-genesis <json> --db <file>"
+//   gradle :node-app:turboSync -PturboArgs="--mirror <url> --chunks <n> --byron-genesis <json> --db <file>"
+tasks.register<JavaExec>("turboSync") {
+    group = "application"
+    description = "Turbo bulk-chunk sync: parallel chunk download -> sharded validate -> store (no ChainSync)."
+    mainClass.set("com.zw3rk.bean.node.sync.TurboChunkSyncMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("turboHeap")?.toString() ?: "20g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    val libDirs = listOf("DYLD_FALLBACK_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")
+        .mapNotNull { System.getenv(it) }.flatMap { it.split(":") }
+    libDirs.asSequence()
+        .flatMap { d -> sequenceOf("$d/libsodium.dylib", "$d/libsodium.so") }
+        .firstOrNull { File(it).isFile }
+        ?.let { systemProperty("cardano.bean.libsodium.path", it) }
+    val batchLib = project(":crypto-ffi-sodium")
+        .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
+    if (batchLib.exists()) {
+        systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
+    }
+    if (project.hasProperty("turboArgs")) {
+        args((project.property("turboArgs") as String).split(" "))
+    }
+}
+
 // M8-net: demonstrate PeerSharing discovery of the wider relay set.
 //   gradle :node-app:discoverPeers -PdiscoverArgs="<magic> <perSeed> <seed:port,...>"
 tasks.register<JavaExec>("discoverPeers") {
