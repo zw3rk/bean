@@ -178,6 +178,15 @@ public final class ConwayTxFuzzer {
     // caught against the real chain. ----
     c.add(
         new AdversarialTx(
+            "l1-input-txid-33",
+            standalone(bodyWithInputTxId(filled(33, 0x0A), GOOD_FEE), emptyWits(), true, null),
+            L1_CDDL,
+            REJECT_ANY,
+            "a transaction input id of 33 bytes (transaction_id is hash32 = exactly 32 bytes) — the"
+                + " Poison-Piggy class: a strict node rejects a wrong-length hash, never"
+                + " truncates"));
+    c.add(
+        new AdversarialTx(
             "l1-trailing-bytes",
             concat(validBaseline(GOOD_FEE), b(0xFF, 0xFF)),
             L1_CDDL,
@@ -463,6 +472,29 @@ public final class ConwayTxFuzzer {
         .writeUInt(GOOD_FEE)
         .writeUInt(11)
         .writeEncoded(rawValue)
+        .toByteArray();
+  }
+
+  /**
+   * A valid body but spending an input whose transaction_id is {@code txId} (length under test).
+   */
+  private static byte[] bodyWithInputTxId(byte[] txId, long fee) {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(txId)
+        .writeUInt(INPUT_INDEX)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(filled(29, 0x10))
+        .writeUInt(1)
+        .writeUInt(INPUT_COIN - fee)
+        .writeUInt(2)
+        .writeUInt(fee)
         .toByteArray();
   }
 

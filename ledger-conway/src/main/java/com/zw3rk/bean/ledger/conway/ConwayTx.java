@@ -888,6 +888,16 @@ public final class ConwayTx {
         () -> {
           r.readArrayHeader(); // [tx_id, index]
           byte[] txId = bytes(r.readByteString());
+          // transaction_id is hash32 — exactly 32 bytes. cardano-node's Hash decoder rejects any
+          // other length (it does NOT truncate); a wrong-length id is off-grammar and would never
+          // resolve to a real UTxO, so reject it here rather than admit/diffuse a tx the network
+          // drops at deserialization. This is the Poison-Piggy class (over-length hash mishandled);
+          // found by the tx-fuzzer (lode/research/fuzzing/), regression
+          // Regression_input_txid_length.
+          if (txId.length != 32) {
+            throw new IllegalStateException(
+                "transaction_id must be 32 bytes (hash32), got " + txId.length);
+          }
           long index = r.readUInt();
           if (!seen.add(HexFormat.of().formatHex(txId) + ':' + index)) {
             if (preConway) {
