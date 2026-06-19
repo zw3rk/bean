@@ -1,0 +1,11 @@
+# bean-sentry-forktracker configuration (Java .properties).
+# Replays the ingest's events.cbor.log into a block DAG and writes <out>/fork_events.jsonl
+# (fork_created: a common ancestor with competing tips; rollback_observed: an abandoned tip).
+# Override at launch with -Dsentry.forktracker.<key>=<value>, e.g.
+#   make sentry-forktracker FORK_DATA=sentry-ingest-data FORK_OUT=sentry-forks
+
+forktracker.data.dir = sentry-ingest-data
+forktracker.out.dir  = sentry-forks
+
+# Poll cadence; 0 = a single pass then exit.
+# forktracker.interval.millis = 5000

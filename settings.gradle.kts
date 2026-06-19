@@ -38,4 +38,7 @@ include(
     // and tx CBOR (via the ledger codec the lightweight edge does not link) and emits tx-ids per
     // block + each tx's real Cardano txid. The enrichment the edge deferred (§2/§11.4).
     "sentry-enricher",
+    // bean-sentry-forktracker: replays the ingest's event feed into a block DAG to surface competing
+    // tips / chain splits and observed rollbacks — one of the four core intelligence goals (§9/§11.6).
+    "sentry-forktracker",
 )

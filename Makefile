@@ -36,6 +36,10 @@ ENRICHER_CONF ?= config/sentry-enricher.properties  # bean-sentry-enricher confi
 ENRICHER_DATA ?=                     # `make sentry-enricher` data dir (the ingest's data dir)
 ENRICHER_OUT  ?=                     # `make sentry-enricher` output dir for enriched JSONL
 ENRICHER_INTERVAL ?=                 # `make sentry-enricher` poll ms; 0 = one-shot backfill then exit
+FORK_CONF     ?= config/sentry-forktracker.properties  # bean-sentry-forktracker config (see *.example)
+FORK_DATA     ?=                     # `make sentry-forktracker` data dir (the ingest's data dir)
+FORK_OUT      ?=                     # `make sentry-forktracker` output dir for fork_events.jsonl
+FORK_INTERVAL ?=                     # `make sentry-forktracker` poll ms; 0 = one-shot then exit
 # Benchmark / measurement harness — lode/plan/sync-measurement-harness.md
 IMMUTABLE     ?=                     # `corpus-export` ImmutableDb file (e.g. node-app/db/preview/immutable)
 FROM_BLOCK    ?=                     # `corpus-export` first block number (its predecessor = the snapshot point)
@@ -66,7 +70,7 @@ C_CY  := \033[36m
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master \
         genesis-replay ed25519-batch-lib forge-graph \
-        sentry sentry-ingest sentry-enricher
+        sentry sentry-ingest sentry-enricher sentry-forktracker
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -174,6 +178,12 @@ sentry-enricher: ## 🧪 Run the enricher (decode captured raw blocks→tx-ids; 
 	  $(if $(strip $(ENRICHER_DATA)),-Dsentry.enricher.data.dir=$(strip $(ENRICHER_DATA)),) \
 	  $(if $(strip $(ENRICHER_OUT)),-Dsentry.enricher.out.dir=$(strip $(ENRICHER_OUT)),) \
 	  $(if $(strip $(ENRICHER_INTERVAL)),-Dsentry.enricher.interval.millis=$(strip $(ENRICHER_INTERVAL)),)
+
+sentry-forktracker: ## 🌿 Run the fork tracker (block DAG → competing tips + rollbacks; FORK_DATA= FORK_OUT= FORK_INTERVAL=)
+	$(GRADLE) :sentry-forktracker:run --args="$(strip $(FORK_CONF))" \
+	  $(if $(strip $(FORK_DATA)),-Dsentry.forktracker.data.dir=$(strip $(FORK_DATA)),) \
+	  $(if $(strip $(FORK_OUT)),-Dsentry.forktracker.out.dir=$(strip $(FORK_OUT)),) \
+	  $(if $(strip $(FORK_INTERVAL)),-Dsentry.forktracker.interval.millis=$(strip $(FORK_INTERVAL)),)
 
 forge-serve: ## ⛏  Forge as a pool over wall-clock slots + serve N2N (POOL_DIR, EPOCH_NONCE=<hex>)
 	@test -n "$(strip $(EPOCH_NONCE))" || { printf "$(C_B)forge-serve needs EPOCH_NONCE$(C_RST) — the genesis epoch nonce (hex), e.g.\n  cardano-cli query protocol-state --testnet-magic $(strip $(FORGE_MAGIC)) | jq -r .csNonce\n"; exit 2; }

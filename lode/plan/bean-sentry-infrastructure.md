@@ -64,7 +64,7 @@ mismatch or a reject is itself a signal — fed to the origin/fork analytics, ne
 | `bean-sentry-peer-allocator` | spread sensors across ASNs/regions, per-peer connection budgets, denylist, avoid over-sampling one relay | part of `config` initially |
 | `bean-sentry-enricher` | verify tx/block hashes, **extract tx-ids from block bodies** (`ConwayBlockBody`), normalise ASN/region, first-seen joins, derived events | **built (structural decode); `make sentry-enricher`** — see note below |
 | `bean-sentry-validator` | classify captured txs accept/reject **at a tip**, in **dry-run** or **quarantined** mode (outbound disabled) — never normal local submission | a real **bean full node** + adapter |
-| `bean-sentry-fork-tracker` | block DAG, competing tips, rollbacks, branch winner/loser, lost-branch tx fate | stream worker over header/body events |
+| `bean-sentry-fork-tracker` | block DAG, competing tips, rollbacks, branch winner/loser, lost-branch tx fate | **built (forks + rollbacks); `make sentry-forktracker`** — replays events.cbor.log → `fork_events.jsonl`. Branch winner/loser + lost-tx fate are follow-ons. |
 | `bean-sentry-api` | tx timeline / diffusion / block propagation / forks / sensor health, with public-aggregate vs research vs restricted access tiers | HTTP API + Grafana |
 
 > **Built: `bean-sentry-ingest`** (module `sentry-ingest`, `make sentry-ingest`). JDK

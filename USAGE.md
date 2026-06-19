@@ -163,3 +163,13 @@ nix develop -c make sentry-enricher ENRICHER_DATA=sentry-ingest-data ENRICHER_OU
 config/sentry-clickhouse/load.sh sentry-ingest-data sentry-enriched
 clickhouse-client --query "SELECT tx_id, count(DISTINCT sensor_id) s FROM sentry.tx_id_seen GROUP BY tx_id ORDER BY s DESC LIMIT 5"
 ```
+
+## bean-sentry-forktracker — chain splits & rollbacks
+
+```bash
+# Replay the ingest's event feed into a block DAG and surface forks (competing tips at a
+# common ancestor) + observed rollbacks → <out>/fork_events.jsonl. One of the four core
+# intelligence goals; complements the SQL competing-tips query with stateful tracking.
+nix develop -c make sentry-forktracker FORK_DATA=sentry-ingest-data FORK_OUT=sentry-forks
+cat sentry-forks/fork_events.jsonl     # {"kind":"fork_created",...} / {"kind":"rollback_observed",...}
+```
