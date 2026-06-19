@@ -154,13 +154,22 @@ A non-persistent voter is eligible iff its eligibility signature wins a Poisson 
   `fastAggregateVerifyLeios` = `*_fa_pure`).
 - ✅ **PoP over 192B pubkey** done: `BlsVote.makeLeiosPop`/`verifyLeiosPop` (`mu1 ‖ mu2`, 96B),
   unblocked by `g2Serialize`.
-- ⏳ **Wire it into the cert flow.** Remaining step-3 work is plumbing, not crypto:
-  - `EbCertifier`/`EbCertVerifier` accept **only** persistent votes today (built on the simpler
-    `LeiosCommittee` coverage model). To admit/verify non-persistent signers they must move to (or
-    compose with) `FaCommittee` + a committee-key **registry** (pool→BLS key, `registry.rs`) +
-    `LeiosSortition.isEligible`, then call `verifyCertFa` for a mixed committee. This needs a
-    committee-model decision (unify on `FaCommittee` + quorum accounting, vs. keep both) — **decide
-    deliberately**; no production caller uses these classes yet, so nothing is blocked meanwhile.
-  - Migrate the demo-wire **consumers** (`LeiosVote` wire, `LeiosVoter`, `LeiosVoteCaster`) off the
-    legacy single-sig path, then delete the IETF `sign`/`verify`/`proofOfPossession`.
-- Election id (`eid`, 8B) derivation + the registry are the only un-ported reference bits.
+- ✅ **Committee-key registry** ported: `LeiosRegistry.make(entries, voters)` (mirrors
+  `registry.rs::Registry::make` — runs `FaCommittee`, stores `fa.rho` as the non-persistent stake,
+  maps pool→key/stake/`persistent_voter_id`).
+- ✅ **Mixed-committee cert verification** done: `EbCertVerifier.verifyFa(registry, cert, …)` — the
+  CIP-0164 §5 / `cert.rs::verify_cert` path. Resolves persistent + non-persistent signer keys from
+  the registry, gates each non-persistent signer on `LeiosSortition.isEligible`, recomputes
+  `sigma_tilde_eid` and calls `verifyCertFa` (or `fastAggregateVerifyLeios` when persistent-only).
+  The legacy `verify(committee, …)` persistent-only path is unchanged (still rejects
+  non-persistent). `EbCertVerifierFaTest` covers the round trip + eid/eb/sortition/registration/
+  quorum rejections. **Decision taken:** kept both — `LeiosCommittee` for the simple path,
+  `LeiosRegistry`+`FaCommittee` for the full FA path; a later unification can subsume the former.
+- ⏳ **Remaining** (smaller): the **producer** side — `EbCertifier` still only collects persistent
+  votes; add a registry-based FA mode (accept `LeiosVote.NonPersistent`, build the cert via
+  `genCertFa`) so bean can *emit* mixed certs (verifier-side is done, the consensus-critical half).
+  Then migrate the demo-wire **consumers** (`LeiosVote` wire, `LeiosVoter`, `LeiosVoteCaster`) off
+  the legacy single-sig path and delete the IETF `sign`/`verify`/`proofOfPossession`.
+- **Quorum** uses a stake-based proxy pending the frozen seat-weight rule (`verify_cert` itself
+  doesn't enforce quorum; `weigh_persistent`/`weigh_nonpersistent` are a separate consensus calc).
+- Election id (`eid`, 8B) derivation is the only remaining un-ported reference bit.

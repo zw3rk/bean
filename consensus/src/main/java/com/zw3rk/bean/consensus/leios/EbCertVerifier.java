@@ -16,11 +16,14 @@
  */
 package com.zw3rk.bean.consensus.leios;
 
+import com.zw3rk.bean.consensus.FixedPoint;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Verifies a Leios {@link LeiosCertificate} against an epoch {@link LeiosCommittee} — the
@@ -39,10 +42,12 @@ import java.util.List;
  * <p>A failing certificate must cause the RB to be rejected, fail-loud, exactly like a bad KES/VRF
  * header.
  *
- * <p><b>Persistent committee (step 2).</b> This verifies the certificate's {@code
- * persistent_voters} — the Fait-Accompli committee. A certificate carrying {@code
- * nonpersistent_voters} (sortition signers) is conservatively <b>rejected</b> until step 3 wires
- * the per-pool key registry + sortition verification (rather than accept signers it cannot check).
+ * <p>Two entry points: {@link #verify} takes a {@link LeiosCommittee} and handles the
+ * <b>persistent-only</b> committee (it still <b>rejects</b> any {@code nonpersistent_voters}, since
+ * a bare committee carries no per-pool keys to check them with). {@link #verifyFa} takes a {@link
+ * LeiosRegistry} and handles the full <b>mixed</b> Fait-Accompli committee — persistent
+ * <em>and</em> non-persistent (sortition) signers — which is the CIP-0164 §5 path ({@code
+ * cert.rs::verify_cert}).
  */
 public final class EbCertVerifier {
 
@@ -122,5 +127,130 @@ public final class EbCertVerifier {
       return Result.fail("aggregate BLS signature does not verify");
     }
     return Result.ok();
+  }
+
+  /**
+   * Verify a <b>mixed</b> Fait-Accompli certificate against a {@link LeiosRegistry} — the full
+   * CIP-0164 §5 path that admits non-persistent (sortition) signers, the reference {@code
+   * cert.rs::verify_cert}. A certificate is valid iff <em>all</em> hold:
+   *
+   * <ol>
+   *   <li>it claims the expected {@code election_id} and {@code endorser_block_hash};
+   *   <li>every persistent signer id resolves to a registered persistent voter;
+   *   <li>every non-persistent signer's pool is a registered non-persistent committee candidate
+   *       <b>and</b> wins {@link LeiosSortition sortition} on its eligibility signature ({@code
+   *       sigma_eid}); a named signer that did not win the lottery is invalid;
+   *   <li>the signers' cumulative stake meets the quorum threshold {@code τ} of total active stake;
+   *   <li>the BLS aggregate verifies — {@link BlsVote#verifyCertFa} for a mixed committee (the
+   *       verifier rebuilds {@code sigma_tilde_eid} from the per-pool {@code sigma_eid}s, so the
+   *       certificate carries only {@code sigma_tilde_m} = {@code aggregated_vote_sig}), or {@link
+   *       BlsVote#fastAggregateVerifyLeios} ({@code verify_cert_fa_pure}) when there are no
+   *       non-persistent signers.
+   * </ol>
+   *
+   * <p><b>Quorum model.</b> The reference's {@code verify_cert} checks only the BLS aggregate; the
+   * weight/quorum is a separate consensus computation (seat-based: persistent weight + per-signer
+   * {@code voter_check} seats). Until that seat-weight rule is frozen, bean uses a stake-based
+   * quorum here (the same proxy {@link LeiosCommittee#reachesQuorum} uses) and gates each
+   * non-persistent signer on sortition eligibility as the per-signer validity check.
+   *
+   * @param registry the epoch committee-key registry (Fait-Accompli split + keys + stake)
+   * @param certificate the certificate to verify
+   * @param ebHash the announcing RB header hash the certificate claims to certify
+   * @param electionId the election id that binds the votes' signatures
+   * @param tauNum the quorum threshold numerator
+   * @param tauDen the quorum threshold denominator
+   */
+  public static Result verifyFa(
+      LeiosRegistry registry,
+      LeiosCertificate certificate,
+      byte[] ebHash,
+      byte[] electionId,
+      long tauNum,
+      long tauDen) {
+    if (tauDen <= 0 || tauNum < 0) {
+      return Result.fail("invalid quorum threshold " + tauNum + "/" + tauDen);
+    }
+    if (!Arrays.equals(certificate.electionId(), electionId)) {
+      return Result.fail("certificate election_id does not match");
+    }
+    if (!Arrays.equals(certificate.ebHash(), ebHash)) {
+      return Result.fail("certificate endorser_block_hash does not match");
+    }
+    List<Integer> persistent = certificate.persistentVoters();
+    List<LeiosCertificate.NonPersistentSigner> nonPersistent = certificate.nonpersistentVoters();
+    if (persistent.isEmpty() && nonPersistent.isEmpty()) {
+      return Result.fail("certificate names no signers");
+    }
+
+    // allPks feeds the message leg (a plain sum, order-independent). signedStake accumulates the
+    // quorum weight. Persistent first, then non-persistent, matching the reference's pk ordering.
+    List<byte[]> allPks = new ArrayList<>(persistent.size() + nonPersistent.size());
+    long signedStake = 0;
+    for (int id : persistent) {
+      Optional<byte[]> pk = registry.persistentKey(id);
+      if (pk.isEmpty()) {
+        return Result.fail("persistent signer id " + id + " is not a committee member");
+      }
+      allPks.add(pk.get());
+      // a persistent id always resolves to a registered pool, so the stake is present
+      signedStake =
+          Math.addExact(signedStake, registry.stake(registry.persistentPool(id).get()).orElse(0));
+    }
+
+    // Non-persistent signers: key + candidate + sortition. nonPersPks/sigmaEids stay aligned (one
+    // pass) so verifyCertFa's eligibility leg pairs each sigma_eid with the right transformed key.
+    int voters = registry.committeeSize();
+    List<byte[]> nonPersPks = new ArrayList<>(nonPersistent.size());
+    List<byte[]> sigmaEids = new ArrayList<>(nonPersistent.size());
+    for (LeiosCertificate.NonPersistentSigner s : nonPersistent) {
+      Optional<byte[]> pk = registry.key(s.poolId());
+      if (pk.isEmpty()) {
+        return Result.fail("non-persistent signer pool is not registered");
+      }
+      Optional<FixedPoint> fraction = registry.nonPersistentStakeFraction(s.poolId());
+      if (fraction.isEmpty()) {
+        return Result.fail(
+            "non-persistent signer pool is not a non-persistent committee candidate");
+      }
+      if (!LeiosSortition.isEligible(voters, fraction.get(), s.eligibilitySignature())) {
+        return Result.fail("non-persistent signer did not win sortition");
+      }
+      nonPersPks.add(pk.get());
+      sigmaEids.add(s.eligibilitySignature());
+      allPks.add(pk.get());
+      signedStake = Math.addExact(signedStake, registry.stake(s.poolId()).orElse(0));
+    }
+
+    if (!atLeastRatio(signedStake, registry.totalStake(), tauNum, tauDen)) {
+      return Result.fail(
+          "signed stake "
+              + signedStake
+              + " below quorum "
+              + tauNum
+              + "/"
+              + tauDen
+              + " of "
+              + registry.totalStake());
+    }
+
+    boolean ok =
+        nonPersistent.isEmpty()
+            ? BlsVote.fastAggregateVerifyLeios(
+                allPks, electionId, ebHash, certificate.aggregatedVoteSig())
+            : BlsVote.verifyCertFa(
+                allPks, nonPersPks, sigmaEids, electionId, ebHash, certificate.aggregatedVoteSig());
+    if (!ok) {
+      return Result.fail("aggregate BLS signature does not verify");
+    }
+    return Result.ok();
+  }
+
+  /** {@code value/total ≥ num/den}, exact via BigInteger (no overflow). */
+  private static boolean atLeastRatio(long value, long total, long num, long den) {
+    return BigInteger.valueOf(value)
+            .multiply(BigInteger.valueOf(den))
+            .compareTo(BigInteger.valueOf(total).multiply(BigInteger.valueOf(num)))
+        >= 0;
   }
 }
