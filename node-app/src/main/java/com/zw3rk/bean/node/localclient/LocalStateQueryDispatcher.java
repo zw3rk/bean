@@ -153,70 +153,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   /** The synced node's real protocol parameters, else the built-in deployed-Conway default. */
   private byte[] protocolParameters() {
     byte[] real = state.protocolParametersCbor();
-    return real != null ? real : defaultConwayPParams();
+    return real != null ? real : ConwayDefaults.pparams();
   }
 
-  /**
-   * A CBOR rational ({@code UnitInterval}/{@code NonNegativeInterval}) = tag 30 {@code [num, den]}.
-   */
-  private static void ratio(CborWriter w, long num, long den) {
-    w.writeTag(30).writeArrayHeader(2).writeUInt(num).writeUInt(den);
-  }
-
-  /**
-   * A complete <b>deployed-Conway</b> {@code PParams} — the <b>31</b>-field positional array {@code
-   * cardano-cli 10.15.1} expects (verified live), with plausible Preview-like values and an
-   * <em>empty</em> cost-model map (no Plutus cost models; enough for {@code query
-   * protocol-parameters} and non-script fee calc). Coin/size/count fields are bare uints; intervals
-   * are tag-30 ratios; protocol version is {@code [major, minor]}; ex-units are {@code [mem,
-   * steps]}; poolVotingThresholds is 5 unit intervals (incl. ppSecurityGroup) and
-   * drepVotingThresholds 10; a trailing {@code minFeeRefScriptCostPerByte} (a NonNegativeInterval)
-   * is field 31. (The current cardano-ledger HEAD {@code Conway/PParams.hs} encodes a newer,
-   * divergent 30-field layout — poolVT 4, no ref-script field — so we follow the live wire here.)
-   */
-  private static byte[] defaultConwayPParams() {
-    CborWriter w = new CborWriter().writeArrayHeader(31);
-    w.writeUInt(44); // 1 minFeeA
-    w.writeUInt(155_381); // 2 minFeeB
-    w.writeUInt(90_112); // 3 maxBlockBodySize
-    w.writeUInt(16_384); // 4 maxTxSize
-    w.writeUInt(1_100); // 5 maxBlockHeaderSize
-    w.writeUInt(2_000_000); // 6 keyDeposit
-    w.writeUInt(500_000_000); // 7 poolDeposit
-    w.writeUInt(18); // 8 eMax (poolRetireMaxEpoch)
-    w.writeUInt(500); // 9 nOpt (stakePoolTargetNum)
-    ratio(w, 3, 10); // 10 a0 (poolPledgeInfluence)
-    ratio(w, 3, 1_000); // 11 rho (monetaryExpansion)
-    ratio(w, 2, 10); // 12 tau (treasuryCut)
-    w.writeArrayHeader(2).writeUInt(10).writeUInt(0); // 13 protocolVersion [major, minor]
-    w.writeUInt(170_000_000); // 14 minPoolCost
-    w.writeUInt(4_310); // 15 coinsPerUTxOByte
-    w.writeMapHeader(0); // 16 costModels (empty)
-    w.writeArrayHeader(2); // 17 prices [mem, steps]
-    ratio(w, 577, 10_000);
-    ratio(w, 721, 10_000_000);
-    w.writeArrayHeader(2).writeUInt(14_000_000).writeUInt(10_000_000_000L); // 18 maxTxExUnits
-    w.writeArrayHeader(2).writeUInt(62_000_000).writeUInt(20_000_000_000L); // 19 maxBlockExUnits
-    w.writeUInt(5_000); // 20 maxValSize
-    w.writeUInt(150); // 21 collateralPercentage
-    w.writeUInt(3); // 22 maxCollateralInputs
-    w.writeArrayHeader(5); // 23 poolVotingThresholds (5 incl. ppSecurityGroup — deployed Conway)
-    for (int i = 0; i < 5; i++) {
-      ratio(w, 51, 100);
-    }
-    w.writeArrayHeader(10); // 24 drepVotingThresholds (10 unit intervals)
-    for (int i = 0; i < 10; i++) {
-      ratio(w, 51, 100);
-    }
-    w.writeUInt(0); // 25 committeeMinSize
-    w.writeUInt(146); // 26 committeeMaxTermLength
-    w.writeUInt(6); // 27 govActionLifetime
-    w.writeUInt(100_000_000_000L); // 28 govActionDeposit
-    w.writeUInt(500_000_000); // 29 drepDeposit
-    w.writeUInt(20); // 30 drepActivity
-    ratio(w, 15, 1); // 31 minFeeRefScriptCostPerByte (NonNegativeInterval; deployed Conway, PV9+)
-    return w.toByteArray();
-  }
 
   /**
    * {@code QueryHardFork}: {@code [1]} (tag 0) GetInterpreter, {@code [1]} (tag 1) GetCurrentEra.
