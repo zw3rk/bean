@@ -40,12 +40,15 @@ public final class FromGenesisSyncMain {
   private FromGenesisSyncMain() {}
 
   public static void main(String[] args) throws Exception {
-    String peersArg = "backbone.cardano.iog.io:3001";
+    String peersArg =
+        "backbone.cardano.iog.io:3001,backbone.mainnet.cardanofoundation.org:3001,"
+            + "backbone.mainnet.emurgornd.com:3001";
     long magic = 764824073L; // mainnet
     long byronSlotsPerEpoch = 21600;
     long max = Long.MAX_VALUE;
     int unit = 1000; // BlockFetch range per unit (built from ChainSync pipeline rounds)
     int fetchConns = 4; // parallel BlockFetch connections
+    int discover = 0; // if >0, PeerShare this many relays per seed before syncing (fan-out)
     Path dbPath = Path.of("from-genesis.immutabledb");
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -55,6 +58,7 @@ public final class FromGenesisSyncMain {
         case "--max" -> max = Long.parseLong(args[++i]);
         case "--unit" -> unit = Integer.parseInt(args[++i]);
         case "--fetch-conns" -> fetchConns = Integer.parseInt(args[++i]);
+        case "--discover" -> discover = Integer.parseInt(args[++i]);
         case "--byron-slots-per-epoch" -> byronSlotsPerEpoch = Long.parseLong(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
@@ -63,6 +67,13 @@ public final class FromGenesisSyncMain {
     for (String p : peersArg.split(",")) {
       String[] hp = p.trim().split(":");
       peers.add(new FromGenesisSync.Peer(hp[0], Integer.parseInt(hp[1])));
+    }
+    if (discover > 0) {
+      List<FromGenesisSync.Peer> pool = PeerDiscovery.discover(peers, magic, discover);
+      System.out.printf(
+          "[from-genesis] discovered %d peers via PeerSharing (from %d seeds)%n",
+          pool.size(), peers.size());
+      peers = pool;
     }
 
     NativeCrypto.installLibsodiumEd25519(); // segwit witness verify (settled history; CRY-1)

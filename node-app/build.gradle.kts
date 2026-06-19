@@ -221,6 +221,19 @@ tasks.register<JavaExec>("fromGenesisSync") {
     }
 }
 
+// M8-net: demonstrate PeerSharing discovery of the wider relay set.
+//   gradle :node-app:discoverPeers -PdiscoverArgs="<magic> <perSeed> <seed:port,...>"
+tasks.register<JavaExec>("discoverPeers") {
+    group = "verification"
+    description = "Discover relays via the N2N PeerSharing protocol (M8-net peer fan-out)."
+    mainClass.set("com.zw3rk.bean.node.sync.PeerDiscoveryMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("discoverArgs")) {
+        args((project.property("discoverArgs") as String).split(" "))
+    }
+}
+
 // M8-net research probe: intersect at origin on a live peer and dump the first ChainSync headers.
 //   gradle :node-app:genesisSyncProbe -PprobeArgs="<host> <port> <magic> [n]"
 tasks.register<JavaExec>("genesisSyncProbe") {

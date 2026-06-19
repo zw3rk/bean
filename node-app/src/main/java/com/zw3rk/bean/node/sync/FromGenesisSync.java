@@ -39,6 +39,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -113,15 +114,29 @@ public final class FromGenesisSync {
     BlockingQueue<Unit> unitQueue = new ArrayBlockingQueue<>(2 * fetchConnections + 2);
     Semaphore inFlight = new Semaphore(3 * fetchConnections + 2); // bounds produced-but-unconsumed
     try {
-      // Header connection — one peer defines the chain we fetch.
-      Mux headerMux = connect(peers.get(0));
-      muxes.add(headerMux);
-      ChainSyncClient cs = new ChainSyncClient(headerMux.channel(MiniProtocolId.CHAIN_SYNC));
-      threads.add(
-          keepAlive(new KeepAliveClient(headerMux.channel(MiniProtocolId.KEEP_ALIVE)), stop));
-      if (!(cs.findIntersect(List.of(Point.ORIGIN)) instanceof ChainSyncMessage.IntersectFound)) {
-        throw new ProtocolException("peer did not accept the origin intersection");
+      // Header connection — the first pool peer that connects AND accepts the origin intersection.
+      // (Discovered peers are a mixed bag: many are firewalled or won't serve from origin.)
+      ChainSyncClient cs = null;
+      int headerIdx = -1;
+      for (int i = 0; i < peers.size() && cs == null; i++) {
+        Mux m = openOrNull(peers.get(i), 15_000);
+        if (m == null) {
+          continue;
+        }
+        ChainSyncClient c = new ChainSyncClient(m.channel(MiniProtocolId.CHAIN_SYNC));
+        if (c.findIntersect(List.of(Point.ORIGIN)) instanceof ChainSyncMessage.IntersectFound) {
+          muxes.add(m);
+          threads.add(keepAlive(new KeepAliveClient(m.channel(MiniProtocolId.KEEP_ALIVE)), stop));
+          cs = c;
+          headerIdx = i;
+        } else {
+          m.close();
+        }
       }
+      if (cs == null) {
+        throw new ProtocolException("no peer accepted the origin intersection");
+      }
+      final ChainSyncClient header = cs;
       cs.requestNext(); // the cursor's RollBackward to origin (consume it)
 
       // Header stage: collect ordered point-units, bounded by the in-flight semaphore.
@@ -135,7 +150,7 @@ public final class FromGenesisSync {
                       while (seq * unitSize < maxBlocks && !stop.get()) {
                         inFlight.acquire();
                         long room = maxBlocks - seq * (long) unitSize;
-                        List<Point> pts = collectUnit(cs, (int) Math.min(unitSize, room));
+                        List<Point> pts = collectUnit(header, (int) Math.min(unitSize, room));
                         if (pts.isEmpty()) {
                           inFlight.release();
                           break; // tip
@@ -160,18 +175,43 @@ public final class FromGenesisSync {
                     }
                   }));
 
-      // Fetch workers: each on its own connection, pulling units and fetching in parallel.
-      for (int i = 0; i < fetchConnections; i++) {
-        Mux fetchMux = connect(peers.get((i + 1) % peers.size()));
+      // Fetch workers: drain the peer pool (skipping the header peer + any that won't connect),
+      // each established connection a parallel fetcher. A short timeout fails dead peers fast.
+      AtomicInteger activeFetchers = new AtomicInteger(0);
+      int established = 0;
+      for (int i = 0; i < peers.size() && established < fetchConnections; i++) {
+        if (i == headerIdx) {
+          continue; // the backbones cap connections per IP — don't double up on the header peer
+        }
+        Mux fetchMux = openOrNull(peers.get(i), 5_000);
+        if (fetchMux == null) {
+          continue;
+        }
         muxes.add(fetchMux);
         BlockFetchClient bf = new BlockFetchClient(fetchMux.channel(MiniProtocolId.BLOCK_FETCH));
         threads.add(
             keepAlive(new KeepAliveClient(fetchMux.channel(MiniProtocolId.KEEP_ALIVE)), stop));
+        activeFetchers.incrementAndGet();
         threads.add(
             Thread.ofVirtual()
-                .name("sync-fetch-" + i)
-                .start(() -> fetchWorker(bf, unitQueue, ready, lock, totalUnits, failure, stop)));
+                .name("sync-fetch-" + established)
+                .start(
+                    () ->
+                        fetchWorker(
+                            bf,
+                            unitQueue,
+                            ready,
+                            lock,
+                            totalUnits,
+                            failure,
+                            stop,
+                            activeFetchers)));
+        established++;
       }
+      if (established == 0) {
+        throw new ProtocolException("no fetch peer connected (pool of " + peers.size() + ")");
+      }
+      System.out.println("[from-genesis] fetch connections established: " + established);
 
       // Store stage (this thread): apply units strictly in chain order.
       long nextSeq = 0;
@@ -230,6 +270,9 @@ public final class FromGenesisSync {
 
   /**
    * One fetch worker: pull units, BlockFetch each as a range, unwrap, deposit into the reorder map.
+   * On a connection failure it <b>re-queues its in-progress unit and retires</b> — the sync carries
+   * on across the surviving workers (the public relays reset under load, so a single drop must not
+   * abort a multi-hour sync). The run fails only if the <em>last</em> fetcher dies.
    */
   private void fetchWorker(
       BlockFetchClient bf,
@@ -238,36 +281,57 @@ public final class FromGenesisSync {
       Object lock,
       long[] totalUnits,
       AtomicReference<Throwable> failure,
-      AtomicBoolean stop) {
+      AtomicBoolean stop,
+      AtomicInteger activeFetchers) {
+    Unit current = null;
     try {
       while (!stop.get()) {
-        Unit u = unitQueue.poll(200, TimeUnit.MILLISECONDS);
-        if (u == null) {
+        current = unitQueue.poll(200, TimeUnit.MILLISECONDS);
+        if (current == null) {
           synchronized (lock) {
             if (totalUnits[0] >= 0 && unitQueue.isEmpty()) {
-              return; // header finished and the queue is drained
+              activeFetchers.decrementAndGet(); // clean exit: all units taken
+              return;
             }
           }
           continue;
         }
         List<byte[]> raw =
             bf.fetchRange(
-                u.points().get(0), u.points().get(u.points().size() - 1), u.points().size());
+                current.points().get(0),
+                current.points().get(current.points().size() - 1),
+                current.points().size());
         List<byte[]> bare = new ArrayList<>(raw.size());
         for (byte[] b : raw) {
           bare.add(unwrap(b));
         }
         synchronized (lock) {
-          ready.put(u.seq(), bare);
+          ready.put(current.seq(), bare);
           lock.notifyAll();
         }
+        current = null;
       }
+      activeFetchers.decrementAndGet();
     } catch (InterruptedException e) {
+      activeFetchers.decrementAndGet();
       Thread.currentThread().interrupt();
     } catch (Throwable t) {
-      fail(failure, stop, t);
-      synchronized (lock) {
-        lock.notifyAll();
+      // Connection died: hand the in-progress unit back for another worker, then retire.
+      if (current != null) {
+        try {
+          unitQueue.put(current);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
+      if (activeFetchers.decrementAndGet() == 0) {
+        fail(failure, stop, t); // last fetcher gone — the sync cannot proceed
+        synchronized (lock) {
+          lock.notifyAll();
+        }
+      } else {
+        System.err.println(
+            "[fetch] worker retired (" + t + "); " + activeFetchers.get() + " fetcher(s) left");
       }
     }
   }
@@ -314,8 +378,8 @@ public final class FromGenesisSync {
     return points;
   }
 
-  private Mux connect(Peer peer) {
-    Mux mux = Mux.connectTcp(peer.host(), peer.port(), 15_000);
+  private Mux connect(Peer peer, int timeoutMs) {
+    Mux mux = Mux.connectTcp(peer.host(), peer.port(), timeoutMs);
     HandshakeResult hs =
         HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
     if (!(hs instanceof HandshakeResult.Accepted)) {
@@ -323,6 +387,18 @@ public final class FromGenesisSync {
       throw new ProtocolException("handshake refused by " + peer + ": " + hs);
     }
     return mux;
+  }
+
+  /**
+   * Connect+handshake, or {@code null} (logged) if the peer can't be reached — for pool draining.
+   */
+  private Mux openOrNull(Peer peer, int timeoutMs) {
+    try {
+      return connect(peer, timeoutMs);
+    } catch (RuntimeException e) {
+      System.err.println("[peer] " + peer + " skipped: " + e.getMessage());
+      return null;
+    }
   }
 
   private static void fail(AtomicReference<Throwable> failure, AtomicBoolean stop, Throwable t) {

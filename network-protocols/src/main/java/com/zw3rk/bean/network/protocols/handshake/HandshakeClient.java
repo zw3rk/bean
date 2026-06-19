@@ -60,10 +60,31 @@ public final class HandshakeClient {
       int minVersion,
       int maxVersion,
       boolean initiatorOnly) {
+    return negotiate(handshakeChannel, networkMagic, minVersion, maxVersion, initiatorOnly, 0);
+  }
+
+  /**
+   * As above, also requesting {@code peerSharing} (1 ⇒ ask the peer to share its known relays over
+   * the PeerSharing mini-protocol — for discovering the wider relay set beyond the bootstraps).
+   */
+  public static HandshakeResult negotiate(
+      MuxChannel handshakeChannel,
+      long networkMagic,
+      int minVersion,
+      int maxVersion,
+      boolean initiatorOnly,
+      int peerSharing) {
     handshakeChannel.send(
-        Handshake.proposeVersions(networkMagic, minVersion, maxVersion, initiatorOnly));
+        Handshake.proposeVersions(
+            networkMagic, minVersion, maxVersion, initiatorOnly, peerSharing));
     HandshakeResult result = handshakeChannel.receive(Handshake::decodeResponse);
     return validateAccepted(result, networkMagic, minVersion, maxVersion);
+  }
+
+  /** Convenience: negotiate as a pure initiator requesting peer sharing. */
+  public static HandshakeResult negotiateWithPeerSharing(
+      MuxChannel handshakeChannel, long networkMagic) {
+    return negotiate(handshakeChannel, networkMagic, Handshake.MIN_VERSION, MAX_VERSION, true, 1);
   }
 
   /**

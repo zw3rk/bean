@@ -77,10 +77,21 @@ public final class Handshake {
    */
   public static byte[] proposeVersions(
       long networkMagic, int minVersion, int maxVersion, boolean initiatorOnly) {
+    return proposeVersions(networkMagic, minVersion, maxVersion, initiatorOnly, 0);
+  }
+
+  /**
+   * As above, also declaring whether we want <b>peer sharing</b> ({@code peerSharing=1} ⇒ the peer
+   * may share its known relays with us over the PeerSharing mini-protocol; {@code 0} = no). Needed
+   * to discover the wider relay set beyond the bootstrap seeds (a parallel from-genesis sync fans
+   * BlockFetch across many discovered peers). Only meaningful for versions ≥ 11.
+   */
+  public static byte[] proposeVersions(
+      long networkMagic, int minVersion, int maxVersion, boolean initiatorOnly, int peerSharing) {
     if (minVersion < MIN_VERSION || maxVersion < minVersion) {
       throw new IllegalArgumentException("invalid version range " + minVersion + ".." + maxVersion);
     }
-    VersionData self = new VersionData(networkMagic, initiatorOnly, 0, false);
+    VersionData self = new VersionData(networkMagic, initiatorOnly, peerSharing, false);
     CborWriter w = new CborWriter();
     w.writeArrayHeader(2).writeUInt(TAG_PROPOSE); // MsgProposeVersions tag
     w.writeMapHeader(maxVersion - minVersion + 1);
