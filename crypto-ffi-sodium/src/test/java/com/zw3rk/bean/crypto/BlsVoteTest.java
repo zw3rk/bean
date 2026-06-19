@@ -29,56 +29,26 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * Real BLS (blst) tests for {@link BlsVote} — the Leios vote/certificate signature scheme.
- * Exercises sign/verify, the same-message aggregation homomorphism that makes Leios certificates
- * compact, and proof-of-possession, plus the adversarial negatives. Runs with native access enabled
- * (crypto-ffi-sodium build).
+ * BLS (blst) <b>aggregation + subgroup/identity/rogue-key hardening</b> for {@link BlsVote}, on the
+ * real Leios vote path ({@link BlsVote#signLeios}/{@link BlsVote#verifyLeios}/{@link
+ * BlsVote#fastAggregateVerifyLeios}, the election id as the augmentation). The basic sign/verify
+ * and proof-of-possession round trips live in {@code BlsLeiosVoteTest} and {@code BlsCertFaTest};
+ * this suite focuses on the same-message aggregation homomorphism that makes Leios certificates
+ * compact, and on the adversarial points (identity, off-subgroup, rogue keys) the pairing alone
+ * would accept.
  */
 final class BlsVoteTest {
+
+  /** A fixed augmentation (the role of the election id) for the aggregate-path tests. */
+  private static final byte[] EID = "leios-election".getBytes(StandardCharsets.UTF_8);
 
   private static byte[] msg(String s) {
     return s.getBytes(StandardCharsets.UTF_8);
   }
 
   @Test
-  void signThenVerifyRoundTrips() {
-    BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
-    byte[] pk = BlsVote.publicKey(sk);
-    byte[] m = msg("slot=42|eb=abcd");
-    byte[] sig = BlsVote.sign(sk, m);
-
-    assertEquals(BlsVote.PUBLIC_KEY_SIZE, pk.length);
-    assertEquals(BlsVote.SIGNATURE_SIZE, sig.length);
-    assertTrue(BlsVote.verify(pk, m, sig));
-  }
-
-  @Test
-  void verifyRejectsWrongMessage() {
-    BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
-    byte[] pk = BlsVote.publicKey(sk);
-    byte[] sig = BlsVote.sign(sk, msg("slot=42|eb=abcd"));
-    assertFalse(BlsVote.verify(pk, msg("slot=43|eb=abcd"), sig));
-  }
-
-  @Test
-  void verifyRejectsWrongKey() {
-    BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
-    byte[] otherPk = BlsVote.publicKey(BlsVote.secretKeyFromSeed(msg("pool-2")));
-    byte[] m = msg("slot=42|eb=abcd");
-    assertFalse(BlsVote.verify(otherPk, m, BlsVote.sign(sk, m)));
-  }
-
-  @Test
-  void verifyRejectsMalformedSignatureWithoutThrowing() {
-    BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
-    byte[] pk = BlsVote.publicKey(sk);
-    assertFalse(BlsVote.verify(pk, msg("m"), new byte[BlsVote.SIGNATURE_SIZE]));
-    assertFalse(BlsVote.verify(pk, msg("m"), new byte[] {1, 2, 3}));
-  }
-
-  @Test
   void aggregateSignaturesOverSameMessageVerifyAsQuorum() {
-    // The Leios committee scenario: many members BLS-sign the same slot||eb_hash message; their
+    // The Leios committee scenario: many members BLS-sign the same (eid, eb_hash) message; their
     // signatures aggregate to one G1 point, their keys to one G2 point, and the pair verifies.
     byte[] m = msg("slot=100|eb=deadbeef");
     List<byte[]> pks = new ArrayList<>();
@@ -86,11 +56,11 @@ final class BlsVoteTest {
     for (int i = 0; i < 7; i++) {
       BigInteger sk = BlsVote.secretKeyFromSeed(msg("committee-" + i));
       pks.add(BlsVote.publicKey(sk));
-      sigs.add(BlsVote.sign(sk, m));
+      sigs.add(BlsVote.signLeios(sk, EID, m));
     }
     byte[] aggSig = BlsVote.aggregateSignatures(sigs);
     assertEquals(BlsVote.SIGNATURE_SIZE, aggSig.length);
-    assertTrue(BlsVote.fastAggregateVerify(pks, m, aggSig));
+    assertTrue(BlsVote.fastAggregateVerifyLeios(pks, EID, m, aggSig));
   }
 
   @Test
@@ -101,12 +71,12 @@ final class BlsVoteTest {
     for (int i = 0; i < 5; i++) {
       BigInteger sk = BlsVote.secretKeyFromSeed(msg("committee-" + i));
       pks.add(BlsVote.publicKey(sk));
-      sigs.add(BlsVote.sign(sk, m));
+      sigs.add(BlsVote.signLeios(sk, EID, m));
     }
     byte[] aggSig = BlsVote.aggregateSignatures(sigs);
     // Drop one public key: the aggregate key no longer matches the aggregate signature.
     pks.remove(0);
-    assertFalse(BlsVote.fastAggregateVerify(pks, m, aggSig));
+    assertFalse(BlsVote.fastAggregateVerifyLeios(pks, EID, m, aggSig));
   }
 
   @Test
@@ -117,48 +87,25 @@ final class BlsVoteTest {
     for (int i = 0; i < 4; i++) {
       BigInteger sk = BlsVote.secretKeyFromSeed(msg("committee-" + i));
       pks.add(BlsVote.publicKey(sk));
-      sigs.add(BlsVote.sign(sk, m));
+      sigs.add(BlsVote.signLeios(sk, EID, m));
     }
     // Replace one signer's signature with a signature over a different message.
-    sigs.set(0, BlsVote.sign(BlsVote.secretKeyFromSeed(msg("committee-0")), msg("other")));
-    assertFalse(BlsVote.fastAggregateVerify(pks, m, BlsVote.aggregateSignatures(sigs)));
+    sigs.set(
+        0, BlsVote.signLeios(BlsVote.secretKeyFromSeed(msg("committee-0")), EID, msg("other")));
+    assertFalse(BlsVote.fastAggregateVerifyLeios(pks, EID, m, BlsVote.aggregateSignatures(sigs)));
   }
 
   @Test
   void fastAggregateVerifyRejectsEmptyKeySet() {
-    assertFalse(BlsVote.fastAggregateVerify(List.of(), msg("m"), new byte[BlsVote.SIGNATURE_SIZE]));
+    assertFalse(
+        BlsVote.fastAggregateVerifyLeios(
+            List.of(), EID, msg("m"), new byte[BlsVote.SIGNATURE_SIZE]));
   }
 
   @Test
   void aggregateEmptyThrows() {
     assertThrows(IllegalArgumentException.class, () -> BlsVote.aggregateSignatures(List.of()));
     assertThrows(IllegalArgumentException.class, () -> BlsVote.aggregatePublicKeys(List.of()));
-  }
-
-  @Test
-  void proofOfPossessionRoundTrips() {
-    BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
-    byte[] pk = BlsVote.publicKey(sk);
-    byte[] pop = BlsVote.proofOfPossession(sk, pk);
-    assertTrue(BlsVote.verifyProofOfPossession(pk, pop));
-  }
-
-  @Test
-  void proofOfPossessionRejectsWrongKey() {
-    BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
-    byte[] pk = BlsVote.publicKey(sk);
-    byte[] otherPk = BlsVote.publicKey(BlsVote.secretKeyFromSeed(msg("pool-2")));
-    assertFalse(BlsVote.verifyProofOfPossession(otherPk, BlsVote.proofOfPossession(sk, pk)));
-  }
-
-  @Test
-  void domainSeparationKeepsVotesAndPopsDistinct() {
-    // A plain vote signature over the public-key bytes must NOT validate as a proof of possession:
-    // the two use distinct domain-separation tags.
-    BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
-    byte[] pk = BlsVote.publicKey(sk);
-    byte[] voteOverPk = BlsVote.sign(sk, pk);
-    assertFalse(BlsVote.verifyProofOfPossession(pk, voteOverPk));
   }
 
   // ---- subgroup / identity / rogue-point hardening (security review) ----------------------------
@@ -188,34 +135,40 @@ final class BlsVoteTest {
     // forgery, since e(H(m), O) == e(O, g2) == 1 for every message. It must now be rejected.
     byte[] m = msg("any message at all");
     assertFalse(
-        BlsVote.verify(g2Identity(), m, g1Identity()),
+        BlsVote.verifyLeios(g2Identity(), EID, m, g1Identity()),
         "identity pk + identity sig must not verify");
 
     BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
     byte[] pk = BlsVote.publicKey(sk);
-    byte[] sig = BlsVote.sign(sk, m);
-    assertFalse(BlsVote.verify(g2Identity(), m, sig), "identity pk must not verify a real sig");
+    byte[] sig = BlsVote.signLeios(sk, EID, m);
     assertFalse(
-        BlsVote.verify(pk, m, g1Identity()), "identity sig must not verify under a real key");
+        BlsVote.verifyLeios(g2Identity(), EID, m, sig), "identity pk must not verify a real sig");
+    assertFalse(
+        BlsVote.verifyLeios(pk, EID, m, g1Identity()),
+        "identity sig must not verify under a real key");
   }
 
   @Test
   void verifyProofOfPossessionRejectsIdentity() {
-    assertFalse(BlsVote.verifyProofOfPossession(g2Identity(), g1Identity()));
+    // A 96-byte PoP of two identity points under the identity key must not verify.
+    byte[] identityPop = new byte[2 * BlsVote.SIGNATURE_SIZE];
+    System.arraycopy(g1Identity(), 0, identityPop, 0, BlsVote.SIGNATURE_SIZE);
+    System.arraycopy(g1Identity(), 0, identityPop, BlsVote.SIGNATURE_SIZE, BlsVote.SIGNATURE_SIZE);
+    assertFalse(BlsVote.verifyLeiosPop(g2Identity(), identityPop));
   }
 
   @Test
   void verifyRejectsWrongLengthPublicKey() {
     BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
     byte[] m = msg("m");
-    byte[] sig = BlsVote.sign(sk, m);
-    assertFalse(BlsVote.verify(new byte[BlsVote.PUBLIC_KEY_SIZE - 1], m, sig));
-    assertFalse(BlsVote.verify(new byte[BlsVote.PUBLIC_KEY_SIZE + 1], m, sig));
+    byte[] sig = BlsVote.signLeios(sk, EID, m);
+    assertFalse(BlsVote.verifyLeios(new byte[BlsVote.PUBLIC_KEY_SIZE - 1], EID, m, sig));
+    assertFalse(BlsVote.verifyLeios(new byte[BlsVote.PUBLIC_KEY_SIZE + 1], EID, m, sig));
   }
 
   @Test
   void aggregateRejectsAnIdentityComponent() {
-    byte[] realSig = BlsVote.sign(BlsVote.secretKeyFromSeed(msg("c-0")), msg("m"));
+    byte[] realSig = BlsVote.signLeios(BlsVote.secretKeyFromSeed(msg("c-0")), EID, msg("m"));
     assertThrows(
         IllegalArgumentException.class,
         () -> BlsVote.aggregateSignatures(List.of(realSig, g1Identity())));
@@ -233,11 +186,11 @@ final class BlsVoteTest {
     for (int i = 0; i < 3; i++) {
       BigInteger sk = BlsVote.secretKeyFromSeed(msg("c-" + i));
       pks.add(BlsVote.publicKey(sk));
-      sigs.add(BlsVote.sign(sk, m));
+      sigs.add(BlsVote.signLeios(sk, EID, m));
     }
     byte[] aggSig = BlsVote.aggregateSignatures(sigs);
     pks.add(g2Identity()); // a rogue identity key smuggled into the committee key set
-    assertFalse(BlsVote.fastAggregateVerify(pks, m, aggSig));
+    assertFalse(BlsVote.fastAggregateVerifyLeios(pks, EID, m, aggSig));
   }
 
   @Test
@@ -248,7 +201,7 @@ final class BlsVoteTest {
     BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
     byte[] pk = BlsVote.publicKey(sk);
     byte[] negPk = Bls12381.g2Neg(pk);
-    byte[] sig = BlsVote.sign(sk, m);
-    assertFalse(BlsVote.fastAggregateVerify(List.of(pk, negPk), m, sig));
+    byte[] sig = BlsVote.signLeios(sk, EID, m);
+    assertFalse(BlsVote.fastAggregateVerifyLeios(List.of(pk, negPk), EID, m, sig));
   }
 }

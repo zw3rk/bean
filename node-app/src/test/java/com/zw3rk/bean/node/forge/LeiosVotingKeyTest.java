@@ -47,7 +47,8 @@ final class LeiosVotingKeyTest {
     assertArrayEquals(a.publicKey(), b.publicKey());
     assertArrayEquals(a.proofOfPossession(), b.proofOfPossession());
     assertEquals(96, a.publicKey().length, "BLS G2 public key is 96 bytes (min-sig)");
-    assertEquals(48, a.proofOfPossession().length, "PoP is a 48-byte G1 point");
+    assertEquals(
+        96, a.proofOfPossession().length, "Leios PoP is 96 bytes (mu1 ‖ mu2, CIP-0164 §5)");
   }
 
   @Test

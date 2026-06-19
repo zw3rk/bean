@@ -139,9 +139,11 @@ A non-persistent voter is eligible iff its eligibility signature wins a Poisson 
 - ✅ **Vote sign/verify** pinned: `BlsVote.signLeios/verifyLeios`, `genVote`, `signEligibility`,
   `signVoteMessage`, `verifyPersistentVote`, `verifyNonpersistentVote` (`BlsLeiosVoteTest`).
   Byte-exact by construction (same blst hash-to-g1, eid as the prepended augmentation).
-- ⏳ **Consumers** (`LeiosVote` wire, `LeiosVoter`, `LeiosVoteCaster`, `EbCertifier`,
-  `EbCertVerifier`) still on the legacy single-sig path — migrate next (CDDL step), then delete the
-  IETF `sign`/`verify`/`proofOfPossession`.
+- ✅ **Legacy IETF single-sig path removed.** `BlsVote.sign`/`verify`/`fastAggregateVerify`/
+  `proofOfPossession`/`verifyProofOfPossession` (+ `SIG_DST`/`POP_DST`) are deleted; every consumer
+  is on the Leios methods. `LeiosVotingKey` now derives its PoP via `makeLeiosPop` (the real 96-byte
+  `mu1 ‖ mu2`, per the CDDL — was a 48-byte placeholder). `BlsVoteTest` was migrated to exercise the
+  aggregation + identity/subgroup/rogue-key hardening on the Leios path (`signLeios` etc.).
 - ✅ **Fait-Accompli committee split** ported: `FaCommittee.select(distribution, n)` partitions pools
   into deterministic **persistent** voters (top stake, by the `fa_test` cutoff) + **non-persistent**
   candidates (the rest, with `rho`-normalised stake fractions) — `FaCommitteeTest`. Feeds the
@@ -172,10 +174,11 @@ A non-persistent voter is eligible iff its eligibility signature wins a Poisson 
   `verify_cert` round trip (a self-produced cert passes `verifyFa`) + the quorum/target/equivocation/
   sortition rejections. `EbCertifier` (the persistent-only, `LeiosCommittee`-based collector) is
   unchanged.
-- ⏳ **Remaining** (cleanup, lower priority): migrate the demo-wire **consumers** (`LeiosVote` wire
-  caster `LeiosVoteCaster`, `LeiosVoter`) onto the registry/FA path, then delete the legacy IETF
-  single-sig `sign`/`verify`/`proofOfPossession`. The live prototype's demo wire is throwaway, so
-  this is not gating.
+- **Remaining** (not gating): the demo-wire casters (`LeiosVoteCaster`, `LeiosVoter`) already sign
+  via the Leios methods; wiring them to a real `LeiosRegistry`/`FaEbCertifier` flow waits on the live
+  testnet's frozen vote wire (the current prototype wire is throwaway). Also pending upstream: the
+  `eid` (8B) derivation and the seat-based quorum weight rule (`weigh_*`) — bean uses a stake-based
+  quorum proxy meanwhile.
 - **Quorum** uses a stake-based proxy pending the frozen seat-weight rule (`verify_cert` itself
   doesn't enforce quorum; `weigh_persistent`/`weigh_nonpersistent` are a separate consensus calc).
 - Election id (`eid`, 8B) derivation is the only remaining un-ported reference bit.

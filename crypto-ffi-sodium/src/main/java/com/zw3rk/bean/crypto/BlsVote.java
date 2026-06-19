@@ -38,45 +38,41 @@ import java.util.List;
  *
  * <p>Aggregation is the homomorphism that makes Leios certificates compact: a set of signatures
  * over the <em>same</em> message aggregates by point addition in G1, and the corresponding public
- * keys by addition in G2, so a quorum verifies with a single {@link #fastAggregateVerify}
- * (rogue-key attacks are prevented by requiring a {@link #proofOfPossession} per registered key).
- * See {@code lode/research/leios/cip-0164.md} §5 and {@code
+ * keys by addition in G2, so a quorum verifies with a single {@link #fastAggregateVerifyLeios}
+ * (rogue-key attacks are prevented by requiring a {@link #makeLeiosPop proof of possession} per
+ * registered key). See {@code lode/research/leios/cip-0164.md} §5 and {@code
  * lode/decisions/0020-leios-architecture.md}.
  *
- * <p><b>Two schemes live here during the migration.</b> The <b>real Leios vote scheme</b> ({@link
- * #signLeios}/{@link #verifyLeios}, {@link #genVote}, {@link #signVoteMessage}/{@link
- * #signEligibility}) is pinned to the reference ouroboros-leios {@code
+ * <p>The whole scheme is pinned byte-exact to the reference ouroboros-leios {@code
  * crypto-benchmarks.rs/src/bls_vote.rs}: DST {@code "Leios"}, the <b>election id as the
  * hash-to-curve augmentation</b> ({@code sk · H_{"Leios"}(eid ‖ m)}), a non-persistent vote as the
  * pair {@code (sigma_eid, sigma_m)}, a persistent vote as {@code sigma_m} alone. It is byte-exact
  * with the reference by construction (same blst {@code hash_to_g1}; blst's {@code aug} is a literal
- * message prefix). The legacy single-sig {@link #sign}/{@link #verify}/{@link #proofOfPossession}
- * (the IETF {@code BLS_SIG_..._POP_} DST) was bean's earlier PIN-AT-BUILD guess; it remains only
- * until the vote/cert consumers migrate onto the Leios methods, then it is removed. The
- * certificate's Fait-Accompli aggregation ({@link #genCertFa}/{@link #verifyCertFa}, the per-signer
- * {@code hash_index} scalar transform) and the proof-of-possession over the 192-byte uncompressed
- * public key ({@link #makeLeiosPop}/{@link #verifyLeiosPop}) are now pinned byte-exact to the
- * reference. See {@code lode/research/leios/bls-vote.md}.
+ * message prefix):
+ *
+ * <ul>
+ *   <li>votes — {@link #signLeios}/{@link #verifyLeios}, {@link #genVote}, {@link
+ *       #signVoteMessage}/{@link #signEligibility};
+ *   <li>certificate Fait-Accompli aggregation — {@link #genCertFa}/{@link #verifyCertFa} (the
+ *       per-signer {@code hash_index} scalar transform), with {@link #fastAggregateVerifyLeios} the
+ *       persistent-only ({@code *_fa_pure}) case;
+ *   <li>proof of possession over the 192-byte uncompressed key — {@link #makeLeiosPop}/{@link
+ *       #verifyLeiosPop}.
+ * </ul>
+ *
+ * See {@code lode/research/leios/bls-vote.md}. (An earlier IETF single-sig placeholder was removed
+ * once every consumer moved onto these methods.)
  */
 public final class BlsVote {
 
   private BlsVote() {}
 
-  /** Domain-separation tag for vote signatures (sigs in G1). PIN-AT-BUILD. */
-  private static final byte[] SIG_DST =
-      "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_".getBytes(StandardCharsets.US_ASCII);
-
-  /** Domain-separation tag for proofs of possession. PIN-AT-BUILD. */
-  private static final byte[] POP_DST =
-      "BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_".getBytes(StandardCharsets.US_ASCII);
-
   /**
-   * The <b>real Leios domain-separation tag</b> used by the live protocol — {@code const DST:
-   * &[u8;5] = b"Leios"} in ouroboros-leios {@code crypto-benchmarks.rs/src/bls_vote.rs} (the
-   * reference CIP-0164 §5 vote/cert scheme). This supersedes the IETF {@link #SIG_DST}/{@link
-   * #POP_DST} above (bean's earlier PIN-AT-BUILD guess), which remain only for the legacy
-   * single-sig path ({@link #sign}/{@link #verify}) until the vote consumers migrate onto the
-   * methods below.
+   * The <b>Leios domain-separation tag</b> used by the live protocol — {@code const DST: &[u8;5] =
+   * b"Leios"} in ouroboros-leios {@code crypto-benchmarks.rs/src/bls_vote.rs} (the reference
+   * CIP-0164 §5 vote/cert scheme). The whole scheme — votes, aggregation, and proof of possession —
+   * signs under this single tag, distinguishing roles by the augmentation (the election id, or
+   * {@code "PoP"}), not by separate DSTs.
    */
   private static final byte[] LEIOS_DST = "Leios".getBytes(StandardCharsets.US_ASCII);
 
@@ -112,12 +108,6 @@ public final class BlsVote {
   /** The public key (96-byte compressed G2) for a secret key: {@code pk = sk · g2}. */
   public static byte[] publicKey(BigInteger secretKey) {
     return Bls12381.g2ScalarMul(G2_GENERATOR, reduce(secretKey));
-  }
-
-  /** Sign a message: {@code sig = sk · H(message)} in G1 (48-byte compressed). */
-  public static byte[] sign(BigInteger secretKey, byte[] message) {
-    byte[] h = Bls12381.g1HashToGroup(message, SIG_DST);
-    return Bls12381.g1ScalarMul(h, reduce(secretKey));
   }
 
   // ---- Leios vote scheme (CIP-0164 §5; ouroboros-leios crypto-benchmarks.rs/src/bls_vote.rs) ----
@@ -407,30 +397,6 @@ public final class BlsVote {
     }
   }
 
-  /**
-   * Verify a single signature against a public key and message: the pairing equality {@code
-   * e(H(message), pk) == e(sig, g2)}. Returns {@code false} (never throws) on a malformed key or
-   * signature, so adversarial wire input is rejected, not crashed.
-   *
-   * <p><b>The public key (G2) and signature (G1) are full-validated</b> before the pairing —
-   * correct encoding, on-curve, in the prime-order subgroup, and not the identity ({@link
-   * #validG1}/{@link #validG2}). The pairing alone would accept a small-subgroup / rogue point
-   * (e.g. an identity key "verifies" an identity signature for any message), so skipping these
-   * checks is a verification bypass; doing them here closes it.
-   */
-  public static boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
-    try {
-      byte[] pk = validG2(publicKey);
-      byte[] sig = validG1(signature);
-      byte[] h = Bls12381.g1HashToGroup(message, SIG_DST);
-      byte[] lhs = Bls12381.millerLoop(h, pk);
-      byte[] rhs = Bls12381.millerLoop(sig, G2_GENERATOR);
-      return Bls12381.finalVerify(lhs, rhs);
-    } catch (RuntimeException e) {
-      return false;
-    }
-  }
-
   /** Aggregate signatures (same message) by point addition in G1. The list must be non-empty. */
   public static byte[] aggregateSignatures(List<byte[]> signatures) {
     return foldG1(signatures, "signatures");
@@ -439,52 +405,6 @@ public final class BlsVote {
   /** Aggregate public keys by point addition in G2. The list must be non-empty. */
   public static byte[] aggregatePublicKeys(List<byte[]> publicKeys) {
     return foldG2(publicKeys, "public keys");
-  }
-
-  /**
-   * Verify an aggregated signature over a <em>single</em> message under the aggregate of the given
-   * public keys: {@code e(H(message), Σpk) == e(Σsig, g2)}. This is the committee-quorum check
-   * Leios runs over a certificate's signers. Safe against rogue-key attacks only when every key
-   * carried a verified {@link #proofOfPossession}. Returns {@code false} on malformed input or an
-   * empty key set.
-   */
-  public static boolean fastAggregateVerify(
-      List<byte[]> publicKeys, byte[] message, byte[] aggregateSignature) {
-    if (publicKeys.isEmpty()) {
-      return false;
-    }
-    try {
-      return verify(aggregatePublicKeys(publicKeys), message, aggregateSignature);
-    } catch (RuntimeException e) {
-      return false;
-    }
-  }
-
-  /**
-   * Produce a proof of possession of {@code secretKey}: a signature over its own public key under a
-   * distinct domain tag. Defends aggregate verification against rogue-key attacks.
-   */
-  public static byte[] proofOfPossession(BigInteger secretKey, byte[] publicKey) {
-    byte[] h = Bls12381.g1HashToGroup(publicKey, POP_DST);
-    return Bls12381.g1ScalarMul(h, reduce(secretKey));
-  }
-
-  /**
-   * Verify a proof of possession for a public key. Returns {@code false} on malformed input. The
-   * public key (G2) and proof (G1) are full-validated (subgroup + non-identity) before the pairing
-   * — the PoP is itself the rogue-key defence, so it must not accept a rogue/small-subgroup point.
-   */
-  public static boolean verifyProofOfPossession(byte[] publicKey, byte[] proof) {
-    try {
-      byte[] pk = validG2(publicKey);
-      byte[] pop = validG1(proof);
-      byte[] h = Bls12381.g1HashToGroup(publicKey, POP_DST);
-      byte[] lhs = Bls12381.millerLoop(h, pk);
-      byte[] rhs = Bls12381.millerLoop(pop, G2_GENERATOR);
-      return Bls12381.finalVerify(lhs, rhs);
-    } catch (RuntimeException e) {
-      return false;
-    }
   }
 
   // ---- internals ------------------------------------------------------------
