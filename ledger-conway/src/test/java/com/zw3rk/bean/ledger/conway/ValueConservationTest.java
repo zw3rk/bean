@@ -20,7 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import java.util.HexFormat;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -92,6 +94,29 @@ final class ValueConservationTest {
     assertFalse(
         ValueConservation.isConserved(1_000_000L, tx, KEY_DEPOSIT),
         "without the deposit the balance fails (the bug the replay found)");
+  }
+
+  private static Transaction.Output ada(long coin) {
+    return new Transaction.Output(new byte[29], Transaction.Value.ada(coin));
+  }
+
+  @Test
+  void overflowingProducedSumIsNotReportedAsConserved() {
+    // A coin is uint64 on the wire, but bean carries it as a long; cardano-ledger's Coin is an
+    // unbounded Integer. Two Long.MAX_VALUE outputs plus a small third total 2^64 + 1_170_000 — a
+    // long accumulator wraps that to 1_170_000, matching the input, so a wrapping check would call
+    // it conserved and accept ~2^64 lovelace minted from nothing. The exact-arithmetic check must
+    // not. Same class as the live-path Regression_value_conservation_coin_overflow.
+    long consumed = 1_170_000L;
+    Transaction tx =
+        new Transaction(
+            Blake2b.hash256(new byte[] {0x70}),
+            List.of(new Transaction.Input(new byte[32], 0)),
+            List.of(ada(Long.MAX_VALUE), ada(Long.MAX_VALUE), ada(consumed + 2)),
+            0);
+    assertFalse(
+        ValueConservation.isConserved(consumed, tx, KEY_DEPOSIT),
+        "an int64-overflowing produced sum cannot conserve");
   }
 
   @Test
