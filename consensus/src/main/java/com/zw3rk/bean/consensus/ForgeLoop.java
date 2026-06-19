@@ -68,6 +68,21 @@ public final class ForgeLoop {
       byte[] vrfOutput,
       byte[] prevHash) {}
 
+  /**
+   * Per-stage nanos of the most recent {@link #forgeSlot} that produced a block — a telemetry
+   * side-channel: the producer (which doesn't call forgeSlot directly, only via BlockProducer)
+   * reads it right after {@code produce()} to attribute the forge time. Per-pool ForgeLoop with one
+   * sequential caller, so the last value matches the just-returned block.
+   */
+  public record StageTiming(long vrfNanos, long kesNanos, long encNanos, long appendNanos) {}
+
+  private volatile StageTiming lastStageTiming = new StageTiming(0, 0, 0, 0);
+
+  /** Per-stage timing of the most recent forge. */
+  public StageTiming lastStageTiming() {
+    return lastStageTiming;
+  }
+
   private final ChainDb chainDb;
   private final SodiumVrf.KeyPair vrf;
   private final byte[]
@@ -245,13 +260,16 @@ public final class ForgeLoop {
     // vrf = leader VRF eval; kes = KES-evolve + body + header_body + KES sign; enc = block assembly
     // +
     // hash + era wrapping; append = ChainDB add. Rare (one per led slot), so logged in full.
+    long tAppend = System.nanoTime();
+    lastStageTiming =
+        new StageTiming(tVrf - t0, tSign - tVrf, tEnc - tSign, tAppend - tEnc); // side-channel
     System.out.printf(
         "⚒️  forge slot %d stages: vrf=%.1f kes=%.1f enc=%.1f append=%.1f ms%n",
         slot,
         (tVrf - t0) / 1e6,
         (tSign - tVrf) / 1e6,
         (tEnc - tSign) / 1e6,
-        (System.nanoTime() - tEnc) / 1e6);
+        (tAppend - tEnc) / 1e6);
     return Optional.of(new Forged(blockNo, slot, hash, header, block, cert.output(), parentHash));
   }
 

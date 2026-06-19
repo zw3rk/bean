@@ -63,4 +63,32 @@ final class LatencyStatsTest {
     assertTrue(out.contains("adopt n=1"), out);
     assertTrue(out.indexOf("forge") < out.indexOf("adopt"), "first-seen metric reported first");
   }
+
+  @Test
+  void lifetimeAccumulatesAcrossDrainsUnlikeTheWindow() {
+    LatencyStats s = new LatencyStats();
+    s.record("forge.kes", 10, 1);
+    s.drainAndFormat(); // resets the 30s window, but lifetime must persist
+    s.record("forge.kes", 20, 2);
+    s.record("forge.kes", 30, 3);
+    // The window now holds only the 2 post-drain samples...
+    assertTrue(s.drainAndFormat().contains("forge.kes n=2"));
+    // ...but lifetime holds all three: min=10, avg=20, max=30.
+    String life = s.formatLifetime("forge");
+    assertTrue(life.contains("forge.kes n=3"), life);
+    assertTrue(life.contains("min=10"), life);
+    assertTrue(life.contains("avg=20"), life);
+    assertTrue(life.contains("max=30"), life);
+  }
+
+  @Test
+  void lifetimePrefixFiltersAndIsEmptyBeforeAnySample() {
+    LatencyStats s = new LatencyStats();
+    assertEquals("", s.formatLifetime("forge"), "no samples yet ⇒ empty");
+    s.record("forge.sigma", 25, 1);
+    s.record("adopt", 5, 1); // a non-forge metric must not appear under the "forge" prefix
+    String life = s.formatLifetime("forge");
+    assertTrue(life.contains("forge.sigma n=1"), life);
+    assertTrue(!life.contains("adopt"), life);
+  }
 }

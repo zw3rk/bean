@@ -25,12 +25,17 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.perf.jfr.ForgeEvents;
 import com.zw3rk.bean.storage.ChainDb;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -54,6 +59,88 @@ import java.util.function.Supplier;
 public final class ProducerService {
 
   private ProducerService() {}
+
+  // --- forge-metrics CSV (perf D9; R-loadable, one row per forged block) ---
+  // All constants (no mutable static field): the file on disk is the only state. Path overridable
+  // with -Dbean.forge.csv; default is relative to the node's working directory.
+  private static final Path FORGE_CSV =
+      Path.of(System.getProperty("bean.forge.csv", "forge-metrics.csv"));
+  private static final String FORGE_CSV_HEADER =
+      "ts_iso,slot,block_no,pool,total_ms,wake_ms,work_ms,sigma_ms,vrf_ms,kes_ms,enc_ms,"
+          + "append_ms,residual_ms,hash\n";
+  // Forge events are rare (one per led slot, all pools share the file), so a coarse lock is fine.
+  private static final Object FORGE_CSV_LOCK = new Object();
+
+  /**
+   * Build one CSV row (sub-ms stages as fractional ms from nanos). Pure + package-private so the
+   * exact R-loadable format is unit-testable without touching the filesystem; {@code tsIso} is
+   * injected for determinism.
+   */
+  static String forgeCsvRow(
+      String tsIso,
+      String poolId,
+      ForgeLoop.Forged b,
+      long totalMs,
+      long wakeMs,
+      long produceNanos,
+      long sigmaNanos,
+      ForgeLoop.StageTiming st,
+      long residualNanos) {
+    return String.format(
+        Locale.ROOT,
+        "%s,%d,%d,%s,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%s\n",
+        tsIso,
+        b.slot(),
+        b.blockNo(),
+        poolId.substring(0, Math.min(16, poolId.length())),
+        totalMs,
+        wakeMs,
+        produceNanos / 1e6,
+        sigmaNanos / 1e6,
+        st.vrfNanos() / 1e6,
+        st.kesNanos() / 1e6,
+        st.encNanos() / 1e6,
+        st.appendNanos() / 1e6,
+        residualNanos / 1e6,
+        HexFormat.of().formatHex(b.hash()));
+  }
+
+  /**
+   * Append one row of forge-stage timing to {@link #FORGE_CSV} (writing the header to a fresh file).
+   * Best effort: a CSV failure logs and is swallowed — telemetry must never break a forge.
+   */
+  private static void appendForgeCsv(
+      String poolId,
+      ForgeLoop.Forged b,
+      long totalMs,
+      long wakeMs,
+      long produceNanos,
+      long sigmaNanos,
+      ForgeLoop.StageTiming st,
+      long residualNanos) {
+    String row =
+        forgeCsvRow(
+            Instant.now().toString(),
+            poolId,
+            b,
+            totalMs,
+            wakeMs,
+            produceNanos,
+            sigmaNanos,
+            st,
+            residualNanos);
+    synchronized (FORGE_CSV_LOCK) {
+      try {
+        if (!Files.exists(FORGE_CSV) || Files.size(FORGE_CSV) == 0) {
+          Files.writeString(
+              FORGE_CSV, FORGE_CSV_HEADER, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        }
+        Files.writeString(FORGE_CSV, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+      } catch (IOException e) {
+        System.err.println("forge-metrics csv: append failed: " + e);
+      }
+    }
+  }
 
   /**
    * Start the producer thread. {@code seedNonces}/{@code seedEpoch} come from the snapshot (the
@@ -101,6 +188,19 @@ public final class ProducerService {
             protocolMajor,
             BlockForge.BEAN_PROTOCOL_MINOR);
     ForgeService service = new ForgeService(loop, slotClock, pendingTxs);
+    // σ-lookup telemetry (perf D9): wrap the caller's sigmaForEpoch to record its own duration, so
+    // the producer can attribute the upstream (pre-forgeSlot) part of produce() — the σ lookup
+    // streams the whole pool distribution, the suspected ~25ms chunk. One producer thread per pool
+    // calls produce() sequentially, so the last recorded value pairs with the just-produced block.
+    java.util.concurrent.atomic.AtomicLong sigmaLookupNanos =
+        new java.util.concurrent.atomic.AtomicLong();
+    LongFunction<Ratio> timedSigma =
+        epoch -> {
+          long t = System.nanoTime();
+          Ratio r = sigmaForEpoch.apply(epoch);
+          sigmaLookupNanos.set(System.nanoTime() - t);
+          return r;
+        };
     BlockProducer producer =
         new BlockProducer(
             service::tick,
@@ -110,7 +210,7 @@ public final class ProducerService {
             activeSlotCoeff,
             seedNonces,
             seedEpoch,
-            sigmaForEpoch,
+            timedSigma,
             followEpochNonce);
 
     String poolId = HexFormat.of().formatHex(keys.coldVerificationKey());
@@ -135,9 +235,11 @@ public final class ProducerService {
                       // producer never builds on a tip bean considers illegitimately produced. The
                       // slot is still slept through, so the loop stays aligned to slot boundaries.
                       if (mayForge == null || mayForge.getAsBoolean()) {
+                        sigmaLookupNanos.set(0); // honest 0 if σ wasn't looked up this slot
                         long produceStart = System.nanoTime();
                         Optional<ForgeLoop.Forged> forged = producer.produce(clock);
-                        long produceMs = (System.nanoTime() - produceStart) / 1_000_000;
+                        long produceNanos = System.nanoTime() - produceStart;
+                        long produceMs = produceNanos / 1_000_000;
                         // bean.forge.* (live-perf D9): a per-slot leadership outcome and, when we
                         // led, how late after slot start the block's bytes were ready.
                         emitLeadership(slotClock.currentSlot(clock), forged.isPresent());
@@ -154,9 +256,39 @@ public final class ProducerService {
                                       0,
                                       Duration.between(slotClock.startOf(b.slot()), now)
                                           .toMillis());
+                              // Attribute `work` (produceNanos): σ-lookup (timedSigma) + forgeSlot
+                              // stages (ForgeLoop side-channel) + a residual (nonce advance,
+                              // mempool
+                              // snapshot, dispatch). All from nanos so sub-ms stages survive in the
+                              // CSV; LatencyStats keeps the coarse ms summary.
+                              long sigmaNanos = sigmaLookupNanos.get();
+                              ForgeLoop.StageTiming st = loop.lastStageTiming();
+                              long residualNanos =
+                                  Math.max(
+                                      0,
+                                      produceNanos
+                                          - sigmaNanos
+                                          - st.vrfNanos()
+                                          - st.kesNanos()
+                                          - st.encNanos()
+                                          - st.appendNanos());
                               latency.record("forge", totalMs, b.slot());
                               latency.record("forge.wake", wakeMs, b.slot());
                               latency.record("forge.work", produceMs, b.slot());
+                              latency.record("forge.sigma", sigmaNanos / 1_000_000, b.slot());
+                              latency.record("forge.kes", st.kesNanos() / 1_000_000, b.slot());
+                              latency.record(
+                                  "forge.append", st.appendNanos() / 1_000_000, b.slot());
+                              latency.record("forge.residual", residualNanos / 1_000_000, b.slot());
+                              appendForgeCsv(
+                                  poolId,
+                                  b,
+                                  totalMs,
+                                  wakeMs,
+                                  produceNanos,
+                                  sigmaNanos,
+                                  st,
+                                  residualNanos);
                               System.out.printf(
                                   "⚒️  forged block %d at slot %d (wake %dms + work %dms ="
                                       + " %dms after slot start), hash %s%n",

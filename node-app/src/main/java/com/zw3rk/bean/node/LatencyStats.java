@@ -50,12 +50,20 @@ public final class LatencyStats {
     final AtomicLong minMs = new AtomicLong(Long.MAX_VALUE);
     final AtomicLong maxMs = new AtomicLong(Long.MIN_VALUE);
     final AtomicLong maxSlot = new AtomicLong(-1);
+    // Lifetime (never reset by drain): for rare events like forges, the 30s window almost always
+    // holds 0-or-1 sample, so an accumulated distribution needs its own non-resetting tally.
+    final AtomicLong lifeCount = new AtomicLong();
+    final AtomicLong lifeSumMs = new AtomicLong();
+    final AtomicLong lifeMinMs = new AtomicLong(Long.MAX_VALUE);
+    final AtomicLong lifeMaxMs = new AtomicLong(Long.MIN_VALUE);
   }
 
   private final Map<String, Acc> metrics = new ConcurrentHashMap<>();
   private final CopyOnWriteArrayList<String> order = new CopyOnWriteArrayList<>(); // stable output
 
-  /** Record one latency sample ({@code ms}) for {@code metric}, tagged with the block {@code slot}. */
+  /**
+   * Record one latency sample ({@code ms}) for {@code metric}, tagged with the block {@code slot}.
+   */
   public void record(String metric, long ms, long slot) {
     if (ms < 0) {
       ms = 0; // clock skew / a serve before the slot's wall-clock start: clamp, don't skew the avg
@@ -74,6 +82,43 @@ public final class LatencyStats {
     if (ms > prevMax) {
       a.maxSlot.set(slot); // racy under contention, but only the human-readable "@slot" context
     }
+    a.lifeCount.incrementAndGet();
+    a.lifeSumMs.addAndGet(ms);
+    a.lifeMinMs.accumulateAndGet(ms, Math::min);
+    a.lifeMaxMs.accumulateAndGet(ms, Math::max);
+  }
+
+  /**
+   * Format the <em>lifetime</em> (never-reset) distribution of every metric whose name starts with
+   * {@code prefix} — for rare events (forges) where the windowed view holds too few samples.
+   * Returns {@code ""} when none have fired yet.
+   */
+  public String formatLifetime(String prefix) {
+    StringBuilder sb = new StringBuilder();
+    for (String name : order) {
+      if (!name.startsWith(prefix)) {
+        continue;
+      }
+      Acc a = metrics.get(name);
+      long n = a.lifeCount.get();
+      if (n == 0) {
+        continue;
+      }
+      if (sb.length() > 0) {
+        sb.append("  ");
+      }
+      sb.append(name)
+          .append(" n=")
+          .append(n)
+          .append(" min=")
+          .append(a.lifeMinMs.get())
+          .append(" avg=")
+          .append(a.lifeSumMs.get() / n)
+          .append(" max=")
+          .append(a.lifeMaxMs.get())
+          .append("ms");
+    }
+    return sb.toString();
   }
 
   /** Format the current window and reset it; {@code ""} when no samples were recorded. */

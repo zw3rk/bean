@@ -1287,6 +1287,14 @@ public final class FullNodeMain {
                     tip,
                     tip < 0 ? -1 : wall - tip,
                     net < 0 ? "?" : Long.toString(Math.max(0, net - tip)));
+                // Accumulated (lifetime) forge distribution — forges are minutes/hours apart, so
+                // the
+                // 30s window above never shows a distribution. Printed only once any forge has
+                // fired.
+                String forgeDist = latency.formatLifetime("forge");
+                if (!forgeDist.isEmpty()) {
+                  System.out.printf("📈 forge[life] %s%n", forgeDist);
+                }
               }
             });
     // Shared across all pools: the FOLLOW's live, network-matching η (G1a-verified), not a
