@@ -71,8 +71,10 @@ public final class App {
     System.out.println();
     System.out.println("  bean-wallet mnemonic-gen");
     System.out.println("  bean-wallet mnemonic-info [--mnemonic <words>]");
-    System.out.println("  bean-wallet query-balance [--socket <path>] [--mnemonic <words>]");
-    System.out.println("  bean-wallet query-utxo    [--socket <path>] --address <bech32 addr>");
+    System.out.println(
+        "  bean-wallet query-balance [--socket <path>] [--magic <n>] [--mnemonic <words>]");
+    System.out.println(
+        "  bean-wallet query-utxo    [--socket <path>] [--magic <n>] --address <bech32 addr>");
     System.out.println(
         "  bean-wallet send [--socket <path>] [--mnemonic <words>] --to <addr> --amount"
             + " <lovelace>");
@@ -127,6 +129,16 @@ public final class App {
     return null;
   }
 
+  /**
+   * The N2C network magic to handshake with, from {@code --magic <n>} (default 2 = Preview). Must
+   * match the node's network: a stock node / cardano-bean refuses an N2C handshake whose magic
+   * differs (e.g. the magic-164 Leios testnet needs {@code --magic 164}).
+   */
+  private static long argMagic(String[] args) {
+    String v = argValue(args, "--magic");
+    return v == null ? 2 : Long.parseLong(v);
+  }
+
   private static String argMnemonic(String[] args, String flag) {
     int start = -1;
     for (int i = 0; i < args.length; i++) {
@@ -157,7 +169,7 @@ public final class App {
     }
     String socketPath = argValue(args, "--socket");
     if (socketPath == null) socketPath = "db/node.socket";
-    try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2);
+    try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), argMagic(args));
         LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
       System.out.printf("Connected to bean node at %s%n", socketPath);
       byte[] pointResult = qClient.query(LocalStateQueryClient.getChainPointQuery());
@@ -196,7 +208,7 @@ public final class App {
       System.err.println("invalid bech32 address: " + address);
       return;
     }
-    try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2);
+    try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), argMagic(args));
         LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
       System.out.printf("Connected to bean node at %s%n", socketPath);
       CborWriter addrSet = new CborWriter();
