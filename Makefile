@@ -70,7 +70,7 @@ C_CY  := \033[36m
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master \
         genesis-replay ed25519-batch-lib forge-graph \
-        sentry sentry-ingest sentry-enricher sentry-forktracker
+        sentry sentry-ingest sentry-enricher sentry-forktracker sentry-dist
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -184,6 +184,16 @@ sentry-forktracker: ## 🌿 Run the fork tracker (block DAG → competing tips +
 	  $(if $(strip $(FORK_DATA)),-Dsentry.forktracker.data.dir=$(strip $(FORK_DATA)),) \
 	  $(if $(strip $(FORK_OUT)),-Dsentry.forktracker.out.dir=$(strip $(FORK_OUT)),) \
 	  $(if $(strip $(FORK_INTERVAL)),-Dsentry.forktracker.interval.millis=$(strip $(FORK_INTERVAL)),)
+
+# self-contained distributions (bin/ + lib/) for deployment — pure JDK, no native
+SENTRY_APPS  := sentry-ingest sentry-enricher sentry-forktracker sentry-agent
+SENTRY_DIST  ?= build/sentry-dist
+sentry-dist: ## 📦 Build deployable distributions (installDist) for all sentry apps → $(SENTRY_DIST)
+	$(GRADLE) $(foreach a,$(SENTRY_APPS),:$(a):installDist)
+	@rm -rf "$(SENTRY_DIST)" && mkdir -p "$(SENTRY_DIST)"
+	@for a in $(SENTRY_APPS); do cp -r "$$a/build/install/$$a" "$(SENTRY_DIST)/"; done
+	@printf "$(C_B)✓ sentry distributions in $(SENTRY_DIST)/$(C_RST) — each <app>/bin/<app> (pure JDK, no native)\n"
+	@ls -1 $(SENTRY_DIST)
 
 forge-serve: ## ⛏  Forge as a pool over wall-clock slots + serve N2N (POOL_DIR, EPOCH_NONCE=<hex>)
 	@test -n "$(strip $(EPOCH_NONCE))" || { printf "$(C_B)forge-serve needs EPOCH_NONCE$(C_RST) — the genesis epoch nonce (hex), e.g.\n  cardano-cli query protocol-state --testnet-magic $(strip $(FORGE_MAGIC)) | jq -r .csNonce\n"; exit 2; }
