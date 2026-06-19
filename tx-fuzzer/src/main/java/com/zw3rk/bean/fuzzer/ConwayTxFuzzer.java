@@ -178,6 +178,14 @@ public final class ConwayTxFuzzer {
     // caught against the real chain. ----
     c.add(
         new AdversarialTx(
+            "l1-pool-keyhash-27",
+            standalone(bodyWithStakeDelegCert(27), emptyWits(), true, null),
+            L1_CDDL,
+            REJECT_ANY,
+            "a stake-delegation cert whose pool key-hash is 27 bytes (pool_keyhash is hash28) — the"
+                + " exact Poison-Piggy field: a strict node rejects the wrong-length hash"));
+    c.add(
+        new AdversarialTx(
             "l1-input-txid-33",
             standalone(bodyWithInputTxId(filled(33, 0x0A), GOOD_FEE), emptyWits(), true, null),
             L1_CDDL,
@@ -478,6 +486,38 @@ public final class ConwayTxFuzzer {
   /**
    * A valid body but spending an input whose transaction_id is {@code txId} (length under test).
    */
+  private static byte[] bodyWithStakeDelegCert(int poolKeyhashLen) {
+    byte[] cert =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(2) // stake_delegation
+            .writeArrayHeader(2)
+            .writeUInt(0) // key credential
+            .writeBytes(filled(28, 0x33))
+            .writeBytes(filled(poolKeyhashLen, 0x44)) // pool_keyhash (length under test)
+            .toByteArray();
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(INPUT_ID)
+        .writeUInt(INPUT_INDEX)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(filled(29, 0x10))
+        .writeUInt(1)
+        .writeUInt(INPUT_COIN - GOOD_FEE)
+        .writeUInt(2)
+        .writeUInt(GOOD_FEE)
+        .writeUInt(4) // certs
+        .writeArrayHeader(1)
+        .writeEncoded(cert)
+        .toByteArray();
+  }
+
   private static byte[] bodyWithInputTxId(byte[] txId, long fee) {
     return new CborWriter()
         .writeMapHeader(3)

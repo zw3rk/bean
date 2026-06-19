@@ -508,7 +508,7 @@ public final class ConwayTx {
             case 2 -> { // stake_delegation (to a pool): the credential authorizes
               Credential c = readCredentialValue(r);
               addCredWitness(c, witnesses, scriptWitnesses);
-              byte[] pool = bytes(r.readByteString());
+              byte[] pool = hashOfSize(r, 28, "pool key-hash");
               certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.Stake(pool)));
               skipItems(r, rest - 2);
             }
@@ -522,26 +522,26 @@ public final class ConwayTx {
             case 10 -> { // stake_vote_deleg: the credential authorizes
               Credential c = readCredentialValue(r);
               addCredWitness(c, witnesses, scriptWitnesses);
-              byte[] pool = bytes(r.readByteString());
+              byte[] pool = hashOfSize(r, 28, "pool key-hash");
               Cert.DRep drep = readDRep(r);
               certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.StakeVote(pool, drep)));
               skipItems(r, rest - 3);
             }
             case 3 -> { // pool_registration: the operator (cold) key and every owner authorize
               poolReg[0] = true; // poolDeposit is conditional on untracked state (see conservation)
-              byte[] operator = bytes(r.readByteString()); // operator cold key-hash
+              byte[] operator = hashOfSize(r, 28, "pool operator key-hash");
               witnesses.add(operator);
-              byte[] vrf = bytes(r.readByteString()); // vrf key-hash (32 bytes)
+              byte[] vrf = hashOfSize(r, 32, "pool vrf key-hash");
               skipItems(r, 4); // pledge, cost, margin, reward_account
               if (r.peekMajorType() == 6) {
                 r.readTag(); // optional set tag (258) on pool_owners
               }
-              forEachItem(r, () -> witnesses.add(bytes(r.readByteString()))); // pool_owners
+              forEachItem(r, () -> witnesses.add(hashOfSize(r, 28, "pool owner key-hash")));
               skipItems(r, 2); // relays, pool_metadata
               certs.add(new Cert.PoolRegister(operator, vrf));
             }
             case 4 -> { // pool_retirement: the pool (cold) key authorizes
-              byte[] pool = bytes(r.readByteString()); // pool cold key-hash
+              byte[] pool = hashOfSize(r, 28, "pool cold key-hash");
               witnesses.add(pool);
               long epoch = r.readUInt();
               certs.add(new Cert.PoolRetire(pool, epoch));
@@ -606,7 +606,7 @@ public final class ConwayTx {
             case 11 -> { // stake_reg_deleg (to a pool): credential authorizes, then deposit
               Credential c = readCredentialValue(r);
               addCredWitness(c, witnesses, scriptWitnesses);
-              byte[] pool = bytes(r.readByteString());
+              byte[] pool = hashOfSize(r, 28, "pool key-hash");
               long deposit = r.readUInt();
               deposits[0] += deposit;
               certs.add(new Cert.RegDeleg(c, new Cert.Delegatee.Stake(pool), deposit));
@@ -624,7 +624,7 @@ public final class ConwayTx {
             case 13 -> { // stake_vote_reg_deleg: credential authorizes, pool, drep, then deposit
               Credential c = readCredentialValue(r);
               addCredWitness(c, witnesses, scriptWitnesses);
-              byte[] pool = bytes(r.readByteString());
+              byte[] pool = hashOfSize(r, 28, "pool key-hash");
               Cert.DRep drep = readDRep(r);
               long deposit = r.readUInt();
               deposits[0] += deposit;
@@ -865,6 +865,22 @@ public final class ConwayTx {
   }
 
   // ----- internals -----
+
+  /**
+   * Read a fixed-size hash byte string, rejecting any other length. cardano-node's {@code Hash}
+   * decoder fails on a wrong-length hash (it never truncates — the Nov-2025 "Poison-Piggy" mainnet
+   * partition was an over-length pool-id hash mishandled), so bean must too or it would admit and
+   * diffuse a transaction the network rejects at deserialization. {@code size} is 28 ({@code
+   * hash28}: key/script/pool hashes) or 32 ({@code hash32}: vrf key hash, ids). Found by the
+   * tx-fuzzer (lode/research/fuzzing/).
+   */
+  private static byte[] hashOfSize(CborReader r, int size, String what) {
+    byte[] h = bytes(r.readByteString());
+    if (h.length != size) {
+      throw new IllegalStateException(what + " must be " + size + " bytes (got " + h.length + ")");
+    }
+    return h;
+  }
 
   private static List<Transaction.Input> decodeInputs(CborReader r, boolean preConway) {
     List<Transaction.Input> inputs = new ArrayList<>();
