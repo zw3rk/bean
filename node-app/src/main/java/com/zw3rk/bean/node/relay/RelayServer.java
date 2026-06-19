@@ -74,6 +74,24 @@ public final class RelayServer implements AutoCloseable {
    */
   private volatile int handshakeTimeoutMillis = 10_000;
 
+  /**
+   * Steady-state read timeout (ms) applied <em>after</em> a successful handshake (HS-2). A peer that
+   * completes the handshake then goes silently dead (no FIN/RST — it just stops) otherwise held its
+   * global + per-IP slot until OS {@code SO_KEEPALIVE} fired (≈2 h default); this bounds it to a few
+   * minutes. Set generously above any reasonable KeepAlive cadence: a protocol-compliant N2N peer is
+   * the KeepAlive <em>initiator</em> and sends us periodic keep-alives (which {@link
+   * com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer} answers), so a healthy peer —
+   * even one idling on ChainSync caught up at the tip — keeps this read alive well within the window;
+   * only a peer sending <em>nothing at all</em> for the whole window is reaped. The prior value was
+   * 0 (infinite), which is what left a silent peer pinned. Replaces that with a bounded backstop.
+   *
+   * <p>Note: the mux-ingress read already in flight when the handshake completes still observes the
+   * (shorter) {@link #handshakeTimeoutMillis}; this value governs every read after the first
+   * post-handshake message. Either way the slot-hold is bounded — a peer that goes silent the
+   * instant the handshake completes is reaped within the handshake window, the rest within this one.
+   */
+  private volatile int steadyStateReadTimeoutMillis = 300_000;
+
   private final ServerSocket serverSocket;
   private final long networkMagic;
   private final ChainReader reader;
@@ -86,6 +104,11 @@ public final class RelayServer implements AutoCloseable {
   /** Shorten the handshake read timeout (ms) — package-private, for tests. */
   void handshakeTimeoutMillis(int ms) {
     this.handshakeTimeoutMillis = ms;
+  }
+
+  /** Shorten the steady-state (post-handshake) read timeout (ms) — package-private, for tests. */
+  void steadyStateReadTimeoutMillis(int ms) {
+    this.steadyStateReadTimeoutMillis = ms;
   }
 
   public RelayServer(int port, long networkMagic, ChainReader reader) throws IOException {
@@ -150,6 +173,24 @@ public final class RelayServer implements AutoCloseable {
     }
   }
 
+  /**
+   * Start a responder on a virtual thread that closes {@code mux} on ANY exit (MUX-W2). {@code
+   * mux.close()} is idempotent and unblocks every sibling responder parked in {@code receive()}, so
+   * the first protocol to end (peer disconnect, a violation that ends its loop, or the egress write
+   * watchdog) collapses the whole connection — no half-alive connection, no unbounded join().
+   */
+  private static Thread startResponder(Mux mux, Runnable body) {
+    return Thread.ofVirtual()
+        .start(
+            () -> {
+              try {
+                body.run();
+              } finally {
+                mux.close();
+              }
+            });
+  }
+
   private void serve(Socket socket) {
     InetAddress peerIp = socket.getInetAddress(); // captured before close (for the per-IP release)
     String peer = "inbound:" + socket.getRemoteSocketAddress();
@@ -166,37 +207,47 @@ public final class RelayServer implements AutoCloseable {
       HandshakeResult handshake =
           HandshakeServer.respond(mux.responderChannel(MiniProtocolId.HANDSHAKE), networkMagic);
       if (handshake instanceof HandshakeResult.Accepted accepted) {
-        socket.setSoTimeout(0); // version agreed: no steady-state read timeout
+        // HS-2: bound how long a now-silent peer may hold this slot (was 0 = infinite). A
+        // protocol-compliant peer sends periodic KeepAlives, so a healthy idle peer is not torn
+        // down; only one that goes wholly silent is reaped. See steadyStateReadTimeoutMillis.
+        socket.setSoTimeout(steadyStateReadTimeoutMillis);
         System.out.printf(
             "🤝 [diffuse] %s handshake OK (v%d) — serving our chain%n", peer, accepted.version());
         // Diffusion observability: wrap the chain reader so this peer pulling our blocks is logged.
         ChainReader peerReader = new LoggingChainReader(reader, peer);
+        // MUX-W2: each responder runs on a virtual thread that closes the mux on ANY exit, so a
+        // single responder ending (clean disconnect, a peer protocol violation that ends its loop,
+        // or the egress write watchdog closing the bearer) tears the whole connection down and
+        // unblocks every sibling parked in receive() — rather than leaving a half-alive connection
+        // with the serving thread stuck in an unbounded join() and the slot held.
+        final Mux liveMux = mux;
         Thread chainSync =
-            Thread.ofVirtual()
-                .start(
-                    new ChainSyncServer(mux.responderChannel(MiniProtocolId.CHAIN_SYNC), peerReader)
-                        ::run);
+            startResponder(
+                liveMux,
+                new ChainSyncServer(liveMux.responderChannel(MiniProtocolId.CHAIN_SYNC), peerReader)
+                    ::run);
         Thread blockFetch =
-            Thread.ofVirtual()
-                .start(
-                    new BlockFetchServer(
-                            mux.responderChannel(MiniProtocolId.BLOCK_FETCH), peerReader)
-                        ::run);
+            startResponder(
+                liveMux,
+                new BlockFetchServer(
+                        liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH), peerReader)
+                    ::run);
         // Always answer KeepAlive so peers' liveness probes are echoed and they do not drop us.
         Thread keepAlive =
-            Thread.ofVirtual()
-                .start(new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run);
+            startResponder(
+                liveMux,
+                new KeepAliveServer(liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run);
         // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
         // peer's mempool transactions into it. The peer's provider (initiator) drives the supply.
         Thread txSubmission =
             txConsumer == null
                 ? null
-                : Thread.ofVirtual()
-                    .start(
-                        new TxSubmission2Server(
-                                mux.responderChannel(MiniProtocolId.TX_SUBMISSION2), txConsumer)
-                            ::run);
-        chainSync.join(); // all return when the peer disconnects (mux channels close)
+                : startResponder(
+                    liveMux,
+                    new TxSubmission2Server(
+                            liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2), txConsumer)
+                        ::run);
+        chainSync.join(); // all return once any responder closes the mux (MUX-W2)
         blockFetch.join();
         keepAlive.join();
         if (txSubmission != null) {

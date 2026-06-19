@@ -18,11 +18,21 @@ package com.zw3rk.bean.node.relay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -96,6 +106,38 @@ final class RelayHardeningTest {
         // so our blocking read returns EOF (-1) rather than parking the relay's ingress thread.
         int eof = socket.getInputStream().read();
         assertEquals(-1, eof, "a silent peer must be dropped (EOF) after the handshake timeout");
+      }
+    }
+  }
+
+  /**
+   * HS-2: a peer that completes the handshake then goes wholly silent must be reaped within the
+   * steady-state read timeout — not held until OS keepalive (~2 h). Previously {@code
+   * setSoTimeout(0)} after the handshake meant such a peer pinned its slot forever; without the fix
+   * this test hangs (the relay never closes us) until the {@code @Timeout} fires.
+   */
+  @Test
+  @Timeout(15)
+  void steadyStateTimeoutDropsASilentPostHandshakePeer() throws IOException {
+    try (RelayServer relay = new RelayServer(0, MAGIC, StubReader.INSTANCE)) {
+      relay.steadyStateReadTimeoutMillis(300); // shorten for the test
+      relay.start();
+      try (Socket socket = new Socket()) {
+        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+        mux.start();
+        // Complete the handshake, then send NOTHING further.
+        HandshakeResult hs = HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), MAGIC);
+        assertInstanceOf(HandshakeResult.Accepted.class, hs);
+        // One KeepAlive exchange first, so the relay completes its in-flight (handshake-timeout)
+        // read and its NEXT read is governed by the steady-state timeout — then we go silent. A
+        // compliant peer keeps sending these; here we stop, so the relay must reap us within the
+        // steady-state window. (Without HS-2 the post-handshake timeout was infinite and this hangs.)
+        assertEquals(7, new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(7));
+        // The relay closing us makes our mux ingress die and close every channel, so a blocking
+        // receive on any responder channel unblocks with a closed-channel MuxException.
+        MuxChannel chainSync = mux.channel(MiniProtocolId.CHAIN_SYNC);
+        assertThrows(MuxException.class, () -> chainSync.receive(r -> r.readUInt()));
       }
     }
   }
