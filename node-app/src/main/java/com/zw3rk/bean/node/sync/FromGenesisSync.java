@@ -128,11 +128,13 @@ public final class FromGenesisSync {
       // aborts a multi-hour run (M8-net #29; previously the sync died on "mux channel 2 closed").
       AtomicInteger headerCursor = new AtomicInteger(0);
       List<Point> startIntersect = resumeIntersect(store.resumePoint());
-      // Pick the fastest (lowest-RTT) of several peers for the header — it's the bottleneck once
-      // the
-      // store is fast, and its point rate is pipeline/RTT (M8-net #29). Reconnects use the
-      // first-connectable for fast recovery.
-      HeaderConn hc0 = openFastestHeader(startIntersect, headerCursor, 6);
+      // First connectable peer that accepts the intersect (fast startup). NOTE: an earlier
+      // "probe-N-and-pick-lowest-RTT" header variant hung startup for minutes — findIntersect has
+      // no
+      // per-probe timeout, so a peer that connects then stalls blocks the whole probe; and the
+      // header is not the bottleneck in the heavy (Conway) eras anyway (the UTxO fold is). M8-net
+      // #29.
+      HeaderConn hc0 = openHeader(startIntersect, headerCursor);
       if (hc0 == null) {
         throw new ProtocolException(
             "no peer accepted the resume/origin intersection " + startIntersect);
@@ -443,51 +445,6 @@ public final class FromGenesisSync {
    * {@code null} if none of the pool accepted this pass (the caller backs off / fails). Cycling via
    * the shared cursor spreads reconnects across the discovered pool (M8-net #29).
    */
-  /**
-   * Probe up to {@code probe} connectable pool peers, timing each one's intersect round-trip (an
-   * RTT proxy), and keep the FASTEST as the header connection — the header is a single ChainSync
-   * stream whose point rate is {@code pipeline / RTT}, so the lowest-RTT peer maximises it (M8-net
-   * #29: the header is the bottleneck once the store is fast). The losers are closed; the winner's
-   * initial RollBackward is consumed. Falls back to {@code null} if none accepted.
-   */
-  private HeaderConn openFastestHeader(List<Point> intersect, AtomicInteger cursor, int probe) {
-    HeaderConn best = null;
-    long bestNanos = Long.MAX_VALUE;
-    for (int got = 0, tries = 0; got < probe && tries < peers.size(); tries++) {
-      int i = Math.floorMod(cursor.getAndIncrement(), peers.size());
-      Mux m = openOrNull(peers.get(i), 15_000);
-      if (m == null) {
-        continue;
-      }
-      ChainSyncClient c = new ChainSyncClient(m.channel(MiniProtocolId.CHAIN_SYNC));
-      long t0 = System.nanoTime();
-      boolean found;
-      try {
-        found = c.findIntersect(intersect) instanceof ChainSyncMessage.IntersectFound;
-      } catch (RuntimeException dropped) {
-        m.close();
-        continue;
-      }
-      if (!found) {
-        m.close();
-        continue;
-      }
-      got++;
-      long dt = System.nanoTime() - t0;
-      if (dt < bestNanos) {
-        closeQuietly(best == null ? null : best.mux());
-        bestNanos = dt;
-        best = new HeaderConn(m, c);
-      } else {
-        m.close();
-      }
-    }
-    if (best != null) {
-      best.client().requestNext(); // consume the winner's initial RollBackward (to the intersect)
-    }
-    return best;
-  }
-
   private HeaderConn openHeader(List<Point> intersect, AtomicInteger cursor) {
     for (int tries = 0; tries < peers.size(); tries++) {
       int i = Math.floorMod(cursor.getAndIncrement(), peers.size());
