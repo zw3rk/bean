@@ -50,8 +50,9 @@ public final class SnapshotLoader {
 
   /**
    * Conway's index in the HFC {@code ns8} telescope (Byron 0 … Conway 6). Kept local because {@code
-   * ledger-conway} does not depend on {@code network-protocols}, where the {@code Era} wire-identity
-   * registry (M7.0) lives; the value is the same as {@code Era.CONWAY.telescopeIndex()}.
+   * ledger-conway} does not depend on {@code network-protocols}, where the {@code Era}
+   * wire-identity registry (M7.0) lives; the value is the same as {@code
+   * Era.CONWAY.telescopeIndex()}.
    */
   private static final long CONWAY_ERA_INDEX = 6;
 
