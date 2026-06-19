@@ -62,6 +62,14 @@ mesh** and how it diffused. A tx a validator would reject is exactly the kind th
 system exists to observe. Validity is therefore a *central label* attached to a captured
 observation — never a gate on capture, and never computed at the edge.
 
+**Coverage is best-effort, not complete — and that is accepted.** tx-submission is
+pull-based with a bounded offer window, so a sentry observes only what its peers *offer*
+it; we will never be guaranteed to see every transaction, only as many as we are served.
+An adversary can also offer a tx to some peers but not to any of ours. The mitigation is
+**wide, provider/ASN-diverse peer fan-out** ([infra §7](bean-sentry-infrastructure.md)),
+and every diffusion/origin figure is reported as a *sample* with its coverage caveats —
+a first-seen time is an **upper bound** on when a peer knew a tx, never proof of origin.
+
 ---
 
 ## 1. Why this is cheap to build: the reuse map (grounded in source)
