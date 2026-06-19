@@ -86,20 +86,25 @@ Two halves, two answers:
   `packages.bean-runtime-linux-aarch64` derivation (`scripts/make-dist-cross.sh`),
   then zips a Pi-ready bundle here.
 
-  **Caveat — the linux-builder's store must honor `chmod` (root-caused 2026-06-19).**
-  On this host the runtime layer fails building **libsodium-vrf**: nixpkgs'
-  `patch-shebangs` copies a read-only `install-sh` into the `-debug` output, does
-  `chmod +w`, and the write still fails with *"Permission denied"* (the `.so` itself
-  compiles fine; `blst`/`secp256k1`/JDK all build). Probing the builder pinned the
-  cause: its **`/nix/store` is mounted `virtiofs`** (the macOS host store shared into
-  the VM), and **virtiofs does not honor `chmod`** — `chmod +w` is a silent no-op and
-  even *root* (builds run as uid 0) cannot write the read-only file
-  (`/proc/mounts`: `nix-store /nix/store virtiofs`; `/build` is ext4 and fine). Not a
-  flake bug, and the output is *not* cached on `cache.iog.io`/`cache.nixos.org`.
-  **Fix:** give the linux-builder a store on a real (ext4) disk rather than a virtiofs
-  share — the stock nix-darwin `nix.linux-builder` already uses its own ext4 store, so
-  this is a customised/alternative builder. Until then, build the bundle **on the Pi**
-  (Path A: `make build` then `make dist`) or on a native arm64-linux box.
+  **Caveat — libsodium-vrf's `separateDebugInfo` vs the nix-linux-builder store
+  (root-caused 2026-06-19).** On this host only **libsodium-vrf** fails to build. The
+  builder is IOG's **`nix-linux-builder` (nlb) v0.3.0** — the latest — which *by design*
+  mounts `/nix/store` over **virtiofs** (`/build` is a separate ext4 loop). Apple's
+  virtiofs does not honor `chmod`/`DAC_OVERRIDE` for the guest **root** user (verified:
+  `chmod +w` on a `0444` store-output file is a silent no-op, and the write is then
+  denied). libsodium-vrf is the **only** one of our deps with **`separateDebugInfo =
+  true`** (outputs `out`/`dev`/`debug`; `blst`, `secp256k1`, and the JDK have only
+  `out`): its `-debug` output keeps a source overlay whose read-only `install-sh`
+  (`0444`) must be rewritten by `patch-shebangs` in `$out`, which the virtiofs store
+  refuses → *"Permission denied"*. Almost no Linux package enables `separateDebugInfo`,
+  which is why nlb builds everything else (and IOG's CI fleet) fine — this is a narrow
+  intersection, not a flake bug, and there is no matching upstream issue. (nlb's docs
+  say builds run as **`nixbld`** — a non-root owner can chmod its own file without
+  `DAC_OVERRIDE` — yet this build ran as **root**, so the lever may be the nlb
+  build-user, worth checking.) **To get a bundle now:** build on the Pi (Path A:
+  `make build` then `make dist`), or drop the unused debug output for the cross build —
+  `libsodium-vrf` with `separateDebugInfo = false` (a deployment bundle never needs
+  `-debug`; the compiled VRF code is unchanged).
 
 ## The memory reality (the real constraint)
 
