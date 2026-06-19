@@ -18,6 +18,7 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.http.KupoHttpServer;
 import com.zw3rk.bean.index.http.OgmiosServer;
+import com.zw3rk.bean.index.http.RichHttpServer;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
@@ -59,13 +60,16 @@ public final class BeanIndexMain {
     int kupoPort = port(opts, "--kupo-port", 1442);
     int ogmiosPort = port(opts, "--ogmios-port", 1337);
     int utxorpcPort = port(opts, "--utxorpc-port", 50051);
+    int richPort = port(opts, "--rich-port", 1443);
 
     KupoHttpServer kupo = new KupoHttpServer(index);
     OgmiosServer ogmios = new OgmiosServer(index);
     UtxoRpcServer utxorpc = new UtxoRpcServer(index);
+    RichHttpServer rich = new RichHttpServer(index);
     kupo.start(kupoPort);
     ogmios.start(ogmiosPort);
     utxorpc.start(utxorpcPort);
+    rich.start(richPort);
 
     Runtime.getRuntime()
         .addShutdownHook(
@@ -74,11 +78,12 @@ public final class BeanIndexMain {
                   kupo.close();
                   ogmios.close();
                   utxorpc.close();
+                  rich.close();
                 }));
 
     System.out.println(
         "[bean-index] serving Kupo http://127.0.0.1:" + kupoPort + ", Ogmios JSON-RPC :" + ogmiosPort
-            + ", UtxoRPC (Connect) :" + utxorpcPort);
+            + ", UtxoRPC (Connect) :" + utxorpcPort + ", rich entity API http://127.0.0.1:" + richPort);
     System.out.println(
         "[bean-index] live chain-sync follow is not wired in this entrypoint (offline backfill only) — see ADR-0011");
     Thread.currentThread().join(); // serve until interrupted
