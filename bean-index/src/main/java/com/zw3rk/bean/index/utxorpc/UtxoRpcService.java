@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.utxorpc;
 
+import com.zw3rk.bean.index.BlockStore;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IndexQuery;
 import com.zw3rk.bean.index.InMemoryIndex;
@@ -40,10 +41,26 @@ public final class UtxoRpcService {
 
   private final InMemoryIndex index;
   private final IndexQuery query;
+  private final BlockStore blockStore; // nullable: FetchBlock/DumpHistory need whole-block retention
 
   public UtxoRpcService(InMemoryIndex index) {
+    this(index, null);
+  }
+
+  public UtxoRpcService(InMemoryIndex index, BlockStore blockStore) {
     this.index = Objects.requireNonNull(index, "index");
     this.query = new IndexQuery(index);
+    this.blockStore = blockStore;
+  }
+
+  /** {@code SyncService.FetchBlock}: the raw block bytes for a block hash (needs a BlockStore). */
+  public Optional<byte[]> fetchBlock(byte[] hash) {
+    return blockStore == null ? Optional.empty() : blockStore.blockByHash(hash);
+  }
+
+  /** {@code SyncService.DumpHistory}: up to {@code count} consecutive blocks from {@code fromBlockNo}. */
+  public List<byte[]> dumpHistory(long fromBlockNo, int count) {
+    return blockStore == null ? List.of() : blockStore.range(fromBlockNo, count);
   }
 
   /** {@code QueryService.ReadUtxos}: the (present) UTxOs for the given refs. */

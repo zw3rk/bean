@@ -29,9 +29,15 @@ import java.util.Objects;
 public final class IndexIngestor {
 
   private final InMemoryIndex index;
+  private final ChainEventBus bus; // nullable: republishes applied events to reactive consumers
 
   public IndexIngestor(InMemoryIndex index) {
+    this(index, null);
+  }
+
+  public IndexIngestor(InMemoryIndex index, ChainEventBus bus) {
     this.index = Objects.requireNonNull(index, "index");
+    this.bus = bus;
   }
 
   /** Apply one chain event (roll forward / roll back / roll back to origin). */
@@ -42,6 +48,10 @@ public final class IndexIngestor {
         case ChainEvent.RollBackward b -> index.rollbackTo(b.target());
         case ChainEvent.RollBackwardToOrigin ignored -> index.rollbackToOrigin();
       }
+    }
+    // Publish outside the lock: a watcher may query the index, which takes the same monitor.
+    if (bus != null) {
+      bus.publish(event);
     }
   }
 

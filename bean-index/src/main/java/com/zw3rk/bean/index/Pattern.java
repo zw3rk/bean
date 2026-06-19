@@ -16,7 +16,10 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
+import java.util.Arrays;
 import java.util.Objects;
 
 /**
@@ -93,5 +96,32 @@ public sealed interface Pattern {
 
   static Pattern any() {
     return new Any();
+  }
+
+  /**
+   * Whether {@code match} satisfies this selector — the per-match predicate (e.g. for UtxoRPC {@code
+   * WatchTx}, which filters a stream rather than resolving via the index's secondary keys).
+   */
+  default boolean matches(Match match) {
+    return switch (this) {
+      case Any ignored -> true;
+      case Address a -> Arrays.equals(match.address(), a.address());
+      case Payment p -> p.credential().equals(Addresses.paymentCredentialOf(match.address()));
+      case Stake s -> s.credential().equals(Addresses.stakeCredentialOf(match.address()));
+      case Asset a ->
+          a.isWholePolicy()
+              ? hasPolicy(match, a.policyId())
+              : match.assets().quantities().containsKey(new AssetId(a.policyId(), a.assetName()));
+      case OutputReference o -> match.ref().equals(o.ref());
+    };
+  }
+
+  private static boolean hasPolicy(Match match, byte[] policyId) {
+    for (AssetId id : match.assets().quantities().keySet()) {
+      if (Arrays.equals(id.policyId(), policyId)) {
+        return true;
+      }
+    }
+    return false;
   }
 }
