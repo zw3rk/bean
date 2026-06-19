@@ -42,6 +42,32 @@ cp -RL "$RT/bin" "$OUT/bin"
 chmod -R u+w "$OUT"
 chmod +x "$OUT/bin/cardano-bean"
 
+# Relocate the ELFs off /nix/store so the bundle runs on a stock (non-nix) board.
+# nixpkgs ships each JDK tool as a bash WRAPPER (with a /nix/store shebang) plus the
+# real binary at bin/.<tool>-wrapped; and patchelf'd the loader/rpath into /nix/store.
+# The binaries only need GLIBC<=2.33 (JDK 2.17, libsodium 2.33) which every current
+# Pi OS (>=2.36) satisfies, so we just repoint the ELF loader to the system ld-linux
+# and let LD_LIBRARY_PATH (set by the launcher) resolve the JDK's own libs; the stale
+# /nix/store rpaths are harmless (the loader skips missing dirs). The compiled code is
+# untouched. Root-caused in lode/research/deployment/single-board-computer.md.
+LOADER_PATH="/lib/ld-linux-aarch64.so.1"
+echo "▶ [3b/4] relocating ELFs off /nix/store (system loader: $LOADER_PATH)…"
+command -v patchelf >/dev/null || { echo "patchelf missing — run inside the nix dev shell" >&2; exit 2; }
+# Replace each nix bash-wrapper launcher with its real (patched) ELF.
+for w in "$OUT"/jdk/bin/.*-wrapped; do
+  [ -f "$w" ] || continue
+  real="$OUT/jdk/bin/$(basename "$w" | sed -e 's/^\.//' -e 's/-wrapped$//')"
+  patchelf --set-interpreter "$LOADER_PATH" "$w"
+  cp -f "$w" "$real"
+done
+# Drop the /nix/store glibc rpath from the native crypto libs (libc resolves from the
+# system; loaded by absolute -D path so no rpath needed).
+for so in "$OUT"/lib-native/*.so; do patchelf --remove-rpath "$so" 2>/dev/null || true; done
+# Drop the last /nix/store references — both non-runtime: nix build metadata, and the
+# `jexec` binfmt helper (runs .jar files via binfmt_misc; never used when we launch via
+# `java -cp`). Leaves the bundle /nix/store-free.
+rm -rf "$OUT/jdk/nix-support" "$OUT/jdk/lib/jexec"
+
 cat >"$OUT/README.md" <<EOF
 # cardano-bean $VERSION — linux/aarch64 bundle
 

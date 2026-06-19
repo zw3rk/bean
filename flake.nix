@@ -60,6 +60,10 @@
           #!/usr/bin/env bash
           set -euo pipefail
           HERE="$(cd "$(dirname "$0")/.." && pwd)"
+          # The JDK's own libs are resolved here (make-dist-cross.sh repoints the ELF
+          # loader to the system ld-linux and strips the /nix/store rpaths, so the JVM
+          # finds libjli/libjvm via this path; system glibc satisfies GLIBC<=2.33).
+          export LD_LIBRARY_PATH="$HERE/jdk/lib:$HERE/jdk/lib/server''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           MAIN="''${BEAN_MAIN:-com.zw3rk.bean.node.FullNodeMain}"
           exec "$HERE/jdk/bin/java" --enable-native-access=ALL-UNNAMED \
             ''${BEAN_JAVA_OPTS:-} \
@@ -68,6 +72,15 @@
             -Dcardano.bean.libsecp256k1.path="$HERE/lib-native/libsecp256k1.so" \
             -cp "$HERE/lib/*" "$MAIN" "$@"
         '';
+
+        # libsodium-vrf WITHOUT the -debug output for the bundle. Two reasons: a
+        # deployment bundle never needs debug symbols, AND the -debug source overlay's
+        # read-only install-sh (0444) trips `patch-shebangs` on the nix-linux-builder's
+        # virtiofs `/nix/store` — Apple virtiofs does not honor DAC_OVERRIDE, so the
+        # uid-0 build cannot rewrite a read-only file in $out (root-caused 2026-06-19;
+        # see lode/research/deployment/single-board-computer.md). The compiled VRF code
+        # is unchanged; blst/secp256k1 have no -debug output, so they need no override.
+        libsodiumVrfBundle = linuxPkgs.libsodium-vrf.overrideAttrs (_: { separateDebugInfo = false; });
 
         # The architecture-specific runtime layer: the aarch64-linux JDK + the three
         # native crypto libs (deref'd to canonical names) + the launcher. The
@@ -78,7 +91,7 @@
           cp -RL ${linuxPkgs.temurin-bin-25}/. $out/jdk/
           # Real (deref'd) shared objects under the names the launcher points at —
           # sidesteps soname/version suffixes and dev-output split.
-          install -m444 "$(find -L ${linuxPkgs.libsodium-vrf}/lib -name 'libsodium.so*'   -type f | head -1)" $out/lib-native/libsodium.so
+          install -m444 "$(find -L ${libsodiumVrfBundle}/lib -name 'libsodium.so*'   -type f | head -1)" $out/lib-native/libsodium.so
           install -m444 "$(find -L ${linuxPkgs.blst}/lib          -name 'libblst.so*'      -type f | head -1)" $out/lib-native/libblst.so
           install -m444 "$(find -L ${linuxPkgs.secp256k1}/lib     -name 'libsecp256k1.so*' -type f | head -1)" $out/lib-native/libsecp256k1.so
           install -m555 ${beanLinuxLauncher} $out/bin/cardano-bean
@@ -103,6 +116,9 @@
             # (loaded via FFM at runtime, M5). Same library Cardano + PluC use,
             # so results are byte-identical. Ships libblst.dylib/.so (shared).
             pkgs.blst
+            # Relocate the cross-built Pi bundle's ELFs off /nix/store
+            # (`make dist-linux-aarch64`; see scripts/make-dist-cross.sh).
+            pkgs.patchelf
 
 
             # VCS + project tooling.
