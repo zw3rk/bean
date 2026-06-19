@@ -84,6 +84,12 @@ public final class Blake2b {
     return hash(data, 128);
   }
 
+  /** Blake2b-160 (20-byte) digest (e.g. the CIP-14 native-asset fingerprint). */
+  public static byte[] hash160(byte[] data) {
+    Objects.requireNonNull(data, "data must not be null");
+    return hash(data, 160);
+  }
+
   /** Blake2b-256 over a memory segment (copies into a byte[] for the digest). */
   public static byte[] hash256(MemorySegment data) {
     Objects.requireNonNull(data, "data must not be null");
