@@ -673,12 +673,7 @@ public final class FullNodeMain {
       // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
       BlockSink followSink =
           composeFollowSink(
-              snapshotUtxo,
-              governanceTracker,
-              pvEnactor,
-              govEnactor,
-              ledgerStateTracker,
-              mempool);
+              snapshotUtxo, governanceTracker, pvEnactor, govEnactor, ledgerStateTracker, mempool);
 
       // G7: optional block production (--producer), on a virtual thread alongside the follow.
       // Forges
