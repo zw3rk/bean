@@ -58,14 +58,34 @@ compressed form, so byte-exact PoP needs a new G2 uncompressed-serialize primiti
 
 ## Certificate — Fait-Accompli aggregation (`gen_cert_fa`/`verify_cert_fa`)
 
-Rogue-key defence is **not** PoP-only; each signer's contribution is scaled by a per-index scalar:
+Verbatim from `bls_vote.rs` (fetched 2026-06-19). There are **two** modes.
 
-- `h = SHA256( ‖ serialize(sigma_eid_i) )` over the non-persistent eligibility sigs.
-- `h_i = SHA256(h ‖ i_le32)` (`hash_index`), a per-index scalar.
-- `sigma_tilde_eid = Σ_i (h_i · sigma_eid_i)` (transformed aggregate, over non-persistent voters);
-  `sigma_tilde_m = Σ sigma_m` (plain aggregate, all voters).
-- Verify: `sigma_tilde_eid` against `Σ_i (h_i · pk_i)` over (eid, EMPTY); `sigma_tilde_m` against
-  `Σ pk` over (eid, eb). Persistent voters contribute `sigma_m` only.
+**Pure (persistent-only)** — `gen_cert_fa_pure`/`verify_cert_fa_pure`:
+- gen: `sigma_tilde_m = aggregate(sigma_m_i)` — a plain G1 sum of the message sigs.
+- verify: `verify(sigma_tilde_m, msg=eb, DST, aug=eid, pk=aggregate(pk_i))` — plain pubkey sum.
+- ✅ This is **exactly** bean's current `BlsVote.aggregateSignatures` + `fastAggregateVerifyLeios`
+  (= `verifyLeios(aggregatePublicKeys(keys), eid, eb, agg)`). The persistent-only cert path is
+  already byte-exact — no change needed.
+
+**FA (with non-persistent voters)** — `gen_cert_fa`/`verify_cert_fa`. Rogue-key defence for the
+non-persistent eligibility sigs is a per-signer scalar transform:
+- `h = SHA256( ‖ serialize(sigma_eid_i) )` over the non-persistent eligibility sigs, in order.
+  ⚠ `Signature::serialize()` is the **96-byte UNCOMPRESSED** G1 point (not the 48-byte compressed
+  wire form) — byte-exact `h` needs a G1 uncompressed-serialize primitive bean doesn't expose yet.
+- `h_i = SHA256(h ‖ i_le4)` where `i_le4 = (i32 i).to_ne_bytes()` — **4** bytes, native-endian (LE
+  on x86_64/aarch64; another portability wart, replicate as LE). Used as a **little-endian 256-bit
+  scalar**: `blst_p{1,2}_mult(point, h_i, 256)`. (The `blst_scalar_from_bendian` in `hash_index` is
+  **dead code** — the raw 32 bytes are the scalar.) bean reduces `h_i mod r` (curve order) so it
+  fits `g{1,2}ScalarMul`'s 255-bit width; `point·(h_i mod r) ≡ point·h_i` for order-`r` points.
+- `sigma_tilde_eid = Σ_i (h_i · sigma_eid_i)` (G1, non-persistent only);
+  `sigma_tilde_m = Σ sigma_m_i` (G1, **all** signers — persistent + non-persistent, plain sum).
+- Verify: recompute `h` + `sigma_tilde_eid` from the cert's per-pool `sigma_eid`s, then
+  `verify(sigma_tilde_eid, msg=EMPTY, DST, aug=eid, pk1=Σ_i h_i·pk_i)` (non-persistent pks, G2
+  transformed) **and** `verify(sigma_tilde_m, msg=eb, DST, aug=eid, pk=Σ pk)` (all pks, plain).
+- **Cert storage:** only `sigma_tilde_m` is stored (= CDDL `aggregated_vote_sig`); the per-pool
+  `sigma_eid`s live in `nonpersistent_voters{pool→sig}`, from which the verifier rebuilds
+  `sigma_tilde_eid` — so the FA cert needs **no** second aggregate field on the wire. Each named
+  non-persistent signer must also pass §sortition on its own `sigma_eid`.
 
 ## Wire CDDL (CIP-0164 Appendix B) — verbatim
 
