@@ -77,6 +77,21 @@ public record BlockHeader(
     return eraIndex == CONWAY_ERA;
   }
 
+  /** A Dijkstra (Leios) header — Praos-shaped, parsed with the same 10-field reader as Conway. */
+  public boolean isDijkstra() {
+    return eraIndex == DIJKSTRA_ERA;
+  }
+
+  /**
+   * A header bean fully parses — Conway <em>or</em> Dijkstra (both carry the 10-field Praos
+   * header_body). The follower must adopt every parsed block; skipping a Dijkstra header would
+   * silently wedge a follower at the Conway→Dijkstra hard fork. Headers of un-parsed eras (Byron
+   * near origin, etc.) yield only an era index and are skipped.
+   */
+  public boolean isParsed() {
+    return eraIndex == CONWAY_ERA || eraIndex == DIJKSTRA_ERA;
+  }
+
   /** The era of this header, if it is one the registry recognises (Conway, Dijkstra, …). */
   public Optional<Era> era() {
     return Era.forTelescopeIndex(eraIndex);
