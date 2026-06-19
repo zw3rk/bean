@@ -34,4 +34,8 @@ include(
     // bean-sentry-ingest: the central collector — receives batched observations from edge agents,
     // dedupes, and writes raw CBOR + decoded metadata to pluggable sinks. Runs on the central box.
     "sentry-ingest",
+    // bean-sentry-enricher: the central structural decoder — reads the ingest's captured raw block
+    // and tx CBOR (via the ledger codec the lightweight edge does not link) and emits tx-ids per
+    // block + each tx's real Cardano txid. The enrichment the edge deferred (§2/§11.4).
+    "sentry-enricher",
 )
