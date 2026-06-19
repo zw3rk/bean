@@ -19,11 +19,16 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /**
  * Drive the from-genesis validating replay ({@link MultiEraReplay}) over a local ImmutableDB
@@ -99,31 +104,54 @@ public final class GenesisReplayMain {
     long start = System.nanoTime();
     String lastEra = "";
     int chunk = 0;
-    for (; chunk < maxChunks; chunk++) {
-      Path path = immutable.resolve(String.format("%05d.chunk", chunk));
-      if (!Files.isRegularFile(path)) {
-        break;
-      }
-      byte[] bytes = Files.readAllBytes(path);
-      // Apply the whole chunk in one batch so its witnesses verify in a single large parallel pass
-      // (the throughput path — small per-block batches do not saturate the cores).
-      List<byte[]> chunkBlocks = new ArrayList<>();
-      for (ImmutableChunk.Block blk : ImmutableChunk.blocks(bytes)) {
-        // Byron is two block arms (0 EBB / 1 main); name both "Byron" so the era line prints once.
-        String era =
-            blk.eraTag() < 2
-                ? "Byron"
-                : Era.forBlockArm(blk.eraTag()).map(Era::displayName).orElse("arm " + blk.eraTag());
-        if (!era.equals(lastEra)) {
-          lastEra = era;
-          System.out.printf("  → entering %s (chunk %d)%n", era, chunk);
+    // Prefetch the next chunk's bytes on a background thread while the current chunk is validated —
+    // I/O is ~11% of the run on a fast disk, and the next read fully overlaps the ~1s/chunk apply.
+    ExecutorService io =
+        Executors.newSingleThreadExecutor(
+            r -> {
+              Thread t = new Thread(r, "chunk-prefetch");
+              t.setDaemon(true);
+              return t;
+            });
+    final Path dir = immutable;
+    Future<byte[]> pending = io.submit(() -> readChunkOrNull(dir, 0));
+    try {
+      for (; chunk < maxChunks; chunk++) {
+        byte[] bytes = pending.get();
+        if (bytes == null) {
+          break; // no more chunks
         }
-        chunkBlocks.add(blk.raw());
+        int nextChunk = chunk + 1;
+        pending =
+            nextChunk < maxChunks
+                ? io.submit(() -> readChunkOrNull(dir, nextChunk))
+                : CompletableFuture.completedFuture(null);
+        // Apply the whole chunk in one batch so its witnesses verify in a single large parallel
+        // pass
+        // (the throughput path — small per-block batches do not saturate the cores).
+        List<byte[]> chunkBlocks = new ArrayList<>();
+        for (ImmutableChunk.Block blk : ImmutableChunk.blocks(bytes)) {
+          // Byron is two block arms (0 EBB / 1 main); name both "Byron" so the era line prints
+          // once.
+          String era =
+              blk.eraTag() < 2
+                  ? "Byron"
+                  : Era.forBlockArm(blk.eraTag())
+                      .map(Era::displayName)
+                      .orElse("arm " + blk.eraTag());
+          if (!era.equals(lastEra)) {
+            lastEra = era;
+            System.out.printf("  → entering %s (chunk %d)%n", era, chunk);
+          }
+          chunkBlocks.add(blk.raw());
+        }
+        replay.applyBlocks(chunkBlocks);
+        if (progressEvery > 0 && chunk % progressEvery == 0 && chunk > 0) {
+          printProgress(replay, chunk, start);
+        }
       }
-      replay.applyBlocks(chunkBlocks);
-      if (progressEvery > 0 && chunk % progressEvery == 0 && chunk > 0) {
-        printProgress(replay, chunk, start);
-      }
+    } finally {
+      io.shutdownNow();
     }
 
     double seconds = (System.nanoTime() - start) / 1e9;
@@ -148,6 +176,14 @@ public final class GenesisReplayMain {
       System.exit(1);
     }
     System.out.println("[genesis-replay] OK — validated from genesis with no violations");
+  }
+
+  /**
+   * Read chunk {@code c}'s bytes, or {@code null} if it does not exist (end of the ImmutableDB).
+   */
+  private static byte[] readChunkOrNull(Path dir, int c) throws IOException {
+    Path p = dir.resolve(String.format("%05d.chunk", c));
+    return Files.isRegularFile(p) ? Files.readAllBytes(p) : null;
   }
 
   private static void printProgress(MultiEraReplay replay, int chunk, long start) {

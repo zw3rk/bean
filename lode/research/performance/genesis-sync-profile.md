@@ -98,22 +98,46 @@ witness-heavy window** (4,011 → 14,118 tx/s), correctness preserved:
 (Commits `e53d460b`, `d0d97665`. Also installs the libsodium backend in the replay,
 which is *more correct* too — cofactorless, matching cardano-node's accept set.)
 
-## 5. Further levers (measured / estimated)
+## 5. Levers — landed, and what's next
 
-| Lever | Gain | Status / notes |
+**Throughput ladder** (witness-heavy Babbage window, chunks 3500–3540, 821,607 txs,
+8-core laptop; same conditions per step):
+
+| Step | tx/s | × vs baseline |
 |---|---|---|
-| **More cores** | ~linear | Per-verify parallel scaled **5.9× on 8 cores**; a 32-core box ⇒ sub-30-min sync. Zero code — the single biggest lever. |
-| **Primitive / off-heap UTxO map** | ~15–20% Java CPU + big GC cut | JFR-confirmed: `ByteBuffer.hashCode` is 8.7% alone. Replace `Map<Ref(ByteBuffer),Long>` with a primitive open-addressing `long`-keyed map (pack/hash txId+ix) — kills the boxing, the ByteBuffer keys, and most resize churn. Also drops the 3 GB heap. |
-| **Fewer `byte[]` copies in decode** | GC reduction | The dominant allocation is `CborReader` `toArray` copies. Decode against MemorySegment slices/offsets instead of copying. |
-| **Native Blake2b for txid** | ~11.5% | Replace BouncyCastle `Blake2bDigest` (txid = Blake2b256(body)) with libsodium `crypto_generichash` — already a sanctioned native dep. |
-| **Ed25519 batch verification — via libsodium** | ❌ net loss | **Measured:** `crypto_scalarmult_ed25519_noclamp` = 7,234 ops/s ≈ per-verify 7,600/s. A batch composed from libsodium's individual scalarmults needs ≥2/sig → ~3,617 sigs/s, **~2× slower** — libsodium has no fused multi-scalar-mult. |
-| **Ed25519 batch verification — via curve25519-dalek** | ✅ **~5×** (new native dep) | **Measured** (real witnesses; [ed25519-batch-experiment/](ed25519-batch-experiment/README.md)): dalek `verify_batch` (fused Pippenger MSM) = **31,789/s single-thread (4.2×), 161,059/s parallel (5.1×)** vs libsodium 7,600/31,500. Correct (accepts valid, rejects a flipped sig/key). **Cost:** a new native dep (Rust-built `cdylib`, pulls curve25519-dalek) + build/cross-compile plumbing, and the **cofactored-vs-cofactorless accept-set caveat** (CRY-1): exact for honest-history replay, but a live node must keep per-verify libsodium (or re-verify failures individually). Strong candidate given witness was the #1 cost. |
-| **I/O pipelining + mmap** | ~10–20% | The tool reads each chunk via `Files.readAllBytes` (full copy from the external disk) before decoding; prefetch the next chunk while validating the current, and mmap (bean's `ImmutableDb` already does). More if the disk is the slow part. |
+| BouncyCastle Ed25519, per-block, `HashMap<Ref(ByteBuffer),Long>` (baseline) | 4,011 | 1× |
+| + libsodium Ed25519 (per-thread buffers) + whole-chunk parallel witness batch | 12,701 | 3.2× |
+| + parallel per-chunk decode | 14,118 | 3.5× |
+| + primitive `CoinUtxoMap` (open-addressing `long[]`, backshift delete) | 24,151 | 6.0× |
+| + native Blake2b txid (`SodiumBlake2b`, per-thread buffers) | **41,217** | **~10×** |
 
-**Recommended order** (no new deps): primitive/off-heap UTxO map → native Blake2b
-for txid → fewer decode copies → I/O pipelining. These attack the JVM-side hot
-path the JFR identified and should close much of the gap to ~1 h on the same
-8-core box; beyond that it's cores. Batch verify is parked (negative result).
+(Plus I/O prefetch — the next chunk is read on a background thread while the current
+is validated; I/O measured at only ~11% on the 555 MB/s disk, so it overlaps away.)
+
+**Landed levers**
+
+| Lever | Gain | Where |
+|---|---|---|
+| libsodium Ed25519 + per-thread buffers | 3.4× single-thread | `SodiumEd25519` (also cofactorless = node-correct) |
+| Whole-chunk parallel witness batch | 31.5k verify/s on 8 cores | `MultiEraReplay.applyBlocks` |
+| Parallel per-chunk decode | — | `applyBlocks` `parallelStream` |
+| **Primitive `CoinUtxoMap`** | **1.7×** | kills `ByteBuffer.hashCode` (8.7%) + per-entry alloc/GC; ~1 GB long[] vs ~3 GB |
+| **Native Blake2b txid** | **1.7×** | `SodiumBlake2b` — byte-identical; removes per-tx `Blake2bDigest` alloc too |
+| I/O prefetch (1-ahead) | ≤11% | `GenesisReplayMain` background reader |
+
+**Remaining / evaluated**
+
+| Lever | Gain | Status |
+|---|---|---|
+| **More cores** | ~linear | Witness parallel scaled 5.9×/8 cores; a 32-core box ⇒ sub-15-min sync. Zero code — biggest untapped lever (nothing to do *right now*). |
+| **Fewer `byte[]` copies in decode** | the big one now | Decode dominates the remaining ~89% compute; the JFR allocation is mostly `CborReader.readRawItem→toArray`. The fix (decode against `MemorySegment` slices/offsets; mmap chunks) is a **broad, consensus-critical refactor of shared code** (`CborReader`/`ImmutableChunk`/`ConwayTx`, used by the live node too) — scoped follow-up, not a tail-of-session rush. |
+| **Ed25519 batch via curve25519-dalek** | ✅ **~5×** (new native dep) | Measured: dalek `verify_batch` = 31,789/s single (4.2×), 161,059/s parallel (5.1×); correct. Cost: a new Rust/native dep + the cofactored accept-set caveat (CRY-1; exact for honest-history replay). [ed25519-batch-experiment/](ed25519-batch-experiment/README.md). Strong candidate. |
+| **Ed25519 batch via libsodium** | ❌ net loss | `crypto_scalarmult_ed25519_noclamp` ≈ per-verify; a composed batch is ~2× slower (no fused MSM). |
+
+Net: **~10× landed, no new deps** (4,011 → 41,217 tx/s on the witness-heavy window).
+The next no-new-dep lever is the decode-copy refactor (scoped, shared code); the
+biggest single lever is more cores; curve25519-dalek (~5×) is the lever that needs
+a dependency decision.
 
 ## Provenance
 
