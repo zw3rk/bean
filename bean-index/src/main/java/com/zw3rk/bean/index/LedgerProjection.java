@@ -1,0 +1,242 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index;
+
+import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * The Tier-2 ledger-accounting projection (ADR-0011) — the chain-derivable ledger state an explorer
+ * /Ogmios {@code queryLedgerState/*} surfaces beyond UTxO: registered stake pools, stake delegations
+ * (credential → pool), registered DReps, and governance state (proposals + votes, via {@link
+ * GovState}). It folds the same blocks as the index, decoupled from the node's follow loop, and is
+ * rollback-aware (the inverse-op journal mirrors {@link InMemoryIndex}).
+ *
+ * <p><b>Scope.</b> This is the on-chain-event-derivable half. Reward <em>amounts</em>, the per-epoch
+ * stake-distribution snapshot, and treasury/reserve evolution require the full ledger reward rules
+ * (epoch boundary) — ADR-0011 resolves those by piggybacking the node's LSQ rather than re-deriving
+ * them here. Pool retirement is recorded immediately (the real effect is at the retiring epoch).
+ */
+public final class LedgerProjection {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private final Map<String, byte[]> pools = new HashMap<>(); // hex poolId -> vrf key hash
+  private final Map<Credential, byte[]> delegations = new HashMap<>(); // stake cred -> poolId
+  private final Set<Credential> dreps = new HashSet<>();
+  private GovState gov = GovState.EMPTY;
+
+  private final Deque<Undo> undoLog = new ArrayDeque<>();
+  private final int maxRollbackDepth;
+  private IndexPoint tip;
+
+  public LedgerProjection() {
+    this(InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+  }
+
+  public LedgerProjection(int maxRollbackDepth) {
+    if (maxRollbackDepth < 1) {
+      throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
+    }
+    this.maxRollbackDepth = maxRollbackDepth;
+  }
+
+  // ================================ ingest ======================================================
+
+  /** Fold one block's certificates + governance (valid transactions only). */
+  public void apply(IngestBlock block) {
+    Objects.requireNonNull(block, "block");
+    if (tip != null && block.point().compareTo(tip) <= 0) {
+      throw new IllegalArgumentException("non-monotonic apply: " + block.point() + " <= tip " + tip);
+    }
+    Undo undo = new Undo(tip, gov);
+    for (BlockTransaction btx : block.transactions()) {
+      if (!btx.valid()) {
+        continue; // phase-2-failed txs apply no certificates/governance (only collateral)
+      }
+      Transaction tx = btx.tx();
+      for (Cert cert : tx.certificates().certs()) {
+        foldCert(undo, cert);
+      }
+      gov = gov.applyTx(tx.txId(), tx.governance());
+    }
+    undoLog.addLast(undo);
+    while (undoLog.size() > maxRollbackDepth) {
+      undoLog.removeFirst();
+    }
+    tip = block.point();
+  }
+
+  private void foldCert(Undo undo, Cert cert) {
+    switch (cert) {
+      case Cert.PoolRegister pr -> {
+        String id = HEX.formatHex(pr.poolId());
+        byte[] prev = pools.put(id, pr.vrfKeyHash());
+        undo.add(() -> restore(pools, id, prev));
+      }
+      case Cert.PoolRetire pr -> {
+        String id = HEX.formatHex(pr.poolId());
+        byte[] prev = pools.remove(id);
+        if (prev != null) {
+          undo.add(() -> pools.put(id, prev));
+        }
+      }
+      case Cert.DelegStaking d -> delegate(undo, d.stake(), d.delegatee());
+      case Cert.RegDeleg d -> delegate(undo, d.stake(), d.delegatee());
+      case Cert.RegDRep r -> {
+        if (dreps.add(r.drep())) {
+          undo.add(() -> dreps.remove(r.drep()));
+        }
+      }
+      case Cert.UnRegDRep u -> {
+        if (dreps.remove(u.drep())) {
+          undo.add(() -> dreps.add(u.drep()));
+        }
+      }
+      default -> {
+        /* RegStaking/UnRegStaking/committee certs: no projected state here */
+      }
+    }
+  }
+
+  private void delegate(Undo undo, Credential stake, Cert.Delegatee delegatee) {
+    byte[] poolId =
+        switch (delegatee) {
+          case Cert.Delegatee.Stake s -> s.poolId();
+          case Cert.Delegatee.StakeVote sv -> sv.poolId();
+          case Cert.Delegatee.Vote ignored -> null; // vote-only delegation: no pool
+        };
+    if (poolId == null) {
+      return;
+    }
+    byte[] prev = delegations.put(stake, poolId);
+    undo.add(() -> restore(delegations, stake, prev));
+  }
+
+  // ================================ rollback ====================================================
+
+  public void rollbackTo(IndexPoint target) {
+    Objects.requireNonNull(target, "target");
+    while (tip != null && tip.compareTo(target) > 0 && !undoLog.isEmpty()) {
+      Undo undo = undoLog.removeLast();
+      undo.undoAll();
+      gov = undo.previousGov;
+      tip = undo.previousTip;
+    }
+    if (!target.equals(tip)) {
+      throw new IllegalArgumentException("cannot roll back to " + target + " (tip now " + tip + ")");
+    }
+  }
+
+  public void rollbackToOrigin() {
+    while (!undoLog.isEmpty()) {
+      Undo undo = undoLog.removeLast();
+      undo.undoAll();
+      gov = undo.previousGov;
+    }
+    tip = null;
+  }
+
+  // ================================ queries =====================================================
+
+  public Optional<IndexPoint> tip() {
+    return Optional.ofNullable(tip);
+  }
+
+  public int registeredPoolCount() {
+    return pools.size();
+  }
+
+  public boolean isRegisteredPool(byte[] poolId) {
+    return pools.containsKey(HEX.formatHex(poolId));
+  }
+
+  /** The VRF key hash of a registered pool, if any. Returns a copy. */
+  public Optional<byte[]> poolVrf(byte[] poolId) {
+    byte[] vrf = pools.get(HEX.formatHex(poolId));
+    return vrf == null ? Optional.empty() : Optional.of(vrf.clone());
+  }
+
+  /** The pool a stake credential currently delegates to, if any. Returns a copy. */
+  public Optional<byte[]> delegationOf(Credential stake) {
+    byte[] poolId = delegations.get(stake);
+    return poolId == null ? Optional.empty() : Optional.of(poolId.clone());
+  }
+
+  public int delegatorCount() {
+    return delegations.size();
+  }
+
+  public boolean isRegisteredDRep(Credential drep) {
+    return dreps.contains(drep);
+  }
+
+  public int drepCount() {
+    return dreps.size();
+  }
+
+  /** The accumulated governance state (tabled proposals + votes). */
+  public GovState governance() {
+    return gov;
+  }
+
+  public int tabledProposalCount() {
+    return gov.tabledCount();
+  }
+
+  private static <K> void restore(Map<K, byte[]> map, K key, byte[] prev) {
+    if (prev == null) {
+      map.remove(key);
+    } else {
+      map.put(key, prev);
+    }
+  }
+
+  /** A block's inverse-op journal + the governance/tip to restore. */
+  private static final class Undo {
+    private final IndexPoint previousTip;
+    private final GovState previousGov;
+    private final Deque<Runnable> inverse = new ArrayDeque<>();
+
+    Undo(IndexPoint previousTip, GovState previousGov) {
+      this.previousTip = previousTip;
+      this.previousGov = previousGov;
+    }
+
+    void add(Runnable r) {
+      inverse.push(r);
+    }
+
+    void undoAll() {
+      while (!inverse.isEmpty()) {
+        inverse.pop().run();
+      }
+    }
+  }
+}

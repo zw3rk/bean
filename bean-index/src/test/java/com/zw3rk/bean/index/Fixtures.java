@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -123,6 +124,12 @@ public final class Fixtures {
         List.of(),
         Transaction.ValidityInterval.ALWAYS,
         mint);
+  }
+
+  /** A transaction carrying certificates (the count fields are irrelevant to the projection). */
+  public static Transaction txCerts(int txidFill, List<Cert> certs) {
+    return new Transaction(
+        txId(txidFill), List.of(), List.of(), 0L, 0L, 0L, new Certificates(0, 0, false, 0, 0, certs));
   }
 
   /** A transaction with collateral (for the phase-2-failed / invalid path). */
