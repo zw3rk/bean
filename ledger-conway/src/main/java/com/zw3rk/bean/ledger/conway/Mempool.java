@@ -144,7 +144,21 @@ public final class Mempool {
 
   public record Accepted(byte[] txId) implements Result {}
 
-  public record Rejected(String reason) implements Result {}
+  /**
+   * A rejected submission. {@code reason} is the human-readable text (logging, diagnostics); {@code
+   * structured} carries the modelled Conway {@link ConwayApplyTxErr} when one is available, so the
+   * LocalTxSubmission server can emit a real {@code HardForkApplyTxErr} reject (#42(B)). Reject
+   * sites without a structured form use the one-arg constructor ({@code structured} empty).
+   */
+  public record Rejected(String reason, Optional<ConwayApplyTxErr> structured) implements Result {
+    public Rejected {
+      structured = structured == null ? Optional.empty() : structured;
+    }
+
+    public Rejected(String reason) {
+      this(reason, Optional.empty());
+    }
+  }
 
   private ProtocolParams pparams; // null => skip fee/size/min-UTxO checks
   private int networkId;
@@ -306,15 +320,30 @@ public final class Mempool {
       return new Rejected("mempool byte budget exceeded (" + maxBytes + ")");
     }
     try {
-      Optional<String> reason = validate(tx);
+      Optional<Reject> reason = validate(tx);
       if (reason.isPresent()) {
-        return new Rejected(reason.get());
+        return new Rejected(reason.get().message(), reason.get().structured());
       }
     } catch (RuntimeException e) {
       return new Rejected("internal validation error: " + e.getMessage());
     }
     store(tx, txId);
     return new Accepted(txId);
+  }
+
+  /**
+   * A validation rejection: the human-readable {@code message} plus the structured Conway error
+   * when one is modelled (currently {@code BadInputsUTxO}). Internal to the mempool; surfaced to
+   * callers via {@link Rejected}.
+   */
+  private record Reject(String message, Optional<ConwayApplyTxErr> structured) {
+    static Reject text(String message) {
+      return new Reject(message, Optional.empty());
+    }
+
+    static Reject of(ValidationException e) {
+      return new Reject(e.getMessage(), e.structuredError());
+    }
   }
 
   /**
@@ -496,7 +525,7 @@ public final class Mempool {
   }
 
   /** Validate a candidate; empty = admissible, present = the reject reason. */
-  private Optional<String> validate(Tx tx) {
+  private Optional<Reject> validate(Tx tx) {
     // TX-1 / M5: a Plutus (phase-2) transaction. When phase-2 enforcement is enabled and we have a
     // resolved UTxO to build the ScriptContext against (full-validation mode), evaluate the scripts
     // and admit only if they pass — so bean does not diffuse/forge a tx the network's phase-2 would
@@ -509,30 +538,30 @@ public final class Mempool {
     if (tx.witnessSet().hasPlutus()) {
       Optional<String> phase2 = validatePhase2(tx);
       if (phase2.isPresent()) {
-        return phase2;
+        return phase2.map(Reject::text);
       }
     }
     // POOL-2: bound the per-tx Ed25519 verification work (each witness is verified under the lock).
     if (tx.witnessSet().vkeyWitnesses().size() > MAX_WITNESSES) {
-      return Optional.of("too many vkey witnesses (> " + MAX_WITNESSES + ")");
+      return Optional.of(Reject.text("too many vkey witnesses (> " + MAX_WITNESSES + ")"));
     }
     // TX-12: the auxiliary data must hash to the body's declared auxiliary_data_hash (and a body
     // with no declared hash must carry no auxiliary data) — a structural check, both modes.
     Optional<String> auxError = checkAuxiliaryDataHash(tx);
     if (auxError.isPresent()) {
-      return auxError;
+      return auxError.map(Reject::text);
     }
     // TX-21: every transaction_metadatum text/byte-string leaf must be <= 64 bytes (the Conway
     // .size(0..64) rule); the node rejects oversized metadata, so we must not admit/diffuse it.
     try {
       ConwayTx.requireValidMetadata(tx.rawAuxiliaryData());
     } catch (RuntimeException badMetadata) {
-      return Optional.of(badMetadata.getMessage());
+      return Optional.of(Reject.text(badMetadata.getMessage()));
     }
     if (!fullValidation) {
       return Witnessing.vkeyWitnessesValid(tx.transaction(), tx.witnessSet())
           ? Optional.empty()
-          : Optional.of("invalid vkey witness");
+          : Optional.of(Reject.text("invalid vkey witness"));
     }
     try {
       // TX-4: the tx's validity interval must contain the current slot (the network's mempool
@@ -560,7 +589,9 @@ public final class Mempool {
       validator.applyTransaction(tx.transaction(), tx.witnessSet());
       return Optional.empty();
     } catch (ValidationException rejected) {
-      return Optional.of(rejected.getMessage());
+      // Carry the structured Conway error (e.g. BadInputsUTxO) when present, so the N2C reject can
+      // be a real HardForkApplyTxErr rather than a text string (#42(B)).
+      return Optional.of(Reject.of(rejected));
     }
   }
 

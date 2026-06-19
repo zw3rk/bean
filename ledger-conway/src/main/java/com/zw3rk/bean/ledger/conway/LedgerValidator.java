@@ -755,10 +755,19 @@ public final class LedgerValidator {
       throw new ValidationException(
           "transaction has no inputs (InputSetEmptyUTxO) in tx " + id(tx));
     }
+    // TX / UTXO BadInputsUTxO: collect *all* inputs missing from the UTxO (the ledger reports them
+    // as a Set, not just the first), so the LocalTxSubmission reject can carry the full structured
+    // ConwayApplyTxErr.BadInputsUtxo (#42(B)) — not only a text reason.
+    List<Transaction.Input> missing = new ArrayList<>();
     for (Transaction.Input input : tx.inputs()) {
       if (!utxo.containsKey(input)) {
-        throw new ValidationException("input not found in UTxO: " + input);
+        missing.add(input);
       }
+    }
+    if (!missing.isEmpty()) {
+      String detail = missing.size() == 1 ? missing.get(0).toString() : missing.toString();
+      throw new ValidationException(
+          "input not found in UTxO: " + detail, new ConwayApplyTxErr.BadInputsUtxo(missing));
     }
   }
 

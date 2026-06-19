@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
@@ -259,14 +260,23 @@ public final class NodeToClientServer implements AutoCloseable {
           "📥 [n2c-submit] ACCEPTED txid %s%n", HexFormat.of().formatHex(accepted.txId()));
       return LocalTxSubmitHandler.Verdict.accept();
     }
-    String reason = result instanceof Mempool.Rejected r ? r.reason() : "rejected";
+    Mempool.Rejected rejected =
+        result instanceof Mempool.Rejected r ? r : new Mempool.Rejected("rejected");
     // Log the verdict — until this was added, a client-submitted tx that bean rejected left NO
     // trace
     // in the node log, so an operator could not see why `cardano-cli transaction submit` failed.
-    System.err.println("📥 [n2c-submit] REJECTED: " + reason);
-    // The reject reason should be the era's ApplyTxErr; until that is modelled we carry the
-    // human-readable reason as a CBOR text string (the accept path — a valid tx — is unaffected).
-    return LocalTxSubmitHandler.Verdict.reject(new CborWriter().writeText(reason).toByteArray());
+    System.err.println("📥 [n2c-submit] REJECTED: " + rejected.reason());
+    // #42(B): the reject reason is the era's ApplyTxErr, which cardano-cli decodes as a
+    // HardForkApplyTxErr. When the mempool surfaced a structured Conway error (e.g. BadInputsUTxO),
+    // emit the real wire form so the client can decode it; otherwise fall back to the legacy text
+    // string for the not-yet-modelled long tail (those still break the client — a known gap, not a
+    // regression). The accept path — a valid tx — is unaffected either way.
+    byte[] rejectReason =
+        rejected
+            .structured()
+            .map(HardForkApplyTxErrCodec::encode)
+            .orElseGet(() -> new CborWriter().writeText(rejected.reason()).toByteArray());
+    return LocalTxSubmitHandler.Verdict.reject(rejectReason);
   }
 
   @Override
