@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -34,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.forge.BlockProducer;
@@ -77,10 +79,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * network, and follow our chain (LocalChainSync). The single composition root that turns the
  * separate pieces (follow loop, mempool, N2N tx-diffusion, N2C server) into one node.
  *
- * <p>Usage: {@code FullNodeMain [--network preview|preprod|mainnet] [--socket <path>]} (defaults
- * Preview, {@code db/<network>/node.socket}). The mempool is relaxed (witness-only) until a ledger
- * snapshot is loaded; LocalChainSync serves the real followed chain. The shared {@link Mempool} is
- * the hub: N2C {@code transaction submit} → admit → N2N TxSubmission2 → the network.
+ * <p>Usage: {@code FullNodeMain [--network preview|preprod|mainnet] [--socket <path>]
+ * [--admission-mode strict|lenient]} (defaults Preview, {@code db/<network>/node.socket}, strict).
+ * The mempool is relaxed (witness-only) until a ledger snapshot is loaded; LocalChainSync serves
+ * the real followed chain. The shared {@link Mempool} is the hub: N2C {@code transaction submit} →
+ * admit → N2N TxSubmission2 → the network. {@code --admission-mode lenient} additionally surfaces
+ * invalid submissions to a sentry observer rather than dropping them (still never forging them).
  */
 public final class FullNodeMain {
 
@@ -116,7 +120,8 @@ public final class FullNodeMain {
       int producerProtocolMajor,
       int listenPort,
       int metricsPort,
-      String targetSpec) {}
+      String targetSpec,
+      AdmissionMode admissionMode) {}
 
   /**
    * Parse the command-line arguments into a {@link NodeConfig}. Defaults come from the documented
@@ -187,6 +192,11 @@ public final class FullNodeMain {
     // local devnet (e.g. 127.0.0.1:3001:42), as the multi-node perf-cluster harness does. --network
     // stays the label (db dir + era config); without --snapshot a devnet target is follow-only.
     String targetSpec = null;
+    // --admission-mode strict|lenient: how the mempool disposes of an invalid tx. STRICT (default)
+    // drops it; LENIENT surfaces it (incl. malformed/invalid) to a sentry observer instead of
+    // dropping silently — the substrate for a passive listener. Neither admits invalid txs to the
+    // forge/diffuse set. Settable via BEAN_ADMISSION_MODE.
+    AdmissionMode admissionMode = AdmissionMode.parse(System.getenv("BEAN_ADMISSION_MODE"));
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -210,6 +220,7 @@ public final class FullNodeMain {
           }
         }
         case "--protocol-major" -> producerProtocolMajor = Integer.parseInt(args[++i]);
+        case "--admission-mode" -> admissionMode = AdmissionMode.parse(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -228,7 +239,25 @@ public final class FullNodeMain {
         producerProtocolMajor,
         listenPort,
         metricsPort,
-        targetSpec);
+        targetSpec,
+        admissionMode);
+  }
+
+  /**
+   * A sentry observer for {@link AdmissionMode#LENIENT}: log every non-accepted submission (the raw
+   * verdict, tx id when decodable, and reason) to stderr instead of dropping it silently. The door
+   * a richer passive listener replaces with a persisting sink; the mempool still keeps these txs
+   * out of the forge/diffuse set. Cheap and exception-free (the mempool ignores observer failures).
+   */
+  private static TxObserver sentryLogObserver() {
+    java.util.HexFormat hex = java.util.HexFormat.of();
+    return obs -> {
+      if (obs.verdict() != TxObserver.Verdict.ACCEPTED) {
+        System.err.printf(
+            "[sentry] %-9s %s — %s%n",
+            obs.verdict(), obs.txId().map(hex::formatHex).orElse("<undecodable>"), obs.reason());
+      }
+    };
   }
 
   /**
@@ -296,6 +325,7 @@ public final class FullNodeMain {
     int listenPort = cfg.listenPort();
     int metricsPort = cfg.metricsPort();
     String targetSpec = cfg.targetSpec();
+    AdmissionMode admissionMode = cfg.admissionMode();
 
     NetworkTarget target =
         targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
@@ -313,6 +343,16 @@ public final class FullNodeMain {
     // a
     // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
     Mempool mempool = Mempool.witnessesValid(DEFAULT_MEMPOOL_BYTES);
+    // Admission policy (orthogonal to relaxed/full validation): STRICT drops invalid txs; LENIENT
+    // also surfaces them to a sentry observer instead of dropping silently. Set before the follow
+    // loop wires the N2C/N2N ingress; preserved across setFullValidation.
+    mempool.setAdmissionMode(admissionMode);
+    if (admissionMode == AdmissionMode.LENIENT) {
+      mempool.observe(sentryLogObserver());
+      System.err.println(
+          "ℹ️  mempool admission mode = LENIENT (sentry): invalid txs are logged, not dropped; "
+              + "still never admitted to the forge/diffuse set");
+    }
     ChainDbChainReader reader = new ChainDbChainReader(chainDb);
     SnapshotBundle snap = loadSnapshotBundle(snapshotState, ancillaryVkey, insecureSnapshot);
     byte[] snapshotStateBytes = snap.stateBytes();

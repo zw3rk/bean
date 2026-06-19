@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,10 +33,12 @@ import java.util.List;
  * round-trips end-to-end (the inverse of the M3.5 block-adoption gate: here a stock client drives
  * us).
  *
- * <p>Usage: {@code LocalNodeMain [--socket <path>] [--magic <n>]} (defaults {@code db/node.socket},
- * Preview magic {@code 2}). It logs each accepted transaction id and blocks until interrupted; the
- * full node ({@code ForgeServeMain}) wires the same {@link NodeToClientServer} alongside forging
- * and N2N diffusion.
+ * <p>Usage: {@code LocalNodeMain [--socket <path>] [--magic <n>] [--admission-mode strict|lenient]}
+ * (defaults {@code db/node.socket}, Preview magic {@code 2}, strict). It logs each accepted
+ * transaction id and blocks until interrupted; the full node ({@code ForgeServeMain}) wires the
+ * same {@link NodeToClientServer} alongside forging and N2N diffusion. {@code --admission-mode
+ * lenient} additionally logs invalid/malformed submissions (the passive-sentry door) instead of
+ * dropping them — still never admitting them to the forge/diffuse set.
  */
 public final class LocalNodeMain {
 
@@ -48,10 +52,12 @@ public final class LocalNodeMain {
         .requireLibsodiumEd25519(); // match cardano-node Ed25519 (CRY-1/POOLCRY-1)
     Path socket = Path.of("db/node.socket");
     long magic = 2L; // Preview
+    AdmissionMode admissionMode = AdmissionMode.parse(System.getenv("BEAN_ADMISSION_MODE"));
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--socket" -> socket = Path.of(args[++i]);
         case "--magic" -> magic = Long.parseLong(args[++i]);
+        case "--admission-mode" -> admissionMode = AdmissionMode.parse(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -62,6 +68,22 @@ public final class LocalNodeMain {
     // A relaxed mempool: no ledger state, admit any decodable transaction with valid vkey witnesses
     // — enough for a local client to get a transaction accepted (then forged / diffused).
     Mempool mempool = Mempool.witnessesValid(DEFAULT_MEMPOOL_BYTES);
+    mempool.setAdmissionMode(admissionMode);
+    if (admissionMode == AdmissionMode.LENIENT) {
+      // Sentry mode: surface every invalid/malformed submission instead of dropping it silently
+      // (still never admitting it to the forge/diffuse set).
+      HexFormat h = HexFormat.of();
+      mempool.observe(
+          obs -> {
+            if (obs.verdict() != TxObserver.Verdict.ACCEPTED) {
+              System.out.printf(
+                  "  ⚑ %-9s %s — %s%n",
+                  obs.verdict(),
+                  obs.txId().map(h::formatHex).orElse("<undecodable>"),
+                  obs.reason());
+            }
+          });
+    }
 
     // LocalStateQuery dispatcher: answer the node-level queries (system-start, era, tip) a fresh
     // node can serve from genesis; ledger-backed queries (pparams, UTxO) are added with a snapshot.

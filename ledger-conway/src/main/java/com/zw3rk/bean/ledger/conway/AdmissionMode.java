@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.Locale;
+
 /**
  * How the {@link Mempool} disposes of a submitted transaction.
  *
@@ -28,8 +30,8 @@ package com.zw3rk.bean.ledger.conway;
 public enum AdmissionMode {
   /**
    * Reject (and drop) any transaction that fails validation. The default, and the hardening target:
-   * a strict mempool must never admit a fundamentally invalid transaction, and it is the only stance
-   * a forging/relaying node should run.
+   * a strict mempool must never admit a fundamentally invalid transaction, and it is the only
+   * stance a forging/relaying node should run.
    */
   STRICT,
 
@@ -37,8 +39,21 @@ public enum AdmissionMode {
    * Decode and classify every transaction and surface it — including invalid ones — to the {@link
    * TxObserver} instead of discarding it silently. The substrate for a later passive listener /
    * sentry that captures whatever crosses the network. It still never admits an invalid transaction
-   * to the forge/diffuse set; it only changes whether a rejected transaction is recorded rather than
-   * dropped.
+   * to the forge/diffuse set; it only changes whether a rejected transaction is recorded rather
+   * than dropped.
    */
-  LENIENT
+  LENIENT;
+
+  /**
+   * Parse a mode name (case-insensitive, surrounding whitespace ignored), defaulting to {@link
+   * #STRICT} when {@code value} is {@code null} or blank. Throws {@link IllegalArgumentException}
+   * on an unknown name — so a typo in a {@code --admission-mode} flag or {@code
+   * BEAN_ADMISSION_MODE} env fails loudly rather than silently running the wrong policy.
+   */
+  public static AdmissionMode parse(String value) {
+    if (value == null || value.isBlank()) {
+      return STRICT;
+    }
+    return valueOf(value.trim().toUpperCase(Locale.ROOT));
+  }
 }
