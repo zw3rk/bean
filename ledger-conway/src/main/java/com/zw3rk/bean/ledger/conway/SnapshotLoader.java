@@ -844,9 +844,9 @@ public final class SnapshotLoader {
   /**
    * Load the snapshot UTxO into an on-heap {@code Map}. {@code networkId} (0 testnet / 1 mainnet)
    * fills the reconstructed base-address header for the compact ada-only TxOut forms (tags 2/3); it
-   * does not affect the credential or the reference script. Each entry is the full {@link UtxoEntry}
-   * — including the datum option and the tag-5 reference script — decoded the same way the live
-   * block path does (see {@link MemPackTxOut#toUtxoEntry}).
+   * does not affect the credential or the reference script. Each entry is the full {@link
+   * UtxoEntry} — including the datum option and the tag-5 reference script — decoded the same way
+   * the live block path does (see {@link MemPackTxOut#toUtxoEntry}).
    */
   public static Map<Transaction.Input, UtxoEntry> loadUtxo(Path tvarFile, int networkId) {
     try (Arena arena = Arena.ofConfined();
@@ -884,7 +884,8 @@ public final class SnapshotLoader {
     for (int i = 32; i < key.length; i++) {
       index = (index << 8) | (key[i] & 0xFF); // big-endian TxIx
     }
-    // The full TxOut decode (coin + credential + value + datum + reference script), identical to the
+    // The full TxOut decode (coin + credential + value + datum + reference script), identical to
+    // the
     // live block path — a pre-snapshot reference script is no longer dropped (TX-10).
     utxo.put(new Transaction.Input(txId, index), MemPackTxOut.toUtxoEntry(value, networkId));
   }

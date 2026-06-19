@@ -17,7 +17,6 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.bytes;
-import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachByteKey;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 
@@ -316,8 +315,7 @@ public final class ConwayTx {
             }
             case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
             case 8 -> validityStart[0] = r.readUInt(); // invalid_before
-            case 9 ->
-                mint[0] = ConwayOutputCodec.decodeMultiAsset(r, true, preConway); // mint/burn
+            case 9 -> mint[0] = ConwayOutputCodec.decodeMultiAsset(r, true, preConway); // mint/burn
             case 11 -> r.skipValue(); // script_data_hash (phase-2 / deferred)
             case 13 -> collateralInputs.addAll(decodeInputs(r, preConway)); // collateral inputs
             case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
@@ -1050,5 +1048,4 @@ public final class ConwayTx {
     // phase-2 time. Store the redeemer's plutus_data as the redeemer payload.
     return new WitnessSet.Redeemer(t, index, new byte[0], data, mem, steps);
   }
-
 }

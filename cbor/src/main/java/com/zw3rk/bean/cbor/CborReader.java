@@ -147,10 +147,10 @@ public final class CborReader {
   }
 
   /**
-   * If the cursor sits on the indefinite-length string marker for {@code major}
-   * ({@code (major<<5)|0x1F}: 0x5F byte-string, 0x7F text), consume it and return {@code true};
-   * otherwise leave the cursor and return {@code false}. Shared peek for {@link #readByteString}
-   * and {@link #readTextString}.
+   * If the cursor sits on the indefinite-length string marker for {@code major} ({@code
+   * (major<<5)|0x1F}: 0x5F byte-string, 0x7F text), consume it and return {@code true}; otherwise
+   * leave the cursor and return {@code false}. Shared peek for {@link #readByteString} and {@link
+   * #readTextString}.
    */
   private boolean atIndefiniteString(int major) {
     if (pos < limit && (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) == ((major << 5) | 0x1F)) {

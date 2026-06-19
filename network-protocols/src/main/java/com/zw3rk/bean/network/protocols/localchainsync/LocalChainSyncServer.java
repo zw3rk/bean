@@ -29,13 +29,13 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncResponder;
  * com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer}, reusing the {@code ChainSync}
  * codec) whose only difference is the {@code RollForward} payload: it carries the whole
  * <b>block</b> (not just the header) that a local client such as {@code cardano-db-sync} follows,
- * {@code [2, #6.24(bytes .cbor block), tip]} (CBOR-in-CBOR wrapped, as ouroboros-consensus'
- * {@code SerialiseNodeToClient (CardanoBlock)} = {@code wrapCBORinCBOR}).
+ * {@code [2, #6.24(bytes .cbor block), tip]} (CBOR-in-CBOR wrapped, as ouroboros-consensus' {@code
+ * SerialiseNodeToClient (CardanoBlock)} = {@code wrapCBORinCBOR}).
  *
  * <p>The shared responder waits for the chain to grow <b>event-driven</b> via {@link
- * ChainReader#awaitNextHeader} (no polling) — this server previously re-implemented a 50ms tip
- * poll (the S18 duplication that has now been removed). Run on its own virtual thread; returns when
- * the client is done or the channel closes.
+ * ChainReader#awaitNextHeader} (no polling) — this server previously re-implemented a 50ms tip poll
+ * (the S18 duplication that has now been removed). Run on its own virtual thread; returns when the
+ * client is done or the channel closes.
  */
 public final class LocalChainSyncServer {
 

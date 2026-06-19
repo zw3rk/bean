@@ -117,6 +117,8 @@ final class MempoolAwaitChangeTest {
     long start = System.nanoTime();
     mempool.awaitChange(v0, Duration.ofSeconds(10));
     long elapsed = (System.nanoTime() - start) / 1_000_000L;
-    assertTrue(elapsed < 2000, "returned immediately, version already differs (elapsed=" + elapsed + "ms)");
+    assertTrue(
+        elapsed < 2000,
+        "returned immediately, version already differs (elapsed=" + elapsed + "ms)");
   }
 }

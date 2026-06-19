@@ -38,7 +38,8 @@ class ConformanceTest {
   @TestFactory
   List<DynamicTest> runPluCConformanceTests() throws IOException {
     String dir = ConformanceTests.plucDir();
-    assumeTrue(Files.isDirectory(Path.of(dir)),
+    assumeTrue(
+        Files.isDirectory(Path.of(dir)),
         "PluC conformance directory not found: " + dir + " — skipping conformance tests");
 
     String subset = System.getProperty("pluc.conformance.subset", "");
@@ -49,9 +50,7 @@ class ConformanceTest {
       cases = ConformanceTests.load();
     }
 
-    return cases.stream()
-        .map(c -> DynamicTest.dynamicTest(c.name(), () -> runCase(c)))
-        .toList();
+    return cases.stream().map(c -> DynamicTest.dynamicTest(c.name(), () -> runCase(c))).toList();
   }
 
   private void runCase(ConformanceTests.Case c) {
@@ -61,15 +60,14 @@ class ConformanceTest {
       CekMachine.EvalResult result = CekMachine.evaluateWithBudget(program.term());
       String actual = normalize(formatValue(result.value()));
       String expected = normalize(extractTerm(c.expectedProgram()));
-      assertEquals(expected, actual,
-          "Result mismatch for " + c.name());
+      assertEquals(expected, actual, "Result mismatch for " + c.name());
       // Cost-model conformance: when the golden carries a numeric budget, the
       // computed CPU + memory must match it exactly (variant-E cost model).
       assertBudget(c, result.budget());
     } catch (CekMachine.CekException e) {
       if (isExpectedFailure(c.expectedProgram())) return;
-      throw new AssertionError("Unexpected evaluation failure for " + c.name()
-          + ": " + e.getMessage(), e);
+      throw new AssertionError(
+          "Unexpected evaluation failure for " + c.name() + ": " + e.getMessage(), e);
     } catch (Exception e) {
       if (isExpectedFailure(c.expectedProgram())) return;
       throw e;
@@ -77,13 +75,12 @@ class ConformanceTest {
   }
 
   /** Budget golden format: {@code ({cpu: N | mem: M})} (whitespace/newline tolerant). */
-  private static final Pattern BUDGET =
-      Pattern.compile("cpu:\\s*(\\d+)\\s*\\|\\s*mem:\\s*(\\d+)");
+  private static final Pattern BUDGET = Pattern.compile("cpu:\\s*(\\d+)\\s*\\|\\s*mem:\\s*(\\d+)");
 
   /**
-   * Assert the computed budget matches the golden, when one is present and
-   * numeric. A blank golden (corpus without budgets) or an "evaluation failure"
-   * golden is skipped — failures are covered by the exception path above.
+   * Assert the computed budget matches the golden, when one is present and numeric. A blank golden
+   * (corpus without budgets) or an "evaluation failure" golden is skipped — failures are covered by
+   * the exception path above.
    */
   private void assertBudget(ConformanceTests.Case c, ExBudget actual) {
     String b = c.expectedBudget();
@@ -101,7 +98,8 @@ class ConformanceTest {
   }
 
   static String normalize(String s) {
-    s = s.replaceAll("\\[", "[ ")
+    s =
+        s.replaceAll("\\[", "[ ")
             .replaceAll("]", " ]")
             .replaceAll("\\] \\[", "] [")
             .replaceAll("\\],\\[", "], [")
@@ -114,8 +112,12 @@ class ConformanceTest {
             .replaceAll("\\( +#", "(#")
             // Drop the element-type annotation but keep the container kind, so a
             // list and an array stay distinct (CIP-138 Array is its own type).
-            .replaceAll("\\(con \\(array (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)", "(con (array")
-            .replaceAll("\\(con \\(list (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)", "(con (list")
+            .replaceAll(
+                "\\(con \\(array (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)",
+                "(con (array")
+            .replaceAll(
+                "\\(con \\(list (?:[^()]|\\([^()]*\\)|\\([^()]*\\([^()]*\\)[^()]*\\))*\\)",
+                "(con (list")
             .replaceAll("\\(con \\(pair (?:[^()]|\\([^()]*\\))*\\)", "(con (pair")
             .replaceAll("\\b[a-z][a-zA-Z0-9_]*-(\\d+)\\b", "$1")
             .replaceAll("\\b[a-z][a-zA-Z0-9_]*_(\\d+)\\b", "$1")
@@ -129,9 +131,12 @@ class ConformanceTest {
     String s = expected.strip();
     return s.startsWith("evaluation failure") || s.startsWith("parse error");
   }
-  /** Normalize the PluC expected output to match our de Bruijn convention.
-   *  PluC uses "name-index" format for bound variables; we use just "index".
-   *  Strip the "name-" prefix so both sides compare using pure de Bruijn. */
+
+  /**
+   * Normalize the PluC expected output to match our de Bruijn convention. PluC uses "name-index"
+   * format for bound variables; we use just "index". Strip the "name-" prefix so both sides compare
+   * using pure de Bruijn.
+   */
   static String extractTerm(String expected) {
     String s = expected.replace('\n', ' ').replaceAll("\\s+", " ").trim();
     // Strip (program version ...) wrapper.
@@ -155,7 +160,10 @@ class ConformanceTest {
     for (int i = openIdx; i < s.length(); i++) {
       char ch = s.charAt(i);
       if (ch == '(') depth++;
-      else if (ch == ')') { depth--; if (depth == 0) return i; }
+      else if (ch == ')') {
+        depth--;
+        if (depth == 0) return i;
+      }
     }
     return s.length() - 1;
   }
@@ -165,7 +173,10 @@ class ConformanceTest {
   static String formatValue(CekMachine.CekValue v) {
     return switch (v) {
       case CekMachine.CekValue.Con(var c) -> formatConst(c);
-      case CekMachine.CekValue.Delayed(UplcAst.Term body, CekMachine.CekEnvironment env, boolean fromDelay) -> {
+      case CekMachine.CekValue.Delayed(
+              UplcAst.Term body,
+              CekMachine.CekEnvironment env,
+              boolean fromDelay) -> {
         var resolved = resolveDelayed(body, env);
         if (fromDelay) {
           yield "(delay " + formatTermResolved(resolved) + ")";
@@ -180,14 +191,17 @@ class ConformanceTest {
         for (int i = 0; i < f; i++) s = "(force " + s + ")";
         yield s;
       }
-      case CekMachine.CekValue.ConstrApp(java.math.BigInteger tag, var fields) -> formatConstr(tag, fields);
+      case CekMachine.CekValue.ConstrApp(java.math.BigInteger tag, var fields) ->
+          formatConstr(tag, fields);
       default -> "<" + v.getClass().getSimpleName() + ">";
     };
   }
 
-  /** Resolve de Bruijn variables in a Delayed body against the closure environment.
-   *  Variables with index > depth (local binder count) are resolved from the env.
-   *  Returns a new Term with free variables replaced by their env values. */
+  /**
+   * Resolve de Bruijn variables in a Delayed body against the closure environment. Variables with
+   * index > depth (local binder count) are resolved from the env. Returns a new Term with free
+   * variables replaced by their env values.
+   */
   static UplcAst.Term resolveDelayed(UplcAst.Term term, CekMachine.CekEnvironment env) {
     return resolveTerm(term, env, 0);
   }
@@ -217,19 +231,22 @@ class ConformanceTest {
           new UplcAst.Term.Lambda(name, resolveTerm(body, env, depth + 1));
       case UplcAst.Term.Apply(var fn, var arg) ->
           new UplcAst.Term.Apply(resolveTerm(fn, env, depth), resolveTerm(arg, env, depth));
-      case UplcAst.Term.Delay(var body) ->
-          new UplcAst.Term.Delay(resolveTerm(body, env, depth));
-      case UplcAst.Term.Force(var body) ->
-          new UplcAst.Term.Force(resolveTerm(body, env, depth));
+      case UplcAst.Term.Delay(var body) -> new UplcAst.Term.Delay(resolveTerm(body, env, depth));
+      case UplcAst.Term.Force(var body) -> new UplcAst.Term.Force(resolveTerm(body, env, depth));
       case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) ->
-          new UplcAst.Term.Constr(tag, fields.stream()
-              .map(f -> resolveTerm(f, env, depth)).toList());
+          new UplcAst.Term.Constr(
+              tag, fields.stream().map(f -> resolveTerm(f, env, depth)).toList());
       case UplcAst.Term.Case(var scrutinee, var branches) ->
           new UplcAst.Term.Case(
               resolveTerm(scrutinee, env, depth),
-              branches.stream().map(b -> new UplcAst.Term.Branch(
-                  b.constrTag(), b.bindings(),
-                  resolveTerm(b.body(), env, depth + b.bindings().size()))).toList());
+              branches.stream()
+                  .map(
+                      b ->
+                          new UplcAst.Term.Branch(
+                              b.constrTag(),
+                              b.bindings(),
+                              resolveTerm(b.body(), env, depth + b.bindings().size())))
+                  .toList());
       default -> term;
     };
   }
@@ -244,35 +261,43 @@ class ConformanceTest {
       case UplcAst.Term.Lambda(var name, var body) ->
           "(lam " + depth + " " + formatTermResolvedDepth(body, depth + 1) + ")";
       case UplcAst.Term.Apply(var fn, var arg) ->
-          "[" + formatTermResolvedDepth(fn, depth) + " " + formatTermResolvedDepth(arg, depth) + "]";
+          "["
+              + formatTermResolvedDepth(fn, depth)
+              + " "
+              + formatTermResolvedDepth(arg, depth)
+              + "]";
       case UplcAst.Term.Constant(var c) -> formatConst(c);
       case UplcAst.Term.Delay(var body) -> "(delay " + formatTermResolvedDepth(body, depth) + ")";
       case UplcAst.Term.Force(var body) -> "(force " + formatTermResolvedDepth(body, depth) + ")";
       case UplcAst.Term.Error() -> "(error)";
       case UplcAst.Term.Builtin(int idx) ->
-          "(builtin " + snakeToCamel(camelToKebab(UplcAst.BuiltinFunction.byIndex(idx).name())) + ")";
+          "(builtin "
+              + snakeToCamel(camelToKebab(UplcAst.BuiltinFunction.byIndex(idx).name()))
+              + ")";
       case UplcAst.Term.Variable(var name) -> {
         // 1-based de Bruijn → outermost-based binder level for printing:
         // at `depth` local binders, index i (1=innermost) names level depth-i.
         int innermostIdx = name.deBruijnIndex();
         int outermostIdx = depth - innermostIdx;
-        yield outermostIdx >= 0 ? String.valueOf(outermostIdx)
-                                : String.valueOf(innermostIdx);
+        yield outermostIdx >= 0 ? String.valueOf(outermostIdx) : String.valueOf(innermostIdx);
       }
-      case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> formatConstrTermDepth(tag, fields, depth);
+      case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) ->
+          formatConstrTermDepth(tag, fields, depth);
       case UplcAst.Term.Case(var scrutinee, var branches) ->
           formatCaseResolved(scrutinee, branches, depth);
     };
   }
 
-  static String formatConstrTermDepth(java.math.BigInteger tag, List<UplcAst.Term> fields, int depth) {
+  static String formatConstrTermDepth(
+      java.math.BigInteger tag, List<UplcAst.Term> fields, int depth) {
     if (fields.isEmpty()) return "(constr " + tag + ")";
     StringJoiner sj = new StringJoiner(" ");
     for (UplcAst.Term f : fields) sj.add(formatTermResolvedDepth(f, depth));
     return "(constr " + tag + " " + sj + ")";
   }
 
-  static String formatCaseResolved(UplcAst.Term scrutinee, java.util.List<UplcAst.Term.Branch> branches, int depth) {
+  static String formatCaseResolved(
+      UplcAst.Term scrutinee, java.util.List<UplcAst.Term.Branch> branches, int depth) {
     var sb = new StringJoiner(" ");
     sb.add(formatTermResolvedDepth(scrutinee, depth));
     for (var b : branches) {
@@ -301,9 +326,12 @@ class ConformanceTest {
       case UplcAst.Term.Force(var body) -> "(force " + formatTerm(body) + ")";
       case UplcAst.Term.Error() -> "(error)";
       case UplcAst.Term.Builtin(int idx) ->
-          "(builtin " + snakeToCamel(camelToKebab(UplcAst.BuiltinFunction.byIndex(idx).name())) + ")";
+          "(builtin "
+              + snakeToCamel(camelToKebab(UplcAst.BuiltinFunction.byIndex(idx).name()))
+              + ")";
       case UplcAst.Term.Variable(var name) -> varName(name);
-      case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> formatConstrTerm(tag, fields);
+      case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) ->
+          formatConstrTerm(tag, fields);
       case UplcAst.Term.Case(var scrutinee, var branches) ->
           "(case " + formatTerm(scrutinee) + " ... " + branches.size() + " branches)";
     };
@@ -332,33 +360,40 @@ class ConformanceTest {
     }
     return sb.toString();
   }
+
   /** Convert snake_case to camelCase. */
   static String snakeToCamel(String snake) {
     StringBuilder sb = new StringBuilder();
     boolean cap = false;
     for (char c : snake.toCharArray()) {
-      if (c == '_') { cap = true; }
-      else if (cap) { sb.append(Character.toUpperCase(c)); cap = false; }
-      else { sb.append(c); }
+      if (c == '_') {
+        cap = true;
+      } else if (cap) {
+        sb.append(Character.toUpperCase(c));
+        cap = false;
+      } else {
+        sb.append(c);
+      }
     }
     return sb.toString();
   }
-
 
   static String formatConst(UplcAst.Const c) {
     return switch (c) {
       case UplcAst.Const.IntegerValue(var n) -> "(con integer " + n + ")";
       case UplcAst.Const.BoolValue(boolean b) -> "(con bool " + (b ? "True" : "False") + ")";
       case UplcAst.Const.UnitValue() -> "(con unit ())";
-      case UplcAst.Const.ByteStringValue(var bs) ->
-          "(con bytestring #" + HEX.formatHex(bs) + ")";
-      case UplcAst.Const.StringValue(var s) ->
-          "(con string " + escapeString(s) + ")";
+      case UplcAst.Const.ByteStringValue(var bs) -> "(con bytestring #" + HEX.formatHex(bs) + ")";
+      case UplcAst.Const.StringValue(var s) -> "(con string " + escapeString(s) + ")";
       case UplcAst.Const.ProtoList(var _, var elems) -> formatProtoList(elems);
       case UplcAst.Const.ProtoArray(var elems) -> formatProtoArray(elems);
       case UplcAst.Const.ValueValue(var assets) -> formatValueConst(assets);
       case UplcAst.Const.ProtoPair(var fst, var snd) ->
-          "(con (pair value value) (" + formatConstElement(fst) + ", " + formatConstElement(snd) + "))";
+          "(con (pair value value) ("
+              + formatConstElement(fst)
+              + ", "
+              + formatConstElement(snd)
+              + "))";
       case UplcAst.Const.DataValue(var cbor) -> formatDataValueCbor(cbor);
       case UplcAst.Const.Bls12_381_G1_Element(var bs) ->
           "(con bls12_381_G1_element 0x" + HEX.formatHex(bs) + ")";
@@ -384,8 +419,10 @@ class ConformanceTest {
     return "(con (array value) [" + sj + "])";
   }
 
-  /** Format a multi-asset Value constant (CIP-153):
-   *  {@code (con value [(#policy, [(#token, qty), ...]), ...])}. */
+  /**
+   * Format a multi-asset Value constant (CIP-153): {@code (con value [(#policy, [(#token, qty),
+   * ...]), ...])}.
+   */
   static String formatValueConst(
       java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> assets) {
     StringJoiner outer = new StringJoiner(", ");
@@ -429,23 +466,27 @@ class ConformanceTest {
   // Haskell-style names for the C0 control characters (0x00-0x1F), as Plutus
   // prints them: \a \b \t \n \v \f \r for 0x07-0x0D, abbreviations otherwise.
   private static final String[] C0_ESCAPES = {
-    "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "a", "b", "t", "n", "v", "f", "r",
-    "SO", "SI", "DLE", "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM",
-    "SUB", "ESC", "FS", "GS", "RS", "US"
+    "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "a", "b", "t", "n", "v", "f", "r", "SO", "SI",
+    "DLE", "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM", "SUB", "ESC", "FS", "GS",
+    "RS", "US"
   };
 
-  /** Escape a string body the way Plutus prints it: printable characters
-   *  (including Unicode, e.g. λ, ∈, €) stay literal; {@code \} and {@code "} are
-   *  escaped; C0 controls and DEL use Haskell-style named escapes. */
+  /**
+   * Escape a string body the way Plutus prints it: printable characters (including Unicode, e.g. λ,
+   * ∈, €) stay literal; {@code \} and {@code "} are escaped; C0 controls and DEL use Haskell-style
+   * named escapes.
+   */
   static String escapeString2(String s) {
     StringBuilder sb = new StringBuilder();
-    s.codePoints().forEach(cp -> {
-      if (cp == '\\') sb.append("\\\\");
-      else if (cp == '"') sb.append("\\\"");
-      else if (cp == 0x7F) sb.append("\\DEL");
-      else if (cp < 0x20) sb.append('\\').append(C0_ESCAPES[cp]);
-      else sb.appendCodePoint(cp);
-    });
+    s.codePoints()
+        .forEach(
+            cp -> {
+              if (cp == '\\') sb.append("\\\\");
+              else if (cp == '"') sb.append("\\\"");
+              else if (cp == 0x7F) sb.append("\\DEL");
+              else if (cp < 0x20) sb.append('\\').append(C0_ESCAPES[cp]);
+              else sb.appendCodePoint(cp);
+            });
     return sb.toString();
   }
 
@@ -470,7 +511,9 @@ class ConformanceTest {
       case UplcAst.Const.ByteStringValue(var bs) -> "B #" + HEX.formatHex(bs);
       case UplcAst.Const.DataValue(var cbor) -> {
         String wrapped = formatDataValueBare(cbor);
-        yield wrapped.startsWith("(") && wrapped.endsWith(")") ? wrapped.substring(1, wrapped.length() - 1) : wrapped;
+        yield wrapped.startsWith("(") && wrapped.endsWith(")")
+            ? wrapped.substring(1, wrapped.length() - 1)
+            : wrapped;
       }
       default -> formatConstElement(c);
     };
@@ -509,15 +552,18 @@ class ConformanceTest {
       }
       if ((cbor[0] & 0xFF) == 0xD8 || (cbor[0] & 0xFF) == 0xD9 || mt == 6) {
         var pair = Builtins.decodeCborConstr(cbor);
-        if (pair instanceof UplcAst.Const.ProtoPair p && p.fst() instanceof UplcAst.Const.IntegerValue tag) {
-           var sj = new StringJoiner(", ");
-           if (p.snd() instanceof UplcAst.Const.ProtoList fields) {
-             for (var f : fields.elements()) sj.add(formatDataField(f));
-           }
+        if (pair instanceof UplcAst.Const.ProtoPair p
+            && p.fst() instanceof UplcAst.Const.IntegerValue tag) {
+          var sj = new StringJoiner(", ");
+          if (p.snd() instanceof UplcAst.Const.ProtoList fields) {
+            for (var f : fields.elements()) sj.add(formatDataField(f));
+          }
           return "(Constr " + tag.value() + " [" + sj + "])";
         }
       }
-    } catch (Exception e) { /* fall through */ }
+    } catch (Exception e) {
+      /* fall through */
+    }
     return "B #" + HEX.formatHex(cbor);
   }
 
@@ -527,7 +573,7 @@ class ConformanceTest {
 
   /** Format a DataValue CBOR using constructor syntax when possible. */
   static String formatDataValueCbor(byte[] cbor) {
-    if (cbor.length == 3 && (cbor[0] & 0xFF) == 0xD8 && cbor[1] == 0x79 && cbor[2] == (byte)0x80)
+    if (cbor.length == 3 && (cbor[0] & 0xFF) == 0xD8 && cbor[1] == 0x79 && cbor[2] == (byte) 0x80)
       return "(con (list data) [])";
     return "(con data " + formatDataValueBare(cbor) + ")";
   }

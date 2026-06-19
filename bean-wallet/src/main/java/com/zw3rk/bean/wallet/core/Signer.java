@@ -26,8 +26,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Transaction signing: computes the txid, signs with payment keys, and assembles the
- * witness set + full transaction.
+ * Transaction signing: computes the txid, signs with payment keys, and assembles the witness set +
+ * full transaction.
  */
 public final class Signer {
 
@@ -36,9 +36,8 @@ public final class Signer {
   private Signer() {}
 
   /**
-   * Sign a built transaction.  For each input, finds the correct derivation
-   * path from the UTxO address bytes (falling back to sequential index if
-   * the address is unavailable).
+   * Sign a built transaction. For each input, finds the correct derivation path from the UTxO
+   * address bytes (falling back to sequential index if the address is unavailable).
    */
   public static byte[] sign(BuiltTransaction built, HdWallet wallet, int account, int network) {
     byte[] txId = Blake2b.hash256(built.bodyCbor());
@@ -65,13 +64,14 @@ public final class Signer {
   /**
    * Sign a built transaction whose inputs may belong to DIFFERENT accounts (coin control). Each
    * input's owning account is looked up from {@code accountByTxIn} (keyed by {@code "txidHex#ix"},
-   * defaulting to account 0); its derivation path is then resolved from the UTxO address within that
-   * account, exactly as the single-account signer does. Witnesses are de-duplicated by vkey, so two
-   * inputs sharing an address produce one witness (the canonical witness set).
+   * defaulting to account 0); its derivation path is then resolved from the UTxO address within
+   * that account, exactly as the single-account signer does. Witnesses are de-duplicated by vkey,
+   * so two inputs sharing an address produce one witness (the canonical witness set).
    */
   public static byte[] sign(
       BuiltTransaction built, HdWallet wallet, Map<String, Integer> accountByTxIn, int network) {
-    byte[] witnessSet = TxCborEncoder.encodeWitnessSet(witnesses(built, wallet, accountByTxIn, network));
+    byte[] witnessSet =
+        TxCborEncoder.encodeWitnessSet(witnesses(built, wallet, accountByTxIn, network));
     return TxCborEncoder.encodeFullTx(built.bodyCbor(), witnessSet, true);
   }
 

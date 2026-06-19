@@ -156,7 +156,6 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return real != null ? real : ConwayDefaults.pparams();
   }
 
-
   /**
    * {@code QueryHardFork}: {@code [1]} (tag 0) GetInterpreter, {@code [1]} (tag 1) GetCurrentEra.
    */

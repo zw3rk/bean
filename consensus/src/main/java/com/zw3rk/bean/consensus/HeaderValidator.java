@@ -136,13 +136,15 @@ public final class HeaderValidator {
     if (!checkLeadership) {
       return true;
     }
-    return LeaderElection.isLeader(LeaderElection.leaderValue(d.vrfOutput()), sigma, activeSlotCoeff);
+    return LeaderElection.isLeader(
+        LeaderElection.leaderValue(d.vrfOutput()), sigma, activeSlotCoeff);
   }
 
   /**
    * The fields of a Conway {@code [header_body, kes_signature]} the trust-chain checks consume,
    * decoded once. A private, single-use carrier that never escapes {@link #verify}; the byte[]
-   * fields are intentionally <em>not</em> defensively copied (per-block hot path, no aliasing risk).
+   * fields are intentionally <em>not</em> defensively copied (per-block hot path, no aliasing
+   * risk).
    */
   private record DecodedHeader(
       long slot,
@@ -158,9 +160,9 @@ public final class HeaderValidator {
       byte[] kesSignature) {}
 
   /**
-   * Decode {@code [header_body, kes_signature]} and the 10-field {@code header_body} into the fields
-   * {@link #verify} needs. Empty when the header is structurally malformed (a negative slot) — the
-   * one decode-boundary check, kept apart from the cryptographic trust-chain checks.
+   * Decode {@code [header_body, kes_signature]} and the 10-field {@code header_body} into the
+   * fields {@link #verify} needs. Empty when the header is structurally malformed (a negative slot)
+   * — the one decode-boundary check, kept apart from the cryptographic trust-chain checks.
    */
   private static Optional<DecodedHeader> decodeHeader(byte[] header) {
     CborReader r = new CborReader(MemorySegment.ofArray(header));

@@ -95,23 +95,56 @@ public final class ReplayBenchmarkMain {
     /** A copy with {@code correct} replaced (the rest unchanged). */
     public ReplayResult withCorrect(boolean correct) {
       return new ReplayResult(
-          blocks, slots, bytes, wallNanos, stageNanos, correct, tipSlot, tipBlockNo, heapUsedBytes,
-          gcMillis, headerDivergences, ocertViolations, futureProtocolVersions);
+          blocks,
+          slots,
+          bytes,
+          wallNanos,
+          stageNanos,
+          correct,
+          tipSlot,
+          tipBlockNo,
+          heapUsedBytes,
+          gcMillis,
+          headerDivergences,
+          ocertViolations,
+          futureProtocolVersions);
     }
 
     /** A copy with the heap/GC measurements filled in. */
     public ReplayResult withHeapGc(long heapUsedBytes, long gcMillis) {
       return new ReplayResult(
-          blocks, slots, bytes, wallNanos, stageNanos, correct, tipSlot, tipBlockNo, heapUsedBytes,
-          gcMillis, headerDivergences, ocertViolations, futureProtocolVersions);
+          blocks,
+          slots,
+          bytes,
+          wallNanos,
+          stageNanos,
+          correct,
+          tipSlot,
+          tipBlockNo,
+          heapUsedBytes,
+          gcMillis,
+          headerDivergences,
+          ocertViolations,
+          futureProtocolVersions);
     }
 
     /** A copy with the header-monitor stats filled in. */
     public ReplayResult withHeaderStats(
         long headerDivergences, long ocertViolations, long futureProtocolVersions) {
       return new ReplayResult(
-          blocks, slots, bytes, wallNanos, stageNanos, correct, tipSlot, tipBlockNo, heapUsedBytes,
-          gcMillis, headerDivergences, ocertViolations, futureProtocolVersions);
+          blocks,
+          slots,
+          bytes,
+          wallNanos,
+          stageNanos,
+          correct,
+          tipSlot,
+          tipBlockNo,
+          heapUsedBytes,
+          gcMillis,
+          headerDivergences,
+          ocertViolations,
+          futureProtocolVersions);
     }
   }
 

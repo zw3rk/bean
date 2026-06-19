@@ -16,18 +16,15 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -282,7 +279,8 @@ public final class HeaderMonitor {
       currentEpoch++;
     }
     byte[] epochNonce = nonces.epoch().value();
-    String issuerHex = HexFormat.of().formatHex(header.issuerVkeyHash()); // poolId = hash(cold vkey)
+    String issuerHex =
+        HexFormat.of().formatHex(header.issuerVkeyHash()); // poolId = hash(cold vkey)
 
     // CONS-10: flag when the followed chain's protocol major version increases — an (intra-era)
     // hard fork whose new rules bean's frozen validation may predate. Logged once per new major.
@@ -372,13 +370,7 @@ public final class HeaderMonitor {
       Ratio sigma = Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
       ok =
           HeaderValidator.verify(
-              raw,
-              epochNonce,
-              sigma,
-              activeSlotCoeff,
-              slotsPerKesPeriod,
-              maxKesEvolutions,
-              true);
+              raw, epochNonce, sigma, activeSlotCoeff, slotsPerKesPeriod, maxKesEvolutions, true);
       leadershipChecked++;
     } else {
       // Genuinely deferred only when no live distribution is wired; with the tracker live, an

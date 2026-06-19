@@ -116,9 +116,11 @@ final class UtxoGraphView {
   // When on, edges are drawn as log-scaled flow ribbons (wider = more lovelace) — a Sankey look.
   private boolean sankey = false;
   // Layout mode. false = anchored (all current UTxOs in one column, history left, pending right);
-  // true = timeline (each leaf hangs next to its tx, so a self-send chain reads as a straight spine).
+  // true = timeline (each leaf hangs next to its tx, so a self-send chain reads as a straight
+  // spine).
   private boolean timeline = false;
-  // The user's hand-sorted top→bottom order of the anchor-column cards (card ids; empty = automatic).
+  // The user's hand-sorted top→bottom order of the anchor-column cards (card ids; empty =
+  // automatic).
   // Only meaningful in anchored mode — see the drag handlers in rebuild().
   private final List<String> manualOrder = new ArrayList<>();
   // Scene-y where the current card drag began (only one card drags at a time).
@@ -132,7 +134,8 @@ final class UtxoGraphView {
   private static final double MIN_ZOOM = 0.2;
   private static final double MAX_ZOOM = 4.0;
 
-  // Coin control: the user's selected current UTxOs (keys "txid#ix"), and — refreshed each rebuild —
+  // Coin control: the user's selected current UTxOs (keys "txid#ix"), and — refreshed each rebuild
+  // —
   // the spendable entry + owning account for every current UTxO shown, so a selection can be turned
   // into a transaction (manual coin selection). `selectGesture`/`cardDragged` disambiguate a
   // Cmd/Ctrl-click (select) from a plain drag (reorder) within the shared card mouse handlers.
@@ -165,8 +168,10 @@ final class UtxoGraphView {
 
   Region build() {
     canvas.setStyle("-fx-background-color: #f4f4f6;");
-    // The canvas is scaled by `zoom`; a Group around it reports the scaled bounds so the scroll pane
-    // scrollbars track the zoomed content. (A ScrollPane sizes a Group child to the child's bounds.)
+    // The canvas is scaled by `zoom`; a Group around it reports the scaled bounds so the scroll
+    // pane
+    // scrollbars track the zoomed content. (A ScrollPane sizes a Group child to the child's
+    // bounds.)
     canvas.getTransforms().add(zoom);
     Group zoomGroup = new Group(canvas);
     scroll = new ScrollPane(zoomGroup);
@@ -254,7 +259,8 @@ final class UtxoGraphView {
               lastHistory = h;
               rebuild();
             });
-    // Right-click anywhere: a quick "Send selected to…" that sweeps the whole selection (− fee) to a
+    // Right-click anywhere: a quick "Send selected to…" that sweeps the whole selection (− fee) to
+    // a
     // prompted address (the bottom bar covers partial amounts). Both are coin-control triggers.
     ContextMenu menu = new ContextMenu();
     MenuItem sendItem = new MenuItem("Send selected to…");
@@ -306,8 +312,7 @@ final class UtxoGraphView {
           rebuild();
         });
 
-    HBox bar =
-        new HBox(12, selectionSummary, ccToField, ccAllChk, ccAmountField, send, clear);
+    HBox bar = new HBox(12, selectionSummary, ccToField, ccAllChk, ccAmountField, send, clear);
     bar.setAlignment(Pos.CENTER_LEFT);
     bar.setPadding(new Insets(8, 10, 8, 10));
     bar.setStyle(
@@ -335,11 +340,13 @@ final class UtxoGraphView {
     Bounds vp = scroll.getViewportBounds();
     double contentW = canvas.getWidth();
     double contentH = canvas.getHeight();
-    // The content point (pre-scale) currently shown at the viewport centre — kept fixed across zoom.
+    // The content point (pre-scale) currently shown at the viewport centre — kept fixed across
+    // zoom.
     double cx =
         (scroll.getHvalue() * Math.max(0, contentW * s0 - vp.getWidth()) + vp.getWidth() / 2) / s0;
     double cy =
-        (scroll.getVvalue() * Math.max(0, contentH * s0 - vp.getHeight()) + vp.getHeight() / 2) / s0;
+        (scroll.getVvalue() * Math.max(0, contentH * s0 - vp.getHeight()) + vp.getHeight() / 2)
+            / s0;
     zoom.setX(s1);
     zoom.setY(s1);
     scroll.layout(); // recompute the scrollable range at the new scale before re-centring
@@ -376,7 +383,8 @@ final class UtxoGraphView {
         accountByKey.put(u.txIdHex() + "#" + u.index(), a);
       }
     }
-    // Current unspent outputs in this scope, tagged with their account. Snapshot the spendable entry
+    // Current unspent outputs in this scope, tagged with their account. Snapshot the spendable
+    // entry
     // + owning account per key so a selection can be turned into a coin-control transaction.
     List<GraphLayout.Utxo> utxos = new ArrayList<>();
     spendableByKey.clear();
@@ -540,7 +548,9 @@ final class UtxoGraphView {
     return true;
   }
 
-  /** A redraw recipe for one edge touching a draggable card: the card-side endpoint moves with it. */
+  /**
+   * A redraw recipe for one edge touching a draggable card: the card-side endpoint moves with it.
+   */
   private record EdgeBinding(
       Path path, boolean cardIsSource, double otherX, double otherY, double cardX) {}
 
@@ -666,8 +676,7 @@ final class UtxoGraphView {
         accounts.add(a);
       }
     }
-    String accts =
-        accounts.size() > 1 ? "  ·  " + accounts.size() + " accounts" : "";
+    String accts = accounts.size() > 1 ? "  ·  " + accounts.size() + " accounts" : "";
     selectionSummary.setText(
         selectedKeys.size()
             + (selectedKeys.size() == 1 ? " UTxO" : " UTxOs")
@@ -689,7 +698,8 @@ final class UtxoGraphView {
       try {
         amount = (long) (Double.parseDouble(ccAmountField.getText().trim()) * 1_000_000L);
       } catch (NumberFormatException ex) {
-        alert(Alert.AlertType.WARNING, "Invalid amount", "Enter an amount in ADA, or tick send-all.");
+        alert(
+            Alert.AlertType.WARNING, "Invalid amount", "Enter an amount in ADA, or tick send-all.");
         return;
       }
       if (amount <= 0) {
@@ -700,15 +710,17 @@ final class UtxoGraphView {
     coinControlSend(to, amount, sendAll);
   }
 
-  /** The right-click quick path: prompt for an address and sweep the whole selection (− fee) to it. */
+  /**
+   * The right-click quick path: prompt for an address and sweep the whole selection (− fee) to it.
+   */
   private void promptSendSelected() {
     if (selectedKeys.isEmpty()) {
       return;
     }
-    TextInputDialog dialog = new TextInputDialog(ccToField == null ? "" : ccToField.getText().trim());
+    TextInputDialog dialog =
+        new TextInputDialog(ccToField == null ? "" : ccToField.getText().trim());
     dialog.setTitle("Send selected UTxOs");
-    dialog.setHeaderText(
-        "Send all " + selectedKeys.size() + " selected UTxO(s) (minus fee) to:");
+    dialog.setHeaderText("Send all " + selectedKeys.size() + " selected UTxO(s) (minus fee) to:");
     dialog.setContentText("Address:");
     dialog.getDialogPane().setMinWidth(520);
     dialog.showAndWait().ifPresent(addr -> coinControlSend(addr.trim(), null, true));
@@ -855,8 +867,7 @@ final class UtxoGraphView {
                 });
           } catch (Exception ex) {
             Platform.runLater(
-                () ->
-                    alert(Alert.AlertType.ERROR, "Send failed", String.valueOf(ex.getMessage())));
+                () -> alert(Alert.AlertType.ERROR, "Send failed", String.valueOf(ex.getMessage())));
           }
         });
   }
@@ -869,7 +880,8 @@ final class UtxoGraphView {
       byte[] changeAddr,
       Set<Integer> accounts,
       long sent) {
-    MempoolView.Entry entry = SendPanel.pendingEntry(txId, built, recipient, changeAddr, accounts, sent);
+    MempoolView.Entry entry =
+        SendPanel.pendingEntry(txId, built, recipient, changeAddr, accounts, sent);
     MempoolView current = store.mempoolProperty().get();
     List<MempoolView.Entry> entries =
         new ArrayList<>(current != null ? current.entries() : List.of());
@@ -973,7 +985,9 @@ final class UtxoGraphView {
     // Tint each card by its owning account (procedural colour); a UTxO of unknown account is plain.
     String bg = node.account() >= 0 ? accountColor(node.account(), 0.16, 1.0) : "white";
     String border =
-        selected ? "#4338ca" : (node.account() >= 0 ? accountColor(node.account(), 0.5, 0.78) : "#cbd5e1");
+        selected
+            ? "#4338ca"
+            : (node.account() >= 0 ? accountColor(node.account(), 0.5, 0.78) : "#cbd5e1");
     box.setStyle(
         "-fx-background-color: "
             + bg

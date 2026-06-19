@@ -100,7 +100,9 @@ public final class HdWallet {
     return deriveStakingKey(account).key();
   }
 
-  /** A BIP-44 derivation path component pair: the chain {@code role} (external/internal) + index. */
+  /**
+   * A BIP-44 derivation path component pair: the chain {@code role} (external/internal) + index.
+   */
   public record DerivationPath(int role, int index) {}
 
   /**
@@ -120,7 +122,7 @@ public final class HdWallet {
     Map<String, DerivationPath> cache = netCache.get(network);
     if (cache != null) return cache;
     cache = new HashMap<>();
-    for (int role : new int[]{ROLE_EXTERNAL, ROLE_INTERNAL}) {
+    for (int role : new int[] {ROLE_EXTERNAL, ROLE_INTERNAL}) {
       for (int i = 0; i < scanLimit; i++) {
         byte[] pkHash = paymentKeyHash(account, role, i);
         String addr = AddressBuilder.buildEnterpriseAddress(pkHash, network);

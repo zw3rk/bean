@@ -17,19 +17,18 @@
 package com.zw3rk.bean.ledger.conway;
 
 /**
- * A stake account (Conway {@code DState} accounts entry): a staking
- * credential's reward-account {@code rewards} balance and the stake pool it
- * delegates to ({@code poolDelegation}, the 28-byte pool id, or {@code null} if
- * undelegated). Decoded from the snapshot's {@code dsAccounts} map; drives the
- * stake distribution (a credential's stake = its UTxO coin + reward balance,
- * attributed to its delegated pool) and the reward payout. The deposit and
- * DRep-delegation fields are not retained here.
+ * A stake account (Conway {@code DState} accounts entry): a staking credential's reward-account
+ * {@code rewards} balance and the stake pool it delegates to ({@code poolDelegation}, the 28-byte
+ * pool id, or {@code null} if undelegated). Decoded from the snapshot's {@code dsAccounts} map;
+ * drives the stake distribution (a credential's stake = its UTxO coin + reward balance, attributed
+ * to its delegated pool) and the reward payout. The deposit and DRep-delegation fields are not
+ * retained here.
  */
 public record StakeAccount(long rewards, byte[] poolDelegation) {
 
   /**
-   * Defensively copies {@code poolDelegation} (may be {@code null} when undelegated); the
-   * {@link #poolDelegation()} accessor returns the internal array, which must not be mutated.
+   * Defensively copies {@code poolDelegation} (may be {@code null} when undelegated); the {@link
+   * #poolDelegation()} accessor returns the internal array, which must not be mutated.
    */
   public StakeAccount {
     poolDelegation = poolDelegation == null ? null : poolDelegation.clone();

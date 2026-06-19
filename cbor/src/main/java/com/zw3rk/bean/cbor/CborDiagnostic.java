@@ -21,9 +21,10 @@ import java.lang.foreign.ValueLayout;
 import java.util.HexFormat;
 
 /**
- * Render CBOR bytes as a best-effort <a href="https://www.rfc-editor.org/rfc/rfc8949#section-8">CBOR
- * diagnostic notation</a> string (e.g. {@code [6, [[0, h'ab']]]}) — for making a structured
- * ledger/protocol error legible instead of a meaningless {@code [B@…} array {@code toString}.
+ * Render CBOR bytes as a best-effort <a
+ * href="https://www.rfc-editor.org/rfc/rfc8949#section-8">CBOR diagnostic notation</a> string (e.g.
+ * {@code [6, [[0, h'ab']]]}) — for making a structured ledger/protocol error legible instead of a
+ * meaningless {@code [B@…} array {@code toString}.
  */
 public final class CborDiagnostic {
 

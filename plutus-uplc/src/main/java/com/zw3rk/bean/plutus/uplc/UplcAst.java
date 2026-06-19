@@ -16,20 +16,19 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
-import java.math.BigInteger;
 import java.util.List;
 
 /**
- * UPLC (Untyped Plutus Core) AST — the intermediate language Plutus scripts
- * compile to. Modeled as idiomatic Java 25: sealed interfaces for sum types,
- * records for product types, exhaustive pattern-matching switch.
+ * UPLC (Untyped Plutus Core) AST — the intermediate language Plutus scripts compile to. Modeled as
+ * idiomatic Java 25: sealed interfaces for sum types, records for product types, exhaustive
+ * pattern-matching switch.
  *
- * <p>The AST mirrors PluC's {@code uplc_ast.h} but structured the Java way:
- * closures are {@link Closure} (term + environment), not separate node types.
- * Builtin functions carry their arity and cost-function index directly.
+ * <p>The AST mirrors PluC's {@code uplc_ast.h} but structured the Java way: closures are {@link
+ * Closure} (term + environment), not separate node types. Builtin functions carry their arity and
+ * cost-function index directly.
  *
- * <p>Terms are immutable. Substitution produces new terms rather than mutating
- * in place. The de Bruijn index {@code 0} means the closest binder.
+ * <p>Terms are immutable. Substitution produces new terms rather than mutating in place. The de
+ * Bruijn index {@code 0} means the closest binder.
  *
  * @see <a href="https://github.com/IntersectMBO/plutus">Plutus Core spec</a>
  */
@@ -100,9 +99,9 @@ public final class UplcAst {
   // ---- Name -------------------------------------------------------------------
 
   /**
-   * A variable name. Either textual (for pretty-printing) or de Bruijn.
-   * Textual names carry the string; de Bruijn indices are stored in the
-   * {@link Variable} term itself (the index is the Name, not a field).
+   * A variable name. Either textual (for pretty-printing) or de Bruijn. Textual names carry the
+   * string; de Bruijn indices are stored in the {@link Variable} term itself (the index is the
+   * Name, not a field).
    */
   public record Name(String text, int deBruijnIndex) {
     public static final Name WILDCARD = new Name("_", 0);
@@ -139,41 +138,49 @@ public final class UplcAst {
           Const.ValueValue {
 
     record IntegerValue(java.math.BigInteger value) implements Const {}
+
     record ByteStringValue(byte[] bytes) implements Const {
       public ByteStringValue {
         bytes = bytes.clone();
       }
     }
+
     record StringValue(String value) implements Const {}
+
     record UnitValue() implements Const {}
+
     record BoolValue(boolean value) implements Const {}
+
     record DataValue(byte[] cbor) implements Const {
       public DataValue {
         cbor = cbor.clone();
       }
     }
+
     record Bls12_381_G1_Element(byte[] compressed) implements Const {
       public Bls12_381_G1_Element {
         compressed = compressed.clone();
       }
     }
+
     record Bls12_381_G2_Element(byte[] compressed) implements Const {
       public Bls12_381_G2_Element {
         compressed = compressed.clone();
       }
     }
+
     record Bls12_381_MlResult(byte[] bytes) implements Const {
       public Bls12_381_MlResult {
         bytes = bytes.clone();
       }
     }
+
     /**
-     * A built-in {@code list a}. {@code elementType} records the element type
-     * {@code a} (coarsely — {@link Type}) so that empty lists remain typed:
-     * {@code mkCons} unlifts its head AS the list's element type, so consing a
-     * mismatched head onto an empty {@code list data} (e.g. from {@code mkNilData})
-     * must fail. {@code null} means the type is unknown and is inferred from the
-     * head element (non-empty) or left permissive (empty literals).
+     * A built-in {@code list a}. {@code elementType} records the element type {@code a} (coarsely —
+     * {@link Type}) so that empty lists remain typed: {@code mkCons} unlifts its head AS the list's
+     * element type, so consing a mismatched head onto an empty {@code list data} (e.g. from {@code
+     * mkNilData}) must fail. {@code null} means the type is unknown and is inferred from the head
+     * element (non-empty) or left permissive (empty literals).
      */
     record ProtoList(Type elementType, List<Const> elements) implements Const {
       /** Untyped list — element type unknown/inferred. */
@@ -182,8 +189,10 @@ public final class UplcAst {
       }
     }
 
-    /** A built-in {@code Array a} (CIP-138, {@code DefaultUniProtoArray}) — a
-     *  distinct type from {@link ProtoList} with constant-time indexing. */
+    /**
+     * A built-in {@code Array a} (CIP-138, {@code DefaultUniProtoArray}) — a distinct type from
+     * {@link ProtoList} with constant-time indexing.
+     */
     record ProtoArray(List<Const> elements) implements Const {}
 
     record ProtoPair(Const fst, Const snd) implements Const {}
@@ -191,12 +200,11 @@ public final class UplcAst {
     /**
      * A built-in multi-asset {@code Value} (CIP-153, {@code DefaultUniValue}).
      *
-     * <p>Canonical nested map {@code policyId -> tokenName -> quantity}, keyed by
-     * the <b>lowercase hex</b> of each bytestring (hex lexicographic order equals
-     * byte lexicographic order, so a {@link java.util.SortedMap} keeps the
-     * CIP-153 canonical ordering for free). Invariants — enforced where values
-     * are built: strictly-ascending unique keys at both levels, no empty inner
-     * maps, no zero quantities. The maps are made deeply immutable here.
+     * <p>Canonical nested map {@code policyId -> tokenName -> quantity}, keyed by the <b>lowercase
+     * hex</b> of each bytestring (hex lexicographic order equals byte lexicographic order, so a
+     * {@link java.util.SortedMap} keeps the CIP-153 canonical ordering for free). Invariants —
+     * enforced where values are built: strictly-ascending unique keys at both levels, no empty
+     * inner maps, no zero quantities. The maps are made deeply immutable here.
      */
     record ValueValue(
         java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> assets)
@@ -205,7 +213,8 @@ public final class UplcAst {
         var copy =
             new java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>>();
         for (var e : assets.entrySet()) {
-          copy.put(e.getKey(),
+          copy.put(
+              e.getKey(),
               java.util.Collections.unmodifiableSortedMap(new java.util.TreeMap<>(e.getValue())));
         }
         assets = java.util.Collections.unmodifiableSortedMap(copy);
@@ -217,28 +226,32 @@ public final class UplcAst {
 
   /** A UPLC type tag for builtin force-type annotations. */
   public enum Type {
-    INTEGER, BYTESTRING, STRING, UNIT, BOOL,
-    PAIR, LIST, DATA
+    INTEGER,
+    BYTESTRING,
+    STRING,
+    UNIT,
+    BOOL,
+    PAIR,
+    LIST,
+    DATA
   }
 
   // ---- Builtins ---------------------------------------------------------------
 
   /**
-   * The set of builtin functions. The first ctor argument is the <b>flat
-   * encoding tag</b> — it is on the wire and <b>must equal the canonical Plutus
-   * {@code DefaultFun} {@code Flat} tag exactly</b> (a fixed 7-bit field,
-   * {@code builtinTagWidth = 7}). The tags below are the upstream
-   * {@code IntersectMBO/plutus} {@code PlutusCore.Default.Builtins}
-   * {@code instance Flat DefaultFun} assignments (verified against the canonical
-   * {@code uplc} decoder); the map is append-only and never reordered, so it is
-   * stable across Plutus versions. Constants are declared in tag order.
+   * The set of builtin functions. The first ctor argument is the <b>flat encoding tag</b> — it is
+   * on the wire and <b>must equal the canonical Plutus {@code DefaultFun} {@code Flat} tag
+   * exactly</b> (a fixed 7-bit field, {@code builtinTagWidth = 7}). The tags below are the upstream
+   * {@code IntersectMBO/plutus} {@code PlutusCore.Default.Builtins} {@code instance Flat
+   * DefaultFun} assignments (verified against the canonical {@code uplc} decoder); the map is
+   * append-only and never reordered, so it is stable across Plutus versions. Constants are declared
+   * in tag order.
    *
-   * <p>{@code byIndex(tag)} resolves a tag to its builtin via the {@code index}
-   * field (not declaration ordinal), so adding/removing constants cannot silently
-   * shift the wire mapping. The five {@code *_AGGREGATE} builtins are <b>not</b>
-   * canonical {@code DefaultFun} members (no upstream Flat tag); they are given
-   * out-of-band sentinel tags (≥200) so they can never collide with a real
-   * on-chain tag while remaining addressable by name for the textual parser.
+   * <p>{@code byIndex(tag)} resolves a tag to its builtin via the {@code index} field (not
+   * declaration ordinal), so adding/removing constants cannot silently shift the wire mapping. The
+   * five {@code *_AGGREGATE} builtins are <b>not</b> canonical {@code DefaultFun} members (no
+   * upstream Flat tag); they are given out-of-band sentinel tags (≥200) so they can never collide
+   * with a real on-chain tag while remaining addressable by name for the textual parser.
    *
    * <p>The second ctor argument is the builtin's arity (number of term args).
    */
@@ -401,8 +414,13 @@ public final class UplcAst {
       this.arity = arity;
     }
 
-    public int index() { return index; }
-    public int arity() { return arity; }
+    public int index() {
+      return index;
+    }
+
+    public int arity() {
+      return arity;
+    }
 
     // Resolve by the wire tag (the `index` field), NOT by declaration ordinal,
     // so the flat mapping is decoupled from enum order and tolerates gaps (e.g.

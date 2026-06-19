@@ -19,7 +19,6 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.Comparator;
 
@@ -54,10 +53,10 @@ public final class MemPackTxOut {
    * UtxoEntry} — coin, payment/stake credential, multi-asset value, datum option <b>and the
    * reference script</b> (tag-5 {@code script_ref}). The single canonical snapshot-TxOut decode:
    * re-encode to Conway CBOR via {@link #toConwayTxOut} then decode through {@link
-   * ConwayTx#decodeTxOutEntry}, the same path the live block sink uses — so a snapshot-loaded output
-   * carries the same reference script / inline datum a block-loaded one does (TX-10: a pre-snapshot
-   * reference script is resolvable for phase-2, no longer silently null). Composing the two
-   * production-proven decoders adds no new MemPack byte-offset parsing.
+   * ConwayTx#decodeTxOutEntry}, the same path the live block sink uses — so a snapshot-loaded
+   * output carries the same reference script / inline datum a block-loaded one does (TX-10: a
+   * pre-snapshot reference script is resolvable for phase-2, no longer silently null). Composing
+   * the two production-proven decoders adds no new MemPack byte-offset parsing.
    */
   public static UtxoEntry toUtxoEntry(MemorySegment v, int networkId) {
     return ConwayTx.decodeTxOutEntry(toConwayTxOut(v, networkId));
@@ -300,7 +299,8 @@ public final class MemPackTxOut {
                 w.writeBytes(name);
                 // Canonical integer encoding (cborg / cardano-binary encodeInteger): a plain uint
                 // for the full unsigned-64-bit range [0, 2^64-1], a tag-2/3 bignum only beyond it,
-                // with minimal big-endian magnitude. The previous hand-rolled branch wrongly emitted
+                // with minimal big-endian magnitude. The previous hand-rolled branch wrongly
+                // emitted
                 // a tag-2 bignum for amounts in (2^63-1, 2^64-1] — legal native-asset quantities —
                 // diverging byte-for-byte from the node. writeInteger is the reference encoder also
                 // used by MaryValueEncoder.

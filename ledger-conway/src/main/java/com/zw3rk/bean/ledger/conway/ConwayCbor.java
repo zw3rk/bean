@@ -32,7 +32,9 @@ final class ConwayCbor {
 
   private ConwayCbor() {}
 
-  /** Materialise a {@link MemorySegment} as a {@code byte[]} (the decoders' verbatim-bytes helper). */
+  /**
+   * Materialise a {@link MemorySegment} as a {@code byte[]} (the decoders' verbatim-bytes helper).
+   */
   static byte[] bytes(MemorySegment segment) {
     return segment.toArray(ValueLayout.JAVA_BYTE);
   }
@@ -52,7 +54,9 @@ final class ConwayCbor {
     void read(byte[] key);
   }
 
-  /** Iterate an array (definite or indefinite), invoking {@code item} positioned at each element. */
+  /**
+   * Iterate an array (definite or indefinite), invoking {@code item} positioned at each element.
+   */
   static void forEachItem(CborReader r, ItemReader item) {
     long n = r.readArrayHeader();
     if (n < 0) {

@@ -19,9 +19,7 @@ package com.zw3rk.bean.wallet.core;
 import java.util.Arrays;
 import java.util.List;
 
-/**
- * A built (but unsigned) transaction, ready for signing.
- */
+/** A built (but unsigned) transaction, ready for signing. */
 public record BuiltTransaction(
     byte[] bodyCbor,
     List<TxCborEncoder.TxInput> inputs,
@@ -48,8 +46,7 @@ public record BuiltTransaction(
 
   @Override
   public int hashCode() {
-    return 31 * 31 * (31 * Arrays.hashCode(bodyCbor)
-        + Long.hashCode(fee))
+    return 31 * 31 * (31 * Arrays.hashCode(bodyCbor) + Long.hashCode(fee))
         + Long.hashCode(totalInput)
         + Long.hashCode(change)
         + Long.hashCode(ttlSlot);

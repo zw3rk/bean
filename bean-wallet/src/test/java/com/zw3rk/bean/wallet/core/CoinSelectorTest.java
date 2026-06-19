@@ -31,17 +31,17 @@ final class CoinSelectorTest {
 
   @Test
   void insufficientFundsReturnsEmpty() {
-    var utxos = java.util.List.of(
-        new CoinSelector.Utxo(new byte[32], 0, 500, null),
-        new CoinSelector.Utxo(new byte[32], 1, 400, null));
+    var utxos =
+        java.util.List.of(
+            new CoinSelector.Utxo(new byte[32], 0, 500, null),
+            new CoinSelector.Utxo(new byte[32], 1, 400, null));
     var result = CoinSelector.largestFirst(utxos, 1_000_000, 44);
     assertTrue(result.isEmpty());
   }
 
   @Test
   void exactMatchSelectsAll() {
-    var utxos = java.util.List.of(
-        new CoinSelector.Utxo(new byte[32], 0, 2_000_000, null));
+    var utxos = java.util.List.of(new CoinSelector.Utxo(new byte[32], 0, 2_000_000, null));
     var result = CoinSelector.largestFirst(utxos, 1_000_000, 44);
     assertTrue(result.isPresent());
     assertEquals(1, result.get().inputs().size());
@@ -50,10 +50,11 @@ final class CoinSelectorTest {
 
   @Test
   void selectsLargestFirst() {
-    var utxos = java.util.List.of(
-        new CoinSelector.Utxo(new byte[32], 0, 100, null),
-        new CoinSelector.Utxo(new byte[32], 1, 1_000_000, null),
-        new CoinSelector.Utxo(new byte[32], 2, 200, null));
+    var utxos =
+        java.util.List.of(
+            new CoinSelector.Utxo(new byte[32], 0, 100, null),
+            new CoinSelector.Utxo(new byte[32], 1, 1_000_000, null),
+            new CoinSelector.Utxo(new byte[32], 2, 200, null));
     var result = CoinSelector.largestFirst(utxos, 500_000, 44);
     assertTrue(result.isPresent());
     assertEquals(1, result.get().inputs().size());
@@ -62,9 +63,10 @@ final class CoinSelectorTest {
 
   @Test
   void selectionHasNonNegativeChange() {
-    var utxos = java.util.List.of(
-        new CoinSelector.Utxo(new byte[32], 0, 2_000_000, null),
-        new CoinSelector.Utxo(new byte[32], 1, 3_000_000, null));
+    var utxos =
+        java.util.List.of(
+            new CoinSelector.Utxo(new byte[32], 0, 2_000_000, null),
+            new CoinSelector.Utxo(new byte[32], 1, 3_000_000, null));
     var result = CoinSelector.largestFirst(utxos, 1_000_000, 44);
     assertTrue(result.isPresent());
     assertTrue(result.get().change() >= 0, "change must be >= 0, got " + result.get().change());

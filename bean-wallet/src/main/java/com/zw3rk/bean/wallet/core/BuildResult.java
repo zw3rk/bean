@@ -19,9 +19,10 @@ package com.zw3rk.bean.wallet.core;
 /**
  * The outcome of building a wallet transaction: either a {@link Built} transaction or a specific,
  * distinguishable failure. {@link TransactionBuilder} previously collapsed all failures into a bare
- * {@code null}, so the UI could not tell "insufficient funds" apart from "the fee did not stabilise"
- * or "the change would be dust" — and mislabelled the latter two as insufficient funds. Modelling
- * the failures as a sealed hierarchy lets callers match exhaustively and report the real cause.
+ * {@code null}, so the UI could not tell "insufficient funds" apart from "the fee did not
+ * stabilise" or "the change would be dust" — and mislabelled the latter two as insufficient funds.
+ * Modelling the failures as a sealed hierarchy lets callers match exhaustively and report the real
+ * cause.
  */
 public sealed interface BuildResult {
 

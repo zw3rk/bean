@@ -32,7 +32,9 @@ public interface TxProvider {
    * wire size in bytes, and the inner standalone Conway tx CBOR (for {@code MsgReplyTxs}).
    */
   record Entry(byte[] txId, long size, byte[] tx) {
-    /** Defensively copies the tx-id and tx bytes; accessors return the internal (read-only) arrays. */
+    /**
+     * Defensively copies the tx-id and tx bytes; accessors return the internal (read-only) arrays.
+     */
     public Entry {
       txId = txId.clone();
       tx = tx.clone();
@@ -49,8 +51,8 @@ public interface TxProvider {
   /**
    * A monotone version bumped whenever the underlying mempool gains a transaction. Capture it
    * before an {@link #entriesFrom} check, then pass it to {@link #awaitChange}. The default (for a
-   * static/test provider with no change signal) is a constant, so {@link #awaitChange} simply
-   * waits out the timeout; the mempool-backed provider overrides both to be event-driven. Keeping a
+   * static/test provider with no change signal) is a constant, so {@link #awaitChange} simply waits
+   * out the timeout; the mempool-backed provider overrides both to be event-driven. Keeping a
    * default here also preserves {@code TxProvider}'s single-abstract-method (lambda) form.
    */
   default long changeVersion() {

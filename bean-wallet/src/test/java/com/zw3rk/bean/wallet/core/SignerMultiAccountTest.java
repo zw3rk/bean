@@ -75,9 +75,11 @@ final class SignerMultiAccountTest {
     Set<String> vkeys =
         witnesses.stream().map(wit -> HEX.formatHex(wit.vkey())).collect(Collectors.toSet());
     String expect0 =
-        HEX.formatHex(Ed25519.derivePublicKey(wallet.paymentSigningKey(0, HdWallet.ROLE_EXTERNAL, 0)));
+        HEX.formatHex(
+            Ed25519.derivePublicKey(wallet.paymentSigningKey(0, HdWallet.ROLE_EXTERNAL, 0)));
     String expect1 =
-        HEX.formatHex(Ed25519.derivePublicKey(wallet.paymentSigningKey(1, HdWallet.ROLE_EXTERNAL, 0)));
+        HEX.formatHex(
+            Ed25519.derivePublicKey(wallet.paymentSigningKey(1, HdWallet.ROLE_EXTERNAL, 0)));
 
     assertEquals(2, witnesses.size(), "two distinct accounts → two witnesses");
     assertTrue(vkeys.contains(expect0), "account 0's input is witnessed by account 0's key");

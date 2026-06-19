@@ -170,7 +170,8 @@ public final class TxSubmission2Client {
       while (channel.isOpen() && fresh.isEmpty()) {
         // Event-driven: capture the change-version, re-check, then block on the mempool's change
         // signal. A tx accepted after the check bumps the version, so awaitChange returns at once
-        // (no poll latency); the timeout only bounds how often we re-check that the channel is open.
+        // (no poll latency); the timeout only bounds how often we re-check that the channel is
+        // open.
         long version = provider.changeVersion();
         fresh = provider.entriesFrom(cursor, request.reqNo());
         if (!fresh.isEmpty()) {

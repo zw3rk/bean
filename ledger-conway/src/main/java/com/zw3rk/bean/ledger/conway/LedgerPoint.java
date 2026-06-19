@@ -20,10 +20,9 @@ import java.util.Arrays;
 import java.util.HexFormat;
 
 /**
- * A point on the chain as the ledger identifies it: a slot and the block's
- * header hash. This is the ledger-layer counterpart of the network {@code
- * Point}; the node maps between them so {@code ledger-conway} need not depend on
- * the networking modules.
+ * A point on the chain as the ledger identifies it: a slot and the block's header hash. This is the
+ * ledger-layer counterpart of the network {@code Point}; the node maps between them so {@code
+ * ledger-conway} need not depend on the networking modules.
  */
 public record LedgerPoint(long slot, byte[] hash) {
 

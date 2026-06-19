@@ -30,9 +30,8 @@ import org.bouncycastle.math.ec.ECPoint;
 /**
  * secp256k1 ECDSA verification using BouncyCastle.
  *
- * <p>Used by the Plutus V2 builtin {@code VERIFY_ECDSA_SECP256K1_SIGNATURE}.
- * Accepts compressed (33B) or uncompressed (65B) public keys and
- * DER-encoded or compact (64B r‖s) signatures.
+ * <p>Used by the Plutus V2 builtin {@code VERIFY_ECDSA_SECP256K1_SIGNATURE}. Accepts compressed
+ * (33B) or uncompressed (65B) public keys and DER-encoded or compact (64B r‖s) signatures.
  */
 public final class Secp256k1 {
 
@@ -42,15 +41,14 @@ public final class Secp256k1 {
 
   static {
     ECNamedCurveParameterSpec spec = ECNamedCurveTable.getParameterSpec("secp256k1");
-    DOMAIN = new ECDomainParameters(
-        spec.getCurve(), spec.getG(), spec.getN(), spec.getH());
+    DOMAIN = new ECDomainParameters(spec.getCurve(), spec.getG(), spec.getN(), spec.getH());
   }
 
   /**
    * Verify a secp256k1 ECDSA signature.
    *
    * @param publicKey 33-byte compressed or 65-byte uncompressed public key
-   * @param message   32-byte message hash
+   * @param message 32-byte message hash
    * @param signature DER-encoded (70-72 bytes) or compact (64 bytes r‖s) signature
    * @return true if the signature is valid
    */
@@ -62,9 +60,7 @@ public final class Secp256k1 {
     }
   }
 
-  /**
-   * Verify with full validation — throws on malformed inputs.
-   */
+  /** Verify with full validation — throws on malformed inputs. */
   public static boolean verifyOrThrow(byte[] publicKey, byte[] message, byte[] signature)
       throws java.io.IOException {
     // Parse public key

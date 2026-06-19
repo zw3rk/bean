@@ -112,7 +112,13 @@ public final class ImmutableDb implements AutoCloseable {
       throw new StorageException("negative block number: " + blockNo);
     }
     if (hash == null || header == null || body == null) {
-      throw new StorageException("null argument: hash=" + (hash == null) + " header=" + (header == null) + " body=" + (body == null));
+      throw new StorageException(
+          "null argument: hash="
+              + (hash == null)
+              + " header="
+              + (header == null)
+              + " body="
+              + (body == null));
     }
     Entry current = tip;
     if (current != null && blockNo != current.blockNo() + 1) {
@@ -241,7 +247,9 @@ public final class ImmutableDb implements AutoCloseable {
       readFullyAt(hashBuf, hashAt);
       int headerLen = readInt(hashAt + hashLen);
       long headerAt = hashAt + hashLen + Integer.BYTES;
-      if (headerLen < 0 || headerLen > MAX_BLOCK_LEN || headerAt + headerLen + Integer.BYTES > fileSize) {
+      if (headerLen < 0
+          || headerLen > MAX_BLOCK_LEN
+          || headerAt + headerLen + Integer.BYTES > fileSize) {
         break; // truncated or corrupt tail
       }
       int bodyLen = readInt(headerAt + headerLen);

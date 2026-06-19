@@ -28,8 +28,8 @@ import java.util.List;
  * make the mempool the single hub for both directions of N2N tx-submission.
  *
  * <p>The index is into a current mempool snapshot; if the mempool drains (a tx lands in a block)
- * mid-session the cursor can skip an entry — acceptable for diffusion (the peer re-learns it via the
- * block). A stable mempool reader/snapshot cursor is the production refinement.
+ * mid-session the cursor can skip an entry — acceptable for diffusion (the peer re-learns it via
+ * the block). A stable mempool reader/snapshot cursor is the production refinement.
  */
 public final class MempoolTxProvider implements TxProvider {
 

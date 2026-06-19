@@ -40,7 +40,6 @@ public record WitnessSet(
     List<PlutusScript> plutusV2Scripts,
     List<PlutusScript> plutusV3Scripts,
     List<byte[]> plutusDatums, // raw CBOR Plutus Data; elements are read-only decoder references
-
     List<Redeemer> redeemers) {
 
   /** Convenience: a witness set with only vkey witnesses. */
@@ -71,7 +70,9 @@ public record WitnessSet(
 
   /** A vkey witness: an Ed25519 public key (32B) and signature (64B). */
   public record VkeyWitness(byte[] vkey, byte[] signature) {
-    /** Defensively copies the key/signature bytes; accessors return the internal (read-only) arrays. */
+    /**
+     * Defensively copies the key/signature bytes; accessors return the internal (read-only) arrays.
+     */
     public VkeyWitness {
       vkey = vkey.clone();
       signature = signature.clone();
@@ -80,7 +81,9 @@ public record WitnessSet(
 
   /** A native script paired with its (consensus) script hash, for credential matching. */
   public record NativeScriptWitness(byte[] scriptHash, NativeScript script) {
-    /** Defensively copies {@code scriptHash}; the accessor returns the internal (read-only) array. */
+    /**
+     * Defensively copies {@code scriptHash}; the accessor returns the internal (read-only) array.
+     */
     public NativeScriptWitness {
       scriptHash = scriptHash == null ? null : scriptHash.clone();
     }
@@ -91,7 +94,9 @@ public record WitnessSet(
    * address credential) is {@code Blake2b-224(languageTag ‖ scriptCbor)}.
    */
   public record PlutusScript(Language language, byte[] cbor) {
-    /** Defensively copies the script bytes; {@link #cbor()} returns the internal (read-only) array. */
+    /**
+     * Defensively copies the script bytes; {@link #cbor()} returns the internal (read-only) array.
+     */
     public PlutusScript {
       cbor = cbor.clone();
     }

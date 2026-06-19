@@ -120,8 +120,8 @@ public final class FullNodeMain {
 
   /**
    * Parse the command-line arguments into a {@link NodeConfig}. Defaults come from the documented
-   * BEAN_* environment variables; see the per-field comments for each flag's meaning. Extracted from
-   * {@code main} so argument parsing is one self-contained, testable responsibility.
+   * BEAN_* environment variables; see the per-field comments for each flag's meaning. Extracted
+   * from {@code main} so argument parsing is one self-contained, testable responsibility.
    */
   private static NodeConfig parseArgs(String[] args) {
     String network = "preview";
@@ -231,8 +231,10 @@ public final class FullNodeMain {
         targetSpec);
   }
 
-  /** The snapshot artefacts loaded once at boot: the ledger-state bytes, its chain point/base, and
-   *  the UTxO-HD tables path. All null when no {@code --snapshot} was given. */
+  /**
+   * The snapshot artefacts loaded once at boot: the ledger-state bytes, its chain point/base, and
+   * the UTxO-HD tables path. All null when no {@code --snapshot} was given.
+   */
   private record SnapshotBundle(
       byte[] stateBytes, Point point, Path tablesFile, LedgerPoint basePoint) {}
 
@@ -429,7 +431,8 @@ public final class FullNodeMain {
     }
 
     // (The experimental mmap-backed LedgerDb / MmappedUtxo has been retired per ADR-0010 / STOR-9 —
-    // it was lossy, and RawUtxoStore is the clean off-heap successor; storage is a ledger-free leaf.)
+    // it was lossy, and RawUtxoStore is the clean off-heap successor; storage is a ledger-free
+    // leaf.)
 
     // A reloaded overlay may put us past the snapshot: resume from its point and align the ChainDb
     // to it; if the ChainDb can't be aligned, discard the overlay and rebuild from the snapshot.

@@ -30,9 +30,9 @@ import org.junit.jupiter.api.Test;
  *
  * <p>The old {@code MemPackTxOut.writeMultiAsset} branched on {@code amount > Long.MAX_VALUE}
  * (2^63-1) and emitted a tag-2 bignum for the whole top half of the unsigned-64-bit range — a
- * byte-for-byte divergence from the node on a legal output served over N2C {@code GetUTxOByAddress}.
- * The fix routes the amount through {@code CborWriter.writeInteger} (the canonical encoder used by
- * {@code MaryValueEncoder}).
+ * byte-for-byte divergence from the node on a legal output served over N2C {@code
+ * GetUTxOByAddress}. The fix routes the amount through {@code CborWriter.writeInteger} (the
+ * canonical encoder used by {@code MaryValueEncoder}).
  */
 final class Regression_mempack_txout_bignum_uint64 {
 
@@ -68,8 +68,14 @@ final class Regression_mempack_txout_bignum_uint64 {
 
     byte[] canonicalUint64 = {
       0x1b,
-      (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff,
-      (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff
+      (byte) 0xff,
+      (byte) 0xff,
+      (byte) 0xff,
+      (byte) 0xff,
+      (byte) 0xff,
+      (byte) 0xff,
+      (byte) 0xff,
+      (byte) 0xff
     };
     assertTrue(contains(cbor, canonicalUint64), "amount must be a canonical uint64 (0x1b ff..ff)");
     // No bignum tag anywhere (we control every other byte; none is 0xc2).
@@ -84,9 +90,7 @@ final class Regression_mempack_txout_bignum_uint64 {
     BigInteger q = BigInteger.TWO.pow(63); // 0x8000_0000_0000_0000 — the boundary of the old bug
     byte[] cbor = MemPackTxOut.valueCbor(valueWith(q));
 
-    byte[] canonicalUint64 = {
-      0x1b, (byte) 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-    };
+    byte[] canonicalUint64 = {0x1b, (byte) 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     assertTrue(contains(cbor, canonicalUint64), "amount must be a canonical uint64 (0x1b 80 00..)");
     for (byte b : cbor) {
       assertTrue(b != (byte) 0xc2, "no tag-2 bignum head (0xc2) may appear");

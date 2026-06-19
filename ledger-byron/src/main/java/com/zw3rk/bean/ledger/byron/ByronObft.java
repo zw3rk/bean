@@ -64,7 +64,9 @@ public final class ByronObft {
    * an {@link InvalidSignature} chain, or an issuer that is {@link NotSlotLeader}.
    */
   public sealed interface ObftResult {
-    /** OBFT-valid: the signature chain and (for {@link #verify}) the slot-leader check pass, or EBB. */
+    /**
+     * OBFT-valid: the signature chain and (for {@link #verify}) the slot-leader check pass, or EBB.
+     */
     record Valid() implements ObftResult {}
 
     /** The bytes could not be parsed as a Byron main/boundary block. */
@@ -73,10 +75,14 @@ public final class ByronObft {
     /** The delegate signature or the heavyweight delegation certificate is invalid. */
     record InvalidSignature() implements ObftResult {}
 
-    /** The issuer is not this slot's round-robin genesis slot-leader (or not a genesis delegate). */
+    /**
+     * The issuer is not this slot's round-robin genesis slot-leader (or not a genesis delegate).
+     */
     record NotSlotLeader() implements ObftResult {}
 
-    /** True iff this is {@link Valid} — the boolean projection for callers that only need pass/fail. */
+    /**
+     * True iff this is {@link Valid} — the boolean projection for callers that only need pass/fail.
+     */
     default boolean isValid() {
       return this instanceof Valid;
     }
@@ -144,8 +150,7 @@ public final class ByronObft {
     byte[] leader = sortedGenesisKeyHashes.get((int) Math.floorMod(absSlot, n));
     // (3) issuer is a genesis delegate AND (4) it is this slot's round-robin leader.
     boolean isLeader =
-        java.util.Arrays.equals(issuerHash, leader)
-            && contains(sortedGenesisKeyHashes, issuerHash);
+        java.util.Arrays.equals(issuerHash, leader) && contains(sortedGenesisKeyHashes, issuerHash);
     return isLeader ? new ObftResult.Valid() : new ObftResult.NotSlotLeader();
   }
 

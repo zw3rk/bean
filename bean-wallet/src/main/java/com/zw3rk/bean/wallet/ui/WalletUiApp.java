@@ -51,7 +51,8 @@ import javafx.stage.Stage;
 
 public final class WalletUiApp extends Application {
 
-  // Per-session config, read from the JavaFX launch parameters in start() (no mutable static state).
+  // Per-session config, read from the JavaFX launch parameters in start() (no mutable static
+  // state).
   // socketPath is genuinely mutable session state — the settings dialog reassigns it.
   private String socketPath;
   private int network = AddressBuilder.NETWORK_TESTNET;

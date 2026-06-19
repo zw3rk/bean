@@ -31,10 +31,11 @@ import java.nio.ByteBuffer;
  * leader value is {@code bytesToNatural(Blake2b256("L" ‖ vrfOutput))} over {@code certNatMax =
  * 2^256}; a pool leads iff {@code leaderValue / 2^256 < 1 − (1 − f)^σ}. That irrational threshold
  * is decided exactly as the ledger does — comparing {@code 1/(1−p) = certNatMax/(certNatMax −
- * leaderValue)} against {@code e^x} with {@code x = −σ·ln(1−f)} via {@link NonIntegral#taylorExpCmp}.
- * The arithmetic runs in the ledger's exact {@link FixedPoint} (Digits34) substrate — same scale,
- * same floored rounding — so the leadership verdict agrees with cardano-ledger {@code
- * checkLeaderNatValue} bit-for-bit, even in the razor-thin boundary band (review M-5).
+ * leaderValue)} against {@code e^x} with {@code x = −σ·ln(1−f)} via {@link
+ * NonIntegral#taylorExpCmp}. The arithmetic runs in the ledger's exact {@link FixedPoint}
+ * (Digits34) substrate — same scale, same floored rounding — so the leadership verdict agrees with
+ * cardano-ledger {@code checkLeaderNatValue} bit-for-bit, even in the razor-thin boundary band
+ * (review M-5).
  */
 public final class LeaderElection {
 
@@ -78,8 +79,11 @@ public final class LeaderElection {
     }
     // c = ln(1 − f) < 0. Safe because f < 1 (enforced by the f ≥ 1 early return above).
     // x = −σ·c > 0 (σ > 0 enforced by the σ ≤ 0 early return above).
-    FixedPoint c = NonIntegral.ln(FixedPoint.ONE.subtract(FixedPoint.ofRational(f.numerator(), f.denominator())));
-    FixedPoint x = FixedPoint.ofRational(sigma.numerator(), sigma.denominator()).negate().multiply(c);
+    FixedPoint c =
+        NonIntegral.ln(
+            FixedPoint.ONE.subtract(FixedPoint.ofRational(f.numerator(), f.denominator())));
+    FixedPoint x =
+        FixedPoint.ofRational(sigma.numerator(), sigma.denominator()).negate().multiply(c);
     FixedPoint recipQ = FixedPoint.ofRational(CERT_NAT_MAX, CERT_NAT_MAX.subtract(leaderValue));
     return NonIntegral.taylorExpCmp(TAYLOR_BOUND, recipQ, x) == NonIntegral.CompareResult.BELOW;
   }

@@ -327,8 +327,10 @@ final class SendPanel {
     if (!(result instanceof BuildResult.Built ok)) {
       feeLabel.setText("—");
       // Report the REAL reason — the build pipeline now distinguishes insufficient funds from a
-      // dust change and from a fee that did not converge, instead of collapsing all to "insufficient".
-      newBalanceLabel.setText(result instanceof BuildResult.InsufficientFunds ? "insufficient" : "—");
+      // dust change and from a fee that did not converge, instead of collapsing all to
+      // "insufficient".
+      newBalanceLabel.setText(
+          result instanceof BuildResult.InsufficientFunds ? "insufficient" : "—");
       log(
           switch (result) {
             case BuildResult.InsufficientFunds f ->

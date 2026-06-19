@@ -55,8 +55,7 @@ final class ByteArrayDefensiveCopyTest {
   @DisplayName("UtxoEntry copies referenceScriptHash")
   void utxoEntryClonesRefScriptHash() {
     byte[] hash = {0x11, 0x22};
-    UtxoEntry e =
-        new UtxoEntry(10L, null, null, MultiAsset.EMPTY, null, hash, null, 0);
+    UtxoEntry e = new UtxoEntry(10L, null, null, MultiAsset.EMPTY, null, hash, null, 0);
     hash[0] = 99;
     assertEquals(0x11, e.referenceScriptHash()[0]);
   }

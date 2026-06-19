@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -300,7 +299,8 @@ public final class SnapshotUtxo implements BlockSink {
         });
     created.forEach(
         (input, txOut) ->
-            visitor.visit(input, UtxoCodec.addressOfConway(txOut), ConwayTx.decodeTxOutEntry(txOut).coin()));
+            visitor.visit(
+                input, UtxoCodec.addressOfConway(txOut), ConwayTx.decodeTxOutEntry(txOut).coin()));
   }
 
   // ------------------------------------------------------- block application

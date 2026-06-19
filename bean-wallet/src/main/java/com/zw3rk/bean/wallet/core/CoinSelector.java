@@ -23,8 +23,8 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * UTxO coin selection: choose inputs to cover a target ADA amount + fee.
- * Implements largest-first algorithm with internal retry.
+ * UTxO coin selection: choose inputs to cover a target ADA amount + fee. Implements largest-first
+ * algorithm with internal retry.
  */
 public final class CoinSelector {
 
@@ -45,6 +45,7 @@ public final class CoinSelector {
           && lovelace == u.lovelace
           && Arrays.equals(address, u.address);
     }
+
     @Override
     public int hashCode() {
       int result = Arrays.hashCode(txId);
@@ -57,12 +58,13 @@ public final class CoinSelector {
 
   public record Selection(List<Utxo> inputs, long totalLovelace, long change, long fee) {}
 
-  private static final Comparator<Utxo> BY_LARGEST = Comparator.comparingLong(Utxo::lovelace).reversed();
+  private static final Comparator<Utxo> BY_LARGEST =
+      Comparator.comparingLong(Utxo::lovelace).reversed();
 
   /**
-   * Largest-first selection: sort UTxOs by value descending, take until the target is met. If change
-   * goes negative, retry by including one more UTxO. Empty when the inputs cannot cover the target
-   * plus the estimated fee (the sole failure mode — insufficient funds).
+   * Largest-first selection: sort UTxOs by value descending, take until the target is met. If
+   * change goes negative, retry by including one more UTxO. Empty when the inputs cannot cover the
+   * target plus the estimated fee (the sole failure mode — insufficient funds).
    */
   public static Optional<Selection> largestFirst(
       List<Utxo> utxos, long targetLovelace, long feePerByte) {

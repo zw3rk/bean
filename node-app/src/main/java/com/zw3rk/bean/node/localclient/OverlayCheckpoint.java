@@ -52,9 +52,7 @@ final class OverlayCheckpoint {
 
   /** The overlay state restored from a checkpoint that matched the expected base point. */
   record State(
-      LedgerPoint current,
-      Map<Transaction.Input, byte[]> created,
-      Set<Transaction.Input> spent) {}
+      LedgerPoint current, Map<Transaction.Input, byte[]> created, Set<Transaction.Input> spent) {}
 
   /**
    * Write {@code [version, base, current, created, spent]} atomically. A {@code null} {@code
@@ -84,17 +82,16 @@ final class OverlayCheckpoint {
       try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
         ch.force(true);
       }
-      Files.move(
-          tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     } catch (IOException e) {
       throw new UncheckedIOException("persisting UTxO overlay " + file + " failed", e);
     }
   }
 
   /**
-   * Reload a checkpoint iff it was built on {@code expectedBase}. Returns empty when the file is for
-   * a different snapshot (base mismatch) or is corrupt/torn — in both cases the caller rebuilds the
-   * overlay from the snapshot base.
+   * Reload a checkpoint iff it was built on {@code expectedBase}. Returns empty when the file is
+   * for a different snapshot (base mismatch) or is corrupt/torn — in both cases the caller rebuilds
+   * the overlay from the snapshot base.
    *
    * <p>STOR-8: a corrupt/unreadable checkpoint (truncated bytes → {@link IOException}, or garbled
    * CBOR → {@code CborException}/{@code RuntimeException} from a crash mid-write) must NOT crash

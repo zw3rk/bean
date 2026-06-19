@@ -29,10 +29,10 @@ import java.nio.file.Path;
  * Unix socket, submit, and return the node's reply.
  *
  * <p>The single place the wallet's send paths reach the node — shared by the simple {@code
- * SendPanel} send and the coin-control {@code UtxoGraphView} send, which each previously hand-rolled
- * this identical sequence. Keeping the raw socket I/O here (rather than inline in the FX views)
- * follows the review's "extract a WalletSubmitter" recommendation and keeps the UI free of network
- * plumbing.
+ * SendPanel} send and the coin-control {@code UtxoGraphView} send, which each previously
+ * hand-rolled this identical sequence. Keeping the raw socket I/O here (rather than inline in the
+ * FX views) follows the review's "extract a WalletSubmitter" recommendation and keeps the UI free
+ * of network plumbing.
  */
 public final class WalletSubmitter {
 

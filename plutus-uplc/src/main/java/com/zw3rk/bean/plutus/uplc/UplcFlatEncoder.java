@@ -22,8 +22,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Encodes UPLC programs to the binary flat format.
- * Used for testing the flat decoder and for serializing programs.
+ * Encodes UPLC programs to the binary flat format. Used for testing the flat decoder and for
+ * serializing programs.
  *
  * <p>This is the inverse of {@link UplcFlatDecoder}.
  */
@@ -93,9 +93,9 @@ public final class UplcFlatEncoder {
     }
 
     /**
-     * The flat byte-alignment filler: zeros then a terminating 1 to the next byte
-     * boundary — a full {@code 0x01} byte when already aligned. The decoder
-     * consumes exactly one byte position to match.
+     * The flat byte-alignment filler: zeros then a terminating 1 to the next byte boundary — a full
+     * {@code 0x01} byte when already aligned. The decoder consumes exactly one byte position to
+     * match.
      */
     void writeFiller() {
       while (bitCount != 7) {
@@ -105,8 +105,8 @@ public final class UplcFlatEncoder {
     }
 
     /**
-     * Write a byte string: the alignment filler, then a sequence of blocks
-     * (1-byte length 0–255 ‖ that many bytes) terminated by a zero-length block.
+     * Write a byte string: the alignment filler, then a sequence of blocks (1-byte length 0–255 ‖
+     * that many bytes) terminated by a zero-length block.
      */
     void writeChunkedBytes(byte[] data) {
       writeFiller(); // align to byte boundary (filler)
@@ -197,7 +197,8 @@ public final class UplcFlatEncoder {
         }
         encodeTermList(w, bodies);
       }
-    };
+    }
+    ;
   }
 
   static void encodeBuiltinIndex(Writer w, int idx) {
@@ -218,9 +219,9 @@ public final class UplcFlatEncoder {
   }
 
   /**
-   * Encode a constant: the type (a 1-prefixed, 0-terminated list of 4-bit tags,
-   * pre-order with tag 7 = type application) followed by the value. The inverse
-   * of {@link UplcFlatDecoder}'s constant decoding.
+   * Encode a constant: the type (a 1-prefixed, 0-terminated list of 4-bit tags, pre-order with tag
+   * 7 = type application) followed by the value. The inverse of {@link UplcFlatDecoder}'s constant
+   * decoding.
    */
   static void encodeConstant(Writer w, UplcAst.Const c) {
     encodeConstType(w, c);
@@ -269,7 +270,9 @@ public final class UplcFlatEncoder {
     }
   }
 
-  /** A representative element to read the (uniform) element type from; INTEGER for an empty list. */
+  /**
+   * A representative element to read the (uniform) element type from; INTEGER for an empty list.
+   */
   private static UplcAst.Const elementOf(List<UplcAst.Const> elems) {
     return elems.isEmpty() ? new UplcAst.Const.IntegerValue(BigInteger.ZERO) : elems.get(0);
   }
@@ -278,8 +281,11 @@ public final class UplcFlatEncoder {
     switch (c) {
       case UplcAst.Const.IntegerValue(var n) -> w.writeZigzag(n);
       case UplcAst.Const.ByteStringValue(var bs) -> w.writeChunkedBytes(bs);
-      case UplcAst.Const.StringValue(var s) -> w.writeChunkedBytes(s.getBytes(StandardCharsets.UTF_8));
-      case UplcAst.Const.UnitValue ignored -> { /* no value bits */ }
+      case UplcAst.Const.StringValue(var s) ->
+          w.writeChunkedBytes(s.getBytes(StandardCharsets.UTF_8));
+      case UplcAst.Const.UnitValue ignored -> {
+        /* no value bits */
+      }
       case UplcAst.Const.BoolValue(boolean b) -> w.writeBit(b ? 1 : 0);
       case UplcAst.Const.DataValue(var cbor) -> w.writeChunkedBytes(cbor);
       case UplcAst.Const.Bls12_381_G1_Element(var e) -> w.writeChunkedBytes(e);
@@ -296,7 +302,9 @@ public final class UplcFlatEncoder {
     }
   }
 
-  /** Encode list/array elements as values (1-prefixed, 0-terminated); the element type is shared. */
+  /**
+   * Encode list/array elements as values (1-prefixed, 0-terminated); the element type is shared.
+   */
   private static void encodeConstList(Writer w, List<UplcAst.Const> elems) {
     for (UplcAst.Const e : elems) {
       w.writeBit(1);
@@ -305,20 +313,25 @@ public final class UplcFlatEncoder {
     w.writeBit(0);
   }
 
-  /** Represent a Value as ProtoList[(ByteString policy, ProtoList[(ByteString token, Integer qty)])]. */
+  /**
+   * Represent a Value as ProtoList[(ByteString policy, ProtoList[(ByteString token, Integer
+   * qty)])].
+   */
   private static UplcAst.Const valueToProtoList(
       java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> assets) {
     java.util.List<UplcAst.Const> outer = new java.util.ArrayList<>();
     for (var pe : assets.entrySet()) {
       java.util.List<UplcAst.Const> inner = new java.util.ArrayList<>();
       for (var te : pe.getValue().entrySet()) {
-        inner.add(new UplcAst.Const.ProtoPair(
-            new UplcAst.Const.ByteStringValue(java.util.HexFormat.of().parseHex(te.getKey())),
-            new UplcAst.Const.IntegerValue(te.getValue())));
+        inner.add(
+            new UplcAst.Const.ProtoPair(
+                new UplcAst.Const.ByteStringValue(java.util.HexFormat.of().parseHex(te.getKey())),
+                new UplcAst.Const.IntegerValue(te.getValue())));
       }
-      outer.add(new UplcAst.Const.ProtoPair(
-          new UplcAst.Const.ByteStringValue(java.util.HexFormat.of().parseHex(pe.getKey())),
-          new UplcAst.Const.ProtoList(inner)));
+      outer.add(
+          new UplcAst.Const.ProtoPair(
+              new UplcAst.Const.ByteStringValue(java.util.HexFormat.of().parseHex(pe.getKey())),
+              new UplcAst.Const.ProtoList(inner)));
     }
     return new UplcAst.Const.ProtoList(outer);
   }

@@ -30,9 +30,9 @@ import java.util.Optional;
  * forward/backward (or AwaitReply once the peer has caught up to our tip, holding the reply open
  * until the chain grows).
  *
- * <p>Per-peer state is just the cursor (the point the peer is synced to) and a one-shot
- * "rollback pending" flag: chain-sync requires that the first requestNext after a findIntersect
- * rolls the peer back to the intersection before any roll-forward.
+ * <p>Per-peer state is just the cursor (the point the peer is synced to) and a one-shot "rollback
+ * pending" flag: chain-sync requires that the first requestNext after a findIntersect rolls the
+ * peer back to the intersection before any roll-forward.
  *
  * <p>The single point of variation between N2N and N2C is the {@link RollForwardPayload} — N2N
  * serves the header bytes directly (CBOR-in-CBOR wrapping handled by the codec), N2C wraps the
@@ -44,8 +44,8 @@ import java.util.Optional;
 public final class ChainSyncResponder {
 
   /**
-   * Maps a served header to the bytes carried in {@code MsgRollForward}: the raw header (N2N) or the
-   * whole block, CBOR-in-CBOR wrapped (N2C).
+   * Maps a served header to the bytes carried in {@code MsgRollForward}: the raw header (N2N) or
+   * the whole block, CBOR-in-CBOR wrapped (N2C).
    */
   @FunctionalInterface
   public interface RollForwardPayload {

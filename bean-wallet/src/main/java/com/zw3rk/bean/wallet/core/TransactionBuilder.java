@@ -78,8 +78,7 @@ public final class TransactionBuilder {
       long prevFee = fee;
       change = selection.totalLovelace() - recipientAmount - fee;
       if (change < 0) {
-        return new BuildResult.InsufficientFunds(
-            selection.totalLovelace(), recipientAmount + fee);
+        return new BuildResult.InsufficientFunds(selection.totalLovelace(), recipientAmount + fee);
       }
       byte[] body =
           TxCborEncoder.encodeTxBody(
@@ -123,8 +122,8 @@ public final class TransactionBuilder {
    * the whole input value minus the fee and there is no change output; otherwise the recipient
    * receives {@code recipientAmount} and the remainder (minus fee) returns to {@code changeAddr}.
    * Returns an {@link BuildResult.InsufficientFunds} when the inputs can't cover the amount + fee,
-   * or a {@link BuildResult.DustChange} when a partial send would leave non-zero change below {@link
-   * #MIN_UTXO_LOVELACE} (dust the node would reject).
+   * or a {@link BuildResult.DustChange} when a partial send would leave non-zero change below
+   * {@link #MIN_UTXO_LOVELACE} (dust the node would reject).
    */
   public static BuildResult buildExplicit(
       List<CoinSelector.Utxo> inputs,
@@ -168,7 +167,8 @@ public final class TransactionBuilder {
         return new BuildResult.InsufficientFunds(total, recipientAmount + fee);
       }
       byte[] body =
-          TxCborEncoder.encodeTxBody(txIns, recipientAddr, amount, changeAddr, change, fee, ttlSlot);
+          TxCborEncoder.encodeTxBody(
+              txIns, recipientAddr, amount, changeAddr, change, fee, ttlSlot);
       long signedSize = TxCborEncoder.minFeeSize(body, witnessSet);
       fee = minFeeB + signedSize * minFeeA;
       if (fee == prevFee) {

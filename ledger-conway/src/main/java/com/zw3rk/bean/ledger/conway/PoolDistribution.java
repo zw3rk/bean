@@ -19,14 +19,13 @@ package com.zw3rk.bean.ledger.conway;
 import java.util.List;
 
 /**
- * The stake-pool distribution ({@code nesPd}) — each registered pool's share of
- * the active stake, as the ledger pre-computes it for VRF leader election. The
- * per-pool relative stakes partition the active stake, so they sum to ~1.
+ * The stake-pool distribution ({@code nesPd}) — each registered pool's share of the active stake,
+ * as the ledger pre-computes it for VRF leader election. The per-pool relative stakes partition the
+ * active stake, so they sum to ~1.
  *
- * <p>Conway layout (verified against cardano-ledger {@code
- * State.PoolDistr}): {@code PoolDistr = [ {poolId => IndividualPoolStake},
- * totalActiveStake ]} and {@code IndividualPoolStake = [ relativeStake(Rational),
- * totalStake(Coin), vrfKeyHash ]}.
+ * <p>Conway layout (verified against cardano-ledger {@code State.PoolDistr}): {@code PoolDistr = [
+ * {poolId => IndividualPoolStake}, totalActiveStake ]} and {@code IndividualPoolStake = [
+ * relativeStake(Rational), totalStake(Coin), vrfKeyHash ]}.
  */
 public record PoolDistribution(List<PoolStake> pools, long totalActiveStake) {
 
@@ -36,12 +35,15 @@ public record PoolDistribution(List<PoolStake> pools, long totalActiveStake) {
   }
 
   /**
-   * One pool's entry: its id (28-byte cold-key hash), VRF key hash, relative
-   * active stake as an exact {@code numerator/denominator}, and its absolute
-   * total stake (lovelace).
+   * One pool's entry: its id (28-byte cold-key hash), VRF key hash, relative active stake as an
+   * exact {@code numerator/denominator}, and its absolute total stake (lovelace).
    */
   public record PoolStake(
-      byte[] poolId, byte[] vrfKeyHash, long stakeNumerator, long stakeDenominator, long totalStake) {
+      byte[] poolId,
+      byte[] vrfKeyHash,
+      long stakeNumerator,
+      long stakeDenominator,
+      long totalStake) {
 
     /** Defensively copies the hash arrays; the accessors return the internal (read-only) arrays. */
     public PoolStake {

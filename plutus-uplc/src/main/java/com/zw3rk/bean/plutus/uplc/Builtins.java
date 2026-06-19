@@ -1437,9 +1437,9 @@ public final class Builtins {
    * <p>The single definite-length unroll the Data codec shares, so the 24/25/26/27 cursor advance
    * and the bounds guard live in exactly one place (the prior per-method copies had subtly
    * divergent guards — an off-by-one hazard in a consensus-critical decoder). The deliberately
-   * narrower unrolls — {@code decodeCborConstr}'s tag and {@code decodeCborArrayElements}' count cap
-   * at 26 bytes, and {@code readCborLength} is lenient on truncation — keep their own form: routing
-   * them here would widen what they accept.
+   * narrower unrolls — {@code decodeCborConstr}'s tag and {@code decodeCborArrayElements}' count
+   * cap at 26 bytes, and {@code readCborLength} is lenient on truncation — keep their own form:
+   * routing them here would widen what they accept.
    */
   private static long decodeCborLength(byte[] data, int[] posRef, int additional) {
     int pos = posRef[0];
@@ -2357,7 +2357,8 @@ public final class Builtins {
   private static UplcAst.Const blsG1Compress(List<UplcAst.Const> args) {
     checkArgCount(builtinName("bls12_381_G1_compress"), args, 1);
     byte[] p = getBlsG1Element(args, 0, "bls12_381_G1_compress");
-    return new UplcAst.Const.ByteStringValue(com.zw3rk.bean.crypto.sodium.Bls12381.g1Compress(p));
+    return new UplcAst.Const.ByteStringValue(
+        com.zw3rk.bean.crypto.sodium.Bls12381.g1Compress(p));
   }
 
   private static UplcAst.Const blsG1Uncompress(List<UplcAst.Const> args) {

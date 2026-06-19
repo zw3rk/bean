@@ -20,9 +20,9 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ChainReader;
 
 /**
- * Responder side of N2N ChainSync (we serve our chain to a peer, acting as a relay). A thin
- * adapter over the shared {@link ChainSyncResponder} state machine that serves the raw header bytes
- * in {@code MsgRollForward} (the codec handles CBOR-in-CBOR wrapping). Run {@link #run} on its own
+ * Responder side of N2N ChainSync (we serve our chain to a peer, acting as a relay). A thin adapter
+ * over the shared {@link ChainSyncResponder} state machine that serves the raw header bytes in
+ * {@code MsgRollForward} (the codec handles CBOR-in-CBOR wrapping). Run {@link #run} on its own
  * (virtual) thread; it returns when the peer says it is done or the channel closes.
  */
 public final class ChainSyncServer {

@@ -26,8 +26,8 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link TransactionBuilder#buildExplicit} — manual coin control. Every provided input must be spent
- * (no sub-selection), unlike the auto-selecting {@link TransactionBuilder#build}.
+ * {@link TransactionBuilder#buildExplicit} — manual coin control. Every provided input must be
+ * spent (no sub-selection), unlike the auto-selecting {@link TransactionBuilder#build}.
  */
 final class TransactionBuilderExplicitTest {
 
@@ -47,7 +47,8 @@ final class TransactionBuilderExplicitTest {
 
   @Test
   void sendAllSpendsEveryInputWithNoChange() {
-    List<CoinSelector.Utxo> inputs = List.of(utxo(1, 5_000_000), utxo(2, 5_000_000), utxo(3, 5_000_000));
+    List<CoinSelector.Utxo> inputs =
+        List.of(utxo(1, 5_000_000), utxo(2, 5_000_000), utxo(3, 5_000_000));
     BuiltTransaction tx =
         assertInstanceOf(
                 BuildResult.Built.class,
@@ -68,10 +69,12 @@ final class TransactionBuilderExplicitTest {
     BuiltTransaction tx =
         assertInstanceOf(
                 BuildResult.Built.class,
-                TransactionBuilder.buildExplicit(inputs, addr(9), 6_000_000, addr(8), false, A, B, 0))
+                TransactionBuilder.buildExplicit(
+                    inputs, addr(9), 6_000_000, addr(8), false, A, B, 0))
             .transaction();
 
-    assertEquals(2, tx.selectedUtxos().size(), "both inputs are spent even though one would cover it");
+    assertEquals(
+        2, tx.selectedUtxos().size(), "both inputs are spent even though one would cover it");
     assertEquals(20_000_000 - 6_000_000 - tx.fee(), tx.change(), "change = total − amount − fee");
     assertTrue(tx.change() >= TransactionBuilder.MIN_UTXO_LOVELACE);
   }

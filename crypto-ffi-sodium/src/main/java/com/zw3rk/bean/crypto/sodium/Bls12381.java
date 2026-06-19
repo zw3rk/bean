@@ -263,8 +263,8 @@ public final class Bls12381 {
    * Multi-scalar multiplication (CIP-133): {@code Σ scalars[i]·points[i]}. The arrays are equal
    * length (the caller truncates to the shorter and bounds each scalar). An empty input yields the
    * identity (point at infinity), so the accumulator starts there. Computed as single scalar-mults
-   * + additions — correct and reuses the bound blst primitives; Pippenger
-   * ({@code blst_p1s_mult_pippenger}) is a later performance refinement.
+   * + additions — correct and reuses the bound blst primitives; Pippenger ({@code
+   * blst_p1s_mult_pippenger}) is a later performance refinement.
    */
   public static byte[] g1MultiScalarMul(BigInteger[] scalars, byte[][] points) {
     try (Arena arena = Arena.ofConfined()) {
