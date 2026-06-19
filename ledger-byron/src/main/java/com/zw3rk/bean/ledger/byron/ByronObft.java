@@ -59,6 +59,30 @@ public final class ByronObft {
   private ByronObft() {}
 
   /**
+   * The outcome of a Byron OBFT check — the distinct decode/consensus verdicts kept apart rather
+   * than collapsed into one boolean: a {@link Malformed} block, a {@link Valid} one (incl. an EBB),
+   * an {@link InvalidSignature} chain, or an issuer that is {@link NotSlotLeader}.
+   */
+  public sealed interface ObftResult {
+    /** OBFT-valid: the signature chain and (for {@link #verify}) the slot-leader check pass, or EBB. */
+    record Valid() implements ObftResult {}
+
+    /** The bytes could not be parsed as a Byron main/boundary block. */
+    record Malformed() implements ObftResult {}
+
+    /** The delegate signature or the heavyweight delegation certificate is invalid. */
+    record InvalidSignature() implements ObftResult {}
+
+    /** The issuer is not this slot's round-robin genesis slot-leader (or not a genesis delegate). */
+    record NotSlotLeader() implements ObftResult {}
+
+    /** True iff this is {@link Valid} — the boolean projection for callers that only need pass/fail. */
+    default boolean isValid() {
+      return this instanceof Valid;
+    }
+  }
+
+  /**
    * A Byron main block's heavyweight-delegation block signature (the {@code [2, [dlg, sig]]} arm).
    */
   public record BlockSignature(
@@ -92,21 +116,21 @@ public final class ByronObft {
    *     round-robin
    * @param byronSlotsPerEpoch Byron slots per epoch (10·k; 21600 on mainnet/preprod)
    */
-  public static boolean verify(
+  public static ObftResult verify(
       byte[] rawBlock,
       long protocolMagic,
       java.util.List<byte[]> sortedGenesisKeyHashes,
       long byronSlotsPerEpoch) {
     Optional<Parsed> parsed = parse(rawBlock);
     if (parsed.isEmpty()) {
-      return false;
+      return new ObftResult.Malformed();
     }
     Parsed p = parsed.get();
     if (p.ebb()) {
-      return true;
+      return new ObftResult.Valid();
     }
     if (!verifySignatureChain(p, protocolMagic)) {
-      return false;
+      return new ObftResult.InvalidSignature();
     }
     byte[] issuerHash = genesisKeyHash(p.sig().issuerVk());
     int n = sortedGenesisKeyHashes.size();
@@ -119,8 +143,10 @@ public final class ByronObft {
     long absSlot = p.epoch() * byronSlotsPerEpoch + p.slotInEpoch();
     byte[] leader = sortedGenesisKeyHashes.get((int) Math.floorMod(absSlot, n));
     // (3) issuer is a genesis delegate AND (4) it is this slot's round-robin leader.
-    return java.util.Arrays.equals(issuerHash, leader)
-        && contains(sortedGenesisKeyHashes, issuerHash);
+    boolean isLeader =
+        java.util.Arrays.equals(issuerHash, leader)
+            && contains(sortedGenesisKeyHashes, issuerHash);
+    return isLeader ? new ObftResult.Valid() : new ObftResult.NotSlotLeader();
   }
 
   /**
@@ -128,13 +154,18 @@ public final class ByronObft {
    * authorized that delegate — without the genesis (so no membership / slot-leader check). EBBs →
    * {@code true}. Use {@link #verify} for the full OBFT check.
    */
-  public static boolean verifyBlockSignature(byte[] rawBlock, long protocolMagic) {
+  public static ObftResult verifyBlockSignature(byte[] rawBlock, long protocolMagic) {
     Optional<Parsed> parsed = parse(rawBlock);
     if (parsed.isEmpty()) {
-      return false;
+      return new ObftResult.Malformed();
     }
     Parsed p = parsed.get();
-    return p.ebb() || verifySignatureChain(p, protocolMagic);
+    if (p.ebb()) {
+      return new ObftResult.Valid();
+    }
+    return verifySignatureChain(p, protocolMagic)
+        ? new ObftResult.Valid()
+        : new ObftResult.InvalidSignature();
   }
 
   /** (a) the delegate signed the to-sign under SignBlock(issuer), and (b) the cert is valid. */

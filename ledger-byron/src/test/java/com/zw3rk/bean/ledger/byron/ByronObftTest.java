@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.ledger.byron;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -51,7 +51,7 @@ final class ByronObftTest {
   void verifiesRealMainBlockDelegateSignatures() throws IOException {
     for (int i = 1; i <= 4; i++) {
       assertTrue(
-          ByronObft.verifyBlockSignature(block(i), PREPROD_MAGIC),
+          ByronObft.verifyBlockSignature(block(i), PREPROD_MAGIC).isValid(),
           "main block " + i + " delegate signature must verify");
     }
   }
@@ -59,7 +59,7 @@ final class ByronObftTest {
   @Test
   void treatsTheEbbAsUnsigned() throws IOException {
     assertTrue(
-        ByronObft.verifyBlockSignature(block(0), PREPROD_MAGIC),
+        ByronObft.verifyBlockSignature(block(0), PREPROD_MAGIC).isValid(),
         "the genesis EBB has no block signature (deterministic boundary block)");
   }
 
@@ -67,7 +67,8 @@ final class ByronObftTest {
   void rejectsAWrongProtocolMagic() throws IOException {
     // The protocol magic is part of the SignBlock tag, so a wrong magic yields a different signed
     // message and the (otherwise valid) signature no longer verifies.
-    assertFalse(
+    assertInstanceOf(
+        ByronObft.ObftResult.InvalidSignature.class,
         ByronObft.verifyBlockSignature(block(1), 2),
         "a wrong protocol magic must fail signature verification");
   }
@@ -98,11 +99,14 @@ final class ByronObftTest {
   void verifiesFullObftAgainstTheGenesisDelegates() throws IOException {
     List<byte[]> genesis = sortedGenesisKeyHashes();
     // EBB: deterministic boundary block, no leader signature.
-    assertTrue(ByronObft.verify(block(0), PREPROD_MAGIC, genesis, PREPROD_BYRON_SLOTS_PER_EPOCH));
+    assertTrue(
+        ByronObft.verify(block(0), PREPROD_MAGIC, genesis, PREPROD_BYRON_SLOTS_PER_EPOCH)
+            .isValid());
     // Main blocks: delegate sig + cert + issuer is the round-robin slot leader, all verify.
     for (int i = 1; i <= 4; i++) {
       assertTrue(
-          ByronObft.verify(block(i), PREPROD_MAGIC, genesis, PREPROD_BYRON_SLOTS_PER_EPOCH),
+          ByronObft.verify(block(i), PREPROD_MAGIC, genesis, PREPROD_BYRON_SLOTS_PER_EPOCH)
+              .isValid(),
           "full OBFT (sig + cert + genesis membership + slot leader) must hold for main block "
               + i);
     }
@@ -114,7 +118,8 @@ final class ByronObftTest {
     // A wrong order makes the issuer no longer match the slot's computed leader.
     List<byte[]> reversed = new ArrayList<>(sortedGenesisKeyHashes());
     Collections.reverse(reversed);
-    assertFalse(
+    assertInstanceOf(
+        ByronObft.ObftResult.NotSlotLeader.class,
         ByronObft.verify(block(1), PREPROD_MAGIC, reversed, PREPROD_BYRON_SLOTS_PER_EPOCH),
         "a block whose issuer is not the slot's round-robin leader must be rejected");
   }
