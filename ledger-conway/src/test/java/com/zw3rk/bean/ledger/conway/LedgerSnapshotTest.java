@@ -46,7 +46,9 @@ final class LedgerSnapshotTest {
     utxo.put(
         in(0x0B),
         new UtxoEntry(
-            2000, Credential.scriptHash(fill(28, 0x33)), new MultiAsset(Map.of(asset, BigInteger.valueOf(5)))));
+            2000,
+            Credential.scriptHash(fill(28, 0x33)),
+            new MultiAsset(Map.of(asset, BigInteger.valueOf(5)))));
     utxo.put(in(0x0C), new UtxoEntry(3000, null, MultiAsset.EMPTY)); // Byron / unresolved
     return utxo;
   }
@@ -63,6 +65,41 @@ final class LedgerSnapshotTest {
 
     byte[] bytes2 = LedgerSnapshot.encode(loaded.tip(), loaded.utxo());
     assertArrayEquals(bytes1, bytes2, "encoding is deterministic: reload re-encodes identically");
+  }
+
+  /**
+   * A UTxO asset quantity spans the full unsigned 64-bit range (Word64 {@code positive_coin}), so
+   * the snapshot round trip must preserve a value above {@code 2^63-1} exactly — never wrap it to a
+   * negative. The encoder writes {@code writeUInt(quantity.longValue())} (the low-64 bits, which
+   * {@code writeUInt} emits as a canonical unsigned uint64) and the decoder reads {@code
+   * readBigInteger} (unsigned). This pins that pairing at the boundary so a future "cleanup" of
+   * either side can't silently corrupt large quantities — the same failure mode that bit {@link
+   * MaryCompactValue} (regression {@code Regression_word64_asset_quantity_unsigned}).
+   */
+  @Test
+  void roundTripsAssetQuantityAcrossTheUnsignedBoundary() {
+    BigInteger twoPow64 = BigInteger.ONE.shiftLeft(64);
+    for (BigInteger q :
+        new BigInteger[] {
+          BigInteger.valueOf(Long.MAX_VALUE), // 2^63 - 1
+          BigInteger.ONE.shiftLeft(63), // 2^63 (first value a signed read would wrap)
+          twoPow64.subtract(BigInteger.ONE) // 2^64 - 1 (max Word64)
+        }) {
+      AssetId asset = new AssetId(fill(28, 0x44), new byte[] {0x5A});
+      Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+      utxo.put(
+          in(0x0D),
+          new UtxoEntry(
+              7000, Credential.keyHash(fill(28, 0x55)), new MultiAsset(Map.of(asset, q))));
+      LedgerPoint tip = new LedgerPoint(200, fill(32, 0xCD));
+
+      byte[] bytes1 = LedgerSnapshot.encode(tip, utxo);
+      LedgerSnapshot.Loaded loaded = LedgerSnapshot.decode(bytes1);
+      BigInteger decoded = loaded.utxo().get(in(0x0D)).assets().quantities().get(asset);
+      assertEquals(q, decoded, "quantity " + q + " survives the snapshot round trip");
+      assertTrue(decoded.signum() > 0, "a Word64 quantity is never reloaded as negative");
+      assertArrayEquals(bytes1, LedgerSnapshot.encode(loaded.tip(), loaded.utxo()));
+    }
   }
 
   @Test
