@@ -77,7 +77,7 @@ public record LeiosVotingKey(
     }
     BigInteger sk = BlsVote.secretKeyFromSeed(seed);
     byte[] pk = BlsVote.publicKey(sk);
-    byte[] pop = BlsVote.proofOfPossession(sk, pk);
+    byte[] pop = BlsVote.makeLeiosPop(sk, pk);
     return new LeiosVotingKey(seed, sk, pk, pop);
   }
 
@@ -90,7 +90,7 @@ public record LeiosVotingKey(
 
   /** Whether this key's proof of possession verifies (a self-consistency check). */
   public boolean verifiesPoP() {
-    return BlsVote.verifyProofOfPossession(publicKey, proofOfPossession);
+    return BlsVote.verifyLeiosPop(publicKey, proofOfPossession);
   }
 
   /**
@@ -120,7 +120,7 @@ public record LeiosVotingKey(
     writeEnvelope(
         dir.resolve(POP),
         "LeiosVoteKeyProofOfPossession_bls12381",
-        "Leios committee BLS vote key proof of possession (G1, 48 bytes)",
+        "Leios committee BLS vote key proof of possession (mu1 ‖ mu2, 96 bytes)",
         proofOfPossession,
         false);
   }
@@ -171,10 +171,15 @@ public record LeiosVotingKey(
             + cborHex
             + "\"\n}\n";
     // CREATE_NEW makes the no-clobber guarantee atomic: the write itself fails with
-    // FileAlreadyExistsException rather than overwriting, even if the pre-check raced or was bypassed
+    // FileAlreadyExistsException rather than overwriting, even if the pre-check raced or was
+    // bypassed
     // (writeString's default options truncate-and-overwrite — never use them for a key file).
     Files.writeString(
-        file, json, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        file,
+        json,
+        StandardCharsets.UTF_8,
+        StandardOpenOption.CREATE_NEW,
+        StandardOpenOption.WRITE);
     if (secret) {
       trySetOwnerOnly(file);
     }
