@@ -99,6 +99,33 @@ default — cheap insurance on the deep nesting. The structure + tags above are 
 pinned source, so the encoder can be built + unit-tested against this spec now; the oracle check is the
 final gate.
 
+## (a) Live oracle check vs cardano-cli 10.15.1 (2026-06-19) — envelope ✓, inner needs the DEPLOYED Conway types
+
+Submitted a bad-input tx through the deployed bean (9fd3df77) via an ssh Unix-socket forward
+(`ssh -L /tmp/bean-d2.sock:~/bean/db/preview/node.socket darwin-2`) + local `cardano-cli 10.15.1
+transaction submit`. Result moved from the old failure **`DeserialiseFailure 2 "expected list len"`**
+(byte 2 — the text-string bug) to **`HardForkApplyTxErr … DeserialiseFailure 11 "expected bytes"`** —
+i.e. cardano-cli now **recognises the reply as a `HardForkApplyTxErr`** and decodes the whole outer
+envelope (era index 6, the NS, the ApplyTxError list, the first pred-failure tags) before failing
+**deep** at byte 11. So the **outer envelope + era-NS framing are correct** (the main #42(B) fix).
+
+The byte-11 divergence is a **ledger-version mismatch in the inner failure**: my encoding follows my
+**local** cardano-ledger checkout (`a2d242d3b`), where `EraRule "UTXO" Conway = BabbageUTXO` ⇒ the path
+`ConwayUtxowFailure(1) → BabbageUtxow.UtxoFailure(2) → BabbageUtxo.AlonzoInBabbage(1) →
+AlonzoUtxo.BadInputsUTxO(0) → Set`. But the **deployed** Conway (cardano-cli 10.15.1) uses
+**Conway-native** failures — confirmed in `cardano-node` tracing (`Tracing/Era/Shelley.hs`):
+`ConwayUtxowPredFailure` (line 1424) and **`ConwayUtxoPredFailure.BadInputsUTxO badInputs` directly**
+(line 1313) — i.e. **no `AlonzoInBabbage` wrapper**, and different `Sum` tags. My encoding has an extra
+nesting level + stale tags ⇒ misaligns at the `BadInputsUTxO` tag (byte 11), where cardano-cli's
+Conway-native decoder is already expecting the `Set`'s `TxIn` bytes.
+
+**Fix-path (follow-up):** encode the inner failure per the **deployed** `ConwayUtxowPredFailure` /
+`ConwayUtxoPredFailure` `EncCBOR` (needs the newer cardano-ledger source matching cardano-cli 10.15.1
+for the exact `Sum` tags), then re-validate against the same oracle (the forward + bad-input submit).
+The envelope code (`HardForkApplyTxErrCodec` outer + era NS + ApplyTxError list) stays; only the
+`encodeBadInputsUtxo`/`encodeLedgerFailure` inner tags change (drop the AlonzoInBabbage level; use the
+Conway-native UTXOW→UTXO→BadInputsUTxO tags). The structural unit tests update with the new goldens.
+
 **Implementation plan (TDD, smallest-useful-first):**
 1. `ConwayApplyTxErr` sealed type in `ledger-conway` (start: `BadInputsUtxo(List<TxIn>)`), + a
    `HardForkApplyTxErrCodec` producing the bytes above. Unit test = the structural golden above.
