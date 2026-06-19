@@ -19,6 +19,7 @@ okf_version: "0.1"
 - [Codebase Audit Report — cardano-bean](audit-2026-06-10.md)
 - [Deep Security Audit — cardano-bean (2026-06-12)](audit-2026-06-12-security.md)
 - [Deep Security Audit #2 — cardano-bean (2026-06-13)](audit-2026-06-13-security.md)
+- [Network-Layer Adversarial Review — cardano-bean (2026-06-19)](audit-2026-06-19-network.md)
 - [Glossary](glossary.md)
 - [lode/ — living documentation](README.md)
 - [Roadmap — cardano-bean](roadmap.md)

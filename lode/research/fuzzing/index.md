@@ -10,3 +10,4 @@ title: "research/fuzzing/ index"
 
 - [Conway transaction construction surface — the fuzzer mutation catalog](conway-tx-surface.md)
 - [Transaction fuzzing — hardening N2C/N2N tx admission](README.md)
+- [UPLC engine attack surface — DoS / robustness hardening + fuzzer](uplc-attack-surface.md)

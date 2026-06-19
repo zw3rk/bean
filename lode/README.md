@@ -51,6 +51,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [audit-2026-06-10.md](audit-2026-06-10.md) — Codebase Audit Report — cardano-bean
 - [audit-2026-06-12-security.md](audit-2026-06-12-security.md) — Deep Security Audit — cardano-bean (2026-06-12)
 - [audit-2026-06-13-security.md](audit-2026-06-13-security.md) — Deep Security Audit #2 — cardano-bean (2026-06-13)
+- [audit-2026-06-19-network.md](audit-2026-06-19-network.md) — Network-Layer Adversarial Review — cardano-bean (2026-06-19)
 - [decisions/0000-adr-template.md](decisions/0000-adr-template.md) — ADR-0000: <short title>
 - [decisions/0001-default-branch-master.md](decisions/0001-default-branch-master.md) — ADR-0001: Default branch is `master`
 - [decisions/0002-build-own-cbor-network-storage.md](decisions/0002-build-own-cbor-network-storage.md) — ADR-0002: Build our own CBOR, networking, and storage
@@ -62,7 +63,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0008-confine-native-access.md](decisions/0008-confine-native-access.md) — ADR-0008: Confine native access to a `crypto-ffi-sodium` leaf module
 - [decisions/0009-extract-consensus-module.md](decisions/0009-extract-consensus-module.md) — ADR-0009: Extract a `consensus` module from `ledger-conway`
 - [decisions/0010-off-heap-ledger-storage.md](decisions/0010-off-heap-ledger-storage.md) — ADR-0010 — UTxO/LedgerDb off-heap store via MemorySegment (FFM)
-- [decisions/0011-bean-index-component.md](decisions/0011-bean-index-component.md) — ADR-0011: A separate `bean-index` component for transaction history
+- [decisions/0011-bean-index-component.md](decisions/0011-bean-index-component.md) — ADR-0011: `bean-index` — a tiered, rollback-aware indexer
 - [decisions/0012-era-agnostic-architecture.md](decisions/0012-era-agnostic-architecture.md) — ADR-0012: Era-agnostic architecture (Conway → Dijkstra hard-fork readiness)
 - [decisions/0013-genesis-sync-and-bootstrap-trust.md](decisions/0013-genesis-sync-and-bootstrap-trust.md) — ADR-0013: Genesis sync vs hardening snapshot-bootstrap trust
 - [decisions/0014-in-node-mithril-download.md](decisions/0014-in-node-mithril-download.md) — ADR-0014: In-node Mithril snapshot download
@@ -106,10 +107,13 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/crypto/hashing-signing.md](research/crypto/hashing-signing.md) — Hashing & signing (pure-JVM via BouncyCastle)
 - [research/crypto/praos-nonce.md](research/crypto/praos-nonce.md) — Praos nonce evolution + snapshot headerState (source-verified)
 - [research/crypto/vrf-kes.md](research/crypto/vrf-kes.md) — VRF & KES (rule 10 reference trail)
+- [research/deployment/single-board-computer.md](research/deployment/single-board-computer.md) — Single-board-computer (Raspberry Pi / RockPi) feasibility
 - [research/devnet/conway-devnet-and-crosscheck.md](research/devnet/conway-devnet-and-crosscheck.md) — Conway devnet & the M3 interop cross-check
 - [research/fuzzing/conway-tx-surface.md](research/fuzzing/conway-tx-surface.md) — Conway transaction construction surface — the fuzzer mutation catalog
 - [research/fuzzing/README.md](research/fuzzing/README.md) — Transaction fuzzing — hardening N2C/N2N tx admission
+- [research/fuzzing/uplc-attack-surface.md](research/fuzzing/uplc-attack-surface.md) — UPLC engine attack surface — DoS / robustness hardening + fuzzer
 - [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
+- [research/indexer/bean-index.md](research/indexer/bean-index.md) — bean-index — research grounding
 - [research/ledger/genesis-replay-snapshot-crosscheck.md](research/ledger/genesis-replay-snapshot-crosscheck.md) — Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)
 - [research/ledger/poolrelays-followed-certs.md](research/ledger/poolrelays-followed-certs.md) — `poolRelays` stale: not updated from followed pool re-registration certs (#38)
 - [research/ledger/rewards.md](research/ledger/rewards.md) — Conway epoch rewards (verified bit-exact)
@@ -132,6 +136,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/performance/baselines/README.md](research/performance/baselines/README.md) — Replay-benchmark baselines
 - [research/performance/chain-sync-and-block-adoption.md](research/performance/chain-sync-and-block-adoption.md) — Chain sync & block adoption — where the time goes, and how to get it back
 - [research/performance/ed25519-batch-experiment/README.md](research/performance/ed25519-batch-experiment/README.md) — Ed25519 batch-verify experiment (curve25519-dalek)
+- [research/performance/ed25519-batch.md](research/performance/ed25519-batch.md) — Ed25519 batch verification — settled-history replay only
 - [research/performance/genesis-sync-profile.md](research/performance/genesis-sync-profile.md) — From-genesis validating sync — full-mainnet result, profile, and speed levers
 - [research/performance/iog-perf-frameworks.md](research/performance/iog-perf-frameworks.md) — IOG node performance & diffusion testing frameworks — inventory
 - [research/plutus/builtin-flat-tags.md](research/plutus/builtin-flat-tags.md) — Builtin flat tags — the bug that real on-chain scripts caught (2026-06-12)
@@ -171,6 +176,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/preprod-vanrossem-fork-soak.md](runbooks/preprod-vanrossem-fork-soak.md) — Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd
 - [runbooks/preview-pool-registry.md](runbooks/preview-pool-registry.md) — Preview pool & wallet registry
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge
+- [runbooks/sbc-deployment.md](runbooks/sbc-deployment.md) — Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)
 - [runbooks/tech-debt-ritual.md](runbooks/tech-debt-ritual.md) — Runbook — the 50-commit tech-debt ritual (rule 7)
 
 <!-- INDEX:END -->

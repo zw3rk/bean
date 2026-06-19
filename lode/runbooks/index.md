@@ -17,4 +17,5 @@ title: "runbooks/ index"
 - [Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd](preprod-vanrossem-fork-soak.md)
 - [Preview pool & wallet registry](preview-pool-registry.md)
 - [Runbook — register a Preview stake pool → hand off to the forge](preview-spo-production.md)
+- [Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)](sbc-deployment.md)
 - [Runbook — the 50-commit tech-debt ritual (rule 7)](tech-debt-ritual.md)

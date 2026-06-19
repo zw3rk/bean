@@ -19,7 +19,7 @@ title: "decisions/ index"
 - [ADR-0008: Confine native access to a `crypto-ffi-sodium` leaf module](0008-confine-native-access.md)
 - [ADR-0009: Extract a `consensus` module from `ledger-conway`](0009-extract-consensus-module.md)
 - [ADR-0010 — UTxO/LedgerDb off-heap store via MemorySegment (FFM)](0010-off-heap-ledger-storage.md)
-- [ADR-0011: A separate `bean-index` component for transaction history](0011-bean-index-component.md)
+- [ADR-0011: `bean-index` — a tiered, rollback-aware indexer](0011-bean-index-component.md)
 - [ADR-0012: Era-agnostic architecture (Conway → Dijkstra hard-fork readiness)](0012-era-agnostic-architecture.md)
 - [ADR-0013: Genesis sync vs hardening snapshot-bootstrap trust](0013-genesis-sync-and-bootstrap-trust.md)
 - [ADR-0014: In-node Mithril snapshot download](0014-in-node-mithril-download.md)
