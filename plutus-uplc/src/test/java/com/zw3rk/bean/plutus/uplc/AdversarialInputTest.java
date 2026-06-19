@@ -138,6 +138,26 @@ class AdversarialInputTest {
 
   @Test
   @Timeout(60)
+  void deeplyNestedCborSkipFailsClosedNotStackOverflow() {
+    // F6: 100_001 nested array(1) headers exceed MAX_DATA_DEPTH (100_000); Builtins.skipCborValue
+    // must fail closed with a CekException, never a StackOverflowError. Run on the DeepStack thread
+    // (where phase-2 eval runs), so the explicit depth cap — not the host stack — is the bound.
+    byte[] data = new byte[100_002];
+    java.util.Arrays.fill(data, 0, 100_001, (byte) 0x81); // array(1) ×100_001
+    data[100_001] = 0x00; // innermost value: uint 0
+    assertThrows(
+        CekMachine.CekException.class,
+        () ->
+            DeepStack.run(
+                "skipcbor-depth-test",
+                () -> {
+                  Builtins.skipCborValue(data, new int[] {0});
+                  return null;
+                }));
+  }
+
+  @Test
+  @Timeout(60)
   void moderatelyDeepForceToConstChainEvaluates() {
     // Below the cap: a legitimately deep chain evaluates on the worker stack (real scripts nest
     // forceToConst only single digits deep, so this is already wildly generous).

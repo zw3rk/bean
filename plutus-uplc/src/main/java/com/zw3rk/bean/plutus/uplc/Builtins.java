@@ -1833,6 +1833,17 @@ public final class Builtins {
   // ===========================================================================
 
   static void skipCborValue(byte[] data, int[] posRef) {
+    skipCborValue(data, posRef, 0);
+  }
+
+  private static void skipCborValue(byte[] data, int[] posRef, int depth) {
+    // F6: explicit nesting cap, for parity with equalsData/serialiseData (both MAX_DATA_DEPTH).
+    // Not wire-reachable today (this runs only inside budget-gated CEK eval on the DeepStack
+    // thread,
+    // over a Data buffer bounded by maxTxSize), but a counter is cheaper than relying on the stack.
+    if (depth > MAX_DATA_DEPTH) {
+      throw new CekMachine.CekException("skipCborValue: CBOR nesting exceeds " + MAX_DATA_DEPTH);
+    }
     int pos = posRef[0];
     if (pos >= data.length) return;
 
@@ -1857,7 +1868,7 @@ public final class Builtins {
           pos = posHeaderEnd(pos, additional);
           while (pos < data.length && (data[pos] & 0xFF) != 0xFF) {
             posRef[0] = pos;
-            skipCborValue(data, posRef);
+            skipCborValue(data, posRef, depth + 1);
             pos = posRef[0];
           }
           if (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
@@ -1875,7 +1886,7 @@ public final class Builtins {
           // indefinite: skip until break
           while (pos < data.length && (data[pos] & 0xFF) != 0xFF) {
             posRef[0] = pos;
-            skipCborValue(data, posRef);
+            skipCborValue(data, posRef, depth + 1);
             pos = posRef[0];
           }
           if (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
@@ -1885,7 +1896,7 @@ public final class Builtins {
         } else {
           posRef[0] = pos;
           for (long i = 0; i < len && posRef[0] < data.length; i++) {
-            skipCborValue(data, posRef);
+            skipCborValue(data, posRef, depth + 1);
           }
         }
       }
@@ -1895,8 +1906,8 @@ public final class Builtins {
         if (additional == 31) {
           while (pos < data.length && (data[pos] & 0xFF) != 0xFF) {
             posRef[0] = pos;
-            skipCborValue(data, posRef); // key
-            skipCborValue(data, posRef); // value
+            skipCborValue(data, posRef, depth + 1); // key
+            skipCborValue(data, posRef, depth + 1); // value
             pos = posRef[0];
           }
           if (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
@@ -1906,14 +1917,14 @@ public final class Builtins {
         } else {
           posRef[0] = pos;
           for (long i = 0; i < len * 2 && posRef[0] < data.length; i++) {
-            skipCborValue(data, posRef);
+            skipCborValue(data, posRef, depth + 1);
           }
         }
       }
       case 6 -> {
         // tag: skip the tagged value
         posRef[0] = posHeaderEnd(pos, additional);
-        skipCborValue(data, posRef);
+        skipCborValue(data, posRef, depth + 1);
       }
       case 7 -> {
         // simple/float/break
