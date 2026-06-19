@@ -33,20 +33,25 @@ import java.util.List;
  *   encodeEitherMismatch [Right]  (Common.hs)  -> encodeListLen 1            -> [ _ ]
  *   encodeNS                      (Common.hs)  -> [eraIndex, eraApplyTxErr]  -> [6, _]
  *   ApplyTxError (enc ver >= 9)   (Mempool.hs) -> list of pred-failures      -> [ pf, ... ]
- *   ConwayLedgerPredFailure.ConwayUtxowFailure (Ledger.hs:161, Sum 1)        -> [1, _]
- *   BabbageUtxowPredFailure.UtxoFailure        (Utxow.hs:156,  Sum 2)        -> [2, _]
- *   BabbageUtxoPredFailure.AlonzoInBabbage…     (Utxo.hs:451,   Sum 1)        -> [1, _]
- *   AlonzoUtxoPredFailure.BadInputsUTxO         (Utxo.hs:609,   Sum 0)        -> [0, set]
- *   Set TxIn (enc ver >= 2)        (Encoder.hs) -> plain array, NO 258 tag    -> [ [txid,ix], ... ]
+ *   ConwayLedgerPredFailure.ConwayUtxowFailure (Ledger.hs, Sum 1)            -> [1, _]
+ *   ConwayUtxowPredFailure.UtxoFailure          (Utxow.hs, Sum 0)            -> [0, _]
+ *   ConwayUtxoPredFailure.BadInputsUTxO         (Utxo.hs,  Sum 1)            -> [1, set]
+ *   NonEmptySet TxIn (enc ver >= 9) (Encoder.hs) -> tag 258 + array          -> 258([ [txid,ix],…])
  *   TxIn                           (TxIn.hs)     -> [bstr32 txId, uint index]
  * </pre>
  *
- * <p>List/Set use the ledger's length-threshold rule (enc ver &ge; 2): an exact-length array for
- * &le; {@value #LENGTH_THRESHOLD} elements, indefinite-length above. The {@code Set} is emitted in
- * Haskell {@code Ord TxIn} order (txId unsigned-lexicographic, then index) for byte-fidelity.
+ * <p><b>Deployed Conway-native failures</b> (cardano-ledger master / node 10.6, cardano-cli 10.15):
+ * the inner UTXOW/UTXO failures are Conway-native — <b>no</b> Babbage {@code AlonzoInBabbage}
+ * wrapper; {@code UtxoFailure} is Sum tag {@code 0} (not Babbage's 2) and {@code BadInputsUTxO} is
+ * Sum tag {@code 1} (not Alonzo's 0). And the {@code NonEmptySet} <b>does</b> carry the CBOR set
+ * tag {@code 258} (the {@code encodeSet} enc-ver-&ge;9 branch re-adds it). An earlier revision
+ * encoded the older Babbage path with an untagged set; the live cardano-cli oracle caught it at
+ * byte 11 ("expected bytes") — see {@code
+ * lode/research/ouroboros-network/localtxsubmission-reject-reason.md}.
  *
- * <p>The structure + tags are authoritative (read from source); a final byte-for-byte check against
- * a real cardano-node reject is the recommended gate before this becomes the default reply.
+ * <p>The set array uses the ledger length-threshold rule: exact-length for &le; {@value
+ * #LENGTH_THRESHOLD} elements, indefinite above; emitted in Haskell {@code Ord TxIn} order (txId
+ * unsigned-lexicographic, then index).
  */
 public final class HardForkApplyTxErrCodec {
 
@@ -87,35 +92,46 @@ public final class HardForkApplyTxErrCodec {
     return w.toByteArray();
   }
 
+  /** Conway sets (enc ver &ge; 9) are prefixed with the CBOR "set" semantic tag (258). */
+  private static final long SET_TAG = 258;
+
   private static void encodeLedgerFailure(CborWriter w, ConwayApplyTxErr f) {
     switch (f) {
       case ConwayApplyTxErr.BadInputsUtxo b -> {
-        beginAlonzoUtxoFailure(w);
-        w.writeArrayHeader(2).writeUInt(0); // AlonzoUtxoPredFailure.BadInputsUTxO
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(2).writeUInt(1); // ConwayUtxoPredFailure.BadInputsUTxO (Sum tag 1)
+        // arg: NonEmptySet TxIn — Conway (enc ver >= 9) prefixes the set with tag 258, then the
+        // (exact-len <= 23, else indefinite) array of TxIns.
         List<Transaction.Input> ordered = b.inputs().stream().sorted(TXIN_ORDER).toList();
-        boolean indef = beginColl(w, ordered.size()); // Set TxIn (no 258 tag for enc ver >= 2)
+        w.writeTag(SET_TAG);
+        boolean indef = beginColl(w, ordered.size());
         for (Transaction.Input in : ordered) {
           w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn = [txId, index]
         }
         endColl(w, indef);
       }
       case ConwayApplyTxErr.FeeTooSmall fee -> {
-        beginAlonzoUtxoFailure(w);
-        // AlonzoUtxoPredFailure.FeeTooSmallUTxO (tag 4) = [4, minFee, theFee] — two Coins (uints).
-        w.writeArrayHeader(3).writeUInt(4).writeUInt(fee.minFee()).writeUInt(fee.suppliedFee());
+        beginConwayUtxoFailure(w);
+        // ConwayUtxoPredFailure.FeeTooSmallUTxO (Sum tag 5) carries a Mismatch RelGTEQ Coin,
+        // encoded
+        // ToGroup (the two Coins inline) in swapped order => [5, expected(minFee),
+        // supplied(theFee)].
+        // NOTE: the Mismatch field order here is source-derived but not yet oracle-confirmed.
+        w.writeArrayHeader(3).writeUInt(5).writeUInt(fee.minFee()).writeUInt(fee.suppliedFee());
       }
     }
   }
 
   /**
-   * Open the envelope shared by every Conway {@code AlonzoUtxoPredFailure}: {@code
-   * ConwayUtxowFailure(1) → UtxoFailure(2) → AlonzoInBabbageUtxoPredFailure(1)}. The caller then
-   * writes the specific Alonzo UTXO failure array (e.g. {@code [0, set]} or {@code [4, c1, c2]}).
+   * Open the Conway-native envelope shared by every {@code ConwayUtxoPredFailure}: {@code
+   * ConwayLedgerPredFailure.ConwayUtxowFailure(1) → ConwayUtxowPredFailure.UtxoFailure(0)}. The
+   * deployed Conway ledger uses Conway-native UTXOW/UTXO failures — <b>no</b> Babbage {@code
+   * AlonzoInBabbage} wrapper, and {@code UtxoFailure} is tag <b>0</b> (not Babbage's 2). The caller
+   * then writes the specific {@code ConwayUtxoPredFailure} array (e.g. {@code [1, 258(set)]}).
    */
-  private static void beginAlonzoUtxoFailure(CborWriter w) {
+  private static void beginConwayUtxoFailure(CborWriter w) {
     w.writeArrayHeader(2).writeUInt(1); // ConwayLedgerPredFailure.ConwayUtxowFailure
-    w.writeArrayHeader(2).writeUInt(2); //   BabbageUtxowPredFailure.UtxoFailure
-    w.writeArrayHeader(2).writeUInt(1); //     BabbageUtxoPredFailure.AlonzoInBabbageUtxoPredFailure
+    w.writeArrayHeader(2).writeUInt(0); //   ConwayUtxowPredFailure.UtxoFailure
   }
 
   /** Open a collection header per the ledger threshold rule; returns whether it is indefinite. */

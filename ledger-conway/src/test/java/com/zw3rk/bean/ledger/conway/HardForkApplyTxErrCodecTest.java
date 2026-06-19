@@ -57,7 +57,7 @@ final class HardForkApplyTxErrCodecTest {
         HardForkApplyTxErrCodec.encode(
             new ConwayApplyTxErr.BadInputsUtxo(List.of(new Transaction.Input(txId, 0))));
 
-    // [ [6, [ [1,[2,[1,[0, [ [<txid32>, 0] ] ]]]] ] ] ]  — every byte from the source-derived spec.
+    // [ [6, [ [1,[0,[1, 258([ [<txid32>, 0] ]) ]]] ] ] ] — deployed Conway-native wire form.
     byte[] expected =
         concat(
             new byte[] {
@@ -66,14 +66,15 @@ final class HardForkApplyTxErrCodecTest {
               (byte) 0x06, //                 era index 6 (Conway)
               (byte) 0x81, //                 ApplyTxError — 1 predicate failure (def-len)
               (byte) 0x82,
-              (byte) 0x01, //     ConwayUtxowFailure (tag 1)
+              (byte) 0x01, //     ConwayLedgerPredFailure.ConwayUtxowFailure (tag 1)
               (byte) 0x82,
-              (byte) 0x02, //       UtxoFailure (tag 2)
+              (byte) 0x00, //       ConwayUtxowPredFailure.UtxoFailure (tag 0)
               (byte) 0x82,
-              (byte) 0x01, //         AlonzoInBabbageUtxoPredFailure (tag 1)
-              (byte) 0x82,
-              (byte) 0x00, //           BadInputsUTxO (tag 0)
-              (byte) 0x81, //                          Set TxIn — 1 element, no 258 tag
+              (byte) 0x01, //         ConwayUtxoPredFailure.BadInputsUTxO (tag 1)
+              (byte) 0xd9,
+              (byte) 0x01,
+              (byte) 0x02, //          tag 258 (CBOR set) on the NonEmptySet
+              (byte) 0x81, //                            set — 1 element
               (byte) 0x82, //                            TxIn = [txId, index]
               (byte) 0x58,
               (byte) 0x20 //                  bstr, length 32
@@ -81,7 +82,7 @@ final class HardForkApplyTxErrCodecTest {
             txId,
             new byte[] {(byte) 0x00}); //                  index 0
 
-    assertArrayEquals(expected, cbor, "BadInputsUTxO single-input wire form");
+    assertArrayEquals(expected, cbor, "BadInputsUTxO single-input wire form (Conway-native)");
   }
 
   @Test
@@ -99,12 +100,11 @@ final class HardForkApplyTxErrCodecTest {
     assertEquals(2, r.readArrayHeader());
     assertEquals(1, r.readUInt(), "ConwayUtxowFailure");
     assertEquals(2, r.readArrayHeader());
-    assertEquals(2, r.readUInt(), "UtxoFailure");
+    assertEquals(0, r.readUInt(), "ConwayUtxowPredFailure.UtxoFailure (tag 0)");
     assertEquals(2, r.readArrayHeader());
-    assertEquals(1, r.readUInt(), "AlonzoInBabbageUtxoPredFailure");
-    assertEquals(2, r.readArrayHeader());
-    assertEquals(0, r.readUInt(), "BadInputsUTxO");
-    assertEquals(1, r.readArrayHeader(), "Set TxIn => 1 element");
+    assertEquals(1, r.readUInt(), "ConwayUtxoPredFailure.BadInputsUTxO (tag 1)");
+    assertEquals(258, r.readTag(), "NonEmptySet carries CBOR set tag 258");
+    assertEquals(1, r.readArrayHeader(), "set => 1 element");
     assertEquals(2, r.readArrayHeader(), "TxIn => [txId, index]");
     assertArrayEquals(txId, r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
     assertEquals(7, r.readUInt());
@@ -129,11 +129,10 @@ final class HardForkApplyTxErrCodecTest {
     r.readArrayHeader();
     r.readUInt(); // ConwayUtxowFailure
     r.readArrayHeader();
-    r.readUInt(); // UtxoFailure
+    r.readUInt(); // UtxoFailure (0)
     r.readArrayHeader();
-    r.readUInt(); // AlonzoInBabbage
-    r.readArrayHeader();
-    r.readUInt(); // BadInputsUTxO
+    r.readUInt(); // BadInputsUTxO (1)
+    assertEquals(258, r.readTag(), "set tag 258");
     assertEquals(2, r.readArrayHeader(), "Set TxIn => 2 elements");
     r.readArrayHeader(); // first TxIn
     assertArrayEquals(
@@ -150,8 +149,10 @@ final class HardForkApplyTxErrCodecTest {
       inputs.add(new Transaction.Input(filled(32, i), 0));
     }
     byte[] cbor = HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.BadInputsUtxo(inputs));
-    // The Set header is the 14th byte after the fixed prefix [81 82 06 81 82 01 82 02 82 01 82 00].
-    assertEquals((byte) 0x9f, cbor[12], "indefinite-array header for a >23-element Set");
+    // Prefix: [81 82 06 81 82 01 82 00 82 01] (10) + [d9 01 02] set tag 258 (3) => set header at
+    // 13.
+    assertEquals((byte) 0xd9, cbor[10], "set tag 258 byte 1");
+    assertEquals((byte) 0x9f, cbor[13], "indefinite-array header for a >23-element Set");
     assertEquals((byte) 0xff, cbor[cbor.length - 1], "indefinite-array break terminator");
   }
 
@@ -163,8 +164,9 @@ final class HardForkApplyTxErrCodecTest {
   }
 
   @Test
-  void feeTooSmallEncodesThroughTheAlonzoUtxoEnvelopeWithMinThenSupplied() {
-    // [ [6, [ [1,[2,[1,[4, minFee, theFee]]]] ] ] ] — same envelope as BadInputsUTxO, Alonzo tag 4.
+  void feeTooSmallEncodesThroughTheConwayUtxoEnvelopeAtTag5() {
+    // [ [6, [ [1,[0,[5, minFee, theFee]]] ] ] ] — Conway-native: UtxoFailure(0),
+    // FeeTooSmallUTxO(5).
     byte[] cbor = HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.FeeTooSmall(161_629, 1_000));
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
     assertEquals(1, r.readArrayHeader(), "encodeEitherMismatch Right");
@@ -174,13 +176,11 @@ final class HardForkApplyTxErrCodecTest {
     assertEquals(2, r.readArrayHeader());
     assertEquals(1, r.readUInt(), "ConwayUtxowFailure");
     assertEquals(2, r.readArrayHeader());
-    assertEquals(2, r.readUInt(), "UtxoFailure");
-    assertEquals(2, r.readArrayHeader());
-    assertEquals(1, r.readUInt(), "AlonzoInBabbageUtxoPredFailure");
-    assertEquals(3, r.readArrayHeader(), "FeeTooSmallUTxO = [4, minFee, theFee]");
-    assertEquals(4, r.readUInt(), "AlonzoUtxoPredFailure.FeeTooSmallUTxO tag 4");
-    assertEquals(161_629, r.readUInt(), "minFee (expected) is encoded first");
-    assertEquals(1_000, r.readUInt(), "supplied fee is encoded second");
+    assertEquals(0, r.readUInt(), "ConwayUtxowPredFailure.UtxoFailure (tag 0)");
+    assertEquals(3, r.readArrayHeader(), "FeeTooSmallUTxO = [5, c1, c2]");
+    assertEquals(5, r.readUInt(), "ConwayUtxoPredFailure.FeeTooSmallUTxO tag 5");
+    assertEquals(161_629, r.readUInt(), "minFee (expected) first");
+    assertEquals(1_000, r.readUInt(), "supplied fee second");
   }
 
   @Test
