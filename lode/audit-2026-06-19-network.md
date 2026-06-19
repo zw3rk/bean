@@ -55,6 +55,35 @@ adversarial exposure:
 
 ---
 
+## Remediation status (2026-06-19)
+
+All six prioritized recommendations below were implemented on `work/tx-fuzzer-hardening`
+(TDD; each fix has a test). Every change was verified not to introduce an *over-strict*
+follower-wedge: the connection/responder fixes are additive, and the decode-strictness
+fixes (F2/F3/F4) were confirmed **node-rejects** against the actual cardano-ledger decoder
+framework (`decodeSparse`/`SparseKeyed` rejects duplicate + unknown keys; `decodeFull`
+rejects trailing bytes) and re-checked against the real-tx/golden/block-decode suites.
+
+| Item | Fix | Commit |
+|---|---|---|
+| §1 MUX-W1 | egress write deadline (shared watchdog) | `network-mux: bound egress writes…` |
+| §1 MUX-W2 / HS-2 | close mux on responder exit; bounded post-handshake idle timeout | `relay: bound post-handshake idle…` |
+| §3 F1 | N2N responders catch `RuntimeException` + default uncaught handler | `network-protocols: N2N responders end cleanly…` |
+| §4 N2C-A1 | malformed N2C frame ends only its protocol | `n2c: end the protocol cleanly…` |
+| §4 N2C-A2 | bounded concurrent by-address scans | `n2c: bound concurrent by-address…` |
+| §6 PS-1 | public-address filter on discovered peers | `peerselection: filter non-public…` |
+| §6 PS-5 / PS-3 | DNS timeout + result caps; known-set ceiling | `peerselection: bound DNS resolution…` |
+| §5 F2/F3/F4 | trailing-byte / dup-key / unknown-witness-key rejection | `ledger-conway: tighten standalone tx decode…` |
+| §2 CONS-1 | **no change** — owner-gated on the G1 soak; `--peers` already enforces | — |
+
+**Residual (not in the prioritized scope, §7 LOW/defense-in-depth, still open):** HS-1
+(N2C handshake timeout), TxSub Word16 truncation, MUX-A1 (inbound per-SDU cap), MUX-A2
+(per-bearer protocol allow-list), CONS-9 (explicit header-size bound), F5 (set-tag 258
+strictness — consensus-sensitive, verify before tightening), F6 (`Builtins.skipCborValue`
+depth cap).
+
+---
+
 ## Deployment framing (decides every severity)
 
 The exposed surface depends entirely on how the node is run:
