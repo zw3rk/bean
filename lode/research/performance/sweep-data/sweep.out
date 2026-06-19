@@ -1,0 +1,20 @@
+baseline pid=3978558
+prefix has 12 tokens
+=== 22:50:27 fetch-conns=16 discover=50 (tag=a_16_50) ===
+  -> 16/50: discovered=212 31 MB/s mean=1182 blk/s inFlight=25/50
+=== 22:58:18 fetch-conns=32 discover=100 (tag=b_32_100) ===
+  -> 32/100: discovered=314 26 MB/s mean=704 blk/s inFlight=50/98
+=== 23:06:39 fetch-conns=64 discover=200 (tag=c_64_200) ===
+  -> 64/200: discovered=271 21 MB/s mean=344 blk/s inFlight=67/194
+=== 23:15:02 fetch-conns=128 discover=400 (tag=d_128_400) ===
+  -> 128/400: discovered=? 60 MB/s mean=1215 blk/s inFlight=228/386
+=== 23:23:11 fetch-conns=32 discover=100 (tag=e_32_100_repeat) ===
+  -> 32/100: discovered=359 0 MB/s mean=0 blk/s inFlight=0/98
+=== SWEEP DONE ===
+config	discovered	MB_per_s	mean_blk_s	inflight
+16/50	212	31	1182	inFlight=25/50
+32/100	314	26	704	inFlight=50/98
+64/200	271	21	344	inFlight=67/194
+128/400	?	60	1215	inFlight=228/386
+32/100	359	0	0	inFlight=0/98
+SWEEP_DONE Fri Jun 19 11:31:47 PM UTC 2026
