@@ -179,6 +179,15 @@ permits, mirroring IOG's demo wire:
   `tx_hash = Blake2b256(serialize' tx)` over the **full tx bytes** (IOG's `forgeLeiosEb` convention),
   and `selectFirst` preserves index order so tx[i] ↔ reference[i]. Verified live (64/64) in
   `LeiosFollowTestnetIT`; the runnable follower reports `n/n hash-verified`.
+- **EB-tx *contents* are synthetic on the prototype (finding, 2026-06-19):** the downloaded EB tx
+  bytes **hash-verify** (64/64) but do **not** decode as Conway transactions — the follower's L4
+  `LeiosEbTx.inspect` reports `⊢ EB txs decoded: 0/64 (0 in, 0 out, 0 fees)`. The prototype is a
+  network/throughput demo, so its EB payloads are **synthetic load** (sized blobs whose hash matches
+  the reference), not real ledger txs. bean's decoder is therefore *correct* — it is the prototype
+  that carries no real txs; the decode (and apply) hold for the real CIP/Dijkstra transactions. A
+  one-shot hex dump (`🔬`, behind the follower's `EB_TX_DUMPED` flag) captures a sample for
+  confirmation whenever the prototype next enters an EB-producing window (its EB output is sporadic;
+  long stretches are empty RBs).
 - **Committee voting key:** `make leios-keygen` generates a BLS12-381 voting key (`LeiosVotingKey`)
   — the min-sig scheme the testnet's votes use — separate from the Preview SPO keys, no-clobber.
 - **Still gated (external, not code):** *applying* EB txs to ledger state needs a ledger snapshot for
