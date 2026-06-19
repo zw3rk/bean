@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.utxorpc;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.zw3rk.bean.index.BlockStore;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.Pattern;
@@ -39,13 +40,14 @@ import java.util.Optional;
 import java.util.concurrent.Executors;
 
 /**
- * A UtxoRPC (U5C) surface over the <b>Connect protocol</b> (JSON over HTTP POST) — UtxoRPC's
- * Connect/Buf stack is reachable as JSON, so this is a real U5C transport without a protobuf/grpc
- * codegen toolchain (the binary gRPC/HTTP-2 server vendoring the {@code utxorpc.v1alpha} protos
- * serves the identical {@link UtxoRpcService} and is the documented alternative). Routes are the
- * fully-qualified RPC paths: {@code POST /utxorpc.v1alpha.query.QueryService/{ReadUtxos,SearchUtxos,
- * ReadData}} and {@code /utxorpc.v1alpha.sync.SyncService/ReadTip}. Per proto-JSON, {@code bytes}
- * are base64 and 64-bit ints are strings.
+ * A UtxoRPC (U5C) surface over the <b>Connect protocol</b> on HTTP POST, with both transports
+ * Connect offers: <b>JSON</b> (default) and <b>binary protobuf</b> ({@code Content-Type:
+ * application/proto}, {@link U5cProto}) — the latter is the binary wire parity real U5C clients use,
+ * achieved without a protoc/grpc-java codegen toolchain (which the offline build cannot fetch) by
+ * hand-encoding the small messages against the canonical {@code utxorpc/spec} field numbers. Routes
+ * are the fully-qualified RPC paths: {@code POST /utxorpc.v1alpha.query.QueryService/{ReadUtxos,
+ * SearchUtxos,ReadData}} and {@code /utxorpc.v1alpha.sync.SyncService/{ReadTip,FetchBlock,
+ * DumpHistory}}. In JSON, {@code bytes} are base64 and 64-bit ints are strings (proto-JSON).
  */
 public final class UtxoRpcServer implements AutoCloseable {
 
@@ -58,7 +60,13 @@ public final class UtxoRpcServer implements AutoCloseable {
   private HttpServer server;
 
   public UtxoRpcServer(InMemoryIndex index) {
-    this.service = new UtxoRpcService(Objects.requireNonNull(index, "index"));
+    this(index, null);
+  }
+
+  /** With a {@link BlockStore} wired, the sync RPCs ({@code FetchBlock}/{@code DumpHistory}) serve whole blocks. */
+  public UtxoRpcServer(InMemoryIndex index, BlockStore blockStore) {
+    Objects.requireNonNull(index, "index");
+    this.service = blockStore == null ? new UtxoRpcService(index) : new UtxoRpcService(index, blockStore);
   }
 
   public int start(int port) throws IOException {
@@ -77,6 +85,11 @@ public final class UtxoRpcServer implements AutoCloseable {
   }
 
   private void handle(HttpExchange ex) throws IOException {
+    String contentType = ex.getRequestHeaders().getFirst("Content-Type");
+    if (contentType != null && contentType.contains("application/proto")) {
+      handleBinary(ex);
+      return;
+    }
     try {
       String path = ex.getRequestURI().getPath();
       String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -97,6 +110,44 @@ public final class UtxoRpcServer implements AutoCloseable {
     } catch (RuntimeException bad) {
       respond(ex, 400, Json.obj().str("code", "invalid_argument").str("message", String.valueOf(bad.getMessage())).build());
     }
+  }
+
+  /** The Connect binary-protobuf transport: same RPCs as JSON, encoded over the {@link U5cProto} wire. */
+  private void handleBinary(HttpExchange ex) throws IOException {
+    try {
+      String path = ex.getRequestURI().getPath();
+      byte[] req = ex.getRequestBody().readAllBytes();
+      byte[] result =
+          switch (path) {
+            case QUERY + "ReadUtxos" ->
+                U5cProto.encodeReadUtxosResponse(service.readUtxos(U5cProto.decodeReadUtxosRequest(req)));
+            case SYNC + "ReadTip" -> U5cProto.encodeReadTipResponse(service.readTip());
+            case SYNC + "FetchBlock" -> U5cProto.encodeBlockListResponse(fetchBlocks(req));
+            case SYNC + "DumpHistory" -> U5cProto.encodeBlockListResponse(dumpHistory(req));
+            default -> null;
+          };
+      if (result == null) {
+        respondProto(ex, 404, new byte[0]);
+      } else {
+        respondProto(ex, 200, result);
+      }
+    } catch (RuntimeException bad) {
+      respondProto(ex, 400, new byte[0]);
+    }
+  }
+
+  private List<byte[]> fetchBlocks(byte[] req) {
+    List<byte[]> blocks = new ArrayList<>();
+    for (byte[] hash : U5cProto.decodeFetchBlockHashes(req)) {
+      service.fetchBlock(hash).ifPresent(blocks::add);
+    }
+    return blocks;
+  }
+
+  private List<byte[]> dumpHistory(byte[] req) {
+    long[] cursor = U5cProto.decodeDumpHistoryRequest(req); // [startHeight, maxItems]
+    int max = cursor[1] <= 0 ? 100 : (int) Math.min(cursor[1], 1000);
+    return service.dumpHistory(cursor[0], max);
   }
 
   private String readUtxos(Map<String, Object> req) {
@@ -204,6 +255,14 @@ public final class UtxoRpcServer implements AutoCloseable {
     ex.sendResponseHeaders(status, bytes.length);
     try (OutputStream os = ex.getResponseBody()) {
       os.write(bytes);
+    }
+  }
+
+  private static void respondProto(HttpExchange ex, int status, byte[] body) throws IOException {
+    ex.getResponseHeaders().set("Content-Type", "application/proto");
+    ex.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
+    try (OutputStream os = ex.getResponseBody()) {
+      os.write(body);
     }
   }
 }
