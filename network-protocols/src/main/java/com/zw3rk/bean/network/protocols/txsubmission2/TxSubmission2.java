@@ -111,8 +111,9 @@ public final class TxSubmission2 {
       }
       case 0 -> {
         if (arity != 4) throw new ProtocolException("RequestTxIds: expected arity 4, got " + arity);
-        yield new TxSubmission2Message.RequestTxIds(
-            r.readBool(), (int) r.readUInt(), (int) r.readUInt());
+        // ackNo and reqNo are Word16 (the node decodes them as such, failing on overflow). Range-
+        // check them rather than silently truncating an over-range value with a bare (int) cast.
+        yield new TxSubmission2Message.RequestTxIds(r.readBool(), readWord16(r), readWord16(r));
       }
       case 1 -> {
         if (arity != 2) throw new ProtocolException("ReplyTxIds: expected arity 2, got " + arity);
@@ -142,6 +143,15 @@ public final class TxSubmission2 {
     r.readArrayHeader();
     requireConwayEra(r.readUInt(), "txid");
     return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  /** Read a {@code Word16} field, rejecting an over-range value instead of truncating it. */
+  private static int readWord16(CborReader r) {
+    long v = r.readUInt();
+    if (v > 0xFFFF) {
+      throw new ProtocolException("TxSubmission2 Word16 field out of range: " + v);
+    }
+    return (int) v;
   }
 
   /** Read the inner Conway tx CBOR out of its {@code [6, #6.24(tx)]} era arm. */

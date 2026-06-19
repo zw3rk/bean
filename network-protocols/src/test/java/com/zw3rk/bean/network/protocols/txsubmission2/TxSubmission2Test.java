@@ -33,8 +33,8 @@ import org.junit.jupiter.api.Test;
 /**
  * TxSubmission2 codec: exact CDDL bytes for the fixed-shape messages, byte-level round-trips for
  * the list-bearing ones (which carry the Cardano {@code [6, …]} / tag-24 envelopes and indefinite
- * lists), and negative cases (unknown tag, non-Conway era). Vectors per
- * {@code lode/research/ouroboros-network/tx-submission2.md}.
+ * lists), and negative cases (unknown tag, non-Conway era). Vectors per {@code
+ * lode/research/ouroboros-network/tx-submission2.md}.
  */
 final class TxSubmission2Test {
 
@@ -55,16 +55,17 @@ final class TxSubmission2Test {
 
   @Test
   void fixedShapeMessagesMatchTheCddlBytes() {
-    assertEquals("8106", hex(TxSubmission2.encode(new TxSubmission2Message.Init())), "MsgInit = [6]");
-    assertEquals("8104", hex(TxSubmission2.encode(new TxSubmission2Message.Done())), "MsgDone = [4]");
+    assertEquals(
+        "8106", hex(TxSubmission2.encode(new TxSubmission2Message.Init())), "MsgInit = [6]");
+    assertEquals(
+        "8104", hex(TxSubmission2.encode(new TxSubmission2Message.Done())), "MsgDone = [4]");
     // [0, false, 0, 2] — non-blocking, ack 0, req 2
     assertEquals(
         "8400f40002",
         hex(TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(false, 0, 2))));
     // [0, true, 2, 3] — blocking (0xf5), ack 2, req 3
     assertEquals(
-        "8400f50203",
-        hex(TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, 2, 3))));
+        "8400f50203", hex(TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, 2, 3))));
   }
 
   @Test
@@ -119,14 +120,29 @@ final class TxSubmission2Test {
     // §3.4) — [2, [ [6, h'01*32'] ]] with a definite 1-element list (0x81), not 0x9f…0xff.
     byte[] definite = HexFormat.of().parseHex("820281820658" + "20" + "01".repeat(32));
     TxSubmission2Message.RequestTxs req =
-        assertInstanceOf(TxSubmission2Message.RequestTxs.class, TxSubmission2.decode(reader(definite)));
+        assertInstanceOf(
+            TxSubmission2Message.RequestTxs.class, TxSubmission2.decode(reader(definite)));
     assertEquals(1, req.txIds().size());
   }
 
   @Test
   void rejectsUnknownMessageTag() {
     // [5] — tag 5 is unused in TxSubmission2.
-    assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader(new byte[] {(byte) 0x81, 0x05})));
+    assertThrows(
+        ProtocolException.class,
+        () -> TxSubmission2.decode(reader(new byte[] {(byte) 0x81, 0x05})));
+  }
+
+  @Test
+  void rejectsOverWord16RequestWindow() {
+    // RequestTxIds [0, true, ack=0, req=65536]: reqNo exceeds Word16 — must reject, not truncate.
+    assertThrows(
+        ProtocolException.class,
+        () -> TxSubmission2.decode(reader(HexFormat.of().parseHex("8400f5001a00010000"))));
+    // The Word16 maximum (65535) still decodes.
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class,
+        TxSubmission2.decode(reader(HexFormat.of().parseHex("8400f50019ffff"))));
   }
 
   @Test
