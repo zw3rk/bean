@@ -60,6 +60,25 @@ final class FlatDecoderDepthTest {
       } while (v != 0);
     }
 
+    /**
+     * The flat end-of-stream filler: zeros to bit 7, then a 1 (matches
+     * UplcFlatEncoder.writeFiller).
+     */
+    void filler() {
+      while (n != 7) bit(0);
+      bit(1);
+    }
+
+    /**
+     * A natural whose value needs > 63 bits (10 full 7-bit chunks) — too large for a 64-bit field.
+     */
+    void hugeNatural() {
+      for (int i = 0; i < 10; i++) {
+        bit(i < 9 ? 1 : 0);
+        bits(0x7f, 7);
+      }
+    }
+
     byte[] done() {
       if (n > 0) {
         cur <<= (8 - n);
@@ -69,6 +88,17 @@ final class FlatDecoderDepthTest {
       for (int i = 0; i < a.length; i++) a[i] = out.get(i);
       return a;
     }
+  }
+
+  /** A minimal valid flat program: version 1.0.0, a single ERROR term, byte-aligned with filler. */
+  private static byte[] validBaseline() {
+    W w = new W();
+    w.natural(1);
+    w.natural(0);
+    w.natural(0);
+    w.bits(6, 4); // ERROR
+    w.filler();
+    return w.done();
   }
 
   /** A flat program: version 1.0.0, then {@code depth} nested FORCE (tag 5), then ERROR (tag 6). */
@@ -101,5 +131,39 @@ final class FlatDecoderDepthTest {
     assertDoesNotThrow(
         () -> UplcFlatDecoder.decode(nestedForce(50_000)),
         "a 50k-deep term (below the cap) decodes on the worker stack, no StackOverflow");
+  }
+
+  // ---- U-4: trailing bytes after the program are rejected (RemainderError) ----
+  @Test
+  void validBaselineDecodes() {
+    assertDoesNotThrow(() -> UplcFlatDecoder.decode(validBaseline()), "the baseline must decode");
+  }
+
+  @Test
+  void trailingBytesAfterProgramAreRejected() {
+    byte[] base = validBaseline();
+    byte[] withTrailer = java.util.Arrays.copyOf(base, base.length + 1);
+    withTrailer[base.length] = 0x00; // one extra byte past the program + filler
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> UplcFlatDecoder.decode(withTrailer),
+        "trailing bytes after the program must be rejected");
+  }
+
+  // ---- U-7: a term-index natural too large for a 64-bit field fails closed (no silent truncation)
+  // ----
+  @Test
+  void oversizedDeBruijnIndexFailsClosed() {
+    W w = new W();
+    w.natural(1);
+    w.natural(0);
+    w.natural(0);
+    w.bits(0, 4); // VAR
+    w.hugeNatural(); // de Bruijn index needing > 63 bits
+    w.filler();
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> UplcFlatDecoder.decode(w.done()),
+        "an out-of-64-bit-range index must fail closed, not silently truncate");
   }
 }

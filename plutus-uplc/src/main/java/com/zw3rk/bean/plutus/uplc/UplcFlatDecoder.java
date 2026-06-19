@@ -79,6 +79,7 @@ public final class UplcFlatDecoder {
     FlatReader r = new FlatReader(bytes);
     UplcAst.Version version = decodeVersion(r);
     UplcAst.Term term = decodeTerm(r, false);
+    r.requireEndAfterFiller(); // U-4: reject trailing bytes (RemainderError)
     return new UplcAst.Program(version, term);
   }
 
@@ -180,7 +181,36 @@ public final class UplcFlatDecoder {
     }
 
     long readNaturalLong() {
-      return readNatural().longValue();
+      BigInteger n = readNatural();
+      // U-7: fail closed instead of silently truncating. readNaturalLong backs the term tag indices
+      // — de Bruijn index, constr tag, builtin index, version — which are all small in any real
+      // program; a value that does not fit a signed long is malformed (a wrong, silently-truncated
+      // value would also be a determinism hazard vs the reference).
+      if (n.bitLength() > 63) {
+        throw new IllegalArgumentException("flat: natural too large for a 64-bit field");
+      }
+      return n.longValue();
+    }
+
+    /**
+     * U-4: consume the trailing byte-alignment filler ({@code 0*1} to the next byte boundary, a
+     * full {@code 0x01} byte when already aligned — see UplcFlatEncoder.writeFiller) and require NO
+     * further bytes. cardano-node's script decoder rejects trailing bytes after the program ({@code
+     * RemainderError}, V2+); accepting them is a decode-leniency divergence.
+     */
+    void requireEndAfterFiller() {
+      if (bitPos != 0) {
+        // mid-byte: the rest of the current byte is filler
+        bitPos = 0;
+        bytePos++;
+      } else if (bytePos < buf.length) {
+        // byte-aligned: a full filler byte follows
+        bytePos++;
+      }
+      if (bytePos != buf.length) {
+        throw new IllegalArgumentException(
+            "flat: " + (buf.length - bytePos) + " trailing byte(s) after program");
+      }
     }
   }
 
@@ -338,7 +368,7 @@ public final class UplcFlatDecoder {
       case 11 -> Prim.MLRESULT;
       case 13 -> Prim.VALUE; // CIP-153 (provisional tag; absent from the V1/V2 corpus)
       case 7 -> { // type application: (list a) = [7,5,a]; (pair a b) = [7,7,6,a,b]; (array a) =
-                  // [7,12,a]
+        // [7,12,a]
         int ctor = tags.get(pos[0]++);
         yield switch (ctor) {
           case 5 -> new ListT(parseConstType(tags, pos));
