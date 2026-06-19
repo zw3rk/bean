@@ -46,6 +46,13 @@ The edge is optimised for **capture breadth**; correctness lives here. The two a
 mixed: an event is always tagged with *what it is* (observation vs validation vs
 inference).
 
+**Capture is exhaustive; validity is a label, not a filter.** The edge captures *every*
+transaction it is offered — valid, malformed, conflicting, expired, and **adversarial** —
+because the primary use case is network intelligence: tracing **where a bad transaction
+first entered the public relay mesh** and how it diffused. The central validator therefore
+*classifies* (accept/reject at a tip), it never *gates* what was captured, and a hash
+mismatch or a reject is itself a signal — fed to the origin/fork analytics, never dropped.
+
 ---
 
 ## 2. Central services
@@ -71,6 +78,12 @@ bean is uniquely suited to the validator role: it already does N2C `LocalTxSubmi
 `LocalStateQuery`, and quarantine-friendly mempool admission; a `full-backed` sensor (edge
 agent + local bean node) additionally emits real `tx_mempool_accepted/rejected_local`,
 `block_adopted_local`, `rollback_local` as a calibration set.
+
+The central bean also doubles as the source for the optional **`ProxyChainReader`** (edge
+design §3.2): it already serves whole followed blocks over **N2C `LocalChainSync`** (mux id
+5), so — *only if edge sentries are demoted too often* — a sentry can consume that stream
+and re-serve a bounded recent chain window to stay "hot" with its peers. This proxies
+*blocks*, never transactions, so it does not distort the diffusion/origin measurement.
 
 ---
 

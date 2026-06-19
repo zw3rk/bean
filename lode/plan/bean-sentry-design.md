@@ -53,6 +53,15 @@ strictly separate from capture. This separation is the scientific core:
 A central node's *rejection* means "rejected by this validator under this ledger view
 at this tip," never "invalid everywhere." The edge never conflates the two.
 
+**No edge validation — by design, not by omission.** The edge never decides whether a
+tx is valid and never filters on validity. The primary use case is **network
+intelligence**: we want to capture *every* transaction that floods the network —
+including malformed, conflicting, expired, double-spending, and outright **adversarial**
+ones — so we can later trace **where a bad transaction first entered the public relay
+mesh** and how it diffused. A tx a validator would reject is exactly the kind this
+system exists to observe. Validity is therefore a *central label* attached to a captured
+observation — never a gate on capture, and never computed at the edge.
+
 ---
 
 ## 1. Why this is cheap to build: the reuse map (grounded in source)
@@ -154,7 +163,7 @@ made concrete:
 |---|---|---|
 | `tx_id` (announced) | edge — comes straight off the wire (`ReplyTxIds`) | free |
 | `tx_cbor_sha256` (content hash of raw tx) | edge — `MessageDigest`, JDK only | trivial |
-| `hash_verified` (blake2b(body) == announced txid) | **central** by default; optional edge via a tiny `cbor`+`crypto` helper | needs body isolation |
+| `hash_verified` (blake2b(body) == announced txid) | **central** by default — a *label*, never a filter; an edge flag is a 5-line `cbor`+`crypto` helper (`CborReader.readRawItem` + `Blake2b.hash256`, both already edge deps, byte-identical to `ConwayTx.txId`) | cheap either way |
 | `block_hash`, header fields, `computed body hash` | edge — `BlockHeader`/`BlockView`, no ledger dep | cheap |
 | `block_cbor_sha256` (content hash of raw block) | edge — `MessageDigest` | trivial |
 | `tx_ids[]` inside a block body | **central** enricher — `ConwayBlockBody.decode` | needs `ledger-conway` |
@@ -201,10 +210,11 @@ public final class CapturingTxConsumer implements TxConsumer {
   }
 
   @Override public void receive(byte[] tx) {              // inner standalone Conway tx CBOR
-    byte[] sha = sha256(tx);                              // content hash (JDK only)
-    String ref = sink.publishRawObject(RawKind.TX, sha, tx);   // spool raw bytes for upload
+    byte[] sha = sha256(tx);                              // content hash of raw bytes (JDK only)
+    String ref = sink.publishRawObject(RawKind.TX, sha, tx);   // spool raw bytes verbatim
     sink.publish(txBodySeen(peer, /*announced txId*/, sha, tx.length, ref, nowWall()));
-    // NO mempool.admit. NO re-provide. Capture only.
+    // NO decode. NO validation. NO filtering. NO mempool.admit. NO re-provide. Capture only.
+    // Never throws: malformed/adversarial bytes are spooled like any other (that is the point).
   }
 }
 ```
@@ -213,6 +223,17 @@ Note the **non-contamination** invariant baked into the type: there is no path f
 `receive` back onto the wire. Contrast `MempoolTxConsumer.receive` which calls
 `mempool.admit(tx)` (validate + hold + later re-diffuse). The sentry has no mempool and
 no provider, so a captured tx physically cannot be re-emitted.
+
+**Capture is exhaustive and decode-tolerant.** `receive` spools the *raw* bytes and never
+decodes, validates, or filters — so a malformed, truncated, conflicting, or adversarial
+tx is captured exactly like a valid one (those are the transactions whose origin we most
+want to trace, §0). It must **never throw** on bad input: a thrown exception would abort
+the `TxSubmission2Server` loop and tear the connection down (mux is all-or-nothing),
+dropping both ongoing capture *and* the adversarial sample. Any structural status is a
+later *central* label (`decode_status`), never an edge gate. The same applies to
+`tx_id_seen`: it is emitted for **every** announced txid (the per-announcement `hasTx`
+hook), so the dedup that the body-fetch policy performs never suppresses an *observation*
+— it only avoids re-downloading a *body*.
 
 ### 3.2 `EmptyChainReader` — answer the peer's initiators without serving a chain
 
@@ -232,11 +253,31 @@ public final class EmptyChainReader implements ChainReader {
 }
 ```
 
-> Design note (open question, §9): serving "no chain" may make some peers deprioritise
-> us. The alternative is to run **no** chain responders and accept that some peers churn
-> us. We start with `EmptyChainReader` (polite, protocol-correct) and *measure* peer
-> retention before optimising. Either way we never serve real chain data and never push
-> txs.
+> **Decision: serve-minimal** (not serve-nothing). We run the real
+> `ChainSyncServer`/`BlockFetchServer` over `EmptyChainReader`. Serve-nothing leaves the
+> peer's ChainSync/BlockFetch initiators unanswered until they hit their response
+> timeout; the mux is all-or-nothing, so the peer then tears the whole bearer down —
+> killing tx capture and forcing reconnect churn (bean's mux is a single ingress thread
+> with per-channel reassembly buffers, `MiniProtocolId`/`MuxChannel.ingressCapFor`; an
+> undrained responder channel is actively harmful, not merely impolite). Serve-minimal
+> keeps every responder channel drained and answers correctly (intersect-not-found /
+> RollBackward-to-origin / `MsgAwaitReply` long-poll; BlockFetch `NoBlocks`), so no
+> protocol error occurs.
+>
+> The residual risk is **policy, not protocol**: a peer's peer-selection governor may
+> demote us hot→warm for never delivering blocks (which stops tx pushes on that link).
+> We measure it directly — per-peer **hot-duration**, demotion, and disconnect rate.
+>
+> **Future enhancement, gated on measured demotion — `ProxyChainReader`.** If demotion
+> proves frequent, a sentry serves a *real, bounded, recent* chain window instead of an
+> empty one — streamed from the **central bean node**, which already follows the network
+> and already serves whole followed blocks over **N2C `LocalChainSync`** (mux id 5,
+> shipped M4.4). The sentry consumes that stream, caches a small recent window (not the
+> full chain — it stays lightweight), and re-serves it over its N2N
+> `ChainSyncServer`/`BlockFetchServer`. It now delivers real headers/blocks, so peers
+> keep it hot. This serves *blocks the network already has* — it does **not** propagate
+> transactions, so the tx-diffusion/origin signal is untouched (the contamination rule
+> is tx-specific, §4.3). Do not build it pre-emptively.
 
 ### 3.3 `SentryFollower` — the per-connection capture loop (trimmed `NodeFollower`)
 
@@ -312,6 +353,12 @@ respond minimally/empty to a peer's inventory requests
 
 An opt-in, clearly-labelled `relay-partner-mode` may later serve data for consenting
 partners, but it is a separate profile, never the default.
+
+> The non-propagation rule is **transaction-specific** — it protects the diffusion/origin
+> signal we measure. Serving recent *blocks* (the future `ProxyChainReader`, §3.2) does
+> not propagate transactions and does not distort that signal, so it is permitted under
+> measured demotion. Capturing remains exhaustive (incl. invalid/adversarial txs, §0);
+> non-propagation governs only what we *emit*, never what we *observe*.
 
 ---
 
@@ -490,18 +537,28 @@ budgets); connection-budget + back-off enforcement; 3–5 nodes across distinct 
 
 ---
 
-## 9. Open questions / decisions to make before S2
+## 9. Decisions & remaining open questions
 
-1. **Serve-nothing vs serve-minimal.** Start with `EmptyChainReader` (§3.2) and *measure*
-   whether peers churn us faster than normal relays; revisit only if retention is poor.
-2. **Edge txid verification.** Default: defer `hash_verified` to central (lightest edge).
-   Optionally add a `cbor`+`crypto` body-isolation helper later if catching lying peers
-   at the edge proves valuable. (No ledger dep either way.)
+**Decided:**
+
+1. **Serve-minimal** (§3.2). Run real chain responders over `EmptyChainReader`; measure
+   per-peer hot-duration/demotion. If demotion is frequent, add `ProxyChainReader` —
+   serve a bounded recent chain streamed from the central bean's N2C `LocalChainSync`
+   (mux id 5). *Block* proxying only, never tx propagation; not built pre-emptively.
+2. **No edge validation; central txid verification.** The edge never validates or filters
+   — we capture *all* txs, including adversarial ones, for origin tracing (§0). The
+   consumer is decode-tolerant and never throws (§3.1). `hash_verified` is a central
+   *label* by default; an edge verifier is a cheap 5-line `cbor`+`crypto` flag
+   (`readRawItem`+`Blake2b`) to enable only if the measured mismatch rate warrants early
+   detection. Verification never drops a tx — a mismatch is itself an intelligence signal.
+
+**Still open:**
+
 3. **Peer discovery.** MVP: static/central-assigned peer list. bean already has a
    `peerselection` governor + `LedgerPeers`/peer-sharing — reusable later for
    self-discovery, but central allocation (infra doc) is preferred to avoid the whole
    fleet hammering the same relays.
-4. **Codec extraction (nice-to-have).** If we later want block-tx-id extraction at the
+4. **Codec extraction (nice-to-have).** If we ever want block-tx-id extraction at the
    edge without `ledger-conway`, extract the structural CBOR decoders into a codec leaf.
    Not needed for the lightweight MVP (central does it).
 
