@@ -135,20 +135,36 @@ public final class ProducerService {
                       // producer never builds on a tip bean considers illegitimately produced. The
                       // slot is still slept through, so the loop stays aligned to slot boundaries.
                       if (mayForge == null || mayForge.getAsBoolean()) {
+                        long produceStart = System.nanoTime();
                         Optional<ForgeLoop.Forged> forged = producer.produce(clock);
+                        long produceMs = (System.nanoTime() - produceStart) / 1_000_000;
                         // bean.forge.* (live-perf D9): a per-slot leadership outcome and, when we
                         // led, how late after slot start the block's bytes were ready.
                         emitLeadership(slotClock.currentSlot(clock), forged.isPresent());
                         forged.ifPresent(
                             b -> {
-                              long delayMs = emitForged(b, slotClock);
-                              latency.record("forge", delayMs, b.slot());
+                              long totalMs = emitForged(b, slotClock); // slot start → bytes ready
+                              // Split the total: `wake` = how late the producer thread woke after
+                              // the slot boundary (the scheduling/jitter term we suspect
+                              // dominates);
+                              // `work` = produce() itself (leadership VRF + KES sign + encode +
+                              // append, further broken down by ForgeLoop's per-stage line).
+                              long wakeMs =
+                                  Math.max(
+                                      0,
+                                      Duration.between(slotClock.startOf(b.slot()), now)
+                                          .toMillis());
+                              latency.record("forge", totalMs, b.slot());
+                              latency.record("forge.wake", wakeMs, b.slot());
+                              latency.record("forge.work", produceMs, b.slot());
                               System.out.printf(
-                                  "⚒️  forged block %d at slot %d (%dms after slot start),"
-                                      + " hash %s%n",
+                                  "⚒️  forged block %d at slot %d (wake %dms + work %dms ="
+                                      + " %dms after slot start), hash %s%n",
                                   b.blockNo(),
                                   b.slot(),
-                                  delayMs,
+                                  wakeMs,
+                                  produceMs,
+                                  totalMs,
                                   HexFormat.of().formatHex(b.hash()));
                               // Drain the mempool of exactly the txs this block carried (or any
                               // other post-forge hook). The snapshot the pendingTxs supplier

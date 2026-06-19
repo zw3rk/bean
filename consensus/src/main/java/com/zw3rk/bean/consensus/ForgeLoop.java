@@ -54,10 +54,10 @@ public final class ForgeLoop {
    * A forged block: its chain position, hash, raw {@code [header_body, kes_signature]}, and block.
    */
   /**
-   * A forged block: its position + bytes, plus the {@code vrfOutput} and {@code prevHash} a producer
-   * needs to fold it into the maintained Praos nonces ({@code PraosNonces.applyBlock}) so η evolves
-   * correctly across epoch boundaries — the same inputs a follower derives from the header.
-   * {@code prevHash} is null at the genesis successor.
+   * A forged block: its position + bytes, plus the {@code vrfOutput} and {@code prevHash} a
+   * producer needs to fold it into the maintained Praos nonces ({@code PraosNonces.applyBlock}) so
+   * η evolves correctly across epoch boundaries — the same inputs a follower derives from the
+   * header. {@code prevHash} is null at the genesis successor.
    */
   public record Forged(
       long blockNo,
@@ -158,11 +158,13 @@ public final class ForgeLoop {
    */
   public synchronized Optional<Forged> forgeSlot(
       long slot, byte[] epochNonce, Ratio sigma, Ratio activeSlotCoeff, List<RawTx> bodyTxs) {
+    long t0 = System.nanoTime(); // forge-stage telemetry: split slot→bytes into vrf/kes/enc/append
     // 1. Leadership: evaluate the slot VRF and test the leader value against the stake threshold.
     BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, epochNonce, vrf.secretKey());
     if (!BlockForge.isLeader(cert, sigma, activeSlotCoeff)) {
       return Optional.empty();
     }
+    long tVrf = System.nanoTime();
 
     // 2. KES window: the slot's period must lie within the opcert's evolution window — [0,
     //    maxKesEvolutions), the genesis bound the network enforces (CONS-7), not the KES scheme's
@@ -202,6 +204,7 @@ public final class ForgeLoop {
             protocolMajor,
             protocolMinor);
     byte[] header = BlockForge.forgeHeader(headerBody, kesKey, kesKeyPeriod);
+    long tSign = System.nanoTime();
     byte[] block = BlockForge.assembleBlock(header, body);
 
     // 6. The block's identity hash is Blake2b-256 over the *full* header CBOR ([header_body,
@@ -227,6 +230,7 @@ public final class ForgeLoop {
             .writeUInt(Era.CONWAY.blockArm())
             .writeEncoded(block)
             .toByteArray();
+    long tEnc = System.nanoTime();
     // ChainDB links on prevHash == tip.hash(); at genesis (no tip) any value is accepted, so a
     // zero hash stands in for the absent predecessor.
     // Genesis blocks use a zero-hash predecessor. A real block hash being all-zeros is
@@ -236,8 +240,19 @@ public final class ForgeLoop {
         new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock))) {
       return Optional.empty(); // the tip moved under us
     }
-    return Optional.of(
-        new Forged(blockNo, slot, hash, header, block, cert.output(), parentHash));
+    // Forge-stage telemetry (perf D9): attribute the slot→bytes time so a slow forge is
+    // diagnosable.
+    // vrf = leader VRF eval; kes = KES-evolve + body + header_body + KES sign; enc = block assembly
+    // +
+    // hash + era wrapping; append = ChainDB add. Rare (one per led slot), so logged in full.
+    System.out.printf(
+        "⚒️  forge slot %d stages: vrf=%.1f kes=%.1f enc=%.1f append=%.1f ms%n",
+        slot,
+        (tVrf - t0) / 1e6,
+        (tSign - tVrf) / 1e6,
+        (tEnc - tSign) / 1e6,
+        (System.nanoTime() - tEnc) / 1e6);
+    return Optional.of(new Forged(blockNo, slot, hash, header, block, cert.output(), parentHash));
   }
 
   /** Evolve the KES key forward to {@code targetPeriod} (no-op if already there). */
