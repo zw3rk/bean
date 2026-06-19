@@ -43,9 +43,24 @@ public final class TxSubmission2 {
    */
   public static final int CONWAY_ERA = Era.CONWAY.telescopeIndex();
 
+  /** The HardFork era index for Dijkstra (Leios) — the tx era once a chain has crossed the fork. */
+  public static final int DIJKSTRA_ERA = Era.DIJKSTRA.telescopeIndex();
+
   // ----- encode -----
 
+  /** Encode with the Conway era arm (the default for backward compatibility / pre-fork chains). */
   public static byte[] encode(TxSubmission2Message message) {
+    return encode(message, CONWAY_ERA);
+  }
+
+  /**
+   * Encode, tagging txids/txs with {@code eraIndex} (the GenTx/GenTxId HardFork era arm). A tx
+   * diffused to a peer whose ledger is at era E must carry era E, or that peer routes it to the
+   * wrong era's mempool and rejects it as a mismatch — so a node past the Conway→Dijkstra fork
+   * diffuses with {@link #DIJKSTRA_ERA}. The era arm matters only for the list-bearing messages
+   * (ReplyTxIds/ReplyTxs/RequestTxs); the others ignore it.
+   */
+  public static byte[] encode(TxSubmission2Message message, int eraIndex) {
     return switch (message) {
       case TxSubmission2Message.Init ignored ->
           new CborWriter().writeArrayHeader(1).writeUInt(6).toByteArray();
@@ -63,7 +78,7 @@ public final class TxSubmission2 {
         CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(1).beginIndefiniteArray();
         for (TxSubmission2Message.TxIdAndSize e : r.txIds()) {
           w.writeArrayHeader(2); // [txId, size]
-          writeTxId(w, e.txId());
+          writeTxId(w, e.txId(), eraIndex);
           w.writeUInt(e.size());
         }
         yield w.writeBreak().toByteArray();
@@ -71,28 +86,28 @@ public final class TxSubmission2 {
       case TxSubmission2Message.RequestTxs r -> {
         CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(2).beginIndefiniteArray();
         for (byte[] txId : r.txIds()) {
-          writeTxId(w, txId);
+          writeTxId(w, txId, eraIndex);
         }
         yield w.writeBreak().toByteArray();
       }
       case TxSubmission2Message.ReplyTxs r -> {
         CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(3).beginIndefiniteArray();
         for (byte[] tx : r.txs()) {
-          writeTx(w, tx);
+          writeTx(w, tx, eraIndex);
         }
         yield w.writeBreak().toByteArray();
       }
     };
   }
 
-  /** A txid on the wire: the era arm {@code [6, bstr32]}. */
-  private static void writeTxId(CborWriter w, byte[] txId) {
-    w.writeArrayHeader(2).writeUInt(CONWAY_ERA).writeBytes(txId);
+  /** A txid on the wire: the era arm {@code [eraIndex, bstr32]}. */
+  private static void writeTxId(CborWriter w, byte[] txId, int eraIndex) {
+    w.writeArrayHeader(2).writeUInt(eraIndex).writeBytes(txId);
   }
 
-  /** A tx on the wire: the era arm {@code [6, #6.24(bstr .cbor conway_tx)]}. */
-  private static void writeTx(CborWriter w, byte[] conwayTx) {
-    w.writeArrayHeader(2).writeUInt(CONWAY_ERA).writeCborInCbor(conwayTx);
+  /** A tx on the wire: the era arm {@code [eraIndex, #6.24(bstr .cbor tx)]}. */
+  private static void writeTx(CborWriter w, byte[] tx, int eraIndex) {
+    w.writeArrayHeader(2).writeUInt(eraIndex).writeCborInCbor(tx);
   }
 
   // ----- decode -----
@@ -138,10 +153,10 @@ public final class TxSubmission2 {
     };
   }
 
-  /** Read the 32-byte txid out of its {@code [6, bstr32]} era arm. */
+  /** Read the 32-byte txid out of its {@code [eraIndex, bstr32]} era arm. */
   private static byte[] readTxId(CborReader r) {
     r.readArrayHeader();
-    requireConwayEra(r.readUInt(), "txid");
+    requireDecodableEra(r.readUInt(), "txid");
     return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
   }
 
@@ -154,19 +169,20 @@ public final class TxSubmission2 {
     return (int) v;
   }
 
-  /** Read the inner Conway tx CBOR out of its {@code [6, #6.24(tx)]} era arm. */
+  /** Read the inner tx CBOR out of its {@code [eraIndex, #6.24(tx)]} era arm. */
   private static byte[] readTx(CborReader r) {
     r.readArrayHeader();
-    requireConwayEra(r.readUInt(), "tx");
+    requireDecodableEra(r.readUInt(), "tx");
     return r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
   }
 
   /**
-   * Enforce the Conway era arm, naming the era via the registry: a recognised-but-not-yet-decodable
-   * era vs an unknown index get distinct, clearer messages than a bare "non-Conway ... index N".
+   * Accept the Conway or Dijkstra era arm — both carry a Conway-shaped tx (the Dijkstra/Leios tx
+   * body reuses the Conway layout), so bean parses txs/txids from a peer on either side of the
+   * Conway→Dijkstra fork. Other eras name themselves via the registry for a clear error.
    */
-  private static void requireConwayEra(long era, String what) {
-    if (era != CONWAY_ERA) {
+  private static void requireDecodableEra(long era, String what) {
+    if (era != CONWAY_ERA && era != DIJKSTRA_ERA) {
       throw new ProtocolException(
           Era.forTelescopeIndex((int) era)
               .map(e -> what + " era " + e + " (index " + era + ") is not yet decodable")

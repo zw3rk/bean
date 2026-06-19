@@ -20,7 +20,9 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
+import java.util.function.IntSupplier;
 
 /**
  * The <b>full per-connection diffusion bundle</b> on a duplex {@link Mux} — the single composition
@@ -58,6 +60,15 @@ public final class N2nDuplex {
    * started (chain diffusion only).
    */
   public static void start(Mux mux, ChainReader reader, Mempool mempool) {
+    start(mux, reader, mempool, () -> TxSubmission2.CONWAY_ERA);
+  }
+
+  /**
+   * As above, tagging diffused txids/txs with {@code eraIndex} — the live tip era, so a peer past
+   * the Conway→Dijkstra fork accepts what we push (a Conway-tagged tx is rejected by a Dijkstra
+   * ledger as an era mismatch).
+   */
+  public static void start(Mux mux, ChainReader reader, Mempool mempool, IntSupplier eraIndex) {
     // Provider (initiator): push our mempool to the peer so an N2C-submitted tx reaches the
     // network.
     if (mempool != null) {
@@ -65,7 +76,9 @@ public final class N2nDuplex {
           .name("tx-diffuse")
           .start(
               new TxSubmission2Client(
-                      mux.channel(MiniProtocolId.TX_SUBMISSION2), new MempoolTxProvider(mempool))
+                      mux.channel(MiniProtocolId.TX_SUBMISSION2),
+                      new MempoolTxProvider(mempool),
+                      eraIndex)
                   ::run);
     }
     // Responder bundle: serve our chain (forged blocks diffuse) + consume the peer's txs.
