@@ -74,6 +74,10 @@ public final class FromGenesisSync {
 
   private static final int CHAINSYNC_PIPELINE = 500; // peer resets above ~1000; 500 is safe
   private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
+  // Max units (each `unitSize` blocks) the store drains into one MultiEraReplay batch — a big batch
+  // saturates all cores on the parallel decode+verify, bounded so the transient decoded-block heap
+  // stays reasonable (e.g. 16 × 1000 × ~40 KB ≈ 640 MB at the Shelley+ block size). (M8-net #29.)
+  private static final int STORE_DRAIN_UNITS = 16;
 
   private final List<Peer> peers;
   private final long networkMagic;
@@ -247,11 +251,19 @@ public final class FromGenesisSync {
                     }
                   }));
 
-      // Store stage (this thread): apply units strictly in chain order.
+      // Store stage (this thread): apply units in chain order, DRAINING all contiguous ready units
+      // into one big batch per pass (M8-net #29). In the fetch-fast eras (Shelley+, big blocks) the
+      // reorder buffer fills, so this hands MultiEraReplay tens of thousands of blocks at once —
+      // its
+      // parallel decode + parallel witness verify then saturate all cores (per-unit application
+      // used
+      // only ~2/12), and one fsync per drain replaces one-per-unit (cutting the iowait stalls). The
+      // drain is capped to bound the transient decoded-block heap.
       long nextSeq = 0;
       try {
         while (true) {
-          List<byte[]> batch;
+          List<byte[]> batch = new ArrayList<>();
+          int units = 0;
           synchronized (lock) {
             while (!ready.containsKey(nextSeq)
                 && failure.get() == null
@@ -264,11 +276,14 @@ public final class FromGenesisSync {
             if (!ready.containsKey(nextSeq)) {
               break; // header done and no unit at nextSeq → all consumed
             }
-            batch = ready.remove(nextSeq);
+            while (units < STORE_DRAIN_UNITS && ready.containsKey(nextSeq + units)) {
+              batch.addAll(ready.remove(nextSeq + units));
+              units++;
+            }
           }
           store.applyAndStore(batch);
-          inFlight.release();
-          nextSeq++;
+          inFlight.release(units);
+          nextSeq += units;
         }
       } catch (Throwable t) {
         fail(failure, stop, t);
