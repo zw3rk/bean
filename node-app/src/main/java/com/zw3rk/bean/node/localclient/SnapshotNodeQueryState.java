@@ -119,7 +119,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    * @param reader the followed chain (for the tip)
    */
   public SnapshotNodeQueryState(byte[] snapshotState, SnapshotUtxoView utxo, ChainReader reader) {
-    this(SnapshotLoader.rawProtocolParams(snapshotState), utxo, reader, true);
+    // snapshotState is null in the from-genesis path (no ledger state): serve utxo + tip, but no
+    // protocol parameters (query protocol-parameters returns null — build txs with build-raw).
+    this(
+        snapshotState != null ? SnapshotLoader.rawProtocolParams(snapshotState) : null,
+        utxo,
+        reader,
+        true);
   }
 
   /**

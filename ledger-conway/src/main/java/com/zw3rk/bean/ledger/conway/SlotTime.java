@@ -20,20 +20,20 @@ package com.zw3rk.bean.ledger.conway;
  * Converts an absolute slot number to a POSIX time in <b>milliseconds</b> — the form the Plutus
  * {@code ScriptContext} carries in {@code txInfoValidRange}.
  *
- * <p>The ledger builds the validity-interval POSIX bounds via {@code transValidityInterval}
- * (Alonzo {@code TxInfo}), which calls {@code epochInfoSlotToUTCTime} over the <em>full era
- * history</em> — NOT a single linear Plutus {@code SlotConfig}. So the conversion must account for
- * the Byron prefix (20s slots) before the Shelley-onward 1s slots. Cardano changed the slot length
- * exactly once (Byron 20000ms → Shelley 1000ms) and never since, so a two-segment linear model is
- * exact for every Plutus-era slot:
+ * <p>The ledger builds the validity-interval POSIX bounds via {@code transValidityInterval} (Alonzo
+ * {@code TxInfo}), which calls {@code epochInfoSlotToUTCTime} over the <em>full era history</em> —
+ * NOT a single linear Plutus {@code SlotConfig}. So the conversion must account for the Byron
+ * prefix (20s slots) before the Shelley-onward 1s slots. Cardano changed the slot length exactly
+ * once (Byron 20000ms → Shelley 1000ms) and never since, so a two-segment linear model is exact for
+ * every Plutus-era slot:
  *
  * <pre>{@code posixMs(slot) = systemStartMs
  *                + min(slot, shelleyFirstSlot) * byronSlotMs
  *                + max(0, slot - shelleyFirstSlot) * shelleySlotMs}</pre>
  *
  * <p>The returned value is the <b>begin-of-slot</b> time (Plutus {@code slotToBeginPOSIXTime}); the
- * validity-interval closures (lower inclusive, upper exclusive in Conway) are applied by the
- * {@code ScriptContext} builder.
+ * validity-interval closures (lower inclusive, upper exclusive in Conway) are applied by the {@code
+ * ScriptContext} builder.
  *
  * <p>Networks without a Byron prefix (e.g. Preview, and the cardano-ledger translation goldens) use
  * {@code shelleyFirstSlot = 0}, collapsing to {@code systemStartMs + slot * shelleySlotMs}.
@@ -47,21 +47,24 @@ public record SlotTime(
   public static final long SHELLEY_SLOT_MS = 1_000;
 
   /**
-   * A {@code SlotTime} for a network that transitions Byron→Shelley at {@code shelleyFirstSlot}
-   * (0 for a network with no Byron prefix), given its genesis {@code systemStartMs}.
+   * A {@code SlotTime} for a network that transitions Byron→Shelley at {@code shelleyFirstSlot} (0
+   * for a network with no Byron prefix), given its genesis {@code systemStartMs}.
    */
   public static SlotTime of(long systemStartMs, long shelleyFirstSlot) {
     return new SlotTime(systemStartMs, shelleyFirstSlot, BYRON_SLOT_MS, SHELLEY_SLOT_MS);
   }
 
   /**
-   * The {@code SlotTime} for a named Cardano network. The system-start is the Byron genesis
-   * {@code startTime}; the Shelley-transition slot matches {@code EpochSchedule}.
+   * The {@code SlotTime} for a named Cardano network. The system-start is the Byron genesis {@code
+   * startTime}; the Shelley-transition slot matches {@code EpochSchedule}.
    *
    * <ul>
    *   <li>mainnet — 2017-09-23T21:44:51Z; Shelley from slot 4492800 (208 Byron epochs).
    *   <li>preprod — 2022-06-01T00:00:00Z (grounded from byron/shelley genesis); Shelley from 86400.
    *   <li>preview — 2022-10-25T00:00:00Z; no Byron prefix (Shelley from slot 0).
+   *   <li>leios — the magic-164 Leios devnet, 2026-05-29T00:00:00Z; no Byron prefix (Shelley/Conway
+   *       from slot 0, 1 s slots), per its shelley-genesis {@code systemStart} (genesis_time_unix
+   *       1780012800). A {@code create-testnet-data} net — re-pin if the deployment's start moves.
    * </ul>
    */
   public static SlotTime forNetwork(String network) {
@@ -69,6 +72,7 @@ public record SlotTime(
       case "mainnet" -> of(1_506_203_091_000L, 4_492_800L);
       case "preprod" -> of(1_654_041_600_000L, 86_400L);
       case "preview" -> of(1_666_656_000_000L, 0L);
+      case "leios" -> of(1_780_012_800_000L, 0L);
       default -> throw new IllegalArgumentException("unknown network: " + network);
     };
   }
