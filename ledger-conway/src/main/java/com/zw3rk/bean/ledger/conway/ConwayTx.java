@@ -1030,7 +1030,7 @@ public final class ConwayTx {
                     byte[] raw = bytes(r.readRawItem());
                     nativeScripts.add(
                         new WitnessSet.NativeScriptWitness(
-                            NativeScript.hashOf(raw), NativeScript.decode(raw)));
+                            NativeScript.hashOf(raw), NativeScript.decode(raw), raw));
                   });
             }
             case 2 -> { // bootstrap_witness (set) — Byron-address witnesses. Consumed (phase-1

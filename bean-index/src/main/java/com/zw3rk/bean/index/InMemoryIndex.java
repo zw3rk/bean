@@ -179,8 +179,12 @@ public final class InMemoryIndex {
     for (WitnessSet.PlutusScript s : wits.plutusV3Scripts()) {
       putScript(undo, s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V3, s.cbor()));
     }
-    // Native-script bodies are not re-encoded here yet (the witness keeps the decoded tree, not the
-    // raw CBOR) — script-by-hash currently covers Plutus + reference scripts. TODO: native re-encode.
+    for (WitnessSet.NativeScriptWitness ns : wits.nativeScripts()) {
+      byte[] raw = ns.rawScript(); // the original CBOR (the bytes scriptHash is over) — verbatim, no re-encode
+      if (raw != null) {
+        putScript(undo, ns.scriptHash(), new ScriptEntry(ScriptEntry.NATIVE, raw));
+      }
+    }
   }
 
   private void createOutput(

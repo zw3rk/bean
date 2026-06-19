@@ -80,12 +80,41 @@ public record WitnessSet(
   }
 
   /** A native script paired with its (consensus) script hash, for credential matching. */
-  public record NativeScriptWitness(byte[] scriptHash, NativeScript script) {
+  public record NativeScriptWitness(byte[] scriptHash, NativeScript script, byte[] rawScript) {
     /**
-     * Defensively copies {@code scriptHash}; the accessor returns the internal (read-only) array.
+     * Defensively copies the byte[] components. {@code rawScript} is the original native-script CBOR
+     * — the exact bytes {@code scriptHash} is computed over — retained so an indexer can serve the
+     * script body verbatim (re-encoding the decoded {@link NativeScript} could fail to match the
+     * hash). It is {@code null} when not retained.
      */
     public NativeScriptWitness {
       scriptHash = scriptHash == null ? null : scriptHash.clone();
+      rawScript = rawScript == null ? null : rawScript.clone();
+    }
+
+    /** Back-compat: a witness without the retained raw script bytes. */
+    public NativeScriptWitness(byte[] scriptHash, NativeScript script) {
+      this(scriptHash, script, null);
+    }
+
+    /** The original native-script CBOR, or {@code null} if not retained. <b>Returns a copy.</b> */
+    @Override
+    public byte[] rawScript() {
+      return rawScript == null ? null : rawScript.clone();
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof NativeScriptWitness w
+          && java.util.Arrays.equals(scriptHash, w.scriptHash)
+          && java.util.Objects.equals(script, w.script)
+          && java.util.Arrays.equals(rawScript, w.rawScript);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * (31 * java.util.Arrays.hashCode(scriptHash) + java.util.Objects.hashCode(script))
+          + java.util.Arrays.hashCode(rawScript);
     }
   }
 
