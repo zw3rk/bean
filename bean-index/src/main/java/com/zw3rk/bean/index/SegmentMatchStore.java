@@ -19,7 +19,9 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.storage.IndexSegment;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -72,6 +74,15 @@ public final class SegmentMatchStore implements AutoCloseable {
 
   public long size() {
     return segment.size();
+  }
+
+  /** Every stored match, decoded (a full scan in sorted-ref order) — for snapshot reload. */
+  public List<Match> all() {
+    List<Match> out = new ArrayList<>((int) Math.min(segment.size(), Integer.MAX_VALUE));
+    for (IndexSegment.Entry e : segment.scanPrefix(new byte[0])) {
+      out.add(MatchCodec.decode(e.value()));
+    }
+    return out;
   }
 
   @Override

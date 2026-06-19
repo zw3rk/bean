@@ -451,6 +451,54 @@ public final class InMemoryIndex {
     return matches.size();
   }
 
+  /** A copy of the running per-asset supply — for snapshotting (see {@code IndexSnapshot}). */
+  public Map<AssetId, BigInteger> assetSupplies() {
+    return new HashMap<>(assetSupply);
+  }
+
+  /** A copy of the per-asset first-mint slots — for snapshotting. */
+  public Map<AssetId, Long> assetFirstMints() {
+    return new HashMap<>(assetFirstMint);
+  }
+
+  /**
+   * Reload a settled snapshot into this (assumed empty) index: insert each match, rebuild its
+   * secondary keys, and restore the tip + asset supply/first-mint. No rollback journal is created —
+   * the loaded prefix is treated as settled (like blocks beyond k), so a later {@link #apply}
+   * appends a fresh undo log and rollback into the loaded prefix is (correctly) refused.
+   */
+  public void restore(
+      Iterable<Match> snapshot,
+      IndexPoint snapshotTip,
+      Map<AssetId, BigInteger> supplies,
+      Map<AssetId, Long> firstMints) {
+    for (Match m : snapshot) {
+      OutputRef ref = m.ref();
+      byte[] address = m.address();
+      matches.put(ref, m);
+      byCreatingTx.computeIfAbsent(ref.txIdHex(), k -> new HashSet<>()).add(ref);
+      byAddress.computeIfAbsent(HEX.formatHex(address), k -> new HashSet<>()).add(ref);
+      Credential pay = Addresses.paymentCredentialOf(address);
+      if (pay != null) {
+        byPaymentCred.computeIfAbsent(pay, k -> new HashSet<>()).add(ref);
+      }
+      Credential stake = Addresses.stakeCredentialOf(address);
+      if (stake != null) {
+        byStakeCred.computeIfAbsent(stake, k -> new HashSet<>()).add(ref);
+      }
+      for (AssetId asset : m.assets().quantities().keySet()) {
+        byAsset.computeIfAbsent(asset, k -> new HashSet<>()).add(ref);
+        byPolicy.computeIfAbsent(HEX.formatHex(asset.policyId()), k -> new HashSet<>()).add(ref);
+      }
+      m.spent()
+          .ifPresent(
+              s -> bySpendingTx.computeIfAbsent(HEX.formatHex(s.spendingTxId()), k -> new HashSet<>()).add(ref));
+    }
+    assetSupply.putAll(supplies);
+    assetFirstMint.putAll(firstMints);
+    this.tip = snapshotTip;
+  }
+
   /** Resolve a set of refs to their (sorted) matches; tolerates a null/absent set. */
   private List<Match> resolve(Set<OutputRef> refs) {
     if (refs == null || refs.isEmpty()) {
