@@ -59,10 +59,13 @@ public final class ValueConservation {
    */
   public static long consumed(long resolvedInputCoin, Transaction tx, long keyDeposit) {
     Certificates c = tx.certificates();
-    return resolvedInputCoin
-        + tx.withdrawals()
-        + (long) c.keyDeregistrations() * keyDeposit
-        + c.explicitRefunds();
+    // Overflow-checked: a coin/deposit sum that exceeds int64 is out of range for any conserving
+    // tx (cardano-ledger's Coin is unbounded Integer and rejects it); throwing here, caught by
+    // isConserved as "not conserved", avoids a silent long wrap fabricating a false balance.
+    long consumed = Math.addExact(resolvedInputCoin, tx.withdrawals());
+    consumed =
+        Math.addExact(consumed, Math.multiplyExact((long) c.keyDeregistrations(), keyDeposit));
+    return Math.addExact(consumed, c.explicitRefunds());
   }
 
   /**
@@ -79,21 +82,19 @@ public final class ValueConservation {
    * did not resolve within a sample window.)
    */
   public static long produced(Transaction tx, long keyDeposit) {
-    long outputCoin = 0;
-    for (Transaction.Output o : tx.outputs()) {
-      outputCoin += o.value().coin();
-    }
-    long proposalDeposits = 0;
-    for (Governance.ProposalProcedure p : tx.governanceProposals()) {
-      proposalDeposits += p.deposit();
-    }
+    // Overflow-checked (see consumed): an int64-overflowing produced sum cannot conserve, so
+    // Math.addExact throws rather than wrapping mod 2^64 into a false balance.
     Certificates c = tx.certificates();
-    return outputCoin
-        + tx.fee()
-        + (long) c.keyRegistrations() * keyDeposit
-        + c.explicitDeposits()
-        + proposalDeposits
-        + tx.donation();
+    long produced = Math.addExact(tx.fee(), tx.donation());
+    produced = Math.addExact(produced, c.explicitDeposits());
+    produced = Math.addExact(produced, Math.multiplyExact((long) c.keyRegistrations(), keyDeposit));
+    for (Transaction.Output o : tx.outputs()) {
+      produced = Math.addExact(produced, o.value().coin());
+    }
+    for (Governance.ProposalProcedure p : tx.governanceProposals()) {
+      produced = Math.addExact(produced, p.deposit());
+    }
+    return produced;
   }
 
   /**
@@ -102,6 +103,13 @@ public final class ValueConservation {
    * the class doc).
    */
   public static boolean isConserved(long resolvedInputCoin, Transaction tx, long keyDeposit) {
-    return consumed(resolvedInputCoin, tx, keyDeposit) == produced(tx, keyDeposit);
+    try {
+      return consumed(resolvedInputCoin, tx, keyDeposit) == produced(tx, keyDeposit);
+    } catch (ArithmeticException overflow) {
+      // A coin sum that overflows int64 is out of range for any conserving tx — the node's
+      // unbounded-Integer Coin computes the true sum and rejects it. Report not-conserved rather
+      // than letting a long wrap silently fabricate a balance.
+      return false;
+    }
   }
 }

@@ -1079,30 +1079,40 @@ public final class LedgerValidator {
       // wired into block adoption) would halt the node on a perfectly valid block.
       return;
     }
-    long consumed = tx.withdrawals() + certs.explicitRefunds();
+    // Coins are uint64 on the wire (CDDL {@code coin = uint}, the full [0, 2^64-1]) but bean
+    // carries
+    // them as Java long; cardano-ledger's Coin is an unbounded Integer. Summing in long would wrap
+    // mod 2^64, so an adversarial multi-output tx whose output coins total 2^64 + consumed wraps
+    // `produced` back to exactly `consumed` — a false balance the node (true-sum Integer) rejects,
+    // i.e. accept-what-the-node-rejects. Sum as unsigned-64 BigInteger so the consumed==produced
+    // decision matches the node across the whole range; for valid data every coin < total supply
+    // (~2^55) so this is identical to the long sum. Regression_value_conservation_coin_overflow.
+    BigInteger consumed = u64(tx.withdrawals()).add(u64(certs.explicitRefunds()));
     for (Transaction.Input input : tx.inputs()) {
-      consumed += utxo.get(input).coin(); // present: requireInputs ran first
+      consumed = consumed.add(u64(utxo.get(input).coin())); // present: requireInputs ran first
     }
-    long produced = tx.fee() + tx.donation() + certs.explicitDeposits();
+    BigInteger produced = u64(tx.fee()).add(u64(tx.donation())).add(u64(certs.explicitDeposits()));
     for (Transaction.Output output : tx.outputs()) {
-      produced += output.value().coin();
+      produced = produced.add(u64(output.value().coin()));
     }
     // GOV: each governance proposal locks its deposit (== govActionDeposit, enforced by
     // requireGovernanceProposals), refunded on enactment/expiry — so it is part of "produced",
     // exactly like a certificate deposit. Without this a real proposal tx (in = out + fee +
     // govActionDeposit) would fail conservation.
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
-      produced += proposal.deposit();
+      produced = produced.add(u64(proposal.deposit()));
     }
     if (certs.keyRegistrations() != 0 || certs.keyDeregistrations() != 0) {
       // Key deposits depend on pparams; when unavailable, skip deposit adjustments
       // but still enforce the basic ADA conservation check.
       if (pparams != null) {
-        produced += (long) certs.keyRegistrations() * pparams.keyDeposit();
-        consumed += (long) certs.keyDeregistrations() * pparams.keyDeposit();
+        BigInteger keyDeposit = u64(pparams.keyDeposit());
+        produced = produced.add(keyDeposit.multiply(BigInteger.valueOf(certs.keyRegistrations())));
+        consumed =
+            consumed.add(keyDeposit.multiply(BigInteger.valueOf(certs.keyDeregistrations())));
       }
     }
-    if (consumed != produced) {
+    if (!consumed.equals(produced)) {
       throw new ValidationException(
           "value not conserved (consumed "
               + consumed
@@ -1111,6 +1121,18 @@ public final class LedgerValidator {
               + ") in tx "
               + id(tx));
     }
+  }
+
+  private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
+
+  /**
+   * A coin/deposit field as its exact <em>unsigned</em> 64-bit magnitude. Coins are uint64 on the
+   * wire but held as a signed {@code long}, so a value ≥ 2^63 reads negative; reconstruct the true
+   * magnitude (add 2^64 for the top half) so conservation sums match cardano-ledger's unbounded
+   * {@code Coin}. Valid coins are far below 2^63, where this is just {@code BigInteger.valueOf}.
+   */
+  private static BigInteger u64(long coin) {
+    return coin >= 0 ? BigInteger.valueOf(coin) : BigInteger.valueOf(coin).add(TWO_POW_64);
   }
 
   /**
