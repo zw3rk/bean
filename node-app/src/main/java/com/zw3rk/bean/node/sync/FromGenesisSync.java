@@ -31,178 +31,298 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Trustless from-genesis sync over N2N (M8-net, stage 3): intersect at <b>origin</b> on a peer,
- * stream the chain forward, and feed every block through the {@link ChainStore} (validate + chain-
- * link + store) — building the settled chain from the network with no Mithril snapshot.
+ * Trustless from-genesis sync over N2N (M8-net) with <b>parallel multi-connection BlockFetch</b>. A
+ * single ChainSync connection streams the chain's headers in order (the canonical sequence of
+ * points); those points are batched into fixed-size <b>units</b> and fetched concurrently across N
+ * BlockFetch connections (to one or several peers). Since single-peer BlockFetch is
+ * request/response (one range in flight, RTT-bound), N connections give ~N× the download — the
+ * chain is linear so blocks must be <em>applied</em> in order, but they can be <em>fetched</em> out
+ * of order and reordered before the store.
  *
- * <p>Throughput shape: ChainSync is <b>pipelined</b> — a window of {@code MsgRequestNext} is sent
- * ahead and the headers collected in one round-trip — then the whole window is {@link
- * BlockFetchClient#fetchRange fetched as one range} (one request → the batch). The header→{@link
- * Point} per era comes from {@link EraHeaderPoint#fromNs8Header} (Byron + segwit, verified live).
- * BlockFetch delivers blocks {@code #6.24}-wrapped, so each is unwrapped before the store.
+ * <pre>
+ *   header  (1 conn) ── ordered points ──▶ unitQueue ──▶ fetch workers (N conns, parallel)
+ *                                                              │ (seq, blocks)
+ *                                                              ▼
+ *                                              reorder buffer ──▶ store (apply in seq order)
+ * </pre>
  *
- * <p>Consensus (header) enforcement is layered separately (the staking-ledger long pole); this is
- * the ledger + structural-continuity sync that produces the download and the validated store.
+ * Backpressure: a permit semaphore bounds the units in flight (memory). KeepAlive probes keep every
+ * connection live. Consensus (header) enforcement is layered separately (the staking-ledger long
+ * pole); this is the ledger + structural-continuity sync that produces the download + validated
+ * store.
  */
 public final class FromGenesisSync {
 
-  private final String host;
-  private final int port;
+  /** A peer to connect to. */
+  public record Peer(String host, int port) {}
+
+  /** A unit of work: a contiguous run of points (a BlockFetch range), with its chain-order seq. */
+  private record Unit(long seq, List<Point> points) {}
+
+  private static final int CHAINSYNC_PIPELINE = 500; // peer resets above ~1000; 500 is safe
+  private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
+
+  private final List<Peer> peers;
   private final long networkMagic;
   private final long byronSlotsPerEpoch;
   private final ChainStore store;
-  private final int window;
+  private final int unitSize;
+  private final int fetchConnections;
 
   public FromGenesisSync(
-      String host,
-      int port,
+      List<Peer> peers,
       long networkMagic,
       long byronSlotsPerEpoch,
       ChainStore store,
-      int window) {
-    this.host = host;
-    this.port = port;
+      int unitSize,
+      int fetchConnections) {
+    if (peers.isEmpty()) {
+      throw new IllegalArgumentException("need at least one peer");
+    }
+    this.peers = List.copyOf(peers);
     this.networkMagic = networkMagic;
     this.byronSlotsPerEpoch = byronSlotsPerEpoch;
     this.store = store;
-    this.window = window;
+    this.unitSize = unitSize;
+    this.fetchConnections = fetchConnections;
   }
 
   /** What one sync run accomplished. */
   public record Result(long blocksStored, long chainLinkViolations, long witnessViolations) {}
 
-  /** Sentinels (identity-compared) marking end-of-stream on the inter-stage queues. */
-  private static final List<Point> END_POINTS = new ArrayList<>();
-
-  private static final List<byte[]> END_BLOCKS = new ArrayList<>();
-
-  private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
-
-  /**
-   * Sync forward from origin until {@code maxBlocks} blocks are stored or the peer's tip is
-   * reached, as a <b>three-stage overlapped pipeline</b> so the ChainSync round-trip, the
-   * BlockFetch download, and the (CPU-bound) validate+store run concurrently instead of serially —
-   * hiding the network RTT behind the download and the download behind validation:
-   *
-   * <ol>
-   *   <li><b>header</b> — pipeline ChainSync, push windows of points to {@code pointWindows};
-   *   <li><b>fetch</b> — BlockFetch each window as a range, unwrap, push to {@code blockBatches};
-   *   <li><b>store</b> (this thread) — {@link ChainStore#applyAndStore} each batch in order.
-   * </ol>
-   *
-   * Bounded queues give backpressure; a KeepAlive prober keeps the connection live across long
-   * runs. Order is preserved end-to-end (each stage is single-threaded and FIFO).
-   */
   public Result run(long maxBlocks) {
-    try (Mux mux = Mux.connectTcp(host, port, 15_000)) {
-      HandshakeResult hs =
-          HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
-      if (!(hs instanceof HandshakeResult.Accepted)) {
-        throw new ProtocolException("handshake refused: " + hs);
-      }
-      ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
-      BlockFetchClient bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
-      KeepAliveClient ka = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-
+    List<Mux> muxes = new ArrayList<>();
+    List<Thread> threads = new ArrayList<>();
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    AtomicBoolean stop = new AtomicBoolean(false);
+    // Reorder buffer + completion coordination, all guarded by `lock`.
+    Object lock = new Object();
+    Map<Long, List<byte[]>> ready = new HashMap<>();
+    long[] totalUnits = {-1}; // set by the header stage when it knows the final unit count
+    BlockingQueue<Unit> unitQueue = new ArrayBlockingQueue<>(2 * fetchConnections + 2);
+    Semaphore inFlight = new Semaphore(3 * fetchConnections + 2); // bounds produced-but-unconsumed
+    try {
+      // Header connection — one peer defines the chain we fetch.
+      Mux headerMux = connect(peers.get(0));
+      muxes.add(headerMux);
+      ChainSyncClient cs = new ChainSyncClient(headerMux.channel(MiniProtocolId.CHAIN_SYNC));
+      threads.add(
+          keepAlive(new KeepAliveClient(headerMux.channel(MiniProtocolId.KEEP_ALIVE)), stop));
       if (!(cs.findIntersect(List.of(Point.ORIGIN)) instanceof ChainSyncMessage.IntersectFound)) {
         throw new ProtocolException("peer did not accept the origin intersection");
       }
       cs.requestNext(); // the cursor's RollBackward to origin (consume it)
 
-      BlockingQueue<List<Point>> pointWindows = new ArrayBlockingQueue<>(4);
-      BlockingQueue<List<byte[]>> blockBatches = new ArrayBlockingQueue<>(4);
-      AtomicReference<Throwable> failure = new AtomicReference<>();
-      AtomicBoolean stop = new AtomicBoolean(false);
-
-      Thread headerStage =
+      // Header stage: collect ordered point-units, bounded by the in-flight semaphore.
+      threads.add(
           Thread.ofVirtual()
               .name("sync-header")
               .start(
                   () -> {
+                    long seq = 0;
                     try {
-                      long produced = 0;
-                      while (produced < maxBlocks && !stop.get()) {
-                        int w = (int) Math.min(window, maxBlocks - produced);
-                        List<Point> pts = nextWindow(cs, w);
+                      while (seq * unitSize < maxBlocks && !stop.get()) {
+                        inFlight.acquire();
+                        long room = maxBlocks - seq * (long) unitSize;
+                        List<Point> pts = collectUnit(cs, (int) Math.min(unitSize, room));
                         if (pts.isEmpty()) {
-                          break; // reached the peer's tip
+                          inFlight.release();
+                          break; // tip
                         }
-                        pointWindows.put(pts);
-                        produced += pts.size();
+                        Unit unit = new Unit(seq++, pts);
+                        while (!stop.get() && !unitQueue.offer(unit, 200, TimeUnit.MILLISECONDS)) {
+                          // retry — stop-aware so a full queue can't wedge shutdown
+                        }
+                        if (pts.size() < unitSize) {
+                          break; // tip reached mid-unit
+                        }
                       }
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
                     } catch (Throwable t) {
                       fail(failure, stop, t);
                     } finally {
-                      putQuietly(pointWindows, END_POINTS);
-                    }
-                  });
-
-      Thread fetchStage =
-          Thread.ofVirtual()
-              .name("sync-fetch")
-              .start(
-                  () -> {
-                    boolean sawEnd = false;
-                    try {
-                      while (!stop.get()) {
-                        List<Point> pts = pointWindows.take();
-                        if (pts == END_POINTS) {
-                          sawEnd = true;
-                          break;
-                        }
-                        List<byte[]> raw =
-                            bf.fetchRange(pts.get(0), pts.get(pts.size() - 1), pts.size());
-                        List<byte[]> bare = new ArrayList<>(raw.size());
-                        for (byte[] b : raw) {
-                          bare.add(unwrap(b));
-                        }
-                        blockBatches.put(bare);
+                      synchronized (lock) {
+                        totalUnits[0] = seq;
+                        lock.notifyAll();
                       }
-                    } catch (Throwable t) {
-                      fail(failure, stop, t);
-                    } finally {
-                      // Only when we did NOT consume END normally (error/stop): drain so the header
-                      // stage's pending put unblocks and it can finish (it always puts END last).
-                      if (!sawEnd) {
-                        drain(pointWindows, END_POINTS);
-                      }
-                      putQuietly(blockBatches, END_BLOCKS);
                     }
-                  });
+                  }));
 
-      Thread keepAlive = startKeepAlive(ka, stop);
+      // Fetch workers: each on its own connection, pulling units and fetching in parallel.
+      for (int i = 0; i < fetchConnections; i++) {
+        Mux fetchMux = connect(peers.get((i + 1) % peers.size()));
+        muxes.add(fetchMux);
+        BlockFetchClient bf = new BlockFetchClient(fetchMux.channel(MiniProtocolId.BLOCK_FETCH));
+        threads.add(
+            keepAlive(new KeepAliveClient(fetchMux.channel(MiniProtocolId.KEEP_ALIVE)), stop));
+        threads.add(
+            Thread.ofVirtual()
+                .name("sync-fetch-" + i)
+                .start(() -> fetchWorker(bf, unitQueue, ready, lock, totalUnits, failure, stop)));
+      }
 
+      // Store stage (this thread): apply units strictly in chain order.
+      long nextSeq = 0;
       try {
-        List<byte[]> batch;
-        while ((batch = blockBatches.take()) != END_BLOCKS) {
+        while (true) {
+          List<byte[]> batch;
+          synchronized (lock) {
+            while (!ready.containsKey(nextSeq)
+                && failure.get() == null
+                && !(totalUnits[0] >= 0 && nextSeq >= totalUnits[0])) {
+              lock.wait(1000);
+            }
+            if (failure.get() != null) {
+              break;
+            }
+            if (!ready.containsKey(nextSeq)) {
+              break; // header done and no unit at nextSeq → all consumed
+            }
+            batch = ready.remove(nextSeq);
+          }
           store.applyAndStore(batch);
+          inFlight.release();
+          nextSeq++;
         }
       } catch (Throwable t) {
         fail(failure, stop, t);
-        drain(blockBatches, END_BLOCKS); // unblock the fetch stage so it can finish
       }
 
       stop.set(true);
-      headerStage.join();
-      fetchStage.join();
-      keepAlive.interrupt();
+      synchronized (lock) {
+        lock.notifyAll();
+      }
+      inFlight.release(fetchConnections + 2); // unblock the header if it parked on acquire
+      for (Thread t : threads) {
+        t.interrupt();
+      }
+      for (Thread t : threads) {
+        join(t);
+      }
       Throwable t = failure.get();
       if (t != null) {
         throw new ProtocolException("from-genesis sync failed: " + t, t);
       }
       return new Result(
           store.storedBlocks(), store.chainLinkViolations(), store.replay().witnessViolations());
+    } finally {
+      for (Mux m : muxes) {
+        try {
+          m.close();
+        } catch (RuntimeException ignored) {
+          // closing on the way out
+        }
+      }
+    }
+  }
+
+  /**
+   * One fetch worker: pull units, BlockFetch each as a range, unwrap, deposit into the reorder map.
+   */
+  private void fetchWorker(
+      BlockFetchClient bf,
+      BlockingQueue<Unit> unitQueue,
+      Map<Long, List<byte[]>> ready,
+      Object lock,
+      long[] totalUnits,
+      AtomicReference<Throwable> failure,
+      AtomicBoolean stop) {
+    try {
+      while (!stop.get()) {
+        Unit u = unitQueue.poll(200, TimeUnit.MILLISECONDS);
+        if (u == null) {
+          synchronized (lock) {
+            if (totalUnits[0] >= 0 && unitQueue.isEmpty()) {
+              return; // header finished and the queue is drained
+            }
+          }
+          continue;
+        }
+        List<byte[]> raw =
+            bf.fetchRange(
+                u.points().get(0), u.points().get(u.points().size() - 1), u.points().size());
+        List<byte[]> bare = new ArrayList<>(raw.size());
+        for (byte[] b : raw) {
+          bare.add(unwrap(b));
+        }
+        synchronized (lock) {
+          ready.put(u.seq(), bare);
+          lock.notifyAll();
+        }
+      }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new ProtocolException("from-genesis sync interrupted", e);
+    } catch (Throwable t) {
+      fail(failure, stop, t);
+      synchronized (lock) {
+        lock.notifyAll();
+      }
     }
+  }
+
+  /** Collect up to {@code n} ordered points via pipelined ChainSync rounds (≤ the pipeline cap). */
+  private List<Point> collectUnit(ChainSyncClient cs, int n) {
+    List<Point> pts = new ArrayList<>(n);
+    while (pts.size() < n) {
+      List<Point> round = nextWindow(cs, Math.min(CHAINSYNC_PIPELINE, n - pts.size()));
+      if (round.isEmpty()) {
+        break; // tip
+      }
+      pts.addAll(round);
+      if (round.size() < Math.min(CHAINSYNC_PIPELINE, n - (pts.size() - round.size()))) {
+        break; // tip mid-round
+      }
+    }
+    return pts;
+  }
+
+  /**
+   * Pipeline {@code w} {@code MsgRequestNext} and collect that many RollForward points, draining
+   * the rest at the peer's tip (the first non-RollForward reply).
+   */
+  private List<Point> nextWindow(ChainSyncClient cs, int w) {
+    for (int i = 0; i < w; i++) {
+      cs.sendRequestNext();
+    }
+    List<Point> points = new ArrayList<>(w);
+    int outstanding = w;
+    for (int i = 0; i < w; i++) {
+      ChainSyncMessage m = cs.receiveNext();
+      outstanding--;
+      if (m instanceof ChainSyncMessage.RollForward rf) {
+        EraHeaderPoint p = EraHeaderPoint.fromNs8Header(rf.header(), byronSlotsPerEpoch);
+        points.add(new Point(p.slot(), p.headerHash()));
+      } else {
+        break;
+      }
+    }
+    for (int i = 0; i < outstanding; i++) {
+      cs.receiveNext();
+    }
+    return points;
+  }
+
+  private Mux connect(Peer peer) {
+    Mux mux = Mux.connectTcp(peer.host(), peer.port(), 15_000);
+    HandshakeResult hs =
+        HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+    if (!(hs instanceof HandshakeResult.Accepted)) {
+      mux.close();
+      throw new ProtocolException("handshake refused by " + peer + ": " + hs);
+    }
+    return mux;
   }
 
   private static void fail(AtomicReference<Throwable> failure, AtomicBoolean stop, Throwable t) {
@@ -210,31 +330,16 @@ public final class FromGenesisSync {
     stop.set(true);
   }
 
-  private static <T> void putQuietly(BlockingQueue<T> q, T sentinel) {
+  private static void join(Thread t) {
     try {
-      q.put(sentinel);
+      t.join();
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
   }
 
-  /**
-   * Drain {@code q} until its end {@code sentinel}, so a producer blocked on {@code put} unblocks.
-   */
-  private static <T> void drain(BlockingQueue<T> q, T sentinel) {
-    try {
-      while (q.take() != sentinel) {
-        // discard
-      }
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-    }
-  }
-
-  /**
-   * A KeepAlive prober that pings every 20 s until {@code stop} — keeps a long sync's link alive.
-   */
-  private static Thread startKeepAlive(KeepAliveClient ka, AtomicBoolean stop) {
+  /** A KeepAlive prober pinging every 20 s until {@code stop} — keeps a connection live. */
+  private static Thread keepAlive(KeepAliveClient ka, AtomicBoolean stop) {
     return Thread.ofVirtual()
         .name("sync-keepalive")
         .start(
@@ -250,37 +355,10 @@ public final class FromGenesisSync {
                 } catch (InterruptedException e) {
                   return;
                 } catch (RuntimeException e) {
-                  return; // connection going away — let the main stages report the real cause
+                  return; // connection going away — the main stages report the real cause
                 }
               }
             });
-  }
-
-  /**
-   * Pipeline {@code w} {@code MsgRequestNext} and collect that many RollForward points. Stops early
-   * (returning fewer) at the first non-RollForward reply — the peer's tip (AwaitReply) or a
-   * RollBackward — which a from-genesis run only meets once it has caught up.
-   */
-  private List<Point> nextWindow(ChainSyncClient cs, int w) {
-    for (int i = 0; i < w; i++) {
-      cs.sendRequestNext();
-    }
-    List<Point> points = new ArrayList<>(w);
-    int outstanding = w;
-    for (int i = 0; i < w; i++) {
-      ChainSyncMessage m = cs.receiveNext();
-      outstanding--;
-      if (m instanceof ChainSyncMessage.RollForward rf) {
-        EraHeaderPoint p = EraHeaderPoint.fromNs8Header(rf.header(), byronSlotsPerEpoch);
-        points.add(new Point(p.slot(), p.headerHash()));
-      } else {
-        break; // tip/rollback — drain the rest so the channel stays in sync
-      }
-    }
-    for (int i = 0; i < outstanding; i++) {
-      cs.receiveNext();
-    }
-    return points;
   }
 
   /** BlockFetch delivers blocks as {@code #6.24(bstr .cbor block)}; unwrap to the bare block. */

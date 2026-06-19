@@ -20,6 +20,8 @@ import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Drive {@link FromGenesisSync} — the trustless from-genesis N2N sync (M8-net). Builds a validated
@@ -38,38 +40,43 @@ public final class FromGenesisSyncMain {
   private FromGenesisSyncMain() {}
 
   public static void main(String[] args) throws Exception {
-    String host = "backbone.cardano.iog.io";
-    int port = 3001;
+    String peersArg = "backbone.cardano.iog.io:3001";
     long magic = 764824073L; // mainnet
     long byronSlotsPerEpoch = 21600;
     long max = Long.MAX_VALUE;
-    int window = 500; // ChainSync pipeline / BlockFetch range; the mainnet peer resets at ~1000
+    int unit = 1000; // BlockFetch range per unit (built from ChainSync pipeline rounds)
+    int fetchConns = 4; // parallel BlockFetch connections
     Path dbPath = Path.of("from-genesis.immutabledb");
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
-        case "--host" -> host = args[++i];
-        case "--port" -> port = Integer.parseInt(args[++i]);
+        case "--peers" -> peersArg = args[++i]; // comma-separated host:port[,host:port...]
         case "--magic" -> magic = Long.parseLong(args[++i]);
         case "--db" -> dbPath = Path.of(args[++i]);
         case "--max" -> max = Long.parseLong(args[++i]);
-        case "--window" -> window = Integer.parseInt(args[++i]);
+        case "--unit" -> unit = Integer.parseInt(args[++i]);
+        case "--fetch-conns" -> fetchConns = Integer.parseInt(args[++i]);
         case "--byron-slots-per-epoch" -> byronSlotsPerEpoch = Long.parseLong(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
+    }
+    List<FromGenesisSync.Peer> peers = new ArrayList<>();
+    for (String p : peersArg.split(",")) {
+      String[] hp = p.trim().split(":");
+      peers.add(new FromGenesisSync.Peer(hp[0], Integer.parseInt(hp[1])));
     }
 
     NativeCrypto.installLibsodiumEd25519(); // segwit witness verify (settled history; CRY-1)
     NativeCrypto.installLibsodiumBlake2b();
 
     System.out.printf(
-        "[from-genesis] %s:%d magic=%d window=%d db=%s max=%s%n",
-        host, port, magic, window, dbPath, max == Long.MAX_VALUE ? "all" : max);
+        "[from-genesis] peers=%s magic=%d unit=%d fetchConns=%d db=%s max=%s%n",
+        peers, magic, unit, fetchConns, dbPath, max == Long.MAX_VALUE ? "all" : max);
     long start = System.nanoTime();
     try (ImmutableDb db = new ImmutableDb(dbPath)) {
       MultiEraReplay replay = new MultiEraReplay(2_000_000L, 16_000_000);
       ChainStore store = new ChainStore(replay, db, byronSlotsPerEpoch);
       FromGenesisSync sync =
-          new FromGenesisSync(host, port, magic, byronSlotsPerEpoch, store, window);
+          new FromGenesisSync(peers, magic, byronSlotsPerEpoch, store, unit, fetchConns);
       FromGenesisSync.Result r = sync.run(max);
       double secs = (System.nanoTime() - start) / 1e9;
       System.out.printf(
