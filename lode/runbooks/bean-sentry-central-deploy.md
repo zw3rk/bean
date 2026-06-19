@@ -35,7 +35,36 @@ Build the service distributions (no nix needed to *run* them):
 nix develop -c gradle :sentry-ingest:installDist :sentry-enricher:installDist \
                       :sentry-forktracker:installDist
 # → each at <module>/build/install/<module>/bin/<module>
+# Or all four at once, collected under build/sentry-dist/:
+nix develop -c make sentry-dist
 ```
+
+### NixOS deployment (infra/ops `x86_64-intelligence`)
+
+The box is a NixOS host (`hosts/x86_64-intelligence.nix`). The sentry services deploy via
+`modules/bean-sentry.nix` (+ `modules/bean-sentry-package.nix`): systemd units for ingest /
+enricher / fork-tracker, and **one `agents.<name>` unit per network** (a single agent process
+speaks exactly one N2N network — see below). Wire it into the host:
+
+```nix
+imports = [ ../modules/bean-sentry.nix ];
+services.bean-sentry = {
+  package = pkgs.callPackage ../modules/bean-sentry-package.nix { src = inputs.cardano-bean; jdk25 = <a JDK 25>; };
+  jrePackage = <a JDK 25>;
+  ingest.enable = true; enricher.enable = true; forktracker.enable = true;
+  agents.preview = { network = "preview"; peers = [ "preview-node.world.dev.cardano.org:30002" ]; };
+  agents.leios   = { network = "leios"; magic = 164; peers = [ "leios-node.play.dev.cardano.org:3001" ]; };
+};
+```
+
+> **PREREQUISITE — JDK 25.** This nixpkgs pin has **no JDK 25** (`pkgs.jdk` is 21.x; `jdk25` /
+> `temurin-bin-25` are absent). The apps are Java-25 bytecode, so a JRE ≥ 25 is mandatory — bump
+> nixpkgs to one that ships `jdk25`, add an overlay, or reuse cardano-bean's `temurin-bin-25`. The
+> module asserts the version and fails the build with this guidance otherwise.
+>
+> **`bean-sentry-package.nix`** builds the four apps with gradle; its `depsHash` (the fixed-output
+> dependency cache) must be pinned on the **first** `nix build` — leave `lib.fakeHash`, build, copy
+> the `got:` hash. (Standard gradle-in-nix; re-pin when deps change.)
 
 ## 2. Resource budget (64 GB · 4c/8t)
 
