@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
 import java.net.InetAddress;
@@ -167,7 +168,14 @@ public final class PeerDiscovery {
     }
   }
 
-  private static FromGenesisSync.Peer toPeer(PeerAddress a) {
+  static FromGenesisSync.Peer toPeer(PeerAddress a) {
+    // PS-1: a discovered / peer-shared address is untrusted — admit only routable public ones, so a
+    // malicious peer cannot steer the from-genesis fan-out at our own loopback, an internal/RFC1918
+    // host (SSRF), a multicast group, or a victim (amplification). Seeds (operator roots) bypass
+    // toPeer and are not filtered. (Ported from work/tx-fuzzer-hardening, audit §6.)
+    if (!PublicAddressFilter.isPublic(a)) {
+      return null;
+    }
     try {
       return switch (a) {
         case PeerAddress.Ipv4 v4 ->
