@@ -23,20 +23,20 @@ dependencies {
     "integrationTestImplementation"(project(":node-app"))
 }
 
+// Pure-JVM: the generator, the in-process mempool target, and the N2C client (mux + BouncyCastle
+// crypto) make no native (FFM) calls, so this module is NOT granted native access (ADR-0008 — it
+// is not on the allow-list).
 application {
     mainClass.set("com.zw3rk.bean.fuzzer.FuzzerMain")
-    applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
 }
 
 // `gradle :tx-fuzzer:fuzz -PfuzzArgs="--socket <path> --count 100000"` blasts a running node's N2C
-// socket with the adversarial corpus. Defaults blast the in-process loopback harness for a quick
-// smoke run.
+// socket with the adversarial corpus. With no --socket it dry-runs (prints the corpus).
 tasks.register<JavaExec>("fuzz") {
     group = "verification"
-    description = "Blast a bean node's N2C/N2N tx-admission with adversarial transactions."
+    description = "Blast a bean node's N2C tx-admission with adversarial transactions."
     mainClass.set("com.zw3rk.bean.fuzzer.FuzzerMain")
     classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
     if (project.hasProperty("fuzzArgs")) {
         args((project.property("fuzzArgs") as String).split(" "))
     }
