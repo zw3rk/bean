@@ -61,10 +61,28 @@ import java.util.Set;
  */
 public final class MultiEraReplay {
 
+  /**
+   * An optional external verifier for the whole-batch UTXOW check. Supplied only for replaying
+   * <b>settled</b> history (the ImmutableDB), where a faster cofactored batch verify
+   * (ed25519-dalek) is sound — settled history is torsion-free, so it accepts exactly what the
+   * strict per-verify does. {@code null} ⇒ the default safe path ({@link
+   * Witnessing#allVkeyWitnessesValid}, the libsodium/BouncyCastle per-verify). The live node, which
+   * sees the volatile (unsettled) window, must never inject a batch verifier here. See
+   * lode/research/performance/ed25519-batch.md.
+   */
+  @FunctionalInterface
+  public interface BatchVerifier {
+    /** True iff every flattened vkey verification is valid. Vacuously true for an empty list. */
+    boolean allValid(List<Witnessing.VkeyVerification> verifications);
+  }
+
   // Primitive open-addressing (txId,index)->coin map — no ByteBuffer keys / boxed Long / per-entry
   // objects (those were ~20% of CPU + the GC driver at ~11M entries; see CoinUtxoMap).
   private final CoinUtxoMap utxo;
   private final long keyDeposit;
+  // Confined to this replay instance — never a global backend (which would leak the cofactored
+  // accept set into the live node's volatile-window verification). null ⇒ safe per-verify path.
+  private BatchVerifier batchVerifier;
 
   private long txApplied;
   private long conservationChecked;
@@ -87,6 +105,26 @@ public final class MultiEraReplay {
   public MultiEraReplay(long keyDeposit, int expectedUtxo) {
     this.keyDeposit = keyDeposit;
     this.utxo = new CoinUtxoMap(expectedUtxo);
+  }
+
+  /**
+   * Install a batch verifier for the UTXOW witness check (e.g. the ed25519-dalek one). Use <b>only
+   * for settled-history replay</b> — see {@link BatchVerifier}. Confined to this instance.
+   */
+  public void useBatchVerifier(BatchVerifier verifier) {
+    this.batchVerifier = verifier;
+  }
+
+  /**
+   * Verify a whole batch's vkey witnesses, via the injected {@link BatchVerifier} if present (the
+   * settled-history fast path) else the default safe per-verify ({@link
+   * Witnessing#allVkeyWitnessesValid}).
+   */
+  private boolean verifyWitnessBatch(List<Witnessing.TxWitnesses> batch) {
+    if (batchVerifier == null) {
+      return Witnessing.allVkeyWitnessesValid(batch);
+    }
+    return batchVerifier.allValid(Witnessing.flattenVkeyVerifications(batch));
   }
 
   /** Seed one genesis/snapshot output: its {@code (txId, index)} and coin. */
@@ -124,6 +162,25 @@ public final class MultiEraReplay {
    */
   static Object decodeOneSlice(MemorySegment raw) {
     return decodeOne(raw, null);
+  }
+
+  /**
+   * Decode a chunk to its flat UTXOW witness batch (valid, non-phase-2-invalid txs only) — the same
+   * batch {@link #applyDecoded} verifies. Package-private for the witness benchmark ({@code
+   * WitnessBench}).
+   */
+  static List<Witnessing.TxWitnesses> witnessBatch(MemorySegment chunk) {
+    List<Witnessing.TxWitnesses> batch = new ArrayList<>();
+    for (ImmutableChunk.BlockSlice slice : ImmutableChunk.blockSlices(chunk)) {
+      if (decodeOneSlice(slice.raw()) instanceof Segwit s) {
+        for (int i = 0; i < s.txs().size(); i++) {
+          if (!s.invalid().contains(i)) {
+            batch.add(new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i)));
+          }
+        }
+      }
+    }
+    return batch;
   }
 
   /**
@@ -228,7 +285,7 @@ public final class MultiEraReplay {
         }
       }
     }
-    if (!batch.isEmpty() && !Witnessing.allVkeyWitnessesValid(batch)) {
+    if (!batch.isEmpty() && !verifyWitnessBatch(batch)) {
       witnessViolations++;
     }
 

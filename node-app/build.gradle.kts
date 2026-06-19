@@ -161,6 +161,13 @@ tasks.register<JavaExec>("genesisReplay") {
     (System.getProperty("cardano.bean.libsodium.path") ?: libsodium)?.let {
         systemProperty("cardano.bean.libsodium.path", it)
     }
+    // The in-repo ed25519-dalek batch cdylib (make ed25519-batch-lib) — used for the settled-history
+    // witness fast path. Optional: the replay keeps the libsodium per-verify if it is not built.
+    val batchLib = project(":crypto-ffi-sodium")
+        .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
+    if (batchLib.exists()) {
+        systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
+    }
     if (project.hasProperty("genesisArgs")) {
         args((project.property("genesisArgs") as String).split(" "))
     }
@@ -179,5 +186,31 @@ tasks.register<JavaExec>("decodeBench") {
     jvmArgs("-XX:+UseG1GC")
     if (project.hasProperty("decodeArgs")) {
         args((project.property("decodeArgs") as String).split(" "))
+    }
+}
+
+// Witness-verify A/B microbench (#21): libsodium per-verify vs ed25519-dalek batch, on a real
+// witness-dense window. Run:
+//   gradle :node-app:witnessBench -PwitnessArgs="<immutable-dir> <startChunk> <nChunks> <passes>"
+tasks.register<JavaExec>("witnessBench") {
+    group = "verification"
+    description = "Bench UTXOW witness verify: libsodium per-verify vs ed25519-dalek batch."
+    mainClass.set("com.zw3rk.bean.node.replay.WitnessBench")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("witnessHeap")?.toString() ?: "4g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    val libDirs = listOf("DYLD_FALLBACK_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")
+        .mapNotNull { System.getenv(it) }.flatMap { it.split(":") }
+    libDirs.asSequence()
+        .flatMap { d -> sequenceOf("$d/libsodium.dylib", "$d/libsodium.so") }
+        .firstOrNull { File(it).isFile }
+        ?.let { systemProperty("cardano.bean.libsodium.path", it) }
+    val batchLib = project(":crypto-ffi-sodium")
+        .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
+    if (batchLib.exists()) {
+        systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
+    }
+    if (project.hasProperty("witnessArgs")) {
+        args((project.property("witnessArgs") as String).split(" "))
     }
 }

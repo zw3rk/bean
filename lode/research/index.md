@@ -13,6 +13,7 @@ title: "research/ index"
 - 📁 [consensus/](consensus/index.md)
 - 📁 [crypto/](crypto/index.md)
 - 📁 [devnet/](devnet/index.md)
+- 📁 [fuzzing/](fuzzing/index.md)
 - 📁 [genesis-sync/](genesis-sync/index.md)
 - 📁 [ledger/](ledger/index.md)
 - 📁 [mithril/](mithril/index.md)

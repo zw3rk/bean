@@ -1,0 +1,29 @@
+# cardano-bean Ed25519 batch verifier (genesis-replay lever, settled-history only).
+#
+# A thin C-ABI shim over ed25519-dalek's `verify_batch` — a fused Pippenger
+# multi-scalar multiplication that amortises the per-signature cost across a whole
+# batch (libsodium has no equivalent fused MSM). Used ONLY to re-validate SETTLED
+# chain history (≥ k deep, the ImmutableDB) during the from-genesis replay: there,
+# dalek's cofactored batch equation accepts exactly the set libsodium's strict
+# (cofactorless) check does, because settled history is torsion-free by definition
+# (every signature in it was already accepted by the network's strict check). The
+# live node's volatile window (< k from tip) stays on the libsodium per-verify path
+# — this library is never installed there. See
+# lode/research/performance/ed25519-batch.md.
+[package]
+name = "ed25519batch"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "ed25519batch"
+crate-type = ["cdylib"]
+
+[dependencies]
+ed25519-dalek = { version = "2", features = ["batch"] }
+
+[profile.release]
+opt-level = 3
+lto = true

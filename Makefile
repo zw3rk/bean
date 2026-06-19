@@ -54,7 +54,8 @@ C_CY  := \033[36m
         repo-init ci-local tech-debt-check license-check commit-check verify-rules \
         native-access-check dep-direction-check \
         wallet wallet-cli wallet-test soak \
-        corpus-export bench-replay bench bench-compare sync-master
+        corpus-export bench-replay bench bench-compare sync-master \
+        genesis-replay ed25519-batch-lib
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -165,6 +166,11 @@ node-record: ## 🎥 Run the full node with always-on JFR (PROFILE=live|forensic
 
 genesis-replay: ## 🧬 Validate the chain from genesis (witnesses + value conservation) over IMMUTABLE=<dir> GENESIS=<byron-genesis.json> [CHUNKS=N]
 	$(GRADLE) :node-app:genesisReplay -PgenesisArgs="--immutable $(strip $(IMMUTABLE)) --byron-genesis $(strip $(GENESIS)) $(if $(strip $(CHUNKS)),--chunks $(strip $(CHUNKS)),)"
+
+ed25519-batch-lib: ## 🦀 Build the in-repo ed25519-dalek batch cdylib (settled-history replay witness fast path, #21)
+	@printf "$(C_B)🦀 building libed25519batch (ed25519-dalek verify_batch)…$(C_RST)\n"
+	cd crypto-ffi-sodium/native/ed25519-batch && nix shell nixpkgs#cargo nixpkgs#rustc -c cargo build --release
+	@printf "$(C_B)✓ crypto-ffi-sodium/native/ed25519-batch/target/release/$(C_RST)\n"
 
 snapshot: ## 📦 Download + verify a bean-loadable Conway snapshot via Mithril, in-node (no mithril-client)
 	# In-node download (ADR-0014): JDK HttpClient + commons-compress/zstd-jni, no external binary.

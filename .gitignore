@@ -13,6 +13,10 @@ result
 result-*
 .direnv/
 
+# ── Rust (in-repo native cdylibs, e.g. crypto-ffi-sodium/native/*) ─
+# The crate source + Cargo.lock are tracked; the build output is not (built by `make ed25519-batch-lib`).
+**/native/**/target/
+
 # ── IDE / editors / OS ───────────────────────────────────────
 .idea/
 *.iml

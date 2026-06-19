@@ -74,7 +74,8 @@ We **never** implement a cryptographic primitive. Allowed sources only:
 | Primitive | Source |
 |---|---|
 | Blake2b-256 / Blake2b-224 | BouncyCastle `Blake2bDigest` |
-| Ed25519 sign/verify | BouncyCastle `Ed25519Signer` |
+| Ed25519 sign/verify | BouncyCastle `Ed25519Signer`; live verify via libsodium (cofactorless, node-correct — CRY-1) |
+| Ed25519 **batch** verify (settled-history replay only) | **ed25519-dalek `verify_batch` via FFM** (`Ed25519BatchNative`, in-repo crate `crypto-ffi-sodium/native/ed25519-batch`, built by `make ed25519-batch-lib`). Cofactored batch ≡ strict on torsion-free *settled* history (the ImmutableDB), so it re-validates from-genesis ~2–3× faster with the identical accept set (`witness=0` preserved). **Never** on the live volatile window (< k from tip) — that stays on libsodium per-verify; injected per-replay-instance, never a global backend. See lode/research/performance/ed25519-batch.md. |
 | secp256k1 ECDSA (Plutus `verifyEcdsaSecp256k1Signature`) | BouncyCastle EC composition; enforces canonical **low-S** (s ≤ N/2), matching libsecp256k1 / Cardano. Conformance-green. |
 | **VRF** ECVRF-ED25519-SHA512-Elligator2 | **libsodium-vrf via FFM** — `crypto_vrf_ietfdraft03_*` (proof **80B**, output 64B). What StandardCrypto's `PraosVRF` uses on the wire (cardano-base `Cardano.Crypto.VRF.Praos`; verified vs a live Conway node). The 128B `*_batchcompat` (draft-13) variant is a separate type, *not* on the wire. Query the size, never hard-code. Unavoidable native dep. |
 | **KES** `Sum6KES Ed25519 Blake2b_256` | **our composition** over BouncyCastle Ed25519 (documented MMM scheme — *not* a primitive; sig 448B) |

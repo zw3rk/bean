@@ -90,6 +90,21 @@ public final class GenesisReplayMain {
     // Pre-size the UTxO map for the mainnet tip (~12M live entries) to avoid resizes during the
     // run.
     MultiEraReplay replay = new MultiEraReplay(keyDeposit, 16_000_000);
+    // Replay validates SETTLED history (the ImmutableDB), which is torsion-free, so the cofactored
+    // ed25519-dalek batch verify accepts exactly what the strict per-verify does — ~5× faster on
+    // the
+    // witness-heavy eras. Best-effort: keep the safe libsodium per-verify if the native lib is
+    // absent. (A live node must NOT do this on its volatile window — see DalekBatchVerifier.)
+    DalekBatchVerifier.create()
+        .ifPresentOrElse(
+            bv -> {
+              replay.useBatchVerifier(bv);
+              System.out.println("UTXOW witness: ed25519-dalek batch (settled-history replay)");
+            },
+            () ->
+                System.out.println(
+                    "UTXOW witness: per-verify (dalek batch lib unavailable; run"
+                        + " make ed25519-batch-lib)"));
     int seeded = 0;
     for (GenesisUtxo.Entry e : GenesisUtxo.fromByronGenesis(genesis)) {
       replay.seedOutput(e.txId(), e.outputIndex(), e.lovelace());

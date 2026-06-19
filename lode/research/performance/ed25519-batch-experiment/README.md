@@ -5,6 +5,12 @@ title: "Ed25519 batch-verify experiment (curve25519-dalek) — reproducible shim
 
 # Ed25519 batch-verify experiment (curve25519-dalek)
 
+> **Superseded — now shipped.** This was the proof-of-concept. The verifier is integrated
+> (settled-history replay only): in-repo crate `crypto-ffi-sodium/native/ed25519-batch/`,
+> FFM binding `Ed25519BatchNative`, injected via `MultiEraReplay.BatchVerifier`. Build with
+> `make ed25519-batch-lib`. Full safety model, integration, and in-product measurements:
+> [../ed25519-batch.md](../ed25519-batch.md). This page is kept as the original experiment record.
+
 A minimal Rust `cdylib` shim around `ed25519-dalek`'s `verify_batch` (which uses
 curve25519-dalek's fused **multiscalar multiplication** / Pippenger), used to
 measure whether batch verification beats bean's per-verify libsodium path. Result

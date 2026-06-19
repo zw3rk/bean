@@ -74,6 +74,30 @@ public final class Witnessing {
   public record TxWitnesses(Transaction tx, WitnessSet witnessSet) {}
 
   /**
+   * One independent vkey verification: a 32-byte {@code vkey}, the {@code message} it signs (the
+   * 32-byte transaction id), and its 64-byte {@code signature}. The atomic unit of a batch — see
+   * {@link #flattenVkeyVerifications}.
+   */
+  public record VkeyVerification(byte[] vkey, byte[] message, byte[] signature) {}
+
+  /**
+   * Flatten a batch of transactions+witness sets to its independent (vkey, message=txId, signature)
+   * verifications. Each witness is paired with <em>its own</em> transaction's id, so the flattening
+   * preserves per-tx signing semantics exactly. This is the input both the parallel per-verify path
+   * ({@link #allVkeyWitnessesValid}) and an external batch verifier consume.
+   */
+  public static List<VkeyVerification> flattenVkeyVerifications(List<TxWitnesses> batch) {
+    List<VkeyVerification> tasks = new ArrayList<>();
+    for (TxWitnesses tw : batch) {
+      byte[] txId = tw.tx().txId();
+      for (WitnessSet.VkeyWitness witness : tw.witnessSet().vkeyWitnesses()) {
+        tasks.add(new VkeyVerification(witness.vkey(), txId, witness.signature()));
+      }
+    }
+    return tasks;
+  }
+
+  /**
    * Verify every vkey witness across <em>all</em> of {@code batch} at once, in parallel. Returns
    * the same result as ANDing {@link #vkeyWitnessesValid} over each pair — vacuously {@code true}
    * for an empty batch — but the independent Ed25519 verifications (which number in the hundreds to
@@ -90,17 +114,7 @@ public final class Witnessing {
    * on the first invalid witness.
    */
   public static boolean allVkeyWitnessesValid(List<TxWitnesses> batch) {
-    // Flatten to independent (vkey, message=txId, signature) verifications: each witness is paired
-    // with ITS OWN transaction's id, so the flattening preserves per-tx signing semantics exactly.
-    record Verification(byte[] vkey, byte[] message, byte[] signature) {}
-    List<Verification> tasks = new ArrayList<>();
-    for (TxWitnesses tw : batch) {
-      byte[] txId = tw.tx().txId();
-      for (WitnessSet.VkeyWitness witness : tw.witnessSet().vkeyWitnesses()) {
-        tasks.add(new Verification(witness.vkey(), txId, witness.signature()));
-      }
-    }
-    return tasks.parallelStream()
+    return flattenVkeyVerifications(batch).parallelStream()
         .allMatch(v -> Ed25519.verify(v.vkey(), v.message(), v.signature()));
   }
 
