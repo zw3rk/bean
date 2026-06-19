@@ -364,8 +364,11 @@ public final class LedgerValidator {
     }
     long minFee = pparams.minFee(size, totalReferenceScriptsSize(tx));
     if (tx.fee() < minFee) {
+      // #42(B): carry the structured FeeTooSmallUTxO(minFee, theFee) so the N2C reject is a real
+      // HardForkApplyTxErr the client can decode (the ledger order is expected-min then supplied).
       throw new ValidationException(
-          "fee " + tx.fee() + " below min-fee " + minFee + " for tx " + id(tx));
+          "fee " + tx.fee() + " below min-fee " + minFee + " for tx " + id(tx),
+          new ConwayApplyTxErr.FeeTooSmall(minFee, tx.fee()));
     }
   }
 

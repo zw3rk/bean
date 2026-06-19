@@ -33,7 +33,8 @@ import java.util.List;
  * The wire encoding — including the HardFork + era-index envelope — lives in {@link
  * HardForkApplyTxErrCodec}, kept separate so the data model stays codec-agnostic.
  */
-public sealed interface ConwayApplyTxErr permits ConwayApplyTxErr.BadInputsUtxo {
+public sealed interface ConwayApplyTxErr
+    permits ConwayApplyTxErr.BadInputsUtxo, ConwayApplyTxErr.FeeTooSmall {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -49,6 +50,20 @@ public sealed interface ConwayApplyTxErr permits ConwayApplyTxErr.BadInputsUtxo 
       inputs = List.copyOf(inputs);
       if (inputs.isEmpty()) {
         throw new IllegalArgumentException("BadInputsUtxo requires >= 1 input");
+      }
+    }
+  }
+
+  /**
+   * {@code AlonzoUtxoPredFailure.FeeTooSmallUTxO minFee theFee} — the transaction's fee is below
+   * the protocol-parameter minimum. bean raises this from {@code requireMinFee} ({@link
+   * LedgerValidator}); the Haskell ledger carries the expected {@code minFee} and the supplied
+   * {@code theFee} (both {@code Coin}), in that order.
+   */
+  record FeeTooSmall(long minFee, long suppliedFee) implements ConwayApplyTxErr {
+    public FeeTooSmall {
+      if (minFee < 0 || suppliedFee < 0) {
+        throw new IllegalArgumentException("Coin must be non-negative");
       }
     }
   }

@@ -163,6 +163,27 @@ final class HardForkApplyTxErrCodecTest {
   }
 
   @Test
+  void feeTooSmallEncodesThroughTheAlonzoUtxoEnvelopeWithMinThenSupplied() {
+    // [ [6, [ [1,[2,[1,[4, minFee, theFee]]]] ] ] ] — same envelope as BadInputsUTxO, Alonzo tag 4.
+    byte[] cbor = HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.FeeTooSmall(161_629, 1_000));
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(1, r.readArrayHeader(), "encodeEitherMismatch Right");
+    assertEquals(2, r.readArrayHeader(), "encodeNS");
+    assertEquals(HardForkApplyTxErrCodec.CONWAY_ERA_INDEX, r.readUInt());
+    assertEquals(1, r.readArrayHeader(), "ApplyTxError => 1 failure");
+    assertEquals(2, r.readArrayHeader());
+    assertEquals(1, r.readUInt(), "ConwayUtxowFailure");
+    assertEquals(2, r.readArrayHeader());
+    assertEquals(2, r.readUInt(), "UtxoFailure");
+    assertEquals(2, r.readArrayHeader());
+    assertEquals(1, r.readUInt(), "AlonzoInBabbageUtxoPredFailure");
+    assertEquals(3, r.readArrayHeader(), "FeeTooSmallUTxO = [4, minFee, theFee]");
+    assertEquals(4, r.readUInt(), "AlonzoUtxoPredFailure.FeeTooSmallUTxO tag 4");
+    assertEquals(161_629, r.readUInt(), "minFee (expected) is encoded first");
+    assertEquals(1_000, r.readUInt(), "supplied fee is encoded second");
+  }
+
+  @Test
   void replyMajorTypeIsArrayNotText_theRegressionThatBrokeCardanoCli() {
     byte[] cbor =
         HardForkApplyTxErrCodec.encode(

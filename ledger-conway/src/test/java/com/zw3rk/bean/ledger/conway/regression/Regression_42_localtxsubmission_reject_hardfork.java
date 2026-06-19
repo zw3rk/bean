@@ -24,12 +24,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -95,6 +98,27 @@ final class Regression_42_localtxsubmission_reject_hardfork {
     assertTrue(
         bad.inputs().containsAll(List.of(miss1, miss2)) && bad.inputs().size() == 2,
         "all missing inputs reported (the ledger BadInputsUTxO is a Set, not just the first)");
+  }
+
+  @Test
+  void underpaidFeeSurfacesStructuredFeeTooSmallThatEncodesAsAnArray() {
+    // pp(minFeeA=44, minFeeB=155381); size 142 => minFee = 142*44 + 155381 = 161_629.
+    ProtocolParams pp = new ProtocolParams(44, 155_381);
+    Transaction.Input spent = new Transaction.Input(filled(0x01), 0);
+    Transaction underpaid = new Transaction(filled(0xF0), List.of(spent), List.of(), 1_000);
+    Map<Transaction.Input, UtxoEntry> utxo = Map.of(spent, UtxoEntry.ofCoin(1_000));
+
+    ValidationException ex =
+        assertThrows(
+            ValidationException.class,
+            () -> new LedgerValidator(utxo, pp).requireFeeAndSize(underpaid, 142));
+
+    var fee =
+        assertInstanceOf(ConwayApplyTxErr.FeeTooSmall.class, ex.structuredError().orElseThrow());
+    assertEquals(161_629, fee.minFee(), "expected minimum fee");
+    assertEquals(1_000, fee.suppliedFee(), "the supplied (too-small) fee");
+    byte[] cbor = HardForkApplyTxErrCodec.encode(fee);
+    assertEquals(4, majorType(cbor), "FeeTooSmall reject is a CBOR array, never text");
   }
 
   @Test

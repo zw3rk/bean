@@ -89,21 +89,33 @@ public final class HardForkApplyTxErrCodec {
 
   private static void encodeLedgerFailure(CborWriter w, ConwayApplyTxErr f) {
     switch (f) {
-      case ConwayApplyTxErr.BadInputsUtxo b -> encodeBadInputsUtxo(w, b.inputs());
+      case ConwayApplyTxErr.BadInputsUtxo b -> {
+        beginAlonzoUtxoFailure(w);
+        w.writeArrayHeader(2).writeUInt(0); // AlonzoUtxoPredFailure.BadInputsUTxO
+        List<Transaction.Input> ordered = b.inputs().stream().sorted(TXIN_ORDER).toList();
+        boolean indef = beginColl(w, ordered.size()); // Set TxIn (no 258 tag for enc ver >= 2)
+        for (Transaction.Input in : ordered) {
+          w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn = [txId, index]
+        }
+        endColl(w, indef);
+      }
+      case ConwayApplyTxErr.FeeTooSmall fee -> {
+        beginAlonzoUtxoFailure(w);
+        // AlonzoUtxoPredFailure.FeeTooSmallUTxO (tag 4) = [4, minFee, theFee] — two Coins (uints).
+        w.writeArrayHeader(3).writeUInt(4).writeUInt(fee.minFee()).writeUInt(fee.suppliedFee());
+      }
     }
   }
 
-  private static void encodeBadInputsUtxo(CborWriter w, List<Transaction.Input> inputs) {
+  /**
+   * Open the envelope shared by every Conway {@code AlonzoUtxoPredFailure}: {@code
+   * ConwayUtxowFailure(1) → UtxoFailure(2) → AlonzoInBabbageUtxoPredFailure(1)}. The caller then
+   * writes the specific Alonzo UTXO failure array (e.g. {@code [0, set]} or {@code [4, c1, c2]}).
+   */
+  private static void beginAlonzoUtxoFailure(CborWriter w) {
     w.writeArrayHeader(2).writeUInt(1); // ConwayLedgerPredFailure.ConwayUtxowFailure
     w.writeArrayHeader(2).writeUInt(2); //   BabbageUtxowPredFailure.UtxoFailure
     w.writeArrayHeader(2).writeUInt(1); //     BabbageUtxoPredFailure.AlonzoInBabbageUtxoPredFailure
-    w.writeArrayHeader(2).writeUInt(0); //       AlonzoUtxoPredFailure.BadInputsUTxO
-    List<Transaction.Input> ordered = inputs.stream().sorted(TXIN_ORDER).toList();
-    boolean indef = beginColl(w, ordered.size()); // Set TxIn (no 258 tag for enc ver >= 2)
-    for (Transaction.Input in : ordered) {
-      w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn = [txId, index]
-    }
-    endColl(w, indef);
   }
 
   /** Open a collection header per the ledger threshold rule; returns whether it is indefinite. */
