@@ -48,6 +48,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.function.Supplier;
 
 /**
  * The node's UTxO seen over N2C: the snapshot's UTxO (the immutable UTxO-HD {@code tables} file,
@@ -83,6 +85,19 @@ public final class SnapshotUtxo implements BlockSink {
   private final Deque<BlockDiff> history = new ArrayDeque<>();
 
   private final int maxHistory;
+
+  /**
+   * Maximum concurrent whole-table by-address scans (N2C-A2). {@link #byAddress} is an O(total-UTxO)
+   * mmap scan; without a bound a local client could spam it (or run one per N2C connection — up to
+   * the 64-connection cap) and peg every core. This caps the in-flight scans so the CPU/IO cost is
+   * bounded regardless of how many clients ask at once; excess scans queue briefly rather than
+   * fanning out. Generous for legitimate use (a wallet/cli batches all addresses into one query at a
+   * time) while removing the amplification. N2C is local-only (0600) and byAddress is unsynchronised
+   * w.r.t. the follow loop, so this is a CPU/IO bound, not a correctness gate.
+   */
+  static final int MAX_CONCURRENT_BY_ADDRESS_SCANS = 4;
+
+  private final Semaphore byAddressScanSlots = new Semaphore(MAX_CONCURRENT_BY_ADDRESS_SCANS, true);
 
   /** The chain point the overlay is current at — checkpointed so a restart resumes here. */
   private volatile LedgerPoint currentPoint;
@@ -252,6 +267,22 @@ public final class SnapshotUtxo implements BlockSink {
     if (wanted.isEmpty()) {
       return UtxoCodec.encodeUtxoMap(Map.of());
     }
+    // N2C-A2: run the O(total-UTxO) scan under a concurrency bound so a spamming local client
+    // cannot fan out one full-table scan per connection and peg every core.
+    return runBoundedScan(() -> scanByAddress(wanted));
+  }
+
+  /** Run a whole-table by-address scan under the {@link #byAddressScanSlots} bound (N2C-A2). */
+  <T> T runBoundedScan(Supplier<T> scan) {
+    byAddressScanSlots.acquireUninterruptibly();
+    try {
+      return scan.get();
+    } finally {
+      byAddressScanSlots.release();
+    }
+  }
+
+  private byte[] scanByAddress(Set<UtxoCodec.AddrKey> wanted) {
     Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
     // Base snapshot outputs paying these addresses, excluding any spent since the snapshot.
     scanTable(

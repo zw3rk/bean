@@ -37,7 +37,11 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
@@ -387,5 +391,51 @@ final class SnapshotUtxoTest {
 
   private static byte[] addrQuery(byte[] address) {
     return new CborWriter().writeTag(258).writeArrayHeader(1).writeBytes(address).toByteArray();
+  }
+
+  /**
+   * N2C-A2: concurrent by-address scans are bounded to {@link
+   * SnapshotUtxo#MAX_CONCURRENT_BY_ADDRESS_SCANS}, so a spamming local client cannot fan out one
+   * full-table scan per N2C connection and peg every core. Exercises the {@code runBoundedScan}
+   * guard directly (no table needed): more callers than the cap, each holding its slot, and we
+   * assert the observed concurrency never exceeds the cap.
+   */
+  @Test
+  @Timeout(15)
+  void byAddressScansAreBoundedToTheConcurrencyCap() throws InterruptedException {
+    SnapshotUtxo utxo = new SnapshotUtxo(Path.of("no-such-tables"), 0); // guard never touches tables
+    int cap = SnapshotUtxo.MAX_CONCURRENT_BY_ADDRESS_SCANS;
+    int callers = cap + 3;
+    AtomicInteger inFlight = new AtomicInteger();
+    AtomicInteger peak = new AtomicInteger();
+    CountDownLatch capEntered = new CountDownLatch(cap);
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch allDone = new CountDownLatch(callers);
+    for (int i = 0; i < callers; i++) {
+      Thread.ofVirtual()
+          .start(
+              () -> {
+                utxo.runBoundedScan(
+                    () -> {
+                      int c = inFlight.incrementAndGet();
+                      peak.accumulateAndGet(c, Math::max);
+                      capEntered.countDown();
+                      try {
+                        release.await();
+                      } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                      }
+                      inFlight.decrementAndGet();
+                      return null;
+                    });
+                allDone.countDown();
+              });
+    }
+    assertTrue(capEntered.await(5, TimeUnit.SECONDS), "the cap scans should run");
+    Thread.sleep(200); // give the extra callers a chance to (wrongly) enter
+    assertEquals(cap, inFlight.get(), "no more than the cap scans run concurrently");
+    release.countDown();
+    assertTrue(allDone.await(5, TimeUnit.SECONDS), "all scans finish once released");
+    assertEquals(cap, peak.get(), "observed concurrency never exceeded the cap");
   }
 }
