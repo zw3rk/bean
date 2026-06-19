@@ -178,6 +178,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [review/2026-06-09_2_full-codebase-review.md](review/2026-06-09_2_full-codebase-review.md) — Full codebase review — cardano-bean (M4.x state, follow-up)
 - [review/2026-06-16_tech-debt-sweep-5.md](review/2026-06-16_tech-debt-sweep-5.md) — Tech-debt sweep #5 (2026-06-16)
 - [roadmap.md](roadmap.md) — Roadmap — cardano-bean
+- [runbooks/bean-sentry-central-deploy.md](runbooks/bean-sentry-central-deploy.md) — bean-sentry central box deployment
 - [runbooks/connect-to-preview.md](runbooks/connect-to-preview.md) — Runbook — connect to Preview
 - [runbooks/enforcement-flips.md](runbooks/enforcement-flips.md) — Enforce-flip runbook
 - [runbooks/fork-choice-differential.md](runbooks/fork-choice-differential.md) — Fork-choice differential (Stage F2)
