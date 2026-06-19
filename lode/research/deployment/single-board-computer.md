@@ -86,15 +86,20 @@ Two halves, two answers:
   `packages.bean-runtime-linux-aarch64` derivation (`scripts/make-dist-cross.sh`),
   then zips a Pi-ready bundle here.
 
-  **Caveat (verified 2026-06-19):** this needs a *healthy* aarch64-linux builder. On
-  this host the runtime layer fails building **libsodium-vrf** — a nixpkgs
-  `patch-shebangs` *"Permission denied"* on the `-debug` output's copied `install-sh`
-  (the `.so` compiles fine; `blst`/`secp256k1`/JDK all build). That is a
-  linux-builder VM filesystem/permission quirk, not a flake bug, and it is *not*
-  cached on `cache.iog.io`/`cache.nixos.org`. Until the builder is fixed, build the
-  bundle **on the Pi** (Path A: `make build` then `make dist`) or on a healthy
-  arm64-linux box. (Cross-compiling the C libs via the `x86_64-linux` remote builder
-  with `pkgsCross.aarch64-multiplatform` remains a fallback for the libs alone.)
+  **Caveat — the linux-builder's store must honor `chmod` (root-caused 2026-06-19).**
+  On this host the runtime layer fails building **libsodium-vrf**: nixpkgs'
+  `patch-shebangs` copies a read-only `install-sh` into the `-debug` output, does
+  `chmod +w`, and the write still fails with *"Permission denied"* (the `.so` itself
+  compiles fine; `blst`/`secp256k1`/JDK all build). Probing the builder pinned the
+  cause: its **`/nix/store` is mounted `virtiofs`** (the macOS host store shared into
+  the VM), and **virtiofs does not honor `chmod`** — `chmod +w` is a silent no-op and
+  even *root* (builds run as uid 0) cannot write the read-only file
+  (`/proc/mounts`: `nix-store /nix/store virtiofs`; `/build` is ext4 and fine). Not a
+  flake bug, and the output is *not* cached on `cache.iog.io`/`cache.nixos.org`.
+  **Fix:** give the linux-builder a store on a real (ext4) disk rather than a virtiofs
+  share — the stock nix-darwin `nix.linux-builder` already uses its own ext4 store, so
+  this is a customised/alternative builder. Until then, build the bundle **on the Pi**
+  (Path A: `make build` then `make dist`) or on a native arm64-linux box.
 
 ## The memory reality (the real constraint)
 
