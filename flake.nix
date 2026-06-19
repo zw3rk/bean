@@ -41,8 +41,52 @@
         # Gradle 9.4 runs natively on JDK 25, so a single JDK serves both the
         # build tool and the compile/test toolchain.
         gradle = pkgs.gradle_9;
+
+        # --- Cross-build a Raspberry-Pi / RockPi (linux/aarch64) node bundle from
+        # ANY host whose nix-daemon can build aarch64-linux (e.g. an Apple-Silicon
+        # Mac with the nix-darwin linux-builder). The application jars are
+        # architecture-NEUTRAL (gradle builds them on the host); only the JDK and the
+        # native crypto libs are arch-specific, and those come from nixpkgs for
+        # aarch64-linux. See lode/runbooks/sbc-deployment.md.
+        linuxPkgs = import nixpkgs {
+          system = "aarch64-linux";
+          overlays = [ iohkNix.overlays.crypto ];
+        };
+
+        # Unzip-and-run launcher (Linux). Loads the bundled JDK + native libs by
+        # absolute path; BEAN_JAVA_OPTS forwards JVM opts (e.g. heap on a small
+        # board). `#!/usr/bin/env bash` keeps it relocatable (no /nix/store shebang).
+        beanLinuxLauncher = linuxPkgs.writeText "cardano-bean" ''
+          #!/usr/bin/env bash
+          set -euo pipefail
+          HERE="$(cd "$(dirname "$0")/.." && pwd)"
+          MAIN="''${BEAN_MAIN:-com.zw3rk.bean.node.FullNodeMain}"
+          exec "$HERE/jdk/bin/java" --enable-native-access=ALL-UNNAMED \
+            ''${BEAN_JAVA_OPTS:-} \
+            -Dcardano.bean.libsodium.path="$HERE/lib-native/libsodium.so" \
+            -Dcardano.bean.libblst.path="$HERE/lib-native/libblst.so" \
+            -Dcardano.bean.libsecp256k1.path="$HERE/lib-native/libsecp256k1.so" \
+            -cp "$HERE/lib/*" "$MAIN" "$@"
+        '';
+
+        # The architecture-specific runtime layer: the aarch64-linux JDK + the three
+        # native crypto libs (deref'd to canonical names) + the launcher. The
+        # arch-neutral jars are layered on top by `make dist-linux-aarch64`.
+        beanRuntimeLinuxAarch64 = linuxPkgs.runCommand "bean-runtime-linux-aarch64" { } ''
+          mkdir -p $out/jdk $out/lib-native $out/bin
+          # Relocatable JDK: copy (not a /nix/store symlink) so it runs off this host.
+          cp -RL ${linuxPkgs.temurin-bin-25}/. $out/jdk/
+          # Real (deref'd) shared objects under the names the launcher points at —
+          # sidesteps soname/version suffixes and dev-output split.
+          install -m444 "$(find -L ${linuxPkgs.libsodium-vrf}/lib -name 'libsodium.so*'   -type f | head -1)" $out/lib-native/libsodium.so
+          install -m444 "$(find -L ${linuxPkgs.blst}/lib          -name 'libblst.so*'      -type f | head -1)" $out/lib-native/libblst.so
+          install -m444 "$(find -L ${linuxPkgs.secp256k1}/lib     -name 'libsecp256k1.so*' -type f | head -1)" $out/lib-native/libsecp256k1.so
+          install -m555 ${beanLinuxLauncher} $out/bin/cardano-bean
+        '';
       in
       {
+        packages.bean-runtime-linux-aarch64 = beanRuntimeLinuxAarch64;
+
         devShells.default = pkgs.mkShell {
           name = "cardano-bean";
 

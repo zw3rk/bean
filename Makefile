@@ -50,7 +50,7 @@ C_CY  := \033[36m
 
 .PHONY: help env build test test-unit test-property test-integration test-watch \
         conformance-upstream \
-        lint format jextract run forge-serve dist clean docs docs-check notebook \
+        lint format jextract run forge-serve dist dist-linux-aarch64 clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules \
         native-access-check dep-direction-check \
         wallet wallet-cli wallet-test soak \
@@ -78,6 +78,9 @@ build: ## 🔨 Compile all modules (assemble, no tests)
 
 dist: ## 📦 Build a self-contained, unzip-and-run node bundle (jars + crypto libs + JDK) → dist/
 	$(NIX) bash scripts/make-dist.sh
+
+dist-linux-aarch64: ## 🥧 Cross-build a Raspberry-Pi/RockPi (linux/aarch64) bundle from this host (needs an aarch64-linux nix builder)
+	$(NIX) bash scripts/make-dist-cross.sh
 
 #=== Tests (rules 0 / 4 / 8) ===================================================
 test: ## ✅ Run the full suite (unit + property) for all / one MODULE
