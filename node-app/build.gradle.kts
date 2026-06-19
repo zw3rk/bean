@@ -201,6 +201,26 @@ tasks.register<JavaExec>("decodeBench") {
     }
 }
 
+// M8-net: trustless from-genesis N2N sync — build a validated ImmutableDb from a peer (no Mithril).
+//   gradle :node-app:fromGenesisSync -PsyncArgs="--db <file> --max <n> --window <w> [--host..]"
+tasks.register<JavaExec>("fromGenesisSync") {
+    group = "application"
+    description = "Trustless from-genesis N2N sync: origin intersect -> blockfetch -> validate+store."
+    mainClass.set("com.zw3rk.bean.node.sync.FromGenesisSyncMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("syncHeap")?.toString() ?: "12g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    val libDirs = listOf("DYLD_FALLBACK_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")
+        .mapNotNull { System.getenv(it) }.flatMap { it.split(":") }
+    libDirs.asSequence()
+        .flatMap { d -> sequenceOf("$d/libsodium.dylib", "$d/libsodium.so") }
+        .firstOrNull { File(it).isFile }
+        ?.let { systemProperty("cardano.bean.libsodium.path", it) }
+    if (project.hasProperty("syncArgs")) {
+        args((project.property("syncArgs") as String).split(" "))
+    }
+}
+
 // M8-net research probe: intersect at origin on a live peer and dump the first ChainSync headers.
 //   gradle :node-app:genesisSyncProbe -PprobeArgs="<host> <port> <magic> [n]"
 tasks.register<JavaExec>("genesisSyncProbe") {

@@ -56,6 +56,18 @@ public final class BlockFetchClient {
   }
 
   /**
+   * Fetch {@code [from, to]} with an explicit block-count cap — for a caller that already knows how
+   * many blocks the range holds (e.g. a from-genesis sync that collected exactly that many
+   * consecutive ChainSync points). This sidesteps the slot-span heuristic of {@link
+   * #fetchRange(Point, Point)}, which under-counts across Byron epoch-boundary blocks (an EBB
+   * shares its successor's slot, so a Byron range has more blocks than slots).
+   */
+  public List<byte[]> fetchRange(Point from, Point to, long maxBlocks) {
+    channel.send(BlockFetch.requestRange(from, to));
+    return collectBatch(() -> channel.receive(BlockFetch::decode), maxBlocks);
+  }
+
+  /**
    * The most blocks the inclusive range {@code [from, to]} can legitimately hold. Praos puts at
    * most one block per slot, so a range of {@code n} slots yields at most {@code n} blocks; a
    * server that streams more is violating the protocol (N2N-2). Falls back to {@link
