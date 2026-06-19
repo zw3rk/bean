@@ -43,21 +43,19 @@ final class LeiosVoterTest {
   }
 
   @Test
-  void committeeMemberCastsAVerifiableVote() {
+  void committeeMemberCastsAVerifiablePersistentVote() {
     LeiosCommittee c = committee();
     byte[] poolId = pid(2);
     BigInteger sk = BlsVote.secretKeyFromSeed(poolId);
     byte[] ebHash = new byte[32];
-    long slot = 1234;
+    byte[] eid = new byte[8];
 
-    Optional<LeiosVote> v = LeiosVoter.vote(c, poolId, sk, slot, ebHash);
+    Optional<LeiosVote> v = LeiosVoter.vote(c, poolId, sk, eid, ebHash);
     assertTrue(v.isPresent());
-    assertEquals(c.voterId(poolId).orElseThrow(), v.get().voterId());
-    assertEquals(slot, v.get().slotNo());
-    // The vote verifies under this pool's public key over slot‖eb_hash.
-    assertTrue(
-        BlsVote.verify(
-            BlsVote.publicKey(sk), LeiosVote.signingMessage(slot, ebHash), v.get().signature()));
+    LeiosVote.Persistent p = (LeiosVote.Persistent) v.get();
+    assertEquals(c.voterId(poolId).orElseThrow(), p.persistentVoterId());
+    // The vote's sigma_m verifies under this pool's key over (election_id, eb_hash).
+    assertTrue(BlsVote.verifyPersistentVote(BlsVote.publicKey(sk), eid, ebHash, p.voteSignature()));
   }
 
   @Test
@@ -65,7 +63,8 @@ final class LeiosVoterTest {
     LeiosCommittee c = committee();
     byte[] outsider = pid(99);
     Optional<LeiosVote> v =
-        LeiosVoter.vote(c, outsider, BlsVote.secretKeyFromSeed(outsider), 1, new byte[32]);
+        LeiosVoter.vote(
+            c, outsider, BlsVote.secretKeyFromSeed(outsider), new byte[8], new byte[32]);
     assertTrue(v.isEmpty());
   }
 }

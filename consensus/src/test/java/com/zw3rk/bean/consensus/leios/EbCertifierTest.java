@@ -37,7 +37,7 @@ final class EbCertifierTest {
 
   private static final long TAU_NUM = 3;
   private static final long TAU_DEN = 4;
-  private static final long SLOT = 555;
+  private static final byte[] EID = {1, 2, 3, 4, 5, 6, 7, 8};
 
   private static byte[] pid(int n) {
     return new byte[] {(byte) (n >>> 24), (byte) (n >>> 16), (byte) (n >>> 8), (byte) n};
@@ -77,7 +77,7 @@ final class EbCertifierTest {
     List<BigInteger> sks = secretKeys(c);
     List<byte[]> pks = publicKeys(sks);
     byte[] ebHash = new byte[32];
-    EbCertifier certifier = new EbCertifier(c, pks, SLOT, ebHash, TAU_NUM, TAU_DEN);
+    EbCertifier certifier = new EbCertifier(c, pks, EID, ebHash, TAU_NUM, TAU_DEN);
 
     // voters 0 (100) + 1 (80) = 180 < 225 → not yet a quorum.
     assertTrue(certifier.addVote(vote(c, sks, 0, ebHash)));
@@ -90,7 +90,7 @@ final class EbCertifierTest {
     assertTrue(certifier.hasQuorum());
     Optional<LeiosCertificate> cert = certifier.certificate();
     assertTrue(cert.isPresent());
-    assertTrue(EbCertVerifier.verify(c, pks, cert.get(), ebHash, SLOT, TAU_NUM, TAU_DEN).valid());
+    assertTrue(EbCertVerifier.verify(c, pks, cert.get(), ebHash, EID, TAU_NUM, TAU_DEN).valid());
   }
 
   @Test
@@ -98,18 +98,19 @@ final class EbCertifierTest {
     LeiosCommittee c = committee();
     List<BigInteger> sks = secretKeys(c);
     byte[] ebHash = new byte[32];
-    EbCertifier certifier = new EbCertifier(c, publicKeys(sks), SLOT, ebHash, TAU_NUM, TAU_DEN);
+    EbCertifier certifier = new EbCertifier(c, publicKeys(sks), EID, ebHash, TAU_NUM, TAU_DEN);
 
-    // Wrong slot.
-    byte[] sig = BlsVote.sign(sks.get(0), LeiosVote.signingMessage(SLOT + 1, ebHash));
-    assertFalse(certifier.addVote(new LeiosVote(SLOT + 1, ebHash, 0, sig)));
+    // Wrong election id.
+    byte[] otherEid = {9, 9, 9, 9, 9, 9, 9, 9};
+    byte[] sig = BlsVote.signVoteMessage(sks.get(0), otherEid, ebHash);
+    assertFalse(certifier.addVote(new LeiosVote.Persistent(otherEid, 0, ebHash, sig)));
     // Wrong EB hash.
     byte[] other = new byte[32];
     other[0] = 9;
     assertFalse(
         certifier.addVote(
-            new LeiosVote(
-                SLOT, other, 0, BlsVote.sign(sks.get(0), LeiosVote.signingMessage(SLOT, other)))));
+            new LeiosVote.Persistent(
+                EID, 0, other, BlsVote.signVoteMessage(sks.get(0), EID, other))));
   }
 
   @Test
@@ -117,19 +118,17 @@ final class EbCertifierTest {
     LeiosCommittee c = committee();
     List<BigInteger> sks = secretKeys(c);
     byte[] ebHash = new byte[32];
-    EbCertifier certifier = new EbCertifier(c, publicKeys(sks), SLOT, ebHash, TAU_NUM, TAU_DEN);
+    EbCertifier certifier = new EbCertifier(c, publicKeys(sks), EID, ebHash, TAU_NUM, TAU_DEN);
 
     // Non-member voter id.
     assertFalse(
         certifier.addVote(
-            new LeiosVote(
-                SLOT,
-                ebHash,
-                9,
-                BlsVote.sign(sks.get(0), LeiosVote.signingMessage(SLOT, ebHash)))));
+            new LeiosVote.Persistent(
+                EID, 9, ebHash, BlsVote.signVoteMessage(sks.get(0), EID, ebHash))));
     // Bad signature for a real member.
     assertFalse(
-        certifier.addVote(new LeiosVote(SLOT, ebHash, 0, new byte[BlsVote.SIGNATURE_SIZE])));
+        certifier.addVote(
+            new LeiosVote.Persistent(EID, 0, ebHash, new byte[BlsVote.SIGNATURE_SIZE])));
     // First valid vote accepted; a second from the same voter rejected (equivocation/dup).
     assertTrue(certifier.addVote(vote(c, sks, 0, ebHash)));
     assertFalse(certifier.addVote(vote(c, sks, 0, ebHash)));
@@ -138,7 +137,7 @@ final class EbCertifierTest {
   private static LeiosVote vote(
       LeiosCommittee c, List<BigInteger> sks, int voterId, byte[] ebHash) {
     return LeiosVoter.vote(
-            c, c.member(voterId).orElseThrow().poolId(), sks.get(voterId), SLOT, ebHash)
+            c, c.member(voterId).orElseThrow().poolId(), sks.get(voterId), EID, ebHash)
         .orElseThrow();
   }
 }

@@ -16,104 +16,127 @@
  */
 package com.zw3rk.bean.network.protocols.leios;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.List;
 
 /**
- * A Leios <b>certificate</b> (CIP-0164): the compact proof that an Endorser Block reached quorum.
- * It is a <b>bitfield</b> naming which epoch-committee members signed ({@code ⌈N/8⌉} bytes for
- * committee size {@code N}) plus a single <b>aggregated BLS signature</b> over their votes. A later
- * RB embeds this certificate (setting its {@code certified_eb} bit) to anchor the EB's
- * transactions.
+ * A Leios <b>certificate</b> — the compact proof that an Endorser Block reached committee quorum,
+ * pinned to the CIP-0164 Appendix B wire CDDL:
  *
- * <p>Verification (done in {@code consensus/leios}) needs the committee + stake distribution: the
- * aggregate signature must verify against the aggregate public key of the named signers over the
- * bound message; every named index must be a committee member; and the signers' cumulative stake
- * must meet the quorum threshold {@code τ}. See {@code lode/research/leios/cip-0164.md} §5.
+ * <pre>
+ * leios_certificate =
+ *   [ election_id
+ *   , endorser_block_hash   : hash32
+ *   , persistent_voters     : [* persistent_voter_id]
+ *   , nonpersistent_voters  : {* pool_id => leios_bls_signature}
+ *   , aggregated_vote_sig   : leios_bls_signature
+ *   ]
+ * </pre>
  *
- * <p><b>Bitfield convention (PIN-AT-BUILD):</b> committee member {@code i} → bit {@code i % 8} of
- * byte {@code i / 8} (LSB-first within each byte). The CIP's exact bitfield ordering + certificate
- * CDDL are not frozen; this is bean's working convention exercised by round-trip tests only —
- * re-pin (and align with the aggregate-public-key assembly order) against upstream at the freeze.
+ * <p>It names the <b>persistent</b> committee signers by index, lists the <b>non-persistent</b>
+ * signers by {@code pool_id} together with each one's eligibility signature {@code sigma_eid} (kept
+ * individual so the verifier can re-check each one's sortition), and carries the single
+ * <b>aggregated</b> vote signature {@code aggregated_vote_sig} = Σ {@code sigma_m} over
+ * <em>all</em> signers (BLS point addition in G1). A later RB embeds this as its {@code
+ * eb_certificate}.
+ *
+ * <p>Verification (in {@code consensus/leios}) needs the committee + the per-pool registered BLS
+ * keys: the aggregated signature must verify under the aggregate signer public key over {@code
+ * (election_id, eb_hash)}, every non-persistent {@code sigma_eid} must verify (and pass sortition),
+ * and the signers' cumulative stake must meet the quorum threshold {@code τ}. The Fait-Accompli
+ * sortition + per-signer checks are pinned in step 3 (see {@code lode/research/leios/bls-vote.md}).
  */
-public record LeiosCertificate(byte[] signerBitfield, byte[] aggregateSignature) {
+public record LeiosCertificate(
+    byte[] electionId,
+    byte[] ebHash,
+    List<Integer> persistentVoters,
+    List<NonPersistentSigner> nonpersistentVoters,
+    byte[] aggregatedVoteSig) {
+
+  /** A non-persistent signer in a certificate: its pool key hash and its eligibility signature. */
+  public record NonPersistentSigner(byte[] poolId, byte[] eligibilitySignature) {
+    public NonPersistentSigner {
+      if (poolId.length != LeiosVote.POOL_ID_SIZE) {
+        throw new IllegalArgumentException("pool_id must be " + LeiosVote.POOL_ID_SIZE + " bytes");
+      }
+      if (eligibilitySignature.length != LeiosVote.SIGNATURE_SIZE) {
+        throw new IllegalArgumentException(
+            "eligibility_signature must be " + LeiosVote.SIGNATURE_SIZE + " bytes");
+      }
+      poolId = poolId.clone();
+      eligibilitySignature = eligibilitySignature.clone();
+    }
+
+    /** WARNING: returns the internal array by reference; do not mutate. */
+    @Override
+    public byte[] poolId() {
+      return poolId;
+    }
+
+    /** WARNING: returns the internal array by reference; do not mutate. */
+    @Override
+    public byte[] eligibilitySignature() {
+      return eligibilitySignature;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof NonPersistentSigner s
+          && Arrays.equals(s.poolId, poolId)
+          && Arrays.equals(s.eligibilitySignature, eligibilitySignature);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * Arrays.hashCode(poolId) + Arrays.hashCode(eligibilitySignature);
+    }
+  }
 
   public LeiosCertificate {
-    signerBitfield = signerBitfield.clone();
-    aggregateSignature = aggregateSignature.clone();
+    if (electionId.length != LeiosVote.ELECTION_ID_SIZE) {
+      throw new IllegalArgumentException(
+          "election_id must be " + LeiosVote.ELECTION_ID_SIZE + " bytes");
+    }
+    if (ebHash.length != LeiosVote.EB_HASH_SIZE) {
+      throw new IllegalArgumentException(
+          "endorser_block_hash must be " + LeiosVote.EB_HASH_SIZE + " bytes");
+    }
+    if (aggregatedVoteSig.length != LeiosVote.SIGNATURE_SIZE) {
+      throw new IllegalArgumentException(
+          "aggregated_vote_sig must be " + LeiosVote.SIGNATURE_SIZE + " bytes");
+    }
+    electionId = electionId.clone();
+    ebHash = ebHash.clone();
+    persistentVoters = List.copyOf(persistentVoters);
+    nonpersistentVoters = List.copyOf(nonpersistentVoters);
+    aggregatedVoteSig = aggregatedVoteSig.clone();
   }
 
   /** WARNING: returns the internal array by reference; do not mutate. */
   @Override
-  public byte[] signerBitfield() {
-    return signerBitfield;
+  public byte[] electionId() {
+    return electionId;
   }
 
   /** WARNING: returns the internal array by reference; do not mutate. */
   @Override
-  public byte[] aggregateSignature() {
-    return aggregateSignature;
+  public byte[] ebHash() {
+    return ebHash;
   }
 
-  /** Whether committee member {@code index} is recorded as a signer. */
-  public boolean hasSigner(int index) {
-    int byteIdx = index >>> 3;
-    if (index < 0 || byteIdx >= signerBitfield.length) {
-      return false;
-    }
-    return ((signerBitfield[byteIdx] >> (index & 7)) & 1) != 0;
+  /** WARNING: returns the internal array by reference; do not mutate. */
+  @Override
+  public byte[] aggregatedVoteSig() {
+    return aggregatedVoteSig;
   }
 
-  /** The committee indices that signed, ascending. */
-  public List<Integer> signerIndices() {
-    List<Integer> out = new ArrayList<>();
-    for (int b = 0; b < signerBitfield.length; b++) {
-      int bits = signerBitfield[b] & 0xFF;
-      for (int k = 0; k < 8; k++) {
-        if ((bits & (1 << k)) != 0) {
-          out.add((b << 3) + k);
-        }
-      }
-    }
-    return out;
-  }
-
-  /** Number of signers recorded in the bitfield. */
-  public int signerCount() {
-    int n = 0;
-    for (byte b : signerBitfield) {
-      n += Integer.bitCount(b & 0xFF);
-    }
-    return n;
-  }
-
-  /**
-   * Build a certificate from the set of signer indices and the aggregate signature, sizing the
-   * bitfield for a committee of {@code committeeSize} members.
-   */
-  public static LeiosCertificate fromSigners(
-      Collection<Integer> signerIndices, int committeeSize, byte[] aggregateSignature) {
-    if (committeeSize < 0) {
-      throw new IllegalArgumentException("committee size must be non-negative: " + committeeSize);
-    }
-    byte[] bitfield = new byte[(committeeSize + 7) >>> 3];
-    for (int i : signerIndices) {
-      if (i < 0 || i >= committeeSize) {
-        throw new IllegalArgumentException(
-            "signer index " + i + " out of committee range [0," + committeeSize + ")");
-      }
-      bitfield[i >>> 3] |= (byte) (1 << (i & 7));
-    }
-    return new LeiosCertificate(bitfield, aggregateSignature);
-  }
-
-  /** Encode as a CBOR array {@code [signer_bitfield, aggregate_signature]}. */
+  /** Encode as the CBOR array form (see class CDDL). */
   public byte[] encode() {
     CborWriter w = new CborWriter();
     encode(w);
@@ -122,9 +145,19 @@ public record LeiosCertificate(byte[] signerBitfield, byte[] aggregateSignature)
 
   /** Encode into an open writer (so the cert can be embedded in an RB body). */
   public void encode(CborWriter w) {
-    w.writeArrayHeader(2);
-    w.writeBytes(signerBitfield);
-    w.writeBytes(aggregateSignature);
+    w.writeArrayHeader(5);
+    w.writeBytes(electionId);
+    w.writeBytes(ebHash);
+    w.writeArrayHeader(persistentVoters.size());
+    for (int id : persistentVoters) {
+      w.writeUInt(id);
+    }
+    w.writeMapHeader(nonpersistentVoters.size());
+    for (NonPersistentSigner s : nonpersistentVoters) {
+      w.writeBytes(s.poolId());
+      w.writeBytes(s.eligibilitySignature());
+    }
+    w.writeBytes(aggregatedVoteSig);
   }
 
   /** Decode from the CBOR array form. */
@@ -135,24 +168,47 @@ public record LeiosCertificate(byte[] signerBitfield, byte[] aggregateSignature)
   /** Decode from an open reader (so the cert can be parsed out of an RB body). */
   public static LeiosCertificate decode(CborReader r) {
     long n = r.readArrayHeader();
-    if (n != 2) {
-      throw new com.zw3rk.bean.cbor.CborException(
-          "expected a 2-element Leios certificate array but found " + n);
+    if (n != 5) {
+      throw new CborException("leios_certificate must have 5 elements, found " + n);
     }
-    byte[] bitfield = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    byte[] aggSig = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    return new LeiosCertificate(bitfield, aggSig);
+    byte[] eid = bytes(r);
+    byte[] eb = bytes(r);
+    long pCount = r.readArrayHeader();
+    List<Integer> persistent = new ArrayList<>((int) pCount);
+    for (long i = 0; i < pCount; i++) {
+      persistent.add(Math.toIntExact(r.readUInt()));
+    }
+    long npCount = r.readMapHeader();
+    List<NonPersistentSigner> nonpersistent = new ArrayList<>((int) npCount);
+    for (long i = 0; i < npCount; i++) {
+      byte[] pool = bytes(r);
+      byte[] sigEid = bytes(r);
+      nonpersistent.add(new NonPersistentSigner(pool, sigEid));
+    }
+    byte[] aggSig = bytes(r);
+    return new LeiosCertificate(eid, eb, persistent, nonpersistent, aggSig);
+  }
+
+  private static byte[] bytes(CborReader r) {
+    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
   }
 
   @Override
   public boolean equals(Object o) {
     return o instanceof LeiosCertificate c
-        && Arrays.equals(c.signerBitfield, signerBitfield)
-        && Arrays.equals(c.aggregateSignature, aggregateSignature);
+        && Arrays.equals(c.electionId, electionId)
+        && Arrays.equals(c.ebHash, ebHash)
+        && persistentVoters.equals(c.persistentVoters)
+        && nonpersistentVoters.equals(c.nonpersistentVoters)
+        && Arrays.equals(c.aggregatedVoteSig, aggregatedVoteSig);
   }
 
   @Override
   public int hashCode() {
-    return 31 * Arrays.hashCode(signerBitfield) + Arrays.hashCode(aggregateSignature);
+    int h = Arrays.hashCode(electionId);
+    h = 31 * h + Arrays.hashCode(ebHash);
+    h = 31 * h + persistentVoters.hashCode();
+    h = 31 * h + nonpersistentVoters.hashCode();
+    return 31 * h + Arrays.hashCode(aggregatedVoteSig);
   }
 }

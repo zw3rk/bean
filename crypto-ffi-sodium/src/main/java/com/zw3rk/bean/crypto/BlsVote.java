@@ -201,6 +201,25 @@ public final class BlsVote {
         && verifyLeios(publicKey, eid, ebHash, sigmaM);
   }
 
+  /**
+   * Verify a certificate's aggregated message signature {@code Σ sigma_m} under the aggregate of
+   * the signers' public keys over {@code (eid, message)} — the reference {@code
+   * verify_cert_fa_pure} ({@code Σpk}, eid, m). The quorum check for the CDDL certificate's {@code
+   * aggregated_vote_sig} (a plain G1 aggregate). Returns {@code false} on malformed input or an
+   * empty key set.
+   */
+  public static boolean fastAggregateVerifyLeios(
+      List<byte[]> publicKeys, byte[] eid, byte[] message, byte[] aggregateSignature) {
+    if (publicKeys.isEmpty()) {
+      return false;
+    }
+    try {
+      return verifyLeios(aggregatePublicKeys(publicKeys), eid, message, aggregateSignature);
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
   private static byte[] concat(byte[] a, byte[] b) {
     byte[] out = new byte[a.length + b.length];
     System.arraycopy(a, 0, out, 0, a.length);

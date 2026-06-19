@@ -37,26 +37,30 @@ public final class LeiosVoter {
   private LeiosVoter() {}
 
   /**
-   * Cast a vote for the EB {@code ebHash} announced at {@code slot}, if {@code poolId} is on {@code
-   * committee}; otherwise empty (this pool is not eligible to vote this epoch).
+   * Cast a <b>persistent</b> committee vote for the EB {@code ebHash} in election {@code
+   * electionId}, if {@code poolId} is on {@code committee}; otherwise empty (this pool is not on
+   * the committee). A {@link LeiosCommittee} member is a Fait-Accompli persistent voter (the
+   * top-stake truncated set), so its vote is a {@link LeiosVote.Persistent} carrying only {@code
+   * sigma_m}; its {@code persistent_voter_id} is its committee index. (Non-persistent / sortition
+   * voting is the step-3 Fait-Accompli refinement.)
    *
    * @param committee the epoch committee
    * @param poolId this pool's identity (must match the committee's pool ids)
    * @param votingSecretKey this pool's registered BLS voting secret key
-   * @param slot the slot of the RB that announced the EB
-   * @param ebHash the announced endorser-block hash
+   * @param electionId the election (voting round) id — the BLS signing augmentation
+   * @param ebHash the announcing RB header's hash the vote endorses
    */
   public static Optional<LeiosVote> vote(
       LeiosCommittee committee,
       byte[] poolId,
       BigInteger votingSecretKey,
-      long slot,
+      byte[] electionId,
       byte[] ebHash) {
     var voterId = committee.voterId(poolId);
     if (voterId.isEmpty()) {
       return Optional.empty();
     }
-    byte[] signature = BlsVote.sign(votingSecretKey, LeiosVote.signingMessage(slot, ebHash));
-    return Optional.of(new LeiosVote(slot, ebHash, voterId.getAsInt(), signature));
+    byte[] sigmaM = BlsVote.signVoteMessage(votingSecretKey, electionId, ebHash);
+    return Optional.of(new LeiosVote.Persistent(electionId, voterId.getAsInt(), ebHash, sigmaM));
   }
 }

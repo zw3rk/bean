@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.leios;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
@@ -23,114 +24,228 @@ import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 
 /**
- * A single Leios committee <b>vote</b> (CIP-0164): a committee member's BLS signature endorsing an
- * Endorser Block. A vote carries the announcing RB's {@code slot_no}, the {@code
- * endorser_block_hash} it endorses, the member's {@code voter_id} (its index in the epoch's
- * Fait-Accompli committee), and the BLS {@code vote_signature}.
+ * A single Leios committee <b>vote</b>, pinned to the CIP-0164 Appendix B wire CDDL (transcribed in
+ * {@code lode/research/leios/bls-vote.md}):
  *
- * <p>The signature is over {@link #signingMessage(long, byte[])} — {@code slot_no ‖ eb_hash} —
- * which binds the vote to the exact ledger state the EB extends, so it cannot be replayed against a
- * different state. See {@code lode/research/leios/cip-0164.md} §5.
+ * <pre>
+ * leios_vote          = persistent_vote / non_persistent_vote
+ * persistent_vote     = [ 0, election_id, persistent_voter_id, endorser_block_hash, vote_signature ]
+ * non_persistent_vote = [ 1, election_id, pool_id, eligibility_signature, endorser_block_hash, vote_signature ]
+ * </pre>
  *
- * <p><b>PIN-AT-BUILD (pre-freeze).</b> The CDDL of a vote, the {@code voter_id} width, and the
- * exact signing-message byte layout are not frozen. This codec/preimage is bean's working
- * convention (8-byte big-endian slot ‖ 32-byte hash, mirroring the Praos VRF slot encoding)
- * exercised by round-trip tests only; re-pin against CIP-0164 Appendix B + {@code
- * crypto-benchmarks.rs} at the freeze, with positive/negative golden vectors.
+ * <p>The leading {@code 0}/{@code 1} is the variant tag. A <b>persistent</b> voter is a member of
+ * the epoch's Fait-Accompli committee (the top-stake pools), identified by its 2-byte index; it
+ * needs no eligibility proof. A <b>non-persistent</b> voter is chosen by VRF sortition, identified
+ * by its 28-byte pool key hash, and carries an {@code eligibility_signature} ({@code sigma_eid})
+ * attesting committee membership. Both carry the {@code vote_signature} ({@code sigma_m}).
+ *
+ * <p>The BLS signatures are the real Leios scheme ({@link com.zw3rk.bean.crypto.BlsVote}, DST
+ * {@code "Leios"}, the {@code election_id} as the hash-to-curve augmentation): {@code sigma_m = sk
+ * · H_{"Leios"}(election_id ‖ endorser_block_hash)} and {@code sigma_eid = sk ·
+ * H_{"Leios"}(election_id ‖ "")}. The {@code endorser_block_hash} identifies the RB header that
+ * announces the EB (CIP-0164), not the EB body.
  */
-public record LeiosVote(long slotNo, byte[] ebHash, int voterId, byte[] signature) {
+public sealed interface LeiosVote permits LeiosVote.Persistent, LeiosVote.NonPersistent {
 
-  public LeiosVote {
-    ebHash = ebHash.clone();
-    signature = signature.clone();
-    if (slotNo < 0) {
-      throw new IllegalArgumentException("slot must be non-negative: " + slotNo);
-    }
-    if (voterId < 0) {
-      throw new IllegalArgumentException("voter_id must be non-negative: " + voterId);
-    }
-  }
+  /** Election identifier (8 bytes) — the voting round; folded into every signature as the aug. */
+  byte[] electionId();
 
-  /** WARNING: returns the internal array by reference; do not mutate. */
-  @Override
-  public byte[] ebHash() {
-    return ebHash;
-  }
+  /** The announcing RB header's hash (32 bytes) the vote endorses. */
+  byte[] ebHash();
 
-  /** WARNING: returns the internal array by reference; do not mutate. */
-  @Override
-  public byte[] signature() {
-    return signature;
-  }
+  /** The vote signature {@code sigma_m} (48-byte G1) over {@code (election_id, eb_hash)}. */
+  byte[] voteSignature();
 
-  /**
-   * The message a vote signs: {@code slot_no} as an 8-byte big-endian integer, concatenated with
-   * the raw {@code endorser_block_hash} bytes. Mirrors the Praos VRF input's {@code word64BE(slot)}
-   * convention (see {@code lode/research/crypto/}). PIN-AT-BUILD.
-   */
-  public static byte[] signingMessage(long slotNo, byte[] ebHash) {
-    byte[] msg = new byte[8 + ebHash.length];
-    for (int i = 0; i < 8; i++) {
-      msg[i] = (byte) (slotNo >>> (56 - 8 * i));
-    }
-    System.arraycopy(ebHash, 0, msg, 8, ebHash.length);
-    return msg;
-  }
+  /** Encode into an open writer (so votes can be embedded in a batch). */
+  void encode(CborWriter w);
 
-  /** This vote's signing message (the bytes its {@link #signature()} must verify against). */
-  public byte[] signingMessage() {
-    return signingMessage(slotNo, ebHash);
-  }
-
-  /** Encode as a CBOR array {@code [slot_no, eb_hash, voter_id, vote_signature]}. */
-  public byte[] encode() {
+  /** Encode as a standalone CBOR item. */
+  default byte[] encode() {
     CborWriter w = new CborWriter();
     encode(w);
     return w.toByteArray();
   }
 
-  /** Encode into an open writer (so votes can be embedded in a message batch). */
-  public void encode(CborWriter w) {
-    w.writeArrayHeader(4);
-    w.writeUInt(slotNo);
-    w.writeBytes(ebHash);
-    w.writeUInt(voterId);
-    w.writeBytes(signature);
+  int ELECTION_ID_SIZE = 8;
+  int POOL_ID_SIZE = 28;
+  int EB_HASH_SIZE = 32;
+  int SIGNATURE_SIZE = 48;
+  int MAX_PERSISTENT_VOTER_ID = 0xFFFF;
+
+  /** A persistent committee member's vote: {@code [0, eid, persistent_voter_id, eb, sigma_m]}. */
+  record Persistent(byte[] electionId, int persistentVoterId, byte[] ebHash, byte[] voteSignature)
+      implements LeiosVote {
+    public Persistent {
+      electionId = requireSize(electionId, ELECTION_ID_SIZE, "election_id");
+      ebHash = requireSize(ebHash, EB_HASH_SIZE, "endorser_block_hash");
+      voteSignature = requireSize(voteSignature, SIGNATURE_SIZE, "vote_signature");
+      if (persistentVoterId < 0 || persistentVoterId > MAX_PERSISTENT_VOTER_ID) {
+        throw new IllegalArgumentException(
+            "persistent_voter_id must be a word16: " + persistentVoterId);
+      }
+    }
+
+    @Override
+    public byte[] electionId() {
+      return electionId;
+    }
+
+    @Override
+    public byte[] ebHash() {
+      return ebHash;
+    }
+
+    @Override
+    public byte[] voteSignature() {
+      return voteSignature;
+    }
+
+    @Override
+    public void encode(CborWriter w) {
+      w.writeArrayHeader(5);
+      w.writeUInt(0);
+      w.writeBytes(electionId);
+      w.writeUInt(persistentVoterId);
+      w.writeBytes(ebHash);
+      w.writeBytes(voteSignature);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Persistent p
+          && p.persistentVoterId == persistentVoterId
+          && Arrays.equals(p.electionId, electionId)
+          && Arrays.equals(p.ebHash, ebHash)
+          && Arrays.equals(p.voteSignature, voteSignature);
+    }
+
+    @Override
+    public int hashCode() {
+      int h = persistentVoterId;
+      h = 31 * h + Arrays.hashCode(electionId);
+      h = 31 * h + Arrays.hashCode(ebHash);
+      return 31 * h + Arrays.hashCode(voteSignature);
+    }
   }
 
-  /** Decode from the CBOR array form. */
-  public static LeiosVote decode(byte[] bytes) {
+  /**
+   * A non-persistent (sortition) voter's vote: {@code [1, eid, pool_id, eligibility_signature, eb,
+   * sigma_m]}.
+   */
+  record NonPersistent(
+      byte[] electionId,
+      byte[] poolId,
+      byte[] eligibilitySignature,
+      byte[] ebHash,
+      byte[] voteSignature)
+      implements LeiosVote {
+    public NonPersistent {
+      electionId = requireSize(electionId, ELECTION_ID_SIZE, "election_id");
+      poolId = requireSize(poolId, POOL_ID_SIZE, "pool_id");
+      eligibilitySignature =
+          requireSize(eligibilitySignature, SIGNATURE_SIZE, "eligibility_signature");
+      ebHash = requireSize(ebHash, EB_HASH_SIZE, "endorser_block_hash");
+      voteSignature = requireSize(voteSignature, SIGNATURE_SIZE, "vote_signature");
+    }
+
+    @Override
+    public byte[] electionId() {
+      return electionId;
+    }
+
+    @Override
+    public byte[] ebHash() {
+      return ebHash;
+    }
+
+    @Override
+    public byte[] voteSignature() {
+      return voteSignature;
+    }
+
+    /** WARNING: returns the internal array by reference; do not mutate. */
+    @Override
+    public byte[] poolId() {
+      return poolId;
+    }
+
+    /** The sortition/eligibility signature {@code sigma_eid}. Returns the internal array. */
+    @Override
+    public byte[] eligibilitySignature() {
+      return eligibilitySignature;
+    }
+
+    @Override
+    public void encode(CborWriter w) {
+      w.writeArrayHeader(6);
+      w.writeUInt(1);
+      w.writeBytes(electionId);
+      w.writeBytes(poolId);
+      w.writeBytes(eligibilitySignature);
+      w.writeBytes(ebHash);
+      w.writeBytes(voteSignature);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof NonPersistent v
+          && Arrays.equals(v.electionId, electionId)
+          && Arrays.equals(v.poolId, poolId)
+          && Arrays.equals(v.eligibilitySignature, eligibilitySignature)
+          && Arrays.equals(v.ebHash, ebHash)
+          && Arrays.equals(v.voteSignature, voteSignature);
+    }
+
+    @Override
+    public int hashCode() {
+      int h = Arrays.hashCode(electionId);
+      h = 31 * h + Arrays.hashCode(poolId);
+      h = 31 * h + Arrays.hashCode(eligibilitySignature);
+      h = 31 * h + Arrays.hashCode(ebHash);
+      return 31 * h + Arrays.hashCode(voteSignature);
+    }
+  }
+
+  /** Decode a vote from a standalone CBOR item. */
+  static LeiosVote decode(byte[] bytes) {
     return decode(new CborReader(MemorySegment.ofArray(bytes)));
   }
 
-  /** Decode from an open reader (so votes can be read out of a batch). */
-  public static LeiosVote decode(CborReader r) {
+  /** Decode a vote from an open reader (so votes can be read out of a batch). */
+  static LeiosVote decode(CborReader r) {
     long n = r.readArrayHeader();
-    if (n != 4) {
-      throw new com.zw3rk.bean.cbor.CborException(
-          "expected a 4-element Leios vote array but found " + n);
+    long tag = r.readUInt();
+    if (tag == 0) {
+      if (n != 5) {
+        throw new CborException("persistent_vote must have 5 elements, found " + n);
+      }
+      byte[] eid = readBytes(r);
+      int pid = Math.toIntExact(r.readUInt());
+      byte[] eb = readBytes(r);
+      byte[] sig = readBytes(r);
+      return new Persistent(eid, pid, eb, sig);
+    } else if (tag == 1) {
+      if (n != 6) {
+        throw new CborException("non_persistent_vote must have 6 elements, found " + n);
+      }
+      byte[] eid = readBytes(r);
+      byte[] pool = readBytes(r);
+      byte[] sigEid = readBytes(r);
+      byte[] eb = readBytes(r);
+      byte[] sig = readBytes(r);
+      return new NonPersistent(eid, pool, sigEid, eb, sig);
     }
-    long slot = r.readUInt();
-    byte[] ebHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    long voterId = r.readUInt();
-    byte[] sig = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    return new LeiosVote(slot, ebHash, Math.toIntExact(voterId), sig);
+    throw new CborException("unknown leios_vote variant tag " + tag);
   }
 
-  @Override
-  public boolean equals(Object o) {
-    return o instanceof LeiosVote v
-        && v.slotNo == slotNo
-        && v.voterId == voterId
-        && Arrays.equals(v.ebHash, ebHash)
-        && Arrays.equals(v.signature, signature);
+  private static byte[] readBytes(CborReader r) {
+    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
   }
 
-  @Override
-  public int hashCode() {
-    int h = Long.hashCode(slotNo);
-    h = 31 * h + voterId;
-    h = 31 * h + Arrays.hashCode(ebHash);
-    return 31 * h + Arrays.hashCode(signature);
+  private static byte[] requireSize(byte[] b, int size, String what) {
+    if (b.length != size) {
+      throw new IllegalArgumentException(what + " must be " + size + " bytes, got " + b.length);
+    }
+    return b.clone();
   }
 }

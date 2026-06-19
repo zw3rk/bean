@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.BlsVote;
-import com.zw3rk.bean.network.protocols.leios.LeiosVote;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
@@ -60,10 +59,13 @@ final class LeiosVotingKeyTest {
   @Test
   void signsAVoteThatVerifiesUnderThePublicKey() {
     LeiosVotingKey key = LeiosVotingKey.fromSeed(seed(9));
-    byte[] msg = LeiosVote.signingMessage(123L, new byte[32]);
-    byte[] sig = BlsVote.sign(key.secretKey(), msg);
+    byte[] eid = new byte[8];
+    byte[] ebHash = new byte[32];
+    byte[] sig = BlsVote.signVoteMessage(key.secretKey(), eid, ebHash);
     assertEquals(48, sig.length, "a Leios vote signature is a 48-byte BLS12-381 G1 point");
-    assertTrue(BlsVote.verify(key.publicKey(), msg, sig), "vote signature verifies under the vkey");
+    assertTrue(
+        BlsVote.verifyPersistentVote(key.publicKey(), eid, ebHash, sig),
+        "vote signature verifies under the vkey");
   }
 
   @Test

@@ -97,22 +97,37 @@ final class LeiosCodecTest {
   // ---- LeiosVote ------------------------------------------------------------
 
   @Test
-  void voteRoundTrips() {
-    LeiosVote v = new LeiosVote(123_456L, hash32(9), 17, new byte[] {1, 2, 3, 4, 5});
+  void persistentVoteRoundTrips() {
+    LeiosVote v = new LeiosVote.Persistent(new byte[8], 17, hash32(9), new byte[48]);
     LeiosVote back = LeiosVote.decode(v.encode());
     assertEquals(v, back);
-    assertEquals(123_456L, back.slotNo());
-    assertEquals(17, back.voterId());
+    assertTrue(back instanceof LeiosVote.Persistent);
+    assertEquals(17, ((LeiosVote.Persistent) back).persistentVoterId());
+    assertArrayEquals(hash32(9), back.ebHash());
   }
 
   @Test
-  void voteSigningMessageIsBigEndianSlotThenHash() {
-    byte[] eb = hash32(5);
-    byte[] msg = LeiosVote.signingMessage(0x0102030405060708L, eb);
-    assertEquals(8 + 32, msg.length);
-    assertArrayEquals(
-        new byte[] {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}, Arrays.copyOfRange(msg, 0, 8));
-    assertArrayEquals(eb, Arrays.copyOfRange(msg, 8, msg.length));
+  void nonPersistentVoteRoundTrips() {
+    LeiosVote v =
+        new LeiosVote.NonPersistent(
+            new byte[8], new byte[28], new byte[48], hash32(9), new byte[48]);
+    LeiosVote back = LeiosVote.decode(v.encode());
+    assertEquals(v, back);
+    assertTrue(back instanceof LeiosVote.NonPersistent);
+  }
+
+  @Test
+  void voteRejectsUnknownVariantTag() {
+    byte[] bad =
+        new CborWriter()
+            .writeArrayHeader(5)
+            .writeUInt(7) // not 0 or 1
+            .writeBytes(new byte[8])
+            .writeUInt(0)
+            .writeBytes(hash32(1))
+            .writeBytes(new byte[48])
+            .toByteArray();
+    assertThrows(CborException.class, () -> LeiosVote.decode(bad));
   }
 
   @Test
@@ -120,42 +135,35 @@ final class LeiosCodecTest {
     byte[] bad =
         new CborWriter()
             .writeArrayHeader(3)
-            .writeUInt(1)
-            .writeBytes(hash32(1))
+            .writeUInt(0)
+            .writeBytes(new byte[8])
             .writeUInt(2)
             .toByteArray();
     assertThrows(CborException.class, () -> LeiosVote.decode(bad));
   }
 
-  // ---- LeiosCertificate -----------------------------------------------------
-
-  @Test
-  void certificateBitfieldTracksSigners() {
-    LeiosCertificate cert =
-        LeiosCertificate.fromSigners(List.of(0, 3, 8, 15), 16, new byte[] {(byte) 0xAB});
-    assertEquals(List.of(0, 3, 8, 15), cert.signerIndices());
-    assertEquals(4, cert.signerCount());
-    assertTrue(cert.hasSigner(0));
-    assertTrue(cert.hasSigner(15));
-    assertFalse(cert.hasSigner(1));
-    assertFalse(cert.hasSigner(16));
-    // ⌈16/8⌉ = 2 bytes of bitfield.
-    assertEquals(2, cert.signerBitfield().length);
-  }
+  // ---- LeiosCertificate (CIP-0164 Appendix B) -------------------------------
 
   @Test
   void certificateRoundTrips() {
-    LeiosCertificate cert = LeiosCertificate.fromSigners(List.of(1, 2, 100), 128, hash32(4));
+    LeiosCertificate cert =
+        new LeiosCertificate(
+            new byte[8],
+            hash32(4),
+            List.of(1, 2, 100),
+            List.of(new LeiosCertificate.NonPersistentSigner(new byte[28], new byte[48])),
+            new byte[48]);
     LeiosCertificate back = LeiosCertificate.decode(cert.encode());
     assertEquals(cert, back);
-    assertEquals(List.of(1, 2, 100), back.signerIndices());
+    assertEquals(List.of(1, 2, 100), back.persistentVoters());
+    assertEquals(1, back.nonpersistentVoters().size());
   }
 
   @Test
-  void certificateRejectsOutOfRangeSigner() {
+  void certificateRejectsBadSizes() {
     assertThrows(
         IllegalArgumentException.class,
-        () -> LeiosCertificate.fromSigners(List.of(20), 16, new byte[0]));
+        () -> new LeiosCertificate(new byte[8], hash32(4), List.of(0), List.of(), new byte[0]));
   }
 
   @Test

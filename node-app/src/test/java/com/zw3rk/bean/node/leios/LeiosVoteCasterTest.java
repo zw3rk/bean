@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Bls12381;
 import com.zw3rk.bean.crypto.BlsVote;
-import com.zw3rk.bean.network.protocols.leios.LeiosVote;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
 import java.util.Arrays;
@@ -63,7 +62,8 @@ final class LeiosVoteCasterTest {
     assertEquals(BlsVote.SIGNATURE_SIZE, vote.signature().length, "48-byte BLS G1 min-sig");
 
     assertTrue(
-        BlsVote.verify(caster.publicKey(), LeiosVote.signingMessage(slot, eb), vote.signature()),
+        BlsVote.verifyLeios(
+            caster.publicKey(), LeiosVoteCaster.slotAug(slot), eb, vote.signature()),
         "bean's own vote must verify under its voting public key");
   }
 
@@ -107,12 +107,12 @@ final class LeiosVoteCasterTest {
 
     // The same signature must NOT verify against a different EB or a different slot.
     assertFalse(
-        BlsVote.verify(
-            caster.publicKey(), LeiosVote.signingMessage(slot, ebHash(7)), vote.signature()),
+        BlsVote.verifyLeios(
+            caster.publicKey(), LeiosVoteCaster.slotAug(slot), ebHash(7), vote.signature()),
         "vote must not verify against a different EB hash");
     assertFalse(
-        BlsVote.verify(
-            caster.publicKey(), LeiosVote.signingMessage(slot + 1, eb), vote.signature()),
+        BlsVote.verifyLeios(
+            caster.publicKey(), LeiosVoteCaster.slotAug(slot + 1), eb, vote.signature()),
         "vote must not verify against a different slot");
   }
 
@@ -137,8 +137,8 @@ final class LeiosVoteCasterTest {
         java.util.HexFormat.of().formatHex(BlsVote.publicKey(otherSk)),
         java.util.HexFormat.of().formatHex(ours.publicKey()));
     assertFalse(
-        BlsVote.verify(
-            BlsVote.publicKey(otherSk), LeiosVote.signingMessage(slot, eb), vote.signature()),
+        BlsVote.verifyLeios(
+            BlsVote.publicKey(otherSk), LeiosVoteCaster.slotAug(slot), eb, vote.signature()),
         "a vote must not verify under another member's public key");
   }
 }

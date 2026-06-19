@@ -29,7 +29,6 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
-import com.zw3rk.bean.network.protocols.leios.LeiosVote;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
@@ -123,9 +122,10 @@ final class LeiosVoteDiffuseTcpTest {
 
         // (b) Full verification under bean's published voting public key.
         assertTrue(
-            BlsVote.verify(
+            BlsVote.verifyLeios(
                 caster.publicKey(),
-                LeiosVote.signingMessage(received.slot(), received.ebHash()),
+                LeiosVoteCaster.slotAug(received.slot()),
+                received.ebHash(),
                 received.signature()),
             "the diffused vote must verify under bean's voting public key");
         mux.close();
