@@ -12,7 +12,60 @@ title: "Preview pool & wallet registry"
 > All 20 pools advertise the single relay **`x.zw3rkpool.com:3001`** (single-host-name).
 > BEAN1–10 are registered at **margin 100%** with metadata; JAVA0–9 at margin 100%, **no metadata**.
 > Each pool's owner stake is self-delegated, so funding a pool's **fund address** gives *that pool*
-> active stake (forge-able ~2 epochs later). Generated from the key files; do not hand-edit.
+> active stake (forge-able ~2 epochs later). The static tables (pool ids, addresses) are generated
+> from the key files; the **Delegation & funds snapshot** below is a dated live capture (re-runnable).
+
+## Delegation & funds snapshot
+
+> **Last updated 2026-06-19 02:49Z** — Preview **epoch 1333**, Preprod **epoch 295**. Source: Koios
+> (`pool_info` + `address_info`). On Preview, every pool's `live` stake **equals** its `active` stake
+> ⇒ **no in-flight / pending delegation** right now. The same keys are reused on **Preprod**, but the
+> pools are **NOT registered there** (no pool-registration cert submitted — `pool_info` returns none),
+> so they carry no Preprod stake; the Preprod wallet is funded and ready to register them.
+
+**Wallet funds**
+
+| network | address | role | balance |
+|---|---|---|---|
+| Preview | `addr_test1vq06amqep…` (enterprise) | tx-funding wallet | **10,950.21 ADA** |
+| Preview | `addr_test1qq06amqep…` (base) | BEAN1 fund / self-delegated | **19,000.00 ADA** |
+| Preprod | `addr_test1vq06amqep…` (enterprise) | tx-funding wallet | 0 ADA |
+| Preprod | `addr_test1qq06amqep…` (base) | funded; pools not yet registered | **10,000.00 ADA** |
+
+**Pool delegation (Preview)** — `live` = `active` for all (settled, nothing in-flight):
+
+| pool | live = active stake | delegators | status | Preprod |
+|---|---|---|---|---|
+| BEAN1 | 1,009,004.60 ADA | 2 | registered | not registered |
+| BEAN2 | 1,000,005.75 ADA | 1 | registered | not registered |
+| BEAN3 | 1,000,008.06 ADA | 1 | registered | not registered |
+| BEAN4 | 1,000,014.60 ADA | 1 | registered | not registered |
+| BEAN5 | **0 ADA** | 0 | registered (needs delegation) | not registered |
+| BEAN6 | 1,000,004.60 ADA | 1 | registered | not registered |
+| BEAN7 | 1,000,000.00 ADA | 1 | registered | not registered |
+| BEAN8 | 1,000,002.30 ADA | 1 | registered | not registered |
+| BEAN9 | 1,116,270.38 ADA | 1 | registered | not registered |
+| BEAN10 | 1,000,001.15 ADA | 1 | registered | not registered |
+| JAVA0–9 | **0 ADA** (each) | 0 | registered (needs delegation) | not registered |
+
+Totals: **~9.125 M ADA** delegated across the 9 funded BEAN pools; **BEAN5 + all 10 JAVA pools have 0
+stake** (registered but not delegated — faucet-delegate their *fund address* to activate, [[#44]]).
+
+### Refreshing this snapshot
+
+```bash
+# pool delegation (per network); pool ids are the bech32 in the tables below
+IDS=$(grep -oE 'pool1[0-9a-z]+' lode/runbooks/preview-pool-registry.md | sort -u | sed 's/.*/"&"/' | paste -sd, -)
+for NET in preview preprod; do
+  curl -s -X POST "https://$NET.koios.rest/api/v1/pool_info" -H 'content-type: application/json' \
+    -d "{\"_pool_bech32_ids\":[$IDS]}" | python3 -m json.tool | grep -E 'pool_id_bech32|live_stake|active_stake|live_delegators'
+done
+# wallet funds (enterprise + base addr, both networks)
+for NET in preview preprod; do for A in <enterprise_addr> <base_addr>; do
+  curl -s -X POST "https://$NET.koios.rest/api/v1/address_info" -H 'content-type: application/json' \
+    -d "{\"_addresses\":[\"$A\"]}" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d[0]["balance"] if d else 0)'
+done; done
+```
 
 ## Funded wallet (= BEAN1)
 | field | value |
