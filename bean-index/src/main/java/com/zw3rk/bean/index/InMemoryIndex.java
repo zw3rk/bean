@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.math.BigInteger;
@@ -135,9 +136,12 @@ public final class InMemoryIndex {
 
     if (btx.valid()) {
       // Phase-2-valid (or script-free): the regular inputs are spent and outputs created; mint applies.
-      List<Transaction.Input> inputs = tx.inputs();
+      // Inputs are taken in the canonical (sorted) order, which is the order a SPEND redeemer's index
+      // points into (ledger RdmrPtr) — so spent_at.input_index and the attributed redeemer agree.
+      List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
+      Map<Integer, byte[]> spendRedeemers = spendRedeemers(btx.witnessSet(), inputs.size());
       for (int k = 0; k < inputs.size(); k++) {
-        spendOutput(undo, OutputRef.of(inputs.get(k)), point, tx.txId(), k);
+        spendOutput(undo, OutputRef.of(inputs.get(k)), point, tx.txId(), k, spendRedeemers.get(k));
       }
       List<Transaction.Output> outputs = tx.outputs();
       for (int j = 0; j < outputs.size(); j++) {
@@ -152,7 +156,8 @@ public final class InMemoryIndex {
       Transaction.Collateral coll = tx.collateral();
       List<Transaction.Input> cin = coll.inputs();
       for (int k = 0; k < cin.size(); k++) {
-        spendOutput(undo, OutputRef.of(cin.get(k)), point, tx.txId(), k);
+        // Collateral is key-witnessed (no script redeemer).
+        spendOutput(undo, OutputRef.of(cin.get(k)), point, tx.txId(), k, null);
       }
       if (coll.returnOutput() != null) {
         createOutput(
@@ -226,18 +231,36 @@ public final class InMemoryIndex {
   }
 
   private void spendOutput(
-      BlockUndo undo, OutputRef ref, IndexPoint point, byte[] spendingTxId, int inputIndex) {
+      BlockUndo undo,
+      OutputRef ref,
+      IndexPoint point,
+      byte[] spendingTxId,
+      int inputIndex,
+      byte[] redeemer) {
     Match existing = matches.get(ref);
     if (existing == null || !existing.isUnspent()) {
-      // Spends an output created before our origin (backfill start), or already spent — nothing to
-      // mark. (Redeemer attribution for the spend is deferred; spent_at.redeemer stays absent.)
+      // Spends an output created before our origin (backfill start), or already spent — nothing to mark.
       return;
     }
     Match spent =
-        existing.withSpend(new Match.Spend(point, spendingTxId, inputIndex, null));
+        existing.withSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
     matches.put(ref, spent);
     undo.add(() -> matches.put(ref, existing));
     addToIndex(undo, bySpendingTx, HEX.formatHex(spendingTxId), ref);
+  }
+
+  /** Map each SPEND redeemer to its sorted-input position (its plutus-data argument). */
+  private static Map<Integer, byte[]> spendRedeemers(WitnessSet wits, int inputCount) {
+    Map<Integer, byte[]> byInput = new HashMap<>();
+    for (WitnessSet.Redeemer r : wits.redeemers()) {
+      if (r.tag() == WitnessSet.Redeemer.Tag.SPEND
+          && r.index() >= 0
+          && r.index() < inputCount
+          && r.datum() != null) {
+        byInput.put(r.index(), r.datum());
+      }
+    }
+    return byInput;
   }
 
   private void applyMint(BlockUndo undo, AssetId asset, BigInteger qty, long slot) {
