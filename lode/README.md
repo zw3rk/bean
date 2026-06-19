@@ -73,6 +73,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0018-genesis-sync-full-historical-validation.md](decisions/0018-genesis-sync-full-historical-validation.md) — ADR-0018: Sync from genesis — full historical validation
 - [decisions/0019-adopt-okf-for-lode.md](decisions/0019-adopt-okf-for-lode.md) — ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`
 - [glossary.md](glossary.md) — Glossary
+- [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
 - [plan/block-producer-readiness.md](plan/block-producer-readiness.md) — Block-producer readiness — what's missing, and the plan to get there
 - [plan/chain-selection-multi-peer.md](plan/chain-selection-multi-peer.md) — Phase 5 — Chain selection + multi-peer: step-by-step plan
