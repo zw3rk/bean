@@ -58,14 +58,15 @@ make dist-linux-aarch64             # → dist/cardano-bean-<ver>-linux-aarch64.
 ```
 
 `make dist-linux-aarch64` (→ `scripts/make-dist-cross.sh`) builds the
-architecture-neutral jars on the host and pulls the **aarch64-linux** JDK + native
-crypto libs from the flake's `packages.bean-runtime-linux-aarch64` derivation, then
-zips a Pi-ready bundle — **provided the host's nix-daemon can build aarch64-linux**
-(an Apple-Silicon Mac with a healthy nix-darwin `linux-builder`; see the feasibility
-note). On a degraded builder this can fail building **libsodium-vrf** (a nixpkgs
-`patch-shebangs` *Permission denied* on the `-debug` output — the `.so` itself
-compiles); if so, fix the builder or build the bundle on the Pi (Path A's
-`make build`, then `make dist`).
+architecture-neutral jars on the host, pulls the **aarch64-linux** JDK + native crypto
+libs from the flake's `packages.bean-runtime-linux-aarch64` derivation, then
+**patchelf-relocates the ELFs off `/nix/store`** (system loader, `LD_LIBRARY_PATH` for
+the JDK libs) so the zip runs on a **stock, no-nix Pi**. Requirements: the host's
+nix-daemon must be able to build aarch64-linux (an Apple-Silicon Mac with the
+nix-darwin / IOG `nix-linux-builder`), and the target Pi OS must be 64-bit with
+glibc ≥ 2.36 (the binaries need ≤ 2.33). Statically verified; **do one on-device boot
+smoke-test the first time** (the build host can't run aarch64-Linux binaries). See the
+feasibility note for the `separateDebugInfo` / virtiofs root-cause that this resolves.
 
 ```bash
 # ship + run on each board (no nix/jdk needed there):

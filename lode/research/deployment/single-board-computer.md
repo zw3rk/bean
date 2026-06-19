@@ -78,33 +78,37 @@ Two halves, two answers:
   then worked once the builder was brought online), so confirm it is up before
   relying on it. ⇒ The Pi's native libs (libsodium-vrf, blst, secp256k1) — and,
   with a packaged flake output, a whole closure — can be built **here**.
-- **A *runnable Linux/aarch64 bundle* from this Mac — `make dist-linux-aarch64`.**
+- **A *relocatable, no-nix-needed* Linux/aarch64 bundle — `make dist-linux-aarch64`.**
   Plain `make dist` (`scripts/make-dist.sh`) assembles in the *current shell*
   (aarch64-darwin) — host `gradle` + `$JAVA_HOME` + dev-shell dylibs — so it emits a
-  **darwin/arm64** bundle. The cross target instead builds the arch-neutral jars on
-  the host and pulls the **aarch64-linux** JDK + native libs from the flake's
+  **darwin/arm64** bundle. The cross target builds the arch-neutral jars on the host
+  and pulls the **aarch64-linux** JDK + native libs from the flake's
   `packages.bean-runtime-linux-aarch64` derivation (`scripts/make-dist-cross.sh`),
-  then zips a Pi-ready bundle here.
+  then **patchelf-relocates the ELFs off `/nix/store`** and zips a Pi-ready bundle.
+  Statically verified: `bin/java`'s loader is the system `/lib/ld-linux-aarch64.so.1`,
+  every NEEDED lib is base-system glibc (`libc/libm/libpthread/librt/libdl` — not even
+  `libstdc++`/`libgcc`), and the bundle has **zero `/nix/store` references**. (One
+  honest gap: actual JVM boot on physical Pi hardware is unverified from a Mac.)
 
-  **Caveat — libsodium-vrf's `separateDebugInfo` vs the nix-linux-builder store
-  (root-caused 2026-06-19).** On this host only **libsodium-vrf** fails to build. The
-  builder is IOG's **`nix-linux-builder` (nlb) v0.3.0** — the latest — which *by design*
-  mounts `/nix/store` over **virtiofs** (`/build` is a separate ext4 loop). Apple's
-  virtiofs does not honor `chmod`/`DAC_OVERRIDE` for the guest **root** user (verified:
-  `chmod +w` on a `0444` store-output file is a silent no-op, and the write is then
-  denied). libsodium-vrf is the **only** one of our deps with **`separateDebugInfo =
-  true`** (outputs `out`/`dev`/`debug`; `blst`, `secp256k1`, and the JDK have only
-  `out`): its `-debug` output keeps a source overlay whose read-only `install-sh`
-  (`0444`) must be rewritten by `patch-shebangs` in `$out`, which the virtiofs store
-  refuses → *"Permission denied"*. Almost no Linux package enables `separateDebugInfo`,
-  which is why nlb builds everything else (and IOG's CI fleet) fine — this is a narrow
-  intersection, not a flake bug, and there is no matching upstream issue. (nlb's docs
-  say builds run as **`nixbld`** — a non-root owner can chmod its own file without
-  `DAC_OVERRIDE` — yet this build ran as **root**, so the lever may be the nlb
-  build-user, worth checking.) **To get a bundle now:** build on the Pi (Path A:
-  `make build` then `make dist`), or drop the unused debug output for the cross build —
-  `libsodium-vrf` with `separateDebugInfo = false` (a deployment bundle never needs
-  `-debug`; the compiled VRF code is unchanged).
+  Two issues had to be solved to get here, both root-caused 2026-06-19:
+  - **`separateDebugInfo` vs the nlb virtiofs store.** The builder is IOG's
+    `nix-linux-builder` (nlb) **v0.3.0** (latest), which *by design* mounts `/nix/store`
+    over **virtiofs**; Apple virtiofs does not honor `chmod`/`DAC_OVERRIDE` for the
+    uid-0 build (nlb's `nixbld` is uid 0, identity uid_map — verified: ext4 `/build`
+    write-after-0444 OK, virtiofs `$out` DENIED). `libsodium-vrf` is the **only** dep
+    with `separateDebugInfo = true`; its `-debug` source overlay's read-only
+    `install-sh` must be rewritten by `patch-shebangs` in `$out` → fails. Almost no
+    package enables it, so nlb builds everything else (and IOG's CI) fine — a narrow
+    intersection, no upstream issue. **Fix:** the bundle's libsodium-vrf uses
+    `separateDebugInfo = false` (a deployment bundle never needs `-debug`; compiled VRF
+    unchanged).
+  - **Nix binaries are `/nix/store`-bound.** The nixpkgs JDK's ELF loader is a
+    `/nix/store` `ld-linux` and its tools are bash wrappers with `/nix/store` shebangs,
+    so the raw bundle only ran where the nix closure existed. **Fix:** the binaries
+    need only `GLIBC ≤ 2.33` (JDK 2.17, libsodium 2.33) — under any current Pi OS
+    (`≥ 2.36`) — so patchelf repoints each loader to the system `ld-linux`, replaces the
+    wrappers with their real binaries, strips the `/nix/store` rpaths, and the launcher
+    sets `LD_LIBRARY_PATH` to the bundled JDK libs.
 
 ## The memory reality (the real constraint)
 
