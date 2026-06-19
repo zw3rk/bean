@@ -99,6 +99,66 @@ class AdversarialInputTest {
     assertDoesNotThrow(() -> CekMachine.evaluateWithinBudget(serialiseDeep(12_000), huge));
   }
 
+  // ---- U-6: forceToConst re-entry must be depth-bounded, not a StackOverflow ----
+
+  /**
+   * An {@code n}-deep chain of {@code (force chooseUnit) (delay <inner>) (delay ())}. Evaluating a
+   * layer forces arg0 (the delayed inner) to a unit via {@code forceToConst}, which re-enters the
+   * CEK driver ({@code run}) — so each layer adds exactly one native {@code forceToConst→run}
+   * re-entry. The innermost arg0 is a bare unit constant (unwrapped directly, no further re-entry).
+   * Each layer's {@code chooseUnit} is charged, so a crafted deep chain costs little budget while
+   * recursing arbitrarily deep — the U-6 surface. (lode/research/fuzzing/uplc-attack-surface.md.)
+   */
+  private static UplcAst.Term chooseUnitReentryChain(int depth) {
+    UplcAst.Term forcedChooseUnit =
+        new UplcAst.Term.Force(
+            new UplcAst.Term.Builtin(UplcAst.BuiltinFunction.CHOOSE_UNIT.index()));
+    UplcAst.Term unit = new UplcAst.Term.Constant(new UplcAst.Const.UnitValue());
+    UplcAst.Term t = unit; // bottom: forceToConst unwraps (delay ()) directly, no re-entry
+    for (int i = 0; i < depth; i++) {
+      t =
+          new UplcAst.Term.Apply(
+              new UplcAst.Term.Apply(forcedChooseUnit, new UplcAst.Term.Delay(t)),
+              new UplcAst.Term.Delay(unit));
+    }
+    return t;
+  }
+
+  @Test
+  @Timeout(60)
+  void deeplyNestedForceToConstFailsClosedNotStackOverflow() {
+    // Past the re-entry cap: must fail closed with a CekException, never a StackOverflowError
+    // (uncatchable in the wrong frame + host -Xss-dependent ⇒ a consensus-divergence hazard). The
+    // depth-safe worker raises the ceiling; the explicit cap — not the host stack — is the bound.
+    ExBudget huge = new ExBudget(Long.MAX_VALUE, Long.MAX_VALUE);
+    assertThrows(
+        CekMachine.CekException.class,
+        () -> CekMachine.evaluateWithinBudget(chooseUnitReentryChain(11_000), huge));
+  }
+
+  @Test
+  @Timeout(60)
+  void moderatelyDeepForceToConstChainEvaluates() {
+    // Below the cap: a legitimately deep chain evaluates on the worker stack (real scripts nest
+    // forceToConst only single digits deep, so this is already wildly generous).
+    ExBudget huge = new ExBudget(Long.MAX_VALUE, Long.MAX_VALUE);
+    assertDoesNotThrow(() -> CekMachine.evaluateWithinBudget(chooseUnitReentryChain(5_000), huge));
+  }
+
+  // ---- Free / out-of-range de Bruijn must error cleanly at eval (closed-term guard) ----
+
+  @Test
+  void freeOrOutOfRangeDeBruijnVarErrorsCleanly() {
+    // bean rejects free/out-of-range variables at *eval* (CekEnvironment.lookup → null → a clean
+    // CekState.Error), not at decode. de Bruijn index 0 is the free-variable sentinel; 1 is unbound
+    // in an empty env; a huge index is out of range. All three must throw a CekException — never an
+    // NPE or StackOverflow. (lode/research/fuzzing/uplc-attack-surface.md §Lower/to-confirm.)
+    for (int idx : new int[] {0, 1, 1_000_000}) {
+      UplcAst.Term v = new UplcAst.Term.Variable(UplcAst.Name.deBruijn(idx));
+      assertThrows(CekMachine.CekException.class, () -> CekMachine.evaluate(v));
+    }
+  }
+
   // ---- Empty/edge ----
 
   @Test
