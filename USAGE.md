@@ -152,3 +152,14 @@ nix develop -c make sentry-enricher ENRICHER_DATA=sentry-ingest-data ENRICHER_OU
 nix develop -c make sentry-enricher ENRICHER_DATA=sentry-ingest-data ENRICHER_OUT=sentry-enriched \
   ENRICHER_INTERVAL=0
 ```
+
+## bean-sentry analytics (ClickHouse)
+
+```bash
+# The ingest/enricher JSONL loads straight into ClickHouse (config/sentry-clickhouse/):
+#   schema.sql  — sentry.events (+ tx_id_seen / block_header_seen views), block_contents, tx_identity
+#   load.sh     — applies the schema + loads the JSONL via FORMAT JSONEachRow
+#   queries.sql — example diffusion (first-seen, p50/p90/p99 spread) + fork (competing tips) queries
+config/sentry-clickhouse/load.sh sentry-ingest-data sentry-enriched
+clickhouse-client --query "SELECT tx_id, count(DISTINCT sensor_id) s FROM sentry.tx_id_seen GROUP BY tx_id ORDER BY s DESC LIMIT 5"
+```
