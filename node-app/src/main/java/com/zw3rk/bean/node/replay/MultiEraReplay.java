@@ -111,24 +111,57 @@ public final class MultiEraReplay {
    * the parallel decode pass. Returns the raw bytes for a Byron block (arm &lt; 2; UTxO carry only,
    * applied later in order) or a decoded {@link Segwit} otherwise.
    */
-  private static Object decodeOne(byte[] raw) {
-    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+  static Object decodeOne(byte[] raw) {
+    return decodeOne(MemorySegment.ofArray(raw), raw);
+  }
+
+  /**
+   * Zero-copy decode off a chunk slice (the throughput path; see {@link
+   * ImmutableChunk#blockSlices}). Identical result to {@link #decodeOne(byte[])} but reads straight
+   * from the chunk segment — no per-block {@code byte[]} materialisation, and only the items the
+   * fold actually consumes (bodies, witness sets, invalid set) are copied out for the shared {@link
+   * ConwayTx} decoders, never the header or auxiliary-data items.
+   */
+  static Object decodeOneSlice(MemorySegment raw) {
+    return decodeOne(raw, null);
+  }
+
+  /**
+   * The shared decode body. {@code seg} is the block's CBOR (a chunk slice or a wrapped {@code
+   * byte[]}); {@code byronRaw}, when non-null, is the already-materialised {@code byte[]} to carry
+   * for a Byron block (the {@code byte[]} path can reuse its input; the slice path materialises one
+   * only when the block turns out to be Byron, which {@code ByronTx} needs as a {@code byte[]}).
+   */
+  private static Object decodeOne(MemorySegment seg, byte[] byronRaw) {
+    CborReader r = new CborReader(seg);
     r.readArrayHeader(); // [arm, block]
     int arm = (int) r.readUInt();
     if (arm < 2) {
-      return raw; // Byron — carried as-is
+      return byronRaw != null
+          ? byronRaw
+          : bytes(seg); // Byron — carried as-is (ByronTx needs byte[])
     }
     boolean preConway = arm < 7;
     long n = r.readArrayHeader(); // [header, bodies, witnessSets, aux, invalid?]
-    List<byte[]> items = new ArrayList<>();
+    // Capture only the three items the fold uses; skip header (0) and aux (3) without copying.
+    MemorySegment bodies = null;
+    MemorySegment witnessSets = null;
+    MemorySegment invalid = null;
     for (long i = 0; i < n; i++) {
-      items.add(bytes(r.readRawItem()));
+      MemorySegment item = r.readRawItem(); // zero-copy slice
+      if (i == 1) {
+        bodies = item;
+      } else if (i == 2) {
+        witnessSets = item;
+      } else if (i == 4) {
+        invalid = item;
+      }
     }
-    List<Transaction> txs = ConwayTx.decodeBodies(items.get(1), preConway);
-    List<WitnessSet> witnessSets = ConwayTx.decodeWitnessSets(items.get(2));
-    Set<Integer> invalid =
-        items.size() >= 5 ? ConwayTx.decodeInvalidTransactions(items.get(4)) : Set.of();
-    return new Segwit(txs, witnessSets, invalid);
+    List<Transaction> txs = ConwayTx.decodeBodies(bytes(bodies), preConway);
+    List<WitnessSet> sets = ConwayTx.decodeWitnessSets(bytes(witnessSets));
+    Set<Integer> inv =
+        invalid != null ? ConwayTx.decodeInvalidTransactions(bytes(invalid)) : Set.of();
+    return new Segwit(txs, sets, inv);
   }
 
   /**
@@ -153,8 +186,35 @@ public final class MultiEraReplay {
     // pure and independent per block and was the 2nd-largest cost (~20%); the stream preserves
     // encounter order, so the sequential UTxO fold below is unchanged. Each element is a byte[]
     // (Byron raw, carried as-is) or a decoded Segwit.
-    List<Object> decoded = rawBlocks.parallelStream().map(MultiEraReplay::decodeOne).toList();
+    applyDecoded(rawBlocks.parallelStream().map(MultiEraReplay::decodeOne).toList());
+  }
 
+  /**
+   * Validate and apply a whole ImmutableDB chunk in chain order — the <b>zero-copy throughput
+   * path</b>. Identical semantics to {@link #applyBlocks}, but it slices the chunk into per-block
+   * {@link MemorySegment} views ({@link ImmutableChunk#blockSlices}) instead of copying each block
+   * into a {@code byte[]} three times, removing the dominant decode-time allocation. The slices
+   * alias {@code chunk}, which is held alive for the whole call, so the parallel decode is safe
+   * (heap-segment reads are thread-safe). Use {@code MemorySegment.ofArray(chunkBytes)} (zero-copy)
+   * to wrap the bytes read off disk.
+   */
+  public void applyChunk(MemorySegment chunk) {
+    applyChunkSlices(ImmutableChunk.blockSlices(chunk));
+  }
+
+  /**
+   * Apply pre-sliced chunk blocks (see {@link ImmutableChunk#blockSlices}). Lets a caller that
+   * already iterated the slices once — e.g. to print era transitions — hand them straight here
+   * without re-slicing the chunk.
+   */
+  public void applyChunkSlices(List<ImmutableChunk.BlockSlice> slices) {
+    applyDecoded(slices.parallelStream().map(s -> decodeOneSlice(s.raw())).toList());
+  }
+
+  /**
+   * Phases 2–3 shared by {@link #applyBlocks} and {@link #applyChunk}: witness batch, then fold.
+   */
+  private void applyDecoded(List<Object> decoded) {
     // Phase 2 — one big parallel UTXOW witness verification across the whole batch (a vkey witness
     // signs the tx id = Blake2b256 of the body). Counted per batch: any invalid witness ⇒
     // violation.

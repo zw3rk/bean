@@ -124,13 +124,14 @@ is validated; I/O measured at only ~11% on the 555 MB/s disk, so it overlaps awa
 | **Primitive `CoinUtxoMap`** | **1.7×** | kills `ByteBuffer.hashCode` (8.7%) + per-entry alloc/GC; ~1 GB long[] vs ~3 GB |
 | **Native Blake2b txid** | **1.7×** | `SodiumBlake2b` — byte-identical; removes per-tx `Blake2bDigest` alloc too |
 | I/O prefetch (1-ahead) | ≤11% | `GenesisReplayMain` background reader |
+| **Zero-copy chunk slices** | **−23% decode alloc, +12% decode/thread** | `ImmutableChunk.blockSlices` + `MultiEraReplay.applyChunkSlices` — decode straight off the chunk `MemorySegment`, no per-block `byte[]` copy (the legacy path copied each block 3×: read-as-array → record clone → accessor clone) and only the items the fold consumes are materialised. Measured A/B (`decodeBench`, Babbage chunks 4800–4810, 266 MB, single-thread decode-only): legacy 3505 MB/pass @ 81 MB/s → slices 2704 MB/pass @ 91 MB/s. Path equivalence is byte-exact (`MultiEraReplayPathEquivalenceTest` + a 300-chunk from-genesis run into Shelley: 170,930 segwit txs, 0 violations). |
 
 **Remaining / evaluated**
 
 | Lever | Gain | Status |
 |---|---|---|
 | **More cores** | ~linear | Witness parallel scaled 5.9×/8 cores; a 32-core box ⇒ sub-15-min sync. Zero code — biggest untapped lever (nothing to do *right now*). |
-| **Fewer `byte[]` copies in decode** | the big one now | Decode dominates the remaining ~89% compute; the JFR allocation is mostly `CborReader.readRawItem→toArray`. The fix (decode against `MemorySegment` slices/offsets; mmap chunks) is a **broad, consensus-critical refactor of shared code** (`CborReader`/`ImmutableChunk`/`ConwayTx`, used by the live node too) — scoped follow-up, not a tail-of-session rush. |
+| **Deeper decode-copy + mmap** | the remaining decode alloc | The replay-local block-copy is **done** (zero-copy chunk slices, above). What's left is the shared-API floor: `ConwayTx.decodeBodies(byte[])`/`decodeWitnessSets(byte[])` still copy the bodies/witness-set items out of the slice (≈2.7 GB/pass on the Babbage window). Pushing zero-copy *through* those decoders means `MemorySegment` overloads on the `ConwayTx`/`CborReader` API that the **live node** also uses — a broader, consensus-critical change. Likewise mmap-ing the chunk files (vs `Files.readAllBytes`) would drop the read copy. Both deferred as careful follow-ups, not a tail-of-session rush. |
 | **Ed25519 batch via curve25519-dalek** | ✅ **~5×** (new native dep) | Measured: dalek `verify_batch` = 31,789/s single (4.2×), 161,059/s parallel (5.1×); correct. Cost: a new Rust/native dep + the cofactored accept-set caveat (CRY-1; exact for honest-history replay). [ed25519-batch-experiment/](ed25519-batch-experiment/README.md). Strong candidate. |
 | **Ed25519 batch via libsodium** | ❌ net loss | `crypto_scalarmult_ed25519_noclamp` ≈ per-verify; a composed batch is ~2× slower (no fused MSM). |
 

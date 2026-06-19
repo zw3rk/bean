@@ -60,6 +60,47 @@ public final class ImmutableChunk {
   }
 
   /**
+   * A <b>zero-copy</b> view of one block in a chunk: its {@code blockArm} era tag and a {@link
+   * MemorySegment} slice aliasing the chunk's bytes (no per-block {@code byte[]} copy).
+   *
+   * <p>Unlike {@link Block} (which clones its bytes on construction <em>and</em> on every accessor
+   * call — three full-block copies in the replay hot path), a {@code BlockSlice} points straight at
+   * the chunk segment. The replay throughput path ({@link MultiEraReplay#applyChunk}) uses these to
+   * avoid the dominant decode-time allocation. The trade-off: the slice aliases the backing chunk,
+   * so the chunk segment <b>must stay alive</b> while the slice is read (it does — the replay holds
+   * the chunk for the whole {@code applyChunk} call). For verbatim, owned bytes use {@link Block}.
+   */
+  public record BlockSlice(int eraTag, MemorySegment raw) {}
+
+  /**
+   * Iterate a chunk's blocks as <b>zero-copy slices</b> of {@code chunk}, in chain order — the
+   * allocation-free counterpart to {@link #blocks(byte[])}. Wrap a chunk's bytes with {@code
+   * MemorySegment.ofArray(...)} (itself zero-copy) and pass it here; each returned slice aliases
+   * the chunk, which must outlive them.
+   *
+   * @throws IllegalArgumentException if the bytes are not a clean sequence of 2-element block items
+   */
+  public static List<BlockSlice> blockSlices(MemorySegment chunk) {
+    List<BlockSlice> out = new ArrayList<>();
+    try {
+      CborReader r = new CborReader(chunk);
+      while (r.hasRemaining()) {
+        MemorySegment raw = r.readRawItem(); // zero-copy slice of one whole [blockArm, block] item
+        CborReader br = new CborReader(raw);
+        if (br.readArrayHeader() != 2) {
+          throw new IllegalArgumentException("chunk block is not a [blockArm, block] pair");
+        }
+        out.add(new BlockSlice((int) br.readUInt(), raw));
+      }
+      return out;
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("malformed ImmutableDB chunk", e);
+    }
+  }
+
+  /**
    * Iterate every block in a chunk's bytes, in chain order. Each element holds the verbatim CBOR of
    * one {@code [blockArm, eraBlock]} item; concatenating them reproduces the input exactly.
    *

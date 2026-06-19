@@ -20,10 +20,10 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import java.io.IOException;
+import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -127,10 +127,12 @@ public final class GenesisReplayMain {
                 ? io.submit(() -> readChunkOrNull(dir, nextChunk))
                 : CompletableFuture.completedFuture(null);
         // Apply the whole chunk in one batch so its witnesses verify in a single large parallel
-        // pass
-        // (the throughput path — small per-block batches do not saturate the cores).
-        List<byte[]> chunkBlocks = new ArrayList<>();
-        for (ImmutableChunk.Block blk : ImmutableChunk.blocks(bytes)) {
+        // pass (the throughput path — small per-block batches do not saturate the cores). Slice the
+        // chunk into zero-copy block views (no per-block byte[] copy; lever #20) and hand them
+        // straight to the fold, reusing the same slices we scan here for the era banner.
+        MemorySegment seg = MemorySegment.ofArray(bytes);
+        List<ImmutableChunk.BlockSlice> slices = ImmutableChunk.blockSlices(seg);
+        for (ImmutableChunk.BlockSlice blk : slices) {
           // Byron is two block arms (0 EBB / 1 main); name both "Byron" so the era line prints
           // once.
           String era =
@@ -143,9 +145,8 @@ public final class GenesisReplayMain {
             lastEra = era;
             System.out.printf("  → entering %s (chunk %d)%n", era, chunk);
           }
-          chunkBlocks.add(blk.raw());
         }
-        replay.applyBlocks(chunkBlocks);
+        replay.applyChunkSlices(slices);
         if (progressEvery > 0 && chunk % progressEvery == 0 && chunk > 0) {
           printProgress(replay, chunk, start);
         }

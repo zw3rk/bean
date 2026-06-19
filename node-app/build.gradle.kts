@@ -165,3 +165,19 @@ tasks.register<JavaExec>("genesisReplay") {
         args((project.property("genesisArgs") as String).split(" "))
     }
 }
+
+// Decode-path A/B microbench (#20): legacy byte[]-copy path vs zero-copy slice path. Decode-only,
+// single-threaded, reporting throughput and per-pass allocation. Run:
+//   gradle :node-app:decodeBench -PdecodeArgs="<immutable-dir> <startChunk> <nChunks> <passes>"
+tasks.register<JavaExec>("decodeBench") {
+    group = "verification"
+    description = "Bench the replay decode path: legacy byte[] copies vs zero-copy chunk slices."
+    mainClass.set("com.zw3rk.bean.node.replay.DecodeBench")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("decodeHeap")?.toString() ?: "4g"
+    // getCurrentThreadAllocatedBytes needs the com.sun.management extension (present on Temurin).
+    jvmArgs("-XX:+UseG1GC")
+    if (project.hasProperty("decodeArgs")) {
+        args((project.property("decodeArgs") as String).split(" "))
+    }
+}

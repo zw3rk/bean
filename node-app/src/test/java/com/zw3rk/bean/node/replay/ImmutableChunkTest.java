@@ -25,6 +25,9 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -73,5 +76,28 @@ final class ImmutableChunkTest {
   void rejectsNonBlockItems() {
     // A bare CBOR integer is not a [blockArm, block] pair.
     assertThrows(IllegalArgumentException.class, () -> ImmutableChunk.blocks(new byte[] {0x01}));
+  }
+
+  @Test
+  void zeroCopySlicesMatchTheCopyingPathByteForByte() throws IOException {
+    // blockSlices (the zero-copy throughput path, lever #20) must see exactly the same blocks as
+    // blocks(): same era tag, same verbatim bytes — only the storage differs (a chunk slice vs an
+    // owned byte[]). This is the invariant that lets applyChunkSlices stand in for applyBlocks.
+    byte[] chunk = previewAlonzoHead();
+    List<ImmutableChunk.Block> copied = ImmutableChunk.blocks(chunk);
+    List<ImmutableChunk.BlockSlice> slices =
+        ImmutableChunk.blockSlices(MemorySegment.ofArray(chunk));
+    assertEquals(copied.size(), slices.size());
+    for (int i = 0; i < copied.size(); i++) {
+      assertEquals(copied.get(i).eraTag(), slices.get(i).eraTag());
+      assertArrayEquals(copied.get(i).raw(), slices.get(i).raw().toArray(ValueLayout.JAVA_BYTE));
+    }
+  }
+
+  @Test
+  void zeroCopySlicesAlsoRejectNonBlockItems() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> ImmutableChunk.blockSlices(MemorySegment.ofArray(new byte[] {0x01})));
   }
 }
