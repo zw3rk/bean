@@ -90,6 +90,35 @@ final class Cip25Test {
   }
 
   @Test
+  void exposesFilesArray() {
+    byte[] assetName = "NFT".getBytes(StandardCharsets.UTF_8);
+    byte[] aux =
+        new CborWriter()
+            .writeTag(259)
+            .writeMapHeader(1)
+            .writeUInt(0)
+            .writeMapHeader(1)
+            .writeUInt(721)
+            .writeMapHeader(1)
+            .writeBytes(POLICY)
+            .writeMapHeader(1)
+            .writeBytes(assetName)
+            .writeMapHeader(2)
+            .writeText("name")
+            .writeText("My NFT")
+            .writeText("files")
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeText("name")
+            .writeText("img")
+            .writeText("src")
+            .writeText("ipfs://x")
+            .toByteArray();
+    Cip25Metadata md = Cip25.find(aux, POLICY, assetName).orElseThrow();
+    assertEquals(1, md.files().size());
+  }
+
+  @Test
   void allegraArrayForm() {
     byte[] assetName = "Art".getBytes(StandardCharsets.UTF_8);
     byte[] aux =

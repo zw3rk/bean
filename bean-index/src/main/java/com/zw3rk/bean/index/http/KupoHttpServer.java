@@ -141,8 +141,30 @@ public final class KupoHttpServer implements AutoCloseable {
       respond(ex, 200, arr.build());
     } else if (path.equals("/patterns")) {
       respond(ex, 200, Json.arr().str("*").build());
+    } else if (path.equals("/metrics")) {
+      respondText(ex, 200, metrics());
     } else {
       respond(ex, 404, Json.obj().str("error", "not found").build());
+    }
+  }
+
+  /** Prometheus exposition for {@code GET /metrics}. */
+  private String metrics() {
+    long tipSlot = index.tip().map(p -> p.slot()).orElse(-1L);
+    return "# HELP bean_index_matches_total Indexed outputs (matches).\n"
+        + "# TYPE bean_index_matches_total gauge\n"
+        + "bean_index_matches_total " + index.matchCount() + "\n"
+        + "# HELP bean_index_tip_slot Current index tip slot (-1 at origin).\n"
+        + "# TYPE bean_index_tip_slot gauge\n"
+        + "bean_index_tip_slot " + tipSlot + "\n";
+  }
+
+  private static void respondText(HttpExchange ex, int status, String body) throws IOException {
+    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+    ex.getResponseHeaders().set("Content-Type", "text/plain; version=0.0.4");
+    ex.sendResponseHeaders(status, bytes.length);
+    try (OutputStream os = ex.getResponseBody()) {
+      os.write(bytes);
     }
   }
 

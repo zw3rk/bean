@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.cnt;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -53,5 +54,15 @@ public record Cip25Metadata(
 
   public Optional<String> descriptionOpt() {
     return Optional.ofNullable(description);
+  }
+
+  /**
+   * The CIP-25 {@code files} array (each entry typically a {@code {name, mediaType, src}} map), or
+   * empty if none — already parsed into {@link #properties}, surfaced here for convenience.
+   */
+  @SuppressWarnings("unchecked")
+  public List<Object> files() {
+    Object f = properties.get("files");
+    return f instanceof List<?> list ? (List<Object>) list : List.of();
   }
 }

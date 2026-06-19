@@ -126,4 +126,12 @@ final class KupoHttpServerTest {
   void unknownDatumIs404() throws Exception {
     assertEquals(404, get("/datums/" + "00".repeat(32)).statusCode());
   }
+
+  @Test
+  void metrics() throws Exception {
+    HttpResponse<String> r = get("/metrics");
+    assertEquals(200, r.statusCode());
+    assertTrue(r.body().contains("bean_index_matches_total 2"), r.body());
+    assertTrue(r.body().contains("bean_index_tip_slot 100"));
+  }
 }
