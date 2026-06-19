@@ -81,6 +81,38 @@ fallback makes it moot.)
 small-order / non-canonical pre-check would make cofactored batch ≡ strict even on the
 *accept* direction, which would let the volatile window batch too.
 
+### 2.1 Why "batch then fall back to per-verify" is safe here — and the DoS caveat
+
+A reasonable objection (raised in review): a *batch-then-fallback* design is a **DoS vector**
+on a live node. An attacker streams blocks of 999 valid signatures + 1 non-canonical one
+(e.g. an unreduced scalar `S ≥ L`); each batch fails, the node re-verifies *everything* per
+signature, drops out of the fused-MSM fast path, and stalls. The general objection is
+correct — but it assumes the verifier is fed **live, attacker-controlled** input. Ours is not:
+
+- **The poisoned batch can't reach this path.** We batch only the **ImmutableDB** (≥ k deep).
+  For a block to be there, cardano-node already accepted it under *strict libsodium*, which
+  **rejects non-canonical `S`** — so a poisoned block could never have settled. The only way
+  adversarial bytes reach the verifier is a compromised local disk or a forged
+  Mithril-certified snapshot, i.e. the attacker has already won. Live/mempool input never
+  touches this path (it stays on libsodium per-verify).
+- **The worst case is "libsodium speed", not an explosion.** The input is the *finite,
+  non-adversarial* ImmutableDB; the fallback is per-**chunk** (512), not per-block. If every
+  chunk somehow failed (e.g. disk corruption, or a decode bug yielding wrong txids) the
+  replay simply runs at the libsodium baseline *and* surfaces the violations loudly — the
+  correct outcome. Empirically the fallback ~never fires: the measured 2–2.8× speed-up is
+  itself proof that batches are passing, not constantly falling back.
+- **Non-determinism is a non-issue on canonical data.** dalek's random blinding only yields
+  sporadic pass/fail near small-order / non-canonical signatures, which settled history does
+  not contain; honest canonical signatures verify deterministically.
+
+**If batch is ever extended to the live/volatile path** (it is not today), the naive fallback
+*would* be unsafe and one of these is required instead: **(A)** a binary-search batch split to
+isolate the offending signature in `O(log N)` rather than re-verifying the whole chunk, or
+**(B)** a ZIP-215 batch engine (`ed25519-consensus`) with a deterministic, well-specified
+accept criterion. Note (B) is *also cofactored*, so it matches cardano-node's accept set no
+better than dalek on torsion/small-order inputs — it only removes the non-determinism — so a
+libsodium reconciliation (or the §2 fallback) would still be needed for exact node parity.
+
 ## 3. Integration — confined to the replay engine
 
 The batch verifier is **injected into the replay instance**, never installed as a global

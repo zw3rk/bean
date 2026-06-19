@@ -34,7 +34,12 @@ import java.util.stream.IntStream;
  * <p><b>Settled history only</b> — the cofactored batch equation matches the strict per-verify only
  * on torsion-free input, which settled history (the ImmutableDB) is by definition. The composition
  * root injects this only into a replay over settled chunks; the live node keeps the per-verify
- * path.
+ * path. This scope is also what makes the batch→per-verify fallback below safe: the input is the
+ * finite, non-adversarial ImmutableDB (a poisoned "999 valid + 1 non-canonical" block can't have
+ * settled — cardano-node/libsodium rejects non-canonical S before settlement), so the fallback's
+ * worst case is merely libsodium speed, not the DoS "poisoned batch" explosion that a naive fallback
+ * on <em>live</em> input would invite. Extending batch to the volatile path would instead need a
+ * binary-search split or a ZIP-215 engine — see lode/research/performance/ed25519-batch.md §2.1.
  *
  * <p><b>libsodium stays authoritative — the batch is a pure accelerator.</b> A chunk that dalek's
  * batch <em>accepts</em> is taken (sound on torsion-free settled history). A chunk it
