@@ -29,6 +29,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
@@ -262,7 +263,10 @@ public final class NodeFollower {
             mux,
             new LoggingChainReader(
                 new ChainDbChainReader(chainDb), "outbound:" + host + ":" + port),
-            mempool);
+            mempool,
+            // Diffuse txs tagged with the live tip era (Dijkstra after the Conway→Dijkstra fork) so
+            // the upstream relay accepts an N2C-submitted tx instead of rejecting it as Conway-era.
+            () -> currentEraIndex(chainDb));
 
         // Ouroboros Leios (CIP-0164; M8.1): when a sink is supplied (a Leios peer), layer the four
         // Leios consumer mini-protocols onto this connection — learn/fetch EBs + their txs, receive
@@ -757,6 +761,20 @@ public final class NodeFollower {
     ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments().subList(0, 4));
     emitFetched(view, raw.length); // bean.block.Fetched (bytes received + integrity-checked)
     return new DecodedBlock(view, body);
+  }
+
+  /**
+   * The HardFork era index of the chain tip — Conway before the Conway→Dijkstra fork, Dijkstra
+   * after — read from the chain store's verbatim ns8 header. Drives the era arm tx diffusion tags
+   * its txids/txs with, so a tx pushed to an upstream past the fork is accepted rather than
+   * rejected as a Conway-era mismatch. An empty chain ⇒ Conway (the chain starts in Conway).
+   */
+  private static int currentEraIndex(ChainDb chainDb) {
+    return chainDb
+        .tip()
+        .flatMap(b -> BlockHeader.decode(b.header()).era())
+        .orElse(Era.CONWAY)
+        .telescopeIndex();
   }
 
   /** Dump a block we could not decode to {@code db/bad-block-<slot>.hex} for offline diagnosis. */

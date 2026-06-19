@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.IntSupplier;
 
 /**
  * Initiator side of TxSubmission2 — the tx <em>provider</em>: we offer our mempool to a peer that
@@ -94,13 +95,26 @@ public final class TxSubmission2Client {
 
   private final MuxChannel channel;
   private final TxProvider provider;
+  // The HardFork era arm to tag diffused txids/txs with — the live tip era, so a peer past the
+  // Conway→Dijkstra fork accepts what we diffuse (a Conway-tagged tx is rejected by a Dijkstra
+  // ledger as an era mismatch). A supplier so it tracks the tip across the fork.
+  private final IntSupplier eraIndex;
   private int cursor; // mempool index of the next entry to announce
   // announced-not-acknowledged entries in FIFO (announce) order, keyed by hex txid for lookup
   private final LinkedHashMap<String, TxProvider.Entry> outstanding = new LinkedHashMap<>();
 
+  /** Diffuse with the Conway era arm (backward-compatible default; pre-fork chains). */
   public TxSubmission2Client(MuxChannel channel, TxProvider provider) {
+    this(channel, provider, () -> TxSubmission2.CONWAY_ERA);
+  }
+
+  /**
+   * Diffuse tagging txids/txs with {@code eraIndex} — the live tip era (Dijkstra after the fork).
+   */
+  public TxSubmission2Client(MuxChannel channel, TxProvider provider, IntSupplier eraIndex) {
     this.channel = channel;
     this.provider = provider;
+    this.eraIndex = eraIndex;
   }
 
   /** Announce + serve our mempool until the peer is done or the channel closes. */
@@ -212,7 +226,8 @@ public final class TxSubmission2Client {
               + ":"
               + idList(announced.stream().map(TxSubmission2Message.TxIdAndSize::txId).toList()));
     }
-    channel.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(announced)));
+    channel.send(
+        TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(announced), eraIndex.getAsInt()));
     return true;
   }
 
@@ -250,7 +265,7 @@ public final class TxSubmission2Client {
             + txs.size()
             + ":"
             + idList(request.txIds()));
-    channel.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(txs)));
+    channel.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(txs), eraIndex.getAsInt()));
   }
 
   /** Render a list of tx ids as space-separated hex, for the diffusion debug log. */

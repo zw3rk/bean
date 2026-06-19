@@ -96,6 +96,29 @@ final class TxSubmission2Test {
   }
 
   @Test
+  void encodesReplyTxsWithTheDijkstraEraArmAfterTheFork() {
+    // Diffusing a tx to a peer past the Conway→Dijkstra fork must tag it era 7, or that peer routes
+    // it to the wrong era's mempool and rejects it as a mismatch. Same bytes as the Conway vector
+    // with the era arm 06 → 07.
+    byte[] tx = HexFormat.of().parseHex("840102030405");
+    byte[] e =
+        TxSubmission2.encode(
+            new TxSubmission2Message.ReplyTxs(List.of(tx)), TxSubmission2.DIJKSTRA_ERA);
+    assertEquals("82039f8207d81846840102030405ff", hex(e), "ReplyTxs Dijkstra: [7, tag24(bstr)]");
+  }
+
+  @Test
+  void decodesADijkstraEraTx() {
+    // A peer past the fork sends txs in era arm 7; bean must parse them (the Dijkstra tx body
+    // reuses
+    // the Conway layout), not reject them — diffusion spans the fork in both directions.
+    byte[] dijkstraReplyTxs = HexFormat.of().parseHex("82039f8207d81846840102030405ff");
+    TxSubmission2Message m = TxSubmission2.decode(reader(dijkstraReplyTxs));
+    TxSubmission2Message.ReplyTxs txs = assertInstanceOf(TxSubmission2Message.ReplyTxs.class, m);
+    assertArrayEquals(HexFormat.of().parseHex("840102030405"), txs.txs().get(0));
+  }
+
+  @Test
   void requestTxsRoundTripsEraWrappedTxids() {
     byte[] a = new byte[32];
     byte[] b = new byte[32];
@@ -146,8 +169,9 @@ final class TxSubmission2Test {
   }
 
   @Test
-  void rejectsNonConwayEra() {
-    // RequestTxs with a txid in era arm 1 (Shelley) — we are Conway-only.
+  void rejectsAnUndecodableEra() {
+    // RequestTxs with a txid in era arm 1 (Shelley) — bean decodes only Conway (6) and Dijkstra
+    // (7).
     byte[] shelleyArm = HexFormat.of().parseHex("82029f820158" + "20" + "01".repeat(32) + "ff");
     assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader(shelleyArm)));
   }
