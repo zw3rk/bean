@@ -725,6 +725,8 @@ public final class FullNodeMain {
       // from the winning per-peer validator, published here on each adoption (the single-peer path
       // instead feeds the HeaderMonitor and uses its liveEpochNonce). null ⇒ single-peer.
       LiveEpochNonce liveEpochNonce = peers.isEmpty() ? null : new LiveEpochNonce();
+      LatencyStats latency =
+          new LatencyStats(); // realtime-path telemetry (forge/adopt/serve + lag)
       if (producerMode) {
         startBlockProducer(
             poolKeysDirs,
@@ -746,6 +748,7 @@ public final class FullNodeMain {
             // liveEpochNonce). Null bridge (single-peer) ⇒ unknown ⇒ the gate stays open
             // (fail-open).
             liveEpochNonce != null ? liveEpochNonce::networkTipSlot : () -> Long.MIN_VALUE,
+            latency,
             running::get);
       }
 
@@ -1201,6 +1204,7 @@ public final class FullNodeMain {
       boolean enforce,
       BlockProducer.FollowEpochNonce overrideEpochNonce,
       java.util.function.LongSupplier networkTipSlot,
+      LatencyStats latency,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -1245,6 +1249,34 @@ public final class FullNodeMain {
     // Caught-up gate: map wall-clock → current slot (Shelley/Praos 1s slots) to clamp the announced
     // network tip, so a peer cannot suppress forging with a future-slot tip (see ForgeSyncGate).
     SlotClock forgeSlotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
+    // First-class realtime telemetry: every 30s, log the windowed latencies (forge/adopt/serve)
+    // recorded into `latency`, plus the live tip lag — how many slots our adopted tip trails
+    // wall-clock and the network's best-announced tip. A growing lag is "we're falling behind";
+    // forge latency near 0 + small lag is "on the fast path". One virtual thread, ends with the
+    // node.
+    Thread.ofVirtual()
+        .name("latency-reporter")
+        .start(
+            () -> {
+              while (running.getAsBoolean()) {
+                try {
+                  Thread.sleep(30_000);
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+                long wall = forgeSlotClock.currentSlot(Clock.systemUTC());
+                long tip = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+                long net = networkTipSlot.getAsLong();
+                String stats = latency.drainAndFormat();
+                System.out.printf(
+                    "📊 lat[30s] %s | tip %d (behind wall-clock %ds, network %s)%n",
+                    stats.isEmpty() ? "(no samples)" : stats,
+                    tip,
+                    tip < 0 ? -1 : wall - tip,
+                    net < 0 ? "?" : Long.toString(Math.max(0, net - tip)));
+              }
+            });
     // Shared across all pools: the FOLLOW's live, network-matching η (G1a-verified), not a
     // self-evolved one — correct across epoch boundaries on a multi-producer chain. On the
     // single-peer path the HeaderMonitor maintains η from every followed block; return it only when
@@ -1395,6 +1427,7 @@ public final class FullNodeMain {
             sigmaForEpoch,
             followEpochNonce,
             mayForge,
+            latency,
             running);
         System.out.printf(
             "⚒️  --producer: forging as the pool in %s (id %s…, protocol major %d)%n",

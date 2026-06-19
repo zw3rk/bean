@@ -86,6 +86,7 @@ public final class ProducerService {
       LongFunction<Ratio> sigmaForEpoch,
       BlockProducer.FollowEpochNonce followEpochNonce,
       BooleanSupplier mayForge,
+      com.zw3rk.bean.node.LatencyStats latency,
       BooleanSupplier running) {
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
     ForgeLoop loop =
@@ -139,21 +140,26 @@ public final class ProducerService {
                         // led, how late after slot start the block's bytes were ready.
                         emitLeadership(slotClock.currentSlot(clock), forged.isPresent());
                         forged.ifPresent(
-                                b -> {
-                                  emitForged(b, slotClock);
-                                  System.out.printf(
-                                      "⚒️  forged block %d at slot %d, hash %s%n",
-                                      b.blockNo(), b.slot(), HexFormat.of().formatHex(b.hash()));
-                                  // Drain the mempool of exactly the txs this block carried (or any
-                                  // other post-forge hook). The snapshot the pendingTxs supplier
-                                  // captured for THIS forge tick is what onForged removes, so it
-                                  // stays precise: the loop is single-threaded, ChainDb.addBlock
-                                  // already rejected a same-slot rival, and by the next slot the
-                                  // drained txs are gone — no double-include across bean's pools.
-                                  if (onForged != null) {
-                                    onForged.accept(b);
-                                  }
-                                });
+                            b -> {
+                              long delayMs = emitForged(b, slotClock);
+                              latency.record("forge", delayMs, b.slot());
+                              System.out.printf(
+                                  "⚒️  forged block %d at slot %d (%dms after slot start),"
+                                      + " hash %s%n",
+                                  b.blockNo(),
+                                  b.slot(),
+                                  delayMs,
+                                  HexFormat.of().formatHex(b.hash()));
+                              // Drain the mempool of exactly the txs this block carried (or any
+                              // other post-forge hook). The snapshot the pendingTxs supplier
+                              // captured for THIS forge tick is what onForged removes, so it
+                              // stays precise: the loop is single-threaded, ChainDb.addBlock
+                              // already rejected a same-slot rival, and by the next slot the
+                              // drained txs are gone — no double-include across bean's pools.
+                              if (onForged != null) {
+                                onForged.accept(b);
+                              }
+                            });
                       }
                       long slot = slotClock.currentSlot(clock);
                       long sleepMs =
@@ -183,15 +189,16 @@ public final class ProducerService {
     }
   }
 
-  private static void emitForged(ForgeLoop.Forged b, SlotClock slotClock) {
+  /** Emit the JFR event and return how late after the slot's start the forged bytes were ready. */
+  private static long emitForged(ForgeLoop.Forged b, SlotClock slotClock) {
+    long firstByteDelayMs = Duration.between(slotClock.startOf(b.slot()), Instant.now()).toMillis();
     ForgeEvents.Forged ev = new ForgeEvents.Forged();
     if (ev.shouldCommit()) {
       ev.slot = b.slot();
       ev.blockNo = b.blockNo();
-      // How late after the slot's start the forged bytes were ready (timeliness).
-      ev.firstByteDelayMs =
-          Duration.between(slotClock.startOf(b.slot()), Instant.now()).toMillis();
+      ev.firstByteDelayMs = firstByteDelayMs; // timeliness
       ev.commit();
     }
+    return firstByteDelayMs;
   }
 }
