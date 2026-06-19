@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.Responders;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -56,12 +57,20 @@ public final class TxSubmission2Server {
 
   /** Pull the peer's transactions until it is done or the channel closes. */
   public void run() {
-    TxSubmission2Message init;
     try {
-      init = channel.receive(TxSubmission2::decode);
-    } catch (MuxException closed) {
-      return;
+      pull();
+    } catch (MuxException disconnected) {
+      // peer disconnected / channel closed — expected, quiet
+    } catch (RuntimeException violation) {
+      // F1: a malformed message, or a window-violation we raised against the untrusted peer (the
+      // N2N-5 over-window / over-reply / wrong-type cases) — end cleanly; the supervisor closes the
+      // mux on our exit (MUX-W2), tearing the connection down, instead of dying on a bare thread.
+      Responders.endOnViolation("tx-submission2", violation);
     }
+  }
+
+  private void pull() {
+    TxSubmission2Message init = channel.receive(TxSubmission2::decode);
     if (!(init instanceof TxSubmission2Message.Init)) {
       throw new ProtocolException(
           "expected TxSubmission2 MsgInit, got " + init.getClass().getSimpleName());
@@ -78,12 +87,7 @@ public final class TxSubmission2Server {
       }
       ackNext = 0;
 
-      TxSubmission2Message reply;
-      try {
-        reply = channel.receive(TxSubmission2::decode);
-      } catch (MuxException closed) {
-        return;
-      }
+      TxSubmission2Message reply = channel.receive(TxSubmission2::decode);
       if (reply instanceof TxSubmission2Message.Done) {
         return;
       }

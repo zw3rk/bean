@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Responders;
 import java.time.Duration;
 import java.util.Optional;
 
@@ -71,20 +72,23 @@ public final class ChainSyncResponder {
 
   /** Serve requests until the peer is done or the channel closes. */
   public void run() {
-    while (true) {
-      ChainSyncRequest request;
-      try {
-        request = channel.receive(ChainSync::decodeRequest);
-      } catch (MuxException closed) {
-        return; // peer disconnected
-      }
-      switch (request) {
-        case ChainSyncRequest.ClientDone ignored -> {
-          return;
+    try {
+      while (true) {
+        ChainSyncRequest request = channel.receive(ChainSync::decodeRequest);
+        switch (request) {
+          case ChainSyncRequest.ClientDone ignored -> {
+            return;
+          }
+          case ChainSyncRequest.FindIntersect find -> handleIntersect(find);
+          case ChainSyncRequest.RequestNext ignored -> handleNext();
         }
-        case ChainSyncRequest.FindIntersect find -> handleIntersect(find);
-        case ChainSyncRequest.RequestNext ignored -> handleNext();
       }
+    } catch (MuxException disconnected) {
+      // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
+    } catch (RuntimeException violation) {
+      // F1: a malformed / out-of-protocol message from the untrusted peer. End cleanly instead of
+      // dying silently on a bare thread; the supervisor closes the mux on exit (MUX-W2).
+      Responders.endOnViolation("chain-sync", violation);
     }
   }
 

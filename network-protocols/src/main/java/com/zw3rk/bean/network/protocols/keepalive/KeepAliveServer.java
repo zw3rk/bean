@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.keepalive;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.Responders;
 
 /**
  * Responder side of KeepAlive (mini-protocol 8): echo each peer's probe cookie so the peer's
@@ -35,19 +36,21 @@ public final class KeepAliveServer {
 
   /** Answer probes until the peer is done or the channel closes. */
   public void run() {
-    while (true) {
-      KeepAlive.Request request;
-      try {
-        request = channel.receive(KeepAlive::decodeRequest);
-      } catch (MuxException closed) {
-        return; // peer disconnected
-      }
-      switch (request) {
-        case KeepAlive.Request.Probe probe -> channel.send(KeepAlive.response(probe.cookie()));
-        case KeepAlive.Request.Done ignored -> {
-          return;
+    try {
+      while (true) {
+        KeepAlive.Request request = channel.receive(KeepAlive::decodeRequest);
+        switch (request) {
+          case KeepAlive.Request.Probe probe -> channel.send(KeepAlive.response(probe.cookie()));
+          case KeepAlive.Request.Done ignored -> {
+            return;
+          }
         }
       }
+    } catch (MuxException disconnected) {
+      // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
+    } catch (RuntimeException violation) {
+      // F1: malformed / out-of-protocol message from the untrusted peer — end cleanly (MUX-W2).
+      Responders.endOnViolation("keep-alive", violation);
     }
   }
 }

@@ -141,4 +141,35 @@ final class RelayHardeningTest {
       }
     }
   }
+
+  /**
+   * F1 + MUX-W2: a malformed / out-of-protocol message from an untrusted peer must end the
+   * responder cleanly and tear the WHOLE connection down — not leave a silent half-dead connection.
+   * Here a structurally-valid CBOR message with an unknown ChainSync tag (99) makes the relay's
+   * chain-sync responder raise a ProtocolException; F1 catches it and returns, MUX-W2 closes the
+   * mux, so every other channel on the connection closes too.
+   */
+  @Test
+  @Timeout(15)
+  void malformedRequestFromPeerTearsDownTheWholeConnection() throws IOException {
+    try (RelayServer relay = new RelayServer(0, MAGIC, StubReader.INSTANCE)) {
+      relay.start();
+      try (Socket socket = new Socket()) {
+        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+        mux.start();
+        assertInstanceOf(
+            HandshakeResult.Accepted.class,
+            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), MAGIC));
+        // A one-element CBOR array holding the uint 99 — well-formed CBOR, but 99 is not a valid
+        // ChainSync message tag, so decodeRequest raises a ProtocolException on the relay.
+        mux.channel(MiniProtocolId.CHAIN_SYNC).send(new byte[] {(byte) 0x81, (byte) 0x18, 0x63});
+        // The connection must collapse as a unit: a blocking receive on a DIFFERENT protocol
+        // unblocks with a closed-channel MuxException. Without F1+MUX-W2 the chain-sync thread dies
+        // silently and the other protocols keep serving (the receive would hang until @Timeout).
+        MuxChannel blockFetch = mux.channel(MiniProtocolId.BLOCK_FETCH);
+        assertThrows(MuxException.class, () -> blockFetch.receive(r -> r.readUInt()));
+      }
+    }
+  }
 }

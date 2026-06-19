@@ -307,6 +307,16 @@ public final class FullNodeMain {
   }
 
   public static void main(String[] args) throws Exception {
+    // F1 backstop: no thread should die silently. Per-protocol responders end cleanly on their own
+    // (see Responders.endOnViolation), but a default handler guarantees that ANY unexpected
+    // uncaught exception on ANY thread — a virtual mini-protocol thread, an accept loop — is at
+    // least logged rather than vanishing without a trace.
+    Thread.setDefaultUncaughtExceptionHandler(
+        (t, e) ->
+            System.err.printf(
+                "[uncaught] thread %s died: %s%n",
+                t.getName(), e.getMessage() != null ? e.getClass().getName() + ": " + e.getMessage()
+                    : e.toString()));
     NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
     NodeConfig cfg = parseArgs(args);

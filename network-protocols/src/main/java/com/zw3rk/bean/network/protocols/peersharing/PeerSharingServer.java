@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.peersharing;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.Responders;
 import java.util.List;
 import java.util.function.IntFunction;
 
@@ -45,19 +46,21 @@ public final class PeerSharingServer {
 
   /** Answer share-requests until the peer is done or the channel closes. */
   public void run() {
-    while (true) {
-      PeerSharing.Request request;
-      try {
-        request = channel.receive(PeerSharing::decodeRequest);
-      } catch (MuxException closed) {
-        return; // peer disconnected
-      }
-      switch (request) {
-        case PeerSharing.Request.ShareRequest share -> channel.send(replyFor(share.amount()));
-        case PeerSharing.Request.Done ignored -> {
-          return;
+    try {
+      while (true) {
+        PeerSharing.Request request = channel.receive(PeerSharing::decodeRequest);
+        switch (request) {
+          case PeerSharing.Request.ShareRequest share -> channel.send(replyFor(share.amount()));
+          case PeerSharing.Request.Done ignored -> {
+            return;
+          }
         }
       }
+    } catch (MuxException disconnected) {
+      // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
+    } catch (RuntimeException violation) {
+      // F1: malformed / out-of-protocol request from the untrusted peer — end cleanly (MUX-W2).
+      Responders.endOnViolation("peer-sharing", violation);
     }
   }
 

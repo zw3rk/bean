@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Responders;
 import java.util.Optional;
 
 /**
@@ -43,19 +44,21 @@ public final class BlockFetchServer {
 
   /** Serve range requests until the peer is done or the channel closes. */
   public void run() {
-    while (true) {
-      BlockFetchRequest request;
-      try {
-        request = channel.receive(BlockFetch::decodeRequest);
-      } catch (MuxException closed) {
-        return; // peer disconnected
-      }
-      switch (request) {
-        case BlockFetchRequest.ClientDone ignored -> {
-          return;
+    try {
+      while (true) {
+        BlockFetchRequest request = channel.receive(BlockFetch::decodeRequest);
+        switch (request) {
+          case BlockFetchRequest.ClientDone ignored -> {
+            return;
+          }
+          case BlockFetchRequest.RequestRange range -> serveRange(range);
         }
-        case BlockFetchRequest.RequestRange range -> serveRange(range);
       }
+    } catch (MuxException disconnected) {
+      // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
+    } catch (RuntimeException violation) {
+      // F1: malformed / out-of-protocol request from the untrusted peer — end cleanly (MUX-W2).
+      Responders.endOnViolation("block-fetch", violation);
     }
   }
 
