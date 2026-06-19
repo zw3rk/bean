@@ -52,9 +52,6 @@ import java.util.Set;
  *       compute-then-tick at each boundary (with the network reward constants) and seeding the
  *       bootstrap state from the snapshot, then confirming cross-epoch bit-exactness against the
  *       node (the live cross-check, §4.3). (1c.)
- *   <li><b>Pool retirement at the boundary</b> — {@link #applyStakeCerts} records retirements but
- *       does not yet drop a retiring pool's stake at the epoch it takes effect. (Refinement, caught
- *       by the live distribution cross-check.)
  *   <li><b>is_valid=false collateral</b> — a phase-2-failed transaction consumes its collateral
  *       (not its inputs) and produces its collateral-return output; {@link #applyTransaction} folds
  *       only the valid-transaction input/output flow today. A small, documented stake gap until
@@ -88,6 +85,14 @@ public final class LedgerState {
 
   /** registered pools' reward-relevant parameters: pool id (hex) → {@link PoolParameters}. */
   private final Map<String, PoolParameters> poolParams = new HashMap<>();
+
+  /**
+   * Pools scheduled to retire: pool id (hex) → the epoch the retirement takes effect. A
+   * pool-retirement certificate records its target here; {@link #reapRetiredPools} drops the pool
+   * when the chain crosses into that epoch (cardano-ledger's POOLREAP at the EPOCH rule). A
+   * re-registration before then cancels the entry (the pool is removed from {@code psRetiring}).
+   */
+  private final Map<String, Long> pendingRetirements = new HashMap<>();
 
   /**
    * Registered pools' relays: pool id (hex) → {@link Relay}s, for P2P ledger-peer discovery (NOT
@@ -166,6 +171,10 @@ public final class LedgerState {
       String poolIdHex = HEX.formatHex(p.poolId());
       putPool(poolIdHex, p.vrfKeyHash());
       putPoolParams(poolIdHex, p.params());
+      cancelRetirement(poolIdHex); // a (re-)registration cancels any pending retirement
+    }
+    for (StakeDelegationCerts.PoolRetirement p : certs.poolRetirements()) {
+      scheduleRetirement(HEX.formatHex(p.poolId()), p.epoch());
     }
     for (Credential c : certs.stakeDeregistrations()) {
       removeRegistered(c);
@@ -252,6 +261,66 @@ public final class LedgerState {
     // discovery data. Best-effort discovery data: intentionally NOT rolled back on a reorg (a rare
     // orphaned re-registration leaves at worst a stale peer address, never a validity error).
     poolRelays.put(hex, params.relays());
+  }
+
+  /**
+   * Schedule {@code poolIdHex} to retire at {@code epoch} (recording the prior target for undo).
+   */
+  private void scheduleRetirement(String poolIdHex, long epoch) {
+    Long prior = pendingRetirements.get(poolIdHex);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            pendingRetirements.remove(poolIdHex);
+          } else {
+            pendingRetirements.put(poolIdHex, prior);
+          }
+        });
+    pendingRetirements.put(poolIdHex, epoch);
+  }
+
+  /**
+   * Cancel a pending retirement of {@code poolIdHex} (a re-registration; no-op if none pending).
+   */
+  private void cancelRetirement(String poolIdHex) {
+    Long prior = pendingRetirements.remove(poolIdHex);
+    if (prior != null) {
+      recordUndo(() -> pendingRetirements.put(poolIdHex, prior));
+    }
+  }
+
+  /**
+   * Reap pools whose scheduled retirement epoch has been reached: at the boundary into {@code
+   * newEpoch}, remove every pool with {@code pendingRetirements ≤ newEpoch} from the
+   * registered-pool set, its parameters, and the pending map — so it drops out of the per-epoch
+   * {@link PoolDistribution} (which is filtered by {@link #registeredPools}). cardano-ledger's
+   * POOLREAP. Each removal records its inverse so a reorg across the boundary restores the pool
+   * bit-for-bit.
+   */
+  private void reapRetiredPools(long newEpoch) {
+    List<String> due = new ArrayList<>();
+    for (Map.Entry<String, Long> e : pendingRetirements.entrySet()) {
+      if (e.getValue() <= newEpoch) {
+        due.add(e.getKey());
+      }
+    }
+    for (String hex : due) {
+      byte[] priorVrf = registeredPools.remove(hex);
+      PoolParameters priorParams = poolParams.remove(hex);
+      Long priorEpoch = pendingRetirements.remove(hex);
+      recordUndo(
+          () -> {
+            if (priorVrf != null) {
+              registeredPools.put(hex, priorVrf);
+            }
+            if (priorParams != null) {
+              poolParams.put(hex, priorParams);
+            }
+            if (priorEpoch != null) {
+              pendingRetirements.put(hex, priorEpoch);
+            }
+          });
+    }
   }
 
   private void recordedProduce(Transaction.Input ref, byte[] address, long coin) {
@@ -658,6 +727,7 @@ public final class LedgerState {
     }
     recordedRotate(freezeLiveSnapshot());
     rotateBlocks(); // this epoch's block counts become nesBprev for the next reward calculation
+    reapRetiredPools(snapshots.currentEpoch()); // POOLREAP: drop pools retiring at ≤ the new epoch
   }
 
   /** Roll the per-pool block counts at the boundary: {@code nesBprev ← nesBcur; nesBcur ← {}}. */

@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRegistration;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRetirement;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -414,6 +415,80 @@ final class LedgerStateTest {
     assertEquals(1L, s.blocksPrevEpochOf(poolB));
   }
 
+  // ---- pool retirement at the epoch boundary ---------------------------------------------------
+
+  @Test
+  void poolRetirementAtBoundaryDropsPoolFromDistribution() {
+    // A pool-retirement certificate naming epoch e removes the pool when the chain crosses INTO
+    // epoch e (cardano-ledger's POOLREAP at the EPOCH rule). Until then the pool keeps leading; at
+    // the boundary it drops out of the leader-election distribution. Required for from-genesis σ
+    // correctness — a retired pool that lingered in `registeredPools` would keep a stale σ.
+    byte[] poolA = filled(28, 0xAA);
+    Credential c = key(0x55); // == Addresses.stakeCredentialOf(baseAddress(0x55))
+    LedgerState s = new LedgerState();
+    s.seedPoolVrf(vrfSeed(poolA, vrf(0x01)));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(new PoolDelegation(c, poolA)),
+            List.of(c),
+            List.of(),
+            List.of(new PoolRegistration(poolA, vrf(0x01), poolParams(0x99))),
+            List.of()));
+    s.seedUtxo(new Transaction.Input(filled(32, 0xA0), 0), baseAddress(0x55), 100L);
+    s.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 300L);
+
+    s.tickEpoch(); // mark ← live {c→A:100}
+    s.tickEpoch(); // set ← that mark; epoch 302
+    assertEquals(
+        100L,
+        s.poolDistributionForEpoch(302L).orElseThrow().pools().get(0).stakeNumerator(),
+        "pool A leads epoch 302 from the self-frozen set snapshot");
+
+    // a transaction in epoch 302 retires pool A effective epoch 303
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(), List.of(), List.of(), List.of(), List.of(new PoolRetirement(poolA, 303L))));
+    assertTrue(s.isPoolRegistered(hex(poolA)), "still registered until the retirement epoch");
+
+    s.tickEpoch(); // cross into epoch 303 → reap pools retiring at ≤ 303
+    assertFalse(s.isPoolRegistered(hex(poolA)), "pool A retired at the epoch boundary");
+    assertEquals(0, s.registeredPoolCount());
+    assertEquals(0, s.poolParameterCount());
+    assertTrue(
+        s.poolDistributionForEpoch(303L).orElseThrow().pools().isEmpty(),
+        "a retired pool drops out of the leader-election distribution");
+  }
+
+  @Test
+  void reRegistrationCancelsAPendingRetirement() {
+    // Re-registering a pool before its retirement epoch cancels the pending retirement (the pool
+    // stays). Matches cardano-ledger, where a registration removes the pool from `psRetiring`.
+    byte[] poolA = filled(28, 0xAA);
+    LedgerState s = new LedgerState();
+    s.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 300L);
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new PoolRegistration(poolA, vrf(0x01), poolParams(0x99))),
+            List.of()));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(), List.of(), List.of(), List.of(), List.of(new PoolRetirement(poolA, 301L))));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new PoolRegistration(poolA, vrf(0x02), poolParams(0x88))),
+            List.of()));
+
+    s.tickEpoch(); // cross into 301 — the retirement was cancelled, so A survives
+    assertTrue(s.isPoolRegistered(hex(poolA)), "re-registration cancels the pending retirement");
+    assertEquals(1, s.registeredPoolCount());
+  }
+
   // ---- item 4: precise rollback (bounded per-block undo log) ------------------------------------
 
   private static LedgerPoint pt(long slot) {
@@ -553,6 +628,36 @@ final class LedgerStateTest {
     assertEquals(300L, s.currentEpoch());
     assertEquals(2L, s.blocksThisEpochOf(poolA));
     assertEquals(0L, s.blocksPrevEpochOf(poolA));
+  }
+
+  @Test
+  void rollbackUndoesPoolRetirementReap() {
+    // A reorg across the boundary that reaped a pool must restore it (leadership depends on it).
+    byte[] poolA = filled(28, 0xAA);
+    LedgerState s = new LedgerState();
+    s.enableJournal(10);
+    s.seedPoolVrf(vrfSeed(poolA, vrf(0x01)));
+    s.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 300L);
+    s.applyStakeCerts( // baseline (un-journaled): pool A registered
+        new TxStakeCerts(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new PoolRegistration(poolA, vrf(0x01), poolParams(0x99))),
+            List.of()));
+
+    s.beginBlock(pt(100));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(), List.of(), List.of(), List.of(), List.of(new PoolRetirement(poolA, 301L))));
+    s.tickEpoch(); // cross into 301 → reap A
+    s.commitBlock();
+    assertFalse(s.isPoolRegistered(hex(poolA)));
+    assertEquals(301L, s.currentEpoch());
+
+    s.rollbackTo(pt(0)); // undo the tick + the reap
+    assertTrue(s.isPoolRegistered(hex(poolA)), "rollback restores the reaped pool");
+    assertEquals(300L, s.currentEpoch());
   }
 
   @Test
