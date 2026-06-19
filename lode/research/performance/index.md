@@ -9,6 +9,7 @@ title: "research/performance/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - 📁 [baselines/](baselines/index.md)
+- 📁 [ed25519-batch-experiment/](ed25519-batch-experiment/index.md)
 - [Chain sync & block adoption — where the time goes, and how to get it back](chain-sync-and-block-adoption.md)
 - [From-genesis validating sync — full-mainnet result, profile, and speed levers](genesis-sync-profile.md)
 - [IOG node performance & diffusion testing frameworks — inventory](iog-perf-frameworks.md)
