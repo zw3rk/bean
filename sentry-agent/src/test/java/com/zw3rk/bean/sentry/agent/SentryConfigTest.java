@@ -17,6 +17,7 @@
 package com.zw3rk.bean.sentry.agent;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.sentry.protocol.CapturePolicy;
@@ -67,5 +68,22 @@ final class SentryConfigTest {
     p.setProperty("network", "MAINNET");
     assertEquals(Network.MAINNET, SentryConfig.fromProperties(p).network());
     assertEquals(764824073L, SentryConfig.fromProperties(p).network().magic());
+  }
+
+  @Test
+  void peerSharingAndTargetDefaultsAndOverrides() {
+    SentryConfig d = SentryConfig.fromProperties(new Properties());
+    assertTrue(d.peerSharing(), "P2P peer discovery on by default");
+    assertEquals(10, d.targetPeers());
+    assertTrue(d.captureConfig().peerSharing());
+
+    Properties p = new Properties();
+    p.setProperty("peer.sharing", "false");
+    p.setProperty("target.peers", "25");
+    p.setProperty("peer.share.amount", "20");
+    SentryConfig c = SentryConfig.fromProperties(p);
+    assertFalse(c.peerSharing());
+    assertEquals(25, c.targetPeers());
+    assertEquals(20, c.captureConfig().peerShareAmount());
   }
 }

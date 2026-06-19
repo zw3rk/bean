@@ -33,3 +33,9 @@ hmac.key.id = 2026-06-19
 # event.max.bytes = 536870912
 # raw.segment.bytes = 16777216
 # raw.max.bytes = 4294967296
+
+# --- P2P peer discovery (PeerSharing) ---
+# peer.sharing = true               # advertise PeerSharing + discover peers from the network
+# target.peers = 10                 # follow this many peers concurrently (the seed list bootstraps)
+# peer.share.amount = 10            # addresses to request per PeerSharing round
+# peer.share.interval.millis = 60000

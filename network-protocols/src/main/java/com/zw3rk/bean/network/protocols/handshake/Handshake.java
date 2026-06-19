@@ -77,8 +77,14 @@ public final class Handshake {
    */
   public static byte[] proposeVersions(
       long networkMagic, int minVersion, int maxVersion, boolean initiatorOnly) {
-    return proposeVersions(networkMagic, minVersion, maxVersion, initiatorOnly, 0);
+    return proposeVersions(
+        networkMagic, minVersion, maxVersion, initiatorOnly, PEER_SHARING_DISABLED);
   }
+
+  /** {@code peerSharing} wire values: 0 = disabled, 1 = enabled (we will share/accept addresses). */
+  public static final int PEER_SHARING_DISABLED = 0;
+
+  public static final int PEER_SHARING_ENABLED = 1;
 
   /**
    * As above, also declaring whether we want <b>peer sharing</b> ({@code peerSharing=1} ⇒ the peer

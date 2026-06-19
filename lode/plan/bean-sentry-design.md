@@ -578,12 +578,18 @@ budgets); connection-budget + back-off enforcement; 3–5 nodes across distinct 
    (`readRawItem`+`Blake2b`) to enable only if the measured mismatch rate warrants early
    detection. Verification never drops a tx — a mismatch is itself an intelligence signal.
 
+3. **Peer discovery — P2P via PeerSharing (implemented).** The agent seeds a `PeerPool`
+   from the configured bootstrap peers, then **discovers more sentry-peers over the
+   network**: the follower advertises PeerSharing in the handshake (`peerSharing=1`) and,
+   when the peer also enables it, periodically requests addresses over the PeerSharing
+   mini-protocol (mux id 10), feeding them back into the pool; a governor maintains up to
+   `target.peers` concurrent followers, so a single seed bootstraps a whole follow set. It
+   answers peers' own address requests with an empty list (serve-minimal). Central
+   allocation (infra doc) remains the option for *diversity control* (avoiding the whole
+   fleet hammering the same relays) — layered on top, not instead of, P2P discovery.
+
 **Still open:**
 
-3. **Peer discovery.** MVP: static/central-assigned peer list. bean already has a
-   `peerselection` governor + `LedgerPeers`/peer-sharing — reusable later for
-   self-discovery, but central allocation (infra doc) is preferred to avoid the whole
-   fleet hammering the same relays.
 4. **Codec extraction (nice-to-have).** If we ever want block-tx-id extraction at the
    edge without `ledger-conway`, extract the structural CBOR decoders into a codec leaf.
    Not needed for the lightweight MVP (central does it).

@@ -18,11 +18,13 @@ package com.zw3rk.bean.sentry.agent;
 
 import com.zw3rk.bean.sentry.protocol.CaptureState;
 import com.zw3rk.bean.sentry.protocol.PeerAddress;
+import com.zw3rk.bean.sentry.protocol.PeerPool;
 import com.zw3rk.bean.sentry.protocol.SensorIdentity;
 import com.zw3rk.bean.sentry.protocol.SentryClock;
 import com.zw3rk.bean.sentry.protocol.SentryConnector;
 import com.zw3rk.bean.sentry.protocol.SentryFollower;
 import com.zw3rk.bean.sentry.protocol.SpoolingEventSink;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -36,11 +38,16 @@ public final class SentryAgent implements AutoCloseable {
   /** The agent version stamped on every event. */
   public static final String VERSION = "bean-sentry/0.1";
 
+  /** How often the governor tops up the follow set toward the target. */
+  private static final long GOVERNOR_INTERVAL_MILLIS = 2_000;
+
   private final SentryConfig config;
   private final SpoolingEventSink sink;
   private final EventUploader uploader;
   private final SentryFollower follower;
+  private final PeerPool pool;
   private final AtomicBoolean running = new AtomicBoolean(true);
+  private int activeFollowers = 0;
 
   public SentryAgent(SentryConfig config, EventUploader uploader) {
     this.config = config;
@@ -57,6 +64,10 @@ public final class SentryAgent implements AutoCloseable {
             config.eventMaxBytes(),
             config.rawSegmentBytes(),
             config.rawMaxBytes());
+    // The peer pool is both the discovery PeerSink (followers feed PeerSharing results into it) and
+    // the governor's source of new peers. Seed it with the configured bootstrap peers.
+    this.pool = new PeerPool(Math.max(1024, config.targetPeers() * 64));
+    this.pool.seed(config.peers());
     this.follower =
         new SentryFollower(
             config.network(),
@@ -65,29 +76,57 @@ public final class SentryAgent implements AutoCloseable {
             config.hmacKeyId(),
             SentryConnector.tcp(config.connectTimeoutMillis()),
             CaptureState.createDefault(),
-            config.captureConfig());
+            config.captureConfig(),
+            pool); // discovered peers flow back into the pool
   }
 
   /**
-   * Start following every peer and draining the spool. Returns immediately; runs on virtual
-   * threads.
+   * Start the governor (opens followers toward {@code targetPeers}, growing the set as PeerSharing
+   * discovers peers) and the uploader. Returns immediately; everything runs on virtual threads.
    */
   public void start() {
-    for (PeerAddress peer : config.peers()) {
-      Thread.ofVirtual()
-          .name("sentry-follow-" + peer)
-          .start(() -> follower.follow(peer, running::get));
-    }
+    Thread.ofVirtual().name("sentry-governor").start(this::governorLoop);
     Thread.ofVirtual().name("sentry-uploader").start(this::uploadLoop);
     System.err.printf(
-        "🛰  bean-sentry %s up: sensor=%s network=%s profile=%s peers=%d spool=%s out=%s%n",
+        "🛰  bean-sentry %s up: sensor=%s network=%s profile=%s seed-peers=%d target=%d"
+            + " peer-sharing=%b spool=%s out=%s%n",
         VERSION,
         config.sensorId(),
         config.network().wireName(),
         config.profile(),
         config.peers().size(),
+        config.targetPeers(),
+        config.peerSharing(),
         config.spoolDir(),
         config.outDir());
+  }
+
+  /**
+   * Maintain up to {@code targetPeers} concurrent followers, claiming the next discovered candidate
+   * from the {@link PeerPool} whenever we are below target. Each follower then follows its peer
+   * (reconnecting on drops) and feeds newly-shared addresses back into the pool — so a single seed
+   * peer bootstraps a whole follow set over the P2P network.
+   */
+  private void governorLoop() {
+    while (running.get()) {
+      while (activeFollowers < config.targetPeers()) {
+        Optional<PeerAddress> next = pool.claim();
+        if (next.isEmpty()) {
+          break; // no untried candidate yet — wait for PeerSharing to discover more
+        }
+        PeerAddress peer = next.get();
+        activeFollowers++;
+        Thread.ofVirtual()
+            .name("sentry-follow-" + peer)
+            .start(() -> follower.follow(peer, running::get));
+      }
+      try {
+        Thread.sleep(GOVERNOR_INTERVAL_MILLIS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
   }
 
   private void uploadLoop() {

@@ -24,21 +24,43 @@ package com.zw3rk.bean.sentry.protocol;
  * @param computeTxId whether to compute the Cardano txid at the edge (off by default — the central
  *     enricher recomputes it from the spooled raw bytes; §2/§9)
  * @param reconnectBackoffMillis pause before reconnecting after a connection drop
+ * @param peerSharing advertise PeerSharing and discover sentry-peers over the P2P network (§6.1)
+ * @param peerShareAmount how many addresses to request per PeerSharing round (0–255)
+ * @param peerShareIntervalMillis how often to ask a connected peer for more addresses
  */
 public record CaptureConfig(
     CapturePolicy capturePolicy,
     BlockPolicy blockPolicy,
     boolean computeTxId,
-    long reconnectBackoffMillis) {
+    long reconnectBackoffMillis,
+    boolean peerSharing,
+    int peerShareAmount,
+    long peerShareIntervalMillis) {
 
-  /** The default light-body capture profile. */
+  private static final int DEFAULT_SHARE_AMOUNT = 10;
+  private static final long DEFAULT_SHARE_INTERVAL_MILLIS = 60_000;
+
+  /** The default light-body capture profile (P2P peer discovery on). */
   public static CaptureConfig lightBody() {
     return new CaptureConfig(
-        CapturePolicy.bodiesNewLocal(), BlockPolicy.bodyFirstPeer(), false, 2_000);
+        CapturePolicy.bodiesNewLocal(),
+        BlockPolicy.bodyFirstPeer(),
+        false,
+        2_000,
+        true,
+        DEFAULT_SHARE_AMOUNT,
+        DEFAULT_SHARE_INTERVAL_MILLIS);
   }
 
-  /** The cheapest ids-only / headers-only profile. */
+  /** The cheapest ids-only / headers-only profile (P2P peer discovery on). */
   public static CaptureConfig lightId() {
-    return new CaptureConfig(CapturePolicy.idsOnly(), BlockPolicy.headersOnly(), false, 2_000);
+    return new CaptureConfig(
+        CapturePolicy.idsOnly(),
+        BlockPolicy.headersOnly(),
+        false,
+        2_000,
+        true,
+        DEFAULT_SHARE_AMOUNT,
+        DEFAULT_SHARE_INTERVAL_MILLIS);
   }
 }

@@ -29,10 +29,13 @@ import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
+import com.zw3rk.bean.network.protocols.handshake.Handshake;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import com.zw3rk.bean.sentry.event.SentryPayload.VerifyStatus;
@@ -65,6 +68,7 @@ public final class SentryFollower {
   private final SentryConnector connector;
   private final CaptureState state;
   private final CaptureConfig config;
+  private final PeerSink peerSink;
   private final ChainReader emptyReader = new EmptyChainReader();
 
   public SentryFollower(
@@ -75,6 +79,19 @@ public final class SentryFollower {
       SentryConnector connector,
       CaptureState state,
       CaptureConfig config) {
+    this(network, sink, hmacSecret, hmacKeyId, connector, state, config, PeerSink.NONE);
+  }
+
+  /** As above, with a {@link PeerSink} for P2P peer discovery (PeerSharing). */
+  public SentryFollower(
+      Network network,
+      SentryEventSink sink,
+      byte[] hmacSecret,
+      String hmacKeyId,
+      SentryConnector connector,
+      CaptureState state,
+      CaptureConfig config,
+      PeerSink peerSink) {
     this.network = network;
     this.sink = sink;
     this.hmacSecret = hmacSecret.clone();
@@ -82,6 +99,7 @@ public final class SentryFollower {
     this.connector = connector;
     this.state = state;
     this.config = config;
+    this.peerSink = peerSink;
   }
 
   /** Follow {@code peer} until {@code running} goes false, reconnecting after each drop. */
@@ -91,17 +109,23 @@ public final class SentryFollower {
           PeerContext.forPeer(peer.host(), peer.port(), network.magic(), hmacSecret, hmacKeyId);
       try (Mux mux = connector.connect(peer)) {
         // DIFF-1 equivalent: initiatorOnly=false so the peer runs its tx-submission initiator
-        // against our consumer — the only way a capture node receives diffusing transactions.
+        // against our consumer — the only way a capture node receives diffusing transactions. We
+        // also advertise PeerSharing so the peer shares addresses (P2P sentry-peer discovery, §6.1).
         HandshakeResult hs =
             HandshakeClient.negotiate(
-                mux.channel(MiniProtocolId.HANDSHAKE), network.magic(), /* initiatorOnly= */ false);
+                mux.channel(MiniProtocolId.HANDSHAKE),
+                network.magic(),
+                /* initiatorOnly= */ false,
+                config.peerSharing()
+                    ? Handshake.PEER_SHARING_ENABLED
+                    : Handshake.PEER_SHARING_DISABLED);
         if (!(hs instanceof HandshakeResult.Accepted accepted)) {
           sink.publish(peerEvent("peer_handshake_refused", "", String.valueOf(hs)), ctx);
           throw new ProtocolException("handshake refused by " + peer + ": " + hs);
         }
         sink.publish(
             peerEvent("peer_handshake_complete", String.valueOf(accepted.version()), ""), ctx);
-        runConnection(mux, ctx, running);
+        runConnection(mux, ctx, running, accepted.data().peerSharing());
       } catch (RuntimeException disconnect) {
         if (!running.getAsBoolean()) {
           return; // graceful stop
@@ -127,7 +151,8 @@ public final class SentryFollower {
    * offers, serves, or re-submits transactions (non-propagation, §4.3). The foreground activity is
    * the ChainSync follow (header capture); KeepAlive probing runs on a side thread.
    */
-  private void runConnection(Mux mux, PeerContext ctx, BooleanSupplier running) {
+  private void runConnection(
+      Mux mux, PeerContext ctx, BooleanSupplier running, int negotiatedPeerSharing) {
     // Tx capture: pull the peer's transactions into observations (never a mempool).
     Thread.ofVirtual()
         .name("sentry-capture-tx")
@@ -151,6 +176,19 @@ public final class SentryFollower {
         .name("sentry-serve-keepalive")
         .start(new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run);
 
+    // P2P peer discovery: only when PeerSharing was negotiated on BOTH sides. Serve-minimal — we
+    // answer the peer's address requests with an empty list (we share nothing) so its initiator
+    // never times out — while our initiator asks it for more sentry-peers (fed to the PeerSink).
+    if (config.peerSharing() && negotiatedPeerSharing >= Handshake.PEER_SHARING_ENABLED) {
+      Thread.ofVirtual()
+          .name("sentry-serve-peershare")
+          .start(
+              new PeerSharingServer(
+                      mux.responderChannel(MiniProtocolId.PEER_SHARING), amount -> java.util.List.of())
+                  ::run);
+      Thread.ofVirtual().name("sentry-peershare").start(() -> peerShareLoop(mux, running));
+    }
+
     // KeepAlive: an initial probe, then periodic probes on a side thread so the foreground can run
     // the ChainSync follow (the relay drops us if its KeepAlive timer expires even while we follow).
     KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
@@ -161,6 +199,28 @@ public final class SentryFollower {
 
     // Header + block capture: follow the peer's chain from its live tip (no chain DB).
     followChain(mux, ctx, running); // blocks until the connection drops or we stop
+  }
+
+  /**
+   * Periodically ask the connected peer for more sentry-peer addresses over PeerSharing and feed
+   * them to the {@link PeerSink} (the agent's pool). Runs on a side thread for the connection's
+   * lifetime; a drop or stop ends it.
+   */
+  private void peerShareLoop(Mux mux, BooleanSupplier running) {
+    PeerSharingClient client = new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING));
+    try {
+      while (running.getAsBoolean()) {
+        var shared = client.requestPeers(config.peerShareAmount());
+        if (!shared.isEmpty()) {
+          peerSink.discovered(PeerAddresses.fromShared(shared));
+        }
+        Thread.sleep(config.peerShareIntervalMillis());
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } catch (RuntimeException dropped) {
+      // PeerSharing channel closed on a disconnect — the follow loop handles reconnect.
+    }
   }
 
   /**

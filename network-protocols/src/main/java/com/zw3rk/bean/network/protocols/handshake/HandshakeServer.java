@@ -36,9 +36,25 @@ public final class HandshakeServer {
         handshakeChannel, networkMagic, Handshake.MIN_VERSION, HandshakeClient.MAX_VERSION);
   }
 
+  /** Respond over the full version range, advertising our {@code peerSharing} willingness. */
+  public static HandshakeResult respond(
+      MuxChannel handshakeChannel, long networkMagic, int peerSharing) {
+    return respond(
+        handshakeChannel, networkMagic, Handshake.MIN_VERSION, HandshakeClient.MAX_VERSION,
+        peerSharing);
+  }
+
   /** Respond accepting a version in {@code [minVersion, maxVersion]}. */
   public static HandshakeResult respond(
       MuxChannel handshakeChannel, long networkMagic, int minVersion, int maxVersion) {
+    return respond(
+        handshakeChannel, networkMagic, minVersion, maxVersion, Handshake.PEER_SHARING_DISABLED);
+  }
+
+  /** As above, advertising our {@code peerSharing} willingness (0 disabled / 1 enabled). */
+  public static HandshakeResult respond(
+      MuxChannel handshakeChannel, long networkMagic, int minVersion, int maxVersion,
+      int peerSharing) {
     NavigableMap<Integer, VersionData> proposal =
         handshakeChannel.receive(Handshake::decodeProposal);
     // Prefer the highest mutually-supported version with a matching network magic.
@@ -52,7 +68,7 @@ public final class HandshakeServer {
           return new HandshakeResult.Refused(
               "query reply sent (peer probed versions, did not connect)");
         }
-        VersionData ours = VersionData.server(networkMagic);
+        VersionData ours = new VersionData(networkMagic, false, peerSharing, false);
         handshakeChannel.send(Handshake.acceptVersion(version, ours));
         return new HandshakeResult.Accepted(version, ours);
       }

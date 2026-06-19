@@ -51,6 +51,10 @@ import java.util.Properties;
  * @param uploadIntervalMillis how often the uploader drains the spools
  * @param clockErrorBoundMicros reported wall-clock error bound
  * @param computeTxId compute the Cardano txid at the edge (default off; central recomputes)
+ * @param peerSharing discover sentry-peers over the P2P network via PeerSharing (default on)
+ * @param peerShareAmount addresses to request per PeerSharing round
+ * @param peerShareIntervalMillis how often to ask a connected peer for more addresses
+ * @param targetPeers how many peers to follow concurrently (the {@code peers} list seeds discovery)
  */
 public record SentryConfig(
     String sensorId,
@@ -69,14 +73,24 @@ public record SentryConfig(
     int connectTimeoutMillis,
     long uploadIntervalMillis,
     long clockErrorBoundMicros,
-    boolean computeTxId) {
+    boolean computeTxId,
+    boolean peerSharing,
+    int peerShareAmount,
+    long peerShareIntervalMillis,
+    int targetPeers) {
 
   /** The {@link CaptureConfig} this config's profile selects. */
   public CaptureConfig captureConfig() {
     CaptureConfig base =
         profile.equals("light-id") ? CaptureConfig.lightId() : CaptureConfig.lightBody();
     return new CaptureConfig(
-        base.capturePolicy(), base.blockPolicy(), computeTxId, reconnectBackoffMillis);
+        base.capturePolicy(),
+        base.blockPolicy(),
+        computeTxId,
+        reconnectBackoffMillis,
+        peerSharing,
+        peerShareAmount,
+        peerShareIntervalMillis);
   }
 
   /** Load from a {@code .properties} file, applying defaults for any unset key. */
@@ -118,7 +132,11 @@ public record SentryConfig(
         (int) longProp(p, "connect.timeout.millis", 10_000),
         longProp(p, "upload.interval.millis", 5_000),
         longProp(p, "clock.error.bound.micros", 5_000),
-        Boolean.parseBoolean(p.getProperty("compute.txid", "false")));
+        Boolean.parseBoolean(p.getProperty("compute.txid", "false")),
+        Boolean.parseBoolean(p.getProperty("peer.sharing", "true")),
+        (int) longProp(p, "peer.share.amount", 10),
+        longProp(p, "peer.share.interval.millis", 60_000),
+        (int) longProp(p, "target.peers", 10));
   }
 
   private static List<PeerAddress> parsePeers(String csv) {
