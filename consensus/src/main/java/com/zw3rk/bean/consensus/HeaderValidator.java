@@ -101,6 +101,68 @@ public final class HeaderValidator {
       long slotsPerKesPeriod,
       int maxKesEvolutions,
       boolean checkLeadership) {
+    Optional<DecodedHeader> decoded = decodeHeader(header);
+    if (decoded.isEmpty()) {
+      return false; // malformed header (e.g. a negative slot)
+    }
+    DecodedHeader d = decoded.get();
+
+    // 1. The cold key authorized the hot KES key.
+    OperationalCert ocert =
+        new OperationalCert(d.hotKesVkey(), d.counter(), d.ocertKesPeriod(), d.ocertSigma());
+    if (!ocert.verify(d.issuerVkey())) {
+      return false;
+    }
+    // 2. KES period window + signature over the header_body. floorDiv (not /) to match ForgeLoop's
+    // period math — identical for slot >= 0, but consistent at the boundary if a slot were
+    // negative.
+    long blockKesPeriod = Math.floorDiv(d.slot(), slotsPerKesPeriod);
+    if (!ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS))) {
+      return false;
+    }
+    int keyPeriod = Math.toIntExact(blockKesPeriod - d.ocertKesPeriod());
+    if (!Sum6Kes.verify(d.hotKesVkey(), keyPeriod, d.headerBody(), d.kesSignature())) {
+      return false;
+    }
+    // 3. The VRF certificate is valid for this slot and yields the carried output.
+    Optional<byte[]> output =
+        SodiumVrf.verify(d.vrfVkey(), LeaderElection.vrfInput(d.slot(), epochNonce), d.vrfProof());
+    if (output.isEmpty() || !Arrays.equals(output.get(), d.vrfOutput())) {
+      return false;
+    }
+    // 4. The leader value clears the stake threshold (σ-dependent; skipped when not checking
+    // leadership — e.g. past the snapshot epoch where the per-epoch stake distribution is not yet
+    // maintained).
+    if (!checkLeadership) {
+      return true;
+    }
+    return LeaderElection.isLeader(LeaderElection.leaderValue(d.vrfOutput()), sigma, activeSlotCoeff);
+  }
+
+  /**
+   * The fields of a Conway {@code [header_body, kes_signature]} the trust-chain checks consume,
+   * decoded once. A private, single-use carrier that never escapes {@link #verify}; the byte[]
+   * fields are intentionally <em>not</em> defensively copied (per-block hot path, no aliasing risk).
+   */
+  private record DecodedHeader(
+      long slot,
+      byte[] issuerVkey,
+      byte[] vrfVkey,
+      byte[] vrfOutput,
+      byte[] vrfProof,
+      byte[] hotKesVkey,
+      long counter,
+      long ocertKesPeriod,
+      byte[] ocertSigma,
+      byte[] headerBody,
+      byte[] kesSignature) {}
+
+  /**
+   * Decode {@code [header_body, kes_signature]} and the 10-field {@code header_body} into the fields
+   * {@link #verify} needs. Empty when the header is structurally malformed (a negative slot) — the
+   * one decode-boundary check, kept apart from the cryptographic trust-chain checks.
+   */
+  private static Optional<DecodedHeader> decodeHeader(byte[] header) {
     CborReader r = new CborReader(MemorySegment.ofArray(header));
     r.readArrayHeader(); // [header_body, kes_signature]
     byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
@@ -111,7 +173,7 @@ public final class HeaderValidator {
     h.readUInt(); // 0 block_number
     long slot = h.readUInt(); // 1 slot
     if (slot < 0) {
-      return false; // slot must be non-negative
+      return Optional.empty(); // slot must be non-negative
     }
     if (h.peekMajorType() == 7) {
       h.readNull(); // 2 prev_hash = null (genesis)
@@ -131,35 +193,18 @@ public final class HeaderValidator {
     long ocertKesPeriod = h.readUInt();
     byte[] ocertSigma = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
     // field 9 (protocol_version) is not needed here.
-
-    // 1. The cold key authorized the hot KES key.
-    OperationalCert ocert = new OperationalCert(hotKesVkey, counter, ocertKesPeriod, ocertSigma);
-    if (!ocert.verify(issuerVkey)) {
-      return false;
-    }
-    // 2. KES period window + signature over the header_body. floorDiv (not /) to match ForgeLoop's
-    // period math — identical for slot >= 0, but consistent at the boundary if a slot were
-    // negative.
-    long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
-    if (!ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS))) {
-      return false;
-    }
-    int keyPeriod = Math.toIntExact(blockKesPeriod - ocertKesPeriod);
-    if (!Sum6Kes.verify(hotKesVkey, keyPeriod, headerBody, kesSignature)) {
-      return false;
-    }
-    // 3. The VRF certificate is valid for this slot and yields the carried output.
-    Optional<byte[]> output =
-        SodiumVrf.verify(vrfVkey, LeaderElection.vrfInput(slot, epochNonce), vrfProof);
-    if (output.isEmpty() || !Arrays.equals(output.get(), vrfOutput)) {
-      return false;
-    }
-    // 4. The leader value clears the stake threshold (σ-dependent; skipped when not checking
-    // leadership — e.g. past the snapshot epoch where the per-epoch stake distribution is not yet
-    // maintained).
-    if (!checkLeadership) {
-      return true;
-    }
-    return LeaderElection.isLeader(LeaderElection.leaderValue(vrfOutput), sigma, activeSlotCoeff);
+    return Optional.of(
+        new DecodedHeader(
+            slot,
+            issuerVkey,
+            vrfVkey,
+            vrfOutput,
+            vrfProof,
+            hotKesVkey,
+            counter,
+            ocertKesPeriod,
+            ocertSigma,
+            headerBody,
+            kesSignature));
   }
 }
