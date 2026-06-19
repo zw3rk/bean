@@ -16,6 +16,10 @@
  */
 package com.zw3rk.bean.sentry.event;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.HexFormat;
 
 /**
@@ -48,5 +52,27 @@ public record RawObject(Kind kind, byte[] sha256, byte[] bytes) {
   /** A {@code local-spool://}-scheme reference for an artifact not yet uploaded. */
   public String localRef() {
     return "local-spool://" + key();
+  }
+
+  /** Encode as CBOR {@code [kindOrdinal, sha256, bytes]} — the on-spool form for the raw queue. */
+  public byte[] toCbor() {
+    return new CborWriter()
+        .writeArrayHeader(3)
+        .writeUInt(kind.ordinal())
+        .writeBytes(sha256)
+        .writeBytes(bytes)
+        .toByteArray();
+  }
+
+  /** Decode the {@link #toCbor()} form. */
+  public static RawObject fromCbor(byte[] cbor) {
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    if (r.readArrayHeader() != 3) {
+      throw new IllegalArgumentException("RawObject: expected a 3-element array");
+    }
+    Kind kind = Kind.values()[(int) r.readUInt()];
+    byte[] sha = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] bytes = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return new RawObject(kind, sha, bytes);
   }
 }
