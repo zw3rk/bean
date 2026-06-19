@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Block diffusion: how a forged block reaches the network, and what triggers a pull"
+---
+
 # Block diffusion: how a forged block reaches the network, and what *exactly* triggers a pull
 
 > Cross-checked against the Haskell reference (`ouroboros-network`, `ouroboros-consensus`) and
