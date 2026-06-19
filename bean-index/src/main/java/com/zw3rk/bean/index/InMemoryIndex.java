@@ -71,6 +71,8 @@ public final class InMemoryIndex {
   private final Map<Credential, Set<OutputRef>> byStakeCred = new HashMap<>();
   private final Map<AssetId, Set<OutputRef>> byAsset = new HashMap<>();
   private final Map<String, Set<OutputRef>> byPolicy = new HashMap<>();
+  private final Map<String, Set<OutputRef>> byCreatingTx = new HashMap<>();
+  private final Map<String, Set<OutputRef>> bySpendingTx = new HashMap<>();
 
   // --- side tables ------------------------------------------------------------------------------
   private final Map<String, TxRecord> txById = new HashMap<>();
@@ -193,6 +195,7 @@ public final class InMemoryIndex {
     matches.put(ref, match);
     undo.add(() -> matches.remove(ref));
 
+    addToIndex(undo, byCreatingTx, ref.txIdHex(), ref);
     addToIndex(undo, byAddress, HEX.formatHex(address), ref);
     Credential pay = Addresses.paymentCredentialOf(address);
     if (pay != null) {
@@ -234,6 +237,7 @@ public final class InMemoryIndex {
         existing.withSpend(new Match.Spend(point, spendingTxId, inputIndex, null));
     matches.put(ref, spent);
     undo.add(() -> matches.put(ref, existing));
+    addToIndex(undo, bySpendingTx, HEX.formatHex(spendingTxId), ref);
   }
 
   private void applyMint(BlockUndo undo, AssetId asset, BigInteger qty, long slot) {
@@ -374,6 +378,16 @@ public final class InMemoryIndex {
 
   public List<Match> matchesByPolicy(byte[] policyId) {
     return resolve(byPolicy.get(HEX.formatHex(policyId)));
+  }
+
+  /** Outputs created by transaction {@code txId} (its produced outputs). */
+  public List<Match> createdBy(byte[] txId) {
+    return resolve(byCreatingTx.get(HEX.formatHex(txId)));
+  }
+
+  /** Outputs consumed (spent) by transaction {@code txId} (the UTxOs it spent). */
+  public List<Match> spentBy(byte[] txId) {
+    return resolve(bySpendingTx.get(HEX.formatHex(txId)));
   }
 
   public Optional<byte[]> datum(byte[] hash) {
