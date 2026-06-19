@@ -207,29 +207,44 @@ diffusion are pure bean code and tested end-to-end — a cast vote verifies unde
 and is a valid prime-order G1 point, the same structural check the live relay applies
 (`LeiosVoteCasterTest`, `LeiosVoteDiffuseTcpTest`).
 
-**What is unconfirmed (PIN-AT-BUILD — following bean's working convention until we can read upstream
-/ the freeze lands):**
+### CONFIRMED (2026-06-19) — pinned from `intersectmbo/ouroboros-consensus@leios-prototype`
 
-- **Signing-message preimage.** bean signs `slot_no` as **8-byte big-endian** ‖ the **32-byte
-  `eb_hash`** (`LeiosVote.signingMessage`, mirroring the Praos VRF `word64BE(slot)`). The prototype's
-  exact preimage is **not** confirmed: the relay does not expose the committee key registry, so a
-  live vote cannot be verified against a known key to reverse the message. **To confirm:** read the
-  vote-signing in ouroboros-consensus **PR #2074** (`LeiosDemoTypes` / the demo voting code) — the
-  exact bytes fed to the BLS sign.
-- **Vote `slot` semantics.** Whether the vote's `slot` is the **EB's** slot (what bean uses, from
-  the EB point) or the **announcing RB's** slot is unconfirmed. Same source to confirm.
-- **BLS ciphersuite / DST.** bean uses IETF `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_` (min-sig;
-  `BlsVote`). The prototype's ciphersuite is unconfirmed. **To confirm:** `crypto-benchmarks.rs` +
-  cardano-base — re-pin with golden vectors at the freeze.
-- **`voter_id` derivation.** It is the index into the epoch's Fait-Accompli committee, which derives
-  from the magic-164 **stake distribution** bean does not track (UTxO-only). `LeiosCommittee.voterId`
-  (the algorithm) exists; `--voter-id` is supplied explicitly until the snapshot is available.
-- **On-chain vote-key registration.** How a pool binds to its BLS voting key on-chain is pre-freeze
-  (needs Leios-aware cli/cert support on the testnet node).
+Read the actual source (`LeiosDemoTypes.hs`, `LeiosVoting.hs`, `Shelley/Ledger/Ledger.hs`). bean's
+earlier guesses (DST `"Leios"`, `slot_be8 ‖ ebHash`, standalone keygen) are **all wrong for the
+prototype**. The exact scheme:
 
-Consequence: bean's votes are **well-formed and self-consistent**, but the live node will only
-*accept* them once (a) the key is registered and (b) the signing-message/ciphersuite match. Until
-then this is validated by bean↔bean (cast → diffuse → a peer verifies), not against the live relay.
+- **Crypto:** `type LeiosDSIGN = BLS12381MinSigDSIGN` — BLS12-381 **min-sig** (48-byte G1 sig, 96-byte
+  G2 vkey). ✓ matches the live 48B observation.
+- **Sign context:** `minSigPoPDST = BLS12381SignContext (Just
+  "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_") Nothing` — the **IETF POP** ciphersuite as the DST,
+  and **NO augmentation** (the second field is `Nothing`). (Ironically this is bean's *deleted* legacy
+  `BlsVote.sign` DST — not the `"Leios"` DST from `crypto-benchmarks.rs`, which is the CIP end-state.)
+- **Signed message** = `getSignableRepresentation(point)` = `toStrictByteString (encode slotNo <>
+  encodeBytes ebHash)` — a **flat concat** of `CBOR-uint(slot)` (canonical minimal width, *not*
+  fixed 8-byte) and `CBOR-bytes(ebHash)` (`0x58 0x20 ‖ 32 bytes`). `signDSIGN minSigPoPDST point sk`.
+- **Vote key derivation (the credentials answer):** every pool's BLS **signing key is DERIVED from
+  its pool id** — `getLeiosCommittee` (Dijkstra instance) does
+  `deriveVerKeyDSIGN (rawDeserialiseSignKeyDSIGN (blake2b224(coldVKey)[28B] <> 0x00000000))` for each
+  pool in `nesPd` (the stake-pool distribution). Flagged `-- FIXME: REMOVE THIS. Interprets cold key
+  hashes as signing keys`. ⇒ **there is NO separate BLS key and NO registration** on the prototype —
+  your **pool cold key IS your vote key** (its 28-byte hash, zero-padded to 32, read as the BLS
+  scalar). `make leios-keygen` (a standalone key) is the CIP end-state, **not** the prototype.
+- **Committee / voter_id:** `mkCommitteeEveryoneVotes` — **every** pool in `nesPd` votes (no σ_c, no
+  sortition — the demo is "everyone votes"); weight = normalized stake; `voterId` =
+  `findIndex (== vk)` in the **stake-weight-sorted** committee (`sortOn fst`). So to compute its
+  `voterId` bean needs the magic-164 **pool distribution** (still stake-snapshot-gated).
+- **Vote wire** = `[slot, ebHash, word16 voterId, sig]` (`encodeLeiosVote`) — bean's
+  `DemoLeiosNotify.Vote` already matches; only the **signature** was wrong.
+- **Validation** (`validateLeiosVote`): `verifyDSIGN minSigPoPDST vk point sig` + the signer's
+  `voterId` must resolve in the committee. So a vote is accepted iff the signature matches the derived
+  vk and the pool is in `nesPd`.
+
+**What bean must change to cast accepted votes:** (1) derive the voting key as
+`pad32(blake2b224(coldVKey))` read as a BLS min-sig scalar (match cardano-base
+`rawDeserialiseSignKeyDSIGN` endianness/reduction — pin a golden vector); (2) sign with the **IETF POP
+DST, no augmentation**, over `CBOR(slot) ‖ CBOR_bytes(ebHash)` (restore the deleted `sign` path as a
+demo signer); (3) compute `voterId` as the index in the stake-weight-sorted `nesPd` committee.
+These are the only blockers — the wire shape + diffusion are already correct.
 
 ## Onboarding reality (2026-06-19) — two distinct artifacts; the deployed net IS registerable
 

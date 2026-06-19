@@ -156,17 +156,20 @@ faucet + standard genesis ⇒ **pool registration is permissionless**, exactly l
 and demo pools have **no BLS file** ⇒ the patched node either **derives** the vote key from existing
 key material or expects a new cert — **the open question (pin from PR #2074 / patched cardano-cli)**.
 
-### Credentials: can we reuse Preview/Preprod keys? — YES (with one new key)
+### Credentials: can we reuse Preview/Preprod keys? — YES, fully (pinned 2026-06-19)
 - **Key *files* (cold/VRF/KES) are network-agnostic** — keep one set across preview/preprod/Leios.
-- **With faucet access you CAN participate:** fund a magic-164 address, submit a pool-registration
-  cert (deposit from faucet funds), delegate stake — the standard SPO flow (the M4.5 Preview analogue,
-  submittable via bean's N2C socket or cardano-cli). Stake then makes you committee- + leader-eligible.
-- **The only genuinely-new credential is the Leios BLS voting key.** If the node *derives* it from the
-  pool's existing keys, your current credentials suffice as-is; if it needs a separate registration,
-  that one key is new. Pin which from PR #2074. (`make leios-keygen` mints a standalone key — the
-  CIP-0164 end-state model.)
-- **Verdict:** reuse the Praos keypairs *and* actually play (faucet unblocks registration + stake);
-  the BLS vote key is the one new/maybe-derived piece to resolve.
+- **With faucet access you participate via the standard SPO flow:** fund a magic-164 address, submit a
+  pool-registration cert (deposit 500 ADA + 2 ADA from faucet funds), delegate stake — the M4.5
+  Preview analogue (submittable via bean's N2C socket or cardano-cli). Stake ⇒ committee + leader.
+- **No new BLS credential.** The prototype **derives** the vote key from the pool id:
+  `getLeiosCommittee` (Dijkstra, `Shelley/Ledger/Ledger.hs`) does `rawDeserialiseSignKeyDSIGN(
+  blake2b224(coldVKey)[28B] <> 0x00000000)` per pool in `nesPd` (flagged `FIXME: REMOVE THIS`). So
+  **your cold key IS your Leios vote key** — register + stake and you're a voter automatically. (The
+  standalone `make leios-keygen` is the CIP end-state, **not** the prototype; bean must instead derive
+  from the cold-key hash — see testnet-wire.md §CONFIRMED.)
+- **Verdict:** reuse exactly your existing pool credentials — *nothing new to generate or register*
+  for the prototype. The only freeze-gated future change is the CIP end-state's real registered BLS
+  key (Dijkstra), which replaces the cold-key-hash hack.
 
 ### Do we need to be in the topology, or does stake suffice? (P2P)
 - **Leios adds no new peer-discovery** — `LeiosNotify`/`LeiosFetch` ride the same N2N mux + the same
@@ -205,8 +208,11 @@ key material or expects a new cert — **the open question (pin from PR #2074 / 
 - **Track A — live public relay (cheap):** A1 get bean into the testnet topology (operator) to be
   *dialed*; A2 diagnose why `LeiosNotify` is withheld on the combined connection; A3 **read PR #2074**
   to pin the vote preimage + BLS-key derivation (fixes #2).
-- **Track B — vote/produce on the DEPLOYED net (faucet unblocks it):** B0 pin the BLS vote-key
-  mechanism + vote preimage (PR #2074) — gates everything; B1 fund a magic-164 address from the
+- **Track B — vote/produce on the DEPLOYED net (faucet unblocks it):** B0 **[done — pinned
+  2026-06-19]** the vote scheme (IETF-POP DST, no aug, `CBOR(slot)‖CBOR_bytes(ebHash)`; vote key =
+  `pad32(blake2b224(coldVKey))`; voterId = index in stake-sorted `nesPd`). The bean code fix:
+  derive the key from the cold-key hash + restore an IETF-POP-DST demo signer + sort-based voterId;
+  B1 fund a magic-164 address from the
   faucet, register bean's pool (cold/VRF/KES reused; deposit from faucet; declare a relay), delegate
   faucet stake → committee/leader-eligible; B2 wire the **live vote loop** (`LeiosVoteCaster` driven
   by the follower) and confirm the live relay *accepts* bean's votes; B3 wire the **forge loop**
