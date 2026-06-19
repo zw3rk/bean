@@ -27,10 +27,15 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Trustless from-genesis sync over N2N (M8-net, stage 3): intersect at <b>origin</b> on a peer,
@@ -73,10 +78,27 @@ public final class FromGenesisSync {
   /** What one sync run accomplished. */
   public record Result(long blocksStored, long chainLinkViolations, long witnessViolations) {}
 
+  /** Sentinels (identity-compared) marking end-of-stream on the inter-stage queues. */
+  private static final List<Point> END_POINTS = new ArrayList<>();
+
+  private static final List<byte[]> END_BLOCKS = new ArrayList<>();
+
+  private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
+
   /**
    * Sync forward from origin until {@code maxBlocks} blocks are stored or the peer's tip is
-   * reached. Returns the run summary; the {@link ChainStore}/{@link
-   * com.zw3rk.bean.storage.ImmutableDb} hold the validated chain.
+   * reached, as a <b>three-stage overlapped pipeline</b> so the ChainSync round-trip, the
+   * BlockFetch download, and the (CPU-bound) validate+store run concurrently instead of serially —
+   * hiding the network RTT behind the download and the download behind validation:
+   *
+   * <ol>
+   *   <li><b>header</b> — pipeline ChainSync, push windows of points to {@code pointWindows};
+   *   <li><b>fetch</b> — BlockFetch each window as a range, unwrap, push to {@code blockBatches};
+   *   <li><b>store</b> (this thread) — {@link ChainStore#applyAndStore} each batch in order.
+   * </ol>
+   *
+   * Bounded queues give backpressure; a KeepAlive prober keeps the connection live across long
+   * runs. Order is preserved end-to-end (each stage is single-threaded and FIFO).
    */
   public Result run(long maxBlocks) {
     try (Mux mux = Mux.connectTcp(host, port, 15_000)) {
@@ -87,34 +109,151 @@ public final class FromGenesisSync {
       }
       ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       BlockFetchClient bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
+      KeepAliveClient ka = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
 
       if (!(cs.findIntersect(List.of(Point.ORIGIN)) instanceof ChainSyncMessage.IntersectFound)) {
         throw new ProtocolException("peer did not accept the origin intersection");
       }
       cs.requestNext(); // the cursor's RollBackward to origin (consume it)
 
-      long stored = 0;
-      while (stored < maxBlocks) {
-        int w = (int) Math.min(window, maxBlocks - stored);
-        List<Point> points = nextWindow(cs, w);
-        if (points.isEmpty()) {
-          break; // reached the peer's tip
+      BlockingQueue<List<Point>> pointWindows = new ArrayBlockingQueue<>(4);
+      BlockingQueue<List<byte[]>> blockBatches = new ArrayBlockingQueue<>(4);
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+      AtomicBoolean stop = new AtomicBoolean(false);
+
+      Thread headerStage =
+          Thread.ofVirtual()
+              .name("sync-header")
+              .start(
+                  () -> {
+                    try {
+                      long produced = 0;
+                      while (produced < maxBlocks && !stop.get()) {
+                        int w = (int) Math.min(window, maxBlocks - produced);
+                        List<Point> pts = nextWindow(cs, w);
+                        if (pts.isEmpty()) {
+                          break; // reached the peer's tip
+                        }
+                        pointWindows.put(pts);
+                        produced += pts.size();
+                      }
+                    } catch (Throwable t) {
+                      fail(failure, stop, t);
+                    } finally {
+                      putQuietly(pointWindows, END_POINTS);
+                    }
+                  });
+
+      Thread fetchStage =
+          Thread.ofVirtual()
+              .name("sync-fetch")
+              .start(
+                  () -> {
+                    boolean sawEnd = false;
+                    try {
+                      while (!stop.get()) {
+                        List<Point> pts = pointWindows.take();
+                        if (pts == END_POINTS) {
+                          sawEnd = true;
+                          break;
+                        }
+                        List<byte[]> raw =
+                            bf.fetchRange(pts.get(0), pts.get(pts.size() - 1), pts.size());
+                        List<byte[]> bare = new ArrayList<>(raw.size());
+                        for (byte[] b : raw) {
+                          bare.add(unwrap(b));
+                        }
+                        blockBatches.put(bare);
+                      }
+                    } catch (Throwable t) {
+                      fail(failure, stop, t);
+                    } finally {
+                      // Only when we did NOT consume END normally (error/stop): drain so the header
+                      // stage's pending put unblocks and it can finish (it always puts END last).
+                      if (!sawEnd) {
+                        drain(pointWindows, END_POINTS);
+                      }
+                      putQuietly(blockBatches, END_BLOCKS);
+                    }
+                  });
+
+      Thread keepAlive = startKeepAlive(ka, stop);
+
+      try {
+        List<byte[]> batch;
+        while ((batch = blockBatches.take()) != END_BLOCKS) {
+          store.applyAndStore(batch);
         }
-        // We collected exactly this many consecutive points, so cap the batch at that (the
-        // slot-span
-        // heuristic under-counts across Byron EBBs, which share a slot with their successor).
-        List<byte[]> fetched =
-            bf.fetchRange(points.get(0), points.get(points.size() - 1), points.size());
-        List<byte[]> bare = new ArrayList<>(fetched.size());
-        for (byte[] b : fetched) {
-          bare.add(unwrap(b));
-        }
-        store.applyAndStore(bare);
-        stored += bare.size();
+      } catch (Throwable t) {
+        fail(failure, stop, t);
+        drain(blockBatches, END_BLOCKS); // unblock the fetch stage so it can finish
+      }
+
+      stop.set(true);
+      headerStage.join();
+      fetchStage.join();
+      keepAlive.interrupt();
+      Throwable t = failure.get();
+      if (t != null) {
+        throw new ProtocolException("from-genesis sync failed: " + t, t);
       }
       return new Result(
           store.storedBlocks(), store.chainLinkViolations(), store.replay().witnessViolations());
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new ProtocolException("from-genesis sync interrupted", e);
     }
+  }
+
+  private static void fail(AtomicReference<Throwable> failure, AtomicBoolean stop, Throwable t) {
+    failure.compareAndSet(null, t);
+    stop.set(true);
+  }
+
+  private static <T> void putQuietly(BlockingQueue<T> q, T sentinel) {
+    try {
+      q.put(sentinel);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  /**
+   * Drain {@code q} until its end {@code sentinel}, so a producer blocked on {@code put} unblocks.
+   */
+  private static <T> void drain(BlockingQueue<T> q, T sentinel) {
+    try {
+      while (q.take() != sentinel) {
+        // discard
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  /**
+   * A KeepAlive prober that pings every 20 s until {@code stop} — keeps a long sync's link alive.
+   */
+  private static Thread startKeepAlive(KeepAliveClient ka, AtomicBoolean stop) {
+    return Thread.ofVirtual()
+        .name("sync-keepalive")
+        .start(
+            () -> {
+              int cookie = 0;
+              while (!stop.get()) {
+                try {
+                  Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
+                  if (stop.get()) {
+                    return;
+                  }
+                  ka.probe(cookie++ & 0xffff);
+                } catch (InterruptedException e) {
+                  return;
+                } catch (RuntimeException e) {
+                  return; // connection going away — let the main stages report the real cause
+                }
+              }
+            });
   }
 
   /**

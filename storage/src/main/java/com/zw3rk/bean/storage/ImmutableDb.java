@@ -108,6 +108,20 @@ public final class ImmutableDb implements AutoCloseable {
    */
   public synchronized void append(
       long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {
+    append(blockNo, slotNo, hash, header, body, true);
+  }
+
+  /**
+   * Append a block, fsync'ing only when {@code fsync} is true. A bulk loader (the from-genesis
+   * sync) appends a whole batch with {@code fsync=false} and calls {@link #sync()} once at the end
+   * — one fsync per batch instead of per block, the throughput lever for tiny (Byron) blocks. Still
+   * crash-safe: a power loss drops the un-fsync'd tail (the half-written record is dropped on the
+   * next open by {@link #rebuildIndex}), and the sync resumes by re-fetching from the last stored
+   * block. Use {@code fsync=true} (the {@link #append(long, long, byte[], byte[], byte[])}
+   * overload) for a settling tip block that must be individually durable.
+   */
+  public synchronized void append(
+      long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body, boolean fsync) {
     if (blockNo < 0) {
       throw new StorageException("negative block number: " + blockNo);
     }
@@ -136,8 +150,10 @@ public final class ImmutableDb implements AutoCloseable {
           ByteBuffer.allocate(Integer.BYTES + header.length + Integer.BYTES + body.length);
       suffix.putInt(header.length).put(header).putInt(body.length).put(body).flip();
       appendOffset = writeFullyAt(suffix, p);
-      channel.force(false); // fsync the settled block so a crash/power-loss cannot lose it (C-2)
-      // Publish the entry only after the bytes it points at are on disk and fsync'd.
+      if (fsync) {
+        channel.force(false); // fsync the settled block so a crash/power-loss cannot lose it (C-2)
+      }
+      // Publish the entry only after the bytes it points at are on disk (and fsync'd when asked).
       indexBlock(
           new Entry(blockNo, slotNo, hash, headerOffset, header.length, bodyOffset, body.length));
     } catch (IOException e) {
@@ -188,6 +204,15 @@ public final class ImmutableDb implements AutoCloseable {
   /** Number of blocks stored. */
   public long size() {
     return blockCount;
+  }
+
+  /** Force any buffered appends to disk — call after a batch of {@code append(..., false)}. */
+  public synchronized void sync() {
+    try {
+      channel.force(false);
+    } catch (IOException e) {
+      throw new StorageException("fsync failed", e);
+    }
   }
 
   @Override

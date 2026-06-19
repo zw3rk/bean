@@ -43,7 +43,7 @@ public final class FromGenesisSyncMain {
     long magic = 764824073L; // mainnet
     long byronSlotsPerEpoch = 21600;
     long max = Long.MAX_VALUE;
-    int window = 1000;
+    int window = 500; // ChainSync pipeline / BlockFetch range; the mainnet peer resets at ~1000
     Path dbPath = Path.of("from-genesis.immutabledb");
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {

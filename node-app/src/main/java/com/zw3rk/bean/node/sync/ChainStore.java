@@ -89,17 +89,22 @@ public final class ChainStore {
   public void applyAndStore(List<byte[]> eraTaggedBlocks) {
     // Phase 1 — ledger validation (UTXOW + conservation + UTxO fold) over the whole batch.
     replay.applyBlocks(eraTaggedBlocks);
-    // Phase 2 — chain-link + persist, in order.
+    // Phase 2 — chain-link + persist, in order. Append the whole batch without a per-block fsync,
+    // then fsync once at the end — the throughput lever for tiny (Byron) blocks, where a fsync per
+    // block otherwise dominates. Crash-safe for a bulk sync: a power loss drops the un-fsync'd
+    // tail,
+    // which the next run re-fetches from the last stored block.
     for (byte[] block : eraTaggedBlocks) {
       Meta m = decodeMeta(block);
       if (lastHash != null && m.prevHash().length > 0 && !Arrays.equals(m.prevHash(), lastHash)) {
         chainLinkViolations++;
       }
-      db.append(nextBlockNo, m.slot(), m.hash(), m.header(), block);
+      db.append(nextBlockNo, m.slot(), m.hash(), m.header(), block, false);
       nextBlockNo++;
       storedBlocks++;
       lastHash = m.hash();
     }
+    db.sync();
   }
 
   /** Extract (slot, hash, prevHash, header) from an era-tagged block — Byron or segwit. */
