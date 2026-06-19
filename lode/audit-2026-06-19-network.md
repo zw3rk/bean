@@ -124,6 +124,28 @@ buffer bound, not a backpressure queue — bounded, by design).
 
 ---
 
+## Cross-branch reality check (the audit/remediation above is master-scoped)
+
+The "dormant / not-wired" framing for the peer-discovery subsystem (§6) is accurate for **master**
+and `work/tx-fuzzer-hardening`, but **stale relative to the in-flight `m8-net-genesis-sync` branch**
+(10 ahead / 12 behind master, not merged). That branch adds a `node-app/.../sync/` package
+(`FromGenesisSync`, `PeerDiscovery`, `GenesisSyncProbe`) — a **trustless from-genesis N2N sync with
+live P2P discovery + parallel multi-peer BlockFetch + continuous/transitive PeerSharing**. So P2P
+*is* wired there (in its own `*Main` entry points, not the default `FullNodeMain` follow).
+
+Implications:
+- **PS-1 gap on M8 (ported):** M8's live `PeerDiscovery` dialed every discovered / peer-shared
+  address **unfiltered** (no loopback/private/own filter), and the `PublicAddressFilter` from this
+  remediation isn't on that branch. PS-1 was ported there (applied in `PeerDiscovery.toPeer`, which
+  every discovery path funnels through; seeds — operator roots — stay unfiltered).
+- **CONS-1/5/10:** still **monitor-only on the default single-peer follow path** on *all three*
+  branches (`HeaderMonitor` "never throws/rejects"). Enforcement exists only in the multi-peer
+  `PeerHeaderValidator` (`--peers`); M8's `FromGenesisSync` explicitly defers header enforcement
+  ("layered separately") — its new commits add transport/storage, no header validator. So the
+  enforce-flip is **not** done anywhere on the default path.
+
+---
+
 ## Deployment framing (decides every severity)
 
 The exposed surface depends entirely on how the node is run:
