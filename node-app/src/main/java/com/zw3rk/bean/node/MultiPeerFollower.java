@@ -379,6 +379,23 @@ public final class MultiPeerFollower {
       if (w != null) {
         w.set(false);
       }
+      // Close the live session to UNBLOCK the peer thread's in-flight read. runPeer parks in
+      // session.requestNext() (a blocking ChainSync read that can wait up to the mux read timeout,
+      // ~77s) and only re-checks the wanted flag between reads, so a stop signal alone leaves the
+      // thread alive — and counted in `threads.size()` — for up to that long. At a high churn rate
+      // (e.g. --ledger-peers 25 re-selecting every 60s) stopped threads then pile up faster than
+      // they are reaped, the connection set grows without bound, and the follow loop is starved
+      // until the chain wedges (observed live). Closing throws in requestNext → runPeer's try-with-
+      // resources tears the session down and the thread exits this cycle, capping the active set
+      // near the desired count. Best-effort: a null/already-closed session just exits on the flag.
+      PeerSession s = sessions.get(peer);
+      if (s != null) {
+        try {
+          s.close();
+        } catch (RuntimeException ignore) {
+          // already closing / racing runPeer's own teardown — the wanted flag still ends it
+        }
+      }
     }
     threads
         .entrySet()
