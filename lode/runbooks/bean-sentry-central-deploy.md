@@ -41,30 +41,32 @@ nix develop -c make sentry-dist
 
 ### NixOS deployment (infra/ops `x86_64-intelligence`)
 
-The box is a NixOS host (`hosts/x86_64-intelligence.nix`). The sentry services deploy via
-`modules/bean-sentry.nix` (+ `modules/bean-sentry-package.nix`): systemd units for ingest /
-enricher / fork-tracker, and **one `agents.<name>` unit per network** (a single agent process
-speaks exactly one N2N network — see below). Wire it into the host:
+The packaging **and** the NixOS module live in the **cardano-bean flake** (single source of truth,
+versioned with the code): `packages.<system>.bean-sentry` (the four apps, pure JDK, **JRE bundled**
+— so the importing host needs no JDK of its own) and `nixosModules.bean-sentry`. The host just adds
+cardano-bean as a flake input and wires it in:
 
 ```nix
-imports = [ ../modules/bean-sentry.nix ];
+# flake inputs:  cardano-bean.url = "github:angerman/cardano-bean";
+# host (x86_64-intelligence):
+imports = [ inputs.cardano-bean.nixosModules.bean-sentry ];
 services.bean-sentry = {
-  package = pkgs.callPackage ../modules/bean-sentry-package.nix { src = inputs.cardano-bean; jdk25 = <a JDK 25>; };
-  jrePackage = <a JDK 25>;
+  package = inputs.cardano-bean.packages.${pkgs.system}.bean-sentry;
   ingest.enable = true; enricher.enable = true; forktracker.enable = true;
+  # ONE agent unit per network (a single agent process speaks exactly one N2N network):
   agents.preview = { network = "preview"; peers = [ "preview-node.world.dev.cardano.org:30002" ]; };
   agents.leios   = { network = "leios"; magic = 164; peers = [ "leios-node.play.dev.cardano.org:3001" ]; };
 };
 ```
 
-> **PREREQUISITE — JDK 25.** This nixpkgs pin has **no JDK 25** (`pkgs.jdk` is 21.x; `jdk25` /
-> `temurin-bin-25` are absent). The apps are Java-25 bytecode, so a JRE ≥ 25 is mandatory — bump
-> nixpkgs to one that ships `jdk25`, add an overlay, or reuse cardano-bean's `temurin-bin-25`. The
-> module asserts the version and fails the build with this guidance otherwise.
+> **JDK 25 is no longer an infra prerequisite.** The package bundles its own JRE 25
+> (`wrapProgram --set-default JAVA_HOME`), built from cardano-bean's nixpkgs (which ships
+> `temurin-bin-25`). The importing host's nixpkgs needs nothing — `jrePackage` is an optional
+> override only. (`services.bean-sentry.jrePackage`, if set, must be ≥ 25; an assertion checks it.)
 >
-> **`bean-sentry-package.nix`** builds the four apps with gradle; its `depsHash` (the fixed-output
-> dependency cache) must be pinned on the **first** `nix build` — leave `lib.fakeHash`, build, copy
-> the `got:` hash. (Standard gradle-in-nix; re-pin when deps change.)
+> The package's gradle dependency cache is a fixed-output derivation; its `depsHash` is pinned in
+> `nix/bean-sentry.nix` and re-pinned when dependencies change (build once with `lib.fakeHash`, copy
+> the printed `got:` hash).
 
 ## 2. Resource budget (64 GB · 4c/8t)
 

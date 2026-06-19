@@ -174,5 +174,18 @@
         };
 
         formatter = pkgs.nixpkgs-fmt;
-      });
+
+        # bean-sentry pipeline apps (ingest/enricher/fork-tracker/agent) — pure JDK, JRE bundled,
+        # so importing systems need no JDK of their own. The NixOS module below runs these.
+        # (Building targets the host system; the deps hash is platform-independent.)
+        packages.bean-sentry = pkgs.callPackage ./nix/bean-sentry.nix {
+          inherit jdk gradle;
+          src = self;
+        };
+      }) // {
+        # System-independent output: the NixOS module an importing host wires in via
+        #   imports = [ inputs.cardano-bean.nixosModules.bean-sentry ];
+        #   services.bean-sentry.package = inputs.cardano-bean.packages.${system}.bean-sentry;
+        nixosModules.bean-sentry = import ./nix/bean-sentry-module.nix;
+      };
 }
