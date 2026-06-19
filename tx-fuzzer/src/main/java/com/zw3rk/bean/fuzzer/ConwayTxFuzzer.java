@@ -119,6 +119,22 @@ public final class ConwayTxFuzzer {
             REJECT_ANY,
             "array header declares 2^63-1 elements, no data — must reject cleanly, not"
                 + " pre-allocate"));
+    c.add(
+        new AdversarialTx(
+            "l0-deep-nesting-bomb",
+            standalone(bodyWithValueAtKey11(deepNestedArray(70_000)), emptyWits(), true, null),
+            L0_CBOR,
+            REJECT_ANY,
+            "70 000-deep nested array in a skipped body field — must trip the iterative skip's"
+                + " depth backstop with a clean error, never StackOverflow"));
+    c.add(
+        new AdversarialTx(
+            "l0-bytestring-length-bomb",
+            standalone(bodyWithValueAtKey11(hugeByteStringHeader()), emptyWits(), true, null),
+            L0_CBOR,
+            REJECT_ANY,
+            "a byte string declaring 2^63-1 bytes with no data — must reject on underflow, not"
+                + " allocate"));
 
     // ---- CRYPTO: malformed/forged witnesses — reject in ANY mode (the Dugite class, C1/C3). ----
     byte[] tail64 = filled(64, 0x11);
@@ -275,15 +291,14 @@ public final class ConwayTxFuzzer {
     return g;
   }
 
-  /** A deeply nested array (depth 1..50000) — probes recursive decode for StackOverflow (C8). */
+  /**
+   * A standalone tx whose body carries a deeply nested array (depth 1..200000) in a skipped field —
+   * exercises the iterative skip's depth backstop (C8). Depths past 65536 must reject cleanly; none
+   * may StackOverflow.
+   */
   static byte[] randomNestingBomb(Random rng) {
-    int depth = 1 + rng.nextInt(50_000);
-    CborWriter w = new CborWriter();
-    for (int i = 0; i < depth; i++) {
-      w.writeArrayHeader(1);
-    }
-    w.writeNull();
-    return w.toByteArray();
+    int depth = 1 + rng.nextInt(200_000);
+    return standalone(bodyWithValueAtKey11(deepNestedArray(depth)), emptyWits(), true, null);
   }
 
   // ---------- body builders for the deterministic corpus ----------
@@ -397,6 +412,57 @@ public final class ConwayTxFuzzer {
         .writeUInt(GOOD_FEE)
         .writeUInt(15) // network_id
         .writeUInt(networkId)
+        .toByteArray();
+  }
+
+  /** A {@code depth}-deep nested CBOR array ({@code [[[…null…]]]}). */
+  private static byte[] deepNestedArray(int depth) {
+    CborWriter w = new CborWriter();
+    for (int i = 0; i < depth; i++) {
+      w.writeArrayHeader(1);
+    }
+    return w.writeNull().toByteArray();
+  }
+
+  /** A byte-string header declaring 2^63-1 bytes (additional-info 27) with no payload. */
+  private static byte[] hugeByteStringHeader() {
+    return new byte[] {
+      (byte) 0x5b,
+      0x7f,
+      (byte) 0xff,
+      (byte) 0xff,
+      (byte) 0xff,
+      (byte) 0xff,
+      (byte) 0xff,
+      (byte) 0xff,
+      (byte) 0xff
+    };
+  }
+
+  /**
+   * A valid body whose script_data_hash slot (key 11, which the decoder {@code skipValue}s) carries
+   * {@code rawValue} instead of a hash — a precise way to drive a pathological value through the
+   * skip path.
+   */
+  private static byte[] bodyWithValueAtKey11(byte[] rawValue) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(INPUT_ID)
+        .writeUInt(INPUT_INDEX)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(filled(29, 0x10))
+        .writeUInt(1)
+        .writeUInt(INPUT_COIN - GOOD_FEE)
+        .writeUInt(2)
+        .writeUInt(GOOD_FEE)
+        .writeUInt(11)
+        .writeEncoded(rawValue)
         .toByteArray();
   }
 
