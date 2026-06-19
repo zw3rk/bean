@@ -86,39 +86,52 @@ session-wedge analysis. dl1332's reject slot (115084824) is *ahead* of its ledge
 so not the *classic* stale-checkpoint-behind-ledger form, but an alignment/validation issue at the
 boundary remains the most likely non-η explanation.
 
-**Prediction (to be settled by the live test below): dl1333 crosses the 1333 boundary cleanly.** If it
-does, #37 is reclassified — *not* a nonce-resumption bug; the dl1332 wedge was misattributed. If it
-*wedges*, capture the **reason** + bean's η_1333 (= loaded `candidate ⭒ lastEpochBlock`) vs the
-canonical (epoch-1333 snapshot field 5) to find the real subtlety.
+**Prediction (settled by the live test below): dl1333 crosses the 1333 boundary cleanly.**
 
-### LIVE test in progress (2026-06-19)
+### LIVE test — RESULT: CLEAN CROSS ✅ (2026-06-19, 00:01:57Z)
 
-The production node is currently on **dl1333/ledger/115149360** — epoch 1332, *past* the **1333**
-candidate-freeze (115171200 − 80k = **115136640**). So it **loads the frozen 1333 candidate** → by
-Hazard 2 it should compute a **wrong η_1333** and **wedge at the 1333 boundary (slot 115171200)**. A
-watcher is tracking the crossing; the outcome is the definitive, unconfounded #37 reproduction:
-- **wedges at 115171200** ⇒ #37 confirmed live; capture bean's η_1333 (= loaded `candidate` ⭒
-  `lastEpochBlock`) vs the canonical to pin the exact field/step.
-- **crosses cleanly** ⇒ dl1333 does *not* reproduce #37 (re-examine the memory / whether it was since
-  fixed).
+The production node was on **dl1333/ledger/115149360** — epoch 1332, *past* the **1333**
+candidate-freeze (115171200 − 80k = **115136640**), so it **loaded the frozen 1333 candidate**. The
+unconfounded outcome:
+
+```
+[23:58:41Z] tip=115170999 bans=1
+[00:00:20Z] tip=115170999 bans=1
+[00:01:57Z] tip=115171304 bans=1   ← crossed the 1333 boundary (115171200), bans UNCHANGED at 1
+=== CLEAN CROSS: tip=115171304 past 1333 boundary, bans=1 ===
+```
+
+It then **kept adopting the canonical chain** in epoch 1333 (blocks 4396001→4396003, runs #215-217)
+and **computed the epoch-1333 leadership schedule** (e.g. BEAN7 → leader slots [115194719, 115196665]).
+Adopting canonical 1333 headers — whose VRF/leader checks consume **η_1333** — means **bean's η_1333
+matches the network's**. So a *past-freeze* loaded candidate yields the **correct** next-epoch η, exactly
+as the source verification predicted.
+
+**Conclusion: #37 ("past-freeze ⇒ wrong η") is a MISATTRIBUTION — not a nonce-resumption bug.** The
+dl1332 wedge (2026-06-18) was a **Hazard-1-class** alignment/db issue at the boundary (no reject reason
+was ever captured), the same confound that fooled the session-wedge analysis. The nonce machinery
+(`loadNonces` + `tickEpoch` + `applyBlock`) is correct for both before- and past-freeze resumption.
 
 ## Test + fix plan (user-requested +/- + regression)
 
 - **Hazard 1 regression:** a stale resume checkpoint *ahead of* the snapshot ledger point ⇒ resume from
   the snapshot, never the checkpoint (no `non-linking` bans).
-- **Hazard 2 / #37 (the controlled repro = #43):** load a *past-freeze* snapshot, fold to the next
-  boundary, and assert bean's `η = candidate ⭒ lastEpochBlock` equals the η a *before-freeze* snapshot
-  self-accumulates to the same boundary (snapshot-1329 is the correct reference). The diff pins which of
-  `{loaded candidate (field 4), loaded lastEpochBlock (field 8), tickEpoch combine}` is off — then fix.
-- **Interim mitigation:** recover/operate from a **before-freeze** snapshot (self-accumulates correct η)
-  with a **clean** `db/preview`; avoid past-freeze snapshots until #37 lands.
+- **#43 (reframed, since #37 is a misattribution):** a **unit** regression that pins the verified
+  invariant — load a *past-freeze* snapshot's `PraosState`, and assert `tickEpoch().epoch ==
+  loaded_candidate ⭒ loaded_lastEpochBlock` equals the canonical next-epoch η (oracle: a fresh
+  post-boundary snapshot's `epoch` field 5, or `cardano-cli query protocol-state`). Plus a `loadNonces`
+  field-mapping assertion against `enforceSize "PraosState" 8`. This locks the source verification so a
+  future field-order/`tickEpoch` regression can't silently reintroduce a *real* past-freeze η bug.
+- **Live proof (already have it):** the CLEAN CROSS above *is* the end-to-end positive test — a
+  past-freeze snapshot crossed a real boundary with the network's η.
 
 ## Recovery recipe (verified 2026-06-19, addresses Hazard 1)
 
 1. (If using a fresh Mithril snapshot) `SnapshotMain --db ~/bean/dl<N>`; check `ls ~/bean/dl<N>/ledger`.
 2. **`mv ~/bean/db/preview aside`** — essential; the stale checkpoint causes the bans.
 3. Restart with `--snapshot ~/bean/dl<N>/ledger/<slot>`. Node rebuilds the ChainDb + follows from the
-   snapshot point. **Caveat:** if the snapshot is *past* a candidate-freeze, Hazard 2 (#37) will still
-   wedge it at the *next* epoch boundary — prefer a before-freeze snapshot until #37 is fixed.
+   snapshot point. A *past-freeze* snapshot is **fine** — it crosses the next boundary cleanly (proven
+   live, dl1333 → 1333 boundary). The old "prefer a before-freeze snapshot" caveat is **withdrawn**:
+   #37 was a misattribution, only Hazard 1 (clear the stale `db/preview`) matters for a clean restart.
 
 Recorded in memory: [[restart-stuck-on-fork]] (Hazard 1), [[nonce-resumption-bug]] (#37 / Hazard 2).
