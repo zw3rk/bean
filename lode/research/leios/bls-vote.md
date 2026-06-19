@@ -100,6 +100,20 @@ RB **header_body** gains `? (announced_eb: hash32, announced_eb_size: uint32)` t
 > `[slot, ebHash, voterId, sig]` and a bare EB map with **fixed word32** sizes + `trustNoVerify`
 > cert. The CIP above is the freeze target; the demo stays throwaway.
 
+## Non-persistent sortition (`sortition.rs`)
+
+A non-persistent voter is eligible iff its eligibility signature wins a Poisson lottery:
+
+- `sig_to_rational(sigma_eid)` → `p ∈ [0,1)` = `(SHA256(sigma_eid) mod D) / D`.
+  **⚠ upstream bug:** `D` is `2u128 ^ 127u128`, and Rust `^` is **XOR**, not power, so `D = 2 XOR
+  127 = 125` (not `2^127`) — almost certainly a typo for `2u128.pow(127)`. bean replicates it
+  (denominator **125**) so its sortition decisions match the live prototype, and flags it
+  (`LeiosSortition.SIG_RATIONAL_DENOM`); re-pin to `2^127` when upstream fixes it.
+- `voter_check(votes, s, p)` → seats: with `x = votes·s`, return the first `i` whose Poisson CDF
+  `e^{-x} Σ xⁱ/i!` reaches `p` (capped at `i>10` and at `votes`); `0` = not selected. Ported in
+  `LeiosSortition` over bean's `FixedPoint` + `NonIntegral.exp` (same math as Praos leader election).
+  `s` = the pool's fraction of the **non-persistent** stake (Fait-Accompli `rho`-normalised).
+
 ## bean status
 
 - ✅ **Vote sign/verify** pinned: `BlsVote.signLeios/verifyLeios`, `genVote`, `signEligibility`,
