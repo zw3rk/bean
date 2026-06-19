@@ -21,9 +21,12 @@ import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -119,8 +122,24 @@ public final class GenesisReplayMain {
     long start = System.nanoTime();
     String lastEra = "";
     int chunk = 0;
-    // Prefetch the next chunk's bytes on a background thread while the current chunk is validated —
-    // I/O is ~11% of the run on a fast disk, and the next read fully overlaps the ~1s/chunk apply.
+    // Chunk source: heap byte[] (Files.readAllBytes + ofArray, default) or off-heap reused direct
+    // buffers (FileChannel.read + ofBuffer; -Dcardano.bean.replay.offheap=true). The off-heap path
+    // keeps the ~25 MB/chunk bytes off the Java heap, but a controlled bench showed decoding it is
+    // only decode-neutral (not faster) — so this flag exists to A/B the end-to-end effect on a
+    // quiet
+    // box, not as a default. See lode/research/performance/genesis-sync-profile.md.
+    boolean offHeap = Boolean.getBoolean("cardano.bean.replay.offheap");
+    final Path dir = immutable;
+    ByteBuffer[] bufs = null;
+    if (offHeap) {
+      int max = maxChunkSize(dir, maxChunks);
+      bufs = new ByteBuffer[] {ByteBuffer.allocateDirect(max), ByteBuffer.allocateDirect(max)};
+    }
+    System.out.println(
+        "[genesis-replay] chunk source: " + (offHeap ? "off-heap direct" : "heap byte[]"));
+    // Prefetch the next chunk on a background thread while the current is validated — I/O is ~11%
+    // of
+    // the run on a fast disk, and the next read fully overlaps the ~1s/chunk apply.
     ExecutorService io =
         Executors.newSingleThreadExecutor(
             r -> {
@@ -128,24 +147,23 @@ public final class GenesisReplayMain {
               t.setDaemon(true);
               return t;
             });
-    final Path dir = immutable;
-    Future<byte[]> pending = io.submit(() -> readChunkOrNull(dir, 0));
+    final ByteBuffer[] fbufs = bufs;
+    Future<MemorySegment> pending = io.submit(() -> nextSeg(dir, 0, offHeap, fbufs));
     try {
       for (; chunk < maxChunks; chunk++) {
-        byte[] bytes = pending.get();
-        if (bytes == null) {
+        MemorySegment seg = pending.get();
+        if (seg == null) {
           break; // no more chunks
         }
         int nextChunk = chunk + 1;
         pending =
             nextChunk < maxChunks
-                ? io.submit(() -> readChunkOrNull(dir, nextChunk))
+                ? io.submit(() -> nextSeg(dir, nextChunk, offHeap, fbufs))
                 : CompletableFuture.completedFuture(null);
         // Apply the whole chunk in one batch so its witnesses verify in a single large parallel
         // pass (the throughput path — small per-block batches do not saturate the cores). Slice the
         // chunk into zero-copy block views (no per-block byte[] copy; lever #20) and hand them
         // straight to the fold, reusing the same slices we scan here for the era banner.
-        MemorySegment seg = MemorySegment.ofArray(bytes);
         List<ImmutableChunk.BlockSlice> slices = ImmutableChunk.blockSlices(seg);
         for (ImmutableChunk.BlockSlice blk : slices) {
           // Byron is two block arms (0 EBB / 1 main); name both "Byron" so the era line prints
@@ -195,11 +213,65 @@ public final class GenesisReplayMain {
   }
 
   /**
+   * Fetch chunk {@code c} as a {@link MemorySegment} to decode, or {@code null} at end of the
+   * ImmutableDB. Heap path: {@code Files.readAllBytes} → {@code ofArray}. Off-heap path: read into
+   * the reused direct buffer {@code bufs[c&1]} (ping-ponged, so the prefetch of {@code c+1} fills
+   * the other buffer while the foreground decodes this one) → {@code ofBuffer}.
+   */
+  private static MemorySegment nextSeg(Path dir, int c, boolean offHeap, ByteBuffer[] bufs)
+      throws IOException {
+    if (offHeap) {
+      ByteBuffer b = readChunkInto(dir, c, bufs[c & 1]);
+      return b == null ? null : MemorySegment.ofBuffer(b);
+    }
+    byte[] a = readChunkOrNull(dir, c);
+    return a == null ? null : MemorySegment.ofArray(a);
+  }
+
+  /**
    * Read chunk {@code c}'s bytes, or {@code null} if it does not exist (end of the ImmutableDB).
    */
   private static byte[] readChunkOrNull(Path dir, int c) throws IOException {
     Path p = dir.resolve(String.format("%05d.chunk", c));
     return Files.isRegularFile(p) ? Files.readAllBytes(p) : null;
+  }
+
+  /**
+   * Read chunk {@code c} into the reused off-heap {@code buf} (flipped, ready), or {@code null}.
+   */
+  private static ByteBuffer readChunkInto(Path dir, int c, ByteBuffer buf) throws IOException {
+    Path p = dir.resolve(String.format("%05d.chunk", c));
+    if (!Files.isRegularFile(p)) {
+      return null;
+    }
+    buf.clear();
+    try (FileChannel ch = FileChannel.open(p, StandardOpenOption.READ)) {
+      if (ch.size() > buf.capacity()) {
+        throw new IOException(
+            "chunk " + c + " (" + ch.size() + " B) exceeds buffer (" + buf.capacity() + " B)");
+      }
+      while (buf.hasRemaining() && ch.read(buf) >= 0) {
+        // read until the buffer is full or EOF (-1)
+      }
+    }
+    buf.flip();
+    return buf;
+  }
+
+  /**
+   * The largest chunk size in {@code [0, maxChunks)} — to size the reused off-heap read buffers.
+   */
+  private static int maxChunkSize(Path dir, int maxChunks) throws IOException {
+    long max = 0;
+    for (int c = 0; c < maxChunks; c++) {
+      Path p = dir.resolve(String.format("%05d.chunk", c));
+      if (!Files.isRegularFile(p)) {
+        break;
+      }
+      max = Math.max(max, Files.size(p));
+    }
+    return Math.toIntExact(
+        Math.max(max, 1)); // avoid a zero-capacity buffer when there are no chunks
   }
 
   private static void printProgress(MultiEraReplay replay, int chunk, long start) {
