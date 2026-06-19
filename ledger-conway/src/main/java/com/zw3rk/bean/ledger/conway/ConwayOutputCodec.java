@@ -294,10 +294,24 @@ final class ConwayOutputCodec {
     forEachByteKey(
         r,
         policyId -> {
+          // policy_id is a minting-policy script hash — hash28 (exactly 28 bytes). cardano-node's
+          // Hash decoder rejects any other length; bean must too, or it admits a value the network
+          // rejects at decode (the wrong-length-hash / Poison-Piggy class). Era-invariant, so it
+          // also holds for the multi-era replay path.
+          if (policyId.length != 28) {
+            throw new IllegalStateException(
+                "multiasset policy_id must be 28 bytes (hash28), got " + policyId.length);
+          }
           long[] assetCount = {0};
           forEachByteKey(
               r,
               assetName -> {
+                // asset_name = bytes .size (0..32); a longer name is off-grammar (the ledger
+                // rejects it). Found by the tx-fuzzer (lode/research/fuzzing/).
+                if (assetName.length > 32) {
+                  throw new IllegalStateException(
+                      "multiasset asset_name must be at most 32 bytes, got " + assetName.length);
+                }
                 BigInteger amount = r.readBigInteger();
                 if (preConway && amount.signum() == 0) {
                   return; // pre-Conway decoded with decodeWord64 then pruned zeros (see

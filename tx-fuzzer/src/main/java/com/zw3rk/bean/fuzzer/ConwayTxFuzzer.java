@@ -178,6 +178,14 @@ public final class ConwayTxFuzzer {
     // caught against the real chain. ----
     c.add(
         new AdversarialTx(
+            "l1-asset-name-33",
+            standalone(bodyWithAssetName(33), emptyWits(), true, null),
+            L1_CDDL,
+            REJECT_ANY,
+            "an output multiasset whose asset_name is 33 bytes (asset_name is bytes .size 0..32) —"
+                + " off-grammar, a strict node rejects it at decode"));
+    c.add(
+        new AdversarialTx(
             "l1-pool-keyhash-27",
             standalone(bodyWithStakeDelegCert(27), emptyWits(), true, null),
             L1_CDDL,
@@ -486,6 +494,44 @@ public final class ConwayTxFuzzer {
   /**
    * A valid body but spending an input whose transaction_id is {@code txId} (length under test).
    */
+  /**
+   * A valid body whose single output carries a multiasset value with one asset whose name is {@code
+   * assetNameLen} bytes (policy id stays a valid 28-byte hash). Output is the babbage map form.
+   */
+  private static byte[] bodyWithAssetName(int assetNameLen) {
+    byte[] value =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(INPUT_COIN - GOOD_FEE)
+            .writeMapHeader(1)
+            .writeBytes(filled(28, 0x55)) // policy_id (hash28)
+            .writeMapHeader(1)
+            .writeBytes(filled(assetNameLen, 0x66)) // asset_name (length under test)
+            .writeUInt(1)
+            .toByteArray();
+    byte[] output =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x10))
+            .writeUInt(1)
+            .writeEncoded(value)
+            .toByteArray();
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(INPUT_ID)
+        .writeUInt(INPUT_INDEX)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeEncoded(output)
+        .writeUInt(2)
+        .writeUInt(GOOD_FEE)
+        .toByteArray();
+  }
+
   private static byte[] bodyWithStakeDelegCert(int poolKeyhashLen) {
     byte[] cert =
         new CborWriter()
