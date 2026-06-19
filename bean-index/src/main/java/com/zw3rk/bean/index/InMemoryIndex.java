@@ -379,6 +379,22 @@ public final class InMemoryIndex {
     return Optional.ofNullable(tip);
   }
 
+  /**
+   * An isolated, point-in-time read view (ADR-0011 concurrency): a frozen copy of the match set +
+   * secondary keys + tip + supply, taken atomically under the ingest monitor. Readers query the
+   * returned index lock-free while ingest continues mutating this one — so query throughput is not
+   * serialised against ingest. (The by-hash side tables — datum/script/metadata/tx — are not copied;
+   * the view serves the match/address/asset/UTxO reads. For a full off-heap read view see {@code
+   * SegmentMatchStore}.)
+   */
+  public InMemoryIndex snapshot() {
+    synchronized (this) {
+      InMemoryIndex view = new InMemoryIndex(maxRollbackDepth);
+      view.restore(allMatches(), tip, assetSupplies(), assetFirstMints());
+      return view;
+    }
+  }
+
   public Optional<Match> getMatch(OutputRef ref) {
     return Optional.ofNullable(matches.get(ref));
   }
