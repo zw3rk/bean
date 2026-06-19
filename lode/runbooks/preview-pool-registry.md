@@ -1,3 +1,8 @@
+---
+type: Runbook
+title: "Preview pool & wallet registry"
+---
+
 # Preview pool & wallet registry
 
 > **Public, on-chain data only** (addresses, pool IDs, relay). The signing keys live under

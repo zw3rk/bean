@@ -92,6 +92,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/wallet-next.md](plan/wallet-next.md) — bean-wallet — checkpoint & next design
 - [postmortem/2026-06-12-node-restart-overlay-gap.md](postmortem/2026-06-12-node-restart-overlay-gap.md) — Postmortem: a node restart silently dropped post-snapshot UTxOs from `query utxo`
 - [reports/2026-06-16-oracle-match-validation.md](reports/2026-06-16-oracle-match-validation.md) — Oracle-match validation — phase-1, phase-2, and G1 cross-boundary
+- [reports/2026-06-18-principles-architecture-review.md](reports/2026-06-18-principles-architecture-review.md) — Principles & architecture review — SOLID/CLEAN + the 4 core principles
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/cbor/non-canonical-integer-leniency.md](research/cbor/non-canonical-integer-leniency.md) — CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)
@@ -100,6 +101,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/consensus/g1-nonce-soak-2026-06-15.md](research/consensus/g1-nonce-soak-2026-06-15.md) — G1/G3 soak result — header validation across the epoch boundary (2026-06-15)
 - [research/consensus/g1c-rewards-block-count-seed.md](research/consensus/g1c-rewards-block-count-seed.md) — G1c-rewards-live — the σ-drift root cause: bootstrap discards `nesBcur` (2026-06-16)
 - [research/consensus/header-and-forge.md](research/consensus/header-and-forge.md) — Praos header: forge & validation (M3.5)
+- [research/consensus/restart-refold-fork.md](research/consensus/restart-refold-fork.md) — Restart "stuck on a fork": TWO distinct hazards (stale ChainDb vs #37 nonce-resumption)
 - [research/consensus/REVIEW.md](research/consensus/REVIEW.md) — REVIEW — Praos chain selection (rule 11 reconciliation)
 - [research/crypto/hashing-signing.md](research/crypto/hashing-signing.md) — Hashing & signing (pure-JVM via BouncyCastle)
 - [research/crypto/praos-nonce.md](research/crypto/praos-nonce.md) — Praos nonce evolution + snapshot headerState (source-verified)
@@ -107,12 +109,15 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/devnet/conway-devnet-and-crosscheck.md](research/devnet/conway-devnet-and-crosscheck.md) — Conway devnet & the M3 interop cross-check
 - [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
 - [research/ledger/genesis-replay-snapshot-crosscheck.md](research/ledger/genesis-replay-snapshot-crosscheck.md) — Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)
+- [research/ledger/poolrelays-followed-certs.md](research/ledger/poolrelays-followed-certs.md) — `poolRelays` stale: not updated from followed pool re-registration certs (#38)
 - [research/ledger/rewards.md](research/ledger/rewards.md) — Conway epoch rewards (verified bit-exact)
 - [research/ledger/snapshot-format.md](research/ledger/snapshot-format.md) — Conway ledger snapshot — format, acquisition, decode (M2)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
 - [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2
+- [research/ouroboros-network/block-diffusion-and-pull-trigger.md](research/ouroboros-network/block-diffusion-and-pull-trigger.md) — Block diffusion: how a forged block reaches the network, and what *exactly* triggers a pull
 - [research/ouroboros-network/handshake.md](research/ouroboros-network/handshake.md) — Handshake (N2N, mini-protocol 0)
+- [research/ouroboros-network/localtxsubmission-reject-reason.md](research/ouroboros-network/localtxsubmission-reject-reason.md) — LocalTxSubmission: reject-reason encoding + a UTxO-view mismatch (#42)
 - [research/ouroboros-network/mini-protocols.md](research/ouroboros-network/mini-protocols.md) — Mini-protocols (N2N)
 - [research/ouroboros-network/mux-wire-format.md](research/ouroboros-network/mux-wire-format.md) — Mux wire format (SDU framing)
 - [research/ouroboros-network/network-resilience-and-hardening.md](research/ouroboros-network/network-resilience-and-hardening.md) — Network resilience, adversarial tests & the P2P gap
@@ -160,6 +165,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/perf-diff-parity.md](runbooks/perf-diff-parity.md) — Runbook — block-propagation parity (bean vs cardano-node + locli)
 - [runbooks/phase2-divergence-forensics.md](runbooks/phase2-divergence-forensics.md) — Runbook — diagnosing a phase-2 (Plutus) divergence
 - [runbooks/preprod-vanrossem-fork-soak.md](runbooks/preprod-vanrossem-fork-soak.md) — Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd
+- [runbooks/preview-pool-registry.md](runbooks/preview-pool-registry.md) — Preview pool & wallet registry
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge
 - [runbooks/tech-debt-ritual.md](runbooks/tech-debt-ritual.md) — Runbook — the 50-commit tech-debt ritual (rule 7)
 

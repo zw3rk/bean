@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Restart \"stuck on a fork\": TWO distinct hazards (stale ChainDb vs #37 nonce-resumption)"
+---
+
 # Restart "stuck on a fork": TWO distinct hazards (stale ChainDb vs #37 nonce-resumption)
 
 > Incident report, 2026-06-19, **corrected**. A cold restart of the live Preview producer wedged it

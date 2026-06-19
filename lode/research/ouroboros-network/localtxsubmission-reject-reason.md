@@ -1,3 +1,8 @@
+---
+type: Research
+title: "LocalTxSubmission: reject-reason encoding + a UTxO-view mismatch (#42)"
+---
+
 # LocalTxSubmission: reject-reason encoding + a UTxO-view mismatch (#42)
 
 > Found 2026-06-18/19 trying to submit a pool re-registration through bean's N2C socket (the

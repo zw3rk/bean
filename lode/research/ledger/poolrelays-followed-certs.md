@@ -1,3 +1,8 @@
+---
+type: Research
+title: "`poolRelays` stale: not updated from followed pool re-registration certs (#38)"
+---
+
 # `poolRelays` stale: not updated from followed pool re-registration certs (#38)
 
 > Found 2026-06-18 by the relay self-check (`RelayHealthCheck`). bean's view of its own pools'
