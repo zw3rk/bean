@@ -177,22 +177,37 @@ total, integer-only, shallow). Extend it toward the adversarial axis rather than
 
 TDD throughout; each fix → a `Regression_*`; differential/conformance must stay 999/999.
 
-- **P-U1 — Decoder depth caps (U-1, U-2, U-7) + closed-decode (U-4).** A single shared
-  depth counter threaded through `decodeTerm`/`parseConstType` and the `Data`-CBOR decode +
-  `canonicalizeData` (or iterativize), a generous cap (sized like the CBOR-DEPTH 65536, well
-  above any real script), fail-closed; cap `readNatural`; assert all-input-consumed. Fuzz
-  probes: nested-Force/Delay flat, deep-`Data` `serialiseData`/`equalsData`, huge-natural,
-  trailing bytes. **Highest priority — pre-budget crashes.**
-- **P-U2 — Reject non-canonical / unavailable builtins (U-3).** The phase-2 script decode
-  must reject builtin indices not valid for the protocol version (the per-PV
-  builtin-availability check), closing the ZERO-cost DoS + the divergence. Regression +
-  fuzz probe (index 200-204 → rejected).
-- **P-U3 — Charge-before-allocate (U-5) + counting-mode/no-budget hardening (U-8).** Reorder
-  the growth builtins to charge then allocate; guard the no-budget path; optional step-count
-  backstop.
-- **P-U4 — The UPLC fuzzer module/suite (§4).** Generative AST + flat mutator + differential
-  + invariants; seed from conformance + on-chain; wire a `make uplc-fuzz`.
-- **P-U5 — `forceToConst` de-recursion (U-6)** + the closed-term/de-Bruijn confirm.
+- **P-U1 — Decoder depth caps (U-1, U-2, U-7) + closed-decode (U-4). ✅ DONE.** A shared
+  `termDepth` counter on the flat reader (`enterTerm`/`exitTerm`, `MAX_TERM_DEPTH = 100_000`)
+  + a `MAX_DATA_DEPTH` cap on `canonicalizeData`/`dataStructEquals`; flat decode + eval run on
+  a 128 MiB depth-safe worker (`DeepStack`) so the explicit cap — not host `-Xss` — is the
+  boundary, fail-closed. `readNaturalLong` rejects `bitLength > 63` (no silent truncation);
+  `requireEndAfterFiller` asserts all-input-consumed. Tests: `FlatDecoderDepthTest`,
+  `AdversarialInputTest.serialiseOfDeepDataDoesNotStackOverflow`. *(O(depth²)
+  `canonicalizeData` skew noted in P-U3 — backstop only, unreachable within tx/budget limits.)*
+- **P-U2 — Reject non-canonical / unavailable builtins (U-3). ✅ DONE.** The five sentinel
+  `*_AGGREGATE` BLS builtins (index ≥ 200) no longer resolve from a wire/flat builtin index
+  (`buildByIndex` skips `index >= FIRST_NON_CANONICAL_INDEX = 200`; `byIndex` throws), and the
+  flat decoder validates the builtin index at decode (`decodeBuiltinIndex`), closing the
+  zero-cost DoS + the divergence. `Regression_uplc_noncanonical_builtin` (byIndex 200-204
+  throw; canonical 0/51/92/100 resolve; a flat script with tag 200 fails to decode).
+- **P-U3 — Charge-before-allocate (U-5) + counting-mode/no-budget hardening (U-8). ✅ DONE.**
+  `evalBuiltin` now charges (`addBuiltinCost`) *before* `Builtins.evaluateBuiltin`, so a
+  builtin whose result would exceed the budget throws before materializing it — matching the
+  reference's charge-then-execute order (conformance 999/999 confirms the total is unchanged).
+  The no-budget `evaluate()` and counting-mode `evaluateWithBudget()` are now documented
+  trusted-input-only (no termination bound). No step-cap backstop: it would wrongly bound
+  legitimate counting-mode runs and every step is already charged.
+- **P-U4 — The UPLC fuzzer module/suite (§4).** ⏳ *In progress.* Generative AST + flat
+  mutator + differential + invariants; seed from conformance + on-chain; wire a `make uplc-fuzz`.
+- **P-U5 — `forceToConst` de-recursion (U-6) + closed-term/de-Bruijn confirm. ✅ DONE.** A
+  re-entry depth is threaded through `run/step/handleReturn/applyFunToArg/evalBuiltin/
+  forceToConst` (incremented only at the single `forceToConst→run` re-entry) and fails closed
+  past `MAX_FORCE_REENTRY_DEPTH = 10_000` — bounding the one native-stack recursion in eval
+  independent of host `-Xss`. The `Var` step already errors cleanly on free/out-of-range de
+  Bruijn (`lookup→null→Error`, no NPE). Tests in `AdversarialInputTest`
+  (`deeplyNestedForceToConstFailsClosedNotStackOverflow`,
+  `moderatelyDeepForceToConstChainEvaluates`, `freeOrOutOfRangeDeBruijnVarErrorsCleanly`).
 
 ---
 
