@@ -36,8 +36,15 @@ so verification is ambiguous at the edges:
 - **Cofactored** (`[8][S]B = [8]R + [8][h]A`): batch verification is inherently this — it
   *additionally* accepts adversarial torsion signatures the strict check rejects.
 
-The two **agree on every honestly-produced (torsion-free) signature** and diverge only on
-crafted torsion signatures. The key observation:
+The cofactor is only *one* of three axes on which Ed25519 verifiers are known to disagree
+on crafted edge cases — the others are small-order point rejection and non-canonical
+encodings (`S ≥ L`, or a `y`-coordinate in `[p, 2²⁵⁵)`). Chalkias–Garillot–Nikolaenko,
+*"Taming the many EdDSAs"* (2020), shows no two major implementations agree on all the edge
+vectors, and the disagreements run in **both** directions: on cofactor + small-order
+libsodium is the *stricter* one (so dalek's cofactored batch is more lenient), but on some
+non-canonical-encoding vectors the strictness can flip. **They agree on every
+honestly-produced signature** (canonical, non-small-order — i.e. everything any real wallet
+or `cardano-cli` emits), which is the only thing on a settled chain. The key observation:
 
 > **Settled chain history is torsion-free by definition.** Every signature in the
 > ImmutableDB (≥ k = 2160 deep on mainnet) was already accepted by the network's *strict*
@@ -59,11 +66,20 @@ This does **not** rest on "enough other nodes use strict" beyond the standard Pr
 honest-majority assumption that already secures the chain — that assumption is what makes
 the settled chain torsion-free in the first place.
 
-*Optional hardening (not implemented, not needed for replay):* a cheap per-signature
-small-order / non-canonical pre-check makes cofactored batch ≡ strict even on adversarial
-input, which would let the volatile window batch too. *Batch failure* (corruption/bug,
-never on valid settled history) does not say which signature failed, so it falls back to
-per-signature on the safe path (`DalekBatchVerifier` does this per chunk).
+**libsodium stays authoritative — the batch is a pure accelerator (the safety net for both
+directions).** The argument above handles the *batch-accepts* direction (sound on
+torsion-free settled history). For the *batch-rejects* direction — a real invalid signature,
+dalek's negligible random-scalar false-reject, or an edge-case vector dalek rejects but
+libsodium would accept — `DalekBatchVerifier` **re-verifies the chunk per signature with the
+libsodium (cardano-node-correct) path** and treats *that* as the answer. So a batch can only
+ever speed up an accept, never flip it: the result on settled history is **exactly
+libsodium's accept set**, regardless of which way any edge-case divergence runs. (This is why
+we need not certify the precise direction of every "Taming the many EdDSAs" vector — the
+fallback makes it moot.)
+
+*Optional further hardening (not implemented, not needed):* a cheap per-signature
+small-order / non-canonical pre-check would make cofactored batch ≡ strict even on the
+*accept* direction, which would let the volatile window batch too.
 
 ## 3. Integration — confined to the replay engine
 
@@ -82,9 +98,10 @@ backend (which would leak the cofactored accept set into the live node — `Witn
 - **`MultiEraReplay.BatchVerifier`** (node-app) — an optional, per-instance verifier;
   `useBatchVerifier(...)` installs it, `null` ⇒ the safe per-verify path.
 - **`DalekBatchVerifier`** (node-app, composition root) — adapts a flattened
-  `Witnessing.VkeyVerification` list to chunked native calls across cores (512/chunk),
-  with a per-chunk per-verify fallback for any malformed element. `create()` returns empty
-  if the cdylib is absent → the replay keeps libsodium per-verify.
+  `Witnessing.VkeyVerification` list to chunked native calls across cores (512/chunk). A
+  chunk dalek **rejects** (or one with a malformed element) is re-verified per signature on
+  the libsodium path, which is authoritative — so the batch only ever accelerates an accept.
+  `create()` returns empty if the cdylib is absent → the replay keeps libsodium per-verify.
 - **`GenesisReplayMain`** installs it best-effort; the live node never does.
 
 `Witnessing.flattenVkeyVerifications` (ledger-conway) is the shared flattening both the

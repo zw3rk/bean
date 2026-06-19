@@ -26,6 +26,18 @@ application {
     applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
 }
 
+tasks.test {
+    // node-app unit tests that exercise FFM (e.g. DalekBatchVerifierTest) need native access and the
+    // in-repo ed25519-dalek cdylib path; the affected test self-skips when the lib is absent, so the
+    // JVM-only build still passes without the Rust toolchain.
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    val batchLib = project(":crypto-ffi-sodium")
+        .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
+    if (batchLib.exists()) {
+        systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
+    }
+}
+
 // M3.5 cross-check: forge a genesis-successor block as a real pool and serve it over N2N, so a
 // stock cardano-node (run as a relay) can adopt it. Run:
 //   nix develop -c gradle :node-app:forgeServe -PforgeArgs="<pool-keys-dir> <epoch-nonce-hex> [port]"

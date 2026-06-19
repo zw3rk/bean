@@ -36,9 +36,16 @@ import java.util.stream.IntStream;
  * root injects this only into a replay over settled chunks; the live node keeps the per-verify
  * path.
  *
- * <p><b>Fail-safe semantics.</b> A chunk with any malformed element (wrong key/sig length — never
- * present in real settled history) cannot go through the fixed-stride native call, so it falls back
- * to the per-signature {@link Ed25519#verify} for that chunk, giving exactly the per-verify answer.
+ * <p><b>libsodium stays authoritative — the batch is a pure accelerator.</b> A chunk that dalek's
+ * batch <em>accepts</em> is taken (sound on torsion-free settled history). A chunk it
+ * <em>rejects</em> — or one with a malformed element — is re-checked per signature with the
+ * libsodium-backed {@link Ed25519#verify}, i.e. cardano-node's exact (cofactorless) accept set;
+ * only a real libsodium rejection is a witness violation. So the batch can only ever speed up an
+ * accept, never flip the answer: it absorbs a genuinely-bad signature, dalek's negligible
+ * random-scalar false-reject, and any edge-case accept-set divergence between dalek and libsodium
+ * (the "Taming the many EdDSAs" vectors — Ed25519 verifiers disagree at the edges in <em>both</em>
+ * directions: cofactoring, small-order points, non-canonical encodings). The result on settled
+ * history is exactly libsodium's.
  */
 public final class DalekBatchVerifier {
 
@@ -99,17 +106,31 @@ public final class DalekBatchVerifier {
       msgs.add(w.message());
       sigs.add(w.signature());
     }
-    if (!wellFormed) {
-      // Malformed element: take the per-signature answer for the whole chunk (fail-safe; never hit
-      // on real settled history, where every witness is a 32-byte key + 64-byte sig over a txid).
-      for (int i = from; i < to; i++) {
-        Witnessing.VkeyVerification w = v.get(i);
-        if (!Ed25519.verify(w.vkey(), w.message(), w.signature())) {
-          return false;
-        }
-      }
+    // Fast path: a well-formed chunk that dalek's batch accepts is done. On settled history (the
+    // only thing this verifies) signatures are honestly produced and torsion-free, so a dalek
+    // accept
+    // is also a libsodium/cardano-node accept.
+    if (wellFormed && Ed25519BatchNative.verifyBatch(pks, msgs, sigs, MSG_LEN)) {
       return true;
     }
-    return Ed25519BatchNative.verifyBatch(pks, msgs, sigs, MSG_LEN);
+    // Otherwise — a malformed element, OR dalek rejected the batch — defer to the per-signature
+    // path, which is the libsodium (cofactorless, cardano-node-correct) accept set and therefore
+    // AUTHORITATIVE. This makes the batch a pure accelerator: it can only ever speed up an accept,
+    // never change the answer. The re-check absorbs (a) a genuinely invalid signature, (b) dalek's
+    // negligible random-scalar false-reject, and (c) any edge-case accept-set divergence between
+    // dalek and libsodium (the "Taming the many EdDSAs" vectors — e.g. a non-canonical encoding one
+    // accepts and the other does not). Only a real libsodium rejection is a witness violation.
+    return perVerifyChunk(v, from, to);
+  }
+
+  /** The authoritative per-signature path (libsodium-backed {@link Ed25519#verify}) for a chunk. */
+  private static boolean perVerifyChunk(List<Witnessing.VkeyVerification> v, int from, int to) {
+    for (int i = from; i < to; i++) {
+      Witnessing.VkeyVerification w = v.get(i);
+      if (!Ed25519.verify(w.vkey(), w.message(), w.signature())) {
+        return false;
+      }
+    }
+    return true;
   }
 }
