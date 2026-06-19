@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -43,24 +44,36 @@ import java.util.List;
  * (header) enforcement is layered separately (the staking-ledger long pole); this core does the
  * ledger + structural-continuity half.
  *
- * <p><b>Segwit eras only for now</b> (Shelley→Conway, arms 2–7), via {@link EraHeaderPoint}. Byron
- * (arms 0/1) — a different header + tagged hash — is added with its own integration test.
+ * <p>All eras: segwit (Shelley→Conway, arms 2–7) via {@link EraHeaderPoint}; Byron (arms 0/1, EBB +
+ * main) via {@link ByronBlock} — we hold the full block, so its slot/hash/prev_hash come straight
+ * from the proven full-block decode (no separate header decode needed). Byron slots-per-epoch is a
+ * network parameter (mainnet 21600).
  *
  * <p>Not thread-safe: drive from one sync thread (the {@link MultiEraReplay} fold is sequential).
  */
 public final class ChainStore {
 
+  /** Byron slots per epoch on mainnet/Preprod (the {@code ProtocolConstants.k * 10} schedule). */
+  public static final long MAINNET_BYRON_SLOTS_PER_EPOCH = 21600;
+
   private final MultiEraReplay replay;
   private final ImmutableDb db;
+  private final long byronSlotsPerEpoch;
 
   private long nextBlockNo;
   private byte[] lastHash; // header hash of the last stored block; null when the store is empty
   private long storedBlocks;
   private long chainLinkViolations;
 
+  /** Mainnet-default Byron epoch length (21600). */
   public ChainStore(MultiEraReplay replay, ImmutableDb db) {
+    this(replay, db, MAINNET_BYRON_SLOTS_PER_EPOCH);
+  }
+
+  public ChainStore(MultiEraReplay replay, ImmutableDb db, long byronSlotsPerEpoch) {
     this.replay = replay;
     this.db = db;
+    this.byronSlotsPerEpoch = byronSlotsPerEpoch;
     this.nextBlockNo = db.size(); // resume: continue numbering after whatever is already stored
     this.lastHash = db.tip().map(ImmutableDb.StoredBlock::hash).orElse(null);
   }
@@ -89,19 +102,32 @@ public final class ChainStore {
     }
   }
 
-  /** Extract (slot, hash, prevHash, header) from an era-tagged block. Segwit eras only for now. */
-  private static Meta decodeMeta(byte[] eraTaggedBlock) {
+  /** Extract (slot, hash, prevHash, header) from an era-tagged block — Byron or segwit. */
+  private Meta decodeMeta(byte[] eraTaggedBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
     r.readArrayHeader(); // [arm, eraBlock]
     int arm = (int) r.readUInt();
     if (arm < 2) {
-      throw new IllegalArgumentException(
-          "ChainStore does not yet handle Byron arm " + arm + " (added with the Byron brick)");
+      // Byron (0 EBB / 1 main): the proven full-block decode gives slot/hash/prev_hash.
+      ByronBlock b = ByronBlock.decode(eraTaggedBlock);
+      return new Meta(
+          b.absoluteSlot(byronSlotsPerEpoch), b.hash(), b.prevHash(), byronHeaderBytes(r));
     }
     r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
     byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     EraHeaderPoint p = EraHeaderPoint.fromSegwitHeader(arm, header);
     return new Meta(p.slot(), p.headerHash(), p.prevHash(), header);
+  }
+
+  /**
+   * The verbatim Byron header bytes (element 0 of the block's {@code [header, body, extra]} inner
+   * array) — for re-serving. {@code r} is positioned just past the {@code [tag, …]} arm.
+   */
+  private static byte[] byronHeaderBytes(CborReader r) {
+    byte[] inner = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // [header, body, extra]
+    CborReader ir = new CborReader(MemorySegment.ofArray(inner));
+    ir.readArrayHeader();
+    return ir.readRawItem().toArray(ValueLayout.JAVA_BYTE);
   }
 
   /** Blocks appended to the store this run + over its lifetime. */
