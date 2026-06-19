@@ -617,7 +617,13 @@ public final class FullNodeMain {
       // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
       BlockSink followSink =
           composeFollowSink(
-              snapshotUtxo, mmapSink, governanceTracker, pvEnactor, govEnactor, ledgerStateTracker);
+              snapshotUtxo,
+              mmapSink,
+              governanceTracker,
+              pvEnactor,
+              govEnactor,
+              ledgerStateTracker,
+              mempool);
 
       // G7: optional block production (--producer), on a virtual thread alongside the follow.
       // Forges
@@ -1356,12 +1362,19 @@ public final class FullNodeMain {
       GovernanceTracker governance,
       ProtocolVersionEnactor pvEnactor,
       GovernanceEnactor govEnactor,
-      LedgerStateTracker ledgerState) {
+      LedgerStateTracker ledgerState,
+      Mempool mempool) {
     if (utxo == null) {
       return null; // persist-only: no stateful sink
     }
     java.util.List<BlockSink> sinks = new java.util.ArrayList<>();
     sinks.add(utxo);
+    // Keep the shared mempool consistent with adopted blocks (drop confirmed/now-invalid txs).
+    // Ordered right after the UTxO sink so its revalidate sees this block's spends — without it the
+    // mempool accumulates already-on-chain txs and the forge produces invalid (orphaned) blocks.
+    if (mempool != null) {
+      sinks.add(new MempoolPruneBlockSink(mempool));
+    }
     if (mmap != null) {
       sinks.add(mmap);
     }
