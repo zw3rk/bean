@@ -25,16 +25,14 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * Decoder for the on-disk MemPack {@code CompactForm (MaryValue)} — the coin and
- * native-asset bundle of a {@code BabbageTxOut} (constructor tags 0/1/4/5).
- * Verified against cardano-ledger {@code Cardano.Ledger.Mary.Value} (commit
- * {@code faa7a9dc347697b11d4da5b7818b1731e11aeeef}); see
+ * Decoder for the on-disk MemPack {@code CompactForm (MaryValue)} — the coin and native-asset
+ * bundle of a {@code BabbageTxOut} (constructor tags 0/1/4/5). Verified against cardano-ledger
+ * {@code Cardano.Ledger.Mary.Value} (commit {@code faa7a9dc347697b11d4da5b7818b1731e11aeeef}); see
  * lode/research/ledger/snapshot-format.md.
  *
- * <p>Layout: a 1-byte value tag (0 = ada-only, 1 = multi-asset), then a VarLen
- * coin. For multi-asset there follow a VarLen entry count {@code n} and a
- * length-prefixed {@code rep} blob of five regions (all offsets relative to the
- * rep start, all fixed-width words host-endian):
+ * <p>Layout: a 1-byte value tag (0 = ada-only, 1 = multi-asset), then a VarLen coin. For
+ * multi-asset there follow a VarLen entry count {@code n} and a length-prefixed {@code rep} blob of
+ * five regions (all offsets relative to the rep start, all fixed-width words host-endian):
  *
  * <pre>
  *   A quantities    n × u64   at  8·i
@@ -57,9 +55,11 @@ public final class MaryCompactValue {
 
   private static final int POLICY_ID_BYTES = 28; // Blake2b-224 script hash
 
+  private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
+
   /**
-   * Decode the value at {@code pos[0]} (just after the CompactAddr), advancing
-   * {@code pos} past it. Returns the coin and (possibly empty) asset bundle.
+   * Decode the value at {@code pos[0]} (just after the CompactAddr), advancing {@code pos} past it.
+   * Returns the coin and (possibly empty) asset bundle.
    */
   public static Transaction.Value decodeValue(MemorySegment seg, long[] pos) {
     int valueTag = u8(seg, pos);
@@ -79,8 +79,8 @@ public final class MaryCompactValue {
   }
 
   /**
-   * Decode the {@code rep} blob's {@code n} {@code (policyId, assetName,
-   * quantity)} entries into an asset bundle.
+   * Decode the {@code rep} blob's {@code n} {@code (policyId, assetName, quantity)} entries into an
+   * asset bundle.
    */
   public static MultiAsset decodeRep(MemorySegment seg, long repBase, long repLen, int n) {
     if (n == 0) {
@@ -95,16 +95,32 @@ public final class MaryCompactValue {
     }
     Map<AssetId, BigInteger> quantities = new HashMap<>();
     for (int i = 0; i < n; i++) {
-      long quantity = seg.get(LONG_NATIVE, repBase + 8L * i); // region A (node-stored int64)
+      BigInteger quantity = unsignedWord64(seg.get(LONG_NATIVE, repBase + 8L * i)); // region A
       long policyOff = u16(seg, repBase + 8L * n + 2L * i); // region B
       long nameOff = u16(seg, repBase + 10L * n + 2L * i); // region C
       byte[] policyId = slice(seg, repBase + policyOff, POLICY_ID_BYTES);
       Long next = boundaries.higher(nameOff); // next distinct offset, else null
       int nameLen = (int) ((next == null ? repLen : next) - nameOff);
       byte[] assetName = slice(seg, repBase + nameOff, nameLen);
-      quantities.merge(new AssetId(policyId, assetName), BigInteger.valueOf(quantity), BigInteger::add);
+      quantities.merge(new AssetId(policyId, assetName), quantity, BigInteger::add);
     }
     return new MultiAsset(quantities);
+  }
+
+  /**
+   * Reconstruct a region-A asset quantity from its 8 stored bytes. Region A is {@code Word64} — the
+   * full <em>unsigned</em> 64-bit range {@code [0, 2^64-1]} (cardano-ledger {@code
+   * Cardano.Ledger.Mary.Value}: "A sequence of Word64s representing asset quantities"; a quantity
+   * is in range when {@code 0 <= x <= 2^64-1}). A legal native-asset output quantity above {@code
+   * 2^63-1} has the high bit set, so reading the word as a <em>signed</em> {@code long} would yield
+   * a negative — which then re-encodes as a CBOR negative and trips the Conway {@code
+   * positive_coin} (≥ 1) output-value check, disabling the live ledger-state tracker on the
+   * snapshot scan. Add {@code 2^64} for the top half of the range so the magnitude is exact
+   * (mirrors {@code CborReader#readBigInteger}'s unsigned-uint64 path). Regression: {@code
+   * Regression_word64_asset_quantity_unsigned}.
+   */
+  private static BigInteger unsignedWord64(long bits) {
+    return bits >= 0 ? BigInteger.valueOf(bits) : BigInteger.valueOf(bits).add(TWO_POW_64);
   }
 
   private static int u8(MemorySegment seg, long[] pos) {
