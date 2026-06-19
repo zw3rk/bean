@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import com.zw3rk.bean.crypto.Bls12381;
+import com.zw3rk.bean.crypto.sodium.Bls12381;
 import java.io.IOException;
 import java.io.InputStream;
 import org.junit.jupiter.api.Test;
@@ -28,16 +28,17 @@ import org.junit.jupiter.api.Test;
 /**
  * The Leios testnet signs committee votes with <b>real BLS12-381</b> (min-sig: signatures in G1).
  * The golden fixture {@code vote-sig-bls-g1.bin} is a <b>real 48-byte vote signature</b> captured
- * from {@code leios-node.play.dev.cardano.org} (see {@code LeiosVoteIT}). This durable, offline test
- * proves bean's blst-backed {@link Bls12381#g1Uncompress} accepts it as a valid G1 point — i.e. the
- * testnet votes are genuine BLS signatures, not the 64-byte Ed25519/DSIGN an older source snapshot
- * suggested. (Full vote verification additionally needs the committee key registry, which the mocked
- * prototype does not expose.)
+ * from {@code leios-node.play.dev.cardano.org} (see {@code LeiosVoteIT}). This durable, offline
+ * test proves bean's blst-backed {@link Bls12381#g1Uncompress} accepts it as a valid G1 point —
+ * i.e. the testnet votes are genuine BLS signatures, not the 64-byte Ed25519/DSIGN an older source
+ * snapshot suggested. (Full vote verification additionally needs the committee key registry, which
+ * the mocked prototype does not expose.)
  */
 final class LeiosVoteBlsTest {
 
   private static byte[] voteSig() throws IOException {
-    try (InputStream in = LeiosVoteBlsTest.class.getResourceAsStream("/leios/vote-sig-bls-g1.bin")) {
+    try (InputStream in =
+        LeiosVoteBlsTest.class.getResourceAsStream("/leios/vote-sig-bls-g1.bin")) {
       return in.readAllBytes();
     }
   }
@@ -47,7 +48,8 @@ final class LeiosVoteBlsTest {
     byte[] sig = voteSig();
     assertEquals(48, sig.length, "a BLS12-381 G1 compressed point (min-sig signature) is 48 bytes");
     // g1Uncompress does the on-curve + prime-order-subgroup check; it throws for a non-G1 point.
-    assertDoesNotThrow(() -> Bls12381.g1Uncompress(sig), "real testnet vote sig is a valid G1 point");
+    assertDoesNotThrow(
+        () -> Bls12381.g1Uncompress(sig), "real testnet vote sig is a valid G1 point");
   }
 
   @Test

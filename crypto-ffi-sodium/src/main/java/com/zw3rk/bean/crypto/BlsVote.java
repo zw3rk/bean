@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.crypto;
 
+import com.zw3rk.bean.crypto.sodium.Bls12381;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
