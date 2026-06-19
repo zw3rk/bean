@@ -76,4 +76,36 @@ final class PeerSharingServerTest {
     assertEquals(List.of(V4), client.requestPeers(1), "asks for 1 → truncated to the first");
     client.done();
   }
+
+  @Test
+  @Timeout(15)
+  void clientTruncatesAnOverAmountReply() throws IOException {
+    PipedInputStream clientIn = new PipedInputStream(1 << 16);
+    PipedInputStream serverIn = new PipedInputStream(1 << 16);
+    clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+    serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
+    clientMux.start();
+    serverMux.start();
+
+    // A malicious responder that replies with 4 peers regardless of the requested amount (bypassing
+    // the well-behaved PeerSharingServer, which truncates). PS-2: the client must cap it.
+    PeerAddress p1 = new PeerAddress.Ipv4(0x01010101L, 1);
+    PeerAddress p2 = new PeerAddress.Ipv4(0x02020202L, 2);
+    PeerAddress p3 = new PeerAddress.Ipv4(0x03030303L, 3);
+    PeerAddress p4 = new PeerAddress.Ipv4(0x04040404L, 4);
+    var responder = serverMux.responderChannel(MiniProtocolId.PEER_SHARING);
+    Thread.ofVirtual()
+        .start(
+            () -> {
+              responder.receive(PeerSharing::decodeRequest); // consume the MsgShareRequest
+              responder.send(PeerSharing.sharePeers(List.of(p1, p2, p3, p4)));
+            });
+
+    PeerSharingClient client =
+        new PeerSharingClient(clientMux.channel(MiniProtocolId.PEER_SHARING));
+    assertEquals(
+        2,
+        client.requestPeers(2).size(),
+        "a reply larger than the requested amount is capped to it (PS-2)");
+  }
 }

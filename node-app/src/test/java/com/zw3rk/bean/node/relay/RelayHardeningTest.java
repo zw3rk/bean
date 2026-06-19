@@ -95,6 +95,25 @@ final class RelayHardeningTest {
   }
 
   @Test
+  void perIpCapGroupsIpv6ByTheSlash64Prefix() throws IOException {
+    // HS-3: an attacker routinely gets a whole /64. The per-IP cap must group IPv6 by the /64
+    // routing prefix, not the exact address, or they could open MAX_CONNECTIONS_PER_IP per address.
+    try (RelayServer relay = new RelayServer(0, MAGIC, StubReader.INSTANCE)) {
+      InetAddress a = InetAddress.getByName("2001:db8::1");
+      InetAddress sameSixtyFour = InetAddress.getByName("2001:db8::dead:beef"); // same /64 as a
+      InetAddress otherSixtyFour = InetAddress.getByName("2001:db8:0:1::1"); // a different /64
+
+      for (int i = 0; i < RelayServer.MAX_CONNECTIONS_PER_IP; i++) {
+        assertTrue(relay.tryAcquireIp(a), "slot " + i + " from the /64 must be granted");
+      }
+      assertFalse(
+          relay.tryAcquireIp(sameSixtyFour),
+          "a different address in the same /64 shares the exhausted budget");
+      assertTrue(relay.tryAcquireIp(otherSixtyFour), "a different /64 is independent");
+    }
+  }
+
+  @Test
   @Timeout(15)
   void handshakeTimeoutDropsASilentPeer() throws IOException {
     try (RelayServer relay = new RelayServer(0, MAGIC, StubReader.INSTANCE)) {

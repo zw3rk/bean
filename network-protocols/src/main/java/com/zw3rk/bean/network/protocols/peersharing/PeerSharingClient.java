@@ -41,7 +41,11 @@ public final class PeerSharingClient {
    */
   public List<PeerAddress> requestPeers(int amount) {
     channel.send(PeerSharing.shareRequest(amount));
-    return channel.receive(PeerSharing::decodeSharePeers);
+    List<PeerAddress> reply = channel.receive(PeerSharing::decodeSharePeers);
+    // PS-2: the protocol has no on-wire count cap (a reply is bounded only by the mux ingress cap,
+    // ~800 addresses), and a malicious peer may return far more than we asked for. Honour the
+    // request by keeping at most `amount` — the governor never needs more from one round.
+    return reply.size() > amount ? List.copyOf(reply.subList(0, amount)) : reply;
   }
 
   /** Send MsgDone — end the protocol; no further requests are made on this channel. */

@@ -308,7 +308,7 @@ public final class RelayServer implements AutoCloseable {
     int cap = ip.isLoopbackAddress() ? MAX_CONNECTIONS : MAX_CONNECTIONS_PER_IP;
     boolean[] acquired = {false};
     connectionsPerIp.compute(
-        ip,
+        ipCapKey(ip),
         (k, cur) -> {
           int c = cur == null ? 0 : cur;
           if (c < cap) {
@@ -322,7 +322,27 @@ public final class RelayServer implements AutoCloseable {
 
   /** Release a per-IP slot, dropping the map entry at zero so the table does not grow unbounded. */
   void releaseIp(InetAddress ip) {
-    connectionsPerIp.computeIfPresent(ip, (k, cur) -> cur <= 1 ? null : cur - 1);
+    connectionsPerIp.computeIfPresent(ipCapKey(ip), (k, cur) -> cur <= 1 ? null : cur - 1);
+  }
+
+  /**
+   * The per-IP cap key (HS-3). IPv4 is keyed by the exact address; IPv6 is keyed by the <b>/64
+   * routing prefix</b> (the interface-id bits zeroed), because a single allocation routinely hands
+   * an attacker the whole 2⁶⁴-address /64 — keying by exact IPv6 address would let them open {@link
+   * #MAX_CONNECTIONS_PER_IP} connections <em>per address</em> and defeat the cap.
+   */
+  static InetAddress ipCapKey(InetAddress ip) {
+    byte[] addr = ip.getAddress();
+    if (addr.length != 16) {
+      return ip; // IPv4 (or any non-16-byte address): key by the exact address
+    }
+    byte[] prefix = addr.clone();
+    java.util.Arrays.fill(prefix, 8, 16, (byte) 0); // zero the 64-bit interface id → the /64 prefix
+    try {
+      return InetAddress.getByAddress(prefix);
+    } catch (java.net.UnknownHostException impossible) {
+      return ip; // a 16-byte array is always a valid address; fall back defensively
+    }
   }
 
   private static void closeQuietly(Socket socket) {
