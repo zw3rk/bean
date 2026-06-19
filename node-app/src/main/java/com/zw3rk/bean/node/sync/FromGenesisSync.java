@@ -182,43 +182,70 @@ public final class FromGenesisSync {
                     }
                   }));
 
-      // Fetch workers: drain the peer pool (skipping the header peer + any that won't connect),
-      // each established connection a parallel fetcher. A short timeout fails dead peers fast.
-      AtomicInteger activeFetchers = new AtomicInteger(0);
-      int established = 0;
-      for (int i = 0; i < peers.size() && established < fetchConnections; i++) {
-        if (i == headerIdx) {
-          continue; // the backbones cap connections per IP — don't double up on the header peer
-        }
-        Mux fetchMux = openOrNull(peers.get(i), 5_000);
-        if (fetchMux == null) {
-          continue;
-        }
-        muxes.add(fetchMux);
-        BlockFetchClient bf = new BlockFetchClient(fetchMux.channel(MiniProtocolId.BLOCK_FETCH));
-        threads.add(
-            keepAlive(new KeepAliveClient(fetchMux.channel(MiniProtocolId.KEEP_ALIVE)), stop));
-        activeFetchers.incrementAndGet();
+      // Fetch workers (M8-net #29): a fixed pool of N worker slots, each maintaining its own
+      // BlockFetch connection and RECONNECTING from the peer pool — cycling all discovered peers —
+      // whenever its connection drops or stalls. Pull-based: a slow connection simply pulls fewer
+      // units, and a dead one is dropped and replaced from the pool, so a long sync keeps N
+      // connections live as public relays reset ("pull from as many as possible, drop the slow
+      // ones"). The shared cursor spreads the slots across the pool (and skips the header peer,
+      // which
+      // the backbones cap per IP).
+      AtomicInteger peerCursor = new AtomicInteger(0);
+      final int hdrIdx = headerIdx;
+      for (int slot = 0; slot < fetchConnections; slot++) {
         threads.add(
             Thread.ofVirtual()
-                .name("sync-fetch-" + established)
+                .name("sync-fetch-" + slot)
                 .start(
                     () ->
-                        fetchWorker(
-                            bf,
-                            unitQueue,
-                            ready,
-                            lock,
-                            totalUnits,
-                            failure,
-                            stop,
-                            activeFetchers)));
-        established++;
+                        fetchWorker(peerCursor, hdrIdx, unitQueue, ready, lock, totalUnits, stop)));
       }
-      if (established == 0) {
-        throw new ProtocolException("no fetch peer connected (pool of " + peers.size() + ")");
-      }
-      System.out.println("[from-genesis] fetch connections established: " + established);
+      System.out.println(
+          "[from-genesis] fetch worker slots: "
+              + fetchConnections
+              + " (peer pool "
+              + peers.size()
+              + ")");
+
+      // Throughput monitor (M8-net #29): every 5s log blk/s + the per-stage queue depths so the
+      // bottleneck is visible — an empty unitQueue means the header stage is starving fetch; a full
+      // queue with a large reorder buffer means the store is the cap; a full queue with a small
+      // buffer means fetch is the cap.
+      final int unitQueueCap = 2 * fetchConnections + 2;
+      final int inFlightCap = 3 * fetchConnections + 2;
+      threads.add(
+          Thread.ofVirtual()
+              .name("sync-monitor")
+              .start(
+                  () -> {
+                    long lastStored = store.storedBlocks();
+                    long lastT = System.nanoTime();
+                    while (!stop.get()) {
+                      try {
+                        Thread.sleep(5_000);
+                      } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                      }
+                      long now = System.nanoTime();
+                      long stored = store.storedBlocks();
+                      double secs = (now - lastT) / 1e9;
+                      int reorder;
+                      synchronized (lock) {
+                        reorder = ready.size();
+                      }
+                      System.out.printf(
+                          "[sync-mon] %.0f blk/s | unitQueue=%d/%d reorder=%d inFlight=%d/%d%n",
+                          (stored - lastStored) / Math.max(secs, 1e-9),
+                          unitQueue.size(),
+                          unitQueueCap,
+                          reorder,
+                          inFlight.availablePermits(),
+                          inFlightCap);
+                      lastStored = stored;
+                      lastT = now;
+                    }
+                  }));
 
       // Store stage (this thread): apply units strictly in chain order.
       long nextSeq = 0;
@@ -276,69 +303,108 @@ public final class FromGenesisSync {
   }
 
   /**
-   * One fetch worker: pull units, BlockFetch each as a range, unwrap, deposit into the reorder map.
-   * On a connection failure it <b>re-queues its in-progress unit and retires</b> — the sync carries
-   * on across the surviving workers (the public relays reset under load, so a single drop must not
-   * abort a multi-hour sync). The run fails only if the <em>last</em> fetcher dies.
+   * One fetch worker slot (M8-net #29): maintain a BlockFetch connection to a pool peer, pull
+   * units, BlockFetch each as a range, unwrap, deposit into the reorder map. On any connection
+   * failure the slot <b>re-queues its in-progress unit and reconnects to a different pool peer</b>
+   * — it never retires, so the N slots stay live across a multi-hour sync as public relays reset.
+   * With a large discovered pool this is "pull from as many as possible, drop the slow/dead ones."
+   * Deposits use {@code putIfAbsent} so a unit fetched by two slots (a hedge / a re-queue race) is
+   * harmless.
    */
   private void fetchWorker(
-      BlockFetchClient bf,
+      AtomicInteger peerCursor,
+      int headerIdx,
       BlockingQueue<Unit> unitQueue,
       Map<Long, List<byte[]>> ready,
       Object lock,
       long[] totalUnits,
-      AtomicReference<Throwable> failure,
-      AtomicBoolean stop,
-      AtomicInteger activeFetchers) {
+      AtomicBoolean stop) {
+    Mux mux = null;
+    BlockFetchClient bf = null;
     Unit current = null;
     try {
       while (!stop.get()) {
+        if (mux == null) {
+          mux = openNextPeer(peerCursor, headerIdx);
+          if (mux == null) {
+            Thread.sleep(500); // no peer connectable this pass — back off, then retry the pool
+            continue;
+          }
+          bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
+          keepAlive(new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)), stop);
+        }
         current = unitQueue.poll(200, TimeUnit.MILLISECONDS);
         if (current == null) {
           synchronized (lock) {
             if (totalUnits[0] >= 0 && unitQueue.isEmpty()) {
-              activeFetchers.decrementAndGet(); // clean exit: all units taken
-              return;
+              return; // clean exit: all units produced and taken
             }
           }
           continue;
         }
-        List<byte[]> raw =
-            bf.fetchRange(
-                current.points().get(0),
-                current.points().get(current.points().size() - 1),
-                current.points().size());
-        List<byte[]> bare = new ArrayList<>(raw.size());
-        for (byte[] b : raw) {
-          bare.add(unwrap(b));
-        }
-        synchronized (lock) {
-          ready.put(current.seq(), bare);
-          lock.notifyAll();
-        }
-        current = null;
-      }
-      activeFetchers.decrementAndGet();
-    } catch (InterruptedException e) {
-      activeFetchers.decrementAndGet();
-      Thread.currentThread().interrupt();
-    } catch (Throwable t) {
-      // Connection died: hand the in-progress unit back for another worker, then retire.
-      if (current != null) {
         try {
-          unitQueue.put(current);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
+          List<byte[]> raw =
+              bf.fetchRange(
+                  current.points().get(0),
+                  current.points().get(current.points().size() - 1),
+                  current.points().size());
+          List<byte[]> bare = new ArrayList<>(raw.size());
+          for (byte[] b : raw) {
+            bare.add(unwrap(b));
+          }
+          synchronized (lock) {
+            ready.putIfAbsent(current.seq(), bare);
+            lock.notifyAll();
+          }
+          current = null;
+        } catch (RuntimeException connErr) {
+          // This connection died/stalled: hand the unit back for any slot, drop the connection, and
+          // reconnect from a different pool peer next iteration (drop the slow/dead, keep the
+          // slot).
+          // Stop-aware offer (not a blocking put) so a full queue under a mass reset can't wedge
+          // it.
+          if (current != null) {
+            while (!stop.get() && !unitQueue.offer(current, 200, TimeUnit.MILLISECONDS)) {
+              // retry
+            }
+            current = null;
+          }
+          closeQuietly(mux);
+          mux = null;
+          bf = null;
         }
       }
-      if (activeFetchers.decrementAndGet() == 0) {
-        fail(failure, stop, t); // last fetcher gone — the sync cannot proceed
-        synchronized (lock) {
-          lock.notifyAll();
-        }
-      } else {
-        System.err.println(
-            "[fetch] worker retired (" + t + "); " + activeFetchers.get() + " fetcher(s) left");
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } finally {
+      closeQuietly(mux);
+    }
+  }
+
+  /**
+   * Open the next connectable pool peer (cycling via the shared cursor, skipping the header peer);
+   * {@code null} if none of the pool connected this pass (the caller backs off and retries).
+   */
+  private Mux openNextPeer(AtomicInteger cursor, int headerIdx) {
+    for (int tries = 0; tries < peers.size(); tries++) {
+      int i = Math.floorMod(cursor.getAndIncrement(), peers.size());
+      if (i == headerIdx) {
+        continue; // the header peer is a backbone that caps connections per IP
+      }
+      Mux m = openOrNull(peers.get(i), 5_000);
+      if (m != null) {
+        return m;
+      }
+    }
+    return null;
+  }
+
+  private static void closeQuietly(Mux mux) {
+    if (mux != null) {
+      try {
+        mux.close();
+      } catch (RuntimeException ignored) {
+        // closing on the way out / after a failure
       }
     }
   }
