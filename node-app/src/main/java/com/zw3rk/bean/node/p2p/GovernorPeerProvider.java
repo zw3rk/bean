@@ -21,6 +21,7 @@ import com.zw3rk.bean.network.protocols.peerselection.DnsResolver;
 import com.zw3rk.bean.network.protocols.peerselection.LedgerPeerDiscovery;
 import com.zw3rk.bean.network.protocols.peerselection.LedgerPeers.LedgerPeersKind;
 import com.zw3rk.bean.network.protocols.peerselection.LedgerPeers.PoolRelays;
+import com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import java.net.InetSocketAddress;
 import java.util.LinkedHashSet;
@@ -97,7 +98,12 @@ public final class GovernorPeerProvider {
         if (out.size() >= targetCount) {
           break;
         }
-        out.add(hostPort(p));
+        // PS-1: a ledger-discovered relay is untrusted (anyone can register a pool advertising a
+        // relay that points at a victim or our own loopback) — admit only routable public ones.
+        // Roots above are operator-configured and intentionally not filtered (devnet / tunnel).
+        if (PublicAddressFilter.isPublic(p)) {
+          out.add(hostPort(p));
+        }
       }
     }
     return List.copyOf(out);

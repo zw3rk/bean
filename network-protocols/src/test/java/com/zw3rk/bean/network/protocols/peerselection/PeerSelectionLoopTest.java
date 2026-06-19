@@ -54,6 +54,23 @@ final class PeerSelectionLoopTest {
     return s;
   }
 
+  /**
+   * A routable public test peer (8.8.8.n). Used where PS-1's public-address filter applies — i.e.
+   * for <em>discovered</em> (peer-shared) addresses — since the default {@link #peer} range is
+   * 10.x (RFC1918 private), which the filter drops from discovery.
+   */
+  private static PeerAddress publicPeer(int n) {
+    return new PeerAddress.Ipv4(0x08080800L + n, 3001);
+  }
+
+  private static Set<PeerAddress> publicPeers(int... ns) {
+    Set<PeerAddress> s = new java.util.LinkedHashSet<>();
+    for (int n : ns) {
+      s.add(publicPeer(n));
+    }
+    return s;
+  }
+
   private static PeerSelectionTargets targets(int known, int established, int active) {
     return new PeerSelectionTargets(0, known, established, active, 0, 0, 0);
   }
@@ -154,12 +171,30 @@ final class PeerSelectionLoopTest {
 
   @Test
   void peerShareGrowsKnownSet() {
-    FakeCm cm = new FakeCm(Set.of(), List.copyOf(peers(10, 11, 12)));
+    // PS-1: peer-shared (discovered) addresses must be routable/public to be admitted, so the
+    // shared set uses public IPs; the roots stay on the private test range (roots are operator-
+    // trusted and not filtered).
+    FakeCm cm = new FakeCm(Set.of(), List.copyOf(publicPeers(10, 11, 12)));
     PeerSelectionLoop loop = loop(INLINE, cm, targets(5, 3, 0), peers(1, 2));
     loop.runUntilSettled(100);
-    assertTrue(loop.knownPeers().containsAll(peers(10, 11, 12)), "shared peers joined known");
+    assertTrue(loop.knownPeers().containsAll(publicPeers(10, 11, 12)), "shared peers joined known");
     assertEquals(5, loop.knownPeers().size());
     assertEquals(3, loop.establishedPeers().size());
+  }
+
+  @Test
+  void peerSharedNonPublicAddressesAreFiltered() {
+    // PS-1: a malicious peer shares non-routable addresses — a loopback and an RFC1918 private one —
+    // which must be dropped; only the public address is admitted to `known`.
+    PeerAddress loopback = new PeerAddress.Ipv4(0x7F000001L, 3001); // 127.0.0.1
+    PeerAddress privateAddr = new PeerAddress.Ipv4(0x0A000063L, 3001); // 10.0.0.99
+    PeerAddress publicAddr = publicPeer(20); // 8.8.8.20
+    FakeCm cm = new FakeCm(Set.of(), List.of(loopback, privateAddr, publicAddr));
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(5, 1, 0), peers(1));
+    loop.runUntilSettled(100);
+    assertTrue(loop.knownPeers().contains(publicAddr), "the public shared peer is admitted");
+    assertFalse(loop.knownPeers().contains(loopback), "a shared loopback address is filtered");
+    assertFalse(loop.knownPeers().contains(privateAddr), "a shared private address is filtered");
   }
 
   @Test

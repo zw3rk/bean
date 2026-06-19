@@ -335,7 +335,14 @@ public final class PeerSelectionLoop {
   private void completePeerShare(List<PeerAddress> shared) {
     peerSharesInFlight--;
     peerShareCooldown = PEER_SHARE_COOLDOWN_TICKS;
-    known.addAll(shared);
+    // PS-1: a peer-shared address is untrusted — admit only routable public ones, so a malicious
+    // peer cannot steer us at our own loopback, an internal/RFC1918 host (SSRF), a multicast group,
+    // 0.0.0.0, or use us to reflect traffic at a victim (amplification / peer-set poisoning).
+    for (PeerAddress peer : shared) {
+      if (PublicAddressFilter.isPublic(peer)) {
+        known.add(peer);
+      }
+    }
   }
 
   // ---- helpers ----------------------------------------------------------------------------
