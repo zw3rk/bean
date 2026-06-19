@@ -198,6 +198,78 @@ public final class BlsVote {
         && verifyLeios(publicKey, eid, ebHash, sigmaM);
   }
 
+  // ---- Demo-wire prototype vote scheme (the LIVE Leios testnet, not the CIP) --------------------
+  //
+  // The deployed magic-164 prototype (intersectmbo/ouroboros-consensus@leios-prototype) signs
+  // committee votes with cardano-base's `BLS12381MinSigDSIGN` under the IETF "POP" ciphersuite as
+  // the
+  // DST and NO augmentation — `signDSIGN minSigPoPDST point sk` with
+  //   minSigPoPDST = BLS12381SignContext (Just "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_")
+  // Nothing
+  // (LeiosDemoTypes.hs). This is a DIFFERENT scheme from the CIP-0164 end state above (DST "Leios",
+  // election-id augmentation) — the prototype is throwaway and trust-no-verify on the cert layer.
+  // The vote key is NOT a registered key: the prototype DERIVES each pool's signing key from its
+  // pool id (cold-key hash) — `rawDeserialiseSignKeyDSIGN(blake2b224(coldVKey)[28] <> 0x00000000)`,
+  // i.e. the 32 BE bytes reduced mod the group order (Shelley/Ledger/Ledger.hs getLeiosCommittee,
+  // flagged "FIXME: REMOVE THIS"). See lode/research/leios/testnet-wire.md §CONFIRMED.
+
+  /**
+   * The prototype's vote DST — the IETF min-sig POP ciphersuite (NOT the CIP {@code "Leios"} DST).
+   */
+  private static final byte[] DEMO_VOTE_DST =
+      "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_".getBytes(StandardCharsets.US_ASCII);
+
+  /**
+   * Derive a pool's <b>demo-wire</b> BLS voting secret key from its pool id (cold-key hash),
+   * matching the prototype's {@code rawDeserialiseSignKeyDSIGN(poolId ‖ 0x00…)}: the 28-byte (or
+   * shorter) pool id is zero-padded on the right to 32 bytes, read as a <b>big-endian</b> integer,
+   * and reduced <b>mod the group order</b> ({@code blst_scalar_from_be_bytes}). The zero scalar is
+   * rejected, as in cardano-base. <b>NOTE</b> this key is derived from <em>public</em> data (the
+   * pool id) — it is the prototype's deliberate demo hack ({@code FIXME: REMOVE THIS}), not a
+   * secret; the CIP end state uses a real registered key.
+   */
+  public static BigInteger demoVoteSecretKeyFromPoolId(byte[] poolId) {
+    if (poolId.length > 32) {
+      throw new IllegalArgumentException("pool id must be ≤ 32 bytes, got " + poolId.length);
+    }
+    byte[] seed = new byte[32];
+    System.arraycopy(poolId, 0, seed, 0, poolId.length); // high-order bytes; rest zero-padded
+    BigInteger sk = new BigInteger(1, seed).mod(R);
+    if (sk.signum() == 0) {
+      throw new IllegalArgumentException("derived demo vote key is the zero scalar");
+    }
+    return sk;
+  }
+
+  /**
+   * Sign a <b>demo-wire</b> committee vote: {@code sk · H_DST(message)} in G1 (48-byte compressed)
+   * under {@link #DEMO_VOTE_DST}, no augmentation — the prototype's {@code signDSIGN minSigPoPDST}.
+   * {@code message} is the signable representation of the vote's point, {@code CBOR(slot) ‖
+   * CBOR_bytes(ebHash)} (built by the caller).
+   */
+  public static byte[] signDemoVote(BigInteger secretKey, byte[] message) {
+    byte[] h = Bls12381.g1HashToGroup(message, DEMO_VOTE_DST);
+    return Bls12381.g1ScalarMul(h, reduce(secretKey));
+  }
+
+  /**
+   * Verify a <b>demo-wire</b> committee vote — the pairing {@code e(sig, g2) == e(H_DST(message),
+   * pk)} under {@link #DEMO_VOTE_DST} (the prototype's {@code verifyDSIGN minSigPoPDST}). The key
+   * (G2) and signature (G1) are subgroup- + identity-validated first. Returns {@code false} (never
+   * throws) on malformed input.
+   */
+  public static boolean verifyDemoVote(byte[] publicKey, byte[] message, byte[] signature) {
+    try {
+      byte[] pk = validG2(publicKey);
+      byte[] sig = validG1(signature);
+      byte[] h = Bls12381.g1HashToGroup(message, DEMO_VOTE_DST);
+      return Bls12381.finalVerify(
+          Bls12381.millerLoop(h, pk), Bls12381.millerLoop(sig, G2_GENERATOR));
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
   /**
    * Verify a certificate's aggregated message signature {@code Σ sigma_m} under the aggregate of
    * the signers' public keys over {@code (eid, message)} — the reference {@code

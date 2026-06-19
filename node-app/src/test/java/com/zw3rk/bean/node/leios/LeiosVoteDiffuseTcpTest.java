@@ -120,12 +120,11 @@ final class LeiosVoteDiffuseTcpTest {
         assertEquals(48, received.signature().length);
         Bls12381.g1Uncompress(received.signature()); // throws otherwise
 
-        // (b) Full verification under bean's published voting public key.
+        // (b) Full verification under bean's published voting public key (demo-wire scheme).
         assertTrue(
-            BlsVote.verifyLeios(
+            BlsVote.verifyDemoVote(
                 caster.publicKey(),
-                LeiosVoteCaster.slotAug(received.slot()),
-                received.ebHash(),
+                LeiosVoteCaster.signableMessage(received.slot(), received.ebHash()),
                 received.signature()),
             "the diffused vote must verify under bean's voting public key");
         mux.close();

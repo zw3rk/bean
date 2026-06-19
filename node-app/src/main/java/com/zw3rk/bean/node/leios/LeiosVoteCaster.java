@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
@@ -25,34 +26,32 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Casts this node's <b>Leios committee votes</b> (CIP-0164 §5; participation Level 2) — the
- * SPO-side vote-casting + diffusion policy on top of the pure {@link BlsVote} signing step. On each
- * <em>validated</em> Endorser Block it BLS-signs under the real Leios scheme ({@link
- * BlsVote#signLeios}, DST {@code "Leios"}) with the demo wire's {@code slot} as the signing
- * augmentation, and emits a wire {@link DemoLeiosNotify.Vote} (slot, eb_hash, voter_id, 48-byte G1
- * signature) — the demo-wire shape the prototype relays — for diffusion over {@code LeiosNotify}
- * (inject into a {@code LeiosRelayStore}). (The CIP-faithful eid-keyed {@code LeiosVote} is the
- * non-demo path; the demo wire is throwaway and the prototype is trust-no-verify.)
+ * Casts this node's <b>Leios committee votes</b> on the live magic-164 prototype wire
+ * (participation Level 2). Pinned byte-exact to {@code
+ * intersectmbo/ouroboros-consensus@leios-prototype} ({@code LeiosDemoTypes.hs}, {@code
+ * Shelley/Ledger/Ledger.hs}; see {@code lode/research/leios/testnet-wire.md} §CONFIRMED):
+ *
+ * <ul>
+ *   <li><b>Key derivation.</b> The prototype derives a pool's BLS voting key from its <b>pool
+ *       id</b> (cold-key hash), <em>not</em> a registered key — {@link
+ *       BlsVote#demoVoteSecretKeyFromPoolId}. Use {@link #fromPoolId} so bean votes as that pool
+ *       with no extra credential (the cold key <em>is</em> the vote key). The standalone {@code
+ *       LeiosVotingKey}/{@code make leios-keygen} is the CIP-0164 end state, not the prototype.
+ *   <li><b>Signing.</b> {@code sk · H_DST(CBOR(slot) ‖ CBOR_bytes(ebHash))} in G1 under the IETF
+ *       POP DST, no augmentation ({@link BlsVote#signDemoVote}) — the prototype's {@code signDSIGN
+ *       minSigPoPDST point sk}. The signable message is {@link #signableMessage}.
+ *   <li><b>Wire.</b> a {@link DemoLeiosNotify.Vote} {@code [slot, eb_hash, word16 voter_id, 48-byte
+ *       G1 sig]} for diffusion over {@code LeiosNotify} (inject into a {@code LeiosRelayStore}).
+ * </ul>
  *
  * <p><b>At most one vote per EB.</b> A committee member equivocates if it signs two different votes
- * for the same EB; this caster votes once per {@code eb_hash} (a concurrent dedup set) so the
- * higher loop cannot accidentally double-cast on a re-offer or reconnect.
+ * for the same EB; this caster votes once per {@code eb_hash} (a concurrent dedup set).
  *
- * <p><b>What is bean code vs gated.</b> The cryptography + diffusion here are pure bean code and
- * fully testable: a cast vote verifies under this node's public key ({@link BlsVote#verify}) and is
- * a valid prime-order G1 point — exactly the structural check the live relay applies. What is
- * <em>external</em>: (1) real committee membership + the {@code voter_id} derive from the magic-164
- * Fait-Accompli stake distribution, which bean does not track (so {@code voterId} is supplied
- * explicitly here); (2) the live node only <em>accepts</em> a vote once the BLS key is registered
- * on-chain and the ciphersuite/preimage are frozen.
- *
- * <p><b>PIN-AT-BUILD (pre-freeze, following upstream).</b> The exact signing-message preimage, the
- * BLS ciphersuite/DST ({@link BlsVote}), and whether the vote's {@code slot} is the EB's slot or
- * the announcing RB's slot are not frozen in CIP-0164, and the prototype relay does not expose the
- * committee key registry to reverse them from a live vote. bean follows its working convention
- * (8-byte big-endian slot ‖ 32-byte hash); re-pin against the prototype source (ouroboros-consensus
- * PR&nbsp;#2074 {@code LeiosDemoTypes}) + {@code crypto-benchmarks.rs} at the freeze. See {@code
- * lode/research/leios/testnet-wire.md} and {@code lode/plan/leios-participation.md}.
+ * <p><b>Still gated:</b> the {@code voter_id} is this pool's index in the stake-weight-sorted
+ * committee ({@code mkCommitteeEveryoneVotes} over {@code nesPd}), which needs the magic-164 stake
+ * distribution bean does not yet track — so it is supplied explicitly here. A cast vote is accepted
+ * by the live relay iff the derived key matches the committee entry (it does, by construction) and
+ * the pool is in {@code nesPd} (i.e. registered with stake).
  */
 public final class LeiosVoteCaster {
 
@@ -66,10 +65,9 @@ public final class LeiosVoteCaster {
   private final Set<String> voted = ConcurrentHashMap.newKeySet();
 
   /**
-   * @param secretKey this node's registered BLS voting secret key (e.g. {@code
-   *     LeiosVotingKey.loadFrom(dir).secretKey()})
-   * @param voterId this node's index in the epoch's Fait-Accompli committee (word16). Supplied
-   *     explicitly because deriving it needs the magic-164 stake distribution bean does not track.
+   * @param secretKey this pool's demo-wire BLS voting secret key — normally {@link
+   *     BlsVote#demoVoteSecretKeyFromPoolId} of the pool id (prefer {@link #fromPoolId}).
+   * @param voterId this pool's index in the epoch's stake-weight-sorted committee (word16).
    */
   public LeiosVoteCaster(BigInteger secretKey, int voterId) {
     if (voterId < 0 || voterId > MAX_VOTER_ID) {
@@ -80,34 +78,47 @@ public final class LeiosVoteCaster {
   }
 
   /**
+   * Build a caster for the pool whose id (cold-key hash, ≤ 32 bytes) is {@code poolId}, deriving
+   * the demo-wire vote key exactly as the prototype does. This is the credential-free path: bean
+   * votes as that pool using only its public pool id.
+   */
+  public static LeiosVoteCaster fromPoolId(byte[] poolId, int voterId) {
+    return new LeiosVoteCaster(BlsVote.demoVoteSecretKeyFromPoolId(poolId), voterId);
+  }
+
+  /**
    * Cast a committee vote for the Endorser Block {@code ebHash} (at {@code slot}), at most once per
    * EB. Returns empty when this caster has already voted for that {@code ebHash} (no equivocation).
    * The returned vote's signature verifies under {@link #publicKey()} via {@link
-   * BlsVote#verifyLeios}{@code (pk, slotAug(slot), ebHash, sig)}.
+   * BlsVote#verifyDemoVote}{@code (pk, signableMessage(slot, ebHash), sig)}.
    */
   public Optional<DemoLeiosNotify.Vote> castFor(long slot, byte[] ebHash) {
     if (!voted.add(HexFormat.of().formatHex(ebHash))) {
       return Optional.empty(); // already voted for this EB — do not equivocate
     }
-    byte[] signature = BlsVote.signLeios(secretKey, slotAug(slot), ebHash);
+    byte[] signature = BlsVote.signDemoVote(secretKey, signableMessage(slot, ebHash));
     return Optional.of(new DemoLeiosNotify.Vote(slot, ebHash, voterId, signature));
   }
 
-  /** The demo wire's signing augmentation: the slot as 8 big-endian bytes (stands in for eid). */
-  public static byte[] slotAug(long slot) {
-    byte[] a = new byte[8];
-    for (int i = 0; i < 8; i++) {
-      a[i] = (byte) (slot >>> (56 - 8 * i));
-    }
-    return a;
+  /**
+   * The prototype's signable representation of a vote's point: {@code CBOR(slot) ‖
+   * CBOR_bytes(ebHash)} — a flat concatenation of the canonical CBOR uint of the slot and the CBOR
+   * byte string of the EB hash (the Haskell {@code getSignableRepresentation = encode slotNo <>
+   * encodeBytes ebHash}). <b>Not</b> a CBOR array (no list header) and <b>not</b> a fixed-width
+   * slot.
+   */
+  public static byte[] signableMessage(long slot, byte[] ebHash) {
+    return new CborWriter().writeUInt(slot).writeBytes(ebHash).toByteArray();
   }
 
-  /** This node's BLS voting public key (96-byte compressed G2) — what gets registered on-chain. */
+  /**
+   * This pool's BLS voting public key (96-byte compressed G2) — the committee entry it must match.
+   */
   public byte[] publicKey() {
     return BlsVote.publicKey(secretKey);
   }
 
-  /** This node's committee {@code voter_id}. */
+  /** This pool's committee {@code voter_id}. */
   public int voterId() {
     return voterId;
   }
