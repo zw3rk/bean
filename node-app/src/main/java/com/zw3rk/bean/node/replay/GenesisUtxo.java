@@ -16,12 +16,15 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.byron.ByronAddress;
 import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
@@ -106,5 +109,76 @@ public final class GenesisUtxo {
   /** Total lovelace across the genesis UTxO. */
   public static long totalLovelace(List<Entry> entries) {
     return entries.stream().mapToLong(Entry::lovelace).sum();
+  }
+
+  // -------------------------------------------------------------- Shelley genesis
+
+  /**
+   * One Shelley/Conway genesis UTxO entry: the derived TxIn ({@code initialFundsPseudoTxIn}) and a
+   * ready-to-store Conway TxOut for {@code (address, lovelace)}.
+   */
+  public record ShelleyEntry(byte[] txId, int outputIndex, byte[] address, long lovelace) {
+    public ShelleyEntry {
+      txId = txId.clone();
+      address = address.clone();
+    }
+
+    public byte[] txId() {
+      return txId.clone();
+    }
+
+    public byte[] address() {
+      return address.clone();
+    }
+
+    /** The UTxO key {@code [txId, ix]}. */
+    public Transaction.Input input() {
+      return new Transaction.Input(txId(), outputIndex);
+    }
+
+    /**
+     * The Conway TxOut CBOR for this genesis output — the ada-only map form {@code {0: address, 1:
+     * coin}} (the same shape {@code SnapshotUtxo}'s overlay stores for block-created outputs, so it
+     * decodes through {@link com.zw3rk.bean.ledger.conway.ConwayTx#decodeTxOutEntry}
+     * unchanged).
+     */
+    public byte[] conwayTxOut() {
+      return new CborWriter()
+          .writeMapHeader(2)
+          .writeUInt(0)
+          .writeBytes(address)
+          .writeUInt(1)
+          .writeUInt(lovelace)
+          .toByteArray();
+    }
+  }
+
+  /**
+   * Build the initial UTxO from a Shelley/Conway genesis's {@code initialFunds} (a {@code create-
+   * testnet-data} devnet like the magic-164 Leios net seeds its funds here). Each key is the <b>hex
+   * of the raw serialized address</b> ({@code serialiseAddr}); faithful to cardano-ledger {@code
+   * initialFundsPseudoTxIn}, the TxIn is
+   *
+   * <pre>
+   *   TxIn  = ( TxId = Blake2b256(serialiseAddr address), index 0 )   ; the RAW addr bytes, NOT CBOR
+   *   TxOut = ( address, lovelace )
+   * </pre>
+   *
+   * <p><b>NB</b> the hash is over the raw address bytes (unlike Byron's {@link #fromByronGenesis},
+   * which hashes the address <em>CBOR</em>). Zero-coin entries are skipped ({@code positive_coin}).
+   * The derivation is validated live: the faucet account's UTxO appears under exactly this TxIn.
+   */
+  public static List<ShelleyEntry> fromShelleyInitialFunds(Map<String, Long> initialFunds) {
+    List<ShelleyEntry> entries = new ArrayList<>(initialFunds.size());
+    for (Map.Entry<String, Long> e : initialFunds.entrySet()) {
+      long lovelace = e.getValue();
+      if (lovelace == 0) {
+        continue; // a 0-coin balance is not a UTxO (Shelley+ outputs require positive_coin)
+      }
+      byte[] address = HexFormat.of().parseHex(e.getKey());
+      byte[] txId = Blake2b.hash256(address); // initialFundsPseudoTxIn: Blake2b256(serialiseAddr)
+      entries.add(new ShelleyEntry(txId, 0, address, lovelace));
+    }
+    return entries;
   }
 }
