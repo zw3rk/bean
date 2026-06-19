@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -27,15 +28,18 @@ import com.zw3rk.bean.crypto.sodium.Bls12381;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
- * The Level 2 vote-casting policy: a {@link LeiosVoteCaster} signs a BLS committee vote over the
- * bound {@code slot ‖ eb_hash} message and emits a wire {@link DemoLeiosNotify.Vote}. Asserts the
- * cast vote (a) verifies under the caster's own public key, (b) is a valid prime-order G1 point
- * (the structural check the live relay applies), (c) is cast at most once per EB (no equivocation),
- * and (d) binds to its exact (slot, eb_hash) so it cannot be replayed against a different EB.
+ * The Level 2 vote-casting policy on the live prototype wire: a {@link LeiosVoteCaster} BLS-signs a
+ * committee vote with the demo scheme ({@link BlsVote#signDemoVote}, IETF POP DST, no augmentation)
+ * over the prototype's signable message {@code CBOR(slot) ‖ CBOR_bytes(ebHash)}, and emits a {@link
+ * DemoLeiosNotify.Vote}. Asserts the cast vote (a) verifies under the caster's own key via {@link
+ * BlsVote#verifyDemoVote}, (b) is a valid prime-order G1 point (the structural check the live relay
+ * applies), (c) is cast at most once per EB, (d) binds to its exact (slot, eb_hash), and (e) that
+ * {@link LeiosVoteCaster#fromPoolId} derives the key exactly as the prototype does.
  */
 final class LeiosVoteCasterTest {
 
@@ -62,15 +66,48 @@ final class LeiosVoteCasterTest {
     assertEquals(BlsVote.SIGNATURE_SIZE, vote.signature().length, "48-byte BLS G1 min-sig");
 
     assertTrue(
-        BlsVote.verifyLeios(
-            caster.publicKey(), LeiosVoteCaster.slotAug(slot), eb, vote.signature()),
+        BlsVote.verifyDemoVote(
+            caster.publicKey(), LeiosVoteCaster.signableMessage(slot, eb), vote.signature()),
         "bean's own vote must verify under its voting public key");
   }
 
   @Test
+  void signableMessageIsCborSlotThenCborBytesEbHash() {
+    // The prototype's getSignableRepresentation = encode slotNo <> encodeBytes ebHash. For slot 1
+    // (CBOR uint 0x01) and a 32-byte hash (CBOR bytes 0x5820 ‖ hash) the message is a flat concat —
+    // NOT a CBOR array, NOT a fixed-width slot.
+    byte[] eb = ebHash(1);
+    byte[] msg = LeiosVoteCaster.signableMessage(1, eb);
+    byte[] expected = new byte[1 + 2 + 32];
+    expected[0] = 0x01; // CBOR uint 1
+    expected[1] = (byte) 0x58; // CBOR bytes, 1-byte length follows
+    expected[2] = (byte) 0x20; // length 32
+    System.arraycopy(eb, 0, expected, 3, 32);
+    assertArrayEquals(expected, msg);
+  }
+
+  @Test
+  void fromPoolIdDerivesTheKeyLikeThePrototype() {
+    // The prototype derives the vote key from the pool id (cold-key hash): pad to 32, BE int mod r.
+    byte[] poolId = new byte[28];
+    for (int i = 0; i < 28; i++) {
+      poolId[i] = (byte) (i + 1);
+    }
+    LeiosVoteCaster caster = LeiosVoteCaster.fromPoolId(poolId, 3);
+    BigInteger expectedSk = BlsVote.demoVoteSecretKeyFromPoolId(poolId);
+    assertArrayEquals(
+        BlsVote.publicKey(expectedSk),
+        caster.publicKey(),
+        "fromPoolId's key must equal demoVoteSecretKeyFromPoolId(poolId)");
+    // And a vote it casts verifies under that derived key.
+    DemoLeiosNotify.Vote v = caster.castFor(77, ebHash(9)).orElseThrow();
+    assertTrue(
+        BlsVote.verifyDemoVote(
+            caster.publicKey(), LeiosVoteCaster.signableMessage(77, ebHash(9)), v.signature()));
+  }
+
+  @Test
   void castVoteSignatureIsAValidG1Point() {
-    // Exactly the structural check the live testnet relay applies to a vote (LeiosVoteIT): the
-    // signature uncompresses as an on-curve, prime-order G1 point.
     DemoLeiosNotify.Vote vote =
         new LeiosVoteCaster(SK, VOTER_ID).castFor(99, ebHash(2)).orElseThrow();
     Bls12381.g1Uncompress(vote.signature()); // throws if not a valid subgroup point
@@ -83,7 +120,6 @@ final class LeiosVoteCasterTest {
 
     assertTrue(caster.castFor(10, eb).isPresent(), "first vote for an EB is cast");
     assertTrue(caster.castFor(10, eb).isEmpty(), "second vote for the same EB is suppressed");
-    // Even a different slot for the same EB hash must not produce a second vote (no equivocation).
     assertTrue(caster.castFor(11, eb).isEmpty(), "re-offer at another slot does not re-cast");
   }
 
@@ -105,14 +141,13 @@ final class LeiosVoteCasterTest {
     byte[] eb = ebHash(6);
     DemoLeiosNotify.Vote vote = caster.castFor(slot, eb).orElseThrow();
 
-    // The same signature must NOT verify against a different EB or a different slot.
     assertFalse(
-        BlsVote.verifyLeios(
-            caster.publicKey(), LeiosVoteCaster.slotAug(slot), ebHash(7), vote.signature()),
+        BlsVote.verifyDemoVote(
+            caster.publicKey(), LeiosVoteCaster.signableMessage(slot, ebHash(7)), vote.signature()),
         "vote must not verify against a different EB hash");
     assertFalse(
-        BlsVote.verifyLeios(
-            caster.publicKey(), LeiosVoteCaster.slotAug(slot + 1), eb, vote.signature()),
+        BlsVote.verifyDemoVote(
+            caster.publicKey(), LeiosVoteCaster.signableMessage(slot + 1, eb), vote.signature()),
         "vote must not verify against a different slot");
   }
 
@@ -120,7 +155,6 @@ final class LeiosVoteCasterTest {
   void voterIdMustBeAWord16() {
     assertThrows(IllegalArgumentException.class, () -> new LeiosVoteCaster(SK, -1));
     assertThrows(IllegalArgumentException.class, () -> new LeiosVoteCaster(SK, 0x10000));
-    // The boundary values are accepted.
     assertEquals(0, new LeiosVoteCaster(SK, 0).voterId());
     assertEquals(0xFFFF, new LeiosVoteCaster(SK, 0xFFFF).voterId());
   }
@@ -132,13 +166,14 @@ final class LeiosVoteCasterTest {
     long slot = 1;
     byte[] eb = ebHash(8);
     DemoLeiosNotify.Vote vote = ours.castFor(slot, eb).orElseThrow();
-    // Our vote must not verify under a different committee member's key.
     assertNotEquals(
-        java.util.HexFormat.of().formatHex(BlsVote.publicKey(otherSk)),
-        java.util.HexFormat.of().formatHex(ours.publicKey()));
+        HexFormat.of().formatHex(BlsVote.publicKey(otherSk)),
+        HexFormat.of().formatHex(ours.publicKey()));
     assertFalse(
-        BlsVote.verifyLeios(
-            BlsVote.publicKey(otherSk), LeiosVoteCaster.slotAug(slot), eb, vote.signature()),
+        BlsVote.verifyDemoVote(
+            BlsVote.publicKey(otherSk),
+            LeiosVoteCaster.signableMessage(slot, eb),
+            vote.signature()),
         "a vote must not verify under another member's public key");
   }
 }
