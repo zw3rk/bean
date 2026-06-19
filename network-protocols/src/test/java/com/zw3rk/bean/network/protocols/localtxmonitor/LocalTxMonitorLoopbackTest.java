@@ -32,6 +32,9 @@ import java.nio.channels.Channels;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -143,6 +146,42 @@ final class LocalTxMonitorLoopbackTest {
     ch.send(LocalTxMonitor.release());
     ch.send(LocalTxMonitor.done());
     server.interrupt();
+  }
+
+  /**
+   * N2C-A1: a malformed message on the LocalTxMonitor channel must end <em>only</em> this protocol
+   * cleanly — the server returns, no exception escapes onto its bare thread — rather than the prior
+   * {@code throw} that left the protocol thread dying uncaught. Mirrors the LocalStateQuery
+   * hardening (STOR-15). Without the fix the captured throwable is non-null (the re-thrown decode
+   * error).
+   */
+  @Test
+  @Timeout(30)
+  void malformedMessageEndsTheProtocolCleanlyWithoutThrowing()
+      throws IOException, InterruptedException {
+    LocalTxMonitorHandler handler =
+        () -> new LocalTxMonitorHandler.Snapshot(1, List.of(), List.of(), 1 << 20, 0);
+    connect();
+    AtomicReference<Throwable> escaped = new AtomicReference<>();
+    CountDownLatch done = new CountDownLatch(1);
+    Thread.ofVirtual()
+        .start(
+            () -> {
+              try {
+                new LocalTxMonitorServer(serverMux.responderChannel(LOCAL_TX_MONITOR), handler).run();
+              } catch (Throwable t) {
+                escaped.set(t);
+              } finally {
+                done.countDown();
+              }
+            });
+    // A complete-but-undecodable message (CBOR null where a message array is expected): decode
+    // raises a CborException, which the server must now swallow and end its protocol.
+    clientMux.channel(LOCAL_TX_MONITOR).send(new byte[] {(byte) 0xF6});
+    assertTrue(done.await(10, TimeUnit.SECONDS), "the server must terminate, not hang");
+    assertNull(
+        escaped.get(),
+        "a malformed client message must end the protocol cleanly, not escape as an exception");
   }
 
   @Test

@@ -38,16 +38,22 @@ public final class LocalTxSubmissionServer {
 
   /** Serve submissions until the client sends {@code MsgDone} or the channel closes. */
   public void run() {
+    try {
+      serve();
+    } catch (MuxException closed) {
+      return; // the client disconnected (the mux closed the channel)
+    } catch (RuntimeException badMessage) {
+      // N2C-A1: a malformed message, or a server-only message a client illegally sent, ends only
+      // THIS protocol — not the whole N2C connection (which would kill a sibling in-flight query on
+      // the same connection). Mirrors the LocalStateQuery hardening (STOR-15).
+      System.err.println(
+          "n2c tx-submission: ending protocol on a bad client message: " + badMessage);
+    }
+  }
+
+  private void serve() {
     while (true) {
-      LocalTxSubmissionMessage message;
-      try {
-        message = channel.receive(LocalTxSubmission::decode);
-      } catch (MuxException closed) {
-        return; // the client disconnected (the mux closed the channel)
-      } catch (RuntimeException unexpected) {
-        System.err.println("LocalTxSubmissionServer: unexpected error: " + unexpected.getMessage());
-        throw unexpected;
-      }
+      LocalTxSubmissionMessage message = channel.receive(LocalTxSubmission::decode);
       switch (message) {
         case LocalTxSubmissionMessage.SubmitTx submit -> {
           LocalTxSubmitHandler.Verdict verdict = handler.submit(submit.tx());
