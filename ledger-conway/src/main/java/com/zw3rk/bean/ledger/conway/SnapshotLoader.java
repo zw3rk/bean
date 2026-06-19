@@ -836,7 +836,19 @@ public final class SnapshotLoader {
    * values are MemPack TxOuts. Each TxOut is decoded to its lovelace coin and payment credential
    * (see {@link #txOut}). The file (hundreds of MB) is memory-mapped and read zero-copy.
    */
+  /** Load the snapshot UTxO with the testnet network id (Preview/Preprod); see the overload. */
   public static Map<Transaction.Input, UtxoEntry> loadUtxo(Path tvarFile) {
+    return loadUtxo(tvarFile, 0);
+  }
+
+  /**
+   * Load the snapshot UTxO into an on-heap {@code Map}. {@code networkId} (0 testnet / 1 mainnet)
+   * fills the reconstructed base-address header for the compact ada-only TxOut forms (tags 2/3); it
+   * does not affect the credential or the reference script. Each entry is the full {@link UtxoEntry}
+   * — including the datum option and the tag-5 reference script — decoded the same way the live
+   * block path does (see {@link MemPackTxOut#toUtxoEntry}).
+   */
+  public static Map<Transaction.Input, UtxoEntry> loadUtxo(Path tvarFile, int networkId) {
     try (Arena arena = Arena.ofConfined();
         FileChannel channel = FileChannel.open(tvarFile, StandardOpenOption.READ)) {
       MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
@@ -850,11 +862,11 @@ public final class SnapshotLoader {
       Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>(capacity);
       if (entries < 0) {
         while (!r.tryReadBreak()) {
-          addEntry(r, utxo);
+          addEntry(r, utxo, networkId);
         }
       } else {
         for (long i = 0; i < entries; i++) {
-          addEntry(r, utxo);
+          addEntry(r, utxo, networkId);
         }
       }
       return utxo;
@@ -863,7 +875,8 @@ public final class SnapshotLoader {
     }
   }
 
-  private static void addEntry(CborReader r, Map<Transaction.Input, UtxoEntry> utxo) {
+  private static void addEntry(
+      CborReader r, Map<Transaction.Input, UtxoEntry> utxo, int networkId) {
     byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
     MemorySegment value = r.readByteString(); // MemPack TxOut (zero-copy slice)
     byte[] txId = Arrays.copyOf(key, 32);
@@ -871,38 +884,9 @@ public final class SnapshotLoader {
     for (int i = 32; i < key.length; i++) {
       index = (index << 8) | (key[i] & 0xFF); // big-endian TxIx
     }
-    utxo.put(new Transaction.Input(txId, index), txOut(value));
-  }
-
-  /**
-   * Decode the lovelace coin and payment credential from a MemPack {@code BabbageTxOut} value
-   * (Conway). Tags 0/1/4/5 carry a {@code CompactAddr} (raw CIP-19 bytes, payment credential in the
-   * header + first 28 bytes) then a CompactValue (coin is the first VarLen after the address); tags
-   * 2/3 are the ada-only form (staking credential + a 32-byte Addr28Extra holding the payment
-   * key/script hash, then a CompactForm Coin). See {@link Addresses} and
-   * lode/research/ledger/snapshot-format.md.
-   */
-  private static UtxoEntry txOut(MemorySegment value) {
-    long[] pos = {0};
-    int tag = u8(value, pos);
-    switch (tag) {
-      case 0, 1, 4, 5 -> {
-        long addrLen = varLen(value, pos);
-        Credential payment = Addresses.paymentCredentialOf(value, pos[0], addrLen);
-        pos[0] += addrLen; // advance past the compact address
-        Transaction.Value v = MaryCompactValue.decodeValue(value, pos); // coin + assets
-        return new UtxoEntry(v.coin(), payment, v.multiAsset());
-      }
-      case 2, 3 -> {
-        u8(value, pos); // staking credential tag
-        pos[0] += 28; // staking credential hash
-        Credential payment = Addresses.fromAddr28Extra(value, pos[0]); // packed payment hash
-        pos[0] += 32; // Addr28Extra
-        u8(value, pos); // CompactForm Coin tag (0x00)
-        return new UtxoEntry(varLen(value, pos), payment, MultiAsset.EMPTY); // ada-only
-      }
-      default -> throw new IllegalStateException("unknown MemPack TxOut tag " + tag);
-    }
+    // The full TxOut decode (coin + credential + value + datum + reference script), identical to the
+    // live block path — a pre-snapshot reference script is no longer dropped (TX-10).
+    utxo.put(new Transaction.Input(txId, index), MemPackTxOut.toUtxoEntry(value, networkId));
   }
 
   private static int u8(MemorySegment seg, long[] pos) {

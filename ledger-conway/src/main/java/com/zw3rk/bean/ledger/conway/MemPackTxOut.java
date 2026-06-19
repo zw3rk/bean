@@ -49,6 +49,20 @@ public final class MemPackTxOut {
 
   private MemPackTxOut() {}
 
+  /**
+   * Decode a MemPack {@code TxOut} (a snapshot {@code tables} value) to a fully-resolved {@link
+   * UtxoEntry} — coin, payment/stake credential, multi-asset value, datum option <b>and the
+   * reference script</b> (tag-5 {@code script_ref}). The single canonical snapshot-TxOut decode:
+   * re-encode to Conway CBOR via {@link #toConwayTxOut} then decode through {@link
+   * ConwayTx#decodeTxOutEntry}, the same path the live block sink uses — so a snapshot-loaded output
+   * carries the same reference script / inline datum a block-loaded one does (TX-10: a pre-snapshot
+   * reference script is resolvable for phase-2, no longer silently null). Composing the two
+   * production-proven decoders adds no new MemPack byte-offset parsing.
+   */
+  public static UtxoEntry toUtxoEntry(MemorySegment v, int networkId) {
+    return ConwayTx.decodeTxOutEntry(toConwayTxOut(v, networkId));
+  }
+
   private static final int BASE_ADDRESS_LEN = 57; // header + 28-byte payment + 28-byte stake
 
   /** Conway canonical map-key order: shorter byte strings first, then unsigned-lexicographic. */
