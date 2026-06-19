@@ -207,8 +207,13 @@ public final class CekMachine {
   /**
    * Evaluate a UPLC term to a CEK value.
    *
-   * <p>This is the main entry point. It runs the CEK machine loop until the evaluation halts
-   * (either successfully with a value, or with an error).
+   * <p>It runs the CEK machine loop until the evaluation halts (either successfully with a value,
+   * or with an error).
+   *
+   * <p><b>No budget — trusted input only.</b> With no cost model there is no execution bound, so a
+   * non-terminating term (UPLC is Turing-complete) loops forever. Never call this on an
+   * attacker-controlled script; phase-2 validation MUST use {@link #evaluateWithinBudget} (which
+   * bounds execution by the declared ExUnits and runs on a depth-safe stack). (U-8.)
    *
    * @param term the UPLC term to evaluate
    * @return the CEK value result
@@ -228,6 +233,11 @@ public final class CekMachine {
   /**
    * Evaluate a UPLC term with cost tracking, returning both the result value and the accumulated
    * execution budget.
+   *
+   * <p><b>Counting mode — trusted input only.</b> This <em>measures</em> the spend with no ceiling,
+   * so it does NOT bound execution: a non-terminating term loops forever. It is for conformance /
+   * differential / diagnostics on trusted terms. Untrusted/phase-2 scripts MUST go through {@link
+   * #evaluateWithinBudget} (a hard ExUnits ceiling + a depth-safe stack). (U-8.)
    *
    * @param term the UPLC term to evaluate
    * @return an {@link EvalResult} containing the value and budget
@@ -698,10 +708,18 @@ public final class CekMachine {
       }
       constArgs.add(c);
     }
-    UplcAst.Const result = Builtins.evaluateBuiltin(builtin, constArgs);
+    // U-5: charge the builtin's cost BEFORE executing it. The cost is a function of the (already
+    // forced) input arg sizes, so it is known here; charging first means a builtin whose result
+    // would exceed the budget throws BudgetExhausted before materializing that (potentially large)
+    // result on the heap — closing the allocate-then-charge gap and matching the reference
+    // machine's
+    // charge-then-execute order. (lode/research/fuzzing/uplc-attack-surface.md U-5.) The total
+    // spend
+    // for a successful evaluation is unchanged.
     if (costModel != null) {
       costModel.addBuiltinCost(builtin, constArgs);
     }
+    UplcAst.Const result = Builtins.evaluateBuiltin(builtin, constArgs);
     return new CekValue.Con(result);
   }
 
