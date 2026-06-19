@@ -100,9 +100,30 @@ public final class FullNodeMain {
   /** Default mempool byte budget (4 MiB), matching cardano-node's default. */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
 
-  public static void main(String[] args) throws Exception {
-    NativeCrypto
-        .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
+  /** The node's command-line configuration, parsed once from {@code args} by {@link #parseArgs}. */
+  private record NodeConfig(
+      String network,
+      Path socket,
+      Path snapshotState,
+      Path leadershipIcal,
+      boolean enforceValidation,
+      List<String> peers,
+      int ledgerPeerTarget,
+      boolean insecureSnapshot,
+      Path ancillaryVkey,
+      boolean producerMode,
+      List<Path> poolKeysDirs,
+      int producerProtocolMajor,
+      int listenPort,
+      int metricsPort,
+      String targetSpec) {}
+
+  /**
+   * Parse the command-line arguments into a {@link NodeConfig}. Defaults come from the documented
+   * BEAN_* environment variables; see the per-field comments for each flag's meaning. Extracted from
+   * {@code main} so argument parsing is one self-contained, testable responsibility.
+   */
+  private static NodeConfig parseArgs(String[] args) {
     String network = "preview";
     Path socket = null;
     Path snapshotState = null; // optional Conway snapshot `state` file → real pparams over N2C
@@ -192,24 +213,37 @@ public final class FullNodeMain {
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
+    return new NodeConfig(
+        network,
+        socket,
+        snapshotState,
+        leadershipIcal,
+        enforceValidation,
+        peers,
+        ledgerPeerTarget,
+        insecureSnapshot,
+        ancillaryVkey,
+        producerMode,
+        poolKeysDirs,
+        producerProtocolMajor,
+        listenPort,
+        metricsPort,
+        targetSpec);
+  }
 
-    NetworkTarget target =
-        targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
-    Path dbDir = Path.of("db", network);
-    Files.createDirectories(dbDir);
-    if (socket == null) {
-      socket = dbDir.resolve("node.socket");
-    }
-    if (socket.getParent() != null) {
-      Files.createDirectories(socket.getParent());
-    }
+  /** The snapshot artefacts loaded once at boot: the ledger-state bytes, its chain point/base, and
+   *  the UTxO-HD tables path. All null when no {@code --snapshot} was given. */
+  private record SnapshotBundle(
+      byte[] stateBytes, Point point, Path tablesFile, LedgerPoint basePoint) {}
 
-    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), SECURITY_PARAM_K);
-    // Relaxed mempool (witness-only) — admits a self-contained signed tx with no ledger loaded, so
-    // a
-    // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
-    Mempool mempool = Mempool.witnessesValid(DEFAULT_MEMPOOL_BYTES);
-    ChainDbChainReader reader = new ChainDbChainReader(chainDb);
+  /**
+   * Verify (ADR-0013 track 1, fail-closed unless {@code insecureSnapshot}) and load the Conway
+   * snapshot named by {@code snapshotState} — its ledger-state bytes, chain point and sibling
+   * UTxO-HD tables path. Extracted from {@code main} so snapshot loading is one step. Returns an
+   * all-null bundle when no snapshot was given.
+   */
+  private static SnapshotBundle loadSnapshotBundle(
+      Path snapshotState, Path ancillaryVkey, boolean insecureSnapshot) throws Exception {
     // A snapshot may be given as its directory (containing state + tables) or the state file. Load
     // the ledger state (for real pparams over N2C) and its chain point — the place to start
     // following so we catch up from the snapshot, not from genesis.
@@ -238,6 +272,51 @@ public final class FullNodeMain {
         snapshotPoint = Point.at(basePoint.slot(), basePoint.hash());
       }
     }
+    return new SnapshotBundle(snapshotStateBytes, snapshotPoint, tablesFile, basePoint);
+  }
+
+  public static void main(String[] args) throws Exception {
+    NativeCrypto
+        .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
+    NodeConfig cfg = parseArgs(args);
+    String network = cfg.network();
+    Path socket = cfg.socket();
+    Path snapshotState = cfg.snapshotState();
+    Path leadershipIcal = cfg.leadershipIcal();
+    boolean enforceValidation = cfg.enforceValidation();
+    List<String> peers = cfg.peers();
+    int ledgerPeerTarget = cfg.ledgerPeerTarget();
+    boolean insecureSnapshot = cfg.insecureSnapshot();
+    Path ancillaryVkey = cfg.ancillaryVkey();
+    boolean producerMode = cfg.producerMode();
+    java.util.List<Path> poolKeysDirs = cfg.poolKeysDirs();
+    int producerProtocolMajor = cfg.producerProtocolMajor();
+    int listenPort = cfg.listenPort();
+    int metricsPort = cfg.metricsPort();
+    String targetSpec = cfg.targetSpec();
+
+    NetworkTarget target =
+        targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
+    Path dbDir = Path.of("db", network);
+    Files.createDirectories(dbDir);
+    if (socket == null) {
+      socket = dbDir.resolve("node.socket");
+    }
+    if (socket.getParent() != null) {
+      Files.createDirectories(socket.getParent());
+    }
+
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), SECURITY_PARAM_K);
+    // Relaxed mempool (witness-only) — admits a self-contained signed tx with no ledger loaded, so
+    // a
+    // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
+    Mempool mempool = Mempool.witnessesValid(DEFAULT_MEMPOOL_BYTES);
+    ChainDbChainReader reader = new ChainDbChainReader(chainDb);
+    SnapshotBundle snap = loadSnapshotBundle(snapshotState, ancillaryVkey, insecureSnapshot);
+    byte[] snapshotStateBytes = snap.stateBytes();
+    Point snapshotPoint = snap.point();
+    Path tablesFile = snap.tablesFile();
+    LedgerPoint basePoint = snap.basePoint();
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
     // Build (or reuse) the off-heap UTxO from the snapshot table once: a sorted mmap index over the
     // raw Conway TxOut bytes (ADR-0010). It backs both full validation and query utxo without
