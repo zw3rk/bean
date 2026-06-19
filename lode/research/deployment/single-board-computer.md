@@ -62,22 +62,39 @@ Two halves, two answers:
 - **Java / Gradle distribution — yes, fully, here.** `gradle assemble` /
   `installDist` produce portable jars on this aarch64-darwin host; nothing about
   the JVM build is arch-bound.
-- **A *runnable* aarch64-Linux artifact — no, not from this Mac.** Two reasons:
-  1. The native `.so`s (libsodium-vrf, blst, …) for `aarch64-linux` cannot be
-     built here: this host is `aarch64-darwin` with `extra-platforms = aarch64-darwin
-     x86_64-darwin` and a single remote builder for **`x86_64-linux` only**
-     (`/etc/nix/machines`). There is no `aarch64-linux` builder, and a Darwin host
-     cannot run Linux builds.
+- **A *runnable* aarch64-Linux artifact — no, not from this Mac as configured.**
+  Two reasons:
+  1. **No `aarch64-linux` builder is wired up.** This host is `aarch64-darwin`
+     with `extra-platforms = aarch64-darwin x86_64-darwin` and a single remote
+     builder for **`x86_64-linux` only** (`/etc/nix/machines`). nix-darwin is
+     installed but its `linux-builder` VM is **not enabled** (no
+     `org.nixos.linux-builder.plist`, no `/etc/nix/builder_ed25519`, no machines
+     entry). Empirically verified (2026-06-19): a forced `aarch64-linux` build
+     fails — *"Failed to find a machine for remote build! required (system):
+     (aarch64-linux)"* — while the same probe for `x86_64-linux` builds on the
+     remote box. A Darwin host cannot *natively* run Linux builds (only via a
+     Linux VM or remote builder).
   2. **`make dist` (`scripts/make-dist.sh`) bundles for the *host* OS/arch**
      (`uname -m` + the dev-shell's JDK and dylibs). On this Mac it emits a
-     **darwin/arm64** bundle, not a Linux one.
+     **darwin/arm64** bundle, not a Linux one — and it assembles on the host, so
+     even an aarch64-linux *builder* would not make it cross-emit a Linux bundle.
 
-  ⇒ To get a Linux/aarch64 bundle, run `make dist` **on an aarch64-linux box**
-  (the Pi itself, or any arm64 Linux machine with nix). Ways to obtain the aarch64
-  native libs there: build on the Pi via nix (trivial — small C libs); a binary
-  cache (`cache.iog.io` / `cache.nixos.org`); cross-compile through the existing
-  `x86_64-linux` builder (`pkgsCross.aarch64-multiplatform`, advanced); or an
-  aarch64-linux remote builder.
+  ⇒ Ways to get aarch64-linux **builds** (the native libs, a closure, or — with a
+  packaged derivation added to the flake, which today exposes only `devShells` —
+  the whole bundle):
+  1. **Enable the nix-darwin `linux-builder`** — on Apple Silicon it is an
+     **aarch64-linux** NixOS VM (`apple-virt` is available): `nix.linux-builder.enable
+     = true` (+ `systems` incl. aarch64-linux) then `darwin-rebuild switch`. A
+     system change; not enabled here yet. Gives native aarch64-linux builds locally.
+  2. **Cross-compile via the existing `x86_64-linux` builder** —
+     `pkgsCross.aarch64-multiplatform.<pkg>` *runs on* x86_64-linux (which we have)
+     and emits aarch64. Fine for the small C libs; messy for a full JDK bundle.
+  3. A binary cache (`cache.iog.io` / `cache.nixos.org`) or an aarch64-linux remote
+     builder.
+
+  ⇒ To get a *runnable Linux/aarch64 bundle* the simplest path is still to run
+  `make dist` (or `make node`) **in an aarch64-linux context** — the Pi itself, any
+  arm64 Linux box, or the linux-builder VM (then `nix copy` the result to the Pi).
 
 ## The memory reality (the real constraint)
 
