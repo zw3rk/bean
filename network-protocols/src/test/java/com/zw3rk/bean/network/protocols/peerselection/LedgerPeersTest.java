@@ -41,6 +41,18 @@ final class LedgerPeersTest {
     return new java.util.Random(0xBEAFL);
   }
 
+  @Test
+  void poolRelaysAreCappedPerPool() {
+    // PS-6: a pool registering more relays than the cap is truncated; a normal pool is untouched.
+    java.util.List<RelayAccessPoint> many = new java.util.ArrayList<>();
+    for (int i = 0; i < LedgerPeers.MAX_RELAYS_PER_POOL + 8; i++) {
+      many.add(relay("relay" + i + ".example"));
+    }
+    assertEquals(
+        LedgerPeers.MAX_RELAYS_PER_POOL, new PoolRelays(Rational.of(1, 1), many).relays().size());
+    assertEquals(1, pool(1, 1, "one.example").relays().size());
+  }
+
   // ---- recomputeRelativeStake -------------------------------------------------------------
 
   @Test

@@ -55,6 +55,14 @@ public final class LedgerPeers {
 
   private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
 
+  /**
+   * Cap on the relays one pool contributes to the candidate set (PS-6). A real pool registers a
+   * handful of relays (1–3, occasionally more for redundancy); this bounds an adversarial or
+   * bloated registration without affecting legitimate pools. Truncating affects only sampling
+   * fidelity (a discovery heuristic), not consensus.
+   */
+  public static final int MAX_RELAYS_PER_POOL = 32;
+
   /** Which stake distribution to sample from. */
   public enum LedgerPeersKind {
     ALL,
@@ -64,7 +72,13 @@ public final class LedgerPeers {
   /** One pool's relative stake and its (non-empty) declared relays. */
   public record PoolRelays(Rational stake, List<RelayAccessPoint> relays) {
     public PoolRelays {
-      relays = List.copyOf(relays);
+      // PS-6: bound the per-pool relays before copying; a bloated/adversarial registration cannot
+      // flood the candidate set. Truncate rather than reject (a discovery heuristic, not
+      // consensus).
+      relays =
+          relays.size() > MAX_RELAYS_PER_POOL
+              ? List.copyOf(relays.subList(0, MAX_RELAYS_PER_POOL))
+              : List.copyOf(relays);
     }
   }
 

@@ -139,6 +139,24 @@ final class ChainSyncCodecTest {
   }
 
   @Test
+  void rejectsTooManyIntersectPoints() {
+    // N2N-PTS-1: FindIntersect [4, array(1001 points)] — over the 1000 cap → rejected at the array
+    // header (before reading the points). A legitimate sparse checkpoint list is a few dozen.
+    byte[] over =
+        new CborWriter().writeArrayHeader(2).writeUInt(4).writeArrayHeader(1001).toByteArray();
+    assertThrows(ProtocolException.class, () -> ChainSync.decodeRequest(reader(over)));
+    // A normal FindIntersect [4, [ [] ]] (one origin point) still decodes.
+    byte[] ok =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(4)
+            .writeArrayHeader(1)
+            .writeArrayHeader(0)
+            .toByteArray();
+    assertInstanceOf(ChainSyncRequest.FindIntersect.class, ChainSync.decodeRequest(reader(ok)));
+  }
+
+  @Test
   void decodesAwaitReplyAndRollBackward() {
     assertInstanceOf(ChainSyncMessage.AwaitReply.class, ChainSync.decode(reader(hex("8101"))));
     byte[] rollback =

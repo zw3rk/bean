@@ -64,6 +64,15 @@ public final class ChainSync {
    */
   private static final int MAX_HEADER_BYTES = 16 * 1024;
 
+  /**
+   * Cap on the points in a {@code FindIntersect} request (N2N-PTS-1). bean is the server here; a
+   * legitimate client sends a sparse checkpoint list (recent tip + exponentially-spaced points,
+   * ~O(log chain) — a few dozen), so 1000 is generous and never rejects a real client, while
+   * bounding an adversarial points flood (otherwise bounded only by the 462 kB ingress cap, ~462k
+   * points).
+   */
+  private static final int MAX_INTERSECT_POINTS = 1000;
+
   // ----- encode (initiator messages) -----
 
   public static byte[] requestNext() {
@@ -153,9 +162,17 @@ public final class ChainSync {
         long n = r.readArrayHeader();
         if (n < 0) {
           while (!r.tryReadBreak()) {
+            if (points.size() >= MAX_INTERSECT_POINTS) {
+              throw new ProtocolException(
+                  "FindIntersect: more than " + MAX_INTERSECT_POINTS + " points");
+            }
             points.add(readPoint(r));
           }
         } else {
+          if (n > MAX_INTERSECT_POINTS) {
+            throw new ProtocolException(
+                "FindIntersect: " + n + " points exceeds cap " + MAX_INTERSECT_POINTS);
+          }
           for (long i = 0; i < n; i++) {
             points.add(readPoint(r));
           }
