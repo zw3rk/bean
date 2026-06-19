@@ -39,9 +39,9 @@ final class MaryCompactValueTest {
   }
 
   /**
-   * Build a {@code rep} with two entries that share one policy: ("AAA" → 100) and
-   * ("" empty name → 200). The empty name's offset points at the rep end, so its
-   * length differences to 0 — the case the decoder must get right.
+   * Build a {@code rep} with two entries that share one policy: ("AAA" → 100) and ("" empty name →
+   * 200). The empty name's offset points at the rep end, so its length differences to 0 — the case
+   * the decoder must get right.
    */
   @Test
   void decodesRepWithSharedPolicyAndEmptyName() {
@@ -67,7 +67,10 @@ final class MaryCompactValueTest {
     MultiAsset ma = MaryCompactValue.decodeRep(MemorySegment.ofArray(rep), 0, repLen, n);
     assertEquals(2, ma.quantities().size());
     assertEquals(BigInteger.valueOf(100), quantityOf(ma, p1, aaa));
-    assertEquals(BigInteger.valueOf(200), quantityOf(ma, p1, new byte[0]), "empty asset name decodes to 0-length");
+    assertEquals(
+        BigInteger.valueOf(200),
+        quantityOf(ma, p1, new byte[0]),
+        "empty asset name decodes to 0-length");
   }
 
   @Test
@@ -77,7 +80,8 @@ final class MaryCompactValueTest {
     blob.write(0);
     writeVarLen(blob, 2_000_000);
     long[] pos = {0};
-    Transaction.Value v = MaryCompactValue.decodeValue(MemorySegment.ofArray(blob.toByteArray()), pos);
+    Transaction.Value v =
+        MaryCompactValue.decodeValue(MemorySegment.ofArray(blob.toByteArray()), pos);
     assertEquals(2_000_000, v.coin());
     assertTrue(v.multiAsset().isEmpty());
     assertEquals(blob.size(), pos[0], "cursor advanced past the whole value");
@@ -108,12 +112,53 @@ final class MaryCompactValueTest {
     blob.writeBytes(rep);
 
     long[] pos = {0};
-    Transaction.Value v = MaryCompactValue.decodeValue(MemorySegment.ofArray(blob.toByteArray()), pos);
+    Transaction.Value v =
+        MaryCompactValue.decodeValue(MemorySegment.ofArray(blob.toByteArray()), pos);
     assertEquals(5_000_000, v.coin());
     assertEquals(2, v.multiAsset().quantities().size());
     assertEquals(BigInteger.valueOf(100), quantityOf(v.multiAsset(), p1, aaa));
     assertEquals(BigInteger.valueOf(200), quantityOf(v.multiAsset(), p1, new byte[0]));
     assertEquals(blob.size(), pos[0], "cursor advanced past the whole value");
+  }
+
+  /**
+   * Region A is {@code Word64} — the full unsigned 64-bit range. A quantity whose top bit is set
+   * (above {@code 2^63-1}) must decode to its exact unsigned magnitude, never a negative. These are
+   * the overflow boundaries: {@code 2^63-1} (max signed), {@code 2^63} (first value that wraps a
+   * signed read), {@code 2^64-1} (max Word64), and the exact Preview value that disabled the live
+   * ledger-state tracker. See {@link MaryCompactValue#decodeRep}.
+   */
+  @Test
+  void decodesWord64QuantitiesAcrossTheSignedOverflowBoundary() {
+    BigInteger twoPow64 = BigInteger.ONE.shiftLeft(64);
+    // (storedBits, expectedUnsignedQuantity)
+    long[] bits = {
+      1L, // baseline positive
+      Long.MAX_VALUE, // 2^63 - 1 (max signed long; still positive when read signed)
+      Long.MIN_VALUE, // 2^63     (first value that a signed read turns negative)
+      -1L, // 2^64 - 1 (max Word64)
+      -4611684500000000002L // the exact Preview quantity that threw `positive_coin`
+    };
+    for (long b : bits) {
+      BigInteger expected = b >= 0 ? BigInteger.valueOf(b) : BigInteger.valueOf(b).add(twoPow64);
+      byte[] p1 = policy(0x22);
+      byte[] name = {0x5A};
+      int n = 1;
+      int repLen = 12 * n + 28 + name.length;
+      byte[] rep = new byte[repLen];
+      putU64(rep, 0, b); // region A: the Word64 under test
+      putU16(rep, 8 * n, 12 * n); // region B: policy at the start of region D
+      putU16(rep, 10 * n, 12 * n + 28); // region C: name after the policy
+      System.arraycopy(p1, 0, rep, 12 * n, 28);
+      System.arraycopy(name, 0, rep, 12 * n + 28, name.length);
+
+      BigInteger q =
+          quantityOf(
+              MaryCompactValue.decodeRep(MemorySegment.ofArray(rep), 0, repLen, n), p1, name);
+      assertEquals(expected, q, "Word64 0x" + Long.toUnsignedString(b, 16) + " decodes unsigned");
+      assertTrue(q.signum() > 0, "a Word64 output quantity is never decoded as negative");
+      assertTrue(q.compareTo(twoPow64) < 0, "a Word64 quantity stays within [1, 2^64-1]");
+    }
   }
 
   private static void putU64(byte[] b, int off, long v) {
