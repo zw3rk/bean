@@ -256,8 +256,11 @@ off-heap storage layer — are all satisfied. Runnable via `make index-serve` (`
 **Documented integration seams** (the deliberately-deferred, node-coupled or upstream-tracking parts —
 each sits behind a clean abstraction so it slots in without reshaping the core):
 
-- **Live N2C chain-sync follow** — the offline `ImmutableDbBackfill` is built + tested; the live follower
-  is a `ChainEvent` producer over the existing N2C client that keeps the index at the tip.
+- **Live N2C chain-sync follow** — now a first-class SPI: `ChainSyncFollower` pumps a `BlockSource`
+  (resuming from the index tip) into the ingestor, and `ImmutableDbBackfill` is one built + tested source.
+  The remaining piece is a `BlockSource` wrapping an N2C LocalChainSync client over a live socket — that
+  client lives in `node-app`, so bean-index keeps it behind the SPI rather than depend upward or duplicate
+  the node's follow loop.
 - **Ogmios WS streaming + `submitTransaction`** — need the node's mini-protocols; co-locate the bridge with the node.
 - **Binary gRPC/HTTP-2 UtxoRPC transport** — vendors the `utxorpc.v1alpha` protos over the same `UtxoRpcService`
   (the Connect-JSON transport is built).
