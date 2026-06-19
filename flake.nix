@@ -193,6 +193,13 @@
               hash = "sha256-VA1AyaI2vZn4XZtKe+1c1QvKZAZTEFXuhkqjqXvloEk=";
             };
           };
+
+        # A minimal OCI image running one edge agent — for Fly.io / any container host. OCI images
+        # are linux: build `.#packages.x86_64-linux.bean-sentry-image` → a loadable tarball
+        # (`docker load < result`). On darwin this routes through the linux builder.
+        packages.bean-sentry-image = pkgs.callPackage ./nix/bean-sentry-image.nix {
+          inherit (self.packages.${system}) bean-sentry;
+        };
       }) // {
         # System-independent output: the NixOS module an importing host wires in via
         #   imports = [ inputs.cardano-bean.nixosModules.bean-sentry ];
