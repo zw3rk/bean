@@ -18,6 +18,8 @@ package com.zw3rk.bean.crypto;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.List;
 
 /**
@@ -49,10 +51,11 @@ import java.util.List;
  * with the reference by construction (same blst {@code hash_to_g1}; blst's {@code aug} is a literal
  * message prefix). The legacy single-sig {@link #sign}/{@link #verify}/{@link #proofOfPossession}
  * (the IETF {@code BLS_SIG_..._POP_} DST) was bean's earlier PIN-AT-BUILD guess; it remains only
- * until the vote/cert consumers migrate onto the Leios methods, then it is removed. Still
- * outstanding for full parity: the certificate's Fait-Accompli aggregation (per-signer {@code
- * hash_index} scalar transform) and the proof-of-possession over the 192-byte uncompressed public
- * key (needs a G2 uncompressed-serialize primitive). See {@code lode/research/leios/bls-vote.md}.
+ * until the vote/cert consumers migrate onto the Leios methods, then it is removed. The
+ * certificate's Fait-Accompli aggregation ({@link #genCertFa}/{@link #verifyCertFa}, the per-signer
+ * {@code hash_index} scalar transform) and the proof-of-possession over the 192-byte uncompressed
+ * public key ({@link #makeLeiosPop}/{@link #verifyLeiosPop}) are now pinned byte-exact to the
+ * reference. See {@code lode/research/leios/bls-vote.md}.
  */
 public final class BlsVote {
 
@@ -78,6 +81,9 @@ public final class BlsVote {
 
   /** Empty bytestring — the message of a Leios eligibility signature ({@code sigma_eid}). */
   private static final byte[] EMPTY = new byte[0];
+
+  /** Augmentation for the first proof-of-possession signature ({@code make_pop}). */
+  private static final byte[] POP_AUG = "PoP".getBytes(StandardCharsets.US_ASCII);
 
   /** Compressed G2 generator (96 bytes) — the base point public keys are derived from. */
   private static final byte[] G2_GENERATOR = Bls12381.g2Generator();
@@ -220,11 +226,184 @@ public final class BlsVote {
     }
   }
 
+  // ---- Fait-Accompli certificate aggregation (reference gen_cert_fa / verify_cert_fa) -----------
+  //
+  // A certificate over a mixed committee carries TWO logical signatures, but only one on the wire:
+  //   sigma_tilde_m   = Σ sigma_m_i           — plain G1 sum over ALL signers' message sigs
+  //                                             (= the CDDL `aggregated_vote_sig`, stored).
+  //   sigma_tilde_eid = Σ (h_i · sigma_eid_i) — rogue-key-hardened sum over the NON-persistent
+  //                                             voters' eligibility sigs; NOT stored — the verifier
+  //                                             rebuilds it from the per-pool sigma_eids in the
+  // cert.
+  // The per-signer scalar h_i = hashIndex(i, hashSigs(sigma_eids)) binds each contribution to the
+  // exact multiset of eligibility sigs, so an attacker cannot substitute a rogue (key, sig) pair.
+  // The non-persistent voters MUST be processed in the same canonical order on both sides (the
+  // EbCertifier/EbCertVerifier sort by pool_id, matching the CDDL map's canonical key order).
+
+  /**
+   * {@code h = SHA256(‖ serialize(sigma_eid_i))} over the non-persistent eligibility signatures, in
+   * the given order (reference {@code hash_sigs(sigma_eids, &[])}). Each signature is hashed in its
+   * <b>96-byte uncompressed</b> form ({@link Bls12381#g1Serialize}), the form blst-rust's {@code
+   * Signature::serialize()} produces — not the 48-byte compressed wire bytes.
+   */
+  public static byte[] hashSigs(List<byte[]> sigmaEids) {
+    MessageDigest sha = newSha256();
+    for (byte[] sig : sigmaEids) {
+      sha.update(Bls12381.g1Serialize(validG1(sig)));
+    }
+    return sha.digest();
+  }
+
+  /**
+   * The per-signer scalar {@code h_i = SHA256(h ‖ i_le4)} (reference {@code hash_index}). The index
+   * is 4 bytes <b>little-endian</b> ({@code i32::to_ne_bytes} on x86_64/aarch64). The 32 SHA-256
+   * bytes are blst's scalar, read <b>little-endian</b> by {@code blst_p{1,2}_mult}; we return its
+   * integer value reduced {@code mod r} so {@code g{1,2}ScalarMul} (255-bit) yields {@code
+   * point·h_i} (identical to blst's 256-bit mult for order-{@code r} points).
+   */
+  public static BigInteger hashIndexScalar(int i, byte[] h) {
+    byte[] msg = new byte[h.length + 4];
+    System.arraycopy(h, 0, msg, 0, h.length);
+    msg[h.length] = (byte) i; // little-endian i32
+    msg[h.length + 1] = (byte) (i >>> 8);
+    msg[h.length + 2] = (byte) (i >>> 16);
+    msg[h.length + 3] = (byte) (i >>> 24);
+    byte[] out = newSha256().digest(msg);
+    // blst reads the 32 bytes little-endian; reverse to big-endian for BigInteger, then reduce.
+    byte[] be = new byte[out.length];
+    for (int k = 0; k < out.length; k++) {
+      be[k] = out[out.length - 1 - k];
+    }
+    return new BigInteger(1, be).mod(R);
+  }
+
+  /**
+   * Build a Fait-Accompli certificate's two aggregate signatures (reference {@code gen_cert_fa}):
+   * {@code {sigma_tilde_eid, sigma_tilde_m}}. {@code sigmaEids} are the non-persistent voters'
+   * eligibility sigs (in canonical order); {@code sigmaMs} are <b>all</b> signers' message sigs.
+   * Only {@code sigma_tilde_m} (index 1) goes on the wire; {@code sigma_tilde_eid} (index 0) is
+   * returned for testing/symmetry — the verifier recomputes it. Both input lists must be non-empty.
+   */
+  public static byte[][] genCertFa(List<byte[]> sigmaEids, List<byte[]> sigmaMs) {
+    byte[] h = hashSigs(sigmaEids);
+    byte[] sigmaTildeEid = transformedSumG1(sigmaEids, h);
+    byte[] sigmaTildeM = aggregateSignatures(sigmaMs);
+    return new byte[][] {sigmaTildeEid, sigmaTildeM};
+  }
+
+  /**
+   * Verify a Fait-Accompli certificate (reference {@code verify_cert_fa}). Both pairings must hold:
+   *
+   * <ol>
+   *   <li><b>eligibility:</b> the recomputed {@code sigma_tilde_eid = Σ h_i·sigma_eid_i} verifies
+   *       over {@code (eid, "")} under {@code pk1 = Σ h_i·pk_i} (the non-persistent voters' keys,
+   *       scalar-transformed);
+   *   <li><b>message:</b> {@code sigma_tilde_m} verifies over {@code (eid, eb)} under {@code Σ pk}
+   *       (every signer's key, plain).
+   * </ol>
+   *
+   * @param allPublicKeys every signer's key (persistent + non-persistent), in any order
+   * @param nonPersistentKeys the non-persistent voters' keys, in the SAME canonical order as {@code
+   *     nonPersistentSigmaEids}
+   * @param nonPersistentSigmaEids the non-persistent voters' eligibility sigs, canonical order
+   * @param eid the election id (the signatures' augmentation)
+   * @param ebHash the endorser-block hash the certificate certifies
+   * @param sigmaTildeM the wire {@code aggregated_vote_sig}
+   * @return {@code false} (never throws) on any malformed point or empty key set
+   */
+  public static boolean verifyCertFa(
+      List<byte[]> allPublicKeys,
+      List<byte[]> nonPersistentKeys,
+      List<byte[]> nonPersistentSigmaEids,
+      byte[] eid,
+      byte[] ebHash,
+      byte[] sigmaTildeM) {
+    if (allPublicKeys.isEmpty()
+        || nonPersistentKeys.isEmpty()
+        || nonPersistentKeys.size() != nonPersistentSigmaEids.size()) {
+      return false;
+    }
+    try {
+      byte[] h = hashSigs(nonPersistentSigmaEids);
+      byte[] sigmaTildeEid = transformedSumG1(nonPersistentSigmaEids, h);
+      byte[] pk1 = transformedSumG2(nonPersistentKeys, h);
+      byte[] pk = aggregatePublicKeys(allPublicKeys);
+      return verifyLeios(pk1, eid, EMPTY, sigmaTildeEid)
+          && verifyLeios(pk, eid, ebHash, sigmaTildeM);
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  // ---- Proof of possession (reference make_pop / check_pop) -------------------------------------
+
+  /**
+   * The Leios proof of possession {@code mu1 ‖ mu2} (96 bytes; reference {@code make_pop}): {@code
+   * mu1 = sign(sk, pk.serialize()[192B], aug="PoP")} binds the key to itself, {@code mu2 = sign(sk,
+   * "", aug="")} proves knowledge of {@code sk}. {@code publicKey} is the 96-byte compressed G2
+   * key; it is serialized to its 192-byte uncompressed form ({@link Bls12381#g2Serialize}) as the
+   * {@code mu1} message, exactly as blst-rust's {@code PublicKey::serialize()}.
+   */
+  public static byte[] makeLeiosPop(BigInteger secretKey, byte[] publicKey) {
+    byte[] mu1 = signLeios(secretKey, POP_AUG, Bls12381.g2Serialize(publicKey));
+    byte[] mu2 = signLeios(secretKey, EMPTY, EMPTY);
+    return concat(mu1, mu2);
+  }
+
+  /**
+   * Verify a Leios proof of possession (reference {@code check_pop}): both {@code mu1} (over the
+   * 192-byte serialized key, aug {@code "PoP"}) and {@code mu2} (over empty, aug empty) must verify
+   * under {@code publicKey}. Returns {@code false} (never throws) on malformed input.
+   */
+  public static boolean verifyLeiosPop(byte[] publicKey, byte[] pop) {
+    if (pop.length != 2 * SIGNATURE_SIZE) {
+      return false;
+    }
+    try {
+      byte[] mu1 = new byte[SIGNATURE_SIZE];
+      byte[] mu2 = new byte[SIGNATURE_SIZE];
+      System.arraycopy(pop, 0, mu1, 0, SIGNATURE_SIZE);
+      System.arraycopy(pop, SIGNATURE_SIZE, mu2, 0, SIGNATURE_SIZE);
+      return verifyLeios(publicKey, POP_AUG, Bls12381.g2Serialize(publicKey), mu1)
+          && verifyLeios(publicKey, EMPTY, EMPTY, mu2);
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
   private static byte[] concat(byte[] a, byte[] b) {
     byte[] out = new byte[a.length + b.length];
     System.arraycopy(a, 0, out, 0, a.length);
     System.arraycopy(b, 0, out, a.length, b.length);
     return out;
+  }
+
+  /** {@code Σ hashIndex(i,h) · points[i]} in G1 — each point validated (subgroup) before use. */
+  private static byte[] transformedSumG1(List<byte[]> points, byte[] h) {
+    byte[] acc = null;
+    for (int i = 0; i < points.size(); i++) {
+      byte[] term = Bls12381.g1ScalarMul(validG1(points.get(i)), hashIndexScalar(i, h));
+      acc = (acc == null) ? term : Bls12381.g1Add(acc, term);
+    }
+    return acc;
+  }
+
+  /** {@code Σ hashIndex(i,h) · points[i]} in G2 — each point validated (subgroup) before use. */
+  private static byte[] transformedSumG2(List<byte[]> points, byte[] h) {
+    byte[] acc = null;
+    for (int i = 0; i < points.size(); i++) {
+      byte[] term = Bls12381.g2ScalarMul(validG2(points.get(i)), hashIndexScalar(i, h));
+      acc = (acc == null) ? term : Bls12381.g2Add(acc, term);
+    }
+    return acc;
+  }
+
+  private static MessageDigest newSha256() {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e); // JDK guarantees it
+    }
   }
 
   /**

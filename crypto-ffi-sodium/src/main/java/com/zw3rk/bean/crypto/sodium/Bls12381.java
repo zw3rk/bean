@@ -70,6 +70,8 @@ public final class Bls12381 {
   private static final long FP12 = 12 * FP; // {fp6 c0, c1}         = 576
   private static final int COMP_G1 = 48;
   private static final int COMP_G2 = 96;
+  private static final int UNCOMP_G1 = 96; // blst_p1_affine_serialize output
+  private static final int UNCOMP_G2 = 192; // blst_p2_affine_serialize output
   private static final int ML_RESULT = (int) FP12;
 
   // ---- blst BLST_ERROR codes ------------------------------------------------
@@ -84,6 +86,7 @@ public final class Bls12381 {
   private static final MethodHandle P1_UNCOMPRESS,
       P1_COMPRESS,
       P1_AFFINE_COMPRESS,
+      P1_AFFINE_SERIALIZE,
       P1_FROM_AFFINE,
       P1_ADD,
       P1_MULT,
@@ -94,6 +97,7 @@ public final class Bls12381 {
   private static final MethodHandle P2_UNCOMPRESS,
       P2_COMPRESS,
       P2_AFFINE_COMPRESS,
+      P2_AFFINE_SERIALIZE,
       P2_FROM_AFFINE,
       P2_ADD,
       P2_MULT,
@@ -117,6 +121,8 @@ public final class Bls12381 {
       P1_COMPRESS = bindVoid("blst_p1_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P1_AFFINE_COMPRESS =
           bindVoid("blst_p1_affine_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P1_AFFINE_SERIALIZE =
+          bindVoid("blst_p1_affine_serialize", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P1_FROM_AFFINE = bindVoid("blst_p1_from_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P1_ADD =
           bindVoid(
@@ -160,6 +166,8 @@ public final class Bls12381 {
       P2_COMPRESS = bindVoid("blst_p2_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P2_AFFINE_COMPRESS =
           bindVoid("blst_p2_affine_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P2_AFFINE_SERIALIZE =
+          bindVoid("blst_p2_affine_serialize", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P2_FROM_AFFINE = bindVoid("blst_p2_from_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P2_ADD =
           bindVoid(
@@ -323,6 +331,23 @@ public final class Bls12381 {
     }
   }
 
+  /**
+   * Serialize a G1 element to its <b>96-byte uncompressed</b> form ({@code
+   * blst_p1_affine_serialize} — {@code x ‖ y}, big-endian). Input is the canonical 48-byte
+   * compressed point. This is the {@code Signature::serialize()} blst-rust produces; Leios
+   * certificate hashing ({@code hash_sigs}) is defined over these uncompressed bytes, so a
+   * byte-exact certificate needs this form, not the compressed wire bytes.
+   */
+  public static byte[] g1Serialize(byte[] elem) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment out = arena.allocate(UNCOMP_G1);
+      P1_AFFINE_SERIALIZE.invokeExact(out, decodeG1Affine(arena, elem));
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_serialize", t);
+    }
+  }
+
   public static byte[] g1HashToGroup(byte[] msg, byte[] dst) {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment out = arena.allocate(P1);
@@ -425,6 +450,23 @@ public final class Bls12381 {
       return out.toArray(ValueLayout.JAVA_BYTE);
     } catch (Throwable t) {
       throw rethrow("bls12_381_G2_uncompress", t);
+    }
+  }
+
+  /**
+   * Serialize a G2 element to its <b>192-byte uncompressed</b> form ({@code
+   * blst_p2_affine_serialize} — {@code x ‖ y} over Fp2, big-endian). Input is the canonical 96-byte
+   * compressed point. This is the {@code PublicKey::serialize()} blst-rust produces; the Leios
+   * proof of possession ({@code make_pop}/{@code check_pop}) signs over these 192 uncompressed
+   * bytes.
+   */
+  public static byte[] g2Serialize(byte[] elem) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment out = arena.allocate(UNCOMP_G2);
+      P2_AFFINE_SERIALIZE.invokeExact(out, decodeG2Affine(arena, elem));
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_serialize", t);
     }
   }
 
