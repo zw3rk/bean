@@ -101,7 +101,7 @@ final class SentryFollowerCaptureTest {
               new byte[] {1, 2, 3},
               "k",
               SentryConnector.tcp(5_000),
-              new SeenCache(1000),
+              CaptureState.create(1000, 1000),
               CaptureConfig.lightBody());
       Thread.ofVirtual().start(() -> follower.follow(peer.address(), running::get));
 

@@ -19,8 +19,15 @@ package com.zw3rk.bean.sentry.protocol;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
@@ -28,6 +35,11 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import com.zw3rk.bean.sentry.event.SentryPayload;
+import com.zw3rk.bean.sentry.event.SentryPayload.VerifyStatus;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -37,8 +49,9 @@ import java.util.function.BooleanSupplier;
  * shape of {@code node-app NodeFollower}, but observes instead of storing/validating: no chain DB,
  * no ledger.
  *
- * <p>This S1 form connects, handshakes, and keeps alive; S2/S3/S4 add the tx/header/block capture
- * inside {@link #runConnection} at the marked insertion point.
+ * <p>Captures three planes: a peer's transactions (TxSubmission2 consumer — §3.1), its block headers
+ * (ChainSync follow from the live tip — §5.7), and selected block bodies (BlockFetch by policy —
+ * §5.8). The only state kept is the bounded {@link CaptureState} seenpools.
  */
 public final class SentryFollower {
 
@@ -50,7 +63,7 @@ public final class SentryFollower {
   private final byte[] hmacSecret;
   private final String hmacKeyId;
   private final SentryConnector connector;
-  private final SeenCache seenTx;
+  private final CaptureState state;
   private final CaptureConfig config;
   private final ChainReader emptyReader = new EmptyChainReader();
 
@@ -60,14 +73,14 @@ public final class SentryFollower {
       byte[] hmacSecret,
       String hmacKeyId,
       SentryConnector connector,
-      SeenCache seenTx,
+      CaptureState state,
       CaptureConfig config) {
     this.network = network;
     this.sink = sink;
     this.hmacSecret = hmacSecret.clone();
     this.hmacKeyId = hmacKeyId;
     this.connector = connector;
-    this.seenTx = seenTx;
+    this.state = state;
     this.config = config;
   }
 
@@ -111,8 +124,8 @@ public final class SentryFollower {
    * </ul>
    *
    * <p>Notably <b>absent</b>: any TxSubmission2 <em>initiator</em>/provider — the sentry never
-   * offers, serves, or re-submits transactions (non-propagation, §4.3). S3/S4 add the ChainSync
-   * follow initiator + BlockFetch capture.
+   * offers, serves, or re-submits transactions (non-propagation, §4.3). The foreground activity is
+   * the ChainSync follow (header capture); KeepAlive probing runs on a side thread.
    */
   private void runConnection(Mux mux, PeerContext ctx, BooleanSupplier running) {
     // Tx capture: pull the peer's transactions into observations (never a mempool).
@@ -122,7 +135,7 @@ public final class SentryFollower {
             new TxSubmission2Server(
                     mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
                     new CapturingTxConsumer(
-                        sink, ctx, config.capturePolicy(), seenTx, config.computeTxId()))
+                        sink, ctx, config.capturePolicy(), state.seenTx(), config.computeTxId()))
                 ::run);
     // Serve-minimal: answer the peer's chain initiators over an empty chain (no teardown).
     Thread.ofVirtual()
@@ -138,12 +151,122 @@ public final class SentryFollower {
         .name("sentry-serve-keepalive")
         .start(new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run);
 
+    // KeepAlive: an initial probe, then periodic probes on a side thread so the foreground can run
+    // the ChainSync follow (the relay drops us if its KeepAlive timer expires even while we follow).
     KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-    keepAlive.probe(KEEP_ALIVE_COOKIE); // initial liveness handshake
+    keepAlive.probe(KEEP_ALIVE_COOKIE);
+    Thread.ofVirtual()
+        .name("sentry-keepalive")
+        .start(() -> periodicKeepAlive(keepAlive, running));
 
-    // ── S3/S4 capture insertion point: ChainSync follow (header capture) + BlockFetch bodies ──
+    // Header + block capture: follow the peer's chain from its live tip (no chain DB).
+    followChain(mux, ctx, running); // blocks until the connection drops or we stop
+  }
 
-    periodicKeepAlive(keepAlive, running); // blocks until the connection drops or we stop
+  /**
+   * Follow {@code mux}'s peer forward from its current tip, emitting {@code block_header_seen} per
+   * roll-forward and {@code peer_chain_rollback} per reorg, and fetching selected block bodies per
+   * the {@link BlockPolicy}. We follow from the <em>tip</em> (not origin) — a sentry measures live
+   * propagation, not history, and holds no chain to replay. Runs on the connection's foreground
+   * thread; a disconnect throws out of here into {@link #follow}'s reconnect.
+   */
+  private void followChain(Mux mux, PeerContext ctx, BooleanSupplier running) {
+    ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+    BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
+
+    Point start = peerTip(chainSync).point();
+    if (!(chainSync.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)) {
+      start = peerTip(chainSync).point(); // tip advanced between calls — re-anchor
+      chainSync.findIntersect(List.of(start));
+    }
+    boolean positioned = false; // the first reply is the cursor RollBackward to our start point
+    while (running.getAsBoolean()) {
+      ChainSyncMessage update = chainSync.requestNext();
+      if (update instanceof ChainSyncMessage.RollForward forward) {
+        positioned = true;
+        BlockHeader header = BlockHeader.decode(forward.header());
+        if (!header.isConway()) {
+          continue; // a legacy-era header (only near origin; we follow from tip so this is rare)
+        }
+        emitHeaderSeen(header, ctx);
+        if (config.blockPolicy().fetchBody(header.headerHash(), state.seenBlocks())) {
+          fetchAndEmitBody(blockFetch, header, ctx);
+        }
+      } else if (update instanceof ChainSyncMessage.RollBackward rollback) {
+        if (positioned) {
+          emitRollback(rollback, ctx); // a real reorg
+        } else {
+          positioned = true; // initial cursor positioning at our start point, not a reorg
+        }
+      } else if (update instanceof ChainSyncMessage.Done) {
+        return; // the peer terminated ChainSync cleanly — reconnect
+      }
+    }
+  }
+
+  /** The peer's current tip (via a findIntersect at origin, which always reports the tip). */
+  private static Tip peerTip(ChainSyncClient chainSync) {
+    ChainSyncMessage atOrigin = chainSync.findIntersect(List.of(Point.ORIGIN));
+    if (atOrigin instanceof ChainSyncMessage.IntersectFound found) {
+      return found.tip();
+    }
+    if (atOrigin instanceof ChainSyncMessage.IntersectNotFound notFound) {
+      return notFound.tip();
+    }
+    throw new ProtocolException("expected an intersect reply, got " + atOrigin);
+  }
+
+  private void emitHeaderSeen(BlockHeader header, PeerContext ctx) {
+    sink.publish(
+        new SentryPayload.BlockHeaderSeen(
+            header.headerHash(),
+            header.prevHash(),
+            header.slot(),
+            header.blockNo(),
+            header.bodyHash(),
+            header.issuerVkeyHash()),
+        ctx);
+  }
+
+  private void emitRollback(ChainSyncMessage.RollBackward rollback, PeerContext ctx) {
+    Point to = rollback.point();
+    sink.publish(
+        new SentryPayload.ChainRollback(
+            to.hash(), to.slotNo(), rollback.tip().point().hash(), rollback.tip().point().slotNo()),
+        ctx);
+  }
+
+  /** Fetch a single block body and emit {@code block_body_seen} (edge body-hash verified). */
+  private void fetchAndEmitBody(BlockFetchClient blockFetch, BlockHeader header, PeerContext ctx) {
+    try {
+      Point point = Point.at(header.slot(), header.headerHash());
+      List<byte[]> blocks = blockFetch.fetchRange(point, point);
+      if (blocks.isEmpty()) {
+        return;
+      }
+      byte[] raw = blocks.get(0);
+      VerifyStatus bodyHashOk = VerifyStatus.UNKNOWN;
+      try {
+        BlockView view = BlockView.decode(raw);
+        bodyHashOk =
+            Arrays.equals(view.computedBodyHash(), view.header().bodyHash())
+                ? VerifyStatus.OK
+                : VerifyStatus.MISMATCH;
+      } catch (RuntimeException undecodable) {
+        bodyHashOk = VerifyStatus.MISMATCH; // captured anyway; central decodes the raw bytes
+      }
+      byte[] sha = sha256(raw);
+      String ref = sink.publishRawObject(new com.zw3rk.bean.sentry.event.RawObject(
+          com.zw3rk.bean.sentry.event.RawObject.Kind.BLOCK, sha, raw));
+      // txCount is left 0 at the edge — extracting the block's tx ids needs the ledger decoder,
+      // which the lightweight edge does not link; the central enricher fills it from the raw bytes.
+      sink.publish(
+          new SentryPayload.BlockBodySeen(
+              header.headerHash(), sha, header.slot(), header.blockNo(), 0, ref, bodyHashOk),
+          ctx);
+    } catch (RuntimeException captureFailed) {
+      // Best-effort body capture: a fetch error must not abort the header follow.
+    }
   }
 
   private void periodicKeepAlive(KeepAliveClient keepAlive, BooleanSupplier running) {
@@ -156,8 +279,17 @@ public final class SentryFollower {
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+    } catch (RuntimeException dropped) {
+      // The keep-alive channel closed (the connection dropped) — the follow loop handles reconnect.
     }
-    // A RuntimeException (channel closed on disconnect) propagates to follow()'s catch → reconnect.
+  }
+
+  private static byte[] sha256(byte[] data) {
+    try {
+      return MessageDigest.getInstance("SHA-256").digest(data);
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e);
+    }
   }
 
   private SentryPayload.PeerEvent peerEvent(String kind, String version, String closeReason) {
