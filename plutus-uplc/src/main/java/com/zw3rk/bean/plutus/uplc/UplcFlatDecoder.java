@@ -24,6 +24,7 @@ import java.util.List;
  * Decodes UPLC programs from the binary "flat" format used on-chain.
  *
  * <p>The flat format encodes terms as a bitstream with 4-bit tags:
+ *
  * <pre>
  *   VAR(0)     = tag 4b ‖ deBruijnIndex (natural)
  *   DELAY(1)   = tag 4b ‖ term
@@ -36,8 +37,8 @@ import java.util.List;
  *   CONSTR(8)  = tag 4b ‖ tag (natural) ‖ [* term]
  * </pre>
  *
- * <p>Natural numbers are encoded as a sequence of 7-bit chunks:
- * each chunk = 1 continuation bit + 7 data bits, LSB first.
+ * <p>Natural numbers are encoded as a sequence of 7-bit chunks: each chunk = 1 continuation bit + 7
+ * data bits, LSB first.
  *
  * <p>De Bruijn indices are 1-based (0 is invalid).
  */
@@ -52,10 +53,71 @@ public final class UplcFlatDecoder {
    * @return the decoded AST program (names are de Bruijn indices)
    */
   public static UplcAst.Program decode(byte[] bytes) {
+    // Run the recursive-descent decode on a worker with a large, FIXED stack so the explicit
+    // MAX_TERM_DEPTH cap (not the caller's -Xss) bounds nesting. The flat term decoder recurses per
+    // Delay/Lambda/Apply/Force/Constr/Case; on a default ~512 KiB stack a ~5 KiB adversarial script
+    // of nested Force overflows the native stack with an uncatchable StackOverflowError BEFORE the
+    // evaluator's budget ever runs — a cheap phase-2 DoS, and -Xss-dependent ⇒ a consensus
+    // divergence. The big worker stack guarantees the cap fires first, failing closed with a clean
+    // exception. (lode/research/fuzzing/uplc-attack-surface.md U-1.)
+    return onDeepStack(() -> decodeProgram(bytes));
+  }
+
+  /**
+   * A fixed worker stack sized well above {@link #MAX_TERM_DEPTH} frames (reserved, not committed).
+   */
+  private static final long DECODE_STACK_BYTES = 128L << 20; // 128 MiB
+
+  /**
+   * The maximum term-nesting depth the decoder descends before failing closed. Far above any real
+   * compiled script (a 100 000-deep term is ~50 KiB of pure Force/Apply spine) yet bounded so the
+   * worker stack cannot overflow — an explicit, platform-independent boundary.
+   */
+  static final int MAX_TERM_DEPTH = 100_000;
+
+  private static UplcAst.Program decodeProgram(byte[] bytes) {
     FlatReader r = new FlatReader(bytes);
     UplcAst.Version version = decodeVersion(r);
     UplcAst.Term term = decodeTerm(r, false);
     return new UplcAst.Program(version, term);
+  }
+
+  /**
+   * Run {@code task} on a fresh thread with {@link #DECODE_STACK_BYTES} of stack; propagate result.
+   */
+  private static UplcAst.Program onDeepStack(java.util.function.Supplier<UplcAst.Program> task) {
+    var result = new java.util.concurrent.atomic.AtomicReference<UplcAst.Program>();
+    var error = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+    Thread t =
+        new Thread(
+            null,
+            () -> {
+              try {
+                result.set(task.get());
+              } catch (Throwable e) {
+                error.set(e);
+              }
+            },
+            "uplc-flat-decode",
+            DECODE_STACK_BYTES);
+    t.start();
+    try {
+      t.join();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("flat decode interrupted", e);
+    }
+    Throwable e = error.get();
+    if (e instanceof RuntimeException re) {
+      throw re;
+    }
+    if (e instanceof Error er) {
+      throw er;
+    }
+    if (e != null) {
+      throw new IllegalStateException(e);
+    }
+    return result.get();
   }
 
   // ---- FlatReader -----------------------------------------------------------
@@ -64,16 +126,35 @@ public final class UplcFlatDecoder {
     final byte[] buf;
     int bytePos;
     int bitPos; // 0-7
+    int termDepth; // current term-nesting depth (U-1 guard)
 
-    FlatReader(byte[] buf) { this.buf = buf; }
+    FlatReader(byte[] buf) {
+      this.buf = buf;
+    }
 
-    boolean hasMore() { return bytePos < buf.length || (bytePos == buf.length && bitPos > 0); }
+    /** Enter a nested term; fail closed past {@link #MAX_TERM_DEPTH}. */
+    void enterTerm() {
+      if (++termDepth > MAX_TERM_DEPTH) {
+        throw new IllegalArgumentException("flat: term nesting depth exceeds " + MAX_TERM_DEPTH);
+      }
+    }
+
+    void exitTerm() {
+      termDepth--;
+    }
+
+    boolean hasMore() {
+      return bytePos < buf.length || (bytePos == buf.length && bitPos > 0);
+    }
 
     int readBit() {
       if (bytePos >= buf.length) throw new IllegalArgumentException("flat: unexpected end");
       int bit = (buf[bytePos] >> (7 - bitPos)) & 1;
       bitPos++;
-      if (bitPos >= 8) { bitPos = 0; bytePos++; }
+      if (bitPos >= 8) {
+        bitPos = 0;
+        bytePos++;
+      }
       return bit;
     }
 
@@ -115,15 +196,22 @@ public final class UplcFlatDecoder {
   // ---- Term -----------------------------------------------------------------
 
   /**
-   * Decode a term. If {@code listElement} is true, we're decoding inside a
-   * list (constr fields or case branches) and term tags are NOT present —
-   * terms are encoded directly by type.
+   * Decode a term. If {@code listElement} is true, we're decoding inside a list (constr fields or
+   * case branches) and term tags are NOT present — terms are encoded directly by type.
    *
-   * <p>Actually, in the flat format, list elements DO have the 4-bit tag.
-   * The {@code listElement} flag handles the case where a list is encoded
-   * differently (with a nil/cons encoding).
+   * <p>Actually, in the flat format, list elements DO have the 4-bit tag. The {@code listElement}
+   * flag handles the case where a list is encoded differently (with a nil/cons encoding).
    */
   static UplcAst.Term decodeTerm(FlatReader r, boolean listElement) {
+    r.enterTerm(); // U-1: bound recursion depth (fail closed before any StackOverflow)
+    try {
+      return decodeTermBody(r, listElement);
+    } finally {
+      r.exitTerm();
+    }
+  }
+
+  private static UplcAst.Term decodeTermBody(FlatReader r, boolean listElement) {
     // Read the 4-bit term tag
     int tag;
     try {
@@ -166,7 +254,8 @@ public final class UplcFlatDecoder {
       }
       case 9 -> { // CASE
         // Upstream `Flat`: Case arg cs = tag9 ‖ encode arg ‖ encode cs, where cs :: [Term] is the
-        // ordinary cons-bit list (1‖term … 0) — exactly a Constr's field list, NOT a length-prefixed
+        // ordinary cons-bit list (1‖term … 0) — exactly a Constr's field list, NOT a
+        // length-prefixed
         // or per-branch-tagged sequence. Branches are positional: branch i handles constr tag i, so
         // assign constrTag = list index (matching the textual parser and the CEK's by-tag select).
         UplcAst.Term scrutinee = decodeTerm(r, false);
@@ -177,8 +266,7 @@ public final class UplcFlatDecoder {
         }
         yield new UplcAst.Term.Case(scrutinee, branches);
       }
-      default ->
-          throw new IllegalArgumentException("flat: unknown term tag " + tag);
+      default -> throw new IllegalArgumentException("flat: unknown term tag " + tag);
     };
   }
 
@@ -188,9 +276,24 @@ public final class UplcFlatDecoder {
   // a constant is the type, encoded as a list of 4-bit tags (a pre-order
   // traversal where tag 7 = type application), followed by the value.
   private sealed interface CType {}
-  private enum Prim implements CType { INTEGER, BYTESTRING, STRING, UNIT, BOOL, DATA, G1, G2, MLRESULT, VALUE }
+
+  private enum Prim implements CType {
+    INTEGER,
+    BYTESTRING,
+    STRING,
+    UNIT,
+    BOOL,
+    DATA,
+    G1,
+    G2,
+    MLRESULT,
+    VALUE
+  }
+
   private record ListT(CType elem) implements CType {}
+
   private record ArrayT(CType elem) implements CType {}
+
   private record PairT(CType a, CType b) implements CType {}
 
   private static UplcAst.Const decodeConstant(FlatReader r) {
@@ -201,6 +304,12 @@ public final class UplcFlatDecoder {
   private static CType decodeConstType(FlatReader r) {
     List<Integer> tags = new ArrayList<>();
     while (r.readBit() == 1) {
+      // Bound the constant-type tag list (and hence parseConstType's recursion depth): no real
+      // constant type nests anywhere near this. Fail closed on a pathological nested type (U-1).
+      if (tags.size() >= MAX_TERM_DEPTH) {
+        throw new IllegalArgumentException(
+            "flat: constant type tag list exceeds " + MAX_TERM_DEPTH);
+      }
       tags.add(r.readBits(4));
     }
     int[] pos = {0};
@@ -228,7 +337,8 @@ public final class UplcFlatDecoder {
       case 10 -> Prim.G2;
       case 11 -> Prim.MLRESULT;
       case 13 -> Prim.VALUE; // CIP-153 (provisional tag; absent from the V1/V2 corpus)
-      case 7 -> { // type application: (list a) = [7,5,a]; (pair a b) = [7,7,6,a,b]; (array a) = [7,12,a]
+      case 7 -> { // type application: (list a) = [7,5,a]; (pair a b) = [7,7,6,a,b]; (array a) =
+                  // [7,12,a]
         int ctor = tags.get(pos[0]++);
         yield switch (ctor) {
           case 5 -> new ListT(parseConstType(tags, pos));
@@ -240,7 +350,8 @@ public final class UplcFlatDecoder {
             }
             yield new PairT(parseConstType(tags, pos), parseConstType(tags, pos));
           }
-          default -> throw new IllegalArgumentException("flat: unexpected type-application tag " + ctor);
+          default ->
+              throw new IllegalArgumentException("flat: unexpected type-application tag " + ctor);
         };
       }
       default -> throw new IllegalArgumentException("flat: unknown constant type tag " + tag);
@@ -250,19 +361,21 @@ public final class UplcFlatDecoder {
   /** Decode a constant value given its (already-decoded) type. */
   private static UplcAst.Const decodeConstValue(FlatReader r, CType type) {
     return switch (type) {
-      case Prim p -> switch (p) {
-        case INTEGER -> new UplcAst.Const.IntegerValue(decodeZigzag(r));
-        case BYTESTRING -> new UplcAst.Const.ByteStringValue(readChunkedBytes(r));
-        case STRING -> new UplcAst.Const.StringValue(
-            new String(readChunkedBytes(r), java.nio.charset.StandardCharsets.UTF_8));
-        case UNIT -> new UplcAst.Const.UnitValue();
-        case BOOL -> new UplcAst.Const.BoolValue(r.readBit() == 1);
-        case DATA -> new UplcAst.Const.DataValue(readChunkedBytes(r)); // CBOR bytes
-        case G1 -> new UplcAst.Const.Bls12_381_G1_Element(readChunkedBytes(r));
-        case G2 -> new UplcAst.Const.Bls12_381_G2_Element(readChunkedBytes(r));
-        case MLRESULT -> new UplcAst.Const.Bls12_381_MlResult(readChunkedBytes(r));
-        case VALUE -> valueFromProtoList(decodeConstant(r)); // nested list-of-pairs constant
-      };
+      case Prim p ->
+          switch (p) {
+            case INTEGER -> new UplcAst.Const.IntegerValue(decodeZigzag(r));
+            case BYTESTRING -> new UplcAst.Const.ByteStringValue(readChunkedBytes(r));
+            case STRING ->
+                new UplcAst.Const.StringValue(
+                    new String(readChunkedBytes(r), java.nio.charset.StandardCharsets.UTF_8));
+            case UNIT -> new UplcAst.Const.UnitValue();
+            case BOOL -> new UplcAst.Const.BoolValue(r.readBit() == 1);
+            case DATA -> new UplcAst.Const.DataValue(readChunkedBytes(r)); // CBOR bytes
+            case G1 -> new UplcAst.Const.Bls12_381_G1_Element(readChunkedBytes(r));
+            case G2 -> new UplcAst.Const.Bls12_381_G2_Element(readChunkedBytes(r));
+            case MLRESULT -> new UplcAst.Const.Bls12_381_MlResult(readChunkedBytes(r));
+            case VALUE -> valueFromProtoList(decodeConstant(r)); // nested list-of-pairs constant
+          };
       case ListT(var elem) -> new UplcAst.Const.ProtoList(decodeConstList(r, elem));
       case ArrayT(var elem) -> new UplcAst.Const.ProtoArray(decodeConstList(r, elem));
       case PairT(var a, var b) ->
@@ -280,10 +393,9 @@ public final class UplcFlatDecoder {
   }
 
   /**
-   * Read a byte string: align to the next byte boundary, then a sequence of
-   * blocks — each a 1-byte length (0–255) followed by that many bytes —
-   * terminated by a zero-length block. Used for bytestring / string / data /
-   * BLS-element values.
+   * Read a byte string: align to the next byte boundary, then a sequence of blocks — each a 1-byte
+   * length (0–255) followed by that many bytes — terminated by a zero-length block. Used for
+   * bytestring / string / data / BLS-element values.
    */
   private static byte[] readChunkedBytes(FlatReader r) {
     // Consume the byte-alignment filler. The flat filler is 0*1 to the next byte
@@ -315,8 +427,8 @@ public final class UplcFlatDecoder {
     var assets = new java.util.TreeMap<String, java.util.SortedMap<String, BigInteger>>();
     for (var oe : list.elements()) {
       var op = (UplcAst.Const.ProtoPair) oe;
-      String policyHex = java.util.HexFormat.of().formatHex(
-          ((UplcAst.Const.ByteStringValue) op.fst()).bytes());
+      String policyHex =
+          java.util.HexFormat.of().formatHex(((UplcAst.Const.ByteStringValue) op.fst()).bytes());
       var inner = new java.util.TreeMap<String, BigInteger>();
       for (var ie : ((UplcAst.Const.ProtoList) op.snd()).elements()) {
         var ip = (UplcAst.Const.ProtoPair) ie;
