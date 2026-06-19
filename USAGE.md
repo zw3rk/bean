@@ -347,8 +347,44 @@ nix develop -c java -cp "$(cat node-app/build/leios-classpath.txt)" \
   --listen 4001 --vote-key devnet/data/leios-keys --voter-id 0
 # flags: --host H  --port P  --magic N (default 164)  --db DIR
 #        --listen PORT            also serve as a relay  (Level 1)
-#        --vote-key DIR --voter-id N   also cast committee votes (Level 2)
+#        --pool-id HEX --voter-id N    cast votes AS that pool — vote key DERIVED from the
+#                                      cold-key hash (the prototype scheme); the testnet voter path
+#        --committee-pool-ids H,H,…    verify live votes against candidate pools (confirms the
+#                                      vote scheme byte-exact + reveals voter_id↔pool) — no stake
+#        --vote-key DIR --voter-id N   CIP/standalone key (loopback), not the testnet path
 ```
+
+Confirm the vote scheme against the **live** wire today (no funding/registration) —
+the genesis bootstrap pool is the active committee voter:
+
+```sh
+nix develop -c gradle :node-app:leiosFollow \
+  -PleiosArgs="--committee-pool-ids 3da8d5ba744b36249e8f9c9afa4ac27dbc1d2725223f197e90cbbe11"
+# watch for: 🔎 ✓ live vote voterId=N verified — scheme matches; pool=3da8d5ba…
+```
+
+### Run bean as the magic-164 node.socket (query utxo + submit) — from-genesis
+
+For the snapshot-less Leios devnet, seed the UTxO from its shelley-genesis and let
+bean serve N2C (the funding check + the pool registration/delegation submission):
+
+```sh
+# the magic-164 genesis is pinned in cardano-playground next-2026-05-15:
+curl -sL -o shelley-genesis.json \
+  https://raw.githubusercontent.com/input-output-hk/cardano-playground/next-2026-05-15/docs/environments-pre/leios/shelley-genesis.json
+nix develop -c gradle :node-app:fullNode -PnodeArgs="\
+  --network leios --target leios-node.play.dev.cardano.org:3001:164 \
+  --shelley-genesis shelley-genesis.json --socket db/leios/node.socket"
+# then, against bean's socket:
+nix develop -c cardano-cli query utxo --address <your-addr> --testnet-magic 164 \
+  --socket-path db/leios/node.socket           # check the faucet funding landed
+# build-raw the stake/pool registration, then: cardano-cli transaction submit … (M4.5 flow)
+```
+
+bean follows from genesis (≈90k blocks; first run takes a few min) applying every
+block — incl. Dijkstra RBs — so the funding tx shows up. `query protocol-parameters`
+is unavailable from genesis (no ledger state), so build the registration with
+`build-raw` + genesis pparams, as in the M4.5 Preview flow.
 
 **Chain data is offloaded to the big Cardano volume** so it never fills `/`:
 `db/leios` is a symlink → `/Volumes/Cardano/leios/testnet-164` (the worktree `db/`
