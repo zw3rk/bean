@@ -33,10 +33,11 @@ public final class PeerDiscoveryMain {
 
   public static void main(String[] args) {
     long magic = args.length > 0 ? Long.parseLong(args[0]) : 764824073L; // mainnet
-    int perSeed = args.length > 1 ? Integer.parseInt(args[1]) : 50;
+    int perSeed = args.length > 1 ? Integer.parseInt(args[1]) : 30;
+    int target = args.length > 2 ? Integer.parseInt(args[2]) : 100; // transitive target pool size
     String seedsArg =
-        args.length > 2
-            ? args[2]
+        args.length > 3
+            ? args[3]
             : "backbone.cardano.iog.io:3001,backbone.mainnet.cardanofoundation.org:3001,"
                 + "backbone.mainnet.emurgornd.com:3001";
     List<FromGenesisSync.Peer> seeds = new ArrayList<>();
@@ -46,10 +47,14 @@ public final class PeerDiscoveryMain {
     }
 
     System.out.printf(
-        "[discovery] asking %d seed(s) for up to %d peers each…%n", seeds.size(), perSeed);
-    List<FromGenesisSync.Peer> peers = PeerDiscovery.discover(seeds, magic, perSeed);
+        "[discovery] transitive BFS from %d seed(s), %d/peer, target %d…%n",
+        seeds.size(), perSeed, target);
+    long t0 = System.nanoTime();
+    List<FromGenesisSync.Peer> peers =
+        PeerDiscovery.discoverTransitive(seeds, magic, perSeed, target, 5_000);
     System.out.printf(
-        "[discovery] discovered %d distinct peers (incl. %d seeds)%n", peers.size(), seeds.size());
+        "[discovery] pool of %d distinct peers in %.1fs (from %d seeds)%n",
+        peers.size(), (System.nanoTime() - t0) / 1e9, seeds.size());
     int sample = Math.min(peers.size(), 12);
     for (int i = 0; i < sample; i++) {
       System.out.println("  " + peers.get(i).host() + ":" + peers.get(i).port());

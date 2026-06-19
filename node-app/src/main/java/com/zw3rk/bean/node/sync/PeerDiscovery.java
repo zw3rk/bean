@@ -28,6 +28,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
  * Discover relays beyond the bootstrap seeds via the N2N <b>PeerSharing</b> mini-protocol (mux id
@@ -57,10 +59,91 @@ public final class PeerDiscovery {
     return new ArrayList<>(found);
   }
 
+  /**
+   * <b>Transitive</b> discovery: BFS the peer graph — ask the seeds, then the peers they share,
+   * then <em>their</em> peers — until the pool reaches {@code targetSize} (or the frontier is
+   * exhausted). Each round probes a batch of unqueried peers <b>in parallel</b> (virtual threads,
+   * short timeout) since most are firewalled and must fail fast; the connectable fraction grows the
+   * pool. This is how a few seeds become the hundreds of relays a high-fan-out parallel sync needs.
+   */
+  public static List<FromGenesisSync.Peer> discoverTransitive(
+      List<FromGenesisSync.Peer> seeds,
+      long networkMagic,
+      int perPeer,
+      int targetSize,
+      int timeoutMs) {
+    Set<FromGenesisSync.Peer> pool = ConcurrentHashMap.newKeySet();
+    Set<FromGenesisSync.Peer> queried = ConcurrentHashMap.newKeySet();
+    pool.addAll(seeds);
+    ConcurrentLinkedQueue<FromGenesisSync.Peer> frontier = new ConcurrentLinkedQueue<>();
+    // Round 0 — probe the few seeds SEQUENTIALLY (a generous timeout): the backbones rate-limit
+    // simultaneous connects from one IP, so don't fan out on them. Their shared peers seed the
+    // frontier that the parallel rounds below then expand.
+    for (FromGenesisSync.Peer seed : seeds) {
+      queried.add(seed);
+      try {
+        for (FromGenesisSync.Peer f : discoverFrom(seed, networkMagic, perPeer, 15_000)) {
+          if (pool.add(f)) {
+            frontier.add(f);
+          }
+        }
+      } catch (RuntimeException ignored) {
+        // seed unreachable — skip
+      }
+    }
+    while (pool.size() < targetSize && !frontier.isEmpty()) {
+      // Take a batch of not-yet-queried peers for this round.
+      List<FromGenesisSync.Peer> batch = new ArrayList<>();
+      FromGenesisSync.Peer p;
+      while (batch.size() < 64 && (p = frontier.poll()) != null) {
+        if (queried.add(p)) {
+          batch.add(p);
+        }
+      }
+      if (batch.isEmpty()) {
+        continue;
+      }
+      ConcurrentLinkedQueue<FromGenesisSync.Peer> found = new ConcurrentLinkedQueue<>();
+      List<Thread> probes = new ArrayList<>(batch.size());
+      for (FromGenesisSync.Peer seed : batch) {
+        probes.add(
+            Thread.ofVirtual()
+                .start(
+                    () -> {
+                      try {
+                        found.addAll(discoverFrom(seed, networkMagic, perPeer, timeoutMs));
+                      } catch (RuntimeException ignored) {
+                        // firewalled / refused — skip
+                      }
+                    }));
+      }
+      for (Thread t : probes) {
+        try {
+          t.join();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          return new ArrayList<>(pool);
+        }
+      }
+      for (FromGenesisSync.Peer f : found) {
+        if (pool.add(f) && pool.size() < targetSize) {
+          frontier.add(f); // a newly-seen peer — query it next for more
+        }
+      }
+    }
+    return new ArrayList<>(pool);
+  }
+
   /** Discover from a single seed (handshake with peer-sharing, then one requestPeers). */
   public static List<FromGenesisSync.Peer> discoverFrom(
       FromGenesisSync.Peer seed, long networkMagic, int amount) {
-    try (Mux mux = Mux.connectTcp(seed.host(), seed.port(), 15_000)) {
+    return discoverFrom(seed, networkMagic, amount, 15_000);
+  }
+
+  /** As above, with an explicit connect timeout (short, for parallel transitive probing). */
+  public static List<FromGenesisSync.Peer> discoverFrom(
+      FromGenesisSync.Peer seed, long networkMagic, int amount, int timeoutMs) {
+    try (Mux mux = Mux.connectTcp(seed.host(), seed.port(), timeoutMs)) {
       HandshakeResult hs =
           HandshakeClient.negotiateWithPeerSharing(
               mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);

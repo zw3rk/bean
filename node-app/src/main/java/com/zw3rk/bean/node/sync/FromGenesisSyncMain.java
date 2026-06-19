@@ -69,9 +69,12 @@ public final class FromGenesisSyncMain {
       peers.add(new FromGenesisSync.Peer(hp[0], Integer.parseInt(hp[1])));
     }
     if (discover > 0) {
-      List<FromGenesisSync.Peer> pool = PeerDiscovery.discover(peers, magic, discover);
+      // Grow the peer pool to ~`discover` relays via transitive PeerSharing BFS (the fan-out
+      // source).
+      List<FromGenesisSync.Peer> pool =
+          PeerDiscovery.discoverTransitive(peers, magic, 30, discover, 5_000);
       System.out.printf(
-          "[from-genesis] discovered %d peers via PeerSharing (from %d seeds)%n",
+          "[from-genesis] discovered %d peers via transitive PeerSharing (from %d seeds)%n",
           pool.size(), peers.size());
       peers = pool;
     }
