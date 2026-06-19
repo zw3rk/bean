@@ -133,3 +133,82 @@ stake snapshot, for both `voter_id` and VRF election), on-chain key/cert registr
 RB `certificate` write format, the Dijkstra validator for full phase-1 validation, and a magic-164
 ledger snapshot to apply live EBs against. Each is gated on operator action or the CDDL/ciphersuite
 freeze.
+
+---
+
+## Deep review (2026-06-19): testnet reality, credentials, P2P, and the revised plan
+
+A diligent re-review against CIP-0164 + the upstream Rust (`crypto-benchmarks.rs`) + the actual
+testnet setup. **The single reframing finding:** bean has **two Leios stacks** — a **CIP-faithful**
+one (the real BLS scheme: `FaCommittee`/`LeiosSortition`/`LeiosRegistry`, `genCertFa`/`verifyCertFa`,
+`EbCertVerifier.verifyFa`, `FaEbCertifier`) and a **demo-wire** one (`DemoLeiosNotify` 18 /
+`DemoLeiosFetch` 19, `trustNoVerify` cert). **The June-23 testnet speaks only the demo wire**; the
+CIP-faithful stack is the correct *end state* for Dijkstra but does not run against the prototype.
+
+### The testnet is a CLOSED prototype devnet (verified from `ouroboros-leios/demo/proto-devnet`)
+- Created with `cardano-cli conway genesis create-testnet-data --testnet-magic 164 --pools 3
+  --total-supply 2000000000000`. **3 pre-provisioned pools**, keys committed under
+  `config/pools-keys/poolN/`. **No faucet, no self-registration.** The public relay
+  `leios-node.play.dev.cardano.org:3001` is just one of these nodes exposed for *following*.
+- Each pool dir has **only Praos keys** (`cold/kes/vrf/opcert` + staking-reward) — **no BLS/Leios
+  voting-key file**, and `config.yaml` has **no Leios committee/vote-key config** (only trace lines).
+  ⇒ the prototype's BLS vote key is **derived from existing key material or node-managed**; there is
+  **no on-chain vote-key registration** in the prototype.
+
+### Credentials: can we reuse Preview/Preprod keys?
+- **Key *files* (cold/VRF/KES) are network-agnostic** — yes, keep one set across preview/preprod/Leios.
+- **But reuse does not let you participate**: each network needs its own pool registration + stake,
+  and the Leios prototype is closed (no faucet). And the **BLS voting key is genuinely new** — bean's
+  `make leios-keygen` mints a *standalone, separately-registered* key (the CIP-0164 model), which is
+  **not** how the prototype provisions it (pools have no BLS file). For *real* Leios (Dijkstra) the
+  BLS key is a distinct on-chain-registered credential with **no preview/preprod equivalent**.
+- **Verdict:** share the Praos keypairs for convenience, but voting/producing is an operator/stake
+  task per network, plus a new BLS key — not unlocked by existing credentials.
+
+### Do we need to be in the topology, or does stake suffice? (P2P)
+- **Leios adds no new peer-discovery** — `LeiosNotify`/`LeiosFetch` ride the same N2N mux + the same
+  ouroboros-network **P2P** as Praos. No Leios-specific topology requirement.
+- On an **open** network, "a registered pool with enough stake" makes you part of it with no manual
+  topology edits: **ledger peers** (stake-weighted discovery from on-chain pool *relays*) dial you;
+  **Fait-Accompli** committee membership is stake-derived; **VRF** leader election is stake-derived.
+  Caveats: declare relays in your reg cert + be publicly reachable; small devnets still wire via
+  static `localRoots`; CIP-0164 §8 puts voters behind relays (IP masking) operationally.
+- **But not on the current testnet** — it is closed, so there is no way to "have stake" there. ⇒
+  today: be provisioned by the operators, or **run your own devnet**.
+
+### Gaps & bugs found (beyond the gates table above)
+1. **`cip-0164.md` §4–§5 were stale** (claimed no-lottery + bitfield cert) — corrected 2026-06-19 to
+   the FA-with-sortition + persistent/non-persistent cert reality; bls-vote.md is authoritative. The
+   rule-11 second pass is now effectively reconciled.
+2. **Vote signing preimage is an unverified guess** — `LeiosVoteCaster` signs `H_"Leios"(slot_be8 ‖
+   eb_hash)`. If the prototype differs, votes are silently rejected. **#1 functional blocker** for
+   live voting. → read ouroboros-consensus PR #2074 (`LeiosDemoTypes`/`LeiosVoting`).
+3. **`eid` value derivation un-pinned** (the CIP path uses an opaque 8-byte id) — blocks the
+   CIP-faithful vote/cert path end-to-end. Same source to pin.
+4. **`LeiosSortition` denominator (`D=125`, the XOR "upstream bug")** — `voter_check` + the `Vote`
+   struct re-confirmed byte-exact today, but `to_rational()` (in `key.rs`/`primitive.rs`) was not
+   reached; the XOR-vs-pow claim is **still unverified**. → pin with a golden vector.
+5. **Quorum is a stake proxy, not the seat-weight rule** (`weigh_persistent`/`weigh_nonpersistent`).
+6. **`EndorserBlock.encode()`/`id()` mis-hashes on the wire** (canonical ints vs the testnet's fixed
+   word32) — safe only because the demo path keeps verbatim bytes; latent footgun.
+7. **Mux-ID overlap** — CIP-faithful 16–19 (unpinned guesses) vs demo 18/19; no runtime clash, a
+   maintenance hazard.
+8. Live Leios responders not in `FullNodeMain` (only `LeiosFollowMain --listen`); no on-chain RB+EB
+   forge; non-null RB `certificate` format unobserved; no magic-164 ledger snapshot; the public relay
+   withholds `LeiosNotify` on the combined follower connection (OPEN peer-state issue).
+
+### Revised plan — three tracks
+- **Track A — live public relay (cheap):** A1 get bean into the testnet topology (operator) to be
+  *dialed*; A2 diagnose why `LeiosNotify` is withheld on the combined connection; A3 **read PR #2074**
+  to pin the vote preimage + BLS-key derivation (fixes #2).
+- **Track B — vote/produce via a LOCAL devnet (recommended):** B1 reproduce `proto-devnet` locally
+  (you are the operator → add bean as a pool, reuse keypairs freely); B2 wire the **live vote loop**
+  (`LeiosVoteCaster` driven by the follower); B3 wire the **forge loop** (KES-sign Dijkstra RB +
+  `announced_eb`; capture a non-null cert from the devnet to close the cert-write format); B4
+  cross-check vs the stock prototype nodes (M9.4 interop gate).
+- **Track C — real Leios (Dijkstra), freeze-gated:** C1 done (digest fix); C2 pin `to_rational()` +
+  seat-weight quorum + `eid`; C3 re-pin codecs + flip cert verification at the CDDL freeze; C4
+  on-chain BLS vote-key registration + Dijkstra phase-1 validator + a magic-164 ledger snapshot.
+
+**Immediate next steps:** (1) PR #2074 → pin vote preimage + `eid` + BLS-key derivation; (2)
+[done] correct the digest; (3) pin `to_rational()` (`D=125`); (4) stand up a local devnet for B.
