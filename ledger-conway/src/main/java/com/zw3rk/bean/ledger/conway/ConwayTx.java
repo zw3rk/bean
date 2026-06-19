@@ -16,11 +16,14 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.bytes;
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachByteKey;
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachItem;
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
+
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -314,12 +317,14 @@ public final class ConwayTx {
             case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
             case 8 -> validityStart[0] = r.readUInt(); // invalid_before
             case 9 ->
-                mint[0] = decodeMultiAsset(r, true, preConway); // mint/burn (signed, non-zero)
+                mint[0] = ConwayOutputCodec.decodeMultiAsset(r, true, preConway); // mint/burn
             case 11 -> r.skipValue(); // script_data_hash (phase-2 / deferred)
             case 13 -> collateralInputs.addAll(decodeInputs(r, preConway)); // collateral inputs
             case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
             case 15 -> networkId[0] = (int) r.readUInt(); // network_id (0 testnet / 1 mainnet)
-            case 16 -> collateralReturn[0] = decodeSizedOutput(r, preConway); // collateral return
+            case 16 ->
+                collateralReturn[0] =
+                    ConwayOutputCodec.decodeSizedOutput(r, preConway); // collateral return
             case 17 -> totalCollateral[0] = r.readUInt(); // total collateral coin
             case 18 ->
                 referenceInputs.addAll(
@@ -900,302 +905,17 @@ public final class ConwayTx {
 
   private static List<Transaction.Output> decodeOutputs(CborReader r, boolean preConway) {
     List<Transaction.Output> outputs = new ArrayList<>();
-    forEachItem(r, () -> outputs.add(decodeSizedOutput(r, preConway)));
+    forEachItem(r, () -> outputs.add(ConwayOutputCodec.decodeSizedOutput(r, preConway)));
     return outputs;
   }
 
   /**
    * Decode a single raw Conway TxOut (the verbatim CBOR the off-heap {@code RawUtxoStore} keeps) to
-   * a resolved {@link UtxoEntry} — its coin, payment credential and multi-asset value. The off-heap
-   * UTxO view decodes on demand here rather than holding decoded entries on the heap; the
-   * construction mirrors {@code LedgerDbBlockSink}'s from a block output.
+   * a resolved {@link UtxoEntry}. The TxOut wire codec lives in {@link ConwayOutputCodec}; this is
+   * the established public entry point the off-heap UTxO view and the tests call.
    */
   public static UtxoEntry decodeTxOutEntry(byte[] conwayTxOut) {
-    // The off-heap UTxO holds Conway-normalized outputs (no zero-amount assets) — strict domain.
-    Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(conwayTxOut)), false);
-    return new UtxoEntry(
-        o.value().coin(),
-        Addresses.paymentCredentialOf(o.address()),
-        Addresses.stakeCredentialOf(o.address()),
-        o.value().multiAsset(),
-        o.referenceScript(),
-        o.referenceScriptHash(),
-        o.datum(),
-        referenceScriptSize(conwayTxOut));
-  }
-
-  /**
-   * The {@code originalBytes} size of an output's reference script — the per-output contribution
-   * the Conway reference-script min-fee surcharge sums over a tx's resolved inputs ∪ reference
-   * inputs (TX-3, cardano-ledger {@code txNonDistinctRefScriptsSize} → {@code originalBytesSize}).
-   * 0 for a legacy array output or one with no reference script.
-   *
-   * <p>The {@code script_ref} (map key 3) is {@code #6.24(bytes .cbor script)} where {@code script
-   * = [type, content]} ({@code type} 0=native, 1/2/3=PlutusV1/V2/V3). The size the ledger charges
-   * is the script's {@code originalBytes} — the inner {@code content} ALONE, <em>excluding</em> the
-   * {@code [type, content]} array-union wrapper (the {@code [0,…]}/{@code [1,…]} arm exists only in
-   * {@code encodeScript}, never in {@code originalBytes} — see {@code SafeToHash (AlonzoScript)},
-   * which delegates straight to the inner script). For a Plutus script {@code content} is the raw
-   * flat program (a byte string; {@code PlutusBinary} {@code originalBytes} is its
-   * <em>payload</em>, with no length header); for a native script {@code content} is the timelock's
-   * own memoized CBOR.
-   *
-   * <p>bean previously measured the whole tag-24 byte-string payload ({@code len(CBOR([type,
-   * content]))}), over-counting every reference script by the 2-byte union header — and a Plutus
-   * script additionally by its inner length header. On Preview slot 114405980 that over-charged
-   * min-fee by {@code 2 × minFeeRefScriptCostPerByte = 30 lovelace} for a native reference script,
-   * false-rejecting the tx (regression {@code
-   * Regression_refscript_minfee_size_excludes_union_wrapper}).
-   */
-  private static int referenceScriptSize(byte[] conwayTxOut) {
-    CborReader r = new CborReader(MemorySegment.ofArray(conwayTxOut));
-    if (r.peekMajorType() != 5) {
-      return 0; // legacy array output: there is no script_ref field
-    }
-    int[] size = {0};
-    forEachMapEntry(
-        r,
-        key -> {
-          if (key == 3) {
-            // Peel tag 24 + the byte string, then descend into [type, content] and measure the
-            // content's originalBytes — not the [type, content] union (cf. decodeReferenceScript).
-            CborReader sr = new CborReader(r.readCborInCbor());
-            try {
-              sr.readArrayHeader(); // [type, content]
-              int type = (int) sr.readUInt();
-              size[0] =
-                  type == 0
-                      ? (int) sr.readRawItem().byteSize() // native: the timelock's own CBOR
-                      : (int) sr.readByteString().byteSize(); // plutus: the flat program payload
-            } catch (RuntimeException malformed) {
-              // A script_ref we cannot parse as [type, content] (not seen on-chain) — leave it 0
-              // rather than wedge the whole TxOut decode; the script is unresolved for phase-2 too.
-              size[0] = 0;
-            }
-          } else {
-            r.skipValue();
-          }
-        });
-    return size[0];
-  }
-
-  /** Decode an output and record its serialized CBOR size (used by the min-UTxO check). */
-  private static Transaction.Output decodeSizedOutput(CborReader r, boolean preConway) {
-    byte[] raw = bytes(r.readRawItem());
-    Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(raw)), preConway);
-    // Keep the value's own size (TX-8) alongside the whole-output size + the phase-2 fields (B1),
-    // and the reference script's originalBytes size (TX-3) — measured from the raw bytes so it is
-    // present for native ref scripts too (referenceScript() is null for those). A block-created
-    // output thus carries the size needed for the Conway reference-script min-fee surcharge when a
-    // later transaction resolves it (entryOf / LedgerDbBlockSink).
-    return new Transaction.Output(
-        o.address(),
-        o.value(),
-        raw.length,
-        o.valueSize(),
-        o.referenceScript(),
-        o.referenceScriptHash(),
-        o.datum(),
-        referenceScriptSize(raw));
-  }
-
-  /**
-   * Decode a Conway TxOut {@code datum_option} (key 2): {@code [0, hash32]} = a datum hash; {@code
-   * [1, data]} where {@code data = #6.24(bytes .cbor plutus_data)} = an inline datum (unwrapped to
-   * the inner plutus_data CBOR).
-   */
-  private static Transaction.Output.OutputDatum decodeDatumOption(CborReader r) {
-    r.readArrayHeader(); // [tag, ...]
-    int tag = (int) r.readUInt();
-    if (tag == 0) {
-      return new Transaction.Output.OutputDatum(bytes(r.readByteString()), null); // datum hash
-    }
-    // tag 1: inline datum, wrapped #6.24(bytes .cbor plutus_data); unwrap to the inner plutus_data.
-    byte[] inline = r.peekMajorType() == 6 ? bytes(r.readCborInCbor()) : bytes(r.readRawItem());
-    return new Transaction.Output.OutputDatum(null, inline);
-  }
-
-  /**
-   * A decoded {@code script_ref}: the {@code plutus} script (for phase-2 — {@code null} for a
-   * native timelock, which is not a phase-2 validator) and its {@code hash} (the address
-   * credential, for <em>any</em> script type — the Plutus {@code ScriptContext}'s {@code
-   * TxOut.referenceScript} field is a {@code Maybe ScriptHash} that carries native scripts too).
-   * Both {@code null} when the {@code script_ref} could not be parsed.
-   */
-  private record RefScript(WitnessSet.PlutusScript plutus, byte[] hash) {
-    static final RefScript NONE = new RefScript(null, null);
-  }
-
-  /**
-   * Decode a Conway TxOut reference script (key 3): {@code script_ref = #6.24(bytes .cbor script)}
-   * where {@code script = [0, native_script] / [1, plutus_v1] / [2, plutus_v2] / [3, plutus_v3]}.
-   * Note the second element differs by type: a native script (0) is an inline CBOR <b>array</b>
-   * (its serialization IS the {@code native_script}), whereas Plutus (1-3) is a {@code bytes}
-   * holding the {@code plutus_vN} value. Returns the Plutus script (hashed/decoded exactly like a
-   * witness script) — {@code null} for a native (timelock) reference script — alongside the script
-   * hash for any type. The hash is {@code Blake2b-224(byte(type) ‖ scriptBytes)}: the {@code type}
-   * field doubles as the language/native tag, so the one formula covers native (0, over the native
-   * script's CBOR) and Plutus (1-3, over the {@code plutus_vN} bytes), matching {@link
-   * WitnessSet.PlutusScript#scriptHash()} and {@link NativeScript#scriptHash()}.
-   */
-  private static RefScript decodeReferenceScript(CborReader r) {
-    // Peel tag 24 + the byte string off the reader (always consumed, so the caller stays aligned).
-    CborReader sr = new CborReader(r.readCborInCbor());
-    try {
-      sr.readArrayHeader(); // [type, script]
-      int type = (int) sr.readUInt();
-      // Native (0): the script element is the native_script CBOR array itself — hash over its raw
-      // bytes. Plutus (1-3): the element is a bytestring holding the plutus_vN value.
-      byte[] scriptBytes = type == 0 ? bytes(sr.readRawItem()) : bytes(sr.readByteString());
-      byte[] tagged = new byte[scriptBytes.length + 1];
-      tagged[0] = (byte) type; // 0=native, 1/2/3=PlutusV1/V2/V3 — the script-hash language tag
-      System.arraycopy(scriptBytes, 0, tagged, 1, scriptBytes.length);
-      byte[] hash = com.zw3rk.bean.crypto.Blake2b.hash224(tagged);
-      WitnessSet.PlutusScript.Language lang =
-          switch (type) {
-            case 1 -> WitnessSet.PlutusScript.Language.V1;
-            case 2 -> WitnessSet.PlutusScript.Language.V2;
-            case 3 -> WitnessSet.PlutusScript.Language.V3;
-            default -> null; // 0 = native (timelock): hash carried, no phase-2 script
-          };
-      return new RefScript(
-          lang == null ? null : new WitnessSet.PlutusScript(lang, scriptBytes), hash);
-    } catch (RuntimeException malformed) {
-      // A script_ref we cannot structurally parse as [type, script] (e.g. a non-array inner value):
-      // leave it unresolved for phase-2 rather than wedge the whole tx decode. Its byte size for
-      // the
-      // TX-3 reference-script min-fee surcharge is computed separately (referenceScriptSize).
-      return RefScript.NONE;
-    }
-  }
-
-  private static Transaction.Output decodeOutput(CborReader r, boolean preConway) {
-    if (r.peekMajorType() == 5) { // post-alonzo map form
-      byte[][] address = {new byte[0]};
-      Transaction.Value[] value = {Transaction.Value.ada(0)};
-      int[] valueSize = {0};
-      RefScript[] refScript = {RefScript.NONE};
-      Transaction.Output.OutputDatum[] datum = {null};
-      forEachMapEntry(
-          r,
-          key -> {
-            switch (key) {
-              case 0 -> address[0] = bytes(r.readByteString());
-              case 1 -> {
-                // Capture the value's serialized byte size for the maxValueSize check (TX-8).
-                byte[] rawValue = bytes(r.readRawItem());
-                value[0] = decodeValue(new CborReader(MemorySegment.ofArray(rawValue)), preConway);
-                valueSize[0] = rawValue.length;
-              }
-              case 2 -> datum[0] = decodeDatumOption(r); // datum hash or inline datum
-              case 3 -> refScript[0] = decodeReferenceScript(r); // script_ref (the on-chain script)
-              default -> r.skipValue();
-            }
-          });
-      // refScriptSize 0 here — the size-aware callers (decodeSizedOutput / decodeTxOutEntry)
-      // recompute it from the raw TxOut bytes via referenceScriptSize().
-      return new Transaction.Output(
-          address[0],
-          value[0],
-          0,
-          valueSize[0],
-          refScript[0].plutus(),
-          refScript[0].hash(),
-          datum[0],
-          0);
-    }
-    // legacy array form: [address, value, ?datum_hash] — the optional 3rd element is a datum hash.
-    long len = r.readArrayHeader();
-    byte[] address = bytes(r.readByteString());
-    byte[] rawValue = bytes(r.readRawItem());
-    Transaction.Value value =
-        decodeValue(new CborReader(MemorySegment.ofArray(rawValue)), preConway);
-    Transaction.Output.OutputDatum datum = null;
-    if (len > 2) {
-      datum = new Transaction.Output.OutputDatum(bytes(r.readByteString()), null);
-      for (long i = 3; i < len; i++) {
-        r.skipValue();
-      }
-    }
-    return new Transaction.Output(address, value, 0, rawValue.length, null, null, datum, 0);
-  }
-
-  private static Transaction.Value decodeValue(CborReader r, boolean preConway) {
-    if (r.peekMajorType() == 0) {
-      return Transaction.Value.ada(r.readUInt()); // ada-only
-    }
-    r.readArrayHeader(); // [coin, multiasset]
-    long coin = r.readUInt();
-    MultiAsset multiAsset = decodeMultiAsset(r, false, preConway);
-    if (multiAsset.isEmpty()) {
-      // Canonically an ada-only value is the bare coin, but some encoders emit the [coin, {}] form
-      // with an empty multiasset map — and the Haskell ledger accepts it (such outputs are
-      // on-chain,
-      // e.g. Preview slot 114551628). Decode it as ada-only rather than rejecting the whole block.
-      return Transaction.Value.ada(coin);
-    }
-    return new Transaction.Value(coin, multiAsset);
-  }
-
-  /**
-   * Decode a multiasset map {@code { policy_id => { asset_name => amount } }}. {@code mint} selects
-   * the value domain (M-6): mint amounts are {@code nonZeroInt64} (signed, non-zero); output
-   * amounts are {@code positive_coin} (≥ 1). Amounts are read as {@link BigInteger} because an
-   * output {@code positive_coin} spans the full unsigned 64-bit range — a signed {@code long} would
-   * wrap a value ≥ 2^63 to negative and silently corrupt conservation (H-1). An empty inner asset
-   * map is malformed (Conway's CDDL requires at least one asset per policy).
-   *
-   * <p><b>{@code preConway} selects the value domain.</b> Conway is strict: a 0-quantity
-   * <em>output</em> asset is rejected, matching cardano-ledger's Conway {@code decodeValue} →
-   * {@code decodePositiveCoin} ("Expected a positive Coin. Got 0"), so bean never admits a
-   * 0-quantity Conway output cardano-node rejects. Pre-Conway (Babbage and earlier) decoded amounts
-   * with {@code decodeWord64} and then {@code prune}d zeros — and real Mary/Alonzo/Babbage blocks
-   * <em>do</em> carry 0-quantity output assets and 0 mint amounts (found while validating mainnet
-   * across eras: {@code MultiEraWitnessIT}). With {@code preConway=true} those zero entries (and a
-   * policy left empty by pruning) are pruned rather than rejected, so the multi-era validator
-   * decodes real pre-Conway blocks; the default ({@code false}) stays Conway-strict. See
-   * lode/research/ledger/genesis-replay-snapshot-crosscheck.md.
-   */
-  private static MultiAsset decodeMultiAsset(CborReader r, boolean mint, boolean preConway) {
-    Map<AssetId, BigInteger> quantities = new HashMap<>();
-    forEachByteKey(
-        r,
-        policyId -> {
-          long[] assetCount = {0};
-          forEachByteKey(
-              r,
-              assetName -> {
-                BigInteger amount = r.readBigInteger();
-                if (preConway && amount.signum() == 0) {
-                  return; // pre-Conway decoded with decodeWord64 then pruned zeros (see
-                  // decodeBodies)
-                }
-                requireAmountDomain(amount, mint);
-                quantities.merge(new AssetId(policyId, assetName), amount, BigInteger::add);
-                assetCount[0]++;
-              });
-          // A policy whose assets were all pruned to nothing is fine pre-Conway (it pruned to
-          // empty);
-          // Conway's CDDL requires at least one asset per policy, so an empty map is malformed
-          // there.
-          if (!preConway && assetCount[0] == 0) {
-            throw new IllegalStateException(
-                "native-asset policy with an empty asset map is malformed");
-          }
-        });
-    return quantities.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(quantities);
-  }
-
-  /** Enforce the CDDL amount domain: mint amounts are non-zero, output amounts are ≥ 1 (M-6). */
-  private static void requireAmountDomain(BigInteger amount, boolean mint) {
-    if (mint) {
-      if (amount.signum() == 0) {
-        throw new IllegalStateException("mint amount must be non-zero (nonZeroInt64)");
-      }
-    } else if (amount.signum() <= 0) {
-      throw new IllegalStateException(
-          "output asset amount must be >= 1 (positive_coin), was " + amount);
-    }
+    return ConwayOutputCodec.decodeTxOutEntry(conwayTxOut);
   }
 
   private static WitnessSet decodeWitnessSet(CborReader r) {
@@ -1331,62 +1051,4 @@ public final class ConwayTx {
     return new WitnessSet.Redeemer(t, index, new byte[0], data, mem, steps);
   }
 
-  private static byte[] bytes(MemorySegment segment) {
-    return segment.toArray(ValueLayout.JAVA_BYTE);
-  }
-
-  @FunctionalInterface
-  private interface ItemReader {
-    void read();
-  }
-
-  @FunctionalInterface
-  private interface EntryReader {
-    void read(int key);
-  }
-
-  private static void forEachItem(CborReader r, ItemReader item) {
-    long n = r.readArrayHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        item.read();
-      }
-    } else {
-      for (long i = 0; i < n; i++) {
-        item.read();
-      }
-    }
-  }
-
-  private static void forEachMapEntry(CborReader r, EntryReader entry) {
-    long n = r.readMapHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        entry.read((int) r.readUInt());
-      }
-    } else {
-      for (long i = 0; i < n; i++) {
-        entry.read((int) r.readUInt());
-      }
-    }
-  }
-
-  @FunctionalInterface
-  private interface ByteKeyReader {
-    void read(byte[] key);
-  }
-
-  /** Iterate a map whose keys are byte strings, leaving the reader at each value. */
-  private static void forEachByteKey(CborReader r, ByteKeyReader entry) {
-    long n = r.readMapHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        entry.read(bytes(r.readByteString()));
-      }
-    } else {
-      for (long i = 0; i < n; i++) {
-        entry.read(bytes(r.readByteString()));
-      }
-    }
-  }
 }
