@@ -1,0 +1,108 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.cnt;
+
+import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * CIP-68 datum-metadata resolution (ADR-0011, Tier&nbsp;1.5 CNT). A user token ({@code 222}/{@code
+ * 333}/{@code 444}) shares its inner asset name with a reference NFT ({@code 100}); the metadata
+ * lives in that reference NFT's inline datum. {@link #resolve} follows the reference NFT to its
+ * <em>current</em> UTxO in the live index and decodes the datum — so metadata updates (a moved/
+ * re-minted reference NFT) are reflected, unlike CIP-25's mint-time snapshot.
+ *
+ * @see <a href="https://cips.cardano.org/cip/CIP-68">CIP-68</a>
+ */
+public final class Cip68 {
+
+  private Cip68() {}
+
+  /** The reference-NFT (label 100) asset name for a CIP-67-labelled user-token asset name. */
+  public static byte[] referenceAssetName(byte[] userTokenAssetName) {
+    byte[] inner = Cip67.nameWithoutLabel(userTokenAssetName); // throws if not labelled
+    return Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, inner);
+  }
+
+  /** The reference NFT asset for a user-token asset (same policy, label swapped to 100). */
+  public static AssetId referenceAsset(AssetId userToken) {
+    return new AssetId(userToken.policyId(), referenceAssetName(userToken.assetName()));
+  }
+
+  /** Decode a reference NFT's inline datum {@code #6.121([metadata, version, extra])}. */
+  public static Optional<Cip68Metadata> parseDatum(byte[] datumCbor) {
+    PlutusData data;
+    try {
+      data = PlutusData.decode(datumCbor);
+    } catch (RuntimeException malformed) {
+      return Optional.empty(); // untrusted datum bytes: no metadata, never a crash
+    }
+    if (!(data instanceof PlutusData.Constr c) || c.alternative() != 0 || c.fields().size() < 2) {
+      return Optional.empty();
+    }
+    if (!(c.fields().get(0) instanceof PlutusData.DataMap metadata)) {
+      return Optional.empty();
+    }
+    long version =
+        c.fields().get(1) instanceof PlutusData.DataInt v ? v.value().longValue() : 1L;
+
+    Map<String, PlutusData> props = new LinkedHashMap<>();
+    for (PlutusData.Entry e : metadata.entries()) {
+      if (e.key() instanceof PlutusData.DataBytes key) {
+        props.put(new String(key.bytes(), StandardCharsets.UTF_8), e.value());
+      }
+    }
+    return Optional.of(
+        new Cip68Metadata(
+            version,
+            utf8(props.get("name")),
+            utf8(props.get("image")),
+            utf8(props.get("mediaType")),
+            utf8(props.get("description")),
+            props));
+  }
+
+  /** The current CIP-68 metadata for {@code userToken}, via the reference NFT's live UTxO datum. */
+  public static Optional<Cip68Metadata> resolve(InMemoryIndex index, AssetId userToken) {
+    AssetId reference;
+    try {
+      reference = referenceAsset(userToken);
+    } catch (IllegalArgumentException notLabelled) {
+      return Optional.empty();
+    }
+    for (Match m : index.matchesByAsset(reference)) {
+      if (m.isUnspent() && m.datum().kind() == Match.DatumRef.Kind.INLINE) {
+        Optional<Cip68Metadata> md = parseDatum(m.datum().inline());
+        if (md.isPresent()) {
+          return md;
+        }
+      }
+    }
+    return Optional.empty();
+  }
+
+  private static String utf8(PlutusData value) {
+    return value instanceof PlutusData.DataBytes b
+        ? new String(b.bytes(), StandardCharsets.UTF_8)
+        : null;
+  }
+}
