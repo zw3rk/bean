@@ -136,5 +136,19 @@ curl -s localhost:8666/v1/health    # {"status":"ok","batches":N,"events":N,"raw
 
 # Point an edge agent at it: set collector.url in the sentry config (else it writes locally).
 nix develop -c make sentry SENTRY_PEERS=<relay:port> NETWORK=preview \
-  -Dsentry.collector.url=http://localhost:8666
+  COLLECTOR_URL=http://localhost:8666
+```
+
+## bean-sentry-enricher — structural decode (block tx-ids + txids)
+
+```bash
+# Decode the raw blocks/txs the ingest captured (work the lightweight edge defers): emits
+# <out>/block_contents.jsonl (block_hash → tx_ids, tx_count) and <out>/tx_identity.jsonl
+# (tx_cbor_sha256 → real Cardano txid). Incremental + idempotent (a processed.txt ledger).
+cp config/sentry-enricher.properties.example config/sentry-enricher.properties   # then edit
+nix develop -c make sentry-enricher ENRICHER_DATA=sentry-ingest-data ENRICHER_OUT=sentry-enriched
+
+# One-shot backfill (process everything once, then exit):
+nix develop -c make sentry-enricher ENRICHER_DATA=sentry-ingest-data ENRICHER_OUT=sentry-enriched \
+  ENRICHER_INTERVAL=0
 ```

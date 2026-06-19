@@ -62,7 +62,7 @@ mismatch or a reject is itself a signal — fed to the origin/fork analytics, ne
 | `bean-sentry-ingest` | mTLS auth, schema + per-sensor sequence validation, dedupe by `event_id`, split raw CBOR → object store and metadata → stream/DB, durable ack | one process on the central box (caddy/nginx TLS in front) |
 | `bean-sentry-config` | sensor registry, client-cert issuance, **signed** config bundles, peer assignment, rate limits, HMAC-key rotation, emergency disable | small service + Postgres/SQLite; edges refuse unsigned config |
 | `bean-sentry-peer-allocator` | spread sensors across ASNs/regions, per-peer connection budgets, denylist, avoid over-sampling one relay | part of `config` initially |
-| `bean-sentry-enricher` | verify tx/block hashes, **extract tx-ids from block bodies** (`ConwayBlockBody`), normalise ASN/region, first-seen joins, derived events | stream worker (or a bean module reused server-side) |
+| `bean-sentry-enricher` | verify tx/block hashes, **extract tx-ids from block bodies** (`ConwayBlockBody`), normalise ASN/region, first-seen joins, derived events | **built (structural decode); `make sentry-enricher`** — see note below |
 | `bean-sentry-validator` | classify captured txs accept/reject **at a tip**, in **dry-run** or **quarantined** mode (outbound disabled) — never normal local submission | a real **bean full node** + adapter |
 | `bean-sentry-fork-tracker` | block DAG, competing tips, rollbacks, branch winner/loser, lost-branch tx fate | stream worker over header/body events |
 | `bean-sentry-api` | tx timeline / diffusion / block propagation / forks / sensor health, with public-aggregate vs research vs restricted access tiers | HTTP API + Grafana |
@@ -75,6 +75,15 @@ mismatch or a reject is itself a signal — fed to the origin/fork analytics, ne
 > `LocalFsObjectStore` + `JsonlMetadataSink` for the MVP, **R2 + ClickHouse slot in behind
 > the same `RawObjectStore`/`MetadataSink` interfaces.** The edge `HttpEventUploader` is the
 > client. Plain HTTP; caddy/nginx terminates TLS/mTLS in front, or an optional bearer token.
+
+> **Built: `bean-sentry-enricher`** (module `sentry-enricher`, `make sentry-enricher`) — the
+> *structural decode* the lightweight edge defers. It walks the ingest's content-addressed
+> object store and runs bean's ledger codec over each captured object (via `BlockView` +
+> `ConwayBlockBody` + `ConwayTx`, native-free), emitting `block_contents.jsonl`
+> (block_hash → tx-ids + tx_count) and `tx_identity.jsonl` (content hash → real Cardano txid).
+> Incremental + idempotent (a `processed.txt` ledger). The remaining enricher duties —
+> **first-seen joins, ASN/region normalisation** — are GROUP-BY/dimension work that belongs in
+> ClickHouse SQL over the event tables, not in this decoder.
 
 **Validator quarantine rule (critical):** captured transactions must **not** be fed into
 a normally-connected node via ordinary local submission — that would accelerate

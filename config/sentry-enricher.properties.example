@@ -1,0 +1,13 @@
+# bean-sentry-enricher configuration (Java .properties).
+# Reads the ingest's captured raw blocks/txs and decodes them with bean's ledger codec:
+#   <out.dir>/block_contents.jsonl   { block_hash, slot_no, block_no, tx_count, tx_ids: [...] }
+#   <out.dir>/tx_identity.jsonl      { tx_cbor_sha256, tx_id (real Cardano txid), decoded }
+# Override at launch with -Dsentry.enricher.<key>=<value>, e.g.
+#   make sentry-enricher ENRICHER_DATA=sentry-ingest-data ENRICHER_OUT=sentry-enriched
+
+# Point at the ingest's data dir (contains raw/block, raw/tx).
+enricher.data.dir = sentry-ingest-data
+enricher.out.dir  = sentry-enriched
+
+# Poll cadence; 0 = a single pass then exit (cron/backfill mode).
+# enricher.interval.millis = 5000
