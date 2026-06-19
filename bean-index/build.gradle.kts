@@ -18,3 +18,16 @@ dependencies {
 
     testImplementation(project(":testkit"))
 }
+
+// Run the indexer: backfill an optional ImmutableDb and serve the Kupo / Ogmios / UtxoRPC surfaces.
+// Pass args via -PindexArgs="--immutabledb=node-app/db/preview/db/immutable --kupo-port=1442".
+tasks.register<JavaExec>("indexServe") {
+    group = "application"
+    description = "Run bean-index: backfill + serve Kupo + Ogmios + UtxoRPC."
+    mainClass.set("com.zw3rk.bean.index.BeanIndexMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("indexArgs")) {
+        args((project.property("indexArgs") as String).split(" "))
+    }
+}

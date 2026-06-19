@@ -259,8 +259,9 @@ Dependencies flow downward only; keep files <~1000 lines. **Current** modules
 
 `cbor` · `crypto` · `crypto-ffi-sodium` · `network-mux` · `network-protocols` ·
 `storage` · `ledger-conway` · `consensus` · `plutus-uplc` · `node-app` ·
-`bean-wallet` · `testkit` · `benchmark`.
-(See `lode/research/` for responsibilities.)
+`bean-wallet` · `bean-index` · `testkit` · `benchmark`.
+(See `lode/research/` for responsibilities. `bean-index` is the optional history/
+analytics indexer — [ADR-0011](lode/decisions/0011-bean-index-component.md).)
 
 > **The two module-boundary refactors are DONE** ([ADR-0008](lode/decisions/0008-confine-native-access.md),
 > [ADR-0009](lode/decisions/0009-extract-consensus-module.md); execution record in

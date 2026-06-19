@@ -5,8 +5,9 @@ title: "bean-index — grounding for a tiered Cardano indexer (CNT, explorer, De
 
 # bean-index — research grounding
 
-- **Status:** research (multi-agent, reconciled — rule 11). Backs the revised
-  [ADR-0011](../../decisions/0011-bean-index-component.md).
+- **Status:** research (multi-agent, reconciled — rule 11). Backs
+  [ADR-0011](../../decisions/0011-bean-index-component.md), now **implemented** as the
+  `bean-index` module (2026-06-20).
 - **Date:** 2026-06-19
 - **Method:** three parallel research passes — (1) a codebase sweep for reusable
   building blocks, (2) the UtxoRPC / Kupo / Ogmios interop surfaces, (3) the CNT

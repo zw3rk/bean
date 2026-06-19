@@ -206,6 +206,12 @@ wallet-cli: ## 👛 Run bean-wallet CLI (headless). Args passed via WALLET_ARGS=
 wallet-test: ## 🧪 Run bean-wallet unit + integration tests
 	$(GRADLE) :bean-wallet:test
 
+index-test: ## 🗂  Run bean-index unit + property tests (ADR-0011 history/analytics indexer)
+	$(GRADLE) :bean-index:check
+
+index-serve: ## 🗂  Run bean-index: backfill an ImmutableDb + serve Kupo/Ogmios/UtxoRPC. INDEX_ARGS="--immutabledb=… --kupo-port=1442"
+	$(GRADLE) :bean-index:indexServe $(if $(strip $(INDEX_ARGS)),-PindexArgs="$(strip $(INDEX_ARGS))",)
+
 #=== Benchmark (chain-validation harness — lode/plan/sync-measurement-harness.md) ===
 corpus-export: ## 📼 Export a fixed block corpus from a local ImmutableDb (IMMUTABLE= FROM_BLOCK= COUNT= OUT=)
 	@test -n "$(strip $(IMMUTABLE))" -a -n "$(strip $(OUT))" -a -n "$(strip $(FROM_BLOCK))" || { printf "$(C_B)corpus-export needs IMMUTABLE= OUT= FROM_BLOCK= [COUNT=$(COUNT)]$(C_RST)\n"; exit 2; }

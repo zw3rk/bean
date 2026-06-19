@@ -5,10 +5,14 @@ title: "ADR-0011: `bean-index` — a tiered, rollback-aware indexer (CNT, explor
 
 # ADR-0011: `bean-index` — a tiered, rollback-aware indexer
 
-- **Status:** Proposed — **expanded design** (scoping; not implemented). This revision
-  (2026-06-19) supersedes the original 2026-06-11 scoping note (preserved in git history),
-  which predated the off-heap storage landing and did not cover native-token richness,
-  explorer presentation, DeFi analytics, or the gRPC/Kupo/Ogmios surfaces.
+- **Status:** **Accepted — implemented** (2026-06-20) as the `bean-index` module: Tier&nbsp;0
+  (rollback-aware ingest + the off-heap `IndexSegment`), Tier&nbsp;1 (the multi-key index +
+  Kupo-grammar query layer), Tier&nbsp;1.5 (CIP-14/25/67/68 CNT + asset analytics), Tier&nbsp;2
+  (the ledger-accounting projection), and Tier&nbsp;3 (the DeFi/NFT adapter framework with a worked
+  constant-product pricer + NFT floor), behind a Kupo HTTP server, the Ogmios JSON-RPC bridge, a
+  UtxoRPC (Connect-JSON) endpoint, and the rich entity API. Documented integration seams remain
+  (see *Status / next steps*). This revision (expanded 2026-06-19) supersedes the original
+  2026-06-11 scoping note (preserved in git history).
 - **Date:** 2026-06-11 (original); **2026-06-19** (expanded).
 - **Grounding:** [lode/research/indexer/bean-index.md](../research/indexer/bean-index.md)
   (multi-agent research, reconciled — rule 11). Read it for the cited API surfaces, CIP
@@ -243,15 +247,22 @@ internal consumer** of the Tier-1 address index.
 
 ## Status / next steps
 
-Scoping + design only. Execution deferred behind:
+**Implemented (2026-06-20)** as the `bean-index` Gradle module — every tier and surface above is built
+and tested (red→green, positive + negative; the off-heap `IndexSegment` has a TreeMap differential; the
+Kupo/Ogmios/UtxoRPC servers have in-process HTTP e2e tests; CIP-14 is verified against all 8 spec vectors).
+The prerequisites the original deferred behind — asset-aware decode, a hash-bearing resume point, the
+off-heap storage layer — are all satisfied. Runnable via `make index-serve` (`BeanIndexMain`).
 
-- (a) **Tier-0 segment engine** — generalize `RawUtxoStore` into a reusable rollback-aware sorted-mmap
-  `IndexSegment` (now feasible since ADR-0010 landed).
-- (b) **Tier-2 decoupling** — extract `LedgerState`/`GovState` from the follow loop into an indexer projection.
-- (c) **Tier-3 adapter registry** + a first DEX adapter (Minswap) and the jpg.store marketplace adapter.
+**Documented integration seams** (the deliberately-deferred, node-coupled or upstream-tracking parts —
+each sits behind a clean abstraction so it slots in without reshaping the core):
 
-The original prerequisites — asset-aware decode, a hash-bearing resume point, the off-heap storage layer — are
-now **done or feasible**. Recommended first slice (P1): Tier-0 + the Tier-1 address/output-ref/txid index over
-co-located `ImmutableDb` backfill + live follow, exposing Kupo `/matches`+`/datums`+`/scripts`+`/metadata` and
-UtxoRPC `sync`+`submit`+`ReadParams`+`ReadUtxos`/`SearchUtxos`; the wallet's gap-backfill is the first consumer.
-Then P2 CNT + Ogmios, P3 Tier-2 + rich entity API + bean-explorer, P4 Tier-3 DeFi/NFT (Minswap first).
+- **Live N2C chain-sync follow** — the offline `ImmutableDbBackfill` is built + tested; the live follower
+  is a `ChainEvent` producer over the existing N2C client that keeps the index at the tip.
+- **Ogmios WS streaming + `submitTransaction`** — need the node's mini-protocols; co-locate the bridge with the node.
+- **Binary gRPC/HTTP-2 UtxoRPC transport** — vendors the `utxorpc.v1alpha` protos over the same `UtxoRpcService`
+  (the Connect-JSON transport is built).
+- **Production DEX / NFT-marketplace adapters** — the framework + a worked constant-product pricer + NFT floor
+  are built; each protocol's live script addresses + datum schema are added per
+  [research §6](../research/indexer/bean-index.md).
+- **Tier-2 reward amounts / per-epoch stake snapshot / treasury** — piggybacked from the node's LSQ, not re-derived.
+- **CIP-26 off-chain registry overlay** — an optional ticker/decimals/logo source layered over the on-chain CNT metadata.
