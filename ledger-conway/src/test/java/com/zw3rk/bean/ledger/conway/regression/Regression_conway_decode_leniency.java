@@ -93,6 +93,32 @@ final class Regression_conway_decode_leniency {
         .toByteArray();
   }
 
+  /**
+   * A valid body whose inputs (a set, key 0) carry an explicit CBOR {@code tag} before the list.
+   */
+  private static byte[] bodyWithInputsTag(long tag) {
+    byte[] addr = new byte[29];
+    Arrays.fill(addr, (byte) 0x10);
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeTag(tag)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(txId())
+        .writeUInt(0)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(addr)
+        .writeUInt(1)
+        .writeUInt(1_000)
+        .writeUInt(2)
+        .writeUInt(0)
+        .toByteArray();
+  }
+
   private static byte[] wrap(byte[] body, byte[] wits) {
     return new CborWriter()
         .writeArrayHeader(4)
@@ -144,6 +170,23 @@ final class Regression_conway_decode_leniency {
         RuntimeException.class,
         () -> ConwayTx.decodeTransaction(wrap(validBody(), witsDupKey0)),
         "a duplicate witness_set key must be rejected (F3)");
+  }
+
+  @Test
+  void wrongSetTagRejected() {
+    byte[] emptyWits = new CborWriter().writeMapHeader(0).toByteArray();
+    assertThrows(
+        RuntimeException.class,
+        () -> ConwayTx.decodeTransaction(wrap(bodyWithInputsTag(259), emptyWits)),
+        "a non-258 tag on a set field must be rejected (F5)");
+  }
+
+  @Test
+  void set258TagAccepted() {
+    // The node permits (but does not enforce) tag 258 on a set — so a 258-tagged set must still
+    // decode (no over-reject); the untagged form is covered by validTransactionStillDecodes.
+    byte[] emptyWits = new CborWriter().writeMapHeader(0).toByteArray();
+    assertDoesNotThrow(() -> ConwayTx.decodeTransaction(wrap(bodyWithInputsTag(258), emptyWits)));
   }
 
   @Test

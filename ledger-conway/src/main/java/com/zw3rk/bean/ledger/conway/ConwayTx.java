@@ -20,6 +20,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.bytes;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntryNoDuplicateKeys;
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.requireSetTag258;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -409,7 +410,7 @@ public final class ConwayTx {
   private static List<byte[]> decodeKeyHashes(CborReader r) {
     List<byte[]> hashes = new ArrayList<>();
     if (r.peekMajorType() == 6) {
-      r.readTag(); // optional set tag (258)
+      requireSetTag258(r); // optional set tag — if present must be 258 (F5)
     }
     forEachItem(r, () -> hashes.add(bytes(r.readByteString())));
     return hashes;
@@ -470,7 +471,7 @@ public final class ConwayTx {
   private static void collectProposalScriptNeeds(byte[] raw, List<byte[]> scriptWitnesses) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
     if (r.peekMajorType() == 6) {
-      r.readTag(); // optional set tag (258)
+      requireSetTag258(r); // optional set tag — if present must be 258 (F5)
     }
     forEachItem(
         r,
@@ -505,7 +506,7 @@ public final class ConwayTx {
     long[] refunds = {0};
     List<Cert> certs = new ArrayList<>();
     if (r.peekMajorType() == 6) {
-      r.readTag(); // optional set tag (258)
+      requireSetTag258(r); // optional set tag — if present must be 258 (F5)
     }
     forEachItem(
         r,
@@ -556,7 +557,8 @@ public final class ConwayTx {
               byte[] vrf = hashOfSize(r, 32, "pool vrf key-hash");
               skipItems(r, 4); // pledge, cost, margin, reward_account
               if (r.peekMajorType() == 6) {
-                r.readTag(); // optional set tag (258) on pool_owners
+                requireSetTag258(
+                    r); // optional set tag — if present must be 258 (F5) on pool_owners
               }
               forEachItem(r, () -> witnesses.add(hashOfSize(r, 28, "pool owner key-hash")));
               skipItems(r, 2); // relays, pool_metadata
@@ -847,7 +849,7 @@ public final class ConwayTx {
     }
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
     if (r.peekMajorType() == 6) {
-      r.readTag(); // optional set tag (258)
+      requireSetTag258(r); // optional set tag — if present must be 258 (F5)
     }
     List<Transaction.Input> inputs = new ArrayList<>();
     Set<String> seen =
@@ -939,7 +941,7 @@ public final class ConwayTx {
   private static List<Transaction.Input> decodeInputs(CborReader r, boolean preConway) {
     List<Transaction.Input> inputs = new ArrayList<>();
     if (r.peekMajorType() == 6) {
-      r.readTag(); // optional set tag (258)
+      requireSetTag258(r); // optional set tag — if present must be 258 (F5)
     }
     // Conway (decoder version 9+) decodes these `set<transaction_input>` fields with
     // decodeSetEnforceNoDuplicates: a duplicate element FAILS to decode, so cardano-node rejects
@@ -1010,7 +1012,7 @@ public final class ConwayTx {
         key -> {
           switch (key) {
             case 0 -> { // vkey witnesses
-              if (r.peekMajorType() == 6) r.readTag();
+              if (r.peekMajorType() == 6) requireSetTag258(r);
               forEachItem(
                   r,
                   () -> {
@@ -1021,7 +1023,7 @@ public final class ConwayTx {
                   });
             }
             case 1 -> { // native_scripts
-              if (r.peekMajorType() == 6) r.readTag();
+              if (r.peekMajorType() == 6) requireSetTag258(r);
               forEachItem(
                   r,
                   () -> {
@@ -1033,11 +1035,11 @@ public final class ConwayTx {
             }
             case 2 -> { // bootstrap_witness (set) — Byron-address witnesses. Consumed (phase-1
               // tracks the UTxO, not bootstrap witnesses) but decoded so the block parses.
-              if (r.peekMajorType() == 6) r.readTag();
+              if (r.peekMajorType() == 6) requireSetTag258(r);
               forEachItem(r, () -> r.readRawItem());
             }
             case 3 -> { // plutus_v1_script (set)
-              if (r.peekMajorType() == 6) r.readTag();
+              if (r.peekMajorType() == 6) requireSetTag258(r);
               forEachItem(
                   r,
                   () ->
@@ -1046,12 +1048,12 @@ public final class ConwayTx {
                               WitnessSet.PlutusScript.Language.V1, bytes(r.readByteString()))));
             }
             case 4 -> { // plutus_data (set / list)
-              if (r.peekMajorType() == 6) r.readTag();
+              if (r.peekMajorType() == 6) requireSetTag258(r);
               forEachItem(r, () -> plutusDatums.add(bytes(r.readRawItem())));
             }
             case 5 -> decodeRedeemers(r, redeemers); // Conway map form or legacy array form
             case 6 -> { // plutus_v2_script (set)
-              if (r.peekMajorType() == 6) r.readTag();
+              if (r.peekMajorType() == 6) requireSetTag258(r);
               forEachItem(
                   r,
                   () ->
@@ -1060,7 +1062,7 @@ public final class ConwayTx {
                               WitnessSet.PlutusScript.Language.V2, bytes(r.readByteString()))));
             }
             case 7 -> { // plutus_v3_script (set)
-              if (r.peekMajorType() == 6) r.readTag();
+              if (r.peekMajorType() == 6) requireSetTag258(r);
               forEachItem(
                   r,
                   () ->
@@ -1100,7 +1102,7 @@ public final class ConwayTx {
         out.add(redeemer(tag, index, data, mem, steps));
       }
     } else { // legacy array form
-      if (r.peekMajorType() == 6) r.readTag();
+      if (r.peekMajorType() == 6) requireSetTag258(r);
       forEachItem(
           r,
           () -> {

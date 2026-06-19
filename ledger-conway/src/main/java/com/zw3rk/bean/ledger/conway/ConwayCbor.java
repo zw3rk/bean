@@ -107,6 +107,21 @@ final class ConwayCbor {
         });
   }
 
+  /**
+   * Consume the CBOR set tag, requiring it to be 258 (F5). Call <b>only</b> when a major-type-6 tag
+   * is known present (the caller peeked major type 6) before a set. A Conway set may be a bare list
+   * or carry the set tag 258 — the node permits but does not enforce 258 (cardano-ledger {@code
+   * decodeSet}, version ≥9) — but a <em>different</em> tag is rejected ({@code decodeSetTag}/{@code
+   * allowTag} errors on a non-258 tag). bean previously swallowed any major-6 tag, an over-lenient
+   * divergence.
+   */
+  static void requireSetTag258(CborReader r) {
+    long tag = r.readTag();
+    if (tag != 258) {
+      throw new IllegalStateException("expected set tag 258, got " + tag);
+    }
+  }
+
   /** Iterate a map whose keys are byte strings, leaving the reader at each value. */
   static void forEachByteKey(CborReader r, ByteKeyReader entry) {
     long n = r.readMapHeader();
