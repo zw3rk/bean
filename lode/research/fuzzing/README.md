@@ -295,13 +295,20 @@ Each phase is independently valuable; TDD throughout (rule 0); each fixed defect
   bombs) that assert clean rejection.
 - **P2 — Crypto/hash hardening (C1/C2/C3). ✅ DONE.** C1/C3: **verified not vulnerable** —
   `Ed25519.verify` length-checks (32/64) and returns false (corpus `crypto-vkey-31`,
-  `crypto-sig-63/65`, `crypto-wrong-message`). **C2: found + fixed** a real over-lenient
-  divergence — `ConwayTx.decodeInputs` accepted a wrong-length input `transaction_id` where
-  cardano-node rejects it (the Poison-Piggy class); now enforces hash32 at decode
-  (`Regression_input_txid_length`, corpus `l1-input-txid-33`). *Follow-up: a broader
-  per-decode-site hash-length sweep (pool-id/vrf/anchor/reward-account in cert decoding) —
-  deferred deliberately, it needs a block-replay re-verification to avoid an over-strict
-  regression that would wedge the follower (the conway-decode-leniency hazard).*
+  `crypto-sig-63/65`, `crypto-wrong-message`). **C2: found + fixed** three real over-lenient
+  wrong-length-hash divergences (all the Poison-Piggy class — cardano-node's `Hash` decoder
+  rejects, bean accepted; each verified safe via `:node-app:test` block-replay):
+  (1) input `transaction_id` not 32 B (`ConwayTx.decodeInputs`, `Regression_input_txid_length`,
+  corpus `l1-input-txid-33`);
+  (2) cert pool/vrf key-hashes not 28/32 B (`ConwayTx.decodeCerts` via a fixed-size
+  `hashOfSize`, `Regression_pool_keyhash_length`, corpus `l1-pool-keyhash-27`) — the field
+  the real incident exploited;
+  (3) multiasset `policy_id`≠28 B / `asset_name`>32 B (`ConwayOutputCodec.decodeMultiAsset`,
+  `Regression_multiasset_length`, corpus `l1-asset-name-33`).
+  *Remaining hash sites (lower value, still TODO): output datum-hash, withdrawal
+  reward-account, anchor, `script_data_hash`/`auxiliary_data_hash` — several are skipped (not
+  truncated) by the decoder, so not the Poison-Piggy truncation class; sweep them with the
+  same probe→fix→block-replay-verify loop.*
 - **P3 — Structure-aware generator + by-construction oracle. ✅ DONE.** `ConwayTxFuzzer`
   (23-case layer-tagged corpus) + `MempoolOracleTest` over relaxed + full mempools.
 - **P4 — Protocol harness. ✅ DONE.** `N2cBlaster` + `FuzzerMain` (`make fuzz`) blast a live
