@@ -214,10 +214,13 @@ public final class MultiEraReplay {
         invalid = item;
       }
     }
-    List<Transaction> txs = ConwayTx.decodeBodies(bytes(bodies), preConway);
-    List<WitnessSet> sets = ConwayTx.decodeWitnessSets(bytes(witnessSets));
-    Set<Integer> inv =
-        invalid != null ? ConwayTx.decodeInvalidTransactions(bytes(invalid)) : Set.of();
+    // Pass the chunk slices straight to the zero-copy ConwayTx overloads (#22 L1) — no top-level
+    // byte[] copy of the bodies/witness-sets/invalid segments. (Each body is still materialised
+    // once
+    // inside decodeBodies for its txid hash; that per-body copy is the remaining floor — #22 L3.)
+    List<Transaction> txs = ConwayTx.decodeBodies(bodies, preConway);
+    List<WitnessSet> sets = ConwayTx.decodeWitnessSets(witnessSets);
+    Set<Integer> inv = invalid != null ? ConwayTx.decodeInvalidTransactions(invalid) : Set.of();
     return new Segwit(txs, sets, inv);
   }
 

@@ -243,7 +243,17 @@ public final class ConwayTx {
    * ({@code false}) is the strict Conway domain bean enforces at the tip.
    */
   public static List<Transaction> decodeBodies(byte[] segment, boolean preConway) {
-    CborReader r = new CborReader(MemorySegment.ofArray(segment));
+    return decodeBodies(MemorySegment.ofArray(segment), preConway);
+  }
+
+  /**
+   * Zero-copy overload of {@link #decodeBodies(byte[], boolean)}: decode a transaction_bodies
+   * segment directly off a {@link MemorySegment} (e.g. a chunk slice), avoiding the top-level
+   * {@code byte[]} copy of the whole segment. Each body is still materialised once (its bytes are
+   * the txid hash input — see {@link #decodeBody}).
+   */
+  public static List<Transaction> decodeBodies(MemorySegment segment, boolean preConway) {
+    CborReader r = new CborReader(segment);
     List<Transaction> txs = new ArrayList<>();
     forEachItem(r, () -> txs.add(decodeBody(bytes(r.readRawItem()), preConway)));
     return txs;
@@ -757,7 +767,17 @@ public final class ConwayTx {
 
   /** Decode the {@code transaction_witness_sets} block segment. */
   public static List<WitnessSet> decodeWitnessSets(byte[] segment) {
-    CborReader r = new CborReader(MemorySegment.ofArray(segment));
+    return decodeWitnessSets(MemorySegment.ofArray(segment));
+  }
+
+  /**
+   * Zero-copy overload of {@link #decodeWitnessSets(byte[])}: decode the witness-sets segment
+   * directly off a {@link MemorySegment} (e.g. a chunk slice), avoiding the top-level {@code
+   * byte[]} copy. The per-witness key/signature byte strings are still materialised into the
+   * returned sets.
+   */
+  public static List<WitnessSet> decodeWitnessSets(MemorySegment segment) {
+    CborReader r = new CborReader(segment);
     List<WitnessSet> sets = new ArrayList<>();
     forEachItem(r, () -> sets.add(decodeWitnessSet(r)));
     return sets;
@@ -873,7 +893,14 @@ public final class ConwayTx {
    * now.
    */
   public static Set<Integer> decodeInvalidTransactions(byte[] segment) {
-    CborReader r = new CborReader(MemorySegment.ofArray(segment));
+    return decodeInvalidTransactions(MemorySegment.ofArray(segment));
+  }
+
+  /**
+   * Zero-copy overload of {@link #decodeInvalidTransactions(byte[])} over a {@link MemorySegment}.
+   */
+  public static Set<Integer> decodeInvalidTransactions(MemorySegment segment) {
+    CborReader r = new CborReader(segment);
     Set<Integer> invalid = new HashSet<>();
     forEachItem(r, () -> invalid.add((int) r.readUInt()));
     return invalid;
