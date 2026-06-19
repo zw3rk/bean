@@ -90,4 +90,90 @@ public record EraHeaderPoint(
     }
     return h.readByteString().toArray(ValueLayout.JAVA_BYTE);
   }
+
+  // ── from a live ChainSync ns8-tagged header ────────────────────────────────
+
+  /**
+   * Decode the chain point from the era-tagged header ChainSync delivers in RollForward — every
+   * era, Byron and segwit. The wire shape (verified live against a mainnet peer):
+   *
+   * <ul>
+   *   <li><b>Byron</b> (era 0): {@code [0, [[tag, _], #6.24(byronHeader)]]} where {@code tag} is 0
+   *       (EBB) or 1 (main); the block point hash is {@code Blake2b256(0x82 ‖ tag ‖ byronHeader)}
+   *       (the same hash a successor's {@code prevBlock} carries — see {@code ByronBlock}).
+   *   <li><b>segwit</b> (era ≥ 1): {@code [era, #6.24([header_body, body_signature])]} (or the bare
+   *       array); decoded by {@link #fromSegwitHeader} — hash = {@code Blake2b256(header)}.
+   * </ul>
+   *
+   * @param byronSlotsPerEpoch the network's Byron epoch length (mainnet 21600), to absolutise the
+   *     Byron slot
+   */
+  public static EraHeaderPoint fromNs8Header(byte[] ns8HeaderBytes, long byronSlotsPerEpoch) {
+    CborReader r = new CborReader(MemorySegment.ofArray(ns8HeaderBytes));
+    if (r.peekMajorType() == 6) {
+      r = new CborReader(r.readCborInCbor()); // optional outer Serialised tag-24
+    }
+    r.readArrayHeader(); // [era, eraHeader]
+    int era = (int) r.readUInt();
+    if (era == 0) {
+      // Byron eraHeader = [[tag, _], #6.24(byronHeader)]
+      r.readArrayHeader(); // [ [tag,_], wrapped ]
+      r.readArrayHeader(); // [tag, _]
+      int tag = (int) r.readUInt();
+      r.skipValue(); // second element (a size/serialised marker — not needed)
+      byte[] byronHeader = r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+      return fromByronHeader(tag, byronHeader, byronSlotsPerEpoch);
+    }
+    // segwit: eraHeader is #6.24(header) (Serialised) or the bare [header_body, body_signature]
+    CborReader h = (r.peekMajorType() == 6) ? new CborReader(r.readCborInCbor()) : r;
+    return fromSegwitHeader(era, h.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  /**
+   * Decode the point from a bare Byron header (the 5-field {@code [protocolMagic, prevBlock,
+   * bodyProof, consensusData, extraData]}), given its {@code tag} (0 EBB / 1 main). The hash is
+   * {@code Blake2b256(0x82 ‖ tag ‖ header)}.
+   */
+  public static EraHeaderPoint fromByronHeader(
+      int tag, byte[] byronHeader, long byronSlotsPerEpoch) {
+    byte[] hash = byronHash(tag, byronHeader);
+    CborReader h = new CborReader(MemorySegment.ofArray(byronHeader));
+    h.readArrayHeader(); // 5-field header
+    h.skipValue(); // 0 protocolMagic
+    byte[] prevHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 1 prevBlock
+    h.skipValue(); // 2 bodyProof
+    h.readArrayHeader(); // 3 consensusData
+    long epoch;
+    long slotInEpoch;
+    long blockNo;
+    if (tag == 0) {
+      // EBB consensusData = [epoch, difficulty]
+      epoch = h.readUInt();
+      slotInEpoch = 0;
+      blockNo = readDifficulty(h);
+    } else {
+      // main consensusData = [[epoch, slot], issuerPubkey, difficulty, blocksig]
+      h.readArrayHeader(); // [epoch, slot]
+      epoch = h.readUInt();
+      slotInEpoch = h.readUInt();
+      h.skipValue(); // issuerPubkey
+      blockNo = readDifficulty(h);
+    }
+    return new EraHeaderPoint(0, blockNo, epoch * byronSlotsPerEpoch + slotInEpoch, prevHash, hash);
+  }
+
+  /** Byron {@code ChainDifficulty} is a one-element array {@code [uint]}. */
+  private static long readDifficulty(CborReader h) {
+    h.readArrayHeader();
+    return h.readUInt();
+  }
+
+  /** {@code Blake2b256(0x82 ‖ tagByte ‖ header)} — the Byron block identity hash. */
+  private static byte[] byronHash(int tag, byte[] header) {
+    byte[] preimage = new byte[2 + header.length];
+    preimage[0] = (byte) 0x82; // CBOR array(2): [tag, header]
+    preimage[1] = (byte) tag; // 0x00 (EBB) / 0x01 (main)
+    System.arraycopy(header, 0, preimage, 2, header.length);
+    return Blake2b.hash256(preimage);
+  }
 }

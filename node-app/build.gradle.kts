@@ -201,6 +201,19 @@ tasks.register<JavaExec>("decodeBench") {
     }
 }
 
+// M8-net research probe: intersect at origin on a live peer and dump the first ChainSync headers.
+//   gradle :node-app:genesisSyncProbe -PprobeArgs="<host> <port> <magic> [n]"
+tasks.register<JavaExec>("genesisSyncProbe") {
+    group = "verification"
+    description = "Probe a live peer's from-origin ChainSync headers (M8-net Byron header research)."
+    mainClass.set("com.zw3rk.bean.node.sync.GenesisSyncProbe")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("probeArgs")) {
+        args((project.property("probeArgs") as String).split(" "))
+    }
+}
+
 // Witness-verify A/B microbench (#21): libsodium per-verify vs ed25519-dalek batch, on a real
 // witness-dense window. Run:
 //   gradle :node-app:witnessBench -PwitnessArgs="<immutable-dir> <startChunk> <nChunks> <passes>"
