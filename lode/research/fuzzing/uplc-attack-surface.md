@@ -1,7 +1,7 @@
 ---
 type: Research
 title: "UPLC engine attack surface — DoS / robustness hardening + fuzzer"
-status: design
+status: implemented
 ---
 
 # UPLC engine attack surface — DoS / robustness hardening + fuzzer
@@ -198,8 +198,19 @@ TDD throughout; each fix → a `Regression_*`; differential/conformance must sta
   The no-budget `evaluate()` and counting-mode `evaluateWithBudget()` are now documented
   trusted-input-only (no termination bound). No step-cap backstop: it would wrongly bound
   legitimate counting-mode runs and every step is already charged.
-- **P-U4 — The UPLC fuzzer module/suite (§4).** ⏳ *In progress.* Generative AST + flat
-  mutator + differential + invariants; seed from conformance + on-chain; wire a `make uplc-fuzz`.
+- **P-U4 — The UPLC fuzzer module/suite (§4). ✅ DONE.** `UplcFuzzProperties` (jqwik,
+  always-on, reference-free) asserts invariants 1–5/7: no host crash, decode safety on
+  valid-then-mutated + raw-garbage flat bytes, determinism, flat round-trip (encode∘decode
+  preserves result + ex-units), and charge-before-allocate (a doubling `appendByteString`
+  chain fails closed with `BudgetExhausted`, not OOM). The type-directed generator
+  (INT/BYTES/BOOL) includes the amplifying builtins the differential's safe subset excludes,
+  at occasionally-adversarial sizes. The differential oracle (invariant 6) stays in
+  `UplcDifferentialProperties` / `make onchain-diff`. `make uplc-fuzz` runs the suite. The
+  charge-before-allocate probe surfaced + fixed a latent bug: a builtin-cost `BudgetExhausted`
+  was swallowed by `applyFunToArg`'s `catch (RuntimeException)` and rewrapped as a generic
+  `CekException`, contradicting its documented "propagates out of the CEK loop" contract; it
+  now re-throws ahead of the catch-all (regression
+  `Regression_uplc_builtin_budget_overrun_propagates`).
 - **P-U5 — `forceToConst` de-recursion (U-6) + closed-term/de-Bruijn confirm. ✅ DONE.** A
   re-entry depth is threaded through `run/step/handleReturn/applyFunToArg/evalBuiltin/
   forceToConst` (incremented only at the single `forceToConst→run` re-entry) and fails closed
