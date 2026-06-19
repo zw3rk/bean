@@ -88,6 +88,17 @@ rejects trailing bytes) and re-checked against the real-tx/golden/block-decode s
 | §1 HS-1 | N2C handshake timeout watchdog | `n2c: bound the handshake…` |
 | §7 CONS-9 | explicit 16 kB DoS bound on a followed header | `chainsync: explicit DoS size bound…` |
 | §7 HS-3 / PS-2 | IPv6 /64 per-IP grouping + cap peer-share reply | `relay/peersharing: IPv6 /64…` |
+| N2N-PTS-1 | cap ChainSync FindIntersect points (1000) | `chainsync/ledgerpeers: cap FindIntersect…` |
+| PS-6 | per-pool ledger relay-count cap (32) | `chainsync/ledgerpeers: …per-pool relays` |
+
+**PS-4 (PeerSharingServer "share only opt-in peers") — no code change, deferred seam.** The
+server already truncates a reply to the requested amount; the opt-in/sharing policy belongs to
+the peer-source the governor injects when P2P is wired (it isn't today). Nothing to fix in the
+server itself.
+
+**Owner-gated, no change:** CONS-1 / CONS-5 / CONS-10 (Praos header validation is monitor-only
+on the default follow path; the enforce-flip is gated on the G1 soak — the `--peers` multi-peer
+path already enforces via `PeerHeaderValidator`).
 
 > MUX-A1 note: the audit's "enforce the 12288 SDU max on ingress" was **wrong** — foliage
 > `decodeMuxSDU` reads SDUs up to the 16-bit max with no read-side 12288 limit, so a flat cap
