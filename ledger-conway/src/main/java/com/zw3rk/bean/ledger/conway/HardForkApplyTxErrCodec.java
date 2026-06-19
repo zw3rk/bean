@@ -112,11 +112,9 @@ public final class HardForkApplyTxErrCodec {
       }
       case ConwayApplyTxErr.FeeTooSmall fee -> {
         beginConwayUtxoFailure(w);
-        // ConwayUtxoPredFailure.FeeTooSmallUTxO (Sum tag 5) carries a Mismatch RelGTEQ Coin,
-        // encoded
-        // ToGroup (the two Coins inline) in swapped order => [5, expected(minFee),
-        // supplied(theFee)].
-        // NOTE: the Mismatch field order here is source-derived but not yet oracle-confirmed.
+        // ConwayUtxoPredFailure.FeeTooSmallUTxO (Sum tag 5) carries a Mismatch RelGTEQ Coin, encoded
+        // ToGroup (the two Coins inline) in swapped order => [5, expected(minFee), supplied(theFee)].
+        // Oracle-confirmed: cardano-cli 10.15.1 decodes this as Mismatch {supplied, expected}.
         w.writeArrayHeader(3).writeUInt(5).writeUInt(fee.minFee()).writeUInt(fee.suppliedFee());
       }
     }

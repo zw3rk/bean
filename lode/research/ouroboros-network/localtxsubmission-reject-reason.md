@@ -157,8 +157,14 @@ ShelleyTxValidationError ShelleyBasedEraConway (ConwayApplyTxError (ConwayUtxowF
 
 No more `DeserialiseFailure` — the structured `BadInputsUTxO` (and the offending input) print in
 human-readable form. So the Conway-native nesting (UtxoFailure 0, BadInputsUTxO 1) **and the set-258
-tag** are confirmed correct end-to-end. #42(B) is complete for `BadInputsUTxO` (the M4.5 primary
-reject); `FeeTooSmall`'s Mismatch order remains the only un-oracle-confirmed structured error.
+tag** are confirmed correct end-to-end.
+
+**`FeeTooSmall` also oracle-confirmed (same session).** Submitting a `fee=1` tx (which trips
+`requireMinFee` *before* the input check) decoded as `FeeTooSmallUTxO Mismatch (RelGTEQ) {supplied:
+Coin 1, expected: Coin 163829}` — i.e. our `[5, minFee, theFee]` (= `[5, expected, supplied]`,
+swapped) is exactly right (submitted fee 1, computed min 163829). **So both structured errors bean
+emits — `BadInputsUTxO` and `FeeTooSmallUTxO` — are now fully oracle-verified; #42(B) has no
+un-confirmed structured path left.**
 
 **Implementation plan (TDD, smallest-useful-first):**
 1. `ConwayApplyTxErr` sealed type in `ledger-conway` (start: `BadInputsUtxo(List<TxIn>)`), + a
