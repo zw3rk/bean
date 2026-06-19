@@ -122,7 +122,14 @@ A non-persistent voter is eligible iff its eligibility signature wins a Poisson 
 - ⏳ **Consumers** (`LeiosVote` wire, `LeiosVoter`, `LeiosVoteCaster`, `EbCertifier`,
   `EbCertVerifier`) still on the legacy single-sig path — migrate next (CDDL step), then delete the
   IETF `sign`/`verify`/`proofOfPossession`.
-- ⏳ **Certificate FA aggregation** (`hash_index` transform) + **PoP over 192B pubkey** outstanding
-  (the latter needs a G2 uncompressed-serialize FFM primitive).
-- Election id (`eid`, 8B) derivation + persistent/non-persistent committee assignment: see
-  `sortition.rs`/`fait_accompli.rs`/`registry.rs` (Fait-Accompli committee step).
+- ✅ **Fait-Accompli committee split** ported: `FaCommittee.select(distribution, n)` partitions pools
+  into deterministic **persistent** voters (top stake, by the `fa_test` cutoff) + **non-persistent**
+  candidates (the rest, with `rho`-normalised stake fractions) — `FaCommitteeTest`. Feeds the
+  persistent cert path and `LeiosSortition` for the non-persistent path.
+- ✅ **Non-persistent sortition** ported: `LeiosSortition` (see the section above).
+- ⏳ **Certificate FA aggregation** (`hash_index` transform) + **non-persistent cert verification**
+  (registry + per-signer sortition re-check, so `EbCertVerifier` stops rejecting
+  `nonpersistent_voters`) + **PoP over 192B pubkey** outstanding (the last needs a G2
+  uncompressed-serialize FFM primitive).
+- Election id (`eid`, 8B) derivation + the committee-key **registry** (pool→BLS key, for the
+  non-persistent verification path): see `registry.rs` (still to port).
