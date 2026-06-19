@@ -18,11 +18,15 @@ package com.zw3rk.bean.sentry.protocol;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.util.function.BooleanSupplier;
 
@@ -46,7 +50,9 @@ public final class SentryFollower {
   private final byte[] hmacSecret;
   private final String hmacKeyId;
   private final SentryConnector connector;
-  private final long reconnectBackoffMillis;
+  private final SeenCache seenTx;
+  private final CaptureConfig config;
+  private final ChainReader emptyReader = new EmptyChainReader();
 
   public SentryFollower(
       Network network,
@@ -54,13 +60,15 @@ public final class SentryFollower {
       byte[] hmacSecret,
       String hmacKeyId,
       SentryConnector connector,
-      long reconnectBackoffMillis) {
+      SeenCache seenTx,
+      CaptureConfig config) {
     this.network = network;
     this.sink = sink;
     this.hmacSecret = hmacSecret.clone();
     this.hmacKeyId = hmacKeyId;
     this.connector = connector;
-    this.reconnectBackoffMillis = reconnectBackoffMillis;
+    this.seenTx = seenTx;
+    this.config = config;
   }
 
   /** Follow {@code peer} until {@code running} goes false, reconnecting after each drop. */
@@ -86,18 +94,46 @@ public final class SentryFollower {
           return; // graceful stop
         }
         sink.publish(peerEvent("peer_disconnected", "", summarize(disconnect)), ctx);
-        sleep(reconnectBackoffMillis);
+        sleep(config.reconnectBackoffMillis());
       }
     }
   }
 
   /**
-   * Drive one live connection until it drops or {@code running} goes false. S1: keep-alive only
-   * (answer the peer's probes; probe it so its liveness timer never expires). S2/S3/S4 wire the
-   * capture protocols at the marked point.
+   * Drive one live connection until it drops or {@code running} goes false. The <b>serve-minimal</b>
+   * responder bundle keeps the link healthy and captures the peer's transactions:
+   *
+   * <ul>
+   *   <li>{@link CapturingTxConsumer} on the TxSubmission2 responder — the tx capture (§3.1);
+   *   <li>ChainSync + BlockFetch responders over an {@link EmptyChainReader} — answer the peer's
+   *       initiators correctly so it does not tear us down (§3.2);
+   *   <li>a KeepAlive responder, and our own KeepAlive probe so the peer keeps us hot.
+   * </ul>
+   *
+   * <p>Notably <b>absent</b>: any TxSubmission2 <em>initiator</em>/provider — the sentry never
+   * offers, serves, or re-submits transactions (non-propagation, §4.3). S3/S4 add the ChainSync
+   * follow initiator + BlockFetch capture.
    */
   private void runConnection(Mux mux, PeerContext ctx, BooleanSupplier running) {
-    // Answer the peer's KeepAlive so it does not drop us as dead.
+    // Tx capture: pull the peer's transactions into observations (never a mempool).
+    Thread.ofVirtual()
+        .name("sentry-capture-tx")
+        .start(
+            new TxSubmission2Server(
+                    mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                    new CapturingTxConsumer(
+                        sink, ctx, config.capturePolicy(), seenTx, config.computeTxId()))
+                ::run);
+    // Serve-minimal: answer the peer's chain initiators over an empty chain (no teardown).
+    Thread.ofVirtual()
+        .name("sentry-serve-chainsync")
+        .start(
+            new ChainSyncServer(mux.responderChannel(MiniProtocolId.CHAIN_SYNC), emptyReader)::run);
+    Thread.ofVirtual()
+        .name("sentry-serve-blockfetch")
+        .start(
+            new BlockFetchServer(mux.responderChannel(MiniProtocolId.BLOCK_FETCH), emptyReader)
+                ::run);
     Thread.ofVirtual()
         .name("sentry-serve-keepalive")
         .start(new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run);
@@ -105,8 +141,7 @@ public final class SentryFollower {
     KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
     keepAlive.probe(KEEP_ALIVE_COOKIE); // initial liveness handshake
 
-    // ── capture insertion point (S2 tx-submission consumer + responders, S3 chain-sync follow,
-    //    S4 block-fetch) is wired here in later stages ──────────────────────────────────────────
+    // ── S3/S4 capture insertion point: ChainSync follow (header capture) + BlockFetch bodies ──
 
     periodicKeepAlive(keepAlive, running); // blocks until the connection drops or we stop
   }
