@@ -55,7 +55,7 @@ C_CY  := \033[36m
         native-access-check dep-direction-check \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master \
-        genesis-replay ed25519-batch-lib
+        genesis-replay ed25519-batch-lib forge-graph
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -176,6 +176,14 @@ genesis-replay: ## 🧬 Validate the chain from genesis (witnesses + value conse
 
 turbo-sync: ## 🚀 Turbo bulk-chunk sync (no ChainSync): DIR=<immutable> or MIRROR=<url> CHUNKS=<n>, GENESIS=<byron-genesis.json>, DB=<file>
 	$(GRADLE) :node-app:turboSync -PturboArgs="$(if $(strip $(DIR)),--dir $(strip $(DIR)),)$(if $(strip $(MIRROR)), --mirror $(strip $(MIRROR)) --chunks $(strip $(CHUNKS)),) --byron-genesis $(strip $(GENESIS)) --db $(strip $(DB))$(if $(strip $(FROM)), --from-chunk $(strip $(FROM)),)"
+
+forge-graph: ## 📈 Plot the forge-metrics CSV (ggplot2 via nix R) → PDF+PNG; CSV=<file> OUT=<file.pdf>
+	@C="$(strip $(CSV))"; C="$${C:-forge-metrics.csv}"; \
+	 O="$(strip $(OUT))"; O="$${O:-forge-metrics.pdf}"; \
+	 test -f "$$C" || { printf "$(C_B)forge-graph: no CSV at %s$(C_RST) — pass CSV=<file> (scp ~/bean/forge-metrics.csv from the producer)\n" "$$C"; exit 2; }; \
+	 printf "$(C_B)📈 plotting %s → %s$(C_RST)\n" "$$C" "$$O"; \
+	 nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
+	   --command Rscript ./scripts/forge-metrics.R "$$C" "$$O"
 
 ed25519-batch-lib: ## 🦀 Build the in-repo ed25519-dalek batch cdylib (settled-history replay witness fast path, #21)
 	@printf "$(C_B)🦀 building libed25519batch (ed25519-dalek verify_batch)…$(C_RST)\n"

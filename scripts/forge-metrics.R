@@ -1,0 +1,168 @@
+#!/usr/bin/env Rscript
+# ─────────────────────────────────────────────────────────────────────────────
+# forge-metrics.R — visualize cardano-bean's per-forge stage timing.
+#
+# Reads forge-metrics.csv (written by ProducerService, one row per forged block)
+# and produces a polished, two-panel figure that answers the question we keep
+# asking: "when bean forges a block, where does the slot→bytes time actually go?"
+#
+#   Panel A — one stacked bar per forged block, decomposed into its stages
+#             (bottom→top = execution order), so you see both the composition
+#             and how it varies forge-to-forge.
+#   Panel B — the mean time per stage, ranked, with ms + % labels, so the
+#             dominant cost is obvious at a glance.
+#
+# Usage:
+#   Rscript scripts/forge-metrics.R [forge-metrics.csv] [forge-metrics.pdf]
+#
+# Dependencies (install once):
+#   install.packages(c("ggplot2", "dplyr", "tidyr", "scales", "patchwork"))
+# patchwork is optional — without it the panels are written as a 2-page PDF.
+# ─────────────────────────────────────────────────────────────────────────────
+
+suppressPackageStartupMessages({
+  library(ggplot2)
+  library(dplyr)
+  library(tidyr)
+  library(scales)
+})
+
+args <- commandArgs(trailingOnly = TRUE)
+csv  <- if (length(args) >= 1) args[[1]] else "forge-metrics.csv"
+out  <- if (length(args) >= 2) args[[2]] else "forge-metrics.pdf"
+
+if (!file.exists(csv)) stop(sprintf("no such file: %s (run a forge first)", csv))
+f <- read.csv(csv, stringsAsFactors = FALSE)
+if (nrow(f) == 0) stop("forge-metrics.csv has no rows yet — wait for a forge.")
+
+# ── stage model ──────────────────────────────────────────────────────────────
+# total = wake + work;  work ≈ sigma + vrf + kes + enc + append + residual.
+# Listed in execution order so the stacked bar reads like a timeline (wake first).
+stage_levels <- c("wake", "sigma", "vrf", "kes", "enc", "append", "residual")
+stage_labels <- c(
+  wake     = "wake — thread wakeup jitter",
+  sigma    = "σ-lookup — pool-distribution stream",
+  vrf      = "VRF — leader eval",
+  kes      = "KES sign",
+  enc      = "encode + hash + era-wrap",
+  append   = "ChainDB append",
+  residual = "residual — nonce / mempool / dispatch"
+)
+# Okabe–Ito colourblind-safe palette, one colour per stage.
+stage_colors <- c(
+  wake = "#999999", sigma = "#E69F00", vrf = "#56B4E9", kes = "#D55E00",
+  enc = "#009E73", append = "#0072B2", residual = "#CC79A7"
+)
+
+# Keep forges in chronological (slot) order on the x axis.
+forge_order <- f %>% arrange(slot) %>% pull(block_no) %>% unique() %>% as.character()
+
+long <- f %>%
+  transmute(
+    forge = factor(as.character(block_no), levels = forge_order),
+    slot, pool, total_ms,
+    wake = wake_ms, sigma = sigma_ms, vrf = vrf_ms, kes = kes_ms,
+    enc = enc_ms, append = append_ms, residual = residual_ms
+  ) %>%
+  pivot_longer(all_of(stage_levels), names_to = "stage", values_to = "ms") %>%
+  # rev() so the first execution stage (wake) stacks at the bottom of the bar.
+  mutate(stage = factor(stage, levels = rev(stage_levels)))
+
+# ── console summary (numbers, not just a picture) ────────────────────────────
+summ <- long %>%
+  group_by(stage) %>%
+  summarise(
+    mean = mean(ms), median = median(ms), max = max(ms), .groups = "drop"
+  ) %>%
+  arrange(factor(stage, levels = stage_levels)) %>%
+  mutate(pct_of_total = round(100 * mean / sum(mean), 1))
+cat(sprintf("\nforge-metrics: %d forge(s) from %s\n", nrow(f), csv))
+cat(sprintf("total: mean %.1f ms  median %.1f ms  max %.0f ms\n\n",
+            mean(f$total_ms), median(f$total_ms), max(f$total_ms)))
+print(as.data.frame(summ), row.names = FALSE, digits = 3)
+
+# ── panel A: per-forge stacked decomposition ─────────────────────────────────
+totals <- f %>% mutate(forge = factor(as.character(block_no), levels = forge_order))
+pA <- ggplot(long, aes(forge, ms, fill = stage)) +
+  geom_col(width = 0.72, colour = "white", linewidth = 0.15) +
+  geom_text(
+    data = totals, inherit.aes = FALSE,
+    aes(forge, total_ms, label = sprintf("%d", total_ms)),
+    vjust = -0.5, size = 3.1, colour = "grey25"
+  ) +
+  scale_fill_manual(
+    values = stage_colors, breaks = stage_levels, labels = stage_labels,
+    name = NULL
+  ) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+  labs(
+    title = "cardano-bean forge latency: slot start → block bytes ready",
+    subtitle = "one bar per forged block · stacked bottom→top in execution order · number = total ms",
+    x = "forged block (chronological)", y = "milliseconds"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.major.x = element_blank(),
+    legend.position = "right",
+    legend.key.size = unit(0.9, "lines")
+  )
+
+# ── panel B: mean time per stage, ranked ─────────────────────────────────────
+means <- long %>%
+  group_by(stage) %>%
+  summarise(mean_ms = mean(ms), .groups = "drop")
+mean_total <- sum(means$mean_ms)
+means <- means %>% mutate(pct = 100 * mean_ms / mean_total)
+pB <- ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
+  geom_col(width = 0.7) +
+  geom_text(
+    aes(label = sprintf("%.1f ms · %.0f%%", mean_ms, pct)),
+    hjust = -0.08, size = 3.2, colour = "grey25"
+  ) +
+  coord_flip() +
+  scale_fill_manual(values = stage_colors, guide = "none") +
+  scale_x_discrete(labels = stage_labels) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.28))) +
+  labs(
+    title = "mean time per stage — what dominates",
+    subtitle = sprintf("averaged over %d forge(s) · total ≈ %.0f ms", nrow(f), mean_total),
+    x = NULL, y = "mean milliseconds"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.major.y = element_blank()
+  )
+
+cap <- sprintf("cardano-bean · forge-metrics.csv · n=%d · generated %s",
+               nrow(f), format(Sys.time(), "%Y-%m-%d %H:%M"))
+
+# ── compose + save (PDF is vector/pretty; also a PNG for quick viewing) ───────
+# Use cairo devices when available — they render the UTF-8 glyphs (σ, ≈, →, em-dash)
+# the default pdf()/png() devices drop. Fall back to the plain devices otherwise.
+png_out <- sub("\\.pdf$", ".png", out)
+has_cairo <- isTRUE(capabilities("cairo"))
+pdf_dev <- if (has_cairo) grDevices::cairo_pdf else grDevices::pdf
+save_png <- function(file, plot, ...) {
+  if (has_cairo) {
+    ggsave(file, plot, ..., dpi = 150, bg = "white", device = "png", type = "cairo")
+  } else {
+    ggsave(file, plot, ..., dpi = 150, bg = "white")
+  }
+}
+if (requireNamespace("patchwork", quietly = TRUE)) {
+  library(patchwork)
+  fig <- (pA / pB) +
+    plot_layout(heights = c(2, 1.1)) +
+    plot_annotation(caption = cap,
+                    theme = theme(plot.caption = element_text(colour = "grey50")))
+  ggsave(out, fig, width = 11, height = 9, device = pdf_dev)
+  save_png(png_out, fig, width = 11, height = 9)
+} else {
+  message("patchwork not installed — writing a 2-page PDF instead.")
+  pA <- pA + labs(caption = cap)
+  pdf_dev(out, width = 11, height = 6.5); print(pA); print(pB); dev.off()
+  save_png(png_out, pA, width = 11, height = 6.5)
+}
+cat(sprintf("\nwrote %s and %s\n", out, png_out))
