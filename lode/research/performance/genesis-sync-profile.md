@@ -137,14 +137,18 @@ is validated; I/O measured at only ~11% on the 555 MB/s disk, so it overlaps awa
 | Lever | Gain | Status |
 |---|---|---|
 | **More cores** | ~linear | Witness parallel scaled 5.9×/8 cores; a 32-core box ⇒ sub-15-min sync. Zero code — biggest untapped lever (nothing to do *right now*). |
-| **Deeper decode-copy + mmap** | the remaining decode alloc | The replay-local block-copy is **done** (zero-copy chunk slices, above). What's left is the shared-API floor: `ConwayTx.decodeBodies(byte[])`/`decodeWitnessSets(byte[])` still copy the bodies/witness-set items out of the slice (≈2.7 GB/pass on the Babbage window). Pushing zero-copy *through* those decoders means `MemorySegment` overloads on the `ConwayTx`/`CborReader` API that the **live node** also uses — a broader, consensus-critical change. Likewise mmap-ing the chunk files (vs `Files.readAllBytes`) would drop the read copy. Both deferred as careful follow-ups, not a tail-of-session rush. |
+| **`ConwayTx` segment overloads** | ✅ **landed** — −8% decode alloc | Additive `MemorySegment` overloads on `ConwayTx.decodeBodies`/`decodeWitnessSets`/`decodeInvalidTransactions`; `MultiEraReplay.decodeOne` passes the chunk block slices straight in, removing the top-level bodies/witness-set/invalid copies. Measured (`decodeBench`, Babbage): slice-path decode alloc 2704 → 2495 MB/pass (on top of the slices' 3505 → 2704). Existing `byte[]` API untouched — live node safe. |
+| **mmap / off-heap chunk buffers** | ❌ **net loss (measured)** | Reading chunks into off-heap direct buffers (or mmap) and decoding through `MemorySegment.ofBuffer` removes the ~25 MB/chunk heap `byte[]`, but **regresses the decode ~35%** (300-chunk warm replay 25.2s → 39.0s, 102k → 66k tx/s): the CBOR decoder does many tiny reads, and heap-array `MemorySegment`s JIT to far faster access than off-heap address loads — the slower reads dwarf the GC saving. Reverted. The per-chunk heap `byte[]` is **not** a bottleneck (G1 collects it cheaply); heap `byte[]` + zero-copy slices is the sweet spot. This also retires the "native Blake2b from a mmap'd body" idea (its premise — a native body segment — is the slow path). |
+| **Per-body txid-hash copy** | floor, not worth removing | `decodeBody` hashes the body for its txid; on a heap segment the one `byte[]` already serves both the reader and the hash, so a `MemorySegment` overload trades it for an equal hash-time copy — no net win (and off-heap, which *would* let libsodium hash in place, is the measured-slower path above). The rest of the ~2.5 GB/pass is the irreducible decoded object graph (records + key/sig arrays + value amounts). |
 | **Ed25519 batch via curve25519-dalek** | ✅ **landed** — 1.98–2.82×/chunk on the witness path | **Done, settled-history replay only.** dalek `verify_batch` bound over FFM (`Ed25519BatchNative`), injected per-replay-instance (`MultiEraReplay.BatchVerifier`/`DalekBatchVerifier`), installed by `GenesisReplayMain`; the live node keeps libsodium per-verify on its volatile window. Cofactored batch ≡ strict on torsion-free settled history (the ImmutableDB), so `witness=0` is preserved. Build: `make ed25519-batch-lib`. Full model + measurements: [ed25519-batch.md](ed25519-batch.md). |
 | **Ed25519 batch via libsodium** | ❌ net loss | `crypto_scalarmult_ed25519_noclamp` ≈ per-verify; a composed batch is ~2× slower (no fused MSM). |
 
-Net: **~10× landed, no new deps** (4,011 → 41,217 tx/s on the witness-heavy window).
-The next no-new-dep lever is the decode-copy refactor (scoped, shared code); the
-biggest single lever is more cores; curve25519-dalek (~5×) is the lever that needs
-a dependency decision.
+Net: the witness-heavy microbench is **~10× over the original baseline**, and the
+**full from-genesis validation is 3.48× end-to-end** (2 h 10 m → 37.5 min; see the
+headline). The decode allocation is now down to the irreducible object graph — the
+off-heap/mmap direction was tried and **measured slower** (above), so further decode
+gains need a leaner replay-only decoder, not zero-copy plumbing. The biggest untapped
+lever remains **more cores** (the witness + decode passes are already parallel).
 
 ## Provenance
 
