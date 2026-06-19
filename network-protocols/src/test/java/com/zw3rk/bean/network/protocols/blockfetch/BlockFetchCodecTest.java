@@ -20,19 +20,18 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSync;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -95,62 +94,6 @@ final class BlockFetchCodecTest {
         .toByteArray();
   }
 
-  private static byte[] dijkstraBlock(long blockNo, long slot) {
-    List<byte[]> segments =
-        List.of(
-            new CborWriter().writeArrayHeader(0).toByteArray(), // transaction_bodies
-            new CborWriter().writeArrayHeader(0).toByteArray(), // transaction_witness_sets
-            new CborWriter().writeMapHeader(0).toByteArray(), // auxiliary_data_set
-            new CborWriter().writeArrayHeader(0).toByteArray(), // invalid_transactions
-            new CborWriter().writeArrayHeader(1).writeUInt(1).toByteArray(), // leios cert
-            new CborWriter().writeNull().toByteArray()); // peras cert absent
-    byte[] header =
-        new CborWriter()
-            .writeArrayHeader(2) // header
-            .writeArrayHeader(10) // Praos header_body
-            .writeUInt(blockNo)
-            .writeUInt(slot)
-            .writeNull()
-            .writeBytes(filled(32, 0x11))
-            .writeBytes(filled(32, 0x22))
-            .writeArrayHeader(2)
-            .writeBytes(filled(32, 0x33))
-            .writeBytes(filled(80, 0x44))
-            .writeUInt(segments.stream().mapToInt(s -> s.length).sum())
-            .writeBytes(bodyHash(segments))
-            .writeArrayHeader(4)
-            .writeBytes(filled(32, 0x66))
-            .writeUInt(0)
-            .writeUInt(0)
-            .writeBytes(filled(64, 0x77))
-            .writeArrayHeader(2)
-            .writeUInt(12)
-            .writeUInt(0)
-            .writeBytes(filled(448, 0x88))
-            .toByteArray();
-    CborWriter block =
-        new CborWriter()
-            .writeArrayHeader(2)
-            .writeUInt(Era.DIJKSTRA.blockArm())
-            .writeArrayHeader(7)
-            .writeEncoded(header);
-    for (byte[] segment : segments) {
-      block.writeEncoded(segment);
-    }
-    return block.toByteArray();
-  }
-
-  private static byte[] bodyHash(List<byte[]> segments) {
-    byte[] concat = new byte[segments.size() * 32];
-    int offset = 0;
-    for (byte[] segment : segments) {
-      byte[] hash = Blake2b.hash256(segment);
-      System.arraycopy(hash, 0, concat, offset, 32);
-      offset += 32;
-    }
-    return Blake2b.hash256(concat);
-  }
-
   @Test
   void encodesRequestRangeAndClientDone() {
     byte[] enc = BlockFetch.requestRange(Point.ORIGIN, Point.at(100, filled(32, 0xAB)));
@@ -200,19 +143,25 @@ final class BlockFetchCodecTest {
   }
 
   @Test
-  void decodesDijkstraRankingBlockViewAndNamesIt() {
-    BlockView view = BlockView.decode(dijkstraBlock(123, 456));
+  void recognisesAnUnparsedEraArmAndNamesIt() {
+    // An era bean does not parse (Byron, arm 0 — backward-era codecs deferred to the genesis-sync
+    // plan): recognised AND named, but left unparsed (null header). The follower can identify it;
+    // parsed-only operations fail loudly with the era name rather than a bare index. NOTE: Dijkstra
+    // (arm 8) is now PARSED — bean must adopt Dijkstra ranking blocks to follow across the
+    // Conway→Dijkstra hard fork — so it is covered by BlockViewDijkstraTest, not here.
+    byte[] block =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(Era.BYRON.blockArm())
+            .writeUInt(0)
+            .toByteArray();
+    BlockView view = BlockView.decode(block);
     assertFalse(view.isConway());
-    assertTrue(view.isDijkstra());
-    assertTrue(view.isPraosRankingBlock());
-    assertEquals(8, view.eraIndex());
-    assertEquals(123, view.header().blockNo());
-    assertEquals(456, view.header().slot());
-    assertEquals(6, view.bodySegments().size());
-    assertEquals(Optional.of(Era.DIJKSTRA), view.era());
-    IllegalStateException ex = assertThrows(IllegalStateException.class, view::requireConway);
-    assertTrue(ex.getMessage().contains("Dijkstra"), ex.getMessage());
-    assertEquals(32, view.headerHash().length);
-    assertArrayEquals(view.header().bodyHash(), view.computedBodyHash());
+    assertFalse(view.isParsed());
+    assertEquals(Era.BYRON.blockArm(), view.eraIndex());
+    assertEquals(Optional.of(Era.BYRON), view.era());
+    assertNull(view.header(), "an unparsed era is recognised but left unparsed");
+    IllegalStateException ex = assertThrows(IllegalStateException.class, view::headerHash);
+    assertTrue(ex.getMessage().contains("Byron"), ex.getMessage());
   }
 }
