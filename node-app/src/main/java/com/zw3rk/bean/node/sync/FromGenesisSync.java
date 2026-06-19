@@ -119,38 +119,28 @@ public final class FromGenesisSync {
     BlockingQueue<Unit> unitQueue = new ArrayBlockingQueue<>(2 * fetchConnections + 2);
     Semaphore inFlight = new Semaphore(3 * fetchConnections + 2); // bounds produced-but-unconsumed
     try {
-      // Header connection — the first pool peer that connects AND accepts our intersection. On a
-      // RESUME we intersect at the stored tip so the stream yields only the new blocks; on a fresh
-      // store, at origin. Re-streaming from origin onto a non-empty store re-fetches the whole
-      // chain
-      // and re-appends what is already stored (M8-net #28). (Discovered peers are a mixed bag —
-      // many
-      // are firewalled or won't serve, so we try each until one accepts.)
-      List<Point> intersect = resumeIntersect(store.resumePoint());
-      ChainSyncClient cs = null;
-      int headerIdx = -1;
-      for (int i = 0; i < peers.size() && cs == null; i++) {
-        Mux m = openOrNull(peers.get(i), 15_000);
-        if (m == null) {
-          continue;
-        }
-        ChainSyncClient c = new ChainSyncClient(m.channel(MiniProtocolId.CHAIN_SYNC));
-        if (c.findIntersect(intersect) instanceof ChainSyncMessage.IntersectFound) {
-          muxes.add(m);
-          threads.add(keepAlive(new KeepAliveClient(m.channel(MiniProtocolId.KEEP_ALIVE)), stop));
-          cs = c;
-          headerIdx = i;
-        } else {
-          m.close();
-        }
+      // Header connection — a pool peer that accepts our intersection. On a RESUME we intersect at
+      // the stored tip (only new blocks stream); on a fresh store, at origin (re-streaming origin
+      // onto a non-empty store would re-fetch everything — M8-net #28). The header is a single
+      // ChainSync stream, but it RECONNECTS to another pool peer — re-intersecting at the LAST
+      // point
+      // it produced — whenever the connection drops, so a public relay reset mid-sync no longer
+      // aborts a multi-hour run (M8-net #29; previously the sync died on "mux channel 2 closed").
+      AtomicInteger headerCursor = new AtomicInteger(0);
+      List<Point> startIntersect = resumeIntersect(store.resumePoint());
+      HeaderConn hc0 = openHeader(startIntersect, headerCursor);
+      if (hc0 == null) {
+        throw new ProtocolException(
+            "no peer accepted the resume/origin intersection " + startIntersect);
       }
-      if (cs == null) {
-        throw new ProtocolException("no peer accepted the resume/origin intersection " + intersect);
-      }
-      final ChainSyncClient header = cs;
-      cs.requestNext(); // consume the cursor's initial RollBackward (to the intersect point)
+      muxes.add(hc0.mux());
+      threads.add(
+          keepAlive(new KeepAliveClient(hc0.mux().channel(MiniProtocolId.KEEP_ALIVE)), stop));
 
-      // Header stage: collect ordered point-units, bounded by the in-flight semaphore.
+      final HeaderConn[] hc = {hc0};
+      final Point[] lastPoint = {
+        startIntersect.get(0)
+      }; // re-intersect target (resume tip / origin)
       threads.add(
           Thread.ofVirtual()
               .name("sync-header")
@@ -161,11 +151,31 @@ public final class FromGenesisSync {
                       while (seq * unitSize < maxBlocks && !stop.get()) {
                         inFlight.acquire();
                         long room = maxBlocks - seq * (long) unitSize;
-                        List<Point> pts = collectUnit(header, (int) Math.min(unitSize, room));
+                        List<Point> pts;
+                        try {
+                          pts = collectUnit(hc[0].client(), (int) Math.min(unitSize, room));
+                        } catch (RuntimeException headerDropped) {
+                          // The header peer reset — reconnect to another pool peer, re-intersecting
+                          // at the last point we produced so the stream continues with no gap.
+                          inFlight.release();
+                          closeQuietly(hc[0].mux());
+                          HeaderConn re = openHeader(List.of(lastPoint[0]), headerCursor);
+                          if (re == null) {
+                            Thread.sleep(1000); // no peer right now — back off, then retry the pool
+                            continue;
+                          }
+                          hc[0] = re;
+                          threads.add(
+                              keepAlive(
+                                  new KeepAliveClient(re.mux().channel(MiniProtocolId.KEEP_ALIVE)),
+                                  stop));
+                          continue;
+                        }
                         if (pts.isEmpty()) {
                           inFlight.release();
                           break; // tip
                         }
+                        lastPoint[0] = pts.get(pts.size() - 1); // re-intersect here on a reconnect
                         Unit unit = new Unit(seq++, pts);
                         while (!stop.get() && !unitQueue.offer(unit, 200, TimeUnit.MILLISECONDS)) {
                           // retry — stop-aware so a full queue can't wedge shutdown
@@ -179,6 +189,7 @@ public final class FromGenesisSync {
                     } catch (Throwable t) {
                       fail(failure, stop, t);
                     } finally {
+                      closeQuietly(hc[0].mux());
                       synchronized (lock) {
                         totalUnits[0] = seq;
                         lock.notifyAll();
@@ -191,18 +202,13 @@ public final class FromGenesisSync {
       // whenever its connection drops or stalls. Pull-based: a slow connection simply pulls fewer
       // units, and a dead one is dropped and replaced from the pool, so a long sync keeps N
       // connections live as public relays reset ("pull from as many as possible, drop the slow
-      // ones"). The shared cursor spreads the slots across the pool (and skips the header peer,
-      // which
-      // the backbones cap per IP).
+      // ones"). The shared cursor spreads the slots across the pool.
       AtomicInteger peerCursor = new AtomicInteger(0);
-      final int hdrIdx = headerIdx;
       for (int slot = 0; slot < fetchConnections; slot++) {
         threads.add(
             Thread.ofVirtual()
                 .name("sync-fetch-" + slot)
-                .start(
-                    () ->
-                        fetchWorker(peerCursor, hdrIdx, unitQueue, ready, lock, totalUnits, stop)));
+                .start(() -> fetchWorker(peerCursor, unitQueue, ready, lock, totalUnits, stop)));
       }
       System.out.println(
           "[from-genesis] fetch worker slots: "
@@ -328,7 +334,6 @@ public final class FromGenesisSync {
    */
   private void fetchWorker(
       AtomicInteger peerCursor,
-      int headerIdx,
       BlockingQueue<Unit> unitQueue,
       Map<Long, List<byte[]>> ready,
       Object lock,
@@ -340,7 +345,7 @@ public final class FromGenesisSync {
     try {
       while (!stop.get()) {
         if (mux == null) {
-          mux = openNextPeer(peerCursor, headerIdx);
+          mux = openNextPeer(peerCursor);
           if (mux == null) {
             Thread.sleep(500); // no peer connectable this pass — back off, then retry the pool
             continue;
@@ -397,15 +402,14 @@ public final class FromGenesisSync {
   }
 
   /**
-   * Open the next connectable pool peer (cycling via the shared cursor, skipping the header peer);
-   * {@code null} if none of the pool connected this pass (the caller backs off and retries).
+   * Open the next connectable pool peer (cycling via the shared cursor); {@code null} if none of
+   * the pool connected this pass (the caller backs off and retries). A fetch slot may briefly land
+   * on the same peer the header uses — harmless: a per-IP connection cap just fails one and it
+   * cycles to the next.
    */
-  private Mux openNextPeer(AtomicInteger cursor, int headerIdx) {
+  private Mux openNextPeer(AtomicInteger cursor) {
     for (int tries = 0; tries < peers.size(); tries++) {
       int i = Math.floorMod(cursor.getAndIncrement(), peers.size());
-      if (i == headerIdx) {
-        continue; // the header peer is a backbone that caps connections per IP
-      }
       Mux m = openOrNull(peers.get(i), 5_000);
       if (m != null) {
         return m;
@@ -422,6 +426,38 @@ public final class FromGenesisSync {
         // closing on the way out / after a failure
       }
     }
+  }
+
+  /**
+   * A header (ChainSync) connection: its mux + client, kept together so a reconnect can replace it.
+   */
+  private record HeaderConn(Mux mux, ChainSyncClient client) {}
+
+  /**
+   * Open a header (ChainSync) connection on the next pool peer that connects AND accepts {@code
+   * intersect}, consuming the initial RollBackward so the stream is positioned to roll forward;
+   * {@code null} if none of the pool accepted this pass (the caller backs off / fails). Cycling via
+   * the shared cursor spreads reconnects across the discovered pool (M8-net #29).
+   */
+  private HeaderConn openHeader(List<Point> intersect, AtomicInteger cursor) {
+    for (int tries = 0; tries < peers.size(); tries++) {
+      int i = Math.floorMod(cursor.getAndIncrement(), peers.size());
+      Mux m = openOrNull(peers.get(i), 15_000);
+      if (m == null) {
+        continue;
+      }
+      ChainSyncClient c = new ChainSyncClient(m.channel(MiniProtocolId.CHAIN_SYNC));
+      try {
+        if (c.findIntersect(intersect) instanceof ChainSyncMessage.IntersectFound) {
+          c.requestNext(); // consume the cursor's initial RollBackward (to the intersect point)
+          return new HeaderConn(m, c);
+        }
+      } catch (RuntimeException dropped) {
+        // peer dropped mid-handshake — try the next
+      }
+      m.close();
+    }
+    return null;
   }
 
   /** Collect up to {@code n} ordered points via pipelined ChainSync rounds (≤ the pipeline cap). */
