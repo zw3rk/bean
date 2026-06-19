@@ -119,12 +119,33 @@ AlonzoUtxo.BadInputsUTxO(0) → Set`. But the **deployed** Conway (cardano-cli 1
 nesting level + stale tags ⇒ misaligns at the `BadInputsUTxO` tag (byte 11), where cardano-cli's
 Conway-native decoder is already expecting the `Set`'s `TxIn` bytes.
 
-**Fix-path (follow-up):** encode the inner failure per the **deployed** `ConwayUtxowPredFailure` /
-`ConwayUtxoPredFailure` `EncCBOR` (needs the newer cardano-ledger source matching cardano-cli 10.15.1
-for the exact `Sum` tags), then re-validate against the same oracle (the forward + bad-input submit).
-The envelope code (`HardForkApplyTxErrCodec` outer + era NS + ApplyTxError list) stays; only the
-`encodeBadInputsUtxo`/`encodeLedgerFailure` inner tags change (drop the AlonzoInBabbage level; use the
-Conway-native UTXOW→UTXO→BadInputsUTxO tags). The structural unit tests update with the new goldens.
+### #45 — inner encoding FIXED to the deployed Conway-native types (2026-06-19)
+
+Re-derived the inner failure from the **current** cardano-ledger source (master ≈ node 10.6 /
+cardano-cli 10.15) and rewrote `HardForkApplyTxErrCodec`:
+
+| level | source | Sum tag | was (Babbage path) |
+|---|---|---|---|
+| `ConwayLedgerPredFailure.ConwayUtxowFailure` | `Conway/Rules/Ledger.hs` | **1** | 1 (same) |
+| `ConwayUtxowPredFailure.UtxoFailure` | `Conway/Rules/Utxow.hs` | **0** | Babbage 2 |
+| `ConwayUtxoPredFailure.BadInputsUTxO` | `Conway/Rules/Utxo.hs` | **1** | Alonzo 0 (+ extra `AlonzoInBabbage` level) |
+| `ConwayUtxoPredFailure.FeeTooSmallUTxO` | `Conway/Rules/Utxo.hs` | **5** (`Mismatch`, ToGroup) | Alonzo 4 |
+| `NonEmptySet TxIn` | `Encoder.hs` `encodeSet` | **tag 258** + array | (wrongly untagged) |
+
+The **set-258** was the subtle one: the current `encodeSet` is a *three*-way split —
+`ifEncodingVersionAtLeast 2 (ifEncodingVersionAtLeast 9 (encodeTag 258 <> varLen) varLen) (tag<>exact)`
+— so **enc ver ≥ 9 (Conway) re-adds tag 258**; my stale checkout (`a2d242d3b`) only had the ≤2-way
+split (untagged), which is why the earlier encoding mismatched. So:
+
+```
+BadInputsUTxO = [ [6, [ [1,[0,[1, 258([ [txid,ix], … ]) ]]] ]] ]
+```
+
+Implemented + golden/structural tests updated (`HardForkApplyTxErrCodecTest`, 7/7 green;
+`Regression_42` green). The `FeeTooSmall` Mismatch field order is source-derived (swapped → expected,
+supplied) but flagged in-code as not-yet-oracle-confirmed. **Live oracle re-verify** (the same
+forward + bad-input submit, expecting cardano-cli to print the decoded `BadInputsUTxO` instead of a
+`DeserialiseFailure`) is the final gate — run it on the next bean redeploy / a throwaway instance.
 
 **Implementation plan (TDD, smallest-useful-first):**
 1. `ConwayApplyTxErr` sealed type in `ledger-conway` (start: `BadInputsUtxo(List<TxIn>)`), + a
