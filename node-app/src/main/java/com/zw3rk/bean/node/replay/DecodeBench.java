@@ -19,28 +19,33 @@ package com.zw3rk.bean.node.replay;
 import com.sun.management.ThreadMXBean;
 import java.lang.foreign.MemorySegment;
 import java.lang.management.ManagementFactory;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Decode-path A/B microbench for genesis-replay lever #20 (fewer {@code byte[]} copies in decode).
- * It compares, on the same window of ImmutableDB chunks, two decode paths:
+ * Decode-path microbench for genesis-replay levers #20/#22. It decodes the same window of
+ * ImmutableDB chunks through the identical {@link MultiEraReplay#decodeOneSlice}, varying only the
+ * <b>backing of the {@link MemorySegment}</b> the CBOR reader walks:
  *
  * <ul>
- *   <li><b>legacy</b> — {@link ImmutableChunk#blocks(byte[])} + {@link MultiEraReplay#decodeOne},
- *       which copies every block's bytes three times (read-as-array → record clone → accessor
- *       clone) before re-splitting it into items;
- *   <li><b>zero-copy</b> — {@link ImmutableChunk#blockSlices(MemorySegment)} + {@link
- *       MultiEraReplay#decodeOneSlice}, which reads straight from the chunk segment and
- *       materialises only the items the fold consumes.
+ *   <li><b>heap byte[]</b> — {@code MemorySegment.ofArray(chunkBytes)} (the production path);
+ *   <li><b>off-heap direct</b> — {@code MemorySegment.ofBuffer(allocateDirect)} — the form #22 L2
+ *       actually shipped ({@code FileChannel.read} into a RAM-resident direct buffer; <em>not</em>
+ *       mmap, so no page-faulting — this isolates the per-read access cost, RAM vs RAM).
  * </ul>
  *
- * <p>Decode runs <b>single-threaded</b> so the per-pass allocation is read cleanly via {@code
- * ThreadMXBean.getCurrentThreadAllocatedBytes()} (the per-block copies allocate the same regardless
- * of how the production path fans decode across threads — this isolates exactly the cost #20
- * removes). Throughput is the best of N passes. Usage:
+ * <p>This isolates the one question #22 L2 turns on: <em>is decoding an off-heap segment slower
+ * than a heap-array one?</em> Both buffers are RAM-resident and built once, outside the timed loop,
+ * so I/O and copy costs are excluded — only the per-read access cost differs. (mmap is deliberately
+ * excluded: page-faulting from the external volume conflates segment-read cost with disk latency,
+ * and it is not what L2 shipped anyway.) Critically the passes are <b>interleaved</b> (pass i runs
+ * every variant back-to-back) and we keep the best of N, so any thermal drift or system load hits
+ * all variants equally rather than biasing whichever ran first — the flaw in the earlier sequential
+ * whole-replay A/B. Single-threaded, so allocation is read cleanly via {@code
+ * ThreadMXBean.getCurrentThreadAllocatedBytes()} (identical across variants — same decode). Usage:
  *
  * <pre>
  * gradle :node-app:decodeBench -PdecodeArgs="&lt;immutable-dir&gt; &lt;startChunk&gt; &lt;nChunks&gt; &lt;passes&gt;"
@@ -49,6 +54,9 @@ import java.util.List;
 public final class DecodeBench {
 
   private DecodeBench() {}
+
+  // A running sink so the JIT cannot elide the decode work.
+  private static long blackhole;
 
   public static void main(String[] args) throws Exception {
     if (args.length < 2) {
@@ -61,6 +69,7 @@ public final class DecodeBench {
     int nChunks = args.length > 2 ? Integer.parseInt(args[2]) : 10;
     int passes = args.length > 3 ? Integer.parseInt(args[3]) : 8;
 
+    // Load the window once into RAM (heap byte[]).
     List<byte[]> chunks = new ArrayList<>();
     long totalBytes = 0;
     for (int c = startChunk; c < startChunk + nChunks; c++) {
@@ -73,80 +82,71 @@ public final class DecodeBench {
       totalBytes += b.length;
     }
     System.out.printf(
-        "[decode-bench] %d chunks from %05d, %.1f MB, %d passes%n",
+        "[decode-bench] %d chunks from %05d, %.1f MB, %d passes (interleaved)%n",
         chunks.size(), startChunk, totalBytes / 1e6, passes);
 
+    // Build each backing ONCE, outside the timed loop (I/O + copy excluded — only read cost
+    // varies).
+    List<MemorySegment> heap = new ArrayList<>();
+    for (byte[] b : chunks) {
+      heap.add(MemorySegment.ofArray(b));
+    }
+    List<MemorySegment> direct = new ArrayList<>();
+    for (byte[] b : chunks) {
+      ByteBuffer bb = ByteBuffer.allocateDirect(b.length);
+      bb.put(b).flip();
+      direct.add(MemorySegment.ofBuffer(bb));
+    }
+
+    String[] names = {"heap byte[]     (ofArray)", "off-heap direct (ofBuffer)"};
+    @SuppressWarnings("unchecked")
+    List<MemorySegment>[] variants = new List[] {heap, direct};
+    int nv = variants.length;
+    long[] bestNs = new long[nv];
+    java.util.Arrays.fill(bestNs, Long.MAX_VALUE);
+    long[] allocSum = new long[nv];
+
     ThreadMXBean tb = (ThreadMXBean) ManagementFactory.getThreadMXBean();
-    // Warm both paths so the JIT has compiled them before either is timed.
-    for (int w = 0; w < 3; w++) {
-      blackhole += runLegacy(chunks);
-      blackhole += runSlice(chunks);
-    }
-
-    bench(
-        "legacy  byte[] (blocks + decodeOne)",
-        DecodeBench::runLegacy,
-        chunks,
-        passes,
-        tb,
-        totalBytes);
-    bench(
-        "zero-copy slice (blockSlices + decodeOneSlice)",
-        DecodeBench::runSlice,
-        chunks,
-        passes,
-        tb,
-        totalBytes);
-    if (blackhole == 42) {
-      System.out
-          .println(); // keep the accumulator live (never true) — defeats dead-code elimination
-    }
-  }
-
-  // A running sink so the JIT cannot elide the decode work.
-  private static long blackhole;
-
-  private static long runLegacy(List<byte[]> chunks) {
-    long acc = 0;
-    for (byte[] c : chunks) {
-      for (ImmutableChunk.Block b : ImmutableChunk.blocks(c)) {
-        acc += System.identityHashCode(MultiEraReplay.decodeOne(b.raw()));
+    for (int w = 0; w < 4; w++) {
+      for (List<MemorySegment> v : variants) {
+        blackhole += runSegs(v);
       }
     }
-    return acc;
+    // Interleaved passes: drift/load hits both equally.
+    for (int i = 0; i < passes; i++) {
+      for (int k = 0; k < nv; k++) {
+        long a0 = tb.getCurrentThreadAllocatedBytes();
+        long t0 = System.nanoTime();
+        blackhole += runSegs(variants[k]);
+        bestNs[k] = Math.min(bestNs[k], System.nanoTime() - t0);
+        allocSum[k] += tb.getCurrentThreadAllocatedBytes() - a0;
+      }
+    }
+
+    double heapMbps = totalBytes / 1e6 / (bestNs[0] / 1e9);
+    for (int k = 0; k < nv; k++) {
+      double s = bestNs[k] / 1e9;
+      double mbps = totalBytes / 1e6 / s;
+      System.out.printf(
+          "  %-32s best %.3fs  %6.0f MB/s  (%.2fx heap)  alloc/pass %7.1f MB%n",
+          names[k], s, mbps, mbps / heapMbps, allocSum[k] / (double) passes / 1e6);
+    }
+    if (blackhole == 42) {
+      System.out
+          .println(); // never true — keeps the accumulator live (defeats dead-code elimination)
+    }
   }
 
-  private static long runSlice(List<byte[]> chunks) {
+  /**
+   * Decode every block of every segment via the shared zero-copy path; backing varies by caller.
+   */
+  private static long runSegs(List<MemorySegment> segs) {
     long acc = 0;
-    for (byte[] c : chunks) {
-      MemorySegment seg = MemorySegment.ofArray(c);
+    for (MemorySegment seg : segs) {
       for (ImmutableChunk.BlockSlice s : ImmutableChunk.blockSlices(seg)) {
         acc += System.identityHashCode(MultiEraReplay.decodeOneSlice(s.raw()));
       }
     }
     return acc;
-  }
-
-  private interface Pass {
-    long run(List<byte[]> chunks);
-  }
-
-  private static void bench(
-      String name, Pass p, List<byte[]> chunks, int passes, ThreadMXBean tb, long totalBytes) {
-    long bestNs = Long.MAX_VALUE;
-    long allocSum = 0;
-    long acc = 0;
-    for (int i = 0; i < passes; i++) {
-      long a0 = tb.getCurrentThreadAllocatedBytes();
-      long t0 = System.nanoTime();
-      acc += p.run(chunks);
-      bestNs = Math.min(bestNs, System.nanoTime() - t0);
-      allocSum += tb.getCurrentThreadAllocatedBytes() - a0;
-    }
-    blackhole += acc;
-    double s = bestNs / 1e9;
-    System.out.printf(
-        "  %-48s best %.3fs  %6.0f MB/s  alloc/pass %7.1f MB%n",
-        name, s, totalBytes / 1e6 / s, allocSum / (double) passes / 1e6);
   }
 }
