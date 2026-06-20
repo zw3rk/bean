@@ -1,0 +1,357 @@
+---
+type: Plan
+title: "Honest enforcing node — close every monitor-mode / trust-the-chain gap"
+---
+
+# Honest enforcing node — the umbrella plan
+
+**Goal.** Turn cardano-bean from a node that *follows and re-validates* the chain (logging where
+it disagrees) into one that **independently enforces every consensus and ledger rule a stock
+cardano-node enforces, and fails closed on a real violation** — with *zero* false-rejects.
+
+This is the umbrella plan. It ties together the existing sub-plans
+([phase-2-enforcement.md](phase-2-enforcement.md),
+[block-producer-readiness.md](block-producer-readiness.md),
+[chain-selection-multi-peer.md](chain-selection-multi-peer.md),
+[conway-governance-pparam-enactment.md](conway-governance-pparam-enactment.md)) and adds the
+**cross-cutting discipline** none of them owns: the reject-side oracle, the elimination of the
+`is_valid` trust point, the default-on flip procedure, and the mainnet soak. Status snapshot is
+**verified against the code on 2026-06-20**; where it disagrees with [../roadmap.md](../roadmap.md)
+§9 (dated 2026-06-15) the code wins — the roadmap addendum is stale on G1 and on the header flag.
+
+---
+
+## 1. What "honest enforcing" means (the definition we are building to)
+
+An honest enforcing node satisfies **all** of:
+
+1. **Independent.** It computes every validity verdict itself from first principles — it never
+   takes the chain's word for a result it could compute. The sharpest instance: it must **stop
+   trusting the block's `is_valid` flag** and recompute Plutus script validity (incl. budget).
+2. **Complete.** Every rule a stock node enforces is implemented — no rule silently deferred,
+   skipped, or "monitored." Decoding a field is not validating it.
+3. **Fail-closed.** On a real rule violation it **rejects** — it does not log-and-continue. On the
+   multi-peer path "reject" = exclude that chain/peer and select a valid one; on a single-peer
+   path "reject" = halt-and-alert (you cannot safely continue from a chain you believe invalid).
+4. **No false-rejects.** It must never reject a block/tx the network accepted. A false-reject on
+   the follow path halts the follower on a valid chain — *worse* than monitoring. This is the
+   dominant operational risk and the reason every flip is soak-gated.
+5. **Provably both-sided.** Correctness is demonstrated on **both** sides:
+   - **accept side** — it accepts everything the network accepted (chain-as-oracle soak);
+   - **reject side** — it rejects everything the network would reject (adversarial corpus +
+     differential vs a stock node). *The live chain only tests the accept side* (it contains
+     only valid blocks). This asymmetry is the central, easily-missed point — see §3.
+
+A node that is green on monitor soaks is **not** yet honest-enforcing: it has only shown the
+accept side, and only by *logging*. Honesty is the combination of fail-closed + both-sided proof.
+
+---
+
+## 2. Current state (verified — the honest baseline)
+
+| Layer | Single-peer follow | Multi-peer follow (`--ledger-peers`) | Mempool | Verified evidence |
+|---|---|---|---|---|
+| **Header** — Praos opcert/KES/VRF + leader σ | **monitor-only**: validates + logs, **never rejects** the block; only records `headerDiverged()` so the *producer* won't forge on a bad tip | **enforce**: `PeerHeaderValidator` excludes an invalid header from that peer's candidate fragment ⇒ fork choice only ever selects validated chains | n/a | `HeaderMonitor.java:246` ("never throws and never rejects"), `:378/:405/:493-506`; `PeerHeaderValidator.java:34-49`; `FullNodeMain.java:578-585` |
+| **Phase-1** — UTXO/UTXOW, conservation, fees, sizes, certs, metadata, validity interval | monitor by default; **enforce** via `BEAN_ENFORCE_VALIDATION` / `--enforce-validation` (reaches `BlockValidator` only) | enforce flag plumbed (`FullNodeMain.java:585`) | **enforce (always)** via `LedgerValidator` | `BlockValidator.java:97-105,238-301`; rules in `LedgerValidator.java` |
+| **Phase-1 governance state** — DisallowedVoters, prev-action chaining, votes/return-account, pool-reg conservation | **deferred / monitor** (lenient resolver defers unknown actions) | same | partial | `LedgerValidator.java` GOV deferral comment (~`:576-581`); pool-reg conservation excluded |
+| **Phase-1 `ProposalDepositIncorrect`** | **monitor-only carve-out** on the follow path | same | **enforced (mempool)** | `BlockValidator.java:276-285` |
+| **Phase-2** — Plutus script eval + ex-unit budget | **always monitor-only — trusts the block's `is_valid` flag** (`r.valid() != bt.valid()` → log, never throw) | same | **enforce (mempool, since `2decd55c`)** | `BlockValidator.java:189-229,235-236`; trust point at `:202` |
+
+**What is already strong (do not re-litigate):**
+- **G1 cross-boundary epoch nonce η: fixed + confirmed live.** The double-fold idempotency bug is
+  fixed (`d2ddc509`, 2026-06-17); the byte-identical nonce oracle-compare + **5 live Preview
+  boundaries, 0 header divergences** are recorded in
+  [../reports/2026-06-16-oracle-match-validation.md](../reports/2026-06-16-oracle-match-validation.md)
+  §2 ("this was the last gate on the G3 header-validation enforce-flip"). The σ side is also
+  cross-confirmed (nesBcur fix `2113784c`; `LedgerStateCrossCheckIT` 3879/3879).
+- **Phase-1 enforce-flip: validated live on testnet.** Preprod e293→tip *and* Preview e1325→tip
+  were both followed to the tip in `--enforce-validation` with **0 real rejects**, crossing the
+  PV10→PV11 hard fork (same report, §summary). The `reg_drep` and `govActionDeposit`-staleness
+  false-rejects found by that soak are fixed (`9bc1186f`, `433280b8`, `b91ffb5d`).
+- **Header crypto is real** (`HeaderValidator.verify` checks opcert→KES→VRF→leader σ;
+  `consensus/.../HeaderValidator.java:96-141`).
+
+**So the honest one-liner:** the *machinery* is largely built and the *accept side* is testnet-soaked
+for header (multi-peer) and phase-1; what remains is (a) the **reject side** is barely tested,
+(b) **phase-2 still trusts `is_valid`** on the block path, (c) several phase-1 **carve-outs** are
+state-dependent, (d) the **single-peer header reject** path is unwired, and (e) **nothing is
+enforced on mainnet** (no mainnet soak).
+
+---
+
+## 3. The safety model (the discipline every workstream obeys)
+
+### 3.1 Two oracles, because the chain only proves one side
+
+- **Accept-side oracle = the chain itself.** Replaying/following the real chain in enforce mode
+  and observing **zero rejects** proves bean does not false-reject *valid* blocks. This is what
+  the soaks already do. **It says nothing about whether bean would reject an *invalid* block** —
+  the chain has none.
+- **Reject-side oracle = an adversarial corpus + a stock node.** To prove bean rejects what the
+  network rejects, we must *manufacture* invalid inputs (mutated headers, forged signatures,
+  double-spends, conservation violations, over-budget scripts, expired validity intervals, bad
+  opcert counters, …) and assert bean rejects each **with the same verdict class** a stock node
+  would. The repo already has a **`tx-fuzzer` module** — this plan makes it the reject-side engine.
+
+A flip to enforce is honest only when **both** oracles are green for that layer.
+
+### 3.2 Fail-closed, but recoverable — why multi-peer is the enforcing architecture
+
+Rejecting a followed block on a single TCP peer can only mean **halt** (you have no other chain
+source). That is fragile: one false-reject = dead node. On the **multi-peer** path, "reject" means
+**drop that peer's candidate and select another peer's valid chain** — enforcement degrades to
+*peer selection*, not death. Therefore: **the honest-enforcing node is the multi-peer node.**
+Single-peer enforce should `halt-and-alert` (loud, deliberate), never silently continue. This
+makes [chain-selection-multi-peer.md](chain-selection-multi-peer.md) a hard dependency of honest
+enforcement, not a parallel nicety.
+
+### 3.3 The flip procedure (identical for every layer)
+
+For each enforcement flip, in order:
+1. **Implement/complete** the rule(s); red→green→refactor with positive **and** negative unit
+   tests (rule 0/4/8).
+2. **Reject-side corpus green** — bean rejects every manufactured violation for that layer with
+   the correct verdict class (differential vs stock node where feasible).
+3. **Accept-side soak green** — ≥ N epochs (incl. ≥1 epoch boundary and ≥1 hard-fork crossing
+   where applicable) on Preprod **and** Preview in enforce mode: **0 false-rejects**. N grows with
+   risk (header/phase-1: ≥3 boundaries; phase-2: from-genesis + a broad historical window).
+4. **Mainnet soak** — the same, monitor-mode first (log-only) on mainnet to confirm zero
+   divergences against the real mainnet history, *before* any mainnet enforce.
+5. **Default-on decision** — only after 1-4, change the default from monitor to enforce for that
+   layer/path; keep the env/flag kill-switch (`BEAN_ENFORCE_VALIDATION=0`) to revert instantly.
+6. **Observability** — every reject emits a structured, greppable event (verdict class, slot,
+   txid/header-hash, peer); a divergence rate > 0 in production pages the operator.
+
+### 3.4 Non-negotiables
+- **No silent deferrals.** If a rule cannot yet be enforced, it is logged as `DEFERRED:<rule>` at
+  startup so the node's *own* status output is honest about what it does not enforce.
+- **No trust-the-flag in enforce mode.** Any path that consumes `is_valid`/a network verdict
+  instead of recomputing is itself a tracked gap (§6, WS-C).
+- **Never weaken a test to pass** (rule: tests are the spec).
+
+---
+
+## 4. Workstreams
+
+Each workstream: **goal → current → remaining work → gate(s) → done**.
+
+### WS-A — Header enforcement (Praos): single-peer reject + default-on
+
+- **Goal.** Every followed header is enforce-validated (opcert authorizes KES; KES sig over
+  header_body; VRF cert valid + output matches; leader value clears σ); an invalid header is
+  rejected on *both* paths.
+- **Current.** Multi-peer already enforces (`PeerHeaderValidator`). Single-peer `HeaderMonitor` is
+  monitor-only and does **not** take the enforce flag; it only feeds the producer's
+  `headerDiverged()` gate. G1 nonce + σ are fixed and live-confirmed.
+- **Remaining.**
+  1. Wire `enforceValidation` into the single-peer follow so a header that fails
+     `HeaderValidator.verify` **halts-and-alerts** (or, preferred, make multi-peer the default
+     production path and have single-peer enforce mean halt). Today the flag is dropped before
+     `HeaderMonitor` (`FullNodeMain.java:242` passes it to `BlockValidator` only).
+  2. Confirm leader-σ enforcement past the snapshot epoch uses the **live** per-epoch stake
+     distribution everywhere (multi-peer does via the winning validator + `LedgerStateTracker`;
+     single-peer must too, not fall back to crypto-only at `HeaderValidator.verify(..., false)`).
+  3. **Reject-side corpus (WS-D):** mutated KES sig, wrong VRF proof, replayed/rotated-out opcert
+     counter (CONS-5), future/past KES period, σ-too-low leader, malformed header.
+- **Gates.** Reject-corpus green; enforce-mode soak ≥3 boundaries Preprod+Preview, 0 false-rejects
+  (G1 already satisfies the nonce precondition); mainnet monitor soak clean.
+- **Done.** Single-peer header enforce wired + default-on after soak; `--ledger-peers` multi-peer
+  remains the recommended enforcing topology.
+
+### WS-B — Phase-1 ledger enforcement: default-on + close the carve-outs
+
+- **Goal.** All Conway phase-1 rules enforced on the follow path by default, no monitor-only
+  carve-outs.
+- **Current.** `BlockValidator` enforce flag works and was **soaked clean on testnet**; mempool
+  enforces always. Carve-outs remain.
+- **Remaining (each is a real gap):**
+  1. **`ProposalDepositIncorrect` (follow-path monitor-only, `BlockValidator.java:276-285`).** Root
+     cause: bean enacts governance pparam changes only at the *first* post-snapshot boundary, so a
+     later `govActionDeposit` change makes the check stale → false-reject. **Fix = recurring
+     per-epoch governance pparam enactment** (owned by
+     [conway-governance-pparam-enactment.md](conway-governance-pparam-enactment.md)). When enacted
+     per epoch, remove the carve-out and enforce it on the follow path like every other rule.
+  2. **State-dependent governance rules** (DisallowedVoters, GovActionsDoNotExist, prev-action
+     chaining `InvalidPrevGovActionId`, VotingOnExpiredGovAction, return-account existence;
+     `LedgerValidator.java` GOV deferral ~`:576-581`). **Fix = authoritative live CertState/gov
+     view** (committee/DRep/pool/gov-action state), then enforce the deferred checks.
+  3. **Pool-registration conservation (TX-11 excluded).** Conservation excludes pool-reg txs
+     because the deposit depends on registered-pool state bean does not track. **Fix = track the
+     pool/deposit CertState**, then include pool-reg in conservation.
+  4. **Audit every `r.skipValue()` / decode-but-don't-validate** in `ConwayTx.java` for any field
+     that is *validity-relevant but currently unchecked* (e.g. `script_data_hash` at
+     `ConwayTx.java:342` — must be computed and matched once phase-2 is enforced; see WS-C). Benign
+     CBOR navigation is fine; the audit's output is a `DEFERRED:` list (§3.4).
+- **Gates.** Per-rule reject-corpus green (double-spend, value-not-conserved, fee-too-small,
+  max-tx-size, max-val-size, bad witness, wrong-network, expired interval, extraneous/missing
+  witness, …); enforce soak ≥3 boundaries + hard-fork crossing, 0 false-rejects; mainnet monitor
+  clean.
+- **Done.** No phase-1 carve-outs; enforce default-on after soak; startup prints `DEFERRED:` =
+  empty for phase-1.
+
+### WS-C — Phase-2 enforcement: eliminate the `is_valid` trust (the long pole)
+
+- **Goal.** bean **recomputes** every Plutus script's validity *and* execution budget and rejects
+  a block whose `is_valid` flag disagrees with bean's verdict. Stop trusting `bt.valid()`
+  (`BlockValidator.java:202`).
+- **Why hardest.** A false-reject here halts on a valid block; correctness requires **byte-exact**
+  ScriptContext **and** an exact cost model **and** exact budget accounting (over-budget = script
+  failure) across **V1/V2/V3** and across **all historical scripts**, not just a soak window.
+- **Current.** UPLC conformance 999/999 (value + budget); CEK + all 101 builtins; mempool enforces
+  phase-2 (`2decd55c`); the big live eval divergence (V3 inline-datum, ~10010×) is fixed
+  (`af0a6c22`) and the Preprod e293→tip deep catch-up shows **phase2=0** on that range
+  ([../reports/2026-06-16-oracle-match-validation.md](../reports/2026-06-16-oracle-match-validation.md)).
+  But the **block path still trusts the flag**, and tails remain (roadmap §9.2: `HEAD_LIST` ~98×,
+  memory-budget precision false-exhaust ~7×).
+- **Remaining (owned by [phase-2-enforcement.md](phase-2-enforcement.md); summarized here):**
+  1. **Reference-script resolution from the UTxO/resolved outputs** (not just the witness set), incl.
+     the snapshot loaders that drop `referenceScript` (see memory: phase2-pv11-soak-inventory) and
+     intra-block resolution. Without this, real validators report "no Plutus script found."
+  2. **Byte-exact ScriptContext** for V1/V2/V3 (stages A/B) — finish B5 (proposals) and verify
+     against the `TranslationGolden`/ctxdump oracle for every TxInfo field.
+  3. **Exact cost model + `script_data_hash`** (stage C): language views, `script_data_hash`
+     computed and matched (`ConwayTx.java:342` no longer skipped), budget precision so memory/CPU
+     accounting is bit-exact (kills the ~7× false-exhaust).
+  4. **Close the eval tails** (`HEAD_LIST`, etc.) to 0 on a fresh post-fix soak.
+  5. **From-genesis / broad-history differential** — recompute `is_valid` for a large historical
+     window (ideally from genesis on testnet, sampled on mainnet) and match the chain's flag
+     **exactly** in both directions (bean-accepts-but-chain-failed *and* vice versa = 0).
+  6. **Flip:** add the block-path phase-2 enforce (recompute → reject on mismatch), gated like all
+     others; default-off until 1-5 are green; mempool stays enforcing throughout.
+- **Gates.** Reject-corpus green (over-budget script, failing validator, wrong redeemer, missing
+  datum, bad `script_data_hash`); from-genesis differential = 0 mismatches; phase-2 soak (Preprod +
+  Preview + mainnet monitor) = 0.
+- **Done.** `is_valid` is never trusted in enforce mode; block-path phase-2 enforce default-on
+  after the from-genesis differential and soaks.
+
+### WS-D — The reject-side / adversarial corpus (makes any flip *honest*)
+
+- **Goal.** A reusable, growing corpus of **known-invalid** headers, txs, and blocks, one per rule
+  /verdict class, asserting bean rejects each with the correct class — the reject-side oracle (§3.1).
+- **Current.** Per-rule positive+negative *unit* tests exist; 44 regression tests; the `tx-fuzzer`
+  module exists. There is no single consolidated "rejects-exactly-what-the-network-rejects"
+  differential suite.
+- **Remaining.**
+  1. Build the corpus from three sources: (a) **mutation** of real on-chain blocks/txs (flip a
+     byte in a sig, drop a witness, inflate an output, expire the interval) via `tx-fuzzer`; (b)
+     **hand-crafted** vectors per rule class; (c) **ported upstream** ledger/consensus negative
+     vectors (Apache-2.0).
+  2. **Differential where feasible:** submit the manufactured-invalid tx to a stock cardano-node
+     (mempool) / build the invalid block on a devnet and confirm the stock node rejects it with a
+     matching error class — so bean's reject set is pinned to the node's, not to our own opinion.
+  3. A `make verify-rejects` target that runs the corpus; a flip is blocked until its layer's
+     corpus is green.
+- **Gate/Done.** Each layer (WS-A/B/C) has a non-empty reject-corpus that is green before that
+  layer's enforce flips; the corpus is wired into `make verify-rules` adjacent checks.
+
+### WS-E — Cross-cutting: mainnet soak, observability, default-on, trust-point removal
+
+- **Mainnet soak.** Nothing is enforced on mainnet (no mainnet soak). Add a mainnet **monitor**
+  soak harness (chain-as-oracle from a mainnet Mithril snapshot) per layer; only after a clean
+  mainnet monitor run does a mainnet enforce flip become eligible. (Needs the off-heap UTxO ladder,
+  ADR-0006/0010, so mainnet sync does not OOM — a hard dependency.)
+- **Observability + kill-switch.** Structured reject events; a production divergence-rate alarm;
+  `BEAN_ENFORCE_VALIDATION=0` (and per-layer equivalents) as instant reverts; a startup banner that
+  **prints exactly which layers/paths are enforcing vs monitoring** (so the node is honest about
+  itself).
+- **Trust-point register.** Maintain an explicit list of every place bean consumes a network
+  verdict instead of recomputing (today: `is_valid` at `BlockValidator.java:202,220`;
+  `LedgerValidator` apply-as-invalid decision). Each must be eliminated or justified; the list
+  shrinks to "none unjustified" at done.
+- **Honest status surface.** `query`/log output and docs must state the enforcement posture
+  truthfully (the table in §2) — no "fully validating node" claim until §7 is all-checked.
+
+---
+
+## 5. Sequencing & dependencies
+
+```
+                 ┌──────────────────────────────────────────────┐
+   DONE/LIVE  →  │ G1 nonce (d2ddc509) · σ live · phase-1 enforce │  (testnet accept-side)
+                 │ soaked · multi-peer header enforce            │
+                 └───────────────┬──────────────────────────────┘
+                                 │
+   WS-D (reject corpus) ─────────┤  (cross-cuts everything; build first, grow per layer)
+                                 │
+        ┌────────────────────────┼─────────────────────────┐
+        ▼                        ▼                         ▼
+  WS-A header              WS-B phase-1               WS-C phase-2  (long pole)
+  single-peer reject       close carve-outs            kill is_valid trust
+  + default-on            (needs gov pparam            (needs ref-scripts,
+                           enactment + CertState)       byte-exact ctx+budget,
+        │                        │                      from-genesis diff)
+        └────────────┬───────────┘                         │
+                     ▼                                      │
+              chain-selection-multi-peer.md  ◄──────────────┘ (fail-closed = de-peer, not halt)
+                     │
+                     ▼
+              WS-E mainnet monitor soak  →  per-layer mainnet enforce flips
+              (needs off-heap UTxO ladder, ADR-0006/0010)
+```
+
+- **Header (WS-A)** and **phase-1 default-on (WS-B core)** are the nearest: machinery + testnet
+  accept-side are done; they need the reject corpus (WS-D) and the single-peer wiring.
+- **Phase-1 carve-outs (WS-B 1-3)** depend on governance pparam enactment + authoritative CertState.
+- **Phase-2 (WS-C)** is the long pole and the deepest honesty gap (`is_valid` trust).
+- **Mainnet (WS-E)** is last and depends on off-heap storage.
+
+---
+
+## 6. The trust-point register (must reach "none unjustified")
+
+| Trust point | Where | Plan |
+|---|---|---|
+| Block phase-2 `is_valid` flag | `BlockValidator.java:202` (compare), `:220` (output production) | WS-C — recompute + reject on mismatch |
+| Apply-as-invalid decision keys off `bt.valid()`/`phase2.valid()` | `LedgerValidator` (`~:211`) | WS-C — once phase-2 recomputed, drive from bean's verdict |
+| Single-peer header: accept regardless of validation | `HeaderMonitor` (monitor-only) | WS-A — reject/halt on failure |
+| `ProposalDepositIncorrect` follow-path skip | `BlockValidator.java:276-285` | WS-B1 — per-epoch gov pparam enactment, then enforce |
+| Governance state checks deferred | `LedgerValidator` GOV deferral | WS-B2 — authoritative CertState/gov view |
+| `script_data_hash` decoded, not validated | `ConwayTx.java:342` | WS-C3 — compute + match |
+
+---
+
+## 7. Definition of done — the honest-enforcing checklist
+
+bean is an honest enforcing node when **all** are true:
+
+- [ ] **Header:** every followed header enforce-validated on both paths; single-peer rejects/halts;
+      reject-corpus green; ≥3-boundary enforce soak (Preprod+Preview) 0 false-rejects.
+- [ ] **Phase-1:** all rules enforced by default; **no** monitor-only carve-outs
+      (`ProposalDepositIncorrect` enforced; governance-state checks live; pool-reg in conservation);
+      reject-corpus green; enforce soak incl. hard-fork crossing, 0 false-rejects.
+- [ ] **Phase-2:** `is_valid` recomputed, block rejected on mismatch; reference scripts resolved;
+      ScriptContext + cost model + budget byte-exact across V1/V2/V3; from-genesis differential = 0;
+      reject-corpus green.
+- [ ] **Trust-point register (§6):** empty of unjustified entries.
+- [ ] **Reject-side (WS-D):** a maintained adversarial corpus, green per layer, pinned to a stock
+      node's verdicts where feasible; `make verify-rejects` exists and gates flips.
+- [ ] **Fail-closed & recoverable:** multi-peer reject = de-peer to a valid chain; single-peer
+      reject = halt-and-alert; instant kill-switch; structured reject telemetry + divergence alarm.
+- [ ] **Mainnet:** clean mainnet monitor soak per layer (off-heap UTxO landed) **before** any
+      mainnet enforce; mainnet enforce flips done deliberately, one layer at a time.
+- [ ] **Honest self-report:** startup banner + docs state the true per-layer/per-path posture; no
+      "fully validating" claim until this list is complete.
+
+---
+
+## 8. Risks & non-goals
+
+- **#1 risk — false-reject halts a valid follow.** Mitigation: the §3 discipline (reject-corpus +
+  accept soak + multi-peer de-peer + kill-switch). Never flip a default without both oracles green.
+- **Phase-2 budget precision** is a silent false-reject source (over-counting CPU/mem → reject a
+  valid block). It needs bit-exact accounting, not "close enough" — gate WS-C on it.
+- **Stale assumptions on a live chain** (the governance pparam staleness class) recur whenever bean
+  validates against a frozen view; the structural fix is *maintained live state*, not per-incident
+  carve-outs.
+- **Non-goals (here):** chain-selection internals (own plan), block production correctness (own
+  plan), off-heap storage mechanics (ADR-0006/0010) — referenced as dependencies, not specified.
+
+---
+
+*Refs:* [../reports/2026-06-16-oracle-match-validation.md](../reports/2026-06-16-oracle-match-validation.md)
+(current soak truth) · [../roadmap.md](../roadmap.md) §9 (stale on G1/header-flag — see §2) ·
+[phase-2-enforcement.md](phase-2-enforcement.md) · [block-producer-readiness.md](block-producer-readiness.md)
+· [chain-selection-multi-peer.md](chain-selection-multi-peer.md) ·
+[conway-governance-pparam-enactment.md](conway-governance-pparam-enactment.md) ·
+`HeaderValidator.java` · `HeaderMonitor.java` · `PeerHeaderValidator.java` · `BlockValidator.java`
+· `LedgerValidator.java` · `Phase2Validator.java` · the `tx-fuzzer` module.
