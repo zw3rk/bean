@@ -65,3 +65,29 @@ re-measurement on the idle box (`intelligence`, latest binary with #30 + dalek)
 is the cross-check. Note also `--discover N` overshoots (target 50 → 212 found;
 the transitive BFS returns a whole frontier), so the pool was ~200–360 for every
 config and only `--fetch-conns` truly varied.
+
+## Validation-only baseline — the compute ceiling (idle box)
+
+To separate compute from network, replayed the full Mithril-verified mainnet
+immutable (8811 chunks, 214 GB) with **no network** on the idle box
+(`intelligence`, 8c/62 GB; latest binary — sharded fold + ed25519-dalek batch +
+the #30 index sidecar). `genesisReplay`, 44 GB heap.
+
+**Result: full genesis→tip validation in 1383 s (~23 min)** — 88,773 tx/s,
+121.8 M txs (2.40 M Byron + 119.41 M segwit), 11.14 M live UTxO at tip, **0
+violations** (deposit/witness/conservation) across every era. That is
+214 GB / 1383 s ≈ **155 MB/s of validated chain** on 8 cores — *faster* than the
+~40 min reference, and above the ~100 MB/s link.
+
+### The two numbers together
+
+| path | throughput | bound by |
+|------|-----------|----------|
+| validation only (disk → validate, no network) | **~155 MB/s** (23 min full) | nothing yet — scales with cores |
+| network from-genesis (the sweep) | bursts ~100 MB/s, **~25 % duty ⇒ ~25–40 MB/s sustained** | intermittency (per-relaunch rescan + header pacing) |
+
+Compute is **not** the bottleneck — it runs at ~1.5× the link. The from-genesis
+*network* sync is held back purely by intermittency, exactly the levers #30 (no
+rescan on resume) and the turbo path (no header-stream pacing) target. Closing
+that gap lets the network sync approach the ~100 MB/s link, and the compute
+baseline shows validation keeps up beyond that.
