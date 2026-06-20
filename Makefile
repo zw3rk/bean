@@ -75,7 +75,7 @@ C_CY  := \033[36m
         genesis-replay ed25519-batch-lib forge-graph \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
-        sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events
+        sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -229,6 +229,14 @@ sentry-fly-mem: ## ✈  Peak (VmHWM) + current (VmRSS) RSS of the sentry JVM —
 
 sentry-fly-events: ## ✈  Tail the captured-event stream on the fly machine (/data/out/events.jsonl)
 	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly ssh console -C "tail -n 30 /data/out/events.jsonl"'
+
+# A globe-spanning default spread (1 sentry per region, 6 continents). Override SENTRY_REGIONS=...
+SENTRY_REGIONS ?= ams,fra,lhr,ord,iad,sjc,gru,scl,jnb,bom,sin,nrt,hkg,syd
+sentry-fly-scale: ## ✈  Spread the fleet: one 256MB sentry per region (SENTRY_REGIONS=ams,fra,…)
+	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly scale count $$(echo $(SENTRY_REGIONS) | tr "," "\n" | grep -c .) --region $(SENTRY_REGIONS)'
+
+sentry-fly-status: ## ✈  Show the fleet's machines + regions
+	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly status'
 
 # self-contained distributions (bin/ + lib/) for deployment — pure JDK, no native
 SENTRY_APPS  := sentry-ingest sentry-enricher sentry-forktracker sentry-agent
