@@ -248,12 +248,16 @@ public final class SentryAgent implements AutoCloseable {
       }
       StringBuilder nets = new StringBuilder();
       for (FollowGroup g : groups) {
+        // peers=connected/target, pool=discovered candidates (incl. seeds). pool>peers ⇒ discovered
+        // peers are failing to connect; pool==seeds ⇒ PeerSharing yielded nothing.
         nets.append(g.unit.network().tag())
             .append(":")
             .append(g.activeFollowers.get())
             .append("/")
             .append(g.unit.targetPeers())
-            .append(" ");
+            .append("(pool=")
+            .append(g.pool.knownCount())
+            .append(") ");
       }
       StringBuilder line =
           new StringBuilder(

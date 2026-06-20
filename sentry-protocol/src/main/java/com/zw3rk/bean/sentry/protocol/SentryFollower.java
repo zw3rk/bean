@@ -163,8 +163,15 @@ public final class SentryFollower {
           throw new ProtocolException("handshake refused by " + peer + ": " + hs);
         }
         consecutiveFailures = 0; // a live, handshaking peer — reset the give-up counter
+        // Diagnostic: record whether the peer negotiated PeerSharing — if "disabled", this relay
+        // will never hand us peers, so the follow set can't grow past the seeds.
+        String peerSharing =
+            accepted.data().peerSharing() >= Handshake.PEER_SHARING_ENABLED
+                ? "peer-sharing=enabled"
+                : "peer-sharing=disabled";
         sink.publish(
-            peerEvent("peer_handshake_complete", String.valueOf(accepted.version()), ""), ctx);
+            peerEvent("peer_handshake_complete", String.valueOf(accepted.version()), peerSharing),
+            ctx);
         runConnection(mux, ctx, running, accepted.data().peerSharing());
       } catch (RuntimeException disconnect) {
         if (!running.getAsBoolean()) {
@@ -245,7 +252,7 @@ public final class SentryFollower {
                       mux.responderChannel(MiniProtocolId.PEER_SHARING),
                       amount -> java.util.List.of())
                   ::run);
-      Thread.ofVirtual().name("sentry-peershare").start(() -> peerShareLoop(mux, running));
+      Thread.ofVirtual().name("sentry-peershare").start(() -> peerShareLoop(mux, ctx, running));
     }
 
     // KeepAlive: an initial probe, then periodic probes on a side thread so the foreground can run
@@ -264,11 +271,13 @@ public final class SentryFollower {
    * them to the {@link PeerSink} (the agent's pool). Runs on a side thread for the connection's
    * lifetime; a drop or stop ends it.
    */
-  private void peerShareLoop(Mux mux, BooleanSupplier running) {
+  private void peerShareLoop(Mux mux, PeerContext ctx, BooleanSupplier running) {
     PeerSharingClient client = new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING));
     try {
       while (running.getAsBoolean()) {
         var shared = client.requestPeers(config.peerShareAmount());
+        // Diagnostic: how many addresses this peer shared this round (0 ⇒ it shares nothing).
+        sink.publish(peerEvent("peer_sharing", String.valueOf(shared.size()), ""), ctx);
         if (!shared.isEmpty()) {
           peerSink.discovered(PeerAddresses.fromShared(shared));
         }
