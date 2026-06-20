@@ -1,0 +1,163 @@
+{
+  "project": {
+    "name": "cardano-bean",
+    "description": "A Cardano node implemented in Java 25 LTS, built with Claude Code via /goal-oriented development",
+    "language": "Java",
+    "java_version": "25 (Temurin JDK 25.0.3)",
+    "build_tool": "Gradle 9.4.1 (Kotlin DSL) inside a nix dev shell; Makefile entrypoint",
+    "repo_path": "/Users/angerman/Projects/iohk/cardano-bean",
+    "first_commit_date": "2026-06-07T11:32:31+09:00",
+    "first_commit": "9135bb9a",
+    "inspected_commit": "1eae7e00",
+    "inspected_date": "2026-06-20T14:26:21+09:00",
+    "commits_master": 1185,
+    "commits_all_branches": 2537,
+    "active_days": 14,
+    "java_files": 909,
+    "java_loc": 147302,
+    "test_methods": 1967,
+    "test_files": 362,
+    "regression_tests": 44,
+    "gradle_modules": 19,
+    "uplc_conformance": "999/999"
+  },
+  "headline": {
+    "day_numbering": "Day 1 = 2026-06-07 (first commit); Day 12 = 2026-06-18 (first adopted block). No Day 0.",
+    "elapsed_days_first_commit_to_first_adopted_block": 11,
+    "first_adopted_block_day_index": 12,
+    "forge_pipeline_assembled_day_index": 1,
+    "forge_pipeline_day1_caveat": "The first-day forge was NOT node-adoptable (needed a9b09ff7 on Day 2) and its VRF was bound to the wrong draft variant. Not a chain-valid, network-accepted block.",
+    "network": "Cardano Preview (testnet-magic 2)",
+    "first_adopted_block_timestamp": "2026-06-18T03:05:30Z",
+    "first_adopted_block_hash": "8bb143b068f96aa12a9afa18eade5fb9ea8403c0db9b76f49d0da740f5235918",
+    "first_adopted_block_slot": 115095930,
+    "first_adopted_block_number": 4393074,
+    "first_adopted_block_epoch": 1332,
+    "first_adopted_block_pool_ticker": "BEAN2",
+    "first_adopted_block_pool_id": "pool1sv3j5vd87d5kyrtpqtctf24sdf7s2lm9tu8xpkzrejsqknxrs7g",
+    "first_forged_block_orphaned": true,
+    "first_forged_block_slot": 114954827,
+    "first_forged_block_date": "2026-06-16T11:53:47Z",
+    "total_adopted_blocks_all_pools": 12,
+    "producing_pools": 7,
+    "source": "koios preview.koios.rest /pool_blocks (all 20 bean pools swept)",
+    "confidence": "high"
+  },
+  "milestones": [
+    {
+      "date": "2026-06-07",
+      "commit": "9135bb9a",
+      "title": "Scaffold",
+      "description": "Empty repo: nix flake + Apache-2.0 foundation, Makefile, 16-rule CLAUDE.md",
+      "evidence": ["9135bb9a", "414ce111", "205a0d56"],
+      "slide_angle": "11:32 — the empty repo"
+    },
+    {
+      "date": "2026-06-07",
+      "commit": "9d034e4e",
+      "title": "M1 — talk & follow",
+      "description": "First N2N handshake at 12:05 (33 min in); chain-sync + Conway header decode; follow Preview live (handshake v14)",
+      "evidence": ["9d034e4e", "e9aa92f6", "7db153e9", "fae7b6e7"],
+      "slide_angle": "Talking to the network 33 minutes after init"
+    },
+    {
+      "date": "2026-06-07",
+      "commit": "411d0fa8",
+      "title": "M2 — validating relay",
+      "description": "Phase-1 UTXO/UTXOW validation from a Conway snapshot",
+      "evidence": ["411d0fa8", "36c7229e"],
+      "slide_angle": "Validated the ledger before lunch on day 1"
+    },
+    {
+      "date": "2026-06-07",
+      "commit": "48eb70e6",
+      "title": "M3 — forge pipeline assembled (not yet node-adoptable)",
+      "description": "Forge PIPELINE assembled on the first day (BlockForge at 23:06, real libsodium VRF binding c41b5467 at 22:26, KES). NOT yet node-adoptable (needed a9b09ff7 on Day 2) and VRF bound to the wrong draft variant; 'fast' = the pipeline came together, not a chain-valid network-accepted block.",
+      "evidence": ["48eb70e6", "c41b5467", "626709aa"],
+      "slide_angle": "The forge pipeline came together on day one (caveat: not yet node-adoptable)"
+    },
+    {
+      "date": "2026-06-08",
+      "commit": "9f4a5f86",
+      "title": "M3.5 gate — stock node adopts our block byte-for-byte",
+      "description": "A stock cardano-node adopts cardano-bean's forged blocks byte-for-byte on a Conway devnet (load-bearing fix a9b09ff7: hash full header, wrap [7,conway_block])",
+      "evidence": ["9f4a5f86", "a9b09ff7", "DevnetForgeAsPoolIT"],
+      "slide_angle": "External brutal oracle: the real node accepts our bytes"
+    },
+    {
+      "date": "2026-06-08",
+      "commit": "176f045e",
+      "title": "M4.2 — cardano-cli submits through bean",
+      "description": "A stock cardano-cli submits a Conway tx through bean's N2C Unix socket; bean computes the byte-identical txid",
+      "evidence": ["88efb894", "176f045e"],
+      "slide_angle": "Be the node cardano-cli talks to"
+    },
+    {
+      "date": "2026-06-09",
+      "commit": "aac898ea",
+      "title": "M4.5 gate — pool registered on Preview through bean",
+      "description": "cardano-cli registers the BEAN stake pool on Preview by submitting through bean's socket; bean diffuses it; it lands on-chain (koios tx 3f22591b...)",
+      "evidence": ["aac898ea", "3f22591b0cf3be752b480d957c26bd087af6655fe04b031b697c37b28e085e13"],
+      "slide_angle": "Bean registers its own pool through itself"
+    },
+    {
+      "date": "2026-06-12",
+      "commit": "72423490",
+      "title": "M5 — 100% UPLC conformance",
+      "description": "999/999 upstream UPLC conformance (value + execution budget); completing builtins + the 1-based de Bruijn fix",
+      "evidence": ["72423490", "ce2b91cf", "f13660a2"],
+      "slide_angle": "999/999 against the real Plutus corpus"
+    },
+    {
+      "date": "2026-06-16",
+      "commit": "ADR-0017",
+      "title": "First Preview forge — ORPHANED",
+      "description": "Forged a valid block at slot 114954827, but FullNodeMain ran no responders so it never diffused; koios never saw it",
+      "evidence": ["lode/decisions/0017-unified-n2n-diffusion-layer.md", "lode/plan/n2n-multipeer-diffusion.md"],
+      "slide_angle": "A block the network would accept, served to nobody"
+    },
+    {
+      "date": "2026-06-17",
+      "commit": "ADR-0017",
+      "title": "Diffusion fix — unified duplex N2N layer",
+      "description": "N2nDuplex serves our chain back over the dialed connection (diffusion behind NAT); producer-η under multi-peer, inbound-junk, per-IP cap and self-loop fixes follow",
+      "evidence": ["lode/decisions/0017-unified-n2n-diffusion-layer.md"],
+      "slide_angle": "One handshake, both directions — now we can be heard"
+    },
+    {
+      "date": "2026-06-18",
+      "commit": "(ADR-0017 build)",
+      "title": "First block ADOPTED on the canonical Preview chain",
+      "description": "BEAN2 block 4393074 (slot 115095930) lands on the canonical Preview chain — the first bean block the network kept",
+      "evidence": ["koios /pool_blocks", "8bb143b068f96aa12a9afa18eade5fb9ea8403c0db9b76f49d0da740f5235918"],
+      "slide_angle": "Zero to one: Day 12"
+    }
+  ],
+  "best_code_excerpts": [
+    {"title": "The forge loop", "file": "consensus/.../ForgeLoop.java", "lines": "174-274", "commit_introduced": "see code_excerpts.md", "why_it_matters": "VRF -> leader -> KES-sign -> header -> block, byte-exact", "slide_angle": "Where a block is born"},
+    {"title": "The 8-byte mux SDU header", "file": "network-mux/.../SduHeader.java", "lines": "53-80", "commit_introduced": "see code_excerpts.md", "why_it_matters": "the wire framing every mini-protocol multiplexes over", "slide_angle": "Cardano on the wire, in 8 bytes"},
+    {"title": "CBOR-in-CBOR tag-24 byte preservation", "file": "cbor/.../CborReader.java", "lines": "231-242", "commit_introduced": "see code_excerpts.md", "why_it_matters": "hashes are over the ORIGINAL wrapped bytes, never a re-encoding", "slide_angle": "Where spec meets Java reality"},
+    {"title": "Praos leader election (sigma<=0 before f>=1)", "file": "consensus/.../LeaderElection.java", "lines": "58-89", "commit_introduced": "see code_excerpts.md", "why_it_matters": "the 'VRF puzzle' was actually leadership ordering", "slide_angle": "The bug that looked like crypto"},
+    {"title": "KES signs the header_body (Sum6KES)", "file": "consensus/.../BlockForge.java", "lines": "139-186", "commit_introduced": "see code_excerpts.md", "why_it_matters": "KES signs serialize'(pvMajor, header_body) — exact bytes", "slide_angle": "Signing the right bytes"},
+    {"title": "Nonce double-fold guard (should not have worked)", "file": "consensus/.../HeaderMonitor.java", "lines": "264-272", "commit_introduced": "d2ddc509", "why_it_matters": "a one-line idempotency guard fixed 82% header divergence past a live boundary", "slide_angle": "One line, 82% -> 0%"},
+    {"title": "1-based de Bruijn (should not have worked)", "file": "plutus-uplc/.../CekMachine.java", "lines": "111-137", "commit_introduced": "72423490", "why_it_matters": "0-based lookup mis-resolved real flat-decoded scripts; invisible to the named corpus", "slide_angle": "Off-by-one the tests couldn't see"},
+    {"title": "Empty-multiasset decode leniency", "file": "ledger-conway/.../ConwayOutputCodec.java", "lines": "263-278", "commit_introduced": "bb462b99", "why_it_matters": "decode [coin,{}] as ada because the chain really does that", "slide_angle": "Match the ledger's leniency, not the CDDL"}
+  ],
+  "funny_failures": [
+    {"title": "The orphaned first block", "symptom": "forged a valid Preview block a stock node would adopt; koios never saw it", "root_cause": "FullNodeMain ran no responder protocols, so the block was served to no peer (N2N propagation is pull-based)", "fix": "ADR-0017 unified duplex N2nDuplex diffusion layer", "evidence": ["lode/decisions/0017-unified-n2n-diffusion-layer.md", "lode/plan/n2n-multipeer-diffusion.md"], "slide_angle": "A node that could forge a block the network would accept, and then didn't tell anyone"},
+    {"title": "The nonce double-fold", "symptom": "live producer diverged on ~82% of headers past an epoch boundary, 0 forges", "root_cause": "the follow loop re-delivers blocks and double-counted VRF into the candidate epoch nonce; the replay diagnostic structurally couldn't reproduce it (in-order, no dupes)", "fix": "lastFoldedSlot idempotency guard", "evidence": ["d2ddc509", "Regression_nonce_duplicate_block_double_fold"], "slide_angle": "The diagnostic that proved it clean couldn't reproduce it"},
+    {"title": "The de Bruijn off-by-one", "symptom": "real flat-decoded scripts mis-resolved variables; conformance stayed 100%", "root_cause": "commit 56fd2b6b 'switch to 0-based de Bruijn' was wrong; the textual corpus uses names, not indices", "fix": "1-based end-to-end", "evidence": ["72423490", "Regression_flat_debruijn_one_based_eval"], "slide_angle": "A commit literally titled with the wrong fix"},
+    {"title": "Invented builtin flat tags", "symptom": "999/999 green, yet real scripts ran the wrong builtin (tag 16 -> sha2_256 not lessThanByteString)", "root_cause": "bean's builtin flat-tag numbering diverged from canonical DefaultFun from tag 16; the corpus addresses builtins by name", "fix": "use the canonical Flat map", "evidence": ["0ef39e90", "Regression_builtin_flat_tags", "lode/research/plutus/builtin-flat-tags.md"], "slide_angle": "100% conformant and wrong at the same time"},
+    {"title": "The min-fee off-by-one", "symptom": "aux-bearing txs false-rejected on fee; no-aux txs fine", "root_cause": "sized the tx as [body,wits,is_valid] instead of [body,wits,aux]; is_valid and null are both 1 byte so the test cases coincided", "fix": "size over the correct 3-element shape", "evidence": ["5ea9c935", "wallet-send-pipeline-and-fee-size"], "slide_angle": "1 == 1, until it doesn't"}
+  ],
+  "safe_slide_claims": [
+    {"claim": "Empty Java repo to a block on the canonical Cardano Preview chain in ~11 days", "evidence": ["9135bb9a (2026-06-07)", "koios block 4393074 (2026-06-18)"], "confidence": "high", "suggested_slide": "Timeline / first-block"},
+    {"claim": "The forge pipeline came together on the first day with real library-backed crypto (not stubs); the block was not yet node-adoptable (that was Day 2)", "evidence": ["48eb70e6 (2026-06-07 23:06)", "c41b5467 (libsodium VRF)", "a9b09ff7 (Day-2 adoptability fix)"], "confidence": "medium-repo-internal", "suggested_slide": "First-day sprint"},
+    {"claim": "A stock cardano-node adopts our forged blocks byte-for-byte", "evidence": ["9f4a5f86 (M3.5)", "DevnetForgeAsPoolIT"], "confidence": "high", "suggested_slide": "External brutal oracle"},
+    {"claim": "The hard part wasn't cryptography, it was being heard: our first real Preview forge was orphaned because we served it to no one", "evidence": ["ADR-0017"], "confidence": "high", "suggested_slide": "Pipeline day one, adopted Day 12"},
+    {"claim": "999/999 UPLC conformance, result and execution budget", "evidence": ["72423490", "ConformanceTest"], "confidence": "high", "suggested_slide": "Plutus VM"},
+    {"claim": "We wrote a CBOR codec, mux, every mini-protocol, a Conway ledger, Praos consensus and a Plutus VM, but zero cryptographic primitives (rule 10)", "evidence": ["CLAUDE.md crypto policy", "deleted BLS f699dae3"], "confidence": "high", "suggested_slide": "What we refused to write"},
+    {"claim": "The bugs that mattered were invisible to passing tests; only the live network / a real script / a stock-node oracle caught them", "evidence": ["funny_failures.md"], "confidence": "high", "suggested_slide": "Reality is the oracle"},
+    {"claim": "About 12,275 lines of Java per adopted block; about 99 commits each", "evidence": ["metrics.md sections 7-8"], "confidence": "high", "suggested_slide": "Absurd metrics"}
+  ]
+}

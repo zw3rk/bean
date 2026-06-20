@@ -1,0 +1,487 @@
+7e15f816 docs(turbo-p2p): scope the intermittency fix — two causes (header pace + straggler HOL)
+a516acb1 forge: producer on a dedicated platform thread — wake-jitter fix (#65)
+eb6228ae analysis: panel C on a slot-start axis (selection→forge→announce→pulls)
+50b9e55d analysis: fix bars/donut title overlap in the mean panel
+a034368b docs(turbo-p2p): record the A/B regression-fix + that the clean A/B is infra-blocked
+adf10c08 docs(indexer): record cquisitor as a debugging/differential oracle (ADR-0011)
+6ce9fc56 fix(bean-index): real mainnet data fixes SundaeSwap + jpg.store adapters (ADR-0011 #40/#41)
+6e05040b fix(bean-index): real mainnet data fixes SundaeSwap + jpg.store adapters (ADR-0011 #40/#41)
+20e4e13b sync(turbo-p2p): PeerScoreboard — EWMA per-peer fetch throughput + failures (#1)
+844ab998 sync: parallelize the per-block header hash in the store (M8-net #29)
+44a4c62a docs: record the two M8-net sync bugs (ns8 header arm, PeerSharing IPv4 byte order)
+d5eb253f sync: fix ns8 header era→block-arm offset at the Byron→Shelley boundary (M8-net #26)
+30da1d0a docs: record pool-retirement σ fix in the genesis-sync plan (M8.2)
+fedd71cf sync: P2P peer discovery + parallel fetch with failover (M8-net #26)
+02cb7601 network: generic segwit header->Point decoder (M8-net, stage 1 brick)
+7dd11b7a sentry: C1b — claim RPC wire types + CBOR codec
+82b3f185 test(bean-index): jqwik property tests — IndexSegment differential + rollback idempotence
+2ef45319 feat(bean-index): CIP-68 datum metadata + Plutus Data decoder (ADR-0011 Tier 1.5)
+68145787 test(bean-index): rollback-aware index reorg coverage (ADR-0011 Tier 1)
+28feaee1 analysis: fix bars/donut title overlap in the mean panel
+aff624b5 test(bean-index): jqwik property tests — IndexSegment differential + rollback idempotence
+9fd76fb8 sync: parallelize the per-block header hash in the store (M8-net #29)
+07212d83 feat(bean-index): CIP-68 datum metadata + Plutus Data decoder (ADR-0011 Tier 1.5)
+6bc7d161 test(bean-index): rollback-aware index reorg coverage (ADR-0011 Tier 1)
+05b12ff4 forge: per-stage timing — split slot→bytes into wake / vrf / kes / enc / append
+3b1cc1f1 docs: record the two M8-net sync bugs (ns8 header arm, PeerSharing IPv4 byte order)
+feb42f6c plutus-uplc: explicit depth cap on Builtins.skipCborValue (F6)
+aa16cdb7 ledger-conway: tighten standalone tx decode to match the ledger (F2/F3/F4)
+923ca430 sync: fix ns8 header era→block-arm offset at the Byron→Shelley boundary (M8-net #26)
+97aa3864 docs: record pool-retirement σ fix in the genesis-sync plan (M8.2)
+ba83da53 plutus-uplc: explicit depth cap on Builtins.skipCborValue (F6)
+9fccfa9b docs: correct nlb root cause — separateDebugInfo, not "use ext4 store"
+cbf3d042 docs: root-cause the aarch64-linux bundle failure (virtiofs store)
+c724ce57 sync: P2P peer discovery + parallel fetch with failover (M8-net #26)
+6de7c63e docs: correct nlb root cause — separateDebugInfo, not "use ext4 store"
+2c055dc4 docs: root-cause the aarch64-linux bundle failure (virtiofs store)
+80df1bce sentry: F2 — bean-sentry-forktracker (block DAG: competing tips + rollbacks)
+0e6c2489 ledger-conway: tighten standalone tx decode to match the ledger (F2/F3/F4)
+604a21df sentry: F1 — machine-readable CBOR event feed from the ingest
+c91fd3e5 sentry: E1 — bean-sentry-enricher structural decoders (block tx-ids + txid)
+cfcf0eb8 network: generic segwit header->Point decoder (M8-net, stage 1 brick)
+a10326a2 sentry: I1 — ingest batch wire format (shared CBOR codec)
+45f0198f node: diffuse mempool txs by txid, not a positional cursor (fixes dropped 2nd tx)
+a9fd286a plutus-uplc: flat decoder rejects trailing bytes + over-range indices (U-4, U-7)
+dc57367b plutus-uplc: bound flat-decoder recursion depth — fail closed, not StackOverflow (U-1)
+3f7ffbbc network-protocols: decode Dijkstra ranking blocks in BlockView
+cfe3fa5a perf: correct the off-heap decode claim — it is decode-neutral, not 35% slower
+da88c056 sentry: S0 — event model (CBOR) + crash-safe local spool
+8af06c73 ledger/replay: zero-copy MemorySegment overloads for ConwayTx decoders (#5, #22 L1)
+2a24c183 plutus-uplc: flat decoder rejects trailing bytes + over-range indices (U-4, U-7)
+67f54c02 node: from-genesis hardening — three bugs found running magic-164 live
+84348572 ledger-conway: failing tests for int64-overflow in ADA conservation
+ce9e02a8 plutus-uplc: bound flat-decoder recursion depth — fail closed, not StackOverflow (U-1)
+1ca22b10 ledger-conway: decode MaryValue asset quantity as unsigned Word64
+abc56a7b ledger-conway: failing tests for unsigned Word64 asset quantity
+8fb72ced docs(fuzzing): record follow-ups (3)(2)(1) delivered — seeds, N2N, 5 hash fixes
+fc4c8a3c ledger-conway: enforce output datum-hash + withdrawal reward-account lengths
+92e9a1f2 ledger-conway: enforce output datum-hash + withdrawal reward-account lengths
+eec631a8 replay: zero-copy chunk slices in decode (#5, lever #20)
+6bf5a6e5 docs(fuzzing): record the broadened hash-length sweep (txid + cert + multiasset)
+991b1df4 ledger-conway: enforce multiasset policy_id/asset_name lengths at decode
+16474960 ledger-conway: enforce hash length on cert pool/vrf key-hashes (Poison-Piggy)
+81623baf ledger-conway: enforce multiasset policy_id/asset_name lengths at decode
+99602b6b ledger-conway: enforce hash length on cert pool/vrf key-hashes (Poison-Piggy)
+696739a9 ledger-conway: reject wrong-length input transaction_id at decode (Poison-Piggy class)
+4e227d91 crypto: pluggable Blake2b backend + libsodium impl — 1.7x txid hashing (#5)
+a42d03ff docs(n2c): #45 oracle re-verify PASSED — cardano-cli decodes BadInputsUTxO
+d2b9c4e1 docs(n2c): #45 inner encoding fixed to deployed Conway-native types (set-258)
+dde7d03c n2c: #45 fix #42(B) inner encoding to the deployed Conway-native failures
+452d660c ledger-conway: reject wrong-length input transaction_id at decode (Poison-Piggy class)
+89c3b664 leios: diagnose the demo-wire EB-tx 0/N decode (synthetic prototype payloads)
+4a357c39 fix(leios): resolve leiosFollow relative paths against the repo root
+055ee55d tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+786f6648 leios: verify EB hashes byte-exact against the testnet (preserve eb bytes)
+583da11b leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+d70d71f1 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+0139865c tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+ceb8042b feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+87f2ebb2 consensus: split HeaderValidator.verify into decode + trust chain (#22)
+17da2911 plutus-uplc: consolidate the Data CBOR length unroll (#20)
+bddd7fbd ledger-conway: split ConwayTx — ConwayCbor + ConwayOutputCodec (#18)
+368394f8 cbor: extract CborDiagnostic from SendPanel into the cbor module
+8fd2b449 node: harden Mithril untrusted-JSON handling (fail-closed)
+4edb93f5 docs(ledger-conway): fix malformed Javadoc on Mempool.witnessesValid
+a19e2480 cbor: dedup indefinite-string peek; clearer ai=31 error
+34d16a06 consensus: dedup imports, fix stale comments, copy VrfCert bytes
+fdd8598e ledger-byron: route CBOR primitives through CborWriter
+cb6f45e5 node: HeaderMonitor reads decoded BlockHeader, no second parser
+a238a2f6 ledger-conway: fix MemPackTxOut asset-quantity bignum divergence
+9fd3df77 node: prune the mempool on adopted blocks — fixes orphaned forges
+ddc99f87 leios: diagnose the demo-wire EB-tx 0/N decode (synthetic prototype payloads)
+ba5b0fd3 consensus: split HeaderValidator.verify into decode + trust chain (#22)
+3048e59d plutus-uplc: consolidate the Data CBOR length unroll (#20)
+afcdb775 ledger-conway: split ConwayTx — ConwayCbor + ConwayOutputCodec (#18)
+1848a7d6 fix(leios): resolve leiosFollow relative paths against the repo root
+28d509b5 tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+9268ef4a leios: verify EB hashes byte-exact against the testnet (preserve eb bytes)
+7c77d08a leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+c8eb7df3 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+4acce49a tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+2ff86992 feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+d31d3a61 cbor: extract CborDiagnostic from SendPanel into the cbor module
+6971f5ee node: harden Mithril untrusted-JSON handling (fail-closed)
+62e305b4 docs(ledger-conway): fix malformed Javadoc on Mempool.witnessesValid
+089b26fe docs(lode): #42 — precise HardForkApplyTxErr wire shape + (A) resolved as not-a-bug
+8969ca4c cbor: dedup indefinite-string peek; clearer ai=31 error
+5a0871f9 consensus: dedup imports, fix stale comments, copy VrfCert bytes
+d0d97665 perf: parallel per-chunk block decode in MultiEraReplay (turbo #5)
+b135956b docs(lode): incident + bug reports — restart-fork (#37), poolRelays (#38), localtxsubmission (#42)
+dd7e432d ledger-byron: route CBOR primitives through CborWriter
+e7324cc7 node: HeaderMonitor reads decoded BlockHeader, no second parser
+8f6b0797 test+tooling: pool-reg relay decode regression + gen-pools PREFIX/MARGIN/RELAY
+3a3294a3 ledger-conway: fix MemPackTxOut asset-quantity bignum divergence
+e6ddcac5 test+tooling: pool-reg relay decode regression + gen-pools PREFIX/MARGIN/RELAY
+64af7fd0 fix(leios): resolve leiosFollow relative paths against the repo root
+a50cef5a tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+542f0556 leios: verify EB hashes byte-exact against the testnet (preserve eb bytes)
+c25c5061 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+e4d27713 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+93ca2277 tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+c2b0ccaa feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+f47af3cf fix(leios): resolve leiosFollow relative paths against the repo root
+089f7b98 node: fix stale --leadership-ical startup log (per-epoch, not leadership-next.ics)
+0faed392 node: fix stale --leadership-ical startup log (per-epoch, not leadership-next.ics)
+707c13f3 tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+55462d9d leios: verify EB hashes byte-exact against the testnet (preserve eb bytes)
+8199269d leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+082b69fc fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+ddb28d59 tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+5aea4385 feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+bbe34f0c node: leadership-ical emits current epoch's remaining slots + next; quieter σ-watch
+d0658f1a ledger: fix σ-drift root cause — seed VRF keys for ALL registered pools
+f310130d node: fix σ-drift — multi-peer reorg must not let chainDb lead the sinks
+d429a953 test(ledger): σ-drift block-replay harness — forward + rollback are correct
+de01e489 ledger: fix σ-drift root cause — seed VRF keys for ALL registered pools
+0bc4431d node: fix σ-drift — multi-peer reorg must not let chainDb lead the sinks
+74004ab7 ledger-conway: era-aware pre-Conway tx-body decode (genesis-sync #3)
+8eae6719 tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+d93863d4 leios: verify EB hashes byte-exact against the testnet (preserve eb bytes)
+d07fd31f leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+f7ea832d fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+2c7909ea tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+71825539 feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+ac636afc test(ledger): σ-drift block-replay harness — forward + rollback are correct
+1050603e tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+7bf10cde ledger-byron: ByronTx decoder — Byron tx/UTxO decode + txid (M8.5 #2 foundation)
+ba1e4bf5 ledger-byron: ByronTx decoder — Byron tx/UTxO decode + txid (M8.5 #2 foundation)
+e357667c leios: verify EB hashes byte-exact against the testnet (preserve eb bytes)
+6b0fa7bb leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+7afac5a9 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+1edead28 tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+1782080b feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+9c7b7455 leios: verify EB hashes byte-exact against the testnet (preserve eb bytes)
+d177ba7b leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+31a55032 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+c062d98f tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+05da9462 ledger-byron: complete Byron OBFT — genesis-delegate membership + slot leader (M8.5 #1 done)
+477b7a41 feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+efb59bf7 ledger-byron: complete Byron OBFT — genesis-delegate membership + slot leader (M8.5 #1 done)
+00abe57d ledger-byron: Byron OBFT block-signature verification (M8.5 #1)
+27d22d56 ledger-byron: Byron OBFT block-signature verification (M8.5 #1)
+bbc775a9 leios: verify EB hashes byte-exact against the testnet (preserve eb bytes)
+2665c5b4 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+79f209aa fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+b0a351cd tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+396a00c6 feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+efdbea98 ledger-byron: ByronBlock decoder + block hash + chain linkage (M8.5)
+a74e5d91 leios: verify EB hashes byte-exact against the testnet (preserve eb bytes)
+0e2956d8 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+7d60bfcc fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+a3cb2f59 tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+d264b20d feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+7badc51e consensus: GenesisVrfReplay handles Byron-prefix networks via EpochBoundaries
+120ddc4d consensus: GenesisVrfReplay handles Byron-prefix networks via EpochBoundaries
+e7fb419d perf: code-review pass-3 fixes — cluster dedup + CLI consistency
+a218a6a9 perf: code-review pass-2 fixes — cluster reach, locale, guards
+f35442ca leios: verify EB hashes byte-exact against the testnet (preserve eb bytes)
+325c9361 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+6601704d fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+8f02378e tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+2d93c62d feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+88d92f03 perf: code-review fixes — locale-safe output, forge metric, concurrency
+b2c471d5 leios: verify EB hashes byte-exact against the testnet (preserve eb bytes)
+9ef54f63 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+a778f5eb fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+28007398 tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+79a54151 feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+5cc85b39 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+24927b5e tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+e144d402 feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+bc2b2f20 ledger-conway: document decodeMultiAsset's strict 0-quantity rule (investigation: not a bug)
+1d809bb8 ledger-conway: document decodeMultiAsset's strict 0-quantity rule (investigation: not a bug)
+4a1eacfa chore: fix sweep #6 baseline file to 835
+8551cc2d chore: fix make lint (SC2012) + drop XXX false-positive (sweep #6)
+d65210c2 node: make block diffusion observable + fix inbound handshake handling
+cc3fefb7 node: make block diffusion observable + fix inbound handshake handling
+0112afaf node: exact TPraos overlay schedule (classifyOverlaySlot), grounded (M8.2)
+c69ff95a consensus: Praos header decode + wire into ChainIntegrity (M8.2/3)
+db8b85f3 consensus: SegwitBlock decode + body-hash, grounded on real Alonzo block (M8.3/4)
+ec2e7b67 tech-debt: sweep #6 — fix shellcheck SC2012 (ls→find) in make-dist.sh
+f3948f72 consensus: TPraos header decode, grounded on real Alonzo headers (M8.2)
+e8b08acd node: ImmutableDB chunk reader + M8.0d fixture procedure (M8.1)
+5156173d feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+3d9a392b ledger-byron: Byron address encode (re-encode + Base58), M8
+5c578692 ledger-byron: Byron address decode, CRC32-validated (M8)
+9995c0f7 crypto: add SHA3-256 wrapper (Byron address-hash primitive, M8)
+ed2d9121 feat(leios): M8.0 BLS vote/certificate signature scheme over blst
+e129c4e9 node: LeadershipScheduleIT emits an iCalendar (.ics) of leader slots
+31cc4689 docs(roadmap): §9.2 V3 SPEND error-term root-caused + fixed (af0a6c22)
+82fbc15d docs: ADR-0015 (split LedgerValidator UTXO/UTXOW) + ADR-0016 (extract DataCbor)
+acb9645b docs(roadmap): M5 phase-2 live gap is now eval, not flat decode
+d82737e2 docs: reconcile stale plan/runbook docs with shipped governance + fix runbook bugs
+845a131f node-app: don't treat hard-fork SIGNALLING as a header divergence (G3 fix)
+4ecceca0 lode: document the serialiseData canonical-CBOR fix + the CEK-vs-context divergence rule
+d6085df2 plutus-uplc: serialiseData emits canonical Data CBOR (indefinite Constr/List)
+af0a6c22 ledger-conway: V3 SpendingScript datum = inline ⟂ hash (revert wrong hash-only fix)
+b9368449 ledger-conway/node-app: thread SlotTime into mempool + ledger phase-2 (POSIX validRange)
+a827be7b lode: V3-SPEND inline-datum fix note + deep-snapshot re-soak drift caveat
+ea2a1256 ledger-conway: failing test for V3 SpendingScript inline-datum (must be Nothing)
+a2c09b48 ledger-conway: extend phase-2 capture to V3 SPEND + resolved/expected hash
+cdf3729a ledger-conway: failing test for V3 SpendingScript inline-datum (must be Nothing)
+cd51b820 docs: record the verified PState layout for the snapshot pool-relay decode
+e69b931b scripts: record the bare txid hash from register-pool (cli emits JSON)
+365ce982 ledger-conway: extend phase-2 capture to V3 SPEND + resolved/expected hash
+4faf5974 lode: record live preprod re-soak validating the multi-mint fix (error-terms 22->4)
+b26ec842 lode: correct validRange note — bean is right, ctxdump's epochInfo lacked Preprod's Byron prefix
+c708c25e ledger-conway: failing test for multi-policy mint script pairing
+057684df ledger-conway: failing test for multi-policy mint script pairing
+ae7be94f node-app: producer forges with the follow's live η, not a self-evolved one (G7 fix)
+c1e62d09 docs: record live make snapshot → make node Mithril verify on darwin (+ macOS fix)
+201c6e29 node: fix `make node` on macOS — invoke run-node.sh via dev-shell bash (DYLD/SIP)
+1121e066 build: forward the cardano.bean.* -D namespace to forked JVMs (prefix sweep)
+cd80515e mithril: fix beacon-binding off-by-one (ancillary = beacon + 1), found by live E2E
+fc8b928f node-app(consensus): PeerHeaderValidator lab nonce = prev-hash, not own hash (G1a)
+1e765e50 ledger: failing regression — CERT/REWARD script resolution by credential
+4c5b6c99 ledger: failing regression — CERT/REWARD script resolution by credential
+b1fe981c node: wire the network SlotTime into phase-2 (live validRange in POSIX)
+d617ed29 ledger: ScriptContext validRange slot->POSIX conversion (B-stage)
+50ee2728 node: wire the network SlotTime into phase-2 (live validRange in POSIX)
+ae34ec9e ledger: ScriptContext validRange slot->POSIX conversion (B-stage)
+e092d84c mithril: STM data model + protocol-message hash (Tier 2, increment 1)
+614aa0a2 node-app: multi-peer flush on reaching the peer tip (fixes tip-edge freeze)
+6ba57fa1 node-app: multi-peer flush on reaching the peer tip (fixes tip-edge freeze)
+d58e1174 node: in-node Mithril ancillary verification, fail-closed (ADR-0013 track 1)
+52b58083 plutus-uplc: flat case is a cons-bit branch list (fixes V3 decode desync)
+bf9c2bff plutus-uplc: failing regression — flat case branch list desync
+4013398c ledger-conway: ScriptContext B2 native ref-script hash + V3 wdrl order
+9908c5bd ledger-conway: fix withdrawals-map ordering (B3) — oracle-driven
+ad428c2a ledger-conway(test): oracle schema fixes — 8→22/35 fields byte-exact
+f9bc9296 node-app+storage: multi-peer bootstrap from the snapshot point (live fix)
+13b1dbf9 ledger-conway: ScriptContext B2 native ref-script hash + V3 wdrl order
+24f6f862 docs: correct the Praos lab nonce derivation (prev-hash, not header hash)
+81eb850b node-app+storage: multi-peer bootstrap from the snapshot point (live fix)
+0c76bfc8 consensus: derive lab nonce from prev-hash, not this header's own hash
+e7dfe278 ledger-conway: fix withdrawals-map ordering (B3) — oracle-driven
+966d2d4c ledger-conway(test): oracle schema fixes — 8→22/35 fields byte-exact
+c23e7cce ledger: failing regression — collateral ada-only is a balance rule
+6948b4b7 node-app: wire PeerHeaderValidator into MultiPeerFollower (per-peer, rollback)
+aa0df7ad node-app: PeerHeaderValidator — enforce-mode, per-candidate, rollback-able
+25e1ef5d ledger-conway, node-app: M5 phase-2 — ScriptContext encoder + mempool enforcement
+aa6c63ec docs: mark the replay min-fee parity gap closed (size fix)
+4e176cfc ledger: failing regression — min-fee tx size excludes is_valid
+ac8d691b docs: mark the replay min-fee parity gap closed (size fix)
+1ba3616f ledger: failing regression — min-fee tx size excludes is_valid
+ddcb7b5d node-app: ReorgCoordinator + precise GovernanceTracker rollback (B2)
+505f496d storage: ChainDb.switchToFork — atomic reorg of the volatile suffix (B1)
+2d7ff5d2 node-app: ReorgCoordinator + precise GovernanceTracker rollback (B2)
+bd845dc7 storage: ChainDb.switchToFork — atomic reorg of the volatile suffix (B1)
+9ba8f655 ledger-conway: build V3 TxCert list (B4) from the cert decoder
+16c8d614 cbor: accept indefinite-length strings (reverse CBOR-5)
+5cb7aa3e cbor: accept indefinite-length strings (reverse CBOR-5)
+50cace7b docs+test: oracle value-diff hits cborg tuple-vs-ctor ambiguity → needs a per-type schema
+37591f78 ledger-conway: oracle value-diff fixes flattenData (indefinite Constr) + CONFIRMS pointer-staking bug
+74c8a84f ledger-conway: leaf-flatten value-diff scaffold + design (oracle bug-finder, WIP)
+39a84e17 docs: TranslationGolden oracle BUILT + green (decode 100 + txid 100/100); field-diff expansion drives B-stage to zero
+d7a55c46 docs: found the OFFLINE ScriptContext oracle (cardano-ledger translations.cbor) — removes the Haskell-tooling blocker; TranslationGoldenTest is the path to zero divergence (#27)
+ca964455 ledger-conway: precise rollback via a bounded per-block undo log (plan item 4)
+db21726c ledger-conway: decode stake-side certificates (plan 1b)
+d58ccc69 ledger-conway: precise rollback via a bounded per-block undo log (plan item 4)
+843f2f68 ledger-conway: decode stake-side certificates (plan 1b)
+e6f300ed docs: budget-exhausted is a ScriptContext byte-exactness diff, not a cost-model bug (machine mem=100, on-chain diff exact); pinning fields needs the node's context oracle
+76ccbe1b docs: TX-10 extraneous now enforces for governance txs (strict decode)
+bca55917 ledger-conway: strict governance decode; enforce extraneous for gov txs
+4da385db docs: TX-9/TX-10 — all six getScriptsNeeded sources decoded
+f1c8f221 ledger-conway: decode governance voter/proposal script needs (TX-9/TX-10)
+48c25c57 docs: mark TX-9 (certs) and TX-10 (missing+extraneous) fixed
+448b177a ledger-conway: precise rollback via a bounded per-block undo log (plan item 4)
+db9e55d4 docs: phase-2 differential after M1+M3 — ~137→6 divergences, only reference scripts remain; encoder validated on real scripts
+c29494c3 ledger-conway: peel CBOR-wrapped flat scripts before decode (M3 — top live phase-2 divergence)
+db4f5bd9 docs: record TX-9 minting fix + TX-10 split-risk deferral
+4f1c9f47 ledger-conway: decode stake-side certificates (plan 1b)
+8186c19a ledger-conway: byte-identical Mary value encoder; close TX-8 maxValSize gap
+9811d1c2 cbor: accept indefinite-length byte/text strings (M1 — unwedge the block follower)
+edfb52cd docs: mark audit TX-8 (Conway pparam limits) fixed
+caaa53a2 docs: mark M5 phase-2 stage A (byte-exact encoder) done
+083d8dc2 ledger-conway: byte-exact ScriptContext encoder (V1/V2/V3) — M5 phase-2 stage A
+dea87381 benchmark: JMH micro-benchmark module (decode, Ed25519 verify)
+2bc795e1 node-app: decode each followed block once via adoptDecodedBlock seam
+5b676f22 benchmark: JMH micro-benchmark module (decode, Ed25519 verify)
+d8ae5801 node-app: decode each followed block once via adoptDecodedBlock seam
+de29b2f6 Merge branch 'master' into security/audit-2026-06-12-fixes
+9e8d1130 Merge branch 'master' into security/audit-2026-06-12-fixes
+c50422b9 docs: turnkey van Rossem soak reproduction + mark era-history gap fixed
+4156d7b3 mempool: judge validity intervals against the wall-clock slot (TX-4)
+6f1af879 cbor, ledger-conway: decode deep nesting iteratively (CBOR-DEPTH)
+0ec3ede9 ledger-conway: reject duplicate set inputs at decode (TX-14)
+bd5288a6 test: failing regression for empty-multiasset output value (wedges the follower)
+ee240389 docs: increment 6 code-complete (decoders + epoch trigger done); correct two layout facts
+bdd97825 ledger-conway: decode pulser distributions + committee hot creds for enactment (increment 6 step 4)
+7039d53c docs: capture dRepPulsingState shape (PulsingSnapshot psDRepDistr) for the DRep-stake decode
+0fdbb689 docs: step 4 seed decoder done + real-data-verified; scope remaining CertState/trigger
+58cd7d52 ledger-conway: decode snapshot ConwayGovState — proposals + committee + roots (increment 6 step 4)
+5a843b41 lode: detailed note on the builtin-flat-tag + mkNilData fix
+436355c7 ledger-conway: decode [coin, {}] output value as ada (match the ledger; unwedge the follower)
+a52140b1 lode: oracle divergences — root cause + fix for the 11 bean-wrong scripts
+d6fbb04b test: failing regression for empty-multiasset output value (wedges the follower)
+0ef39e90 uplc: fix builtin flat tags to canonical DefaultFun encoding
+b7624185 node: postmortem — mark the resume fix + safeguards as landed
+bb462b99 ledger: decode an empty-multiasset output value as ada (unwedge follower)
+1c56ff72 ledger: failing test — empty-multiasset output value wedges block decode
+bbf18476 docs: increment 6 code-complete (decoders + epoch trigger done); correct two layout facts
+d48582bd plutus-uplc: fix Data CBOR builtins for real on-chain scripts
+6faef01d ledger-conway: decode pulser distributions + committee hot creds for enactment (increment 6 step 4)
+dd11d76e plutus-uplc: flat codec — decode the real Plutus wire format
+636d785c node: postmortem — mark the resume fix + safeguards as landed
+4cee0644 docs: capture dRepPulsingState shape (PulsingSnapshot psDRepDistr) for the DRep-stake decode
+2c8b5622 docs: step 4 seed decoder done + real-data-verified; scope remaining CertState/trigger
+cc5f7f00 ledger-conway: decode snapshot ConwayGovState — proposals + committee + roots (increment 6 step 4)
+30a26795 ledger-conway: decode voting thresholds from served PParams (increment 6 — dvtOf/pvtOf source)
+60496520 cbor: decode non-canonical integers leniently (match the chain) — fixes soak stall
+7ec56fe4 cbor: failing regression — bean rejects non-canonical integers the chain accepts
+54c0ae2f ledger-conway: decode DRep delegation certificates (pparam-enactment increment 3a)
+4ad15003 ledger-conway: decode governance proposals + votes (pparam-enactment milestone, increment 1)
+c011e881 ledger-conway: decode voting thresholds from served PParams (increment 6 — dvtOf/pvtOf source)
+5e2b7d5a cbor: decode non-canonical integers leniently (match the chain) — fixes soak stall
+c12bd19d cbor: failing regression — bean rejects non-canonical integers the chain accepts
+b6b236ba docs: record N2N-10 fix; note POOL-7/N2N-12 blockers
+49614242 node: keep ChainDb and ledger consistent on a refused rollback (N2N-10)
+e74c5911 docs: record STOR-6 + POOL-9 fixes; correct CRY-8 disposition
+1a6e0e3c docs: record STOR-4 (by-txin) fix; finalize remaining-item gating
+2a5c1100 docs: record TX-6 (network) + TX-12 fixes; refine the remaining-TX accounting
+87733f7c ledger: validate auxiliary_data_hash against the carried metadata (TX-12)
+3c53c0b0 n2c/handshake: report real mempool slot; honor handshake query flag (POOL-8, N2N-11)
+21abc066 ledger-conway: decode DRep delegation certificates (pparam-enactment increment 3a)
+9f933ec3 cbor: reject indefinite-length strings and high-bit container counts in skip/read (CBOR-2, CBOR-5)
+1c307245 docs: record audit remediation status (fixed vs deferred)
+e8795836 ledger: decode an empty-multiasset output value as ada (unwedge follower)
+5a0e6ebd harden: cap mempool witness count; reject malformed CBOR counts/simple values (POOL-2, CBOR-4/6)
+f391474c ledger: failing test — empty-multiasset output value wedges block decode
+64afd8b3 ledger-conway: decode governance proposals + votes (pparam-enactment milestone, increment 1)
+9530c735 cbor: bound skipValue recursion depth to prevent StackOverflow DoS (CBOR-1)
+cef967f1 ledger: tx-acceptance parity — refuse Plutus, check validity interval, fix pool-reg conservation
+eae354d3 node: verify fetched block body hash vs header (CONS-3)
+b090d353 network-protocols: route block/header decode through the Era registry (M7.0b)
+5ee0e145 bean-wallet: fix graph edge alignment (network→tx, pending tx centring)
+86145de4 bean-wallet: log the signed tx CBOR (console) for cross-checking
+55a2085c bean-wallet: mirror the send log to the console for debugging
+31b304a4 bean-wallet: readable summary cells, decoded reject reason, full addresses
+5294ccff bean-wallet: fix UtxoParser over-read on legacy array txOut + multi-asset value
+86df067f bean-wallet: failing regression — UtxoParser over-reads legacy array txOut
+3a2b0e7d node-app: preserve decode stack + dump undecodable blocks on fetch failure
+2bdbe2f0 ledger-conway: failing regression — witness-set keys read plutus_data as redeemers
+aef5d992 bean-wallet: shorten N2C socket address to fix "path too long"
+78fa69fd crypto: BIP340 tagged hash fix + pure-Java EC arithmetic
+10cb1719 uplc: test fixtures — BigInteger Constr support, Apache-2.0 header
+aa2e7abf uplc: fix Builtins — decodeCborMap/List pos-update bug
+fc87549b uplc: fix MAP_DATA arity (2 -> 1)
+3f6d297f uplc: fix parser — integer + sign, BLS validation, string escapes, data parsing
+25bcbf01 bean-wallet: fix graph edge alignment (network→tx, pending tx centring)
+0ef6c5f7 bean-wallet: log the signed tx CBOR (console) for cross-checking
+e798fcab bean-wallet: mirror the send log to the console for debugging
+6b459939 bean-wallet: readable summary cells, decoded reject reason, full addresses
+71241a03 bean-wallet: fix UtxoParser over-read on legacy array txOut + multi-asset value
+ff8b0caa bean-wallet: failing regression — UtxoParser over-reads legacy array txOut
+56709164 node-app: preserve decode stack + dump undecodable blocks on fetch failure
+168f6a88 ledger-conway: failing regression — witness-set keys read plutus_data as redeemers
+63546293 bean-wallet: shorten N2C socket address to fix "path too long"
+d77ba822 ledger-conway: re-encode tag-5 native (timelock) reference scripts
+3f558e84 bean-wallet: fix graph edge alignment (network→tx, pending tx centring)
+ca50da59 ledger-conway: re-encode tag-5 Plutus reference scripts (+ datum sum) in MemPackTxOut
+e4560681 ledger-conway: preserve datum option (hash + inline) in MemPackTxOut → Conway TxOut
+113629e8 ledger-conway: fix inverted stake-credential tag in MemPackTxOut address reconstruction
+96e1baf4 bean-wallet: log the signed tx CBOR (console) for cross-checking
+69831520 soak: drop set -e so the babysitter survives transients (retry, never exit)
+d8764787 soak: validate-and-retry every cardano-cli query (JSON-robust)
+078debde bean-wallet: mirror the send log to the console for debugging
+0ac40abe node-app: failing regression — followed block dropped when apply fails
+c0fff532 ledger-conway: fix Conway witness-set keys + decode redeemers (map & array)
+bf5ff7ff ledger-conway: OverlayUtxoMap + decodeTxOutEntry — off-heap validation base (Stage 4b)
+ca92585b node-app: fix Phase-3 mmap wiring so it compiles (restore green build)
+a0c146f0 ledger: failing test — mempool ignores the post-snapshot UTxO overlay
+118d42e7 conformance: gate to example/all, commit parser fixes
+e9f888fc bean-wallet: readable summary cells, decoded reject reason, full addresses
+ed951a4b conformance: fix formatValue builtin name (snake_case→camelCase)
+cdf3264d revert: arity change regression — BuiltinsTest needs manual arg-order fix
+6d157c86 Builtins: fix INT_TO_BYTESTRING arity 2→3, swap byteStringToInteger arg order
+d56323f9 bean-wallet: fix UtxoParser over-read on legacy array txOut + multi-asset value
+bd627ff4 bean-wallet: failing regression — UtxoParser over-reads legacy array txOut
+ec71de91 cek: fix Case dispatch — search branches by constrTag, not index
+e3ca9b7e node-app: failing regression — followed block dropped when apply fails
+ab2a61d9 ledger-conway: fix Conway witness-set keys + decode redeemers (map & array)
+baa00b1b conformance: re-apply safe format fixes on clean evaluator base
+d716ae88 cek: fix Case dispatch — search by constrTag not index
+082812df node-app: preserve decode stack + dump undecodable blocks on fetch failure
+8f5a5501 ledger-conway: fix Conway witness-set keys + decode redeemers (map & array)
+ddd9fbc8 ledger-conway: failing regression — witness-set keys read plutus_data as redeemers
+52c9a461 cek: fix lambda reduction for Delayed values in Force handling
+1cf2a90f Builtins: fix integer division + bytestring comparison edge cases (subagent)
+703a3e34 fix: normalize unit double-wrapping and trailing space in conformance tests (415→390 failures)
+f2363408 conformance: fix trailing space in formatConstr, 52 tests fixed (479→427)
+53e7eada cek: fix applyFunToArg for Delayed non-Lambda values
+8d1b3264 node-app: failing regression — followed block dropped when apply fails
+0a009f58 fix: ValidityInterval is inner class of Transaction, use Transaction.ValidityInterval
+57db4968 fix: RIPEMD_160 parser + CostModel, ValidityInterval/Certificates inner type references
+79edf04d ScriptContext: add value(Value), valueMultiAsset, encodeCerts/Withdrawals/ValidityInterval
+e10f9dd6 ledger-conway: OverlayUtxoMap + decodeTxOutEntry — off-heap validation base (Stage 4b)
+e30c8310 H5+H6: adversarial tests + final ConformanceTest Case switch fix
+c1e8580d bean-wallet: shorten N2C socket address to fix "path too long"
+a5853310 fix: rename tag→branchTag in UplcFlatDecoder Case handler
+3cfa7132 fix: all exhaustive switches over Term — add Case to CekMachineTest, UplcFlatDecoder
+24e52a5f fix: UplcFlatEncoder — add Case term encoding
+7c2b950b fix: use yield instead of return in stepComputing switch expression
+6caaffd6 H5+H6: adversarial input tests, fix exhaustive CekMachine switches for Case
+a4b6b22b B4 fix: Name constructor takes (text, deBruijnIndex), branch.body() in CEK dispatch
+f9487a76 node-app: fix Phase-3 mmap wiring so it compiles (restore green build)
+e28afc18 H3: add Case term to UPLC AST, H2: SOURCES.md fixture inventory
+5e00e6d2 node-app: fix Stage 3 compilation — BlockView import, AtomicRef, Output index
+0605e666 node-app: fix Stage 3 compilation — BlockView import, AtomicRef, Output index
+ece65f20 storage: fix MmappedUtxo compilation — SortKey Comparable, compile+test green
+22db5831 audit: fix all 89 findings from 2026-06-10 codebase audit
+3ddea601 test: fix bls12_381Throws → bls12_passes, all 90 builtins done
+fca8bb5d test: fix bls12_381Throws to test G2 (G1 now works)
+7543ced8 crypto: fix BLS12-381 G1 encoding to match Zcash/BLS compressed format
+ce8ea545 BuiltinsTest: fix exception expectations for implemented builtins
+9842958d plutus-uplc: fix conformance test trailing whitespace in extractTerm
+ed94e745 plutus-uplc: add binary flat format decoder/encoder with roundtrip tests
+e4f46715 plutus-uplc: fix conformance formatting, 13/17 example tests pass
+7ab553bd plutus-uplc: fix builtin forcing, ifThenElse Delayed handling, parser data types
+5a9dce97 plutus-uplc: add de Bruijn conversion, V3 builtins, fix empty bytestrings
+9a085155 plutus-uplc: split BuiltinsTest, fix Data tests, 109 tests passing
+c4144bdb plutus-uplc: fix CEK infinite loop, wire builtins, fix CBOR integer decode
+8886dbd9 ledger, node: fix MemPackTxOut truncation, Mempool param shadow, RewardsCalculator deltaReserves
+42857265 network: add N2C arity validation, fix Point sentinel, document KeepAlive truncation
+e6d23155 crypto: fix OperationalCert withinWindow overflow, add SodiumVrf/Blake2b null safety
+6dc5f65c cbor: simplify ensure() grow loop, add Javadoc, expand skip/codec tests
+626dc8dc node-app: extract NetworkTarget, fix tables detection, volatile KES, exception safety
+239b7b29 ledger-conway: narrow pool-registration bypass, fix header null detection, mempool safety, snapshot sizing
+0c916526 network-protocols: add arity validation to all decoders, fix exception handling, improve immutability
+95c6bb14 network-mux: fix writeFully partial write, per-channel error isolation, compact threshold
+36aaf0d3 fix: catch broken pipe in LocalStateQueryServer, send Done from wallet client
+8a1810bc wallet: fix Release hang and dual-client channel race
+48530a92 wallet: fix socket path resolution, add settings gear in status bar
+0774f50e wallet: fix three bugs — remove prompt, fix sidebar viewport, improve logging
+9b72685f wallet: restore mnemonic prompt dialog, fix socket whitespace, increase backoff
+92f51963 review + N2C: serve query tag 10 and fix 2026-06-09 review findings
+e20df1f4 ledger: re-encode MemPack TxOut to Conway CBOR for N2C query utxo
+6e8f9cae node: durable follow loop with rollback, reconnect, full persistence (review H-6)
+9b72933f consensus: leader threshold in exact Digits34 FixedPoint substrate (review M-5)
+86edb950 network: fail loud on Conway-only ops over a non-Conway header/block (review LOW)
+74941b59 cbor/relay: harden CborWriter growth + RelayServer accept loop (review LOW)
+006f1cbf ledger: floor expectedBlocks in reward eta; fix zero-block edge (review M-7)
+d868d5c3 ledger: decode tx-body keys 15/18/21; reject unknown keys (review M-3)
+fd1fe115 review: fail loud on malformed opcert/native-script; close socket on mux setup failure
+5bfdb23d crypto: fail-fast VRF size assertions to pin the draft-03 ABI (review M-2)
+ff4d161a network: validate message arity to prevent frame desync (review H-9)
+6cdb3c7f cbor: harden readInt range, skipValue major-7, advance overflow (review H-8)
+9f4a5f86 lode: record the M3.5 gate result and three interop fixes
+a9b09ff7 forge: hash full header and wrap block in [7, conway_block]
+8c878773 chainsync: decode indefinite-length FindIntersect points
+1f70b705 node: real-time forge runner — forge across wall-clock slots (M3 Item 2)
+fa672826 node: wall-clock slot timing + forge driver (M3.5)
+82ea8dbe lode: document the forge & header-validation flow; fix VRF proof size
+25b71964 node: slot-driven forge loop — grow the chain across led slots (M3.5)
+4cb15b37 doc: correct VRF proof-size comments after the size-query fix
+f861967c ledger: decode the stored stake snapshot; verify vs PoolDistr
+892ebc46 ledger: decode the reward update (nesRu) — the reward oracle
+8283e81a ledger: record block diffs from validation; wire LedgerDb + rollback
+8e40acea ledger: add LedgerDb (diff sequence + rollback)
+1732de53 ledger: consume collateral for phase-2-failed transactions
+38c8faff ledger-conway: decode Conway transactions + witness sets (TDD)
+ab6e8c83 blockfetch: verify header + body hashes against the live relay (M2)
+7db153e9 blockfetch: fetch and decode a Preview block; gate 3 (TDD)
+e9aa92f6 chainsync: follow the Preview tip, decode a Conway header; gate 2 (TDD)
+fb6c39fe lode,CLAUDE: wire in blueprint/fixtures; fix Conway CDDL path
+2b8047b1 lode: catalog reusable test fixtures + adversarial corpus plan
+6478a919 cbor: byte/text strings, arrays, maps, tags, simple values (TDD)
+f8491a2e cbor: canonical unsigned-integer codec (TDD)

@@ -1,0 +1,25 @@
+# koios Preview /pool_blocks sweep across all 20 bean-operated pools (order=abs_slot.asc&limit=5)
+# Canonical (network-ADOPTED) blocks only. unix_time = abs_slot + 1666656000 (verified).
+#
+# GLOBAL FIRST ADOPTED BLOCK (lowest abs_slot of any pool):
+#   pool   = BEAN2 (pool1sv3j5vd87d5kyrtpqtctf24sdf7s2lm9tu8xpkzrejsqknxrs7g)
+#   height = 4393074
+#   slot   = 115095930
+#   hash   = 8bb143b068f96aa12a9afa18eade5fb9ea8403c0db9b76f49d0da740f5235918
+#   time   = 1781751930 = 2026-06-18 03:05:30 UTC
+#   epoch  = 1332 (epoch_slot 11130)
+#
+# Per-pool earliest adopted block (#blocks total in parens; none truncated, max seen = 2):
+# BEAN1  (2): height 4396476 slot 115182889 -> 2026-06-19 03:14:49 UTC  hash d1f752b445d3b5fc988273ef192d8eac8ea9b07179f88fa10fe9bf0625889379
+# BEAN2  (2): height 4393074 slot 115095930 -> 2026-06-18 03:05:30 UTC  hash 8bb143b068f96aa12a9afa18eade5fb9ea8403c0db9b76f49d0da740f5235918  <-- GLOBAL FIRST
+# BEAN3  (1): height 4399679 slot 115265018 -> 2026-06-19 04:43:38 UTC
+# BEAN4  (0): none
+# BEAN5  (0): none
+# BEAN6  (0): none
+# BEAN7  (1): height 4397027 slot 115196665 -> 2026-06-19 07:04:25 UTC
+# BEAN8  (2): height 4396646 slot 115187313 -> 2026-06-19 04:28:33 UTC
+# BEAN9  (2): height 4396589 slot 115185640 -> 2026-06-19 04:00:40 UTC
+# BEAN10 (2): height 4398374 slot 115230955 -> 2026-06-19 16:35:55 UTC
+# JAVA0..JAVA9 (0 each): none
+#
+# TOTALS: 12 adopted blocks total; 7 producing pools (all BEAN); 13 pools with zero (BEAN4/5/6 + all 10 JAVA).

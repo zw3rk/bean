@@ -1,0 +1,155 @@
+  backup/adahandle                                    88d5291b feat: ADA Handle ($handle) resolution — bean-wide (index resolves + serves; wallet consumes)
+  backup/audit-pre-rebase-2459bc7                     2459bc75 docs: record remediation status for the 2026-06-13 audit
+  backup/bean-index-adr                               4d1835d7 docs(adr-0011): record the second-pass seams as implemented + tested
+  backup/bean-index-adr-2                             6e05040b fix(bean-index): real mainnet data fixes SundaeSwap + jpg.store adapters (ADR-0011 #40/#41)
+  backup/byron-cert                                   0e4b8822 ledger-byron: verify the Byron heavyweight delegation certificate too (M8.5 #1)
+  backup/byron-obft                                   27d22d56 ledger-byron: Byron OBFT block-signature verification (M8.5 #1)
+  backup/byron-obft-complete                          efb59bf7 ledger-byron: complete Byron OBFT — genesis-delegate membership + slot leader (M8.5 #1 done)
+  backup/byron-tx                                     ba1e4bf5 ledger-byron: ByronTx decoder — Byron tx/UTxO decode + txid (M8.5 #2 foundation)
+  backup/cardano-bean-plutus-20260614-110344          35b0ae69 sync-master: advance master via branch -f when not checked out
+  backup/cardano-bean-plutus-20260614-123902          33c0cb8e benchmark: price serial vs parallel witness verify (T2 micro)
+  backup/cardano-bean-plutus-20260614-124232          53eb1698 sync-master: brace ${master_wt} so set -u survives the ff message
+  backup/cardano-bean-plutus-20260614-141447          9e4cc7f3 benchmark: confirm off-heap UTxO lookup is not a bottleneck
+  backup/cardano-bean-plutus-20260614-143419          7ad50067 ledger: parallel batch witness verification on the block path (T2)
+  backup/cardano-bean-plutus-20260614-143806          c71d9c61 ledger: parallel batch witness verification on the block path (T2)
+  backup/cardano-bean-plutus-20260614-184159          37c16777 node: batch BlockFetch over a buffered run of headers
+  backup/cardano-bean-plutus-20260614-192839          4c2ef631 node: pipeline chain-sync — ~20x faster catch-up (T1.2)
+  backup/cddl-g1-soak                                 f6369cf5 docs: G1 soak result (header divergence past the epoch boundary) + CDDL gate extension
+  backup/chain-selection-rebase-4bcb2280              4bcb2280 docs: chain-selection plan — implementation status (A-E + F1/F2.1/F4 done)
+  backup/churn-live                                   19a87bc6 node-app: log ledger-peer churn rotations + NODE_EXTRA_ARGS passthrough
+  backup/collateral-balance                           d2d873ec ledger: collateral ada-only is a balance rule, not per-input (Babbage+)
+  backup/diffusion-logging                            cc3fefb7 node: make block diffusion observable + fix inbound handshake handling
+  backup/diffusion-regression-test                    c685d13e test(regression): outbound diffusion must advertise InitiatorAndResponder
+  backup/diffusion-stage01                            6ff79cae node: Stage 1 — multi-peer diffusion via a shared N2nDuplex bundle
+  backup/event-driven-chainsync                       656c94d5 net: event-driven ChainSync announce (drop the 50ms tip poll)
+  backup/flat-case-decode                             52b58083 plutus-uplc: flat case is a cons-bit branch list (fixes V3 decode desync)
+  backup/g1-nonce-diagnostic                          706e64c0 node-app: gated G1 nonce-evolution oracle check in HeaderMonitor
+  backup/genesis-vrf                                  e1f33b2b consensus: GenesisVrfReplay — verify EVERY block's VRF from genesis, whole chain (M8.2)
+  backup/gov-rules-minfee                             ac8d691b docs: mark the replay min-fee parity gap closed (size fix)
+  backup/govdeposit-fix                               b91ffb5d node-app: GOV ProposalDepositIncorrect is monitor-only on the follow path
+  backup/greedy-pre-ff-merge                          c011e881 ledger-conway: decode voting thresholds from served PParams (increment 6 — dvtOf/pvtOf source)
+  backup/greedy-pre-ff-merge-2                        8afdcd63 node-app: per-network N2C era-history so query tip reports the right epoch
+  backup/hardening-pre-rebase                         ff8a2abf node-app(relay): per-IP connection cap + handshake read timeout (G8 hardening)
+  backup/hardening-pre-rebase2                        1e2c39f7 cddl: conformance gate — validate bean's wire encoding vs vendored CDDL (G8)
+  backup/harness-pre-rebase                           f568b510 benchmark: noise-aware bench-compare gate + harness status/baselines
+  backup/hdrmon-cbor-pre-rebase                       990f73a8 node: feed CONS-1 the unwrapped Conway header, not the ns8 wrapper
+  backup/inline-datum-fix                             af0a6c22 ledger-conway: V3 SpendingScript datum = inline ⟂ hash (revert wrong hash-only fix)
+  backup/leadership-ical                              57233436 node: --leadership-ical — emit the upcoming epoch's schedule from the live state
+  backup/ledger-state-1bc-pre-rebase                  84ff9d1c chore: tech-debt sweep at 1094 commits (rule 7)
+  backup/leios-m8-final                               c191e1c5 docs(leios): record the BLS subgroup-check hardening in cip-0164 digest
+  backup/leios-m8-postsweep                           1050603e tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+  backup/leios-m8-pre-rebase-20260617-165852          be363586 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+  backup/leios-m8-pre-rebase-blocktxs                 73f2be83 docs(leios): renumber Leios ADR 0018→0020 + add OKF frontmatter
+  backup/leios-m8-pre-rebase-blshardening             462ed739 docs(leios): record the BLS subgroup-check hardening in cip-0164 digest
+  backup/leios-m8-pre-rebase-followcomplete           3f4cb4c5 docs(leios): record follow-complete M9.1 + correct vote crypto to BLS
+  backup/leios-m8-pre-rebase-relay                    90b631a5 leios: verify EB txs against their references (verify-before-apply)
+  backup/leios-m8-pre-rebase-relaychain               72cbbbb4 docs(leios): record relay serving + keys + store-and-forward in M9.1
+  backup/leios-m8-pre-rebase2-172601                  7883e64f chore: record tech-debt baseline at 840 (sweep #6)
+  backup/leios-m8-prerebase2                          6eb5c1b9 docs(leios): record Level 2 vote-cast + the PIN-AT-BUILD uncertainties
+  backup/leios-m8-prerebase3                          997b6bd2 leios: demo-wire EB producer — forge + serve (participation Level 3)
+  backup/leios-m8-prerebase4                          be85336f docs(leios): record the CIP-0164 Appendix B wire CDDL (vote/cert/EB/RB)
+  backup/leios-m8-step3                               f1c6e735 docs(leios): step-3 status — crypto foundation done, cert wiring remains
+  backup/lode-reports                                 b135956b docs(lode): incident + bug reports — restart-fork (#37), poolRelays (#38), localtxsubmission (#42)
+  backup/m5-oracle-integ                              8872fc1e chore: record tech-debt baseline at 635 (sweep #4)
+  backup/m8-net-genesis-sync-20260620-100307          3beebb98 perf: add validation-only compute baseline — 23min full mainnet validation
+  backup/multiasset-investigation                     1d809bb8 ledger-conway: document decodeMultiAsset's strict 0-quantity rule (investigation: not a bug)
+  backup/multipeer-eta-fix                            86fdac4a node: feed the producer the selected-chain η under multi-peer follow
+  backup/n2c-submit-log                               67529f17 node(n2c): log LocalTxSubmission verdict (accept txid / reject reason)
+  backup/n2n-diffusion-initiatoronly                  6a00aee4 n2n: advertise InitiatorAndResponder on chain-serving outbound links
+  backup/nesbcur-seed-fix                             9aecf893 ledger: seed nesBcur at bootstrap to stop the reward/σ drift
+  backup/nonce-idempotency-fix                        9b413676 scripts: reregister-pool.sh — update pool cost/margin + metadata (no new deposit)
+  backup/p2p-enh1                                     f6548955 ledger+node: snapshot ledger-peer relays (P2P enh 1) — verified on real Preview
+  backup/p2p-enh2                                     1b8b444f node-app: live ledger-peer churn (dynamic follow set, P2P enh 2)
+  backup/p2p-gate12                                   922209c2 docs: P2P Gates 1 & 2 done (live ledger-peer source + node wiring)
+  backup/peerselection-slice4                         81970aff docs: P2P slice 4 (connection-manager wiring) + the priority-order rationale
+  backup/peerselection-slice5                         db09ddd8 docs: P2P slice 5 (async control loop) done; list remaining live-wiring
+  backup/peerselection-slice6                         b41312a6 docs: P2P slice 6 polish (DNS, churn cadence, metrics) done
+  backup/peerselection-slices23                       b7719dc7 docs: peer-selection governor + ledger-peer research digest (P2P slices 2-3)
+  backup/peersharing-slice1                           3437b8ac cddl+docs: vendor peer-sharing CDDL + conformance + PeerSharing research note
+  backup/per-epoch-ical                               0faed392 node: fix stale --leadership-ical startup log (per-epoch, not leadership-next.ics)
+  backup/perf-p2p3                                    1c080dba perf: scripted P2 (netem) + P3 (locli parity) cluster-harness legs
+  backup/phase2-errterm-diag                          47546e1d ledger: forensic one-shot phase-2 capture for V3 MINT divergences (diagnostic)
+  backup/phase2-findscript                            fd6ad02d ledger: resolve CERT/REWARD phase-2 scripts by credential
+  backup/phase2-intrablock                            1fc27439 node: evolve the phase-2 UTxO view across a block (intra-block spends)
+  backup/phase2-multimint-script-pairing              41158890 lode: record root cause of residual V3-MINT phase-2 divergences (multi-mint script pairing)
+  backup/phase2-spend-errterm                         645afe2c ledger-conway: V3 SpendingScript datum = Nothing for inline (node-faithful)
+  backup/phase2-validrange                            50ee2728 node: wire the network SlotTime into phase-2 (live validRange in POSIX)
+  backup/phase2-vote-propose                          0bad94d7 ledger: resolve VOTE phase-2 scripts by voter credential + tag diagnostic
+  backup/phase2mint-pre-inline                        b9368449 ledger-conway/node-app: thread SlotTime into mempool + ledger phase-2 (POSIX validRange)
+  backup/pre-rebase-636d785                           636d785c node: postmortem — mark the resume fix + safeguards as landed
+  backup/pre-rebase-gapfix                            32755112 node-app: apply already-held blocks to the ledger (fresh-snapshot UTxO gap)
+  backup/pre-rebase-greedy-enchanting-shamir          3c8c794c docs: M5 mempool phase-2 enforcement active; split D2 from the soak gate
+  backup/preprod-vrf                                  ea45fe80 node-app: verify Shelley/Allegra/Mary VRF from genesis on preprod (M8.6-M8.8)
+  backup/principles-cleanup                           091bdb5b chore: record tech-debt baseline after the principles-cleanup sweep (rule 7)
+  backup/q3-multipool                                 a15b3e76 node-app: multi-pool block production (--pool-keys accepts many dirs) (Q3)
+  backup/reg-drep-cert-witness                        74c2c1cd ledger: require witness for reg_drep cert (certifying script + vkey)
+  backup/register-pool                                fc1e20a3 scripts: register one BEAN pool on Preview (build+sign+submit), DRY_RUN-able
+  backup/relay-quiet                                  14c9133b relay: quiet known junk probes + loopback-aware per-IP cap (the tunnel)
+  backup/relay-selfcheck                              90c3faee node: relay self-health check for the pools we forge for
+  backup/seed-delegations                             08baa730 ledger: seed the live delegation map at bootstrap (producer leads nothing past e+1)
+  backup/self-loop-fix                                5f4b0e95 p2p: exclude our own pools' relays from the ledger sample (kill the self-loop)
+  backup/sigma-drift-fix                              de01e489 ledger: fix σ-drift root cause — seed VRF keys for ALL registered pools
+  backup/smash                                        3108b8c9 feat: SMASH (stake-pool metadata) resolution — retain anchor, track, fetch+verify
+  backup/tpraos-vrf                                   dad5ef30 consensus: from-genesis TPraos VRF verification — η₀ cracked (M8.2)
+  backup/tx-fuzzer-followups                          81623baf ledger-conway: enforce multiasset policy_id/asset_name lengths at decode
+  backup/tx-fuzzer-followups-2                        92e9a1f2 ledger-conway: enforce output datum-hash + withdrawal reward-account lengths
+  backup/tx-fuzzer-hardening                          a6007ac9 docs(fuzzing): mark P-U4 (UPLC fuzzer) done; status → implemented
+  backup/tx-fuzzer-hardening-2                        1ec9127f docs(fuzzing): record the delivered status + per-phase outcomes
+  backup/tx-fuzzer-hardening-preff                    13150941 docs(audit): cross-branch note — P2P wired on m8-net-genesis-sync, PS-1 gap
+  backup/tx-fuzzer-seeds                              516f6703 tx-fuzzer: mutate from real on-chain transactions (seed corpus)
+  backup/wallet-pre-ff-merge                          87581ac2 wallet: straight-spine timeline + live edge-follow on card drag
+  backup/wallet-pre-rebase                            63c49e4e docs: pin bean-wallet state + next design (graph re-anchor, advanced send)
+  backup/wallet-pre-rebase2                           577ceb2a bean-wallet: collapse intermediate UTxOs into edges; tiny tx dots; value on hover
+  backup/work-ledger-state-1bc-20260614-143744        e230f6e2 ledger-conway: track full pool parameters for the reward calculation (plan 1c)
+  backup/work-ledger-state-1bc-20260614-144215        da86aeac ledger-conway: track full pool parameters for the reward calculation (plan 1c)
+  backup/work-ledger-state-1bc-20260614-145531        45f60195 ledger-conway, network-protocols: per-pool block counts for the reward calc (plan 1c)
+  backup/work-ledger-state-1bc-20260614-152938        46525ea0 ledger-conway: §4.3 cross-check — live ledger state vs the snapshot oracle (plan 1b/1c)
+  backup/work-ledger-state-1bc-20260614-155241        bfd5665f ledger-conway: restore nesRu-matching reward deltaReserves (revert 8886dbd9)
+  backup/work-ledger-state-1bc-20260614-180354        213b24be node-app: ChainSelection — bean's own single-peer fork choice (D1)
+  backup/work-ledger-state-1bc-20260614-180735        458785c5 node-app: ChainSelection — bean's own single-peer fork choice (D1)
+  backup/work-ledger-state-1bc-20260614-183845        4bcb2280 docs: chain-selection plan — implementation status (A-E + F1/F2.1/F4 done)
+  backup/work-ledger-state-1bc-20260614-202335        c4c76f6c docs: chain-selection plan — per-peer validator + live --peers wiring done
+  backup/work-ledger-state-1bc-20260615-070855        a1e6ebc1 node-app: fast multi-peer catch-up — batched fetch + keep-alive + resume-from-tip (c)
+  backup/work-ledger-state-1bc-20260615-102335        4b26d921 chore: gitignore artifacts/ (soak cross-check run output)
+  backup/worktree-calm-humming-quokka-20260619-202328 7ab1824d docs(runbook): complete the no-nix Pi deploy+run path
+  backup/zero-coin-fix                                37ff63b2 node-app: GenesisUtxo skips zero-coin balances — exact match to cardano-node's UTxO (M8.10)
++ cardano-bean-plutus                                 31cc4689 (/Users/angerman/Projects/iohk/cardano-bean-plutus) docs(roadmap): §9.2 V3 SPEND error-term root-caused + fixed (af0a6c22)
+  integrate/m5-phase2                                 25e1ef5d ledger-conway, node-app: M5 phase-2 — ScriptContext encoder + mempool enforcement
++ leios-m8                                            45f0198f (/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/wobbly-tumbling-treasure) node: diffuse mempool txs by txid, not a positional cursor (fixes dropped 2nd tx)
++ m5-plutus-phase2                                    e4f46715 (/Users/angerman/Projects/iohk/cardano-bean-m5) plutus-uplc: fix conformance formatting, 13/17 example tests pass
++ m8-net-genesis-sync                                 7e15f816 (/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/goofy-sprouting-bird) docs(turbo-p2p): scope the intermittency fix — two causes (header pace + straggler HOL)
+* master                                              1eae7e00 [origin/master: ahead 774] feat(bean-index): oracle cross-check soak — index UTxO vs a node's query-utxo dump
+  network/hardening                                   31cc4689 docs(roadmap): §9.2 V3 SPEND error-term root-caused + fixed (af0a6c22)
++ perf-p2p3                                           1c080dba (/Users/angerman/Projects/iohk/bean-p2p3) perf: scripted P2 (netem) + P3 (locli parity) cluster-harness legs
+  phase2-multimint-script-pairing                     4faf5974 lode: record live preprod re-soak validating the multi-mint fix (error-terms 22->4)
+  phase2-slottime-wiring                              b9368449 ledger-conway/node-app: thread SlotTime into mempool + ledger phase-2 (POSIX validRange)
+  phase2-spend-errterm                                a827be7b lode: V3-SPEND inline-datum fix note + deep-snapshot re-soak drift caveat
+  pre-rebase-backup                                   3caf0d38 oracle: NODE_ZIP_URL to use a prebuilt cardano-node+cli zip (skip the nix build)
+  security/audit-2026-06-12-fixes                     de29b2f6 Merge branch 'master' into security/audit-2026-06-12-fixes
++ work/bean-index-adr                                 1eae7e00 (/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/bean-index-adr) feat(bean-index): oracle cross-check soak — index UTxO vs a node's query-utxo dump
++ work/collateral-balance                             d2d873ec (/Users/angerman/Projects/iohk/bean-collateral) ledger: collateral ada-only is a balance rule, not per-input (Babbage+)
+  work/cons1-evolution-tx3                            a66dd97f chore: tech-debt sweep — record baseline at 549 (sweep #2)
+  work/cons5-cons10                                   33a2fa57 node-app: opcert-counter rule (CONS-5) + protocol-version tracking (CONS-10)
++ work/docs                                           276af39b (/Users/angerman/Projects/iohk/cardano-bean-work) storage: add missing Apache-2.0 header to MmappedUtxoTest
+  work/era-registry-followup                          ed1f6dbc ledger-conway: assert Conway era on the snapshot AnnTip
++ work/flat-case-decode                               52b58083 (/Users/angerman/Projects/iohk/bean-flatcase) plutus-uplc: flat case is a cons-bit branch list (fixes V3 decode desync)
++ work/gov-rules                                      aa6c63ec (/Users/angerman/Projects/iohk/bean-tx9-tx10) docs: mark the replay min-fee parity gap closed (size fix)
++ work/ledger-state-1bc                               a4133d62 (/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/golden-spinning-simon) diffuse: full announce capture via ChainSync onServedForward (#59)
+  work/m5-oracle                                      00e25438 chore: record tech-debt baseline at 648 (sweep #4)
+  work/m8-ps1-port                                    7499d398 sync: filter non-public discovered peers in PeerDiscovery (PS-1 port)
++ work/phase2-errterm-diag                            a97041bc (/Users/angerman/Projects/iohk/bean-errterm) ledger: forensic one-shot phase-2 capture for V3 MINT divergences (diagnostic)
++ work/phase2-findscript                              ba930391 (/Users/angerman/Projects/iohk/bean-findscript) ledger: resolve CERT/REWARD phase-2 scripts by credential
++ work/phase2-inline-datum                            76120be6 (/Users/angerman/Projects/iohk/bean-phase2mint) docs: record the enforce-flip + govActionDeposit finding in the report
++ work/phase2-intrablock                              a397c564 (/Users/angerman/Projects/iohk/bean-intrablock) node: evolve the phase-2 UTxO view across a block (intra-block spends)
++ work/phase2-validrange                              b1fe981c (/Users/angerman/Projects/iohk/bean-phase2) node: wire the network SlotTime into phase-2 (live validRange in POSIX)
++ work/phase2-vote-propose                            0cfadfdd (/Users/angerman/Projects/iohk/bean-vote) ledger: resolve VOTE phase-2 scripts by voter credential + tag diagnostic
+  work/principles-cleanup                             dae0d9f4 style: reformat FullNodeMain after rebase conflict resolution
++ work/tx-fuzzer-hardening                            2e7ba2db (/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/sequential-sprouting-teapot) docs(audit): cross-branch note — P2P wired on m8-net-genesis-sync, PS-1 gap
+  work/tx9-tx10                                       76ccbe1b docs: TX-10 extraneous now enforces for governance txs (strict decode)
+  worktree-golden-spinning-simon                      de29b2f6 Merge branch 'master' into security/audit-2026-06-12-fixes
+  worktree-goofy-sprouting-bird                       910639fb chore: drop accidental embedded-repo gitlink from the perf commit
+  worktree-sequential-sprouting-teapot                26b878dc net: event-driven ChainSync announce (drop the 50ms tip poll)
++ worktree-swift-soaring-phoenix                      0b26cd14 (/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/swift-soaring-phoenix) ci(sentry): release workflow also builds + pushes the nix OCI image to GHCR
+  worktree-wobbly-tumbling-treasure                   d0b498ae docs: mark M7.0 (era-agnostic foundation) done in the Dijkstra plan + ADR-0012
+  remotes/origin/HEAD                                 -> origin/master
+  remotes/origin/master                               d0b498ae docs: mark M7.0 (era-agnostic foundation) done in the Dijkstra plan + ADR-0012

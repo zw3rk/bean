@@ -1,0 +1,946 @@
+a4133d62 2026-06-20 diffuse: full announce capture via ChainSync onServedForward (#59)
+a516acb1 2026-06-20 forge: producer on a dedicated platform thread — wake-jitter fix (#65)
+eb6228ae 2026-06-20 analysis: panel C on a slot-start axis (selection→forge→announce→pulls)
+c5de8fb1 2026-06-20 forge: cache σ per epoch — the ~50% forge-latency win (#58)
+40157334 2026-06-20 analysis: diffusion-timeline panel + optional forge-diffusion.csv arg
+ce698f16 2026-06-20 diffuse: forge→network propagation timing (DiffusionTracker + serve hooks)
+d510dc50 2026-06-20 analysis: ggplot2 forge-metrics plotter + `make forge-graph`
+518e7100 2026-06-20 forge: σ-lookup timer + lifetime dist + R-loadable forge-metrics CSV
+062eb5bc 2026-06-20 sync(turbo-p2p): implement levers #3 (concurrency sizing) + #5 (churn-proof drop-slow)
+a034368b 2026-06-20 docs(turbo-p2p): record the A/B regression-fix + that the clean A/B is infra-blocked
+9fa3ef15 2026-06-20 forge: cache σ per epoch — the ~50% forge-latency win (#58)
+05d6fb78 2026-06-20 sync(turbo-p2p): remove aggressive proactive drop-slow — it over-churned (measured)
+05163b03 2026-06-20 perf: chainsync-to-tip baseline (old round-robin) — ~31 MB/s sustained, 116 peak, 38% duty
+01098ce2 2026-06-20 sync(turbo-p2p): [sync-peers] monitor line + record implementation status
+b4fc7160 2026-06-20 sync(turbo-p2p): score-driven adaptive fetch pool in FromGenesisSync (#4/#5 wired)
+c5d25cfd 2026-06-20 sync(turbo-p2p): AdaptivePeerSelector — audition-then-exploit + slow-tail eviction (#4/#5)
+325d03fe 2026-06-20 feat(bean-index): turn-key runner — live N2N follow + BlockStore + N2C submit + WS firehose
+20e4e13b 2026-06-20 sync(turbo-p2p): PeerScoreboard — EWMA per-peer fetch throughput + failures (#1)
+d7a7e389 2026-06-20 docs: design turbo sync over P2P — adaptive parallel BlockFetch on settled history
+9a4f71fc 2026-06-20 feat(bean-index): turn-key runner — live N2N follow + BlockStore + N2C submit + WS firehose
+92434d9a 2026-06-20 sync: turbo bulk-chunk-download path — bypass the ChainSync header limit (M8-net #29)
+a635a54d 2026-06-20 sync: revert low-RTT header probe — it hung startup for minutes (M8-net #29)
+a375b129 2026-06-20 sync: pick the lowest-RTT header peer (M8-net #29)
+eb597bca 2026-06-20 build: pass the ed25519-dalek batch cdylib path to the fromGenesisSync task (M8-net #29)
+26a0dce3 2026-06-20 sync: use the ed25519-dalek batch verifier in the network sync (M8-net #29)
+844ab998 2026-06-20 sync: parallelize the per-block header hash in the store (M8-net #29)
+d75366e6 2026-06-20 sync: self-healing header stream — reconnect + re-intersect on drop (M8-net #29)
+c83e049f 2026-06-19 sync: drain contiguous ready units into one store batch (M8-net #29)
+28b709d6 2026-06-19 sync: self-healing fetch worker pool + throughput monitor (M8-net #29)
+ae833e88 2026-06-19 sync: resume the header stream at the stored tip, not origin (M8-net #28)
+44a4c62a 2026-06-19 docs: record the two M8-net sync bugs (ns8 header arm, PeerSharing IPv4 byte order)
+4033a2b4 2026-06-19 sync: filter non-public discovered peers in PeerDiscovery (PS-1 port)
+d5eb253f 2026-06-19 sync: fix ns8 header era→block-arm offset at the Byron→Shelley boundary (M8-net #26)
+30da1d0a 2026-06-19 docs: record pool-retirement σ fix in the genesis-sync plan (M8.2)
+aa8ac3b7 2026-06-19 ledger: reap retired pools at the epoch boundary (M8-net #27)
+36b35624 2026-06-19 sync: continuous/transitive PeerSharing discovery (M8-net #26)
+fedd71cf 2026-06-19 sync: P2P peer discovery + parallel fetch with failover (M8-net #26)
+5a33bd02 2026-06-19 sync: parallel multi-connection BlockFetch across peers (M8-net #26)
+796b8607 2026-06-19 sync: overlap pipeline + batch fsync — 62 -> 327 blk/s from-genesis (M8-net #26)
+3a28e072 2026-06-19 node: trustless from-genesis N2N sync orchestrator — works live (M8-net, stage 3)
+25b9e52d 2026-06-19 node: ChainStore Byron support — all eras now store + chain-link (M8-net)
+3d2f1e52 2026-06-19 node: ChainStore streaming validate-and-store core (M8-net, stage 1)
+7dd11b7a 2026-06-20 sentry: C1b — claim RPC wire types + CBOR codec
+ff367050 2026-06-20 feat(bean-index): Ogmios WebSocket firehose + submitTransaction proxy (ADR-0011 #31/#37)
+d9d91d34 2026-06-20 feat(bean-index): pure N2C client — tx-submit proxy + Tier-2 LSQ queries (ADR-0011 #37/#38)
+e19559a3 2026-06-20 feat(bean-index): UtxoRPC FetchBlock/DumpHistory + WatchTx (ADR-0011)
+2ef5060c 2026-06-20 feat(bean-index): live N2N BlockSource — follows Preview end-to-end (ADR-0011 Tier 0)
+d3ff7d22 2026-06-20 feat(bean-index): block-bytes retention — BlockStore SPI (ADR-0011)
+82b3f185 2026-06-20 test(bean-index): jqwik property tests — IndexSegment differential + rollback idempotence
+421a38d8 2026-06-20 docs(adr): update ADR-0011 live-follow seam to the ChainSyncFollower SPI
+a0d8f6c5 2026-06-20 feat(bean-index): CIP-26 off-chain token registry overlay (ADR-0011 Tier 1.5)
+2ba3ea47 2026-06-20 feat(bean-index): UtxoRPC (U5C) surface — query/sync + Connect-JSON (ADR-0011)
+bde90783 2026-06-20 feat(bean-index): Tier-2 ledger-accounting projection (ADR-0011)
+68145787 2026-06-19 test(bean-index): rollback-aware index reorg coverage (ADR-0011 Tier 1)
+9e662fcf 2026-06-19 feat(bean-index): block-fold ingest into the multi-key index (ADR-0011 Tier 1)
+4b417ff1 2026-06-20 analysis: diffusion-timeline panel + optional forge-diffusion.csv arg
+4fea8700 2026-06-20 diffuse: forge→network propagation timing (DiffusionTracker + serve hooks)
+693bf5d6 2026-06-20 feat(bean-index): Ogmios WebSocket firehose + submitTransaction proxy (ADR-0011 #31/#37)
+3c6cccc2 2026-06-20 feat(bean-index): pure N2C client — tx-submit proxy + Tier-2 LSQ queries (ADR-0011 #37/#38)
+3be748e9 2026-06-20 flake: package bean-sentry as a FOD over a pre-built bundle (gradle-in-nix is blocked)
+9efdad20 2026-06-20 analysis: ggplot2 forge-metrics plotter + `make forge-graph`
+579abbdb 2026-06-20 feat(bean-index): UtxoRPC FetchBlock/DumpHistory + WatchTx (ADR-0011)
+5db6ecc3 2026-06-20 feat(bean-index): live N2N BlockSource — follows Preview end-to-end (ADR-0011 Tier 0)
+58141159 2026-06-20 feat(bean-index): block-bytes retention — BlockStore SPI (ADR-0011)
+aff624b5 2026-06-20 test(bean-index): jqwik property tests — IndexSegment differential + rollback idempotence
+a158490a 2026-06-20 sync: turbo bulk-chunk-download path — bypass the ChainSync header limit (M8-net #29)
+d8d8e34f 2026-06-20 forge: σ-lookup timer + lifetime dist + R-loadable forge-metrics CSV
+05671ced 2026-06-20 docs(adr): update ADR-0011 live-follow seam to the ChainSyncFollower SPI
+4de44487 2026-06-20 feat(bean-index): CIP-26 off-chain token registry overlay (ADR-0011 Tier 1.5)
+a855156f 2026-06-20 sync: revert low-RTT header probe — it hung startup for minutes (M8-net #29)
+2efa219f 2026-06-20 feat(bean-index): UtxoRPC (U5C) surface — query/sync + Connect-JSON (ADR-0011)
+7e5f8c4f 2026-06-20 sync: pick the lowest-RTT header peer (M8-net #29)
+f48a57ed 2026-06-20 feat(bean-index): Tier-2 ledger-accounting projection (ADR-0011)
+b6604ad2 2026-06-20 build: pass the ed25519-dalek batch cdylib path to the fromGenesisSync task (M8-net #29)
+2f34feeb 2026-06-20 sync: use the ed25519-dalek batch verifier in the network sync (M8-net #29)
+9fd76fb8 2026-06-20 sync: parallelize the per-block header hash in the store (M8-net #29)
+337587ae 2026-06-20 sync: self-healing header stream — reconnect + re-intersect on drop (M8-net #29)
+5b6489ac 2026-06-19 sync: drain contiguous ready units into one store batch (M8-net #29)
+6bc7d161 2026-06-19 test(bean-index): rollback-aware index reorg coverage (ADR-0011 Tier 1)
+91379f7e 2026-06-19 feat(bean-index): block-fold ingest into the multi-key index (ADR-0011 Tier 1)
+05b12ff4 2026-06-19 forge: per-stage timing — split slot→bytes into wake / vrf / kes / enc / append
+502a5647 2026-06-19 sync: self-healing fetch worker pool + throughput monitor (M8-net #29)
+e954e0a1 2026-06-19 sync: resume the header stream at the stored tip, not origin (M8-net #28)
+3b1cc1f1 2026-06-19 docs: record the two M8-net sync bugs (ns8 header arm, PeerSharing IPv4 byte order)
+2e7ba2db 2026-06-19 docs(audit): cross-branch note — P2P wired on m8-net-genesis-sync, PS-1 gap
+bbc794b3 2026-06-19 chainsync/ledgerpeers: cap FindIntersect points + per-pool relays (N2N-PTS-1, PS-6)
+e5aadbf7 2026-06-19 chainsync: explicit DoS size bound on a followed header (CONS-9)
+e6006271 2026-06-19 n2c: bound the handshake with a timeout watchdog (HS-1)
+feb42f6c 2026-06-19 plutus-uplc: explicit depth cap on Builtins.skipCborValue (F6)
+20793256 2026-06-19 ledger-conway: reject a non-258 tag on a set field (F5)
+aa16cdb7 2026-06-19 ledger-conway: tighten standalone tx decode to match the ledger (F2/F3/F4)
+4b022484 2026-06-19 relay: bound post-handshake idle + tear down on responder exit (HS-2, MUX-W2)
+22d061d3 2026-06-19 sync: filter non-public discovered peers in PeerDiscovery (PS-1 port)
+923ca430 2026-06-19 sync: fix ns8 header era→block-arm offset at the Byron→Shelley boundary (M8-net #26)
+7499d398 2026-06-19 sync: filter non-public discovered peers in PeerDiscovery (PS-1 port)
+13150941 2026-06-19 docs(audit): cross-branch note — P2P wired on m8-net-genesis-sync, PS-1 gap
+97aa3864 2026-06-19 docs: record pool-retirement σ fix in the genesis-sync plan (M8.2)
+4bef35d0 2026-06-19 ledger: reap retired pools at the epoch boundary (M8-net #27)
+76f4c03f 2026-06-19 chainsync/ledgerpeers: cap FindIntersect points + per-pool relays (N2N-PTS-1, PS-6)
+5ff0f750 2026-06-19 chainsync: explicit DoS size bound on a followed header (CONS-9)
+d8b676f4 2026-06-19 n2c: bound the handshake with a timeout watchdog (HS-1)
+ba83da53 2026-06-19 plutus-uplc: explicit depth cap on Builtins.skipCborValue (F6)
+27487237 2026-06-19 ledger-conway: reject a non-258 tag on a set field (F5)
+4f3f5380 2026-06-19 sync: continuous/transitive PeerSharing discovery (M8-net #26)
+c724ce57 2026-06-19 sync: P2P peer discovery + parallel fetch with failover (M8-net #26)
+f1be45f0 2026-06-19 sync: parallel multi-connection BlockFetch across peers (M8-net #26)
+ee810980 2026-06-19 sync: overlap pipeline + batch fsync — 62 -> 327 blk/s from-genesis (M8-net #26)
+80df1bce 2026-06-19 sentry: F2 — bean-sentry-forktracker (block DAG: competing tips + rollbacks)
+0e6c2489 2026-06-19 ledger-conway: tighten standalone tx decode to match the ledger (F2/F3/F4)
+604a21df 2026-06-19 sentry: F1 — machine-readable CBOR event feed from the ingest
+98c4c88d 2026-06-19 node: trustless from-genesis N2N sync orchestrator — works live (M8-net, stage 3)
+c91fd3e5 2026-06-19 sentry: E1 — bean-sentry-enricher structural decoders (block tx-ids + txid)
+03aec2e6 2026-06-19 node: ChainStore Byron support — all eras now store + chain-link (M8-net)
+e720ffc2 2026-06-19 relay: bound post-handshake idle + tear down on responder exit (HS-2, MUX-W2)
+f9796b90 2026-06-19 node: ChainStore streaming validate-and-store core (M8-net, stage 1)
+a10326a2 2026-06-19 sentry: I1 — ingest batch wire format (shared CBOR codec)
+94794485 2026-06-19 node-app: wire forge-latency + a realtime telemetry reporter
+1b91bd51 2026-06-19 node-app: forge sync gate — lead only when caught up to the network tip
+5eeda032 2026-06-19 sentry: S3+S4 — header capture (chain-sync follow) + block-body capture
+4cf2d48d 2026-06-19 node: follow + adopt Dijkstra ranking blocks across the Conway→Dijkstra HF
+3f7ffbbc 2026-06-19 network-protocols: decode Dijkstra ranking blocks in BlockView
+d52c81cc 2026-06-19 sentry: S1 — outbound connect path (InitiatorAndResponder handshake + keepalive)
+da88c056 2026-06-19 sentry: S0 — event model (CBOR) + crash-safe local spool
+8af06c73 2026-06-19 ledger/replay: zero-copy MemorySegment overloads for ConwayTx decoders (#5, #22 L1)
+790d51f2 2026-06-19 ledger-conway: range-exact ADA conservation (no int64 wrap)
+84348572 2026-06-19 ledger-conway: failing tests for int64-overflow in ADA conservation
+1e6d3518 2026-06-19 node: --shelley-genesis — serve query utxo + submit for a snapshot-less net (Option A)
+1a92a6df 2026-06-19 ledger-conway: lock LedgerSnapshot quantity round-trip at the uint64 boundary
+4a8a7076 2026-06-19 node: SnapshotUtxo.fromGenesis + apply Dijkstra blocks (magic-164 UTxO)
+1ca22b10 2026-06-19 ledger-conway: decode MaryValue asset quantity as unsigned Word64
+abc56a7b 2026-06-19 ledger-conway: failing tests for unsigned Word64 asset quantity
+fc4c8a3c 2026-06-19 ledger-conway: enforce output datum-hash + withdrawal reward-account lengths
+92e9a1f2 2026-06-19 ledger-conway: enforce output datum-hash + withdrawal reward-account lengths
+516f6703 2026-06-19 tx-fuzzer: mutate from real on-chain transactions (seed corpus)
+991b1df4 2026-06-19 ledger-conway: enforce multiasset policy_id/asset_name lengths at decode
+16474960 2026-06-19 ledger-conway: enforce hash length on cert pool/vrf key-hashes (Poison-Piggy)
+81623baf 2026-06-19 ledger-conway: enforce multiasset policy_id/asset_name lengths at decode
+99602b6b 2026-06-19 ledger-conway: enforce hash length on cert pool/vrf key-hashes (Poison-Piggy)
+696739a9 2026-06-19 ledger-conway: reject wrong-length input transaction_id at decode (Poison-Piggy class)
+81e488cb 2026-06-19 ledger-conway: AdmissionMode + TxObserver mempool seam
+fcf9f100 2026-06-19 docs(runbook): dated delegation & wallet-funds snapshot (Preview + Preprod)
+452d660c 2026-06-19 ledger-conway: reject wrong-length input transaction_id at decode (Poison-Piggy class)
+d4769ac5 2026-06-19 docs(lode): genesis-sync profiling + speed-levers research write-up
+452be571 2026-06-19 ledger-conway: AdmissionMode + TxObserver mempool seam
+ea88b65f 2026-06-19 perf(data): genesis-sync throughput/blockheight time-series (CSV)
+2d9b6b17 2026-06-18 leios: demo-wire EB producer — forge + serve (participation Level 3)
+2016e955 2026-06-18 docs(leios): participation roadmap — follower → relay → voter → producer
+055ee55d 2026-06-18 tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+583da11b 2026-06-17 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+8caa8259 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+d70d71f1 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+e73205f2 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+29dfd901 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+1dfa1463 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+4c5af3e9 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+f6d54db9 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+f7fc5e4d 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+f9622664 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+496475cd 2026-06-19 docs: add OKF frontmatter to block-diffusion-and-pull-trigger
+7bc6112a 2026-06-19 ledger-conway: snapshot loadUtxo populates the reference script (#10)
+27942827 2026-06-19 ledger-byron: model ByronObft outcomes as a sealed ObftResult (#29)
+87f2ebb2 2026-06-19 consensus: split HeaderValidator.verify into decode + trust chain (#22)
+17da2911 2026-06-19 plutus-uplc: consolidate the Data CBOR length unroll (#20)
+bddd7fbd 2026-06-19 ledger-conway: split ConwayTx — ConwayCbor + ConwayOutputCodec (#18)
+9354b2a9 2026-06-19 bean-wallet: extract WalletSubmitter from the send views (#15)
+c4294f1d 2026-06-19 ledger-byron: ByronObft.verify throws on empty genesis keys (config error)
+06125cc4 2026-06-19 net: name the BlockFetch message tags
+368394f8 2026-06-19 cbor: extract CborDiagnostic from SendPanel into the cbor module
+d562e80d 2026-06-19 net: name the ChainSync message tags
+4edb93f5 2026-06-19 docs(ledger-conway): fix malformed Javadoc on Mempool.witnessesValid
+db994d87 2026-06-19 docs(ledger-api): scope the build comment to reality (vestigial seam)
+ffda67da 2026-06-19 crypto: drop orphaned Javadoc above SodiumVrf.requireSize
+a19e2480 2026-06-19 cbor: dedup indefinite-string peek; clearer ai=31 error
+7fc56fa1 2026-06-19 storage: track an explicit long block count in ImmutableDb
+34d16a06 2026-06-19 consensus: dedup imports, fix stale comments, copy VrfCert bytes
+54db7f97 2026-06-19 storage: retire MmappedUtxo; storage is a ledger-free leaf again (ADR-0010)
+fdd8598e 2026-06-19 ledger-byron: route CBOR primitives through CborWriter
+cb6f45e5 2026-06-19 node: HeaderMonitor reads decoded BlockHeader, no second parser
+34930100 2026-06-19 consensus: GenesisVrfReplay dispatches on Era, not magic block-arm ints
+43d5cd60 2026-06-19 ledger-conway: MultiAsset.grouped combinator for the 3 regroup sites
+a238a2f6 2026-06-19 ledger-conway: fix MemPackTxOut asset-quantity bignum divergence
+66d5eac3 2026-06-19 net: extract shared ChainSyncResponder; drop N2C 50ms tip poll (S18)
+d372734d 2026-06-18 ledger-conway: defensive byte[] copies on value records (P2)
+9fd3df77 2026-06-19 node: prune the mempool on adopted blocks — fixes orphaned forges
+9b981033 2026-06-19 docs: add OKF frontmatter to block-diffusion-and-pull-trigger
+06ba92ef 2026-06-19 ledger-conway: snapshot loadUtxo populates the reference script (#10)
+dd4e7028 2026-06-19 ledger: #38 poolRelays tracks followed re-reg certs (authoritative)
+0b62eb36 2026-06-19 ledger(n2c): #42(B) structured Conway ApplyTxErr + HardFork codec
+9c45218c 2026-06-19 test(ledger): #43 regression locks #37 nonce-resumption verification
+c50ef88d 2026-06-19 docs(runbook): preview pool & wallet registry (20 pools, addresses, pool ids)
+0c453c5c 2026-06-19 ledger-byron: model ByronObft outcomes as a sealed ObftResult (#29)
+ba5b0fd3 2026-06-19 consensus: split HeaderValidator.verify into decode + trust chain (#22)
+bce9437e 2026-06-19 ledger-conway: ValueConservation counts Conway governance proposal deposits (#3/#5)
+3048e59d 2026-06-19 plutus-uplc: consolidate the Data CBOR length unroll (#20)
+afcdb775 2026-06-19 ledger-conway: split ConwayTx — ConwayCbor + ConwayOutputCodec (#18)
+9dbf2468 2026-06-19 bean-wallet: extract WalletSubmitter from the send views (#15)
+abe62885 2026-06-18 docs: add OKF frontmatter to block-diffusion-and-pull-trigger.md
+a6c71ef0 2026-06-18 leios: demo-wire EB producer — forge + serve (participation Level 3)
+99f97a09 2026-06-18 docs(leios): participation roadmap — follower → relay → voter → producer
+28d509b5 2026-06-18 tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+7c77d08a 2026-06-17 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+e1b6aac5 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+c8eb7df3 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+2ea0be79 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+5a108ba0 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+8e64549d 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+c77f885d 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+c6d4c90d 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+28ad2adf 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+7e3db9fe 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+9ce736df 2026-06-19 ledger-byron: ByronObft.verify throws on empty genesis keys (config error)
+a646677c 2026-06-19 net: name the BlockFetch message tags
+d31d3a61 2026-06-19 cbor: extract CborDiagnostic from SendPanel into the cbor module
+3b67d46d 2026-06-19 net: name the ChainSync message tags
+62e305b4 2026-06-19 docs(ledger-conway): fix malformed Javadoc on Mempool.witnessesValid
+71a09c55 2026-06-19 docs(ledger-api): scope the build comment to reality (vestigial seam)
+bcbe9be5 2026-06-19 crypto: drop orphaned Javadoc above SodiumVrf.requireSize
+8969ca4c 2026-06-19 cbor: dedup indefinite-string peek; clearer ai=31 error
+645097d4 2026-06-19 storage: track an explicit long block count in ImmutableDb
+5a0871f9 2026-06-19 consensus: dedup imports, fix stale comments, copy VrfCert bytes
+d0d97665 2026-06-19 perf: parallel per-chunk block decode in MultiEraReplay (turbo #5)
+26d94669 2026-06-19 storage: retire MmappedUtxo; storage is a ledger-free leaf again (ADR-0010)
+dd7e432d 2026-06-19 ledger-byron: route CBOR primitives through CborWriter
+e7324cc7 2026-06-19 node: HeaderMonitor reads decoded BlockHeader, no second parser
+cec2d0df 2026-06-19 consensus: GenesisVrfReplay dispatches on Era, not magic block-arm ints
+5aa07e65 2026-06-19 ledger-conway: MultiAsset.grouped combinator for the 3 regroup sites
+3a3294a3 2026-06-19 ledger-conway: fix MemPackTxOut asset-quantity bignum divergence
+762df1bd 2026-06-19 net: extract shared ChainSyncResponder; drop N2C 50ms tip poll (S18)
+c80d5ca6 2026-06-18 ledger-conway: defensive byte[] copies on value records (P2)
+ed1f6dbc 2026-06-18 ledger-conway: assert Conway era on the snapshot AnnTip
+bd87ee49 2026-06-18 node: relay self-health check for the pools we forge for
+90c3faee 2026-06-18 node: relay self-health check for the pools we forge for
+d7d45148 2026-06-18 docs: add OKF frontmatter to block-diffusion-and-pull-trigger.md
+ae7bc93a 2026-06-18 leios: demo-wire EB producer — forge + serve (participation Level 3)
+999ebaa8 2026-06-18 docs(leios): participation roadmap — follower → relay → voter → producer
+a50cef5a 2026-06-18 tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+c25c5061 2026-06-17 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+9a50655a 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+e4d27713 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+1714f7db 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+4667a85c 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+23208f8c 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+1a8f7245 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+97a8b747 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+0a608991 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+50f40803 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+26b878dc 2026-06-18 net: event-driven ChainSync announce (drop the 50ms tip poll)
+656c94d5 2026-06-18 net: event-driven ChainSync announce (drop the 50ms tip poll)
+997b6bd2 2026-06-18 leios: demo-wire EB producer — forge + serve (participation Level 3)
+e34fb889 2026-06-18 node: unified multi-era validating replay engine (genesis-sync #5)
+e18e2dce 2026-06-18 node: multi-era native-script validation IT (genesis-sync #3)
+16de40c3 2026-06-18 ledger-conway: multi-era ADA value conservation (genesis-sync #3)
+3ca8cfb8 2026-06-18 docs(leios): participation roadmap — follower → relay → voter → producer
+707c13f3 2026-06-18 tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+8199269d 2026-06-17 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+b1781dd7 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+082b69fc 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+8a055913 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+0da3543b 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+37f6e0e9 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+45462660 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+4fccc6f9 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+ba141a06 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+5b7ece85 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+bbe34f0c 2026-06-18 node: leadership-ical emits current epoch's remaining slots + next; quieter σ-watch
+d0658f1a 2026-06-18 ledger: fix σ-drift root cause — seed VRF keys for ALL registered pools
+f310130d 2026-06-18 node: fix σ-drift — multi-peer reorg must not let chainDb lead the sinks
+d429a953 2026-06-18 test(ledger): σ-drift block-replay harness — forward + rollback are correct
+de01e489 2026-06-18 ledger: fix σ-drift root cause — seed VRF keys for ALL registered pools
+0bc4431d 2026-06-18 node: fix σ-drift — multi-peer reorg must not let chainDb lead the sinks
+74004ab7 2026-06-18 ledger-conway: era-aware pre-Conway tx-body decode (genesis-sync #3)
+6a00f204 2026-06-18 ledger-conway: multi-era UTXOW witness validation (genesis-sync #3)
+3b7ad760 2026-06-18 docs(leios): participation roadmap — follower → relay → voter → producer
+8eae6719 2026-06-18 tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+d07fd31f 2026-06-17 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+d5da054e 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+f7ea832d 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+5222919a 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+0298ee9c 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+144bf21a 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+17603c56 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+103d4a96 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+dc8fd20b 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+485aa332 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+d3fad10d 2026-06-18 ledger-byron: Byron witness validation — UTXOW (M8.5 #2)
+2a73f29d 2026-06-18 ledger-byron: AVVM genesis UTxO + Byron UTxO replay (M8.5 #2)
+ac636afc 2026-06-18 test(ledger): σ-drift block-replay harness — forward + rollback are correct
+1050603e 2026-06-18 tech-debt: sweep #7 — drop dead demo-CBOR/follower helpers; record baseline
+7bf10cde 2026-06-18 ledger-byron: ByronTx decoder — Byron tx/UTxO decode + txid (M8.5 #2 foundation)
+ba1e4bf5 2026-06-18 ledger-byron: ByronTx decoder — Byron tx/UTxO decode + txid (M8.5 #2 foundation)
+6b0fa7bb 2026-06-17 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+c0bba15d 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+7afac5a9 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+d5a73b66 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+4496fe88 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+3b9ef220 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+59432924 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+8428a64a 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+1026d27c 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+737a5a7f 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+d177ba7b 2026-06-17 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+e7751428 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+31a55032 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+bfd19456 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+869592c9 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+32c82dc1 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+158d9e5d 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+49d9b2d5 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+df53f61d 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+5dc629fc 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+05da9462 2026-06-18 ledger-byron: complete Byron OBFT — genesis-delegate membership + slot leader (M8.5 #1 done)
+efb59bf7 2026-06-18 ledger-byron: complete Byron OBFT — genesis-delegate membership + slot leader (M8.5 #1 done)
+04a5240c 2026-06-18 ledger-byron: verify the Byron heavyweight delegation certificate too (M8.5 #1)
+0e4b8822 2026-06-18 ledger-byron: verify the Byron heavyweight delegation certificate too (M8.5 #1)
+00abe57d 2026-06-18 ledger-byron: Byron OBFT block-signature verification (M8.5 #1)
+27d22d56 2026-06-18 ledger-byron: Byron OBFT block-signature verification (M8.5 #1)
+a2a48331 2026-06-18 n2n: advertise InitiatorAndResponder on chain-serving outbound links
+6a00aee4 2026-06-18 n2n: advertise InitiatorAndResponder on chain-serving outbound links
+2665c5b4 2026-06-17 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+75f4a394 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+79f209aa 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+d0d9ef1c 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+a0612e2e 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+aa1b5508 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+d53993c6 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+ba82fb08 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+a0daa08f 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+bd4259b8 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+545123b3 2026-06-18 node-app: chain-link every Byron block on the real preprod chain (M8.5)
+efdbea98 2026-06-18 ledger-byron: ByronBlock decoder + block hash + chain linkage (M8.5)
+0e2956d8 2026-06-17 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+ca24ab03 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+7d60bfcc 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+8cef4b42 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+75ad248c 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+7be69a87 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+e2d34a3d 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+3ed6231e 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+307a4e8d 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+1977a606 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+29367168 2026-06-18 node-app: verify Shelley/Allegra/Mary VRF from genesis on preprod (M8.6-M8.8)
+7badc51e 2026-06-18 consensus: GenesisVrfReplay handles Byron-prefix networks via EpochBoundaries
+ea45fe80 2026-06-18 node-app: verify Shelley/Allegra/Mary VRF from genesis on preprod (M8.6-M8.8)
+120ddc4d 2026-06-18 consensus: GenesisVrfReplay handles Byron-prefix networks via EpochBoundaries
+fe1e4f08 2026-06-18 consensus: GenesisVrfReplay — verify EVERY block's VRF from genesis, whole chain (M8.2)
+20b73fc9 2026-06-18 ledger-conway: era-aware nonce primitives for from-genesis reconstruction
+e1f33b2b 2026-06-18 consensus: GenesisVrfReplay — verify EVERY block's VRF from genesis, whole chain (M8.2)
+8b65a486 2026-06-18 ledger-conway: era-aware nonce primitives for from-genesis reconstruction
+325c9361 2026-06-17 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+6cbed661 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+6601704d 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+d042ac15 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+bcd071c3 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+7eba5028 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+f2eb855e 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+d995d22e 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+7168a406 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+6603fcb4 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+88d92f03 2026-06-17 perf: code-review fixes — locale-safe output, forge metric, concurrency
+24f45670 2026-06-17 consensus: from-genesis TPraos VRF verification — η₀ cracked (M8.2)
+dad5ef30 2026-06-17 consensus: from-genesis TPraos VRF verification — η₀ cracked (M8.2)
+7e2a7602 2026-06-17 p2p: exclude our own pools' relays from the ledger sample (kill the self-loop)
+5f4b0e95 2026-06-17 p2p: exclude our own pools' relays from the ledger sample (kill the self-loop)
+9ef54f63 2026-06-17 leios: decode the on-chain Dijkstra Ranking Block body (DijkstraBlock)
+850d3263 2026-06-17 perf: perf-diff blockprop cross-check vs cardano-node+locli (D11)
+ee638c54 2026-06-17 perf: forge-timeliness events + bean-perf forge analysis (D9)
+3b599b8f 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+a778f5eb 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+6a4a71b1 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+14f6911a 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+591b21a4 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+c29221fb 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+3d723d84 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+96f1bf5d 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+8de7536d 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+b01680c2 2026-06-17 leios: download EB transaction bodies over LeiosFetch BlockTxs
+5cc85b39 2026-06-17 fix(leios): follower streams the EB layer — establish chain-sync before EB consumers
+e9e8a850 2026-06-17 docs(leios): record full live follow (RB chain + EB-body download)
+f532615f 2026-06-17 feat(leios): properly follow the live Leios testnet (RB chain + EB layer)
+a485b0f5 2026-06-17 docs(leios): renumber Leios milestones M8 -> M9 (master's M8 is multi-era sync)
+088b6ee3 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+976e8f7d 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+c410448e 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+36bebbc3 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+601294c4 2026-06-17 perf: bean-perf blockprop analyser — propagation CDFs from .jfr (B4)
+8f1eb703 2026-06-17 perf: emit block-lifecycle JFR events on the live adopt path (A3)
+bc2b2f20 2026-06-17 ledger-conway: document decodeMultiAsset's strict 0-quantity rule (investigation: not a bug)
+1d809bb8 2026-06-17 ledger-conway: document decodeMultiAsset's strict 0-quantity rule (investigation: not a bug)
+f664d5e5 2026-06-17 docs(ledger): record the genesis-replay snapshot cross-check — M8.10 gate PASSES
+ee94db4a 2026-06-17 node-app: era-agnostic UtxoProjection — replays the WHOLE Preview chain from genesis (M8.10)
+defbf6c7 2026-06-17 ledger-conway: add ConwayTx.bodyInputs — lenient era-agnostic input projector
+f38e4663 2026-06-17 node-app: contiguous UTxO replay from genesis over the real chain (M8.10)
+869ab239 2026-06-17 node-app: prove the genesis->replay link — first chain spend conserves value (M8.3/4/10)
+69357ede 2026-06-17 docs(plan): record the TPraos VRF seed-construction finding (M8.2)
+d65210c2 2026-06-17 node: make block diffusion observable + fix inbound handshake handling
+cc3fefb7 2026-06-17 node: make block diffusion observable + fix inbound handshake handling
+228f03f1 2026-06-17 node: UtxoReplay.applyBlock — the replay state transition (M8.3/4)
+44488a46 2026-06-17 docs(lode): ADR-0019 — adopt OKF v0.1 for lode/
+4160ae9b 2026-06-17 consensus: TPraos KES + opcert verification, real crypto on real headers (M8.2)
+0112afaf 2026-06-17 node: exact TPraos overlay schedule (classifyOverlaySlot), grounded (M8.2)
+31e8e4af 2026-06-17 node: full-chain spine IT — 21,616 real Preview blocks verified (M8.1/2)
+c69ff95a 2026-06-17 consensus: Praos header decode + wire into ChainIntegrity (M8.2/3)
+5ddd1760 2026-06-17 node: ChainIntegrity — verify the chain spine over real Preview blocks (M8.1/2)
+db8b85f3 2026-06-17 consensus: SegwitBlock decode + body-hash, grounded on real Alonzo block (M8.3/4)
+b5469f86 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+90f727ae 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+996e901c 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+32f02e40 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+bbe7abf8 2026-06-17 node: feed the producer the selected-chain η under multi-peer follow
+be363586 2026-06-17 docs(leios): M8.2/M8.4 markers — applicator + EB-forge logic landed; ledger/forge binding gated
+86fdac4a 2026-06-17 node: feed the producer the selected-chain η under multi-peer follow
+d22b8a5e 2026-06-17 feat(leios): M8.1/M8.2/M8.4 EB forge + dual-state applicator + merged view
+a36167cb 2026-06-17 docs(plan): record M8.0c + resolve Preview genesis-era (Alonzo)
+b627d317 2026-06-17 feat(leios): M8.1 Votes/BlockNotify/Fetch client/server drivers (loopback-proven)
+ffc70cea 2026-06-17 docs(plan): update M8 progress log (ledger-api, ConsensusProtocol)
+f4699f32 2026-06-17 ledger-api: new module + BootstrapMode seam (M8.0b)
+3d9a392b 2026-06-17 ledger-byron: Byron address encode (re-encode + Base58), M8
+8b372b67 2026-06-17 docs(plan): record M8.0 foundation progress (sync-from-genesis)
+5c578692 2026-06-17 ledger-byron: Byron address decode, CRC32-validated (M8)
+0362e13e 2026-06-17 ledger-byron: new module + Base58 codec (M8 Byron foundation)
+e0c9cb05 2026-06-17 feat(leios): M8.3/M8.4 vote producer (LeiosVoter) + vote aggregator (EbCertifier)
+51e22c64 2026-06-17 docs: ADR-0018 + M8 plan — full sync from genesis
+6fc5986b 2026-06-17 node: --listen — inbound N2N relay so the network dials us + syncs our blocks
+2a2639b2 2026-06-17 node: Stage 0 — duplex the outbound connection so forged blocks diffuse
+08baa730 2026-06-17 ledger: seed the live delegation map at bootstrap (producer leads nothing past e+1)
+12405df5 2026-06-17 docs(plan): scope+design+plan for N2N multi-peer + block/mempool diffusion
+e129c4e9 2026-06-17 node: LeadershipScheduleIT emits an iCalendar (.ics) of leader slots
+433280b8 2026-06-16 ledger/node: apply enacted ParameterChange pparams to validation + mempool
+2113784c 2026-06-16 ledger: seed nesBcur at bootstrap to stop the reward/σ drift
+9aecf893 2026-06-16 ledger: seed nesBcur at bootstrap to stop the reward/σ drift
+82fbc15d 2026-06-16 docs: ADR-0015 (split LedgerValidator UTXO/UTXOW) + ADR-0016 (extract DataCbor)
+b2144910 2026-06-16 node-app: producer refuses to forge past bean's supported protocol era (hard-fork safety)
+5ca1160e 2026-06-16 node-app: auto-detect forge protocol major from enacted pparams (not a flag)
+9bc1186f 2026-06-16 ledger: require witness for reg_drep cert (certifying script + vkey)
+c38a73f3 2026-06-16 ledger: add diagnostic context to ExtraneousScriptWitnessesUTXOW
+74c2c1cd 2026-06-16 ledger: require witness for reg_drep cert (certifying script + vkey)
+71f6501b 2026-06-16 ledger: add diagnostic context to ExtraneousScriptWitnessesUTXOW
+1b98b14d 2026-06-16 node-app: apply already-held blocks to the ledger (fresh-snapshot UTxO gap)
+32755112 2026-06-16 node-app: apply already-held blocks to the ledger (fresh-snapshot UTxO gap)
+be19b38a 2026-06-16 ledger-conway: V1/V2 ScriptContext TxId is Constr 0 [B] (only V3 is bare)
+4ecceca0 2026-06-16 lode: document the serialiseData canonical-CBOR fix + the CEK-vs-context divergence rule
+d6085df2 2026-06-16 plutus-uplc: serialiseData emits canonical Data CBOR (indefinite Constr/List)
+af0a6c22 2026-06-16 ledger-conway: V3 SpendingScript datum = inline ⟂ hash (revert wrong hash-only fix)
+b9368449 2026-06-16 ledger-conway/node-app: thread SlotTime into mempool + ledger phase-2 (POSIX validRange)
+371faeec 2026-06-16 node-app: log ledger-peer churn rotations + NODE_EXTRA_ARGS passthrough
+19a87bc6 2026-06-16 node-app: log ledger-peer churn rotations + NODE_EXTRA_ARGS passthrough
+f70816f4 2026-06-15 docs: refresh block-producer-readiness — G1-G8 progress snapshot (2026-06-15)
+1b8b444f 2026-06-15 node-app: live ledger-peer churn (dynamic follow set, P2P enh 2)
+2e85c89b 2026-06-15 ledger+node: snapshot ledger-peer relays (P2P enh 1) — verified on real Preview
+f6548955 2026-06-15 ledger+node: snapshot ledger-peer relays (P2P enh 1) — verified on real Preview
+7c223f4b 2026-06-15 ledger-conway: V3 SpendingScript datum = Nothing for inline (node-faithful)
+ea2a1256 2026-06-15 ledger-conway: failing test for V3 SpendingScript inline-datum (must be Nothing)
+a2c09b48 2026-06-15 ledger-conway: extend phase-2 capture to V3 SPEND + resolved/expected hash
+645afe2c 2026-06-15 ledger-conway: V3 SpendingScript datum = Nothing for inline (node-faithful)
+cdf3729a 2026-06-15 ledger-conway: failing test for V3 SpendingScript inline-datum (must be Nothing)
+699addde 2026-06-15 scripts: register one BEAN pool on Preview (build+sign+submit), DRY_RUN-able
+fc1e20a3 2026-06-15 scripts: register one BEAN pool on Preview (build+sign+submit), DRY_RUN-able
+365ce982 2026-06-15 ledger-conway: extend phase-2 capture to V3 SPEND + resolved/expected hash
+4faf5974 2026-06-15 lode: record live preprod re-soak validating the multi-mint fix (error-terms 22->4)
+a57ba525 2026-06-15 docs: P2P Gates 1 & 2 done (live ledger-peer source + node wiring)
+4c299b18 2026-06-15 node-app: wire the governor-curated peer set into the follow (--ledger-peers) (P2P Gate 2b)
+be6b455d 2026-06-15 node-app: LedgerPeerSource — live ledger peers from stake + relays (P2P Gate 2a)
+8505aac5 2026-06-15 ledger-conway: model pool relays from registration certs (P2P Gate 1)
+922209c2 2026-06-15 docs: P2P Gates 1 & 2 done (live ledger-peer source + node wiring)
+22509afc 2026-06-15 node-app: wire the governor-curated peer set into the follow (--ledger-peers) (P2P Gate 2b)
+a28e29cd 2026-06-15 node-app: LedgerPeerSource — live ledger peers from stake + relays (P2P Gate 2a)
+c0019b02 2026-06-15 ledger-conway: model pool relays from registration certs (P2P Gate 1)
+3f92858f 2026-06-15 lode: record root cause of residual V3-MINT phase-2 divergences (multi-mint script pairing)
+e4bc4db5 2026-06-15 ledger-conway: pair each mint redeemer with its own policy's script
+c708c25e 2026-06-15 ledger-conway: failing test for multi-policy mint script pairing
+41158890 2026-06-15 lode: record root cause of residual V3-MINT phase-2 divergences (multi-mint script pairing)
+1b6b09b2 2026-06-15 ledger-conway: pair each mint redeemer with its own policy's script
+057684df 2026-06-15 ledger-conway: failing test for multi-policy mint script pairing
+10100657 2026-06-15 node-app: producer validate-before-forge — consult header divergence (G3)
+191c37db 2026-06-15 node-app: forge non-empty blocks from the shared mempool (Q2)
+27937810 2026-06-15 docs: P2P go-live handoff — ledger-peer source + node wiring spec
+eeed3991 2026-06-15 node-app: multi-pool block production (--pool-keys accepts many dirs) (Q3)
+a15b3e76 2026-06-15 node-app: multi-pool block production (--pool-keys accepts many dirs) (Q3)
+253a91c6 2026-06-15 scripts: generate N extra Preview pools (BEAN2..) for stake delegation (Q4)
+ae7be94f 2026-06-15 node-app: producer forges with the follow's live η, not a self-evolved one (G7 fix)
+1d83a799 2026-06-15 docs: P2P slice 5 (async control loop) done; list remaining live-wiring
+655240d8 2026-06-15 network-protocols: async peer-selection control loop (P2P slice 5)
+db09ddd8 2026-06-15 docs: P2P slice 5 (async control loop) done; list remaining live-wiring
+6a14e7a3 2026-06-15 network-protocols: async peer-selection control loop (P2P slice 5)
+1053b56d 2026-06-15 node-app: --producer forge major via --protocol-major CLI arg, not -D (Q1)
+7ecb8b5c 2026-06-15 node-app(test): leadership-schedule cross-check vs the Preview oracle (G7 §4.4)
+761d99f2 2026-06-15 docs: peer-selection governor + ledger-peer research digest (P2P slices 2-3)
+9e267591 2026-06-15 network-protocols: stake-weighted ledger-peer sampling (P2P slice 3)
+b7719dc7 2026-06-15 docs: peer-selection governor + ledger-peer research digest (P2P slices 2-3)
+60d652e1 2026-06-15 network-protocols: stake-weighted ledger-peer sampling (P2P slice 3)
+08e5c876 2026-06-15 node-app: wire the --producer block-production path into the full node (G7)
+71a92bc1 2026-06-15 docs: record live chain verify — bean verifies the real full preview chain
+4964b9dc 2026-06-15 node-app(forge): BlockProducer maintains live Praos nonces across epochs (G7 core)
+a13cd079 2026-06-15 ledger-conway: serve next-epoch pool distribution before the boundary tick (G1b)
+47546e1d 2026-06-15 ledger: forensic one-shot phase-2 capture for V3 MINT divergences (diagnostic)
+a97041bc 2026-06-15 ledger: forensic one-shot phase-2 capture for V3 MINT divergences (diagnostic)
+20af8dc4 2026-06-15 ledger: tag per-redeemer phase-2 errors with script language + purpose
+43cc16dd 2026-06-15 mithril: chain protocol parameters + harden the JSON parser (Tier 2 soundness)
+a397c564 2026-06-15 node: evolve the phase-2 UTxO view across a block (intra-block spends)
+1fc27439 2026-06-15 node: evolve the phase-2 UTxO view across a block (intra-block spends)
+d68bb9b5 2026-06-15 ledger-conway: CDDL gate for the Conway value wire format
+97c43af7 2026-06-15 network-protocols: CDDL gate for ChainSync/BlockFetch/KeepAlive/TxSubmission2
+6c29d384 2026-06-15 consensus: stamp bean's protocol-version identity in forged blocks
+7ad0d218 2026-06-15 ledger-conway: CDDL gate for the Conway value wire format
+3fe0091f 2026-06-15 network-protocols: CDDL gate for ChainSync/BlockFetch/KeepAlive/TxSubmission2
+602498d2 2026-06-15 mithril: wire cert-chain verify into boot + fetch chain at snapshot (Tier 2 #12 done)
+b766216b 2026-06-15 mithril: STM certificate-chain verify to the genesis vkey (Tier 2, #12 crypto)
+0cfadfdd 2026-06-15 ledger: resolve VOTE phase-2 scripts by voter credential + tag diagnostic
+0bad94d7 2026-06-15 ledger: resolve VOTE phase-2 scripts by voter credential + tag diagnostic
+ba930391 2026-06-15 ledger: resolve CERT/REWARD phase-2 scripts by credential
+1e765e50 2026-06-15 ledger: failing regression — CERT/REWARD script resolution by credential
+fd6ad02d 2026-06-15 ledger: resolve CERT/REWARD phase-2 scripts by credential
+4c5b6c99 2026-06-15 ledger: failing regression — CERT/REWARD script resolution by credential
+f1d6bac7 2026-06-15 node-app: serve the enacted protocol minor, not the block producer's header signal
+b1fe981c 2026-06-15 node: wire the network SlotTime into phase-2 (live validRange in POSIX)
+d617ed29 2026-06-15 ledger: ScriptContext validRange slot->POSIX conversion (B-stage)
+50ee2728 2026-06-15 node: wire the network SlotTime into phase-2 (live validRange in POSIX)
+ae34ec9e 2026-06-15 ledger: ScriptContext validRange slot->POSIX conversion (B-stage)
+55d72c51 2026-06-15 node-app(relay): per-IP connection cap + handshake read timeout (G8 hardening)
+ff8a2abf 2026-06-15 node-app(relay): per-IP connection cap + handshake read timeout (G8 hardening)
+52b58083 2026-06-15 plutus-uplc: flat case is a cons-bit branch list (fixes V3 decode desync)
+bf9c2bff 2026-06-15 plutus-uplc: failing regression — flat case branch list desync
+17f00a64 2026-06-15 docs: research genesis sync + ADR-0013 (revisit snapshot-bootstrap trust)
+8a45750c 2026-06-15 ledger-conway: VOTE/PROPOSE redeemer tags + Voting/Proposing purposes
+7fbd0142 2026-06-15 ledger-conway: B5b — V3 txInfoProposalProcedures, all 7 gov-action arms
+85d87a5f 2026-06-14 ledger-conway(test): oracle regression gate — 30/35 fields byte-exact
+4013398c 2026-06-14 ledger-conway: ScriptContext B2 native ref-script hash + V3 wdrl order
+a3c18939 2026-06-14 ledger-conway(test): oracle diff-window + record per-field findings
+9908c5bd 2026-06-14 ledger-conway: fix withdrawals-map ordering (B3) — oracle-driven
+ad428c2a 2026-06-14 ledger-conway(test): oracle schema fixes — 8→22/35 fields byte-exact
+eaf22b18 2026-06-14 ledger-conway(test): type-directed golden value oracle (#27) — per-field diff
+ea15f290 2026-06-15 ledger-conway: VOTE/PROPOSE redeemer tags + Voting/Proposing purposes
+21770222 2026-06-15 ledger-conway: B5b — V3 txInfoProposalProcedures, all 7 gov-action arms
+d7d33026 2026-06-14 node-app: finer multi-peer adoption logging (every 50) for soak observability
+8345edf5 2026-06-14 ledger-conway(test): oracle regression gate — 30/35 fields byte-exact
+13b1dbf9 2026-06-14 ledger-conway: ScriptContext B2 native ref-script hash + V3 wdrl order
+9b00808a 2026-06-14 node-app: finer multi-peer adoption logging (every 50) for soak observability
+0687650c 2026-06-14 ledger: size reference scripts by inner originalBytes for the min-fee (TX-3)
+8fc098af 2026-06-14 ledger-conway(test): oracle diff-window + record per-field findings
+e7dfe278 2026-06-14 ledger-conway: fix withdrawals-map ordering (B3) — oracle-driven
+966d2d4c 2026-06-14 ledger-conway(test): oracle schema fixes — 8→22/35 fields byte-exact
+d2d873ec 2026-06-14 ledger: collateral ada-only is a balance rule, not per-input (Babbage+)
+c23e7cce 2026-06-14 ledger: failing regression — collateral ada-only is a balance rule
+5ccd63cd 2026-06-14 ledger-conway(test): type-directed golden value oracle (#27) — per-field diff
+c4c76f6c 2026-06-14 docs: chain-selection plan — per-peer validator + live --peers wiring done
+6948b4b7 2026-06-14 node-app: wire PeerHeaderValidator into MultiPeerFollower (per-peer, rollback)
+aa0df7ad 2026-06-14 node-app: PeerHeaderValidator — enforce-mode, per-candidate, rollback-able
+25e1ef5d 2026-06-14 ledger-conway, node-app: M5 phase-2 — ScriptContext encoder + mempool enforcement
+5ea9c935 2026-06-14 ledger: size tx for min-fee as [body,wits,aux/null], drop is_valid
+4e176cfc 2026-06-14 ledger: failing regression — min-fee tx size excludes is_valid
+77e4fc7b 2026-06-14 ledger: size tx for min-fee as [body,wits,aux/null], drop is_valid
+1ba3616f 2026-06-14 ledger: failing regression — min-fee tx size excludes is_valid
+52e68d3f 2026-06-14 node: pipeline chain-sync — ~20x faster catch-up (T1.2)
+4c2ef631 2026-06-14 node: pipeline chain-sync — ~20x faster catch-up (T1.2)
+768e6f40 2026-06-14 node: batch BlockFetch over a buffered run of headers
+ca3fd0bf 2026-06-14 perf: capture the first macro replay baseline (Preview, 512 blocks)
+37c16777 2026-06-14 node: batch BlockFetch over a buffered run of headers
+4bcb2280 2026-06-14 docs: chain-selection plan — implementation status (A-E + F1/F2.1/F4 done)
+f6dd462e 2026-06-14 perf: capture the first macro replay baseline (Preview, 512 blocks)
+803d6146 2026-06-14 node-app: ChainDbReorgExecutor derives the true common ancestor (C2 prep)
+458785c5 2026-06-14 node-app: ChainSelection — bean's own single-peer fork choice (D1)
+ddcb7b5d 2026-06-14 node-app: ReorgCoordinator + precise GovernanceTracker rollback (B2)
+505f496d 2026-06-14 storage: ChainDb.switchToFork — atomic reorg of the volatile suffix (B1)
+6fb551f7 2026-06-14 consensus: ChainOrder — the Praos fork-choice comparator (A3)
+fa6eeb2e 2026-06-14 consensus: SelectView + expose Praos tiebreak fields on BlockHeader (A2)
+b39f81f7 2026-06-14 docs: Praos chain-selection research + REVIEW (Stage A1)
+340d670c 2026-06-14 docs: plan — chain selection + multi-peer (Phase 5)
+213b24be 2026-06-14 node-app: ChainSelection — bean's own single-peer fork choice (D1)
+2d7ff5d2 2026-06-14 node-app: ReorgCoordinator + precise GovernanceTracker rollback (B2)
+bd845dc7 2026-06-14 storage: ChainDb.switchToFork — atomic reorg of the volatile suffix (B1)
+5bed0b96 2026-06-14 consensus: ChainOrder — the Praos fork-choice comparator (A3)
+1bc07e44 2026-06-14 consensus: SelectView + expose Praos tiebreak fields on BlockHeader (A2)
+2decd55c 2026-06-14 ledger-conway: activate phase-2 Plutus enforcement in the mempool (M5)
+566d7a6e 2026-06-14 docs: Praos chain-selection research + REVIEW (Stage A1)
+65a4304b 2026-06-14 node-app: prep the CONS-2 block-validation enforce flip (default monitor)
+e962145b 2026-06-14 docs: plan — chain selection + multi-peer (Phase 5)
+5d1a2e20 2026-06-14 ledger-conway: build the V3 txInfoVotes map (B5a)
+040e7667 2026-06-14 ledger-conway: build the V2/V3 redeemers map (B6, 4 tags)
+9ba8f655 2026-06-14 ledger-conway: build V3 TxCert list (B4) from the cert decoder
+16c8d614 2026-06-14 cbor: accept indefinite-length strings (reverse CBOR-5)
+0bf478b6 2026-06-14 docs: record B3 withdrawals — shapes + verified ledger Ord ordering
+7a6ecbc8 2026-06-14 ledger-conway: build TxInfo withdrawals (B3) in ledger Ord order
+5cb7aa3e 2026-06-14 cbor: accept indefinite-length strings (reverse CBOR-5)
+e80eed45 2026-06-14 node-app: wire live GovState into the block monitor; GOV divergence logging
+50cace7b 2026-06-14 docs+test: oracle value-diff hits cborg tuple-vs-ctor ambiguity → needs a per-type schema
+57953eb7 2026-06-14 ledger-conway: restore nesRu-matching reward deltaReserves (revert 8886dbd9)
+bfd5665f 2026-06-14 ledger-conway: restore nesRu-matching reward deltaReserves (revert 8886dbd9)
+37591f78 2026-06-14 ledger-conway: oracle value-diff fixes flattenData (indefinite Constr) + CONFIRMS pointer-staking bug
+eca67ec1 2026-06-14 ledger-conway: GOV DisallowedVoters (role x action voting matrix)
+eeb28e97 2026-06-14 ledger-conway: §4.3 cross-check — live ledger state vs the snapshot oracle (plan 1b/1c)
+817b812d 2026-06-14 node-app: wire the live ledger-state tracker into the full node (plan 1b/1c)
+46525ea0 2026-06-14 ledger-conway: §4.3 cross-check — live ledger state vs the snapshot oracle (plan 1b/1c)
+74c8a84f 2026-06-14 ledger-conway: leaf-flatten value-diff scaffold + design (oracle bug-finder, WIP)
+2125ac99 2026-06-14 node-app: wire the live ledger-state tracker into the full node (plan 1b/1c)
+698219e4 2026-06-14 ledger-conway: GOV treasury-withdrawal checks (zero-sum + network)
+6d46fa26 2026-06-14 ledger-conway: oracle now validates the ScriptContext BUILDER on 100 real txs (field counts vs node)
+52c71396 2026-06-14 ledger-conway: offline ScriptContext oracle — TranslationGoldenTest vs cardano-ledger goldens (#27)
+fbb3aa09 2026-06-14 ledger-conway: GOV proposal validation (deposit + reward-account network)
+45f60195 2026-06-14 ledger-conway, network-protocols: per-pool block counts for the reward calc (plan 1c)
+d7a55c46 2026-06-14 docs: found the OFFLINE ScriptContext oracle (cardano-ledger translations.cbor) — removes the Haskell-tooling blocker; TranslationGoldenTest is the path to zero divergence (#27)
+8545ea00 2026-06-14 ledger-conway: track full pool parameters for the reward calculation (plan 1c)
+ca964455 2026-06-14 ledger-conway: precise rollback via a bounded per-block undo log (plan item 4)
+c32afa48 2026-06-14 ledger-conway: pots + reward balances at the epoch boundary (plan 1c)
+ae43c8be 2026-06-14 ledger-conway: mark/set/go rotation + per-epoch pool distribution (plan 1b)
+1216d0fb 2026-06-14 ledger-conway: live incremental stake from the UTxO (plan 1b)
+21d62fec 2026-06-14 node-app, ledger-conway: scaffold live ledger-state tracker (plan 1b/1c)
+db21726c 2026-06-14 ledger-conway: decode stake-side certificates (plan 1b)
+d79f525f 2026-06-14 docs: plan — block-producer readiness roadmap (phases + harness)
+da86aeac 2026-06-14 ledger-conway: track full pool parameters for the reward calculation (plan 1c)
+d58ccc69 2026-06-14 ledger-conway: precise rollback via a bounded per-block undo log (plan item 4)
+c515160b 2026-06-14 ledger-conway: pots + reward balances at the epoch boundary (plan 1c)
+6b6b5cb0 2026-06-14 ledger-conway: mark/set/go rotation + per-epoch pool distribution (plan 1b)
+9d4ceb15 2026-06-14 ledger-conway: live incremental stake from the UTxO (plan 1b)
+85cbfca6 2026-06-14 node-app, ledger-conway: scaffold live ledger-state tracker (plan 1b/1c)
+843f2f68 2026-06-14 ledger-conway: decode stake-side certificates (plan 1b)
+daeab437 2026-06-14 docs: plan — block-producer readiness roadmap (phases + harness)
+c71d9c61 2026-06-14 ledger: parallel batch witness verification on the block path (T2)
+7ad50067 2026-06-14 ledger: parallel batch witness verification on the block path (T2)
+e6f300ed 2026-06-14 docs: budget-exhausted is a ScriptContext byte-exactness diff, not a cost-model bug (machine mem=100, on-chain diff exact); pinning fields needs the node's context oracle
+e230f6e2 2026-06-14 ledger-conway: track full pool parameters for the reward calculation (plan 1c)
+bca55917 2026-06-14 ledger-conway: strict governance decode; enforce extraneous for gov txs
+b2d49b98 2026-06-14 ledger-conway: resolved-input staking credential in the ScriptContext (M5 phase-2 B2)
+cb2c503e 2026-06-14 ledger-conway: index the SORTED inputs in findScript (multi-redeemer reference resolution)
+f1c8f221 2026-06-14 ledger-conway: decode governance voter/proposal script needs (TX-9/TX-10)
+ba53de96 2026-06-14 ledger-conway: certifying scripts + extraneous witnesses (TX-9/TX-10)
+448b177a 2026-06-14 ledger-conway: precise rollback via a bounded per-block undo log (plan item 4)
+78d4a57b 2026-06-14 ledger-conway: model output datums + resolve the spending datum (M5 phase-2 B1)
+f9567b40 2026-06-14 ledger-conway: pots + reward balances at the epoch boundary (plan 1c)
+b428aeb2 2026-06-14 ledger-conway: enforce missing script witnesses (TX-10, MISSING)
+6c856d09 2026-06-14 ledger-conway: never feed null Data to the ScriptContext (NPE guard)
+0b3dc35c 2026-06-14 sync-master: brace ${master_wt} so set -u survives the ff message
+605a6678 2026-06-14 ledger-conway: mark/set/go rotation + per-epoch pool distribution (plan 1b)
+53eb1698 2026-06-14 sync-master: brace ${master_wt} so set -u survives the ff message
+a7b3df6b 2026-06-14 ledger-conway: resolve reference scripts in phase-2 (M2 — last live divergence)
+2bb0449e 2026-06-14 ledger-conway: live incremental stake from the UTxO (plan 1b)
+14e2ef7d 2026-06-14 ledger-conway: validate native reward-account scripts (TX-9, rewarding)
+c29494c3 2026-06-14 ledger-conway: peel CBOR-wrapped flat scripts before decode (M3 — top live phase-2 divergence)
+db4f5bd9 2026-06-14 docs: record TX-9 minting fix + TX-10 split-risk deferral
+0a7d9cc2 2026-06-14 ledger-conway: validate native minting-policy scripts (TX-9, minting)
+c736472e 2026-06-14 node-app, ledger-conway: scaffold live ledger-state tracker (plan 1b/1c)
+4f1c9f47 2026-06-14 ledger-conway: decode stake-side certificates (plan 1b)
+f6faa8d8 2026-06-14 docs: plan — block-producer readiness roadmap (phases + harness)
+8186c19a 2026-06-14 ledger-conway: byte-identical Mary value encoder; close TX-8 maxValSize gap
+077705b9 2026-06-14 sync-master: advance master via branch -f when not checked out
+29ea1104 2026-06-14 make: sync-master — rebase worktree onto master + fast-forward
+9811d1c2 2026-06-14 cbor: accept indefinite-length byte/text strings (M1 — unwedge the block follower)
+35b0ae69 2026-06-14 sync-master: advance master via branch -f when not checked out
+354adfb9 2026-06-14 ledger-conway: enforce TX-8 value-size / collateral / exunits limits
+b07aa2a4 2026-06-14 make: sync-master — rebase worktree onto master + fast-forward
+083d8dc2 2026-06-14 ledger-conway: byte-exact ScriptContext encoder (V1/V2/V3) — M5 phase-2 stage A
+73742ad3 2026-06-14 node-app: block-corpus capture + network-free replay benchmark
+2bc795e1 2026-06-14 node-app: decode each followed block once via adoptDecodedBlock seam
+3b157e07 2026-06-14 lode: chain-sync speedup research + measurement-harness plan
+dcb1edfa 2026-06-14 node-app: block-corpus capture + network-free replay benchmark
+d8ae5801 2026-06-14 node-app: decode each followed block once via adoptDecodedBlock seam
+5d801935 2026-06-14 crypto-ffi-sodium, node-app: load libsodium by absolute path on macOS (unblock CRY-1 in `make node`)
+65097b02 2026-06-14 lode: chain-sync speedup research + measurement-harness plan
+dfe66e6d 2026-06-14 plutus-uplc, ledger-conway: CEK restricting mode + per-redeemer ex-unit ceiling (M5 phase-2)
+59327dd9 2026-06-14 ledger-conway: charge the reference-script min-fee surcharge (TX-3)
+44b25877 2026-06-13 ledger-conway: enforce the 64-byte metadatum size rule (TX-21)
+4156d7b3 2026-06-13 mempool: judge validity intervals against the wall-clock slot (TX-4)
+185f5c3f 2026-06-13 ledger-conway: enforce min-UTxO on the mempool path (TX-MINUTXO)
+6f1af879 2026-06-13 cbor, ledger-conway: decode deep nesting iteratively (CBOR-DEPTH)
+f2c7c071 2026-06-13 node-app: gate ledger apply on chain linkage (N2N-10b)
+0ec3ede9 2026-06-13 ledger-conway: reject duplicate set inputs at decode (TX-14)
+902d3948 2026-06-12 docs: detailed van Rossem soak result note (lode/research/ledger)
+bdd97825 2026-06-12 ledger-conway: decode pulser distributions + committee hot creds for enactment (increment 6 step 4)
+f714ca1f 2026-06-12 docs: increment 6 session handoff — state, pickup steps, goals, quality gates
+58cd7d52 2026-06-12 ledger-conway: decode snapshot ConwayGovState — proposals + committee + roots (increment 6 step 4)
+770424c8 2026-06-12 ledger-conway: GovernanceEnactment — epoch-boundary RATIFY/ENACT driver (increment 6 step 5)
+18cf7043 2026-06-12 network-protocols: BlockHeader exposes protocol_version (increment 6 step 1)
+89612b80 2026-06-12 docs: detailed van Rossem soak result note (lode/research/ledger)
+f13660a2 2026-06-12 lode: verify all 12 on-chain scripts byte-exact vs uplc@252301c
+436355c7 2026-06-12 ledger-conway: decode [coin, {}] output value as ada (match the ledger; unwedge the follower)
+58b76ae7 2026-06-12 lode: oracle divergences — bean/PluC/canonical uplc on the on-chain corpus
+e2874fad 2026-06-12 wallet: log sync + history-load result counts for diagnosis
+76fa3f80 2026-06-12 node: resume the follow from the earlier of chain-store tip and overlay point
+cb2ed85e 2026-06-12 node: postmortem — a restart left the UTxO overlay behind the chain store
+30ecc733 2026-06-12 node: validate submitted txs against the live UTxO, not the frozen snapshot
+bb462b99 2026-06-12 ledger: decode an empty-multiasset output value as ada (unwedge follower)
+1c56ff72 2026-06-12 ledger: failing test — empty-multiasset output value wedges block decode
+d48582bd 2026-06-12 plutus-uplc: fix Data CBOR builtins for real on-chain scripts
+6faef01d 2026-06-12 ledger-conway: decode pulser distributions + committee hot creds for enactment (increment 6 step 4)
+e77100e1 2026-06-12 wallet: log sync + history-load result counts for diagnosis
+3b2cbb41 2026-06-12 node: resume the follow from the earlier of chain-store tip and overlay point
+7803294d 2026-06-12 node: postmortem — a restart left the UTxO overlay behind the chain store
+0d893320 2026-06-12 docs: increment 6 session handoff — state, pickup steps, goals, quality gates
+cbf47a96 2026-06-12 plutus-uplc: differential the evaluator on real on-chain scripts vs PluC
+cc5f7f00 2026-06-12 ledger-conway: decode snapshot ConwayGovState — proposals + committee + roots (increment 6 step 4)
+2bec3449 2026-06-12 ledger-conway: GovernanceEnactment — epoch-boundary RATIFY/ENACT driver (increment 6 step 5)
+934231bf 2026-06-12 network-protocols: BlockHeader exposes protocol_version (increment 6 step 1)
+30a26795 2026-06-12 ledger-conway: decode voting thresholds from served PParams (increment 6 — dvtOf/pvtOf source)
+2b108b25 2026-06-12 node-app: GovernanceTracker — accumulate gov state from followed blocks (increment 6a)
+60496520 2026-06-12 cbor: decode non-canonical integers leniently (match the chain) — fixes soak stall
+7ec56fe4 2026-06-12 cbor: failing regression — bean rejects non-canonical integers the chain accepts
+a8fa0d3c 2026-06-12 ledger-conway: RatifyLoop — epoch-boundary ratification fold (increment 5 capstone)
+36e5b303 2026-06-12 ledger-conway: RatifyRules — delaying/expiry/prev-chain guards (increment 5)
+4df19ee5 2026-06-12 ledger-conway: Enact — apply ratified action to served pparams (increment 5/6 ENACT)
+b68bc3cd 2026-06-12 ledger-conway: Ratify.acceptedByEveryone — combined vote decision (increment 5 part 1)
+6a3f4abf 2026-06-12 ledger-conway: RatifyThresholds — per-action threshold selection + accept (increment 4d-ii)
+3e721e16 2026-06-12 ledger-conway: PParamGroups — classify pparam-update groups (increment 4d-i)
+9aafcacd 2026-06-12 ledger-conway: VoteTally.committeeAcceptedRatio — committee tally (increment 4c)
+71bcd0b5 2026-06-12 ledger-conway: VoteTally.spoAcceptedRatio — SPO vote tally (increment 4b)
+4c631738 2026-06-12 ledger-conway: VoteTally.dRepAcceptedRatio — DRep vote tally (increment 4a)
+58550b34 2026-06-12 ledger-conway: DRepStakeDistribution — weight delegations by stake (increment 3c)
+b15f7692 2026-06-12 ledger-conway: VoteDelegationState — accumulate staker→DRep + registered set (increment 3b)
+54c0ae2f 2026-06-12 ledger-conway: decode DRep delegation certificates (pparam-enactment increment 3a)
+b9fdc3ee 2026-06-12 ledger-conway: GovState — accumulate tabled proposals + votes (pparam-enactment increment 2)
+4ad15003 2026-06-12 ledger-conway: decode governance proposals + votes (pparam-enactment milestone, increment 1)
+c011e881 2026-06-12 ledger-conway: decode voting thresholds from served PParams (increment 6 — dvtOf/pvtOf source)
+57e270e5 2026-06-12 node-app: GovernanceTracker — accumulate gov state from followed blocks (increment 6a)
+5e2b7d5a 2026-06-12 cbor: decode non-canonical integers leniently (match the chain) — fixes soak stall
+c12bd19d 2026-06-12 cbor: failing regression — bean rejects non-canonical integers the chain accepts
+7a6c5421 2026-06-12 ledger-conway: RatifyLoop — epoch-boundary ratification fold (increment 5 capstone)
+377ff814 2026-06-12 ledger-conway: RatifyRules — delaying/expiry/prev-chain guards (increment 5)
+e032a2e6 2026-06-12 ledger-conway: Enact — apply ratified action to served pparams (increment 5/6 ENACT)
+277a5919 2026-06-12 ledger-conway: Ratify.acceptedByEveryone — combined vote decision (increment 5 part 1)
+b3eb55dc 2026-06-12 ledger-conway: RatifyThresholds — per-action threshold selection + accept (increment 4d-ii)
+14a7fa67 2026-06-12 docs: record STOR-3 finding — serve-verify conflicts with synthetic-block relay tests
+6fe81f88 2026-06-12 ledger-conway: PParamGroups — classify pparam-update groups (increment 4d-i)
+8451c9cc 2026-06-12 node: validate submitted txs against the live UTxO, not the frozen snapshot
+21cfda68 2026-06-12 ledger-conway: VoteTally.committeeAcceptedRatio — committee tally (increment 4c)
+e1a99022 2026-06-12 ledger-conway: VoteTally.spoAcceptedRatio — SPO vote tally (increment 4b)
+afc3d426 2026-06-12 ledger-conway: VoteTally.dRepAcceptedRatio — DRep vote tally (increment 4a)
+b3383930 2026-06-12 ledger-conway: DRepStakeDistribution — weight delegations by stake (increment 3c)
+b6b236ba 2026-06-12 docs: record N2N-10 fix; note POOL-7/N2N-12 blockers
+49614242 2026-06-12 node: keep ChainDb and ledger consistent on a refused rollback (N2N-10)
+fed1c669 2026-06-12 forge: don't hold the mempool lock across VRF/KES/assembly (POOL-9)
+d820223b 2026-06-12 storage: don't hold the ChainDb monitor during settled-chain disk reads (STOR-6)
+48d7fad3 2026-06-12 n2c: make the by-txin UTxO query an atomic snapshot vs block apply (STOR-4)
+87733f7c 2026-06-12 ledger: validate auxiliary_data_hash against the carried metadata (TX-12)
+1607252b 2026-06-12 ledger: check withdrawal reward-account + body/output network at admission (TX-6)
+54d751cf 2026-06-12 blockfetch: stream the served range instead of materialising it (N2N-6)
+3c53c0b0 2026-06-12 n2c/handshake: report real mempool slot; honor handshake query flag (POOL-8, N2N-11)
+5e4ccc1a 2026-06-12 ledger-conway: VoteDelegationState — accumulate staker→DRep + registered set (increment 3b)
+7683f393 2026-06-12 crypto: correct stale Sum6Kes erasure Javadoc (CRY-7)
+21abc066 2026-06-12 ledger-conway: decode DRep delegation certificates (pparam-enactment increment 3a)
+9f933ec3 2026-06-12 cbor: reject indefinite-length strings and high-bit container counts in skip/read (CBOR-2, CBOR-5)
+21ed1659 2026-06-12 ledger/node: reject empty input set; gate lossy MmappedUtxo behind opt-in (TX-13, STOR-9)
+e8795836 2026-06-12 ledger: decode an empty-multiasset output value as ada (unwedge follower)
+5a0e6ebd 2026-06-12 harden: cap mempool witness count; reject malformed CBOR counts/simple values (POOL-2, CBOR-4/6)
+e5d0e24a 2026-06-12 ledger-conway: GovState — accumulate tabled proposals + votes (pparam-enactment increment 2)
+6e73f540 2026-06-12 node: phase-1 validate adopted blocks against the live UTxO (CONS-2, monitor mode)
+f391474c 2026-06-12 ledger: failing test — empty-multiasset output value wedges block decode
+b100dbca 2026-06-12 consensus: bound KES window by genesis maxKESEvolutions, not Sum6Kes.PERIODS (CONS-7)
+64afd8b3 2026-06-12 ledger-conway: decode governance proposals + votes (pparam-enactment milestone, increment 1)
+9530c735 2026-06-12 cbor: bound skipValue recursion depth to prevent StackOverflow DoS (CBOR-1)
+cef967f1 2026-06-12 ledger: tx-acceptance parity — refuse Plutus, check validity interval, fix pool-reg conservation
+eae354d3 2026-06-12 node: verify fetched block body hash vs header (CONS-3)
+e549f51e 2026-06-12 docs: CLAUDE.md -- UPLC conformance 100%, BLS-via-blst, 1-based de Bruijn
+b090d353 2026-06-11 network-protocols: route block/header decode through the Era registry (M7.0b)
+0771ea57 2026-06-11 bean-wallet: reflect a submitted tx in the mempool immediately
+5634f228 2026-06-11 bean-wallet: multi-hop UTxO/tx graph from followed chain history
+241be735 2026-06-11 bean-wallet: follow the chain (LocalChainSync) for tx history + confirmations
+478df7ca 2026-06-11 bean-wallet: sync all accounts in one by-address query (≈9x faster)
+2fc923e1 2026-06-10 node: prune the mempool of transactions confirmed by an adopted block
+eea743c2 2026-06-10 ledger: mempool enforces min-fee and max-size, not just inputs/witnesses
+86145de4 2026-06-10 bean-wallet: log the signed tx CBOR (console) for cross-checking
+c365472e 2026-06-10 txsubmission2: hold a blocking reply open until a tx arrives
+556a360b 2026-06-10 bean-wallet: per-wallet view scope + clearer sync status + drop kebab
+3a2b0e7d 2026-06-10 node-app: preserve decode stack + dump undecodable blocks on fetch failure
+2bdbe2f0 2026-06-10 ledger-conway: failing regression — witness-set keys read plutus_data as redeemers
+e5b8b074 2026-06-10 bean-wallet: keep all accounts synced; make account switching instant
+aa2e7abf 2026-06-11 uplc: fix Builtins — decodeCborMap/List pos-update bug
+9559377c 2026-06-11 bean-wallet: reflect a submitted tx in the mempool immediately
+8cec8a7b 2026-06-11 bean-wallet: multi-hop UTxO/tx graph from followed chain history
+33f9603a 2026-06-11 bean-wallet: follow the chain (LocalChainSync) for tx history + confirmations
+7467128a 2026-06-11 bean-wallet: sync all accounts in one by-address query (≈9x faster)
+f3449969 2026-06-10 node: prune the mempool of transactions confirmed by an adopted block
+320bfc53 2026-06-10 ledger: mempool enforces min-fee and max-size, not just inputs/witnesses
+0ef6c5f7 2026-06-10 bean-wallet: log the signed tx CBOR (console) for cross-checking
+727a05a9 2026-06-10 txsubmission2: hold a blocking reply open until a tx arrives
+6e0435ec 2026-06-10 bean-wallet: per-wallet view scope + clearer sync status + drop kebab
+56709164 2026-06-10 node-app: preserve decode stack + dump undecodable blocks on fetch failure
+168f6a88 2026-06-10 ledger-conway: failing regression — witness-set keys read plutus_data as redeemers
+99153dd2 2026-06-10 bean-wallet: keep all accounts synced; make account switching instant
+ecb65336 2026-06-11 bean-wallet: reflect a submitted tx in the mempool immediately
+954e780f 2026-06-11 bean-wallet: multi-hop UTxO/tx graph from followed chain history
+d77ba822 2026-06-11 ledger-conway: re-encode tag-5 native (timelock) reference scripts
+8bb22dfc 2026-06-11 bean-wallet: follow the chain (LocalChainSync) for tx history + confirmations
+12d919df 2026-06-11 bean-wallet: sync all accounts in one by-address query (≈9x faster)
+ca50da59 2026-06-11 ledger-conway: re-encode tag-5 Plutus reference scripts (+ datum sum) in MemPackTxOut
+d2f8e98f 2026-06-10 node: prune the mempool of transactions confirmed by an adopted block
+52eb7568 2026-06-10 ledger: mempool enforces min-fee and max-size, not just inputs/witnesses
+e4560681 2026-06-10 ledger-conway: preserve datum option (hash + inline) in MemPackTxOut → Conway TxOut
+113629e8 2026-06-10 ledger-conway: fix inverted stake-credential tag in MemPackTxOut address reconstruction
+96e1baf4 2026-06-10 bean-wallet: log the signed tx CBOR (console) for cross-checking
+2d7dd1e9 2026-06-10 txsubmission2: hold a blocking reply open until a tx arrives
+b766dd47 2026-06-10 node-app: apply-before-persist + validate fetched blocks (no dropped UTxOs)
+0ac40abe 2026-06-10 node-app: failing regression — followed block dropped when apply fails
+c0fff532 2026-06-10 ledger-conway: fix Conway witness-set keys + decode redeemers (map & array)
+4695827b 2026-06-10 node-app: OffHeapUtxoCrossCheckIT locates the 'tables' file; verified on real Preview
+bf5ff7ff 2026-06-10 ledger-conway: OverlayUtxoMap + decodeTxOutEntry — off-heap validation base (Stage 4b)
+b7356800 2026-06-10 lode: Java code-hardening toolchain (sanitizer analogues, JDK 25)
+4dfae57a 2026-06-10 ledger: validate the mempool against the live post-snapshot UTxO overlay
+a0c146f0 2026-06-10 ledger: failing test — mempool ignores the post-snapshot UTxO overlay
+38b6a2a6 2026-06-10 bean-wallet: per-wallet view scope + clearer sync status + drop kebab
+dfe00208 2026-06-10 node-app: apply-before-persist + validate fetched blocks (no dropped UTxOs)
+e3ca9b7e 2026-06-10 node-app: failing regression — followed block dropped when apply fails
+ab2a61d9 2026-06-10 ledger-conway: fix Conway witness-set keys + decode redeemers (map & array)
+082812df 2026-06-10 node-app: preserve decode stack + dump undecodable blocks on fetch failure
+8f5a5501 2026-06-10 ledger-conway: fix Conway witness-set keys + decode redeemers (map & array)
+ddd9fbc8 2026-06-10 ledger-conway: failing regression — witness-set keys read plutus_data as redeemers
+9113802d 2026-06-10 bean-wallet: keep all accounts synced; make account switching instant
+a8a04299 2026-06-10 node-app: OffHeapUtxoCrossCheckIT locates the 'tables' file; verified on real Preview
+1c26ebb9 2026-06-10 node-app: apply-before-persist + validate fetched blocks (no dropped UTxOs)
+8d1b3264 2026-06-10 node-app: failing regression — followed block dropped when apply fails
+e10f9dd6 2026-06-10 ledger-conway: OverlayUtxoMap + decodeTxOutEntry — off-heap validation base (Stage 4b)
+a4b6b22b 2026-06-10 B4 fix: Name constructor takes (text, deBruijnIndex), branch.body() in CEK dispatch
+91c0dd17 2026-06-10 gitignore: exclude .claude/worktrees/
+5e00e6d2 2026-06-10 node-app: fix Stage 3 compilation — BlockView import, AtomicRef, Output index
+0605e666 2026-06-10 node-app: fix Stage 3 compilation — BlockView import, AtomicRef, Output index
+78f473ae 2026-06-10 lode: Java code-hardening toolchain (sanitizer analogues, JDK 25)
+4ca4ff4c 2026-06-10 node-app: wire mmap-backed LedgerDbBlockSink into FullNodeMain (Phase 3 Stage 3)
+b8b7f1fa 2026-06-10 storage: add MmappedUtxoTest — put/get/compact/remove/createLedgerDb
+01f93229 2026-06-10 Revert storage MmappedUtxo — blocked on Gradle daemon timeouts
+de8db618 2026-06-10 docs: add ADR-0010 — UTxO/LedgerDb off-heap store via MemorySegment
+8ac517c3 2026-06-10 consensus: extract module from ledger-conway + node-app (ADR-0009)
+d4b6218d 2026-06-10 ledger-conway: extract RawTx from BlockForge, kill consensus→ledger back-edge
+84e1b1de 2026-06-09 ledger-conway: extend WitnessSet with Plutus scripts, datums, redeemers
+2cd948c9 2026-06-09 ledger-conway: add ScriptDataBuilder and end-to-end phase-2 test
+26a2b62c 2026-06-09 ledger-conway: add M5.3 phase-2 validator bridge and plutus-uplc dependency
+c4144bdb 2026-06-09 plutus-uplc: fix CEK infinite loop, wire builtins, fix CBOR integer decode
+ebc01e4f 2026-06-09 docs: add functional/immutable style section to CLAUDE.md
+8886dbd9 2026-06-09 ledger, node: fix MemPackTxOut truncation, Mempool param shadow, RewardsCalculator deltaReserves
+e6d23155 2026-06-09 crypto: fix OperationalCert withinWindow overflow, add SodiumVrf/Blake2b null safety
+6dc5f65c 2026-06-09 cbor: simplify ensure() grow loop, add Javadoc, expand skip/codec tests
+626dc8dc 2026-06-09 node-app: extract NetworkTarget, fix tables detection, volatile KES, exception safety
+239b7b29 2026-06-09 ledger-conway: narrow pool-registration bypass, fix header null detection, mempool safety, snapshot sizing
+d3e83e86 2026-06-09 storage: cache HexFormat, add max-length bounds, negative block check, expand tests
+37e8215b 2026-06-09 crypto: add null safety, clone shared KES arrays, expand test coverage
+aac898ea 2026-06-09 docs: M4.5 gate PASSED — BEAN pool registered on Preview through bean
+a29ad7e6 2026-06-09 node: log each followed block (visible chain-follow trace)
+9e5b0ced 2026-06-09 docs: M4.3/M4.5 — query utxo serves the real synced ledger, oracle-verified
+bb517f20 2026-06-09 node: apply followed blocks to the live UTxO (no re-snapshot for new funds)
+e20df1f4 2026-06-09 ledger: re-encode MemPack TxOut to Conway CBOR for N2C query utxo
+c8f5f6c3 2026-06-09 node: follow Preview from the snapshot point, not genesis
+a5082ae5 2026-06-08 node: pluggable NodeQueryState — full node serves its real chain tip (M4.3/#75)
+d9b58fda 2026-06-08 docs: M4.4 done (LocalChainSync + LocalTxMonitor) + full-node main
+fbef785e 2026-06-08 network: LocalChainSync (N2C id 5) — full-block chain-sync server
+2da29dcf 2026-06-08 docs: mark M4.1/M4.2 done, record the live cardano-cli submit cross-check
+176f045e 2026-06-08 node: M4.5 gate — stock cardano-cli submits a tx through cardano-bean
+6d916109 2026-06-08 lode: record that cardano-cli submit needs only Handshake + LocalTxSubmission
+ca84af7f 2026-06-08 network: pin N2C handshake + LocalTxSubmission to golden wire bytes
+85169d61 2026-06-08 node: share a Mempool across N2N, N2C and the forge in ForgeServeMain
+0016d066 2026-06-08 node: Node-to-Client server over a Unix socket → mempool (submit path)
+88efb894 2026-06-08 network: Node-to-Client handshake + LocalTxSubmission mini-protocols
+3ec332da 2026-06-08 ledger: make Mempool thread-safe + add admit/hasTx/relaxed mode for N2N/N2C
+310f35a3 2026-06-08 ledger: enforce collateral sufficiency percentage (review M-4, completes it)
+b634dd04 2026-06-08 storage: take the settled block store off the heap (review C-1, ADR-0006)
+6e8f9cae 2026-06-08 node: durable follow loop with rollback, reconnect, full persistence (review H-6)
+ec5b91a7 2026-06-08 node: forge-loop hygiene — single clock sample + temp-dir cleanup (review M-8)
+cf1785de 2026-06-08 ledger: check min-fee + ada-only collateral unconditionally (review M-4)
+cde489ee 2026-06-08 ledger: require withdrawal/cert/pool-owner witnesses (review H-2)
+2560f954 2026-06-08 ledger: BigInteger native-asset quantities + value-domain checks (review H-1, M-6)
+9d1850f8 2026-06-08 crypto: zeroize spent KES key material on evolution (review M-1)
+86edb950 2026-06-08 network: fail loud on Conway-only ops over a non-Conway header/block (review LOW)
+74941b59 2026-06-08 cbor/relay: harden CborWriter growth + RelayServer accept loop (review LOW)
+006f1cbf 2026-06-08 ledger: floor expectedBlocks in reward eta; fix zero-block edge (review M-7)
+d868d5c3 2026-06-08 ledger: decode tx-body keys 15/18/21; reject unknown keys (review M-3)
+49718bd2 2026-06-08 ledger: Conway tiered reference-script min-fee (review H-11, part 1)
+f193df32 2026-06-08 storage: fsync appends + close DB on shutdown; skip duplicate blocks (review C-2, M-10)
+ad40cf04 2026-06-08 docs: correct misleading draft-13/batch-compat VRF comments (review P11)
+eab934fa 2026-06-08 chainsync: hold the reply open at the tip instead of deadlocking (review H-3)
+5bfdb23d 2026-06-08 crypto: fail-fast VRF size assertions to pin the draft-03 ABI (review M-2)
+ff4d161a 2026-06-08 network: validate message arity to prevent frame desync (review H-9)
+6cdb3c7f 2026-06-08 cbor: harden readInt range, skipValue major-7, advance overflow (review H-8)
+b4b4d2e9 2026-06-08 lode: Preview forge handoff — keys + epoch context for the later session
+8ce05032 2026-06-08 lode: Preview SPO production runbook; live Preview follow verified
+730d1a62 2026-06-08 devnet: prove non-empty block adoption; reproducible forge-serve TX_FILE
+a9becb43 2026-06-08 forge: optionally forge supplied transactions into blocks
+3af13688 2026-06-08 docs: refresh CLAUDE.md milestone status (M1-M3 done, M3.5 gate passed)
+a6d131ac 2026-06-08 make: add forge-serve target for the real-time forge runner
+a9b09ff7 2026-06-08 forge: hash full header and wrap block in [7, conway_block]
+8c878773 2026-06-08 chainsync: decode indefinite-length FindIntersect points
+1f70b705 2026-06-08 node: real-time forge runner — forge across wall-clock slots (M3 Item 2)
+82de777b 2026-06-08 node: forge-and-serve harness for the M3.5 live cross-check
+1c95469a 2026-06-08 node: load cardano-node pool keys; forge as the registered pool (M3.5)
+90f1550c 2026-06-08 crypto: KES key (de)serialization — load a cardano-node kes.skey (M3.5)
+0cc94923 2026-06-08 docs: correct the VRF variant to draft-03 (80B), not draft-13 batch-compat
+96a537c0 2026-06-08 crypto: VRF is draft-03 (80B proof), not batch-compat — proven vs a live node (M3.5)
+97d29cd4 2026-06-08 node: forge non-empty blocks — ForgeLoop takes body transactions (M3.5)
+cef14ac6 2026-06-08 ledger: capture raw tx bytes in Mempool.Tx → forge non-empty blocks (M3.4/M3.5)
+68d2f12c 2026-06-08 lode: forge digest — body assembly done, only tx-source wiring left
+4513d566 2026-06-08 ledger: assemble a block body from transactions (M3.5)
+bd4f32bf 2026-06-08 lode: note the wall-clock timing layer in the forge digest
+fa672826 2026-06-08 node: wall-clock slot timing + forge driver (M3.5)
+48cbf995 2026-06-07 ledger: property laws for the leadership threshold (jqwik)
+82ea8dbe 2026-06-07 lode: document the forge & header-validation flow; fix VRF proof size
+25b71964 2026-06-07 node: slot-driven forge loop — grow the chain across led slots (M3.5)
+8a3b9694 2026-06-07 ledger: Praos header validation — the verify side of the forge (M3.5)
+153a650c 2026-06-07 ledger: zero-stake pool never leads, even at f=1
+626709aa 2026-06-07 node: forge-and-diffuse end-to-end — the SPO block cycle (M3.5)
+48eb70e6 2026-06-07 ledger: assemble a complete Conway block — forge-loop block production (M3.5)
+64cc8c24 2026-06-07 ledger: transaction mempool — validate, chain, revalidate (M3.4 core)
+4cb15b37 2026-06-07 doc: correct VRF proof-size comments after the size-query fix
+49b71a19 2026-06-07 ledger: forge a Conway header — KES-sign + VRF + opcert (M3.5 core)
+8a035003 2026-06-07 ledger: Praos leader-election math — completes M3.2
+c41b5467 2026-06-07 crypto: bind the Praos VRF via FFM to libsodium-vrf (M3.2)
+4e5edce1 2026-06-07 crypto: operational certificate — cold-key→hot-KES authorization (M3.3)
+f2acfbad 2026-06-07 crypto: implement Sum6KES — StandardCrypto KES (M3.1)
+055e8786 2026-06-07 lode: document ChainDB + relay (M2.7)
+7fe4f0e4 2026-06-07 relay: live TCP RelayServer — a second node syncs from us (M2.7)
+7ddbac29 2026-06-07 network: handshake responder — accept an inbound peer (M2.7)
+c8e9f333 2026-06-07 relay: serve a real ChainDb via both protocols, end-to-end (M2.7)
+236b8e7e 2026-06-07 network: serve BlockFetch — relay block ranges to a peer (M2.7)
+57e8bc0c 2026-06-07 network: serve ChainSync — relay our chain to a peer (M2.7)
+587aa115 2026-06-07 storage: add ChainDb — volatile fragment + settling at depth k (M2.7)
+ea9970e0 2026-06-07 storage: add ImmutableDb — the settled-chain store (M2.7)
+8a9f3ff2 2026-06-07 ledger: compute Conway epoch rewards, verified per-credential vs nesRu
+b9af894e 2026-06-07 ledger: verify epoch reward aggregates bit-exact vs nesRu
+f861967c 2026-06-07 ledger: decode the stored stake snapshot; verify vs PoolDistr
+6ef85ba4 2026-06-07 ledger: Conway reward formulas (exact rational arithmetic)
+892ebc46 2026-06-07 ledger: decode the reward update (nesRu) — the reward oracle
+46604d9b 2026-06-07 ledger: load stake accounts (rewards + delegations) from the snapshot
+b55c24fe 2026-06-07 ledger: load the pool stake distribution (nesPd)
+08dbd69a 2026-06-07 ledger: extract stake credential from base addresses
+bbdc19ba 2026-06-07 ledger: Praos nonces — evolution mechanism + snapshot load
+8a99950f 2026-06-07 ledger: persist + reload the ledger state (snapshot codec)
+8283e81a 2026-06-07 ledger: record block diffs from validation; wire LedgerDb + rollback
+8e40acea 2026-06-07 ledger: add LedgerDb (diff sequence + rollback)
+6a9ee6ca 2026-06-07 ledger: check output network id
+157f7da7 2026-06-07 ledger: enforce min-UTxO per output
+229a70f5 2026-06-07 ledger: enforce max-tx-size and validity interval
+2ba48dc4 2026-06-07 ledger: enforce multi-asset value conservation
+5830b0cf 2026-06-07 ledger: evaluate native scripts in UTXOW
+6e722000 2026-06-07 ledger: enforce vkey-witness completeness (UTXOW)
+9c5e3659 2026-06-07 ledger: resolve payment credentials into the UTxO
+1732de53 2026-06-07 ledger: consume collateral for phase-2-failed transactions
+ddb8ed71 2026-06-07 ledger: account certificate deposits in value conservation
+36c7229e 2026-06-07 ledger-conway: MemPack TxOut values + full phase-1 validation (M2 complete)
+da671f07 2026-06-07 ledger-conway: enforce min-fee on forward validation (M2)
+411d0fa8 2026-06-07 ledger-conway: load snapshot UTxO + validate blocks forward (M2 done)
+7b9c125e 2026-06-07 ledger-conway: load Conway PParams from a real UTxO-HD snapshot (TDD)
+e9a32f32 2026-06-07 ledger-conway: vkey witness validation (UTXOW core), verified live (TDD)
+38c8faff 2026-06-07 ledger-conway: decode Conway transactions + witness sets (TDD)
+ab6e8c83 2026-06-07 blockfetch: verify header + body hashes against the live relay (M2)
+4eb66672 2026-06-07 lode: confirm N2N protocol numbers 0/2/3/8 against live Preview (M1)
+7db153e9 2026-06-07 blockfetch: fetch and decode a Preview block; gate 3 (TDD)
+e9aa92f6 2026-06-07 chainsync: follow the Preview tip, decode a Conway header; gate 2 (TDD)
+5eadd168 2026-06-07 CLAUDE: require idiomatic modern Java, not 1:1 transliteration
+fb6c39fe 2026-06-07 lode,CLAUDE: wire in blueprint/fixtures; fix Conway CDDL path
+9d034e4e 2026-06-07 network-protocols: N2N handshake; live Preview gate (TDD)
+6478a919 2026-06-07 cbor: byte/text strings, arrays, maps, tags, simple values (TDD)
+f8491a2e 2026-06-07 cbor: canonical unsigned-integer codec (TDD)
+205a0d56 2026-06-07 docs: codify the 16 rules (CLAUDE.md) and seed lode/ living docs

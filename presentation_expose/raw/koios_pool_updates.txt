@@ -1,0 +1,5 @@
+# koios Preview: GET /api/v1/pool_updates?_pool_bech32=pool1f888ynxw7n6vnehhjdv0r4hehp2dqdyzemyczercgxuq5xz3d5l (BEAN1)
+Entry 1: tx_hash=b361d246d33bfaf216ebe96046b6331585c150699cc9f19af0a07c5f2278f23e block_time=1781822100 active_epoch=1335 type=registration margin=1     fixed_cost=1020000000 meta=BEAN1.json
+Entry 2: tx_hash=567ae040f88c4f00c7725a07e8e1d062a6a314dfd19e018f7043cda058c32fe0 block_time=1781668174 active_epoch=1334 type=registration margin=0.05  fixed_cost=1020000000 meta=BEAN1.json
+Entry 3: tx_hash=9d0bf07b29df7d3a3ad1c45538a2619d405413a53c349af0bd0b77aefc8b5c8f block_time=1781601334 active_epoch=1333 type=registration margin=0.05  fixed_cost=1020000000 meta=BEAN1.json
+Entry 4: tx_hash=3f22591b0cf3be752b480d957c26bd087af6655fe04b031b697c37b28e085e13 block_time=1780971199 active_epoch=1325 type=registration margin=0     fixed_cost=170000000  meta=none

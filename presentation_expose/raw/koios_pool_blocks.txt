@@ -1,0 +1,4 @@
+# koios Preview: GET /api/v1/pool_blocks?_pool_bech32=pool1f888ynxw7n6vnehhjdv0r4hehp2dqdyzemyczercgxuq5xz3d5l&order=abs_slot.asc
+# (BEAN1) — blocks this pool minted that are on the CANONICAL Preview chain
+Entry 1: epoch_no=1333 epoch_slot=11689 abs_slot=115182889 block_height=4396476 block_hash=d1f752b445d3b5fc988273ef192d8eac8ea9b07179f88fa10fe9bf0625889379 block_time=1781838889
+Entry 2: epoch_no=1334 epoch_slot=8991  abs_slot=115266591 block_height=4399735 block_hash=cdcb7420e85fe553e497d992e10e404ff431ddf8fd3d2a0f3fbf507c5495f56f block_time=1781922591
