@@ -470,6 +470,30 @@ HE-D1 ─┬─► HE-D2 ─► HE-A1 ─► HE-A2 ─► HE-A4(soak) ─► HE-
 HE-D3→B1 closes the phase-1 carve-out. **Long poles:** HE-B2 (CertState) and HE-C5 (from-genesis
 phase-2 differential). **Last:** mainnet (HE-E5/E6), gated on off-heap storage.
 
+### Status (work stream `work/honest-enforcing`)
+
+**Landed (real, tested, committed):**
+- **HE-D1** reject harness `RejectCorpus` + `make verify-rejects`; **HE-D2/D3/D4** header,
+  phase-1, and phase-2-eval reject vectors (the reject-side oracle, green).
+- **HE-A1** single-peer header enforce (HeaderMonitor throws → follow halts); **HE-A2** leadership-σ
+  enforced from the live distribution; **HE-A3/HE-E2** `EnforcementPosture` startup banner.
+- **HE-E1** `RejectTelemetry` (structured events + divergence alarm); **HE-E3** kill-switch verified
+  (HeaderMonitor + BlockValidator enforce tests); **HE-B5** `DeferredRules` startup self-report.
+- **HE-A4/A5/B6/C4/C5/D6/E5/E6** — documented gate + procedure in
+  [../runbooks/enforcement-flips.md](../runbooks/enforcement-flips.md) (the live multi-day / mainnet
+  soaks are owner/infra-gated; their code mechanism — `BEAN_ENFORCE_VALIDATION`, the corpus, the
+  capture/oracle methods — already exists).
+
+**Remaining (genuine multi-step / multi-week engineering — own sub-streams):**
+- **HE-B1** recurring per-epoch governance pparam enactment (then drop the ProposalDeposit carve-out).
+- **HE-B2** authoritative live **CertState** (XL — its own sub-plan) → **HE-B3** gov-state checks,
+  **HE-B4** pool-reg conservation.
+- **HE-C1** reference-script resolution, **HE-C2** byte-exact ScriptContext (B5 proposals),
+  **HE-C3** exact cost model + `script_data_hash` + bit-exact budget, **HE-C6** block-path phase-2
+  enforce (remove the `is_valid` trust) — the phase-2 frontier.
+- **HE-D5** tx-fuzzer mutation source; **HE-E4** drive the §6 register to "none unjustified" (closes
+  with B1/B3/B4/C6).
+
 ---
 
 *Refs:* [../reports/2026-06-16-oracle-match-validation.md](../reports/2026-06-16-oracle-match-validation.md)
