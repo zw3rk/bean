@@ -103,6 +103,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [postmortem/2026-06-12-node-restart-overlay-gap.md](postmortem/2026-06-12-node-restart-overlay-gap.md) — Postmortem: a node restart silently dropped post-snapshot UTxOs from `query utxo`
 - [reports/2026-06-16-oracle-match-validation.md](reports/2026-06-16-oracle-match-validation.md) — Oracle-match validation — phase-1, phase-2, and G1 cross-boundary
 - [reports/2026-06-18-principles-architecture-review.md](reports/2026-06-18-principles-architecture-review.md) — Principles & architecture review — SOLID/CLEAN + the 4 core principles
+- [research/bean-sentry/coordinator-bloom-cost.md](research/bean-sentry/coordinator-bloom-cost.md) — Coordinator known-bodies bloom — rebuild cost & scaling
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/cbor/non-canonical-integer-leniency.md](research/cbor/non-canonical-integer-leniency.md) — CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)

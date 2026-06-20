@@ -95,7 +95,11 @@ the bodies already live), zero-ops, auto-scaling, and no R2 creds on edges.
 - **Bloom**: a **Cron Trigger** Worker rebuilds the rolling bloom over the window (R2 `list`, or a D1
   query) → stores it in **KV** (or as an R2 object) → the serving Worker returns it, **edge-cached**
   globally. Alternatively a **Durable Object** holds a live, incrementally-updated bloom + the
-  `pending`-claim state with strong consistency.
+  `pending`-claim state with strong consistency. The **shipped MVP** (`cloud/coordinator-cf`) is the
+  simplest: a per-minute cron lists the *whole* `raw/` prefix. That is cheap at trial scale but
+  `O(N)`-per-minute and **breaks at mainnet scale** (cost, Worker timeout, fixed-bloom FPR
+  saturation); the rolling-window and Durable-Object alternatives are the fix. Full cost model +
+  numbers: [research/bean-sentry/coordinator-bloom-cost.md](../research/bean-sentry/coordinator-bloom-cost.md).
 - **Variants**:
   - **B1 — minimal (recommended start)**: Worker + `R2.head` authority + bloom in KV + Cron rebuild.
     No D1/DO. Double-upload on a race is rare and harmless (idempotent key).
