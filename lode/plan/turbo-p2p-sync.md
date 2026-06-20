@@ -221,17 +221,24 @@ store core ([sync-from-genesis.md](sync-from-genesis.md)).
   and the limiter is now the store (UTxO fold + batch-apply), exactly as the analysis
   predicted. Curve:
   [sweep-data/turbo-headergraded-tip-throughput.csv](../research/performance/sweep-data/turbo-headergraded-tip-throughput.csv).
-- ⚠️ **Tail-loss wedge found via `jcmd` thread-dump** (during the A/B #3 to-tip; *not*
-  the header-pace fix — a pre-existing pipeline bug both cap=2 and graded hit near tip).
-  At ~tip the store thread parks in `lock.wait` for `nextSeq` while **all 64 fetch
-  workers are idle** (`unitQueue.poll`, **0 in `fetchRange`**) and `inFlight=193/194`
-  permits are held with `unitQueue=0 reorder=0`: ~193 units were *produced* (permits
-  acquired) but are neither queued, in-flight, nor ready — **lost near the tail**, so the
-  store waits forever (and can't hedge — `shouldHedge` needs the unit in `assigned`).
-  cap=2 masked it: its timing detector declared "done" at the plateau. Affects the final
-  ~few-% completeness, *not* the like-for-like to-tip comparison (both plateau at
-  ~239 GB). **Needs a root-cause fix + regression (rule 9)** — suspect the fetch
-  failure-path / hedge re-offer permit+`assigned` accounting. Tracked separately.
+- ✅ **Tail-loss wedge — ROOT-CAUSED + FIXED (`ccae4a99`); it was a short-BlockFetch bug,
+  *not* the header-pace fix.** Found via a `jcmd` thread-dump at ~tip (store parked in
+  `lock.wait` for `nextSeq`; **all 64 fetch workers idle**, `0 in fetchRange`;
+  `inFlight=193/194` held with `unitQueue=0 reorder=0`). A bounded `--max 6000000` repro
+  (5 min vs the 55 min full sync) pinned it: `stored=5994000` (exactly **6 units short**)
+  with `chainLinkViol=6`. Cause: `BlockFetchClient.collectBatch` returns whatever a peer
+  sent before `BatchDone`, so a peer serving a **partial range** (or `NoBlocks` — lacks the
+  range / on a fork) yields a short/empty batch with no error, and `fetchWorker` deposited
+  it **without a count check** → a stored chain **gap** (1 chain-link violation + ~a unit's
+  worth of blocks lost; an empty fetch loses the whole unit). Intermittent (peer-dependent),
+  so it surfaced only near tip on a long run, then wedged the store on the lost `nextSeq`.
+  Ruled out the header migration: a **cranked-migration run (every 10 units) had 0
+  violations**. Fix: a fetch is complete only when `raw.size() == points.size()`; a short
+  fetch is re-queued for another peer (the proven failure path). Pure `fetchedAllBlocks` +
+  `Regression_short_fetch_chain_gap` (rule 9); **3× bounded re-runs all `stored=6000000
+  chainLinkViol=0`**. So the header-pace **1.84×** stands; this makes the from-genesis sync
+  *correct* to true tip. (Diagnostics kept: `[CLINK]` per violation, a `[WEDGE]` store-stall
+  dump, `assigned=` in `[sync-mon]`.)
 
 ---
 
