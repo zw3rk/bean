@@ -179,7 +179,7 @@ pC <- NULL
 if (file.exists(dcsv)) {
   d <- read.csv(dcsv, stringsAsFactors = FALSE)
   if (nrow(d) > 0) {
-    dord <- unique(d[order(d$slot), "block_no"])
+    lvl <- as.character(unique(d[order(d$slot), "block_no"])) # rows, chronological
     pull_cols <- grep("^pull[0-9]+_ms$", names(d), value = TRUE)
     pulls <- d %>%
       select(block_no, all_of(pull_cols)) %>%
@@ -190,22 +190,32 @@ if (file.exists(dcsv)) {
       transmute(block_no, ms = announce_ms, event = "announce") %>%
       filter(!is.na(ms))
     events <- bind_rows(ann, pulls) %>%
-      mutate(forge = factor(as.character(block_no), levels = as.character(dord)))
+      mutate(forge = factor(as.character(block_no), levels = lvl))
     span <- events %>%  # forge(0) → last pull, the propagation timeline rule
       group_by(forge) %>%
       summarise(maxms = max(ms), .groups = "drop")
+    # Every forged block keeps a row; the ones that never propagated (0 pulls) show as an empty
+    # row marked ✗ rather than silently vanishing — the orphan diagnosis made visible.
+    orphans <- d %>%
+      filter(n_pulls == 0) %>%
+      transmute(forge = factor(as.character(block_no), levels = lvl), ms = 0)
     pC <- ggplot(events, aes(ms, forge)) +
       geom_segment(data = span, aes(x = 0, xend = maxms, y = forge, yend = forge),
                    inherit.aes = FALSE, colour = "grey80", linewidth = 1.1) +
       geom_vline(xintercept = 0, colour = "grey60", linetype = "dashed") +
       geom_point(aes(colour = event, shape = event, size = event)) +
+      geom_text(data = orphans, inherit.aes = FALSE,
+                aes(x = 0, y = forge, label = "✗ 0 pulls — never propagated"),
+                hjust = -0.03, colour = "#D55E00", size = 3.1, fontface = "italic") +
       scale_colour_manual(values = c(announce = "#E69F00", pull = "#0072B2"), name = NULL) +
       scale_shape_manual(values = c(announce = 18, pull = 16), name = NULL) +
       scale_size_manual(values = c(announce = 3.6, pull = 2.2), guide = "none") +
+      scale_y_discrete(drop = FALSE) + # keep a row for every block, even 0-event orphans
+      scale_x_continuous(expand = expansion(mult = c(0.02, 0.08))) +
       labs(
         title = "block propagation: forge → announce → first pulls",
         subtitle =
-          "each row a forged block · t=0 is forge (bytes ready) · ◆ announce, ● peer pulls",
+          "each row a forged block · t=0 forge · ◆ announce ● pulls · ✗ = 0 pulls (orphaned)",
         x = "milliseconds after forge", y = "forged block"
       ) +
       theme_minimal(base_size = 12) +
