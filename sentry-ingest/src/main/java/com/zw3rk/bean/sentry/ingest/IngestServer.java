@@ -36,14 +36,15 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * {@code bean-sentry-ingest} (design §11.1): the central HTTP gateway that receives batched
  * observations from edge agents. Per batch it stores each raw tx/block CBOR in the {@link
- * RawObjectStore} (content-addressed, deduped), decodes each event and — unless its {@code event_id}
- * was already seen — writes it to the {@link MetadataSink}, then makes the metadata durable
- * <em>before</em> replying 200. A non-200 leaves the edge's spool intact for retry; the dedup makes
- * that retry idempotent.
+ * RawObjectStore} (content-addressed, deduped), decodes each event and — unless its {@code
+ * event_id} was already seen — writes it to the {@link MetadataSink}, then makes the metadata
+ * durable <em>before</em> replying 200. A non-200 leaves the edge's spool intact for retry; the
+ * dedup makes that retry idempotent.
  *
  * <p>Plain HTTP on the JDK {@link HttpServer} (no framework, no gRPC dep) — TLS/mTLS is terminated
  * by caddy/nginx in front and the sensor identity rides in the signed batch. One virtual thread per
- * request. {@code GET /v1/health} reports liveness + counters; {@code POST /v1/ingest/batch} ingests.
+ * request. {@code GET /v1/health} reports liveness + counters; {@code POST /v1/ingest/batch}
+ * ingests.
  */
 public final class IngestServer implements AutoCloseable {
 
@@ -65,6 +66,14 @@ public final class IngestServer implements AutoCloseable {
     this.dedup = new EventIdDedup(config.dedupSize());
     this.maxBodyBytes = config.maxBodyBytes();
     this.authToken = config.authToken();
+    // S2: refuse to expose an unauthenticated ingest. Bind loopback behind caddy/mTLS, or set a
+    // token. Loopback (the proxy-fronted production pattern) stays open.
+    if (exposed(config.host()) && (authToken == null || authToken.isEmpty())) {
+      throw new IllegalStateException(
+          "refusing to start unauthenticated on non-loopback host "
+              + config.host()
+              + ": set ingest.auth.token (or bind 127.0.0.1 behind a TLS proxy)");
+    }
     try {
       this.http = HttpServer.create(new InetSocketAddress(config.host(), config.port()), 128);
     } catch (IOException e) {
@@ -169,7 +178,13 @@ public final class IngestServer implements AutoCloseable {
       respond(
           ex,
           200,
-          "{\"accepted\":true,\"events\":" + events + ",\"raw\":" + raw + ",\"deduped\":" + deduped + "}");
+          "{\"accepted\":true,\"events\":"
+              + events
+              + ",\"raw\":"
+              + raw
+              + ",\"deduped\":"
+              + deduped
+              + "}");
     } catch (RuntimeException internal) {
       // A backend hiccup (disk, a corrupt record) — 503 so the edge retries from its intact spool.
       respond(ex, 503, err("ingest error: " + internal.getClass().getSimpleName()));
@@ -181,7 +196,16 @@ public final class IngestServer implements AutoCloseable {
       return true; // mTLS/auth terminated by the reverse proxy, or open (local) deployment
     }
     String header = ex.getRequestHeaders().getFirst("Authorization");
-    return ("Bearer " + authToken).equals(header);
+    // S1: constant-time compare — no timing side-channel on the bearer token.
+    return header != null
+        && java.security.MessageDigest.isEqual(
+            ("Bearer " + authToken).getBytes(StandardCharsets.UTF_8),
+            header.getBytes(StandardCharsets.UTF_8));
+  }
+
+  /** A non-loopback bind exposes the server beyond localhost (so it must be authenticated). */
+  private static boolean exposed(String host) {
+    return !(host.equals("127.0.0.1") || host.equals("::1") || host.equalsIgnoreCase("localhost"));
   }
 
   private static byte[] readBounded(InputStream in, long max) throws IOException {

@@ -49,7 +49,7 @@ final class GlobalDedupEndToEndTest {
     BodyStore store = new LocalFsBodyStore(dir);
     KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
     CoordinatorConfig config =
-        new CoordinatorConfig("127.0.0.1", 0, dir, "tok", "", 1 << 16, 7, 60_000, 90);
+        new CoordinatorConfig("127.0.0.1", 0, dir, "tok", "", 1 << 16, 7, 60_000, 90, 16L << 20);
 
     try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
       server.start();

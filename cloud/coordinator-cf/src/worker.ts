@@ -44,7 +44,10 @@ export default {
       if (req.method === "PUT" && url.pathname === "/v1/bodies/put") {
         return await putBody(url, req, env, ctx); // capability-checked, not bearer
       }
-      if (env.AUTH_TOKEN && req.headers.get("Authorization") !== `Bearer ${env.AUTH_TOKEN}`) {
+      if (
+        env.AUTH_TOKEN &&
+        !(await safeEqual(req.headers.get("Authorization") ?? "", `Bearer ${env.AUTH_TOKEN}`))
+      ) {
         return new Response("unauthorized", { status: 401 });
       }
       if (req.method === "GET" && url.pathname === "/v1/known.bloom") return await serveBloom(url, env);
@@ -98,7 +101,8 @@ async function putBody(url: URL, req: Request, env: Env, ctx: ExecutionContext):
   if (!key.startsWith("raw/")) return new Response("bad key", { status: 400 });
   if (env.AUTH_TOKEN) {
     if (exp < Math.floor(Date.now() / 1000)) return new Response("expired", { status: 403 });
-    if (sig !== (await sign(env, key, exp))) return new Response("bad signature", { status: 403 });
+    if (!(await safeEqual(sig, await sign(env, key, exp))))
+      return new Response("bad signature", { status: 403 });
   }
   // Content-addressed key ⇒ a racing double-PUT just overwrites identical bytes.
   await env.BUCKET.put(key, req.body);
@@ -131,4 +135,21 @@ async function sign(env: Env, key: string, exp: number): Promise<string> {
   );
   const mac = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`${key}\n${exp}`));
   return hex(new Uint8Array(mac));
+}
+
+/**
+ * Constant-time string compare (S1) via SHA-256 digests — equal-length digests XOR-accumulated, so
+ * neither the bearer token nor the PUT capability leaks through comparison timing.
+ */
+async function safeEqual(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(a)),
+    crypto.subtle.digest("SHA-256", enc.encode(b)),
+  ]);
+  const x = new Uint8Array(da);
+  const y = new Uint8Array(db);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
 }

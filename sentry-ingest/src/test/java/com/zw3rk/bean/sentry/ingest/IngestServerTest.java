@@ -17,6 +17,7 @@
 package com.zw3rk.bean.sentry.ingest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.sentry.event.IngestBatch;
@@ -161,5 +162,19 @@ final class IngestServerTest {
                   HttpResponse.BodyHandlers.ofString());
       assertEquals(200, ok.statusCode(), "valid token → accepted");
     }
+  }
+
+  @Test
+  @Timeout(30)
+  void refusesUnauthenticatedNonLoopback(@TempDir Path dir) {
+    // S2: a non-loopback bind with no token must refuse to start (loopback-only is the open path).
+    IngestConfig open = new IngestConfig("0.0.0.0", 0, dir, 64L << 20, "", 1000);
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            new IngestServer(
+                open,
+                new LocalFsObjectStore(open.objectRoot()),
+                new JsonlMetadataSink(open.metadataFile())));
   }
 }

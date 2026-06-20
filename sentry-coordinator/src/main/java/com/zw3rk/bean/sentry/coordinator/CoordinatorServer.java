@@ -24,13 +24,16 @@ import com.zw3rk.bean.sentry.event.ClaimRequest;
 import com.zw3rk.bean.sentry.event.ClaimResponse;
 import com.zw3rk.bean.sentry.event.ClaimResponse.ClaimResult;
 import com.zw3rk.bean.sentry.event.ClaimResponse.Decision;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -61,6 +64,14 @@ public final class CoordinatorServer implements AutoCloseable {
   }
 
   public void start() {
+    // S2: refuse to expose an unauthenticated coordinator. A non-loopback bind with no token would
+    // let anyone read the bloom, claim, and PUT bodies. Loopback (behind caddy/mTLS) stays open.
+    if (exposed(config.host()) && config.authToken().isEmpty()) {
+      throw new IllegalStateException(
+          "refusing to start unauthenticated on non-loopback host "
+              + config.host()
+              + ": set coordinator.auth.token (or bind 127.0.0.1 for a proxy-fronted/local run)");
+    }
     try {
       server = HttpServer.create(new InetSocketAddress(config.host(), config.port()), 0);
     } catch (IOException e) {
@@ -106,7 +117,12 @@ public final class CoordinatorServer implements AutoCloseable {
       respond(ex, bearerOk(ex) ? 405 : 401, "text/plain", new byte[0]);
       return;
     }
-    ClaimRequest req = ClaimCodec.decodeRequest(ex.getRequestBody().readAllBytes());
+    Optional<byte[]> body = readBody(ex);
+    if (body.isEmpty()) {
+      respond(ex, 413, "text/plain", "body too large".getBytes(StandardCharsets.UTF_8));
+      return;
+    }
+    ClaimRequest req = ClaimCodec.decodeRequest(body.get());
     long exp = System.currentTimeMillis() / 1000 + config.putTtlSeconds();
     List<ClaimResult> results = new ArrayList<>(req.items().size());
     for (ClaimRequest.ClaimItem item : req.items()) {
@@ -153,12 +169,17 @@ public final class CoordinatorServer implements AutoCloseable {
       return;
     }
     if (!config.authToken().isEmpty()) {
-      if (exp < System.currentTimeMillis() / 1000 || !sig.equals(sign(key, exp))) {
+      if (exp < System.currentTimeMillis() / 1000 || !constantTimeEquals(sig, sign(key, exp))) {
         respond(ex, 403, "text/plain", "bad capability".getBytes(StandardCharsets.UTF_8));
         return;
       }
     }
-    store.put(key, ex.getRequestBody().readAllBytes());
+    Optional<byte[]> body = readBody(ex);
+    if (body.isEmpty()) {
+      respond(ex, 413, "text/plain", "body too large".getBytes(StandardCharsets.UTF_8));
+      return;
+    }
+    store.put(key, body.get());
     pending.clear(key); // stored — release the pending guard
     respond(ex, 200, "text/plain", new byte[0]);
   }
@@ -167,8 +188,39 @@ public final class CoordinatorServer implements AutoCloseable {
     if (config.authToken().isEmpty()) {
       return true;
     }
-    return ("Bearer " + config.authToken())
-        .equals(ex.getRequestHeaders().getFirst("Authorization"));
+    String header = ex.getRequestHeaders().getFirst("Authorization");
+    return header != null && constantTimeEquals("Bearer " + config.authToken(), header);
+  }
+
+  /**
+   * Constant-time compare (UTF-8) — no timing side-channel on the bearer token / PUT capability.
+   */
+  private static boolean constantTimeEquals(String a, String b) {
+    return MessageDigest.isEqual(
+        a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
+  }
+
+  /** A non-loopback bind exposes the server beyond localhost (so it must be authenticated). */
+  private static boolean exposed(String host) {
+    return !(host.equals("127.0.0.1") || host.equals("::1") || host.equalsIgnoreCase("localhost"));
+  }
+
+  /** Read the request body capped at {@code maxBodyBytes}; empty ⇒ over the cap (caller → 413). */
+  private Optional<byte[]> readBody(HttpExchange ex) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    byte[] buf = new byte[8192];
+    long total = 0;
+    int n;
+    try (InputStream in = ex.getRequestBody()) {
+      while ((n = in.read(buf)) != -1) {
+        total += n;
+        if (total > config.maxBodyBytes()) {
+          return Optional.empty();
+        }
+        out.write(buf, 0, n);
+      }
+    }
+    return Optional.of(out.toByteArray());
   }
 
   /** HMAC-SHA256(authToken, key|exp) → hex; the PUT capability ("dev" when no token). */

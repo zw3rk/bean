@@ -17,6 +17,8 @@
 package com.zw3rk.bean.sentry.coordinator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.sentry.event.BloomFilter;
@@ -68,7 +70,7 @@ final class CoordinatorServerTest {
     BodyStore store = new LocalFsBodyStore(dir);
     KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
     CoordinatorConfig config =
-        new CoordinatorConfig("127.0.0.1", 0, dir, "s3cr3t", "", 1 << 16, 7, 60_000, 90);
+        new CoordinatorConfig("127.0.0.1", 0, dir, "s3cr3t", "", 1 << 16, 7, 60_000, 90, 16L << 20);
     try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
       server.start();
       int port = server.port();
@@ -90,14 +92,16 @@ final class CoordinatorServerTest {
       assertTrue(store.has("raw/preview/tx/" + "aa".repeat(32)), "body stored once");
 
       // Second claim of the same id → SKIP (already in the store).
-      assertEquals(Decision.SKIP, claim(http, port, "s3cr3t", id(0xAA)).results().get(0).decision());
+      assertEquals(
+          Decision.SKIP, claim(http, port, "s3cr3t", id(0xAA)).results().get(0).decision());
 
       // After a rebuild the bloom carries it (the sentry would then skip without a claim).
       blooms.rebuild();
       HttpResponse<byte[]> bloomResp =
           http.send(
               HttpRequest.newBuilder(
-                      URI.create("http://127.0.0.1:" + port + "/v1/known.bloom?network=preview&have=0"))
+                      URI.create(
+                          "http://127.0.0.1:" + port + "/v1/known.bloom?network=preview&have=0"))
                   .header("Authorization", "Bearer s3cr3t")
                   .GET()
                   .build(),
@@ -112,7 +116,7 @@ final class CoordinatorServerTest {
     BodyStore store = new LocalFsBodyStore(dir);
     KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
     CoordinatorConfig config =
-        new CoordinatorConfig("127.0.0.1", 0, dir, "s3cr3t", "", 1 << 16, 7, 60_000, 90);
+        new CoordinatorConfig("127.0.0.1", 0, dir, "s3cr3t", "", 1 << 16, 7, 60_000, 90, 16L << 20);
     try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
       server.start();
       int port = server.port();
@@ -130,6 +134,47 @@ final class CoordinatorServerTest {
                       .build(),
                   HttpResponse.BodyHandlers.discarding());
       assertEquals(403, put.statusCode(), "a forged capability is rejected");
+    }
+  }
+
+  @Test
+  void oversizedBodyIsRejected(@TempDir Path dir) throws Exception {
+    BodyStore store = new LocalFsBodyStore(dir);
+    KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
+    CoordinatorConfig config =
+        new CoordinatorConfig("127.0.0.1", 0, dir, "s3cr3t", "", 1 << 16, 7, 60_000, 90, 64);
+    try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
+      server.start();
+      int port = server.port();
+      HttpClient http = HttpClient.newHttpClient();
+      String putUrl = claim(http, port, "s3cr3t", id(0xCC)).results().get(0).putUrl();
+      HttpResponse<Void> put =
+          http.send(
+              HttpRequest.newBuilder(URI.create(putUrl))
+                  .PUT(
+                      HttpRequest.BodyPublishers.ofByteArray(new byte[128])) // over the 64-byte cap
+                  .build(),
+              HttpResponse.BodyHandlers.discarding());
+      assertEquals(413, put.statusCode(), "a body over maxBodyBytes is rejected (R2)");
+      assertFalse(store.has("raw/preview/tx/" + "cc".repeat(32)), "nothing stored");
+    }
+  }
+
+  @Test
+  void refusesToStartUnauthenticatedOnNonLoopback(@TempDir Path dir) {
+    BodyStore store = new LocalFsBodyStore(dir);
+    KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
+    // S2: a non-loopback bind with no token must refuse to start.
+    CoordinatorConfig open =
+        new CoordinatorConfig("0.0.0.0", 0, dir, "", "", 1 << 16, 7, 60_000, 90, 16L << 20);
+    try (CoordinatorServer server = new CoordinatorServer(open, store, blooms)) {
+      assertThrows(IllegalStateException.class, server::start);
+    }
+    // …but loopback with no token is fine (local / behind a TLS proxy).
+    CoordinatorConfig loopback =
+        new CoordinatorConfig("127.0.0.1", 0, dir, "", "", 1 << 16, 7, 60_000, 90, 16L << 20);
+    try (CoordinatorServer server = new CoordinatorServer(loopback, store, blooms)) {
+      server.start();
     }
   }
 }

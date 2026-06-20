@@ -18,7 +18,7 @@ bucket_name = "bean-sentry"
 # KV — holds the latest per-network bloom snapshot (mirrored by the BloomDO); the GET reads it.
 [[kv_namespaces]]
 binding = "BLOOM_KV"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+id = "7856b77418224836997a40ca83e15058"
 
 # Durable Object — one per network holds the live bloom, updated O(1) on each body PUT and mirrored
 # to KV (no per-minute full-bucket rebuild → flat cost; see

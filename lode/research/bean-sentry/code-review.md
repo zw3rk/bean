@@ -57,10 +57,10 @@ a rolling window).
 outage with `-Xmx96m`. Drop-oldest caps the *count*, not the *bytes*. **Fix:** bound the queue by
 total bytes, or scale the capacity to the VM / `-Xmx`.
 
-### R2 — JDK `CoordinatorServer` has no request-body size limit _(DoS if exposed)_
-`handleClaim`/`handlePut` call `ex.getRequestBody().readAllBytes()` unbounded. The ingest got this
-right (`readBounded` → 413); the coordinator did not. **Fix:** apply the same bounded read before
-exposing the coordinator to untrusted traffic.
+### R2 — JDK `CoordinatorServer` has no request-body size limit _(DoS if exposed)_ — ✅ FIXED (2026-06-20)
+`handleClaim`/`handlePut` called `ex.getRequestBody().readAllBytes()` unbounded.
+> Fixed: `CoordinatorConfig.maxBodyBytes` (default 16 MiB) + a bounded `readBody` on both routes →
+> 413 over the cap. Test: `CoordinatorServerTest.oversizedBodyIsRejected`.
 
 ### R3 — No peer rotation; followers retry dead peers forever _(long-running fleet quality)_
 `SentryFollower.follow()` reconnects with backoff *indefinitely*, and `SentryAgent.governorLoop` never
@@ -70,15 +70,20 @@ per peer → release the slot → let the governor substitute a PeerSharing-disc
 
 ## Security _(low severity, but real)_
 
-### S1 — Non-constant-time secret comparison
-`CoordinatorServer.bearerOk` + the capability check (`sig.equals(sign(...))`), `IngestServer.authorized`,
-and the CF Worker (`!==`) all compare tokens with ordinary `equals`/`!==` → a timing side-channel on
-the secret. **Fix:** `MessageDigest.isEqual` (JDK) / `crypto.subtle.timingSafeEqual` (Worker).
+### S1 — Non-constant-time secret comparison — ✅ FIXED (2026-06-20)
+`CoordinatorServer.bearerOk` + the capability check, `IngestServer.authorized`, and the CF Worker
+compared tokens with ordinary `equals`/`!==`.
+> Fixed: JDK uses `MessageDigest.isEqual` (constant-time) for the bearer + the PUT capability; the
+> Worker uses a `safeEqual` that XOR-accumulates over the SHA-256 digests of both sides (portable,
+> length-agnostic, constant-time). Behaviour unchanged (covered by the existing 401/403 tests; live
+> smoke still green).
 
-### S2 — Empty token = fully open
-Every server treats an empty `authToken` as "no auth" (intended for local dev / mTLS-terminated
-deployments), but nothing *enforces* a token in production — a misconfigured deploy is silently
-unauthenticated. **Fix:** make production deploys fail closed when no token/secret is set.
+### S2 — Empty token = fully open — ✅ FIXED (2026-06-20)
+Every server treated an empty `authToken` as "no auth".
+> Fixed: both `CoordinatorServer.start()` and the `IngestServer` constructor **refuse to start on a
+> non-loopback bind with no token** (loopback behind caddy/mTLS stays open, the intended pattern).
+> Tests: `CoordinatorServerTest.refusesToStartUnauthenticatedOnNonLoopback`,
+> `IngestServerTest.refusesUnauthenticatedNonLoopback`.
 
 ## Performance _(minor)_
 

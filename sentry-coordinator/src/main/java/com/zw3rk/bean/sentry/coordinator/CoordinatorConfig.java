@@ -31,6 +31,7 @@ import java.util.Properties;
  * @param bloomK bloom hash functions
  * @param bloomRebuildIntervalMillis how often to rebuild the bloom from the store
  * @param putTtlSeconds PUT-capability lifetime
+ * @param maxBodyBytes reject a claim/PUT body larger than this (DoS guard) → 413
  */
 public record CoordinatorConfig(
     String host,
@@ -41,7 +42,8 @@ public record CoordinatorConfig(
     int bloomM,
     int bloomK,
     long bloomRebuildIntervalMillis,
-    long putTtlSeconds) {
+    long putTtlSeconds,
+    long maxBodyBytes) {
 
   public static CoordinatorConfig fromProperties(Properties p) {
     return new CoordinatorConfig(
@@ -53,7 +55,8 @@ public record CoordinatorConfig(
         (int) longProp(p, "coordinator.bloom.m", 1 << 20),
         (int) longProp(p, "coordinator.bloom.k", 7),
         longProp(p, "coordinator.bloom.rebuild.interval.millis", 60_000),
-        longProp(p, "coordinator.put.ttl.seconds", 90));
+        longProp(p, "coordinator.put.ttl.seconds", 90),
+        longProp(p, "coordinator.max.body.bytes", 16L << 20));
   }
 
   private static long longProp(Properties p, String key, long dflt) {
