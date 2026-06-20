@@ -47,6 +47,9 @@ public final class SentryAgent implements AutoCloseable {
   /** How often the governor tops up the follow set toward the target. */
   private static final long GOVERNOR_INTERVAL_MILLIS = 2_000;
 
+  /** How often to print a one-line activity heartbeat to stderr (visible in `fly logs`). */
+  private static final long HEARTBEAT_INTERVAL_MILLIS = 30_000;
+
   private final SentryConfig config;
   private final SpoolingEventSink sink;
   private final EventUploader uploader;
@@ -121,6 +124,7 @@ public final class SentryAgent implements AutoCloseable {
   public void start() {
     Thread.ofVirtual().name("sentry-governor").start(this::governorLoop);
     Thread.ofVirtual().name("sentry-uploader").start(this::uploadLoop);
+    Thread.ofVirtual().name("sentry-heartbeat").start(this::heartbeatLoop);
     if (bodyCoordinator != null) {
       bodyCoordinator.start(500); // drain the claim+PUT queue
       Thread.ofVirtual().name("sentry-bloom-refresh").start(this::bloomRefreshLoop);
@@ -189,6 +193,38 @@ public final class SentryAgent implements AutoCloseable {
       } catch (RuntimeException e) {
         System.err.println("uploader cycle failed (will retry): " + e);
       }
+    }
+  }
+
+  /**
+   * Print a one-line activity heartbeat to stderr so `fly logs` shows progress, not just startup.
+   */
+  private void heartbeatLoop() {
+    while (running.get()) {
+      try {
+        Thread.sleep(HEARTBEAT_INTERVAL_MILLIS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+      StringBuilder line =
+          new StringBuilder(
+              String.format(
+                  "🛰  sentry: peers=%d/%d events=%d spool-dropped=%d",
+                  activeFollowers.get(),
+                  config.targetPeers(),
+                  sink.publishedCount(),
+                  sink.droppedCount()));
+      if (bodyCoordinator != null) {
+        line.append(
+            String.format(
+                " bodies[up=%d skip=%d drop=%d queued=%dKiB]",
+                bodyCoordinator.uploadedCount(),
+                bodyCoordinator.skippedCount(),
+                bodyCoordinator.droppedCount(),
+                bodyCoordinator.queuedBytes() / 1024));
+      }
+      System.err.println(line);
     }
   }
 

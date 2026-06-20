@@ -75,7 +75,7 @@ C_CY  := \033[36m
         genesis-replay ed25519-batch-lib forge-graph \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
-        sentry-fly-deploy sentry-fly-logs sentry-fly-mem
+        sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -224,8 +224,11 @@ sentry-fly-deploy: ## ✈  Build the sentry image + deploy ONE agent to fly.io (
 sentry-fly-logs: ## ✈  Tail the fly sentry's logs (watch for capture + any OOM restart)
 	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly logs'
 
-sentry-fly-mem: ## ✈  Peak memory the fly sentry has used (validate 256MB; bytes → /1048576 = MB)
-	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly ssh console -C "cat /sys/fs/cgroup/memory.peak"'
+sentry-fly-mem: ## ✈  Peak (VmHWM) + current (VmRSS) RSS of the fly sentry — kB; ÷1024 = MB
+	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly ssh console -C "grep -e VmHWM -e VmRSS /proc/1/status"'
+
+sentry-fly-events: ## ✈  Tail the captured-event stream on the fly machine (/data/out/events.jsonl)
+	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly ssh console -C "tail -n 30 /data/out/events.jsonl"'
 
 # self-contained distributions (bin/ + lib/) for deployment — pure JDK, no native
 SENTRY_APPS  := sentry-ingest sentry-enricher sentry-forktracker sentry-agent

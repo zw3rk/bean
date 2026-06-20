@@ -118,6 +118,11 @@ public final class SpoolingEventSink implements SentryEventSink {
     return dropped.get();
   }
 
+  /** Total events published so far (the next event sequence number) — for operator heartbeats. */
+  public long publishedCount() {
+    return eventSeq.get();
+  }
+
   @Override
   public void close() {
     lock.lock();
