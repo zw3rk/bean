@@ -26,10 +26,10 @@ coordinator.
 ## Toolchain — node + wrangler via nix
 
 Both come from the flake; the Worker has **no npm runtime deps** (only relative TS imports +
-Cloudflare globals), so deploying needs no `node_modules`. wrangler is pinned from **nixos-24.11**
-(3.80.1, a cached darwin binary) — newer channels build wrangler 4.x from source and that fails on
-darwin (an upstream `tsup`/`EBADF` bug). 3.80.1 nags "update to latest" but bundles + deploys this
-Worker fine. From the repo root:
+Cloudflare globals), so deploying needs no `node_modules`. wrangler is pinned from **nixos-25.11**
+(4.62.0) — the most recent official channel whose wrangler *builds on darwin* (probed: 26.05/unstable
+4.93 fails EBADF; 25.05 4.17 fails on a deps-hash mismatch; 24.11 3.80.1 is cached but old). It
+builds from source the first time (~one nix build, then local). From the repo root:
 
 ```bash
 make coordinator-cf-test     # the wire cross-check (pure node)
