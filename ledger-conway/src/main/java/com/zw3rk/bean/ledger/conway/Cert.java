@@ -60,14 +60,39 @@ public sealed interface Cert {
   record UnRegDRep(Credential drep, long refund) implements Cert {}
 
   /**
-   * {@code TxCertPoolRegister poolId vrfKeyHash} — Plutus tag 7 (on-chain tag 3). Both are bare
-   * {@code PubKeyHash} on the Plutus side: {@code poolId} the 28-byte operator key-hash, {@code
-   * vrfKeyHash} the 32-byte VRF key-hash.
+   * {@code TxCertPoolRegister poolId vrfKeyHash} — Plutus tag 7 (on-chain tag 3). {@code poolId}
+   * (28-byte operator key-hash) and {@code vrfKeyHash} (32-byte VRF key-hash) are bare {@code
+   * PubKeyHash} on the Plutus side. {@code metadata} is the registration's optional off-chain
+   * metadata pointer ({@code pool_metadata = [url, hash]}) — what SMASH resolves — or {@code null}
+   * when the pool registered without metadata. (Plutus's {@code TxCert} omits it; it is on-chain
+   * registration data, not script-visible.)
    */
-  record PoolRegister(byte[] poolId, byte[] vrfKeyHash) implements Cert {
+  record PoolRegister(byte[] poolId, byte[] vrfKeyHash, MetadataRef metadata) implements Cert {
     public PoolRegister {
       poolId = poolId.clone();
       vrfKeyHash = vrfKeyHash.clone();
+    }
+
+    /** Back-compat: a registration without a retained metadata pointer. */
+    public PoolRegister(byte[] poolId, byte[] vrfKeyHash) {
+      this(poolId, vrfKeyHash, null);
+    }
+
+    /**
+     * The on-chain pool-metadata anchor: the {@code url} the off-chain JSON lives at and its {@code
+     * Blake2b-256 hash}. SMASH fetches {@code url}, checks {@code Blake2b-256(body) == hash}, and
+     * serves the {name, ticker, homepage, description}. {@code hash} is defensively copied.
+     */
+    public record MetadataRef(String url, byte[] hash) {
+      public MetadataRef {
+        hash = hash.clone();
+      }
+
+      /** The metadata hash. <b>Returns a copy.</b> */
+      @Override
+      public byte[] hash() {
+        return hash.clone();
+      }
     }
   }
 

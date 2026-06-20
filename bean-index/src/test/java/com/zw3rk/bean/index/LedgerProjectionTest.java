@@ -74,7 +74,10 @@ final class LedgerProjectionTest {
             2,
             List.of(
                 Fixtures.btx(
-                    Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 300L), new Cert.UnRegDRep(drep, 500L)))))));
+                    Fixtures.txCerts(
+                        0x20,
+                        List.of(
+                            new Cert.PoolRetire(poolId, 300L), new Cert.UnRegDRep(drep, 500L)))))));
     assertEquals(0, p.registeredPoolCount());
     assertFalse(p.isRegisteredDRep(drep));
 
@@ -89,6 +92,39 @@ final class LedgerProjectionTest {
     assertEquals(0, p.delegatorCount());
     assertEquals(0, p.drepCount());
     assertTrue(p.tip().isEmpty());
+  }
+
+  @Test
+  void tracksPoolMetadataAnchorAcrossRetireAndRollback() {
+    byte[] hash = Fixtures.hash32(0x0F);
+    Cert.PoolRegister.MetadataRef ref =
+        new Cert.PoolRegister.MetadataRef("https://pool.example/meta.json", hash);
+    LedgerProjection p = new LedgerProjection();
+    p.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txCerts(0x10, List.of(new Cert.PoolRegister(poolId, vrf, ref)))))));
+    assertEquals("https://pool.example/meta.json", p.poolMetadata(poolId).orElseThrow().url());
+    assertArrayEquals(hash, p.poolMetadata(poolId).orElseThrow().hash());
+
+    // Retire clears the anchor; rolling back the retirement restores it.
+    p.apply(
+        new IngestBlock(
+            Fixtures.point(200, 0xB2),
+            2,
+            List.of(
+                Fixtures.btx(Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 300L)))))));
+    assertTrue(p.poolMetadata(poolId).isEmpty(), "retirement clears the metadata anchor");
+    p.rollbackTo(Fixtures.point(100, 0xA1));
+    assertEquals(
+        "https://pool.example/meta.json",
+        p.poolMetadata(poolId).orElseThrow().url(),
+        "rollback restores the anchor");
+
+    assertTrue(new LedgerProjection().poolMetadata(poolId).isEmpty(), "unknown pool → no anchor");
   }
 
   @Test

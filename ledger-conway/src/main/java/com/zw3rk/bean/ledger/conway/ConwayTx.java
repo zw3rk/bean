@@ -561,8 +561,8 @@ public final class ConwayTx {
                     r); // optional set tag — if present must be 258 (F5) on pool_owners
               }
               forEachItem(r, () -> witnesses.add(hashOfSize(r, 28, "pool owner key-hash")));
-              skipItems(r, 2); // relays, pool_metadata
-              certs.add(new Cert.PoolRegister(operator, vrf));
+              skipItems(r, 1); // relays
+              certs.add(new Cert.PoolRegister(operator, vrf, readPoolMetadata(r)));
             }
             case 4 -> { // pool_retirement: the pool (cold) key authorizes
               byte[] pool = hashOfSize(r, 28, "pool cold key-hash");
@@ -721,6 +721,22 @@ public final class ConwayTx {
     for (long i = 0; i < count; i++) {
       r.skipValue();
     }
+  }
+
+  /**
+   * Read a pool-registration {@code pool_metadata = [url, metadata_hash] / null} — the off-chain
+   * metadata pointer SMASH resolves. {@code null} (the pool registered without metadata) returns
+   * {@code null}; otherwise the URL + its Blake2b-256 hash.
+   */
+  private static Cert.PoolRegister.MetadataRef readPoolMetadata(CborReader r) {
+    if (r.peekMajorType() == 7) { // null (major type 7 simple value)
+      r.readNull();
+      return null;
+    }
+    r.readArrayHeader(); // [url, metadata_hash]
+    String url = r.readTextString();
+    byte[] hash = bytes(r.readByteString());
+    return new Cert.PoolRegister.MetadataRef(url, hash);
   }
 
   /**

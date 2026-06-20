@@ -33,21 +33,24 @@ import java.util.Set;
 
 /**
  * The Tier-2 ledger-accounting projection (ADR-0011) — the chain-derivable ledger state an explorer
- * /Ogmios {@code queryLedgerState/*} surfaces beyond UTxO: registered stake pools, stake delegations
- * (credential → pool), registered DReps, and governance state (proposals + votes, via {@link
- * GovState}). It folds the same blocks as the index, decoupled from the node's follow loop, and is
- * rollback-aware (the inverse-op journal mirrors {@link InMemoryIndex}).
+ * /Ogmios {@code queryLedgerState/*} surfaces beyond UTxO: registered stake pools, stake
+ * delegations (credential → pool), registered DReps, and governance state (proposals + votes, via
+ * {@link GovState}). It folds the same blocks as the index, decoupled from the node's follow loop,
+ * and is rollback-aware (the inverse-op journal mirrors {@link InMemoryIndex}).
  *
- * <p><b>Scope.</b> This is the on-chain-event-derivable half. Reward <em>amounts</em>, the per-epoch
- * stake-distribution snapshot, and treasury/reserve evolution require the full ledger reward rules
- * (epoch boundary) — ADR-0011 resolves those by piggybacking the node's LSQ rather than re-deriving
- * them here. Pool retirement is recorded immediately (the real effect is at the retiring epoch).
+ * <p><b>Scope.</b> This is the on-chain-event-derivable half. Reward <em>amounts</em>, the
+ * per-epoch stake-distribution snapshot, and treasury/reserve evolution require the full ledger
+ * reward rules (epoch boundary) — ADR-0011 resolves those by piggybacking the node's LSQ rather
+ * than re-deriving them here. Pool retirement is recorded immediately (the real effect is at the
+ * retiring epoch).
  */
 public final class LedgerProjection {
 
   private static final HexFormat HEX = HexFormat.of();
 
   private final Map<String, byte[]> pools = new HashMap<>(); // hex poolId -> vrf key hash
+  private final Map<String, Cert.PoolRegister.MetadataRef> poolMetadata =
+      new HashMap<>(); // hex poolId -> SMASH metadata anchor (url + hash), for pools that have one
   private final Map<Credential, byte[]> delegations = new HashMap<>(); // stake cred -> poolId
   private final Set<Credential> dreps = new HashSet<>();
   private GovState gov = GovState.EMPTY;
@@ -73,7 +76,8 @@ public final class LedgerProjection {
   public void apply(IngestBlock block) {
     Objects.requireNonNull(block, "block");
     if (tip != null && block.point().compareTo(tip) <= 0) {
-      throw new IllegalArgumentException("non-monotonic apply: " + block.point() + " <= tip " + tip);
+      throw new IllegalArgumentException(
+          "non-monotonic apply: " + block.point() + " <= tip " + tip);
     }
     Undo undo = new Undo(tip, gov);
     for (BlockTransaction btx : block.transactions()) {
@@ -99,12 +103,20 @@ public final class LedgerProjection {
         String id = HEX.formatHex(pr.poolId());
         byte[] prev = pools.put(id, pr.vrfKeyHash());
         undo.add(() -> restore(pools, id, prev));
+        // The latest registration sets (or, with no anchor, clears) the pool's metadata pointer.
+        Cert.PoolRegister.MetadataRef prevMeta =
+            pr.metadata() != null ? poolMetadata.put(id, pr.metadata()) : poolMetadata.remove(id);
+        undo.add(() -> putOrRemove(poolMetadata, id, prevMeta));
       }
       case Cert.PoolRetire pr -> {
         String id = HEX.formatHex(pr.poolId());
         byte[] prev = pools.remove(id);
         if (prev != null) {
           undo.add(() -> pools.put(id, prev));
+        }
+        Cert.PoolRegister.MetadataRef prevMeta = poolMetadata.remove(id);
+        if (prevMeta != null) {
+          undo.add(() -> poolMetadata.put(id, prevMeta));
         }
       }
       case Cert.DelegStaking d -> delegate(undo, d.stake(), d.delegatee());
@@ -150,7 +162,8 @@ public final class LedgerProjection {
       tip = undo.previousTip;
     }
     if (!target.equals(tip)) {
-      throw new IllegalArgumentException("cannot roll back to " + target + " (tip now " + tip + ")");
+      throw new IllegalArgumentException(
+          "cannot roll back to " + target + " (tip now " + tip + ")");
     }
   }
 
@@ -183,6 +196,16 @@ public final class LedgerProjection {
     return vrf == null ? Optional.empty() : Optional.of(vrf.clone());
   }
 
+  /**
+   * A registered pool's on-chain metadata anchor (the {@code url} + {@code hash} from its
+   * registration), if it registered with one — the input to SMASH resolution ({@code
+   * com.zw3rk.bean.index.pool.PoolMetadataResolver}). Empty when the pool has no metadata
+   * pointer or is unknown.
+   */
+  public Optional<Cert.PoolRegister.MetadataRef> poolMetadata(byte[] poolId) {
+    return Optional.ofNullable(poolMetadata.get(HEX.formatHex(poolId)));
+  }
+
   /** The pool a stake credential currently delegates to, if any. Returns a copy. */
   public Optional<byte[]> delegationOf(Credential stake) {
     byte[] poolId = delegations.get(stake);
@@ -211,6 +234,14 @@ public final class LedgerProjection {
   }
 
   private static <K> void restore(Map<K, byte[]> map, K key, byte[] prev) {
+    if (prev == null) {
+      map.remove(key);
+    } else {
+      map.put(key, prev);
+    }
+  }
+
+  private static <K, V> void putOrRemove(Map<K, V> map, K key, V prev) {
     if (prev == null) {
       map.remove(key);
     } else {

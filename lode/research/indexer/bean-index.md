@@ -187,6 +187,13 @@ Rich CNT = implement the metadata stack + the on-chain analytics derivation.
   is **bean-wide**: bean-index resolves + serves it (`GET /handle/{$name}` + a `handles` field on the address
   entity), and bean-wallet consumes it over HTTP (`HandleClient.addressOf` — send to a `$handle` recipient; the
   SendPanel UX hookup is pending an index-URL config since resolution is a network call, not a keystroke-time one).
+- **SMASH (stake-pool metadata) — implemented (the SMASH role).** A pool registration carries a metadata anchor
+  `pool_metadata = [url, hash]`; ledger-conway now retains it on `Cert.PoolRegister.MetadataRef` (was skipped at
+  decode), the Tier-2 `LedgerProjection` tracks `poolId → anchor` (rollback-aware, cleared on retirement), and
+  `pool.PoolMetadataResolver` fetches the URL, **verifies `Blake2b-256(body) == hash` fail-closed** (rejecting
+  metadata that doesn't match the on-chain registration — SMASH's core guarantee), and parses
+  `{name, ticker, homepage, description}`. Mirrors the CIP-26 fetcher. (Property/extended-metadata variants + an
+  HTTP serving endpoint are the natural follow-ups.)
 
 ---
 
