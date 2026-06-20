@@ -51,7 +51,7 @@ C_CY  := \033[36m
 .PHONY: help env build test test-unit test-property test-integration test-watch \
         conformance-upstream \
         lint format jextract run forge-serve dist dist-linux-aarch64 clean docs docs-check notebook \
-        repo-init ci-local tech-debt-check license-check commit-check verify-rules \
+        repo-init ci-local tech-debt-check license-check commit-check verify-rules verify-rejects \
         native-access-check dep-direction-check \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master \
@@ -313,6 +313,12 @@ dep-direction-check: ## 🔒 ADR-0009: module deps flow downward; ledger-conway 
 
 verify-rules: license-check commit-check tech-debt-check docs-check native-access-check dep-direction-check ## 🛡  Run all policy gates
 	@printf "$(C_B)✓ all governance gates passed$(C_RST)\n"
+
+verify-rejects: ## 🚫 Reject-side corpus — bean rejects what the network rejects (gates every enforce flip; HE-D, lode/plan/honest-enforcing-node.md)
+	$(GRADLE) --no-daemon \
+		:consensus:test --tests "com.zw3rk.bean.consensus.HeaderRejectCorpusTest" \
+		:ledger-conway:test --tests "com.zw3rk.bean.ledger.conway.Phase1RejectCorpusTest" \
+		--rerun-tasks
 
 ci-local: ## 🤖 Reproduce CI locally (verify-rules + full test suite)
 	$(NIX) make verify-rules test
