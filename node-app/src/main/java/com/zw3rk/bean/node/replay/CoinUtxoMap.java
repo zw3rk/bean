@@ -169,6 +169,41 @@ public final class CoinUtxoMap {
     return size;
   }
 
+  /** A live UTxO entry — for {@link #forEach} (dumps / cross-checks). */
+  @FunctionalInterface
+  public interface EntryConsumer {
+    /**
+     * {@code txId} is a reused 32-byte buffer (copy if retained); {@code index}/{@code coin} by
+     * value.
+     */
+    void accept(byte[] txId, long index, long coin);
+  }
+
+  /**
+   * Visit every live {@code (txId, index) -> coin} entry. {@code txId} is reconstructed from the
+   * stored key into a reused buffer, so a consumer that keeps it must copy. Order is unspecified.
+   */
+  public void forEach(EntryConsumer consumer) {
+    byte[] txId = new byte[32];
+    for (int b = 0; b < slots.length; b += LONGS_PER_SLOT) {
+      if (slots[b + 5] == EMPTY) {
+        continue;
+      }
+      unpack(slots[b], txId, 0);
+      unpack(slots[b + 1], txId, 8);
+      unpack(slots[b + 2], txId, 16);
+      unpack(slots[b + 3], txId, 24);
+      consumer.accept(txId, slots[b + 4], slots[b + 5]);
+    }
+  }
+
+  /** Inverse of {@link #k}: the big-endian 8 bytes of {@code v} into {@code out} at {@code off}. */
+  private static void unpack(long v, byte[] out, int off) {
+    for (int i = 0; i < 8; i++) {
+      out[off + i] = (byte) (v >>> (56 - 8 * i));
+    }
+  }
+
   /**
    * Big-endian 8 bytes of {@code txId} at {@code off} as a long (the key is the full 32-byte id).
    */

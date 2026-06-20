@@ -502,6 +502,16 @@ public final class MultiEraReplay {
     return utxo.size();
   }
 
+  /**
+   * Visit every live {@code (txId, index) -> coin} UTxO entry (all shards) — for dumps /
+   * cross-checks.
+   */
+  public void forEachUtxo(CoinUtxoMap.EntryConsumer consumer) {
+    for (int s = 0; s < ShardedCoinUtxoMap.SHARDS; s++) {
+      utxo.shard(s).forEach(consumer);
+    }
+  }
+
   public long txApplied() {
     return txApplied;
   }

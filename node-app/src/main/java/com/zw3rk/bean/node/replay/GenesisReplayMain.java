@@ -58,6 +58,7 @@ public final class GenesisReplayMain {
   public static void main(String[] args) throws Exception {
     Path immutable = null;
     Path byronGenesis = null;
+    Path dumpUtxo = null;
     int maxChunks = Integer.MAX_VALUE;
     long keyDeposit = 2_000_000L;
     int progressEvery = 100;
@@ -65,6 +66,7 @@ public final class GenesisReplayMain {
       switch (args[i]) {
         case "--immutable" -> immutable = Path.of(args[++i]);
         case "--byron-genesis" -> byronGenesis = Path.of(args[++i]);
+        case "--dump-utxo" -> dumpUtxo = Path.of(args[++i]);
         case "--chunks" -> maxChunks = Integer.parseInt(args[++i]);
         case "--key-deposit" -> keyDeposit = Long.parseLong(args[++i]);
         case "--progress" -> progressEvery = Integer.parseInt(args[++i]);
@@ -200,6 +202,32 @@ public final class GenesisReplayMain {
         replay.utxoSize(),
         seconds,
         totalTx / Math.max(seconds, 1e-9));
+    if (dumpUtxo != null) {
+      long t0 = System.nanoTime();
+      java.util.HexFormat hex = java.util.HexFormat.of();
+      try (java.io.BufferedWriter w = Files.newBufferedWriter(dumpUtxo)) {
+        StringBuilder sb = new StringBuilder(80);
+        replay.forEachUtxo(
+            (txId, index, coin) -> {
+              sb.setLength(0);
+              sb.append(hex.formatHex(txId))
+                  .append('#')
+                  .append(index)
+                  .append(' ')
+                  .append(coin)
+                  .append('\n');
+              try {
+                w.write(sb.toString());
+              } catch (IOException ioe) {
+                throw new java.io.UncheckedIOException(ioe);
+              }
+            });
+      }
+      System.out.printf(
+          "[genesis-replay] dumped %d UTxO entries (txid#ix coin) to %s in %.1fs%n",
+          replay.utxoSize(), dumpUtxo, (System.nanoTime() - t0) / 1e9);
+    }
+
     long violations =
         replay.danglingInputs() + replay.witnessViolations() + replay.conservationViolations();
     System.out.printf(
