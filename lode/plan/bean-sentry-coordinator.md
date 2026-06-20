@@ -92,14 +92,14 @@ the bodies already live), zero-ops, auto-scaling, and no R2 creds on edges.
   even known bodies — prefer presign.)
 - **Authoritative known-set**: `env.BUCKET.head(key)` — object exists ⇒ known. R2 *is* the truth, so
   no separate DB is required for correctness.
-- **Bloom**: a **Cron Trigger** Worker rebuilds the rolling bloom over the window (R2 `list`, or a D1
-  query) → stores it in **KV** (or as an R2 object) → the serving Worker returns it, **edge-cached**
-  globally. Alternatively a **Durable Object** holds a live, incrementally-updated bloom + the
-  `pending`-claim state with strong consistency. The **shipped MVP** (`cloud/coordinator-cf`) is the
-  simplest: a per-minute cron lists the *whole* `raw/` prefix. That is cheap at trial scale but
-  `O(N)`-per-minute and **breaks at mainnet scale** (cost, Worker timeout, fixed-bloom FPR
-  saturation); the rolling-window and Durable-Object alternatives are the fix. Full cost model +
-  numbers: [research/bean-sentry/coordinator-bloom-cost.md](../research/bean-sentry/coordinator-bloom-cost.md).
+- **Bloom**: **shipped design** (`cloud/coordinator-cf`) — a per-network **`BloomDO`** Durable Object
+  holds the live bloom, updated `O(1)` on each body PUT (`ctx.waitUntil(notifyBloom → DO.add)`),
+  persisted to DO storage (survives eviction) and **mirrored to KV** (debounced) → the serving Worker
+  returns the KV snapshot, **edge-cached** globally. This replaced an earlier per-minute cron that
+  listed the *whole* `raw/` prefix (`O(N)`-per-minute — cheap at trial scale but **breaks at mainnet
+  scale**: cost, Worker timeout, fixed-bloom FPR saturation). The DO is flat-cost (~$0–5/mo). Full
+  cost model + the A/B/C comparison:
+  [research/bean-sentry/coordinator-bloom-cost.md](../research/bean-sentry/coordinator-bloom-cost.md).
 - **Variants**:
   - **B1 — minimal (recommended start)**: Worker + `R2.head` authority + bloom in KV + Cron rebuild.
     No D1/DO. Double-upload on a race is rare and harmless (idempotent key).
@@ -131,7 +131,7 @@ prove necessary.
 | **C1** | Sentry: `KnownSet` + `GLOBAL_DEDUP` policy + claim batcher + direct-R2 PUT (vs a stub) | unit: bloom-hit ⇒ no fetch; miss ⇒ claim+PUT; **every id still emitted**; decode-tolerant | ✅ done (sentry-event/protocol/agent; HttpCoordinatorClient vs a stub server) |
 | **C2** | **CF Worker (B1)**: bloom serve + claim + signed-PUT, `R2.head` authority, Cron bloom rebuild | live: sentry A captures a body once → sentry B `skip`s it | ✅ built (`cloud/coordinator-cf`); wire **byte-identical to bean** (cross-check `npm test`); live gate = user (R2) |
 | **C3** *(opt)* | **JDK coordinator** module (same contract; local body store, R2-sink-swappable) | the C1 sentry client + capture-once test pass against it | ✅ done (`sentry-coordinator`) |
-| **C4** *(opt)* | B2 exactness (D1 + DO) and/or **pack-files** for small tx bodies | no double-upload under a forced race; R2 write rate drops | deferred (optional polish; see §7) |
+| **C4** *(opt)* | B2 exactness (D1 + DO) and/or **pack-files** for small tx bodies | no double-upload under a forced race; R2 write rate drops | **DO incremental bloom done** (`BloomDO`, flat-cost — replaces the O(N)/min cron; `make coordinator-cf-smoke`); D1 exact-claim + pack-files still deferred (§7) |
 
 ## 7. Open questions
 

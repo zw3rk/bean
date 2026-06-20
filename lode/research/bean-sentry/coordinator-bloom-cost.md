@@ -7,10 +7,16 @@ title: "Coordinator known-bodies bloom — rebuild cost & scaling (Cloudflare)"
 
 _Analysis, 2026-06-20._
 
+> **Implemented (2026-06-20): Approach C (Durable Object).** The per-minute full-bucket cron rebuild
+> (Approach A) has been **removed** in favour of a per-network `BloomDO` that updates the bloom `O(1)`
+> on each body PUT — flat cost, no scaling cliff. Code: `cloud/coordinator-cf/src/bloom-do.ts` +
+> `bloom-state.ts`; live proof: `make coordinator-cf-smoke`. The analysis below is retained as the
+> rationale (and documents A/B as the alternatives weighed).
+
 How much does it cost to keep the coordinator's "known bodies" Bloom filter current, and how does
-that scale? The current MVP rebuild is cheap at trial scale but **does not scale to mainnet** — it
-gets expensive *and breaks*. This documents the three designs and their costs so we pick the right
-one when the fleet grows.
+that scale? The original MVP rebuild was cheap at trial scale but **did not scale to mainnet** — it
+got expensive *and broke*. This documents the three designs and their costs and records why we chose
+the Durable Object.
 
 Source: `cloud/coordinator-cf/src/worker.ts` (`rebuildBlooms`), `cloud/coordinator-cf/wrangler.toml`
 (cron, `BLOOM_M`/`BLOOM_K`). Plan: [bean-sentry-coordinator.md](../../plan/bean-sentry-coordinator.md)
@@ -60,7 +66,7 @@ captured body — bodies never leave R2).
    sentries skip genuinely-**new** bodies = **silent capture loss**.
 
 **Good for:** trial / small buckets (Preview, ≤ tens of thousands of objects) — pennies/month,
-instant. **This is the MVP shipped in `cloud/coordinator-cf`.**
+instant. **This was the initial MVP; superseded by Approach C (2026-06-20), cron removed.**
 
 **Cheap immediate mitigation:** drop the cron to `*/5 * * * *` (every 5 min) → cuts LIST cost 5×
 with negligible downside (a 5-min-stale bloom is fine — see [§invariant](#why-staleness-is-safe)).
@@ -105,7 +111,11 @@ Cost components:
   single 128 MB DO billed 24/7 at the overage rate is only ~$4/mo, and the first 400k GB-s are free —
   it can't run away the way A's per-minute full-bucket LIST does.
 - **Cost: engineering**, not money — a Durable Object + the PUT→DO wiring + eviction/persistence
-  handling. This is the plan's **C4** (B2 / D1+DO) work.
+  handling. **Implemented** in `cloud/coordinator-cf` (`src/bloom-do.ts` = the DO/CF glue,
+  `src/bloom-state.ts` = the node-tested pure core): `blockConcurrencyWhile` reloads the bloom from DO
+  storage on cold start (survives eviction, no R2 re-list), a debounced alarm (`BLOOM_FLUSH_MS`,
+  default 15 s) persists + mirrors to KV, and the Worker's PUT handler does
+  `ctx.waitUntil(notifyBloom → DO.add)`. The bloom bytes stay byte-identical to bean's `BloomFilter`.
 
 ## Comparison
 
@@ -125,9 +135,10 @@ costs **extra claims** (a cheap R2 HEAD / DO request) — **never** a lost body 
 That is exactly what lets us trade bloom freshness against rebuild cost freely (e.g. a 5-min cron, or
 a windowed/incremental bloom that lags slightly).
 
-## Recommendation
+## Decision
 
-- **Trial / small scale:** keep **A** (shipped) — pennies, instant, simplest. Optionally `*/5` cron.
-- **Mainnet / long-running / many-sentry:** move to **C** (cheapest + flat) when the engineering is
-  worth it, or **B** (rolling window) as the lower-effort scalable middle (no DO infra). Both also fix
-  A's Worker-timeout and FPR-saturation failures, which bite before the cost even does.
+**Chose C (Durable Object)** — it is flat and cheap (~$0–5/mo regardless of bucket size) and removes
+A's three scaling cliffs (cost, Worker timeout, FPR saturation) outright, rather than merely deferring
+them. The bloom-as-pre-filter invariant kept the migration low-risk: the DO can lag or even drop an id
+and correctness still holds (the claim RPC catches it). **B** (rolling-window list) remains the
+fallback if we ever want to drop the DO dependency — same `O(window)` bound, no new CF primitive.
