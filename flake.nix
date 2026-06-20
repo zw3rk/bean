@@ -12,6 +12,11 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
 
+    # wrangler ONLY (the coordinator-cf devShell): nixos-25.11 ships wrangler 4.62, the most recent
+    # official channel that BUILDS on darwin (unstable's 4.93 fails an EBADF in its bundled tsup
+    # build). Builds from source the first time, then local. The Worker has no npm runtime deps.
+    nixpkgs-wrangler.url = "github:NixOS/nixpkgs/nixos-25.11";
+
     # iohk-nix's `crypto` overlay provides `pkgs.libsodium-vrf`, built from
     # input-output-hk/libsodium @ dbb48cc — the Cardano VRF fork implementing
     # ECVRF-ED25519-SHA512-Elligator2 (crypto_vrf_ietfdraft13_*). This is the
@@ -23,7 +28,7 @@
     };
   };
 
-  outputs = { self, nixpkgs, flake-utils, iohkNix }:
+  outputs = { self, nixpkgs, nixpkgs-wrangler, flake-utils, iohkNix }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs {
@@ -174,6 +179,25 @@
         };
 
         formatter = pkgs.nixpkgs-fmt;
+
+        # Tooling for the Cloudflare coordinator Worker (cloud/coordinator-cf): node + wrangler from
+        # nix (no npm runtime deps, so deploy needs no node_modules). wrangler is pinned from
+        # nixos-25.11 (4.62 — newest channel that builds on darwin). `make coordinator-cf-*`.
+        devShells.coordinator-cf = pkgs.mkShell {
+          name = "bean-sentry-coordinator-cf";
+          packages = [ pkgs.nodejs nixpkgs-wrangler.legacyPackages.${system}.wrangler ];
+          shellHook = ''
+            echo "🧭 coordinator-cf  ·  node $(node --version)  ·  wrangler $(wrangler --version 2>/dev/null | head -1)"
+          '';
+        };
+
+        # Tooling for deploying the edge agent to fly.io (cloud/sentry-fly): flyctl (a Go binary,
+        # cached for darwin) + jq (scale.sh parses `fly machines list --json`). `make sentry-fly-*`.
+        devShells.sentry-fly = pkgs.mkShell {
+          name = "bean-sentry-fly";
+          packages = [ pkgs.flyctl pkgs.jq ];
+          shellHook = ''echo "✈️  sentry-fly  ·  flyctl $(fly version 2>/dev/null | head -1)"'';
+        };
 
         # bean-sentry pipeline apps (ingest/enricher/fork-tracker/agent) — pure JDK, JRE bundled,
         # so importing systems need no JDK of their own. The NixOS module below runs these.
