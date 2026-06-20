@@ -192,9 +192,10 @@ re-fetched a straggler and recovered); `[CLINK]` stayed 0 throughout. This is th
 direct refutation of the original near-tip symptom (which was the short-fetch chain
 gap, now fixed). *Caveat:* at the never-terminating tip the in-flight permit
 semaphore reads ~full (`inFlight=193/194`) with the pipeline empty — a **cosmetic
-permit-counter leak**, not lost data: db = the full settled tip (a ~193-unit
-shortfall would be ~10 GB smaller), `[CLINK]=0`, and the bounded `--max` runs prove
-exact-count completeness. See §6.
+permit-counter over-hold, not lost data** (RCA-confirmed: a later instrumented run
+measured `producedSeq = nextSeq = 13576`, **gap = 0**, `storedBlocks = 13,576,000`
+= the full true tip, `[CLINK] = 0`, *yet* `inFlight = 193` — so the held permits map
+to **zero** unstored units). See §6 for the full RCA.
 
 ---
 
@@ -207,15 +208,24 @@ exact-count completeness. See §6.
   scoped in [turbo-p2p-sync.md](../../plan/turbo-p2p-sync.md) §Fix A.
 - **More cores** for the store (validation already parallel) — the store is now the
   limiter once the header is fixed.
-- **Cosmetic `inFlight` permit-counter leak** (low priority). At a never-terminating
-  to-tip run the permit semaphore drifts to ~full (`193/194`) by the time the sync is
-  caught up, with the pipeline empty and the data **provably complete** (db = full
-  settled tip, `[CLINK]=0`, bounded-run exact-count proof) — so it's a counting
-  artifact, not lost blocks. Harmless in practice: it caps *following* concurrency to
-  1 (fine at ~1 block/20 s) and a resume starts with a fresh semaphore. Pre-existing
-  (visible before the short-fetch fix). Pinning the exact acquire/release imbalance
-  needs the same focused per-permit instrumentation the short-fetch bug got; it does
-  not affect correctness, so it's deferred.
+- **Cosmetic `inFlight` permit-counter over-hold** (low priority; **RCA done
+  2026-06-21**). At a never-terminating to-tip run the permit semaphore reads ~full
+  (`193/194`) once caught up, with the pipeline empty. **RCA verdict: a pure counter
+  over-hold, zero data impact — proven.** An instrumented run (a `producedSeq` counter
+  + per-unit `gap` and `storedBlocks` in the `[WEDGE]` dump) showed at the caught-up
+  tip: `producedSeq = nextSeq = 13576` (**gap = 0** — every produced unit stored),
+  `storedBlocks = 13,576,000` (**the full true mainnet tip**), `[CLINK] = 0` — *yet*
+  `inFlight = 193` held. So `held ≠ gap`: the 193 held permits correspond to **no**
+  unstored units. Mid-run the same instrumentation showed `gap = 194` constant
+  (= the semaphore size = normal backpressure) **fully accounted** by `ready + assigned`,
+  and `storedBlocks = nextSeq × 1000` exactly — so the bulk sync is leak-free; the
+  over-hold appears only across the catch-up transition. The exact acquire/release site
+  is **not** locatable by static analysis (the single header acquire + its two error
+  releases + the store's per-drain `release(units)` all balance by inspection); pinning
+  it needs **per-site** runtime acquire/release counters. **Deferred** — it does not
+  affect correctness, completeness (reaches the true tip), or a resume (fresh
+  semaphore), and only caps *following* concurrency to 1 (fine at ~1 block/20 s).
+  Pre-existing (visible before the short-fetch fix).
 
 ---
 
