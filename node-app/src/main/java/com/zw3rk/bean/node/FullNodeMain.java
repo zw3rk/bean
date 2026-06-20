@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
 import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
@@ -60,6 +61,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -558,10 +560,55 @@ public final class FullNodeMain {
         System.err.println("✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
       }
 
+      // HE-B1: the recurring-RATIFY MONITOR — run RATIFY each epoch boundary on the LIVE
+      // ratification distributions (vs the one-shot GovernanceEnactor on the snapshot's frozen
+      // ones)
+      // and LOG the candidate enacted pparams for the cardano-node cross-check soak. Monitor-only:
+      // it
+      // never applies them or removes the ProposalDepositIncorrect carve-out — that flip is gated
+      // on
+      // the soak (enacting wrong pparams forks the node). See RatifyMonitor / the
+      // conway-governance-
+      // pparam-enactment sub-plan. The live DRep-stake + SPO inputs come from the governance/ledger
+      // trackers; the committee/expiry inputs are the snapshot-seeded best-effort (buildInputs).
+      RatifyMonitor ratifyMonitor = null;
+      if (govSeed != null
+          && governanceTracker != null
+          && ledgerStateTracker != null
+          && snapshotQueryState != null) {
+        final LedgerStateTracker lst = ledgerStateTracker;
+        final NodeBootstrap.GovernanceSeed seed = govSeed;
+        ratifyMonitor =
+            new RatifyMonitor(
+                seed.epochs(),
+                seed.bootstrapEpoch(),
+                seed.seed().govRelation(),
+                governanceTracker::govState,
+                governanceTracker::delegationState,
+                c -> lst.ledgerState().utxoStakeOf(c) + lst.ledgerState().rewardBalanceOf(c),
+                () -> livePoolStakes(lst),
+                snapshotQueryState::protocolParametersCbor,
+                epoch ->
+                    SnapshotGovStateLoader.buildInputs(
+                        seed.seed(),
+                        seed.committeeHotAuthorizations(),
+                        epoch,
+                        seed.committeeMinSize()));
+        System.err.println(
+            "🔬 recurring-RATIFY monitor armed (HE-B1, monitor-only — logs candidate pparams for"
+                + " the cardano-node soak)");
+      }
+
       // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
       BlockSink followSink =
           NodeBootstrap.composeFollowSink(
-              snapshotUtxo, governanceTracker, pvEnactor, govEnactor, ledgerStateTracker, mempool);
+              snapshotUtxo,
+              governanceTracker,
+              pvEnactor,
+              govEnactor,
+              ledgerStateTracker,
+              mempool,
+              ratifyMonitor);
 
       // G7: optional block production (--producer), on a virtual thread alongside the follow.
       // Forges
@@ -918,6 +965,28 @@ public final class FullNodeMain {
    * decoded or the epoch schedule does not match the snapshot (in which case enactment is disabled
    * and the protocol version is still kept current by {@link ProtocolVersionEnactor}).
    */
+  /**
+   * The live per-pool active stake (pool cold-key credential → lovelace) for the current epoch —
+   * the SPO tally input the recurring-RATIFY monitor (HE-B1) needs. Keyed by {@code
+   * Credential.keyHash} to match the snapshot's {@code poolStakes} keying ({@link
+   * SnapshotGovStateLoader#buildInputs}). Empty when the distribution is not yet available (the
+   * monitor then computes a degenerate SPO ratio, surfaced by the soak).
+   */
+  private static Map<Credential, Long> livePoolStakes(LedgerStateTracker tracker) {
+    long epoch = tracker.ledgerState().currentEpoch();
+    return tracker
+        .poolDistributionForEpoch(epoch)
+        .map(
+            pd -> {
+              Map<Credential, Long> m = new HashMap<>();
+              for (PoolDistribution.PoolStake p : pd.pools()) {
+                m.put(Credential.keyHash(p.poolId()), p.totalStake());
+              }
+              return m;
+            })
+        .orElseGet(Map::of);
+  }
+
   static LedgerStateTracker buildLedgerStateTracker(
       byte[] snapshotStateBytes, SnapshotUtxo snapshotUtxo, String network, long magic) {
     if (snapshotStateBytes == null || snapshotUtxo == null || networkSystemStart(magic).isEmpty()) {

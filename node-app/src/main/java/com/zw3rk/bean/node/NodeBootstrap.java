@@ -211,7 +211,8 @@ final class NodeBootstrap {
       ProtocolVersionEnactor pvEnactor,
       GovernanceEnactor govEnactor,
       LedgerStateTracker ledgerState,
-      Mempool mempool) {
+      Mempool mempool,
+      RatifyMonitor ratifyMonitor) {
     if (utxo == null) {
       return null; // persist-only: no stateful sink
     }
@@ -234,6 +235,12 @@ final class NodeBootstrap {
     }
     if (ledgerState != null) {
       sinks.add(ledgerState);
+    }
+    // HE-B1: the recurring-RATIFY monitor LAST — it reads the live governance/ledger state the
+    // sinks above advance, so ordering it after them gives it this block's folded state. Monitor-
+    // only (logs candidate enacted pparams; never applies), so its position cannot affect adoption.
+    if (ratifyMonitor != null) {
+      sinks.add(ratifyMonitor);
     }
     return sinks.size() == 1 ? sinks.get(0) : new CompositeBlockSink(sinks);
   }
