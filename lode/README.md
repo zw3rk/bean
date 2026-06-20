@@ -74,6 +74,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0019-adopt-okf-for-lode.md](decisions/0019-adopt-okf-for-lode.md) — ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`
 - [glossary.md](glossary.md) — Glossary
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
+- [plan/bean-sentry-coordinator.md](plan/bean-sentry-coordinator.md) — bean-sentry-coordinator — body-dedup + R2 write broker
 - [plan/bean-sentry-design.md](plan/bean-sentry-design.md) — bean-sentry — lightweight Cardano network-capture agent
 - [plan/bean-sentry-infrastructure.md](plan/bean-sentry-infrastructure.md) — bean-sentry — central collection & infrastructure
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan

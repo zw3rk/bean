@@ -41,4 +41,8 @@ include(
     // bean-sentry-forktracker: replays the ingest's event feed into a block DAG to surface competing
     // tips / chain splits and observed rollbacks — one of the four core intelligence goals (§9/§11.6).
     "sentry-forktracker",
+    // bean-sentry-coordinator: the JDK body-dedup + write broker (the CF Worker's portable twin) —
+    // serves the bloom + claim contract over a local body store (R2-sink-swappable). See
+    // lode/plan/bean-sentry-coordinator.md §3.
+    "sentry-coordinator",
 )

@@ -1,0 +1,17 @@
+# bean-sentry-coordinator (JDK) — the body-dedup + write broker (lode/plan/bean-sentry-coordinator.md §3).
+# The portable twin of the Cloudflare Worker; serves the identical bloom + claim wire over a local
+# body store. Front with caddy/nginx for TLS. Override at launch with -Dsentry.coordinator.<key>.
+
+coordinator.host = 127.0.0.1
+coordinator.port = 8667
+coordinator.data.dir = sentry-coordinator-data
+
+# Bearer for bloom/claim + HMAC key for PUT capabilities. Empty = open (dev only).
+# coordinator.auth.token = <secret>
+# Externally-reachable base for PUT URLs (behind a proxy); empty = derive from the request Host.
+# coordinator.public.url = https://coordinator.example
+
+# coordinator.bloom.m = 1048576
+# coordinator.bloom.k = 7
+# coordinator.bloom.rebuild.interval.millis = 60000
+# coordinator.put.ttl.seconds = 90

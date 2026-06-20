@@ -70,7 +70,7 @@ C_CY  := \033[36m
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master \
         genesis-replay ed25519-batch-lib forge-graph \
-        sentry sentry-ingest sentry-enricher sentry-forktracker sentry-dist sentry-release
+        sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -184,6 +184,14 @@ sentry-forktracker: ## 🌿 Run the fork tracker (block DAG → competing tips +
 	  $(if $(strip $(FORK_DATA)),-Dsentry.forktracker.data.dir=$(strip $(FORK_DATA)),) \
 	  $(if $(strip $(FORK_OUT)),-Dsentry.forktracker.out.dir=$(strip $(FORK_OUT)),) \
 	  $(if $(strip $(FORK_INTERVAL)),-Dsentry.forktracker.interval.millis=$(strip $(FORK_INTERVAL)),)
+
+COORD_CONF ?= config/sentry-coordinator.properties  # bean-sentry-coordinator config (see *.example)
+COORD_DATA ?=                        # `make sentry-coordinator` body-store dir
+COORD_PORT ?=                        # `make sentry-coordinator` HTTP port (default 8667)
+sentry-coordinator: ## 🧭 Run the JDK body-dedup coordinator (bloom + claim + R2-sink-swappable store)
+	$(GRADLE) :sentry-coordinator:run --args="$(strip $(COORD_CONF))" \
+	  $(if $(strip $(COORD_DATA)),-Dsentry.coordinator.data.dir=$(strip $(COORD_DATA)),) \
+	  $(if $(strip $(COORD_PORT)),-Dsentry.coordinator.port=$(strip $(COORD_PORT)),)
 
 # self-contained distributions (bin/ + lib/) for deployment — pure JDK, no native
 SENTRY_APPS  := sentry-ingest sentry-enricher sentry-forktracker sentry-agent

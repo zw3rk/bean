@@ -1,0 +1,215 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.sentry.coordinator;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import com.zw3rk.bean.sentry.event.BloomFilter;
+import com.zw3rk.bean.sentry.event.ClaimCodec;
+import com.zw3rk.bean.sentry.event.ClaimRequest;
+import com.zw3rk.bean.sentry.event.ClaimResponse;
+import com.zw3rk.bean.sentry.event.ClaimResponse.ClaimResult;
+import com.zw3rk.bean.sentry.event.ClaimResponse.Decision;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * The JDK body-dedup coordinator (lode/plan/bean-sentry-coordinator.md §3) — the CF Worker's
+ * portable twin, serving the identical §1 wire over a {@link BodyStore}. Routes: {@code
+ * GET /v1/known.bloom}, {@code POST /v1/bodies/claim}, {@code PUT /v1/bodies/put}, {@code
+ * GET /v1/health}. Bloom/claim take a bearer token; the PUT URL is a short-lived HMAC capability so
+ * sentries hold no store creds. Pure JDK ({@code HttpServer} + {@code javax.crypto} HMAC).
+ */
+public final class CoordinatorServer implements AutoCloseable {
+
+  private final CoordinatorConfig config;
+  private final BodyStore store;
+  private final KnownBloomCache blooms;
+  private HttpServer server;
+
+  public CoordinatorServer(CoordinatorConfig config, BodyStore store, KnownBloomCache blooms) {
+    this.config = config;
+    this.store = store;
+    this.blooms = blooms;
+  }
+
+  public void start() {
+    try {
+      server = HttpServer.create(new InetSocketAddress(config.host(), config.port()), 0);
+    } catch (IOException e) {
+      throw new UncheckedIOException("binding coordinator " + config.host() + ":" + config.port(), e);
+    }
+    server.createContext("/v1/health", ex -> respond(ex, 200, "application/json", "{\"status\":\"ok\"}".getBytes(StandardCharsets.UTF_8)));
+    server.createContext("/v1/known.bloom", this::handleBloom);
+    server.createContext("/v1/bodies/claim", this::handleClaim);
+    server.createContext("/v1/bodies/put", this::handlePut);
+    server.start();
+  }
+
+  public int port() {
+    return server.getAddress().getPort();
+  }
+
+  private void handleBloom(HttpExchange ex) throws IOException {
+    if (!ex.getRequestMethod().equals("GET") || !bearerOk(ex)) {
+      respond(ex, bearerOk(ex) ? 405 : 401, "text/plain", new byte[0]);
+      return;
+    }
+    Map<String, String> q = query(ex);
+    String network = q.getOrDefault("network", "");
+    long have = parseLong(q.get("have"), 0);
+    Optional<BloomFilter> bloom = blooms.get(network);
+    if (bloom.isEmpty() || bloom.get().generation() <= have) {
+      respond(ex, 304, "application/octet-stream", new byte[0]);
+      return;
+    }
+    respond(ex, 200, "application/octet-stream", bloom.get().toBytes());
+  }
+
+  private void handleClaim(HttpExchange ex) throws IOException {
+    if (!ex.getRequestMethod().equals("POST") || !bearerOk(ex)) {
+      respond(ex, bearerOk(ex) ? 405 : 401, "text/plain", new byte[0]);
+      return;
+    }
+    ClaimRequest req = ClaimCodec.decodeRequest(ex.getRequestBody().readAllBytes());
+    long exp = System.currentTimeMillis() / 1000 + config.putTtlSeconds();
+    List<ClaimResult> results = new ArrayList<>(req.items().size());
+    for (ClaimRequest.ClaimItem item : req.items()) {
+      String key =
+          "raw/" + req.network() + "/" + item.kind().name().toLowerCase() + "/"
+              + HexFormat.of().formatHex(item.id());
+      if (store.has(key)) {
+        results.add(new ClaimResult(item.id(), Decision.SKIP, "", 0));
+      } else {
+        String base =
+            config.publicUrl().isEmpty()
+                ? "http://" + ex.getRequestHeaders().getFirst("Host")
+                : config.publicUrl();
+        String url =
+            base
+                + "/v1/bodies/put?key="
+                + URLEncoder.encode(key, StandardCharsets.UTF_8)
+                + "&exp="
+                + exp
+                + "&sig="
+                + sign(key, exp);
+        results.add(new ClaimResult(item.id(), Decision.UPLOAD, url, exp));
+      }
+    }
+    respond(ex, 200, "application/cbor", ClaimCodec.encodeResponse(new ClaimResponse(results)));
+  }
+
+  private void handlePut(HttpExchange ex) throws IOException {
+    if (!ex.getRequestMethod().equals("PUT")) {
+      respond(ex, 405, "text/plain", new byte[0]);
+      return;
+    }
+    Map<String, String> q = query(ex);
+    String key = q.getOrDefault("key", "");
+    long exp = parseLong(q.get("exp"), 0);
+    String sig = q.getOrDefault("sig", "");
+    if (!key.startsWith("raw/")) {
+      respond(ex, 400, "text/plain", "bad key".getBytes(StandardCharsets.UTF_8));
+      return;
+    }
+    if (!config.authToken().isEmpty()) {
+      if (exp < System.currentTimeMillis() / 1000 || !sig.equals(sign(key, exp))) {
+        respond(ex, 403, "text/plain", "bad capability".getBytes(StandardCharsets.UTF_8));
+        return;
+      }
+    }
+    store.put(key, ex.getRequestBody().readAllBytes());
+    respond(ex, 200, "text/plain", new byte[0]);
+  }
+
+  private boolean bearerOk(HttpExchange ex) {
+    if (config.authToken().isEmpty()) {
+      return true;
+    }
+    return ("Bearer " + config.authToken()).equals(ex.getRequestHeaders().getFirst("Authorization"));
+  }
+
+  /** HMAC-SHA256(authToken, key|exp) → hex; the PUT capability ("dev" when no token). */
+  String sign(String key, long exp) {
+    if (config.authToken().isEmpty()) {
+      return "dev";
+    }
+    try {
+      Mac mac = Mac.getInstance("HmacSHA256");
+      mac.init(new SecretKeySpec(config.authToken().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+      return HexFormat.of()
+          .formatHex(mac.doFinal((key + "\n" + exp).getBytes(StandardCharsets.UTF_8)));
+    } catch (java.security.GeneralSecurityException e) {
+      throw new IllegalStateException("HMAC unavailable", e);
+    }
+  }
+
+  private static Map<String, String> query(HttpExchange ex) {
+    String raw = ex.getRequestURI().getRawQuery();
+    Map<String, String> out = new java.util.HashMap<>();
+    if (raw != null) {
+      for (String pair : raw.split("&")) {
+        int eq = pair.indexOf('=');
+        if (eq > 0) {
+          out.put(
+              URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8),
+              URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8));
+        }
+      }
+    }
+    return out;
+  }
+
+  private static long parseLong(String s, long dflt) {
+    try {
+      return s == null ? dflt : Long.parseLong(s);
+    } catch (NumberFormatException e) {
+      return dflt;
+    }
+  }
+
+  private static void respond(HttpExchange ex, int status, String contentType, byte[] body)
+      throws IOException {
+    ex.getResponseHeaders().set("Content-Type", contentType);
+    ex.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
+    if (body.length > 0) {
+      try (OutputStream os = ex.getResponseBody()) {
+        os.write(body);
+      }
+    }
+    ex.close();
+  }
+
+  @Override
+  public void close() {
+    if (server != null) {
+      server.stop(0);
+    }
+  }
+}

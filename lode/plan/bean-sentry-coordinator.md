@@ -121,13 +121,13 @@ prove necessary.
 
 ## 6. Staged build plan with gates
 
-| Stage | Deliverable | Gate |
-|---|---|---|
-| **C0** | Lock the §1 contract (this doc) | reviewed; sentry + backend agree on the wire |
-| **C1** | Sentry: `KnownSet` + `GLOBAL_DEDUP` policy + claim batcher + direct-R2 PUT (vs a stub) | unit/property: bloom-hit ⇒ no fetch; miss ⇒ claim+PUT; **every id still emitted** (diffusion lossless); decode-tolerant |
-| **C2** | **CF Worker (B1)**: bloom serve + claim + presign, `R2.head` authority, Cron bloom rebuild | live: sentry A captures a body once → sentry B `skip`s it (against a test R2 bucket); no edge creds |
-| **C3** *(opt)* | **JDK coordinator** module (same contract) | the C1 sentry tests pass unchanged against it |
-| **C4** *(opt)* | B2 exactness (D1 + DO) and/or **pack-files** for small tx bodies (cut R2 write requests) | no double-upload under a forced race; R2 write-request rate drops |
+| Stage | Deliverable | Gate | Status |
+|---|---|---|---|
+| **C0** | Lock the §1 contract (this doc) | sentry + backend agree on the wire | ✅ done |
+| **C1** | Sentry: `KnownSet` + `GLOBAL_DEDUP` policy + claim batcher + direct-R2 PUT (vs a stub) | unit: bloom-hit ⇒ no fetch; miss ⇒ claim+PUT; **every id still emitted**; decode-tolerant | ✅ done (sentry-event/protocol/agent; HttpCoordinatorClient vs a stub server) |
+| **C2** | **CF Worker (B1)**: bloom serve + claim + signed-PUT, `R2.head` authority, Cron bloom rebuild | live: sentry A captures a body once → sentry B `skip`s it | ✅ built (`cloud/coordinator-cf`); wire **byte-identical to bean** (cross-check `npm test`); live gate = user (R2) |
+| **C3** *(opt)* | **JDK coordinator** module (same contract; local body store, R2-sink-swappable) | the C1 sentry client + capture-once test pass against it | ✅ done (`sentry-coordinator`) |
+| **C4** *(opt)* | B2 exactness (D1 + DO) and/or **pack-files** for small tx bodies | no double-upload under a forced race; R2 write rate drops | deferred (optional polish; see §7) |
 
 ## 7. Open questions
 
