@@ -54,10 +54,12 @@ public record CertState(
     Map<Credential, Long> stakeDeposits,
     Map<Credential, String> delegations,
     Map<String, Long> poolDeposits,
-    Map<Credential, Long> drepDeposits) {
+    Map<Credential, Long> drepDeposits,
+    Map<Credential, Cert.DRep> voteDelegations) {
 
   /** The empty state (no registrations) — the bootstrap value before any cert is folded. */
-  public static final CertState EMPTY = new CertState(Map.of(), Map.of(), Map.of(), Map.of());
+  public static final CertState EMPTY =
+      new CertState(Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
 
   /** Defensive immutable copies (rejects null values, per {@link Map#copyOf}). */
   public CertState {
@@ -65,6 +67,7 @@ public record CertState(
     delegations = Map.copyOf(delegations);
     poolDeposits = Map.copyOf(poolDeposits);
     drepDeposits = Map.copyOf(drepDeposits);
+    voteDelegations = Map.copyOf(voteDelegations);
   }
 
   // ---- folds (each returns a new value) ------------------------------------------------------
@@ -72,41 +75,73 @@ public record CertState(
   /** Register a stake credential, recording the key deposit it paid. */
   public CertState registerStakeKey(Credential cred, long deposit) {
     return new CertState(
-        put(stakeDeposits, cred, deposit), delegations, poolDeposits, drepDeposits);
+        put(stakeDeposits, cred, deposit),
+        delegations,
+        poolDeposits,
+        drepDeposits,
+        voteDelegations);
   }
 
-  /** Unregister a stake credential — removes its deposit record and any pool delegation. */
+  /** Unregister a stake credential — removes its deposit, pool delegation, and vote delegation. */
   public CertState unregisterStakeKey(Credential cred) {
     return new CertState(
-        remove(stakeDeposits, cred), remove(delegations, cred), poolDeposits, drepDeposits);
+        remove(stakeDeposits, cred),
+        remove(delegations, cred),
+        poolDeposits,
+        drepDeposits,
+        remove(voteDelegations, cred));
   }
 
   /** Delegate a (registered) stake credential to a pool (hex id). */
   public CertState delegate(Credential cred, String poolIdHex) {
     return new CertState(
-        stakeDeposits, put(delegations, cred, poolIdHex), poolDeposits, drepDeposits);
+        stakeDeposits,
+        put(delegations, cred, poolIdHex),
+        poolDeposits,
+        drepDeposits,
+        voteDelegations);
+  }
+
+  /**
+   * Delegate a (registered) stake credential's voting power to a {@link Cert.DRep} (the foundation
+   * for the live DRep-stake distribution, HE-B1). A {@code Cred} DRep, or the predefined {@code
+   * AlwaysAbstain}/{@code AlwaysNoConfidence} buckets.
+   */
+  public CertState delegateVote(Credential cred, Cert.DRep drep) {
+    return new CertState(
+        stakeDeposits, delegations, poolDeposits, drepDeposits, put(voteDelegations, cred, drep));
   }
 
   /** Register (or re-register) a pool, recording the pool deposit it paid. */
   public CertState registerPool(String poolIdHex, long deposit) {
     return new CertState(
-        stakeDeposits, delegations, put(poolDeposits, poolIdHex, deposit), drepDeposits);
+        stakeDeposits,
+        delegations,
+        put(poolDeposits, poolIdHex, deposit),
+        drepDeposits,
+        voteDelegations);
   }
 
   /** Retire a pool — removes it from the registered set (the deposit refund is the caller's). */
   public CertState retirePool(String poolIdHex) {
-    return new CertState(stakeDeposits, delegations, remove(poolDeposits, poolIdHex), drepDeposits);
+    return new CertState(
+        stakeDeposits, delegations, remove(poolDeposits, poolIdHex), drepDeposits, voteDelegations);
   }
 
   /** Register a DRep, recording its deposit. */
   public CertState registerDRep(Credential cred, long deposit) {
     return new CertState(
-        stakeDeposits, delegations, poolDeposits, put(drepDeposits, cred, deposit));
+        stakeDeposits,
+        delegations,
+        poolDeposits,
+        put(drepDeposits, cred, deposit),
+        voteDelegations);
   }
 
   /** Unregister a DRep. */
   public CertState unregisterDRep(Credential cred) {
-    return new CertState(stakeDeposits, delegations, poolDeposits, remove(drepDeposits, cred));
+    return new CertState(
+        stakeDeposits, delegations, poolDeposits, remove(drepDeposits, cred), voteDelegations);
   }
 
   // ---- fold the decoded certificates (B2.2) --------------------------------------------------
@@ -151,9 +186,11 @@ public record CertState(
   private CertState delegateTo(Credential stake, Cert.Delegatee delegatee) {
     return switch (delegatee) {
       case Cert.Delegatee.Stake s -> delegate(stake, hex(s.poolId()));
-      case Cert.Delegatee.StakeVote sv -> delegate(stake, hex(sv.poolId()));
-      // Vote-only delegation sets a DRep, not a pool — VoteDelegationState tracks the DRep target.
-      case Cert.Delegatee.Vote ignored -> this;
+      // Stake-and-vote sets BOTH the pool and the DRep target (HE-B1 DRep-stake foundation).
+      case Cert.Delegatee.StakeVote sv ->
+          delegate(stake, hex(sv.poolId())).delegateVote(stake, sv.drep());
+      // Vote-only delegation sets the DRep target, no pool.
+      case Cert.Delegatee.Vote v -> delegateVote(stake, v.drep());
     };
   }
 
@@ -195,6 +232,11 @@ public record CertState(
     return drepDeposits.containsKey(cred);
   }
 
+  /** The {@link Cert.DRep} a stake credential has delegated its voting power to, if any (HE-B1). */
+  public Optional<Cert.DRep> voteDelegationOf(Credential cred) {
+    return Optional.ofNullable(voteDelegations.get(cred));
+  }
+
   // ---- persistence (B2.6) --------------------------------------------------------------------
 
   // Order credentials deterministically (key < script, then hash unsigned) so encode() is
@@ -209,36 +251,41 @@ public record CertState(
    * format is its own versioned blob, independent of {@link LedgerSnapshot}:
    *
    * <pre>
-   *   [ 1(version), [stakeEntry*], [delegEntry*], [poolEntry*], [drepEntry*] ]
+   *   v2: [ 2(version), [stakeEntry*], [delegEntry*], [poolEntry*], [drepEntry*], [voteEntry*] ]
+   *   v1: [ 1(version), [stakeEntry*], [delegEntry*], [poolEntry*], [drepEntry*] ] (read-compatible)
    *   stake/drepEntry = [ credTag, credHash, deposit ]   credTag: 1 key, 2 script
    *   delegEntry      = [ credTag, credHash, poolId ]
    *   poolEntry       = [ poolId, deposit ]
+   *   voteEntry       = [ credTag, credHash, drepKind, drepCredTag?, drepCredHash? ]
+   *                       drepKind: 0 Cred(+credTag,credHash), 1 AlwaysAbstain, 2 AlwaysNoConfidence
    * </pre>
    */
   public byte[] encode() {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(5);
-    w.writeUInt(1); // version
+    w.writeArrayHeader(6);
+    w.writeUInt(2); // version
     writeCredLongMap(w, stakeDeposits);
     writeDelegations(w);
     writePoolDeposits(w);
     writeCredLongMap(w, drepDeposits);
+    writeVoteDelegations(w);
     return w.toByteArray();
   }
 
-  /** Reload a state produced by {@link #encode}. */
+  /** Reload a state produced by {@link #encode} (accepts the v1 and v2 formats). */
   public static CertState decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     r.readArrayHeader();
     long version = r.readUInt();
-    if (version != 1) {
+    if (version != 1 && version != 2) {
       throw new IllegalStateException("unknown cert-state version " + version);
     }
     Map<Credential, Long> stake = readCredLongMap(r);
     Map<Credential, String> deleg = readDelegations(r);
     Map<String, Long> pools = readPoolDeposits(r);
     Map<Credential, Long> dreps = readCredLongMap(r);
-    return new CertState(stake, deleg, pools, dreps);
+    Map<Credential, Cert.DRep> votes = version >= 2 ? readVoteDelegations(r) : Map.of();
+    return new CertState(stake, deleg, pools, dreps, votes);
   }
 
   private static void writeCredLongMap(CborWriter w, Map<Credential, Long> m) {
@@ -247,7 +294,10 @@ public record CertState(
     w.writeArrayHeader(es.size());
     for (Map.Entry<Credential, Long> e : es) {
       Credential c = e.getKey();
-      w.writeArrayHeader(3).writeUInt(c.isScript() ? 2 : 1).writeBytes(c.hash()).writeUInt(e.getValue());
+      w.writeArrayHeader(3)
+          .writeUInt(c.isScript() ? 2 : 1)
+          .writeBytes(c.hash())
+          .writeUInt(e.getValue());
     }
   }
 
@@ -300,6 +350,49 @@ public record CertState(
     for (long i = 0; i < n; i++) {
       r.readArrayHeader();
       m.put(HexFormat.of().formatHex(bytes(r.readByteString())), r.readUInt());
+    }
+    return m;
+  }
+
+  private void writeVoteDelegations(CborWriter w) {
+    List<Map.Entry<Credential, Cert.DRep>> es = new ArrayList<>(voteDelegations.entrySet());
+    es.sort(Map.Entry.comparingByKey(CRED_ORDER));
+    w.writeArrayHeader(es.size());
+    for (Map.Entry<Credential, Cert.DRep> e : es) {
+      Credential c = e.getKey();
+      switch (e.getValue()) {
+        case Cert.DRep.Cred cd -> {
+          Credential dc = cd.credential();
+          w.writeArrayHeader(5)
+              .writeUInt(c.isScript() ? 2 : 1)
+              .writeBytes(c.hash())
+              .writeUInt(0)
+              .writeUInt(dc.isScript() ? 2 : 1)
+              .writeBytes(dc.hash());
+        }
+        case Cert.DRep.AlwaysAbstain ignored ->
+            w.writeArrayHeader(3).writeUInt(c.isScript() ? 2 : 1).writeBytes(c.hash()).writeUInt(1);
+        case Cert.DRep.AlwaysNoConfidence ignored ->
+            w.writeArrayHeader(3).writeUInt(c.isScript() ? 2 : 1).writeBytes(c.hash()).writeUInt(2);
+      }
+    }
+  }
+
+  private static Map<Credential, Cert.DRep> readVoteDelegations(CborReader r) {
+    long n = r.readArrayHeader();
+    Map<Credential, Cert.DRep> m = new HashMap<>();
+    for (long i = 0; i < n; i++) {
+      r.readArrayHeader();
+      Credential c = readCred(r);
+      int kind = (int) r.readUInt();
+      Cert.DRep drep =
+          switch (kind) {
+            case 0 -> new Cert.DRep.Cred(readCred(r));
+            case 1 -> new Cert.DRep.AlwaysAbstain();
+            case 2 -> new Cert.DRep.AlwaysNoConfidence();
+            default -> throw new IllegalStateException("unknown DRep kind " + kind);
+          };
+      m.put(c, drep);
     }
     return m;
   }

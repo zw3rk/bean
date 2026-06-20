@@ -137,6 +137,7 @@ final class CertStateTest {
     String poolA = "aa".repeat(28);
     String poolB = "bb".repeat(28);
 
+    Credential drepCred = new Credential(false, fill(0x44));
     CertState s =
         CertState.EMPTY
             .registerPool(poolA, 500_000_000L)
@@ -145,7 +146,10 @@ final class CertStateTest {
             .registerStakeKey(scriptStaker, 2_000_000L)
             .delegate(keyStaker, poolA)
             .delegate(scriptStaker, poolB)
-            .registerDRep(drep, 500_000_000L);
+            .registerDRep(drep, 500_000_000L)
+            // HE-B1: vote delegations — all three DRep kinds round-trip.
+            .delegateVote(keyStaker, new Cert.DRep.Cred(drepCred))
+            .delegateVote(scriptStaker, new Cert.DRep.AlwaysAbstain());
 
     byte[] enc = s.encode();
     CertState back = CertState.decode(enc);
@@ -160,9 +164,51 @@ final class CertStateTest {
     assertEquals(500_000_000L, back.poolDeposit(poolA).orElseThrow());
     assertEquals(400_000_000L, back.poolDeposit(poolB).orElseThrow());
     assertTrue(back.isDRepRegistered(drep));
+    assertEquals(
+        new Cert.DRep.Cred(drepCred),
+        back.voteDelegationOf(keyStaker).orElseThrow(),
+        "credential vote delegation round-trips");
+    assertEquals(
+        new Cert.DRep.AlwaysAbstain(),
+        back.voteDelegationOf(scriptStaker).orElseThrow(),
+        "predefined-DRep vote delegation round-trips");
 
     // Deterministic: re-encoding the decoded state yields identical bytes.
     assertArrayEquals(enc, back.encode(), "codec is deterministic");
+  }
+
+  @Test
+  void foldsVoteDelegationFromCertificates() {
+    // HE-B1: a vote-only delegation (Delegatee.Vote) and a combined stake+vote delegation
+    // (Delegatee.StakeVote) both record the DRep target — the live DRep-stake foundation.
+    Credential voter = keyCred(0x51);
+    Credential bothDelegator = keyCred(0x52);
+    byte[] poolId = new byte[28];
+    Arrays.fill(poolId, (byte) 0xCD);
+    Credential drepCred = keyCred(0x53);
+
+    CertState s =
+        CertState.EMPTY
+            .applyCert(
+                new Cert.DelegStaking(voter, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepCred))),
+                0,
+                0,
+                0)
+            .applyCert(
+                new Cert.DelegStaking(
+                    bothDelegator,
+                    new Cert.Delegatee.StakeVote(poolId, new Cert.DRep.AlwaysNoConfidence())),
+                0,
+                0,
+                0);
+
+    assertEquals(new Cert.DRep.Cred(drepCred), s.voteDelegationOf(voter).orElseThrow());
+    assertEquals(
+        new Cert.DRep.AlwaysNoConfidence(), s.voteDelegationOf(bothDelegator).orElseThrow());
+    assertEquals(
+        HexFormat.of().formatHex(poolId),
+        s.delegationOf(bothDelegator).orElseThrow(),
+        "StakeVote also records the pool delegation");
   }
 
   @Test
