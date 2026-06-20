@@ -71,32 +71,48 @@ to the nearest sentry; the long-lived connection pins there.
 
 ---
 
-## 2b — rebuild outbound discovery on master's `peerselection` (the cleanup)
+## 2b — outbound discovery + `peerselection` (the cleanup)
 
-Retire the sentry's hand-rolled outbound machinery in favor of master's framework, keeping **only**
-the capture specifics:
+**Investigation finding (the original "retire SentryFollower onto peerselection" goal is the wrong
+move — recorded here so it isn't re-attempted blindly).** Studying how master's framework is actually
+used changed the plan:
 
-- **Retire** `SentryFollower` (its connection lifecycle), `PeerPool`, and the governor loop in
-  `SentryAgent`. **Keep** the capture wiring — `CapturingTxConsumer`, the empty-chain serve,
-  per-connection network tagging (`PeerContext`), multi-network grouping, the spool/coordinator.
-- **Reuse** `PeerSelectionGovernor` + `ConnectionManager`/`MuxConnectionManager` for outbound
-  connect/maintain/churn, and `RelayAccessPoint`/`DnsResolver` for seeds. The sentry plugs its
-  per-connection protocol handlers (capture consumer + empty-chain responders + KeepAlive) into the
-  connection lifecycle the framework drives. (Exact seam: per the study task — how node-app installs
-  per-connection mini-protocol handlers via the connection manager.)
-- **Drop** our duplicate `HandshakeClient.negotiate(...)` overload in favor of master's
-  `negotiate(channel, magic, minVersion, maxVersion, initiatorOnly, peerSharing)` /
-  `negotiateWithPeerSharing`.
+- **The sentry is ledger-free by design** ("the edge has NO ledger dep"). The framework's main value
+  is `LedgerPeerDiscovery` — stake-weighted sampling of the *registered pools' relays* from the
+  ledger state. A sentry has no ledger state, so it cannot use it. The framework's selection layer
+  buys the sentry nothing.
+- **node-app itself uses the framework for *selection only*** (`GovernorPeerProvider`: *"the governor
+  selects, the existing follower connects"*). The live connection-management integration
+  (`PeerSelectionLoop` driving `ConnectionManager`, continuously churning the connected set) is
+  *"a documented follow-up"* node-app has **not** built.
+- **`MuxConnectionManager` cannot attach the sentry's capture protocols.** Its `PeerConnection` does
+  not expose the mux, and `activate`/`deactivate` are explicit no-op seams ("wiring ChainSync +
+  BlockFetch … is the follow path's job … when the follower is integrated"). So driving the sentry's
+  connections through the framework would require *pioneering* that deferred protocol-attach seam —
+  for a node that gains no selection-layer benefit — to replace a `SentryFollower`+`PeerPool`+governor
+  that already works.
 
-This is the larger, riskier step; it lands after 2a has delivered the mempool. Incremental, each step
-green (`:sentry-protocol:check`, `:sentry-agent:check`), the multi-network + inbound + capture paths
-preserved.
+**Decision.** Do **not** retire `SentryFollower`. The valuable, low-risk componentization is the
+shared **`RelayServer`** (done in 2a — both node-app and the sentry now use one copy) plus dropping
+the handshake duplication:
+
+- **Drop** our duplicate `HandshakeClient.negotiate(channel, magic, initiatorOnly, peerSharing)`
+  overload (added by `69c28dfe`, duplicating master's) in favour of master's 6-arg
+  `negotiate(channel, magic, minVersion, maxVersion, initiatorOnly, peerSharing)`. `SentryFollower`
+  is the only caller. **Done.**
+
+**Deferred (a real future, gated on master).** If/when master builds the `ConnectionManager`
+protocol-attach seam (so a connection can start/stop arbitrary mini-protocols) and exposes ledger
+peers to ledger-light consumers, the sentry can integrate then — pioneering it here, ahead of
+node-app, is out of scope. The sentry's `PeerPool`+governor remain the right fit for a ledger-free
+observer until then.
 
 ---
 
 ## Definition of done
 
 All sentry modules compile + tests pass on master; `docs-check` green; the inbound path captures
-`tx_id_seen` end-to-end in a loopback test; the outbound path runs on `peerselection` with the
-duplicate handshake overload gone; this plan reflects what landed. Recovery point:
+`tx_id_seen` end-to-end in a loopback test; `RelayServer` is shared (extracted to network-protocols)
+and the duplicate handshake `negotiate` overload is gone; the full peerselection rebuild is recorded
+as deferred-with-reasons (2b above); this plan reflects what landed. Recovery point:
 `backup/sentry-multinet-pre-rebase`.

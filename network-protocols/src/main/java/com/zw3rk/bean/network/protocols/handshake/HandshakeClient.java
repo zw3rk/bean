@@ -88,22 +88,6 @@ public final class HandshakeClient {
   }
 
   /**
-   * Negotiate over the full version range, declaring both the diffusion mode and our
-   * <b>peer-sharing</b> willingness ({@link Handshake#PEER_SHARING_ENABLED} lets the peer share
-   * addresses with us — the basis for P2P peer discovery). The {@link HandshakeResult.Accepted}'s
-   * {@link com.zw3rk.bean.network.protocols.handshake.VersionData#peerSharing()} reports the
-   * negotiated value; only run the PeerSharing protocol when it is enabled on both sides.
-   */
-  public static HandshakeResult negotiate(
-      MuxChannel handshakeChannel, long networkMagic, boolean initiatorOnly, int peerSharing) {
-    handshakeChannel.send(
-        Handshake.proposeVersions(
-            networkMagic, Handshake.MIN_VERSION, MAX_VERSION, initiatorOnly, peerSharing));
-    HandshakeResult result = handshakeChannel.receive(Handshake::decodeResponse);
-    return validateAccepted(result, networkMagic, Handshake.MIN_VERSION, MAX_VERSION);
-  }
-
-  /**
    * N2N-7: a peer's {@code Accepted} must name a version we actually proposed and echo the network
    * magic we offered. A MITM or compromised relay that "accepts" an unproposed version (a downgrade
    * lever) or a different network magic (wrong network) must be rejected per the Ouroboros

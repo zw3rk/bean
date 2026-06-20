@@ -29,7 +29,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-/** The peer-sharing handshake overloads: the negotiated VersionData carries the advertised value. */
+/**
+ * The peer-sharing handshake overloads: the negotiated VersionData carries the advertised value.
+ */
 final class HandshakePeerSharingTest {
 
   private Mux clientMux;
@@ -60,10 +62,16 @@ final class HandshakePeerSharingTest {
             .start(
                 () ->
                     HandshakeServer.respond(
-                        serverMux.responderChannel(MiniProtocolId.HANDSHAKE), magic, serverPeerSharing));
+                        serverMux.responderChannel(MiniProtocolId.HANDSHAKE),
+                        magic,
+                        serverPeerSharing));
     HandshakeResult result =
         HandshakeClient.negotiate(
-            clientMux.channel(MiniProtocolId.HANDSHAKE), magic, /* initiatorOnly= */ false,
+            clientMux.channel(MiniProtocolId.HANDSHAKE),
+            magic,
+            Handshake.MIN_VERSION,
+            HandshakeClient.MAX_VERSION,
+            /* initiatorOnly= */ false,
             clientPeerSharing);
     server.join();
     // The peer's Accepted echoes the peer's (server's) advertised peer-sharing value.

@@ -193,6 +193,8 @@ public final class SentryFollower {
             HandshakeClient.negotiate(
                 mux.channel(MiniProtocolId.HANDSHAKE),
                 network.magic(),
+                Handshake.MIN_VERSION,
+                HandshakeClient.MAX_VERSION,
                 /* initiatorOnly= */ false,
                 config.peerSharing()
                     ? Handshake.PEER_SHARING_ENABLED
