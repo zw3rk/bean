@@ -20,8 +20,6 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.sentry.event.RawObject;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import com.zw3rk.bean.sentry.event.SentryPayload.VerifyStatus;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 
 /**
@@ -119,7 +117,7 @@ public final class CapturingTxConsumer implements TxConsumer {
   @Override
   public void receive(byte[] tx) {
     try {
-      byte[] sha = sha256(tx);
+      byte[] sha = Sha256.of(tx);
       // The GLOBAL_DEDUP path needs the Cardano tx-id to key R2 — compute it even if computeTxId is
       // off.
       byte[] txId = (computeTxId || bodyCoordinator != null) ? TxId.cardanoTxIdOrEmpty(tx) : EMPTY;
@@ -141,14 +139,6 @@ public final class CapturingTxConsumer implements TxConsumer {
           peer);
     } catch (RuntimeException ignored) {
       // Exhaustive capture: never throw out of receive (it would tear the connection down).
-    }
-  }
-
-  private static byte[] sha256(byte[] data) {
-    try {
-      return MessageDigest.getInstance("SHA-256").digest(data);
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException("SHA-256 unavailable", e);
     }
   }
 }

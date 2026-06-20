@@ -21,21 +21,26 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 /**
- * Holds the current per-network {@link BloomFilter}, rebuilt from the {@link BodyStore}'s keys (the
- * §1 pre-filter). {@link #rebuild} bumps the generation so sentries can tell a fresher bloom from
- * their {@code have}. Thread-safe: the bloom map is immutable and swapped atomically.
+ * Holds a live per-network {@link BloomFilter} accumulator (the §1 pre-filter). Bodies are folded
+ * in <b>incrementally</b> on each PUT ({@link #add}) — mirroring the Cloudflare {@code BloomDO}, so
+ * the coordinator no longer depends on an {@code O(N)} full-store walk for freshness (review C2).
+ * {@link #rebuild} remains for cold start and periodic reconciliation. Every update bumps the
+ * generation so a sentry can tell a fresher bloom from its {@code have}. Thread-safe (all access is
+ * synchronized; {@link #get} clones a snapshot under the lock).
+ *
+ * <p>The fixed bit-count {@code m} still saturates over an unbounded id set — a shared limitation
+ * with the {@code BloomDO}; a rolling/generational window is the eventual fix for both backends.
  */
 public final class KnownBloomCache {
 
   private final BodyStore store;
   private final int m;
   private final int k;
-  private final AtomicLong generation = new AtomicLong();
-  private volatile Map<String, BloomFilter> blooms = Map.of();
+  private long generation = 0;
+  private final Map<String, BloomFilter.Builder> builders = new HashMap<>();
 
   public KnownBloomCache(BodyStore store, int m, int k) {
     this.store = store;
@@ -43,10 +48,15 @@ public final class KnownBloomCache {
     this.k = k;
   }
 
-  /** Walk the store and rebuild every network's bloom (called on a timer). */
-  public void rebuild() {
-    long gen = generation.incrementAndGet();
-    Map<String, BloomFilter.Builder> builders = new HashMap<>();
+  /** Fold one stored body's id into the live bloom — called from the PUT path (incremental, C2). */
+  public synchronized void add(String network, byte[] id) {
+    builders.computeIfAbsent(network, n -> BloomFilter.builder(m, k, 0)).add(id);
+    generation++;
+  }
+
+  /** Walk the store and rebuild every network's accumulator (cold start / reconciliation). */
+  public synchronized void rebuild() {
+    Map<String, BloomFilter.Builder> rebuilt = new HashMap<>();
     try (Stream<String> keys = store.keys()) {
       keys.forEach(
           key -> {
@@ -54,18 +64,19 @@ public final class KnownBloomCache {
             if (parts.length != 4) {
               return;
             }
-            builders
-                .computeIfAbsent(parts[1], n -> BloomFilter.builder(m, k, gen))
+            rebuilt
+                .computeIfAbsent(parts[1], n -> BloomFilter.builder(m, k, 0))
                 .add(HexFormat.of().parseHex(parts[3]));
           });
     }
-    Map<String, BloomFilter> built = new HashMap<>();
-    builders.forEach((network, b) -> built.put(network, b.build()));
-    this.blooms = built;
+    builders.clear();
+    builders.putAll(rebuilt);
+    generation++;
   }
 
-  /** The current bloom for {@code network}, if any has been built. */
-  public Optional<BloomFilter> get(String network) {
-    return Optional.ofNullable(blooms.get(network));
+  /** A current snapshot of {@code network}'s bloom, if any ids have been recorded. */
+  public synchronized Optional<BloomFilter> get(String network) {
+    BloomFilter.Builder b = builders.get(network);
+    return b == null ? Optional.empty() : Optional.of(b.build(generation));
   }
 }

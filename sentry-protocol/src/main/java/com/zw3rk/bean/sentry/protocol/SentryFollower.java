@@ -39,8 +39,6 @@ import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import com.zw3rk.bean.sentry.event.SentryPayload.VerifyStatus;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -373,7 +371,7 @@ public final class SentryFollower {
       } catch (RuntimeException undecodable) {
         bodyHashOk = VerifyStatus.MISMATCH; // captured anyway; central decodes the raw bytes
       }
-      byte[] sha = sha256(raw);
+      byte[] sha = Sha256.of(raw);
       String ref;
       if (bodyCoordinator != null) {
         // GLOBAL_DEDUP: route the block body to the coordinator (claim → direct-R2 PUT), keyed by
@@ -413,14 +411,6 @@ public final class SentryFollower {
       Thread.currentThread().interrupt();
     } catch (RuntimeException dropped) {
       // The keep-alive channel closed (the connection dropped) — the follow loop handles reconnect.
-    }
-  }
-
-  private static byte[] sha256(byte[] data) {
-    try {
-      return MessageDigest.getInstance("SHA-256").digest(data);
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException("SHA-256 unavailable", e);
     }
   }
 

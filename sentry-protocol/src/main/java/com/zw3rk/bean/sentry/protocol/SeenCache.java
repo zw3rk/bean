@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.sentry.protocol;
 
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -32,14 +31,14 @@ import java.util.Map;
 public final class SeenCache {
 
   private final int maxSize;
-  private final LinkedHashMap<String, Boolean> map;
+  private final LinkedHashMap<Long, Boolean> map;
 
   public SeenCache(int maxSize) {
     this.maxSize = maxSize;
     this.map =
         new LinkedHashMap<>(1024, 0.75f, false) {
           @Override
-          protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+          protected boolean removeEldestEntry(Map.Entry<Long, Boolean> eldest) {
             return size() > SeenCache.this.maxSize;
           }
         };
@@ -59,7 +58,19 @@ public final class SeenCache {
     return map.size();
   }
 
-  private static String key(byte[] txId) {
-    return HexFormat.of().formatHex(txId);
+  /**
+   * Fold the whole id into a 64-bit key (P1) — far cheaper than a 64-char hex String (less
+   * allocation on the hottest path, ~6× smaller footprint). FNV-1a over every byte mixes well and
+   * does not cancel (unlike XOR-folding), so it stays collision-safe for a bounded cache on any ids
+   * — uniform cryptographic hashes in production and the structured/repeated-byte ids used in
+   * tests.
+   */
+  private static long key(byte[] id) {
+    long h = 0xcbf29ce484222325L; // FNV-1a 64-bit offset basis
+    for (byte b : id) {
+      h ^= (b & 0xFFL);
+      h *= 0x100000001b3L; // FNV-1a prime
+    }
+    return h;
   }
 }

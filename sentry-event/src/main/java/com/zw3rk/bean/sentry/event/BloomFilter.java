@@ -162,5 +162,14 @@ public final class BloomFilter {
     public BloomFilter build() {
       return new BloomFilter(m, k, generation, bits.clone());
     }
+
+    /**
+     * Snapshot with an explicit generation — for a live accumulator that is updated incrementally
+     * and served repeatedly (the coordinator's per-network bloom), so each snapshot reflects the
+     * current generation without recreating the builder.
+     */
+    public BloomFilter build(long gen) {
+      return new BloomFilter(m, k, gen, bits.clone());
+    }
   }
 }

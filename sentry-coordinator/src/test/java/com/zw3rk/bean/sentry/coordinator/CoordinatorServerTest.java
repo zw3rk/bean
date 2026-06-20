@@ -177,4 +177,29 @@ final class CoordinatorServerTest {
       server.start();
     }
   }
+
+  @Test
+  void putUpdatesTheBloomIncrementallyWithoutRebuild(@TempDir Path dir) throws Exception {
+    BodyStore store = new LocalFsBodyStore(dir);
+    KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
+    CoordinatorConfig config =
+        new CoordinatorConfig("127.0.0.1", 0, dir, "s3cr3t", "", 1 << 16, 7, 60_000, 90, 16L << 20);
+    try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
+      server.start();
+      int port = server.port();
+      HttpClient http = HttpClient.newHttpClient();
+      String putUrl = claim(http, port, "s3cr3t", id(0xDD)).results().get(0).putUrl();
+      HttpResponse<Void> put =
+          http.send(
+              HttpRequest.newBuilder(URI.create(putUrl))
+                  .PUT(HttpRequest.BodyPublishers.ofByteArray(new byte[] {7}))
+                  .build(),
+              HttpResponse.BodyHandlers.discarding());
+      assertEquals(200, put.statusCode());
+      // C2: the live bloom already carries the id — with NO blooms.rebuild() call.
+      assertTrue(
+          blooms.get("preview").orElseThrow().mightContain(id(0xDD)),
+          "a PUT updates the bloom incrementally (no full re-walk)");
+    }
+  }
 }

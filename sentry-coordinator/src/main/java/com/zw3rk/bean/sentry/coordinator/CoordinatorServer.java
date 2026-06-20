@@ -181,6 +181,11 @@ public final class CoordinatorServer implements AutoCloseable {
     }
     store.put(key, body.get());
     pending.clear(key); // stored — release the pending guard
+    // C2: fold the id into the live bloom incrementally (mirrors the CF BloomDO) — no O(N) re-walk.
+    String[] parts = key.split("/"); // raw / <network> / <kind> / <idhex>
+    if (parts.length == 4) {
+      blooms.add(parts[1], HexFormat.of().parseHex(parts[3]));
+    }
     respond(ex, 200, "text/plain", new byte[0]);
   }
 

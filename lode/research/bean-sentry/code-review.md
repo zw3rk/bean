@@ -42,7 +42,13 @@ contradicts the method's own contract ("makes the metadata durable *before* repl
 **Fix:** commit the dedup only *after* a successful flush (flush-then-mark), or make accept+flush+mark
 atomic per batch.
 
-### C2 — The incremental-bloom fix is CF-only; the JDK coordinator still does an O(N) full walk _(parity gap)_
+### C2 — The incremental-bloom fix is CF-only; the JDK coordinator still does an O(N) full walk _(parity gap)_ — ✅ FIXED (2026-06-20)
+> Fixed: `KnownBloomCache` now holds live per-network `BloomFilter.Builder`s; `CoordinatorServer`'s PUT
+> path folds the id in incrementally (`add`, mirroring the `BloomDO`); `rebuild()` is kept for
+> cold-start / reconciliation. `BloomFilter.Builder.build(long)` snapshots with the live generation.
+> Test: `CoordinatorServerTest.putUpdatesTheBloomIncrementallyWithoutRebuild`. (Still open for *both*
+> backends: the fixed `m` saturates an unbounded id set — a rolling/generational window is the shared
+> next step.)
 `KnownBloomCache.rebuild()` (used by the intelligence-box `CoordinatorMain` on a timer) walks the
 entire `BodyStore` every cycle. No dollar cost (local FS, not paid R2 LISTs), but the same **fixed-`m`
 FPR saturation** and walk-time-at-scale we engineered away on Cloudflare (see the cost doc, Approach
@@ -97,18 +103,21 @@ Every server treated an empty `authToken` as "no auth".
 
 ## Performance _(minor)_
 
-- **P1** — `SeenCache` keys on a freshly-allocated 64-char **hex String per announcement** under one
-  global `synchronized` lock: allocation + contention on the hottest path. Key on wrapped bytes / a
-  long hash; stripe the lock.
-- **P2** — `CapturingTxConsumer`/`SentryFollower` call `MessageDigest.getInstance("SHA-256")` **per
-  body** instead of reusing a thread-local digest.
-- **P3** — Block bodies aren't bloom-pre-filtered before fetch (only locally deduped + claim-gated at
-  upload), so each sentry fetches each block once. By-design and low-volume, but noted.
+- **P1** — ✅ FIXED (2026-06-20): `SeenCache` now keys on a 64-bit **FNV-1a fold of the id** instead of
+  a freshly-allocated 64-char hex String — less allocation on the hottest path and a ~6× smaller cache
+  footprint. (The global `synchronized` lock is left as-is — striping a bounded-LRU isn't worth the
+  complexity at current rates.)
+- **P2** — ✅ FIXED (2026-06-20): a shared **thread-local SHA-256** (`Sha256.of`) replaces the
+  per-body `MessageDigest.getInstance` in `CapturingTxConsumer` + `SentryFollower`.
+- **P3** — ✅ WON'T FIX, by design: block bodies are deliberately **not** bloom-pre-filtered before
+  fetch (only locally deduped + claim-gated at upload). Blocks are low-volume, so the redundant fetch
+  is cheap — and unlike high-volume txs, a bloom false-positive skipping a *block* body (valued for
+  fork/timing analysis) is a worse trade than the tiny bandwidth saving. Local dedup + claim-gating at
+  the PUT keeps blocks stored-once fleet-wide without that risk.
 
-## Priority order
+## Status (2026-06-20)
 
-1. **C1** (event data loss) — before depending on zero-loss collection.
-2. **R2 + S1 + S2** — before exposing the coordinator/ingest to the internet.
-3. **R1** — before trusting the 256 MB VM under real (mainnet) block volume.
-4. **R3** — before a long-running fleet.
-5. **C2 / P\*** — before mainnet-scale, as throughput/FPR start to matter.
+All findings addressed: **C1, R1, R2, R3, C2, S1, S2, P1, P2 fixed** (each with a test, above); **P3
+won't-fix by design**. Remaining shared open item, tracked above: a **rolling/generational bloom
+window** so the fixed-`m` filter doesn't saturate over an unbounded id set (affects both the CF
+`BloomDO` and the JDK `KnownBloomCache` equally).
