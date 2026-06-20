@@ -76,11 +76,13 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
 - [plan/block-producer-readiness.md](plan/block-producer-readiness.md) — Block-producer readiness — what's missing, and the plan to get there
+- [plan/certstate.md](plan/certstate.md) — Authoritative live CertState (HE-B2)
 - [plan/chain-selection-multi-peer.md](plan/chain-selection-multi-peer.md) — Phase 5 — Chain selection + multi-peer: step-by-step plan
 - [plan/cluster-perf-harness.md](plan/cluster-perf-harness.md) — Local multi-node cluster perf harness (sketch)
 - [plan/conway-governance-pparam-enactment.md](plan/conway-governance-pparam-enactment.md) — Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)
 - [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
+- [plan/honest-enforcing-node.md](plan/honest-enforcing-node.md) — Honest enforcing node — the umbrella plan
 - [plan/increment-6-handoff.md](plan/increment-6-handoff.md) — Increment 6 (live pparams via governance) — session handoff & continuation
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)
 - [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
@@ -138,8 +140,10 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/performance/chain-sync-and-block-adoption.md](research/performance/chain-sync-and-block-adoption.md) — Chain sync & block adoption — where the time goes, and how to get it back
 - [research/performance/ed25519-batch-experiment/README.md](research/performance/ed25519-batch-experiment/README.md) — Ed25519 batch-verify experiment (curve25519-dalek)
 - [research/performance/ed25519-batch.md](research/performance/ed25519-batch.md) — Ed25519 batch verification — settled-history replay only
+- [research/performance/forge-adopt-latency.md](research/performance/forge-adopt-latency.md) — Forge → adopt latency — cutting a stake pool's block from ~123 ms to ~7 ms, and killing the orphan→wedge cascade
 - [research/performance/genesis-sync-profile.md](research/performance/genesis-sync-profile.md) — From-genesis validating sync — full-mainnet result, profile, and speed levers
 - [research/performance/iog-perf-frameworks.md](research/performance/iog-perf-frameworks.md) — IOG node performance & diffusion testing frameworks — inventory
+- [research/performance/peer-scaling-sweep.md](research/performance/peer-scaling-sweep.md) — Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?
 - [research/plutus/builtin-flat-tags.md](research/plutus/builtin-flat-tags.md) — Builtin flat tags — the bug that real on-chain scripts caught (2026-06-12)
 - [research/plutus/cost-model.md](research/plutus/cost-model.md) — Plutus UPLC cost model (execution budget)
 - [research/plutus/onchain-differential.md](research/plutus/onchain-differential.md) — On-chain script differential (real Plutus validators)
@@ -169,6 +173,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [review/2026-06-16_tech-debt-sweep-5.md](review/2026-06-16_tech-debt-sweep-5.md) — Tech-debt sweep #5 (2026-06-16)
 - [roadmap.md](roadmap.md) — Roadmap — cardano-bean
 - [runbooks/connect-to-preview.md](runbooks/connect-to-preview.md) — Runbook — connect to Preview
+- [runbooks/enforcement-flips.md](runbooks/enforcement-flips.md) — Enforce-flip runbook
 - [runbooks/fork-choice-differential.md](runbooks/fork-choice-differential.md) — Fork-choice differential (Stage F2)
 - [runbooks/genesis-sync-fixtures.md](runbooks/genesis-sync-fixtures.md) — Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced
 - [runbooks/m6-soak-crosscheck.md](runbooks/m6-soak-crosscheck.md) — Runbook — M6 zero-divergence soak (`make soak`)

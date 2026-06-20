@@ -12,5 +12,7 @@ title: "research/performance/ index"
 - 📁 [ed25519-batch-experiment/](ed25519-batch-experiment/index.md)
 - [Chain sync & block adoption — where the time goes, and how to get it back](chain-sync-and-block-adoption.md)
 - [Ed25519 batch verification — settled-history replay only](ed25519-batch.md)
+- [Forge → adopt latency — cutting a stake pool's block from ~123 ms to ~7 ms, and killing the orphan→wedge cascade](forge-adopt-latency.md)
 - [From-genesis validating sync — full-mainnet result, profile, and speed levers](genesis-sync-profile.md)
 - [IOG node performance & diffusion testing frameworks — inventory](iog-perf-frameworks.md)
+- [Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?](peer-scaling-sweep.md)
