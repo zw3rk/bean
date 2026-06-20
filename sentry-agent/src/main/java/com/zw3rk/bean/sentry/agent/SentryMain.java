@@ -47,9 +47,10 @@ public final class SentryMain {
     overlaySystemProperties(props);
 
     SentryConfig config = SentryConfig.fromProperties(props);
-    if (config.peers().isEmpty()) {
+    if (config.networks().stream().allMatch(u -> u.peers().isEmpty())) {
       System.err.println(
-          "bean-sentry: no peers configured. Set 'peers=host:port,host:port' in "
+          "bean-sentry: no peers configured. Set 'peers=host:port' (or 'networks=a,b' with"
+              + " '<net>.peers=…' for multi-network) in "
               + configFile
               + " or pass -Dsentry.peers=host:port. See config/sentry.properties.example.");
       return;

@@ -29,22 +29,26 @@ import com.zw3rk.bean.sentry.protocol.SentryClock;
 import com.zw3rk.bean.sentry.protocol.SentryConnector;
 import com.zw3rk.bean.sentry.protocol.SentryFollower;
 import com.zw3rk.bean.sentry.protocol.SpoolingEventSink;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * The edge agent: it opens the durable spools, follows every configured peer on its own virtual
- * thread (all sharing one {@link CaptureState} and {@link SpoolingEventSink}), and drains the
- * spools to the {@link EventUploader} on a schedule. Capture and upload are fully decoupled — a
- * collector outage just lets the spool grow (bounded), never blocking capture (design §6.2).
+ * The edge agent. It opens one durable spool and follows {@code N} networks concurrently — one
+ * {@link FollowGroup} per network (its own peer pool, {@link SentryFollower}, and seen-caches), all
+ * sharing the {@link SpoolingEventSink}, coordinator client, body coordinator, and known-set (those
+ * are network-keyed per call). Each event self-describes its connection's network, so one process
+ * captures many networks (lode/plan/bean-sentry-multi-network.md). Capture and upload are decoupled
+ * — a collector outage just lets the spool grow (bounded), never blocking capture (§6.2).
  */
 public final class SentryAgent implements AutoCloseable {
 
   /** The agent version stamped on every event. */
   public static final String VERSION = "bean-sentry/0.1";
 
-  /** How often the governor tops up the follow set toward the target. */
+  /** How often the governor tops up a network's follow set toward its target. */
   private static final long GOVERNOR_INTERVAL_MILLIS = 2_000;
 
   /** How often to print a one-line activity heartbeat to stderr (visible in `fly logs`). */
@@ -53,15 +57,31 @@ public final class SentryAgent implements AutoCloseable {
   private final SentryConfig config;
   private final SpoolingEventSink sink;
   private final EventUploader uploader;
-  private final SentryFollower follower;
-  private final PeerPool pool;
+  private final List<FollowGroup> groups;
   private final AtomicBoolean running = new AtomicBoolean(true);
-  private final AtomicInteger activeFollowers = new AtomicInteger();
 
   // GLOBAL_DEDUP wiring (null unless the global-dedup profile + coordinator.url are configured).
+  // Shared across every network — the coordinator/bloom/body paths are all keyed by network per
+  // call.
   private final KnownSet knownSet;
   private final CoordinatorClient coordinatorClient;
   private final BodyCaptureCoordinator bodyCoordinator;
+
+  /**
+   * One network's follow set: its peer pool (also the PeerSharing sink), follower, and live count.
+   */
+  private static final class FollowGroup {
+    final SentryConfig.NetworkUnit unit;
+    final PeerPool pool;
+    final SentryFollower follower;
+    final AtomicInteger activeFollowers = new AtomicInteger();
+
+    FollowGroup(SentryConfig.NetworkUnit unit, PeerPool pool, SentryFollower follower) {
+      this.unit = unit;
+      this.pool = pool;
+      this.follower = follower;
+    }
+  }
 
   public SentryAgent(SentryConfig config, EventUploader uploader) {
     this.config = config;
@@ -78,13 +98,10 @@ public final class SentryAgent implements AutoCloseable {
             config.eventMaxBytes(),
             config.rawSegmentBytes(),
             config.rawMaxBytes());
-    // The peer pool is both the discovery PeerSink (followers feed PeerSharing results into it) and
-    // the governor's source of new peers. Seed it with the configured bootstrap peers.
-    this.pool = new PeerPool(Math.max(1024, config.targetPeers() * 64));
-    this.pool.seed(config.peers());
 
-    // GLOBAL_DEDUP: stand up the bloom + body coordinator when the profile selects it and a
-    // coordinator URL is configured; otherwise the follower uses the default spool-to-ingest path.
+    // GLOBAL_DEDUP: stand up the (shared) bloom + body coordinator when the profile selects it and
+    // a
+    // coordinator URL is configured; otherwise the followers use the default spool-to-ingest path.
     boolean dedup =
         config.captureConfig().capturePolicy().mode() == CapturePolicy.Mode.GLOBAL_DEDUP
             && !config.coordinatorUrl().isEmpty();
@@ -92,8 +109,7 @@ public final class SentryAgent implements AutoCloseable {
       this.knownSet = new KnownSet();
       this.coordinatorClient =
           new HttpCoordinatorClient(config.coordinatorUrl(), config.coordinatorToken());
-      // R1: bound the body queue by BYTES (~25% of the heap, with an 8 MiB floor), not just count —
-      // block bodies are large, so 8192 entries could OOM a small VM during a coordinator outage.
+      // R1: bound the body queue by BYTES (~25% of the heap, with an 8 MiB floor), not just count.
       long bodyQueueBytes = Math.max(8L << 20, Runtime.getRuntime().maxMemory() / 4);
       this.bodyCoordinator =
           new BodyCaptureCoordinator(coordinatorClient, 8192, 256, bodyQueueBytes);
@@ -103,71 +119,94 @@ public final class SentryAgent implements AutoCloseable {
       this.bodyCoordinator = null;
     }
 
-    this.follower =
-        new SentryFollower(
-            config.network(),
-            sink,
-            config.hmacSecret(),
-            config.hmacKeyId(),
-            SentryConnector.tcp(config.connectTimeoutMillis()),
-            CaptureState.createDefault(),
-            config.captureConfig(),
-            pool, // discovered peers flow back into the pool
-            knownSet,
-            bodyCoordinator);
+    // One follow group per configured network. The shorter read timeout sheds dead peers faster
+    // than
+    // the mux's node-sized 135 s default (a sentry KeepAlives every 20 s).
+    SentryConnector connector =
+        SentryConnector.tcp(config.connectTimeoutMillis(), (int) config.readTimeoutMillis());
+    List<FollowGroup> gs = new ArrayList<>();
+    for (SentryConfig.NetworkUnit unit : config.networks()) {
+      PeerPool pool = new PeerPool(Math.max(1024, unit.targetPeers() * 64));
+      pool.seed(unit.peers());
+      SentryFollower follower =
+          new SentryFollower(
+              unit.network(),
+              sink,
+              config.hmacSecret(),
+              config.hmacKeyId(),
+              connector,
+              CaptureState.createDefault(), // per-network seen-caches (a txid on preview ≠ preprod)
+              config.captureConfig(),
+              pool, // discovered peers for THIS network flow back into THIS pool
+              knownSet,
+              bodyCoordinator);
+      gs.add(new FollowGroup(unit, pool, follower));
+    }
+    this.groups = List.copyOf(gs);
   }
 
   /**
-   * Start the governor (opens followers toward {@code targetPeers}, growing the set as PeerSharing
-   * discovers peers) and the uploader. Returns immediately; everything runs on virtual threads.
+   * Start a governor per network (opens followers toward each network's target, growing the set as
+   * PeerSharing discovers peers) plus the shared uploader, heartbeat, and bloom-refresh. Returns
+   * immediately; everything runs on virtual threads.
    */
   public void start() {
-    Thread.ofVirtual().name("sentry-governor").start(this::governorLoop);
+    for (FollowGroup g : groups) {
+      Thread.ofVirtual()
+          .name("sentry-governor-" + g.unit.network().tag())
+          .start(() -> governorLoop(g));
+    }
     Thread.ofVirtual().name("sentry-uploader").start(this::uploadLoop);
     Thread.ofVirtual().name("sentry-heartbeat").start(this::heartbeatLoop);
     if (bodyCoordinator != null) {
       bodyCoordinator.start(500); // drain the claim+PUT queue
       Thread.ofVirtual().name("sentry-bloom-refresh").start(this::bloomRefreshLoop);
     }
+    StringBuilder nets = new StringBuilder();
+    for (FollowGroup g : groups) {
+      nets.append(g.unit.network().tag())
+          .append("(seed=")
+          .append(g.unit.peers().size())
+          .append(",target=")
+          .append(g.unit.targetPeers())
+          .append(") ");
+    }
     System.err.printf(
-        "🛰  bean-sentry %s up: sensor=%s network=%s profile=%s seed-peers=%d target=%d"
-            + " peer-sharing=%b spool=%s out=%s%n",
+        "🛰  bean-sentry %s up: sensor=%s profile=%s networks=[%s] peer-sharing=%b spool=%s"
+            + " out=%s%n",
         VERSION,
         config.sensorId(),
-        config.network().wireName(),
         config.profile(),
-        config.peers().size(),
-        config.targetPeers(),
+        nets.toString().trim(),
         config.peerSharing(),
         config.spoolDir(),
         config.outDir());
   }
 
   /**
-   * Maintain up to {@code targetPeers} concurrent followers, claiming the next discovered candidate
-   * from the {@link PeerPool} whenever we are below target. Each follower then follows its peer
-   * (reconnecting on drops) and feeds newly-shared addresses back into the pool — so a single seed
-   * peer bootstraps a whole follow set over the P2P network.
+   * Maintain up to the network's target concurrent followers, claiming the next discovered
+   * candidate from its {@link PeerPool} whenever below target. Each follower follows its peer
+   * (reconnecting on drops, abandoning a dead one after R3's cap) and feeds newly-shared addresses
+   * back into the same pool; the {@code finally} frees the slot so the governor can rotate in a
+   * fresh peer.
    */
-  private void governorLoop() {
+  private void governorLoop(FollowGroup g) {
     while (running.get()) {
-      while (activeFollowers.get() < config.targetPeers()) {
-        Optional<PeerAddress> next = pool.claim();
+      while (g.activeFollowers.get() < g.unit.targetPeers()) {
+        Optional<PeerAddress> next = g.pool.claim();
         if (next.isEmpty()) {
           break; // no untried candidate yet — wait for PeerSharing to discover more
         }
         PeerAddress peer = next.get();
-        activeFollowers.incrementAndGet();
+        g.activeFollowers.incrementAndGet();
         Thread.ofVirtual()
-            .name("sentry-follow-" + peer)
+            .name("sentry-follow-" + g.unit.network().tag() + "-" + peer)
             .start(
                 () -> {
                   try {
-                    follower.follow(peer, running::get);
+                    g.follower.follow(peer, running::get);
                   } finally {
-                    // R3: free the slot when the follower returns (a peer it abandoned, or stop) so
-                    // the governor can claim a fresh discovered peer in its place.
-                    activeFollowers.decrementAndGet();
+                    g.activeFollowers.decrementAndGet(); // R3: free the slot on abandon/stop
                   }
                 });
       }
@@ -196,9 +235,7 @@ public final class SentryAgent implements AutoCloseable {
     }
   }
 
-  /**
-   * Print a one-line activity heartbeat to stderr so `fly logs` shows progress, not just startup.
-   */
+  /** Print a one-line activity heartbeat to stderr so `fly logs` shows progress, per network. */
   private void heartbeatLoop() {
     while (running.get()) {
       try {
@@ -207,14 +244,20 @@ public final class SentryAgent implements AutoCloseable {
         Thread.currentThread().interrupt();
         return;
       }
+      StringBuilder nets = new StringBuilder();
+      for (FollowGroup g : groups) {
+        nets.append(g.unit.network().tag())
+            .append(":")
+            .append(g.activeFollowers.get())
+            .append("/")
+            .append(g.unit.targetPeers())
+            .append(" ");
+      }
       StringBuilder line =
           new StringBuilder(
               String.format(
-                  "🛰  sentry: peers=%d/%d events=%d spool-dropped=%d",
-                  activeFollowers.get(),
-                  config.targetPeers(),
-                  sink.publishedCount(),
-                  sink.droppedCount()));
+                  "🛰  sentry: net[%s] events=%d spool-dropped=%d",
+                  nets.toString().trim(), sink.publishedCount(), sink.droppedCount()));
       if (bodyCoordinator != null) {
         line.append(
             String.format(
@@ -245,13 +288,15 @@ public final class SentryAgent implements AutoCloseable {
     sink.close();
   }
 
-  /** Periodically pull the coordinator's known-bodies bloom into the local {@link KnownSet}. */
+  /** Periodically pull every network's known-bodies bloom into the shared {@link KnownSet}. */
   private void bloomRefreshLoop() {
-    String net = config.network().tag();
     while (running.get()) {
       try {
-        long have = knownSet.generation(net).orElse(0L);
-        coordinatorClient.fetchBloom(net, have).ifPresent(b -> knownSet.update(net, b));
+        for (FollowGroup g : groups) {
+          String net = g.unit.network().tag();
+          long have = knownSet.generation(net).orElse(0L);
+          coordinatorClient.fetchBloom(net, have).ifPresent(b -> knownSet.update(net, b));
+        }
         Thread.sleep(config.bloomRefreshIntervalMillis());
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
