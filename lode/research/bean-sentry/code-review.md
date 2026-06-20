@@ -51,7 +51,11 @@ a rolling window).
 
 ## Resource / availability
 
-### R1 — Body queue bounded by count, not bytes — OOM risk on the 256 MB VM _(moderate for small VMs)_
+### R1 — Body queue bounded by count, not bytes — OOM risk on the 256 MB VM _(moderate for small VMs)_ — ✅ FIXED (2026-06-20)
+> Fixed: `BodyCaptureCoordinator` now also bounds the queue by **total bytes** (drop-oldest by bytes;
+> `queuedBytes()` exposed). `SentryAgent` sizes the budget at ~25% of the heap (`-Xmx/4`, 8 MiB floor),
+> so it auto-scales 256↔512 MB. Test: `boundsTheQueueByBytesDroppingOldest`.
+
 `SentryAgent` hardcodes `new BodyCaptureCoordinator(client, 8192, 256)`. Block bodies are ~90 KB
 (mainnet larger), so 8192 entries is a **~700 MB worst-case heap**, reachable during a coordinator
 outage with `-Xmx96m`. Drop-oldest caps the *count*, not the *bytes*. **Fix:** bound the queue by

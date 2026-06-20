@@ -69,6 +69,20 @@ final class BodyCaptureCoordinatorTest {
   }
 
   @Test
+  void boundsTheQueueByBytesDroppingOldest() {
+    StubCoordinatorClient coordinator = new StubCoordinatorClient();
+    // Large count capacity but a tiny 300-byte budget: only 3 of the 100-byte bodies fit (R1).
+    try (BodyCaptureCoordinator c = new BodyCaptureCoordinator(coordinator, 1024, 64, 300)) {
+      byte[] body = new byte[100];
+      for (int i = 0; i < 10; i++) {
+        c.submit("preview", RawObject.Kind.TX, id(i), body);
+      }
+      assertEquals(300, c.queuedBytes(), "queued bytes pinned at the byte budget");
+      assertEquals(7, c.droppedCount(), "the 7 oldest bodies shed to honour the budget");
+    }
+  }
+
+  @Test
   void coordinatorOutageDropsBodiesWithoutThrowing() {
     CoordinatorClient down =
         new CoordinatorClient() {

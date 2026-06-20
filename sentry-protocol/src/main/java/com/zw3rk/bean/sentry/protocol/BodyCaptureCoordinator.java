@@ -48,6 +48,8 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
   private final CoordinatorClient client;
   private final BlockingQueue<Pending> queue;
   private final int maxBatch;
+  private final long maxQueueBytes;
+  private final AtomicLong queuedBytes = new AtomicLong();
   private final AtomicLong uploaded = new AtomicLong();
   private final AtomicLong skipped = new AtomicLong();
   private final AtomicLong dropped = new AtomicLong();
@@ -56,18 +58,40 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
   private Thread worker;
 
   public BodyCaptureCoordinator(CoordinatorClient client, int queueCapacity, int maxBatch) {
+    this(client, queueCapacity, maxBatch, Long.MAX_VALUE);
+  }
+
+  /**
+   * As above, additionally bounding the queue by TOTAL BYTES (review R1): block bodies are large
+   * (~90 KB+), so a count-only bound could pin hundreds of MB during a coordinator outage and OOM a
+   * small VM. Drop-oldest by bytes keeps the heap footprint flat.
+   */
+  public BodyCaptureCoordinator(
+      CoordinatorClient client, int queueCapacity, int maxBatch, long maxQueueBytes) {
     this.client = client;
     this.queue = new ArrayBlockingQueue<>(queueCapacity);
     this.maxBatch = maxBatch;
+    this.maxQueueBytes = maxQueueBytes;
   }
 
-  /** Enqueue a fetched body; non-blocking, drops the oldest if the queue is full. */
+  /** Enqueue a fetched body; non-blocking, drops the oldest to honour the byte + count bounds. */
   public void submit(String network, RawObject.Kind kind, byte[] id, byte[] bytes) {
     Pending p = new Pending(network, kind, id.clone(), bytes.clone());
-    while (!queue.offer(p)) {
-      if (queue.poll() != null) {
-        dropped.incrementAndGet();
+    // Drop oldest until the new body fits BOTH the byte budget and the count capacity (raw bodies
+    // shed first under pressure, §6.2). Byte accounting is approximate under concurrent submits —
+    // fine for a best-effort buffer.
+    while (queue.remainingCapacity() == 0 || queuedBytes.get() + p.bytes().length > maxQueueBytes) {
+      Pending old = queue.poll();
+      if (old == null) {
+        break; // queue empty and the body alone exceeds the budget — let this one through
       }
+      queuedBytes.addAndGet(-old.bytes().length);
+      dropped.incrementAndGet();
+    }
+    if (queue.offer(p)) {
+      queuedBytes.addAndGet(p.bytes().length);
+    } else {
+      dropped.incrementAndGet();
     }
   }
 
@@ -82,6 +106,11 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
     if (batch.isEmpty()) {
       return 0;
     }
+    long bytes = 0;
+    for (Pending p : batch) {
+      bytes += p.bytes().length;
+    }
+    queuedBytes.addAndGet(-bytes);
     // Group by network; remember each id's bytes (dedup within the batch — last wins).
     Map<String, Map<String, Pending>> byNetwork = new LinkedHashMap<>();
     for (Pending p : batch) {
@@ -161,6 +190,11 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
 
   public long droppedCount() {
     return dropped.get();
+  }
+
+  /** Current bytes held in the queue — bounded by {@code maxQueueBytes} (R1). */
+  public long queuedBytes() {
+    return queuedBytes.get();
   }
 
   @Override

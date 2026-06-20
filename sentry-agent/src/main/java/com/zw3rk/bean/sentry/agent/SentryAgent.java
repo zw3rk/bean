@@ -88,7 +88,11 @@ public final class SentryAgent implements AutoCloseable {
       this.knownSet = new KnownSet();
       this.coordinatorClient =
           new HttpCoordinatorClient(config.coordinatorUrl(), config.coordinatorToken());
-      this.bodyCoordinator = new BodyCaptureCoordinator(coordinatorClient, 8192, 256);
+      // R1: bound the body queue by BYTES (~25% of the heap, with an 8 MiB floor), not just count —
+      // block bodies are large, so 8192 entries could OOM a small VM during a coordinator outage.
+      long bodyQueueBytes = Math.max(8L << 20, Runtime.getRuntime().maxMemory() / 4);
+      this.bodyCoordinator =
+          new BodyCaptureCoordinator(coordinatorClient, 8192, 256, bodyQueueBytes);
     } else {
       this.knownSet = null;
       this.coordinatorClient = null;
