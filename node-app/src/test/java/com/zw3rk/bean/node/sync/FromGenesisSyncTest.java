@@ -17,6 +17,8 @@
 package com.zw3rk.bean.node.sync;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.Point;
 import java.util.List;
@@ -45,5 +47,36 @@ final class FromGenesisSyncTest {
         List.of(Point.ORIGIN),
         FromGenesisSync.resumeIntersect(Optional.empty()),
         "a fresh store starts the header stream at origin");
+  }
+
+  // Fix B — head-of-line hedge decision (turbo-p2p): re-fetch the stuck nextSeq unit when a
+  // straggler is stalling the in-order store and later units have piled in the reorder buffer.
+
+  @Test
+  void hedgesWhenAStragglerStallsTheInOrderStore() {
+    // nextSeq not ready, 30 later units piled (≥ threshold 24), nextSeq is in-flight, not hedged.
+    assertTrue(FromGenesisSync.shouldHedge(false, 30, true, false, 24));
+  }
+
+  @Test
+  void doesNotHedgeWhenNextUnitIsReady() {
+    assertFalse(FromGenesisSync.shouldHedge(true, 30, true, false, 24), "ready ⇒ just drain it");
+  }
+
+  @Test
+  void doesNotHedgeBelowThePileupThreshold() {
+    assertFalse(
+        FromGenesisSync.shouldHedge(false, 10, true, false, 24), "not enough piled behind it");
+  }
+
+  @Test
+  void doesNotHedgeWhenNextUnitIsNotYetAssigned() {
+    // nextSeq isn't in flight (the header hasn't produced it) — there's nothing to re-fetch.
+    assertFalse(FromGenesisSync.shouldHedge(false, 30, false, false, 24));
+  }
+
+  @Test
+  void doesNotReHedgeAnAlreadyHedgedUnit() {
+    assertFalse(FromGenesisSync.shouldHedge(false, 30, true, true, 24));
   }
 }

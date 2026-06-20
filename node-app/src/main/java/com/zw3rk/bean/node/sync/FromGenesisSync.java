@@ -82,6 +82,9 @@ public final class FromGenesisSync {
   // saturates all cores on the parallel decode+verify, bounded so the transient decoded-block heap
   // stays reasonable (e.g. 16 × 1000 × ~40 KB ≈ 640 MB at the Shelley+ block size). (M8-net #29.)
   private static final int STORE_DRAIN_UNITS = 16;
+  // Fix B (head-of-line hedge): when this many later units have piled in the reorder buffer behind
+  // a not-yet-ready nextSeq, that unit's worker is a straggler — re-fetch it on a second peer.
+  private static final int HEDGE_REORDER_THRESHOLD = 24;
 
   private final AdaptivePeerPool<Peer> pool;
   private final long networkMagic;
@@ -119,6 +122,10 @@ public final class FromGenesisSync {
     // Reorder buffer + completion coordination, all guarded by `lock`.
     Object lock = new Object();
     Map<Long, List<byte[]>> ready = new HashMap<>();
+    // Fix B: in-flight unit by seq (so the store can re-fetch a stuck head-of-line unit) + the seqs
+    // already hedged (so each straggler is re-issued at most once). Both guarded by `lock`.
+    Map<Long, Unit> assigned = new HashMap<>();
+    Set<Long> hedged = new HashSet<>();
     long[] totalUnits = {-1}; // set by the header stage when it knows the final unit count
     BlockingQueue<Unit> unitQueue = new ArrayBlockingQueue<>(2 * fetchConnections + 2);
     Semaphore inFlight = new Semaphore(3 * fetchConnections + 2); // bounds produced-but-unconsumed
@@ -234,6 +241,7 @@ public final class FromGenesisSync {
                             conns,
                             unitQueue,
                             ready,
+                            assigned,
                             lock,
                             totalUnits,
                             stop)));
@@ -375,6 +383,20 @@ public final class FromGenesisSync {
             while (!ready.containsKey(nextSeq)
                 && failure.get() == null
                 && !(totalUnits[0] >= 0 && nextSeq >= totalUnits[0])) {
+              // Fix B (head-of-line hedge): if a straggler is stalling the in-order store while
+              // later units pile up, re-issue the stuck nextSeq unit to a second (fast) worker —
+              // first finish wins (the worker's putIfAbsent dedups). Each straggler is hedged once.
+              if (shouldHedge(
+                  ready.containsKey(nextSeq),
+                  ready.size(),
+                  assigned.containsKey(nextSeq),
+                  hedged.contains(nextSeq),
+                  HEDGE_REORDER_THRESHOLD)) {
+                Unit u = assigned.get(nextSeq);
+                if (u != null && unitQueue.offer(u)) { // non-blocking re-issue
+                  hedged.add(nextSeq);
+                }
+              }
               lock.wait(1000);
             }
             if (failure.get() != null) {
@@ -387,6 +409,8 @@ public final class FromGenesisSync {
               batch.addAll(ready.remove(nextSeq + units));
               units++;
             }
+            long stored = nextSeq + units;
+            hedged.removeIf(s -> s < stored); // drop hedge marks for the units now stored
           }
           store.applyAndStore(batch);
           inFlight.release(units);
@@ -480,6 +504,7 @@ public final class FromGenesisSync {
       Map<Peer, AtomicInteger> conns,
       BlockingQueue<Unit> unitQueue,
       Map<Long, List<byte[]>> ready,
+      Map<Long, Unit> assigned,
       Object lock,
       long[] totalUnits,
       AtomicBoolean stop) {
@@ -510,6 +535,10 @@ public final class FromGenesisSync {
           }
           continue;
         }
+        synchronized (lock) {
+          assigned.put(
+              current.seq(), current); // Fix B: in-flight, so the store can hedge a straggler
+        }
         try {
           long t0 = System.nanoTime();
           List<byte[]> raw =
@@ -526,7 +555,8 @@ public final class FromGenesisSync {
           }
           scoreboard.recordFetch(peer, bytes, elapsed); // grade this peer's delivered throughput
           synchronized (lock) {
-            ready.putIfAbsent(current.seq(), bare);
+            ready.putIfAbsent(current.seq(), bare); // first finish wins (a hedge race is harmless)
+            assigned.remove(current.seq()); // Fix B: no longer in-flight
             lock.notifyAll();
           }
           current = null;
@@ -758,6 +788,21 @@ public final class FromGenesisSync {
    */
   static List<Point> resumeIntersect(Optional<Point> resumePoint) {
     return resumePoint.map(p -> List.<Point>of(p)).orElse(List.of(Point.ORIGIN));
+  }
+
+  /**
+   * Whether the store should hedge (re-fetch) the head-of-line unit {@code nextSeq} (Fix B): it is
+   * not yet ready, at least {@code threshold} later units have piled in the reorder buffer (so a
+   * straggler is stalling the in-order store), the unit is currently assigned to a worker (there is
+   * something to re-fetch), and it has not already been hedged. Pure for unit testing.
+   */
+  static boolean shouldHedge(
+      boolean nextReady,
+      int reorderSize,
+      boolean nextAssigned,
+      boolean alreadyHedged,
+      int threshold) {
+    return !nextReady && reorderSize >= threshold && nextAssigned && !alreadyHedged;
   }
 
   private static void fail(AtomicReference<Throwable> failure, AtomicBoolean stop, Throwable t) {
