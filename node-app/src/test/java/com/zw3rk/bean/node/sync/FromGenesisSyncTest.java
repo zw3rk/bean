@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.network.protocols.Point;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -78,5 +79,60 @@ final class FromGenesisSyncTest {
   @Test
   void doesNotReHedgeAnAlreadyHedgedUnit() {
     assertFalse(FromGenesisSync.shouldHedge(false, 30, true, true, 24));
+  }
+
+  // Header-pace fix (M8-net #31): the single header connection's PEER is the bottleneck/variance
+  // source (a slow header peer paced the whole sync at 21 MB/s; a fast one gave 38). The header now
+  // (a) connects to KNOWN-FAST peers first (graded by fetch throughput — a fast fetch peer is a
+  // fast
+  // header peer) and (b) proactively migrates off a slow peer to a decisively-faster one.
+
+  @Test
+  void headerPrefersKnownFastPeersThenTheUnscored() {
+    PeerScoreboard<String> sb = PeerScoreboard.withDefaultAlpha();
+    sb.recordFetch("fast", 100_000_000L, 1_000_000_000L); // 100 MB/s
+    sb.recordFetch("slow", 10_000_000L, 1_000_000_000L); //  10 MB/s
+    // Mixed pool: two graded peers interleaved with two unscored (cold) ones.
+    List<String> order =
+        FromGenesisSync.headerCandidateOrder(List.of("slow", "u1", "fast", "u2"), sb, 0);
+    assertEquals(
+        List.of("fast", "slow"),
+        order.subList(0, 2),
+        "graded peers come first, fastest first (exploit the scoreboard)");
+    assertEquals(
+        Set.of("u1", "u2"), Set.copyOf(order.subList(2, 4)), "then the unscored cold peers");
+  }
+
+  @Test
+  void headerRotatesUnscoredPeersAcrossReconnectsForFastStartup() {
+    // Cold start (empty scoreboard) must still cycle the pool so a stalled peer doesn't wedge
+    // startup — the rotation seed advances the first-tried peer each reconnect.
+    PeerScoreboard<String> sb = PeerScoreboard.withDefaultAlpha();
+    assertEquals("a", FromGenesisSync.headerCandidateOrder(List.of("a", "b", "c"), sb, 0).get(0));
+    assertEquals("b", FromGenesisSync.headerCandidateOrder(List.of("a", "b", "c"), sb, 1).get(0));
+    assertEquals("c", FromGenesisSync.headerCandidateOrder(List.of("a", "b", "c"), sb, 2).get(0));
+  }
+
+  @Test
+  void upgradesTheHeaderToADecisivelyFasterPeer() {
+    // current 20 MB/s, a known 50 MB/s peer (≥ 1.5×) → migrate.
+    assertTrue(FromGenesisSync.shouldUpgradeHeader(20e6, 50e6, 1.5));
+  }
+
+  @Test
+  void doesNotUpgradeForAMarginallyFasterPeer() {
+    // current 40, best 50 — only 1.25×, below the churn-guard ratio.
+    assertFalse(FromGenesisSync.shouldUpgradeHeader(40e6, 50e6, 1.5));
+  }
+
+  @Test
+  void upgradesAnUngradedHeaderPeerToAKnownFastOne() {
+    // The header peer is typically NOT fetch-graded (score 0); any known-fast peer beats it.
+    assertTrue(FromGenesisSync.shouldUpgradeHeader(0.0, 50e6, 1.5));
+  }
+
+  @Test
+  void doesNotUpgradeWhenNothingIsGradedYet() {
+    assertFalse(FromGenesisSync.shouldUpgradeHeader(0.0, 0.0, 1.5), "no known peer to move to");
   }
 }

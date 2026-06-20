@@ -31,6 +31,8 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -85,6 +87,13 @@ public final class FromGenesisSync {
   // Fix B (head-of-line hedge): when this many later units have piled in the reorder buffer behind
   // a not-yet-ready nextSeq, that unit's worker is a straggler — re-fetch it on a second peer.
   private static final int HEDGE_REORDER_THRESHOLD = 24;
+  // Header-pace fix (M8-net #31): the single header connection's PEER paces the whole sync (a slow
+  // header peer measured 21 MB/s, a fast one 38). Re-evaluate the header peer every this-many units
+  // and migrate to a KNOWN peer only when it is decisively (≥ this-ratio×) faster — so the header
+  // is
+  // not hostage to a random slow peer, without churny reconnects to a marginally-faster one.
+  private static final long HEADER_UPGRADE_INTERVAL_UNITS = 50;
+  private static final double HEADER_UPGRADE_RATIO = 1.5;
 
   private final AdaptivePeerPool<Peer> pool;
   private final long networkMagic;
@@ -143,13 +152,18 @@ public final class FromGenesisSync {
       // aborts a multi-hour run (M8-net #29; previously the sync died on "mux channel 2 closed").
       AtomicInteger headerCursor = new AtomicInteger(0);
       List<Point> startIntersect = resumeIntersect(store.resumePoint());
-      // First connectable peer that accepts the intersect (fast startup). NOTE: an earlier
+      // Peer scoreboard (turbo-p2p #1): created BEFORE the header so the header stage can grade and
+      // migrate its peer too (header-pace fix, M8-net #31) and the fetch workers share the same
+      // one.
+      PeerScoreboard<Peer> scoreboard = PeerScoreboard.withDefaultAlpha();
+      // Cold start: known-fast peer first, else first-connectable that accepts the intersect (fast
+      // startup — at t0 the scoreboard is empty so this still cycles the pool). NOTE: an earlier
       // "probe-N-and-pick-lowest-RTT" header variant hung startup for minutes — findIntersect has
       // no
-      // per-probe timeout, so a peer that connects then stalls blocks the whole probe; and the
-      // header is not the bottleneck in the heavy (Conway) eras anyway (the UTxO fold is). M8-net
-      // #29.
-      HeaderConn hc0 = openHeader(startIntersect, headerCursor);
+      // per-probe timeout, so a peer that connects then stalls blocks the whole probe. Once fetch
+      // grades peers, the header MIGRATES to a fast one (the single header peer paces the sync —
+      // M8-net #31, the 21-vs-38 MB/s gap).
+      HeaderConn hc0 = openHeader(startIntersect, headerCursor, scoreboard);
       if (hc0 == null) {
         throw new ProtocolException(
             "no peer accepted the resume/origin intersection " + startIntersect);
@@ -180,7 +194,8 @@ public final class FromGenesisSync {
                           // at the last point we produced so the stream continues with no gap.
                           inFlight.release();
                           closeQuietly(hc[0].mux());
-                          HeaderConn re = openHeader(List.of(lastPoint[0]), headerCursor);
+                          HeaderConn re =
+                              openHeader(List.of(lastPoint[0]), headerCursor, scoreboard);
                           if (re == null) {
                             Thread.sleep(1000); // no peer right now — back off, then retry the pool
                             continue;
@@ -200,6 +215,40 @@ public final class FromGenesisSync {
                         Unit unit = new Unit(seq++, pts);
                         while (!stop.get() && !unitQueue.offer(unit, 200, TimeUnit.MILLISECONDS)) {
                           // retry — stop-aware so a full queue can't wedge shutdown
+                        }
+                        // Header-peer upgrade (M8-net #31): every HEADER_UPGRADE_INTERVAL_UNITS,
+                        // migrate the header to a decisively-faster known peer (the single header
+                        // connection paces the sync — a slow peer measured 21 vs 38 MB/s). Re-
+                        // intersect at lastPoint (zero-gap, the drop-reconnect mechanism), swapping
+                        // only once the new connection is open so a failed open leaves the header
+                        // on
+                        // its current peer.
+                        if (seq % HEADER_UPGRADE_INTERVAL_UNITS == 0) {
+                          List<Peer> top = scoreboard.fastest(1);
+                          if (!top.isEmpty()
+                              && !top.get(0).equals(hc[0].peer())
+                              && shouldUpgradeHeader(
+                                  scoreboard.score(hc[0].peer()),
+                                  scoreboard.score(top.get(0)),
+                                  HEADER_UPGRADE_RATIO)) {
+                            HeaderConn up = openHeaderOn(top.get(0), List.of(lastPoint[0]));
+                            if (up != null) {
+                              closeQuietly(hc[0].mux());
+                              System.out.printf(
+                                  "[sync-header] migrated %s:%d -> %s:%d (%.0f MB/s)%n",
+                                  hc[0].peer().host(),
+                                  hc[0].peer().port(),
+                                  up.peer().host(),
+                                  up.peer().port(),
+                                  scoreboard.score(up.peer()) / 1e6);
+                              hc[0] = up;
+                              threads.add(
+                                  keepAlive(
+                                      new KeepAliveClient(
+                                          up.mux().channel(MiniProtocolId.KEEP_ALIVE)),
+                                      stop));
+                            }
+                          }
                         }
                         if (pts.size() < unitSize) {
                           break; // tip reached mid-unit
@@ -229,7 +278,7 @@ public final class FromGenesisSync {
       // unknowns, then exploit the fastest — with FAST peers allowed several connections
       // (concurrency sizing, #3: parallel single-range connections fill a fast server's BDP), and a
       // churn-proof drop-slow (#5: a slot on a slow peer moves only to a KNOWN-faster free peer).
-      PeerScoreboard<Peer> scoreboard = PeerScoreboard.withDefaultAlpha();
+      // (The `scoreboard` is created above, before the header, so the header stage shares it.)
       AdaptivePeerSelector<Peer> selector = new AdaptivePeerSelector<>(scoreboard);
       // Live per-peer connection count; a peer is available while below MAX_CONNS_PER_PEER.
       ConcurrentHashMap<Peer, AtomicInteger> conns = new ConcurrentHashMap<>();
@@ -706,33 +755,47 @@ public final class FromGenesisSync {
   /**
    * A header (ChainSync) connection: its mux + client, kept together so a reconnect can replace it.
    */
-  private record HeaderConn(Mux mux, ChainSyncClient client) {}
+  private record HeaderConn(Peer peer, Mux mux, ChainSyncClient client) {}
 
   /**
-   * Open a header (ChainSync) connection on the next pool peer that connects AND accepts {@code
+   * Open a header (ChainSync) connection on the first pool peer that connects AND accepts {@code
    * intersect}, consuming the initial RollBackward so the stream is positioned to roll forward;
-   * {@code null} if none of the pool accepted this pass (the caller backs off / fails). Cycling via
-   * the shared cursor spreads reconnects across the discovered pool (M8-net #29).
+   * {@code null} if none of the pool accepted this pass (the caller backs off / fails). Peers are
+   * tried KNOWN-FAST first (graded by fetch throughput), then unscored cold peers round-robined via
+   * the shared cursor so a cold start still spreads reconnects across the pool ({@link
+   * #headerCandidateOrder}, M8-net #29/#31).
    */
-  private HeaderConn openHeader(List<Point> intersect, AtomicInteger cursor) {
+  private HeaderConn openHeader(
+      List<Point> intersect, AtomicInteger cursor, PeerScoreboard<Peer> scoreboard) {
     List<Peer> candidates = pool.candidates(); // snapshot of the live (curated) pool
-    for (int tries = 0; tries < candidates.size(); tries++) {
-      int i = Math.floorMod(cursor.getAndIncrement(), candidates.size());
-      Mux m = openOrNull(candidates.get(i), 15_000);
-      if (m == null) {
-        continue;
+    for (Peer cand : headerCandidateOrder(candidates, scoreboard, cursor.getAndIncrement())) {
+      HeaderConn hc = openHeaderOn(cand, intersect);
+      if (hc != null) {
+        return hc;
       }
-      ChainSyncClient c = new ChainSyncClient(m.channel(MiniProtocolId.CHAIN_SYNC));
-      try {
-        if (c.findIntersect(intersect) instanceof ChainSyncMessage.IntersectFound) {
-          c.requestNext(); // consume the cursor's initial RollBackward (to the intersect point)
-          return new HeaderConn(m, c);
-        }
-      } catch (RuntimeException dropped) {
-        // peer dropped mid-handshake — try the next
-      }
-      m.close();
     }
+    return null;
+  }
+
+  /**
+   * Open a header connection on a SPECIFIC peer that accepts {@code intersect} (the header-peer
+   * upgrade path, M8-net #31), {@code null} if it doesn't connect or refuses the intersection.
+   */
+  private HeaderConn openHeaderOn(Peer peer, List<Point> intersect) {
+    Mux m = openOrNull(peer, 15_000);
+    if (m == null) {
+      return null;
+    }
+    ChainSyncClient c = new ChainSyncClient(m.channel(MiniProtocolId.CHAIN_SYNC));
+    try {
+      if (c.findIntersect(intersect) instanceof ChainSyncMessage.IntersectFound) {
+        c.requestNext(); // consume the cursor's initial RollBackward (to the intersect point)
+        return new HeaderConn(peer, m, c);
+      }
+    } catch (RuntimeException dropped) {
+      // peer dropped mid-handshake — caller tries the next
+    }
+    m.close();
     return null;
   }
 
@@ -836,6 +899,48 @@ public final class FromGenesisSync {
    */
   public static boolean acceptDeposit(boolean firstFinisher, long seq, long storedSeq) {
     return firstFinisher && !alreadyStored(seq, storedSeq);
+  }
+
+  /**
+   * The order in which to try peers when (re)connecting the header stream (M8-net #31, header-pace
+   * fix): KNOWN-FAST peers first (those the {@code scoreboard} has graded with positive throughput,
+   * fastest first — exploit the fetch grading, since a fast fetch peer is a fast header peer), then
+   * the unscored cold peers, round-robined by {@code rotation} so a cold start (empty scoreboard)
+   * still cycles the pool — a stalled peer can't wedge startup. Pure for unit testing.
+   */
+  static <P> List<P> headerCandidateOrder(
+      List<P> candidates, PeerScoreboard<P> scoreboard, long rotation) {
+    if (candidates.isEmpty()) {
+      return List.of();
+    }
+    List<P> scored = new ArrayList<>();
+    List<P> unscored = new ArrayList<>();
+    for (P p : candidates) {
+      if (scoreboard.score(p) > 0.0) {
+        scored.add(p);
+      } else {
+        unscored.add(p);
+      }
+    }
+    scored.sort(Comparator.comparingDouble((P p) -> scoreboard.score(p)).reversed());
+    if (unscored.size() > 1) {
+      Collections.rotate(unscored, -Math.floorMod((int) rotation, unscored.size()));
+    }
+    List<P> order = new ArrayList<>(candidates.size());
+    order.addAll(scored);
+    order.addAll(unscored);
+    return order;
+  }
+
+  /**
+   * Whether to migrate the header stream from its current peer to the fastest known peer (M8-net
+   * #31): only when that peer is decisively faster — {@code bestScore ≥ minRatio × currentScore}
+   * and something is actually graded ({@code bestScore > 0}). The header peer is usually NOT
+   * fetch-graded (score 0), so any known-fast peer wins; the ratio is the churn guard against
+   * swapping for a marginal gain. Pure for unit testing.
+   */
+  static boolean shouldUpgradeHeader(double currentScore, double bestScore, double minRatio) {
+    return bestScore > 0.0 && bestScore >= minRatio * currentScore;
   }
 
   private static void fail(AtomicReference<Throwable> failure, AtomicBoolean stop, Throwable t) {
