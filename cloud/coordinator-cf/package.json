@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "description": "bean-sentry body-dedup + R2 write broker on Cloudflare Workers",
-  "//": "wrangler + node come from nix (nix develop ../..#coordinator-cf); the Worker has no npm runtime deps, so deploy needs no `npm install`. @cloudflare/workers-types is optional — only for editor/tsc typechecking.",
+  "//": "node comes from nix (nix develop ../..#coordinator-cf). nixpkgs wrangler doesn't build on darwin, so wrangler runs via npx (ephemeral, no global install). The Worker has no npm runtime deps. @cloudflare/workers-types is optional — only for editor/tsc typechecking.",
   "scripts": {
     "test": "node --test --experimental-transform-types test/*.test.ts",
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "dev": "npx -y wrangler@4 dev",
+    "deploy": "npx -y wrangler@4 deploy"
   }
 }

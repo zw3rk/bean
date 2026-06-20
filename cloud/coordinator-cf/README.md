@@ -23,17 +23,20 @@ coordinator.
 - The bloom + claim wire are **byte-for-byte** bean's `BloomFilter` / `ClaimCodec` — see
   `test/wire.test.ts` (cross-checked against JDK-generated fixtures).
 
-## Toolchain — all via nix (no global npm)
+## Toolchain — node via nix, wrangler via npx
 
-`wrangler` + `node` come from the flake; the Worker has **no npm runtime deps** (only relative TS
-imports + Cloudflare globals), so deploying needs no `node_modules`. From the repo root:
+`node` comes from the flake; the Worker has **no npm runtime deps** (only relative TS imports +
+Cloudflare globals), so deploying needs no `node_modules`. `wrangler` runs via `npx -y wrangler@4`
+(fetched ephemerally — **no global npm install**): nixpkgs `wrangler` doesn't build on darwin (an
+upstream `tsup`/`EBADF` packaging bug), so we don't take it from nix on the laptop. From the repo
+root:
 
 ```bash
-make coordinator-cf-test     # the wire cross-check
+make coordinator-cf-test     # the wire cross-check (pure node)
 make coordinator-cf-dev      # local Worker (miniflare R2 + KV)
 make coordinator-cf-deploy   # publish
-# …or drop into the shell directly:
-nix develop .#coordinator-cf      # → wrangler + node on PATH
+# …or drop into the shell directly (node on PATH; run `npx -y wrangler@4 …`):
+nix develop .#coordinator-cf
 ```
 
 (`@cloudflare/workers-types` in `package.json` is optional — only for editor / `tsc` typechecking.)
@@ -41,12 +44,12 @@ nix develop .#coordinator-cf      # → wrangler + node on PATH
 ## Deploy
 
 ```bash
-nix develop .#coordinator-cf       # from the repo root
+nix develop .#coordinator-cf       # from the repo root → node on PATH
 cd cloud/coordinator-cf
-wrangler kv namespace create BLOOM_KV   # paste the id into wrangler.toml
+npx -y wrangler@4 kv namespace create BLOOM_KV   # paste the id into wrangler.toml
 # wrangler.toml: set r2_buckets.bucket_name to your bucket (default "bean-sentry")
-wrangler secret put AUTH_TOKEN          # bearer + PUT-capability HMAC key
-wrangler deploy
+npx -y wrangler@4 secret put AUTH_TOKEN          # bearer + PUT-capability HMAC key
+npx -y wrangler@4 deploy
 ```
 
 ## Point sentries at it

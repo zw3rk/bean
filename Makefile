@@ -53,7 +53,8 @@ VERIFY        ?=                     # `sync-master` post-rebase gate (default "
 
 NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
-NIX_CF        := nix develop --accept-flake-config .#coordinator-cf -c  # wrangler + node for cloud/coordinator-cf
+# node devShell for cloud/coordinator-cf (the '\#' is a literal '#'; make would treat a bare # as a comment)
+NIX_CF        := nix develop --accept-flake-config .\#coordinator-cf -c
 # `:module:task` when MODULE is set, else the aggregate `task`.
 MOD            = $(if $(MODULE),:$(MODULE):,)
 
@@ -198,11 +199,12 @@ sentry-coordinator: ## 🧭 Run the JDK body-dedup coordinator (bloom + claim + 
 coordinator-cf-test: ## 🧪 Cross-check the CF Worker wire vs bean's JDK formats (no Cloudflare needed)
 	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && node --test --experimental-transform-types test/*.test.ts'
 
+# wrangler via npx (nixpkgs wrangler doesn't build on darwin); node comes from the nix devShell.
 coordinator-cf-dev: ## 🌩  Run the CF coordinator Worker locally (miniflare R2 + KV)
-	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && wrangler dev'
+	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && npx -y wrangler@4 dev'
 
 coordinator-cf-deploy: ## 🚀 Publish the CF coordinator Worker (needs wrangler login + wrangler.toml)
-	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && wrangler deploy'
+	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && npx -y wrangler@4 deploy'
 
 # self-contained distributions (bin/ + lib/) for deployment — pure JDK, no native
 SENTRY_APPS  := sentry-ingest sentry-enricher sentry-forktracker sentry-agent
