@@ -155,6 +155,10 @@ public final class SpoolingEventSink implements SentryEventSink {
   }
 
   private SentryEvent envelope(SentryPayload payload, PeerContext peer) {
+    // The network is a per-connection property (multi-network sensors), so tag the event with the
+    // connection's network; sensor-local events (PeerContext.NONE) fall back to the identity's.
+    String network = peer.network().isEmpty() ? identity.network() : peer.network();
+    long networkMagic = peer.network().isEmpty() ? identity.networkMagic() : peer.networkMagic();
     return new SentryEvent(
         SentryEvent.SCHEMA_VERSION,
         UUID.randomUUID().toString(),
@@ -167,8 +171,8 @@ public final class SpoolingEventSink implements SentryEventSink {
         peer.connectionId(),
         peer.peerIdHmac(),
         peer.peerHmacKeyId(),
-        identity.network(),
-        identity.networkMagic(),
+        network,
+        networkMagic,
         identity.captureProfile(),
         identity.agentVersion(),
         payload);

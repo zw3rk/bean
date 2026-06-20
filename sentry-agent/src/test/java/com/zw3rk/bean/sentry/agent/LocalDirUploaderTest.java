@@ -57,7 +57,7 @@ final class LocalDirUploaderTest {
   void drainsEventsToJsonlAndRawToFilesThenAcks(@TempDir Path dir) throws IOException {
     Path spool = dir.resolve("spool");
     Path out = dir.resolve("out");
-    PeerContext peer = PeerContext.forPeer("1.2.3.4", 3001, 2, new byte[] {1}, "k");
+    PeerContext peer = PeerContext.forPeer("preview", "1.2.3.4", 3001, 2, new byte[] {1}, "k");
 
     try (SpoolingEventSink sink = openSink(spool)) {
       sink.publish(new SentryPayload.TxIdSeen(b(0xAA, 32), 100, "n2n_tx_submission", true), peer);

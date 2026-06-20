@@ -31,12 +31,12 @@ import com.zw3rk.bean.sentry.protocol.SpoolingEventSink;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -59,7 +59,7 @@ final class HttpEventUploaderTest {
             1 << 20,
             1 << 20,
             1 << 20);
-    PeerContext peer = PeerContext.forPeer("1.2.3.4", 3001, 2, new byte[] {9}, "k");
+    PeerContext peer = PeerContext.forPeer("preview", "1.2.3.4", 3001, 2, new byte[] {9}, "k");
     sink.publish(new SentryPayload.TxIdSeen(b(1, 32), 10, "n2n", true), peer);
     sink.publish(new SentryPayload.TxIdSeen(b(2, 32), 20, "n2n", false), peer);
     sink.publishRawObject(new RawObject(RawObject.Kind.TX, b(3, 32), b(4, 80)));

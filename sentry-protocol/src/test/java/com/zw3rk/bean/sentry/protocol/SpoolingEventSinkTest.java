@@ -52,7 +52,7 @@ final class SpoolingEventSinkTest {
 
   @Test
   void eventsAndRawObjectsLandInSeparateSpoolsAndRoundTrip(@TempDir Path dir) {
-    PeerContext peer = PeerContext.forPeer("1.2.3.4", 3001, 2, new byte[] {9}, "k1");
+    PeerContext peer = PeerContext.forPeer("preview", "1.2.3.4", 3001, 2, new byte[] {9}, "k1");
     try (SpoolingEventSink sink = open(dir)) {
       sink.publish(new SentryPayload.TxIdSeen(b(0xAB, 32), 100, "n2n_tx_submission", true), peer);
       sink.publish(new SentryPayload.TxIdSeen(b(0xCD, 32), 200, "n2n_tx_submission", false), peer);
@@ -76,6 +76,29 @@ final class SpoolingEventSinkTest {
       assertEquals(1, raws.size());
       assertArrayEquals(b(0x33, 64), raws.get(0).bytes());
       assertEquals(RawObject.Kind.TX, raws.get(0).kind());
+    }
+  }
+
+  @Test
+  void eventsAreTaggedWithTheirConnectionsNetwork(@TempDir Path dir) {
+    // Multi-network: one sensor, two connections on different networks → one shared spool, but each
+    // event carries its OWN connection's network (not the sensor identity's). A sensor-local event
+    // (PeerContext.NONE) falls back to the identity. (lode/plan/bean-sentry-multi-network.md)
+    PeerContext preview = PeerContext.forPeer("preview", "1.2.3.4", 3001, 2, new byte[] {9}, "k");
+    PeerContext preprod = PeerContext.forPeer("preprod", "5.6.7.8", 3001, 1, new byte[] {9}, "k");
+    try (SpoolingEventSink sink = open(dir)) { // the identity is PREVIEW (magic 2)
+      sink.publish(new SentryPayload.TxIdSeen(b(0xAB, 32), 1, "n2n", true), preview);
+      sink.publish(new SentryPayload.TxIdSeen(b(0xCD, 32), 2, "n2n", true), preprod);
+      sink.publish(new SentryPayload.TxIdSeen(b(0xEF, 32), 3, "n2n", true), PeerContext.NONE);
+      sink.flush();
+
+      List<SentryEvent> events = new ArrayList<>();
+      sink.eventSpool().replayUnacked((seq, r) -> events.add(SentryEventCodec.decode(r)));
+      assertEquals("preview", events.get(0).network());
+      assertEquals(2L, events.get(0).networkMagic());
+      assertEquals("preprod", events.get(1).network(), "preprod connection ⇒ preprod event");
+      assertEquals(1L, events.get(1).networkMagic());
+      assertEquals("preview", events.get(2).network(), "local event ⇒ identity's network");
     }
   }
 

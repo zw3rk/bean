@@ -143,7 +143,8 @@ public final class SentryFollower {
     int consecutiveFailures = 0;
     while (running.getAsBoolean() && consecutiveFailures < MAX_CONSECUTIVE_FAILURES) {
       PeerContext ctx =
-          PeerContext.forPeer(peer.host(), peer.port(), network.magic(), hmacSecret, hmacKeyId);
+          PeerContext.forPeer(
+              network.tag(), peer.host(), peer.port(), network.magic(), hmacSecret, hmacKeyId);
       try (Mux mux = connector.connect(peer)) {
         // DIFF-1 equivalent: initiatorOnly=false so the peer runs its tx-submission initiator
         // against our consumer — the only way a capture node receives diffusing transactions. We
@@ -180,7 +181,8 @@ public final class SentryFollower {
       // Abandoned a dead peer — the governor frees the slot and substitutes a discovered one.
       sink.publish(
           peerEvent("peer_abandoned", "", MAX_CONSECUTIVE_FAILURES + " consecutive failures"),
-          PeerContext.forPeer(peer.host(), peer.port(), network.magic(), hmacSecret, hmacKeyId));
+          PeerContext.forPeer(
+              network.tag(), peer.host(), peer.port(), network.magic(), hmacSecret, hmacKeyId));
     }
   }
 

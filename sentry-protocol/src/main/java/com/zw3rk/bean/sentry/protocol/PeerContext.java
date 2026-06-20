@@ -26,16 +26,31 @@ import java.util.UUID;
  * @param connectionId unique per connection
  * @param peerIdHmac HMAC of the peer address (design §8)
  * @param peerHmacKeyId which daily key produced {@code peerIdHmac}
+ * @param network the network tag this connection speaks (a connection speaks exactly one) — so an
+ *     event is tagged with its <em>connection's</em> network, letting one sensor capture many
+ *     networks into one spool (lode/plan/bean-sentry-multi-network.md)
+ * @param networkMagic the network magic of this connection
  */
-public record PeerContext(String connectionId, String peerIdHmac, String peerHmacKeyId) {
+public record PeerContext(
+    String connectionId,
+    String peerIdHmac,
+    String peerHmacKeyId,
+    String network,
+    long networkMagic) {
 
-  /** A peerless context for sensor-local events (e.g. health). */
-  public static final PeerContext NONE = new PeerContext("", "", "");
+  /**
+   * A peerless context for sensor-local events (e.g. health) — network falls back to the identity.
+   */
+  public static final PeerContext NONE = new PeerContext("", "", "", "", 0L);
 
-  /** Build a context for a freshly-dialled peer, computing its HMAC. */
+  /** Build a context for a freshly-dialled peer on {@code network}, computing its HMAC. */
   public static PeerContext forPeer(
-      String host, int port, long magic, byte[] dailySecret, String hmacKeyId) {
+      String network, String host, int port, long magic, byte[] dailySecret, String hmacKeyId) {
     return new PeerContext(
-        UUID.randomUUID().toString(), PeerHmac.of(dailySecret, host, port, magic), hmacKeyId);
+        UUID.randomUUID().toString(),
+        PeerHmac.of(dailySecret, host, port, magic),
+        hmacKeyId,
+        network,
+        magic);
   }
 }
