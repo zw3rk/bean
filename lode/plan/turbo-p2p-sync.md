@@ -203,6 +203,35 @@ store core ([sync-from-genesis.md](sync-from-genesis.md)).
   tuned (cap=2 + periodic curator), the peer levers give a real **~16 % gain** over
   round-robin. The header/HOL intermittency fixes remain the path to the *bigger*
   multiplier, but the peer levers are now a net win, not break-even.
+- ✅ **A/B #3 — header-peer grading (M8-net #31): the bigger multiplier landed.**
+  The header now grades + migrates its peer (`3d17d243`). Fresh from-genesis, mainnet,
+  same pinned-180 + curator + cap=2 + `--fetch-conns 64`:
+
+  | metric | cap=2 + curator | **header-graded** |
+  |---|---|---|
+  | →200 GB (settled) | ~88 m | **46 m** (1.9×) |
+  | →239 GB (tip) | 101 m | **55 m** (1.84×) |
+  | avg store (to 239 GB) | 35.8 MB/s | **~73 MB/s** |
+  | duty (blk/s>0) | 45 % | **75 %** |
+  | header peer | first-connectable | **migrates 1→64 MB/s up the scoreboard** |
+  | bottleneck | mixed | **the store** (`reorder` piles ~179, never `reorder=0`) |
+
+  **~1.84–1.9× over cap=2** — the header-pace fix removed the header bottleneck (the
+  signature flipped from header-starved `reorder=0` to store-bound `reorder`-piling),
+  and the limiter is now the store (UTxO fold + batch-apply), exactly as the analysis
+  predicted. Curve:
+  [sweep-data/turbo-headergraded-tip-throughput.csv](../research/performance/sweep-data/turbo-headergraded-tip-throughput.csv).
+- ⚠️ **Tail-loss wedge found via `jcmd` thread-dump** (during the A/B #3 to-tip; *not*
+  the header-pace fix — a pre-existing pipeline bug both cap=2 and graded hit near tip).
+  At ~tip the store thread parks in `lock.wait` for `nextSeq` while **all 64 fetch
+  workers are idle** (`unitQueue.poll`, **0 in `fetchRange`**) and `inFlight=193/194`
+  permits are held with `unitQueue=0 reorder=0`: ~193 units were *produced* (permits
+  acquired) but are neither queued, in-flight, nor ready — **lost near the tail**, so the
+  store waits forever (and can't hedge — `shouldHedge` needs the unit in `assigned`).
+  cap=2 masked it: its timing detector declared "done" at the plateau. Affects the final
+  ~few-% completeness, *not* the like-for-like to-tip comparison (both plateau at
+  ~239 GB). **Needs a root-cause fix + regression (rule 9)** — suspect the fetch
+  failure-path / hedge re-offer permit+`assigned` accounting. Tracked separately.
 
 ---
 
