@@ -17,7 +17,9 @@
 package com.zw3rk.bean.fuzzer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -41,6 +43,22 @@ final class RealSeedTest {
       // confirms the hash-length hardening (txid/cert/multiasset) does not over-reject real data.
       assertDoesNotThrow(
           () -> ConwayTx.decodeTransaction(seed), "a real on-chain transaction failed to decode");
+    }
+  }
+
+  @Test
+  void realSeedRejectVectorsAreByConstructionRejected() {
+    // HE-D5: targeted (known-verdict) mutations of REAL on-chain txs feed the reject discipline.
+    // A real tx truncated mid-frame is no-longer-well-formed CBOR, so a strict decoder must reject.
+    List<AdversarialTx> vectors = ConwayTxFuzzer.realSeedRejectVectors();
+    assertFalse(
+        vectors.isEmpty(), "real-seed reject vectors must be generated from the bundled block");
+    for (AdversarialTx v : vectors) {
+      assertEquals(AdversarialTx.Expect.REJECT_ANY, v.expect(), v.name());
+      assertThrows(
+          RuntimeException.class,
+          () -> ConwayTx.decodeTransaction(v.cbor()),
+          v.name() + " (a truncated real on-chain tx) must fail to decode");
     }
   }
 

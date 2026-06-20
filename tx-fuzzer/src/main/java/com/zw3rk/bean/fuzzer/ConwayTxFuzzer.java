@@ -379,6 +379,32 @@ public final class ConwayTxFuzzer {
     return truncate(tx, rng.nextInt(tx.length + 1));
   }
 
+  /**
+   * By-construction REJECT vectors mutated from REAL on-chain transactions (HE-D5): each real seed
+   * truncated mid-frame, which is no-longer-well-formed CBOR a strict decoder must reject.
+   * Realistic structure (genuine certs / witnesses / multiasset / datums) with a <em>known</em>
+   * verdict — feeds the reject-corpus discipline (HE-D, {@code lode/plan/honest-enforcing-node.md})
+   * from real chain data rather than synthetic templates. Empty when no seed block is bundled.
+   */
+  public static List<AdversarialTx> realSeedRejectVectors() {
+    List<AdversarialTx> vectors = new ArrayList<>();
+    List<byte[]> seeds = realSeeds();
+    for (int i = 0; i < seeds.size(); i++) {
+      byte[] seed = seeds.get(i);
+      if (seed.length < 2) {
+        continue;
+      }
+      vectors.add(
+          new AdversarialTx(
+              "real-seed-truncated-" + i,
+              truncate(seed, seed.length / 2),
+              L0_CBOR,
+              REJECT_ANY,
+              "a real on-chain tx truncated to half length — not well-formed CBOR"));
+    }
+    return List.copyOf(vectors);
+  }
+
   /** The valid baseline with a handful of random single-byte flips. */
   static byte[] randomFlips(Random rng) {
     byte[] tx = validBaseline(GOOD_FEE);
