@@ -205,9 +205,12 @@ coordinator-cf-dev: ## 🌩  Run the CF coordinator Worker locally (miniflare R2
 	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && wrangler dev'
 
 coordinator-cf-deploy: ## 🚀 Publish the CF coordinator Worker (needs wrangler login + wrangler.toml)
+	@grep -q REPLACE_WITH cloud/coordinator-cf/wrangler.toml && { printf "$(C_B)✗ cloud/coordinator-cf/wrangler.toml still has REPLACE_WITH_KV_NAMESPACE_ID$(C_RST) — run 'wrangler kv namespace create BLOOM_KV' and paste the id.\n"; exit 1; } || true
 	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && wrangler deploy'
 
-sentry-fly-deploy: sentry-dist ## ✈  Build the sentry image + deploy ONE agent to fly.io (256MB; cloud/sentry-fly)
+sentry-fly-deploy: ## ✈  Build the sentry image + deploy ONE agent to fly.io (256MB; cloud/sentry-fly)
+	@grep -q YOUR-SUBDOMAIN cloud/sentry-fly/fly.toml && { printf "$(C_B)✗ cloud/sentry-fly/fly.toml SENTRY_COORDINATOR_URL still has YOUR-SUBDOMAIN$(C_RST) — set your Worker URL.\n"; exit 1; } || true
+	$(MAKE) sentry-dist
 	@rm -rf cloud/sentry-fly/sentry-agent
 	@cp -r build/sentry-dist/sentry-agent cloud/sentry-fly/sentry-agent
 	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly deploy'
