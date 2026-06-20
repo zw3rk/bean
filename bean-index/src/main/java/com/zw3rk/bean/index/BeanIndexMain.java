@@ -18,24 +18,33 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.http.KupoHttpServer;
 import com.zw3rk.bean.index.http.OgmiosServer;
+import com.zw3rk.bean.index.http.OgmiosWebSocketServer;
 import com.zw3rk.bean.index.http.RichHttpServer;
+import com.zw3rk.bean.index.ingest.ChainSyncFollower;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
+import com.zw3rk.bean.index.ingest.N2nBlockSource;
+import com.zw3rk.bean.index.node.N2cClient;
+import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * The {@code bean-index} entrypoint (ADR-0011): build the in-memory index, optionally backfill it
- * from a co-located bean node's settled block store ({@code --immutabledb}), and serve the interop
- * surfaces — Kupo HTTP, the Ogmios JSON-RPC bridge, and the UtxoRPC (Connect-JSON) endpoint.
+ * The {@code bean-index} entrypoint (ADR-0011): build the index, optionally backfill it from a
+ * co-located node's settled block store ({@code --immutabledb}), optionally <b>live-follow</b> a
+ * relay over N2N ({@code --relay-host}), and serve every interop surface — Kupo HTTP, the Ogmios
+ * JSON-RPC bridge (HTTP) + the Ogmios WebSocket firehose, the UtxoRPC endpoint (Connect-JSON +
+ * binary protobuf), and the rich entity API.
  *
- * <p>This entrypoint serves the <b>backfilled snapshot</b>; the live chain-sync follower (the
- * {@code ChainEvent} producer that keeps the index at the tip) is the documented integration seam
- * (ADR-0011, Tier&nbsp;0) — wire it to a running node's N2C socket to follow live. Glue only; the
- * tested logic lives in the index, servers, and ingest pipeline.
+ * <p>When {@code --immutabledb} is given the settled blocks back the UtxoRPC sync RPCs + the Ogmios
+ * firehose; when {@code --n2c-socket} is given an {@link N2cClient} proxies {@code
+ * submitTransaction} to the node's LocalTxSubmission. Glue only; the tested logic lives in the
+ * index, servers, ingest pipeline, and N2C client. The wiring itself is exercised by {@code
+ * BeanIndexRunnerTest}.
  */
 public final class BeanIndexMain {
 
@@ -47,47 +56,184 @@ public final class BeanIndexMain {
     InMemoryIndex index = new InMemoryIndex();
     IndexIngestor ingestor = new IndexIngestor(index);
 
+    // Keep the ImmutableDb open for the process lifetime: it both backfills and backs the
+    // BlockStore.
+    ImmutableDb db = null;
+    BlockStore blockStore = null;
     String dbPath = opts.get("--immutabledb");
     if (dbPath != null) {
-      try (ImmutableDb db = new ImmutableDb(Path.of(dbPath))) {
-        long applied = ImmutableDbBackfill.run(db, ingestor);
-        System.out.println("[bean-index] backfilled " + applied + " blocks; tip=" + index.tip());
-      }
+      db = new ImmutableDb(Path.of(dbPath));
+      long applied = ImmutableDbBackfill.run(db, ingestor);
+      blockStore = new ImmutableDbBlockStore(db);
+      System.out.println("[bean-index] backfilled " + applied + " blocks; tip=" + index.tip());
     } else {
       System.out.println("[bean-index] no --immutabledb given; serving an empty index");
     }
 
-    int kupoPort = port(opts, "--kupo-port", 1442);
-    int ogmiosPort = port(opts, "--ogmios-port", 1337);
-    int utxorpcPort = port(opts, "--utxorpc-port", 50051);
-    int richPort = port(opts, "--rich-port", 1443);
+    TxSubmitter submitter = submitterFor(opts);
 
-    KupoHttpServer kupo = new KupoHttpServer(index);
-    OgmiosServer ogmios = new OgmiosServer(index);
-    UtxoRpcServer utxorpc = new UtxoRpcServer(index);
-    RichHttpServer rich = new RichHttpServer(index);
-    kupo.start(kupoPort);
-    ogmios.start(ogmiosPort);
-    utxorpc.start(utxorpcPort);
-    rich.start(richPort);
+    Servers servers =
+        Servers.start(
+            index,
+            blockStore,
+            submitter,
+            new Ports(
+                port(opts, "--kupo-port", 1442),
+                port(opts, "--ogmios-port", 1337),
+                port(opts, "--ogmios-ws-port", 1338),
+                port(opts, "--utxorpc-port", 50051),
+                port(opts, "--rich-port", 1443)));
 
+    Thread follow = liveFollow(opts, ingestor);
+
+    ImmutableDb dbToClose = db;
     Runtime.getRuntime()
         .addShutdownHook(
             new Thread(
                 () -> {
-                  kupo.close();
-                  ogmios.close();
-                  utxorpc.close();
-                  rich.close();
+                  if (follow != null) {
+                    follow.interrupt();
+                  }
+                  servers.close();
+                  if (dbToClose != null) {
+                    try {
+                      dbToClose.close();
+                    } catch (Exception ignored) {
+                      // shutting down
+                    }
+                  }
                 }));
 
+    System.out.println("[bean-index] " + servers.describe());
     System.out.println(
-        "[bean-index] serving Kupo http://127.0.0.1:" + kupoPort + ", Ogmios JSON-RPC :" + ogmiosPort
-            + ", UtxoRPC (Connect) :" + utxorpcPort + ", rich entity API http://127.0.0.1:" + richPort);
-    System.out.println(
-        "[bean-index] live chain-sync follow is not wired in this entrypoint (offline backfill only) — see ADR-0011");
+        "[bean-index] submitTransaction "
+            + (submitter == null
+                ? "disabled (set --n2c-socket=… to enable)"
+                : "→ N2C LocalTxSubmission")
+            + "; live N2N follow "
+            + (follow == null ? "off (set --relay-host=… to enable)" : "on"));
     Thread.currentThread().join(); // serve until interrupted
   }
+
+  /** A per-submit N2C connection (the client is single-use per worker; submits are infrequent). */
+  private static TxSubmitter submitterFor(Map<String, String> opts) {
+    String socket = opts.get("--n2c-socket");
+    if (socket == null) {
+      return null;
+    }
+    long magic = (long) port(opts, "--n2c-magic", 2); // Preview magic by default
+    Path path = Path.of(socket);
+    return genTx -> {
+      try (N2cClient client = N2cClient.connect(path, magic)) {
+        return client.submitTx(genTx);
+      } catch (IOException e) {
+        throw new IllegalStateException(
+            "N2C submit to " + socket + " failed: " + e.getMessage(), e);
+      }
+    };
+  }
+
+  /**
+   * Start a long-running live-follow thread (reconnect with backoff), or null if no relay
+   * configured.
+   */
+  private static Thread liveFollow(Map<String, String> opts, IndexIngestor ingestor) {
+    String host = opts.get("--relay-host");
+    if (host == null) {
+      return null;
+    }
+    int relayPort = port(opts, "--relay-port", 3001);
+    long magic = (long) port(opts, "--relay-magic", 2);
+    Thread t =
+        Thread.ofVirtual()
+            .name("bean-index-follow")
+            .start(
+                () -> {
+                  while (!Thread.currentThread().isInterrupted()) {
+                    try {
+                      // A large bound per pass; runOnce returns at end-of-batch, then we reconnect.
+                      new ChainSyncFollower(
+                              ingestor, new N2nBlockSource(host, relayPort, magic, 100_000))
+                          .runOnce();
+                    } catch (Exception e) {
+                      System.out.println("[bean-index] follow error (retrying): " + e.getMessage());
+                    }
+                    try {
+                      Thread.sleep(2_000); // backoff between passes / after an error
+                    } catch (InterruptedException ie) {
+                      Thread.currentThread().interrupt();
+                    }
+                  }
+                });
+    System.out.println(
+        "[bean-index] following " + host + ":" + relayPort + " (magic " + magic + ")");
+    return t;
+  }
+
+  /**
+   * The started interop servers — a single {@link AutoCloseable} holder for the entrypoint + tests.
+   */
+  public record Servers(
+      KupoHttpServer kupo,
+      OgmiosServer ogmios,
+      OgmiosWebSocketServer ogmiosWs,
+      UtxoRpcServer utxorpc,
+      RichHttpServer rich,
+      int kupoPort,
+      int ogmiosPort,
+      int ogmiosWsPort,
+      int utxorpcPort,
+      int richPort)
+      implements AutoCloseable {
+
+    /** Wire + start all surfaces; ports may be 0 for ephemeral (tests). */
+    public static Servers start(
+        InMemoryIndex index, BlockStore blockStore, TxSubmitter submitter, Ports ports)
+        throws IOException {
+      KupoHttpServer kupo = new KupoHttpServer(index);
+      OgmiosServer ogmios = new OgmiosServer(index, null, submitter);
+      OgmiosWebSocketServer ogmiosWs =
+          new OgmiosWebSocketServer(index, null, submitter, blockStore);
+      UtxoRpcServer utxorpc = new UtxoRpcServer(index, blockStore);
+      RichHttpServer rich = new RichHttpServer(index);
+      return new Servers(
+          kupo,
+          ogmios,
+          ogmiosWs,
+          utxorpc,
+          rich,
+          kupo.start(ports.kupo()),
+          ogmios.start(ports.ogmios()),
+          ogmiosWs.start(ports.ogmiosWs()),
+          utxorpc.start(ports.utxorpc()),
+          rich.start(ports.rich()));
+    }
+
+    public String describe() {
+      return "serving Kupo http://127.0.0.1:"
+          + kupoPort
+          + ", Ogmios JSON-RPC :"
+          + ogmiosPort
+          + " (+ WebSocket firehose :"
+          + ogmiosWsPort
+          + "), UtxoRPC (Connect JSON+proto) :"
+          + utxorpcPort
+          + ", rich entity API http://127.0.0.1:"
+          + richPort;
+    }
+
+    @Override
+    public void close() {
+      kupo.close();
+      ogmios.close();
+      ogmiosWs.close();
+      utxorpc.close();
+      rich.close();
+    }
+  }
+
+  /** The five surface ports (0 = ephemeral). */
+  public record Ports(int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich) {}
 
   private static Map<String, String> parse(String[] args) {
     Map<String, String> opts = new HashMap<>();

@@ -212,8 +212,10 @@ wallet-test: ## 🧪 Run bean-wallet unit + integration tests
 index-test: ## 🗂  Run bean-index unit + property tests (ADR-0011 history/analytics indexer)
 	$(GRADLE) :bean-index:check
 
-index-serve: ## 🗂  Run bean-index: backfill an ImmutableDb + serve Kupo/Ogmios/UtxoRPC. INDEX_ARGS="--immutabledb=… --kupo-port=1442"
+index-serve: ## 🗂  Run bean-index: backfill + live-follow + serve Kupo/Ogmios(+WS)/UtxoRPC. INDEX_ARGS="--immutabledb=… --relay-host=… --n2c-socket=…"
 	$(GRADLE) :bean-index:indexServe $(if $(strip $(INDEX_ARGS)),-PindexArgs="$(strip $(INDEX_ARGS))",)
+	# Flags: --immutabledb=<path> (backfill + block store) --relay-host/--relay-port/--relay-magic (live N2N follow)
+	#        --n2c-socket=<path>/--n2c-magic (submitTransaction → node) --kupo/ogmios/ogmios-ws/utxorpc/rich-port
 
 #=== Benchmark (chain-validation harness — lode/plan/sync-measurement-harness.md) ===
 corpus-export: ## 📼 Export a fixed block corpus from a local ImmutableDb (IMMUTABLE= FROM_BLOCK= COUNT= OUT=)
