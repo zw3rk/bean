@@ -220,8 +220,8 @@ if (file.exists(dcsv)) {
       scale_shape_manual(values = c(forge = 17, announce = 18, pull = 16), name = NULL) +
       scale_size_manual(values = c(forge = 3.0, announce = 3.6, pull = 2.2), guide = "none") +
       scale_y_discrete(drop = FALSE) + # keep a row for every block, even 0-event orphans
-      scale_x_continuous(breaks = scales::breaks_width(50), # labelled gridline every 50ms
-                         minor_breaks = scales::breaks_width(25), # a finer line every 25ms
+      scale_x_continuous(breaks = scales::breaks_width(100), # labelled gridline every 100ms
+                         minor_breaks = scales::breaks_width(25), # 3 subdivisions between (25/50/75)
                          expand = expansion(mult = c(0.02, 0.12))) +
       labs(
         title = "block propagation: slot start → forge → announce → pulls",
