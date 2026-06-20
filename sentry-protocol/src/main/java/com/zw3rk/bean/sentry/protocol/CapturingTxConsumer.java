@@ -22,12 +22,13 @@ import com.zw3rk.bean.sentry.event.SentryPayload;
 import com.zw3rk.bean.sentry.event.SentryPayload.VerifyStatus;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 
 /**
  * The capture seam (design §3.1): a {@link TxConsumer} (the tx-submission responder/consumer role)
  * that <em>observes</em> a peer's transactions instead of admitting them. It mirrors node-app's
- * 14-line {@code MempoolTxConsumer}, but emits {@code tx_id_seen}/{@code tx_body_seen} and spools the
- * raw bytes rather than validating and re-diffusing.
+ * 14-line {@code MempoolTxConsumer}, but emits {@code tx_id_seen}/{@code tx_body_seen} and spools
+ * the raw bytes rather than validating and re-diffusing.
  *
  * <p><b>Non-contamination:</b> there is no path from here back onto the wire — no mempool, no
  * provider. A captured tx physically cannot be re-emitted.
@@ -48,29 +49,55 @@ public final class CapturingTxConsumer implements TxConsumer {
   private final SeenCache seen;
   private final boolean computeTxId;
 
+  // GLOBAL_DEDUP wiring — all null on the default (spool-to-ingest) path.
+  private final String network;
+  private final KnownSet knownSet;
+  private final BodyCaptureCoordinator bodyCoordinator;
+
   public CapturingTxConsumer(
       SentryEventSink sink,
       PeerContext peer,
       CapturePolicy policy,
       SeenCache seen,
       boolean computeTxId) {
+    this(sink, peer, policy, seen, computeTxId, null, null, null);
+  }
+
+  /**
+   * Full constructor for the GLOBAL_DEDUP path: {@code knownSet} drives the fetch decision (bloom
+   * pre-filter) and fetched bodies are routed to {@code bodyCoordinator} (claim → direct-R2 PUT)
+   * instead of the ingest spool. Pass nulls for the default behaviour.
+   */
+  public CapturingTxConsumer(
+      SentryEventSink sink,
+      PeerContext peer,
+      CapturePolicy policy,
+      SeenCache seen,
+      boolean computeTxId,
+      String network,
+      KnownSet knownSet,
+      BodyCaptureCoordinator bodyCoordinator) {
     this.sink = sink;
     this.peer = peer;
     this.policy = policy;
     this.seen = seen;
     this.computeTxId = computeTxId;
+    this.network = network;
+    this.knownSet = knownSet;
+    this.bodyCoordinator = bodyCoordinator;
   }
 
   /**
    * Called once per announced txid. Emits {@code tx_id_seen} for the observation, then returns
    * whether the body is already "held" — {@code true} tells the server to skip the body request,
-   * {@code false} to fetch it. We map "fetch" to {@code !shouldFetch} so the policy drives bandwidth.
+   * {@code false} to fetch it. We map "fetch" to {@code !shouldFetch} so the policy drives
+   * bandwidth.
    */
   @Override
   public boolean hasTx(byte[] txId) {
     boolean fetch;
     try {
-      fetch = policy.fetchBody(txId, seen);
+      fetch = policy.fetchBody(network, txId, seen, knownSet);
     } catch (RuntimeException e) {
       fetch = false; // never let a policy hiccup abort capture
     }
@@ -82,14 +109,32 @@ public final class CapturingTxConsumer implements TxConsumer {
     return !fetch;
   }
 
-  /** Called per fetched body (inner standalone Conway tx CBOR). Spools it and emits tx_body_seen. */
+  /**
+   * Called per fetched body (inner standalone Conway tx CBOR). Default: spool to the ingest. Under
+   * GLOBAL_DEDUP (a {@code bodyCoordinator} is wired): route the body to the coordinator (claim →
+   * direct-R2 PUT) keyed by its Cardano tx-id; an undecodable body falls back to the spool so the
+   * adversarial sample is still captured. The {@code tx_body_seen} metadata always goes to the
+   * ingest.
+   */
   @Override
   public void receive(byte[] tx) {
     try {
       byte[] sha = sha256(tx);
-      String ref = sink.publishRawObject(new RawObject(RawObject.Kind.TX, sha, tx));
-      byte[] txId = computeTxId ? TxId.cardanoTxIdOrEmpty(tx) : EMPTY;
-      String decodeStatus = computeTxId && txId.length == 0 ? "undecodable" : "raw";
+      // The GLOBAL_DEDUP path needs the Cardano tx-id to key R2 — compute it even if computeTxId is
+      // off.
+      byte[] txId = (computeTxId || bodyCoordinator != null) ? TxId.cardanoTxIdOrEmpty(tx) : EMPTY;
+      String ref;
+      String decodeStatus;
+      if (bodyCoordinator != null && txId.length > 0) {
+        bodyCoordinator.submit(network, RawObject.Kind.TX, txId, tx);
+        ref = "raw/" + network + "/tx/" + HexFormat.of().formatHex(txId);
+        decodeStatus = "raw";
+      } else {
+        // default path, and the GLOBAL_DEDUP undecodable fallback (no tx-id to key R2 by)
+        ref = sink.publishRawObject(new RawObject(RawObject.Kind.TX, sha, tx));
+        decodeStatus =
+            (computeTxId || bodyCoordinator != null) && txId.length == 0 ? "undecodable" : "raw";
+      }
       sink.publish(
           new SentryPayload.TxBodySeen(
               txId, sha, tx.length, VerifyStatus.UNKNOWN, ref, decodeStatus),
