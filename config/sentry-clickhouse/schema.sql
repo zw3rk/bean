@@ -54,7 +54,8 @@ SELECT
     JSONExtractString(payload, 'block_hash')       AS block_hash,
     JSONExtractString(payload, 'prev_hash')        AS prev_hash,
     JSONExtractUInt(payload, 'slot_no')            AS slot_no,
-    JSONExtractUInt(payload, 'block_no')           AS block_no
+    JSONExtractUInt(payload, 'block_no')           AS block_no,
+    JSONExtractString(payload, 'issuer_vkey_hash') AS issuer_vkey_hash  -- the pool id (Blake2b-224 cold-key hash); join sentry.pool_dim
 FROM sentry.events
 WHERE event_kind = 'block_header_seen';
 
