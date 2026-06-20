@@ -159,13 +159,26 @@ store core ([sync-from-genesis.md](sync-from-genesis.md)).
   churned drop→re-audition→drop. **Removed proactive eviction**; the frequent natural
   reconnects already re-select via the scoreboard. (Good catch — measured before
   trusting it.)
-- ⏳ **Clean A/B still pending** — blocked tonight by *infra*, not the turbo code:
-  transitive PeerSharing started returning only the 3 seeds (the backbones appear to
-  rate-limit PeerSharing after the day's many runs; the baseline got 369 earlier), and
-  the idle box's ssh began dropping intermittently. To finish: re-run when discovery
-  recovers, or **pin a peer list** (`--peers`, skip `--discover`) so both arms share an
-  identical pool, and compare the turbo run's duty cycle against the baseline's 38 %.
-  The fix is unit-tested + suite-green but **not yet validated at scale**.
+- ✅ **A/B DONE** (idle box, 433-pool, same `--fetch-conns 64 --discover 250`; both CSVs,
+  `du -sb` 2 s sampling):
+
+  | metric | baseline (round-robin) | turbo (score-driven) |
+  |---|---|---|
+  | to-tip | killed at 189 GiB (110 m) | **clean tip: 146 m, 240 GB** |
+  | avg store | 30.9 MB/s | 27.2 MB/s |
+  | peak 60 s | **116 MB/s** | 62 MB/s |
+  | duty cycle (rx>20) | 38 % | **67 %** |
+  | time to 189 GiB (matched) | 107 m | **100 m** |
+
+  Result: **~7 % faster to the matched point; duty cycle nearly doubled (38→67 %)** — the
+  levers genuinely reduce intermittency — **but the peak halved (116→62)**: concurrency
+  sizing (`MAX_CONNS_PER_PEER=3`, racy to ~5) **over-concentrated** onto ~13 peers,
+  dropping the distinct-peer set from ~64 and capping aggregate. Net avg ≈ break-even.
+  Confirms the thesis: peer curation reshapes the profile but can't break ~30 MB/s
+  (header serialization + peer-concentration); both far below the 125 MB/s link.
+  Refinement surfaced: **lower the per-peer cap (≤2) and keep more distinct fast peers**
+  to recover the 116 peak *and* the 67 % duty. (Also a clean **146 min full
+  from-genesis → mainnet tip** number with the current code.)
 
 ---
 
