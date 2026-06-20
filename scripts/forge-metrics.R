@@ -121,18 +121,20 @@ mean_total <- sum(means$mean_ms)
 means <- means %>%
   mutate(pct = 100 * mean_ms / mean_total,
          lo = pmax(0, mean_ms - sd_ms), hi = mean_ms + sd_ms)
+# B-left: the ranked bars carry the absolute time (mean ± SD) — no percentage here, so the
+# numbers stay legible; the share is the donut to the right.
 pB <- ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
   geom_col(width = 0.7) +
   geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.25,
                 colour = "grey30", linewidth = 0.45) +
   geom_text(
-    aes(y = hi, label = sprintf("%.1f ± %.1f ms · %.0f%%", mean_ms, sd_ms, pct)),
-    hjust = -0.08, size = 3.2, colour = "grey25"
+    aes(y = hi, label = sprintf("%.1f ± %.1f ms", mean_ms, sd_ms)),
+    hjust = -0.1, size = 3.3, colour = "grey25"
   ) +
   coord_flip() +
   scale_fill_manual(values = stage_colors, guide = "none") +
   scale_x_discrete(labels = stage_labels) +
-  scale_y_continuous(expand = expansion(mult = c(0, 0.42))) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.34))) +
   labs(
     title = "mean time per stage — what dominates",
     subtitle = sprintf("averaged over %d forge(s) · total ≈ %.0f ms · error bars = ±1 SD",
@@ -144,6 +146,27 @@ pB <- ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
     plot.title = element_text(face = "bold"),
     panel.grid.major.y = element_blank()
   )
+
+# B-right: a donut of the same colours showing each stage's share of the forge time. The legend
+# carries the "stage — NN%" so the percentages read cleanly; large slices are also labelled.
+pie_df <- means %>%
+  arrange(desc(pct)) %>%
+  mutate(stage = factor(as.character(stage), levels = as.character(stage)),
+         leg = sprintf("%s — %.0f%%", stage_labels[as.character(stage)], pct))
+pPie <- ggplot(pie_df, aes(x = 2, y = pct, fill = stage)) +
+  geom_col(width = 1, colour = "white", linewidth = 0.4) +
+  coord_polar(theta = "y", direction = -1) +
+  xlim(0.4, 2.5) + # the hole that makes it a donut
+  geom_text(aes(label = ifelse(pct >= 6, sprintf("%.0f%%", pct), "")),
+            position = position_stack(vjust = 0.5), size = 3.3, colour = "white") +
+  scale_fill_manual(values = stage_colors,
+                    breaks = as.character(pie_df$stage),
+                    labels = pie_df$leg, name = NULL) +
+  labs(title = "share of forge time") +
+  theme_void(base_size = 12) +
+  theme(plot.title = element_text(face = "bold", hjust = 0.5),
+        legend.position = "right",
+        legend.text = element_text(size = 9))
 
 cap <- sprintf("cardano-bean · forge-metrics.csv · n=%d · generated %s",
                nrow(f), format(Sys.time(), "%Y-%m-%d %H:%M"))
@@ -205,12 +228,13 @@ save_png <- function(file, plot, ...) {
 cap_theme <- theme(plot.caption = element_text(colour = "grey50"))
 if (requireNamespace("patchwork", quietly = TRUE)) {
   library(patchwork)
+  meanRow <- pB + pPie + plot_layout(widths = c(1.7, 1)) # bars (abs time) | donut (share)
   if (is.null(pC)) {
-    fig <- (pA / pB) + plot_layout(heights = c(2, 1.1))
-    h <- 9
+    fig <- pA / meanRow + plot_layout(heights = c(2, 1.3))
+    h <- 9.5
   } else {
-    fig <- (pA / pB / pC) + plot_layout(heights = c(2, 1.1, 1.4)) # + diffusion timeline
-    h <- 12.5
+    fig <- pA / meanRow / pC + plot_layout(heights = c(2, 1.3, 1.4)) # + diffusion timeline
+    h <- 13
   }
   fig <- fig + plot_annotation(caption = cap, theme = cap_theme)
   ggsave(out, fig, width = 11, height = h, device = pdf_dev)
@@ -221,6 +245,7 @@ if (requireNamespace("patchwork", quietly = TRUE)) {
   pdf_dev(out, width = 11, height = 6.5)
   print(pA)
   print(pB)
+  print(pPie)
   if (!is.null(pC)) print(pC)
   dev.off()
   save_png(png_out, pA, width = 11, height = 6.5)
