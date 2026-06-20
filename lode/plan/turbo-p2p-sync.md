@@ -183,6 +183,26 @@ store core ([sync-from-genesis.md](sync-from-genesis.md)).
   Refinement surfaced: **lower the per-peer cap (≤2) and keep more distinct fast peers**
   to recover the 116 peak *and* the 67 % duty. (Also a clean **146 min full
   from-genesis → mainnet tip** number with the current code.)
+- ✅ **A/B #2 — cap=2 + curator (CONFIRMED the refinement)** — the 3-way result
+  (`du -sb` 2 s CSVs; cap=2 on a *pinned* 180-pool grown to ~266 by the curator):
+
+  | metric | baseline (RR) | turbo cap=3 | **cap=2 + curator** |
+  |---|---|---|---|
+  | to-tip | killed@189 GiB (110 m) | 146 m | **111 m** |
+  | avg store | 30.9 MB/s | 27.2 | **35.8** |
+  | peak 60 s | 116 | 62 | **120** ✅ |
+  | duty (rx>20) | 38 % | 67 % | 45 % |
+  | →189 GiB (matched) | 107 m | 100 m | **89 m** |
+
+  **The peak was recovered (62→120)** by the cap 3→2 (64 conns spread over 33 distinct
+  peers vs cap=3's 13), and cap=2+curator is **best on every throughput metric**:
+  +16 % avg vs round-robin, +32 % vs cap=3, fastest to the matched point (89 m), to-tip
+  111 m (the curator kept fast peers so cap=3's slow final stretch vanished). It won
+  **despite a slower/smaller pinned pool** (top-3 ~85 vs cap=3's ~95–108). This
+  **revises the "break-even" finding**: that was cap=3 *over-concentrating*; properly
+  tuned (cap=2 + periodic curator), the peer levers give a real **~16 % gain** over
+  round-robin. The header/HOL intermittency fixes remain the path to the *bigger*
+  multiplier, but the peer levers are now a net win, not break-even.
 
 ---
 
