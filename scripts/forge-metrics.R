@@ -220,14 +220,22 @@ if (file.exists(dcsv)) {
       scale_shape_manual(values = c(forge = 17, announce = 18, pull = 16), name = NULL) +
       scale_size_manual(values = c(forge = 3.0, announce = 3.6, pull = 2.2), guide = "none") +
       scale_y_discrete(drop = FALSE) + # keep a row for every block, even 0-event orphans
-      scale_x_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+      scale_x_continuous(breaks = scales::breaks_width(50), # labelled gridline every 50ms
+                         minor_breaks = scales::breaks_width(25), # a finer line every 25ms
+                         expand = expansion(mult = c(0.02, 0.12))) +
       labs(
         title = "block propagation: slot start → forge → announce → pulls",
         subtitle = "each row a forged block · t=0 is the slot we were selected for",
         x = "milliseconds after slot start", y = "forged block"
       ) +
       theme_minimal(base_size = 12) +
-      theme(plot.title = element_text(face = "bold"), panel.grid.major.y = element_blank())
+      theme(plot.title = element_text(face = "bold"),
+            # vertical reference lines (50ms major / 25ms minor) make the 100ms range readable;
+            # drop the horizontal ones (one per block row is just noise).
+            panel.grid.major.y = element_blank(),
+            panel.grid.minor.y = element_blank(),
+            panel.grid.major.x = element_line(colour = "grey80"),
+            panel.grid.minor.x = element_line(colour = "grey91", linewidth = 0.3))
     cat(sprintf("\ndiffusion: %d forged block(s) from %s\n", nrow(d), dcsv))
   }
 }
