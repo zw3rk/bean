@@ -179,8 +179,9 @@ turbo-sync: ## 🚀 Turbo bulk-chunk sync (no ChainSync): DIR=<immutable> or MIR
 
 forge-graph: ## 📈 Plot the forge-metrics CSV (ggplot2 via nix R) → PDF+PNG; CSV=<file> OUT=<file.pdf>
 	@C="$(strip $(CSV))"; C="$${C:-forge-metrics.csv}"; \
-	 O="$(strip $(OUT))"; O="$${O:-forge-metrics.pdf}"; \
+	 O="$(strip $(OUT))"; O="$${O:-reports/bean-real-forges.pdf}"; \
 	 test -f "$$C" || { printf "$(C_B)forge-graph: no CSV at %s$(C_RST) — pass CSV=<file> (scp ~/bean/forge-metrics.csv from the producer)\n" "$$C"; exit 2; }; \
+	 mkdir -p "$$(dirname "$$O")"; \
 	 printf "$(C_B)📈 plotting %s → %s$(C_RST)\n" "$$C" "$$O"; \
 	 nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
 	   --command Rscript ./scripts/forge-metrics.R "$$C" "$$O"

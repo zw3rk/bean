@@ -57,6 +57,9 @@ node-app/db/
 # soak / cross-check divergence artifacts (run output)
 artifacts/
 
+# Generated forge-latency figures (make forge-graph → reports/bean-real-forges.{pdf,png})
+reports/
+
 # Deployable bundles (make dist)
 /dist/
 # db/ and dist/ may be symlinks to an external volume (offloaded to free disk); the trailing-slash
