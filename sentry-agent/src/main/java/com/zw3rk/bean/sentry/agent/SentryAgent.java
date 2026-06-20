@@ -28,7 +28,10 @@ import com.zw3rk.bean.sentry.protocol.SensorIdentity;
 import com.zw3rk.bean.sentry.protocol.SentryClock;
 import com.zw3rk.bean.sentry.protocol.SentryConnector;
 import com.zw3rk.bean.sentry.protocol.SentryFollower;
+import com.zw3rk.bean.sentry.protocol.SentryInbound;
 import com.zw3rk.bean.sentry.protocol.SpoolingEventSink;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -74,12 +77,18 @@ public final class SentryAgent implements AutoCloseable {
     final SentryConfig.NetworkUnit unit;
     final PeerPool pool;
     final SentryFollower follower;
+    final SentryInbound inbound; // nullable — present when unit.inboundPort() > 0
     final AtomicInteger activeFollowers = new AtomicInteger();
 
-    FollowGroup(SentryConfig.NetworkUnit unit, PeerPool pool, SentryFollower follower) {
+    FollowGroup(
+        SentryConfig.NetworkUnit unit,
+        PeerPool pool,
+        SentryFollower follower,
+        SentryInbound inbound) {
       this.unit = unit;
       this.pool = pool;
       this.follower = follower;
+      this.inbound = inbound;
     }
   }
 
@@ -128,6 +137,11 @@ public final class SentryAgent implements AutoCloseable {
     for (SentryConfig.NetworkUnit unit : config.networks()) {
       PeerPool pool = new PeerPool(Math.max(1024, unit.targetPeers() * 64));
       pool.seed(unit.peers());
+      // per-network seen-caches (a txid on preview ≠ preprod) — small: the fleet bloom does the
+      // real
+      // dedup, so this is just a short-window re-fetch guard (~72 B/entry). Shared with inbound
+      // below.
+      CaptureState state = CaptureState.create(config.seenTxMax(), config.seenBlockMax());
       SentryFollower follower =
           new SentryFollower(
               unit.network(),
@@ -135,16 +149,75 @@ public final class SentryAgent implements AutoCloseable {
               config.hmacSecret(),
               config.hmacKeyId(),
               connector,
-              // per-network seen-caches (a txid on preview ≠ preprod) — small: the fleet bloom does
-              // the real dedup, so this is just a short-window re-fetch guard (~72 B/entry).
-              CaptureState.create(config.seenTxMax(), config.seenBlockMax()),
+              state,
               config.captureConfig(),
               pool, // discovered peers for THIS network flow back into THIS pool
               knownSet,
-              bodyCoordinator);
-      gs.add(new FollowGroup(unit, pool, follower));
+              bodyCoordinator,
+              advertisedSelf(config, unit)); // answer PeerSharing with our own inbound endpoint
+      // Inbound capture (the dialer-pushes direction): when inboundPort > 0, peers dial us and push
+      // their mempool — the half outbound following structurally cannot do (lode/plan/
+      // bean-sentry-componentize.md). Shares this network's seen-cache + the dedup wiring. 0 ⇒
+      // none.
+      SentryInbound inbound = null;
+      if (unit.inboundPort() > 0) {
+        try {
+          inbound =
+              new SentryInbound(
+                  unit.network(),
+                  unit.inboundPort(),
+                  sink,
+                  config.hmacSecret(),
+                  config.hmacKeyId(),
+                  config.captureConfig(),
+                  state.seenTx(),
+                  knownSet,
+                  bodyCoordinator);
+        } catch (IOException e) {
+          throw new UncheckedIOException(
+              "bean-sentry: cannot bind inbound port "
+                  + unit.inboundPort()
+                  + " for "
+                  + unit.network().tag(),
+              e);
+        }
+      }
+      gs.add(new FollowGroup(unit, pool, follower, inbound));
     }
     this.groups = List.copyOf(gs);
+  }
+
+  /**
+   * The PeerSharing self-advertisement for {@code unit}: our public inbound endpoint(s) so peers
+   * discover and dial us. Empty unless this network has an inbound listener AND an advertise
+   * address is configured (best-effort discovery — the reliable path is registering as a pool
+   * relay).
+   */
+  private static List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress>
+      advertisedSelf(SentryConfig config, SentryConfig.NetworkUnit unit) {
+    if (unit.inboundPort() <= 0) {
+      return List.of(); // no inbound listener ⇒ nothing dialable to advertise
+    }
+    List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> out = new ArrayList<>();
+    addAdvertised(out, config.advertiseV4(), unit.inboundPort());
+    addAdvertised(out, config.advertiseV6(), unit.inboundPort());
+    return out;
+  }
+
+  private static void addAdvertised(
+      List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> out,
+      String addr,
+      int port) {
+    if (addr.isEmpty()) {
+      return;
+    }
+    try {
+      out.add(
+          com.zw3rk.bean.network.protocols.peersharing.PeerAddress.of(
+              java.net.InetAddress.getByName(addr), port));
+    } catch (java.net.UnknownHostException e) {
+      System.err.println("bean-sentry: ignoring unparseable advertise address: " + addr);
+    }
   }
 
   /**
@@ -158,6 +231,13 @@ public final class SentryAgent implements AutoCloseable {
           .name("sentry-governor-" + g.unit.network().tag())
           .start(() -> governorLoop(g));
     }
+    // Inbound capture listeners (the dialer-pushes direction): peers dial us and push their
+    // mempool.
+    for (FollowGroup g : groups) {
+      if (g.inbound != null) {
+        g.inbound.start();
+      }
+    }
     Thread.ofVirtual().name("sentry-uploader").start(this::uploadLoop);
     Thread.ofVirtual().name("sentry-heartbeat").start(this::heartbeatLoop);
     if (bodyCoordinator != null) {
@@ -170,8 +250,11 @@ public final class SentryAgent implements AutoCloseable {
           .append("(seed=")
           .append(g.unit.peers().size())
           .append(",target=")
-          .append(g.unit.targetPeers())
-          .append(") ");
+          .append(g.unit.targetPeers());
+      if (g.inbound != null) {
+        nets.append(",inbound=").append(g.unit.inboundPort());
+      }
+      nets.append(") ");
     }
     System.err.printf(
         "🛰  bean-sentry %s up: sensor=%s profile=%s networks=[%s] peer-sharing=%b spool=%s"
@@ -256,8 +339,12 @@ public final class SentryAgent implements AutoCloseable {
             .append("/")
             .append(g.unit.targetPeers())
             .append("(pool=")
-            .append(g.pool.knownCount())
-            .append(") ");
+            .append(g.pool.knownCount());
+        if (g.inbound != null) {
+          // in=inbound peers dialing us (the mempool source). 0 = nobody dials us yet.
+          nets.append(",in=").append(g.inbound.inboundPeers());
+        }
+        nets.append(") ");
       }
       StringBuilder line =
           new StringBuilder(
@@ -281,6 +368,11 @@ public final class SentryAgent implements AutoCloseable {
   public void stop() {
     if (!running.compareAndSet(true, false)) {
       return;
+    }
+    for (FollowGroup g : groups) {
+      if (g.inbound != null) {
+        g.inbound.close();
+      }
     }
     if (bodyCoordinator != null) {
       bodyCoordinator.close();

@@ -38,6 +38,16 @@ peers = preview-node.play.dev.cardano.org:3001
 #                        # ~9 MB/net). It just guards re-fetches in a short window; the fleet bloom does
 #                        # the real dedup. Raise it for a non-coordinator (light-body) sentry.
 
+# --- inbound capture (the mempool) ---
+# N2N tx-submission is DIRECTIONAL: the dialer pushes its mempool, the acceptor receives. So an
+# outbound-only sentry sees blocks but NO transactions — to capture the mempool the sentry must
+# ACCEPT inbound (peers dial us and push). Set '<net>.inbound.port' (multi) or 'inbound.port'
+# (single) to the port peers dial, and 'advertise.v4'/'advertise.v6' to our public IPs so peers
+# discover us over PeerSharing. 0/unset ⇒ outbound-only. See lode/plan/bean-sentry-componentize.md.
+#   preview.inbound.port = 3001
+#   advertise.v4 = 137.66.56.242
+#   advertise.v6 = 2a09:8280:1::12f:d029:0
+
 # --- storage ---
 spool.dir = sentry-data/spool
 out.dir   = sentry-data/out

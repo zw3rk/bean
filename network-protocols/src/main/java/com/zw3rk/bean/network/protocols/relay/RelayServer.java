@@ -155,6 +155,11 @@ public final class RelayServer implements AutoCloseable {
     return serverSocket.getLocalPort();
   }
 
+  /** Inbound connections currently being served (for observability/heartbeats). */
+  public int activeConnections() {
+    return MAX_CONNECTIONS - connectionSlots.availablePermits();
+  }
+
   /** Begin accepting connections on a virtual thread. */
   public void start() {
     Thread.ofVirtual().name("relay-accept").start(this::acceptLoop);

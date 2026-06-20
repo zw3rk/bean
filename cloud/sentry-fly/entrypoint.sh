@@ -31,9 +31,11 @@ if [ -n "${SENTRY_NETWORKS:-}" ]; then
     peers=$(printenv "SENTRY_${up}_PEERS" 2>/dev/null || true)
     magic=$(printenv "SENTRY_${up}_MAGIC" 2>/dev/null || true)
     tp=$(printenv "SENTRY_${up}_TARGET_PEERS" 2>/dev/null || true)
+    inport=$(printenv "SENTRY_${up}_INBOUND_PORT" 2>/dev/null || true)
     [ -n "$peers" ] && NET_OPTS="$NET_OPTS -Dsentry.${net}.peers=${peers}"
     [ -n "$magic" ] && NET_OPTS="$NET_OPTS -Dsentry.${net}.magic=${magic}"
     [ -n "$tp" ] && NET_OPTS="$NET_OPTS -Dsentry.${net}.target.peers=${tp}"
+    [ -n "$inport" ] && NET_OPTS="$NET_OPTS -Dsentry.${net}.inbound.port=${inport}"
   done
   IFS=$OLDIFS
 else
@@ -41,7 +43,7 @@ else
   : "${SENTRY_NETWORK_MAGIC:=2}"
   : "${SENTRY_SENSOR_ID:=${FLY_REGION:-fly}-${SENTRY_NETWORK}}"
   NET_OPTS="-Dsentry.network=${SENTRY_NETWORK} -Dsentry.network.magic=${SENTRY_NETWORK_MAGIC} \
- -Dsentry.peers=${SENTRY_PEERS:-}"
+ -Dsentry.peers=${SENTRY_PEERS:-}${SENTRY_INBOUND_PORT:+ -Dsentry.inbound.port=${SENTRY_INBOUND_PORT}}"
 fi
 
 JVM="-XX:+UseContainerSupport -XX:+UseSerialGC -XX:MaxRAMPercentage=40.0 -XX:MaxMetaspaceSize=96m \
@@ -53,6 +55,8 @@ export SENTRY_AGENT_OPTS="$JVM \
  ${NET_OPTS} \
  -Dsentry.coordinator.url=${SENTRY_COORDINATOR_URL:-} \
  -Dsentry.coordinator.token=${SENTRY_COORDINATOR_TOKEN:-} \
+ ${SENTRY_ADVERTISE_V4:+-Dsentry.advertise.v4=${SENTRY_ADVERTISE_V4}} \
+ ${SENTRY_ADVERTISE_V6:+-Dsentry.advertise.v6=${SENTRY_ADVERTISE_V6}} \
  ${SENTRY_COLLECTOR_URL:+-Dsentry.collector.url=${SENTRY_COLLECTOR_URL}} \
  ${SENTRY_COLLECTOR_TOKEN:+-Dsentry.collector.token=${SENTRY_COLLECTOR_TOKEN}} \
  -Dsentry.spool.dir=/data/spool -Dsentry.out.dir=/data/out"

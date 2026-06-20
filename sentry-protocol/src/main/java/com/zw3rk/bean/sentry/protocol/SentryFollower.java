@@ -81,6 +81,12 @@ public final class SentryFollower {
   private final KnownSet knownSet;
   private final BodyCaptureCoordinator bodyCoordinator;
 
+  // Self-advertisement: the addresses we answer PeerSharing requests with (our own public inbound
+  // endpoint), so peers learn to dial us and push their mempool. Empty ⇒ we share nothing (the
+  // historical behaviour). Best-effort discovery; the reliable path is a pool-relay registration.
+  private final java.util.List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress>
+      advertisedSelf;
+
   public SentryFollower(
       Network network,
       SentryEventSink sink,
@@ -121,6 +127,38 @@ public final class SentryFollower {
       PeerSink peerSink,
       KnownSet knownSet,
       BodyCaptureCoordinator bodyCoordinator) {
+    this(
+        network,
+        sink,
+        hmacSecret,
+        hmacKeyId,
+        connector,
+        state,
+        config,
+        peerSink,
+        knownSet,
+        bodyCoordinator,
+        java.util.List.of());
+  }
+
+  /**
+   * As above, plus {@code advertisedSelf} — the addresses we answer PeerSharing requests with (our
+   * own public inbound endpoint), so peers discover and dial us to push their mempool. Empty ⇒ we
+   * share nothing.
+   */
+  public SentryFollower(
+      Network network,
+      SentryEventSink sink,
+      byte[] hmacSecret,
+      String hmacKeyId,
+      SentryConnector connector,
+      CaptureState state,
+      CaptureConfig config,
+      PeerSink peerSink,
+      KnownSet knownSet,
+      BodyCaptureCoordinator bodyCoordinator,
+      java.util.List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress>
+          advertisedSelf) {
     this.network = network;
     this.sink = sink;
     this.hmacSecret = hmacSecret.clone();
@@ -131,6 +169,7 @@ public final class SentryFollower {
     this.peerSink = peerSink;
     this.knownSet = knownSet;
     this.bodyCoordinator = bodyCoordinator;
+    this.advertisedSelf = java.util.List.copyOf(advertisedSelf);
   }
 
   /**
@@ -241,16 +280,16 @@ public final class SentryFollower {
         .name("sentry-serve-keepalive")
         .start(new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run);
 
-    // P2P peer discovery: only when PeerSharing was negotiated on BOTH sides. Serve-minimal — we
-    // answer the peer's address requests with an empty list (we share nothing) so its initiator
-    // never times out — while our initiator asks it for more sentry-peers (fed to the PeerSink).
+    // P2P peer discovery: only when PeerSharing was negotiated on BOTH sides. We answer the peer's
+    // address requests with our own public inbound endpoint ({@code advertisedSelf}) — so it learns
+    // to dial us and push its mempool — or an empty list when we advertise nothing; meanwhile our
+    // initiator asks it for more sentry-peers (fed to the PeerSink).
     if (config.peerSharing() && negotiatedPeerSharing >= Handshake.PEER_SHARING_ENABLED) {
       Thread.ofVirtual()
           .name("sentry-serve-peershare")
           .start(
               new PeerSharingServer(
-                      mux.responderChannel(MiniProtocolId.PEER_SHARING),
-                      amount -> java.util.List.of())
+                      mux.responderChannel(MiniProtocolId.PEER_SHARING), amount -> advertisedSelf)
                   ::run);
       Thread.ofVirtual().name("sentry-peershare").start(() -> peerShareLoop(mux, ctx, running));
     }

@@ -69,3 +69,13 @@ make sentry-fly-mem    # peak bytes the cgroup has used; ÷ 1048576 = MB. <~230 
   memory = "512mb"
   ```
   The heartbeat then reports per network: `net[preview:1/10 preprod:2/10 mainnet:3/10]`.
+- **Capture the mempool** (see
+  [`lode/plan/bean-sentry-componentize.md`](../../lode/plan/bean-sentry-componentize.md)): N2N
+  tx-submission is directional — the **dialer pushes** its mempool, the **acceptor receives** — so an
+  outbound-only sentry gets blocks but **no transactions**. To capture the mempool the sentry must
+  **accept inbound**: allocate IPs (`fly ips allocate-v6` free; `fly ips allocate-v4` $2/mo), add a
+  raw-TCP `[[services]]` per inbound port, and set `SENTRY_<NET>_INBOUND_PORT` + `SENTRY_ADVERTISE_V4`
+  /`SENTRY_ADVERTISE_V6` (advertised over PeerSharing so peers discover + dial us). The heartbeat then
+  shows `in=<inbound peers>` per network. Getting peers to dial in is best-effort (PeerSharing
+  trickle); the reliable feed is a cardano-node you control pointed at us via `localRoots`, or
+  registering as a pool relay.

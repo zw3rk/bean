@@ -94,6 +94,11 @@ public final class SentryInbound implements AutoCloseable {
     return network;
   }
 
+  /** Inbound peers currently dialing us on this network (for the heartbeat). */
+  public int inboundPeers() {
+    return relay.activeConnections();
+  }
+
   @Override
   public void close() {
     relay.close();
