@@ -253,19 +253,27 @@ Kupo/Ogmios/UtxoRPC servers have in-process HTTP e2e tests; CIP-14 is verified a
 The prerequisites the original deferred behind — asset-aware decode, a hash-bearing resume point, the
 off-heap storage layer — are all satisfied. Runnable via `make index-serve` (`BeanIndexMain`).
 
-**Documented integration seams** (the deliberately-deferred, node-coupled or upstream-tracking parts —
-each sits behind a clean abstraction so it slots in without reshaping the core):
+**Second pass (2026-06-20) — the previously-documented seams are now all implemented + tested**
+([roadmap](../plan/bean-index-roadmap.md)). Each landed behind its clean abstraction without reshaping
+the core:
 
-- **Live N2C chain-sync follow** — now a first-class SPI: `ChainSyncFollower` pumps a `BlockSource`
-  (resuming from the index tip) into the ingestor, and `ImmutableDbBackfill` is one built + tested source.
-  The remaining piece is a `BlockSource` wrapping an N2C LocalChainSync client over a live socket — that
-  client lives in `node-app`, so bean-index keeps it behind the SPI rather than depend upward or duplicate
-  the node's follow loop.
-- **Ogmios WS streaming + `submitTransaction`** — need the node's mini-protocols; co-locate the bridge with the node.
-- **Binary gRPC/HTTP-2 UtxoRPC transport** — vendors the `utxorpc.v1alpha` protos over the same `UtxoRpcService`
-  (the Connect-JSON transport is built).
-- **Production DEX / NFT-marketplace adapters** — the framework + a worked constant-product pricer + NFT floor
-  are built; each protocol's live script addresses + datum schema are added per
-  [research §6](../research/indexer/bean-index.md).
-- **Tier-2 reward amounts / per-epoch stake snapshot / treasury** — piggybacked from the node's LSQ, not re-derived.
-- **CIP-26 off-chain registry overlay** — an optional ticker/decimals/logo source layered over the on-chain CNT metadata.
+- **Live N2N follow** — `N2nBlockSource` (a `ChainSyncFollower.BlockSource` composed from
+  `Mux`+`HandshakeClient`+`ChainSyncClient`+`BlockFetchClient`, no `node-app` dep) follows a relay; the
+  gated IT decoded 50 live Preview wire blocks. **Live N2C** — `N2cClient` (a leaf client over a node's
+  local Unix socket, only `network-mux`/`network-protocols`) does `submitTx` + LSQ `query`.
+- **Ogmios WS streaming + `submitTransaction`** — `OgmiosWebSocketServer` (hand-rolled RFC 6455) streams the
+  `nextBlock` firehose from the `BlockStore`; `submitTransaction` proxies to a `TxSubmitter` (the `N2cClient`).
+- **Binary gRPC/HTTP-2 UtxoRPC transport** — a binary-protobuf Connect transport (`application/proto`,
+  `Protobuf`+`U5cProto` against the canonical `utxorpc/spec` field numbers) alongside the Connect-JSON one,
+  byte-compatible without a protoc/grpc-java codegen toolchain the offline build can't fetch.
+- **Production DEX / NFT-marketplace adapters** — `MinswapV2Adapter`, `SundaeSwapV3Adapter`, and the
+  `jpgStoreV3Decoder`, each against the protocol's verified datum schema + mainnet identifiers
+  ([research §6](../research/indexer/bean-index.md)).
+- **Native-script bodies in `/scripts`** — `WitnessSet.NativeScriptWitness` retains the raw CBOR; indexed verbatim.
+- **Tier-2 reward amounts / stake distribution / treasury** — `LsqQueries` encodes the QueryIfCurrent queries,
+  piggybacked from the node's LSQ over `N2cClient`, not re-derived.
+- **Wallet gap-backfill** — `IndexBackfillClient` in `bean-wallet` HTTP-queries `/matches` (over the wire only;
+  no upward module dep).
+
+Remaining open work is **environment-gated live validation** (the N2C connection + DEX/NFT mainnet data +
+the oracle cross-check soak), not code.
