@@ -348,6 +348,130 @@ bean is an honest enforcing node when **all** are true:
 
 ---
 
+## 9. Actionable backlog (decomposed steps)
+
+The §4 workstreams broken into **PR-sized, independently shippable steps**. Each step:
+`[ ] HE-<id> — task — deliverable / acceptance signal (deps; size)`. Size = **S** (<½ day),
+**M** (~1–2 days), **L** (~a week), **XL** (multi-week / its own sub-plan). "infra" = needs a
+live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is dependency order.
+**Start with HE-D1** — the reject harness gates every enforce flip.
+
+### WS-D — reject-side / adversarial corpus (foundational; build first)
+- [ ] **HE-D1** — reject harness skeleton. `make verify-rejects` loads negative vectors and asserts
+      bean rejects each with an **expected verdict class**; a layer's flip is blocked until its
+      corpus is green. *Acceptance:* runner green on an initial vector; documented vector format.
+      (deps: none; **M**)
+- [ ] **HE-D2** — header negative vectors: mutated KES sig, wrong VRF proof,
+      replayed/rotated-out/skipped opcert counter, out-of-window KES period, σ-too-low leader,
+      malformed header (negative slot). *Acceptance:* `HeaderValidator.verify` → false for each.
+      (deps: HE-D1; **M**)
+- [ ] **HE-D3** — phase-1 negative vectors, one per rule class: input-not-in-UTxO (double-spend),
+      value-not-conserved, fee-too-small, max-tx-size, max-val-size, missing/extraneous/bad witness,
+      wrong-network output, expired validity interval, duplicate inputs, metadata >64 B.
+      *Acceptance:* `LedgerValidator` throws the matching `ValidationException` class for each.
+      (deps: HE-D1; **L**)
+- [ ] **HE-D4** — phase-2 negative vectors: over-budget script, failing validator, wrong redeemer,
+      missing datum, bad `script_data_hash`. *Acceptance:* `Phase2Validator` verdict = invalid.
+      (deps: HE-D1; **M**)
+- [ ] **HE-D5** — tx-fuzzer mutation source: mutate real on-chain blocks/txs into corpus vectors
+      (byte-flip a sig, drop a witness, inflate an output, expire the interval). *Acceptance:*
+      generated vectors feed HE-D2/3/4. (deps: HE-D1, `tx-fuzzer`; **M**)
+- [ ] **HE-D6** — differential pinning: for a representative subset, submit the manufactured-invalid
+      tx to a stock cardano-node (mempool) / build the invalid block on a devnet and confirm the node
+      rejects with a matching error class — pin bean's reject set to the node's, not our opinion.
+      *Acceptance:* subset verdicts match the node. (deps: HE-D2/3/4; **L**, infra)
+
+### WS-A — header enforcement (near-term: machinery + accept-side already done)
+- [ ] **HE-A1** — plumb `enforceValidation` into the single-peer follow so a failed
+      `HeaderValidator.verify` **halts-and-alerts** (today the flag stops at `BlockValidator`;
+      `HeaderMonitor` never rejects). *Acceptance:* single-peer enforce halts on an injected bad
+      header; monitor mode unchanged. (deps: none; **M**)
+- [ ] **HE-A2** — single-peer leader-σ uses the **live** per-epoch stake distribution past the
+      snapshot epoch (wire `LedgerStateTracker` σ into the monitor's verify), not the crypto-only
+      fallback. *Acceptance:* σ threshold enforced cross-boundary single-peer. (deps: HE-A1; **M**)
+- [ ] **HE-A3** — document multi-peer (`--ledger-peers`, `PeerHeaderValidator` already enforces) as
+      the recommended **enforcing topology**; single-peer enforce = halt. *Acceptance:* runbook +
+      startup banner reflect it. (deps: none; **S**)
+- [ ] **HE-A4** — header enforce soak: ≥3 epoch boundaries on Preprod **and** Preview in enforce
+      mode, **0 false-rejects**; recorded in a `lode/reports/` entry. (deps: HE-A1, HE-A2, HE-D2;
+      **L**, infra)
+- [ ] **HE-A5** — flip header-enforce default-on; keep `BEAN_ENFORCE_VALIDATION=0` kill-switch.
+      *Acceptance:* default follow enforces headers; revert verified. (deps: HE-A4; **S**)
+
+### WS-B — phase-1 enforcement + close the carve-outs
+- [ ] **HE-B1** — recurring **per-epoch** governance pparam enactment (remove the one-shot
+      `GovernanceEnactor` limit; owned by `conway-governance-pparam-enactment.md`). Then remove the
+      `ProposalDepositIncorrect` follow-path carve-out (`BlockValidator.java:276-285`) and enforce it.
+      *Acceptance:* enacted pparams refresh each boundary; carve-out gone; soak crosses a deposit
+      change clean. (deps: none; **L**)
+- [ ] **HE-B2** — authoritative live **CertState** (stake creds, delegations, pools, deposits,
+      DRep/committee/gov-action state) maintained across follow **and** reorg. The big enabler.
+      *Acceptance:* CertState cross-checks the node oracle at an epoch boundary. (deps: none; **XL** —
+      promote to its own sub-plan.)
+- [ ] **HE-B3** — enable the deferred governance-state checks on top of CertState: DisallowedVoters,
+      GovActionsDoNotExist, InvalidPrevGovActionId, VotingOnExpiredGovAction, return-account
+      existence. *Acceptance:* each enforced + a negative vector (HE-D3) rejects. (deps: HE-B2; **L**)
+- [ ] **HE-B4** — include pool-registration in value conservation once pool/deposit CertState exists.
+      *Acceptance:* pool-reg conservation enforced; reg/dereg deposit accounted. (deps: HE-B2; **M**)
+- [ ] **HE-B5** — audit every decode-but-don't-validate (`ConwayTx` `skipValue`) for a
+      validity-relevant field; emit a startup `DEFERRED:<rule>` list so the node is honest about gaps.
+      *Acceptance:* audit doc + the `DEFERRED:` list printed. (deps: none; **M**)
+- [ ] **HE-B6** — phase-1 enforce soak (Preprod + Preview, incl. a hard-fork crossing), **0
+      false-rejects**, then default-on. (Accept-side already testnet-validated; this re-confirms with
+      carve-outs closed.) (deps: HE-B1, HE-B3, HE-B4, HE-D3; **M**, infra)
+
+### WS-C — phase-2: eliminate the `is_valid` trust (the long pole)
+- [ ] **HE-C1** — reference-script resolution from the UTxO/resolved outputs: fix the snapshot
+      loaders that drop `referenceScript`; resolve intra-block. *Acceptance:* real validators no
+      longer report "no Plutus script found"; on-chain differential improves. (deps: none; **L**)
+- [ ] **HE-C2** — byte-exact ScriptContext V1/V2/V3: finish B5 (proposals); verify every TxInfo field
+      vs the ctxdump / `TranslationGolden` oracle. *Acceptance:* TranslationGolden green for all
+      versions. (deps: none; **L**)
+- [ ] **HE-C3** — exact cost model + `script_data_hash`: compute and **match** `script_data_hash`
+      (`ConwayTx.java:342` no longer skipped); language views; **bit-exact** CPU/mem budget
+      accounting (kills the ~7× memory false-exhaust). *Acceptance:* budget matches the node on a
+      corpus + the conformance goldens. (deps: HE-C2; **L**)
+- [ ] **HE-C4** — close the eval tails (`HEAD_LIST` ~98×, etc.) to 0 on a fresh post-fix soak.
+      *Acceptance:* tails = 0. (deps: HE-C1, HE-C2, HE-C3; **M**, infra)
+- [ ] **HE-C5** — from-genesis / broad-history differential: recompute `is_valid` for a large window
+      (from genesis on testnet; sampled on mainnet) and match the chain's flag **exactly both
+      directions** (0 mismatches). *Acceptance:* 0 mismatches over the window. (deps: HE-C4; **XL**,
+      infra)
+- [ ] **HE-C6** — add the block-path phase-2 enforce (recompute → **reject on `is_valid`
+      mismatch**); remove the trust at `BlockValidator.java:202,220` + the `LedgerValidator`
+      apply-as-invalid decision; default-off until HE-C1..C5 green; mempool stays enforcing.
+      *Acceptance:* trust-point register (§6) loses its phase-2 entries. (deps: HE-C5, HE-D4; **M**)
+
+### WS-E — cross-cutting (do alongside; some gate the flips)
+- [ ] **HE-E1** — structured reject telemetry (verdict class, slot, txid/header-hash, peer) + a
+      production divergence-rate alarm. (deps: none; **M**)
+- [ ] **HE-E2** — startup banner printing the true per-layer/per-path posture (honest self-report).
+      (deps: none; **S**)
+- [ ] **HE-E3** — kill-switch verification: per-layer enforce env flags + instant revert tested.
+      (deps: HE-A5/HE-B6 exist; **S**)
+- [ ] **HE-E4** — drive the trust-point register (§6) to "none unjustified" — a tracking checklist
+      asserting each entry eliminated/justified. (deps: HE-A1, HE-B1/B3/B4, HE-C6; **S**, tracking)
+- [ ] **HE-E5** — mainnet **monitor** soak harness (from a mainnet Mithril snapshot) per layer.
+      *Hard dependency:* off-heap UTxO ladder (ADR-0006/0010) so mainnet sync doesn't OOM.
+      *Acceptance:* clean mainnet monitor run per layer. (deps: off-heap storage; **XL**, infra)
+- [ ] **HE-E6** — per-layer **mainnet** enforce flips, one layer at a time, after a clean mainnet
+      monitor. (deps: HE-E5 + the layer's testnet default-on; **L**, infra, owner-gated)
+
+### Critical path (shortest route to "enforcing on testnet")
+```
+HE-D1 ─┬─► HE-D2 ─► HE-A1 ─► HE-A2 ─► HE-A4(soak) ─► HE-A5      (headers default-on)
+       ├─► HE-D3 ─► HE-B1 ─────────────────────────► HE-B6      (phase-1 default-on, carve-out closed)
+       │            HE-B2(XL CertState) ─► HE-B3/B4 ─┘
+       └─► HE-D4 ─► HE-C1..C4 ─► HE-C5(genesis diff) ─► HE-C6   (phase-2 stops trusting is_valid)
+                                                          │
+   then ► HE-E5(mainnet monitor, needs off-heap) ─► HE-E6(mainnet enforce, per layer)
+```
+**Nearest wins:** HE-D1→D2→A1→A2 then the HE-A4 soak ⇒ headers enforced by default. In parallel
+HE-D3→B1 closes the phase-1 carve-out. **Long poles:** HE-B2 (CertState) and HE-C5 (from-genesis
+phase-2 differential). **Last:** mainnet (HE-E5/E6), gated on off-heap storage.
+
+---
+
 *Refs:* [../reports/2026-06-16-oracle-match-validation.md](../reports/2026-06-16-oracle-match-validation.md)
 (current soak truth) · [../roadmap.md](../roadmap.md) §9 (stale on G1/header-flag — see §2) ·
 [phase-2-enforcement.md](phase-2-enforcement.md) · [block-producer-readiness.md](block-producer-readiness.md)
