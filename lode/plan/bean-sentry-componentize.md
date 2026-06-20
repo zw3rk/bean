@@ -121,17 +121,16 @@ as deferred-with-reasons (2b above); this plan reflects what landed. Recovery po
 
 ## Follow-ups (noted, not done)
 
-1. **Engineering — peerselection live-connection integration** (the deferred 2b, *gated on a master
-   framework change, benefits node-app too*). Today `MuxConnectionManager`'s `PeerConnection` does not
-   expose the mux and `activate`/`deactivate` are no-op seams, so connections cannot start/stop
-   arbitrary mini-protocols. **Task:** extend `ConnectionManager`/`PeerConnection` with a
-   protocol-installer hook (e.g. `activate` attaches a supplied set of mini-protocol handlers). Then
-   **node-app** can drive *live churn* through `PeerSelectionLoop` (its own documented follow-up,
-   `GovernorPeerProvider`), and **the sentry** can retire `SentryFollower`/`PeerPool`/the governor
-   onto the framework (its connections attach the capture consumer + empty-chain responders +
-   KeepAlive). Until that seam exists, the sentry's own follower is the right fit for a ledger-free
-   observer — do not pioneer it here. (The sentry still gains no `LedgerPeerDiscovery` value, being
-   ledger-free; the win would be unifying the connection lifecycle, not peer selection.)
+1. **Engineering — sentry outbound on the peer-selection framework.** Detailed spec:
+   [sentry-outbound-on-peerselection](sentry-outbound-on-peerselection.md). In short: it is **not** a
+   framework *interface* change (the `PeerConnection.activate()` hook already exists — `MuxConnection
+   Manager` just leaves it a no-op); the task is a sentry `CaptureConnectionManager` whose `activate()`
+   attaches the capture follow, driven by one `PeerSelectionLoop` per network, retiring
+   `SentryFollower`/`PeerPool`/the `SentryAgent` governor. The real win is the framework's
+   metrics-weighted churn (`byQuality` over `MutablePeerMetrics`) — the same "keep the fast peers"
+   benefit #76 gives node-app, framework-native. Deferred (the current outbound works); the sentry is
+   the simplest place to *prove* the framework's live integration, de-risking node-app's later
+   `MultiPeerFollower` → framework migration.
 
 2. **Ops — feed the mempool deterministically.** Inbound capture works, but `in=` only moves when a
    peer dials us; PeerSharing self-advertisement is slow/uncertain. Point a cardano-node you control
