@@ -41,8 +41,17 @@ public final class EventIdDedup {
         };
   }
 
-  /** Returns {@code true} the first time {@code eventId} is seen, {@code false} on a duplicate. */
-  public synchronized boolean firstSight(String eventId) {
-    return seen.put(eventId, Boolean.TRUE) == null;
+  /**
+   * Whether {@code eventId} is already recorded as durable — a pure check that does <b>not</b> mark
+   * it. The ingest checks this while accepting a batch and only {@link #record}s after a successful
+   * flush, so a flush failure never deduplicates an event away before it is persisted.
+   */
+  public synchronized boolean contains(String eventId) {
+    return seen.containsKey(eventId);
+  }
+
+  /** Mark {@code eventId} durable. Call only <b>after</b> the event has been flushed. */
+  public synchronized void record(String eventId) {
+    seen.put(eventId, Boolean.TRUE);
   }
 }

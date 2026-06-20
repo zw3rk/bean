@@ -138,7 +138,6 @@ public final class IngestServer implements AutoCloseable {
         return;
       }
 
-      int events = 0;
       int raw = 0;
       int deduped = 0;
       for (byte[] record : batch.rawRecords()) {
@@ -146,16 +145,22 @@ public final class IngestServer implements AutoCloseable {
           raw++;
         }
       }
+      // C1: accept first, make durable, then record the dedup keys. Recording only AFTER a
+      // successful flush keeps the retry idempotent WITHOUT losing events when the flush fails — a
+      // failed flush 503s with nothing marked seen, so the edge's retry re-accepts and persists.
+      java.util.LinkedHashSet<String> accepted = new java.util.LinkedHashSet<>();
       for (byte[] record : batch.eventRecords()) {
         SentryEvent event = SentryEventCodec.decode(record);
-        if (dedup.firstSight(event.eventId())) {
-          metadata.accept(event);
-          events++;
-        } else {
-          deduped++;
+        String id = event.eventId();
+        if (dedup.contains(id) || !accepted.add(id)) {
+          deduped++; // already durable from a prior batch, or a duplicate within this batch
+          continue;
         }
+        metadata.accept(event);
       }
-      metadata.flush(); // make the batch durable before acknowledging it
+      metadata.flush(); // durable BEFORE we mark anything seen or reply 200
+      accepted.forEach(dedup::record);
+      int events = accepted.size();
 
       batches.incrementAndGet();
       eventsIngested.addAndGet(events);

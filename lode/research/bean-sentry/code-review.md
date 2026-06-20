@@ -29,7 +29,11 @@ follower (`SentryFollower`), and the central `IngestServer`. Findings are unfixe
 
 ## Correctness
 
-### C1 — Ingest can silently lose a batch's events on a flush failure _(moderate)_
+### C1 — Ingest can silently lose a batch's events on a flush failure _(moderate)_ — ✅ FIXED (2026-06-20)
+> Fixed: `IngestServer` now accepts → `flush()` → `dedup.record()` (was: record before flush).
+> `EventIdDedup.firstSight` split into `contains` (check) + `record` (mark-after-flush); intra-batch
+> dups handled via a per-batch set. Regression: `Regression_C1_ingest_flush_before_dedup`.
+
 `IngestServer.handleBatch` orders `dedup.firstSight(eventId)` → `metadata.accept(event)` → (after the
 loop) `metadata.flush()`. `firstSight` records the id as *seen* **before** `flush()` makes it durable.
 If `flush()` throws (disk full) or any later record in the batch throws, the reply is 503 and the edge
