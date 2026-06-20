@@ -28,11 +28,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A durable encoding of the ledger state (tip + UTxO) in our own CBOR format, so
- * a node can persist its state and reload it without replaying the chain. The
- * encoding is <b>deterministic</b> — entries and asset bundles are written in a
- * canonical (unsigned-lexicographic) order — so re-encoding a reloaded snapshot
- * yields byte-identical output.
+ * A durable encoding of the ledger state (tip + UTxO) in our own CBOR format, so a node can persist
+ * its state and reload it without replaying the chain. The encoding is <b>deterministic</b> —
+ * entries and asset bundles are written in a canonical (unsigned-lexicographic) order — so
+ * re-encoding a reloaded snapshot yields byte-identical output.
  *
  * <pre>
  *   snapshot = [ 1(version), tipSlot, tipHash, [ entry* ] ]
@@ -41,8 +40,8 @@ import java.util.Map;
  *   asset    = [ policyId, assetName, quantity ]
  * </pre>
  *
- * <p>(This is our snapshot format, distinct from the upstream UTxO-HD MemPack
- * tables we bootstrap from; the off-heap streaming variant belongs to storage.)
+ * <p>(This is our snapshot format, distinct from the upstream UTxO-HD MemPack tables we bootstrap
+ * from; the off-heap streaming variant belongs to storage.)
  */
 public final class LedgerSnapshot {
 
@@ -58,14 +57,14 @@ public final class LedgerSnapshot {
 
     CborWriter w = new CborWriter();
     w.writeArrayHeader(4);
-    w.writeUInt(1); // version
+    w.writeUInt(2); // version — 2 appends the reference-script tuple per entry (HE-C1)
     w.writeUInt(tip.slot());
     w.writeBytes(tip.hash());
     w.writeArrayHeader(entries.size());
     for (Map.Entry<Transaction.Input, UtxoEntry> e : entries) {
       Transaction.Input in = e.getKey();
       UtxoEntry entry = e.getValue();
-      w.writeArrayHeader(6);
+      w.writeArrayHeader(7); // v2: +1 for the reference-script tuple
       w.writeBytes(in.txId());
       w.writeUInt(in.index());
       w.writeUInt(entry.coin());
@@ -85,8 +84,31 @@ public final class LedgerSnapshot {
         w.writeBytes(a.getKey().assetName());
         w.writeUInt(a.getValue().longValue()); // unsigned bits; UTxO asset quantities are uint64
       }
+      writeRefScript(w, entry); // v2: the reference script (HE-C1) — so it survives a save/resume
     }
     return w.toByteArray();
+  }
+
+  // The v2 per-entry reference-script tuple [tag, scriptCbor, scriptHash, refScriptSize]: tag 0
+  // none,
+  // 1 PlutusV1, 2 PlutusV2, 3 PlutusV3, 4 native (hash only). Carrying it is what lets a reference
+  // script created on the live chain survive bean's own snapshot save → resume (HE-C1); without it
+  // a
+  // post-resume validator that references the script reports "no Plutus script found".
+  private static void writeRefScript(CborWriter w, UtxoEntry entry) {
+    WitnessSet.PlutusScript rs = entry.referenceScript();
+    byte[] hash = entry.referenceScriptHash();
+    w.writeArrayHeader(4);
+    if (rs != null) {
+      w.writeUInt(rs.language().ordinal() + 1L); // V1→1, V2→2, V3→3
+      w.writeBytes(rs.cbor());
+      w.writeBytes(hash != null ? hash : rs.scriptHash());
+      w.writeUInt(entry.refScriptSize());
+    } else if (hash != null) {
+      w.writeUInt(4).writeBytes(new byte[0]).writeBytes(hash).writeUInt(entry.refScriptSize());
+    } else {
+      w.writeUInt(0).writeBytes(new byte[0]).writeBytes(new byte[0]).writeUInt(0);
+    }
   }
 
   /** Decode a snapshot produced by {@link #encode}. */
@@ -94,7 +116,7 @@ public final class LedgerSnapshot {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     r.readArrayHeader(); // [version, slot, hash, entries]
     long version = r.readUInt();
-    if (version != 1) {
+    if (version != 1 && version != 2) {
       throw new IllegalStateException("unknown ledger-snapshot version " + version);
     }
     LedgerPoint tip = new LedgerPoint(r.readUInt(), bytes(r.readByteString()));
@@ -119,12 +141,41 @@ public final class LedgerSnapshot {
       for (long j = 0; j < assetCount; j++) {
         r.readArrayHeader(); // [policy, name, quantity]
         AssetId asset = new AssetId(bytes(r.readByteString()), bytes(r.readByteString()));
-        assets.put(asset, r.readBigInteger()); // unsigned: snapshot quantities span the uint64 range
+        assets.put(
+            asset, r.readBigInteger()); // unsigned: snapshot quantities span the uint64 range
       }
       MultiAsset ma = assets.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(assets);
-      utxo.put(new Transaction.Input(txId, index), new UtxoEntry(coin, cred, ma));
+      UtxoEntry entry =
+          version >= 2 ? readEntryV2(r, coin, cred, ma) : new UtxoEntry(coin, cred, ma);
+      utxo.put(new Transaction.Input(txId, index), entry);
     }
     return new Loaded(tip, utxo);
+  }
+
+  // Read the v2 reference-script tuple [tag, scriptCbor, scriptHash, refScriptSize] and rebuild the
+  // entry with its reference script (HE-C1). Mirrors {@link #writeRefScript}.
+  private static UtxoEntry readEntryV2(CborReader r, long coin, Credential cred, MultiAsset ma) {
+    r.readArrayHeader(); // [tag, cbor, hash, size]
+    int tag = (int) r.readUInt();
+    byte[] scriptCbor = bytes(r.readByteString());
+    byte[] scriptHash = bytes(r.readByteString());
+    int size = (int) r.readUInt();
+    return switch (tag) {
+      case 0 -> new UtxoEntry(coin, cred, ma);
+      case 1, 2, 3 ->
+          new UtxoEntry(
+              coin,
+              cred,
+              null,
+              ma,
+              new WitnessSet.PlutusScript(
+                  WitnessSet.PlutusScript.Language.values()[tag - 1], scriptCbor),
+              scriptHash,
+              null,
+              size);
+      case 4 -> new UtxoEntry(coin, cred, null, ma, null, scriptHash, null, size);
+      default -> throw new IllegalStateException("unknown reference-script tag " + tag);
+    };
   }
 
   private static int compareInputs(

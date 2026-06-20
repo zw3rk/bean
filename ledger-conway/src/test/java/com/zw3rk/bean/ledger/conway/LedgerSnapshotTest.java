@@ -103,6 +103,47 @@ final class LedgerSnapshotTest {
   }
 
   @Test
+  void roundTripsReferenceScripts() {
+    // HE-C1: a reference script created on the live chain must survive bean's snapshot save/resume
+    // —
+    // otherwise a post-resume validator that references it reports "no Plutus script found". The v1
+    // format dropped it; v2 carries the [tag, cbor, hash, size] tuple per entry.
+    WitnessSet.PlutusScript refScript =
+        new WitnessSet.PlutusScript(
+            WitnessSet.PlutusScript.Language.V3,
+            new byte[] {0x01, 0x01, 0x00, 0x24, (byte) 0x80, 0x01});
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(
+        in(0x0E),
+        new UtxoEntry(
+            2_000_000, Credential.scriptHash(fill(28, 0x66)), MultiAsset.EMPTY, refScript));
+    utxo.put(
+        in(0x0F),
+        new UtxoEntry(1_000_000, Credential.keyHash(fill(28, 0x77)), MultiAsset.EMPTY)); // no ref
+    LedgerPoint tip = new LedgerPoint(300, fill(32, 0xEF));
+
+    byte[] bytes1 = LedgerSnapshot.encode(tip, utxo);
+    LedgerSnapshot.Loaded loaded = LedgerSnapshot.decode(bytes1);
+
+    UtxoEntry withRef = loaded.utxo().get(in(0x0E));
+    assertEquals(
+        WitnessSet.PlutusScript.Language.V3,
+        withRef.referenceScript().language(),
+        "reference-script language preserved");
+    assertArrayEquals(
+        refScript.cbor(), withRef.referenceScript().cbor(), "reference-script bytes preserved");
+    assertArrayEquals(
+        refScript.scriptHash(), withRef.referenceScriptHash(), "reference-script hash preserved");
+    assertTrue(
+        loaded.utxo().get(in(0x0F)).referenceScript() == null, "a no-ref entry stays no-ref");
+
+    assertArrayEquals(
+        bytes1,
+        LedgerSnapshot.encode(loaded.tip(), loaded.utxo()),
+        "v2 encoding is deterministic across a reload");
+  }
+
+  @Test
   void ledgerDbWritesAndReloads() {
     Map<Transaction.Input, UtxoEntry> utxo = sampleUtxo();
     LedgerPoint tip = new LedgerPoint(100, fill(32, 0xAB));
