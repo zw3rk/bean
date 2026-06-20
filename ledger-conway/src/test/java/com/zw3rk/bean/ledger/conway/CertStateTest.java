@@ -1,0 +1,84 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Arrays;
+import org.junit.jupiter.api.Test;
+
+/** The B2.1 CertState skeleton: an immutable, deposit-recording fold of the core cert types. */
+final class CertStateTest {
+
+  private static Credential keyCred(int b) {
+    byte[] hash = new byte[28];
+    Arrays.fill(hash, (byte) b);
+    return new Credential(false, hash);
+  }
+
+  @Test
+  void foldsRegistrationDelegationAndDeposits() {
+    Credential staker = keyCred(0x01);
+    Credential drep = keyCred(0x02);
+    String pool = "a0".repeat(28); // 28-byte hex pool id
+
+    CertState s =
+        CertState.EMPTY
+            .registerPool(pool, 500_000_000L)
+            .registerStakeKey(staker, 2_000_000L)
+            .delegate(staker, pool)
+            .registerDRep(drep, 500_000_000L);
+
+    assertTrue(s.isPoolRegistered(pool));
+    assertEquals(500_000_000L, s.poolDeposit(pool).orElseThrow(), "pool deposit recorded as paid");
+    assertTrue(s.isStakeRegistered(staker));
+    assertEquals(2_000_000L, s.stakeDeposit(staker).orElseThrow(), "key deposit recorded as paid");
+    assertEquals(pool, s.delegationOf(staker).orElseThrow(), "delegation recorded");
+    assertTrue(s.isDRepRegistered(drep));
+  }
+
+  @Test
+  void unregisterStakeKeyRemovesDepositAndDelegation() {
+    Credential staker = keyCred(0x03);
+    String pool = "b1".repeat(28);
+    CertState s = CertState.EMPTY.registerStakeKey(staker, 2_000_000L).delegate(staker, pool);
+    CertState after = s.unregisterStakeKey(staker);
+
+    assertFalse(after.isStakeRegistered(staker), "stake credential gone");
+    assertTrue(after.delegationOf(staker).isEmpty(), "its delegation gone");
+    assertTrue(after.stakeDeposit(staker).isEmpty(), "its deposit record gone");
+    // The original value is unchanged — folds are immutable.
+    assertTrue(s.isStakeRegistered(staker), "the prior value is not mutated");
+  }
+
+  @Test
+  void poolRetirementAndDrepUnregistration() {
+    String pool = "c2".repeat(28);
+    Credential drep = keyCred(0x04);
+    CertState s = CertState.EMPTY.registerPool(pool, 500_000_000L).registerDRep(drep, 2_000_000L);
+    assertFalse(s.retirePool(pool).isPoolRegistered(pool), "retired pool removed");
+    assertFalse(s.unregisterDRep(drep).isDRepRegistered(drep), "unregistered DRep removed");
+  }
+
+  @Test
+  void emptyHasNothingRegistered() {
+    assertFalse(CertState.EMPTY.isStakeRegistered(keyCred(0x09)));
+    assertTrue(CertState.EMPTY.poolDeposit("d3".repeat(28)).isEmpty());
+  }
+}
