@@ -5,10 +5,30 @@ title: "Peer stickiness by delivery speed — keep the fastest-serving peers acr
 
 # Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 
-**Date:** 2026-06-21 · **Status:** implemented (`StickyPeers.wrap` delivery-ranked +
-`MultiPeerFollower.servedAtMillis` + `FullNodeMain` wiring; pending live validation) · **Source:** the
+**Date:** 2026-06-21 · **Status:** implemented + deployed + live-validated (churn/retention);
+forge-diffusion KPI pending next forge · **Source:** the
 `--ledger-peers` experiment (#75) and the orphan analysis in
 [research/performance/forge-adopt-latency.md](../research/performance/forge-adopt-latency.md).
+
+## Live validation (darwin-2, bundle `5db34850`, 2026-06-20)
+
+Deployed onto the 20-pool Preview producer (`--ledger-peers 20`); re-folded from the dl1333
+snapshot and **caught up to the live tip in ~3.5 min (2 s behind wall-clock), no orphan/reorg/wedge**.
+Reconcile cycles (60 s) observed at the tip confirm the mechanism:
+
+- **At-tip tip-servers are retained across every cycle (0 drops):** `3.70.89.92`, `18.185.163.167`,
+  `44.204.140.225` — the peers the `adopted run via …` log shows actively delivering live blocks.
+  Pre-#76 FIFO would age these to the head and drop them once they had been serving a while.
+- **Cold / catch-up-only peers are correctly released:** `130.162.231.122` served the entire
+  catch-up backlog (519 runs) then stopped delivering at the tip; it aged out of the 180 s hot
+  window and was churned once cold — the intended behaviour.
+- **Aggregate churn stays ~8–9/cycle**, but that is the *cold majority* (≈15 of 20 ledger-sampled
+  relays that never deliver the tip) plus registry-drain headroom — not the hot set. #76 changes
+  *which* peers drop (the cold), not the churn fraction.
+
+The remaining KPI is the on-chain proof: the next forged block should get pulls and be adopted,
+versus the pre-#76 baseline where block 4402207 got **0 pulls and orphaned** (the failure #76
+targets). Watch `forge-diffusion.csv` after the next leader slot.
 
 ## 1. Premise — what we're fixing
 
