@@ -19,10 +19,12 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.testkit.RejectCorpus;
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -117,5 +119,57 @@ final class Phase1RejectCorpusTest {
         ValidationException.class,
         "",
         () -> validator.applyTransaction(tx, ws));
+  }
+
+  @Test
+  void rejectsADisallowedVoter() {
+    // HE-B3 / GOV DisallowedVoters: the constitutional committee may not vote on an UpdateCommittee
+    // action (cardano-ledger NoVotingAllowed). With a resolver that resolves the voted action's
+    // type, this is enforced. Balanced + correctly witnessed, so DisallowedVoters is the sole
+    // failure. (The state-dependent vote checks — GovActionsDoNotExist etc. — run monitor-only on
+    // the live follow; see GovStateChecks / BlockValidator.governanceDivergences.)
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {20});
+    Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x0C), 0);
+    Governance.GovAction update =
+        new Governance.GovAction.UpdateCommittee(
+            Optional.empty(),
+            List.of(),
+            List.of(),
+            new Governance.UnitInterval(BigInteger.ONE, BigInteger.TWO));
+    Governance.Voter cc = new Governance.Voter(Governance.Role.CC_HOT_KEY, filled(28, 0x07));
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(spent),
+            List.of(output(1_000_000)),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            MultiAsset.EMPTY,
+            List.of(),
+            -1,
+            -1,
+            List.of(),
+            List.of(),
+            List.of(),
+            true,
+            new Governance.TxGovernance(
+                List.of(), Map.of(cc, Map.of(actionId, Governance.Vote.YES))));
+    LedgerValidator validator =
+        new LedgerValidator(
+            utxoWith(spent, 1_000_000),
+            null,
+            -1,
+            id -> id.equals(actionId) ? Optional.of(update) : Optional.empty());
+    RejectCorpus.expectThrows(
+        "phase1/DisallowedVoters",
+        ValidationException.class,
+        "DisallowedVoters",
+        () -> validator.applyTransaction(tx, witnessFor(txId)));
   }
 }

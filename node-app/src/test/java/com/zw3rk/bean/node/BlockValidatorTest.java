@@ -112,6 +112,97 @@ final class BlockValidatorTest {
         new Governance.TxGovernance(proposals, Map.of()));
   }
 
+  /** A governance tx casting the given votes (no proposals). */
+  private static Transaction txWithVotes(
+      byte[] txId,
+      List<Transaction.Input> inputs,
+      List<Transaction.Output> outputs,
+      long fee,
+      Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes) {
+    return new Transaction(
+        txId,
+        inputs,
+        outputs,
+        fee,
+        0,
+        0,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        -1,
+        List.of(),
+        List.of(),
+        List.of(),
+        true,
+        new Governance.TxGovernance(List.of(), votes));
+  }
+
+  @Test
+  void governanceDivergencesDetectVoteOnUnknownActionMonitorOnly() {
+    // HE-B3: a vote on a gov-action id bean has never seen tabled is GovActionsDoNotExist —
+    // detected
+    // monitor-only (a catch-up follower can legitimately lag the chain's proposals, so it must
+    // never
+    // halt an enforce-mode follower).
+    Governance.GovActionId tabledId = new Governance.GovActionId(filled(32, 0x01), 0);
+    Governance.GovActionId unknownId = new Governance.GovActionId(filled(32, 0x02), 0);
+    Governance.ProposalProcedure tabled =
+        new Governance.ProposalProcedure(
+            100, filled(29, 0xE0), new Governance.GovAction.InfoAction());
+    GovState govState = GovState.seeded(Map.of(tabledId, tabled), Map.of());
+    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x09));
+
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x05), 0);
+    Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
+    live.put(spent, UtxoEntry.ofCoin(1_000_000));
+    Transaction tx =
+        txWithVotes(
+            Blake2b.hash256(new byte[] {9}),
+            List.of(spent),
+            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(999_900))),
+            100,
+            Map.of(drep, Map.of(unknownId, Governance.Vote.YES)));
+    ConwayBlockBody body = new ConwayBlockBody(List.of(blockTx(tx)));
+
+    // Enforce mode — to prove the gov-state check is STILL monitor-only.
+    BlockValidator v = new BlockValidator(live, null, -1, true);
+    v.setGovStateSource(() -> govState);
+
+    List<String> diverge = v.governanceDivergences(body);
+    assertEquals(1, diverge.size(), diverge.toString());
+    assertTrue(diverge.get(0).contains("GovActionsDoNotExist"), diverge.get(0));
+
+    // check() must not throw on it even in enforce mode (phase-1 agrees → returns true).
+    assertTrue(v.check(10, body), "gov-state divergences are monitor-only, never enforced");
+  }
+
+  @Test
+  void governanceDivergencesEmptyWhenVoteTargetsAKnownAction() {
+    Governance.GovActionId tabledId = new Governance.GovActionId(filled(32, 0x01), 0);
+    Governance.ProposalProcedure tabled =
+        new Governance.ProposalProcedure(
+            100, filled(29, 0xE0), new Governance.GovAction.InfoAction());
+    GovState govState = GovState.seeded(Map.of(tabledId, tabled), Map.of());
+    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x09));
+
+    Transaction tx =
+        txWithVotes(
+            Blake2b.hash256(new byte[] {10}),
+            List.of(),
+            List.of(),
+            0,
+            Map.of(drep, Map.of(tabledId, Governance.Vote.YES)));
+    ConwayBlockBody body = new ConwayBlockBody(List.of(blockTx(tx)));
+
+    BlockValidator v = new BlockValidator(new HashMap<>(), null, -1);
+    v.setGovStateSource(() -> govState);
+    assertEquals(List.of(), v.governanceDivergences(body), "a vote on a tabled action agrees");
+  }
+
   @Test
   void refreshProtocolParamsUpdatesTheGovDepositCheck() {
     // Regression for the live Preview divergence (slot 114946925, epoch 1330): governance LOWERED

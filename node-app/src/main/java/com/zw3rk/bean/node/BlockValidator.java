@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.GovStateChecks;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
@@ -88,6 +90,12 @@ public final class BlockValidator {
   // FullNodeMain). Null until wired, in which case the vote check defers (never false-rejects).
   private Supplier<GovState> govStateSource;
 
+  // GOV (HE-B3): supplies the live cert state (CertStateTracker) so the always-monitor-only
+  // gov-state checks (return-account existence) can judge against registered stake credentials.
+  // Null until wired → the check fail-opens (GovStateChecks tolerates a null state). See
+  // governanceDivergences.
+  private Supplier<CertState> certStateSource;
+
   // Phase-2: the network's slot→POSIX SlotTime for the ScriptContext validity interval. Wired after
   // construction (FullNodeMain knows the network). Null until wired → phase-2 emits raw slots in
   // txInfoValidRange (the legacy behaviour; correct shape, wrong unit).
@@ -143,6 +151,15 @@ public final class BlockValidator {
    */
   public void setGovStateSource(Supplier<GovState> govStateSource) {
     this.govStateSource = govStateSource;
+  }
+
+  /**
+   * Wire the live cert state (the {@link com.zw3rk.bean.node.CertStateTracker}) so the HE-B3
+   * always-monitor-only gov-state checks ({@link #governanceDivergences}) can judge a proposal's
+   * deposit-return account against the registered stake credentials. Optional — null fail-opens.
+   */
+  public void setCertStateSource(Supplier<CertState> certStateSource) {
+    this.certStateSource = certStateSource;
   }
 
   /**
@@ -248,6 +265,46 @@ public final class BlockValidator {
   }
 
   /**
+   * The HE-B3 state-dependent GOV divergences in {@code body} — <b>always monitor-only</b>, never
+   * enforced. These judge a block's votes/proposals against bean's accumulated governance/cert view
+   * ({@link GovStateChecks}): {@code GovActionsDoNotExist} (a vote on an action not tabled in the
+   * parent {@link GovState}) and {@code ProposalReturnAccountDoesNotExist} (a proposal whose
+   * deposit-return account stake credential is not registered in the live {@link CertState}).
+   * Unlike the enforceable phase-1 set, these can legitimately lag the chain while bean catches up
+   * or within a block whose earlier tx tables the action a later tx votes on — so rejecting on them
+   * risks a self-inflicted split. They feed the divergence telemetry; the enforce flip is gated on
+   * a clean live-GovState soak. The remaining two checks ({@code VotingOnExpiredGovAction}, {@code
+   * InvalidPrevGovActionId}) are implemented + unit-tested in {@link GovStateChecks} but await the
+   * live proposal-epoch / lineage-root populator before they can run here (a documented follow-up;
+   * see lode/plan/honest-enforcing-node.md HE-B3).
+   */
+  public List<String> governanceDivergences(ConwayBlockBody body) {
+    GovState gov = govStateSource == null ? null : govStateSource.get();
+    CertState certs = certStateSource == null ? null : certStateSource.get();
+    if (gov == null && certs == null) {
+      return List.of(); // nothing wired → fail-open
+    }
+    java.util.Set<Governance.GovActionId> known =
+        gov == null ? java.util.Set.of() : gov.tabledProposals().keySet();
+    List<String> out = new ArrayList<>();
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      Governance.TxGovernance txGov = bt.tx().governance();
+      if (txGov.isEmpty()) {
+        continue;
+      }
+      String id = HEX.formatHex(bt.tx().txId());
+      for (GovStateChecks.Divergence d : GovStateChecks.votesOnUnknownActions(txGov, known)) {
+        out.add(id + ": " + d.rule() + " — " + d.detail());
+      }
+      for (GovStateChecks.Divergence d :
+          GovStateChecks.unregisteredReturnAccounts(txGov.proposals(), certs)) {
+        out.add(id + ": " + d.rule() + " — " + d.detail());
+      }
+    }
+    return out;
+  }
+
+  /**
    * Check an adopted block: in monitor mode, log any divergences and return {@code true} (allow
    * adoption); in enforce mode, throw {@link ValidationException} on the first divergence so the
    * follower rejects the block. Returns {@code true} when bean's phase-1 agrees with the network.
@@ -299,6 +356,18 @@ public final class BlockValidator {
               + " proposal(s), "
               + votes
               + " voter(s))");
+    }
+    // HE-B3: the state-dependent GOV checks — always monitor-only (never enforced; see
+    // governanceDivergences), so they log but never halt the follower.
+    List<String> govState = governanceDivergences(body);
+    if (!govState.isEmpty()) {
+      System.err.println(
+          "⚠ block GOV-state divergence at slot "
+              + slot
+              + " ("
+              + govState.size()
+              + ", monitor-only): "
+              + String.join("; ", govState));
     }
     if (divergences.isEmpty()) {
       return true;
