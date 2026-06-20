@@ -1,0 +1,27 @@
+# bean-sentry-coordinator — Cloudflare Worker (lode/plan/bean-sentry-coordinator.md §4 B1).
+# Deploy: `npm install && npx wrangler deploy`.  Fill the KV id (npx wrangler kv namespace create
+# BLOOM_KV) and set the secret (npx wrangler secret put AUTH_TOKEN).
+name = "bean-sentry-coordinator"
+main = "src/worker.ts"
+compatibility_date = "2025-06-01"
+
+# R2 — where bodies live; the Worker is the ONLY thing with bucket access.
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "bean-sentry"
+
+# KV — holds the latest per-network bloom snapshot the cron rebuilds.
+[[kv_namespaces]]
+binding = "BLOOM_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Rebuild the known-bodies bloom every minute.
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+BLOOM_M = "1048576"     # bloom bits (~128 KB; ~100k recent ids @ ~1% FPR)
+BLOOM_K = "7"
+PUT_TTL_SECONDS = "90"
+# AUTH_TOKEN is a secret (bearer for bloom/claim + HMAC key for PUT capabilities):
+#   npx wrangler secret put AUTH_TOKEN
