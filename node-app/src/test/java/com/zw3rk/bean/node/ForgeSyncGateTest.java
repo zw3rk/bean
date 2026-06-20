@@ -25,39 +25,81 @@ import org.junit.jupiter.api.Test;
 final class ForgeSyncGateTest {
 
   private static final long MAX = ForgeSyncGate.MAX_SLOTS_BEHIND;
+  private static final long MAXW = ForgeSyncGate.MAX_SLOTS_BEHIND_WALLCLOCK;
 
-  @Test
-  void caughtUpWhenLevelWithTheNetworkTip() {
-    assertTrue(ForgeSyncGate.caughtUp(115_194_538L, 115_194_538L, MAX), "tip == network tip");
-    assertTrue(ForgeSyncGate.caughtUp(200L, 100L, MAX), "ahead of the announced tip is caught up");
+  /** Shorthand: the gate with the package tolerances, naming the fresh-signal flag. */
+  private static boolean caughtUp(long beanTip, long netTip, long wallClock, boolean netFresh) {
+    return ForgeSyncGate.caughtUp(beanTip, netTip, wallClock, netFresh, MAX, MAXW);
   }
 
   @Test
-  void caughtUpWithinTheToleranceButNotBeyond() {
-    assertTrue(ForgeSyncGate.caughtUp(100L, 100L + MAX, MAX), "exactly MAX behind still leads");
-    assertFalse(ForgeSyncGate.caughtUp(100L, 100L + MAX + 1, MAX), "one past MAX must skip");
+  void caughtUpWhenLevelWithTheNetworkTip() {
+    assertTrue(caughtUp(115_194_538L, 115_194_538L, 115_194_538L, true), "tip == network == wall");
+    assertTrue(caughtUp(200L, 100L, 200L, true), "ahead of the announced tip, level with wall-clock");
+  }
+
+  @Test
+  void caughtUpWithinTheNetworkToleranceButNotBeyond() {
+    assertTrue(caughtUp(100L, 100L + MAX, 100L + MAX, true), "exactly MAX behind network still leads");
+    assertFalse(caughtUp(100L, 100L + MAX + 1, 100L + MAX + 1, true), "one past MAX network ⇒ skip");
   }
 
   @Test
   void behindNetworkTipSkips_theObservedOrphanScenario() {
     // The redeploy orphan: bean forged at slot 115194538 on a tip of 115194396 — 142 slots behind.
     assertFalse(
-        ForgeSyncGate.caughtUp(115_194_396L, 115_194_538L, MAX),
+        caughtUp(115_194_396L, 115_194_538L, 115_194_538L, true),
         "142 slots behind the network tip must not lead (the catch-up orphan)");
   }
 
   @Test
-  void unknownNetworkTipFailsOpen() {
-    // No peer announcement yet (Long.MIN_VALUE) ⇒ no evidence we are behind ⇒ never block forging.
+  void unknownNetworkTipFailsOpenWhenLevelWithWallClock() {
+    // No peer announcement yet (Long.MIN_VALUE) but our tip is level with wall-clock ⇒ caught up.
     assertTrue(
-        ForgeSyncGate.caughtUp(115_194_538L, Long.MIN_VALUE, MAX), "unknown tip ⇒ caught up");
+        caughtUp(115_194_538L, Long.MIN_VALUE, 115_194_538L, false),
+        "unknown network tip + level vs wall-clock ⇒ caught up");
   }
 
   @Test
   void noLocalTipButKnownNetworkIsBehind() {
     // Genesis / no adopted tip while the network is at slot 100 ⇒ we are behind (and must not
     // underflow the subtraction into a false "caught up").
+    assertFalse(caughtUp(Long.MIN_VALUE, 100L, 100L, true), "no tip vs a live network ⇒ behind");
+  }
+
+  // ---- #68: wall-clock liveness backstop (the BEAN6 4400466 frozen-running-max wedge) -----------
+
+  @Test
+  void frozenRunningMaxTipWhileFarBehindWallClockMustSkip() {
+    // The wedge: the follow stalled, so the running-max network tip FROZE at our own tip (gap 0).
+    // The old gate read networkTip - beanTip = 0 ⇒ "caught up" ⇒ forged on a 404-slot-stale tip.
+    long beanTip = 115_285_913L;
+    long frozenNet = 115_285_913L; // running max frozen at our tip
+    long wall = 115_286_317L; // wall-clock advanced 404 slots past it
     assertFalse(
-        ForgeSyncGate.caughtUp(Long.MIN_VALUE, 100L, MAX), "no tip vs a live network ⇒ behind");
+        caughtUp(beanTip, frozenNet, wall, false),
+        "frozen tip + 404 behind wall-clock + no fresh signal ⇒ blind follow, must NOT forge");
+    // …but the SAME numbers with a FRESH announcement mean the network really is at that tip
+    // (a genuine quiet stretch, follow alive) ⇒ lead to end the gap.
+    assertTrue(
+        caughtUp(beanTip, frozenNet, wall, true),
+        "a fresh announcement at that tip proves the follow is live ⇒ may lead");
+  }
+
+  @Test
+  void freshSignalLeadsEvenWhenBehindWallClock_quietNetwork() {
+    // Level with a FRESH network tip, both >MAXW behind wall-clock (a genuine network-wide quiet
+    // stretch). A fresh signal proves we are at the real tip ⇒ forge, do not over-suppress.
+    assertTrue(
+        caughtUp(115_000_000L, 115_000_000L, 115_000_000L + MAXW + 50, true),
+        "fresh + level with network, only behind wall-clock ⇒ still leads (ends the quiet gap)");
+  }
+
+  @Test
+  void wallClockBackstopBoundary_whenSignalStale() {
+    assertTrue(caughtUp(100L, Long.MIN_VALUE, 100L + MAXW, false), "exactly MAXW behind wall ⇒ leads");
+    assertFalse(
+        caughtUp(100L, Long.MIN_VALUE, 100L + MAXW + 1, false),
+        "one past MAXW behind wall-clock with no fresh signal ⇒ blind, skip");
   }
 }

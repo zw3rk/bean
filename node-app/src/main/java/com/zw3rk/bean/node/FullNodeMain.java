@@ -588,6 +588,12 @@ public final class FullNodeMain {
             // liveEpochNonce). Null bridge (single-peer) ⇒ unknown ⇒ the gate stays open
             // (fail-open).
             liveEpochNonce != null ? liveEpochNonce::networkTipSlot : () -> Long.MIN_VALUE,
+            // #68 liveness: wall-clock millis of the last peer announcement; an old stamp ⇒ the
+            // follow is blind, so the gate's wall-clock backstop engages. Long.MIN_VALUE on the
+            // single-peer path ⇒ "fresh" (backstop disabled — a sole producer must keep forging).
+            liveEpochNonce != null
+                ? liveEpochNonce::networkTipObservedAtMillis
+                : () -> Long.MIN_VALUE,
             latency,
             diffusion,
             running::get);

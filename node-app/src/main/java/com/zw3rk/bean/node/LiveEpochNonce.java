@@ -58,14 +58,34 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce {
   // until the first announcement, which the gate treats as "unknown ⇒ caught up" (fail-open).
   private final AtomicLong networkTipSlot = new AtomicLong(Long.MIN_VALUE);
 
-  /** Observe a peer's announced ChainSync tip slot; keeps the running max across peers. */
+  // Wall-clock millis of the most recent observeNetworkTip — the caught-up gate's liveness signal
+  // (#68). A stalled follow stops calling observeNetworkTip, so a frozen running-max tip (which on
+  // the announced-tip axis looks identical to "caught up") can be told apart from a live one by this
+  // stamp's age. Long.MIN_VALUE until the first observation. Multi-writer (one thread per peer).
+  private final AtomicLong networkTipObservedAtMillis = new AtomicLong(Long.MIN_VALUE);
+
+  /**
+   * Observe a peer's announced ChainSync tip slot; keeps the running max across peers and stamps the
+   * observation time. Even a lagging announcement (a slot below the current max) refreshes the
+   * timestamp — the follow is still delivering RollForwards, i.e. it is live (#68).
+   */
   public void observeNetworkTip(long slot) {
     networkTipSlot.accumulateAndGet(slot, Math::max);
+    networkTipObservedAtMillis.set(System.currentTimeMillis());
   }
 
   /** The best network tip slot a peer has announced, or {@code Long.MIN_VALUE} before any. */
   public long networkTipSlot() {
     return networkTipSlot.get();
+  }
+
+  /**
+   * Wall-clock millis of the most recent {@link #observeNetworkTip}, or {@code Long.MIN_VALUE}
+   * before any. The caught-up gate ({@link ForgeSyncGate}) treats an old stamp as a stalled/blind
+   * follow and falls back to the wall-clock backstop rather than trusting the frozen running max.
+   */
+  public long networkTipObservedAtMillis() {
+    return networkTipObservedAtMillis.get();
   }
 
   /**

@@ -93,4 +93,34 @@ final class LiveEpochNonceTest {
     holder.set(1331, eta, filled(32, 0x90));
     assertSame(holder.forEpoch(1331), holder.forEpoch(1331));
   }
+
+  @Test
+  void networkTipIsARunningMaxAcrossPeers() {
+    LiveEpochNonce holder = new LiveEpochNonce();
+    assertEquals(Long.MIN_VALUE, holder.networkTipSlot(), "unknown until the first announcement");
+    holder.observeNetworkTip(100);
+    holder.observeNetworkTip(50); // a lagging peer must not lower the running max
+    holder.observeNetworkTip(200);
+    assertEquals(200, holder.networkTipSlot(), "the best (highest) announced tip wins");
+  }
+
+  @Test
+  void observeStampsTheObservationTimeForTheLivenessGate() {
+    // #68: the gate tells a frozen running-max tip (stalled follow) from a live one by the wall-clock
+    // age of the last observation. Before any observe it is unknown; an observe stamps "now".
+    LiveEpochNonce holder = new LiveEpochNonce();
+    assertEquals(
+        Long.MIN_VALUE, holder.networkTipObservedAtMillis(), "no observation yet ⇒ unknown");
+    long before = System.currentTimeMillis();
+    holder.observeNetworkTip(123);
+    long after = System.currentTimeMillis();
+    long stamped = holder.networkTipObservedAtMillis();
+    assertEquals(before, Math.min(before, stamped), "stamp is at or after the call started");
+    assertEquals(after, Math.max(after, stamped), "stamp is at or before the call returned");
+    // Even a lower (lagging) tip refreshes the liveness stamp — the follow is still delivering.
+    long t1 = holder.networkTipObservedAtMillis();
+    holder.observeNetworkTip(1);
+    org.junit.jupiter.api.Assertions.assertTrue(
+        holder.networkTipObservedAtMillis() >= t1, "any announcement refreshes the liveness stamp");
+  }
 }

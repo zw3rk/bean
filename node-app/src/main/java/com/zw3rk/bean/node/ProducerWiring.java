@@ -43,6 +43,14 @@ import java.util.Optional;
 final class ProducerWiring {
   private ProducerWiring() {}
 
+  /**
+   * #68 liveness window: a peer announcement (the running-max network tip) counts as "fresh" — proof
+   * the follow is live — only if observed within this many millis. ~4–5 Preview block intervals: a
+   * healthy follow sees a RollForward every ~20 s, while the BEAN6 stall went 6 min without one. An
+   * older stamp ⇒ blind follow ⇒ the gate's wall-clock backstop engages (see ForgeSyncGate).
+   */
+  private static final long NETWORK_TIP_FRESH_MILLIS = 90_000;
+
   static void startBlockProducer(
       java.util.List<Path> poolKeysDirs,
       int protocolMajorArg,
@@ -57,6 +65,7 @@ final class ProducerWiring {
       boolean enforce,
       BlockProducer.FollowEpochNonce overrideEpochNonce,
       java.util.function.LongSupplier networkTipSlot,
+      java.util.function.LongSupplier networkTipObservedAtMillis,
       LatencyStats latency,
       DiffusionTracker diffusion,
       java.util.function.BooleanSupplier running) {
@@ -175,13 +184,29 @@ final class ProducerWiring {
           long wallClockSlot = forgeSlotClock.currentSlot(Clock.systemUTC());
           long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
           long beanTip = chainDb.tip().map(b -> b.slotNo()).orElse(Long.MIN_VALUE);
-          if (!ForgeSyncGate.caughtUp(beanTip, netTip, ForgeSyncGate.MAX_SLOTS_BEHIND)) {
+          // #68 liveness signal: the announced tip is a running max that FREEZES when the follow
+          // stalls — a frozen max looks identical to "caught up". Treat the announcement as fresh
+          // only if a peer was observed within NETWORK_TIP_FRESH_MILLIS; a never-observed source
+          // (Long.MIN_VALUE, i.e. the single-peer/sole-producer path) is also "fresh" so the
+          // wall-clock backstop does NOT suppress a devnet's only forger. A real-but-old stamp ⇒
+          // blind multi-peer follow ⇒ the backstop falls back to wall-clock (see ForgeSyncGate).
+          long observedAt = networkTipObservedAtMillis.getAsLong();
+          boolean netFresh =
+              observedAt == Long.MIN_VALUE
+                  || System.currentTimeMillis() - observedAt < NETWORK_TIP_FRESH_MILLIS;
+          if (!ForgeSyncGate.caughtUp(
+              beanTip,
+              netTip,
+              wallClockSlot,
+              netFresh,
+              ForgeSyncGate.MAX_SLOTS_BEHIND,
+              ForgeSyncGate.MAX_SLOTS_BEHIND_WALLCLOCK)) {
             long w = lastSyncWarnSlot.get();
             if (wallClockSlot - w >= 30 && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
               System.err.printf(
-                  "⚒️  not leading slot %d: %d slots behind the network tip (bean %d, network %d) —"
-                      + " catching up before forging%n",
-                  wallClockSlot, netTip - beanTip, beanTip, netTip);
+                  "⚒️  not leading slot %d: bean tip %d behind network %d / wall-clock %d"
+                      + " (net signal %s) — catching up before forging%n",
+                  wallClockSlot, beanTip, netTip, wallClockSlot, netFresh ? "fresh" : "STALE");
             }
             return false;
           }

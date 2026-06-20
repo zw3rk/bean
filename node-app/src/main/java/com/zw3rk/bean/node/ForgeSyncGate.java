@@ -39,6 +39,17 @@ package com.zw3rk.bean.node;
  * <p><b>Fail-open.</b> An unknown network tip (no announcement yet) never blocks forging — the gate
  * only adds a skip when there is positive evidence bean is behind. So a broken/empty tip signal
  * degrades to today's always-forge behaviour rather than stalling production.
+ *
+ * <p><b>Wall-clock liveness backstop (#68).</b> The announced network tip is a <em>running max</em>
+ * ({@link LiveEpochNonce#observeNetworkTip}); when the follow stalls, no fresh RollForward arrives
+ * and that max <em>freezes</em> — at the BEAN6 4400466 wedge it froze at bean's own tip, so {@code
+ * networkTip - beanTip = 0} read as "caught up" and bean forged on a 404-slot-stale tip (an instant
+ * orphan that then wedged the node). A frozen max is indistinguishable from "level with the
+ * network" on the announced-tip axis alone. So the gate adds a second, independent axis: if the
+ * announcement is <em>stale</em> (no fresh RollForward — the follow is blind) <b>and</b> bean's tip
+ * trails <em>wall-clock</em> by more than {@link #MAX_SLOTS_BEHIND_WALLCLOCK}, we refuse to lead.
+ * A <em>fresh</em> signal at the same tip means the network genuinely is there (a real quiet
+ * stretch, follow alive) and we still lead — so the backstop only fires when we are provably blind.
  */
 final class ForgeSyncGate {
 
@@ -51,23 +62,53 @@ final class ForgeSyncGate {
    */
   static final long MAX_SLOTS_BEHIND = 50;
 
+  /**
+   * The liveness backstop tolerance: when the network-tip signal is stale, a pool may lead only if
+   * its tip is within this many slots of <em>wall-clock</em>. Larger than {@link #MAX_SLOTS_BEHIND}
+   * — a healthy tip already trails wall-clock by roughly one block interval (~20–40 slots on
+   * Preview) plus reorg jitter, so this must clear that to avoid spurious skips — yet far below a
+   * stall (the BEAN6 wedge sat 404 slots behind wall-clock). A genuine network-wide quiet stretch
+   * longer than this with no peer announcement yields a skipped slot, never a born-orphan.
+   */
+  static final long MAX_SLOTS_BEHIND_WALLCLOCK = 90;
+
   private ForgeSyncGate() {}
 
   /**
-   * Whether bean is synced enough to the network tip to lead a slot.
+   * Whether bean is synced enough to lead a slot, on two independent axes: not behind the best
+   * announced network tip, and — when that announcement is stale — not behind wall-clock (the
+   * blind-follow backstop, see the class doc).
    *
    * @param beanTipSlot bean's adopted ChainDb tip slot, or a negative value if there is no tip yet
    * @param networkTipSlot the best peer-announced tip slot (already clamped to wall-clock), or a
    *     negative value if no peer has announced a tip yet
-   * @param maxSlotsBehind the tolerance (see {@link #MAX_SLOTS_BEHIND})
+   * @param wallClockSlot the current wall-clock slot, or a negative value if unknown
+   * @param networkTipFresh whether a peer announcement was observed recently enough to trust the
+   *     announced tip as live (false ⇒ the follow may be stalled/blind)
+   * @param maxSlotsBehind the announced-tip tolerance (see {@link #MAX_SLOTS_BEHIND})
+   * @param maxSlotsBehindWallClock the backstop tolerance (see {@link #MAX_SLOTS_BEHIND_WALLCLOCK})
    */
-  static boolean caughtUp(long beanTipSlot, long networkTipSlot, long maxSlotsBehind) {
-    if (networkTipSlot < 0) {
-      return true; // network tip unknown ⇒ no evidence we are behind (fail-open)
+  static boolean caughtUp(
+      long beanTipSlot,
+      long networkTipSlot,
+      long wallClockSlot,
+      boolean networkTipFresh,
+      long maxSlotsBehind,
+      long maxSlotsBehindWallClock) {
+    if (networkTipSlot < 0 && wallClockSlot < 0) {
+      return true; // nothing known at all ⇒ no evidence we are behind (fail-open)
     }
     if (beanTipSlot < 0) {
-      return false; // we have no tip but the network has one ⇒ we are behind
+      return false; // we have no adopted tip but the world has advanced ⇒ behind
     }
-    return networkTipSlot - beanTipSlot <= maxSlotsBehind; // both ≥ 0: no overflow
+    if (networkTipSlot >= 0 && networkTipSlot - beanTipSlot > maxSlotsBehind) {
+      return false; // behind the best announced network tip (both ≥ 0: no overflow)
+    }
+    if (!networkTipFresh
+        && wallClockSlot >= 0
+        && wallClockSlot - beanTipSlot > maxSlotsBehindWallClock) {
+      return false; // stale signal + trailing wall-clock ⇒ blind/stalled follow, do not forge
+    }
+    return true;
   }
 }
