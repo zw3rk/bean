@@ -180,43 +180,51 @@ if (file.exists(dcsv)) {
   d <- read.csv(dcsv, stringsAsFactors = FALSE)
   if (nrow(d) > 0) {
     lvl <- as.character(unique(d[order(d$slot), "block_no"])) # rows, chronological
-    pull_cols <- grep("^pull[0-9]+_ms$", names(d), value = TRUE)
-    pulls <- d %>%
-      select(block_no, all_of(pull_cols)) %>%
-      pivot_longer(all_of(pull_cols), names_to = "which", values_to = "ms",
-                   values_drop_na = TRUE) %>%
-      mutate(event = "pull")
-    ann <- d %>%
-      transmute(block_no, ms = announce_ms, event = "announce") %>%
+    # t=0 is the slot we were SELECTED for. The forge marker sits at total_ms (wake+work) after it;
+    # the forge-relative announce/pull times are shifted by total_ms onto this slot-start axis, so a
+    # row reads: slot start → forge (bytes ready) → announce → pulls.
+    forge_t <- f %>% select(block_no, total_ms)
+    dd <- left_join(d, forge_t, by = "block_no")
+    pull_cols <- grep("^pull[0-9]+_ms$", names(dd), value = TRUE)
+    forge_ev <- dd %>%
+      transmute(block_no, ms = total_ms, event = "forge") %>%
       filter(!is.na(ms))
-    events <- bind_rows(ann, pulls) %>%
-      mutate(forge = factor(as.character(block_no), levels = lvl))
-    span <- events %>%  # forge(0) → last pull, the propagation timeline rule
+    ann <- dd %>%
+      transmute(block_no, ms = total_ms + announce_ms, event = "announce") %>%
+      filter(!is.na(ms))
+    pulls <- dd %>%
+      select(block_no, total_ms, all_of(pull_cols)) %>%
+      pivot_longer(all_of(pull_cols), names_to = "which", values_to = "rel",
+                   values_drop_na = TRUE) %>%
+      transmute(block_no, ms = total_ms + rel, event = "pull")
+    events <- bind_rows(forge_ev, ann, pulls) %>%
+      mutate(forge = factor(as.character(block_no), levels = lvl),
+             event = factor(event, levels = c("forge", "announce", "pull")))
+    span <- events %>%
       group_by(forge) %>%
       summarise(maxms = max(ms), .groups = "drop")
-    # Every forged block keeps a row; the ones that never propagated (0 pulls) show as an empty
-    # row marked ✗ rather than silently vanishing — the orphan diagnosis made visible.
-    orphans <- d %>%
+    # A block that never propagated (0 pulls): the forge marker is there, nothing after it.
+    orphans <- dd %>%
       filter(n_pulls == 0) %>%
-      transmute(forge = factor(as.character(block_no), levels = lvl), ms = 0)
+      transmute(forge = factor(as.character(block_no), levels = lvl), ms = total_ms)
     pC <- ggplot(events, aes(ms, forge)) +
       geom_segment(data = span, aes(x = 0, xend = maxms, y = forge, yend = forge),
                    inherit.aes = FALSE, colour = "grey80", linewidth = 1.1) +
       geom_vline(xintercept = 0, colour = "grey60", linetype = "dashed") +
       geom_point(aes(colour = event, shape = event, size = event)) +
       geom_text(data = orphans, inherit.aes = FALSE,
-                aes(x = 0, y = forge, label = "✗ 0 pulls — never propagated"),
-                hjust = -0.03, colour = "#D55E00", size = 3.1, fontface = "italic") +
-      scale_colour_manual(values = c(announce = "#E69F00", pull = "#0072B2"), name = NULL) +
-      scale_shape_manual(values = c(announce = 18, pull = 16), name = NULL) +
-      scale_size_manual(values = c(announce = 3.6, pull = 2.2), guide = "none") +
+                aes(x = ms, y = forge, label = "  0 pulls — never propagated"),
+                hjust = 0, colour = "#D55E00", size = 3.1, fontface = "italic") +
+      scale_colour_manual(
+        values = c(forge = "#333333", announce = "#E69F00", pull = "#0072B2"), name = NULL) +
+      scale_shape_manual(values = c(forge = 17, announce = 18, pull = 16), name = NULL) +
+      scale_size_manual(values = c(forge = 3.0, announce = 3.6, pull = 2.2), guide = "none") +
       scale_y_discrete(drop = FALSE) + # keep a row for every block, even 0-event orphans
-      scale_x_continuous(expand = expansion(mult = c(0.02, 0.08))) +
+      scale_x_continuous(expand = expansion(mult = c(0.02, 0.12))) +
       labs(
-        title = "block propagation: forge → announce → first pulls",
-        subtitle =
-          "each row a forged block · t=0 forge · ◆ announce ● pulls · ✗ = 0 pulls (orphaned)",
-        x = "milliseconds after forge", y = "forged block"
+        title = "block propagation: slot start → forge → announce → pulls",
+        subtitle = "each row a forged block · t=0 is the slot we were selected for",
+        x = "milliseconds after slot start", y = "forged block"
       ) +
       theme_minimal(base_size = 12) +
       theme(plot.title = element_text(face = "bold"), panel.grid.major.y = element_blank())
