@@ -9,6 +9,7 @@ title: "runbooks/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Runbook — connect to Preview](connect-to-preview.md)
+- [Enforce-flip runbook — soak-gate each validation layer, then default-on](enforcement-flips.md)
 - [Fork-choice differential (Stage F2)](fork-choice-differential.md)
 - [Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced](genesis-sync-fixtures.md)
 - [Runbook — M6 zero-divergence soak (`make soak`)](m6-soak-crosscheck.md)

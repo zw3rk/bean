@@ -1,0 +1,143 @@
+---
+type: Runbook
+title: "Enforce-flip runbook — soak-gate each validation layer, then default-on"
+---
+
+# Enforce-flip runbook
+
+The operational companion to [../plan/honest-enforcing-node.md](../plan/honest-enforcing-node.md).
+It is the **executable procedure** for turning a validation layer from *monitor* (logs divergences,
+adopts anyway) to *enforce* (rejects), without ever false-rejecting a valid chain. It covers the
+gated steps the code cannot do for itself: the **accept-side soaks** (HE-A4, HE-B6, HE-C4),
+the **from-genesis / reject-side differentials** (HE-C5, HE-D6), the **kill-switch** (HE-A5, HE-E3),
+and the **mainnet sequence** (HE-E5, HE-E6).
+
+> **Why a runbook and not just code.** A false-reject halts the follower on a *valid* chain — worse
+> than monitoring. So every default-on flip is gated on a live, multi-day, zero-divergence soak
+> against the real chain (the accept-side oracle) **and** a green reject corpus (the reject-side
+> oracle, `make verify-rejects`). The soaks need a live testnet/mainnet host and run for days — they
+> are **owner/infra-gated**; this runbook is the procedure an operator runs, not something CI does.
+
+---
+
+## 0. The two oracles (never flip without both green)
+
+| Oracle | Proves | How |
+|---|---|---|
+| **Accept-side** = the real chain | bean does **not** reject valid blocks | follow in `--enforce-validation` for ≥N epochs; **0 rejects** |
+| **Reject-side** = adversarial corpus + a stock node | bean **does** reject invalid blocks | `make verify-rejects` green; HE-D6 pins a subset to a stock node's verdict |
+
+The live chain has no invalid blocks, so it can only prove the accept side — the reject corpus is the
+other half. A layer is eligible for default-on only when **both** are green for it.
+
+---
+
+## 1. The kill-switch (HE-A5, HE-E3) — always available
+
+`BEAN_ENFORCE_VALIDATION=1` (or `--enforce-validation`) turns on **header + phase-1** enforce; unset
+(default) is monitor. The flag reaches the single-peer `HeaderMonitor` (HE-A1) and `BlockValidator`
+(CONS-2); the multi-peer `PeerHeaderValidator` always enforces structurally (a reject de-peers, it
+does not halt — see §4). The startup `EnforcementPosture` banner prints the live posture.
+
+```bash
+# enforce (header + phase-1); instant revert by unsetting and restarting
+BEAN_ENFORCE_VALIDATION=1 nix develop -c make node NETWORK=preview
+# revert
+BEAN_ENFORCE_VALIDATION=0 nix develop -c make node NETWORK=preview
+```
+
+Phase-2 stays monitor-only on the block path regardless of the flag until HE-C6 (it still trusts the
+chain's `is_valid`); the mempool enforces phase-2 today.
+
+---
+
+## 2. Per-layer soak gates
+
+For each layer: (a) reject corpus green; (b) accept-side soak; (c) default-on. Run the soak on a
+host with a Mithril snapshot (`make snapshot`) and a stock `cardano-node` on the same db as the
+**oracle** (the methodology proven in [../reports/2026-06-16-oracle-match-validation.md](../reports/2026-06-16-oracle-match-validation.md)).
+
+### 2.1 Header (HE-A4 → HE-A5)
+- **Reject corpus:** `make verify-rejects` (the `HeaderRejectCorpusTest` family).
+- **Soak:** follow Preprod **and** Preview in `--enforce-validation` across **≥3 epoch boundaries**,
+  including a hard-fork crossing; **0 false-rejects**. The G1 cross-boundary nonce precondition is
+  already met (confirmed live: 5 Preview boundaries, 0 header divergences — oracle-match report §2).
+  Watch for `header rejected at slot …` (a `HeaderValidationException`); any on the canonical chain
+  is a false-reject → stop, do not flip.
+- **Default-on:** once green, make `--enforce-validation` the default for header on the multi-peer
+  topology; keep the kill-switch.
+
+### 2.2 Phase-1 (HE-B6)
+- **Reject corpus:** `Phase1RejectCorpusTest` (extend per rule class as HE-B3/B4 land).
+- **Soak:** Preprod + Preview to tip in `--enforce-validation`, incl. a hard-fork crossing; **0 real
+  rejects**. (Already validated once on testnet — oracle-match report §summary — re-run with the
+  governance carve-out closed, HE-B1, and CertState checks on, HE-B3/B4.)
+- **Default-on:** flip phase-1 enforce default after the carve-outs are closed and the soak is clean.
+
+### 2.3 Phase-2 (HE-C4 → HE-C5 → HE-C6)
+- **Eval tails (HE-C4):** with HE-C1/C2/C3 in, re-soak from a fresh minimal Mithril snapshot with
+  `BEAN_PHASE2_CAPTURE` and drive the documented `Encountered error term` / `HEAD_LIST` /
+  memory-budget tails to **0** (forensics: [phase2-divergence-forensics.md](phase2-divergence-forensics.md)).
+- **From-genesis differential (HE-C5):** recompute `is_valid` over a large window (from genesis on
+  testnet; sampled on mainnet) and match the chain's flag **both directions** — 0 mismatches. This
+  is the gate that lets bean stop trusting `is_valid`.
+- **Block-path enforce (HE-C6):** only after C5 is green, wire the recompute-and-reject and flip its
+  (separate) default. The mempool stays enforcing throughout.
+
+---
+
+## 3. Reject-side differential pinning (HE-D6)
+
+`make verify-rejects` proves bean rejects each manufactured-invalid vector with the expected verdict
+*class*. To pin that class to the **node's** verdict (so bean's reject set is the node's, not our
+opinion):
+
+1. For a tx-level vector, submit the manufactured-invalid tx to a stock `cardano-node` mempool
+   (`cardano-cli transaction submit`) and capture its reject error class.
+2. For a block-level vector, build the invalid block on a Conway devnet (the M3.5 devnet recipe) and
+   confirm the stock node rejects it.
+3. Record `{vector → node error class}` so the corpus asserts the matching class.
+
+The mutation source for vectors is the `tx-fuzzer` module (HE-D5): mutate real on-chain txs/blocks
+(flip a sig byte, drop a witness, inflate an output, expire the interval). Live node leg is
+owner-gated.
+
+---
+
+## 4. Fail-closed, but recoverable (why multi-peer)
+
+On a **single-peer** follow, "reject" can only mean **halt** — one false-reject kills the node. On
+the **multi-peer** follow (`--ledger-peers`), `PeerHeaderValidator` excludes an invalid header from
+that peer's candidate fragment and fork choice selects another peer's valid chain — a reject
+**de-peers**, it does not halt. **So the recommended enforcing topology is multi-peer.** Single-peer
+enforce is for soaks/diagnostics and halts-and-alerts deliberately.
+
+---
+
+## 5. Mainnet (HE-E5 → HE-E6) — last, one layer at a time
+
+Nothing is enforced on mainnet until:
+
+1. **Off-heap UTxO** (ADR-0006/0010) has landed — mainnet sync OOMs without the mmap'd UTxO ladder.
+2. **Mainnet monitor soak (HE-E5):** follow mainnet from a mainnet Mithril snapshot in **monitor**
+   mode per layer; confirm **0 divergences** against mainnet history. (Same harness as the testnet
+   soaks, mainnet magic 764824073.)
+3. **Mainnet enforce (HE-E6):** flip enforce **one layer at a time** (header → phase-1 → phase-2),
+   each only after its testnet default-on *and* a clean mainnet monitor for that layer. Keep the
+   kill-switch; alert on any production reject (HE-E1).
+
+---
+
+## 6. Checklist before any default-on flip
+
+- [ ] `make verify-rejects` green for the layer.
+- [ ] Accept-side soak green (≥N epochs incl. a boundary; 0 false-rejects) on Preprod **and** Preview.
+- [ ] HE-D6 pinned a representative subset to a stock node's verdict.
+- [ ] Reject telemetry + divergence alarm wired (HE-E1); kill-switch verified (HE-E3).
+- [ ] The startup posture banner reflects the new default.
+- [ ] (mainnet only) off-heap landed + clean mainnet monitor for the layer.
+
+*Refs:* [../plan/honest-enforcing-node.md](../plan/honest-enforcing-node.md) ·
+[../reports/2026-06-16-oracle-match-validation.md](../reports/2026-06-16-oracle-match-validation.md) ·
+[phase2-divergence-forensics.md](phase2-divergence-forensics.md) ·
+`BEAN_ENFORCE_VALIDATION` · `make verify-rejects` · `EnforcementPosture`.
