@@ -63,4 +63,20 @@ public record CaptureConfig(
         DEFAULT_SHARE_AMOUNT,
         DEFAULT_SHARE_INTERVAL_MILLIS);
   }
+
+  /**
+   * Global-dedup profile: ids everywhere, but a body is fetched only if the fleet doesn't already
+   * have it (the coordinator's bloom) and is pushed straight to R2 — each unique body once
+   * fleet-wide (lode/plan/bean-sentry-coordinator.md). Needs the coordinator wired in the agent.
+   */
+  public static CaptureConfig globalDedup() {
+    return new CaptureConfig(
+        CapturePolicy.globalDedup(),
+        BlockPolicy.bodyFirstPeer(),
+        false,
+        2_000,
+        true,
+        DEFAULT_SHARE_AMOUNT,
+        DEFAULT_SHARE_INTERVAL_MILLIS);
+  }
 }

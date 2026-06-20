@@ -16,7 +16,12 @@
  */
 package com.zw3rk.bean.sentry.agent;
 
+import com.zw3rk.bean.sentry.protocol.BodyCaptureCoordinator;
+import com.zw3rk.bean.sentry.protocol.CapturePolicy;
 import com.zw3rk.bean.sentry.protocol.CaptureState;
+import com.zw3rk.bean.sentry.protocol.CoordinatorClient;
+import com.zw3rk.bean.sentry.protocol.HttpCoordinatorClient;
+import com.zw3rk.bean.sentry.protocol.KnownSet;
 import com.zw3rk.bean.sentry.protocol.PeerAddress;
 import com.zw3rk.bean.sentry.protocol.PeerPool;
 import com.zw3rk.bean.sentry.protocol.SensorIdentity;
@@ -49,6 +54,11 @@ public final class SentryAgent implements AutoCloseable {
   private final AtomicBoolean running = new AtomicBoolean(true);
   private int activeFollowers = 0;
 
+  // GLOBAL_DEDUP wiring (null unless the global-dedup profile + coordinator.url are configured).
+  private final KnownSet knownSet;
+  private final CoordinatorClient coordinatorClient;
+  private final BodyCaptureCoordinator bodyCoordinator;
+
   public SentryAgent(SentryConfig config, EventUploader uploader) {
     this.config = config;
     this.uploader = uploader;
@@ -68,6 +78,23 @@ public final class SentryAgent implements AutoCloseable {
     // the governor's source of new peers. Seed it with the configured bootstrap peers.
     this.pool = new PeerPool(Math.max(1024, config.targetPeers() * 64));
     this.pool.seed(config.peers());
+
+    // GLOBAL_DEDUP: stand up the bloom + body coordinator when the profile selects it and a
+    // coordinator URL is configured; otherwise the follower uses the default spool-to-ingest path.
+    boolean dedup =
+        config.captureConfig().capturePolicy().mode() == CapturePolicy.Mode.GLOBAL_DEDUP
+            && !config.coordinatorUrl().isEmpty();
+    if (dedup) {
+      this.knownSet = new KnownSet();
+      this.coordinatorClient =
+          new HttpCoordinatorClient(config.coordinatorUrl(), config.coordinatorToken());
+      this.bodyCoordinator = new BodyCaptureCoordinator(coordinatorClient, 8192, 256);
+    } else {
+      this.knownSet = null;
+      this.coordinatorClient = null;
+      this.bodyCoordinator = null;
+    }
+
     this.follower =
         new SentryFollower(
             config.network(),
@@ -77,7 +104,9 @@ public final class SentryAgent implements AutoCloseable {
             SentryConnector.tcp(config.connectTimeoutMillis()),
             CaptureState.createDefault(),
             config.captureConfig(),
-            pool); // discovered peers flow back into the pool
+            pool, // discovered peers flow back into the pool
+            knownSet,
+            bodyCoordinator);
   }
 
   /**
@@ -87,6 +116,10 @@ public final class SentryAgent implements AutoCloseable {
   public void start() {
     Thread.ofVirtual().name("sentry-governor").start(this::governorLoop);
     Thread.ofVirtual().name("sentry-uploader").start(this::uploadLoop);
+    if (bodyCoordinator != null) {
+      bodyCoordinator.start(500); // drain the claim+PUT queue
+      Thread.ofVirtual().name("sentry-bloom-refresh").start(this::bloomRefreshLoop);
+    }
     System.err.printf(
         "🛰  bean-sentry %s up: sensor=%s network=%s profile=%s seed-peers=%d target=%d"
             + " peer-sharing=%b spool=%s out=%s%n",
@@ -150,6 +183,9 @@ public final class SentryAgent implements AutoCloseable {
     if (!running.compareAndSet(true, false)) {
       return;
     }
+    if (bodyCoordinator != null) {
+      bodyCoordinator.close();
+    }
     sink.flush();
     try {
       uploader.drainOnce(sink);
@@ -157,6 +193,23 @@ public final class SentryAgent implements AutoCloseable {
       // best-effort final drain
     }
     sink.close();
+  }
+
+  /** Periodically pull the coordinator's known-bodies bloom into the local {@link KnownSet}. */
+  private void bloomRefreshLoop() {
+    String net = config.network().tag();
+    while (running.get()) {
+      try {
+        long have = knownSet.generation(net).orElse(0L);
+        coordinatorClient.fetchBloom(net, have).ifPresent(b -> knownSet.update(net, b));
+        Thread.sleep(config.bloomRefreshIntervalMillis());
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      } catch (RuntimeException keepGoing) {
+        // best-effort; a bloom fetch error just means we keep the current filter
+      }
+    }
   }
 
   @Override

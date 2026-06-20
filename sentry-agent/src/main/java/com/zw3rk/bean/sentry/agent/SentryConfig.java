@@ -83,12 +83,19 @@ public record SentryConfig(
     int targetPeers,
     String collectorUrl,
     String collectorToken,
-    long collectorMaxBatchBytes) {
+    long collectorMaxBatchBytes,
+    String coordinatorUrl,
+    String coordinatorToken,
+    long bloomRefreshIntervalMillis) {
 
   /** The {@link CaptureConfig} this config's profile selects. */
   public CaptureConfig captureConfig() {
     CaptureConfig base =
-        profile.equals("light-id") ? CaptureConfig.lightId() : CaptureConfig.lightBody();
+        switch (profile) {
+          case "light-id" -> CaptureConfig.lightId();
+          case "global-dedup" -> CaptureConfig.globalDedup();
+          default -> CaptureConfig.lightBody();
+        };
     return new CaptureConfig(
         base.capturePolicy(),
         base.blockPolicy(),
@@ -153,7 +160,10 @@ public record SentryConfig(
         (int) longProp(p, "target.peers", 10),
         p.getProperty("collector.url", "").trim(),
         p.getProperty("collector.token", "").trim(),
-        longProp(p, "collector.max.batch.bytes", 16L << 20));
+        longProp(p, "collector.max.batch.bytes", 16L << 20),
+        p.getProperty("coordinator.url", "").trim(),
+        p.getProperty("coordinator.token", "").trim(),
+        longProp(p, "bloom.refresh.interval.millis", 60_000));
   }
 
   private static List<PeerAddress> parsePeers(String csv) {

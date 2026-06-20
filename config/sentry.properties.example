@@ -12,7 +12,15 @@ sensor.id = sentry-local
 #   network = leios
 #   network.magic = 164
 network = preview
+# profile: light-body (ids+bodies, spool to ingest) | light-id (cheapest, ids+headers) |
+# global-dedup (ids everywhere, but fetch+push each unique body once fleet-wide → R2 via the
+# coordinator; needs coordinator.url below).
 profile = light-body
+
+# --- body-dedup coordinator (only for profile = global-dedup) ---
+# coordinator.url = https://coordinator.example   # serves /v1/known.bloom + /v1/bodies/claim
+# coordinator.token =                              # optional bearer
+# bloom.refresh.interval.millis = 60000
 
 # --- peers to follow (comma-separated host:port) ---
 peers = preview-node.world.dev.cardano.org:30002

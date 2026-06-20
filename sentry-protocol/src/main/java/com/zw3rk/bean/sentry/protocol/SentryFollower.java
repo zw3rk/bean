@@ -42,6 +42,7 @@ import com.zw3rk.bean.sentry.event.SentryPayload.VerifyStatus;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
@@ -52,9 +53,9 @@ import java.util.function.BooleanSupplier;
  * shape of {@code node-app NodeFollower}, but observes instead of storing/validating: no chain DB,
  * no ledger.
  *
- * <p>Captures three planes: a peer's transactions (TxSubmission2 consumer — §3.1), its block headers
- * (ChainSync follow from the live tip — §5.7), and selected block bodies (BlockFetch by policy —
- * §5.8). The only state kept is the bounded {@link CaptureState} seenpools.
+ * <p>Captures three planes: a peer's transactions (TxSubmission2 consumer — §3.1), its block
+ * headers (ChainSync follow from the live tip — §5.7), and selected block bodies (BlockFetch by
+ * policy — §5.8). The only state kept is the bounded {@link CaptureState} seenpools.
  */
 public final class SentryFollower {
 
@@ -70,6 +71,10 @@ public final class SentryFollower {
   private final CaptureConfig config;
   private final PeerSink peerSink;
   private final ChainReader emptyReader = new EmptyChainReader();
+
+  // GLOBAL_DEDUP wiring — null on the default (spool-to-ingest) path.
+  private final KnownSet knownSet;
+  private final BodyCaptureCoordinator bodyCoordinator;
 
   public SentryFollower(
       Network network,
@@ -92,6 +97,25 @@ public final class SentryFollower {
       CaptureState state,
       CaptureConfig config,
       PeerSink peerSink) {
+    this(network, sink, hmacSecret, hmacKeyId, connector, state, config, peerSink, null, null);
+  }
+
+  /**
+   * As above, with the GLOBAL_DEDUP collaborators: {@code knownSet} (bloom pre-filter) drives the
+   * body-fetch decision and {@code bodyCoordinator} (claim → direct-R2 PUT) receives fetched bodies
+   * instead of the ingest spool. Pass nulls for the default behaviour.
+   */
+  public SentryFollower(
+      Network network,
+      SentryEventSink sink,
+      byte[] hmacSecret,
+      String hmacKeyId,
+      SentryConnector connector,
+      CaptureState state,
+      CaptureConfig config,
+      PeerSink peerSink,
+      KnownSet knownSet,
+      BodyCaptureCoordinator bodyCoordinator) {
     this.network = network;
     this.sink = sink;
     this.hmacSecret = hmacSecret.clone();
@@ -100,6 +124,8 @@ public final class SentryFollower {
     this.state = state;
     this.config = config;
     this.peerSink = peerSink;
+    this.knownSet = knownSet;
+    this.bodyCoordinator = bodyCoordinator;
   }
 
   /** Follow {@code peer} until {@code running} goes false, reconnecting after each drop. */
@@ -110,7 +136,8 @@ public final class SentryFollower {
       try (Mux mux = connector.connect(peer)) {
         // DIFF-1 equivalent: initiatorOnly=false so the peer runs its tx-submission initiator
         // against our consumer — the only way a capture node receives diffusing transactions. We
-        // also advertise PeerSharing so the peer shares addresses (P2P sentry-peer discovery, §6.1).
+        // also advertise PeerSharing so the peer shares addresses (P2P sentry-peer discovery,
+        // §6.1).
         HandshakeResult hs =
             HandshakeClient.negotiate(
                 mux.channel(MiniProtocolId.HANDSHAKE),
@@ -137,8 +164,9 @@ public final class SentryFollower {
   }
 
   /**
-   * Drive one live connection until it drops or {@code running} goes false. The <b>serve-minimal</b>
-   * responder bundle keeps the link healthy and captures the peer's transactions:
+   * Drive one live connection until it drops or {@code running} goes false. The
+   * <b>serve-minimal</b> responder bundle keeps the link healthy and captures the peer's
+   * transactions:
    *
    * <ul>
    *   <li>{@link CapturingTxConsumer} on the TxSubmission2 responder — the tx capture (§3.1);
@@ -160,7 +188,14 @@ public final class SentryFollower {
             new TxSubmission2Server(
                     mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
                     new CapturingTxConsumer(
-                        sink, ctx, config.capturePolicy(), state.seenTx(), config.computeTxId()))
+                        sink,
+                        ctx,
+                        config.capturePolicy(),
+                        state.seenTx(),
+                        config.computeTxId(),
+                        network.tag(),
+                        knownSet,
+                        bodyCoordinator))
                 ::run);
     // Serve-minimal: answer the peer's chain initiators over an empty chain (no teardown).
     Thread.ofVirtual()
@@ -184,18 +219,18 @@ public final class SentryFollower {
           .name("sentry-serve-peershare")
           .start(
               new PeerSharingServer(
-                      mux.responderChannel(MiniProtocolId.PEER_SHARING), amount -> java.util.List.of())
+                      mux.responderChannel(MiniProtocolId.PEER_SHARING),
+                      amount -> java.util.List.of())
                   ::run);
       Thread.ofVirtual().name("sentry-peershare").start(() -> peerShareLoop(mux, running));
     }
 
     // KeepAlive: an initial probe, then periodic probes on a side thread so the foreground can run
-    // the ChainSync follow (the relay drops us if its KeepAlive timer expires even while we follow).
+    // the ChainSync follow (the relay drops us if its KeepAlive timer expires even while we
+    // follow).
     KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
     keepAlive.probe(KEEP_ALIVE_COOKIE);
-    Thread.ofVirtual()
-        .name("sentry-keepalive")
-        .start(() -> periodicKeepAlive(keepAlive, running));
+    Thread.ofVirtual().name("sentry-keepalive").start(() -> periodicKeepAlive(keepAlive, running));
 
     // Header + block capture: follow the peer's chain from its live tip (no chain DB).
     followChain(mux, ctx, running); // blocks until the connection drops or we stop
@@ -316,8 +351,22 @@ public final class SentryFollower {
         bodyHashOk = VerifyStatus.MISMATCH; // captured anyway; central decodes the raw bytes
       }
       byte[] sha = sha256(raw);
-      String ref = sink.publishRawObject(new com.zw3rk.bean.sentry.event.RawObject(
-          com.zw3rk.bean.sentry.event.RawObject.Kind.BLOCK, sha, raw));
+      String ref;
+      if (bodyCoordinator != null) {
+        // GLOBAL_DEDUP: route the block body to the coordinator (claim → direct-R2 PUT), keyed by
+        // the block hash, so each block is stored once fleet-wide.
+        bodyCoordinator.submit(
+            network.tag(),
+            com.zw3rk.bean.sentry.event.RawObject.Kind.BLOCK,
+            header.headerHash(),
+            raw);
+        ref = "raw/" + network.tag() + "/block/" + HexFormat.of().formatHex(header.headerHash());
+      } else {
+        ref =
+            sink.publishRawObject(
+                new com.zw3rk.bean.sentry.event.RawObject(
+                    com.zw3rk.bean.sentry.event.RawObject.Kind.BLOCK, sha, raw));
+      }
       // txCount is left 0 at the edge — extracting the block's tx ids needs the ledger decoder,
       // which the lightweight edge does not link; the central enricher fills it from the raw bytes.
       sink.publish(
