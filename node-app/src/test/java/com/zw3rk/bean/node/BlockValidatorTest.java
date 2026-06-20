@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -69,6 +70,10 @@ final class BlockValidatorTest {
 
   private static ConwayBlockBody.BlockTransaction blockTxWith(Transaction tx, WitnessSet ws) {
     return new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), ws, filled(10, 0), null, true);
+  }
+
+  private static ConwayBlockBody.BlockTransaction blockTxInvalid(Transaction tx, WitnessSet ws) {
+    return new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), ws, filled(10, 0), null, false);
   }
 
   /** A ProtocolParams that sets only govActionDeposit (for the GOV proposal-deposit check). */
@@ -233,6 +238,58 @@ final class BlockValidatorTest {
     List<String> div = v.phase2Divergences(body);
     assertTrue(
         div.isEmpty(), "intra-block Plutus spend must resolve against the evolving view: " + div);
+  }
+
+  @Test
+  void phase2EnforceHaltsOnAnIsValidDivergence() {
+    // HE-C6: the trivial V3 validator SUCCEEDS, but the spending tx is marked is_valid=false — so
+    // bean recomputes VALID while the block says invalid: a phase-2 divergence. Monitor mode logs
+    // and adopts (it trusts is_valid); phase-2 enforce recomputes and HALTS (stops trusting it).
+    WitnessSet.PlutusScript validator = trivialV3Validator();
+    byte[] scriptAddr = new byte[29];
+    scriptAddr[0] = 0x50; // enterprise, script-payment, testnet
+    System.arraycopy(validator.scriptHash(), 0, scriptAddr, 1, 28);
+
+    byte[] tx1Id = Blake2b.hash256(new byte[] {11});
+    Transaction tx1 =
+        new Transaction(
+            tx1Id,
+            List.of(new Transaction.Input(filled(32, 0x0A), 0)),
+            List.of(new Transaction.Output(scriptAddr, Transaction.Value.ada(2_000_000))),
+            0);
+    byte[] tx2Id = Blake2b.hash256(new byte[] {12});
+    Transaction tx2 =
+        new Transaction(
+            tx2Id, List.of(new Transaction.Input(tx1Id, 0)), List.of(out(1_000_000)), 0);
+    WitnessSet ws2 =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(validator),
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.SPEND,
+                    0,
+                    new byte[0],
+                    new byte[] {0x00},
+                    100_000_000,
+                    100_000_000)));
+    // tx2 marked is_valid=FALSE despite the validator succeeding → a phase-2 divergence.
+    ConwayBlockBody body = new ConwayBlockBody(List.of(blockTx(tx1), blockTxInvalid(tx2, ws2)));
+
+    BlockValidator monitor = new BlockValidator(new HashMap<>(), null, -1);
+    assertFalse(monitor.phase2Divergences(body).isEmpty(), "the is_valid divergence is detected");
+    assertDoesNotThrow(() -> monitor.check(10, body), "monitor mode never throws on phase-2");
+
+    BlockValidator enforcing = new BlockValidator(new HashMap<>(), null, -1);
+    enforcing.setPhase2Enforce(true);
+    assertThrows(
+        ValidationException.class,
+        () -> enforcing.check(10, body),
+        "phase-2 enforce halts on an is_valid divergence (stops trusting the flag)");
   }
 
   @Test

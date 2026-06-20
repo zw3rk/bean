@@ -44,9 +44,10 @@ public final class DeferredRules {
       List.of(
           new Deferred(
               "phase-2 is_valid (block path)",
-              "the follow path trusts the block's is_valid flag instead of recomputing script"
-                  + " validity; the mempool recomputes it",
-              "HE-C6 (recompute + reject on mismatch)"),
+              "the follow path trusts the block's is_valid flag by default; a recompute-and-reject"
+                  + " enforce path exists (-Dcardano.bean.phase2.enforce) but stays off until the"
+                  + " from-genesis differential is clean; the mempool recomputes it",
+              "HE-C5 (from-genesis differential) gates the HE-C6 default-on"),
           new Deferred(
               "script_data_hash",
               "decoded but not recomputed/matched (ConwayTx key 11)",

@@ -243,6 +243,10 @@ public final class FullNodeMain {
       // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
       // unit) so time-checking validators agree with the network.
       blockValidator.setSlotTime(SlotTime.forNetwork(network));
+      // HE-C6: opt-in, default-off phase-2 enforce (recompute is_valid + reject on mismatch). Off
+      // until the from-genesis differential is clean (HE-C5) — enabling early risks halting on a
+      // valid block. The mempool enforces phase-2 independently of this flag.
+      blockValidator.setPhase2Enforce(Boolean.getBoolean("cardano.bean.phase2.enforce"));
       System.err.println(
           enforceValidation
               ? "⚠ phase-1 block validation: ENFORCE mode — bean will REJECT blocks failing"

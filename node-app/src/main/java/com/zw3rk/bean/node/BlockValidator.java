@@ -74,6 +74,15 @@ public final class BlockValidator {
   private final int networkId;
   private final boolean enforce;
 
+  // HE-C6: a SEPARATE, default-off enforce for PHASE-2. The block path otherwise trusts the chain's
+  // is_valid flag; with this on, BlockValidator recomputes script validity (phase2Divergences) and
+  // REJECTS a block whose is_valid disagrees with bean's verdict — closing the #1 trust point. Kept
+  // independent of `enforce` and default-off on purpose: bean's phase-2 is not yet node-verified
+  // from genesis (gated on HE-C5), so flipping it before that risks halting on a valid block. Opt
+  // in
+  // via setPhase2Enforce / -Dcardano.bean.phase2.enforce.
+  private boolean phase2Enforce = false;
+
   // GOV: supplies the live governance state so the DisallowedVoters vote check can resolve each
   // voted action's type. Wired after construction (the GovernanceTracker is built later — see
   // FullNodeMain). Null until wired, in which case the vote check defers (never false-rejects).
@@ -103,6 +112,16 @@ public final class BlockValidator {
 
   public boolean enforcing() {
     return enforce;
+  }
+
+  /**
+   * Enable phase-2 enforce (HE-C6): recompute every Plutus tx's validity and REJECT a block whose
+   * {@code is_valid} disagrees with bean's verdict, instead of trusting the flag. Separate from
+   * {@link #enforcing} and default-off (gated on the from-genesis differential, HE-C5). Set by the
+   * FullNodeMain wiring / tests.
+   */
+  public void setPhase2Enforce(boolean phase2Enforce) {
+    this.phase2Enforce = phase2Enforce;
   }
 
   /**
@@ -245,7 +264,18 @@ public final class BlockValidator {
               + phase2.size()
               + " tx"
               + (phase2.size() == 1 ? "" : "s")
-              + ", monitor-only): "
+              + (phase2Enforce ? ", REJECTING" : ", monitor-only")
+              + "): "
+              + String.join("; ", phase2));
+    }
+    // HE-C6: in phase-2 enforce mode, a recomputed-validity disagreement with the chain's is_valid
+    // flag rejects the block (stop trusting the flag). Default-off (gated on HE-C5); the mempool
+    // enforces phase-2 independently.
+    if (phase2Enforce && !phase2.isEmpty()) {
+      throw new ValidationException(
+          "adopted block fails phase-2 at slot "
+              + slot
+              + " (is_valid disagrees with bean's recomputed verdict): "
               + String.join("; ", phase2));
     }
     List<String> divergences = divergences(slot, body);
