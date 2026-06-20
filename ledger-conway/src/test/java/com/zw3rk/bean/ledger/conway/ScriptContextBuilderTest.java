@@ -908,7 +908,14 @@ final class ScriptContextBuilderTest {
                 keyAcct,
                 new Governance.GovAction.NewConstitution(
                     Optional.empty(), Optional.of(scriptHash))),
-            new Governance.ProposalProcedure(444, keyAcct, new Governance.GovAction.InfoAction()));
+            new Governance.ProposalProcedure(444, keyAcct, new Governance.GovAction.InfoAction()),
+            new Governance.ProposalProcedure(
+                555,
+                keyAcct,
+                new Governance.GovAction.HardForkInitiation(
+                    Optional.empty(), new Governance.ProtocolVersion(11, 0))),
+            new Governance.ProposalProcedure(
+                666, keyAcct, new Governance.GovAction.NoConfidence(Optional.empty())));
 
     Transaction base = spendingTx();
     Transaction tx =
@@ -941,7 +948,7 @@ final class ScriptContextBuilderTest {
             0,
             16);
     ListD props = assertInstanceOf(ListD.class, txInfo.fields().get(13)); // V3 field 13
-    assertEquals(5, props.items().size());
+    assertEquals(7, props.items().size());
 
     // 0: ParameterChange = Constr 0 [Nothing, ChangedParameters(Map), Nothing]; ProposalProcedure
     //    = Constr 0 [deposit(I), returnAddr(PubKeyCredential), govAction].
@@ -986,6 +993,17 @@ final class ScriptContextBuilderTest {
 
     // 4: InfoAction = Constr 6 [].
     constr(constr(props.items().get(4), 0, 3).fields().get(2), 6, 0);
+
+    // 5: HardForkInitiation = Constr 1 [Nothing, ProtocolVersion(Constr 0 [I major, I minor])].
+    Constr hf = constr(constr(props.items().get(5), 0, 3).fields().get(2), 1, 2);
+    constr(hf.fields().get(0), 1, 0); // prev Nothing
+    Constr pv = constr(hf.fields().get(1), 0, 2);
+    assertInt(pv.fields().get(0), 11); // major
+    assertInt(pv.fields().get(1), 0); // minor
+
+    // 6: NoConfidence = Constr 3 [Nothing].
+    Constr noConf = constr(constr(props.items().get(6), 0, 3).fields().get(2), 3, 1);
+    constr(noConf.fields().get(0), 1, 0); // prev Nothing
   }
 
   @Test

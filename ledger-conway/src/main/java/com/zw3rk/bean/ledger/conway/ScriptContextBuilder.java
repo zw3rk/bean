@@ -35,11 +35,12 @@ import java.util.Map;
  *
  * <p><b>Model-limited fields.</b> Resolved-input {@code TxOut} (B2), output datum + reference
  * script (B1), withdrawals (B3), the V3 {@code TxCert} certificate list (B4), the V2/V3 redeemers
- * map (B6) and the V3 {@code txInfoVotes} map (B5a) are now emitted. Still emitted with the correct
- * <em>shape</em> but empty/partial until their B-stage extensions land (tracked in {@code
- * lode/plan/phase-2-enforcement.md}): the V1/V2 {@code DCert} list (the V3 {@code TxCert} list is
- * built; the ledger's V1/V2 translation errors on Conway-only certs), the V3 proposal procedures
- * (B5b — the votes map is built; proposals need the full {@code GovernanceAction} model), and the
+ * map (B6), the V3 {@code txInfoVotes} map (B5a) and the V3 proposal procedures (B5b — all seven
+ * {@code GovernanceAction} arms, byte-exact vs the cardano-ledger golden in {@code
+ * TranslationGoldenTest} + the per-arm {@code ScriptContextBuilderTest}) are now emitted. Still
+ * emitted with the correct <em>shape</em> but empty/partial until their B-stage extensions land
+ * (tracked in {@code lode/plan/phase-2-enforcement.md}): the V1/V2 {@code DCert} list (the V3
+ * {@code TxCert} list is built; the ledger's V1/V2 translation errors on Conway-only certs) and the
  * VOTE/PROPOSE redeemer-map entries. The live differential ({@link
  * com.zw3rk.bean.node.BlockValidator#phase2Divergences}) measures the resulting gap;
  * enforcement stays off until it is zero.
