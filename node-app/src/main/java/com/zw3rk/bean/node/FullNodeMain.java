@@ -287,9 +287,13 @@ public final class FullNodeMain {
                       HeaderMonitor.securityParam(target.magic())),
                   HeaderMonitor.SLOTS_PER_KES_PERIOD,
                   HeaderMonitor.MAX_KES_EVOLUTIONS);
+          // HE-A1: in enforce mode the single-peer follow halts on a header bean rejects (a failed
+          // Praos verify or an opcert-counter violation), rather than only logging the divergence.
+          headerMonitor.setEnforce(enforceValidation);
           System.out.printf(
-              "🔎 Praos header monitor armed for epoch %d%n",
-              SnapshotLoader.loadEpoch(snapshotStateBytes));
+              "🔎 Praos header monitor armed for epoch %d (%s)%n",
+              SnapshotLoader.loadEpoch(snapshotStateBytes),
+              enforceValidation ? "enforce — rejects diverging headers" : "monitor");
         } catch (RuntimeException e) {
           System.err.println("Praos header monitor disabled: " + e);
         }

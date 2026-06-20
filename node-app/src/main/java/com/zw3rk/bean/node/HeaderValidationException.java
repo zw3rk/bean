@@ -1,0 +1,53 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+/**
+ * A followed header failed bean's Praos header validation while the {@link HeaderMonitor} is in
+ * <b>enforce</b> mode (CONS-1 / G3). Thrown so the single-peer follow loop
+ * <em>halts-and-alerts</em> — refusing to adopt a header bean rejects — rather than logging and
+ * continuing (monitor mode).
+ *
+ * <p>It is thrown only for failures that are always safe to enforce: a failed Praos {@code verify}
+ * (opcert / KES / VRF, and leadership when σ is available) or an operational-cert counter violation
+ * (CONS-5). The crypto-only path (σ unavailable, leadership deferred) returns sound-crypto headers
+ * as accepted, so it never produces a false reject.
+ */
+public final class HeaderValidationException extends RuntimeException {
+
+  private final long slot;
+  private final byte[] rawHeader;
+
+  public HeaderValidationException(long slot, byte[] rawHeader, String reason) {
+    super("header rejected at slot " + slot + ": " + reason);
+    this.slot = slot;
+    this.rawHeader = rawHeader == null ? new byte[0] : rawHeader.clone();
+  }
+
+  /** The slot of the rejected header. */
+  public long slot() {
+    return slot;
+  }
+
+  /**
+   * The raw Conway header bytes that failed validation (the divergence identity). NOTE: returns the
+   * internal array reference, not a copy — callers must not mutate it.
+   */
+  public byte[] rawHeader() {
+    return rawHeader;
+  }
+}

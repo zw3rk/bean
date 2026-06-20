@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -162,6 +163,38 @@ final class HeaderMonitorTest {
 
     m.check(header(201, issuer)); // a new, later slot → folds
     assertNotEquals(afterSlot200, m.nonces(), "a new, later slot must fold and advance the nonce");
+  }
+
+  @Test
+  void enforceModeHaltsOnAHeaderThatFailsValidation() {
+    // HE-A1: a synthetic header (filler KES/VRF) fails the Praos crypto chain. In monitor mode that
+    // is a logged divergence and the follow continues; in enforce mode it must HALT so the
+    // single-peer follower never adopts a header bean rejects.
+    byte[] issuer = filled(32, 0xAB);
+    byte[] hdr = header(200, issuer);
+
+    HeaderMonitor monitoring = monitor(0, distrWith(issuer, 1, 100));
+    assertFalse(
+        monitoring.check(hdr), "monitor mode: a failing header is reported (false), never thrown");
+
+    HeaderMonitor enforcing = monitor(0, distrWith(issuer, 1, 100));
+    enforcing.setEnforce(true);
+    HeaderValidationException rejected =
+        assertThrows(HeaderValidationException.class, () -> enforcing.check(hdr));
+    assertEquals(200, rejected.slot(), "the rejection names the offending slot");
+  }
+
+  @Test
+  void enforceModeHaltsOnAnOpcertCounterViolation() {
+    // HE-A1 (CONS-5): a replayed/stale opcert counter is rejected in enforce mode. The issuer's
+    // baseline counter is 5; a header carrying counter 3 (< 5) is a rotated-out KES key.
+    byte[] issuer = filled(32, 0xCD);
+    HeaderMonitor enforcing = monitor(0, distrWith(issuer, 1, 100), counters(issuer, 5));
+    enforcing.setEnforce(true);
+    assertThrows(
+        HeaderValidationException.class,
+        () -> enforcing.check(header(300, issuer, 3, 9)),
+        "an opcert counter below the issuer's baseline halts in enforce mode");
   }
 
   private static PoolDistribution distrWith(byte[] issuerVkey, long num, long den) {

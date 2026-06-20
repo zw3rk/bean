@@ -225,6 +225,24 @@ public final class HeaderMonitor {
     this.liveDistribution = Optional.ofNullable(source);
   }
 
+  // CONS-1 / G3 enforce: when true, a genuine header-validation failure (a failed Praos verify, or
+  // an opcert-counter violation) THROWS HeaderValidationException instead of only logging, so the
+  // single-peer follow halts-and-alerts rather than adopting a header bean rejects. Crypto + the
+  // opcert-counter rule are always safe to enforce (the G1 cross-boundary nonce is confirmed live);
+  // leadership-σ enforcement additionally needs the live distribution (setLiveDistribution /
+  // HE-A2).
+  // The crypto-only path (σ unavailable, checkLeadership=false) returns true on sound crypto, so it
+  // never false-rejects here. Default off (monitor mode).
+  private boolean enforce = false;
+
+  /**
+   * Enable enforce mode (see the {@code enforce} field). Package-visible for the FullNodeMain
+   * wiring and tests; mirrors {@link #setLiveDistribution}.
+   */
+  void setEnforce(boolean enforce) {
+    this.enforce = enforce;
+  }
+
   /**
    * Convenience for tests / byte[] callers: decode the Conway header, then validate it. The monitor
    * must never disrupt the follow loop, so a malformed/non-Conway header is logged and treated as
@@ -243,9 +261,11 @@ public final class HeaderMonitor {
 
   /**
    * Validate one followed header (already decoded by the follower), evolving the Praos nonces and
-   * logging a divergence if it fails. Never throws and never rejects — monitor mode. Returns the
-   * validation verdict ({@code true} = passed / {@code false} = failed); callers ignore it in
-   * monitor mode (it is returned for tests).
+   * logging a divergence if it fails. In <b>monitor</b> mode it never throws (logs the divergence
+   * and returns {@code false}); in <b>enforce</b> mode (see {@link #setEnforce}) a genuine failure
+   * throws {@link HeaderValidationException} so the follow loop halts before adopting the header.
+   * Returns the validation verdict ({@code true} = passed / {@code false} = failed); callers ignore
+   * it in monitor mode (it is returned for tests).
    *
    * <p>Reads the header fields off the {@link BlockHeader} record the follower already decoded,
    * rather than re-walking the 10-field {@code header_body} CBOR a second time (the network layer
@@ -341,6 +361,20 @@ public final class HeaderMonitor {
             "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %d, expected"
                 + " %d..%d — a replayed/stale or skipped KES key the network rejects (CONS-5)%n",
             issuerHex, slot, opcertCounter, m, m + 1);
+        if (enforce) {
+          throw new HeaderValidationException(
+              slot,
+              raw,
+              "opcert counter "
+                  + opcertCounter
+                  + " for issuer "
+                  + issuerHex
+                  + " outside expected "
+                  + m
+                  + ".."
+                  + (m + 1)
+                  + " (CONS-5)");
+        }
       } else {
         ocertCounters.put(issuerHex, opcertCounter); // advance only on a valid counter
       }
@@ -404,6 +438,14 @@ public final class HeaderMonitor {
           "[hdrmon] DIVERGENCE: header at slot %d (epoch %d%s) failed Praos header validation that"
               + " the network accepted — investigate before enforce mode%n",
           slot, currentEpoch, stake != null ? ", leadership checked" : ", crypto-only");
+      if (enforce) {
+        throw new HeaderValidationException(
+            slot,
+            raw,
+            "Praos header validation failed (epoch "
+                + currentEpoch
+                + (stake != null ? ", leadership checked)" : ", crypto-only)"));
+      }
     }
 
     // Evolve: fold this header's VRF output into the evolving/candidate nonce and record the
