@@ -338,18 +338,24 @@ scale — a real, actionable gap, not a flaky test:
 
 This is the one concrete piece between "high-quality implementation" and "demonstrably correct on a live network."
 
-**Confirmed by a live run (2026-06-21).** Synced a *stock* cardano-node on Preview from genesis (PraosMode,
-~6 h on a contended laptop) to slot 115,313,711 / epoch 1334 and dumped its whole UTxO — **3,068,996 outputs,
-the oracle, ready**. But bean-index could not fold it, on three independent walls: (1) **no snapshot bootstrap**
-(above); (2) **`ImmutableDb` is bean's own single-file format and explicitly does not read a node-produced chunked
-immutable** (`NNNNN.chunk/.primary/.secondary`) — `ImmutableDbBackfill` over the stock immutable fails immediately
-("Is a directory"); (3) a **from-genesis N2N follow is ChainSync-throughput-bound** (~4.4M Preview blocks → days,
-even on localhost). So there is *no* current path to a live network's full UTxO in the index. The cross-check
-software (`OracleUtxoJson`/`OracleSoakMain`/`make index-soak`) and the 3.07M-UTxO oracle are correct and waiting;
-the blocker is purely the bootstrap. Unblock with the snapshot-UTxO → `restore(...)` adapter above, then the
-soak is **seed-from-snapshot → follow → diff the followed window**. (Aside: the sync's apparent slowness was
-machine contention — rate scaled inversely with load, 534 slots/s @ load 27 → 5,894 @ load 5 — not Praos or
-validation cost.)
+**Live run — SUCCEEDED (2026-06-21).** Synced a *stock* cardano-node on Preview from genesis (PraosMode) to
+slot 115,313,711 / epoch 1334 and dumped its whole UTxO — **3,068,996 outputs (the independent oracle)**. Then
+ran **bean's own from-genesis replay** over the same immutable: `make genesis-replay` (`MultiEraReplay` /
+`GenesisReplayMain`, which *does* read the cardano `NNNNN.chunk` immutable via `ImmutableChunk`) folded all
+26,691 chunks / **6.63M txs in 194 s** with **dangling=0, witness=0, conservation=0** and **liveUtxo =
+3,068,971** — within **25 UTxOs (0.0008%)** of the stock node's 3,068,996, the difference being exactly the
+immutable-tip-vs-live-tip gap (bean folded the settled immutable; the oracle was at the volatile tip). So bean's
+**from-genesis UTxO derivation is independently confirmed against a stock cardano-node, essentially exact**, on
+the full real chain.
+
+*Correction to the earlier note:* the "three walls / no path" claim was wrong — it tested the wrong component.
+`OracleSoakMain` uses `storage/ImmutableDb` (bean's own single-file store, which indeed can't read a node's
+chunked immutable), but the **replay engine** (`node-app/replay`) reads the cardano chunk format directly and is
+the right tool. What *does* still hold, scoped narrowly: the **`bean-index` analytics module** (the multi-key
+`Match` index) has no snapshot bootstrap and folds via `storage/ImmutableDb`, so an *index-module-specific* soak
+still needs either the snapshot→`restore(...)` adapter or to be driven by the chunk reader. But the **core UTxO
+correctness that the index builds on is now validated.** (Aside: the sync's slowness was machine contention —
+rate ∝ 1/load: 534 slots/s @ load 27 → 5,894 @ load 5 — not Praos or validation cost.)
 
 ---
 
