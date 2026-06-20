@@ -21,6 +21,7 @@ import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -35,20 +36,20 @@ import java.util.Optional;
  * SundaeSwap-finance/sundae-contracts} {@code lib/types/pool.ak}.
  *
  * <p>This adapter reads reserves from the value rather than decoding the {@code assets} tuple
- * (field&nbsp;1): a genuine ADA/token pool's value is ADA plus exactly one other asset, which it
- * takes to be the token (the {@code tokenReserve}). It recognises a pool by its payment-script
- * credential.
+ * (field&nbsp;1): the pool value is ADA, the traded token, <em>and</em> the pool-identity NFT —
+ * which is minted under the pool script, so its policy id equals the pool credential. We drop that
+ * NFT and take the single remaining asset as the token (the {@code tokenReserve}). It recognises a
+ * pool by its payment-script credential.
  *
- * <p><b>The pool script hash is parameter-dependent.</b> The repo's compiled {@code plutus.json}
- * gives {@code e0302560…f51c312b}, but SundaeSwap's live mainnet deployment may bake in settings
- * parameters and differ — configure the live credential explicitly and verify on an explorer before
- * relying on the default.
+ * <p>The pool script hash {@code e0302560…f51c312b} is <b>confirmed live on mainnet</b> (epoch 638:
+ * pool {@code 2905ba86…#0} sits at its script-payment+script-stake address holding the {@code
+ * e0302560…} pool NFT) — it is <em>not</em> parameterized away, contrary to the earlier caution;
+ * the repo {@code plutus.json} hash is the deployed one.
  */
 public final class SundaeSwapV3Adapter implements PoolAdapter {
 
   /**
-   * Repo-compiled pool {@code spend}/{@code mint} script hash (parameter-dependent — verify against
-   * the live mainnet deployment).
+   * Pool {@code spend}/{@code mint} script hash — the live mainnet hash (also the pool-NFT policy).
    */
   public static final String REPO_POOL_SCRIPT_HASH =
       "e0302560ced2fdcbfcb2602697df970cd0d6a38f94b32703f51c312b";
@@ -63,10 +64,8 @@ public final class SundaeSwapV3Adapter implements PoolAdapter {
         Objects.requireNonNull(poolPaymentCredHex, "poolPaymentCredHex").toLowerCase();
   }
 
-  /**
-   * The adapter configured with the repo-compiled (parameter-dependent) hash — verify before use.
-   */
-  public static SundaeSwapV3Adapter repoCompiled() {
+  /** The adapter configured with the live mainnet pool script hash. */
+  public static SundaeSwapV3Adapter mainnet() {
     return new SundaeSwapV3Adapter(REPO_POOL_SCRIPT_HASH);
   }
 
@@ -82,7 +81,7 @@ public final class SundaeSwapV3Adapter implements PoolAdapter {
             .map(poolPaymentCredHex::equals)
             .orElse(false)
         && utxo.datum().hasInline()
-        && singleToken(utxo).isPresent();
+        && tradedToken(utxo).isPresent();
   }
 
   @Override
@@ -90,7 +89,7 @@ public final class SundaeSwapV3Adapter implements PoolAdapter {
     if (!isPool(utxo)) {
       return Optional.empty();
     }
-    Optional<Map.Entry<AssetId, BigInteger>> token = singleToken(utxo);
+    Optional<Map.Entry<AssetId, BigInteger>> token = tradedToken(utxo);
     if (token.isEmpty()) {
       return Optional.empty();
     }
@@ -106,14 +105,22 @@ public final class SundaeSwapV3Adapter implements PoolAdapter {
   }
 
   /**
-   * The single non-ADA asset in the pool value (an ADA/token pool), or empty if not exactly one.
+   * The single traded token in the pool value — every asset except the pool-identity NFT (which is
+   * minted under the pool script, so its policy id equals the pool credential). Empty unless
+   * exactly one such asset remains (an ADA/token pool).
    */
-  private static Optional<Map.Entry<AssetId, BigInteger>> singleToken(Match utxo) {
-    Map<AssetId, BigInteger> q = utxo.assets().quantities();
-    if (q.size() != 1) {
-      return Optional.empty();
+  private Optional<Map.Entry<AssetId, BigInteger>> tradedToken(Match utxo) {
+    Map.Entry<AssetId, BigInteger> token = null;
+    for (Map.Entry<AssetId, BigInteger> e : utxo.assets().quantities().entrySet()) {
+      if (HexFormat.of().formatHex(e.getKey().policyId()).equals(poolPaymentCredHex)) {
+        continue; // the pool NFT (policy == pool script hash) — not the traded token
+      }
+      if (token != null) {
+        return Optional.empty(); // more than one traded asset — not a simple ADA/token pool
+      }
+      token = e;
     }
-    return q.entrySet().stream().findFirst();
+    return Optional.ofNullable(token);
   }
 
   /** {@code protocolFees} (datum field 7), or 0 if the datum is malformed/shorter. */

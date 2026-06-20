@@ -44,6 +44,14 @@ public final class NftMarketplace {
   public static final String JPGSTORE_V3_ASK_SCRIPT_HASH =
       "c727443d77df6cff95dca383994f4c3024d03ff56b02ecc22b0f3f65";
 
+  /**
+   * jpg.store V3 bid/offer validator script hash — discovered on-chain (epoch 638; not present in
+   * the {@code contracts-v3} source). Bid UTxOs carry a 32-byte datum-hash commitment, not a full
+   * {@code Constr} bid struct, so bid decoding is left for a future pass.
+   */
+  public static final String JPGSTORE_V3_BID_SCRIPT_HASH =
+      "84cc25ea4c29951d40b443b95bbc5676bc425470f96376d1984af9ab";
+
   private NftMarketplace() {}
 
   /** Decode a listing UTxO's total ask, in lovelace. */
@@ -112,14 +120,27 @@ public final class NftMarketplace {
    * contract's {@code payouts_sum * 50 / 49 / 50}), so the buyer's total ask is {@code payouts_sum
    * + fee}. Source: {@code jpg-store/contracts-v3} {@code validators/ask.ak} + {@code
    * lib/jpg/utils.ak}.
+   *
+   * <p>Real jpg.store V3 asks carry the datum by <em>hash</em>, not inline (confirmed on mainnet,
+   * epoch 638) — use {@link #jpgStoreV3Decoder(InMemoryIndex)} so the datum bytes are resolved from
+   * the index's datum store. This no-arg variant reads inline datums only.
    */
   public static ListingDecoder jpgStoreV3Decoder() {
+    return jpgStoreV3Decoder(null);
+  }
+
+  /**
+   * As {@link #jpgStoreV3Decoder()} but resolves a listing's datum from {@code index}'s datum store
+   * when it is referenced by hash (the real jpg.store V3 shape) rather than carried inline.
+   */
+  public static ListingDecoder jpgStoreV3Decoder(InMemoryIndex index) {
     return utxo -> {
-      if (utxo.datum().kind() != Match.DatumRef.Kind.INLINE) {
+      byte[] datumCbor = resolveDatum(utxo, index);
+      if (datumCbor == null) {
         return OptionalLong.empty();
       }
       try {
-        PlutusData data = PlutusData.decode(utxo.datum().inline());
+        PlutusData data = PlutusData.decode(datumCbor);
         if (!(data instanceof PlutusData.Constr c)
             || c.alternative() != 0
             || c.fields().isEmpty()
@@ -143,6 +164,18 @@ public final class NftMarketplace {
       } catch (RuntimeException malformed) { // bad CBOR, non-Int amount, or arithmetic overflow
         return OptionalLong.empty();
       }
+    };
+  }
+
+  /**
+   * The datum CBOR for {@code utxo}: its inline bytes, or — for a hash datum — the index lookup.
+   */
+  private static byte[] resolveDatum(Match utxo, InMemoryIndex index) {
+    Match.DatumRef d = utxo.datum();
+    return switch (d.kind()) {
+      case INLINE -> d.inline();
+      case HASH -> index == null ? null : index.datum(d.hash()).orElse(null);
+      case NONE -> null;
     };
   }
 

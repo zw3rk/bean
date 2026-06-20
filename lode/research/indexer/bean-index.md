@@ -245,7 +245,7 @@ one side is ADA, subtract the non-tradable min-UTxO/batching ADA padding before 
 |---|---|---|---|---|
 | Minswap V1 | pre-minted Pool NFT | value only | assetA/B, totalLiquidity, rootKLast | dominant ~75% DEX volume **[Q3'25, re-verify]** |
 | Minswap V2 | Pool NFT (auth policy) | datum **and** value | reserveA/B, baseFee bps, batching cred | V1≠V2 = two adapters |
-| SundaeSwap V3 | pool-ident NFT | value | ident, assets, circulating LP, fee w/ decay + protocol fee | open-source Aiken; field order **[unverified]** |
+| SundaeSwap V3 | pool-ident NFT | value | ident, assets, circulating LP, fee w/ decay + protocol fee | open-source Aiken; field order **verified on mainnet** (below) |
 | WingRiders V2 | pool/share token | value | fee, asset pair | datum registry `WingRiders/cardano-datum-registry` |
 | Splash/Spectrum | poolNft | value | poolNft, poolX/Y, poolLq, poolFeeNum, lqBound | Spectrum's Cardano successor |
 | MuesliSwap | batcher + protocol-id in datum | order-book + CHM | order/CHM datums | hybrid → partial order-book decoder |
@@ -260,6 +260,25 @@ one side is ADA, subtract the non-tradable min-UTxO/batching ADA padding before 
 - **Floor (indexer):** min total ask among **currently-unspent** listing UTxOs holding the collection's policy at the
   marketplace address(es). Adapter must recognize per-version addresses, decode the version-specific datum, and
   classify spends as sale vs cancel.
+
+### Verified on mainnet (epoch 638, Koios + cross-confirmed against a cardano-node)
+
+Captured live UTxOs, decoded their datums, and confirmed (same lovelace + datum hash on the node). The
+adapters (`MinswapV2Adapter`/`SundaeSwapV3Adapter`/`NftMarketplace.jpgStoreV3Decoder`) are tested against these
+exact bytes in `MainnetFixturesTest`. **Two shapes synthetic datums missed, both now handled:**
+
+- **SundaeSwap V3 pool value carries the pool NFT *and* the token** (the pool NFT's policy id == the pool script
+  hash `e0302560…`, CIP-68 label-100 prefix `000de140`). The adapter must drop that NFT before taking the token —
+  a naïve "single non-ADA asset" check rejects every real pool. The repo `plutus.json` hash **is** the live hash
+  (not parameterized away — earlier caution withdrawn). Live pool `2905ba86…#0`: coin 738123299, protocolFees
+  (field 7) 177896000 → adaReserve 560227299; token ChairmanMeow `eda69ce0…` × 14597756.
+- **jpg.store V3 asks reference the datum by HASH, not inline** (`inlineDatum=false` on-chain). The decoder must
+  resolve the datum bytes from the index's datum store (`jpgStoreV3Decoder(index)`). Live listing `d8521c11…#5`:
+  payouts 1 ADA + 11 ADA → floor 12244897 (sum + implicit ≈2% fee). Ask validator `c727443d…`; the **bid validator
+  `84cc25ea…`** was found on-chain (absent from `contracts-v3` source); bid UTxOs carry a 32-byte datum-hash
+  commitment, so bid-struct decode is a future pass.
+- **Minswap V2** reserves are in the datum (field 4/5), authenticated by the `MSP` NFT — confirmed against live pool
+  `0e96292a…#1` (ADA/HOOMIE): reserveA 2487074459, reserveB 98198682132.
 
 ---
 

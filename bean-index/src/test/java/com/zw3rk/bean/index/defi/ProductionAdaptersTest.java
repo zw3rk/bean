@@ -120,10 +120,7 @@ final class ProductionAdaptersTest {
             Fixtures.point(100, 0xA1));
 
     DexPool dp =
-        new AdapterRegistry()
-            .register(SundaeSwapV3Adapter.repoCompiled())
-            .price(pool)
-            .orElseThrow();
+        new AdapterRegistry().register(SundaeSwapV3Adapter.mainnet()).price(pool).orElseThrow();
     assertEquals("sundaeswap-v3", dp.protocol());
     assertEquals(
         BigInteger.valueOf(coin - protocolFees), dp.adaReserve(), "coin minus protocol fees");
