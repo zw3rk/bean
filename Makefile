@@ -53,6 +53,7 @@ VERIFY        ?=                     # `sync-master` post-rebase gate (default "
 
 NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
+NIX_CF        := nix develop --accept-flake-config .#coordinator-cf -c  # wrangler + node for cloud/coordinator-cf
 # `:module:task` when MODULE is set, else the aggregate `task`.
 MOD            = $(if $(MODULE),:$(MODULE):,)
 
@@ -70,7 +71,8 @@ C_CY  := \033[36m
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master \
         genesis-replay ed25519-batch-lib forge-graph \
-        sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release
+        sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
+        coordinator-cf-test coordinator-cf-dev coordinator-cf-deploy
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -192,6 +194,15 @@ sentry-coordinator: ## 🧭 Run the JDK body-dedup coordinator (bloom + claim + 
 	$(GRADLE) :sentry-coordinator:run --args="$(strip $(COORD_CONF))" \
 	  $(if $(strip $(COORD_DATA)),-Dsentry.coordinator.data.dir=$(strip $(COORD_DATA)),) \
 	  $(if $(strip $(COORD_PORT)),-Dsentry.coordinator.port=$(strip $(COORD_PORT)),)
+
+coordinator-cf-test: ## 🧪 Cross-check the CF Worker wire vs bean's JDK formats (no Cloudflare needed)
+	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && node --test --experimental-transform-types test/*.test.ts'
+
+coordinator-cf-dev: ## 🌩  Run the CF coordinator Worker locally (miniflare R2 + KV)
+	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && wrangler dev'
+
+coordinator-cf-deploy: ## 🚀 Publish the CF coordinator Worker (needs wrangler login + wrangler.toml)
+	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && wrangler deploy'
 
 # self-contained distributions (bin/ + lib/) for deployment — pure JDK, no native
 SENTRY_APPS  := sentry-ingest sentry-enricher sentry-forktracker sentry-agent
