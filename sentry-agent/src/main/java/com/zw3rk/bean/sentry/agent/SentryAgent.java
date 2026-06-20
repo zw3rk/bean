@@ -24,6 +24,7 @@ import com.zw3rk.bean.sentry.protocol.HttpCoordinatorClient;
 import com.zw3rk.bean.sentry.protocol.KnownSet;
 import com.zw3rk.bean.sentry.protocol.PeerAddress;
 import com.zw3rk.bean.sentry.protocol.PeerPool;
+import com.zw3rk.bean.sentry.protocol.PeerSelectionOutbound;
 import com.zw3rk.bean.sentry.protocol.SensorIdentity;
 import com.zw3rk.bean.sentry.protocol.SentryClock;
 import com.zw3rk.bean.sentry.protocol.SentryConnector;
@@ -78,17 +79,20 @@ public final class SentryAgent implements AutoCloseable {
     final PeerPool pool;
     final SentryFollower follower;
     final SentryInbound inbound; // nullable — present when unit.inboundPort() > 0
+    final PeerSelectionOutbound outbound; // nullable — present when outbound.peerselection is on
     final AtomicInteger activeFollowers = new AtomicInteger();
 
     FollowGroup(
         SentryConfig.NetworkUnit unit,
         PeerPool pool,
         SentryFollower follower,
-        SentryInbound inbound) {
+        SentryInbound inbound,
+        PeerSelectionOutbound outbound) {
       this.unit = unit;
       this.pool = pool;
       this.follower = follower;
       this.inbound = inbound;
+      this.outbound = outbound;
     }
   }
 
@@ -182,7 +186,27 @@ public final class SentryAgent implements AutoCloseable {
               e);
         }
       }
-      gs.add(new FollowGroup(unit, pool, follower, inbound));
+      // Staged cutover: when outbound.peerselection is on, drive this network's outbound through
+      // master's PeerSelectionLoop (PeerSelectionOutbound) instead of the SentryFollower governor.
+      PeerSelectionOutbound outbound =
+          config.outboundPeerselection()
+              ? new PeerSelectionOutbound(
+                  unit.network(),
+                  unit.peers(),
+                  unit.targetPeers(),
+                  config.connectTimeoutMillis(),
+                  (int) config.readTimeoutMillis(),
+                  config.peerSharing(),
+                  config.hmacSecret(),
+                  config.hmacKeyId(),
+                  sink,
+                  state,
+                  config.captureConfig(),
+                  knownSet,
+                  bodyCoordinator,
+                  advertisedSelf(config, unit))
+              : null;
+      gs.add(new FollowGroup(unit, pool, follower, inbound, outbound));
     }
     this.groups = List.copyOf(gs);
   }
@@ -227,9 +251,13 @@ public final class SentryAgent implements AutoCloseable {
    */
   public void start() {
     for (FollowGroup g : groups) {
-      Thread.ofVirtual()
-          .name("sentry-governor-" + g.unit.network().tag())
-          .start(() -> governorLoop(g));
+      if (g.outbound != null) {
+        g.outbound.start(); // framework-driven outbound (PeerSelectionLoop on its own thread)
+      } else {
+        Thread.ofVirtual()
+            .name("sentry-governor-" + g.unit.network().tag())
+            .start(() -> governorLoop(g));
+      }
     }
     // Inbound capture listeners (the dialer-pushes direction): peers dial us and push their
     // mempool.
@@ -333,13 +361,16 @@ public final class SentryAgent implements AutoCloseable {
       for (FollowGroup g : groups) {
         // peers=connected/target, pool=discovered candidates (incl. seeds). pool>peers ⇒ discovered
         // peers are failing to connect; pool==seeds ⇒ PeerSharing yielded nothing.
+        // peers connected/target + pool: from the framework loop when on, else the governor/pool.
+        int connected = g.outbound != null ? g.outbound.activePeers() : g.activeFollowers.get();
+        int pool = g.outbound != null ? g.outbound.knownPeers() : g.pool.knownCount();
         nets.append(g.unit.network().tag())
             .append(":")
-            .append(g.activeFollowers.get())
+            .append(connected)
             .append("/")
             .append(g.unit.targetPeers())
             .append("(pool=")
-            .append(g.pool.knownCount());
+            .append(pool);
         if (g.inbound != null) {
           // in=inbound peers dialing us (the mempool source). 0 = nobody dials us yet.
           nets.append(",in=").append(g.inbound.inboundPeers());
@@ -372,6 +403,9 @@ public final class SentryAgent implements AutoCloseable {
     for (FollowGroup g : groups) {
       if (g.inbound != null) {
         g.inbound.close();
+      }
+      if (g.outbound != null) {
+        g.outbound.close();
       }
     }
     if (bodyCoordinator != null) {

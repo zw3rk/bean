@@ -68,6 +68,9 @@ import java.util.Properties;
  * @param advertiseV4 our public IPv4 to advertise over PeerSharing (so peers dial our inbound), or
  *     empty
  * @param advertiseV6 our public IPv6 to advertise over PeerSharing, or empty
+ * @param outboundPeerselection drive outbound capture through master's PeerSelectionLoop
+ *     (PeerSelectionOutbound) instead of the SentryFollower/PeerPool/governor (default off; the
+ *     staged cutover for sentry-outbound-on-peerselection.md)
  * @param networks the networks to follow — one {@link NetworkUnit} per network; the first is the
  *     primary ({@code network}/{@code peers}/{@code targetPeers} mirror it) and drives the sensor
  *     identity (lode/plan/bean-sentry-multi-network.md)
@@ -105,6 +108,7 @@ public record SentryConfig(
     int seenBlockMax,
     String advertiseV4,
     String advertiseV6,
+    boolean outboundPeerselection,
     List<NetworkUnit> networks) {
 
   /**
@@ -194,6 +198,7 @@ public record SentryConfig(
         (int) longProp(p, "seen.block.max", 4_096),
         p.getProperty("advertise.v4", "").trim(),
         p.getProperty("advertise.v6", "").trim(),
+        Boolean.parseBoolean(p.getProperty("outbound.peerselection", "false")),
         networks);
   }
 

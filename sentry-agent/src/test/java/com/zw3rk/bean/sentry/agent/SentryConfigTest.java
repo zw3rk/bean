@@ -86,6 +86,16 @@ final class SentryConfigTest {
   }
 
   @Test
+  void outboundPeerselectionFlagParses() {
+    Properties p = new Properties();
+    p.setProperty("peers", "r:3001");
+    assertFalse(
+        SentryConfig.fromProperties(p).outboundPeerselection(), "default off (the proven path)");
+    p.setProperty("outbound.peerselection", "true");
+    assertTrue(SentryConfig.fromProperties(p).outboundPeerselection());
+  }
+
+  @Test
   void inboundIsDisabledByDefault() {
     Properties p = new Properties();
     p.setProperty("peers", "r:3001");
