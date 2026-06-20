@@ -12,6 +12,7 @@ title: "plan/ index"
 - [bean-sentry-coordinator — body-dedup + R2 write broker](bean-sentry-coordinator.md)
 - [bean-sentry — lightweight Cardano network-capture agent](bean-sentry-design.md)
 - [bean-sentry — central collection & infrastructure](bean-sentry-infrastructure.md)
+- [bean-sentry — multi-network awareness (one process, many networks)](bean-sentry-multi-network.md)
 - [bean-wallet — Implementation Plan](bean-wallet.md)
 - [Block-producer readiness — what's missing, and the plan to get there](block-producer-readiness.md)
 - [Authoritative live CertState (HE-B2)](certstate.md)

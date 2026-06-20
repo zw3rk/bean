@@ -77,6 +77,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/bean-sentry-coordinator.md](plan/bean-sentry-coordinator.md) — bean-sentry-coordinator — body-dedup + R2 write broker
 - [plan/bean-sentry-design.md](plan/bean-sentry-design.md) — bean-sentry — lightweight Cardano network-capture agent
 - [plan/bean-sentry-infrastructure.md](plan/bean-sentry-infrastructure.md) — bean-sentry — central collection & infrastructure
+- [plan/bean-sentry-multi-network.md](plan/bean-sentry-multi-network.md) — bean-sentry — multi-network awareness (one process, many networks)
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
 - [plan/block-producer-readiness.md](plan/block-producer-readiness.md) — Block-producer readiness — what's missing, and the plan to get there
 - [plan/certstate.md](plan/certstate.md) — Authoritative live CertState (HE-B2)
