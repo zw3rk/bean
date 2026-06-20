@@ -6,27 +6,53 @@
 # Assemble SENTRY_AGENT_OPTS (JVM tuning + -Dsentry.* config) from 12-factor env vars and exec the
 # agent. The non-secret bits come from fly.toml [env]; the coordinator token from `fly secrets`.
 #
-# JVM tuning targets the SMALLEST fly VM (256 MB): the agent's measured heap is ~16 MB, so a tiny
-# -Xmx + SerialGC (G1 reserves far too much for a 256 MB cgroup) + capped metaspace/code-cache +
-# small thread stacks. -XX:+ExitOnOutOfMemoryError so fly restarts (and we SEE) an OOM, never a hang.
+# JVM tuning: SerialGC (G1 reserves far too much for a small cgroup), heap as a PERCENT of the
+# container RAM (so it scales 256 MB ↔ 512 MB — one network needs ~256 MB, multi-network more),
+# capped metaspace/code-cache, small stacks. -XX:+ExitOnOutOfMemoryError so fly restarts (and we SEE)
+# an OOM, never a hang.
 set -e
 mkdir -p /data/spool /data/out
 
-: "${SENTRY_NETWORK:=preview}"
-: "${SENTRY_NETWORK_MAGIC:=2}"
 : "${SENTRY_PROFILE:=global-dedup}"
 : "${SENTRY_TARGET_PEERS:=10}"
 
-JVM="-XX:+UseContainerSupport -XX:+UseSerialGC -Xmx96m -XX:MaxMetaspaceSize=96m \
+# Networks: SENTRY_NETWORKS=a,b,c (multi) reads SENTRY_<A>_PEERS / _MAGIC / _TARGET_PEERS per net;
+# otherwise the single SENTRY_NETWORK/SENTRY_PEERS. The sensor id names the HOST (each event carries
+# its own network), so multi-network drops the network suffix.
+if [ -n "${SENTRY_NETWORKS:-}" ]; then
+  : "${SENTRY_SENSOR_ID:=${FLY_REGION:-fly}}"
+  NET_OPTS="-Dsentry.networks=${SENTRY_NETWORKS}"
+  OLDIFS=$IFS
+  IFS=','
+  for net in $SENTRY_NETWORKS; do
+    net=$(printf '%s' "$net" | tr -d ' ')
+    [ -z "$net" ] && continue
+    up=$(printf '%s' "$net" | tr '[:lower:]' '[:upper:]')
+    peers=$(printenv "SENTRY_${up}_PEERS" 2>/dev/null || true)
+    magic=$(printenv "SENTRY_${up}_MAGIC" 2>/dev/null || true)
+    tp=$(printenv "SENTRY_${up}_TARGET_PEERS" 2>/dev/null || true)
+    [ -n "$peers" ] && NET_OPTS="$NET_OPTS -Dsentry.${net}.peers=${peers}"
+    [ -n "$magic" ] && NET_OPTS="$NET_OPTS -Dsentry.${net}.magic=${magic}"
+    [ -n "$tp" ] && NET_OPTS="$NET_OPTS -Dsentry.${net}.target.peers=${tp}"
+  done
+  IFS=$OLDIFS
+else
+  : "${SENTRY_NETWORK:=preview}"
+  : "${SENTRY_NETWORK_MAGIC:=2}"
+  : "${SENTRY_SENSOR_ID:=${FLY_REGION:-fly}-${SENTRY_NETWORK}}"
+  NET_OPTS="-Dsentry.network=${SENTRY_NETWORK} -Dsentry.network.magic=${SENTRY_NETWORK_MAGIC} \
+ -Dsentry.peers=${SENTRY_PEERS:-}"
+fi
+
+JVM="-XX:+UseContainerSupport -XX:+UseSerialGC -XX:MaxRAMPercentage=40.0 -XX:MaxMetaspaceSize=96m \
  -XX:ReservedCodeCacheSize=32m -Xss512k -XX:+ExitOnOutOfMemoryError"
 
 export SENTRY_AGENT_OPTS="$JVM \
- -Dsentry.sensor.id=${FLY_REGION:-fly}-${SENTRY_NETWORK} \
- -Dsentry.network=${SENTRY_NETWORK} -Dsentry.network.magic=${SENTRY_NETWORK_MAGIC} \
+ -Dsentry.sensor.id=${SENTRY_SENSOR_ID} \
  -Dsentry.profile=${SENTRY_PROFILE} -Dsentry.target.peers=${SENTRY_TARGET_PEERS} \
- -Dsentry.peers=${SENTRY_PEERS} \
- -Dsentry.coordinator.url=${SENTRY_COORDINATOR_URL} \
- -Dsentry.coordinator.token=${SENTRY_COORDINATOR_TOKEN} \
+ ${NET_OPTS} \
+ -Dsentry.coordinator.url=${SENTRY_COORDINATOR_URL:-} \
+ -Dsentry.coordinator.token=${SENTRY_COORDINATOR_TOKEN:-} \
  ${SENTRY_COLLECTOR_URL:+-Dsentry.collector.url=${SENTRY_COLLECTOR_URL}} \
  ${SENTRY_COLLECTOR_TOKEN:+-Dsentry.collector.token=${SENTRY_COLLECTOR_TOKEN}} \
  -Dsentry.spool.dir=/data/spool -Dsentry.out.dir=/data/out"

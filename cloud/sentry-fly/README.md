@@ -52,5 +52,20 @@ make sentry-fly-mem    # peak bytes the cgroup has used; ÷ 1048576 = MB. <~230 
 ## After it's proven
 - Add the **ingest**: set `SENTRY_COLLECTOR_URL` (+ a secret `SENTRY_COLLECTOR_TOKEN`) so events flow
   to the central pipeline → ClickHouse.
-- Fan out: `fly scale count N --region ams,fra,…` (the bloom dedups bodies across them — capture-once).
-  fly compute is uniformly priced across regions, so spread for ASN/geographic diversity, not cost.
+- Fan out: `make sentry-fly-scale` (one sentry per region; the bloom dedups bodies across them —
+  capture-once). fly compute is uniformly priced across regions, so spread for ASN/geographic
+  diversity, not cost.
+- **Capture several networks from one machine** (one JVM, shared coordinator/spool — see
+  [`lode/plan/bean-sentry-multi-network.md`](../../lode/plan/bean-sentry-multi-network.md)): set
+  `SENTRY_NETWORKS` + a `SENTRY_<NET>_PEERS` per network, and bump the VM to `512mb` (heap scales with
+  the VM, so `~256 MB` per network):
+  ```toml
+  [env]
+  SENTRY_NETWORKS = "preview,preprod,mainnet"
+  SENTRY_PREVIEW_PEERS = "preview-node.play.dev.cardano.org:3001"
+  SENTRY_PREPROD_PEERS = "preprod-node.play.dev.cardano.org:3001"
+  SENTRY_MAINNET_PEERS = "backbone.cardano.iog.io:3001"
+  [[vm]]
+  memory = "512mb"
+  ```
+  The heartbeat then reports per network: `net[preview:1/10 preprod:2/10 mainnet:3/10]`.

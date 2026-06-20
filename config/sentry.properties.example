@@ -25,6 +25,16 @@ profile = light-body
 # --- peers to follow (comma-separated host:port) ---
 peers = preview-node.play.dev.cardano.org:3001
 
+# --- multi-network (optional): one process captures several networks at once ---
+# Set 'networks = a,b,c' and a '<net>.peers' per network; the keys above (network/peers) are then
+# ignored. Per-net '<net>.magic' (for custom nets) and '<net>.target.peers' are optional. The first
+# network is the primary (drives the sensor identity). See lode/plan/bean-sentry-multi-network.md.
+#   networks = preview,preprod,mainnet
+#   preview.peers = preview-node.play.dev.cardano.org:3001
+#   preprod.peers = preprod-node.play.dev.cardano.org:3001
+#   mainnet.peers = backbone.cardano.iog.io:3001
+#   read.timeout.millis = 60000   # sentry steady-state read timeout (sheds dead peers faster)
+
 # --- storage ---
 spool.dir = sentry-data/spool
 out.dir   = sentry-data/out
