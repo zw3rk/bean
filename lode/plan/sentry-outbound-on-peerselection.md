@@ -8,7 +8,7 @@ title: "bean-sentry — outbound on the peer-selection framework (deferred follo
 **Status:** core implemented + flag-gated; two enhancements deferred (see "What landed"). Supersedes
 [bean-sentry-componentize](bean-sentry-componentize.md) § Follow-ups #1 with the precise design (and
 corrects it — see §3). Relates to, does **not** conflict with,
-[peer-stickiness-by-delivery (#76)](peer-stickiness-by-delivery.md) — see §7.
+peer-stickiness-by-delivery (#76, a sibling plan) — see §7.
 
 ## What landed (staged)
 
