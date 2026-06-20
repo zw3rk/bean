@@ -21,7 +21,6 @@ import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -32,16 +31,11 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
 import com.zw3rk.bean.ledger.conway.SlotTime;
-import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
-import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
-import com.zw3rk.bean.node.forge.BlockProducer;
-import com.zw3rk.bean.node.forge.ForgeServeMain;
 import com.zw3rk.bean.node.forge.PoolKeys;
-import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
@@ -104,145 +98,6 @@ public final class FullNodeMain {
   /** Default mempool byte budget (4 MiB), matching cardano-node's default. */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
 
-  /** The node's command-line configuration, parsed once from {@code args} by {@link #parseArgs}. */
-  private record NodeConfig(
-      String network,
-      Path socket,
-      Path snapshotState,
-      Path leadershipIcal,
-      boolean enforceValidation,
-      List<String> peers,
-      int ledgerPeerTarget,
-      boolean insecureSnapshot,
-      Path ancillaryVkey,
-      boolean producerMode,
-      List<Path> poolKeysDirs,
-      int producerProtocolMajor,
-      int listenPort,
-      int metricsPort,
-      String targetSpec,
-      AdmissionMode admissionMode) {}
-
-  /**
-   * Parse the command-line arguments into a {@link NodeConfig}. Defaults come from the documented
-   * BEAN_* environment variables; see the per-field comments for each flag's meaning. Extracted
-   * from {@code main} so argument parsing is one self-contained, testable responsibility.
-   */
-  private static NodeConfig parseArgs(String[] args) {
-    String network = "preview";
-    Path socket = null;
-    Path snapshotState = null; // optional Conway snapshot `state` file → real pparams over N2C
-    // --leadership-ical <file>: emit our pools' leadership schedule for the UPCOMING epoch
-    // (computed
-    // from the live η + σ the producer forges with) to an iCalendar file, refreshed each epoch.
-    // Requires --producer + --ledger-peers (the live next-epoch η source). null ⇒ off.
-    Path leadershipIcal = null;
-    // CONS-2 enforce flip: when set, the phase-1 block monitor REJECTS a followed block whose
-    // transactions bean's phase-1 (incl. the TX-8/9/10 + GOV checks) would reject, instead of only
-    // logging the divergence. OFF by default — gate it on a divergence-clean soak (see
-    // BlockValidator). Settable via --enforce-validation or BEAN_ENFORCE_VALIDATION=1.
-    boolean enforceValidation = isEnvTrue(System.getenv("BEAN_ENFORCE_VALIDATION"));
-    // --peers host:port,host:port (experimental): follow MULTIPLE peers and run bean's own Praos
-    // fork choice across their candidate chains (MultiPeerFollower) instead of trusting one peer
-    // (NodeFollower). OFF by default — gate it on the fork-choice soak. Requires --snapshot (the
-    // per-peer header validators are seeded from the snapshot). Stage 1: each peer connection also
-    // diffuses (serves our chain so forged blocks propagate + push/pull the shared mempool).
-    List<String> peers = List.of();
-    // --ledger-peers N (P2P): curate the multi-peer follow set from the ledger — the --peers roots
-    // plus N stake-weighted, DNS-resolved ledger-pool relays (GovernorPeerProvider). Requires
-    // --snapshot (the ledger-state tracker supplies pool stake + relays). 0 ⇒ off.
-    int ledgerPeerTarget = 0;
-    // ADR-0013 track 1: verify the snapshot's Mithril ancillary signature before trusting it. When
-    // the snapshot carries an ancillary manifest + key, verification is fail-closed (a bad/absent
-    // signature aborts the boot). --insecure-snapshot (or BEAN_INSECURE_SNAPSHOT=1) skips it — for
-    // devnets and hand-built snapshots. --mithril-ancillary-vkey overrides the key location.
-    boolean insecureSnapshot = isEnvTrue(System.getenv("BEAN_INSECURE_SNAPSHOT"));
-    Path ancillaryVkey = null;
-    // --producer (G7): forge blocks as a stake pool on the followed/validated tip, using the live η
-    // + this pool's live σ. Loads the pool keys from --pool-keys (default wallet/<network>). Forges
-    // only slots the pool leads — needs active stake on a real network (a sole-pool devnet leads
-    // every eligible slot). Requires --snapshot (the producer seeds η/σ from it).
-    boolean producerMode = false;
-    // --pool-keys accepts one or more key dirs (comma-separated, or the flag repeated): one
-    // producer
-    // per pool, all sharing the ChainDb + the live follow-η, each with its own σ/VRF/opcert (Q3
-    // multi-pool — delegate stake to several bean pools for more leader slots). Empty ⇒
-    // wallet/<net>.
-    java.util.List<Path> poolKeysDirs = new java.util.ArrayList<>();
-    // The protocol-version major to forge at (must equal the network's enacted major, e.g. 11 on
-    // current Preview). A real CLI arg, NOT a -D: gradle does not forward arbitrary -D system
-    // properties to the node's forked JVM (only a hardcoded allow-list), so -D silently does
-    // nothing. -1 ⇒ fall back to ForgeServeMain.forgeProtocolMajor() (the devnet default / its own
-    // -D, which the standalone forge-serve task does honour).
-    int producerProtocolMajor = -1;
-    // --listen <port> (Stage 3 inbound): accept inbound N2N peers and serve each our selected chain
-    // (RelayServer) so the network can sync our forged blocks by dialing us — the reliable
-    // diffusion
-    // path for a registered, reachable relay address. 0 ⇒ off (outbound-only; Stage 0 still
-    // diffuses
-    // best-effort over the outbound duplex). Behind NAT, pair with a public forward (e.g. the
-    // x.zw3rkpool.com tunnel) that delivers inbound connections to this port.
-    int listenPort = 0;
-    // --metrics-port <port> (live performance, lode/plan/live-performance-framework.md §4 C8):
-    // expose the bean.block propagation/adoption CDFs + resource gauges on /metrics (Prometheus
-    // text via the JDK httpserver — no new dependency) and print a periodic one-line summary. 0 ⇒
-    // off (zero overhead: no RecordingStream is opened; the per-block follow log is unchanged).
-    int metricsPort = parseIntEnv(System.getenv("BEAN_METRICS_PORT"), 0);
-    // --target host:port:magic overrides the named-network relay — to follow a specific relay or a
-    // local devnet (e.g. 127.0.0.1:3001:42), as the multi-node perf-cluster harness does. --network
-    // stays the label (db dir + era config); without --snapshot a devnet target is follow-only.
-    String targetSpec = null;
-    // --admission-mode strict|lenient: how the mempool disposes of an invalid tx. STRICT (default)
-    // drops it; LENIENT surfaces it (incl. malformed/invalid) to a sentry observer instead of
-    // dropping silently — the substrate for a passive listener. Neither admits invalid txs to the
-    // forge/diffuse set. Settable via BEAN_ADMISSION_MODE.
-    AdmissionMode admissionMode = AdmissionMode.parse(System.getenv("BEAN_ADMISSION_MODE"));
-    for (int i = 0; i < args.length; i++) {
-      switch (args[i]) {
-        case "--network" -> network = args[++i];
-        case "--target" -> targetSpec = args[++i];
-        case "--socket" -> socket = Path.of(args[++i]);
-        case "--listen" -> listenPort = Integer.parseInt(args[++i]);
-        case "--metrics-port" -> metricsPort = Integer.parseInt(args[++i]);
-        case "--snapshot" -> snapshotState = Path.of(args[++i]);
-        case "--leadership-ical" -> leadershipIcal = Path.of(args[++i]);
-        case "--enforce-validation" -> enforceValidation = true;
-        case "--peers" -> peers = List.of(args[++i].split(","));
-        case "--ledger-peers" -> ledgerPeerTarget = Integer.parseInt(args[++i]);
-        case "--insecure-snapshot" -> insecureSnapshot = true;
-        case "--mithril-ancillary-vkey" -> ancillaryVkey = Path.of(args[++i]);
-        case "--producer" -> producerMode = true;
-        case "--pool-keys" -> {
-          for (String d : args[++i].split(",")) {
-            if (!d.isBlank()) {
-              poolKeysDirs.add(Path.of(d.trim()));
-            }
-          }
-        }
-        case "--protocol-major" -> producerProtocolMajor = Integer.parseInt(args[++i]);
-        case "--admission-mode" -> admissionMode = AdmissionMode.parse(args[++i]);
-        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
-      }
-    }
-    return new NodeConfig(
-        network,
-        socket,
-        snapshotState,
-        leadershipIcal,
-        enforceValidation,
-        peers,
-        ledgerPeerTarget,
-        insecureSnapshot,
-        ancillaryVkey,
-        producerMode,
-        poolKeysDirs,
-        producerProtocolMajor,
-        listenPort,
-        metricsPort,
-        targetSpec,
-        admissionMode);
-  }
-
   /**
    * A sentry observer for {@link AdmissionMode#LENIENT}: log every non-accepted submission (the raw
    * verdict, tx id when decodable, and reason) to stderr instead of dropping it silently. The door
@@ -264,48 +119,6 @@ public final class FullNodeMain {
    * The snapshot artefacts loaded once at boot: the ledger-state bytes, its chain point/base, and
    * the UTxO-HD tables path. All null when no {@code --snapshot} was given.
    */
-  private record SnapshotBundle(
-      byte[] stateBytes, Point point, Path tablesFile, LedgerPoint basePoint) {}
-
-  /**
-   * Verify (ADR-0013 track 1, fail-closed unless {@code insecureSnapshot}) and load the Conway
-   * snapshot named by {@code snapshotState} — its ledger-state bytes, chain point and sibling
-   * UTxO-HD tables path. Extracted from {@code main} so snapshot loading is one step. Returns an
-   * all-null bundle when no snapshot was given.
-   */
-  private static SnapshotBundle loadSnapshotBundle(
-      Path snapshotState, Path ancillaryVkey, boolean insecureSnapshot) throws Exception {
-    // A snapshot may be given as its directory (containing state + tables) or the state file. Load
-    // the ledger state (for real pparams over N2C) and its chain point — the place to start
-    // following so we catch up from the snapshot, not from genesis.
-    byte[] snapshotStateBytes = null;
-    Point snapshotPoint = null;
-    Path tablesFile = null;
-    LedgerPoint basePoint = null;
-    if (snapshotState != null) {
-      // ADR-0013 track 1: verify the Mithril ancillary signature over the ledger-state files we are
-      // about to load — fail closed — unless explicitly told the snapshot is untrusted.
-      MithrilSnapshotVerification.verifyOrWarn(snapshotState, ancillaryVkey, insecureSnapshot);
-      boolean dir = Files.isDirectory(snapshotState);
-      Path stateFile = dir ? snapshotState.resolve("state") : snapshotState;
-      snapshotStateBytes = Files.readAllBytes(stateFile);
-      // The UTxO table sits beside the state file (UTxO-HD `tables`) — serve query utxo from it.
-      Path siblingTables =
-          (dir ? snapshotState : snapshotState.getParent()) == null
-              ? null
-              : (dir ? snapshotState : snapshotState.getParent()).resolve("tables");
-      if (siblingTables != null
-          && (Files.isRegularFile(siblingTables) || Files.isDirectory(siblingTables))) {
-        tablesFile = siblingTables;
-      }
-      basePoint = SnapshotLoader.loadChainPoint(snapshotStateBytes);
-      if (basePoint != null) {
-        snapshotPoint = Point.at(basePoint.slot(), basePoint.hash());
-      }
-    }
-    return new SnapshotBundle(snapshotStateBytes, snapshotPoint, tablesFile, basePoint);
-  }
-
   public static void main(String[] args) throws Exception {
     // F1 backstop: no thread should die silently. Per-protocol responders end cleanly on their own
     // (see Responders.endOnViolation), but a default handler guarantees that ANY unexpected
@@ -321,7 +134,7 @@ public final class FullNodeMain {
                     : e.toString()));
     NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
-    NodeConfig cfg = parseArgs(args);
+    NodeConfig cfg = NodeConfig.parse(args);
     String network = cfg.network();
     Path socket = cfg.socket();
     Path snapshotState = cfg.snapshotState();
@@ -366,7 +179,8 @@ public final class FullNodeMain {
               + "still never admitted to the forge/diffuse set");
     }
     ChainDbChainReader reader = new ChainDbChainReader(chainDb);
-    SnapshotBundle snap = loadSnapshotBundle(snapshotState, ancillaryVkey, insecureSnapshot);
+    NodeBootstrap.SnapshotBundle snap =
+        NodeBootstrap.loadSnapshotBundle(snapshotState, ancillaryVkey, insecureSnapshot);
     byte[] snapshotStateBytes = snap.stateBytes();
     Point snapshotPoint = snap.point();
     Path tablesFile = snap.tablesFile();
@@ -555,7 +369,7 @@ public final class FullNodeMain {
       if (liveMetrics != null) {
         liveMetrics.start();
         metricsServer.start();
-        startSummaryLoop(liveMetrics, running::get);
+        NodeBootstrap.startSummaryLoop(liveMetrics, running::get);
         System.out.printf(
             "📈 live metrics on http://localhost:%d/metrics (one-line summary every 10s)%n",
             metricsServer.port());
@@ -594,9 +408,10 @@ public final class FullNodeMain {
       // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
       // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
       // failure disables governance enactment but never stops the node following.
-      GovernanceSeed govSeed =
+      NodeBootstrap.GovernanceSeed govSeed =
           snapshotStateBytes != null && snapshotQueryState != null
-              ? decodeGovernanceSeed(snapshotStateBytes, snapshotQueryState, network, basePoint)
+              ? NodeBootstrap.decodeGovernanceSeed(
+                  snapshotStateBytes, snapshotQueryState, network, basePoint)
               : null;
 
       // Keep the on-chain governance state current with the followed chain — the live inputs for
@@ -698,7 +513,7 @@ public final class FullNodeMain {
         // straight back to us as a useless self-connection (inflates the inbound surface, syncs
         // nothing). Our pool ids are the producer's cold-key Blake2b-224 hashes.
         final java.util.Set<String> ownPoolIds =
-            producerMode ? ownPoolIds(poolKeysDirs, network) : java.util.Set.of();
+            producerMode ? NodeBootstrap.ownPoolIds(poolKeysDirs, network) : java.util.Set.of();
         ledgerPeerSupplier =
             () ->
                 com.zw3rk.bean.node.p2p.GovernorPeerProvider.peers(
@@ -737,7 +552,7 @@ public final class FullNodeMain {
 
       // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
       BlockSink followSink =
-          composeFollowSink(
+          NodeBootstrap.composeFollowSink(
               snapshotUtxo, governanceTracker, pvEnactor, govEnactor, ledgerStateTracker, mempool);
 
       // G7: optional block production (--producer), on a virtual thread alongside the follow.
@@ -753,7 +568,7 @@ public final class FullNodeMain {
       LatencyStats latency =
           new LatencyStats(); // realtime-path telemetry (forge/adopt/serve + lag)
       if (producerMode) {
-        startBlockProducer(
+        ProducerWiring.startBlockProducer(
             poolKeysDirs,
             producerProtocolMajor,
             network,
@@ -1061,7 +876,7 @@ public final class FullNodeMain {
    * Empty for mainnet (its Byron era used 20-second slots, so the linear mapping does not hold) and
    * any unknown network — those keep the tip-slot fallback for validity-interval admission.
    */
-  private static Optional<Instant> networkSystemStart(long magic) {
+  static Optional<Instant> networkSystemStart(long magic) {
     return switch ((int) magic) {
       case 1 ->
           Optional.of(
@@ -1079,535 +894,6 @@ public final class FullNodeMain {
    * decoded or the epoch schedule does not match the snapshot (in which case enactment is disabled
    * and the protocol version is still kept current by {@link ProtocolVersionEnactor}).
    */
-  private record GovernanceSeed(
-      SnapshotGovState seed,
-      Map<Credential, Optional<Credential>> committeeHotAuthorizations,
-      EpochSchedule epochs,
-      long bootstrapEpoch,
-      long committeeMinSize) {}
-
-  /** Decode the governance seed, returning {@code null} (and logging) if anything is off. */
-  private static GovernanceSeed decodeGovernanceSeed(
-      byte[] snapshotStateBytes,
-      SnapshotNodeQueryState snapshotQueryState,
-      String network,
-      LedgerPoint basePoint) {
-    try {
-      SnapshotGovState seed =
-          SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(snapshotStateBytes));
-      Map<Credential, Optional<Credential>> committeeHotAuthorizations =
-          SnapshotGovStateLoader.decodeCommitteeAuthorizations(
-              SnapshotLoader.rawVState(snapshotStateBytes));
-      long bootstrapEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
-      long committeeMinSize =
-          SnapshotLoader.loadCommitteeMinSize(snapshotQueryState.protocolParametersCbor());
-      EpochSchedule epochs = EpochSchedule.forNetwork(network);
-      // Self-check the slot→epoch arithmetic against the snapshot; only engage if it matches.
-      if (basePoint == null || !epochs.agreesWith(basePoint.slot(), bootstrapEpoch)) {
-        System.err.printf(
-            "governance enactment disabled: epoch schedule for %s does not match the snapshot"
-                + " (slot %s -> epoch %d, expected %d)%n",
-            network,
-            basePoint == null ? "?" : basePoint.slot(),
-            basePoint == null ? -1 : epochs.epochOf(basePoint.slot()),
-            bootstrapEpoch);
-        return null;
-      }
-      return new GovernanceSeed(
-          seed, committeeHotAuthorizations, epochs, bootstrapEpoch, committeeMinSize);
-    } catch (RuntimeException e) {
-      System.err.println("governance enactment disabled: failed to decode the snapshot seed: " + e);
-      return null;
-    }
-  }
-
-  /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */
-  private static boolean isEnvTrue(String value) {
-    return value != null
-        && (value.equals("1") || value.equalsIgnoreCase("true") || value.equalsIgnoreCase("yes"));
-  }
-
-  /** Parse an integer env value, falling back to {@code dflt} when unset/blank/malformed. */
-  private static int parseIntEnv(String value, int dflt) {
-    if (value == null || value.isBlank()) {
-      return dflt;
-    }
-    try {
-      return Integer.parseInt(value.trim());
-    } catch (NumberFormatException e) {
-      return dflt;
-    }
-  }
-
-  /**
-   * Print the live-metrics one-line summary every 10s on a virtual thread until shutdown (the
-   * throttled live-performance view that augments the per-block follow log). Only started when
-   * {@code --metrics-port} is set.
-   */
-  private static void startSummaryLoop(
-      LiveMetrics metrics, java.util.function.BooleanSupplier running) {
-    Thread.ofVirtual()
-        .name("perf-summary")
-        .start(
-            () -> {
-              while (running.getAsBoolean()) {
-                try {
-                  Thread.sleep(10_000);
-                } catch (InterruptedException e) {
-                  Thread.currentThread().interrupt();
-                  return;
-                }
-                LiveMetrics.Snapshot s = metrics.snapshot();
-                if (s.adoptedCount() > 0) {
-                  System.out.println(MetricsServer.summaryLine(s));
-                }
-              }
-            });
-  }
-
-  /**
-   * Compose the {@link BlockSink} the follow loop feeds: the live UTxO ({@code SnapshotUtxo}), the
-   * mmap-backed LedgerDb (when present), the governance tracker (increment 6a), the
-   * protocol-version enactor (step 3), and the epoch-boundary governance enactor (the trigger).
-   * Returns {@code null} in the M1 persist-only mode (no snapshot UTxO), preserving the prior
-   * behaviour.
-   *
-   * <p>Sink order matters: the governance tracker folds a block's votes <em>before</em> the enactor
-   * runs at a boundary, and the enactor's full enactment precedes the protocol-version enactor's
-   * redundant version bump (both idempotent on the protocol-version field).
-   */
-  /**
-   * Start the G7 block producer(s) (--producer): one per {@code poolKeysDirs} entry (default a
-   * single {@code wallet/<network>}). Each loads its own pool keys, wires its own live σ from the
-   * ledger-state tracker (by its pool id), and forges on the <b>shared</b> ChainDb with the
-   * <b>shared</b> live η maintained across epochs. Multi-pool is safe on one ChainDb: {@link
-   * ChainDb#addBlock} is synchronized and links on the tip, so if two pools lead the same slot only
-   * one append wins and the other's forge returns empty ("tip moved under us"). Each block's body
-   * is drawn from the shared mempool (a tx submitted over N2C/N2N is forged into the next bean
-   * block, then drained so it is not re-forged). Defensive: any one pool's setup failure disables
-   * only that pool, never the others nor the node.
-   *
-   * <p><b>G3 enforce-prep (validate-before-forge).</b> Before each slot, the producer consults the
-   * header monitor: if bean's Praos header validation rejected the current ChainDb tip, the
-   * producer either logs an advisory and forges anyway (monitor — the default, so a still-imperfect
-   * validator cannot stall production) or, when {@code enforce} is set, refuses to build on that
-   * tip. The hard skip is gated on {@code enforce} (== --enforce-validation) precisely because a
-   * false divergence would otherwise waste a legitimate leader slot — flip it only after a
-   * divergence-clean soak.
-   */
-  /**
-   * Our own pools' ids (hex Blake2b-224 of each cold verification key), to exclude from the
-   * ledger-peer sample so we never dial our own registered relay (a tunnel self-loop). Mirrors the
-   * producer's key-dir resolution: the {@code --pool-keys} dirs, or {@code wallet/<network>}
-   * default. A key dir that fails to load is skipped (no exclusion for it) rather than aborting the
-   * follow.
-   */
-  private static java.util.Set<String> ownPoolIds(
-      java.util.List<Path> poolKeysDirs, String network) {
-    java.util.List<Path> keyDirs =
-        poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
-    java.util.Set<String> ids = new java.util.HashSet<>();
-    for (Path d : keyDirs) {
-      try {
-        ids.add(
-            HexFormat.of().formatHex(Blake2b.hash224(PoolKeys.loadFrom(d).coldVerificationKey())));
-      } catch (Exception e) {
-        System.err.println(
-            "⚠ could not load pool id from " + d + " for self-exclusion: " + e.getMessage());
-      }
-    }
-    return ids;
-  }
-
-  private static void startBlockProducer(
-      java.util.List<Path> poolKeysDirs,
-      int protocolMajorArg,
-      String network,
-      NetworkTarget target,
-      ChainDb chainDb,
-      LedgerStateTracker tracker,
-      HeaderMonitor headerMonitor,
-      byte[] snapshotStateBytes,
-      java.util.function.Supplier<byte[]> servedPParams,
-      Mempool mempool,
-      boolean enforce,
-      BlockProducer.FollowEpochNonce overrideEpochNonce,
-      java.util.function.LongSupplier networkTipSlot,
-      LatencyStats latency,
-      DiffusionTracker diffusion,
-      java.util.function.BooleanSupplier running) {
-    java.util.List<Path> keyDirs =
-        poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
-    // The forge major. We don't NEED --protocol-major: bean knows the network's ENACTED version —
-    // idx 12 of the served pparams, which the snapshot carries (from a certified Mithril snapshot,
-    // so it is the real enacted value, NOT a header's higher SIGNALLED version). So with no
-    // override
-    // we DETECT it from the snapshot's enacted pparams. The --protocol-major arg stays as an
-    // explicit
-    // override (devnet / a deliberate signalling vote); the devnet default is the last resort.
-    //
-    // LIMITATION (hard forks): this reads the enacted major ONCE, at producer start. A hard fork
-    // that ENACTS while bean is producing (enacted N→N+1 at an epoch boundary) is NOT tracked here
-    // —
-    // bean would keep stamping N. Two follow-ons make it hard-fork-safe: (1) read the major LIVE
-    // per
-    // forge from the served pparams the ProtocolVersionEnactor keeps current (an intra-era bump
-    // like
-    // PV11→PV12 is then handled — same Conway block format, just the version field), and (2) REFUSE
-    // to forge once the enacted major exceeds bean's implemented era/version (a NEW-era fork, e.g.
-    // Conway→Dijkstra, changes the block format — bean cannot produce valid blocks for an era it
-    // does not implement and must stop, not stamp a version it cannot honour).
-    int protocolMajor;
-    if (protocolMajorArg >= 0) {
-      protocolMajor = protocolMajorArg;
-    } else if (snapshotStateBytes != null) {
-      protocolMajor =
-          (int)
-              Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes)).major();
-      System.out.printf(
-          "⚒️  --producer: forge protocol major %d detected from the snapshot's enacted pparams"
-              + " (not tracked across a mid-run hard-fork enactment — see comment)%n",
-          protocolMajor);
-    } else {
-      protocolMajor = ForgeServeMain.forgeProtocolMajor();
-    }
-    Optional<Instant> systemStart = networkSystemStart(target.magic());
-    if (systemStart.isEmpty()) {
-      System.err.println("--producer disabled: no system start configured for " + network);
-      return;
-    }
-    // Caught-up gate: map wall-clock → current slot (Shelley/Praos 1s slots) to clamp the announced
-    // network tip, so a peer cannot suppress forging with a future-slot tip (see ForgeSyncGate).
-    SlotClock forgeSlotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
-    // First-class realtime telemetry: every 30s, log the windowed latencies (forge/adopt/serve)
-    // recorded into `latency`, plus the live tip lag — how many slots our adopted tip trails
-    // wall-clock and the network's best-announced tip. A growing lag is "we're falling behind";
-    // forge latency near 0 + small lag is "on the fast path". One virtual thread, ends with the
-    // node.
-    Thread.ofVirtual()
-        .name("latency-reporter")
-        .start(
-            () -> {
-              while (running.getAsBoolean()) {
-                try {
-                  Thread.sleep(30_000);
-                } catch (InterruptedException e) {
-                  Thread.currentThread().interrupt();
-                  return;
-                }
-                long wall = forgeSlotClock.currentSlot(Clock.systemUTC());
-                long tip = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
-                long net = networkTipSlot.getAsLong();
-                String stats = latency.drainAndFormat();
-                System.out.printf(
-                    "📊 lat[30s] %s | tip %d (behind wall-clock %ds, network %s)%n",
-                    stats.isEmpty() ? "(no samples)" : stats,
-                    tip,
-                    tip < 0 ? -1 : wall - tip,
-                    net < 0 ? "?" : Long.toString(Math.max(0, net - tip)));
-                // Accumulated (lifetime) forge distribution — forges are minutes/hours apart, so
-                // the
-                // 30s window above never shows a distribution. Printed only once any forge has
-                // fired.
-                String forgeDist = latency.formatLifetime("forge");
-                if (!forgeDist.isEmpty()) {
-                  System.out.printf("📈 forge[life] %s%n", forgeDist);
-                }
-              }
-            });
-    // Shared across all pools: the FOLLOW's live, network-matching η (G1a-verified), not a
-    // self-evolved one — correct across epoch boundaries on a multi-producer chain. On the
-    // single-peer path the HeaderMonitor maintains η from every followed block; return it only when
-    // the follow is at the slot's epoch (it lags the tip by seconds at a boundary), else null ⇒ the
-    // producer skips that slot. The MULTI-PEER path supplies overrideEpochNonce instead — the same
-    // network η, published from the selected chain's winning validator (the monitor is not fed
-    // there; see LiveEpochNonce). A null override + null monitor ⇒ self-maintained η (sole-producer
-    // devnet only — it folds just our own blocks, so it forks on a multi-producer chain).
-    BlockProducer.FollowEpochNonce followEpochNonce =
-        overrideEpochNonce != null
-            ? overrideEpochNonce
-            : (headerMonitor == null
-                ? null
-                : epoch ->
-                    headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null);
-    // G3 enforce-prep: gate forging on the current tip being one bean's header validation accepted.
-    // Shared across pools (it depends only on the tip + the monitor). Logs once per divergent tip
-    // (throttled by hash). In enforce mode it returns false ⇒ the producer skips the slot rather
-    // than building on an illegitimate tip; in monitor mode it warns but returns true (a still-
-    // imperfect validator must not stall production — the hard skip waits on a clean soak).
-    java.util.concurrent.atomic.AtomicReference<String> warnedDivergentTip =
-        new java.util.concurrent.atomic.AtomicReference<>("");
-    java.util.concurrent.atomic.AtomicBoolean warnedTooOld =
-        new java.util.concurrent.atomic.AtomicBoolean(false);
-    java.util.concurrent.atomic.AtomicLong lastSyncWarnSlot =
-        new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
-    java.util.function.BooleanSupplier mayForge =
-        () -> {
-          // Caught-up gate (make forging always up-to-date): lead only when bean's adopted tip is
-          // level with the network. networkTipSlot is the best a peer announced; clamp it to the
-          // wall-clock slot so a future-slot lie can't suppress us, and an unknown tip never blocks
-          // (fail-open). Forging on a lagging tip is a born-orphan that loses fork choice — the
-          // re-fold catch-up orphans. Policy + cases in ForgeSyncGate / ForgeSyncGateTest.
-          long wallClockSlot = forgeSlotClock.currentSlot(Clock.systemUTC());
-          long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
-          long beanTip = chainDb.tip().map(b -> b.slotNo()).orElse(Long.MIN_VALUE);
-          if (!ForgeSyncGate.caughtUp(beanTip, netTip, ForgeSyncGate.MAX_SLOTS_BEHIND)) {
-            long w = lastSyncWarnSlot.get();
-            if (wallClockSlot - w >= 30 && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
-              System.err.printf(
-                  "⚒️  not leading slot %d: %d slots behind the network tip (bean %d, network %d) —"
-                      + " catching up before forging%n",
-                  wallClockSlot, netTip - beanTip, beanTip, netTip);
-            }
-            return false;
-          }
-          // Hard-fork safety (new-era refuse): stop forging once the ENACTED protocol major exceeds
-          // the version bean implements. A new-era fork (e.g. Conway→Dijkstra) changes the block
-          // format/rules, so bean cannot produce a valid block for it — it must refuse, not stamp a
-          // version it can't honour. Reads the LIVE served pparams (governance-enacted, now
-          // signalling-clean — see ProtocolVersionEnactor), never a header's signalled major.
-          if (servedPParams != null) {
-            long enactedMajor = Enact.protocolVersionOf(servedPParams.get()).major();
-            if (enactedMajor > HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR) {
-              if (warnedTooOld.compareAndSet(false, true)) {
-                System.err.printf(
-                    "⚒️  not forging: enacted protocol major %d exceeds bean's supported %d — bean"
-                        + " is too old for this era; upgrade bean (refusing rather than forging"
-                        + " invalid blocks)%n",
-                    enactedMajor, HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR);
-              }
-              return false;
-            }
-          }
-          if (headerMonitor == null) {
-            return true; // no header monitor (e.g. the --peers path) ⇒ no tip verdict to consult
-          }
-          var tip = chainDb.tip();
-          if (tip.isEmpty() || !headerMonitor.headerDiverged(tip.get().hash())) {
-            return true;
-          }
-          String hx = HexFormat.of().formatHex(tip.get().hash());
-          boolean firstWarn = !hx.equals(warnedDivergentTip.getAndSet(hx));
-          if (enforce) {
-            if (firstWarn) {
-              System.err.printf(
-                  "⚒️  not forging: tip %s… failed bean's header validation (enforce)%n",
-                  hx.substring(0, Math.min(16, hx.length())));
-            }
-            return false;
-          }
-          if (firstWarn) {
-            System.err.printf(
-                "⚒️  WARNING: forging on tip %s… that bean's header validation flagged"
-                    + " (monitor mode; --enforce-validation to skip such tips)%n",
-                hx.substring(0, Math.min(16, hx.length())));
-          }
-          return true;
-        };
-    int started = 0;
-    java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
-    for (Path keysDir : keyDirs) {
-      try {
-        PoolKeys keys = PoolKeys.loadFrom(keysDir);
-        String beanPoolId = HexFormat.of().formatHex(Blake2b.hash224(keys.coldVerificationKey()));
-        watchedPools.add(beanPoolId);
-        // This pool's live relative stake σ for an epoch, from the maintained pool distribution
-        // (σ = 0 ⇒ no stake yet ⇒ leads nothing — correct before stake activation).
-        // Memoized per epoch (#58): σ comes from the epoch's FROZEN stake snapshot, so it is
-        // epoch-invariant, yet leadership is checked every slot — the un-cached
-        // poolDistributionForEpoch re-aggregates ~649 pools each call (measured ~58 ms, ~48 % of
-        // forge latency). One compute per epoch per pool instead of ~86 400.
-        //
-        // Correctness at the catch-up edge: while the ledger lags the wall-clock slot (e.g. just
-        // after a restart), a query for a not-yet-reached epoch returns an EMPTY distribution. We
-        // return null there so the memoizer does NOT cache that transient miss — otherwise the
-        // epoch would be poisoned with σ=0 and bean would not forge once it caught up. A present
-        // distribution with bean absent is a genuine 0 and IS cached.
-        java.util.function.LongFunction<Ratio> memoizedSigma =
-            EpochMemoizer.memoize(
-                epoch -> {
-                  java.util.Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> pd =
-                      tracker.poolDistributionForEpoch(epoch);
-                  if (pd.isEmpty()) {
-                    return null; // not available yet — recompute next slot, never memoize a miss
-                  }
-                  return pd.get().pools().stream()
-                      .filter(p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolId))
-                      .findFirst()
-                      .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
-                      .orElse(Ratio.ZERO); // present but bean absent ⇒ genuine 0, safe to cache
-                });
-        java.util.function.LongFunction<Ratio> sigmaForEpoch =
-            epoch -> {
-              Ratio r = memoizedSigma.apply(epoch);
-              return r != null ? r : Ratio.ZERO;
-            };
-        // Q2 non-empty blocks: draw the body from the shared mempool. The supplier snapshots the
-        // mempool for this forge tick (capturing exactly the txs it returns); onForged then drains
-        // that captured set after the block is appended, so a tx submitted over N2C/N2N is forged
-        // once and not re-forged. Per-pool capture ref ⇒ each pool drains only what it forged; the
-        // shared mempool is also pruned by the follower on adoption of others' blocks.
-        java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedBody =
-            new java.util.concurrent.atomic.AtomicReference<>(List.of());
-        java.util.function.Supplier<List<com.zw3rk.bean.ledger.conway.RawTx>> pendingTxs =
-            () -> {
-              List<Mempool.Tx> snapshot = mempool.snapshot();
-              capturedBody.set(snapshot);
-              return snapshot.stream().flatMap(t -> t.toRawTx().stream()).toList();
-            };
-        java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
-            forged -> {
-              // Diffusion timing: start tracking this block's fan-out the instant it's forged, so
-              // the serve paths can attribute announce/pull deltas against its forge instant.
-              diffusion.register(forged.hash(), forged.slot(), forged.blockNo());
-              List<Mempool.Tx> included = capturedBody.get();
-              if (!included.isEmpty()) {
-                mempool.remove(included.stream().map(t -> t.transaction().txId()).toList());
-                System.out.printf(
-                    "⚒️  block %d carried %d tx(s)%n", forged.blockNo(), included.size());
-              }
-            };
-        ProducerService.start(
-            chainDb,
-            keys,
-            EpochSchedule.forNetwork(network),
-            new SlotClock(systemStart.get(), Duration.ofSeconds(1)),
-            HeaderMonitor.SLOTS_PER_KES_PERIOD,
-            HeaderMonitor.MAX_KES_EVOLUTIONS,
-            protocolMajor,
-            SnapshotLoader.loadNonces(snapshotStateBytes),
-            SnapshotLoader.loadEpoch(snapshotStateBytes),
-            HeaderMonitor.randomnessStabilisationWindow(
-                HeaderMonitor.securityParam(target.magic())),
-            HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
-            pendingTxs,
-            onForged,
-            sigmaForEpoch,
-            followEpochNonce,
-            mayForge,
-            latency,
-            running);
-        System.out.printf(
-            "⚒️  --producer: forging as the pool in %s (id %s…, protocol major %d)%n",
-            keysDir, beanPoolId.substring(0, Math.min(16, beanPoolId.length())), protocolMajor);
-        started++;
-      } catch (Exception e) {
-        System.err.println("--producer: pool in " + keysDir + " disabled: " + e);
-      }
-    }
-    if (started == 0) {
-      System.err.println("--producer disabled: no pools could be started");
-    } else if (started > 1) {
-      System.out.printf("⚒️  --producer: %d pools forging on the shared chain%n", started);
-    }
-    startSigmaDriftMonitor(tracker, chainDb, watchedPools, running);
-  }
-
-  /**
-   * σ-drift monitor (#35): a virtual-thread heartbeat that, every 10 s, reads each watched pool's
-   * <em>live</em> delegated stake from the tracker and logs a {@code DROP} the moment it falls —
-   * the follow-path event that (a freeze later) becomes a σ=0 leadership miss. Cross-referenced
-   * with the {@code [reorg] rollback depth=…} lines, a DROP pins the exact reorg that mis-applied a
-   * delegation under the multi-peer adoption (the path the offline replay harness proved correct
-   * for strict forward + clean rollback, so the bug is a live transient-fork interaction). Pure
-   * observation — never mutates state.
-   */
-  private static void startSigmaDriftMonitor(
-      LedgerStateTracker tracker,
-      ChainDb chainDb,
-      java.util.List<String> watchedPools,
-      java.util.function.BooleanSupplier running) {
-    if (tracker == null || watchedPools.isEmpty()) {
-      return;
-    }
-    Thread.ofVirtual()
-        .name("sigma-drift-monitor")
-        .start(
-            () -> {
-              java.util.Map<String, Long> last = new java.util.HashMap<>();
-              long ticks = 0;
-              while (running.getAsBoolean()) {
-                try {
-                  Thread.sleep(10_000);
-                } catch (InterruptedException e) {
-                  Thread.currentThread().interrupt();
-                  return;
-                }
-                long tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
-                boolean fullDump = (ticks++ % 30) == 0; // a full per-pool heartbeat every ~5 min
-                for (String pid : watchedPools) {
-                  long stake = tracker.liveDelegatedStake(pid);
-                  int cnt = tracker.liveDelegatorCount(pid);
-                  boolean reg = tracker.isPoolRegistered(pid);
-                  String tag = pid.substring(0, Math.min(12, pid.length()));
-                  Long prev = last.put(pid, stake);
-                  if (prev != null && stake < prev) {
-                    System.out.printf(
-                        "[σ-watch] DROP pool %s… live stake %d → %d (delegators=%d, registered=%b)"
-                            + " at tip slot %d%n",
-                        tag, prev, stake, cnt, reg, tipSlot);
-                  }
-                  // The σ=0 symptom is delegated stake present but VRF key absent (distributionOf
-                  // drops such a pool). Log it the moment it holds — the precise root-cause signal.
-                  if (stake > 0 && !reg) {
-                    System.out.printf(
-                        "[σ-watch] UNREGISTERED pool %s… liveStake=%d (delegators=%d) but NO VRF"
-                            + " key → σ=0 at tip slot %d%n",
-                        tag, stake, cnt, tipSlot);
-                  }
-                  if (fullDump) {
-                    System.out.printf(
-                        "[σ-watch] pool %s… liveStake=%d delegators=%d registered=%b (tip %d)%n",
-                        tag, stake, cnt, reg, tipSlot);
-                  }
-                }
-              }
-            });
-  }
-
-  private static BlockSink composeFollowSink(
-      SnapshotUtxo utxo,
-      GovernanceTracker governance,
-      ProtocolVersionEnactor pvEnactor,
-      GovernanceEnactor govEnactor,
-      LedgerStateTracker ledgerState,
-      Mempool mempool) {
-    if (utxo == null) {
-      return null; // persist-only: no stateful sink
-    }
-    java.util.List<BlockSink> sinks = new java.util.ArrayList<>();
-    sinks.add(utxo);
-    // Keep the shared mempool consistent with adopted blocks (drop confirmed/now-invalid txs).
-    // Ordered right after the UTxO sink so its revalidate sees this block's spends — without it the
-    // mempool accumulates already-on-chain txs and the forge produces invalid (orphaned) blocks.
-    if (mempool != null) {
-      sinks.add(new MempoolPruneBlockSink(mempool));
-    }
-    if (governance != null) {
-      sinks.add(governance);
-    }
-    if (govEnactor != null) {
-      sinks.add(govEnactor);
-    }
-    if (pvEnactor != null) {
-      sinks.add(pvEnactor);
-    }
-    if (ledgerState != null) {
-      sinks.add(ledgerState);
-    }
-    return sinks.size() == 1 ? sinks.get(0) : new CompositeBlockSink(sinks);
-  }
-
-  /**
-   * Build + seed the live ledger-state tracker (plan 1b/1c) from the bootstrap snapshot, or {@code
-   * null} when there is no snapshot or the network is outside the Preview/Preprod gate (a linear
-   * epoch schedule with f = 1/20). Seeds the mark/set/go snapshots + per-pool VRF keys (the
-   * per-epoch distribution), the pots, reward params, pool parameters, previous-epoch block counts
-   * and reward balances, and the incremental stake from the snapshot UTxO (a one-time O(n) scan).
-   * Defensive: a seeding failure logs and returns {@code null} rather than stalling startup.
-   */
-  // Package-private (not private) so the σ-drift replay harness (BeanSigmaDriftReplayIT) seeds a
-  // tracker byte-for-byte as production does, then replays real blocks through it.
   static LedgerStateTracker buildLedgerStateTracker(
       byte[] snapshotStateBytes, SnapshotUtxo snapshotUtxo, String network, long magic) {
     if (snapshotStateBytes == null || snapshotUtxo == null || networkSystemStart(magic).isEmpty()) {

@@ -1,0 +1,391 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.node.forge.BlockProducer;
+import com.zw3rk.bean.node.forge.ForgeServeMain;
+import com.zw3rk.bean.node.forge.PoolKeys;
+import com.zw3rk.bean.node.forge.ProducerService;
+import com.zw3rk.bean.storage.ChainDb;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Block-production wiring for {@link FullNodeMain}: starts one {@link ProducerService} per pool
+ * (live η + per-pool σ + diffusion + latency) and the σ-drift monitor. Extracted to keep the
+ * composition root small (rule 16 / tech-debt #64).
+ */
+final class ProducerWiring {
+  private ProducerWiring() {}
+
+  static void startBlockProducer(
+      java.util.List<Path> poolKeysDirs,
+      int protocolMajorArg,
+      String network,
+      NetworkTarget target,
+      ChainDb chainDb,
+      LedgerStateTracker tracker,
+      HeaderMonitor headerMonitor,
+      byte[] snapshotStateBytes,
+      java.util.function.Supplier<byte[]> servedPParams,
+      Mempool mempool,
+      boolean enforce,
+      BlockProducer.FollowEpochNonce overrideEpochNonce,
+      java.util.function.LongSupplier networkTipSlot,
+      LatencyStats latency,
+      DiffusionTracker diffusion,
+      java.util.function.BooleanSupplier running) {
+    java.util.List<Path> keyDirs =
+        poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
+    // The forge major. We don't NEED --protocol-major: bean knows the network's ENACTED version —
+    // idx 12 of the served pparams, which the snapshot carries (from a certified Mithril snapshot,
+    // so it is the real enacted value, NOT a header's higher SIGNALLED version). So with no
+    // override
+    // we DETECT it from the snapshot's enacted pparams. The --protocol-major arg stays as an
+    // explicit
+    // override (devnet / a deliberate signalling vote); the devnet default is the last resort.
+    //
+    // LIMITATION (hard forks): this reads the enacted major ONCE, at producer start. A hard fork
+    // that ENACTS while bean is producing (enacted N→N+1 at an epoch boundary) is NOT tracked here
+    // —
+    // bean would keep stamping N. Two follow-ons make it hard-fork-safe: (1) read the major LIVE
+    // per
+    // forge from the served pparams the ProtocolVersionEnactor keeps current (an intra-era bump
+    // like
+    // PV11→PV12 is then handled — same Conway block format, just the version field), and (2) REFUSE
+    // to forge once the enacted major exceeds bean's implemented era/version (a NEW-era fork, e.g.
+    // Conway→Dijkstra, changes the block format — bean cannot produce valid blocks for an era it
+    // does not implement and must stop, not stamp a version it cannot honour).
+    int protocolMajor;
+    if (protocolMajorArg >= 0) {
+      protocolMajor = protocolMajorArg;
+    } else if (snapshotStateBytes != null) {
+      protocolMajor =
+          (int)
+              Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes)).major();
+      System.out.printf(
+          "⚒️  --producer: forge protocol major %d detected from the snapshot's enacted pparams"
+              + " (not tracked across a mid-run hard-fork enactment — see comment)%n",
+          protocolMajor);
+    } else {
+      protocolMajor = ForgeServeMain.forgeProtocolMajor();
+    }
+    Optional<Instant> systemStart = FullNodeMain.networkSystemStart(target.magic());
+    if (systemStart.isEmpty()) {
+      System.err.println("--producer disabled: no system start configured for " + network);
+      return;
+    }
+    // Caught-up gate: map wall-clock → current slot (Shelley/Praos 1s slots) to clamp the announced
+    // network tip, so a peer cannot suppress forging with a future-slot tip (see ForgeSyncGate).
+    SlotClock forgeSlotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
+    // First-class realtime telemetry: every 30s, log the windowed latencies (forge/adopt/serve)
+    // recorded into `latency`, plus the live tip lag — how many slots our adopted tip trails
+    // wall-clock and the network's best-announced tip. A growing lag is "we're falling behind";
+    // forge latency near 0 + small lag is "on the fast path". One virtual thread, ends with the
+    // node.
+    Thread.ofVirtual()
+        .name("latency-reporter")
+        .start(
+            () -> {
+              while (running.getAsBoolean()) {
+                try {
+                  Thread.sleep(30_000);
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+                long wall = forgeSlotClock.currentSlot(Clock.systemUTC());
+                long tip = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+                long net = networkTipSlot.getAsLong();
+                String stats = latency.drainAndFormat();
+                System.out.printf(
+                    "📊 lat[30s] %s | tip %d (behind wall-clock %ds, network %s)%n",
+                    stats.isEmpty() ? "(no samples)" : stats,
+                    tip,
+                    tip < 0 ? -1 : wall - tip,
+                    net < 0 ? "?" : Long.toString(Math.max(0, net - tip)));
+                // Accumulated (lifetime) forge distribution — forges are minutes/hours apart, so
+                // the
+                // 30s window above never shows a distribution. Printed only once any forge has
+                // fired.
+                String forgeDist = latency.formatLifetime("forge");
+                if (!forgeDist.isEmpty()) {
+                  System.out.printf("📈 forge[life] %s%n", forgeDist);
+                }
+              }
+            });
+    // Shared across all pools: the FOLLOW's live, network-matching η (G1a-verified), not a
+    // self-evolved one — correct across epoch boundaries on a multi-producer chain. On the
+    // single-peer path the HeaderMonitor maintains η from every followed block; return it only when
+    // the follow is at the slot's epoch (it lags the tip by seconds at a boundary), else null ⇒ the
+    // producer skips that slot. The MULTI-PEER path supplies overrideEpochNonce instead — the same
+    // network η, published from the selected chain's winning validator (the monitor is not fed
+    // there; see LiveEpochNonce). A null override + null monitor ⇒ self-maintained η (sole-producer
+    // devnet only — it folds just our own blocks, so it forks on a multi-producer chain).
+    BlockProducer.FollowEpochNonce followEpochNonce =
+        overrideEpochNonce != null
+            ? overrideEpochNonce
+            : (headerMonitor == null
+                ? null
+                : epoch ->
+                    headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null);
+    // G3 enforce-prep: gate forging on the current tip being one bean's header validation accepted.
+    // Shared across pools (it depends only on the tip + the monitor). Logs once per divergent tip
+    // (throttled by hash). In enforce mode it returns false ⇒ the producer skips the slot rather
+    // than building on an illegitimate tip; in monitor mode it warns but returns true (a still-
+    // imperfect validator must not stall production — the hard skip waits on a clean soak).
+    java.util.concurrent.atomic.AtomicReference<String> warnedDivergentTip =
+        new java.util.concurrent.atomic.AtomicReference<>("");
+    java.util.concurrent.atomic.AtomicBoolean warnedTooOld =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    java.util.concurrent.atomic.AtomicLong lastSyncWarnSlot =
+        new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
+    java.util.function.BooleanSupplier mayForge =
+        () -> {
+          // Caught-up gate (make forging always up-to-date): lead only when bean's adopted tip is
+          // level with the network. networkTipSlot is the best a peer announced; clamp it to the
+          // wall-clock slot so a future-slot lie can't suppress us, and an unknown tip never blocks
+          // (fail-open). Forging on a lagging tip is a born-orphan that loses fork choice — the
+          // re-fold catch-up orphans. Policy + cases in ForgeSyncGate / ForgeSyncGateTest.
+          long wallClockSlot = forgeSlotClock.currentSlot(Clock.systemUTC());
+          long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
+          long beanTip = chainDb.tip().map(b -> b.slotNo()).orElse(Long.MIN_VALUE);
+          if (!ForgeSyncGate.caughtUp(beanTip, netTip, ForgeSyncGate.MAX_SLOTS_BEHIND)) {
+            long w = lastSyncWarnSlot.get();
+            if (wallClockSlot - w >= 30 && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
+              System.err.printf(
+                  "⚒️  not leading slot %d: %d slots behind the network tip (bean %d, network %d) —"
+                      + " catching up before forging%n",
+                  wallClockSlot, netTip - beanTip, beanTip, netTip);
+            }
+            return false;
+          }
+          // Hard-fork safety (new-era refuse): stop forging once the ENACTED protocol major exceeds
+          // the version bean implements. A new-era fork (e.g. Conway→Dijkstra) changes the block
+          // format/rules, so bean cannot produce a valid block for it — it must refuse, not stamp a
+          // version it can't honour. Reads the LIVE served pparams (governance-enacted, now
+          // signalling-clean — see ProtocolVersionEnactor), never a header's signalled major.
+          if (servedPParams != null) {
+            long enactedMajor = Enact.protocolVersionOf(servedPParams.get()).major();
+            if (enactedMajor > HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR) {
+              if (warnedTooOld.compareAndSet(false, true)) {
+                System.err.printf(
+                    "⚒️  not forging: enacted protocol major %d exceeds bean's supported %d — bean"
+                        + " is too old for this era; upgrade bean (refusing rather than forging"
+                        + " invalid blocks)%n",
+                    enactedMajor, HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR);
+              }
+              return false;
+            }
+          }
+          if (headerMonitor == null) {
+            return true; // no header monitor (e.g. the --peers path) ⇒ no tip verdict to consult
+          }
+          var tip = chainDb.tip();
+          if (tip.isEmpty() || !headerMonitor.headerDiverged(tip.get().hash())) {
+            return true;
+          }
+          String hx = HexFormat.of().formatHex(tip.get().hash());
+          boolean firstWarn = !hx.equals(warnedDivergentTip.getAndSet(hx));
+          if (enforce) {
+            if (firstWarn) {
+              System.err.printf(
+                  "⚒️  not forging: tip %s… failed bean's header validation (enforce)%n",
+                  hx.substring(0, Math.min(16, hx.length())));
+            }
+            return false;
+          }
+          if (firstWarn) {
+            System.err.printf(
+                "⚒️  WARNING: forging on tip %s… that bean's header validation flagged"
+                    + " (monitor mode; --enforce-validation to skip such tips)%n",
+                hx.substring(0, Math.min(16, hx.length())));
+          }
+          return true;
+        };
+    int started = 0;
+    java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
+    for (Path keysDir : keyDirs) {
+      try {
+        PoolKeys keys = PoolKeys.loadFrom(keysDir);
+        String beanPoolId = HexFormat.of().formatHex(Blake2b.hash224(keys.coldVerificationKey()));
+        watchedPools.add(beanPoolId);
+        // This pool's live relative stake σ for an epoch, from the maintained pool distribution
+        // (σ = 0 ⇒ no stake yet ⇒ leads nothing — correct before stake activation).
+        // Memoized per epoch (#58): σ comes from the epoch's FROZEN stake snapshot, so it is
+        // epoch-invariant, yet leadership is checked every slot — the un-cached
+        // poolDistributionForEpoch re-aggregates ~649 pools each call (measured ~58 ms, ~48 % of
+        // forge latency). One compute per epoch per pool instead of ~86 400.
+        //
+        // Correctness at the catch-up edge: while the ledger lags the wall-clock slot (e.g. just
+        // after a restart), a query for a not-yet-reached epoch returns an EMPTY distribution. We
+        // return null there so the memoizer does NOT cache that transient miss — otherwise the
+        // epoch would be poisoned with σ=0 and bean would not forge once it caught up. A present
+        // distribution with bean absent is a genuine 0 and IS cached.
+        java.util.function.LongFunction<Ratio> memoizedSigma =
+            EpochMemoizer.memoize(
+                epoch -> {
+                  java.util.Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> pd =
+                      tracker.poolDistributionForEpoch(epoch);
+                  if (pd.isEmpty()) {
+                    return null; // not available yet — recompute next slot, never memoize a miss
+                  }
+                  return pd.get().pools().stream()
+                      .filter(p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolId))
+                      .findFirst()
+                      .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
+                      .orElse(Ratio.ZERO); // present but bean absent ⇒ genuine 0, safe to cache
+                });
+        java.util.function.LongFunction<Ratio> sigmaForEpoch =
+            epoch -> {
+              Ratio r = memoizedSigma.apply(epoch);
+              return r != null ? r : Ratio.ZERO;
+            };
+        // Q2 non-empty blocks: draw the body from the shared mempool. The supplier snapshots the
+        // mempool for this forge tick (capturing exactly the txs it returns); onForged then drains
+        // that captured set after the block is appended, so a tx submitted over N2C/N2N is forged
+        // once and not re-forged. Per-pool capture ref ⇒ each pool drains only what it forged; the
+        // shared mempool is also pruned by the follower on adoption of others' blocks.
+        java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedBody =
+            new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        java.util.function.Supplier<List<com.zw3rk.bean.ledger.conway.RawTx>> pendingTxs =
+            () -> {
+              List<Mempool.Tx> snapshot = mempool.snapshot();
+              capturedBody.set(snapshot);
+              return snapshot.stream().flatMap(t -> t.toRawTx().stream()).toList();
+            };
+        java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
+            forged -> {
+              // Diffusion timing: start tracking this block's fan-out the instant it's forged, so
+              // the serve paths can attribute announce/pull deltas against its forge instant.
+              diffusion.register(forged.hash(), forged.slot(), forged.blockNo());
+              List<Mempool.Tx> included = capturedBody.get();
+              if (!included.isEmpty()) {
+                mempool.remove(included.stream().map(t -> t.transaction().txId()).toList());
+                System.out.printf(
+                    "⚒️  block %d carried %d tx(s)%n", forged.blockNo(), included.size());
+              }
+            };
+        ProducerService.start(
+            chainDb,
+            keys,
+            EpochSchedule.forNetwork(network),
+            new SlotClock(systemStart.get(), Duration.ofSeconds(1)),
+            HeaderMonitor.SLOTS_PER_KES_PERIOD,
+            HeaderMonitor.MAX_KES_EVOLUTIONS,
+            protocolMajor,
+            SnapshotLoader.loadNonces(snapshotStateBytes),
+            SnapshotLoader.loadEpoch(snapshotStateBytes),
+            HeaderMonitor.randomnessStabilisationWindow(
+                HeaderMonitor.securityParam(target.magic())),
+            HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+            pendingTxs,
+            onForged,
+            sigmaForEpoch,
+            followEpochNonce,
+            mayForge,
+            latency,
+            running);
+        System.out.printf(
+            "⚒️  --producer: forging as the pool in %s (id %s…, protocol major %d)%n",
+            keysDir, beanPoolId.substring(0, Math.min(16, beanPoolId.length())), protocolMajor);
+        started++;
+      } catch (Exception e) {
+        System.err.println("--producer: pool in " + keysDir + " disabled: " + e);
+      }
+    }
+    if (started == 0) {
+      System.err.println("--producer disabled: no pools could be started");
+    } else if (started > 1) {
+      System.out.printf("⚒️  --producer: %d pools forging on the shared chain%n", started);
+    }
+    startSigmaDriftMonitor(tracker, chainDb, watchedPools, running);
+  }
+
+  /**
+   * σ-drift monitor (#35): a virtual-thread heartbeat that, every 10 s, reads each watched pool's
+   * <em>live</em> delegated stake from the tracker and logs a {@code DROP} the moment it falls —
+   * the follow-path event that (a freeze later) becomes a σ=0 leadership miss. Cross-referenced
+   * with the {@code [reorg] rollback depth=…} lines, a DROP pins the exact reorg that mis-applied a
+   * delegation under the multi-peer adoption (the path the offline replay harness proved correct
+   * for strict forward + clean rollback, so the bug is a live transient-fork interaction). Pure
+   * observation — never mutates state.
+   */
+  private static void startSigmaDriftMonitor(
+      LedgerStateTracker tracker,
+      ChainDb chainDb,
+      java.util.List<String> watchedPools,
+      java.util.function.BooleanSupplier running) {
+    if (tracker == null || watchedPools.isEmpty()) {
+      return;
+    }
+    Thread.ofVirtual()
+        .name("sigma-drift-monitor")
+        .start(
+            () -> {
+              java.util.Map<String, Long> last = new java.util.HashMap<>();
+              long ticks = 0;
+              while (running.getAsBoolean()) {
+                try {
+                  Thread.sleep(10_000);
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+                long tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+                boolean fullDump = (ticks++ % 30) == 0; // a full per-pool heartbeat every ~5 min
+                for (String pid : watchedPools) {
+                  long stake = tracker.liveDelegatedStake(pid);
+                  int cnt = tracker.liveDelegatorCount(pid);
+                  boolean reg = tracker.isPoolRegistered(pid);
+                  String tag = pid.substring(0, Math.min(12, pid.length()));
+                  Long prev = last.put(pid, stake);
+                  if (prev != null && stake < prev) {
+                    System.out.printf(
+                        "[σ-watch] DROP pool %s… live stake %d → %d (delegators=%d, registered=%b)"
+                            + " at tip slot %d%n",
+                        tag, prev, stake, cnt, reg, tipSlot);
+                  }
+                  // The σ=0 symptom is delegated stake present but VRF key absent (distributionOf
+                  // drops such a pool). Log it the moment it holds — the precise root-cause signal.
+                  if (stake > 0 && !reg) {
+                    System.out.printf(
+                        "[σ-watch] UNREGISTERED pool %s… liveStake=%d (delegators=%d) but NO VRF"
+                            + " key → σ=0 at tip slot %d%n",
+                        tag, stake, cnt, tipSlot);
+                  }
+                  if (fullDump) {
+                    System.out.printf(
+                        "[σ-watch] pool %s… liveStake=%d delegators=%d registered=%b (tip %d)%n",
+                        tag, stake, cnt, reg, tipSlot);
+                  }
+                }
+              }
+            });
+  }
+}

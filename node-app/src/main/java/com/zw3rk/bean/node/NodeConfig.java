@@ -1,0 +1,181 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.ledger.conway.AdmissionMode;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The {@link FullNodeMain} command-line configuration — parsed once from {@code args} by {@link
+ * #parse}. Defaults come from the documented {@code BEAN_*} environment variables; see the
+ * per-field comments in {@link #parse} for each flag's meaning. Extracted from {@code FullNodeMain}
+ * so argument parsing is one self-contained, testable responsibility.
+ */
+public record NodeConfig(
+    String network,
+    Path socket,
+    Path snapshotState,
+    Path leadershipIcal,
+    boolean enforceValidation,
+    List<String> peers,
+    int ledgerPeerTarget,
+    boolean insecureSnapshot,
+    Path ancillaryVkey,
+    boolean producerMode,
+    List<Path> poolKeysDirs,
+    int producerProtocolMajor,
+    int listenPort,
+    int metricsPort,
+    String targetSpec,
+    AdmissionMode admissionMode) {
+
+  /** Parse the command-line arguments into a {@link NodeConfig}. */
+  public static NodeConfig parse(String[] args) {
+    String network = "preview";
+    Path socket = null;
+    Path snapshotState = null; // optional Conway snapshot `state` file → real pparams over N2C
+    // --leadership-ical <file>: emit our pools' leadership schedule for the UPCOMING epoch
+    // (computed
+    // from the live η + σ the producer forges with) to an iCalendar file, refreshed each epoch.
+    // Requires --producer + --ledger-peers (the live next-epoch η source). null ⇒ off.
+    Path leadershipIcal = null;
+    // CONS-2 enforce flip: when set, the phase-1 block monitor REJECTS a followed block whose
+    // transactions bean's phase-1 (incl. the TX-8/9/10 + GOV checks) would reject, instead of only
+    // logging the divergence. OFF by default — gate it on a divergence-clean soak (see
+    // BlockValidator). Settable via --enforce-validation or BEAN_ENFORCE_VALIDATION=1.
+    boolean enforceValidation = isEnvTrue(System.getenv("BEAN_ENFORCE_VALIDATION"));
+    // --peers host:port,host:port (experimental): follow MULTIPLE peers and run bean's own Praos
+    // fork choice across their candidate chains (MultiPeerFollower) instead of trusting one peer
+    // (NodeFollower). OFF by default — gate it on the fork-choice soak. Requires --snapshot (the
+    // per-peer header validators are seeded from the snapshot). Stage 1: each peer connection also
+    // diffuses (serves our chain so forged blocks propagate + push/pull the shared mempool).
+    List<String> peers = List.of();
+    // --ledger-peers N (P2P): curate the multi-peer follow set from the ledger — the --peers roots
+    // plus N stake-weighted, DNS-resolved ledger-pool relays (GovernorPeerProvider). Requires
+    // --snapshot (the ledger-state tracker supplies pool stake + relays). 0 ⇒ off.
+    int ledgerPeerTarget = 0;
+    // ADR-0013 track 1: verify the snapshot's Mithril ancillary signature before trusting it. When
+    // the snapshot carries an ancillary manifest + key, verification is fail-closed (a bad/absent
+    // signature aborts the boot). --insecure-snapshot (or BEAN_INSECURE_SNAPSHOT=1) skips it — for
+    // devnets and hand-built snapshots. --mithril-ancillary-vkey overrides the key location.
+    boolean insecureSnapshot = isEnvTrue(System.getenv("BEAN_INSECURE_SNAPSHOT"));
+    Path ancillaryVkey = null;
+    // --producer (G7): forge blocks as a stake pool on the followed/validated tip, using the live η
+    // + this pool's live σ. Loads the pool keys from --pool-keys (default wallet/<network>). Forges
+    // only slots the pool leads — needs active stake on a real network (a sole-pool devnet leads
+    // every eligible slot). Requires --snapshot (the producer seeds η/σ from it).
+    boolean producerMode = false;
+    // --pool-keys accepts one or more key dirs (comma-separated, or the flag repeated): one
+    // producer
+    // per pool, all sharing the ChainDb + the live follow-η, each with its own σ/VRF/opcert (Q3
+    // multi-pool — delegate stake to several bean pools for more leader slots). Empty ⇒
+    // wallet/<net>.
+    List<Path> poolKeysDirs = new ArrayList<>();
+    // The protocol-version major to forge at (must equal the network's enacted major, e.g. 11 on
+    // current Preview). A real CLI arg, NOT a -D: gradle does not forward arbitrary -D system
+    // properties to the node's forked JVM (only a hardcoded allow-list), so -D silently does
+    // nothing. -1 ⇒ fall back to ForgeServeMain.forgeProtocolMajor() (the devnet default / its own
+    // -D, which the standalone forge-serve task does honour).
+    int producerProtocolMajor = -1;
+    // --listen <port> (Stage 3 inbound): accept inbound N2N peers and serve each our selected chain
+    // (RelayServer) so the network can sync our forged blocks by dialing us — the reliable
+    // diffusion
+    // path for a registered, reachable relay address. 0 ⇒ off (outbound-only; Stage 0 still
+    // diffuses
+    // best-effort over the outbound duplex). Behind NAT, pair with a public forward (e.g. the
+    // x.zw3rkpool.com tunnel) that delivers inbound connections to this port.
+    int listenPort = 0;
+    // --metrics-port <port> (live performance, lode/plan/live-performance-framework.md §4 C8):
+    // expose the bean.block propagation/adoption CDFs + resource gauges on /metrics (Prometheus
+    // text via the JDK httpserver — no new dependency) and print a periodic one-line summary. 0 ⇒
+    // off (zero overhead: no RecordingStream is opened; the per-block follow log is unchanged).
+    int metricsPort = parseIntEnv(System.getenv("BEAN_METRICS_PORT"), 0);
+    // --target host:port:magic overrides the named-network relay — to follow a specific relay or a
+    // local devnet (e.g. 127.0.0.1:3001:42), as the multi-node perf-cluster harness does. --network
+    // stays the label (db dir + era config); without --snapshot a devnet target is follow-only.
+    String targetSpec = null;
+    // --admission-mode strict|lenient: how the mempool disposes of an invalid tx. STRICT (default)
+    // drops it; LENIENT surfaces it (incl. malformed/invalid) to a sentry observer instead of
+    // dropping silently — the substrate for a passive listener. Neither admits invalid txs to the
+    // forge/diffuse set. Settable via BEAN_ADMISSION_MODE.
+    AdmissionMode admissionMode = AdmissionMode.parse(System.getenv("BEAN_ADMISSION_MODE"));
+    for (int i = 0; i < args.length; i++) {
+      switch (args[i]) {
+        case "--network" -> network = args[++i];
+        case "--target" -> targetSpec = args[++i];
+        case "--socket" -> socket = Path.of(args[++i]);
+        case "--listen" -> listenPort = Integer.parseInt(args[++i]);
+        case "--metrics-port" -> metricsPort = Integer.parseInt(args[++i]);
+        case "--snapshot" -> snapshotState = Path.of(args[++i]);
+        case "--leadership-ical" -> leadershipIcal = Path.of(args[++i]);
+        case "--enforce-validation" -> enforceValidation = true;
+        case "--peers" -> peers = List.of(args[++i].split(","));
+        case "--ledger-peers" -> ledgerPeerTarget = Integer.parseInt(args[++i]);
+        case "--insecure-snapshot" -> insecureSnapshot = true;
+        case "--mithril-ancillary-vkey" -> ancillaryVkey = Path.of(args[++i]);
+        case "--producer" -> producerMode = true;
+        case "--pool-keys" -> {
+          for (String d : args[++i].split(",")) {
+            if (!d.isBlank()) {
+              poolKeysDirs.add(Path.of(d.trim()));
+            }
+          }
+        }
+        case "--protocol-major" -> producerProtocolMajor = Integer.parseInt(args[++i]);
+        case "--admission-mode" -> admissionMode = AdmissionMode.parse(args[++i]);
+        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+      }
+    }
+    return new NodeConfig(
+        network,
+        socket,
+        snapshotState,
+        leadershipIcal,
+        enforceValidation,
+        peers,
+        ledgerPeerTarget,
+        insecureSnapshot,
+        ancillaryVkey,
+        producerMode,
+        poolKeysDirs,
+        producerProtocolMajor,
+        listenPort,
+        metricsPort,
+        targetSpec,
+        admissionMode);
+  }
+
+  /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */
+  static boolean isEnvTrue(String value) {
+    return value != null
+        && (value.equals("1") || value.equalsIgnoreCase("true") || value.equalsIgnoreCase("yes"));
+  }
+
+  /** Parse an integer env value, falling back to {@code dflt} when unset/blank/malformed. */
+  static int parseIntEnv(String value, int dflt) {
+    if (value == null || value.isBlank()) {
+      return dflt;
+    }
+    try {
+      return Integer.parseInt(value.trim());
+    } catch (NumberFormatException e) {
+      return dflt;
+    }
+  }
+}
