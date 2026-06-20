@@ -66,6 +66,8 @@ final class ProducerWiring {
       BlockProducer.FollowEpochNonce overrideEpochNonce,
       java.util.function.LongSupplier networkTipSlot,
       java.util.function.LongSupplier networkTipObservedAtMillis,
+      boolean forgeSpinToBoundary,
+      long forgeSpinPreBoundaryMillis,
       LatencyStats latency,
       DiffusionTracker diffusion,
       java.util.function.BooleanSupplier running) {
@@ -334,6 +336,8 @@ final class ProducerWiring {
             sigmaForEpoch,
             followEpochNonce,
             mayForge,
+            forgeSpinToBoundary,
+            forgeSpinPreBoundaryMillis,
             latency,
             running);
         System.out.printf(

@@ -602,6 +602,10 @@ public final class FullNodeMain {
             liveEpochNonce != null
                 ? liveEpochNonce::networkTipObservedAtMillis
                 : () -> Long.MIN_VALUE,
+            // #71: precise slot-boundary wakeup (sleep-then-spin) — off by default; cuts the
+            // Thread.sleep overshoot out of forge `wake`. Tunable pre-boundary window.
+            cfg.forgeSpinToBoundary(),
+            cfg.forgeSpinPreBoundaryMillis(),
             latency,
             diffusion,
             running::get);

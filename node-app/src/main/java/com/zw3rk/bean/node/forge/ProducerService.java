@@ -174,6 +174,8 @@ public final class ProducerService {
       LongFunction<Ratio> sigmaForEpoch,
       BlockProducer.FollowEpochNonce followEpochNonce,
       BooleanSupplier mayForge,
+      boolean spinToBoundary,
+      long spinPreBoundaryMillis,
       com.zw3rk.bean.node.LatencyStats latency,
       BooleanSupplier running) {
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
@@ -319,10 +321,34 @@ public final class ProducerService {
                             });
                       }
                       long slot = slotClock.currentSlot(clock);
-                      long sleepMs =
-                          Math.max(
-                              1, Duration.between(now, slotClock.startOf(slot + 1)).toMillis());
-                      Thread.sleep(sleepMs);
+                      Instant nextBoundary = slotClock.startOf(slot + 1);
+                      if (spinToBoundary) {
+                        // #71: sleep to spinPreBoundaryMillis BEFORE the boundary, then busy-spin
+                        // the remainder for a precise wakeup — removing the Thread.sleep overshoot
+                        // from `wake`. The pre-boundary window must exceed the sleep jitter (~12 ms
+                        // on darwin-2), else the sleep itself overshoots the boundary and the spin
+                        // never engages. Recompute from a FRESH now (produce() consumed time).
+                        long sleepMs =
+                            sleepBeforeSpinMillis(
+                                Instant.now().toEpochMilli(),
+                                nextBoundary.toEpochMilli(),
+                                spinPreBoundaryMillis);
+                        if (sleepMs > 0) {
+                          Thread.sleep(sleepMs);
+                        }
+                        long remainingNanos =
+                            Duration.between(Instant.now(), nextBoundary).toNanos();
+                        if (remainingNanos > 0) {
+                          long deadline = System.nanoTime() + remainingNanos;
+                          while (System.nanoTime() < deadline) {
+                            Thread.onSpinWait();
+                          }
+                        }
+                      } else {
+                        long sleepMs =
+                            Math.max(1, Duration.between(now, nextBoundary).toMillis());
+                        Thread.sleep(sleepMs);
+                      }
                     } catch (InterruptedException e) {
                       Thread.currentThread().interrupt();
                       return;
@@ -333,6 +359,17 @@ public final class ProducerService {
                   }
                 });
     return t;
+  }
+
+  /**
+   * #71 spin-to-boundary: millis to sleep before busy-spinning to the slot boundary — i.e. until
+   * {@code preBoundaryMillis} before it, clamped to {@code >= 0} (a slot we are already inside the
+   * spin window of, or late for, sleeps 0 and spins/forges at once). Pure (no clock) so the policy
+   * is unit-testable; the busy-spin itself is wall-clock and shows up in {@code forge-metrics}
+   * {@code wake_ms}.
+   */
+  static long sleepBeforeSpinMillis(long nowMillis, long boundaryMillis, long preBoundaryMillis) {
+    return Math.max(0, boundaryMillis - preBoundaryMillis - nowMillis);
   }
 
   // --- bean.forge.* JFR emission (live-perf D9; free when no recording is active) ---

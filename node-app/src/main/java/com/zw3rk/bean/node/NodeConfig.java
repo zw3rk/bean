@@ -43,7 +43,9 @@ public record NodeConfig(
     int listenPort,
     int metricsPort,
     String targetSpec,
-    AdmissionMode admissionMode) {
+    AdmissionMode admissionMode,
+    boolean forgeSpinToBoundary,
+    long forgeSpinPreBoundaryMillis) {
 
   /** Parse the command-line arguments into a {@link NodeConfig}. */
   public static NodeConfig parse(String[] args) {
@@ -115,6 +117,17 @@ public record NodeConfig(
     // dropping silently — the substrate for a passive listener. Neither admits invalid txs to the
     // forge/diffuse set. Settable via BEAN_ADMISSION_MODE.
     AdmissionMode admissionMode = AdmissionMode.parse(System.getenv("BEAN_ADMISSION_MODE"));
+    // --forge-spin-to-boundary (#71): the producer's per-slot wakeup is Thread.sleep, which
+    // overshoots the slot boundary by the OS timer granularity (~12 ms on darwin-2's timer
+    // coalescing) — the `wake` term in forge-metrics. When enabled, the loop instead sleeps to
+    // forgeSpinPreBoundaryMillis BEFORE the boundary, then busy-spins (Thread.onSpinWait) the
+    // remainder for a precise wakeup, trading a little CPU for ~0 ms wake. OFF by default (a busy
+    // spin per pool per slot is not free). The pre-boundary window must EXCEED the sleep overshoot,
+    // else the sleep lands past the boundary and the spin never engages — default 15 ms clears the
+    // observed ~12 ms; raise it (or lower if a host wakes tighter) by watching forge-metrics wake_ms.
+    boolean forgeSpinToBoundary = isEnvTrue(System.getenv("BEAN_FORGE_SPIN_TO_BOUNDARY"));
+    long forgeSpinPreBoundaryMillis =
+        parseIntEnv(System.getenv("BEAN_FORGE_SPIN_PRE_BOUNDARY_MS"), 15);
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -139,6 +152,9 @@ public record NodeConfig(
         }
         case "--protocol-major" -> producerProtocolMajor = Integer.parseInt(args[++i]);
         case "--admission-mode" -> admissionMode = AdmissionMode.parse(args[++i]);
+        case "--forge-spin-to-boundary" -> forgeSpinToBoundary = true;
+        case "--forge-spin-pre-boundary-ms" ->
+            forgeSpinPreBoundaryMillis = Long.parseLong(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -158,7 +174,9 @@ public record NodeConfig(
         listenPort,
         metricsPort,
         targetSpec,
-        admissionMode);
+        admissionMode,
+        forgeSpinToBoundary,
+        forgeSpinPreBoundaryMillis);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */
