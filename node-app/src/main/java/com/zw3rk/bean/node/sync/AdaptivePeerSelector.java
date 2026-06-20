@@ -18,27 +18,32 @@ package com.zw3rk.bean.node.sync;
 
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.HashSet;
-import java.util.List;
 import java.util.Optional;
-import java.util.Set;
+import java.util.function.ToIntFunction;
 
 /**
- * Turbo adaptive peer selection (turbo-p2p #4/#5, {@code lode/plan/turbo-p2p-sync.md}). Reads the
- * {@link PeerScoreboard} to answer two questions for the from-genesis fetch pool:
+ * Turbo adaptive peer selection (turbo-p2p #3/#4/#5, {@code lode/plan/turbo-p2p-sync.md}). Reads
+ * the {@link PeerScoreboard} (fetch-throughput grading) to drive two decisions for the from-genesis
+ * fetch pool:
  *
  * <ul>
- *   <li>{@link #next} — which peer should a free fetch slot (re)connect to? <b>Audition</b>
- *       un-scored peers first (explore — a newcomer might be the fastest server we have), then
- *       <b>exploit</b> the highest-scoring known peer. Peers already in use are excluded so the N
- *       slots spread across distinct servers.
- *   <li>{@link #evictionCandidates} — which connected peers are the slow tail worth dropping (so a
- *       slot can re-audition a faster one)? Only peers that have actually delivered are eligible; a
- *       newcomer is never evicted before its audition.
+ *   <li>{@link #next} — which peer a free slot should connect to: <b>audition</b> un-scored peers
+ *       first (explore — a newcomer might be our fastest server), then <b>exploit</b> the fastest.
+ *       A peer is available only while its connection count is below {@code maxPerPeer}, so a fast
+ *       peer can take <b>several</b> connections — <em>concurrency sizing</em>, the achievable
+ *       "deeper fetches" (#3): BlockFetch streams one batch per connection
+ *       (Idle→Busy→Streaming→Idle), so multiple parallel single-range connections to a fast server
+ *       fill its bandwidth-delay product where a single RTT-bound connection cannot.
+ *   <li>{@link #upgradeFor} — drop-slow that <b>cannot churn</b> (#5): the fastest free peer that
+ *       is <em>clearly</em> faster (≥ {@code minRatio}×) than a slot's current peer, or empty.
+ *       Because a move only ever happens to a known-faster peer, eviction is always a strict
+ *       upgrade — never a gamble into another slow/unknown peer (the failure mode an earlier
+ *       aggressive drop-slow hit: it churned and regressed throughput ~33%).
  * </ul>
  *
- * Stateless and pure over (scoreboard, candidates, in-use): trivially unit-testable, and the live
- * candidate set is supplied by the (continuously-refilled) PeerSharing pool at call time.
+ * Stateless and pure over (scoreboard, candidates, connection counts): trivially unit-testable. The
+ * live candidate set is the (continuously-refilled) PeerSharing pool and {@code connCount} the live
+ * per-peer connection tally, both supplied at call time.
  */
 public final class AdaptivePeerSelector<P> {
 
@@ -49,40 +54,39 @@ public final class AdaptivePeerSelector<P> {
   }
 
   /**
-   * The peer a free slot should connect to: an un-auditioned candidate if any (exploration), else
-   * the fastest free candidate (exploitation); empty when every candidate is in use or there are
-   * none. Candidate iteration order breaks ties for the audition pick (stable, caller-controlled).
+   * The peer a free slot should connect to: an un-auditioned candidate if any (explore), else the
+   * fastest candidate (exploit), considering only peers below {@code maxPerPeer} connections. Empty
+   * when every candidate is at its connection cap or there are none.
    */
-  public Optional<P> next(Collection<P> candidates, Collection<P> inUse) {
-    Set<P> busy = inUse instanceof Set<P> s ? s : new HashSet<>(inUse);
-    List<P> available = candidates.stream().filter(p -> !busy.contains(p)).toList();
+  public Optional<P> next(Collection<P> candidates, ToIntFunction<P> connCount, int maxPerPeer) {
+    var available = candidates.stream().filter(p -> connCount.applyAsInt(p) < maxPerPeer).toList();
     if (available.isEmpty()) {
       return Optional.empty();
     }
     return available.stream()
         .filter(p -> scoreboard.stats(p).isEmpty()) // un-auditioned → explore first
         .findFirst()
-        .or(
-            () ->
-                available.stream()
-                    .max(Comparator.comparingDouble(scoreboard::score))); // else fastest
+        .or(() -> available.stream().max(Comparator.comparingDouble(scoreboard::score)));
   }
 
   /**
-   * The connected candidates worth evicting: peers that have delivered at least one fetch ({@code
-   * samples > 0}) whose score is below {@code fraction} of the best delivering peer's score.
-   * Un-auditioned peers (no samples) are never evicted — they deserve a try first.
+   * The peer a slot on {@code current} should move to: the fastest free candidate (below {@code
+   * maxPerPeer}) that has delivered ({@code samples > 0}) and scores both strictly above and at
+   * least {@code minRatio}× the current peer — or empty (keep the current peer). Guarantees every
+   * drop-slow is a strict upgrade to a proven-faster peer, so it cannot churn into a slow/unknown.
    */
-  public List<P> evictionCandidates(Collection<P> candidates, double fraction) {
-    List<P> scored =
-        candidates.stream()
-            .filter(p -> scoreboard.stats(p).map(s -> s.samples() > 0).orElse(false))
-            .toList();
-    if (scored.isEmpty()) {
-      return List.of();
-    }
-    double best = scored.stream().mapToDouble(scoreboard::score).max().orElse(0.0);
-    double threshold = fraction * best;
-    return scored.stream().filter(p -> scoreboard.score(p) < threshold).toList();
+  public Optional<P> upgradeFor(
+      P current,
+      Collection<P> candidates,
+      ToIntFunction<P> connCount,
+      int maxPerPeer,
+      double minRatio) {
+    double cur = scoreboard.score(current);
+    return candidates.stream()
+        .filter(p -> !p.equals(current))
+        .filter(p -> connCount.applyAsInt(p) < maxPerPeer)
+        .filter(p -> scoreboard.stats(p).map(s -> s.samples() > 0).orElse(false))
+        .max(Comparator.comparingDouble(scoreboard::score))
+        .filter(b -> scoreboard.score(b) > cur && scoreboard.score(b) >= minRatio * cur);
   }
 }

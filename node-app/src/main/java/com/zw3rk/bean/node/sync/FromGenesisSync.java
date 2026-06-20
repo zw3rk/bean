@@ -45,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.ToIntFunction;
 
 /**
  * Trustless from-genesis sync over N2N (M8-net) with <b>parallel multi-connection BlockFetch</b>. A
@@ -213,12 +214,14 @@ public final class FromGenesisSync {
       // connections live as public relays reset ("pull from as many as possible, drop the slow
       // ones"). The shared cursor spreads the slots across the pool.
       // Turbo-p2p adaptive fetch (lode/plan/turbo-p2p-sync.md): grade peers by delivered BlockFetch
-      // throughput and let each free slot (re)connect to the BEST peer — audition unknowns, then
-      // exploit the fastest, dropping the slow tail — instead of plain round-robin. Slow/dead peers
-      // naturally fall out of rotation as the fast ones get re-picked on every reconnect.
+      // throughput (PeerScoreboard) and let each free slot connect to the BEST peer — audition
+      // unknowns, then exploit the fastest — with FAST peers allowed several connections
+      // (concurrency sizing, #3: parallel single-range connections fill a fast server's BDP), and a
+      // churn-proof drop-slow (#5: a slot on a slow peer moves only to a KNOWN-faster free peer).
       PeerScoreboard<Peer> scoreboard = PeerScoreboard.withDefaultAlpha();
       AdaptivePeerSelector<Peer> selector = new AdaptivePeerSelector<>(scoreboard);
-      Set<Peer> inUse = ConcurrentHashMap.newKeySet();
+      // Live per-peer connection count; a peer is available while below MAX_CONNS_PER_PEER.
+      ConcurrentHashMap<Peer, AtomicInteger> conns = new ConcurrentHashMap<>();
       for (int slot = 0; slot < fetchConnections; slot++) {
         threads.add(
             Thread.ofVirtual()
@@ -228,7 +231,7 @@ public final class FromGenesisSync {
                         fetchWorker(
                             scoreboard,
                             selector,
-                            inUse,
+                            conns,
                             unitQueue,
                             ready,
                             lock,
@@ -282,9 +285,18 @@ public final class FromGenesisSync {
                       for (Peer p : scoreboard.fastest(3)) {
                         top.append(String.format(" %.0fMB/s", scoreboard.score(p) / 1e6));
                       }
+                      int distinct = 0;
+                      long totalConns = 0;
+                      for (AtomicInteger a : conns.values()) {
+                        int v = a.get();
+                        if (v > 0) {
+                          distinct++;
+                          totalConns += v;
+                        }
+                      }
                       System.out.printf(
-                          "[sync-peers] scored=%d inUse=%d top3:%s%n",
-                          scoreboard.size(), inUse.size(), top.isEmpty() ? " -" : top);
+                          "[sync-peers] scored=%d peers=%d conns=%d top3:%s%n",
+                          scoreboard.size(), distinct, totalConns, top.isEmpty() ? " -" : top);
                       lastStored = stored;
                       lastT = now;
                     }
@@ -357,21 +369,35 @@ public final class FromGenesisSync {
   }
 
   /**
-   * One fetch worker slot (M8-net #29 + turbo-p2p): maintain a BlockFetch connection to the
-   * <b>best-scoring</b> pool peer (via {@link AdaptivePeerSelector} over the {@link
-   * PeerScoreboard}), pull units, BlockFetch each as a range, unwrap, deposit into the reorder map,
-   * and <b>grade the peer by its delivered throughput</b>. On any connection failure the slot
-   * penalizes the peer, re-queues its in-progress unit, and reconnects to the next-best pool peer —
-   * it never retires, so the N slots stay live across a multi-hour sync as public relays reset. A
-   * peer that proves slow (enough samples and ranking in the slow tail) is dropped so the slot can
-   * re-audition a faster one (the adaptive-pool lever, applied lazily per worker). {@code inUse}
-   * spreads the slots across distinct servers; deposits use {@code putIfAbsent} so a unit fetched
-   * by two slots (a re-queue race) is harmless.
+   * Up to this many parallel BlockFetch connections to one (fast) peer — concurrency sizing (#3).
+   */
+  private static final int MAX_CONNS_PER_PEER = 3;
+
+  /** A slot upgrades off its peer only to one scoring at least this multiple (a strict win, #5). */
+  private static final double UPGRADE_MIN_RATIO = 2.0;
+
+  /** Delivered samples before a peer's score is trusted enough to upgrade away from it. */
+  private static final int UPGRADE_MIN_SAMPLES = 4;
+
+  /** Minimum spacing between a worker's upgrade attempts — bounds reconnect churn. */
+  private static final long UPGRADE_INTERVAL_NANOS = 15_000_000_000L;
+
+  /**
+   * One fetch worker slot (M8-net #29 + turbo-p2p): connect to the best pool peer via {@link
+   * AdaptivePeerSelector} over the {@link PeerScoreboard} (audition unknowns, then exploit the
+   * fastest; a fast peer may hold several connections — concurrency sizing, #3), pull units,
+   * BlockFetch each as a range, unwrap, deposit into the reorder map, and grade the peer by its
+   * delivered throughput. On a connection failure the slot penalizes the peer, re-queues its unit,
+   * and reconnects to the next-best peer. While running, a slot on a slow peer periodically
+   * UPGRADES to a known-faster free peer ({@link AdaptivePeerSelector#upgradeFor}, #5) — a move
+   * that is always a strict improvement, so it cannot churn. {@code conns} tracks per-peer
+   * connection counts (the concurrency caps); deposits use {@code putIfAbsent} so a re-queue race
+   * is harmless.
    */
   private void fetchWorker(
       PeerScoreboard<Peer> scoreboard,
       AdaptivePeerSelector<Peer> selector,
-      Set<Peer> inUse,
+      Map<Peer, AtomicInteger> conns,
       BlockingQueue<Unit> unitQueue,
       Map<Long, List<byte[]>> ready,
       Object lock,
@@ -381,10 +407,11 @@ public final class FromGenesisSync {
     BlockFetchClient bf = null;
     Peer peer = null;
     Unit current = null;
+    long lastUpgrade = System.nanoTime();
     try {
       while (!stop.get()) {
         if (mux == null) {
-          PeerConn conn = openBestPeer(scoreboard, selector, inUse);
+          PeerConn conn = openBestPeer(scoreboard, selector, conns);
           if (conn == null) {
             Thread.sleep(500); // no peer connectable this pass — back off, then retry the pool
             continue;
@@ -423,13 +450,34 @@ public final class FromGenesisSync {
             lock.notifyAll();
           }
           current = null;
-          // No proactive drop-slow here: in the high-reset N2N environment the frequent NATURAL
-          // reconnects already re-select the best peer via the scoreboard (a slow peer earns a low
-          // score and loses the next audition), so curation happens for free. An aggressive
-          // proactive eviction was *measured* to over-churn — dropping every peer below 0.4× the
-          // (very fast) best collapsed the in-flight pipeline to ~1 unit and regressed throughput
-          // ~33% vs round-robin. A gentle "drop only when a known-faster peer is free" eviction is
-          // a follow-up (the selector's evictionCandidates is kept + tested for it).
+          // Drop-slow as a strict UPGRADE (#5): if this peer has proven slow and a known-faster
+          // free
+          // peer exists, move to it. Rate-limited; upgradeFor returns empty unless the target is
+          // clearly faster, so a move can never churn into another slow/unknown peer (the failure
+          // mode the earlier aggressive eviction hit).
+          long now = System.nanoTime();
+          if (now - lastUpgrade > UPGRADE_INTERVAL_NANOS
+              && scoreboard
+                  .stats(peer)
+                  .map(s -> s.samples() >= UPGRADE_MIN_SAMPLES)
+                  .orElse(false)) {
+            lastUpgrade = now;
+            Optional<Peer> up =
+                selector.upgradeFor(
+                    peer, peers, p -> connCount(conns, p), MAX_CONNS_PER_PEER, UPGRADE_MIN_RATIO);
+            if (up.isPresent()) {
+              Mux m2 = openOrNull(up.get(), 5_000);
+              if (m2 != null) {
+                release(conns, peer);
+                closeQuietly(mux);
+                peer = up.get();
+                acquire(conns, peer);
+                mux = m2;
+                bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
+                keepAlive(new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)), stop);
+              }
+            }
+          }
         } catch (RuntimeException connErr) {
           // This connection died/stalled: penalize the peer, hand the unit back for any slot, drop
           // the connection, and reconnect to the next-best pool peer next iteration. Stop-aware
@@ -441,7 +489,7 @@ public final class FromGenesisSync {
             }
             current = null;
           }
-          inUse.remove(peer);
+          release(conns, peer);
           closeQuietly(mux);
           mux = null;
           bf = null;
@@ -452,7 +500,7 @@ public final class FromGenesisSync {
       Thread.currentThread().interrupt();
     } finally {
       if (peer != null) {
-        inUse.remove(peer);
+        release(conns, peer);
       }
       closeQuietly(mux);
     }
@@ -462,32 +510,52 @@ public final class FromGenesisSync {
   private record PeerConn(Peer peer, Mux mux) {}
 
   /**
-   * Open a connection to the best pool peer not already in use (turbo-p2p): audition an un-scored
-   * peer if any, else exploit the highest-scoring, skipping peers tried-and-failed this pass. A
-   * peer that fails to connect is penalized so it ranks lower next time. {@code null} if none of
-   * the pool connected this pass (the caller backs off and retries). Marks the chosen peer in
-   * {@code inUse} so the N slots spread across distinct servers.
+   * Open a connection to the best available pool peer (turbo-p2p): audition an un-scored peer if
+   * any, else exploit the highest-scoring, considering only peers below {@link #MAX_CONNS_PER_PEER}
+   * connections (so a fast peer can take several — concurrency sizing) and skipping peers
+   * tried-and-failed this pass. A peer that fails to connect is penalized. {@code null} if none
+   * connected this pass (the caller backs off and retries). Increments the chosen peer's count.
    */
   private PeerConn openBestPeer(
-      PeerScoreboard<Peer> scoreboard, AdaptivePeerSelector<Peer> selector, Set<Peer> inUse) {
+      PeerScoreboard<Peer> scoreboard,
+      AdaptivePeerSelector<Peer> selector,
+      Map<Peer, AtomicInteger> conns) {
     Set<Peer> tried = new HashSet<>();
+    ToIntFunction<Peer> cc = p -> tried.contains(p) ? Integer.MAX_VALUE : connCount(conns, p);
     for (int i = 0; i < peers.size(); i++) {
-      Set<Peer> exclude = new HashSet<>(inUse);
-      exclude.addAll(tried);
-      Optional<Peer> pick = selector.next(peers, exclude);
+      Optional<Peer> pick = selector.next(peers, cc, MAX_CONNS_PER_PEER);
       if (pick.isEmpty()) {
-        return null; // every peer is in use or already tried this pass
+        return null; // every peer at its connection cap or already tried this pass
       }
       Peer peer = pick.get();
       tried.add(peer);
       Mux m = openOrNull(peer, 5_000);
       if (m != null) {
-        inUse.add(peer);
+        acquire(conns, peer);
         return new PeerConn(peer, m);
       }
       scoreboard.recordFailure(peer); // couldn't connect — penalize so it ranks lower next pass
     }
     return null;
+  }
+
+  /** Current connection count for {@code peer} (0 if none). */
+  private static int connCount(Map<Peer, AtomicInteger> conns, Peer peer) {
+    AtomicInteger a = conns.get(peer);
+    return a == null ? 0 : a.get();
+  }
+
+  /** Register a new connection to {@code peer} (concurrency sizing). */
+  private static void acquire(Map<Peer, AtomicInteger> conns, Peer peer) {
+    conns.computeIfAbsent(peer, k -> new AtomicInteger()).incrementAndGet();
+  }
+
+  /** Release a connection to {@code peer} (never below zero). */
+  private static void release(Map<Peer, AtomicInteger> conns, Peer peer) {
+    AtomicInteger a = conns.get(peer);
+    if (a != null) {
+      a.updateAndGet(v -> v > 0 ? v - 1 : 0);
+    }
   }
 
   private static void closeQuietly(Mux mux) {
