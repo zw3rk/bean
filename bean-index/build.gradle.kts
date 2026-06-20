@@ -45,6 +45,8 @@ tasks.register<JavaExec>("indexSoak") {
     mainClass.set("com.zw3rk.bean.index.OracleSoakMain")
     classpath = sourceSets["main"].runtimeClasspath
     workingDir = rootProject.projectDir
+    // A full-network from-genesis fold holds the whole UTxO + history in memory — needs a real heap.
+    maxHeapSize = (project.findProperty("soakHeap")?.toString() ?: "12g")
     if (project.hasProperty("soakArgs")) {
         args((project.property("soakArgs") as String).split(" "))
     }
