@@ -318,6 +318,7 @@ verify-rejects: ## 🚫 Reject-side corpus — bean rejects what the network rej
 	$(GRADLE) --no-daemon \
 		:consensus:test --tests "com.zw3rk.bean.consensus.HeaderRejectCorpusTest" \
 		:ledger-conway:test --tests "com.zw3rk.bean.ledger.conway.Phase1RejectCorpusTest" \
+		:plutus-uplc:test --tests "com.zw3rk.bean.plutus.uplc.Phase2RejectCorpusTest" \
 		--rerun-tasks
 
 ci-local: ## 🤖 Reproduce CI locally (verify-rules + full test suite)
