@@ -36,9 +36,11 @@ import java.util.concurrent.Executors;
  * The rich, entity-centric HTTP surface (ADR-0011, Cardanoscan-style presentation) — serves the
  * cross-linked entity graph from {@link EntityApi}: {@code GET /address/{addr}}, {@code
  * /transaction/{txid}}, {@code /asset/{policy.name}}, {@code /policy/{policyId}}, {@code
- * /output/{index@txid}}. Addresses accept bech32 ({@code addr…}/{@code stake…}) or raw hex; assets
- * are {@code policyHex.assetNameHex}. Reads run under {@code synchronized(index)} (the single-writer
- * contract shared with ingest). Backed by the JDK HTTP server (no web dependency).
+ * /output/{index@txid}}, {@code /handle/{$name}} (ADA Handle → address). Addresses accept bech32
+ * ({@code addr…}/{@code stake…}) or raw hex; assets are {@code policyHex.assetNameHex}; an {@code
+ * /address} response also lists the {@code handles} held there. Reads run under {@code
+ * synchronized(index)} (the single-writer contract shared with ingest). Backed by the JDK HTTP
+ * server (no web dependency).
  */
 public final class RichHttpServer implements AutoCloseable {
 
@@ -97,6 +99,8 @@ public final class RichHttpServer implements AutoCloseable {
       respond(ex, 200, api.policy(HEX.parseHex(segment(path, "/policy/"))));
     } else if (path.startsWith("/output/")) {
       respondOrNotFound(ex, api.output(outputRef(segment(path, "/output/"))), "output");
+    } else if (path.startsWith("/handle/")) {
+      respondOrNotFound(ex, api.handle(segment(path, "/handle/")), "handle");
     } else {
       respond(ex, 404, Json.obj().str("error", "not found").build());
     }
@@ -104,7 +108,9 @@ public final class RichHttpServer implements AutoCloseable {
 
   /** A path address: bech32 ({@code addr…}/{@code stake…}) or raw hex. */
   private static byte[] addressBytes(String s) {
-    return (s.startsWith("addr") || s.startsWith("stake")) ? Bech32.decode(s).data() : HEX.parseHex(s);
+    return (s.startsWith("addr") || s.startsWith("stake"))
+        ? Bech32.decode(s).data()
+        : HEX.parseHex(s);
   }
 
   /** An {@code asset} path segment: {@code policyHex.assetNameHex} (Kupo asset form). */

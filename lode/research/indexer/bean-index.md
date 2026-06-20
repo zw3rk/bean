@@ -178,6 +178,15 @@ Rich CNT = implement the metadata stack + the on-chain analytics derivation.
   policy choice); holders + distribution = group the **current UTxO set** by address/stake-cred (eUTxO ⇒ no
   separate balance ledger); decimals = registry/CIP-68, **default 0**; first-mint = lowest (slot, tx-index) with a
   positive mint.
+- **ADA Handle (`$handle`) resolution — implemented (`AdaHandle` + `HandleResolver`).** A handle is an NFT under
+  the ADA Handle policy (mainnet `f0ff48bb…`); resolution is pure index lookup, no off-chain registry. Two on-chain
+  shapes, both verified live (epoch 638): **classic** (CIP-25) asset name = raw UTF-8 of the handle (`$cardano` →
+  `63617264616e6f`); **CIP-68** user token = CIP-67 222 prefix ‖ name (`$terafab` → `000de14074657261666162`), with
+  a 100 ref token holding the datum. Forward (`$h → holder address`) finds the unspent UTxO holding the NFT
+  (CIP-68 222 tried first, then classic); reverse (`address → handles`) lists the handle assets at the address. It
+  is **bean-wide**: bean-index resolves + serves it (`GET /handle/{$name}` + a `handles` field on the address
+  entity), and bean-wallet consumes it over HTTP (`HandleClient.addressOf` — send to a `$handle` recipient; the
+  SendPanel UX hookup is pending an index-URL config since resolution is a network call, not a keystroke-time one).
 
 ---
 

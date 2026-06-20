@@ -20,8 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -58,7 +59,9 @@ final class RichHttpServerTest {
                     Fixtures.txMint(
                         0x10,
                         List.of(),
-                        List.of(Fixtures.adaOut(addrA, 1_000_000L), Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))),
+                        List.of(
+                            Fixtures.adaOut(addrA, 1_000_000L),
+                            Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))),
                         Fixtures.oneAsset(bean, 7))))));
     server = new RichHttpServer(index);
     base = "http://127.0.0.1:" + server.start(0);
@@ -72,7 +75,8 @@ final class RichHttpServerTest {
 
   private HttpResponse<String> get(String path) throws Exception {
     return client.send(
-        HttpRequest.newBuilder(URI.create(base + path)).GET().build(), HttpResponse.BodyHandlers.ofString());
+        HttpRequest.newBuilder(URI.create(base + path)).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
   }
 
   @Test
@@ -92,7 +96,9 @@ final class RichHttpServerTest {
 
   @Test
   void assetAndPolicyEntities() throws Exception {
-    String asset = get("/asset/" + HEX.formatHex(bean.policyId()) + "." + HEX.formatHex(bean.assetName())).body();
+    String asset =
+        get("/asset/" + HEX.formatHex(bean.policyId()) + "." + HEX.formatHex(bean.assetName()))
+            .body();
     assertTrue(asset.contains(AssetFingerprint.of(bean)), asset);
     assertTrue(asset.contains("\"total_supply\":7"));
 
@@ -104,5 +110,58 @@ final class RichHttpServerTest {
   void outputEntity() throws Exception {
     String r = get("/output/0@" + HEX.formatHex(Fixtures.txId(0x10))).body();
     assertTrue(r.contains(CardanoAddress.toBech32(addrA)));
+  }
+
+  @Test
+  void handleResolutionEntity() throws Exception {
+    byte[] holder = Fixtures.baseAddress(0x05, 0x06);
+    AssetId handleNft =
+        new AssetId(AdaHandle.mainnetPolicy(), AdaHandle.classicAssetName("cardano"));
+    InMemoryIndex idx = new InMemoryIndex();
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x20,
+                        List.of(),
+                        List.of(
+                            Fixtures.assetOut(holder, 2_000_000L, Fixtures.oneAsset(handleNft, 1))),
+                        Fixtures.oneAsset(handleNft, 1))))));
+    RichHttpServer s = new RichHttpServer(idx);
+    try {
+      String b = "http://127.0.0.1:" + s.start(0);
+      // Forward: $cardano → the holder address.
+      HttpResponse<String> fwd =
+          client.send(
+              HttpRequest.newBuilder(URI.create(b + "/handle/$cardano")).GET().build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, fwd.statusCode());
+      assertTrue(fwd.body().contains(CardanoAddress.toBech32(holder)), fwd.body());
+      assertTrue(fwd.body().contains("\"handle\":\"$cardano\""), fwd.body());
+      // Reverse: the address lists the handle it holds.
+      String addr =
+          client
+              .send(
+                  HttpRequest.newBuilder(
+                          URI.create(b + "/address/" + CardanoAddress.toBech32(holder)))
+                      .GET()
+                      .build(),
+                  HttpResponse.BodyHandlers.ofString())
+              .body();
+      assertTrue(addr.contains("\"$cardano\""), addr);
+      // Unregistered handle → 404.
+      int notFound =
+          client
+              .send(
+                  HttpRequest.newBuilder(URI.create(b + "/handle/$nobody")).GET().build(),
+                  HttpResponse.BodyHandlers.ofString())
+              .statusCode();
+      assertEquals(404, notFound);
+    } finally {
+      s.close();
+    }
   }
 }

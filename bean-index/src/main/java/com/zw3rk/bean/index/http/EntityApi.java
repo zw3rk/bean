@@ -17,10 +17,12 @@
 package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.AssetAnalytics;
+import com.zw3rk.bean.index.HandleResolver;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.TxRecord;
+import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.ledger.conway.Addresses;
@@ -50,9 +52,11 @@ public final class EntityApi {
   private static final int MAINNET = 1;
 
   private final InMemoryIndex index;
+  private final HandleResolver handles;
 
   public EntityApi(InMemoryIndex index) {
     this.index = Objects.requireNonNull(index, "index");
+    this.handles = new HandleResolver(index);
   }
 
   /** Address entity: unspent balance (ada + assets), utxo/tx counts, tx list, stake address. */
@@ -75,16 +79,37 @@ public final class EntityApi {
     Json.Arr txArr = Json.arr();
     txs.forEach(txArr::str);
 
+    Json.Arr handleArr = Json.arr();
+    handles.handlesOf(address).forEach(h -> handleArr.str("$" + h));
+
     Json.Obj o =
         Json.obj()
             .str("address", CardanoAddress.toBech32(address))
             .raw("balance", balance.build())
             .num("utxo_count", utxoCount)
             .num("transaction_count", txs.size())
-            .raw("transactions", txArr.build());
+            .raw("transactions", txArr.build())
+            .raw("handles", handleArr.build());
     Credential stake = Addresses.stakeCredentialOf(address);
-    return (stake == null ? o.nul("stake_address") : o.str("stake_address", rewardBech32(address, stake)))
+    return (stake == null
+            ? o.nul("stake_address")
+            : o.str("stake_address", rewardBech32(address, stake)))
         .build();
+  }
+
+  /**
+   * Handle entity: resolve {@code $name} to the address currently holding it. Empty when no live
+   * UTxO holds the handle (unregistered or never seen by the index).
+   */
+  public Optional<String> handle(String name) {
+    return handles
+        .resolve(name)
+        .map(
+            address ->
+                Json.obj()
+                    .str("handle", "$" + AdaHandle.normalize(name))
+                    .str("address", CardanoAddress.toBech32(address))
+                    .build());
   }
 
   /** Transaction entity: location, produced outputs (full matches), and consumed input refs. */
@@ -177,7 +202,9 @@ public final class EntityApi {
     return a.build();
   }
 
-  /** Build the bech32 reward (stake) address sharing this payment address's network + stake cred. */
+  /**
+   * Build the bech32 reward (stake) address sharing this payment address's network + stake cred.
+   */
   private static String rewardBech32(byte[] paymentAddress, Credential stake) {
     int network = paymentAddress[0] & 0x0F;
     byte[] reward = new byte[29];
