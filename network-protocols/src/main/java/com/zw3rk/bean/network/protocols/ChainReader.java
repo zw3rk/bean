@@ -51,6 +51,15 @@ public interface ChainReader {
   Optional<byte[]> block(Point point);
 
   /**
+   * Notification that the header at {@code point} was just rolled forward to a peer over ChainSync
+   * (an <em>announce</em>). Called only by the ChainSync server when it sends a {@code
+   * MsgRollForward} — never by BlockFetch's internal cursor walk — so it is an unambiguous announce
+   * for both the tip-follow and the catch-up serve paths. The default is a no-op; a
+   * diffusion-observing decorator overrides it to time forge→announce.
+   */
+  default void onServedForward(Point point) {}
+
+  /**
    * Fallback poll cadence for the default {@link #awaitNextHeader} (event-driven readers override).
    */
   long AWAIT_POLL_FALLBACK_MILLIS = 25;

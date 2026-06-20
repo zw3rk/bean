@@ -98,6 +98,14 @@ final class ChainSyncServerTest {
           chain.headers.get(i), forward.header(), "header " + i + " streamed verbatim");
       assertEquals(n - 1, forward.tip().blockNo());
     }
+
+    // Announce hook (#59): onServedForward fired once per RollForward, with each served slot.
+    List<Long> expectedSlots = new ArrayList<>();
+    for (int i = 0; i < n; i++) {
+      expectedSlots.add(100L * i);
+    }
+    assertEquals(
+        expectedSlots, chain.servedForward, "onServedForward fires per RollForward (the announce)");
   }
 
   @Test
@@ -130,6 +138,12 @@ final class ChainSyncServerTest {
     private final List<Point> points = new ArrayList<>();
     private final List<byte[]> headers = new ArrayList<>();
     private final List<byte[]> blocks = new ArrayList<>();
+    final List<Long> servedForward = new ArrayList<>(); // announce hook (#59): slots rolled forward
+
+    @Override
+    public void onServedForward(Point point) {
+      servedForward.add(point.slotNo());
+    }
 
     InMemoryChain(int n) {
       for (int i = 0; i < n; i++) {

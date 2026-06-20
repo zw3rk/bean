@@ -158,7 +158,7 @@ final class LoggingChainReaderTest {
   }
 
   @Test
-  void feedsDiffusionObserverAnnounceOnAwaitAndPullOnBlock() {
+  void feedsDiffusionObserverAnnounceOnServedForwardAndPullOnBlock() {
     FakeReader delegate = new FakeReader();
     List<Long> announces = new ArrayList<>();
     List<Long> pulls = new ArrayList<>();
@@ -176,14 +176,15 @@ final class LoggingChainReaderTest {
         };
     LoggingChainReader reader = new LoggingChainReader(delegate, "peer", obs);
 
-    reader.block(Point.at(115230955L, new byte[32])); // a BlockFetch pull
-    reader.awaitNextHeader(Point.ORIGIN, java.time.Duration.ofSeconds(1)); // a ChainSync announce
-    reader.nextHeader(Point.ORIGIN); // BlockFetch's internal cursor walk — must NOT announce
+    reader.block(Point.at(115230955L, new byte[32])); // a BlockFetch pull → onPull
+    reader.onServedForward(Point.at(42L, new byte[32])); // a ChainSync RollForward → onAnnounce
+    // Plain header reads are NOT announces — only the ChainSync server's RollForward is (via
+    // onServedForward), so BlockFetch's nextHeader cursor walk can never raise a false announce.
+    reader.awaitNextHeader(Point.ORIGIN, java.time.Duration.ofSeconds(1));
+    reader.nextHeader(Point.ORIGIN);
 
     assertEquals(List.of(115230955L), pulls, "block() feeds exactly one pull, with that slot");
     assertEquals(
-        List.of(42L),
-        announces,
-        "only awaitNextHeader announces (the delegate's served slot); nextHeader does not");
+        List.of(42L), announces, "only onServedForward announces; await/nextHeader reads do not");
   }
 }

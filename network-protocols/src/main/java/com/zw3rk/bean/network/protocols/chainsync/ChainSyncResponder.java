@@ -123,6 +123,10 @@ public final class ChainSyncResponder {
     }
     cursor = header.point();
     channel.send(ChainSync.rollForward(payload.encode(header), reader.tip()));
+    // Announce (#59): we just rolled this header forward to the peer — a diffusion-observing reader
+    // times forge→announce here. Unambiguous (only ChainSync sends RollForward) and covers both the
+    // catch-up (nextHeader) and tip-follow (awaitNextHeader) paths, which both reach this send.
+    reader.onServedForward(header.point());
   }
 
   /**

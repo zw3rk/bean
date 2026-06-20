@@ -96,12 +96,16 @@ public final class LoggingChainReader implements ChainReader {
   public Optional<ServedHeader> awaitNextHeader(Point cursor, java.time.Duration timeout) {
     // Forward to the delegate so the event-driven (non-polling) wait is preserved through this
     // logging decorator — otherwise the wrapper would silently fall back to the polling default.
-    Optional<ServedHeader> header = delegate.awaitNextHeader(cursor, timeout);
-    // Diffusion announce: awaitNextHeader is the ChainSync tip-follow serve (a rollForward to a
-    // caught-up peer) — the real-time announce of a freshly forged block. BlockFetch's internal
-    // cursor walk uses nextHeader, not this, so there are no false announces here.
-    header.ifPresent(h -> diffusion.onAnnounce(h.point().hash(), h.point().slotNo(), peer));
-    return header;
+    return delegate.awaitNextHeader(cursor, timeout);
+  }
+
+  @Override
+  public void onServedForward(Point point) {
+    // Diffusion announce (#59): the ChainSync server calls this for every RollForward — tip-follow
+    // AND catch-up — and never BlockFetch's cursor walk, so it captures the forge→announce for any
+    // peer we serve the header to, not only a tip-waiting one (the prior awaitNextHeader-only
+    // hook).
+    diffusion.onAnnounce(point.hash(), point.slotNo(), peer);
   }
 
   @Override

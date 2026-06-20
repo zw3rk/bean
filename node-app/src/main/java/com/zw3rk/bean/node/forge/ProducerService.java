@@ -51,7 +51,8 @@ import java.util.function.Supplier;
  * into bean's next block and the produced block is served to peers over the existing N2N
  * responders.
  *
- * <p>Runs the per-slot loop on a virtual thread until {@code running} turns false. The forge writes
+ * <p>Runs the per-slot loop on a dedicated platform thread (#65, for precise slot-boundary wakeups)
+ * until {@code running} turns false. The forge writes
  * to the same {@code ChainDb} the follow loop appends to ({@link ForgeLoop#forgeSlot} is
  * synchronized + {@code ChainDb.addBlock} links on the tip); on a sole-producer devnet the follow
  * adds nothing concurrently, so there is no contention.
