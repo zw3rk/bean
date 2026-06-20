@@ -27,18 +27,22 @@ peer-stickiness-by-delivery (#76, a sibling plan) — see §7.
   each network's outbound through `PeerSelectionOutbound` when on, else the proven
   `SentryFollower`/`PeerPool`/governor. The new path lands **alongside** the proven one so it can soak
   before removal (§9 staging). Heartbeat reports the loop's active/known peers.
+- **§4.3 delivery metric (the realised #76 / `upstreamyness`)** — the spec's stated *real value*.
+  `MutablePeerMetrics.markServed` gives a peer a small **decaying** quality bonus (¼ a failure, 90 s
+  window); `byQuality` then keeps/promotes recent deliverers over equal-but-quiet peers, a failure
+  still dominates, and a once-fast-then-quiet peer drifts back to neutral for churn. Wired without a
+  circular callback: `PeerSelectionLoop` gained constructors accepting an **external**
+  `MutablePeerMetrics`, so `PeerSelectionOutbound` shares one instance between the loop (reads it) and
+  the capture (`CapturePeerConnection.markServed(peer)` on each fresh `RollForward`). TDD:
+  `MutablePeerMetricsTest`.
+- **Dead-peer detection** (§8): `PeerConnection` gained a `default boolean isAlive()` (true — existing
+  connection managers are unaffected); a `CapturePeerConnection` reports false once it self-closes on a
+  drop (distinct from `deactivate`, which keeps the mux open). `PeerSelectionLoop.tick()` reaps
+  non-alive connections (close + free the established/active slot + a `byQuality` failure) so a dropped
+  peer no longer lingers as a zombie until the next failed interaction. TDD: `PeerSelectionLoopTest`.
 
 **Deferred (documented, not done):**
 
-- **§4.3 delivery metric (the #76 convergence).** The framework's `byQuality` already sheds
-  flaky/failed peers (failure + tepid signals), so the cutover already churns on quality. Feeding the
-  served-the-tip signal into `MutablePeerMetrics` (the framework's documented `upstreamyness` input)
-  for the full "keep the fastest" behaviour needs a framework change (the loop to accept/expose its
-  metrics) + threading the capture→metrics callback — a focused follow-on.
-- **Dead-peer detection** (§8): `PeerSelectionLoop` has no path to learn a connection dropped on its
-  own; a zombie stays in established/active until the governor churns it. A `CapturePeerConnection`
-  self-closes its mux on a drop, but the loop isn't notified — a framework hook is the proper fix
-  (affects node-app's eventual migration too).
 - **Remove `SentryFollower`/`PeerPool`/the governor:** gated on the flag soaking in production — the
   proven path stays default until then.
 

@@ -47,4 +47,15 @@ public interface PeerConnection {
 
   /** Tear the connection down — established → cold. */
   void close();
+
+  /**
+   * Whether this connection is still usable. Default {@code true} — connections the loop fully
+   * controls never drop unobserved. A connection that can drop <em>on its own</em> (e.g. a capture
+   * follow whose peer disconnects) overrides this to report {@code false} once it has, so the
+   * control loop reaps it (frees the established/active slot + records a failure) instead of
+   * leaving a zombie until the next failed interaction.
+   */
+  default boolean isAlive() {
+    return true;
+  }
 }

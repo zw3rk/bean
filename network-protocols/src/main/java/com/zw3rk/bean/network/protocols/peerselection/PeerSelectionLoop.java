@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.peerselection;
 
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -182,6 +183,7 @@ public final class PeerSelectionLoop {
    */
   public boolean tick() {
     drainCompletions();
+    reapDeadConnections();
     if (peerShareCooldown > 0) {
       peerShareCooldown--;
     }
@@ -358,6 +360,33 @@ public final class PeerSelectionLoop {
     established.remove(peer);
     active.remove(peer);
     metrics.clearTepid(peer);
+  }
+
+  /**
+   * Reap connections that dropped on their own ({@link PeerConnection#isAlive()} == false) — free
+   * their established/active slot so the loop re-fills, and record a failure so {@code byQuality}
+   * deprioritises a peer that keeps dropping us. Runs on the control thread (a {@link #tick()}
+   * step); a no-op for connection managers whose connections never self-drop (the default {@code
+   * isAlive}).
+   */
+  private void reapDeadConnections() {
+    List<PeerAddress> dead = new ArrayList<>();
+    connections.forEach(
+        (peer, conn) -> {
+          if (!conn.isAlive()) {
+            dead.add(peer);
+          }
+        });
+    for (PeerAddress peer : dead) {
+      safe(connections.remove(peer)::close); // idempotent — frees the mux if not already
+      established.remove(peer);
+      active.remove(peer);
+      ipPromoteCold.remove(peer);
+      ipPromoteWarm.remove(peer);
+      ipDemoteHot.remove(peer);
+      ipDemoteWarm.remove(peer);
+      metrics.recordFailure(peer);
+    }
   }
 
   private void completePeerShare(List<PeerAddress> shared) {

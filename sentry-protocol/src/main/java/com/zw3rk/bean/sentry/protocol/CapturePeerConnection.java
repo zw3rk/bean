@@ -86,6 +86,8 @@ final class CapturePeerConnection implements PeerConnection {
   private final ChainReader emptyReader = new EmptyChainReader();
 
   private final AtomicBoolean running = new AtomicBoolean(false);
+  private final AtomicBoolean closed =
+      new AtomicBoolean(false); // dropped/torn down (≠ deactivated)
 
   CapturePeerConnection(
       PeerAddress peer,
@@ -187,7 +189,17 @@ final class CapturePeerConnection implements PeerConnection {
   @Override
   public void close() {
     running.set(false);
+    closed.set(true);
     mux.close();
+  }
+
+  /**
+   * False once dropped/closed — so the {@code PeerSelectionLoop} reaps us. {@link #deactivate()}
+   * (hot→warm) keeps the connection alive (the mux stays open), so it does <em>not</em> flip this.
+   */
+  @Override
+  public boolean isAlive() {
+    return !closed.get();
   }
 
   private void startThread(String name, Runnable body) {

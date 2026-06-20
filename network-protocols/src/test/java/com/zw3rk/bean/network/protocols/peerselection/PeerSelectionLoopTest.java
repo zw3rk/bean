@@ -88,6 +88,7 @@ final class PeerSelectionLoopTest {
     int activated;
     int deactivated;
     int closed;
+    volatile boolean alive = true; // flip to simulate the peer dropping us on its own
 
     FakeConn(PeerAddress peer, List<PeerAddress> shareResult) {
       this.peer = peer;
@@ -97,6 +98,11 @@ final class PeerSelectionLoopTest {
     @Override
     public PeerAddress peer() {
       return peer;
+    }
+
+    @Override
+    public boolean isAlive() {
+      return alive;
     }
 
     @Override
@@ -158,6 +164,21 @@ final class PeerSelectionLoopTest {
     assertTrue(
         loop.snapshot().inProgress().promoteCold().isEmpty(), "in-progress cleared on completion");
     assertEquals(4, loop.establishedPeers().size());
+  }
+
+  @Test
+  void reapsAConnectionThatDroppedOnItsOwn() {
+    FakeCm cm = new FakeCm(Set.of(), List.of());
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(2, 2, 0), peers(1, 2));
+    loop.runUntilSettled(100);
+    assertEquals(2, loop.establishedPeers().size());
+
+    cm.made.get(peer(1)).alive = false; // peer 1 dropped us — the loop wasn't notified
+    loop.tick(); // the reap step (start of tick) frees the slot
+    assertFalse(
+        loop.establishedPeers().contains(peer(1)),
+        "a connection that reports !isAlive() is reaped from established");
+    assertEquals(1, cm.made.get(peer(1)).closed, "the reap closes the dead connection");
   }
 
   @Test
