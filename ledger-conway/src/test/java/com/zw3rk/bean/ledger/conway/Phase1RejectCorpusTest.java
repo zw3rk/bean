@@ -16,8 +16,11 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.testkit.RejectCorpus;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -27,12 +30,14 @@ import org.junit.jupiter.api.Test;
  * reject; {@link LedgerValidator#applyTransaction} throws {@link ValidationException} for each. Run
  * by {@code make verify-rejects}; gates the phase-1 enforce-flip (HE-B6).
  *
- * <p>HE-D1 seeds the structural double-spend vector (spending an input absent from the UTxO). HE-D3
- * fills in one vector per remaining rule class: value-not-conserved, fee-too-small, max-tx-size,
- * max-val-size, missing/extraneous/bad witness, wrong-network output, expired validity interval,
- * duplicate inputs, metadata &gt; 64 B — each tightening the expected reason/verdict class.
+ * <p>One vector per rule class that is enforced stateless-ly today. The state-dependent classes —
+ * governance vote semantics (DisallowedVoters, GovActionsDoNotExist, …) and pool-registration
+ * conservation — are gated on the authoritative CertState (HE-B2/B3/B4); their vectors land with
+ * those steps. The patterns mirror {@link LedgerValidatorTest} so a vector breaks exactly one rule.
  */
 final class Phase1RejectCorpusTest {
+
+  private static final byte[] SEED = filled(32, 0x42);
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
@@ -40,23 +45,77 @@ final class Phase1RejectCorpusTest {
     return a;
   }
 
-  // A no-credential (bootstrap) output: spendable without a vkey witness or script, keeping a
-  // vector focused on the one rule it exercises.
   private static Transaction.Output output(long coin) {
     return new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(coin));
+  }
+
+  private static WitnessSet witnessFor(byte[] txId) {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    return new WitnessSet(List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))));
+  }
+
+  private static Map<Transaction.Input, UtxoEntry> utxoWith(Transaction.Input input, long coin) {
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(input, UtxoEntry.ofCoin(coin));
+    return utxo;
   }
 
   @Test
   void rejectsSpendingAnInputNotInTheUtxo() {
     Transaction.Input missing = new Transaction.Input(filled(32, 0x0A), 0);
     Transaction tx = new Transaction(new byte[32], List.of(missing), List.of(output(1_000_000)), 0);
-    // Empty UTxO: the input cannot be resolved -> BadInputsUTxO. requireInputs() is the first check
-    // in applyTransaction, so an empty witness set is sufficient to exercise it.
     LedgerValidator validator = new LedgerValidator(Map.of());
     RejectCorpus.expectThrows(
         "phase1/BadInputsUTxO",
         ValidationException.class,
         "",
         () -> validator.applyTransaction(tx, new WitnessSet(List.of())));
+  }
+
+  @Test
+  void rejectsAnEmptyInputSet() {
+    // TX-13: the node rejects an empty input set (InputSetEmptyUTxO); bean must too.
+    byte[] txId = Blake2b.hash256(new byte[] {13});
+    Transaction tx = new Transaction(txId, List.of(), List.of(output(1)), 0);
+    LedgerValidator validator = new LedgerValidator(new HashMap<>());
+    RejectCorpus.expectThrows(
+        "phase1/InputSetEmptyUTxO",
+        ValidationException.class,
+        "",
+        () -> validator.applyTransaction(tx, new WitnessSet(List.of())));
+  }
+
+  @Test
+  void rejectsValueNotConserved() {
+    // TX-11: outputs (+ fee) must equal inputs. Valid witness, broken balance: input 1.17 ADA,
+    // output 5 ADA — the surplus is conjured, so the network rejects (ValueNotConservedUTxO).
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(5_000_000)), 170_000);
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_170_000));
+    RejectCorpus.expectThrows(
+        "phase1/ValueNotConservedUTxO",
+        ValidationException.class,
+        "",
+        () -> validator.applyTransaction(tx, witnessFor(txId)));
+  }
+
+  @Test
+  void rejectsAnInvalidVkeyWitness() {
+    // TX-9 / UTXOW: the vkey signature must be over THIS tx's id. A signature over a different id
+    // is a forged/replayed witness the node rejects (MissingVKeyWitnessesUTXOW / bad signature).
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {8});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(1_000)), 0);
+    byte[] wrongSig = Ed25519.sign(SEED, Blake2b.hash256(new byte[] {99})); // signs a different id
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(new WitnessSet.VkeyWitness(Ed25519.derivePublicKey(SEED), wrongSig)));
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000));
+    RejectCorpus.expectThrows(
+        "phase1/BadVkeyWitness",
+        ValidationException.class,
+        "",
+        () -> validator.applyTransaction(tx, ws));
   }
 }
