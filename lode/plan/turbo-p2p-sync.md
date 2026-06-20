@@ -244,10 +244,24 @@ on `nextSeq` dominates ⇒ Fix B is the priority. A tiny header-only micro-bench
 (`collectUnit` in a loop, no fetch, batched vs continuous, depth sweep) settles A.
 
 ## Fix A — header pace
-- **A1 (cheap, ~1.5–2×, low risk):** continuous *sliding-window* pipelining (keep a
-  fixed depth of `RequestNext` in flight, top up on each reply — no drain-refill);
-  pick the header peer via the **scoreboard** (today it's first-connectable, possibly
-  slow); decode headers off the receive thread. Single connection.
+- **A1 (cheap, ~1.5–2×, low risk) — DONE:** continuous *sliding-window* pipelining (keep
+  a fixed depth of `RequestNext` in flight, top up on each reply — no drain-refill;
+  `collectUnit`, `CHAINSYNC_PIPELINE=500`).
+- **Header-peer grading (M8-net #31) — DONE.** The single header connection's *peer*
+  paces the whole sync: a live A/B measured a **slow header peer at 21 MB/s** (header-
+  starved — `reorder=0`, `blk/s=0` in the majority of samples, pipeline empty) vs **38
+  MB/s** on the *identical* code with a fast header peer. The peer was first-connectable
+  (random) ⇒ the sync was hostage to whoever answered first. Now the header is graded
+  with the fetch **scoreboard** (a fast fetch peer is a fast header peer): `openHeader`
+  tries **known-fast peers first** then unscored cold peers round-robined for fast
+  startup (`headerCandidateOrder`), and the header stage **proactively migrates** every
+  `HEADER_UPGRADE_INTERVAL_UNITS=50` to a decisively-faster (`≥1.5×`, `shouldUpgradeHeader`
+  churn guard) known peer, re-intersecting at the last produced point (zero-gap, the
+  drop-reconnect mechanism). Validated live: the header climbs the scoreboard
+  (`[sync-header] migrated … 1→20 MB/s …` and up to the pool's top peers). +/- unit
+  tests for both decisions. *Still single-connection — caps at the best single peer's
+  rate; exceeding it needs A2.*
+- *(Deferred:)* decode headers off the receive thread.
 - **A2 (the real win — "nodes as CDN for headers too", toward link-bound):** **parallel
   segmented header streams.** Today only *bodies* use the P2P-as-CDN parallelism; the
   *headers* are serial. Split genesis→tip into S segments by **known checkpoint points**
