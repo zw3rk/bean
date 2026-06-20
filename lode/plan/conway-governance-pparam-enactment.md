@@ -174,3 +174,46 @@ the soak as the end-to-end gate. i.e. effective order: **(a) snapshot ✓ → (b
 It is also reusable beyond van Rossem: the same engine is needed for the Conway→Dijkstra
 era fork (M7) and for any future pparam governance — and it closes the standing
 "`query protocol-parameters` reflects the bootstrap epoch" limitation.
+
+## 6. HE-B1 recurring RATIFY — mechanism landed, monitor-only, soak-gated
+
+The recurring-enactment **mechanism** is landed (honest-enforcing plan HE-B1) and runs
+**monitor-only** on the live follow — it never applies pparams or removes the
+`ProposalDepositIncorrect` carve-out, because enacting wrong pparams forks the node, so
+the flip is gated on a cardano-node cross-check soak.
+
+**What landed (tested, on master):**
+- `CertState` now tracks **vote delegations** (stake credential → `DRep`), a staker→DRep
+  source for the DRep-stake distribution (the live `VoteDelegationState` that
+  `GovernanceTracker` maintains is the other).
+- `LiveRatifyInputs.assemble(...)` builds the per-epoch `GovernanceEnactment.Inputs` from
+  **live** state — the DRep-stake distribution (`DRepStakeDistribution.from` over the live
+  vote-delegation map weighted by each staker's live active stake `utxoStakeOf +
+  rewardBalanceOf`) and the live per-pool SPO stake — the recurring counterpart of the
+  frozen `SnapshotGovStateLoader.buildInputs`.
+- `RatifyMonitor` (a follow-loop `BlockSink`, wired in `FullNodeMain`/`composeFollowSink`)
+  runs `GovernanceEnactment.enactForEpoch` **each epoch boundary** with those live inputs and
+  **logs the candidate enacted pparams** (`🔬 RATIFY-monitor epoch E … candidate pparams <hex>`).
+
+**Best-effort inputs the soak must verify (the remaining gaps):** the committee state's
+cross-boundary evolution, the DRep-expiry predicate, the per-action expiry, the per-pool
+SPO *default vote*, and which stake snapshot the per-pool distribution should use. These
+are snapshot-seeded today (via `buildInputs`), so a candidate that hinges on them can
+diverge from the node — which is exactly what the soak surfaces.
+
+**Soak procedure (the flip gate):**
+1. `make snapshot-mithril-client NETWORK=preview` — the full ImmutableDB (the oracle needs it).
+2. `make oracle NETWORK=preview` — a stock cardano-node on that DB; `cardano-cli query
+   protocol-parameters` at each epoch is the ground truth.
+3. `make node NETWORK=preview` — bean follows; `RatifyMonitor` logs a candidate pparams blob
+   each boundary.
+4. At each boundary, diff bean's candidate pparams (the logged CBOR positional array) against
+   the oracle's `query protocol-parameters` for that epoch. Preview's `govActionDeposit`
+   change (1e11→1e9, ~epoch 1330) and the van Rossem `protocolVersion [10,0]→[11,0]` +
+   cost-model enactment are the concrete checkpoints.
+
+**The flip (only when the soak is zero-divergence for ≥ a few boundaries incl. a real pparam
+change):** switch `RatifyMonitor` from log-only to apply (or feed `LiveRatifyInputs` into the
+`GovernanceEnactor` enact path each boundary) **and** remove the `ProposalDepositIncorrect`
+carve-out in `BlockValidator`. Until then the carve-out stays (monitor-only, never
+false-rejecting) and the served pparams are "stale but correct" past `E+1`.
