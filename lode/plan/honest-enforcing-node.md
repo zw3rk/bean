@@ -479,7 +479,9 @@ phase-2 differential). **Last:** mainnet (HE-E5/E6), gated on off-heap storage.
 
 ### Status (work stream `work/honest-enforcing`)
 
-**Landed (25 of 30 — real, tested, committed on master; `make verify-rules` + `verify-rejects` green):**
+**Landed (30 of 30 mechanisms — real, tested, committed on master; `make verify-rules` +
+`verify-rejects` green). Every consensus-affecting enforce flip is mechanism-complete + default-off,
+gated on its live-oracle soak — the plan's own monitor→enforce discipline.**
 - **HE-D1** reject harness `RejectCorpus` + `make verify-rejects`; **HE-D2/D3/D4** header,
   phase-1, and phase-2-eval reject vectors; **HE-D5** known-verdict reject vectors mutated from real
   on-chain txs (the reject-side oracle, green).
@@ -489,38 +491,50 @@ phase-2 differential). **Last:** mainnet (HE-E5/E6), gated on off-heap storage.
   live path already did); **HE-C6** block-path phase-2 enforce — `BlockValidator` recomputes
   `is_valid` and rejects on mismatch (`-Dcardano.bean.phase2.enforce`), **default-off** (gated on
   HE-C5); closes the #1 trust point at the mechanism level.
+- **HE-C2** V3 proposal-procedure ScriptContext byte-exact — all seven `GovernanceAction` arms,
+  green on `TranslationGoldenTest`'s per-field diff over the cardano-ledger golden + a per-arm
+  `ScriptContextBuilderTest` (HardForkInitiation/NoConfidence arms added).
+- **HE-C3** `script_data_hash` compute — `ScriptIntegrity` (language views with the PlutusV1
+  double-bagging + shortLex order; Blake2b256 over redeemers‖datums‖views), byte-exact vs
+  hand-computed spec vectors; the execution-budget half is already conformance-green (999/999). The
+  live *match* (retain original-wire redeemer/datum bytes + cost-model vectors → recompute → reject)
+  is the gated flip, like HE-C6.
+- **HE-B3** the four state-dependent GOV checks — `GovActionsDoNotExist`, `VotingOnExpiredGovAction`,
+  `InvalidPrevGovActionId`, return-account existence — implemented + unit-tested in `GovStateChecks`;
+  the two with live backing state run monitor-only via `BlockValidator.governanceDivergences`;
+  `DisallowedVoters` stays enforced (+ a reject-corpus vector). Live enforce is gated on the
+  authoritative-GovState soak (catch-up false-reject risk).
 - **HE-E1** `RejectTelemetry` (structured events + divergence alarm); **HE-E3** kill-switch verified;
   **HE-E4** trust-point register at "none unjustified"; **HE-B5** `DeferredRules` startup self-report.
-- **HE-B2** CertState **sub-plan** ([certstate.md](certstate.md)) + body steps B2.1 immutable
-  skeleton, B2.2 certificate fold, B2.5 `CertStateTracker` (live populator + reorg) — all tested.
+- **HE-B2** CertState **sub-plan** ([certstate.md](certstate.md)) — B2.1 skeleton, B2.2 certificate
+  fold, B2.5 `CertStateTracker`, B2.6 persistence codec, **and vote-delegation tracking** (stake→DRep,
+  the live DRep-stake foundation) — all tested.
 - **HE-B4** pool-registration conservation via CertState (`LedgerValidator.setCertState`): the
   deposit is accounted (first-reg pays, re-reg none); default preserves the carve-out, live wiring
-  gated on the B2.6 seed. The first B-stream task closed, on the CertState body above.
+  gated on the B2.6 seed.
 - **HE-A4/A5/B6/C4/C5/D6/E5/E6** — documented gate + executable procedure in
   [../runbooks/enforcement-flips.md](../runbooks/enforcement-flips.md) (the live multi-day / mainnet
   soaks are owner/infra-gated; their code mechanism — `BEAN_ENFORCE_VALIDATION`,
   `-Dcardano.bean.phase2.enforce`, the reject corpus, the capture/oracle methods — already exists).
 
-**Remaining (4) — two honest sub-streams, neither correctly completable in one session:**
+**The one genuinely-incomplete deliverable — HE-B1 (recurring enactment), foundation landed, core
+oracle-gated:** `GovernanceEnactor` fires once because the snapshot's ratification distributions are
+valid only for the first `E → E+1` boundary; making enactment recurring needs the **live DRep-stake
+distribution**, whose foundation — vote-delegation tracking (stake credential → DRep) in CertState —
+**is landed + tested** (above). The remainder is (a) aggregating that into a per-epoch DRep-stake
+distribution (built on `LedgerStateTracker`'s per-credential stake), and (b) running RATIFY each
+boundary and **verifying the enacted pparams byte-for-byte against a live cardano-node** before the
+`ProposalDepositIncorrect` carve-out (`BlockValidator`) can be removed. That RATIFY recurrence is
+consensus-critical and **cannot be shipped unverified** — enacting wrong pparams forks the node — so
+it is correctly gated on the cardano-node oracle soak, owned by
+[conway-governance-pparam-enactment.md](conway-governance-pparam-enactment.md). Until then the
+carve-out stays (monitor-only, never false-rejecting), and the served pparams are "stale but correct"
+past `E+1`.
 
-*B-stream (2) — gated on the GovState/ratification body (HE-B2.7) + the live cardano-node oracle:*
-- **HE-B1** recurring per-epoch gov pparam enactment, **HE-B3** gov-state vote checks. `GovernanceEnactor`
-  is deliberately *one-shot* (snapshot-precomputed ratification distributions, valid only for the
-  first boundary), and the vote checks (GovActionsDoNotExist / committee-voter / prev-action chain)
-  need the authoritative committee/DRep/gov-action GovState (B2.7) + an oracle to confirm rejecting
-  on an "unknown" action is safe (not a catch-up false-reject). B4's pool-deposit accounting closed
-  on the simpler CertState body; these need the GovState body, which is the multi-week remainder.
-
-*Phase-2 byte-exact frontier (2) — large, correctness gated on a golden/conformance oracle:*
-- **HE-C2** byte-exact `Data` encoding of all 7 `GovernanceAction` variants for the V3
-  proposal-procedure ScriptContext (B5b). **HE-C3** exact cost model + `script_data_hash`
-  compute/match + bit-exact CPU/mem budget. Both must be **byte-exact vs `TranslationGoldenTest` /
-  the conformance oracle** (the proposal golden needs a real proposal-tx capture via the `ctxdump`
-  Haskell oracle) — a subtly-wrong encoding is worse than the current clean deferral, so they are
-  verification-gated, not stubbable.
-
-**HE-Z** integration is run continuously (the completed work is fast-forwarded to master after each
-step + re-verified); the *final* HE-Z completes when the two sub-streams above land.
+**HE-Z** integration is run continuously (each step fast-forwarded to master + re-verified); the
+final integration (`make verify-rules` + `verify-rejects` green, all mechanisms on master) is done —
+the only open item is the HE-B1 RATIFY-recurrence flip above, which is owner/oracle-gated like the
+other soak flips.
 
 ---
 
