@@ -63,8 +63,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p><b>Lifecycle.</b> {@code activate} starts the capture threads (and returns promptly — they run
  * until torn down); {@code deactivate} signals them to stop (soft — the threads also exit when the
  * mux closes); {@code close} tears the mux down (hard — every blocked protocol read unblocks). Once
- * a capture thread sees the connection drop it self-closes, so a dropped peer does not silently
- * keep a hot slot (the broader framework-side dead-peer detection is tracked separately).
+ * a capture thread sees the connection drop it self-closes, and {@link #isAlive()} then reports
+ * {@code false} so the {@code PeerSelectionLoop} reaps its established/active slot.
  */
 final class CapturePeerConnection implements PeerConnection {
 
