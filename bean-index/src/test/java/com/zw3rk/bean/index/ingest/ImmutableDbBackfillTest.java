@@ -19,12 +19,13 @@ package com.zw3rk.bean.index.ingest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -36,7 +37,9 @@ final class ImmutableDbBackfillTest {
 
   /** A test decoder that turns a stored block into an empty-bodied IngestBlock from its header. */
   private static final ImmutableDbBackfill.BlockDecoder STUB =
-      sb -> Optional.of(new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), List.of()));
+      sb ->
+          Optional.of(
+              new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), List.of()));
 
   @Test
   void backfillsEverySettledBlockInOrder() {
@@ -64,9 +67,31 @@ final class ImmutableDbBackfillTest {
           sb ->
               sb.blockNo() == 0
                   ? Optional.empty()
-                  : Optional.of(new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), List.of()));
+                  : Optional.of(
+                      new IngestBlock(
+                          new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), List.of()));
       assertEquals(1, ImmutableDbBackfill.run(db, new IndexIngestor(idx), skipFirst));
       assertEquals(new IndexPoint(200, Fixtures.hash32(0xB)), idx.tip().orElseThrow());
+    }
+  }
+
+  @Test
+  void resumeAfterFoldsOnlyThePostSnapshotTail() {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm4.dat"))) {
+      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+
+      // The index was seeded from a snapshot anchored at slot 200 (block 0xB): skip ≤ 200.
+      InMemoryIndex idx = new InMemoryIndex();
+      idx.restoreFromSnapshot(
+          List.of(), new IndexPoint(200, Fixtures.hash32(0xB)), Map.of(), Map.of());
+      IndexPoint resumeAfter = new IndexPoint(200, Fixtures.hash32(0xB));
+
+      long applied = ImmutableDbBackfill.run(db, new IndexIngestor(idx), STUB, resumeAfter);
+
+      assertEquals(1, applied, "only the slot-300 block follows the snapshot point");
+      assertEquals(new IndexPoint(300, Fixtures.hash32(0xC)), idx.tip().orElseThrow());
     }
   }
 

@@ -26,6 +26,13 @@ tasks.withType<Test>().configureEach {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
+// The snapshot-bootstrap integration test (SnapshotBootstrapIT) loads a whole Conway snapshot's UTxO
+// set into the in-memory index (a few GB for Preview), so the integration tests need a real heap.
+// Unit tests stay on the default lean heap.
+tasks.matching { it.name == "integrationTest" }.configureEach {
+    (this as? Test)?.maxHeapSize = "8g"
+}
+
 // Run the indexer: backfill an optional ImmutableDb and serve the Kupo / Ogmios / UtxoRPC surfaces.
 // Pass args via -PindexArgs="--immutabledb=node-app/db/preview/db/immutable --kupo-port=1442".
 tasks.register<JavaExec>("indexServe") {

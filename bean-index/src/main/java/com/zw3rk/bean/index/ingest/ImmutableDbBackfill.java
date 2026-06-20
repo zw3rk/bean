@@ -28,8 +28,9 @@ import java.util.Optional;
  * The fast offline backfill (ADR-0011, Tier&nbsp;0): scan a co-located bean node's settled block
  * store ({@link ImmutableDb} — already offset-indexed on disk) in block order and roll each block
  * forward into the index, far cheaper than re-streaming over the network. The live tip + rollbacks
- * are then followed via chain-sync (the same {@link ChainEvent} pipeline). Block decode is pluggable
- * ({@link BlockDecoder}); {@link #conway()} parses the era-tagged block via {@link BlockView}.
+ * are then followed via chain-sync (the same {@link ChainEvent} pipeline). Block decode is
+ * pluggable ({@link BlockDecoder}); {@link #conway()} parses the era-tagged block via {@link
+ * BlockView}.
  */
 public final class ImmutableDbBackfill {
 
@@ -49,7 +50,8 @@ public final class ImmutableDbBackfill {
         return Optional.empty(); // pre-Conway / unknown era: the index is Conway-only (CLAUDE.md)
       }
       ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
-      return Optional.of(new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), body));
+      return Optional.of(
+          new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), body));
     };
   }
 
@@ -60,6 +62,19 @@ public final class ImmutableDbBackfill {
 
   /** Backfill every settled block in block-number order; returns the count rolled forward. */
   public static long run(ImmutableDb db, IndexIngestor ingestor, BlockDecoder decoder) {
+    return run(db, ingestor, decoder, null);
+  }
+
+  /**
+   * Backfill the settled blocks <b>after</b> {@code resumeAfter} (null = from the start), in
+   * block-number order; returns the count rolled forward. This is the snapshot-bootstrap tail-fold:
+   * when the index was seeded from a node ledger snapshot (see {@code SnapshotBootstrap}) its tip
+   * is already the snapshot point, and {@link com.zw3rk.bean.index.InMemoryIndex#apply}
+   * rejects a block at or before the tip — so the pre-snapshot blocks must be skipped and only the
+   * local store's post-snapshot tail folded (far cheaper than re-streaming it over the network).
+   */
+  public static long run(
+      ImmutableDb db, IndexIngestor ingestor, BlockDecoder decoder, IndexPoint resumeAfter) {
     Optional<StoredBlock> tip = db.tip();
     if (tip.isEmpty()) {
       return 0;
@@ -74,6 +89,9 @@ public final class ImmutableDbBackfill {
       }
       Optional<IngestBlock> block = decoder.decode(sb.get());
       if (block.isPresent()) {
+        if (resumeAfter != null && block.get().point().compareTo(resumeAfter) <= 0) {
+          continue; // already covered by the snapshot prefix the index was seeded with
+        }
         ingestor.ingest(new ChainEvent.RollForward(block.get()));
         applied++;
       }

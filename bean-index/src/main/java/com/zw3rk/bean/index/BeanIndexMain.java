@@ -34,16 +34,20 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * The {@code bean-index} entrypoint (ADR-0011): build the index, optionally backfill it from a
- * co-located node's settled block store ({@code --immutabledb}), optionally <b>live-follow</b> a
- * relay over N2N ({@code --relay-host}), and serve every interop surface — Kupo HTTP, the Ogmios
- * JSON-RPC bridge (HTTP) + the Ogmios WebSocket firehose, the UtxoRPC endpoint (Connect-JSON +
- * binary protobuf), and the rich entity API.
+ * The {@code bean-index} entrypoint (ADR-0011): build the index, optionally <b>bootstrap</b> it
+ * from a node ledger snapshot ({@code --snapshot}, the fast path — no from-genesis fold),
+ * optionally backfill it from a co-located node's settled block store ({@code --immutabledb}),
+ * optionally <b>live-follow</b> a relay over N2N ({@code --relay-host}), and serve every interop
+ * surface — Kupo HTTP, the Ogmios JSON-RPC bridge (HTTP) + the Ogmios WebSocket firehose, the
+ * UtxoRPC endpoint (Connect-JSON + binary protobuf), and the rich entity API.
  *
- * <p>When {@code --immutabledb} is given the settled blocks back the UtxoRPC sync RPCs + the Ogmios
- * firehose; when {@code --n2c-socket} is given an {@link N2cClient} proxies {@code
- * submitTransaction} to the node's LocalTxSubmission. Glue only; the tested logic lives in the
- * index, servers, ingest pipeline, and N2C client. The wiring itself is exercised by {@code
+ * <p>{@code --snapshot=<dir>} loads a Conway snapshot's whole UTxO set straight into the index (see
+ * {@link SnapshotBootstrap}) so it serves immediately; the {@code --immutabledb} backfill and the
+ * live follow then resume from the seeded tip, folding only the post-snapshot tail. When {@code
+ * --immutabledb} is given the settled blocks back the UtxoRPC sync RPCs + the Ogmios firehose; when
+ * {@code --n2c-socket} is given an {@link N2cClient} proxies {@code submitTransaction} to the
+ * node's LocalTxSubmission. Glue only; the tested logic lives in the index, servers, ingest
+ * pipeline, the snapshot bootstrap, and the N2C client. The wiring itself is exercised by {@code
  * BeanIndexRunnerTest}.
  */
 public final class BeanIndexMain {
@@ -56,6 +60,18 @@ public final class BeanIndexMain {
     InMemoryIndex index = new InMemoryIndex();
     IndexIngestor ingestor = new IndexIngestor(index);
 
+    // Bootstrap from a node ledger snapshot (ADR-0011): load the whole snapshot UTxO set straight
+    // in,
+    // so the index serves the full current UTxO/address/asset surface immediately — no from-genesis
+    // fold. The backfill below and the live follower then resume from the seeded tip.
+    String snapshotDir = opts.get("--snapshot");
+    int networkId = networkId(opts.getOrDefault("--network", "preview"));
+    if (snapshotDir != null) {
+      SnapshotBootstrap.Result r = SnapshotBootstrap.run(index, Path.of(snapshotDir), networkId);
+      System.out.println(
+          "[bean-index] bootstrapped " + r.entries() + " UTxOs from snapshot; tip=" + r.tip());
+    }
+
     // Keep the ImmutableDb open for the process lifetime: it both backfills and backs the
     // BlockStore.
     ImmutableDb db = null;
@@ -63,11 +79,15 @@ public final class BeanIndexMain {
     String dbPath = opts.get("--immutabledb");
     if (dbPath != null) {
       db = new ImmutableDb(Path.of(dbPath));
-      long applied = ImmutableDbBackfill.run(db, ingestor);
+      // Fold only the blocks after the seeded tip (the snapshot prefix is already loaded); a fresh
+      // index has an empty tip → resumeAfter null → fold every settled block as before.
+      long applied =
+          ImmutableDbBackfill.run(
+              db, ingestor, ImmutableDbBackfill.conway(), index.tip().orElse(null));
       blockStore = new ImmutableDbBlockStore(db);
       System.out.println("[bean-index] backfilled " + applied + " blocks; tip=" + index.tip());
-    } else {
-      System.out.println("[bean-index] no --immutabledb given; serving an empty index");
+    } else if (snapshotDir == null) {
+      System.out.println("[bean-index] no --snapshot/--immutabledb given; serving an empty index");
     }
 
     TxSubmitter submitter = submitterFor(opts);
@@ -251,5 +271,10 @@ public final class BeanIndexMain {
   private static int port(Map<String, String> opts, String key, int dflt) {
     String v = opts.get(key);
     return v == null || v.isEmpty() ? dflt : Integer.parseInt(v);
+  }
+
+  /** Address network id for the compact ada-only snapshot addresses: 1 for mainnet, else 0. */
+  private static int networkId(String network) {
+    return "mainnet".equalsIgnoreCase(network) ? 1 : 0; // preview / preprod / testnet
   }
 }

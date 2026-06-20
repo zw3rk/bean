@@ -532,6 +532,26 @@ public final class InMemoryIndex {
     this.tip = snapshotTip;
   }
 
+  /**
+   * Bootstrap from a <em>node ledger snapshot</em> ({@link
+   * com.zw3rk.bean.index.SnapshotBootstrap}): the {@code matches} + {@code tip} via {@link
+   * #restore} (which rebuilds every secondary key), <b>plus</b> the reference {@code scripts} and
+   * inline {@code datums} the snapshot outputs carry — keyed by lowercase-hex hash — so {@code
+   * /scripts/{hash}} and {@code /datums/{hash}} serve outputs created <em>before</em> the snapshot.
+   * Asset supply / first-mint are not derivable from a UTxO-only snapshot (they need the full mint
+   * history), so they start empty and accrue as live blocks arrive. Like {@link #restore}, no
+   * rollback journal is created — the loaded prefix is settled (beyond {@code k}).
+   */
+  public void restoreFromSnapshot(
+      Iterable<Match> matches,
+      IndexPoint tip,
+      Map<String, ScriptEntry> scripts,
+      Map<String, byte[]> datums) {
+    restore(matches, tip, Map.of(), Map.of());
+    scriptByHash.putAll(scripts); // ScriptEntry already defensively copies its bytes
+    datums.forEach((hash, cbor) -> datumByHash.put(hash, cbor.clone()));
+  }
+
   /** Resolve a set of refs to their (sorted) matches; tolerates a null/absent set. */
   private List<Match> resolve(Set<OutputRef> refs) {
     if (refs == null || refs.isEmpty()) {
