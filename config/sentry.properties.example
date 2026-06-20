@@ -23,7 +23,7 @@ profile = light-body
 # bloom.refresh.interval.millis = 60000
 
 # --- peers to follow (comma-separated host:port) ---
-peers = preview-node.world.dev.cardano.org:30002
+peers = preview-node.play.dev.cardano.org:3001
 
 # --- storage ---
 spool.dir = sentry-data/spool

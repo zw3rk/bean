@@ -54,7 +54,7 @@ services.bean-sentry = {
   package = inputs.cardano-bean.packages.${pkgs.system}.bean-sentry;
   ingest.enable = true; enricher.enable = true; forktracker.enable = true;
   # ONE agent unit per network (a single agent process speaks exactly one N2N network):
-  agents.preview = { network = "preview"; peers = [ "preview-node.world.dev.cardano.org:30002" ]; };
+  agents.preview = { network = "preview"; peers = [ "preview-node.play.dev.cardano.org:3001" ]; };
   agents.leios   = { network = "leios"; magic = 164; peers = [ "leios-node.play.dev.cardano.org:3001" ]; };
 };
 ```

@@ -29,6 +29,10 @@ for _ in $(seq 1 90); do
 done
 curl -sf "http://localhost:$PORT/v1/health" >/dev/null || { echo "✗ worker never became ready"; tail -20 /tmp/wr-dev.log; exit 1; }
 
+echo "→ HEAD /v1/health mirrors GET (200, not 404)…"
+hc=$(curl -s -o /dev/null -w '%{http_code}' -I "http://localhost:$PORT/v1/health")
+[ "$hc" = "200" ] || { echo "✗ HEAD /v1/health = $hc (want 200)"; exit 1; }
+
 echo "→ PUT a body (key raw/preview/tx/$ID)…"
 curl -sf -X PUT "http://localhost:$PORT/v1/bodies/put?key=raw/preview/tx/$ID&exp=0&sig=dev" --data-binary 'hello' >/dev/null
 

@@ -37,11 +37,12 @@ const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
+    const method = req.method === "HEAD" ? "GET" : req.method; // HEAD mirrors GET (headers only)
     try {
-      if (req.method === "GET" && url.pathname === "/v1/health") {
-        return json({ status: "ok" });
+      if (method === "GET" && url.pathname === "/v1/health") {
+        return head(req, json({ status: "ok" }));
       }
-      if (req.method === "PUT" && url.pathname === "/v1/bodies/put") {
+      if (method === "PUT" && url.pathname === "/v1/bodies/put") {
         return await putBody(url, req, env, ctx); // capability-checked, not bearer
       }
       if (
@@ -50,14 +51,22 @@ export default {
       ) {
         return new Response("unauthorized", { status: 401 });
       }
-      if (req.method === "GET" && url.pathname === "/v1/known.bloom") return await serveBloom(url, env);
-      if (req.method === "POST" && url.pathname === "/v1/bodies/claim") return await claim(req, url, env);
+      if (method === "GET" && url.pathname === "/v1/known.bloom")
+        return head(req, await serveBloom(url, env));
+      if (method === "POST" && url.pathname === "/v1/bodies/claim") return await claim(req, url, env);
       return new Response("not found", { status: 404 });
     } catch (e) {
       return new Response("error: " + (e as Error).message, { status: 500 });
     }
   },
 };
+
+/** For a HEAD request, return the GET response's status + headers with no body; else pass through. */
+function head(req: Request, resp: Response): Response {
+  return req.method === "HEAD"
+    ? new Response(null, { status: resp.status, headers: resp.headers })
+    : resp;
+}
 
 function json(o: unknown): Response {
   return new Response(JSON.stringify(o), { headers: { "content-type": "application/json" } });
