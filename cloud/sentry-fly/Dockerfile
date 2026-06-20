@@ -8,7 +8,8 @@ FROM eclipse-temurin:25-jre
 
 COPY sentry-agent /opt/sentry-agent
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh && mkdir -p /data
+COPY mem.sh /mem.sh
+RUN chmod +x /entrypoint.sh /mem.sh && mkdir -p /data
 
 WORKDIR /data
 ENTRYPOINT ["/entrypoint.sh"]

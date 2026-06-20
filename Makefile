@@ -224,8 +224,8 @@ sentry-fly-deploy: ## ✈  Build the sentry image + deploy ONE agent to fly.io (
 sentry-fly-logs: ## ✈  Tail the fly sentry's logs (watch for capture + any OOM restart)
 	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly logs'
 
-sentry-fly-mem: ## ✈  Peak (VmHWM) + current (VmRSS) RSS of the fly sentry — kB; ÷1024 = MB
-	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly ssh console -C "grep -e VmHWM -e VmRSS /proc/1/status"'
+sentry-fly-mem: ## ✈  Peak (VmHWM) + current (VmRSS) RSS of the sentry JVM — kB; ÷1024 = MB
+	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly ssh console -C /mem.sh'
 
 sentry-fly-events: ## ✈  Tail the captured-event stream on the fly machine (/data/out/events.jsonl)
 	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly ssh console -C "tail -n 30 /data/out/events.jsonl"'
