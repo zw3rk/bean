@@ -126,6 +126,10 @@ public final class FromGenesisSync {
     // already hedged (so each straggler is re-issued at most once). Both guarded by `lock`.
     Map<Long, Unit> assigned = new HashMap<>();
     Set<Long> hedged = new HashSet<>();
+    // Watermark: the next seq the store will apply. A deposit (or poll) of a seq < this is a stale
+    // hedge duplicate (the unit was already stored) and is dropped — so a hedge race can never
+    // re-add an orphan to the reorder buffer. Guarded by `lock`.
+    long[] storedSeq = {0};
     long[] totalUnits = {-1}; // set by the header stage when it knows the final unit count
     BlockingQueue<Unit> unitQueue = new ArrayBlockingQueue<>(2 * fetchConnections + 2);
     Semaphore inFlight = new Semaphore(3 * fetchConnections + 2); // bounds produced-but-unconsumed
@@ -242,6 +246,7 @@ public final class FromGenesisSync {
                             unitQueue,
                             ready,
                             assigned,
+                            storedSeq,
                             lock,
                             totalUnits,
                             stop)));
@@ -411,6 +416,7 @@ public final class FromGenesisSync {
             }
             long stored = nextSeq + units;
             hedged.removeIf(s -> s < stored); // drop hedge marks for the units now stored
+            storedSeq[0] = stored; // advance the watermark so stale hedge duplicates are dropped
           }
           store.applyAndStore(batch);
           inFlight.release(units);
@@ -505,6 +511,7 @@ public final class FromGenesisSync {
       BlockingQueue<Unit> unitQueue,
       Map<Long, List<byte[]>> ready,
       Map<Long, Unit> assigned,
+      long[] storedSeq,
       Object lock,
       long[] totalUnits,
       AtomicBoolean stop) {
@@ -535,9 +542,17 @@ public final class FromGenesisSync {
           }
           continue;
         }
+        boolean stale;
         synchronized (lock) {
-          assigned.put(
-              current.seq(), current); // Fix B: in-flight, so the store can hedge a straggler
+          stale = alreadyStored(current.seq(), storedSeq[0]); // a hedge duplicate already stored
+          if (!stale) {
+            assigned.put(
+                current.seq(), current); // Fix B: in-flight, so the store can hedge a straggler
+          }
+        }
+        if (stale) {
+          current = null;
+          continue; // don't fetch a stale hedge duplicate
         }
         try {
           long t0 = System.nanoTime();
@@ -555,9 +570,14 @@ public final class FromGenesisSync {
           }
           scoreboard.recordFetch(peer, bytes, elapsed); // grade this peer's delivered throughput
           synchronized (lock) {
-            ready.putIfAbsent(current.seq(), bare); // first finish wins (a hedge race is harmless)
-            assigned.remove(current.seq()); // Fix B: no longer in-flight
-            lock.notifyAll();
+            // Only the first finisher of a not-yet-stored unit deposits — a hedge loser or a stale
+            // duplicate is dropped, so no orphan piles in the reorder buffer
+            // (Regression_hedge_orphan_reorder).
+            if (acceptDeposit(
+                assigned.remove(current.seq()) != null, current.seq(), storedSeq[0])) {
+              ready.putIfAbsent(current.seq(), bare);
+              lock.notifyAll();
+            }
           }
           current = null;
           // Drop-slow as a strict UPGRADE (#5): if this peer has proven slow and a known-faster
@@ -797,6 +817,25 @@ public final class FromGenesisSync {
       boolean alreadyHedged,
       int threshold) {
     return !nextReady && reorderSize >= threshold && nextAssigned && !alreadyHedged;
+  }
+
+  /**
+   * Whether {@code seq} has already been applied by the store (so it is a stale hedge duplicate).
+   */
+  public static boolean alreadyStored(long seq, long storedSeq) {
+    return seq < storedSeq;
+  }
+
+  /**
+   * Whether a fetched unit should be deposited into the reorder buffer (Fix B, {@code
+   * Regression_hedge_orphan_reorder}): only the <b>first finisher</b> of a <b>not-yet-stored</b>
+   * unit. A hedge loser ({@code firstFinisher == false} — its seq's {@code assigned} entry was
+   * already removed by the winner) or a stale duplicate ({@code seq < storedSeq} — the unit was
+   * already stored and the store advanced past it) is dropped, so a hedge race can never re-add an
+   * orphan that would never be drained (the leak that piled the reorder buffer to ~1460).
+   */
+  public static boolean acceptDeposit(boolean firstFinisher, long seq, long storedSeq) {
+    return firstFinisher && !alreadyStored(seq, storedSeq);
   }
 
   private static void fail(AtomicReference<Throwable> failure, AtomicBoolean stop, Throwable t) {
