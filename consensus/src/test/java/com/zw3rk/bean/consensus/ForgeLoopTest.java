@@ -168,6 +168,35 @@ final class ForgeLoopTest {
   }
 
   @Test
+  void warmKesKeyPreEvolvesOffTheForgePathAndIsIdempotent(@TempDir Path dir) throws IOException {
+    // #73: a fresh key sits at internal period 0; the FIRST forge would otherwise evolve it forward
+    // to the slot's period (the one-time catch-up that dominates `kes` after a restart). Warming
+    // pre-pays it.
+    ForgeLoop loop = freshLoop(dir);
+    long slot = 3 * SLOTS_PER_KES_PERIOD + 50; // KES period 3
+    assertEquals(3, loop.warmKesKey(slot), "warms from period 0 to 3 ⇒ 3 evolutions");
+    assertEquals(0, loop.warmKesKey(slot), "idempotent: already warmed ⇒ no further evolution");
+    assertEquals(0, loop.warmKesKey(100), "never evolves backwards (period 0 < the warmed 3)");
+
+    // The first forge at that period now does ZERO evolutions (the key is already there) and the
+    // header still verifies — warming only pre-paid what forgeSlot's evolveTo would have done.
+    byte[] nonce = bytes(4, 32);
+    Ratio f = Ratio.of(1, 1);
+    ForgeLoop.Forged forged = loop.forgeSlot(slot, nonce, Ratio.of(1, 1), f).orElseThrow();
+    assertTrue(
+        HeaderValidator.verify(forged.header(), nonce, Ratio.of(1, 1), f, SLOTS_PER_KES_PERIOD),
+        "the forged header verifies after a pre-warmed key signs it");
+  }
+
+  @Test
+  void warmKesKeyClampsAtTheOpcertWindowEnd(@TempDir Path dir) throws IOException {
+    // The opcert window is [0, 64); warming to period 64 (or beyond) must be a no-op — that key
+    // cannot sign there (KESAfterEndOCERT), and over-evolving would burn the remaining periods.
+    ForgeLoop loop = freshLoop(dir);
+    assertEquals(0, loop.warmKesKey(64 * SLOTS_PER_KES_PERIOD), "no evolution to/ past the window end");
+  }
+
+  @Test
   void refusesToForgeOutsideTheKesWindow(@TempDir Path dir) throws IOException {
     ForgeLoop loop = freshLoop(dir);
     // KES period 64 is one past the opcert's [0, 64) evolution window: the key cannot sign it.

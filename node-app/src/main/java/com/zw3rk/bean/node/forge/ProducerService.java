@@ -217,6 +217,26 @@ public final class ProducerService {
             followEpochNonce);
 
     String poolId = HexFormat.of().formatHex(keys.coldVerificationKey());
+    // #73: warm the KES key OFF the forge path. A fresh key is generated at the opcert's period on
+    // every start; the first forge would otherwise evolve it forward to the current period — the
+    // one-time ~30 ms `kes` catch-up seen on a just-restarted node. Pre-pay it on a background thread
+    // (warmKesKey is synchronized with forgeSlot, so a concurrent leadership check just waits it out).
+    Thread.ofVirtual()
+        .name("kes-warmup-" + poolId.substring(0, Math.min(8, poolId.length())))
+        .start(
+            () -> {
+              try {
+                int evolved = loop.warmKesKey(slotClock.currentSlot(Clock.systemUTC()));
+                if (evolved > 0) {
+                  System.out.printf(
+                      "🔥 KES key warmed: %d period(s) pre-evolved (pool %s…) — first forge skips"
+                          + " the catch-up%n",
+                      evolved, poolId.substring(0, Math.min(16, poolId.length())));
+                }
+              } catch (RuntimeException e) {
+                System.err.println("KES warm-up skipped: " + e);
+              }
+            });
     // Wake-jitter fix (#65): run the per-slot producer on a DEDICATED PLATFORM thread, not a
     // virtual one. The loop sleeps to each slot boundary; on a virtual thread the unpark queues
     // behind bean's hundreds of other VTs (peers × ChainSync/BlockFetch/KeepAlive/serve) waiting

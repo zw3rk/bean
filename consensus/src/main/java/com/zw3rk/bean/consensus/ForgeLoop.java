@@ -280,4 +280,32 @@ public final class ForgeLoop {
       kesKeyPeriod++;
     }
   }
+
+  /**
+   * #73: pre-evolve the KES key to {@code slot}'s period <em>off the forge path</em>, so the FIRST
+   * forge after startup does not pay the one-time catch-up. A fresh key is generated at internal
+   * period 0 (= the opcert's issue period) on every producer start; the next {@code forgeSlot} would
+   * otherwise call {@link #evolveTo} for every period elapsed since the opcert was issued — the
+   * ~30 ms that dominated the {@code kes} stage on a just-restarted node. Warming does exactly that
+   * evolution, earlier and not on the critical path.
+   *
+   * <p>{@code synchronized} on the same monitor as {@link #forgeSlot}, so a concurrent leadership
+   * check just waits out the warm-up — never a torn key. Pure forward evolution and a no-op outside
+   * the valid window {@code (kesKeyPeriod, maxKesEvolutions)}: it never evolves backwards (a spent
+   * period can't be re-signed) nor to/ past the opcert's end (that key can't sign there, and
+   * over-evolving would burn the remaining periods). No correctness change — only timing.
+   *
+   * @param slot the current wall-clock slot to warm the key up to
+   * @return the number of periods evolved (0 if already current or the window forbids it)
+   */
+  public synchronized int warmKesKey(long slot) {
+    long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
+    long keyPeriod = blockKesPeriod - opcert.kesPeriod();
+    if (keyPeriod <= kesKeyPeriod || keyPeriod >= maxKesEvolutions) {
+      return 0;
+    }
+    int from = kesKeyPeriod;
+    evolveTo((int) keyPeriod);
+    return kesKeyPeriod - from;
+  }
 }
