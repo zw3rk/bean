@@ -423,16 +423,13 @@ public final class FromGenesisSync {
             lock.notifyAll();
           }
           current = null;
-          // Drop-slow: once a peer has enough samples and ranks in the slow tail, give up its slot
-          // so it re-auditions a faster peer next iteration (self-stabilizing — once the pool is
-          // curated to fast peers the tail empties and the churn stops).
-          if (isSlowTail(scoreboard, selector, peer)) {
-            inUse.remove(peer);
-            closeQuietly(mux);
-            mux = null;
-            bf = null;
-            peer = null;
-          }
+          // No proactive drop-slow here: in the high-reset N2N environment the frequent NATURAL
+          // reconnects already re-select the best peer via the scoreboard (a slow peer earns a low
+          // score and loses the next audition), so curation happens for free. An aggressive
+          // proactive eviction was *measured* to over-churn — dropping every peer below 0.4× the
+          // (very fast) best collapsed the in-flight pipeline to ~1 unit and regressed throughput
+          // ~33% vs round-robin. A gentle "drop only when a known-faster peer is free" eviction is
+          // a follow-up (the selector's evictionCandidates is kept + tested for it).
         } catch (RuntimeException connErr) {
           // This connection died/stalled: penalize the peer, hand the unit back for any slot, drop
           // the connection, and reconnect to the next-best pool peer next iteration. Stop-aware
@@ -491,19 +488,6 @@ public final class FromGenesisSync {
       scoreboard.recordFailure(peer); // couldn't connect — penalize so it ranks lower next pass
     }
     return null;
-  }
-
-  /** Eviction threshold: drop a peer scoring below this fraction of the best deliverer. */
-  private static final double EVICT_FRACTION = 0.4;
-
-  /** Minimum delivered samples before a peer's score is trusted enough to evict it. */
-  private static final int EVICT_MIN_SAMPLES = 4;
-
-  /** Whether {@code peer} has earned enough samples and ranks in the slow tail (drop it). */
-  private boolean isSlowTail(
-      PeerScoreboard<Peer> scoreboard, AdaptivePeerSelector<Peer> selector, Peer peer) {
-    return scoreboard.stats(peer).map(s -> s.samples() >= EVICT_MIN_SAMPLES).orElse(false)
-        && selector.evictionCandidates(peers, EVICT_FRACTION).contains(peer);
   }
 
   private static void closeQuietly(Mux mux) {
