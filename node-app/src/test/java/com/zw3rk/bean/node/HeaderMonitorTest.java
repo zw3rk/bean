@@ -197,6 +197,30 @@ final class HeaderMonitorTest {
         "an opcert counter below the issuer's baseline halts in enforce mode");
   }
 
+  @Test
+  void enforcesLeadershipFromTheLiveDistributionPastTheSnapshotEpoch() {
+    // HE-A2: past the snapshot epoch, leadership σ comes from the live per-epoch distribution (the
+    // ledger-state tracker, wired via setLiveDistribution — FullNodeMain G1b), not the crypto-only
+    // fallback. A header in epoch 1 whose issuer is in the LIVE distribution is leadership-checked;
+    // failing the synthetic crypto it then halts in enforce mode — proving the live σ path is both
+    // consulted and enforced (the single-peer follow no longer silently defers leadership).
+    byte[] issuer = filled(32, 0xEE);
+    long slotEpoch1 = EpochSchedule.forNetwork("preview").firstSlotOf(1) + 10;
+    PoolDistribution liveE1 = distrWith(issuer, 1, 100);
+
+    HeaderMonitor m = monitor(0, new PoolDistribution(List.of(), 0)); // empty snapshot distribution
+    m.setLiveDistribution(epoch -> epoch == 1 ? Optional.of(liveE1) : Optional.empty());
+    m.setEnforce(true);
+
+    assertThrows(
+        HeaderValidationException.class,
+        () -> m.check(header(slotEpoch1, issuer)),
+        "a leadership-checked header that fails crypto halts in enforce mode");
+    assertTrue(
+        m.leadershipCheckedCount() >= 1,
+        "the live distribution's σ was consulted past the snapshot epoch (not crypto-only)");
+  }
+
   private static PoolDistribution distrWith(byte[] issuerVkey, long num, long den) {
     byte[] poolId = Blake2b.hash224(issuerVkey); // poolId = Blake2b-224(cold vkey)
     return new PoolDistribution(
