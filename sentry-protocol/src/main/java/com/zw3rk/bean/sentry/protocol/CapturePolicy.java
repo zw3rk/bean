@@ -34,7 +34,13 @@ public record CapturePolicy(Mode mode, double sampleRate) {
     /** Fetch a deterministic sample of new bodies. */
     BODIES_SAMPLED,
     /** Fetch every announced body from every peer (timing-grade, high bandwidth). */
-    BODIES_AGGRESSIVE
+    BODIES_AGGRESSIVE,
+    /**
+     * Fetch a body only if it is new to this sensor AND not already in the fleet's known-set (the
+     * coordinator's bloom) — so each unique body is fetched once <em>fleet-wide</em>
+     * (lode/plan/bean-sentry-coordinator.md). The {@code tx_id_seen} observation is still emitted.
+     */
+    GLOBAL_DEDUP
   }
 
   public static CapturePolicy idsOnly() {
@@ -53,16 +59,33 @@ public record CapturePolicy(Mode mode, double sampleRate) {
     return new CapturePolicy(Mode.BODIES_AGGRESSIVE, 1.0);
   }
 
+  public static CapturePolicy globalDedup() {
+    return new CapturePolicy(Mode.GLOBAL_DEDUP, 0.0);
+  }
+
   /**
-   * Whether to request the body for {@code txId}. May record {@code txId} in {@code seen} as a
-   * side-effect (the dedup the {@code new-local}/{@code sampled} modes rely on).
+   * Whether to request the body for {@code txId} (local-only modes). Equivalent to {@link
+   * #fetchBody(String, byte[], SeenCache, KnownSet)} with no known-set, so {@code GLOBAL_DEDUP}
+   * degrades to {@code new-local} here.
    */
   public boolean fetchBody(byte[] txId, SeenCache seen) {
+    return fetchBody(null, txId, seen, null);
+  }
+
+  /**
+   * Whether to request the body for {@code id}. May mark {@code id} in {@code seen} as a
+   * side-effect. For {@code GLOBAL_DEDUP}, fetch only when new to this sensor <em>and</em> not in
+   * the fleet {@code known} bloom (a null known-set means "nothing known yet", so we fetch
+   * new-local).
+   */
+  public boolean fetchBody(String network, byte[] id, SeenCache seen, KnownSet known) {
     return switch (mode) {
       case IDS_ONLY -> false;
-      case BODIES_NEW_LOCAL -> seen.markIfNew(txId);
-      case BODIES_SAMPLED -> inSample(txId) && seen.markIfNew(txId);
+      case BODIES_NEW_LOCAL -> seen.markIfNew(id);
+      case BODIES_SAMPLED -> inSample(id) && seen.markIfNew(id);
       case BODIES_AGGRESSIVE -> true;
+      case GLOBAL_DEDUP ->
+          seen.markIfNew(id) && (known == null || !known.mightContain(network, id));
     };
   }
 
