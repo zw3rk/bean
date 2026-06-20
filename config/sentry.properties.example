@@ -34,6 +34,9 @@ peers = preview-node.play.dev.cardano.org:3001
 #   preprod.peers = preprod-node.play.dev.cardano.org:3001
 #   mainnet.peers = backbone.cardano.iog.io:3001
 #   read.timeout.millis = 60000   # sentry steady-state read timeout (sheds dead peers faster)
+# seen.tx.max = 131072   # per-network recent-txid LRU — the only sizeable heap cache (~72 B/entry, so
+#                        # ~9 MB/net). It just guards re-fetches in a short window; the fleet bloom does
+#                        # the real dedup. Raise it for a non-coordinator (light-body) sentry.
 
 # --- storage ---
 spool.dir = sentry-data/spool

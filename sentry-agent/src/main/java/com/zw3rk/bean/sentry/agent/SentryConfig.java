@@ -61,6 +61,10 @@ import java.util.Properties;
  * @param collectorMaxBatchBytes byte cap per upload batch (keeps under the server's body limit)
  * @param readTimeoutMillis steady-state per-connection read timeout (a sentry KeepAlives every 20
  *     s, so it sheds a dead peer faster than the mux's node-sized 135 s default)
+ * @param seenTxMax per-network recent-txid LRU size — the only sizeable heap cache. It just avoids
+ *     re-fetching a body seen within a short window (the fleet bloom does the real dedup), so a
+ *     pipe keeps it small (~72 B/entry); default 128 Ki ≈ ~9 MB/network
+ * @param seenBlockMax per-network recent block-hash LRU size (block hashes are low-volume)
  * @param networks the networks to follow — one {@link NetworkUnit} per network; the first is the
  *     primary ({@code network}/{@code peers}/{@code targetPeers} mirror it) and drives the sensor
  *     identity (lode/plan/bean-sentry-multi-network.md)
@@ -94,6 +98,8 @@ public record SentryConfig(
     String coordinatorToken,
     long bloomRefreshIntervalMillis,
     long readTimeoutMillis,
+    int seenTxMax,
+    int seenBlockMax,
     List<NetworkUnit> networks) {
 
   /** One network the sentry follows: its {@link Network}, seed peers, and target follow-count. */
@@ -173,6 +179,8 @@ public record SentryConfig(
         p.getProperty("coordinator.token", "").trim(),
         longProp(p, "bloom.refresh.interval.millis", 60_000),
         longProp(p, "read.timeout.millis", 60_000),
+        (int) longProp(p, "seen.tx.max", 131_072), // ~9 MB/network; the bloom does the real dedup
+        (int) longProp(p, "seen.block.max", 4_096),
         networks);
   }
 

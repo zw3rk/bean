@@ -135,7 +135,9 @@ public final class SentryAgent implements AutoCloseable {
               config.hmacSecret(),
               config.hmacKeyId(),
               connector,
-              CaptureState.createDefault(), // per-network seen-caches (a txid on preview ≠ preprod)
+              // per-network seen-caches (a txid on preview ≠ preprod) — small: the fleet bloom does
+              // the real dedup, so this is just a short-window re-fetch guard (~72 B/entry).
+              CaptureState.create(config.seenTxMax(), config.seenBlockMax()),
               config.captureConfig(),
               pool, // discovered peers for THIS network flow back into THIS pool
               knownSet,

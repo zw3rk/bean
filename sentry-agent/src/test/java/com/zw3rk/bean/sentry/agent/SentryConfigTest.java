@@ -55,6 +55,18 @@ final class SentryConfigTest {
     assertEquals(4, c.networks().get(0).targetPeers());
     assertEquals(4, c.targetPeers());
     assertEquals(60_000, c.readTimeoutMillis()); // sentry default (shorter than the mux's 135 s)
+    assertEquals(131_072, c.seenTxMax(), "lean default — the fleet bloom does the real dedup");
+    assertEquals(4_096, c.seenBlockMax());
+  }
+
+  @Test
+  void seenCacheSizesAreConfigurable() {
+    Properties p = new Properties();
+    p.setProperty("seen.tx.max", "50000");
+    p.setProperty("seen.block.max", "1024");
+    SentryConfig c = SentryConfig.fromProperties(p);
+    assertEquals(50_000, c.seenTxMax());
+    assertEquals(1_024, c.seenBlockMax());
   }
 
   @Test
