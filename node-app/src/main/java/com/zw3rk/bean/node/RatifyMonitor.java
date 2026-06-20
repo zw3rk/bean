@@ -1,0 +1,150 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
+import com.zw3rk.bean.ledger.conway.RatifyLoop;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.function.LongFunction;
+import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
+
+/**
+ * Runs Conway RATIFY/ENACT <b>each epoch boundary</b> in <b>monitor mode</b> and logs the candidate
+ * enacted protocol parameters — the recurring counterpart of the one-shot {@link GovernanceEnactor}
+ * (HE-B1, {@code lode/plan/conway-governance-pparam-enactment.md}). The one-shot enactor can only
+ * serve the first {@code E → E+1} boundary because the snapshot's pulser distributions are frozen;
+ * this re-derives the <b>live</b> ratification distributions every boundary via {@link
+ * LiveRatifyInputs} (the live DRep-stake distribution + per-pool stake), so it can ratify each
+ * epoch.
+ *
+ * <p><b>Monitor-only — never applies.</b> It computes the candidate enacted pparams and logs them;
+ * it does <em>not</em> write them to the served state or remove the {@code
+ * ProposalDepositIncorrect} carve-out. That apply/flip is gated on a cross-check soak: a stock
+ * cardano-node's {@code query protocol-parameters} at each boundary is the oracle, and the
+ * candidate logged here must match it byte-for-byte before recurring enactment is trusted. Enacting
+ * wrong pparams forks the node, so this <b>cannot</b> be flipped on an unverified computation — the
+ * same monitor→enforce discipline as the phase-2 {@code is_valid} recompute (HE-C6). The live DRep
+ * distribution + SPO stake are verified; the committee evolution / DRep-expiry / per-action expiry
+ * are best-effort (snapshot-seeded) until tracked live — exactly the divergences this soak
+ * surfaces.
+ *
+ * <p>It threads its own enacted-action {@link GovRelation} forward across boundaries (independent
+ * of the served state, since nothing is applied). {@code synchronized}: the follow thread drives
+ * it; a query thread may read the live state suppliers.
+ */
+public final class RatifyMonitor implements BlockSink {
+
+  private final EpochSchedule epochs;
+  private final long firstEpoch; // bootstrapEpoch + 1: the first boundary we monitor
+  private final Supplier<GovState> liveGovState;
+  private final Supplier<VoteDelegationState> liveDelegation;
+  private final ToLongFunction<Credential> stakeOf;
+  private final Supplier<Map<Credential, Long>> livePoolStakes;
+  private final Supplier<byte[]> currentPParams;
+  // epoch → the snapshot-seeded best-effort inputs (committee/DRep-expiry/per-action expiry); their
+  // distributions are replaced with the live ones by LiveRatifyInputs.
+  private final LongFunction<Inputs> bestEffortInputs;
+
+  private GovRelation relation;
+  private long lastMonitoredEpoch = Long.MIN_VALUE;
+
+  public RatifyMonitor(
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      GovRelation initialRelation,
+      Supplier<GovState> liveGovState,
+      Supplier<VoteDelegationState> liveDelegation,
+      ToLongFunction<Credential> stakeOf,
+      Supplier<Map<Credential, Long>> livePoolStakes,
+      Supplier<byte[]> currentPParams,
+      LongFunction<Inputs> bestEffortInputs) {
+    this.epochs = epochs;
+    this.firstEpoch = bootstrapEpoch + 1;
+    this.relation = initialRelation;
+    this.liveGovState = liveGovState;
+    this.liveDelegation = liveDelegation;
+    this.stakeOf = stakeOf;
+    this.livePoolStakes = livePoolStakes;
+    this.currentPParams = currentPParams;
+    this.bestEffortInputs = bestEffortInputs;
+  }
+
+  /**
+   * Compute the candidate RATIFY outcome for {@code epoch} from the live governance state +
+   * distributions. Pure w.r.t. the served state (applies nothing); package-visible so a test can
+   * drive it without a block. Does <em>not</em> advance {@link #relation} — {@link #applyBlock}
+   * does that once per boundary.
+   */
+  synchronized RatifyLoop.Outcome candidateForEpoch(long epoch) {
+    Inputs base = bestEffortInputs.apply(epoch);
+    Inputs live =
+        LiveRatifyInputs.assemble(
+            liveDelegation.get(),
+            stakeOf,
+            livePoolStakes.get(),
+            base.dRepExpired(),
+            base.committee(),
+            base.expiresAfter());
+    return GovernanceEnactment.enactForEpoch(
+        liveGovState.get(), currentPParams.get(), relation, epoch, live);
+  }
+
+  @Override
+  public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    long epoch = epochs.epochOf(point.slot());
+    if (epoch < firstEpoch || epoch <= lastMonitoredEpoch) {
+      return; // before the first monitored boundary, or already monitored this epoch
+    }
+    try {
+      RatifyLoop.Outcome outcome = candidateForEpoch(epoch);
+      relation = outcome.enacted(); // thread the monitor's own enacted chain forward
+      var pv = Enact.protocolVersionOf(outcome.pparams());
+      System.out.printf(
+          "🔬 RATIFY-monitor epoch %d (HE-B1, monitor-only/unverified): candidate enacts %d"
+              + " action(s), candidate protocol version %d.%d, candidate pparams %s%n",
+          epoch,
+          outcome.enactedIds().size(),
+          pv.major(),
+          pv.minor(),
+          HexFormat.of().formatHex(outcome.pparams()));
+    } catch (RuntimeException e) {
+      // Monitor-only: never stall the follow loop. Log and move on.
+      System.err.println("RATIFY-monitor skipped epoch " + epoch + ": " + e);
+    }
+    lastMonitoredEpoch = epoch;
+  }
+
+  @Override
+  public synchronized void rollbackTo(LedgerPoint point) {
+    // Re-arm so a re-crossed boundary is re-monitored; the relation is best-effort re-derived on
+    // the
+    // next boundary from the live state (monitor-only, so an imprecise rollback only affects logs).
+    if (point != null && epochs.epochOf(point.slot()) < lastMonitoredEpoch) {
+      lastMonitoredEpoch = epochs.epochOf(point.slot());
+    }
+  }
+}

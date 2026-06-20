@@ -1,0 +1,110 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.RatifyLoop;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongFunction;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The recurring-RATIFY monitor (HE-B1). Verifies the monitor's mechanics — candidate computation
+ * from live state and the once-per-boundary trigger — not the candidate's correctness against a
+ * node, which is the oracle soak's job (the monitor is deliberately apply-free).
+ */
+final class RatifyMonitorTest {
+
+  // A minimal served-pparams CBOR array: 13 entries, idx 12 = protocol version [10, 0].
+  private static final byte[] PPARAMS = HexFormat.of().parseHex("8D000000000000000000000000820A00");
+
+  private static LongFunction<Inputs> bestEffortInputs() {
+    return epoch ->
+        new Inputs(
+            new DRepStakeDistribution(Map.of()),
+            cred -> false,
+            List.of(),
+            0L,
+            new CommitteeState(List.of(), Ratio.ZERO, false, false),
+            id -> 1_000_000L);
+  }
+
+  private static RatifyMonitor monitor(
+      EpochSchedule epochs, long bootstrapEpoch, AtomicInteger fires) {
+    return new RatifyMonitor(
+        epochs,
+        bootstrapEpoch,
+        GovRelation.ROOT,
+        () -> {
+          fires.incrementAndGet();
+          return GovState.EMPTY;
+        },
+        () -> VoteDelegationState.EMPTY,
+        (Credential c) -> 0L,
+        Map::of,
+        () -> PPARAMS,
+        bestEffortInputs());
+  }
+
+  @Test
+  void candidateForEmptyGovStateLeavesPparamsUnchanged() {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    RatifyMonitor m = monitor(epochs, 1000, new AtomicInteger());
+    RatifyLoop.Outcome outcome = m.candidateForEpoch(1001);
+    assertArrayEquals(PPARAMS, outcome.pparams(), "no tabled proposals ⇒ no pparam change");
+    assertTrue(outcome.enactedIds().isEmpty());
+  }
+
+  @Test
+  void monitorsEachBoundaryExactlyOnceFromTheFirstEpoch() {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    long bootstrap = 1000;
+    AtomicInteger fires = new AtomicInteger();
+    RatifyMonitor m = monitor(epochs, bootstrap, fires);
+
+    // A block still in the bootstrap epoch: before the first monitored boundary → no fire.
+    m.applyBlock(new LedgerPoint(epochs.firstSlotOf(bootstrap), new byte[32]), new byte[0]);
+    assertEquals(0, fires.get());
+
+    // Entering epoch 1001 (bootstrap + 1) → fires once.
+    m.applyBlock(new LedgerPoint(epochs.firstSlotOf(1001), new byte[32]), new byte[0]);
+    assertEquals(1, fires.get());
+
+    // Another block in 1001 → no re-fire (idempotent per epoch).
+    m.applyBlock(new LedgerPoint(epochs.firstSlotOf(1001) + 10, new byte[32]), new byte[0]);
+    assertEquals(1, fires.get());
+
+    // Entering epoch 1002 → fires again.
+    m.applyBlock(new LedgerPoint(epochs.firstSlotOf(1002), new byte[32]), new byte[0]);
+    assertEquals(2, fires.get());
+  }
+}
