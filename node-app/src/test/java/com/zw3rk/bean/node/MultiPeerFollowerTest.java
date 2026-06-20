@@ -130,6 +130,7 @@ final class MultiPeerFollowerTest {
     private final Point intersect;
     private final Deque<ChainSyncMessage> script = new ArrayDeque<>();
     private final List<byte[]> streamed = new ArrayList<>(); // ns8 headers sent via RollForward
+    final List<List<Point>> intersectOffers = new ArrayList<>(); // #67: the point lists we were sent
 
     ScriptedPeer(Point intersect, List<ChainSyncMessage> messages) {
       this.intersect = intersect;
@@ -138,6 +139,7 @@ final class MultiPeerFollowerTest {
 
     @Override
     public ChainSyncMessage findIntersect(List<Point> points) {
+      intersectOffers.add(List.copyOf(points));
       return new ChainSyncMessage.IntersectFound(intersect, ANY_TIP);
     }
 
@@ -314,6 +316,51 @@ final class MultiPeerFollowerTest {
     assertNull(
         producerEta.forEpoch(winner.currentEpoch() + 1),
         "η is epoch-gated: null for an epoch the selected chain has not reached");
+  }
+
+  /**
+   * #67 — the BEAN6 4400466 wedge: when our tip is a block we forged that LOST the height race, it
+   * is an orphan no peer has. A single-point findIntersect at that tip returns IntersectNotFound and
+   * the follow re-offers the same dead tip forever (the node sat 33 min frozen on the orphan). The
+   * MULTI-point intersect offers the tip plus spaced ancestors, so the peer anchors on the deepest
+   * common ancestor and its longer chain is fetched and adopted — recovery instead of a wedge.
+   */
+  @Test
+  @Timeout(10)
+  void recoversFromAnOffChainTipViaMultiPointIntersect(@TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir); // h0..h3
+    byte[] h3 = db.tip().orElseThrow().hash();
+    byte[] orphan = hdr(4, 401, h3, 0x4F); // our losing fork off h3 (distinct slot+vrf ⇒ distinct hash)
+    db.addBlock(toBlock(orphan));
+    assertEquals(4, db.tip().orElseThrow().blockNo(), "our tip is the orphan we forged");
+
+    // The peer's chain forks at h3 and is genuinely longer: h4'(slot 400), h5'(slot 500).
+    byte[] h4 = hdr(4, 400, h3, 0x40);
+    byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, h3), // the peer matches the COMMON ANCESTOR h3 — it does NOT have our orphan
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, h3), ANY_TIP),
+                new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                new ChainSyncMessage.RollForward(h5, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    follower(db, true, peer).runPeer("peerA", () -> !peer.exhausted());
+
+    // The offer led with the dead tip but carried spaced ancestors, so the peer could anchor on h3.
+    List<Point> offered = peer.intersectOffers.get(0);
+    assertTrue(offered.size() > 1, "offered a multi-point intersect, not just the (orphan) tip");
+    assertTrue(
+        offered.stream().anyMatch(p -> Arrays.equals(p.hash(), hashOf(orphan))),
+        "the offer still leads with our own tip (the normal on-chain case is unchanged)");
+    assertTrue(
+        offered.stream().anyMatch(p -> Arrays.equals(p.hash(), h3)),
+        "and reaches back to the common ancestor h3");
+    // Recovered: rolled back off the orphan and adopted the peer's longer chain.
+    assertEquals(
+        5, db.tip().orElseThrow().blockNo(), "recovered onto the longer chain (reorg off the orphan)");
+    assertArrayEquals(hashOf(h5), db.tip().orElseThrow().hash());
   }
 
   @Test

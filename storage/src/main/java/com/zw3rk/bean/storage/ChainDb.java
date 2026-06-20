@@ -18,6 +18,7 @@ package com.zw3rk.bean.storage;
 
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
@@ -317,6 +318,38 @@ public final class ChainDb implements AutoCloseable {
       }
     }
     return get(afterHash).flatMap(from -> atNumber(from.blockNo() + 1));
+  }
+
+  /**
+   * Up to {@code max} checkpoints for a ChainSync {@code MsgFindIntersect}, newest first: the tip
+   * plus ancestors at exponentially growing offsets back from it (0, 1, 2, 4, 8, …), spanning the
+   * volatile/immutable boundary. Offering this list — rather than the tip alone — lets a peer locate
+   * the deepest <em>common</em> ancestor even when our tip is on a losing fork (e.g. a block we
+   * forged that lost the height race): a single-point intersect returns {@code IntersectNotFound}
+   * for an off-chain tip and the follow then wedges, re-offering the same dead tip forever; the
+   * spaced list re-anchors on the shared block so the longer chain can be fetched and adopted. The
+   * exponential spacing keeps the list short (~log₂ of the fork depth) while still reaching the full
+   * {@code k}-deep volatile fragment. Empty when the chain is empty. (Read pattern matches {@link
+   * #next}: not globally synchronised, so a concurrent {@code addBlock} may make a deep checkpoint
+   * marginally stale — harmless for a best-effort intersect hint.)
+   */
+  public List<StoredBlock> recentCheckpoints(int max) {
+    StoredBlock tip = tip().orElse(null);
+    if (tip == null || max <= 0) {
+      return List.of();
+    }
+    List<StoredBlock> checkpoints = new ArrayList<>(max);
+    long tipNo = tip.blockNo();
+    long offset = 0;
+    while (checkpoints.size() < max && tipNo - offset >= 0) {
+      Optional<StoredBlock> at = atNumber(tipNo - offset);
+      if (at.isEmpty()) {
+        break; // walked past the earliest retained block (snapshot-bootstrapped start / genesis)
+      }
+      checkpoints.add(at.get());
+      offset = offset == 0 ? 1 : offset * 2; // 0,1,2,4,8,… exponentially-spaced ancestors
+    }
+    return checkpoints;
   }
 
   /** The latest of {@code candidates} present on our chain — the best intersection. */

@@ -223,6 +223,22 @@ public final class MultiPeerFollower {
   private static final int OUTBOUND_READ_TIMEOUT_MILLIS = 60_000;
 
   /**
+   * Number of points offered in a ChainSync findIntersect (#67). Exponentially spaced back from the
+   * tip (0,1,2,4,8,…), so 16 reaches 2^14 ≈ 16k blocks — well past the {@code k}=2160 rollback
+   * bound (a fork deeper than k is refused anyway), while staying a short list. Enough to always
+   * find a common ancestor when our tip is on a losing fork, recovering instead of wedging.
+   */
+  private static final int MAX_INTERSECT_POINTS = 16;
+
+  /**
+   * #69: how long the chain tip may stay frozen while peers are connected before the follow force-
+   * reconnects to break a keepalive-masked ChainSync stall. Above the reconcile period (a single
+   * quiet cycle must not trip it) and the steady block gap, yet well below the BEAN6 stall (~6 min
+   * frozen). A genuine network-wide quiet stretch longer than this costs one cheap reconnect.
+   */
+  private static final long STALL_RECOVERY_MILLIS = 150_000;
+
+  /**
    * One peer's candidate fragment + its rollback-able validator + the count buffered since the last
    * fetch (so a run of headers is fetched in one batched BlockFetch).
    */
@@ -341,8 +357,20 @@ public final class MultiPeerFollower {
     // so clearing one flag retires that peer at its next loop boundary without touching the others.
     Map<String, AtomicBoolean> wanted = new ConcurrentHashMap<>();
     Map<String, Thread> threads = new ConcurrentHashMap<>();
+    // #69: detect a keepalive-masked stall — the tip frozen while peers stay "connected" — and
+    // force-reconnect to break it (the BEAN6 4400466 wedge sat ~6 min frozen this way).
+    FollowStallWatchdog watchdog =
+        new FollowStallWatchdog(
+            STALL_RECOVERY_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
     while (running.getAsBoolean()) {
       reconcile(new LinkedHashSet<>(peerSupplier.get()), wanted, threads, running);
+      if (watchdog.stalled(chainDb.tipVersion(), !threads.isEmpty(), System.currentTimeMillis())) {
+        System.err.printf(
+            "[multipeer] STALL: tip frozen >%ds with %d peer(s) — forcing reconnect to break a"
+                + " keepalive-masked ChainSync stall%n",
+            STALL_RECOVERY_MILLIS / 1000, threads.size());
+        forceReconnectAll();
+      }
       try {
         Thread.sleep(reconcileMillis);
       } catch (InterruptedException e) {
@@ -353,6 +381,23 @@ public final class MultiPeerFollower {
     // Shutdown: retire every peer, then wait for the threads to drain.
     wanted.values().forEach(w -> w.set(false));
     threads.values().forEach(MultiPeerFollower::joinQuietly);
+  }
+
+  /**
+   * #69 stall recovery: close every live session so each {@link #runPeer}'s blocked read throws and
+   * it reconnects — re-anchoring via the multi-point intersect (#67). This breaks a hung read/fetch
+   * a peer's keepalive kept from timing out, and (since a hung BlockFetch holds the cross-peer
+   * selection monitor) frees the whole follow. The peers stay "wanted"; only the sessions are torn
+   * down, so {@code runPeer}'s reconnect loop re-establishes them.
+   */
+  private void forceReconnectAll() {
+    for (PeerSession s : sessions.values()) {
+      try {
+        s.close();
+      } catch (RuntimeException ignore) {
+        // racing runPeer's own teardown — it reconnects regardless
+      }
+    }
   }
 
   /**
@@ -505,36 +550,44 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * findIntersect at our tip, build a fresh per-peer validator fast-forwarded to that anchor, and
-   * register a fragment verified by it. Returns {@code null} if registration is refused.
+   * Build the per-peer fragment: offer a multi-point findIntersect, fast-forward a fresh validator
+   * to the anchor the peer agrees on, and register a fragment verified by it. Returns {@code null}
+   * if registration is refused.
    */
   private PeerState openFragment(String peer, PeerSession session) {
-    // Begin at our chain-store tip, or — when the store is empty — the snapshot point (never
-    // origin:
-    // the validators are seeded at the snapshot epoch, so headers from earlier epochs could not be
-    // validated and we would walk the whole chain pointlessly). resumeStart mirrors the single-peer
-    // follow (the earlier of the store tip and the snapshot/overlay point).
-    // Resume from our chain-store tip (the sinks advance with it block-for-block here, so there is
-    // no overlay gap); fall back to the snapshot point only when the store is empty (a fresh
-    // start).
-    // NOT resumeStart's min(tip, snapshot): the snapshot point is FIXED, so the min would re-follow
-    // from the snapshot on every reconnect — discarding all catch-up progress (the bug a live run
-    // surfaced: bean re-streamed from the snapshot after each relay drop and never advanced).
-    Point chainDbTip = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(null);
-    Point start =
-        chainDbTip != null ? chainDbTip : (fallbackStart != null ? fallbackStart : Point.ORIGIN);
-    ChainSyncMessage intersect = session.findIntersect(List.of(start));
-    byte[] anchor =
+    // Offer a MULTI-POINT intersect (#67): our chain-store tip plus exponentially-spaced ancestors.
+    // The newest point is the tip, so a peer that has it anchors there exactly as before — the
+    // resume-from-tip behaviour (NOT resumeStart's min(tip, snapshot): the snapshot point is FIXED,
+    // so the min re-streamed from the snapshot on every reconnect and discarded all catch-up
+    // progress — a bug a live run surfaced). The older points are the recovery path: when our tip is
+    // on a LOSING fork (a block we forged that lost the height race), no peer has it, so a single-
+    // point intersect returns IntersectNotFound and the follow wedges, re-offering the same dead tip
+    // forever. The spaced list lets the peer match the deepest COMMON ancestor instead, from which
+    // its longer chain rolls forward and the cross-peer select reorgs off our orphan. Empty only on
+    // a truly fresh store ⇒ resume from the snapshot/overlay point (never origin: the validators are
+    // seeded at the snapshot epoch, so pre-snapshot headers could not be validated anyway).
+    List<Point> intersectPoints = new ArrayList<>();
+    for (StoredBlock b : chainDb.recentCheckpoints(MAX_INTERSECT_POINTS)) {
+      intersectPoints.add(Point.at(b.slotNo(), b.hash()));
+    }
+    if (intersectPoints.isEmpty()) {
+      intersectPoints.add(fallbackStart != null ? fallbackStart : Point.ORIGIN);
+    }
+    ChainSyncMessage intersect = session.findIntersect(intersectPoints);
+    Point anchorPoint =
         intersect instanceof ChainSyncMessage.IntersectFound found && !found.point().isOrigin()
-            ? found.point().hash()
-            : new byte[0];
+            ? found.point()
+            : null;
+    byte[] anchor = anchorPoint != null ? anchorPoint.hash() : new byte[0];
     PeerHeaderValidator validator = validatorFactory.get();
     fastForwardToAnchor(validator, anchor);
     CandidateFragment fragment = new CandidateFragment(anchor, validator, 2160);
     if (!registry.register(peer, fragment)) {
       return null;
     }
-    System.out.printf("[multipeer] peer %s connected; following from %s%n", peer, start);
+    System.out.printf(
+        "[multipeer] peer %s connected; following from %s%n",
+        peer, anchorPoint != null ? anchorPoint : "origin");
     return new PeerState(fragment, validator);
   }
 

@@ -297,4 +297,51 @@ final class ChainDbTest {
         returned.get(2, java.util.concurrent.TimeUnit.SECONDS), "close must release the waiter");
     waiter.join();
   }
+
+  // ---- #67: multi-point findIntersect checkpoints (recover an off-chain tip) -------------------
+
+  private static List<Long> blockNos(List<ImmutableDb.StoredBlock> blocks) {
+    return blocks.stream().map(ImmutableDb.StoredBlock::blockNo).toList();
+  }
+
+  @Test
+  void recentCheckpointsAreExponentiallySpacedNewestFirst(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 100)) { // k=100 keeps the whole chain volatile
+      for (int n = 0; n <= 20; n++) {
+        db.addBlock(block(n));
+      }
+      // From tip blockNo 20, offsets 0,1,2,4,8,16 ⇒ 20,19,18,16,12,4 (offset 32 underflows ⇒ stop).
+      assertEquals(
+          List.of(20L, 19L, 18L, 16L, 12L, 4L),
+          blockNos(db.recentCheckpoints(8)),
+          "tip first, then ancestors at 1,2,4,8,16 back");
+    }
+  }
+
+  @Test
+  void recentCheckpointsSpanTheSettleBoundary(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 3)) { // k=3: only the last 3 stay volatile, 0..7 settle
+      for (int n = 0; n <= 10; n++) {
+        db.addBlock(block(n));
+      }
+      // offsets 0,1,2,4,8 ⇒ 10,9,8,6,2 — 6 and 2 are SETTLED yet still reachable for the intersect.
+      assertEquals(
+          List.of(10L, 9L, 8L, 6L, 2L),
+          blockNos(db.recentCheckpoints(8)),
+          "checkpoints reach across the volatile/immutable boundary");
+    }
+  }
+
+  @Test
+  void recentCheckpointsRespectMaxAndEmptyChain(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 100)) {
+      assertTrue(db.recentCheckpoints(8).isEmpty(), "empty chain ⇒ no checkpoints");
+      assertTrue(db.recentCheckpoints(0).isEmpty(), "max 0 ⇒ no checkpoints");
+      for (int n = 0; n <= 20; n++) {
+        db.addBlock(block(n));
+      }
+      assertEquals(
+          List.of(20L, 19L, 18L), blockNos(db.recentCheckpoints(3)), "respects max=3 (the newest)");
+    }
+  }
 }
