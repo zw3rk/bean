@@ -21,6 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /** The B2.1 CertState skeleton: an immutable, deposit-recording fold of the core cert types. */
@@ -74,6 +77,46 @@ final class CertStateTest {
     CertState s = CertState.EMPTY.registerPool(pool, 500_000_000L).registerDRep(drep, 2_000_000L);
     assertFalse(s.retirePool(pool).isPoolRegistered(pool), "retired pool removed");
     assertFalse(s.unregisterDRep(drep).isDRepRegistered(drep), "unregistered DRep removed");
+  }
+
+  @Test
+  void foldsDecodedCertificates() {
+    // HE-B2.2: fold a transaction's decoded Certificates into the state. RegStaking without an
+    // explicit deposit uses the keyDeposit pparam default; DelegStaking sets the pool; PoolRegister
+    // records the pool + its deposit; RegDRep registers the DRep.
+    Credential staker = keyCred(0x05);
+    Credential drep = keyCred(0x06);
+    byte[] poolId = new byte[28];
+    Arrays.fill(poolId, (byte) 0xAB);
+    String poolHex = HexFormat.of().formatHex(poolId);
+
+    Certificates certs =
+        new Certificates(
+            0,
+            0,
+            false,
+            0,
+            0,
+            List.of(
+                new Cert.RegStaking(staker, OptionalLong.empty()),
+                new Cert.DelegStaking(staker, new Cert.Delegatee.Stake(poolId)),
+                new Cert.PoolRegister(poolId, new byte[32], null),
+                new Cert.RegDRep(drep, 500_000_000L)));
+
+    CertState s = CertState.EMPTY.applyCertificates(certs, 2_000_000L, 500_000_000L, 500_000_000L);
+
+    assertTrue(s.isStakeRegistered(staker));
+    assertEquals(
+        2_000_000L, s.stakeDeposit(staker).orElseThrow(), "RegStaking w/o deposit uses keyDeposit");
+    assertEquals(poolHex, s.delegationOf(staker).orElseThrow(), "delegation folded");
+    assertTrue(s.isPoolRegistered(poolHex));
+    assertEquals(500_000_000L, s.poolDeposit(poolHex).orElseThrow(), "pool deposit recorded");
+    assertTrue(s.isDRepRegistered(drep));
+
+    // A scheduled pool retirement is a no-op on the registered set (applied at the boundary, B2.7).
+    assertTrue(
+        s.applyCert(new Cert.PoolRetire(poolId, 999), 0, 0, 0).isPoolRegistered(poolHex),
+        "retirement does not immediately deregister the pool");
   }
 
   @Test

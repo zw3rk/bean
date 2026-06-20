@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -98,6 +99,58 @@ public record CertState(
   /** Unregister a DRep. */
   public CertState unregisterDRep(Credential cred) {
     return new CertState(stakeDeposits, delegations, poolDeposits, remove(drepDeposits, cred));
+  }
+
+  // ---- fold the decoded certificates (B2.2) --------------------------------------------------
+
+  /**
+   * Fold a transaction's {@link Certificates} (in order) into the state (HE-B2.2). Immediate-effect
+   * certs — stake/DRep registration, delegation, pool registration — update the maps here;
+   * scheduled or governance-VState certs (pool retirement, committee hot-key/resign, DRep anchor
+   * update) are no-ops on these core maps and are applied by the later VState/epoch-boundary steps
+   * (B2.7). {@code keyDeposit}/{@code poolDeposit}/{@code drepDeposit} are the protocol-parameter
+   * defaults used when a cert does not carry its own deposit (Conway records the deposit that was
+   * paid, which HE-B4 conservation reads).
+   */
+  public CertState applyCertificates(
+      Certificates certs, long keyDeposit, long poolDeposit, long drepDeposit) {
+    CertState s = this;
+    for (Cert c : certs.certs()) {
+      s = s.applyCert(c, keyDeposit, poolDeposit, drepDeposit);
+    }
+    return s;
+  }
+
+  /** Fold one certificate. Package-visible for unit testing the per-cert effect. */
+  CertState applyCert(Cert c, long keyDeposit, long poolDeposit, long drepDeposit) {
+    return switch (c) {
+      case Cert.RegStaking r -> registerStakeKey(r.stake(), r.deposit().orElse(keyDeposit));
+      case Cert.UnRegStaking u -> unregisterStakeKey(u.stake());
+      case Cert.DelegStaking d -> delegateTo(d.stake(), d.delegatee());
+      case Cert.RegDeleg r ->
+          registerStakeKey(r.stake(), r.deposit()).delegateTo(r.stake(), r.delegatee());
+      case Cert.RegDRep r -> registerDRep(r.drep(), r.deposit());
+      case Cert.UnRegDRep u -> unregisterDRep(u.drep());
+      case Cert.PoolRegister p -> registerPool(hex(p.poolId()), poolDeposit);
+      // Scheduled / governance VState — no immediate effect on these core maps (applied in B2.7):
+      case Cert.UpdateDRep ignored -> this;
+      case Cert.PoolRetire ignored -> this; // retirement is applied at the scheduled epoch boundary
+      case Cert.AuthHotCommittee ignored -> this;
+      case Cert.ResignColdCommittee ignored -> this;
+    };
+  }
+
+  private CertState delegateTo(Credential stake, Cert.Delegatee delegatee) {
+    return switch (delegatee) {
+      case Cert.Delegatee.Stake s -> delegate(stake, hex(s.poolId()));
+      case Cert.Delegatee.StakeVote sv -> delegate(stake, hex(sv.poolId()));
+      // Vote-only delegation sets a DRep, not a pool — VoteDelegationState tracks the DRep target.
+      case Cert.Delegatee.Vote ignored -> this;
+    };
+  }
+
+  private static String hex(byte[] bytes) {
+    return HexFormat.of().formatHex(bytes);
   }
 
   // ---- queries (the consumers: HE-B3 gov-state checks, HE-B4 conservation) --------------------
