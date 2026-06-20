@@ -709,7 +709,15 @@ public final class FullNodeMain {
             peers.size(),
             ownPoolIds.isEmpty() ? "" : ", excluding " + ownPoolIds.size() + " own pool(s)");
       }
-      final java.util.function.Supplier<List<String>> dynamicPeers = ledgerPeerSupplier;
+      // Sticky follow set (#61): keep ~75% of peers across reconciles so they stay hot and our
+      // forged blocks have peers to diffuse to the instant we forge (the orphan cause #60 was a
+      // 0-pull block whose peers were all freshly churned/cold); re-roll 25% each cycle for eclipse
+      // resistance and to pick up newly-registered relays.
+      final java.util.function.Supplier<List<String>> dynamicPeers =
+          ledgerPeerSupplier == null
+              ? null
+              : com.zw3rk.bean.node.p2p.StickyPeers.wrap(
+                  ledgerPeerSupplier, ledgerPeerTarget, 0.25);
 
       // G1b: feed the live per-epoch stake distribution to the header monitor so leadership (σ) is
       // checked past the snapshot epoch (removing the monitor's epoch-boundary pause). The tracker

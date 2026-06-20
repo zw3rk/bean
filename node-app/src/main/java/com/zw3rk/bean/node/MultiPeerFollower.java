@@ -118,7 +118,7 @@ public final class MultiPeerFollower {
       int colon = address.lastIndexOf(':');
       String host = address.substring(0, colon);
       int port = Integer.parseInt(address.substring(colon + 1));
-      Mux mux = Mux.connectTcp(host, port, 10_000);
+      Mux mux = Mux.connectTcp(host, port, 10_000, OUTBOUND_READ_TIMEOUT_MILLIS);
       HandshakeResult handshake =
           HandshakeClient.negotiate(
               mux.channel(MiniProtocolId.HANDSHAKE),
@@ -211,6 +211,16 @@ public final class MultiPeerFollower {
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
 
   private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
+
+  /**
+   * Steady-state read timeout for outbound diffusion connections (#61). Shorter than the mux
+   * default (135 s) so a dead peer holding a serving slot is reaped fast — the orphan RCA (#60) saw
+   * a near- dead connection linger ~73 s with the network meanwhile winning a height race. With
+   * KeepAlive probes every {@link #KEEP_ALIVE_INTERVAL_MILLIS} (20 s), the bearer sees a response
+   * well within this window on any live peer, so 60 s (3 cycles) reaps the dead without dropping
+   * the healthy.
+   */
+  private static final int OUTBOUND_READ_TIMEOUT_MILLIS = 60_000;
 
   /**
    * One peer's candidate fragment + its rollback-able validator + the count buffered since the last
