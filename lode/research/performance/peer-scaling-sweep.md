@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?"
+---
+
 # Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?
 
 **Date:** 2026-06-19 · **Box:** `x86_64-linux-1.zw3rk.com` (12c) · **Binary:** the
