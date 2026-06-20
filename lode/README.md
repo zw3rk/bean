@@ -92,6 +92,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
 - [plan/sync-from-genesis.md](plan/sync-from-genesis.md) — Sync from genesis — full historical validation (M8)
 - [plan/sync-measurement-harness.md](plan/sync-measurement-harness.md) — Sync measurement harness — reliable, precise, comparable numbers for chain validation & block adoption
+- [plan/turbo-p2p-sync.md](plan/turbo-p2p-sync.md) — Turbo sync over P2P — design
 - [plan/vanrossum-uplc-support.md](plan/vanrossum-uplc-support.md) — VanRossum (PV11) UPLC support — implementation plan
 - [plan/wallet-next.md](plan/wallet-next.md) — bean-wallet — checkpoint & next design
 - [postmortem/2026-06-12-node-restart-overlay-gap.md](postmortem/2026-06-12-node-restart-overlay-gap.md) — Postmortem: a node restart silently dropped post-snapshot UTxOs from `query utxo`
@@ -141,6 +142,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/performance/ed25519-batch-experiment/README.md](research/performance/ed25519-batch-experiment/README.md) — Ed25519 batch-verify experiment (curve25519-dalek)
 - [research/performance/ed25519-batch.md](research/performance/ed25519-batch.md) — Ed25519 batch verification — settled-history replay only
 - [research/performance/forge-adopt-latency.md](research/performance/forge-adopt-latency.md) — Forge → adopt latency — cutting a stake pool's block from ~123 ms to ~7 ms, and killing the orphan→wedge cascade
+- [research/performance/from-genesis-network-sync.md](research/performance/from-genesis-network-sync.md) — From-genesis network sync — turbo-over-P2P levers, results, and safety
 - [research/performance/genesis-sync-profile.md](research/performance/genesis-sync-profile.md) — From-genesis validating sync — full-mainnet result, profile, and speed levers
 - [research/performance/iog-perf-frameworks.md](research/performance/iog-perf-frameworks.md) — IOG node performance & diffusion testing frameworks — inventory
 - [research/performance/peer-scaling-sweep.md](research/performance/peer-scaling-sweep.md) — Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?

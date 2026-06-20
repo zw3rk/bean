@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Turbo sync over P2P — design"
+---
+
 # Turbo sync over P2P — design
 
 Lift from-genesis **ChainSync/BlockFetch** throughput toward the link/validation

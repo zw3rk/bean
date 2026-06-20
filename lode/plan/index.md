@@ -27,5 +27,6 @@ title: "plan/ index"
 - [M5 phase-2 Plutus enforcement — staged plan](phase-2-enforcement.md)
 - [Sync from genesis — full historical validation (M8)](sync-from-genesis.md)
 - [Sync measurement harness — reliable, precise, comparable numbers for chain validation & block adoption](sync-measurement-harness.md)
+- [Turbo sync over P2P — design](turbo-p2p-sync.md)
 - [VanRossum (PV11) UPLC support — implementation plan](vanrossum-uplc-support.md)
 - [bean-wallet — checkpoint & next design](wallet-next.md)
