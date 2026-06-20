@@ -74,7 +74,7 @@ C_CY  := \033[36m
         corpus-export bench-replay bench bench-compare sync-master \
         genesis-replay ed25519-batch-lib forge-graph \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
-        coordinator-cf-test coordinator-cf-dev coordinator-cf-deploy \
+        coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-deploy \
         sentry-fly-deploy sentry-fly-logs sentry-fly-mem
 
 help: ## ✦ Show this help (default target)
@@ -203,6 +203,9 @@ coordinator-cf-test: ## 🧪 Cross-check the CF Worker wire vs bean's JDK format
 
 coordinator-cf-dev: ## 🌩  Run the CF coordinator Worker locally (miniflare R2 + KV)
 	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && wrangler dev'
+
+coordinator-cf-smoke: ## 🌩  Live DO smoke test (wrangler dev: body PUT → bloom contains its id)
+	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && bash test/do-smoke.sh'
 
 coordinator-cf-deploy: ## 🚀 Publish the CF coordinator Worker (needs wrangler login + wrangler.toml)
 	@grep -q REPLACE_WITH cloud/coordinator-cf/wrangler.toml && { printf "$(C_B)✗ cloud/coordinator-cf/wrangler.toml still has REPLACE_WITH_KV_NAMESPACE_ID$(C_RST) — run 'wrangler kv namespace create BLOOM_KV' and paste the id.\n"; exit 1; } || true

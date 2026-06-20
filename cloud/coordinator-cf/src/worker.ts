@@ -7,19 +7,25 @@
 //
 //   GET  /v1/known.bloom?network=&have=   → the rolling known-bodies bloom (304 if not newer)
 //   POST /v1/bodies/claim                 → per-id SKIP (already in R2) / UPLOAD (+ signed PUT URL)
-//   PUT  /v1/bodies/put?key=&exp=&sig=     → store the body (the Worker proxies it into R2)
-//   scheduled (cron)                      → rebuild each network's bloom from the R2 key listing
+//   PUT  /v1/bodies/put?key=&exp=&sig=     → store the body in R2, then update the per-network BloomDO
 //
 // R2 .head() is the authority (object exists ⇒ known); the bloom is just a pre-filter so most
 // announcements never reach `claim`. Content-addressed keys make a double-PUT idempotent. The PUT
-// URL is a short-lived HMAC capability — sentries hold no bucket creds.
+// URL is a short-lived HMAC capability — sentries hold no bucket creds. The bloom is kept current
+// incrementally by a per-network Durable Object updated on each PUT (no full-bucket rebuild — flat
+// cost; lode/research/bean-sentry/coordinator-bloom-cost.md, Approach C); it mirrors to KV, which the
+// GET reads, edge-cached.
 
 import { BloomFilter } from "./bloom.ts";
 import { decodeClaimRequest, encodeClaimResponse, kindName, ClaimResult, SKIP, UPLOAD } from "./claim.ts";
 
+// The Durable Object class must be exported from the Worker entrypoint for its binding.
+export { BloomDO } from "./bloom-do.ts";
+
 export interface Env {
   BUCKET: R2Bucket;
   BLOOM_KV: KVNamespace;
+  BLOOM_DO: DurableObjectNamespace; // per-network incremental bloom (one DO id per network)
   AUTH_TOKEN?: string; // bearer for bloom/claim + HMAC key for PUT capabilities
   BLOOM_M?: string; // bits (default 1Mi ≈ 128 KB, ~100k ids @ ~1% FPR)
   BLOOM_K?: string; // hash functions (default 7)
@@ -27,17 +33,16 @@ export interface Env {
 }
 
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-const unhex = (s: string) => Uint8Array.from(s.match(/../g)!.map((h) => parseInt(h, 16)));
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     try {
       if (req.method === "GET" && url.pathname === "/v1/health") {
         return json({ status: "ok" });
       }
       if (req.method === "PUT" && url.pathname === "/v1/bodies/put") {
-        return await putBody(url, req, env); // capability-checked, not bearer
+        return await putBody(url, req, env, ctx); // capability-checked, not bearer
       }
       if (env.AUTH_TOKEN && req.headers.get("Authorization") !== `Bearer ${env.AUTH_TOKEN}`) {
         return new Response("unauthorized", { status: 401 });
@@ -48,10 +53,6 @@ export default {
     } catch (e) {
       return new Response("error: " + (e as Error).message, { status: 500 });
     }
-  },
-
-  async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
-    await rebuildBlooms(env);
   },
 };
 
@@ -90,7 +91,7 @@ async function claim(req: Request, url: URL, env: Env): Promise<Response> {
   return new Response(encodeClaimResponse(results), { headers: { "content-type": "application/cbor" } });
 }
 
-async function putBody(url: URL, req: Request, env: Env): Promise<Response> {
+async function putBody(url: URL, req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const key = url.searchParams.get("key") ?? "";
   const exp = parseInt(url.searchParams.get("exp") ?? "0", 10);
   const sig = url.searchParams.get("sig") ?? "";
@@ -101,7 +102,21 @@ async function putBody(url: URL, req: Request, env: Env): Promise<Response> {
   }
   // Content-addressed key ⇒ a racing double-PUT just overwrites identical bytes.
   await env.BUCKET.put(key, req.body);
+  // Fold the id into the per-network bloom (incremental, O(1)) without delaying the PUT response.
+  ctx.waitUntil(notifyBloom(env, key));
   return new Response(null, { status: 200 });
+}
+
+/** Tell the network's BloomDO about a freshly-stored body. Key = `raw/<network>/<kind>/<idhex>`. */
+async function notifyBloom(env: Env, key: string): Promise<void> {
+  const parts = key.split("/");
+  if (parts.length !== 4) return;
+  const [, network, , idHex] = parts;
+  const stub = env.BLOOM_DO.get(env.BLOOM_DO.idFromName(network));
+  await stub.fetch("https://bloom-do/add", {
+    method: "POST",
+    body: JSON.stringify({ network, ids: [idHex] }),
+  });
 }
 
 /** HMAC-SHA256(AUTH_TOKEN, key|exp) → hex; the PUT capability. */
@@ -116,29 +131,4 @@ async function sign(env: Env, key: string, exp: number): Promise<string> {
   );
   const mac = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`${key}\n${exp}`));
   return hex(new Uint8Array(mac));
-}
-
-async function rebuildBlooms(env: Env): Promise<void> {
-  const m = parseInt(env.BLOOM_M ?? `${1 << 20}`, 10);
-  const k = parseInt(env.BLOOM_K ?? "7", 10);
-  const generation = BigInt(Date.now());
-  const byNetwork = new Map<string, BloomFilter>();
-  let cursor: string | undefined;
-  do {
-    const list = await env.BUCKET.list({ prefix: "raw/", cursor, limit: 1000 });
-    for (const obj of list.objects) {
-      const parts = obj.key.split("/"); // raw / <network> / <kind> / <idhex>
-      if (parts.length !== 4) continue;
-      let bloom = byNetwork.get(parts[1]);
-      if (!bloom) {
-        bloom = BloomFilter.empty(m, k, generation);
-        byNetwork.set(parts[1], bloom);
-      }
-      bloom.add(unhex(parts[3]));
-    }
-    cursor = list.truncated ? (list as { cursor: string }).cursor : undefined;
-  } while (cursor);
-  for (const [network, bloom] of byNetwork) {
-    await env.BLOOM_KV.put(`bloom:${network}`, bloom.toBytes());
-  }
 }
