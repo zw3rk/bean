@@ -89,6 +89,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
 - [plan/n2n-multipeer-diffusion.md](plan/n2n-multipeer-diffusion.md) — N2N multi-peer + block/mempool diffusion — scope, design, plan
 - [plan/p2p-node-wiring-handoff.md](plan/p2p-node-wiring-handoff.md) — P2P go-live handoff — ledger-peer source + node wiring
+- [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
 - [plan/sync-from-genesis.md](plan/sync-from-genesis.md) — Sync from genesis — full historical validation (M8)
 - [plan/sync-measurement-harness.md](plan/sync-measurement-harness.md) — Sync measurement harness — reliable, precise, comparable numbers for chain validation & block adoption

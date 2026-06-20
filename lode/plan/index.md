@@ -24,6 +24,7 @@ title: "plan/ index"
 - [Module-boundaries refactor — restore native confinement + consensus separation](module-boundaries-refactor.md)
 - [N2N multi-peer + block/mempool diffusion — scope, design, plan](n2n-multipeer-diffusion.md)
 - [P2P go-live handoff — ledger-peer source + node wiring](p2p-node-wiring-handoff.md)
+- [Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)](peer-stickiness-by-delivery.md)
 - [M5 phase-2 Plutus enforcement — staged plan](phase-2-enforcement.md)
 - [Sync from genesis — full historical validation (M8)](sync-from-genesis.md)
 - [Sync measurement harness — reliable, precise, comparable numbers for chain validation & block adoption](sync-measurement-harness.md)
