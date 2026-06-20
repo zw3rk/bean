@@ -880,15 +880,79 @@ public final class SnapshotLoader {
       CborReader r, Map<Transaction.Input, UtxoEntry> utxo, int networkId) {
     byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
     MemorySegment value = r.readByteString(); // MemPack TxOut (zero-copy slice)
+    // The full TxOut decode (coin + credential + value + datum + reference script), identical to
+    // the live block path — a pre-snapshot reference script is no longer dropped (TX-10).
+    utxo.put(txIn(key), MemPackTxOut.toUtxoEntry(value, networkId));
+  }
+
+  /**
+   * Decode a MemPack TxIn key (32-byte tx id ‖ big-endian {@code TxIx}) to a {@link
+   * Transaction.Input}.
+   */
+  private static Transaction.Input txIn(byte[] key) {
     byte[] txId = Arrays.copyOf(key, 32);
     long index = 0;
     for (int i = 32; i < key.length; i++) {
       index = (index << 8) | (key[i] & 0xFF); // big-endian TxIx
     }
-    // The full TxOut decode (coin + credential + value + datum + reference script), identical to
-    // the
-    // live block path — a pre-snapshot reference script is no longer dropped (TX-10).
-    utxo.put(new Transaction.Input(txId, index), MemPackTxOut.toUtxoEntry(value, networkId));
+    return new Transaction.Input(txId, index);
+  }
+
+  /**
+   * A snapshot UTxO surfaced for indexing: its {@code input}, the raw CIP-19 {@code address} bytes,
+   * and the fully-decoded {@code entry}. The address is the part {@link #loadUtxo}'s {@link
+   * UtxoEntry} (payment/stake credentials) discards but a Kupo-style index stores verbatim.
+   */
+  @FunctionalInterface
+  public interface UtxoVisitor {
+    /**
+     * {@code address}/the entry's arrays are caller-owned copies; the segment they came from is
+     * gone after return.
+     */
+    void accept(Transaction.Input input, byte[] address, UtxoEntry entry);
+  }
+
+  /**
+   * Stream every snapshot UTxO — {@code (input, raw CIP-19 address, full entry)} — from a UTxO-HD
+   * {@code tables/tvar} file <b>without materialising the whole {@code Map}</b>, so an indexer can
+   * fold millions of entries with a bounded heap. Same file layout and per-entry decode as {@link
+   * #loadUtxo}, but also surfaces the raw address via {@link MemPackTxOut#addressOf} (lossless,
+   * including Byron/bootstrap and pointer addresses, which credentials cannot reconstruct). The
+   * memory-mapped segment is confined to this call; a visitor that retains the address must copy it
+   * (it already receives a fresh array). Returns the number of entries visited.
+   */
+  public static long forEachUtxo(Path tvarFile, int networkId, UtxoVisitor visitor) {
+    try (Arena arena = Arena.ofConfined();
+        FileChannel channel = FileChannel.open(tvarFile, StandardOpenOption.READ)) {
+      MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
+      CborReader r = new CborReader(segment);
+      r.readArrayHeader(); // array(1) wrapping the map
+      long entries = r.readMapHeader();
+      long count = 0;
+      if (entries < 0) { // indefinite-length map
+        while (!r.tryReadBreak()) {
+          visitOne(r, networkId, visitor);
+          count++;
+        }
+      } else {
+        for (long i = 0; i < entries; i++) {
+          visitOne(r, networkId, visitor);
+          count++;
+        }
+      }
+      return count;
+    } catch (IOException e) {
+      throw new IllegalStateException("reading UTxO table " + tvarFile + " failed", e);
+    }
+  }
+
+  private static void visitOne(CborReader r, int networkId, UtxoVisitor visitor) {
+    byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
+    MemorySegment value = r.readByteString(); // MemPack TxOut (zero-copy slice)
+    visitor.accept(
+        txIn(key),
+        MemPackTxOut.addressOf(value, networkId),
+        MemPackTxOut.toUtxoEntry(value, networkId));
   }
 
   private static int u8(MemorySegment seg, long[] pos) {
