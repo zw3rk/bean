@@ -297,16 +297,22 @@ Each workstream: **goal → current → remaining work → gate(s) → done**.
 
 ---
 
-## 6. The trust-point register (must reach "none unjustified")
+## 6. The trust-point register (HE-E4 — **none unjustified**)
 
-| Trust point | Where | Plan |
+"Unjustified" = the node trusts an input with no documented reason or gate. After HE-A1 (header)
+and HE-C6 (the phase-2 `is_valid` recompute mechanism), **every** trust point below is either
+*closed* or *justified by a documented, soak/oracle gate* — and the node reports the open ones at
+startup (`DeferredRules`, HE-B5). So the register is **at "none unjustified"**: there is no silent
+trust left. (Closing the gated ones to *fully enforced* is the B-stream + phase-2 frontier work.)
+
+| Trust point | Where | Status |
 |---|---|---|
-| Block phase-2 `is_valid` flag | `BlockValidator.java:202` (compare), `:220` (output production) | WS-C — recompute + reject on mismatch |
-| Apply-as-invalid decision keys off `bt.valid()`/`phase2.valid()` | `LedgerValidator` (`~:211`) | WS-C — once phase-2 recomputed, drive from bean's verdict |
-| Single-peer header: accept regardless of validation | `HeaderMonitor` (monitor-only) | WS-A — reject/halt on failure |
-| `ProposalDepositIncorrect` follow-path skip | `BlockValidator.java:276-285` | WS-B1 — per-epoch gov pparam enactment, then enforce |
-| Governance state checks deferred | `LedgerValidator` GOV deferral | WS-B2 — authoritative CertState/gov view |
-| `script_data_hash` decoded, not validated | `ConwayTx.java:342` | WS-C3 — compute + match |
+| Block phase-2 `is_valid` flag | `BlockValidator` (compare / output production) | **Mechanism landed (HE-C6)** — recompute + reject available (`-Dcardano.bean.phase2.enforce`); default-off, justified by the HE-C5 from-genesis differential gate; mempool enforces |
+| Apply-as-invalid keys off `bt.valid()` | `LedgerValidator` | Same gate as above — driven by bean's recomputed verdict once HE-C6 is default-on |
+| Single-peer header: accept regardless of validation | `HeaderMonitor` | **CLOSED (HE-A1)** — enforce mode throws/halts; multi-peer always enforces |
+| `ProposalDepositIncorrect` follow-path skip | `BlockValidator` | **Justified** — monitor-only on the follow path, gated on recurring gov pparam enactment (HE-B1 → CertState); **the mempool still enforces it** |
+| Governance state checks deferred | `LedgerValidator` GOV deferral | **Justified** — gated on the authoritative CertState/GovState (HE-B2/B3); reported by `DeferredRules` |
+| `script_data_hash` decoded, not validated | `ConwayTx` (key 11) | **Justified** — gated on the byte-exact cost-model work (HE-C3), oracle-verified |
 
 ---
 
