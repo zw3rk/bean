@@ -36,6 +36,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -47,9 +48,9 @@ import com.zw3rk.bean.node.localclient.SnapshotUtxo;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.node.relay.RelayHealthCheck;
-import com.zw3rk.bean.node.relay.RelayServer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.RawUtxoStore;
@@ -356,7 +357,7 @@ public final class FullNodeMain {
                     target.magic(),
                     reader,
                     mempool != null ? new MempoolTxConsumer(mempool) : null,
-                    diffusion)
+                    (base, peer) -> new LoggingChainReader(base, peer, diffusion))
                 : null) {
       localClient.start();
       if (relay != null) {

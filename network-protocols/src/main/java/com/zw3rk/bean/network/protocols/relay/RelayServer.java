@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.relay;
+package com.zw3rk.bean.network.protocols.relay;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
@@ -33,6 +33,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
+import java.util.function.BiFunction;
 
 /**
  * A Node-to-Node relay: it listens for inbound peers and serves each our chain. Per accepted
@@ -98,7 +99,10 @@ public final class RelayServer implements AutoCloseable {
   private final long networkMagic;
   private final ChainReader reader;
   private final TxConsumer txConsumer; // nullable: when set, pull peers' txs via TxSubmission2
-  private final com.zw3rk.bean.node.DiffusionObserver diffusion;
+  // Per-peer reader decorator (default identity): a caller can wrap the served ChainReader per
+  // connection — node-app uses this for diffusion logging/timing; the sentry passes identity. This
+  // is the one seam that kept RelayServer in node-app; injecting it lets RelayServer be shared.
+  private final BiFunction<ChainReader, String, ChainReader> perPeerReader;
   private final Semaphore connectionSlots = new Semaphore(MAX_CONNECTIONS);
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
       new ConcurrentHashMap<>();
@@ -124,25 +128,26 @@ public final class RelayServer implements AutoCloseable {
    */
   public RelayServer(int port, long networkMagic, ChainReader reader, TxConsumer txConsumer)
       throws IOException {
-    this(port, networkMagic, reader, txConsumer, com.zw3rk.bean.node.DiffusionObserver.NOOP);
+    this(port, networkMagic, reader, txConsumer, (base, peer) -> base);
   }
 
   /**
-   * As above, plus a {@link com.zw3rk.bean.node.DiffusionObserver} fed forge-relative
-   * announce/pull timings as inbound peers sync our forged blocks.
+   * As above, plus a per-peer reader decorator {@code (base, peer) -> reader}: the caller wraps the
+   * served {@link ChainReader} per connection (e.g. node-app's diffusion logging/timing). The
+   * default is identity — the sentry, which serves an empty chain, passes it.
    */
   public RelayServer(
       int port,
       long networkMagic,
       ChainReader reader,
       TxConsumer txConsumer,
-      com.zw3rk.bean.node.DiffusionObserver diffusion)
+      BiFunction<ChainReader, String, ChainReader> perPeerReader)
       throws IOException {
     this.serverSocket = new ServerSocket(port);
     this.networkMagic = networkMagic;
     this.reader = reader;
     this.txConsumer = txConsumer;
-    this.diffusion = diffusion;
+    this.perPeerReader = perPeerReader;
   }
 
   /** The bound port (useful when constructed with port 0 for an ephemeral port). */
@@ -237,9 +242,9 @@ public final class RelayServer implements AutoCloseable {
         socket.setSoTimeout(steadyStateReadTimeoutMillis);
         System.out.printf(
             "🤝 [diffuse] %s handshake OK (v%d) — serving our chain%n", peer, accepted.version());
-        // Diffusion observability: wrap the chain reader so this peer pulling our blocks is logged
-        // and timed (forge-relative announce/pull via the DiffusionObserver).
-        ChainReader peerReader = new LoggingChainReader(reader, peer, diffusion);
+        // Per-peer reader decorator (default identity): lets a caller wrap the served reader per
+        // connection — node-app logs/times diffusion here; the sentry passes identity.
+        ChainReader peerReader = perPeerReader.apply(reader, peer);
         // MUX-W2: each responder runs on a virtual thread that closes the mux on ANY exit, so a
         // single responder ending (clean disconnect, a peer protocol violation that ends its loop,
         // or the egress write watchdog closing the bearer) tears the whole connection down and

@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.Relay;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
