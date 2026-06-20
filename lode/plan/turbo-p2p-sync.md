@@ -149,5 +149,17 @@ store core ([sync-from-genesis.md](sync-from-genesis.md)).
   [sweep-data/chainsync-tip-throughput.csv](../research/performance/sweep-data/chainsync-tip-throughput.csv).
   The score-driven path's job is to lift that 38 % duty cycle toward the 116 MB/s
   peak.
-- ⏳ **A/B (score-driven) in progress** — same config (`--fetch-conns 64
-  --discover 250`), the only change is the new adaptive fetch pool.
+- 🔧 **Regression caught + fixed via the A/B** (`05d6fb78`): the *first* score-driven
+  arm was **~33 % slower** than baseline (35 GB vs 52 GB at 40 min), `inUse=18/64`,
+  the in-flight pipeline collapsed to ~1 unit. Cause: the proactive drop-slow evicted
+  every peer below 0.4× the (very fast, ~108 MB/s) best — i.e. *most* peers — so slots
+  churned drop→re-audition→drop. **Removed proactive eviction**; the frequent natural
+  reconnects already re-select via the scoreboard. (Good catch — measured before
+  trusting it.)
+- ⏳ **Clean A/B still pending** — blocked tonight by *infra*, not the turbo code:
+  transitive PeerSharing started returning only the 3 seeds (the backbones appear to
+  rate-limit PeerSharing after the day's many runs; the baseline got 369 earlier), and
+  the idle box's ssh began dropping intermittently. To finish: re-run when discovery
+  recovers, or **pin a peer list** (`--peers`, skip `--discover`) so both arms share an
+  identical pool, and compare the turbo run's duty cycle against the baseline's 38 %.
+  The fix is unit-tested + suite-green but **not yet validated at scale**.
