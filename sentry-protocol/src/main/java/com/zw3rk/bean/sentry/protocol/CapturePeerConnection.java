@@ -32,6 +32,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.Handshake;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.peerselection.MutablePeerMetrics;
 import com.zw3rk.bean.network.protocols.peerselection.PeerConnection;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
@@ -81,6 +82,7 @@ final class CapturePeerConnection implements PeerConnection {
   private final BodyCaptureCoordinator bodyCoordinator; // nullable — GLOBAL_DEDUP only
   private final List<PeerAddress> advertisedSelf;
   private final int negotiatedPeerSharing;
+  private final MutablePeerMetrics metrics; // nullable — feeds the loop's delivery (upstreamyness)
   private final ChainReader emptyReader = new EmptyChainReader();
 
   private final AtomicBoolean running = new AtomicBoolean(false);
@@ -96,7 +98,8 @@ final class CapturePeerConnection implements PeerConnection {
       KnownSet knownSet,
       BodyCaptureCoordinator bodyCoordinator,
       List<PeerAddress> advertisedSelf,
-      int negotiatedPeerSharing) {
+      int negotiatedPeerSharing,
+      MutablePeerMetrics metrics) {
     this.peer = peer;
     this.mux = mux;
     this.ctx = ctx;
@@ -108,6 +111,7 @@ final class CapturePeerConnection implements PeerConnection {
     this.bodyCoordinator = bodyCoordinator;
     this.advertisedSelf = List.copyOf(advertisedSelf);
     this.negotiatedPeerSharing = negotiatedPeerSharing;
+    this.metrics = metrics;
   }
 
   @Override
@@ -215,6 +219,9 @@ final class CapturePeerConnection implements PeerConnection {
       ChainSyncMessage update = chainSync.requestNext();
       if (update instanceof ChainSyncMessage.RollForward forward) {
         positioned = true;
+        if (metrics != null) {
+          metrics.markServed(peer); // upstreamyness: this peer just fed us a fresh header
+        }
         BlockHeader header = BlockHeader.decode(forward.header());
         if (!header.isConway()) {
           continue; // a legacy-era header (only near origin; we follow from tip so this is rare)

@@ -92,7 +92,8 @@ final class CapturePeerConnectionLoopbackTest {
               CaptureConfig.lightBody(),
               /* knownSet= */ null,
               /* bodyCoordinator= */ null,
-              List.of());
+              List.of(),
+              /* metrics= */ null);
 
       PeerAddress addr =
           PeerAddress.of(InetAddress.getByName(peer.address().host()), peer.address().port());

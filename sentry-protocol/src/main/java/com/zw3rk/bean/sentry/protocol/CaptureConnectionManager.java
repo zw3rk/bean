@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.handshake.Handshake;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.peerselection.ConnectionManager;
+import com.zw3rk.bean.network.protocols.peerselection.MutablePeerMetrics;
 import com.zw3rk.bean.network.protocols.peerselection.PeerConnection;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import java.net.InetSocketAddress;
@@ -51,6 +52,8 @@ final class CaptureConnectionManager implements ConnectionManager {
   private final KnownSet knownSet; // nullable — GLOBAL_DEDUP only
   private final BodyCaptureCoordinator bodyCoordinator; // nullable — GLOBAL_DEDUP only
   private final List<PeerAddress> advertisedSelf;
+  private final MutablePeerMetrics
+      metrics; // nullable — the loop's shared metrics (delivery signal)
 
   CaptureConnectionManager(
       Network network,
@@ -64,7 +67,8 @@ final class CaptureConnectionManager implements ConnectionManager {
       CaptureConfig config,
       KnownSet knownSet,
       BodyCaptureCoordinator bodyCoordinator,
-      List<PeerAddress> advertisedSelf) {
+      List<PeerAddress> advertisedSelf,
+      MutablePeerMetrics metrics) {
     this.network = network;
     this.connectTimeoutMillis = connectTimeoutMillis;
     this.readTimeoutMillis = readTimeoutMillis;
@@ -77,6 +81,7 @@ final class CaptureConnectionManager implements ConnectionManager {
     this.knownSet = knownSet;
     this.bodyCoordinator = bodyCoordinator;
     this.advertisedSelf = List.copyOf(advertisedSelf);
+    this.metrics = metrics;
   }
 
   @Override
@@ -118,7 +123,8 @@ final class CaptureConnectionManager implements ConnectionManager {
                 knownSet,
                 bodyCoordinator,
                 advertisedSelf,
-                accepted.data().peerSharing()));
+                accepted.data().peerSharing(),
+                metrics));
       }
       mux.close(); // refused — not a usable peer
       return Optional.empty();

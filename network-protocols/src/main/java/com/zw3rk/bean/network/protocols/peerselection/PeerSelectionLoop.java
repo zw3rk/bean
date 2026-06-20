@@ -70,7 +70,7 @@ public final class PeerSelectionLoop {
   private final ConnectionManager connectionManager;
   private final PeerSelectionPolicy policy;
   private final Executor jobExecutor;
-  private final MutablePeerMetrics metrics = new MutablePeerMetrics();
+  private final MutablePeerMetrics metrics;
 
   // --- control-thread-only state ---
   private PeerSelectionTargets targets;
@@ -105,6 +105,21 @@ public final class PeerSelectionLoop {
   }
 
   /**
+   * As the live-default loop, but sharing an external {@link MutablePeerMetrics} so a collaborator
+   * (e.g. the capture/follow path) can feed the {@code upstreamyness} delivery signal into the same
+   * metrics that drive {@code byQuality}. (The loop still records failures/tepid into it.)
+   */
+  public PeerSelectionLoop(
+      ConnectionManager connectionManager,
+      PeerSelectionTargets targets,
+      Executor jobExecutor,
+      Set<PeerAddress> rootPeers,
+      Set<PeerAddress> localRoots,
+      MutablePeerMetrics metrics) {
+    this(connectionManager, targets, null, jobExecutor, rootPeers, localRoots, metrics);
+  }
+
+  /**
    * As above but with an explicit {@code policy} (e.g. {@link PeerSelectionPolicy#deterministic()}
    * for reproducible tests); a {@code null} policy falls back to the metrics-weighted default.
    */
@@ -115,9 +130,22 @@ public final class PeerSelectionLoop {
       Executor jobExecutor,
       Set<PeerAddress> rootPeers,
       Set<PeerAddress> localRoots) {
+    this(connectionManager, targets, policy, jobExecutor, rootPeers, localRoots, null);
+  }
+
+  /** Primary constructor: a {@code null} metrics creates a fresh one (the loop owns it). */
+  public PeerSelectionLoop(
+      ConnectionManager connectionManager,
+      PeerSelectionTargets targets,
+      PeerSelectionPolicy policy,
+      Executor jobExecutor,
+      Set<PeerAddress> rootPeers,
+      Set<PeerAddress> localRoots,
+      MutablePeerMetrics metrics) {
     this.connectionManager = connectionManager;
     this.targets = targets;
-    this.policy = policy != null ? policy : PeerSelectionPolicy.byQuality(metrics);
+    this.metrics = metrics != null ? metrics : new MutablePeerMetrics();
+    this.policy = policy != null ? policy : PeerSelectionPolicy.byQuality(this.metrics);
     this.jobExecutor = jobExecutor;
     this.localRoots = new LinkedHashSet<>(localRoots);
     this.known.addAll(rootPeers);

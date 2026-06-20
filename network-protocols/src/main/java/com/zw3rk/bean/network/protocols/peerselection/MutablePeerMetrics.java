@@ -23,13 +23,19 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The peer-selection layer's own observations of peer quality, feeding {@link
- * PeerSelectionPolicy#byQuality}: connection failures (a failing peer is worse) and the tepid flag
- * (a peer just demoted hot→warm is a worse re-promotion/keep candidate). Block-level metrics
- * ({@code upstreamyness}/{@code fetchynessBlocks}) come from the consensus follow path and are a
- * documented future input — until then those peers score equal and the stable order breaks ties.
+ * PeerSelectionPolicy#byQuality}: connection failures (a failing peer is worse), the tepid flag (a
+ * peer just demoted hot→warm is a worse re-promotion/keep candidate), and — the realised {@code
+ * upstreamyness} input — <b>delivery recency</b>: a peer that recently served us a fresh tip/block
+ * is a better keep candidate (the "keep the fast peers" signal). Delivery is a decaying
+ * <em>bonus</em> ({@link #markServed}); it lapses after {@link #DELIVER_WINDOW_NANOS} unless the
+ * peer keeps delivering, so a once-fast-then-quiet peer drifts back to neutral and is eligible for
+ * churn.
  *
- * <p>Backed by concurrent maps so the control loop can update it freely; quality combines the
- * signals into a single non-positive score (0 = pristine, more negative = worse).
+ * <p>Backed by concurrent maps so the control loop + the capture/follow path can update it freely
+ * (the follow marks served on a fresh tip; the loop marks failures/tepid). Quality combines the
+ * signals: failures/tepid are non-positive, delivery a small positive — so failures still dominate
+ * (a recently-served but failing peer ranks below a pristine one), but among healthy peers the
+ * recent deliverers win.
  */
 public final class MutablePeerMetrics implements PeerMetrics {
 
@@ -39,8 +45,17 @@ public final class MutablePeerMetrics implements PeerMetrics {
   /** Quality lost while a peer is flagged tepid (recently demoted) — ½ a failure. */
   public static final double TEPID_WEIGHT = 0.5;
 
+  /**
+   * Quality gained while a peer is a recent deliverer — ¼ a failure (never outweighs a failure).
+   */
+  public static final double DELIVER_WEIGHT = 0.25;
+
+  /** How long a delivery keeps its bonus before lapsing to neutral (90 s). */
+  public static final long DELIVER_WINDOW_NANOS = 90_000_000_000L;
+
   private final Map<PeerAddress, Integer> failures = new ConcurrentHashMap<>();
   private final Set<PeerAddress> tepid = ConcurrentHashMap.newKeySet();
+  private final Map<PeerAddress, Long> lastServedNanos = new ConcurrentHashMap<>();
 
   public void recordFailure(PeerAddress peer) {
     failures.merge(peer, 1, Integer::sum);
@@ -58,9 +73,24 @@ public final class MutablePeerMetrics implements PeerMetrics {
     tepid.remove(peer);
   }
 
+  /** Record that {@code peer} just delivered a fresh tip/block — a decaying quality bonus. */
+  public void markServed(PeerAddress peer) {
+    lastServedNanos.put(peer, System.nanoTime());
+  }
+
   @Override
   public double quality(PeerAddress peer) {
-    return -FAIL_WEIGHT * failures.getOrDefault(peer, 0)
-        - (tepid.contains(peer) ? TEPID_WEIGHT : 0);
+    return qualityAt(peer, System.nanoTime());
+  }
+
+  /** Quality at an explicit {@code nowNanos} — the decay seam (package-private for tests). */
+  double qualityAt(PeerAddress peer, long nowNanos) {
+    double q =
+        -FAIL_WEIGHT * failures.getOrDefault(peer, 0) - (tepid.contains(peer) ? TEPID_WEIGHT : 0);
+    Long served = lastServedNanos.get(peer);
+    if (served != null && nowNanos - served < DELIVER_WINDOW_NANOS) {
+      q += DELIVER_WEIGHT; // a recent deliverer ranks above an equal-but-quiet peer
+    }
+    return q;
   }
 }

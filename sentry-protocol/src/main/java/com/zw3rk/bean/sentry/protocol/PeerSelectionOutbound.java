@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.sentry.protocol;
 
+import com.zw3rk.bean.network.protocols.peerselection.MutablePeerMetrics;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionLoop;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionTargets;
 import java.net.InetAddress;
@@ -65,6 +66,9 @@ public final class PeerSelectionOutbound implements AutoCloseable {
       BodyCaptureCoordinator bodyCoordinator,
       List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> advertisedSelf) {
     this.network = network;
+    // One metrics instance shared by the loop (byQuality reads it) + the capture (markServed feeds
+    // the delivery signal) — so the loop keeps the peers that deliver fresh tips fastest.
+    MutablePeerMetrics metrics = new MutablePeerMetrics();
     CaptureConnectionManager cm =
         new CaptureConnectionManager(
             network,
@@ -78,7 +82,8 @@ public final class PeerSelectionOutbound implements AutoCloseable {
             config,
             knownSet,
             bodyCoordinator,
-            advertisedSelf);
+            advertisedSelf,
+            metrics);
     int active =
         Math.min(100, Math.max(1, targetPeers)); // active ≤ MAX_ACTIVE; hot = capture slots
     int known = Math.min(10_000, Math.max(64, active * 8)); // a wide discovery pool, known ≥ active
@@ -91,7 +96,8 @@ public final class PeerSelectionOutbound implements AutoCloseable {
             targets,
             Executors.newVirtualThreadPerTaskExecutor(),
             roots(seeds),
-            Set.of()); // no local roots
+            Set.of(), // no local roots
+            metrics); // shared with the capture so deliveries weight the pick
   }
 
   /** Run the control loop on its own (virtual) thread until {@link #close()}. */
