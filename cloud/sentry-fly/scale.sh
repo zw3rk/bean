@@ -24,7 +24,10 @@ for r in $(echo "$REGIONS" | tr ',' ' '); do
     echo "✓ $r already has a sentry"
   else
     echo "→ cloning a sentry into $r …"
-    fly machine clone "$template" --region "$r"
+    # Non-fatal: fly deprecates regions, so a failed clone warns and we move on (don't abort the run).
+    if ! fly machine clone "$template" --region "$r"; then
+      echo "  ✗ $r unavailable (deprecated?) — skipped. See 'fly platform regions' for valid codes."
+    fi
   fi
 done
 

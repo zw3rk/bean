@@ -231,8 +231,8 @@ sentry-fly-events: ## ✈  Tail the captured-event stream on the fly machine (/d
 	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly ssh console -C "tail -n 30 /data/out/events.jsonl"'
 
 # A globe-spanning default spread (1 sentry per region, 6 continents). Override SENTRY_REGIONS=...
-# (if fly reports a region deprecated, swap in the alternate it suggests, e.g. scl→gru).
-SENTRY_REGIONS ?= ams,fra,lhr,ord,iad,sjc,gru,jnb,bom,sin,nrt,hkg,syd
+# (fly keeps deprecating regions — scl→gru, hkg→sin; scale.sh warns + skips any that fail).
+SENTRY_REGIONS ?= ams,fra,lhr,ord,iad,sjc,gru,jnb,bom,sin,nrt,syd
 sentry-fly-scale: ## ✈  One 256MB sentry per region — clones into any MISSING region (SENTRY_REGIONS=…)
 	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && bash scale.sh $(SENTRY_REGIONS)'
 
