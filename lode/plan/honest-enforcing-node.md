@@ -517,24 +517,27 @@ gated on its live-oracle soak — the plan's own monitor→enforce discipline.**
   soaks are owner/infra-gated; their code mechanism — `BEAN_ENFORCE_VALIDATION`,
   `-Dcardano.bean.phase2.enforce`, the reject corpus, the capture/oracle methods — already exists).
 
-**The one genuinely-incomplete deliverable — HE-B1 (recurring enactment), foundation landed, core
-oracle-gated:** `GovernanceEnactor` fires once because the snapshot's ratification distributions are
-valid only for the first `E → E+1` boundary; making enactment recurring needs the **live DRep-stake
-distribution**, whose foundation — vote-delegation tracking (stake credential → DRep) in CertState —
-**is landed + tested** (above). The remainder is (a) aggregating that into a per-epoch DRep-stake
-distribution (built on `LedgerStateTracker`'s per-credential stake), and (b) running RATIFY each
-boundary and **verifying the enacted pparams byte-for-byte against a live cardano-node** before the
-`ProposalDepositIncorrect` carve-out (`BlockValidator`) can be removed. That RATIFY recurrence is
-consensus-critical and **cannot be shipped unverified** — enacting wrong pparams forks the node — so
-it is correctly gated on the cardano-node oracle soak, owned by
-[conway-governance-pparam-enactment.md](conway-governance-pparam-enactment.md). Until then the
-carve-out stays (monitor-only, never false-rejecting), and the served pparams are "stale but correct"
-past `E+1`.
+**HE-B1 (recurring enactment) — mechanism landed + wired, monitor-only; the flip is on a running
+oracle soak.** `GovernanceEnactor` fires once because the snapshot's ratification distributions are
+valid only for the first `E → E+1` boundary. The recurring mechanism is now landed + tested + wired:
+**(1)** vote-delegation tracking (stake credential → DRep) in `CertState`; **(2)** `LiveRatifyInputs`
+— the **live DRep-stake distribution** (`DRepStakeDistribution.from` over `GovernanceTracker`'s live
+vote-delegation map weighted by each staker's live active stake) + the live per-pool SPO stake; **(3)**
+`RatifyMonitor`, a follow-loop `BlockSink` wired in `FullNodeMain`/`composeFollowSink` that runs RATIFY
+each boundary on those live inputs and **logs the candidate enacted pparams**. It runs **monitor-only**
+— it never applies them or removes the `ProposalDepositIncorrect` carve-out, because enacting wrong
+pparams forks the node, so the flip **cannot be shipped unverified**. It is gated exactly like the
+other soak flips (A4/B6/C5/C6/E5/E6): the candidate must match a stock cardano-node's `query
+protocol-parameters` byte-for-byte at each boundary before the apply/carve-out flip. **The soak is in
+progress** — the full Preview ImmutableDB is downloading for `make oracle`; procedure + the
+best-effort inputs the soak verifies (committee evolution / DRep-expiry / per-action expiry / SPO
+default vote / stake-snapshot selection) are in
+[conway-governance-pparam-enactment.md](conway-governance-pparam-enactment.md) §6.
 
 **HE-Z** integration is run continuously (each step fast-forwarded to master + re-verified); the
-final integration (`make verify-rules` + `verify-rejects` green, all mechanisms on master) is done —
-the only open item is the HE-B1 RATIFY-recurrence flip above, which is owner/oracle-gated like the
-other soak flips.
+final integration (`make verify-rules` + `verify-rejects` green, all 30 mechanisms on master) is done.
+The only remaining action is the HE-B1 RATIFY-recurrence **flip**, owner/oracle-gated like the other
+soak flips and now on a live, running soak.
 
 ---
 
