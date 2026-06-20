@@ -41,9 +41,9 @@ import javax.crypto.spec.SecretKeySpec;
 
 /**
  * The JDK body-dedup coordinator (lode/plan/bean-sentry-coordinator.md §3) — the CF Worker's
- * portable twin, serving the identical §1 wire over a {@link BodyStore}. Routes: {@code
- * GET /v1/known.bloom}, {@code POST /v1/bodies/claim}, {@code PUT /v1/bodies/put}, {@code
- * GET /v1/health}. Bloom/claim take a bearer token; the PUT URL is a short-lived HMAC capability so
+ * portable twin, serving the identical §1 wire over a {@link BodyStore}. Routes: {@code GET
+ * /v1/known.bloom}, {@code POST /v1/bodies/claim}, {@code PUT /v1/bodies/put}, {@code GET
+ * /v1/health}. Bloom/claim take a bearer token; the PUT URL is a short-lived HMAC capability so
  * sentries hold no store creds. Pure JDK ({@code HttpServer} + {@code javax.crypto} HMAC).
  */
 public final class CoordinatorServer implements AutoCloseable {
@@ -51,6 +51,7 @@ public final class CoordinatorServer implements AutoCloseable {
   private final CoordinatorConfig config;
   private final BodyStore store;
   private final KnownBloomCache blooms;
+  private final PendingClaims pending = new PendingClaims();
   private HttpServer server;
 
   public CoordinatorServer(CoordinatorConfig config, BodyStore store, KnownBloomCache blooms) {
@@ -63,9 +64,17 @@ public final class CoordinatorServer implements AutoCloseable {
     try {
       server = HttpServer.create(new InetSocketAddress(config.host(), config.port()), 0);
     } catch (IOException e) {
-      throw new UncheckedIOException("binding coordinator " + config.host() + ":" + config.port(), e);
+      throw new UncheckedIOException(
+          "binding coordinator " + config.host() + ":" + config.port(), e);
     }
-    server.createContext("/v1/health", ex -> respond(ex, 200, "application/json", "{\"status\":\"ok\"}".getBytes(StandardCharsets.UTF_8)));
+    server.createContext(
+        "/v1/health",
+        ex ->
+            respond(
+                ex,
+                200,
+                "application/json",
+                "{\"status\":\"ok\"}".getBytes(StandardCharsets.UTF_8)));
     server.createContext("/v1/known.bloom", this::handleBloom);
     server.createContext("/v1/bodies/claim", this::handleClaim);
     server.createContext("/v1/bodies/put", this::handlePut);
@@ -102,9 +111,14 @@ public final class CoordinatorServer implements AutoCloseable {
     List<ClaimResult> results = new ArrayList<>(req.items().size());
     for (ClaimRequest.ClaimItem item : req.items()) {
       String key =
-          "raw/" + req.network() + "/" + item.kind().name().toLowerCase() + "/"
+          "raw/"
+              + req.network()
+              + "/"
+              + item.kind().name().toLowerCase()
+              + "/"
               + HexFormat.of().formatHex(item.id());
-      if (store.has(key)) {
+      if (store.has(key) || !pending.tryClaim(key, config.putTtlSeconds() * 1000)) {
+        // already stored, OR another sentry holds a live pending claim → don't upload it twice
         results.add(new ClaimResult(item.id(), Decision.SKIP, "", 0));
       } else {
         String base =
@@ -145,6 +159,7 @@ public final class CoordinatorServer implements AutoCloseable {
       }
     }
     store.put(key, ex.getRequestBody().readAllBytes());
+    pending.clear(key); // stored — release the pending guard
     respond(ex, 200, "text/plain", new byte[0]);
   }
 
@@ -152,7 +167,8 @@ public final class CoordinatorServer implements AutoCloseable {
     if (config.authToken().isEmpty()) {
       return true;
     }
-    return ("Bearer " + config.authToken()).equals(ex.getRequestHeaders().getFirst("Authorization"));
+    return ("Bearer " + config.authToken())
+        .equals(ex.getRequestHeaders().getFirst("Authorization"));
   }
 
   /** HMAC-SHA256(authToken, key|exp) → hex; the PUT capability ("dev" when no token). */
@@ -162,7 +178,8 @@ public final class CoordinatorServer implements AutoCloseable {
     }
     try {
       Mac mac = Mac.getInstance("HmacSHA256");
-      mac.init(new SecretKeySpec(config.authToken().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+      mac.init(
+          new SecretKeySpec(config.authToken().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
       return HexFormat.of()
           .formatHex(mac.doFinal((key + "\n" + exp).getBytes(StandardCharsets.UTF_8)));
     } catch (java.security.GeneralSecurityException e) {
