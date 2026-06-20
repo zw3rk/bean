@@ -166,3 +166,82 @@ store core ([sync-from-genesis.md](sync-from-genesis.md)).
   recovers, or **pin a peer list** (`--peers`, skip `--discover`) so both arms share an
   identical pool, and compare the turbo run's duty cycle against the baseline's 38 %.
   The fix is unit-tested + suite-green but **not yet validated at scale**.
+
+---
+
+# Intermittency: root-cause analysis & fix scope (the real win — "nodes are our CDN")
+
+The adaptive peer levers (#3/#4/#5) curate peer *quality* and bought ~20 % — but the
+~62 % link-idle (the 38 % duty cycle) is a *structural* limit upstream of peer choice.
+Pinned down from the running A/B's internal signature (`[sync-mon]`, mainnet from
+genesis, 64 conns / 433-pool). **Two causes, both measured** — and crucially, the
+downstream stages are *not* the limit: fetch (64 workers ≈ 100 units/s capacity) and
+the store (sharded fold + dalek, **155 MB/s** per the replay baseline) are both far
+under-utilised. The stale code comment "the header is not the bottleneck, the UTxO
+fold is" predates the sharded-fold/dalek store speedup that removed the store cap.
+
+## Cause 1 — single header stream paces everything
+`unitQueue=0/130` **persistently**. The lone ChainSync connection enumerates points
+(slot+hash) sequentially; `collectUnit` batches 2× `nextWindow(500)` (send 500
+`RequestNext`, then receive 500 — drains the pipe between batches). BlockFetch needs
+`(start,end)` points from these headers, so the header rate × avg-block-size is a hard
+ceiling. It bites most in the **small-block early eras** (Byron/Shelley: many tiny
+blocks ⇒ many points per MB); the big-block eras already approach link-rate in bursts.
+
+## Cause 2 — straggler head-of-line blocking on the in-order store
+`reorder` spikes 3→**42** then drains in bursts (`blk/s` 0,0,0,**4193**,**4606**),
+`inFlight` available falling 187→147. The store applies blocks **in chain order**; one
+unit (`nextSeq`) on a slow connection stalls it while 40+ later units sit
+fetched-but-unstored, then a drain-burst when the straggler lands. **More fetch
+parallelism amplifies this** (bigger reorder pile-ups behind one slow unit).
+
+## ⚠️ Measure before building (which dominates is not yet proven)
+Don't guess the split. Instrument and decide:
+- header **produce time** per unit (and the inter-batch idle — is the limit our
+  batching, or the single connection's RTT × safe-depth?);
+- per-unit **fetch-latency distribution** (the straggler tail);
+- store **time blocked on `nextSeq`** vs time draining.
+If the header's limit is our batching ⇒ Fix A1 is cheap and large. If it's the single
+connection's network ceiling ⇒ only A2 (parallel streams) moves it. If the store-wait
+on `nextSeq` dominates ⇒ Fix B is the priority. A tiny header-only micro-bench
+(`collectUnit` in a loop, no fetch, batched vs continuous, depth sweep) settles A.
+
+## Fix A — header pace
+- **A1 (cheap, ~1.5–2×, low risk):** continuous *sliding-window* pipelining (keep a
+  fixed depth of `RequestNext` in flight, top up on each reply — no drain-refill);
+  pick the header peer via the **scoreboard** (today it's first-connectable, possibly
+  slow); decode headers off the receive thread. Single connection.
+- **A2 (the real win — "nodes as CDN for headers too", toward link-bound):** **parallel
+  segmented header streams.** Today only *bodies* use the P2P-as-CDN parallelism; the
+  *headers* are serial. Split genesis→tip into S segments by **known checkpoint points**
+  and run a header stream per segment, all feeding the shared reorder/seq pipeline.
+  Checkpoint source, P2P-only: the **era-boundary points** (the hard-fork transition
+  blocks) are public, immutable protocol facts — verifiable by streaming to them, *not*
+  a CDN (no data served, ~6 hashes, same class as the hardcoded genesis hash). Gives
+  ~6–7 (uneven) segments ⇒ most eras link-bound; Byron stays one long segment (its
+  header rate is the long pole — sub-era checkpoints would need a first-sync to mint,
+  so accept it or persist checkpoints across syncs). Effort: high (multi-stream
+  coordination, **global seq across segments**, segment→moving-tip handoff). Reuse the
+  existing reorder buffer keyed by a global seq.
+
+## Fix B — straggler head-of-line (hedged requests)
+When the store is stalled on `nextSeq` *and* `reorder` exceeds a threshold (later units
+are ready), **re-issue `nextSeq` to a second fast peer** in parallel; first finish wins
+(`putIfAbsent` already dedups the deposit). Classic tail-latency hedging — bounded
+extra fetches, kills the straggler stall. Optionally bias the *critical-path* units
+(near `nextSeq`) to top-scored peers. Effort: low–moderate; high value because parallel
+fetch amplifies head-of-line. **This may be the cheapest large win — measure first.**
+
+## Soundness & ceilings
+All of the above apply to **settled history only** (genesis→tip−k; no reorg ⇒
+segments/ranges independent). The **volatile tail** (last k) stays on the single
+in-order ChainSync stream. Hard ceilings: the **1 Gbps link (~125 MB/s)** and
+**validation (~155 MB/s)**. Honest upside: closing the 38 %→~80–90 % duty is **~2–3×**
+(toward the 116 MB/s peak we already hit) — *not* a guaranteed 3–5×; the link caps it.
+
+## Recommended staging
+1. **Measure** (micro-bench + instrument the 3 quantities above).
+2. **Fix B (hedge) + A1 (continuous header pipelining + scoreboard header peer)** —
+   cheap, low-risk, independently sheddable; re-run the A/B, compare duty cycle.
+3. **A2 (parallel segmented headers)** only if (1)/(2) leave a header-rate gap — it's
+   the high-effort, high-ceiling lever.
