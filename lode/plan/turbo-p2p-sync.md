@@ -121,3 +121,24 @@ turbo path — link-bound, fastest, but needs a mirror. **This** design is the
 *P2P* turbo path — no mirror, trustless from the network, applying the same
 parallel-bulk-on-settled-history idea to N2N BlockFetch. They share the validate+
 store core ([sync-from-genesis.md](sync-from-genesis.md)).
+
+## Implementation status
+
+- ✅ **`PeerScoreboard` (#1 grading)** — EWMA per-peer fetch throughput + failures,
+  lock-free, unit-tested (`20e4e13b`).
+- ✅ **`AdaptivePeerSelector` (#4/#5)** — audition→exploit selection + slow-tail
+  eviction, unit-tested (`c5d25cfd`).
+- ✅ **Wired into `FromGenesisSync`** (`b4fc7160`) — the fetch pool now grades every
+  delivered range, picks the best peer on each (re)connect (`openBestPeer`), and
+  drops a peer that earns ≥4 samples and ranks below 40 % of the best deliverer
+  (`isSlowTail`) so the slot re-auditions a faster one. The **adaptive pool** is
+  realised *per-worker, lazily* (drop-on-completion) rather than as a separate
+  periodic manager — same effect (drop slow / promote+audition fast), one fewer
+  thread. A `[sync-peers]` monitor line shows the curated top-3.
+- ♻️ **Work-stealing scheduler (#2)** — *reused* the existing `unitQueue`
+  (workers pull; a fast peer pulls more) + reorder buffer; not rebuilt.
+- ⚙️ **Larger ranges (#3)** and **header pipeline depth (#1)** — config levers
+  (`--unit`; `CHAINSYNC_PIPELINE`), no new code (the one-batch-at-a-time protocol
+  rules out per-connection range pipelining).
+- ⏳ **Live A/B pending** — the running ChainSync-to-tip baseline uses the *old*
+  round-robin path; a re-run on the now-score-driven path is the comparison.

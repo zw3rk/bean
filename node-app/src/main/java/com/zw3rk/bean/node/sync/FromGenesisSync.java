@@ -277,6 +277,14 @@ public final class FromGenesisSync {
                           reorder,
                           inFlight.availablePermits(),
                           inFlightCap);
+                      // Turbo-p2p visibility: the curated fast-peer set (top-3 graded throughputs).
+                      StringBuilder top = new StringBuilder();
+                      for (Peer p : scoreboard.fastest(3)) {
+                        top.append(String.format(" %.0fMB/s", scoreboard.score(p) / 1e6));
+                      }
+                      System.out.printf(
+                          "[sync-peers] scored=%d inUse=%d top3:%s%n",
+                          scoreboard.size(), inUse.size(), top.isEmpty() ? " -" : top);
                       lastStored = stored;
                       lastT = now;
                     }
