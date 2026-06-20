@@ -360,11 +360,37 @@ stock node's on settled history**, proven per-entry, on the full real chain.
 *Correction to the earlier note:* the "three walls / no path" claim was wrong — it tested the wrong component.
 `OracleSoakMain` uses `storage/ImmutableDb` (bean's own single-file store, which indeed can't read a node's
 chunked immutable), but the **replay engine** (`node-app/replay`) reads the cardano chunk format directly and is
-the right tool. What *does* still hold, scoped narrowly: the **`bean-index` analytics module** (the multi-key
-`Match` index) has no snapshot bootstrap and folds via `storage/ImmutableDb`, so an *index-module-specific* soak
-still needs either the snapshot→`restore(...)` adapter or to be driven by the chunk reader. But the **core UTxO
-correctness that the index builds on is now validated.** (Aside: the sync's slowness was machine contention —
-rate ∝ 1/load: 534 slots/s @ load 27 → 5,894 @ load 5 — not Praos or validation cost.)
+the right tool. The **core UTxO correctness that the index builds on is validated.** (Aside: the sync's slowness
+was machine contention — rate ∝ 1/load: 534 slots/s @ load 27 → 5,894 @ load 5 — not Praos or validation cost.)
+
+### Snapshot bootstrap (the from-genesis-vs-snapshot answer)
+
+The earlier gap — *"the analytics module has no snapshot bootstrap and folds via `storage/ImmutableDb`"* — is
+**closed.** `SnapshotBootstrap.run(index, snapshotDir, networkId)` seeds the `Match` index straight from a Conway
+ledger snapshot instead of folding the chain from genesis:
+
+- It reuses the node's own `ledger-conway` loaders: `SnapshotLoader.loadChainPoint` for the anchor and the new
+  `SnapshotLoader.forEachUtxo` (streams `(input, raw CIP-19 address, UtxoEntry)` via `MemPackTxOut.addressOf` +
+  `toUtxoEntry`, bounded heap) — so a snapshot-loaded match is byte-identical to a block-loaded one. Each UTxO
+  becomes an unspent `Match`; reference scripts + inline datums are carried into `scriptByHash`/`datumByHash`.
+- `InMemoryIndex.restoreFromSnapshot` rebuilds every secondary key (address / payment+stake cred / asset /
+  policy) and sets the tip; the `--immutabledb` backfill (`ImmutableDbBackfill.run(…, resumeAfter)`) and the live
+  N2N follower then resume from the seeded tip, folding only the post-snapshot tail.
+- Entry point: `bean-index --snapshot=<dir> [--network=preview|mainnet]`.
+
+**Timing — measured.** A *full serving index* from the Preview epoch-646 snapshot (the local Amaru fixture,
+`tables/tvar` ≈ 369 MB): **2,453,241 UTxOs in ~51 s (~48k entries/s)** on an M-series laptop (`SnapshotBootstrapIT`),
+after which it serves and live-follows the tail. By contrast a **from-genesis** index has to fold the multi-key
+`Match` projection over the *entire* chain — far heavier per block than the lean coin-only replay (6.63M txs /
+194 s) and it retains full history, needing a ~12 GB heap (the `indexSoak` figure) — i.e. minutes-to-tens-of-
+minutes plus that memory. So snapshot bootstrap is the production path: seconds to a serving index vs a whole-
+chain fold. (Mainnet, ~10–12M UTxOs, scales ≈ proportionally from the 48k entries/s figure, plus the snapshot
+download.)
+
+**Semantic limits of a UTxO-only snapshot** (documented in `SnapshotBootstrap`): no per-output creation slot
+(`createdAt` = the snapshot anchor, `transactionIndex` 0) and no mint history (asset supply / first-mint start
+empty, accruing from live blocks). UTxO / address / credential / asset / policy queries are exact; `created_after`
+history on pre-snapshot outputs and asset supply reflect the anchor only.
 
 ---
 
