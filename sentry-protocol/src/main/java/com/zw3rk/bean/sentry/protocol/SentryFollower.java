@@ -62,6 +62,13 @@ public final class SentryFollower {
   private static final int KEEP_ALIVE_COOKIE = 0x5E0; // "SEntry"
   private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
 
+  // R3: abandon a peer after this many CONSECUTIVE connect/handshake failures (reset on a
+  // successful
+  // handshake) so the governor can rotate in a fresh PeerSharing-discovered peer — a
+  // permanently-dead
+  // seed must not hold a follow slot forever.
+  private static final int MAX_CONSECUTIVE_FAILURES = 5;
+
   private final Network network;
   private final SentryEventSink sink;
   private final byte[] hmacSecret;
@@ -128,9 +135,15 @@ public final class SentryFollower {
     this.bodyCoordinator = bodyCoordinator;
   }
 
-  /** Follow {@code peer} until {@code running} goes false, reconnecting after each drop. */
+  /**
+   * Follow {@code peer} until {@code running} goes false, reconnecting after each drop — but give
+   * up (return) after {@link #MAX_CONSECUTIVE_FAILURES} consecutive connect/handshake failures so
+   * the agent's governor can rotate in a fresh peer (R3). A successful handshake resets the
+   * counter.
+   */
   public void follow(PeerAddress peer, BooleanSupplier running) {
-    while (running.getAsBoolean()) {
+    int consecutiveFailures = 0;
+    while (running.getAsBoolean() && consecutiveFailures < MAX_CONSECUTIVE_FAILURES) {
       PeerContext ctx =
           PeerContext.forPeer(peer.host(), peer.port(), network.magic(), hmacSecret, hmacKeyId);
       try (Mux mux = connector.connect(peer)) {
@@ -150,6 +163,7 @@ public final class SentryFollower {
           sink.publish(peerEvent("peer_handshake_refused", "", String.valueOf(hs)), ctx);
           throw new ProtocolException("handshake refused by " + peer + ": " + hs);
         }
+        consecutiveFailures = 0; // a live, handshaking peer — reset the give-up counter
         sink.publish(
             peerEvent("peer_handshake_complete", String.valueOf(accepted.version()), ""), ctx);
         runConnection(mux, ctx, running, accepted.data().peerSharing());
@@ -157,9 +171,18 @@ public final class SentryFollower {
         if (!running.getAsBoolean()) {
           return; // graceful stop
         }
+        consecutiveFailures++;
         sink.publish(peerEvent("peer_disconnected", "", summarize(disconnect)), ctx);
-        sleep(config.reconnectBackoffMillis());
+        if (consecutiveFailures < MAX_CONSECUTIVE_FAILURES) {
+          sleep(config.reconnectBackoffMillis());
+        }
       }
+    }
+    if (running.getAsBoolean()) {
+      // Abandoned a dead peer — the governor frees the slot and substitutes a discovered one.
+      sink.publish(
+          peerEvent("peer_abandoned", "", MAX_CONSECUTIVE_FAILURES + " consecutive failures"),
+          PeerContext.forPeer(peer.host(), peer.port(), network.magic(), hmacSecret, hmacKeyId));
     }
   }
 

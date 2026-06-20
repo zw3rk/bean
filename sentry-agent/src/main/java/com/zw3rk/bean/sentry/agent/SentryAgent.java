@@ -31,6 +31,7 @@ import com.zw3rk.bean.sentry.protocol.SentryFollower;
 import com.zw3rk.bean.sentry.protocol.SpoolingEventSink;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The edge agent: it opens the durable spools, follows every configured peer on its own virtual
@@ -52,7 +53,7 @@ public final class SentryAgent implements AutoCloseable {
   private final SentryFollower follower;
   private final PeerPool pool;
   private final AtomicBoolean running = new AtomicBoolean(true);
-  private int activeFollowers = 0;
+  private final AtomicInteger activeFollowers = new AtomicInteger();
 
   // GLOBAL_DEDUP wiring (null unless the global-dedup profile + coordinator.url are configured).
   private final KnownSet knownSet;
@@ -146,16 +147,25 @@ public final class SentryAgent implements AutoCloseable {
    */
   private void governorLoop() {
     while (running.get()) {
-      while (activeFollowers < config.targetPeers()) {
+      while (activeFollowers.get() < config.targetPeers()) {
         Optional<PeerAddress> next = pool.claim();
         if (next.isEmpty()) {
           break; // no untried candidate yet — wait for PeerSharing to discover more
         }
         PeerAddress peer = next.get();
-        activeFollowers++;
+        activeFollowers.incrementAndGet();
         Thread.ofVirtual()
             .name("sentry-follow-" + peer)
-            .start(() -> follower.follow(peer, running::get));
+            .start(
+                () -> {
+                  try {
+                    follower.follow(peer, running::get);
+                  } finally {
+                    // R3: free the slot when the follower returns (a peer it abandoned, or stop) so
+                    // the governor can claim a fresh discovered peer in its place.
+                    activeFollowers.decrementAndGet();
+                  }
+                });
       }
       try {
         Thread.sleep(GOVERNOR_INTERVAL_MILLIS);

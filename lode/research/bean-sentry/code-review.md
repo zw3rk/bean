@@ -66,7 +66,13 @@ total bytes, or scale the capacity to the VM / `-Xmx`.
 > Fixed: `CoordinatorConfig.maxBodyBytes` (default 16 MiB) + a bounded `readBody` on both routes →
 > 413 over the cap. Test: `CoordinatorServerTest.oversizedBodyIsRejected`.
 
-### R3 — No peer rotation; followers retry dead peers forever _(long-running fleet quality)_
+### R3 — No peer rotation; followers retry dead peers forever _(long-running fleet quality)_ — ✅ FIXED (2026-06-20)
+> Fixed: `SentryFollower.follow()` abandons a peer after `MAX_CONSECUTIVE_FAILURES` (5) consecutive
+> connect/handshake failures (reset on a successful handshake), emitting `peer_abandoned` and
+> returning; `SentryAgent`'s `activeFollowers` is now an `AtomicInteger` decremented in a `finally`,
+> so the governor reclaims the slot and rotates in a discovered peer. Test:
+> `SentryFollowerReconnectTest.abandonsADeadPeerInsteadOfRetryingForever`.
+
 `SentryFollower.follow()` reconnects with backoff *indefinitely*, and `SentryAgent.governorLoop` never
 decrements `activeFollowers`. A permanently-dead seed peer therefore **holds a follow slot forever**,
 and the live-follow count decays while the governor believes it is at target. **Fix:** cap reconnects
