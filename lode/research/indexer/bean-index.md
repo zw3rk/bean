@@ -306,7 +306,7 @@ decoder (152+ Cardano types), **phase-1** validation (balance/fees/witnesses/col
 Plutus V1/V2/V3 execution with **per-redeemer ex-units**, PlutusData/UPLC decode, signature verification, and CDDL
 validation (sibling crate [`cddl-cat`](https://github.com/cardananium/cddl-cat)).
 
-How we use it — **as an oracle / study reference (rule 3), never transliterated or linked** (it is Rust/WASM; we
+How we use cquisitor — **as an oracle / study reference (rule 3), never transliterated or linked** (it is Rust/WASM; we
 build our own codecs, and crypto stays rule-10-sourced):
 - **Decode oracle:** paste a DEX pool / NFT-listing **datum hex** or a tx and eyeball the `Constr`/structure vs bean's
   decoders — the fast no-node sanity check used to confirm the §6 mainnet fixtures.
@@ -314,6 +314,29 @@ build our own codecs, and crypto stays rule-10-sourced):
 - **CDDL cross-check:** `cddl-cat` validates our CBOR encoders against the ledger CDDL schemas.
 - Like cquisitor's own Transaction Validator, our mainnet fixtures fetched on-chain context **via Koios** — the same
   data path, independently corroborating the captured datums above.
+
+### Soak finding (2026-06-20): the index needs a node-snapshot UTxO bootstrap
+
+Driving the oracle cross-check soak surfaced the precise reason the index is not yet *provably* correct at
+scale — a real, actionable gap, not a flaky test:
+
+- The cross-check **tool is built + tested** (`OracleUtxoJson` + `OracleSoakMain`, `make index-soak`): parse a
+  stock node's `query utxo --whole-utxo --output-json` and diff it against the index's unspent set.
+- But to *run* it on a real network the index must hold that network's full UTxO, and **bean-index has no
+  initial-state bootstrap**: it reconstructs UTxO only by folding block deltas (`ImmutableDbBackfill` / the live
+  follower) from an empty start. Its `restore(...)` reloads bean's *own* persisted snapshot (resume), not a node's
+  Mithril snapshot.
+- The available Preview data (`dl1333`) is a Mithril **ancillary** download — a ledger snapshot at slot 115149360
+  + a single tip immutable chunk — **not** a from-genesis immutable. So there is nothing for the index to fold to
+  reach the full UTxO, and a from-genesis follow over the public relay is throughput-infeasible (header-RTT-bound,
+  millions of blocks).
+- **Unblocker:** decode a Mithril ledger snapshot's UTxO into `Match`es and feed the *existing* `restore(...)` hook
+  (which already takes `Iterable<Match>` + tip + supplies). The snapshot-UTxO decoder lives in `node-app`
+  (`SnapshotLoader`/`SnapshotUtxo`); bean-index cannot depend upward, so it needs that decode reachable from
+  `storage` (downward) or its own. With bootstrap, the realistic soak is **seed-from-snapshot → live-follow → diff
+  the followed window against the node** — which validates the production path (bootstrap + follow).
+
+This is the one concrete piece between "high-quality implementation" and "demonstrably correct on a live network."
 
 ---
 
