@@ -83,7 +83,7 @@ public final class FromGenesisSync {
   // stays reasonable (e.g. 16 × 1000 × ~40 KB ≈ 640 MB at the Shelley+ block size). (M8-net #29.)
   private static final int STORE_DRAIN_UNITS = 16;
 
-  private final List<Peer> peers;
+  private final AdaptivePeerPool<Peer> pool;
   private final long networkMagic;
   private final long byronSlotsPerEpoch;
   private final ChainStore store;
@@ -100,7 +100,7 @@ public final class FromGenesisSync {
     if (peers.isEmpty()) {
       throw new IllegalArgumentException("need at least one peer");
     }
-    this.peers = List.copyOf(peers);
+    this.pool = new AdaptivePeerPool<>(peers);
     this.networkMagic = networkMagic;
     this.byronSlotsPerEpoch = byronSlotsPerEpoch;
     this.store = store;
@@ -242,7 +242,7 @@ public final class FromGenesisSync {
           "[from-genesis] fetch worker slots: "
               + fetchConnections
               + " (peer pool "
-              + peers.size()
+              + pool.size()
               + ")");
 
       // Throughput monitor (M8-net #29): every 5s log blk/s + the per-stage queue depths so the
@@ -299,6 +299,62 @@ public final class FromGenesisSync {
                           scoreboard.size(), distinct, totalConns, top.isEmpty() ? " -" : top);
                       lastStored = stored;
                       lastT = now;
+                    }
+                  }));
+
+      // Adaptive pool curator (turbo-p2p #5): every ~POOL_CURATE_INTERVAL drop the slow tail +
+      // stalled peers from candidacy and AUDITION fast newcomers from PeerSharing, converging the
+      // candidate pool on the fastest servers. Gentle by construction — removes peers from
+      // candidacy
+      // only (never force-closes a live connection), floors at max(fetchConnections,
+      // POOL_MIN_KEEP),
+      // never drops an un-auditioned newcomer, and runs every ~45s (not per-fetch) — so it cannot
+      // reproduce the earlier per-fetch eviction regression. Refill is best-effort (never fails the
+      // sync). NOTE: the A/B shows peer curation is not the throughput lever (header serialization
+      // +
+      // straggler head-of-line are; lode/plan/turbo-p2p-sync.md) — this completes the design, the
+      // throughput win is the scoped intermittency fixes.
+      threads.add(
+          Thread.ofVirtual()
+              .name("sync-pool-curator")
+              .start(
+                  () -> {
+                    while (!stop.get()) {
+                      try {
+                        Thread.sleep(POOL_CURATE_INTERVAL_MILLIS);
+                      } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                      }
+                      if (stop.get()) {
+                        return;
+                      }
+                      List<Peer> dropped =
+                          pool.curate(
+                              scoreboard,
+                              POOL_DROP_FRACTION,
+                              POOL_MIN_SAMPLES,
+                              POOL_STALLED_FAILURES,
+                              Math.max(fetchConnections, POOL_MIN_KEEP));
+                      int added = 0;
+                      try {
+                        List<Peer> seeds = pool.candidates();
+                        List<Peer> fresh =
+                            PeerDiscovery.discoverTransitive(
+                                seeds.subList(0, Math.min(seeds.size(), POOL_REFILL_SEEDS)),
+                                networkMagic,
+                                1,
+                                POOL_REFILL_TARGET,
+                                5_000);
+                        added = pool.add(fresh);
+                      } catch (RuntimeException refillFailed) {
+                        // best-effort: a transient PeerSharing failure must not affect the sync
+                      }
+                      if (!dropped.isEmpty() || added > 0) {
+                        System.out.printf(
+                            "[pool-curate] dropped=%d added=%d pool=%d%n",
+                            dropped.size(), added, pool.size());
+                      }
                     }
                   }));
 
@@ -370,8 +426,10 @@ public final class FromGenesisSync {
 
   /**
    * Up to this many parallel BlockFetch connections to one (fast) peer — concurrency sizing (#3).
+   * Kept low (2): the A/B showed a higher cap over-concentrated onto ~13 peers and halved the
+   * aggregate peak (116→62 MB/s); a lower cap keeps more distinct fast peers in rotation.
    */
-  private static final int MAX_CONNS_PER_PEER = 3;
+  private static final int MAX_CONNS_PER_PEER = 2;
 
   /** A slot upgrades off its peer only to one scoring at least this multiple (a strict win, #5). */
   private static final double UPGRADE_MIN_RATIO = 2.0;
@@ -381,6 +439,28 @@ public final class FromGenesisSync {
 
   /** Minimum spacing between a worker's upgrade attempts — bounds reconnect churn. */
   private static final long UPGRADE_INTERVAL_NANOS = 15_000_000_000L;
+
+  // Adaptive pool curator (#5) — periodic, gentle pool curation.
+  /** How often the curator drops the slow tail + auditions newcomers (~45 s). */
+  private static final long POOL_CURATE_INTERVAL_MILLIS = 45_000;
+
+  /** Drop a scored peer below this fraction of the best deliverer (conservative slow-tail). */
+  private static final double POOL_DROP_FRACTION = 0.25;
+
+  /** Delivered samples before a peer's score is trusted enough to evict it from candidacy. */
+  private static final int POOL_MIN_SAMPLES = 4;
+
+  /** A peer with at least this many failures is "stalled" and dropped from candidacy. */
+  private static final long POOL_STALLED_FAILURES = 6;
+
+  /** Never curate the candidate pool below this many peers (floor; also ≥ fetchConnections). */
+  private static final int POOL_MIN_KEEP = 32;
+
+  /** Seeds (current pool members) used per PeerSharing refill round. */
+  private static final int POOL_REFILL_SEEDS = 8;
+
+  /** Target newcomer count per shallow PeerSharing refill round. */
+  private static final int POOL_REFILL_TARGET = 50;
 
   /**
    * One fetch worker slot (M8-net #29 + turbo-p2p): connect to the best pool peer via {@link
@@ -464,7 +544,11 @@ public final class FromGenesisSync {
             lastUpgrade = now;
             Optional<Peer> up =
                 selector.upgradeFor(
-                    peer, peers, p -> connCount(conns, p), MAX_CONNS_PER_PEER, UPGRADE_MIN_RATIO);
+                    peer,
+                    pool.candidates(),
+                    p -> connCount(conns, p),
+                    MAX_CONNS_PER_PEER,
+                    UPGRADE_MIN_RATIO);
             if (up.isPresent()) {
               Mux m2 = openOrNull(up.get(), 5_000);
               if (m2 != null) {
@@ -522,8 +606,9 @@ public final class FromGenesisSync {
       Map<Peer, AtomicInteger> conns) {
     Set<Peer> tried = new HashSet<>();
     ToIntFunction<Peer> cc = p -> tried.contains(p) ? Integer.MAX_VALUE : connCount(conns, p);
-    for (int i = 0; i < peers.size(); i++) {
-      Optional<Peer> pick = selector.next(peers, cc, MAX_CONNS_PER_PEER);
+    List<Peer> candidates = pool.candidates(); // snapshot of the live (curated) pool
+    for (int i = 0; i < candidates.size(); i++) {
+      Optional<Peer> pick = selector.next(candidates, cc, MAX_CONNS_PER_PEER);
       if (pick.isEmpty()) {
         return null; // every peer at its connection cap or already tried this pass
       }
@@ -580,9 +665,10 @@ public final class FromGenesisSync {
    * the shared cursor spreads reconnects across the discovered pool (M8-net #29).
    */
   private HeaderConn openHeader(List<Point> intersect, AtomicInteger cursor) {
-    for (int tries = 0; tries < peers.size(); tries++) {
-      int i = Math.floorMod(cursor.getAndIncrement(), peers.size());
-      Mux m = openOrNull(peers.get(i), 15_000);
+    List<Peer> candidates = pool.candidates(); // snapshot of the live (curated) pool
+    for (int tries = 0; tries < candidates.size(); tries++) {
+      int i = Math.floorMod(cursor.getAndIncrement(), candidates.size());
+      Mux m = openOrNull(candidates.get(i), 15_000);
       if (m == null) {
         continue;
       }
