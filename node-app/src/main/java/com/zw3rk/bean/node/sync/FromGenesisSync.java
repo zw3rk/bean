@@ -32,11 +32,14 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -209,12 +212,28 @@ public final class FromGenesisSync {
       // units, and a dead one is dropped and replaced from the pool, so a long sync keeps N
       // connections live as public relays reset ("pull from as many as possible, drop the slow
       // ones"). The shared cursor spreads the slots across the pool.
-      AtomicInteger peerCursor = new AtomicInteger(0);
+      // Turbo-p2p adaptive fetch (lode/plan/turbo-p2p-sync.md): grade peers by delivered BlockFetch
+      // throughput and let each free slot (re)connect to the BEST peer — audition unknowns, then
+      // exploit the fastest, dropping the slow tail — instead of plain round-robin. Slow/dead peers
+      // naturally fall out of rotation as the fast ones get re-picked on every reconnect.
+      PeerScoreboard<Peer> scoreboard = PeerScoreboard.withDefaultAlpha();
+      AdaptivePeerSelector<Peer> selector = new AdaptivePeerSelector<>(scoreboard);
+      Set<Peer> inUse = ConcurrentHashMap.newKeySet();
       for (int slot = 0; slot < fetchConnections; slot++) {
         threads.add(
             Thread.ofVirtual()
                 .name("sync-fetch-" + slot)
-                .start(() -> fetchWorker(peerCursor, unitQueue, ready, lock, totalUnits, stop)));
+                .start(
+                    () ->
+                        fetchWorker(
+                            scoreboard,
+                            selector,
+                            inUse,
+                            unitQueue,
+                            ready,
+                            lock,
+                            totalUnits,
+                            stop)));
       }
       System.out.println(
           "[from-genesis] fetch worker slots: "
@@ -330,16 +349,21 @@ public final class FromGenesisSync {
   }
 
   /**
-   * One fetch worker slot (M8-net #29): maintain a BlockFetch connection to a pool peer, pull
-   * units, BlockFetch each as a range, unwrap, deposit into the reorder map. On any connection
-   * failure the slot <b>re-queues its in-progress unit and reconnects to a different pool peer</b>
-   * — it never retires, so the N slots stay live across a multi-hour sync as public relays reset.
-   * With a large discovered pool this is "pull from as many as possible, drop the slow/dead ones."
-   * Deposits use {@code putIfAbsent} so a unit fetched by two slots (a hedge / a re-queue race) is
-   * harmless.
+   * One fetch worker slot (M8-net #29 + turbo-p2p): maintain a BlockFetch connection to the
+   * <b>best-scoring</b> pool peer (via {@link AdaptivePeerSelector} over the {@link
+   * PeerScoreboard}), pull units, BlockFetch each as a range, unwrap, deposit into the reorder map,
+   * and <b>grade the peer by its delivered throughput</b>. On any connection failure the slot
+   * penalizes the peer, re-queues its in-progress unit, and reconnects to the next-best pool peer —
+   * it never retires, so the N slots stay live across a multi-hour sync as public relays reset. A
+   * peer that proves slow (enough samples and ranking in the slow tail) is dropped so the slot can
+   * re-audition a faster one (the adaptive-pool lever, applied lazily per worker). {@code inUse}
+   * spreads the slots across distinct servers; deposits use {@code putIfAbsent} so a unit fetched
+   * by two slots (a re-queue race) is harmless.
    */
   private void fetchWorker(
-      AtomicInteger peerCursor,
+      PeerScoreboard<Peer> scoreboard,
+      AdaptivePeerSelector<Peer> selector,
+      Set<Peer> inUse,
       BlockingQueue<Unit> unitQueue,
       Map<Long, List<byte[]>> ready,
       Object lock,
@@ -347,15 +371,18 @@ public final class FromGenesisSync {
       AtomicBoolean stop) {
     Mux mux = null;
     BlockFetchClient bf = null;
+    Peer peer = null;
     Unit current = null;
     try {
       while (!stop.get()) {
         if (mux == null) {
-          mux = openNextPeer(peerCursor);
-          if (mux == null) {
+          PeerConn conn = openBestPeer(scoreboard, selector, inUse);
+          if (conn == null) {
             Thread.sleep(500); // no peer connectable this pass — back off, then retry the pool
             continue;
           }
+          mux = conn.mux();
+          peer = conn.peer();
           bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
           keepAlive(new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)), stop);
         }
@@ -369,59 +396,106 @@ public final class FromGenesisSync {
           continue;
         }
         try {
+          long t0 = System.nanoTime();
           List<byte[]> raw =
               bf.fetchRange(
                   current.points().get(0),
                   current.points().get(current.points().size() - 1),
                   current.points().size());
+          long elapsed = System.nanoTime() - t0;
+          long bytes = 0;
           List<byte[]> bare = new ArrayList<>(raw.size());
           for (byte[] b : raw) {
+            bytes += b.length;
             bare.add(unwrap(b));
           }
+          scoreboard.recordFetch(peer, bytes, elapsed); // grade this peer's delivered throughput
           synchronized (lock) {
             ready.putIfAbsent(current.seq(), bare);
             lock.notifyAll();
           }
           current = null;
+          // Drop-slow: once a peer has enough samples and ranks in the slow tail, give up its slot
+          // so it re-auditions a faster peer next iteration (self-stabilizing — once the pool is
+          // curated to fast peers the tail empties and the churn stops).
+          if (isSlowTail(scoreboard, selector, peer)) {
+            inUse.remove(peer);
+            closeQuietly(mux);
+            mux = null;
+            bf = null;
+            peer = null;
+          }
         } catch (RuntimeException connErr) {
-          // This connection died/stalled: hand the unit back for any slot, drop the connection, and
-          // reconnect from a different pool peer next iteration (drop the slow/dead, keep the
-          // slot).
-          // Stop-aware offer (not a blocking put) so a full queue under a mass reset can't wedge
-          // it.
+          // This connection died/stalled: penalize the peer, hand the unit back for any slot, drop
+          // the connection, and reconnect to the next-best pool peer next iteration. Stop-aware
+          // offer (not a blocking put) so a full queue under a mass reset can't wedge it.
+          scoreboard.recordFailure(peer);
           if (current != null) {
             while (!stop.get() && !unitQueue.offer(current, 200, TimeUnit.MILLISECONDS)) {
               // retry
             }
             current = null;
           }
+          inUse.remove(peer);
           closeQuietly(mux);
           mux = null;
           bf = null;
+          peer = null;
         }
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     } finally {
+      if (peer != null) {
+        inUse.remove(peer);
+      }
       closeQuietly(mux);
     }
   }
 
+  /** A connected pool peer: the {@link Peer} and its mux, so a worker can grade + release it. */
+  private record PeerConn(Peer peer, Mux mux) {}
+
   /**
-   * Open the next connectable pool peer (cycling via the shared cursor); {@code null} if none of
-   * the pool connected this pass (the caller backs off and retries). A fetch slot may briefly land
-   * on the same peer the header uses — harmless: a per-IP connection cap just fails one and it
-   * cycles to the next.
+   * Open a connection to the best pool peer not already in use (turbo-p2p): audition an un-scored
+   * peer if any, else exploit the highest-scoring, skipping peers tried-and-failed this pass. A
+   * peer that fails to connect is penalized so it ranks lower next time. {@code null} if none of
+   * the pool connected this pass (the caller backs off and retries). Marks the chosen peer in
+   * {@code inUse} so the N slots spread across distinct servers.
    */
-  private Mux openNextPeer(AtomicInteger cursor) {
-    for (int tries = 0; tries < peers.size(); tries++) {
-      int i = Math.floorMod(cursor.getAndIncrement(), peers.size());
-      Mux m = openOrNull(peers.get(i), 5_000);
-      if (m != null) {
-        return m;
+  private PeerConn openBestPeer(
+      PeerScoreboard<Peer> scoreboard, AdaptivePeerSelector<Peer> selector, Set<Peer> inUse) {
+    Set<Peer> tried = new HashSet<>();
+    for (int i = 0; i < peers.size(); i++) {
+      Set<Peer> exclude = new HashSet<>(inUse);
+      exclude.addAll(tried);
+      Optional<Peer> pick = selector.next(peers, exclude);
+      if (pick.isEmpty()) {
+        return null; // every peer is in use or already tried this pass
       }
+      Peer peer = pick.get();
+      tried.add(peer);
+      Mux m = openOrNull(peer, 5_000);
+      if (m != null) {
+        inUse.add(peer);
+        return new PeerConn(peer, m);
+      }
+      scoreboard.recordFailure(peer); // couldn't connect — penalize so it ranks lower next pass
     }
     return null;
+  }
+
+  /** Eviction threshold: drop a peer scoring below this fraction of the best deliverer. */
+  private static final double EVICT_FRACTION = 0.4;
+
+  /** Minimum delivered samples before a peer's score is trusted enough to evict it. */
+  private static final int EVICT_MIN_SAMPLES = 4;
+
+  /** Whether {@code peer} has earned enough samples and ranks in the slow tail (drop it). */
+  private boolean isSlowTail(
+      PeerScoreboard<Peer> scoreboard, AdaptivePeerSelector<Peer> selector, Peer peer) {
+    return scoreboard.stats(peer).map(s -> s.samples() >= EVICT_MIN_SAMPLES).orElse(false)
+        && selector.evictionCandidates(peers, EVICT_FRACTION).contains(peer);
   }
 
   private static void closeQuietly(Mux mux) {
