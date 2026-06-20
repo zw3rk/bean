@@ -26,6 +26,7 @@ import com.zw3rk.bean.crypto.Ed25519;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
@@ -214,6 +215,47 @@ final class LedgerValidatorTest {
     validator.applyTransaction(tx, new WitnessSet(List.of()));
     assertFalse(validator.contains(spent), "a pool-registration tx still spends its inputs");
     assertTrue(validator.contains(new Transaction.Input(txId, 0)), "and produces its outputs");
+  }
+
+  @Test
+  void poolRegistrationConservationAccountsTheDepositWithCertState() {
+    // HE-B4: with a live CertState wired, the pool-registration deposit is accounted in
+    // conservation
+    // (closing the carve-out). A FIRST registration must balance with poolDeposit on the produced
+    // side; a re-registration with none. poolDeposit = 500 ADA.
+    byte[] poolId = filled(28, 0x77);
+    Certificates certs =
+        new Certificates(
+            0, 0, true, 0, 0, List.of(new Cert.PoolRegister(poolId, new byte[32], null)));
+    ProtocolParams pp = new ProtocolParams(0, 0, 0, 500_000_000, 0, 0); // poolDeposit 500 ADA
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {77});
+
+    // First registration: in 992 == out 490 + fee 2 + poolDeposit 500. Conserves.
+    Transaction tx =
+        new Transaction(txId, List.of(spent), List.of(output(490_000_000)), 2_000_000, 0, 0, certs);
+    LedgerValidator firstReg = new LedgerValidator(utxoWith(spent, 992_000_000), pp);
+    firstReg.setCertState(CertState.EMPTY); // pool not yet registered → deposit charged
+    firstReg.applyTransaction(tx, new WitnessSet(List.of()));
+    assertTrue(firstReg.contains(new Transaction.Input(txId, 0)), "first registration conserves");
+
+    // First registration missing the deposit (in 992 != out 990 + fee 2) → rejected.
+    Transaction wrong =
+        new Transaction(txId, List.of(spent), List.of(output(990_000_000)), 2_000_000, 0, 0, certs);
+    LedgerValidator wrongV = new LedgerValidator(utxoWith(spent, 992_000_000), pp);
+    wrongV.setCertState(CertState.EMPTY);
+    assertThrows(
+        ValidationException.class,
+        () -> wrongV.applyTransaction(wrong, new WitnessSet(List.of())),
+        "a first registration that does not pay the pool deposit is rejected");
+
+    // Re-registration: the pool is already in CertState → no deposit; in 492 == out 490 + fee 2.
+    CertState withPool =
+        CertState.EMPTY.registerPool(HexFormat.of().formatHex(poolId), 500_000_000);
+    LedgerValidator reReg = new LedgerValidator(utxoWith(spent, 492_000_000), pp);
+    reReg.setCertState(withPool);
+    reReg.applyTransaction(tx, new WitnessSet(List.of()));
+    assertTrue(reReg.contains(new Transaction.Input(txId, 0)), "re-registration pays no deposit");
   }
 
   @Test

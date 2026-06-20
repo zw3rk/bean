@@ -91,6 +91,13 @@ public final class LedgerValidator {
   // result leaves it false and the per-tx path runs as before (see requireWitnesses).
   private boolean vkeyWitnessesPreVerified = false;
 
+  // HE-B4: the live CertState (CertStateTracker.state()), wired per block. When present, the
+  // pool-registration deposit is accounted in conservation — a first registration pays poolDeposit,
+  // a re-registration pays nothing (distinguished by CertState.isPoolRegistered). Default null →
+  // pool-registration txs keep their conservation carve-out (no behaviour change, no false-reject),
+  // so this is safe to ship before the CertState seed (B2.6) + the cardano-node cross-check land.
+  private CertState certState;
+
   /** Wrap a (mutable) UTxO map — typically loaded from a snapshot. */
   public LedgerValidator(Map<Transaction.Input, UtxoEntry> utxo) {
     this(utxo, null);
@@ -172,6 +179,17 @@ public final class LedgerValidator {
    */
   public void setVkeyWitnessesPreVerified(boolean preVerified) {
     this.vkeyWitnessesPreVerified = preVerified;
+  }
+
+  /**
+   * Wire the live {@link CertState} (HE-B4) so the pool-registration deposit can be accounted in
+   * value conservation. With it set (and protocol parameters available), a pool-registration tx is
+   * conservation-checked — a first registration must balance with {@code poolDeposit} on the
+   * produced side, a re-registration with none. Unset (the default) keeps the conservation
+   * carve-out for pool-registration txs (the pre-CertState behaviour), so this never false-rejects.
+   */
+  public void setCertState(CertState certState) {
+    this.certState = certState;
   }
 
   /** Finish recording and return the block's net diff (empty if recording was not started). */
@@ -1063,20 +1081,20 @@ public final class LedgerValidator {
    * always accounted. Stake key registration/deregistration move the {@code keyDeposit} protocol
    * parameter (deterministic for a valid tx); they are accounted when PParams are available, else
    * the tx is skipped. Pool registration only charges {@code poolDeposit} on the first registration
-   * (a re-registration charges nothing), which depends on the registered-pool set we do not track —
-   * so a tx carrying a pool registration is excluded.
+   * (a re-registration charges nothing), which depends on the registered-pool set: with a live
+   * {@link CertState} wired ({@link #setCertState}, HE-B4) the first-vs-re-registration is known
+   * and the deposit accounted; without it a pool-registration tx is excluded (the carve-out).
    */
   private void requireValueConservation(Transaction tx) {
     requireAssetConservation(tx); // native assets are independent of ADA deposits
     Certificates certs = tx.certificates();
-    if (certs.poolRegistration()) {
-      // The pool deposit (500 ADA) is charged only on the FIRST registration of a given pool; a
-      // re-registration charges nothing. Which case applies depends on the registered-pool set,
-      // which we do not track — so we cannot compute the exact ADA balance. Skip the ADA equality
-      // for pool-registration txs (asset conservation above still holds). cardano-node accepts such
-      // a tx; enforcing equality here wrongly rejects a legitimate first-time pool registration
-      // (TX-11) — a reject-divergence that, on a validating mempool/relay, censors the tx and (when
-      // wired into block adoption) would halt the node on a perfectly valid block.
+    if (certs.poolRegistration() && (certState == null || pparams == null)) {
+      // CARVE-OUT (pre-CertState): the pool deposit (500 ADA) is charged only on the FIRST
+      // registration of a given pool; a re-registration charges nothing. Which case applies depends
+      // on the registered-pool set. Without a live CertState we cannot tell, so we skip the ADA
+      // equality for pool-registration txs (asset conservation above still holds) rather than
+      // wrongly reject a legitimate first-time registration (TX-11). With a CertState wired (HE-B4)
+      // we DO account it below.
       return;
     }
     // Coins are uint64 on the wire (CDDL {@code coin = uint}, the full [0, 2^64-1]) but bean
@@ -1101,6 +1119,19 @@ public final class LedgerValidator {
     // govActionDeposit) would fail conservation.
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
       produced = produced.add(u64(proposal.deposit()));
+    }
+    // HE-B4: account each pool registration's deposit (reached only with a live CertState +
+    // pparams,
+    // per the carve-out above). A FIRST registration — the pool is not yet in CertState — pays
+    // poolDeposit on the produced side; a re-registration of an already-registered pool pays
+    // nothing.
+    if (certs.poolRegistration()) {
+      for (Cert c : certs.certs()) {
+        if (c instanceof Cert.PoolRegister pr
+            && !certState.isPoolRegistered(HEX.formatHex(pr.poolId()))) {
+          produced = produced.add(u64(pparams.poolDeposit()));
+        }
+      }
     }
     if (certs.keyRegistrations() != 0 || certs.keyDeregistrations() != 0) {
       // Key deposits depend on pparams; when unavailable, skip deposit adjustments
