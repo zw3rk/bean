@@ -20,6 +20,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 
@@ -47,12 +49,25 @@ public final class IngestMain {
     overlaySystemProperties(props);
 
     IngestConfig config = IngestConfig.fromProperties(props);
-    // Write both feeds: events.jsonl (human / direct ClickHouse load) and events.cbor.log
-    // (machine-readable, replayed by downstream consumers like the fork-tracker).
-    MetadataSink metadata =
-        new CompositeMetadataSink(
-            new JsonlMetadataSink(config.metadataFile()),
-            new CborLogMetadataSink(config.eventLogFile()));
+    // Local feeds, always written: events.jsonl (human / load.sh backfill) and events.cbor.log
+    // (machine-readable, replayed by downstream consumers like the fork-tracker). When
+    // clickhouse.url is set, a ClickHouseSink additionally streams events straight into ClickHouse
+    // on each batch — the continuous, near-real-time path that retires the load.sh re-load cron;
+    // the local feeds then serve as the durable backfill / replay buffer.
+    List<MetadataSink> sinks = new ArrayList<>();
+    sinks.add(new JsonlMetadataSink(config.metadataFile()));
+    sinks.add(new CborLogMetadataSink(config.eventLogFile()));
+    String clickhouseUrl = props.getProperty("clickhouse.url", "").trim();
+    if (!clickhouseUrl.isEmpty()) {
+      sinks.add(
+          new ClickHouseSink(
+              clickhouseUrl,
+              props.getProperty("clickhouse.database", "sentry"),
+              props.getProperty("clickhouse.table", "events"),
+              props.getProperty("clickhouse.user", ""),
+              props.getProperty("clickhouse.password", "")));
+    }
+    MetadataSink metadata = new CompositeMetadataSink(sinks.toArray(new MetadataSink[0]));
     IngestServer server =
         new IngestServer(config, new LocalFsObjectStore(config.objectRoot()), metadata);
     CountDownLatch shutdown = new CountDownLatch(1);
@@ -65,11 +80,12 @@ public final class IngestMain {
                 }));
     server.start();
     System.err.printf(
-        "📥 bean-sentry-ingest up on %s:%d (data=%s, auth=%s)%n",
+        "📥 bean-sentry-ingest up on %s:%d (data=%s, auth=%s, clickhouse=%s)%n",
         config.host(),
         server.port(),
         config.dataDir(),
-        config.authToken().isEmpty() ? "open" : "bearer-token");
+        config.authToken().isEmpty() ? "open" : "bearer-token",
+        clickhouseUrl.isEmpty() ? "off" : "on");
     shutdown.await();
   }
 

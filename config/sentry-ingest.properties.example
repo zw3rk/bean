@@ -17,3 +17,16 @@ ingest.auth.token =
 # Reject request bodies larger than this (DoS guard). Match the edge's collector.max.batch.bytes.
 # ingest.max.body.bytes = 67108864
 # ingest.dedup.size = 1000000
+
+# ── ClickHouse sink (continuous, near-real-time event load) ─────────────────────────────────
+# When clickhouse.url is set, the ingest streams events straight into ClickHouse on every batch
+# (one INSERT … FORMAT JSONEachRow per batch) — the continuous alternative to the load.sh
+# re-load cron (config/sentry-clickhouse/load.sh). The local events.jsonl / events.cbor.log feeds
+# are still written (backfill + downstream replay). A non-2xx makes the ingest reject the batch so
+# the edge re-sends from its spool; re-sends dedup via ReplacingMergeTree on event_id. Leave
+# clickhouse.url empty to disable.
+# clickhouse.url = http://127.0.0.1:8123
+# clickhouse.database = sentry
+# clickhouse.table = events
+# clickhouse.user =
+# clickhouse.password =
