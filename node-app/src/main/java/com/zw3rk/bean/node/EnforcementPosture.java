@@ -1,0 +1,88 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+/**
+ * The honest self-report of what the node actually enforces (HE-A3 / HE-E2, {@code
+ * lode/plan/honest-enforcing-node.md}). Rendered at startup so an operator can see the true
+ * per-layer × per-path posture — never a "fully validating node" claim that the wiring does not
+ * back.
+ *
+ * <p>The facts it encodes, all verified against the code:
+ *
+ * <ul>
+ *   <li><b>Header</b> — single-peer follow enforces only when {@code enforce} is on (the {@link
+ *       HeaderMonitor} throws, HE-A1/A2); the multi-peer follow always enforces structurally (the
+ *       per-peer {@code PeerHeaderValidator} excludes an invalid header from fork choice). So
+ *       <b>multi-peer is the recommended enforcing topology</b> — a reject there means de-peer to a
+ *       valid chain, not halt.
+ *   <li><b>Phase-1</b> — the follow path enforces only when {@code enforce} is on ({@link
+ *       BlockValidator}); the mempool always enforces.
+ *   <li><b>Phase-2</b> — the follow path is <b>always monitor-only</b> and trusts the block's
+ *       {@code is_valid} flag (HE-C6 is the frontier that removes this); the mempool enforces.
+ * </ul>
+ *
+ * <p>Pure and deterministic so it is unit-tested directly; {@link #print} is the I/O wrapper.
+ */
+public final class EnforcementPosture {
+
+  private EnforcementPosture() {}
+
+  /**
+   * Render the posture banner.
+   *
+   * @param enforce the {@code BEAN_ENFORCE_VALIDATION} / {@code --enforce-validation} flag
+   * @param multiPeer whether the follow runs the multi-peer diffusion layer ({@code
+   *     --ledger-peers})
+   * @param peerCount the number of follow peers (0 for the single-peer path)
+   */
+  public static String banner(boolean enforce, boolean multiPeer, int peerCount) {
+    String headerSingle = enforce ? "enforce (halts)" : "monitor";
+    String headerMulti = "enforce (de-peers)"; // PeerHeaderValidator is always enforce-mode
+    String phase1Follow = enforce ? "enforce (halts)" : "monitor";
+    String topology =
+        multiPeer
+            ? ("multi-peer (" + peerCount + " peer" + (peerCount == 1 ? "" : "s") + ")")
+            : "single-peer";
+    StringBuilder b = new StringBuilder();
+    b.append("══ enforcement posture ══════════════════════════════════════════\n");
+    b.append(" topology : ").append(topology);
+    if (!multiPeer) {
+      b.append("   (multi-peer --ledger-peers is the recommended enforcing topology)");
+    }
+    b.append('\n');
+    b.append(" header   : single-peer ")
+        .append(headerSingle)
+        .append("  |  multi-peer ")
+        .append(headerMulti)
+        .append('\n');
+    b.append(" phase-1  : follow ").append(phase1Follow).append("  |  mempool enforce\n");
+    b.append(" phase-2  : follow MONITOR-only (trusts is_valid)  |  mempool enforce\n");
+    if (!enforce) {
+      b.append(
+          " note     : follow validates and LOGS divergences; it does not reject. Set"
+              + " BEAN_ENFORCE_VALIDATION=1 to reject (header + phase-1).\n");
+    }
+    b.append("═════════════════════════════════════════════════════════════════");
+    return b.toString();
+  }
+
+  /** Print {@link #banner} to stdout (the startup self-report). */
+  public static void print(boolean enforce, boolean multiPeer, int peerCount) {
+    System.out.println(banner(enforce, multiPeer, peerCount));
+  }
+}

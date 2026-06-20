@@ -750,6 +750,10 @@ public final class FullNodeMain {
                 });
       }
 
+      // HE-A3 / HE-E2: print the honest per-layer × per-path enforcement posture before following,
+      // so an operator sees exactly what the node enforces vs only monitors (never an overclaim).
+      EnforcementPosture.print(enforceValidation, !peers.isEmpty(), peers.size());
+
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.
