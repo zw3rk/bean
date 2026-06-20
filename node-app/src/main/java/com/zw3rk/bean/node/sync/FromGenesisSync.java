@@ -716,46 +716,40 @@ public final class FromGenesisSync {
     return null;
   }
 
-  /** Collect up to {@code n} ordered points via pipelined ChainSync rounds (≤ the pipeline cap). */
+  /**
+   * Collect up to {@code n} ordered points with CONTINUOUS pipelining (Fix A1): keep up to {@link
+   * #CHAINSYNC_PIPELINE} {@code MsgRequestNext} in flight at <em>all</em> times — top up on every
+   * reply rather than draining and refilling per fixed batch — so the connection never idles
+   * between rounds (the batched 500-drain-500-refill left the pipe empty while replies were
+   * processed, which is part of why the header stage paced the whole sync). Total sent never
+   * exceeds {@code n} (so no point is fetched-but-discarded), and at the peer's tip (the first
+   * non-RollForward) it stops requesting and drains the outstanding replies. Returns fewer than
+   * {@code n} at the tip.
+   */
   private List<Point> collectUnit(ChainSyncClient cs, int n) {
-    List<Point> pts = new ArrayList<>(n);
-    while (pts.size() < n) {
-      List<Point> round = nextWindow(cs, Math.min(CHAINSYNC_PIPELINE, n - pts.size()));
-      if (round.isEmpty()) {
-        break; // tip
-      }
-      pts.addAll(round);
-      if (round.size() < Math.min(CHAINSYNC_PIPELINE, n - (pts.size() - round.size()))) {
-        break; // tip mid-round
+    List<Point> pts = new ArrayList<>(Math.min(n, 4096));
+    int depth = Math.min(CHAINSYNC_PIPELINE, n);
+    int sent = 0;
+    int received = 0;
+    boolean tip = false;
+    for (; sent < depth; sent++) {
+      cs.sendRequestNext(); // prime: up to `depth` requests in flight
+    }
+    while (received < sent) {
+      ChainSyncMessage m = cs.receiveNext();
+      received++;
+      if (m instanceof ChainSyncMessage.RollForward rf) {
+        EraHeaderPoint p = EraHeaderPoint.fromNs8Header(rf.header(), byronSlotsPerEpoch);
+        pts.add(new Point(p.slot(), p.headerHash()));
+        if (!tip && sent < n && sent - received < depth) {
+          cs.sendRequestNext(); // top up: keep ~`depth` in flight, never exceeding `n` total
+          sent++;
+        }
+      } else {
+        tip = true; // the peer's tip (AwaitReply/RollBackward) — stop requesting; drain the rest
       }
     }
     return pts;
-  }
-
-  /**
-   * Pipeline {@code w} {@code MsgRequestNext} and collect that many RollForward points, draining
-   * the rest at the peer's tip (the first non-RollForward reply).
-   */
-  private List<Point> nextWindow(ChainSyncClient cs, int w) {
-    for (int i = 0; i < w; i++) {
-      cs.sendRequestNext();
-    }
-    List<Point> points = new ArrayList<>(w);
-    int outstanding = w;
-    for (int i = 0; i < w; i++) {
-      ChainSyncMessage m = cs.receiveNext();
-      outstanding--;
-      if (m instanceof ChainSyncMessage.RollForward rf) {
-        EraHeaderPoint p = EraHeaderPoint.fromNs8Header(rf.header(), byronSlotsPerEpoch);
-        points.add(new Point(p.slot(), p.headerHash()));
-      } else {
-        break;
-      }
-    }
-    for (int i = 0; i < outstanding; i++) {
-      cs.receiveNext();
-    }
-    return points;
   }
 
   private Mux connect(Peer peer, int timeoutMs) {
