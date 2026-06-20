@@ -181,6 +181,21 @@ The master safety argument and the specific guarantees:
 `dangling=0, witness=0, conservation=0` across all ~122 M txs and every era, and
 the network sync reports `chainLinkViol=0, witnessViol=0` to tip.
 
+**Full to-tip confirmation (2026-06-21, post-fix).** A fresh from-genesis → live
+tip run reached the full settled tip (**240 GB**: 200 GB @ 42 m, 239 GB @ 50 m)
+with **`[CLINK]=0`** and then caught up cleanly — a `jcmd` dump showed the terminal
+state (header parked in `receiveNext` await-reply at the live tip, all 64 fetch
+workers idle, store in `lock.wait` for the next volatile unit), exactly a healthy
+caught-up follower. The store-stall diagnostic `[WEDGE]` fired 6× but **every dump
+was benign** (`inAssigned=true inHedged=true` with db still growing — Fix B
+re-fetched a straggler and recovered); `[CLINK]` stayed 0 throughout. This is the
+direct refutation of the original near-tip symptom (which was the short-fetch chain
+gap, now fixed). *Caveat:* at the never-terminating tip the in-flight permit
+semaphore reads ~full (`inFlight=193/194`) with the pipeline empty — a **cosmetic
+permit-counter leak**, not lost data: db = the full settled tip (a ~193-unit
+shortfall would be ~10 GB smaller), `[CLINK]=0`, and the bounded `--max` runs prove
+exact-count completeness. See §6.
+
 ---
 
 ## 6. What's next
@@ -192,6 +207,15 @@ the network sync reports `chainLinkViol=0, witnessViol=0` to tip.
   scoped in [turbo-p2p-sync.md](../../plan/turbo-p2p-sync.md) §Fix A.
 - **More cores** for the store (validation already parallel) — the store is now the
   limiter once the header is fixed.
+- **Cosmetic `inFlight` permit-counter leak** (low priority). At a never-terminating
+  to-tip run the permit semaphore drifts to ~full (`193/194`) by the time the sync is
+  caught up, with the pipeline empty and the data **provably complete** (db = full
+  settled tip, `[CLINK]=0`, bounded-run exact-count proof) — so it's a counting
+  artifact, not lost blocks. Harmless in practice: it caps *following* concurrency to
+  1 (fine at ~1 block/20 s) and a resume starts with a fresh semaphore. Pre-existing
+  (visible before the short-fetch fix). Pinning the exact acquire/release imbalance
+  needs the same focused per-permit instrumentation the short-fetch bug got; it does
+  not affect correctness, so it's deferred.
 
 ---
 
