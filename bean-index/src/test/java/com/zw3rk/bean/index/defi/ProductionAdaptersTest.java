@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -50,7 +50,8 @@ final class ProductionAdaptersTest {
   void minswapV2DecodesDatumReserves() {
     byte[] poolCred = HEX.parseHex(MinswapV2Adapter.MAINNET_POOL_SCRIPT_HASH);
     AssetId authNft =
-        new AssetId(HEX.parseHex(MinswapV2Adapter.MAINNET_AUTH_POLICY), MinswapV2Adapter.AUTH_ASSET_NAME);
+        new AssetId(
+            HEX.parseHex(MinswapV2Adapter.MAINNET_AUTH_POLICY), MinswapV2Adapter.AUTH_ASSET_NAME);
     byte[] tokenPolicy = Fixtures.hash28(0x0A);
     byte[] tokenName = "TKN".getBytes(StandardCharsets.UTF_8);
     AssetId token = new AssetId(tokenPolicy, tokenName);
@@ -59,14 +60,16 @@ final class ProductionAdaptersTest {
     long tokenReserve = 750_000_000L;
     byte[] datum = minswapDatum(tokenPolicy, tokenName, adaReserve, tokenReserve);
 
-    // Pool UTxO: at the pool payment-script credential, holding the auth NFT (value reserves ignored).
+    // Pool UTxO: at the pool payment-script credential, holding the auth NFT (value reserves
+    // ignored).
     Match pool =
         Match.created(
             new OutputRef(Fixtures.txId(0x30), 0),
             0,
             scriptAddress(poolCred, 0x11),
             adaReserve, // coin is NOT used by Minswap (reserves come from the datum)
-            new MultiAsset(Map.of(authNft, BigInteger.ONE, token, BigInteger.valueOf(tokenReserve))),
+            new MultiAsset(
+                Map.of(authNft, BigInteger.ONE, token, BigInteger.valueOf(tokenReserve))),
             Match.DatumRef.ofInline(new byte[32], datum),
             null,
             Fixtures.point(100, 0xA1));
@@ -75,7 +78,8 @@ final class ProductionAdaptersTest {
     DexPool dp = registry.price(pool).orElseThrow();
     assertEquals("minswap-v2", dp.protocol());
     assertEquals(BigInteger.valueOf(adaReserve), dp.adaReserve(), "reserveA from datum field 4");
-    assertEquals(BigInteger.valueOf(tokenReserve), dp.tokenReserve(), "reserveB from datum field 5");
+    assertEquals(
+        BigInteger.valueOf(tokenReserve), dp.tokenReserve(), "reserveB from datum field 5");
     assertEquals(token, dp.token());
     assertEquals(2.0, dp.priceLovelacePerToken(), 1e-9);
 
@@ -115,9 +119,14 @@ final class ProductionAdaptersTest {
             null,
             Fixtures.point(100, 0xA1));
 
-    DexPool dp = new AdapterRegistry().register(SundaeSwapV3Adapter.repoCompiled()).price(pool).orElseThrow();
+    DexPool dp =
+        new AdapterRegistry()
+            .register(SundaeSwapV3Adapter.repoCompiled())
+            .price(pool)
+            .orElseThrow();
     assertEquals("sundaeswap-v3", dp.protocol());
-    assertEquals(BigInteger.valueOf(coin - protocolFees), dp.adaReserve(), "coin minus protocol fees");
+    assertEquals(
+        BigInteger.valueOf(coin - protocolFees), dp.adaReserve(), "coin minus protocol fees");
     assertEquals(BigInteger.valueOf(tokenReserve), dp.tokenReserve());
     assertEquals(token, dp.token());
   }
@@ -168,7 +177,11 @@ final class ProductionAdaptersTest {
   /** Minswap V2 pool datum: {@code Constr(0, [stakeCred, ADA, token, lp, resA, resB, ...])}. */
   private static byte[] minswapDatum(byte[] tokenPolicy, byte[] tokenName, long resA, long resB) {
     CborWriter w = new CborWriter().writeTag(121).writeArrayHeader(10);
-    w.writeTag(121).writeArrayHeader(1).writeTag(121).writeArrayHeader(1).writeBytes(Fixtures.hash28(1)); // 0 stake cred
+    w.writeTag(121)
+        .writeArrayHeader(1)
+        .writeTag(121)
+        .writeArrayHeader(1)
+        .writeBytes(Fixtures.hash28(1)); // 0 stake cred
     writeAsset(w, new byte[0], new byte[0]); // 1 assetA = ADA
     writeAsset(w, tokenPolicy, tokenName); // 2 assetB = token
     w.writeUInt(1_000_000L); // 3 total liquidity
@@ -181,7 +194,10 @@ final class ProductionAdaptersTest {
     return w.toByteArray();
   }
 
-  /** SundaeSwap V3 pool datum: {@code Constr(0, [id, assets, lp, bid, ask, feeMgr, open, protoFees])}. */
+  /**
+   * SundaeSwap V3 pool datum: {@code Constr(0, [id, assets, lp, bid, ask, feeMgr, open,
+   * protoFees])}.
+   */
   private static byte[] sundaeDatum(long protocolFees) {
     CborWriter w = new CborWriter().writeTag(121).writeArrayHeader(8);
     w.writeBytes(Fixtures.hash28(2)); // 0 identifier

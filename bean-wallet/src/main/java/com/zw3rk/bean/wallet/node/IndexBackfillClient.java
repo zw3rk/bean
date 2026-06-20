@@ -29,10 +29,11 @@ import java.util.Objects;
 
 /**
  * Backfills the wallet's transaction-history gap from a {@code bean-index} over its Kupo-compatible
- * HTTP API (ADR-0011 — the index's first internal consumer). When the wallet has been offline it may
- * miss outputs to its addresses; rather than re-scan the chain it asks an index that already tracks
- * every output: {@code GET /matches/{address}} returns the address's match history (created/spent),
- * which the wallet merges into {@link com.zw3rk.bean.wallet.state.TxHistory}.
+ * HTTP API (ADR-0011 — the index's first internal consumer). When the wallet has been offline it
+ * may miss outputs to its addresses; rather than re-scan the chain it asks an index that already
+ * tracks every output: {@code GET /matches/{address}} returns the address's match history
+ * (created/spent), which the wallet merges into {@link
+ * com.zw3rk.bean.wallet.state.TxHistory}.
  *
  * <p>This is a plain HTTP client: {@code bean-wallet} cannot compile-depend on {@code bean-index}
  * (that is an upward module edge), so the coupling is over the wire, not the classpath.
@@ -53,11 +54,12 @@ public final class IndexBackfillClient {
   }
 
   /**
-   * The current <em>unspent</em> outputs at {@code bech32Address} known to the index. (Backfill fills
-   * the wallet's UTxO set; spent matches are filtered out — {@link #matchesAt} returns the full
-   * lifecycle if the caller wants history.)
+   * The current <em>unspent</em> outputs at {@code bech32Address} known to the index. (Backfill
+   * fills the wallet's UTxO set; spent matches are filtered out — {@link #matchesAt} returns the
+   * full lifecycle if the caller wants history.)
    */
-  public List<BackfilledMatch> unspentAt(String bech32Address) throws IOException, InterruptedException {
+  public List<BackfilledMatch> unspentAt(String bech32Address)
+      throws IOException, InterruptedException {
     List<BackfilledMatch> out = new ArrayList<>();
     for (BackfilledMatch m : matchesAt(bech32Address)) {
       if (!m.spent()) {
@@ -67,8 +69,12 @@ public final class IndexBackfillClient {
     return out;
   }
 
-  /** Every match (created, possibly spent) at {@code bech32Address}, per the index's {@code /matches}. */
-  public List<BackfilledMatch> matchesAt(String bech32Address) throws IOException, InterruptedException {
+  /**
+   * Every match (created, possibly spent) at {@code bech32Address}, per the index's {@code
+   * /matches}.
+   */
+  public List<BackfilledMatch> matchesAt(String bech32Address)
+      throws IOException, InterruptedException {
     HttpRequest req =
         HttpRequest.newBuilder(URI.create(baseUrl + "/matches/" + bech32Address))
             .header("Accept", "application/json")
@@ -76,7 +82,8 @@ public final class IndexBackfillClient {
             .build();
     HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
     if (resp.statusCode() != 200) {
-      throw new IOException("bean-index returned HTTP " + resp.statusCode() + " for " + bech32Address);
+      throw new IOException(
+          "bean-index returned HTTP " + resp.statusCode() + " for " + bech32Address);
     }
     return parseMatches(resp.body());
   }
@@ -116,5 +123,10 @@ public final class IndexBackfillClient {
 
   /** One output the index reported for an address — enough to rebuild the wallet's UTxO/history. */
   public record BackfilledMatch(
-      String transactionId, long outputIndex, String address, long coin, long createdSlot, boolean spent) {}
+      String transactionId,
+      long outputIndex,
+      String address,
+      long coin,
+      long createdSlot,
+      boolean spent) {}
 }

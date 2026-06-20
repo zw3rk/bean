@@ -32,7 +32,11 @@ final class NativeScriptIndexTest {
   void indexesNativeScriptBodyByHash() {
     // A signature native script: [0, key_hash] — the raw CBOR is what the script hash is over.
     byte[] raw =
-        new CborWriter().writeArrayHeader(2).writeUInt(0).writeBytes(Fixtures.hash28(0x55)).toByteArray();
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(Fixtures.hash28(0x55))
+            .toByteArray();
     byte[] hash = NativeScript.hashOf(raw);
     WitnessSet wits =
         new WitnessSet(
@@ -49,7 +53,15 @@ final class NativeScriptIndexTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(Fixtures.baseAddress(1, 2), 1_000_000L))), wits, null, true))));
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(
+                        0x10,
+                        List.of(),
+                        List.of(Fixtures.adaOut(Fixtures.baseAddress(1, 2), 1_000_000L))),
+                    wits,
+                    null,
+                    true))));
 
     ScriptEntry entry = idx.script(hash).orElseThrow();
     assertEquals(ScriptEntry.NATIVE, entry.language());

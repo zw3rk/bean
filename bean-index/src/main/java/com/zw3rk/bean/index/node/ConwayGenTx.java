@@ -21,11 +21,11 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import java.util.List;
 
 /**
- * The HardFork {@code GenTx} envelope LocalTxSubmission carries, for a standalone Conway transaction
- * (ADR-0011 — the submit proxy). ouroboros-consensus encodes a HardFork GenTx as {@code [eraIndex,
- * innerGenTx]}; for Conway the inner GenTx is the transaction wrapped CBOR-in-CBOR, so the wire form
- * is {@code [6, #6.24(bstr .cbor tx)]} (mirrors {@code node-app}'s GenTx, which bean-index cannot
- * depend on as it is at the same module rank).
+ * The HardFork {@code GenTx} envelope LocalTxSubmission carries, for a standalone Conway
+ * transaction (ADR-0011 — the submit proxy). ouroboros-consensus encodes a HardFork GenTx as {@code
+ * [eraIndex, innerGenTx]}; for Conway the inner GenTx is the transaction wrapped CBOR-in-CBOR, so
+ * the wire form is {@code [6, #6.24(bstr .cbor tx)]} (mirrors {@code node-app}'s GenTx, which
+ * bean-index cannot depend on as it is at the same module rank).
  */
 public final class ConwayGenTx {
 
@@ -34,7 +34,9 @@ public final class ConwayGenTx {
 
   private ConwayGenTx() {}
 
-  /** Wrap a standalone Conway transaction as a Conway HardFork GenTx: {@code [6, #6.24(bstr tx)]}. */
+  /**
+   * Wrap a standalone Conway transaction as a Conway HardFork GenTx: {@code [6, #6.24(bstr tx)]}.
+   */
   public static byte[] wrap(byte[] txCbor) {
     return new CborWriter()
         .writeArrayHeader(2)

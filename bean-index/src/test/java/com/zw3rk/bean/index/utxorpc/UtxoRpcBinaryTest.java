@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryBlockStore;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -41,7 +41,9 @@ final class UtxoRpcBinaryTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
     return index;
   }
 
@@ -96,7 +98,8 @@ final class UtxoRpcBinaryTest {
       byte[] request = new Protobuf().message(1, blockRef).toByteArray();
 
       byte[] resp = postProto(base, "/utxorpc.v1alpha.sync.SyncService/FetchBlock", request);
-      assertArrayEquals(block, firstNativeBytes(resp), "AnyChainBlock.native_bytes is the raw block");
+      assertArrayEquals(
+          block, firstNativeBytes(resp), "AnyChainBlock.native_bytes is the raw block");
     }
   }
 

@@ -62,7 +62,9 @@ final class WebSocketFraming {
   /** A decoded WebSocket frame — its opcode and unmasked payload. */
   record Frame(int opcode, byte[] payload) {}
 
-  /** Read one frame (client frames are masked per the RFC). Returns {@code null} at end of stream. */
+  /**
+   * Read one frame (client frames are masked per the RFC). Returns {@code null} at end of stream.
+   */
   static Frame readFrame(InputStream in) throws IOException {
     int b0 = in.read();
     if (b0 < 0) {
@@ -123,7 +125,16 @@ final class WebSocketFraming {
     } else {
       header =
           new byte[] {
-            (byte) (0x80 | opcode), 127, 0, 0, 0, 0, (byte) (n >>> 24), (byte) (n >>> 16), (byte) (n >>> 8), (byte) n
+            (byte) (0x80 | opcode),
+            127,
+            0,
+            0,
+            0,
+            0,
+            (byte) (n >>> 24),
+            (byte) (n >>> 16),
+            (byte) (n >>> 8),
+            (byte) n
           };
     }
     byte[] out = new byte[header.length + n];

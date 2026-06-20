@@ -30,15 +30,16 @@ import java.util.Set;
  * UTxO at a marketplace script address holding the NFT, with a datum encoding the ask (seller +
  * payouts). The floor is the minimum total ask among the <em>currently-unspent</em> listings of a
  * collection's policy at the marketplace address(es). Listing datum decode is per-marketplace
- * ({@link ListingDecoder}); {@link #firstIntDatumDecoder} is the worked shape (jpg.store V3's payout
- * amount is a plain lovelace integer in the datum). Production decoders read the live script
+ * ({@link ListingDecoder}); {@link #firstIntDatumDecoder} is the worked shape (jpg.store V3's
+ * payout amount is a plain lovelace integer in the datum). Production decoders read the live script
  * addresses + datum schema from each marketplace's contracts.
  */
 public final class NftMarketplace {
 
   /**
-   * jpg.store V3 ask/listing validator ({@code ask.spend}) script hash — where mainnet listing UTxOs
-   * sit (source: {@code jpg-store/contracts-v3} {@code lib/jpg/constants.ak} / {@code plutus.json}).
+   * jpg.store V3 ask/listing validator ({@code ask.spend}) script hash — where mainnet listing
+   * UTxOs sit (source: {@code jpg-store/contracts-v3} {@code lib/jpg/constants.ak} / {@code
+   * plutus.json}).
    */
   public static final String JPGSTORE_V3_ASK_SCRIPT_HASH =
       "c727443d77df6cff95dca383994f4c3024d03ff56b02ecc22b0f3f65";
@@ -56,7 +57,10 @@ public final class NftMarketplace {
    * {@code marketplaceAddressesHex}, or empty if none are listed.
    */
   public static OptionalLong floor(
-      InMemoryIndex index, byte[] policyId, Set<String> marketplaceAddressesHex, ListingDecoder decoder) {
+      InMemoryIndex index,
+      byte[] policyId,
+      Set<String> marketplaceAddressesHex,
+      ListingDecoder decoder) {
     Objects.requireNonNull(decoder, "decoder");
     long best = Long.MAX_VALUE;
     boolean found = false;
@@ -74,9 +78,10 @@ public final class NftMarketplace {
   }
 
   /**
-   * The collection floor, matching listings by <em>payment credential</em> rather than full address.
-   * A marketplace deploys one payment-script credential but its listing UTxOs carry many staking
-   * parts; this is the robust filter (and the one to use with {@link #JPGSTORE_V3_ASK_SCRIPT_HASH}).
+   * The collection floor, matching listings by <em>payment credential</em> rather than full
+   * address. A marketplace deploys one payment-script credential but its listing UTxOs carry many
+   * staking parts; this is the robust filter (and the one to use with {@link
+   * #JPGSTORE_V3_ASK_SCRIPT_HASH}).
    */
   public static OptionalLong floorByPaymentCredential(
       InMemoryIndex index, byte[] policyId, Set<String> paymentCredHexes, ListingDecoder decoder) {
@@ -104,8 +109,9 @@ public final class NftMarketplace {
    * The jpg.store V3 listing decoder. The ask datum is {@code Constr(0, [ payouts, owner ])} where
    * {@code payouts} (field&nbsp;0) is a list of {@code Payout = Constr(0, [ address, lovelace ])};
    * the marketplace fee is <em>implicit</em> (not in the payouts), {@code ≈ payouts_sum / 49} (the
-   * contract's {@code payouts_sum * 50 / 49 / 50}), so the buyer's total ask is {@code payouts_sum +
-   * fee}. Source: {@code jpg-store/contracts-v3} {@code validators/ask.ak} + {@code lib/jpg/utils.ak}.
+   * contract's {@code payouts_sum * 50 / 49 / 50}), so the buyer's total ask is {@code payouts_sum
+   * + fee}. Source: {@code jpg-store/contracts-v3} {@code validators/ask.ak} + {@code
+   * lib/jpg/utils.ak}.
    */
   public static ListingDecoder jpgStoreV3Decoder() {
     return utxo -> {
@@ -140,7 +146,10 @@ public final class NftMarketplace {
     };
   }
 
-  /** A worked decoder: the ask is the first integer field of the inline datum's top-level constructor. */
+  /**
+   * A worked decoder: the ask is the first integer field of the inline datum's top-level
+   * constructor.
+   */
   public static ListingDecoder firstIntDatumDecoder() {
     return utxo -> {
       if (utxo.datum().kind() != Match.DatumRef.Kind.INLINE) {

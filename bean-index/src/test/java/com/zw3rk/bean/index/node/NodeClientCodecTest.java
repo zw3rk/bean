@@ -58,7 +58,13 @@ final class NodeClientCodecTest {
 
   @Test
   void delegationsAndRewardsCarriesCredentialSet() {
-    byte[] credSet = new CborWriter().writeArrayHeader(1).writeArrayHeader(2).writeUInt(0).writeBytes(new byte[28]).toByteArray();
+    byte[] credSet =
+        new CborWriter()
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(new byte[28])
+            .toByteArray();
     CborReader r = new CborReader(MemorySegment.ofArray(LsqQueries.delegationsAndRewards(credSet)));
     r.readArrayHeader();
     r.readUInt();

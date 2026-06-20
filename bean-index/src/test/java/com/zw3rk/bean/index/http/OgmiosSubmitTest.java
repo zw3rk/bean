@@ -32,7 +32,10 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
-/** Ogmios {@code submitTransaction} proxies to a wired {@link TxSubmitter} — accept + reject (rules 4/8). */
+/**
+ * Ogmios {@code submitTransaction} proxies to a wired {@link TxSubmitter} — accept + reject (rules
+ * 4/8).
+ */
 final class OgmiosSubmitTest {
 
   private static final HexFormat HEX = HexFormat.of();

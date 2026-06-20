@@ -36,13 +36,13 @@ import java.util.Optional;
  * An Ogmios-compatible WebSocket bridge (ADR-0011) — Ogmios' native transport. The JDK has no
  * WebSocket server, so this hand-rolls the RFC&nbsp;6455 upgrade + framing ({@link
  * WebSocketFraming}) over a plain {@link ServerSocket}, one virtual thread per connection. The
- * request/response query methods (and {@code submitTransaction}) are shared with the HTTP bridge via
- * {@link OgmiosRpc}; this server adds the WebSocket-only <b>chain-sync firehose</b> — {@code
+ * request/response query methods (and {@code submitTransaction}) are shared with the HTTP bridge
+ * via {@link OgmiosRpc}; this server adds the WebSocket-only <b>chain-sync firehose</b> — {@code
  * findIntersection} + {@code nextBlock} streaming whole blocks (their raw era-tagged CBOR) from the
  * {@link BlockStore}, the Ogmios {@code includeCbor} shape.
  *
- * <p>The firehose is a per-connection forward cursor over block heights (no live tail-following yet —
- * it streams the retained history then reports the tip).
+ * <p>The firehose is a per-connection forward cursor over block heights (no live tail-following yet
+ * — it streams the retained history then reports the tip).
  */
 public final class OgmiosWebSocketServer implements AutoCloseable {
 
@@ -58,7 +58,10 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
   }
 
   public OgmiosWebSocketServer(
-      InMemoryIndex index, LedgerProjection projection, TxSubmitter submitter, BlockStore blockStore) {
+      InMemoryIndex index,
+      LedgerProjection projection,
+      TxSubmitter submitter,
+      BlockStore blockStore) {
     this.rpc = new OgmiosRpc(index, projection, submitter);
     this.blockStore = blockStore;
   }
@@ -162,7 +165,10 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
     return ogmios("findIntersection", result, id);
   }
 
-  /** Stream the next stored block forward, advancing {@code cursor[0]}; report the tip when caught up. */
+  /**
+   * Stream the next stored block forward, advancing {@code cursor[0]}; report the tip when caught
+   * up.
+   */
   private String nextBlock(Object id, long[] cursor) {
     Optional<byte[]> block =
         blockStore == null ? Optional.empty() : blockStore.blockByHeight(cursor[0]);

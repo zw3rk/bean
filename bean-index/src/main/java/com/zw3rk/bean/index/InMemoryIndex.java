@@ -21,7 +21,6 @@ import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -46,8 +45,8 @@ import java.util.Set;
  * ways (output-ref, address, payment/stake credential, policy, asset) — plus the side tables a Kupo
  * surface needs (datum-by-hash, script-by-hash, metadata-by-slot, tx-by-id) and the running asset
  * supply. It is the reference implementation behind {@link OutputRef}/{@link Match}; the off-heap
- * mmap backing ({@code IndexSegment}, ADR-0011 Tier&nbsp;0) is a separate, behaviour-identical store
- * differential-tested against this one.
+ * mmap backing ({@code IndexSegment}, ADR-0011 Tier&nbsp;0) is a separate, behaviour-identical
+ * store differential-tested against this one.
  *
  * <p><b>Rollback.</b> Every applied block records an inverse-op journal (bounded to {@code
  * maxRollbackDepth} ≈ k); {@link #rollbackTo} replays the inverses LIFO to undo a reorg precisely,
@@ -135,8 +134,10 @@ public final class InMemoryIndex {
     indexWitnessDatumsAndScripts(undo, btx.witnessSet());
 
     if (btx.valid()) {
-      // Phase-2-valid (or script-free): the regular inputs are spent and outputs created; mint applies.
-      // Inputs are taken in the canonical (sorted) order, which is the order a SPEND redeemer's index
+      // Phase-2-valid (or script-free): the regular inputs are spent and outputs created; mint
+      // applies.
+      // Inputs are taken in the canonical (sorted) order, which is the order a SPEND redeemer's
+      // index
       // points into (ledger RdmrPtr) — so spent_at.input_index and the attributed redeemer agree.
       List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
       Map<Integer, byte[]> spendRedeemers = spendRedeemers(btx.witnessSet(), inputs.size());
@@ -147,9 +148,7 @@ public final class InMemoryIndex {
       for (int j = 0; j < outputs.size(); j++) {
         createOutput(undo, new OutputRef(tx.txId(), j), blockIndex, outputs.get(j), point);
       }
-      tx.mint()
-          .quantities()
-          .forEach((asset, qty) -> applyMint(undo, asset, qty, point.slot()));
+      tx.mint().quantities().forEach((asset, qty) -> applyMint(undo, asset, qty, point.slot()));
     } else {
       // Phase-2-failed: only collateral is consumed; the collateral return output is placed at the
       // index just past the regular outputs (cardano-ledger Babbage CollateralReturn). No mint.
@@ -161,7 +160,11 @@ public final class InMemoryIndex {
       }
       if (coll.returnOutput() != null) {
         createOutput(
-            undo, new OutputRef(tx.txId(), tx.outputs().size()), blockIndex, coll.returnOutput(), point);
+            undo,
+            new OutputRef(tx.txId(), tx.outputs().size()),
+            blockIndex,
+            coll.returnOutput(),
+            point);
       }
     }
   }
@@ -180,7 +183,9 @@ public final class InMemoryIndex {
       putScript(undo, s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V3, s.cbor()));
     }
     for (WitnessSet.NativeScriptWitness ns : wits.nativeScripts()) {
-      byte[] raw = ns.rawScript(); // the original CBOR (the bytes scriptHash is over) — verbatim, no re-encode
+      byte[] raw =
+          ns.rawScript(); // the original CBOR (the bytes scriptHash is over) — verbatim, no
+      // re-encode
       if (raw != null) {
         putScript(undo, ns.scriptHash(), new ScriptEntry(ScriptEntry.NATIVE, raw));
       }
@@ -243,11 +248,11 @@ public final class InMemoryIndex {
       byte[] redeemer) {
     Match existing = matches.get(ref);
     if (existing == null || !existing.isUnspent()) {
-      // Spends an output created before our origin (backfill start), or already spent — nothing to mark.
+      // Spends an output created before our origin (backfill start), or already spent — nothing to
+      // mark.
       return;
     }
-    Match spent =
-        existing.withSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
+    Match spent = existing.withSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
     matches.put(ref, spent);
     undo.add(() -> matches.put(ref, existing));
     addToIndex(undo, bySpendingTx, HEX.formatHex(spendingTxId), ref);
@@ -355,7 +360,10 @@ public final class InMemoryIndex {
 
   // ================================ rollback ====================================================
 
-  /** Roll back so the tip becomes {@code target}, which must be a retained, previously-applied point. */
+  /**
+   * Roll back so the tip becomes {@code target}, which must be a retained, previously-applied
+   * point.
+   */
   public void rollbackTo(IndexPoint target) {
     Objects.requireNonNull(target, "target");
     while (tip != null && tip.compareTo(target) > 0 && !undoLog.isEmpty()) {
@@ -387,9 +395,9 @@ public final class InMemoryIndex {
    * An isolated, point-in-time read view (ADR-0011 concurrency): a frozen copy of the match set +
    * secondary keys + tip + supply, taken atomically under the ingest monitor. Readers query the
    * returned index lock-free while ingest continues mutating this one — so query throughput is not
-   * serialised against ingest. (The by-hash side tables — datum/script/metadata/tx — are not copied;
-   * the view serves the match/address/asset/UTxO reads. For a full off-heap read view see {@code
-   * SegmentMatchStore}.)
+   * serialised against ingest. (The by-hash side tables — datum/script/metadata/tx — are not
+   * copied; the view serves the match/address/asset/UTxO reads. For a full off-heap read view see
+   * {@code SegmentMatchStore}.)
    */
   public InMemoryIndex snapshot() {
     synchronized (this) {
@@ -460,7 +468,9 @@ public final class InMemoryIndex {
     return slot == null ? OptionalLong.empty() : OptionalLong.of(slot);
   }
 
-  /** Every match (created output), spent or not — the backing set for the {@code /matches} surface. */
+  /**
+   * Every match (created output), spent or not — the backing set for the {@code /matches} surface.
+   */
   public List<Match> allMatches() {
     List<Match> all = new ArrayList<>(matches.values());
     all.sort(MATCH_ORDER);
@@ -512,7 +522,10 @@ public final class InMemoryIndex {
       }
       m.spent()
           .ifPresent(
-              s -> bySpendingTx.computeIfAbsent(HEX.formatHex(s.spendingTxId()), k -> new HashSet<>()).add(ref));
+              s ->
+                  bySpendingTx
+                      .computeIfAbsent(HEX.formatHex(s.spendingTxId()), k -> new HashSet<>())
+                      .add(ref));
     }
     assetSupply.putAll(supplies);
     assetFirstMint.putAll(firstMints);

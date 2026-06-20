@@ -39,7 +39,8 @@ import java.util.Optional;
  * answers the methods the index can serve from its own state ({@code queryNetwork/tip}, {@code
  * queryLedgerState/utxo}, {@code queryLedgerState/governanceProposals}) and, with a {@link
  * TxSubmitter} wired, {@code submitTransaction} (proxied to a node's LocalTxSubmission). The
- * chain-sync firehose ({@code nextBlock}) is transport-specific and handled by the WebSocket server.
+ * chain-sync firehose ({@code nextBlock}) is transport-specific and handled by the WebSocket
+ * server.
  */
 final class OgmiosRpc {
 
@@ -94,7 +95,10 @@ final class OgmiosRpc {
   /** Whether {@code method} is one this RPC answers (vs. a transport-specific firehose method). */
   static boolean isQueryMethod(String method) {
     return switch (method == null ? "" : method) {
-      case "queryNetwork/tip", "queryLedgerState/utxo", "queryLedgerState/governanceProposals", "submitTransaction" ->
+      case "queryNetwork/tip",
+          "queryLedgerState/utxo",
+          "queryLedgerState/governanceProposals",
+          "submitTransaction" ->
           true;
       default -> false;
     };

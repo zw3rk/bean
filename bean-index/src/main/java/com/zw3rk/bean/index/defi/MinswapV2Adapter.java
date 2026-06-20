@@ -31,16 +31,17 @@ import java.util.Optional;
  * the min-UTxO/batching-ADA padding the value-based shape must subtract.
  *
  * <p>The datum is {@code Constr(alt=0, [ batchingStakeCred, assetA, assetB, totalLiquidity,
- * reserveA, reserveB, baseFeeA, baseFeeB, feeSharingOpt, allowDynamicFee ])} (10 fields), where each
- * asset is {@code Constr(0, [ policyId(bstr), assetName(bstr) ])} and ADA is the empty policy +
- * empty name. We read {@code reserveA = field[4]}, {@code reserveB = field[5]}, and the asset
- * identities from {@code field[1]}/{@code field[2]}. Source: {@code minswap/sdk}
- * {@code src/types/pool.ts} ({@code PoolV2.Datum}) + {@code amm-v2-specs.md} §3.3.5.2.
+ * reserveA, reserveB, baseFeeA, baseFeeB, feeSharingOpt, allowDynamicFee ])} (10 fields), where
+ * each asset is {@code Constr(0, [ policyId(bstr), assetName(bstr) ])} and ADA is the empty policy
+ * + empty name. We read {@code reserveA = field[4]}, {@code reserveB = field[5]}, and the asset
+ * identities from {@code field[1]}/{@code field[2]}. Source: {@code minswap/sdk} {@code
+ * src/types/pool.ts} ({@code PoolV2.Datum}) + {@code amm-v2-specs.md} §3.3.5.2.
  *
  * <p>Authentication (so a forged datum at the script address cannot spoof a pool): a genuine pool
- * UTxO sits at the pool payment-script credential <em>and</em> holds exactly the pool-authentication
- * NFT (policy {@code f5808c…96b4c}, asset name {@code "MSP"}). Mainnet identifiers are baked into
- * {@link #mainnet()} from {@code minswap/sdk} {@code src/types/constants.ts}.
+ * UTxO sits at the pool payment-script credential <em>and</em> holds exactly the
+ * pool-authentication NFT (policy {@code f5808c…96b4c}, asset name {@code "MSP"}). Mainnet
+ * identifiers are baked into {@link #mainnet()} from {@code minswap/sdk} {@code
+ * src/types/constants.ts}.
  *
  * <p>{@link DexPool} models an ADA/token pool, so this adapter decodes pools where one leg is ADA
  * (the price-in-ADA case); a token/token pool yields {@link Optional#empty()}.

@@ -22,10 +22,10 @@ import com.zw3rk.bean.network.protocols.era.Era;
 /**
  * LocalStateQuery (N2C protocol&nbsp;7) query encoders for the deployed Conway era (ADR-0011,
  * Tier&nbsp;2). A query is wrapped {@code BlockQuery → QueryIfCurrent → era → inner Shelley query}:
- * {@code [0, [0, [eraIndex, [tag]]]]} (no argument) or {@code [0, [0, [eraIndex, [tag, arg]]]]} (one
- * argument). The wrapping is verified against bean's own {@code LocalStateQueryDispatcher} and the
- * proven wallet client; the inner tags are the canonical Shelley/Conway {@code LedgerQuery} wire
- * tags ({@code Ouroboros.Consensus.Shelley.Ledger.Query}).
+ * {@code [0, [0, [eraIndex, [tag]]]]} (no argument) or {@code [0, [0, [eraIndex, [tag, arg]]]]}
+ * (one argument). The wrapping is verified against bean's own {@code LocalStateQueryDispatcher} and
+ * the proven wallet client; the inner tags are the canonical Shelley/Conway {@code LedgerQuery}
+ * wire tags ({@code Ouroboros.Consensus.Shelley.Ledger.Query}).
  *
  * <p>This is the client side of Tier-2: bean-index tracks the UTxO, not the ledger's
  * delegation/reward/stake state, so the reward amounts, live stake distribution, and pool set are
@@ -58,7 +58,10 @@ public final class LsqQueries {
     return wrap(tag).toByteArray();
   }
 
-  /** A QueryIfCurrent query carrying one pre-encoded CBOR argument: {@code [0, [0, [era, [tag, arg]]]]}. */
+  /**
+   * A QueryIfCurrent query carrying one pre-encoded CBOR argument: {@code [0, [0, [era, [tag,
+   * arg]]]]}.
+   */
   public static byte[] withArg(int tag, byte[] argCbor) {
     return new CborWriter()
         .writeArrayHeader(2)

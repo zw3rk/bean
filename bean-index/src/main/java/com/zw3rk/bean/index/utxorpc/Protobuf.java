@@ -37,7 +37,9 @@ final class Protobuf {
     return this;
   }
 
-  /** Append a length-delimited field {@code (fieldNumber, bytes)} — a {@code bytes}/{@code string}. */
+  /**
+   * Append a length-delimited field {@code (fieldNumber, bytes)} — a {@code bytes}/{@code string}.
+   */
   Protobuf bytes(int field, byte[] value) {
     key(field, 2);
     rawVarint(value.length);
@@ -45,7 +47,9 @@ final class Protobuf {
     return this;
   }
 
-  /** Append an embedded-message field (length-delimited, identical wire shape to {@link #bytes}). */
+  /**
+   * Append an embedded-message field (length-delimited, identical wire shape to {@link #bytes}).
+   */
   Protobuf message(int field, byte[] subMessage) {
     return bytes(field, subMessage);
   }

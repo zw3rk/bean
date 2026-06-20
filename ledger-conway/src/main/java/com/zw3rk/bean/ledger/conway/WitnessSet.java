@@ -82,10 +82,10 @@ public record WitnessSet(
   /** A native script paired with its (consensus) script hash, for credential matching. */
   public record NativeScriptWitness(byte[] scriptHash, NativeScript script, byte[] rawScript) {
     /**
-     * Defensively copies the byte[] components. {@code rawScript} is the original native-script CBOR
-     * — the exact bytes {@code scriptHash} is computed over — retained so an indexer can serve the
-     * script body verbatim (re-encoding the decoded {@link NativeScript} could fail to match the
-     * hash). It is {@code null} when not retained.
+     * Defensively copies the byte[] components. {@code rawScript} is the original native-script
+     * CBOR — the exact bytes {@code scriptHash} is computed over — retained so an indexer can serve
+     * the script body verbatim (re-encoding the decoded {@link NativeScript} could fail to match
+     * the hash). It is {@code null} when not retained.
      */
     public NativeScriptWitness {
       scriptHash = scriptHash == null ? null : scriptHash.clone();

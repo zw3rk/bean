@@ -32,23 +32,34 @@ title: "bean-index — remaining-work roadmap (post-implementation)"
   handshook, chain-synced, block-fetched and decoded 50 live wire blocks with no error.
 - **Oracle cross-check harness** (`OracleCrossCheck`) — diffs the index's unspent UTxO against an oracle's.
 
-**Remaining — documented seams (blocked on external resources, not in-module-completable):**
+**Landed (2026-06-20, second pass) — the previously-documented seams, now all implemented + tested:**
 
-- **Binary gRPC/HTTP-2 UtxoRPC transport** — needs the grpc-java/protobuf codegen toolchain. The **Connect-protocol
-  JSON transport is built** (a real U5C transport).
-- **Ogmios WebSocket firehose + `submitTransaction`** — needs a WebSocket server + the node's mini-protocols. The
-  **HTTP-POST JSON-RPC query subset is built**.
-- **Native-script bodies in `/scripts`** — needs `ledger-conway` to retain the raw native-script CBOR at decode
-  (the scriptHash is over the original bytes; re-encoding risks a hash mismatch). Plutus + reference scripts work.
-- **Tx submit/eval (#37) + reward/stake/treasury via LSQ (#38)** — need a node N2C/LSQ connection (darwin-2). The
-  N2C client lives in `node-app`; bean-index stays a leaf, so a co-located runner wires these.
-- **Production DEX (#40) / NFT-marketplace (#41) adapters** — need each protocol's live (mainnet) script addresses +
-  exact datum schemas from its contract repo; Preview has few/none. The **adapter framework + a worked
-  constant-product pricer + NFT-floor decoder are built** — production adapters register protocol-specific data.
-- **Kupo `--prune-utxo` + runtime `PUT/DELETE /patterns`** — Kupo extras (the static-pattern + full-history modes work).
-- **bean-wallet gap-backfill (#42)** — a bean-wallet runtime feature (HTTP-querying bean-index's `/matches` by its
-  addresses); `bean-wallet` cannot compile-depend on `bean-index` (that's an upward edge), so it's an HTTP-client
-  change in the wallet, not in bean-index.
+- **Binary protobuf UtxoRPC transport (#29)** — `UtxoRpcServer` content-negotiates `Content-Type: application/proto`
+  (Connect's binary unary transport) alongside JSON. A hand-written `Protobuf` codec + `U5cProto` encode the U5C
+  messages against the canonical `utxorpc/spec` field numbers (`ReadTip`/`ReadUtxos`/`FetchBlock`/`DumpHistory`,
+  leaning on the `native_bytes` raw-CBOR escape hatch) — byte-compatible without a protoc/grpc-java codegen toolchain
+  the offline build can't fetch.
+- **Ogmios WebSocket firehose + `submitTransaction` (#31/#37)** — `OgmiosWebSocketServer` hand-rolls RFC 6455 over a
+  `ServerSocket` (the JDK has no WS server) and streams whole blocks (`findIntersection` + `nextBlock`, the
+  `includeCbor` shape) from the `BlockStore`. The JSON-RPC dispatch is shared with the HTTP bridge via `OgmiosRpc`;
+  `submitTransaction` proxies to a wired `TxSubmitter`.
+- **Native-script bodies in `/scripts` (#33)** — `WitnessSet.NativeScriptWitness` retains the raw native-script CBOR
+  (the bytes the scriptHash is over); `InMemoryIndex` indexes it verbatim.
+- **Tx submit/eval (#37) + reward/stake/treasury via LSQ (#38)** — a pure `N2cClient` over a node's local Unix socket,
+  composed only from `network-mux` + `network-protocols` (no `node-app`/`bean-wallet` dep, so bean-index stays a
+  leaf): `submitTx` (LocalTxSubmission) + `LsqQueries` (QueryIfCurrent encoders for pparams/stake-distribution/
+  delegations+rewards/utxo). The live connection is gated on a node socket (darwin-2's is host-local).
+- **Production DEX (#40) / NFT-marketplace (#41) adapters** — `MinswapV2Adapter` (datum reserves + MSP auth NFT),
+  `SundaeSwapV3Adapter` (value reserves − protocol fees), and the `jpgStoreV3Decoder` (payouts + implicit fee), each
+  against the protocol's verified datum schema + mainnet identifiers (SundaeSwap's script hash flagged
+  parameter-dependent).
+- **Kupo `--prune-utxo` + runtime `PUT/DELETE /patterns`** — landed in the first pass (#34).
+- **bean-wallet gap-backfill (#42)** — `IndexBackfillClient` HTTP-queries bean-index's `/matches/{address}` (with a
+  minimal `IndexJson` reader, since `bean-wallet` can't compile-depend on `bean-index` — an upward edge).
+
+**Everything in this roadmap is now implemented + tested.** Remaining open work is purely *live validation* against a
+node (the N2C connection + DEX/NFT mainnet data + the oracle cross-check soak), which is environment-gated, not
+code-gated.
 
 ## The correction — what actually needs a node
 

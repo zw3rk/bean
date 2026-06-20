@@ -36,18 +36,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.Executors;
 
 /**
  * A UtxoRPC (U5C) surface over the <b>Connect protocol</b> on HTTP POST, with both transports
  * Connect offers: <b>JSON</b> (default) and <b>binary protobuf</b> ({@code Content-Type:
- * application/proto}, {@link U5cProto}) — the latter is the binary wire parity real U5C clients use,
- * achieved without a protoc/grpc-java codegen toolchain (which the offline build cannot fetch) by
- * hand-encoding the small messages against the canonical {@code utxorpc/spec} field numbers. Routes
- * are the fully-qualified RPC paths: {@code POST /utxorpc.v1alpha.query.QueryService/{ReadUtxos,
- * SearchUtxos,ReadData}} and {@code /utxorpc.v1alpha.sync.SyncService/{ReadTip,FetchBlock,
- * DumpHistory}}. In JSON, {@code bytes} are base64 and 64-bit ints are strings (proto-JSON).
+ * application/proto}, {@link U5cProto}) — the latter is the binary wire parity real U5C clients
+ * use, achieved without a protoc/grpc-java codegen toolchain (which the offline build cannot fetch)
+ * by hand-encoding the small messages against the canonical {@code utxorpc/spec} field numbers.
+ * Routes are the fully-qualified RPC paths: {@code POST
+ * /utxorpc.v1alpha.query.QueryService/{ReadUtxos, SearchUtxos,ReadData}} and {@code
+ * /utxorpc.v1alpha.sync.SyncService/{ReadTip,FetchBlock, DumpHistory}}. In JSON, {@code bytes} are
+ * base64 and 64-bit ints are strings (proto-JSON).
  */
 public final class UtxoRpcServer implements AutoCloseable {
 
@@ -63,10 +63,14 @@ public final class UtxoRpcServer implements AutoCloseable {
     this(index, null);
   }
 
-  /** With a {@link BlockStore} wired, the sync RPCs ({@code FetchBlock}/{@code DumpHistory}) serve whole blocks. */
+  /**
+   * With a {@link BlockStore} wired, the sync RPCs ({@code FetchBlock}/{@code DumpHistory}) serve
+   * whole blocks.
+   */
   public UtxoRpcServer(InMemoryIndex index, BlockStore blockStore) {
     Objects.requireNonNull(index, "index");
-    this.service = blockStore == null ? new UtxoRpcService(index) : new UtxoRpcService(index, blockStore);
+    this.service =
+        blockStore == null ? new UtxoRpcService(index) : new UtxoRpcService(index, blockStore);
   }
 
   public int start(int port) throws IOException {
@@ -108,11 +112,20 @@ public final class UtxoRpcServer implements AutoCloseable {
         respond(ex, 200, result);
       }
     } catch (RuntimeException bad) {
-      respond(ex, 400, Json.obj().str("code", "invalid_argument").str("message", String.valueOf(bad.getMessage())).build());
+      respond(
+          ex,
+          400,
+          Json.obj()
+              .str("code", "invalid_argument")
+              .str("message", String.valueOf(bad.getMessage()))
+              .build());
     }
   }
 
-  /** The Connect binary-protobuf transport: same RPCs as JSON, encoded over the {@link U5cProto} wire. */
+  /**
+   * The Connect binary-protobuf transport: same RPCs as JSON, encoded over the {@link U5cProto}
+   * wire.
+   */
   private void handleBinary(HttpExchange ex) throws IOException {
     try {
       String path = ex.getRequestURI().getPath();
@@ -120,7 +133,8 @@ public final class UtxoRpcServer implements AutoCloseable {
       byte[] result =
           switch (path) {
             case QUERY + "ReadUtxos" ->
-                U5cProto.encodeReadUtxosResponse(service.readUtxos(U5cProto.decodeReadUtxosRequest(req)));
+                U5cProto.encodeReadUtxosResponse(
+                    service.readUtxos(U5cProto.decodeReadUtxosRequest(req)));
             case SYNC + "ReadTip" -> U5cProto.encodeReadTipResponse(service.readTip());
             case SYNC + "FetchBlock" -> U5cProto.encodeBlockListResponse(fetchBlocks(req));
             case SYNC + "DumpHistory" -> U5cProto.encodeBlockListResponse(dumpHistory(req));
@@ -154,7 +168,9 @@ public final class UtxoRpcServer implements AutoCloseable {
     List<U5cTxoRef> refs = new ArrayList<>();
     for (Object k : asList(req.get("keys"))) {
       Map<String, Object> ref = asMap(k);
-      refs.add(new U5cTxoRef(B64D.decode((String) ref.get("hash")), ((Number) ref.get("index")).longValue()));
+      refs.add(
+          new U5cTxoRef(
+              B64D.decode((String) ref.get("hash")), ((Number) ref.get("index")).longValue()));
     }
     return items(service.readUtxos(refs));
   }
@@ -170,7 +186,12 @@ public final class UtxoRpcServer implements AutoCloseable {
       service
           .readData(hash)
           .ifPresent(
-              data -> items.raw(Json.obj().str("hash", B64E.encodeToString(hash)).str("data", B64E.encodeToString(data)).build()));
+              data ->
+                  items.raw(
+                      Json.obj()
+                          .str("hash", B64E.encodeToString(hash))
+                          .str("data", B64E.encodeToString(data))
+                          .build()));
     }
     return Json.obj().raw("items", items.build()).build();
   }
@@ -178,7 +199,16 @@ public final class UtxoRpcServer implements AutoCloseable {
   private String readTip() {
     return service
         .readTip()
-        .map(t -> Json.obj().raw("tip", Json.obj().num("slot", t.slot()).str("hash", B64E.encodeToString(t.hash())).build()).build())
+        .map(
+            t ->
+                Json.obj()
+                    .raw(
+                        "tip",
+                        Json.obj()
+                            .num("slot", t.slot())
+                            .str("hash", B64E.encodeToString(t.hash()))
+                            .build())
+                    .build())
         .orElse(Json.obj().nul("tip").build());
   }
 
@@ -207,12 +237,16 @@ public final class UtxoRpcServer implements AutoCloseable {
   }
 
   private static String utxo(Match m) {
-    Json.Obj txoRef = Json.obj().str("hash", B64E.encodeToString(m.ref().txId())).num("index", m.ref().index());
+    Json.Obj txoRef =
+        Json.obj().str("hash", B64E.encodeToString(m.ref().txId())).num("index", m.ref().index());
     return Json.obj().raw("txoRef", txoRef.build()).raw("cardano", cardanoOutput(m)).build();
   }
 
   private static String cardanoOutput(Match m) {
-    Json.Obj o = Json.obj().str("address", B64E.encodeToString(m.address())).str("coin", Long.toString(m.coin()));
+    Json.Obj o =
+        Json.obj()
+            .str("address", B64E.encodeToString(m.address()))
+            .str("coin", Long.toString(m.coin()));
 
     Map<String, List<Map.Entry<AssetId, BigInteger>>> byPolicy = new LinkedHashMap<>();
     for (Map.Entry<AssetId, BigInteger> e : m.assets().quantities().entrySet()) {
@@ -231,7 +265,8 @@ public final class UtxoRpcServer implements AutoCloseable {
                     .str("outputCoin", e.getValue().toString())
                     .build());
           }
-          multiasset.raw(Json.obj().str("policyId", policyB64).raw("assets", assets.build()).build());
+          multiasset.raw(
+              Json.obj().str("policyId", policyB64).raw("assets", assets.build()).build());
         });
     o.raw("assets", multiasset.build());
     if (m.datum().kind() != Match.DatumRef.Kind.NONE) {

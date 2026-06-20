@@ -26,13 +26,13 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * SundaeSwap V3 pool adapter (ADR-0011, Tier&nbsp;3). Unlike Minswap V2, SundaeSwap V3 holds the two
- * pool assets as <em>actual tokens in the UTxO value</em>; the datum carries metadata, not reserves.
- * The datum is {@code PoolDatum = Constr(alt=0, [ identifier, assets, circulatingLp, bidFeesPer10k,
- * askFeesPer10k, feeManagerOpt, marketOpen, protocolFees ])} (8 fields). For the ADA leg the
- * tradable reserve is the UTxO coin <em>minus {@code protocolFees} (field&nbsp;7)</em> — the ADA set
- * aside as collected protocol fees, which is not part of the pool. Source:
- * {@code SundaeSwap-finance/sundae-contracts} {@code lib/types/pool.ak}.
+ * SundaeSwap V3 pool adapter (ADR-0011, Tier&nbsp;3). Unlike Minswap V2, SundaeSwap V3 holds the
+ * two pool assets as <em>actual tokens in the UTxO value</em>; the datum carries metadata, not
+ * reserves. The datum is {@code PoolDatum = Constr(alt=0, [ identifier, assets, circulatingLp,
+ * bidFeesPer10k, askFeesPer10k, feeManagerOpt, marketOpen, protocolFees ])} (8 fields). For the ADA
+ * leg the tradable reserve is the UTxO coin <em>minus {@code protocolFees} (field&nbsp;7)</em> —
+ * the ADA set aside as collected protocol fees, which is not part of the pool. Source: {@code
+ * SundaeSwap-finance/sundae-contracts} {@code lib/types/pool.ak}.
  *
  * <p>This adapter reads reserves from the value rather than decoding the {@code assets} tuple
  * (field&nbsp;1): a genuine ADA/token pool's value is ADA plus exactly one other asset, which it
@@ -63,7 +63,9 @@ public final class SundaeSwapV3Adapter implements PoolAdapter {
         Objects.requireNonNull(poolPaymentCredHex, "poolPaymentCredHex").toLowerCase();
   }
 
-  /** The adapter configured with the repo-compiled (parameter-dependent) hash — verify before use. */
+  /**
+   * The adapter configured with the repo-compiled (parameter-dependent) hash — verify before use.
+   */
   public static SundaeSwapV3Adapter repoCompiled() {
     return new SundaeSwapV3Adapter(REPO_POOL_SCRIPT_HASH);
   }
@@ -99,10 +101,13 @@ public final class SundaeSwapV3Adapter implements PoolAdapter {
       return Optional.empty();
     }
     return Optional.of(
-        new DexPool(protocol(), BigInteger.valueOf(adaReserve), token.get().getKey(), tokenReserve));
+        new DexPool(
+            protocol(), BigInteger.valueOf(adaReserve), token.get().getKey(), tokenReserve));
   }
 
-  /** The single non-ADA asset in the pool value (an ADA/token pool), or empty if not exactly one. */
+  /**
+   * The single non-ADA asset in the pool value (an ADA/token pool), or empty if not exactly one.
+   */
   private static Optional<Map.Entry<AssetId, BigInteger>> singleToken(Match utxo) {
     Map<AssetId, BigInteger> q = utxo.assets().quantities();
     if (q.size() != 1) {

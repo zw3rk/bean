@@ -27,7 +27,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-/** The wallet backfills its UTxO/history from a bean-index over the Kupo {@code /matches} API (rules 4/8). */
+/**
+ * The wallet backfills its UTxO/history from a bean-index over the Kupo {@code /matches} API (rules
+ * 4/8).
+ */
 final class IndexBackfillClientTest {
 
   // Two outputs at the address: one unspent, one already spent (Kupo /matches shape, per KupoJson).

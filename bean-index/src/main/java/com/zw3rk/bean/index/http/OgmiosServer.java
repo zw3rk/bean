@@ -49,7 +49,9 @@ public final class OgmiosServer implements AutoCloseable {
     this(index, projection, null);
   }
 
-  /** With a {@link TxSubmitter} (e.g. an {@code N2cClient}) wired, {@code submitTransaction} works. */
+  /**
+   * With a {@link TxSubmitter} (e.g. an {@code N2cClient}) wired, {@code submitTransaction} works.
+   */
   public OgmiosServer(InMemoryIndex index, LedgerProjection projection, TxSubmitter submitter) {
     this.rpc = new OgmiosRpc(index, projection, submitter);
   }

@@ -33,12 +33,12 @@ import java.nio.file.Path;
 import java.util.Optional;
 
 /**
- * A pure node-to-client (N2C) client over a node's local Unix-domain socket (ADR-0011 — Tier-2 LSQ +
- * tx-submit proxy). It composes only {@code network-mux} + {@code network-protocols} primitives
+ * A pure node-to-client (N2C) client over a node's local Unix-domain socket (ADR-0011 — Tier-2 LSQ
+ * + tx-submit proxy). It composes only {@code network-mux} + {@code network-protocols} primitives
  * (mux over a {@link StreamBearer}, the N2C {@link NodeToClientHandshake}, {@link
- * LocalTxSubmissionClient}, {@link LocalStateQuery}) — so bean-index stays a leaf and does not depend
- * on {@code node-app}/{@code bean-wallet}. It powers the UtxoRPC/Ogmios submit proxy and the Tier-2
- * reward/stake queries the index cannot derive from the UTxO alone.
+ * LocalTxSubmissionClient}, {@link LocalStateQuery}) — so bean-index stays a leaf and does not
+ * depend on {@code node-app}/{@code bean-wallet}. It powers the UtxoRPC/Ogmios submit proxy and the
+ * Tier-2 reward/stake queries the index cannot derive from the UTxO alone.
  *
  * <p>Not thread-safe: a single connection serializes its protocols. Open one per worker, or guard
  * shared use externally.
@@ -61,8 +61,8 @@ public final class N2cClient implements TxSubmitter, AutoCloseable {
   }
 
   /**
-   * Connect to {@code socketPath}, run the N2C handshake for {@code networkMagic}, and return a ready
-   * client. Throws on a refused handshake or a transport failure.
+   * Connect to {@code socketPath}, run the N2C handshake for {@code networkMagic}, and return a
+   * ready client. Throws on a refused handshake or a transport failure.
    */
   public static N2cClient connect(Path socketPath, long networkMagic) throws IOException {
     SocketChannel socket = SocketChannel.open(StandardProtocolFamily.UNIX);

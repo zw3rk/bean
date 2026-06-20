@@ -20,9 +20,10 @@ import java.util.Optional;
 
 /**
  * Submits an era-wrapped {@code GenTx} to a node (ADR-0011 — the UtxoRPC/Ogmios submit proxy). The
- * index has no mempool of its own; it proxies the bytes to a node's LocalTxSubmission. The result is
- * {@link Optional#empty()} on accept, or the raw CBOR rejection reason (the era {@code ApplyTxErr})
- * on reject. {@link N2cClient} is the production implementation (over a Unix-domain socket).
+ * index has no mempool of its own; it proxies the bytes to a node's LocalTxSubmission. The result
+ * is {@link Optional#empty()} on accept, or the raw CBOR rejection reason (the era {@code
+ * ApplyTxErr}) on reject. {@link N2cClient} is the production implementation (over a Unix-domain
+ * socket).
  */
 @FunctionalInterface
 public interface TxSubmitter {

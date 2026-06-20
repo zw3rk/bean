@@ -32,7 +32,10 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
-/** Ogmios WebSocket bridge — RFC 6455 handshake + the chain-sync firehose ({@code nextBlock}) (rules 4/8). */
+/**
+ * Ogmios WebSocket bridge — RFC 6455 handshake + the chain-sync firehose ({@code nextBlock}) (rules
+ * 4/8).
+ */
 final class OgmiosWebSocketServerTest {
 
   private static final HexFormat HEX = HexFormat.of();
@@ -40,7 +43,8 @@ final class OgmiosWebSocketServerTest {
   @Test
   void acceptKeyMatchesRfc6455Example() {
     // The worked example from RFC 6455 §1.3.
-    assertEquals("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", WebSocketFraming.acceptKey("dGhlIHNhbXBsZSBub25jZQ=="));
+    assertEquals(
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", WebSocketFraming.acceptKey("dGhlIHNhbXBsZSBub25jZQ=="));
   }
 
   @Test

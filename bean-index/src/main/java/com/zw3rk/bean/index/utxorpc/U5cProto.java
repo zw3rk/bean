@@ -155,11 +155,15 @@ final class U5cProto {
     return msg.toByteArray();
   }
 
-  /** {@code ReadUtxosResponse { repeated AnyUtxoData items = 1 }} — each carries its {@code txo_ref}. */
+  /**
+   * {@code ReadUtxosResponse { repeated AnyUtxoData items = 1 }} — each carries its {@code
+   * txo_ref}.
+   */
   static byte[] encodeReadUtxosResponse(List<Match> matches) {
     Protobuf msg = new Protobuf();
     for (Match m : matches) {
-      byte[] txoRef = new Protobuf().bytes(1, m.ref().txId()).varint(2, m.ref().index()).toByteArray();
+      byte[] txoRef =
+          new Protobuf().bytes(1, m.ref().txId()).varint(2, m.ref().index()).toByteArray();
       byte[] anyUtxo = new Protobuf().message(2, txoRef).toByteArray();
       msg.message(1, anyUtxo);
     }
@@ -173,7 +177,8 @@ final class U5cProto {
   static byte[] encodeBlockListResponse(List<byte[]> rawBlocks) {
     Protobuf msg = new Protobuf();
     for (byte[] block : rawBlocks) {
-      msg.message(1, new Protobuf().bytes(1, block).toByteArray()); // AnyChainBlock { native_bytes = 1 }
+      msg.message(
+          1, new Protobuf().bytes(1, block).toByteArray()); // AnyChainBlock { native_bytes = 1 }
     }
     return msg.toByteArray();
   }
