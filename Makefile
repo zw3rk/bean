@@ -55,6 +55,7 @@ NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
 # node + wrangler devShell for cloud/coordinator-cf (the '\#' is a literal '#'; a bare # is a make comment)
 NIX_CF        := nix develop --accept-flake-config .\#coordinator-cf -c
+NIX_FLY       := nix develop --accept-flake-config .\#sentry-fly -c   # flyctl for cloud/sentry-fly
 # `:module:task` when MODULE is set, else the aggregate `task`.
 MOD            = $(if $(MODULE),:$(MODULE):,)
 
@@ -73,7 +74,8 @@ C_CY  := \033[36m
         corpus-export bench-replay bench bench-compare sync-master \
         genesis-replay ed25519-batch-lib forge-graph \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
-        coordinator-cf-test coordinator-cf-dev coordinator-cf-deploy
+        coordinator-cf-test coordinator-cf-dev coordinator-cf-deploy \
+        sentry-fly-deploy sentry-fly-logs sentry-fly-mem
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -204,6 +206,17 @@ coordinator-cf-dev: ## 🌩  Run the CF coordinator Worker locally (miniflare R2
 
 coordinator-cf-deploy: ## 🚀 Publish the CF coordinator Worker (needs wrangler login + wrangler.toml)
 	$(NIX_CF) sh -c 'cd cloud/coordinator-cf && wrangler deploy'
+
+sentry-fly-deploy: sentry-dist ## ✈  Build the sentry image + deploy ONE agent to fly.io (256MB; cloud/sentry-fly)
+	@rm -rf cloud/sentry-fly/sentry-agent
+	@cp -r build/sentry-dist/sentry-agent cloud/sentry-fly/sentry-agent
+	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly deploy'
+
+sentry-fly-logs: ## ✈  Tail the fly sentry's logs (watch for capture + any OOM restart)
+	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly logs'
+
+sentry-fly-mem: ## ✈  Peak memory the fly sentry has used (validate 256MB; bytes → /1048576 = MB)
+	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly ssh console -C "cat /sys/fs/cgroup/memory.peak"'
 
 # self-contained distributions (bin/ + lib/) for deployment — pure JDK, no native
 SENTRY_APPS  := sentry-ingest sentry-enricher sentry-forktracker sentry-agent

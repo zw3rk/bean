@@ -1,0 +1,46 @@
+# bean-sentry on fly.io
+
+Deploy ONE edge agent to fly.io to trial it live — and validate whether the **smallest** VM
+(`shared-cpu-1x` / **256 MB**) is enough before paying ~2× for 512 MB.
+
+The agent is **outbound-only** (dials Cardano peers + the coordinator; no inbound), so there are no
+`[[services]]` and no public IP. `flyctl` comes from nix (`make sentry-fly-*`); `fly deploy` builds
+the `Dockerfile` on fly's remote builder, so **no local docker** is needed.
+
+## Prereqs
+- The **coordinator** deployed (its URL + `AUTH_TOKEN`) — see `../coordinator-cf`.
+- `fly auth login` once.
+
+## Deploy
+```bash
+# 1. one-time: pick a globally-unique app name + region, then create the app
+fly apps create bean-sentry-preview            # then set the same name in fly.toml ([app])
+#    edit fly.toml: primary_region, SENTRY_COORDINATOR_URL (+ SENTRY_PEERS / network if not preview)
+
+# 2. the coordinator token as a SECRET (never in fly.toml)
+nix develop ../..#sentry-fly -c fly secrets set SENTRY_COORDINATOR_TOKEN=<AUTH_TOKEN> -a bean-sentry-preview
+
+# 3. build the bundle + image + deploy (from the repo root)
+make sentry-fly-deploy
+```
+
+## Validate the 256 MB question
+```bash
+make sentry-fly-logs   # expect "🛰  bean-sentry up", handshake_complete, captures — and NO restarts
+make sentry-fly-mem    # peak bytes the cgroup has used; ÷ 1048576 = MB. <~230 MB & stable ⇒ 256 is enough
+```
+- The JVM is tuned for 256 MB in `entrypoint.sh` (SerialGC, `-Xmx96m`, capped metaspace/code-cache,
+  `-Xss512k`, `-XX:+ExitOnOutOfMemoryError`). Measured heap in a live run was ~16 MB, so this *should*
+  fit — but the JVM's non-heap floor is the unknown this trial settles.
+- **If it OOMs** (logs show a restart / `ExitOnOutOfMemoryError`, or `memory.peak` pins at ~256 MB):
+  bump `memory = "512mb"` in `fly.toml` and `make sentry-fly-deploy` again. (Try `-Xmx64m` first if
+  you want to squeeze 256 a bit harder.)
+- Events spool locally for this trial (no `SENTRY_COLLECTOR_URL`); inspect with
+  `fly ssh console -C "head /data/out/events.jsonl"`. Bodies go to R2 via the coordinator — watch the
+  bucket fill under `raw/preview/…`.
+
+## After it's proven
+- Add the **ingest**: set `SENTRY_COLLECTOR_URL` (+ a secret `SENTRY_COLLECTOR_TOKEN`) so events flow
+  to the central pipeline → ClickHouse.
+- Fan out: `fly scale count N --region ams,fra,…` (the bloom dedups bodies across them — capture-once).
+  fly compute is uniformly priced across regions, so spread for ASN/geographic diversity, not cost.
