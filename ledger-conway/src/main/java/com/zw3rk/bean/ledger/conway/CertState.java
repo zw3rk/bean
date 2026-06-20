@@ -16,8 +16,16 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -185,6 +193,125 @@ public record CertState(
   /** Whether a DRep is registered (VState membership) — for DisallowedVoters (HE-B3). */
   public boolean isDRepRegistered(Credential cred) {
     return drepDeposits.containsKey(cred);
+  }
+
+  // ---- persistence (B2.6) --------------------------------------------------------------------
+
+  // Order credentials deterministically (key < script, then hash unsigned) so encode() is
+  // byte-deterministic — a reloaded state re-encodes identically, like the UTxO snapshot.
+  private static final Comparator<Credential> CRED_ORDER =
+      Comparator.comparing((Credential c) -> c.isScript())
+          .thenComparing(Credential::hash, Arrays::compareUnsigned);
+
+  /**
+   * Serialize to deterministic CBOR so a follower can persist the cert state alongside its UTxO
+   * snapshot and reload it on resume without re-folding from genesis (HE-B2.6, bean-side). The
+   * format is its own versioned blob, independent of {@link LedgerSnapshot}:
+   *
+   * <pre>
+   *   [ 1(version), [stakeEntry*], [delegEntry*], [poolEntry*], [drepEntry*] ]
+   *   stake/drepEntry = [ credTag, credHash, deposit ]   credTag: 1 key, 2 script
+   *   delegEntry      = [ credTag, credHash, poolId ]
+   *   poolEntry       = [ poolId, deposit ]
+   * </pre>
+   */
+  public byte[] encode() {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(5);
+    w.writeUInt(1); // version
+    writeCredLongMap(w, stakeDeposits);
+    writeDelegations(w);
+    writePoolDeposits(w);
+    writeCredLongMap(w, drepDeposits);
+    return w.toByteArray();
+  }
+
+  /** Reload a state produced by {@link #encode}. */
+  public static CertState decode(byte[] bytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(bytes));
+    r.readArrayHeader();
+    long version = r.readUInt();
+    if (version != 1) {
+      throw new IllegalStateException("unknown cert-state version " + version);
+    }
+    Map<Credential, Long> stake = readCredLongMap(r);
+    Map<Credential, String> deleg = readDelegations(r);
+    Map<String, Long> pools = readPoolDeposits(r);
+    Map<Credential, Long> dreps = readCredLongMap(r);
+    return new CertState(stake, deleg, pools, dreps);
+  }
+
+  private static void writeCredLongMap(CborWriter w, Map<Credential, Long> m) {
+    List<Map.Entry<Credential, Long>> es = new ArrayList<>(m.entrySet());
+    es.sort(Map.Entry.comparingByKey(CRED_ORDER));
+    w.writeArrayHeader(es.size());
+    for (Map.Entry<Credential, Long> e : es) {
+      Credential c = e.getKey();
+      w.writeArrayHeader(3).writeUInt(c.isScript() ? 2 : 1).writeBytes(c.hash()).writeUInt(e.getValue());
+    }
+  }
+
+  private void writeDelegations(CborWriter w) {
+    List<Map.Entry<Credential, String>> es = new ArrayList<>(delegations.entrySet());
+    es.sort(Map.Entry.comparingByKey(CRED_ORDER));
+    w.writeArrayHeader(es.size());
+    for (Map.Entry<Credential, String> e : es) {
+      Credential c = e.getKey();
+      w.writeArrayHeader(3)
+          .writeUInt(c.isScript() ? 2 : 1)
+          .writeBytes(c.hash())
+          .writeBytes(HexFormat.of().parseHex(e.getValue()));
+    }
+  }
+
+  private void writePoolDeposits(CborWriter w) {
+    List<Map.Entry<String, Long>> es = new ArrayList<>(poolDeposits.entrySet());
+    es.sort(Map.Entry.comparingByKey());
+    w.writeArrayHeader(es.size());
+    for (Map.Entry<String, Long> e : es) {
+      w.writeArrayHeader(2).writeBytes(HexFormat.of().parseHex(e.getKey())).writeUInt(e.getValue());
+    }
+  }
+
+  private static Map<Credential, Long> readCredLongMap(CborReader r) {
+    long n = r.readArrayHeader();
+    Map<Credential, Long> m = new HashMap<>();
+    for (long i = 0; i < n; i++) {
+      r.readArrayHeader();
+      m.put(readCred(r), r.readUInt());
+    }
+    return m;
+  }
+
+  private static Map<Credential, String> readDelegations(CborReader r) {
+    long n = r.readArrayHeader();
+    Map<Credential, String> m = new HashMap<>();
+    for (long i = 0; i < n; i++) {
+      r.readArrayHeader();
+      Credential c = readCred(r);
+      m.put(c, HexFormat.of().formatHex(bytes(r.readByteString())));
+    }
+    return m;
+  }
+
+  private static Map<String, Long> readPoolDeposits(CborReader r) {
+    long n = r.readArrayHeader();
+    Map<String, Long> m = new HashMap<>();
+    for (long i = 0; i < n; i++) {
+      r.readArrayHeader();
+      m.put(HexFormat.of().formatHex(bytes(r.readByteString())), r.readUInt());
+    }
+    return m;
+  }
+
+  private static Credential readCred(CborReader r) {
+    int tag = (int) r.readUInt();
+    byte[] hash = bytes(r.readByteString());
+    return tag == 2 ? Credential.scriptHash(hash) : Credential.keyHash(hash);
+  }
+
+  private static byte[] bytes(MemorySegment segment) {
+    return segment.toArray(ValueLayout.JAVA_BYTE);
   }
 
   // ---- helpers ------------------------------------------------------------------------------

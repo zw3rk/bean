@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -123,5 +124,58 @@ final class CertStateTest {
   void emptyHasNothingRegistered() {
     assertFalse(CertState.EMPTY.isStakeRegistered(keyCred(0x09)));
     assertTrue(CertState.EMPTY.poolDeposit("d3".repeat(28)).isEmpty());
+  }
+
+  @Test
+  void encodeDecodeRoundTrips() {
+    // HE-B2.6: a saved snapshot must carry the cert state so a follower can resume without
+    // re-folding from genesis. The codec is deterministic — re-encoding a decoded state is
+    // byte-identical — and covers both key- and script-credential variants.
+    Credential keyStaker = new Credential(false, fill(0x11));
+    Credential scriptStaker = new Credential(true, fill(0x22));
+    Credential drep = new Credential(false, fill(0x33));
+    String poolA = "aa".repeat(28);
+    String poolB = "bb".repeat(28);
+
+    CertState s =
+        CertState.EMPTY
+            .registerPool(poolA, 500_000_000L)
+            .registerPool(poolB, 400_000_000L)
+            .registerStakeKey(keyStaker, 2_000_000L)
+            .registerStakeKey(scriptStaker, 2_000_000L)
+            .delegate(keyStaker, poolA)
+            .delegate(scriptStaker, poolB)
+            .registerDRep(drep, 500_000_000L);
+
+    byte[] enc = s.encode();
+    CertState back = CertState.decode(enc);
+
+    // Round-trips every field.
+    assertTrue(back.isStakeRegistered(keyStaker));
+    assertTrue(back.isStakeRegistered(scriptStaker), "script credential preserved");
+    assertEquals(2_000_000L, back.stakeDeposit(keyStaker).orElseThrow());
+    assertEquals(poolA, back.delegationOf(keyStaker).orElseThrow());
+    assertEquals(poolB, back.delegationOf(scriptStaker).orElseThrow());
+    assertTrue(back.isPoolRegistered(poolA));
+    assertEquals(500_000_000L, back.poolDeposit(poolA).orElseThrow());
+    assertEquals(400_000_000L, back.poolDeposit(poolB).orElseThrow());
+    assertTrue(back.isDRepRegistered(drep));
+
+    // Deterministic: re-encoding the decoded state yields identical bytes.
+    assertArrayEquals(enc, back.encode(), "codec is deterministic");
+  }
+
+  @Test
+  void emptyStateRoundTrips() {
+    byte[] enc = CertState.EMPTY.encode();
+    CertState back = CertState.decode(enc);
+    assertFalse(back.isStakeRegistered(keyCred(0x01)));
+    assertArrayEquals(enc, back.encode());
+  }
+
+  private static byte[] fill(int b) {
+    byte[] hash = new byte[28];
+    Arrays.fill(hash, (byte) b);
+    return hash;
   }
 }
