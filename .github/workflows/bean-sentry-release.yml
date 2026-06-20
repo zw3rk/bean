@@ -1,9 +1,13 @@
-# Publish the pre-built bean-sentry bundle on a `bean-sentry-*` tag, so the flake's FOD just
-# fetches it (nix never rebuilds gradle — gradle can't reach the plugin portal in the nix sandbox).
-# Build happens in the dev shell, where gradle works normally.
+# On a `bean-sentry-<ver>` tag, build the pure-JDK bundle (gradle in the dev shell — gradle can't run
+# in the nix build sandbox) and publish it TWO ways:
+#   1. the dist tarball → the GitHub release, so the flake's FOD `packages.bean-sentry` can fetch it
+#      (the run prints the SRI hash; paste it + bump `version` in flake.nix to use that path);
+#   2. a prebuilt OCI image → GHCR — the nix `bean-sentry-image`, built against the just-built bundle
+#      (no fetch/hash chicken-egg in CI) — so deployment is just
+#      `fly deploy --image ghcr.io/<owner>/bean-sentry:<ver>` with no local build.
 #
-# Flow: tag `bean-sentry-<ver>` → this builds `bean-sentry-dist-<ver>.tar.gz` + uploads it to the
-# release → paste the printed hash + bump `version` in flake.nix's packages.bean-sentry.
+# NOTE: GHCR packages are private by default; make `bean-sentry` public (or give fly a GHCR pull
+# token) so `fly deploy --image …` can pull it.
 name: bean-sentry release
 
 on:
@@ -13,6 +17,7 @@ on:
 
 permissions:
   contents: write # create the release + upload the asset
+  packages: write # push the image to GHCR
 
 jobs:
   release:
@@ -26,13 +31,39 @@ jobs:
             accept-flake-config = true
 
       - name: Build the sentry bundle (gradle, in the dev shell)
+        id: bundle
         run: |
           VERSION="${GITHUB_REF_NAME#bean-sentry-}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           nix develop --accept-flake-config -c make sentry-release SENTRY_VERSION="$VERSION"
-          echo "Bundle hash (paste into flake.nix packages.bean-sentry):"
-          nix hash file --sri --type sha256 build/bean-sentry-dist-"$VERSION".tar.gz
+          HASH="$(nix hash file --sri --type sha256 build/bean-sentry-dist-"$VERSION".tar.gz)"
+          echo "::notice title=flake.nix::packages.bean-sentry version=$VERSION hash=$HASH"
 
       - name: Publish the bundle to the release
         uses: softprops/action-gh-release@v2
         with:
           files: build/bean-sentry-dist-*.tar.gz
+
+      - name: Build the OCI image (nix, against the just-built bundle) + push to GHCR
+        env:
+          VERSION: ${{ steps.bundle.outputs.version }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/bean-sentry
+        run: |
+          # Build the image against the LOCAL bundle so CI needs no released hash. x86_64-linux is
+          # native on the runner, and the image is fetch+wrap (no gradle), so this is fast.
+          nix build --accept-flake-config --impure -o image-result --expr "
+            let f = builtins.getFlake (toString ./.);
+                pkgs = import f.inputs.nixpkgs { system = \"x86_64-linux\"; };
+                bean-sentry = pkgs.callPackage ./nix/bean-sentry.nix {
+                  jdk = pkgs.temurin-bin-25;
+                  bundle = ./build/bean-sentry-dist-${VERSION}.tar.gz;
+                };
+            in pkgs.callPackage ./nix/bean-sentry-image.nix { inherit bean-sentry; }
+          "
+          echo '${{ secrets.GITHUB_TOKEN }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+          docker load -i image-result   # loads bean-sentry:latest
+          docker tag bean-sentry:latest "$IMAGE:$VERSION"
+          docker tag bean-sentry:latest "$IMAGE:latest"
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:latest"
+          echo "::notice title=image::pushed $IMAGE:$VERSION — deploy with: fly deploy --image $IMAGE:$VERSION"

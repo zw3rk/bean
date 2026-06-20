@@ -24,6 +24,16 @@ nix develop ../..#sentry-fly -c fly secrets set SENTRY_COORDINATOR_TOKEN=<AUTH_T
 make sentry-fly-deploy
 ```
 
+### Production alternative: the prebuilt nix image (GHCR)
+`make sentry-fly-deploy` uses the local `Dockerfile` (fly's remote builder) — simplest for a trial.
+For releases, the `.github/workflows/bean-sentry-release.yml` workflow builds the **nix
+`bean-sentry-image`** on a `bean-sentry-<ver>` tag and pushes it to **GHCR**, so you can skip the
+build entirely:
+```bash
+fly deploy --image ghcr.io/<owner>/bean-sentry:<ver>
+```
+(Make the GHCR `bean-sentry` package public, or give fly a GHCR pull token, so fly can pull it.)
+
 ## Validate the 256 MB question
 ```bash
 make sentry-fly-logs   # expect "🛰  bean-sentry up", handshake_complete, captures — and NO restarts
