@@ -50,8 +50,12 @@ public final class DeferredRules {
               "HE-C5 (from-genesis differential) gates the HE-C6 default-on"),
           new Deferred(
               "script_data_hash",
-              "decoded but not recomputed/matched (ConwayTx key 11)",
-              "HE-C3 (exact cost model + script_data_hash)"),
+              "the recompute mechanism is landed + byte-exact-tested (ScriptIntegrity: language"
+                  + " views + Blake2b256 over redeemers‖datums‖views); the live MATCH is gated —"
+                  + " it needs the original-wire redeemer/datum bytes retained through decode and"
+                  + " the live cost-model vectors (skipped in SnapshotLoader today), then runs"
+                  + " monitor-only before the flip",
+              "HE-C3 (ScriptIntegrity landed); live match gated like HE-C6"),
           new Deferred(
               "governance vote semantics",
               "DisallowedVoters / GovActionsDoNotExist / InvalidPrevGovActionId /"
