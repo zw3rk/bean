@@ -344,9 +344,18 @@ ran **bean's own from-genesis replay** over the same immutable: `make genesis-re
 `GenesisReplayMain`, which *does* read the cardano `NNNNN.chunk` immutable via `ImmutableChunk`) folded all
 26,691 chunks / **6.63M txs in 194 s** with **dangling=0, witness=0, conservation=0** and **liveUtxo =
 3,068,971** — within **25 UTxOs (0.0008%)** of the stock node's 3,068,996, the difference being exactly the
-immutable-tip-vs-live-tip gap (bean folded the settled immutable; the oracle was at the volatile tip). So bean's
-**from-genesis UTxO derivation is independently confirmed against a stock cardano-node, essentially exact**, on
-the full real chain.
+immutable-tip-vs-live-tip gap (bean folded the settled immutable; the oracle was at the volatile tip).
+
+**Gold-standard per-entry diff (2026-06-21).** A count match is only a proxy; we then dumped *both* full UTxO
+sets and diffed them key-by-key (`GenesisReplayMain --dump-utxo` ⇒ `txid#ix coin`; the oracle via streaming `jq`;
+`sort` + `comm` + `join`). Result: **3,068,904 keys common to both, with 0 coin mismatches** — every shared UTxO
+agrees byte-for-byte on both reference *and* lovelace. The entire symmetric difference is **67 only-in-bean** +
+**92 only-in-oracle** (net **+25** = the exact count delta), and it is all chain-tip volatile-window churn:
+only-in-bean = outputs bean still holds that the oracle spent in its few newer blocks; only-in-oracle = outputs
+*created* in those blocks bean's settled tip hasn't reached. They appear as whole/partial-transaction boundaries
+(e.g. `48537b01…` #0–#11 wholly in bean; `b4cd9dbc…` #27/29/30/31/32 selectively spent by the oracle) — the
+signature of a tip offset, **not** scattered value drift. So bean's **from-genesis UTxO derivation is exactly the
+stock node's on settled history**, proven per-entry, on the full real chain.
 
 *Correction to the earlier note:* the "three walls / no path" claim was wrong — it tested the wrong component.
 `OracleSoakMain` uses `storage/ImmutableDb` (bean's own single-file store, which indeed can't read a node's
