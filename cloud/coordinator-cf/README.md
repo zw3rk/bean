@@ -52,14 +52,20 @@ cd cloud/coordinator-cf
 wrangler kv namespace create BLOOM_KV   # paste the id into wrangler.toml
 # wrangler.toml: set r2_buckets.bucket_name to your bucket (default "bean-sentry")
 wrangler secret put AUTH_TOKEN          # bearer + PUT-capability HMAC key
-wrangler deploy
+wrangler deploy                         # provisions coordinator.kalxas.com (DNS + cert) too
 ```
+
+**Custom domain.** `wrangler.toml` binds the Worker to **`coordinator.kalxas.com`** (the intelligence
+platform). This requires **kalxas.com to be a Cloudflare zone in the same account** — add the domain
+to Cloudflare (point its nameservers) before the first deploy; wrangler then creates the DNS record +
+TLS cert automatically. Until the zone exists, comment out the `routes` line to deploy on the
+`*.workers.dev` subdomain.
 
 ## Point sentries at it
 
 ```properties
 profile = global-dedup
-coordinator.url = https://bean-sentry-coordinator.<your-subdomain>.workers.dev
+coordinator.url = https://coordinator.kalxas.com
 coordinator.token = <AUTH_TOKEN>
 ```
 

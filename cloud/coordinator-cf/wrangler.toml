@@ -5,6 +5,11 @@ name = "bean-sentry-coordinator"
 main = "src/worker.ts"
 compatibility_date = "2025-06-01"
 
+# Custom domain on the intelligence platform. kalxas.com must be a Cloudflare zone (same account);
+# `custom_domain = true` makes wrangler provision the DNS record + TLS cert for this hostname on
+# deploy, so sentries reach the coordinator at https://coordinator.kalxas.com (not *.workers.dev).
+routes = [{ pattern = "coordinator.kalxas.com", custom_domain = true }]
+
 # R2 — where bodies live; the Worker is the ONLY thing with bucket access.
 [[r2_buckets]]
 binding = "BUCKET"
