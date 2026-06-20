@@ -1405,18 +1405,35 @@ public final class FullNodeMain {
         watchedPools.add(beanPoolId);
         // This pool's live relative stake σ for an epoch, from the maintained pool distribution
         // (σ = 0 ⇒ no stake yet ⇒ leads nothing — correct before stake activation).
+        // Memoized per epoch (#58): σ comes from the epoch's FROZEN stake snapshot, so it is
+        // epoch-invariant, yet leadership is checked every slot — the un-cached
+        // poolDistributionForEpoch re-aggregates ~649 pools each call (measured ~58 ms, ~48 % of
+        // forge latency). One compute per epoch per pool instead of ~86 400.
+        //
+        // Correctness at the catch-up edge: while the ledger lags the wall-clock slot (e.g. just
+        // after a restart), a query for a not-yet-reached epoch returns an EMPTY distribution. We
+        // return null there so the memoizer does NOT cache that transient miss — otherwise the
+        // epoch would be poisoned with σ=0 and bean would not forge once it caught up. A present
+        // distribution with bean absent is a genuine 0 and IS cached.
+        java.util.function.LongFunction<Ratio> memoizedSigma =
+            EpochMemoizer.memoize(
+                epoch -> {
+                  java.util.Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> pd =
+                      tracker.poolDistributionForEpoch(epoch);
+                  if (pd.isEmpty()) {
+                    return null; // not available yet — recompute next slot, never memoize a miss
+                  }
+                  return pd.get().pools().stream()
+                      .filter(p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolId))
+                      .findFirst()
+                      .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
+                      .orElse(Ratio.ZERO); // present but bean absent ⇒ genuine 0, safe to cache
+                });
         java.util.function.LongFunction<Ratio> sigmaForEpoch =
-            epoch ->
-                tracker
-                    .poolDistributionForEpoch(epoch)
-                    .flatMap(
-                        pd ->
-                            pd.pools().stream()
-                                .filter(
-                                    p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolId))
-                                .findFirst())
-                    .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
-                    .orElse(Ratio.ZERO);
+            epoch -> {
+              Ratio r = memoizedSigma.apply(epoch);
+              return r != null ? r : Ratio.ZERO;
+            };
         // Q2 non-empty blocks: draw the body from the shared mempool. The supplier snapshots the
         // mempool for this forge tick (capturing exactly the txs it returns); onForged then drains
         // that captured set after the block is appended, so a tx submitted over N2C/N2N is forged
