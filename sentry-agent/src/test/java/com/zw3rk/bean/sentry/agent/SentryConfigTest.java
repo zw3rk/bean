@@ -70,6 +70,32 @@ final class SentryConfigTest {
   }
 
   @Test
+  void inboundPortsAndAdvertiseAddressesParse() {
+    Properties p = new Properties();
+    p.setProperty("networks", "preview,mainnet");
+    p.setProperty("preview.peers", "r:3001");
+    p.setProperty("preview.inbound.port", "3001");
+    p.setProperty("mainnet.peers", "m:3001"); // mainnet.inbound.port unset ⇒ 0 (no inbound)
+    p.setProperty("advertise.v4", "137.66.56.242");
+    p.setProperty("advertise.v6", "2a09:8280:1::12f:d029:0");
+    SentryConfig c = SentryConfig.fromProperties(p);
+    assertEquals(3001, c.networks().get(0).inboundPort(), "preview inbound port");
+    assertEquals(0, c.networks().get(1).inboundPort(), "unset ⇒ no inbound listener");
+    assertEquals("137.66.56.242", c.advertiseV4());
+    assertEquals("2a09:8280:1::12f:d029:0", c.advertiseV6());
+  }
+
+  @Test
+  void inboundIsDisabledByDefault() {
+    Properties p = new Properties();
+    p.setProperty("peers", "r:3001");
+    SentryConfig c = SentryConfig.fromProperties(p);
+    assertEquals(0, c.networks().get(0).inboundPort(), "no inbound.port ⇒ outbound-only");
+    assertEquals("", c.advertiseV4());
+    assertEquals("", c.advertiseV6());
+  }
+
+  @Test
   void multiNetworkConfigYieldsAUnitPerNetwork() {
     Properties p = new Properties();
     p.setProperty("networks", "preview, preprod, mainnet");

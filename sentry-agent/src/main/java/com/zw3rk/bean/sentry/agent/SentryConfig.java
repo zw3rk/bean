@@ -65,6 +65,9 @@ import java.util.Properties;
  *     re-fetching a body seen within a short window (the fleet bloom does the real dedup), so a
  *     pipe keeps it small (~72 B/entry); default 128 Ki ≈ ~9 MB/network
  * @param seenBlockMax per-network recent block-hash LRU size (block hashes are low-volume)
+ * @param advertiseV4 our public IPv4 to advertise over PeerSharing (so peers dial our inbound), or
+ *     empty
+ * @param advertiseV6 our public IPv6 to advertise over PeerSharing, or empty
  * @param networks the networks to follow — one {@link NetworkUnit} per network; the first is the
  *     primary ({@code network}/{@code peers}/{@code targetPeers} mirror it) and drives the sensor
  *     identity (lode/plan/bean-sentry-multi-network.md)
@@ -100,10 +103,18 @@ public record SentryConfig(
     long readTimeoutMillis,
     int seenTxMax,
     int seenBlockMax,
+    String advertiseV4,
+    String advertiseV6,
     List<NetworkUnit> networks) {
 
-  /** One network the sentry follows: its {@link Network}, seed peers, and target follow-count. */
-  public record NetworkUnit(Network network, List<PeerAddress> peers, int targetPeers) {}
+  /**
+   * One network the sentry follows: its {@link Network}, seed peers, target follow-count, and
+   * inbound capture port ({@code 0} ⇒ no inbound listener — outbound-only for this network). The
+   * inbound port is where peers <em>dial us</em> to push their mempool (the dialer-pushes
+   * direction).
+   */
+  public record NetworkUnit(
+      Network network, List<PeerAddress> peers, int targetPeers, int inboundPort) {}
 
   /** The {@link CaptureConfig} this config's profile selects. */
   public CaptureConfig captureConfig() {
@@ -181,6 +192,8 @@ public record SentryConfig(
         longProp(p, "read.timeout.millis", 60_000),
         (int) longProp(p, "seen.tx.max", 131_072), // ~9 MB/network; the bloom does the real dedup
         (int) longProp(p, "seen.block.max", 4_096),
+        p.getProperty("advertise.v4", "").trim(),
+        p.getProperty("advertise.v6", "").trim(),
         networks);
   }
 
@@ -202,7 +215,8 @@ public record SentryConfig(
             new NetworkUnit(
                 resolveNetwork(tag, p.getProperty(tag + ".magic")),
                 parsePeers(p.getProperty(tag + ".peers", "")),
-                (int) longProp(p, tag + ".target.peers", defaultTarget)));
+                (int) longProp(p, tag + ".target.peers", defaultTarget),
+                (int) longProp(p, tag + ".inbound.port", 0)));
       }
     }
     if (units.isEmpty()) {
@@ -210,7 +224,8 @@ public record SentryConfig(
           new NetworkUnit(
               resolveNetwork(p.getProperty("network", "preview"), p.getProperty("network.magic")),
               parsePeers(p.getProperty("peers", "")),
-              defaultTarget));
+              defaultTarget,
+              (int) longProp(p, "inbound.port", 0)));
     }
     return units;
   }
