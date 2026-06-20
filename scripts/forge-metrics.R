@@ -136,7 +136,7 @@ pB <- ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
   scale_x_discrete(labels = stage_labels) +
   scale_y_continuous(expand = expansion(mult = c(0, 0.34))) +
   labs(
-    title = "mean time per stage — what dominates",
+    title = "mean time per stage",
     subtitle = sprintf("averaged over %d forge(s) · total ≈ %.0f ms · error bars = ±1 SD",
                        nrow(f), mean_total),
     x = NULL, y = "mean milliseconds"
@@ -166,7 +166,9 @@ pPie <- ggplot(pie_df, aes(x = 2, y = pct, fill = stage)) +
   theme_void(base_size = 12) +
   theme(plot.title = element_text(face = "bold", hjust = 0.5),
         legend.position = "right",
-        legend.text = element_text(size = 9))
+        legend.text = element_text(size = 9),
+        # nudge the donut + its centred title rightward so it clears the bars panel's title
+        plot.margin = margin(t = 6, r = 6, b = 6, l = 24))
 
 cap <- sprintf("cardano-bean · forge-metrics.csv · n=%d · generated %s",
                nrow(f), format(Sys.time(), "%Y-%m-%d %H:%M"))
