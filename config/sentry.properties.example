@@ -48,6 +48,12 @@ peers = preview-node.play.dev.cardano.org:3001
 #   advertise.v4 = 137.66.56.242
 #   advertise.v6 = 2a09:8280:1::12f:d029:0
 
+# --- outbound driver (staged) ---
+# outbound.peerselection = false  # true ⇒ drive outbound capture through master's PeerSelectionLoop
+#   (metrics-weighted churn, bounded retries, PS-1/PS-3 filtering) instead of the SentryFollower/
+#   PeerPool/governor. Default off (the proven path); the staged cutover for
+#   lode/plan/sentry-outbound-on-peerselection.md — soak before removing the follower.
+
 # --- storage ---
 spool.dir = sentry-data/spool
 out.dir   = sentry-data/out

@@ -5,10 +5,42 @@ title: "bean-sentry — outbound on the peer-selection framework (deferred follo
 
 # bean-sentry outbound on the peer-selection framework
 
-**Status:** spec, not implemented · **Deferred follow-up** of
-[bean-sentry-componentize](bean-sentry-componentize.md) § Follow-ups #1. This supersedes that note's
-sketch with the precise design (and corrects it — see §3). Relates to, does **not** conflict with,
+**Status:** core implemented + flag-gated; two enhancements deferred (see "What landed"). Supersedes
+[bean-sentry-componentize](bean-sentry-componentize.md) § Follow-ups #1 with the precise design (and
+corrects it — see §3). Relates to, does **not** conflict with,
 [peer-stickiness-by-delivery (#76)](peer-stickiness-by-delivery.md) — see §7.
+
+## What landed (staged)
+
+- **`CaptureConnectionManager` + `CapturePeerConnection`** (sentry-protocol): a framework
+  `ConnectionManager` whose `connect()` does the mux + InitiatorAndResponder handshake + the
+  per-connection `PeerContext`, and a `PeerConnection` whose `activate()` runs the capture follow
+  (ChainSync→headers, BlockFetch→bodies, KeepAlive, serve-minimal responders, self-advertising
+  PeerSharingServer) — the follow lifted verbatim from `SentryFollower`, **minus the dead outbound
+  tx-consumer** (§4.1, §3). Lifecycle test asserts the deterministic parts; the capture algorithm is
+  the proven `SentryBlockCaptureTest` logic. (The threaded full-capture is timing-flaky **only in the
+  test harness** — connect needs the loop's retry; the hangs were the FixtureChain reveal race that
+  real chains lack; resolved as test artifacts.)
+- **`PeerSelectionOutbound`** (sentry-protocol): one network's outbound = `CaptureConnectionManager`
+  under a `PeerSelectionLoop` (active==established==targetPeers, wide known pool, big-ledger=0). §4.2.
+- **Flag-gated cutover** (`SentryConfig.outboundPeerselection`, default **off**): `SentryAgent` drives
+  each network's outbound through `PeerSelectionOutbound` when on, else the proven
+  `SentryFollower`/`PeerPool`/governor. The new path lands **alongside** the proven one so it can soak
+  before removal (§9 staging). Heartbeat reports the loop's active/known peers.
+
+**Deferred (documented, not done):**
+
+- **§4.3 delivery metric (the #76 convergence).** The framework's `byQuality` already sheds
+  flaky/failed peers (failure + tepid signals), so the cutover already churns on quality. Feeding the
+  served-the-tip signal into `MutablePeerMetrics` (the framework's documented `upstreamyness` input)
+  for the full "keep the fastest" behaviour needs a framework change (the loop to accept/expose its
+  metrics) + threading the capture→metrics callback — a focused follow-on.
+- **Dead-peer detection** (§8): `PeerSelectionLoop` has no path to learn a connection dropped on its
+  own; a zombie stays in established/active until the governor churns it. A `CapturePeerConnection`
+  self-closes its mux on a drop, but the loop isn't notified — a framework hook is the proper fix
+  (affects node-app's eventual migration too).
+- **Remove `SentryFollower`/`PeerPool`/the governor:** gated on the flag soaking in production — the
+  proven path stays default until then.
 
 ## 1. Goal
 
