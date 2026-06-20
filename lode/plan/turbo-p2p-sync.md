@@ -140,5 +140,14 @@ store core ([sync-from-genesis.md](sync-from-genesis.md)).
 - ⚙️ **Larger ranges (#3)** and **header pipeline depth (#1)** — config levers
   (`--unit`; `CHAINSYNC_PIPELINE`), no new code (the one-batch-at-a-time protocol
   rules out per-connection range pipelining).
-- ⏳ **Live A/B pending** — the running ChainSync-to-tip baseline uses the *old*
-  round-robin path; a re-run on the now-score-driven path is the comparison.
+- 📊 **Baseline (old round-robin), mainnet from genesis** (idle box `intelligence`,
+  1 Gbps): **~31 MB/s sustained** store, **116 MB/s peak** (60 s window — near the
+  link!), **38 % duty cycle** (the link sits idle ~62 % of the time — the
+  intermittency). Reached 189 GiB in 110 min before the timing detector
+  false-tripped on a bursty lull (it was still climbing **32 GB in the last 10
+  min**); true to-tip extrapolates to ~120 min. Curve:
+  [sweep-data/chainsync-tip-throughput.csv](../research/performance/sweep-data/chainsync-tip-throughput.csv).
+  The score-driven path's job is to lift that 38 % duty cycle toward the 116 MB/s
+  peak.
+- ⏳ **A/B (score-driven) in progress** — same config (`--fetch-conns 64
+  --discover 250`), the only change is the new adaptive fetch pool.
