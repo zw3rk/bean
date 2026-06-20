@@ -331,15 +331,19 @@ public final class FromGenesisSync {
                       long stored = store.storedBlocks();
                       double secs = (now - lastT) / 1e9;
                       int reorder;
+                      int assignedSize;
                       synchronized (lock) {
                         reorder = ready.size();
+                        assignedSize = assigned.size(); // tail-loss diag: in-flight/failed units
                       }
                       System.out.printf(
-                          "[sync-mon] %.0f blk/s | unitQueue=%d/%d reorder=%d inFlight=%d/%d%n",
+                          "[sync-mon] %.0f blk/s | unitQueue=%d/%d reorder=%d assigned=%d"
+                              + " inFlight=%d/%d%n",
                           (stored - lastStored) / Math.max(secs, 1e-9),
                           unitQueue.size(),
                           unitQueueCap,
                           reorder,
+                          assignedSize,
                           inFlight.availablePermits(),
                           inFlightCap);
                       // Turbo-p2p visibility: the curated fast-peer set (top-3 graded throughputs).
@@ -429,6 +433,8 @@ public final class FromGenesisSync {
       // only ~2/12), and one fsync per drain replaces one-per-unit (cutting the iowait stalls). The
       // drain is capped to bound the transient decoded-block heap.
       long nextSeq = 0;
+      long lastProgressNanos = System.nanoTime();
+      boolean wedgeDumped = false;
       try {
         while (true) {
           List<byte[]> batch = new ArrayList<>();
@@ -451,6 +457,28 @@ public final class FromGenesisSync {
                   hedged.add(nextSeq);
                 }
               }
+              // Tail-loss diagnostic (M8-net #31 follow-up): if the store has waited a long time
+              // for
+              // nextSeq with no progress, dump the pipeline state ONCE — is nextSeq assigned (stuck
+              // in a fetch) or LOST (gone from queue+assigned+ready, so the store waits forever)?
+              if (!wedgeDumped && System.nanoTime() - lastProgressNanos > 20_000_000_000L) {
+                wedgeDumped = true;
+                List<Long> ak = new ArrayList<>(assigned.keySet());
+                Collections.sort(ak);
+                System.out.printf(
+                    "[WEDGE] nextSeq=%d inAssigned=%b inReady=%b inHedged=%b | assigned=%d ready=%d"
+                        + " unitQueue=%d hedged=%d | assignedKeys(first15)=%s totalUnits=%d%n",
+                    nextSeq,
+                    assigned.containsKey(nextSeq),
+                    ready.containsKey(nextSeq),
+                    hedged.contains(nextSeq),
+                    assigned.size(),
+                    ready.size(),
+                    unitQueue.size(),
+                    hedged.size(),
+                    ak.subList(0, Math.min(15, ak.size())),
+                    totalUnits[0]);
+              }
               lock.wait(1000);
             }
             if (failure.get() != null) {
@@ -470,6 +498,8 @@ public final class FromGenesisSync {
           store.applyAndStore(batch);
           inFlight.release(units);
           nextSeq += units;
+          lastProgressNanos = System.nanoTime(); // progress — reset the wedge-diagnostic timer
+          wedgeDumped = false;
         }
       } catch (Throwable t) {
         fail(failure, stop, t);
@@ -610,6 +640,23 @@ public final class FromGenesisSync {
                   current.points().get(0),
                   current.points().get(current.points().size() - 1),
                   current.points().size());
+          // A peer that serves FEWER blocks than the unit's points (a partial range, or NoBlocks
+          // because it lacks the range / sits on a fork) must be RETRIED on another peer —
+          // depositing
+          // the short result would store a chain GAP: the next unit can't link, so the store
+          // records
+          // a chain-link violation AND ~a unit's worth of blocks is lost (the M8-net #31 tail-loss
+          // bug). Throw into the failure path below (penalize the peer + re-queue the unit).
+          if (!fetchedAllBlocks(raw.size(), current.points().size())) {
+            throw new ProtocolException(
+                "short block-fetch range from "
+                    + peer
+                    + ": got "
+                    + raw.size()
+                    + " of "
+                    + current.points().size()
+                    + " blocks — retry on another peer");
+          }
           long elapsed = System.nanoTime() - t0;
           long bytes = 0;
           List<byte[]> bare = new ArrayList<>(raw.size());
@@ -899,6 +946,18 @@ public final class FromGenesisSync {
    */
   public static boolean acceptDeposit(boolean firstFinisher, long seq, long storedSeq) {
     return firstFinisher && !alreadyStored(seq, storedSeq);
+  }
+
+  /**
+   * Whether a BlockFetch delivered the whole requested range (M8-net #31 tail-loss fix): the number
+   * of blocks returned must equal the unit's point count. A peer serving FEWER (a partial range, or
+   * {@code NoBlocks} because it lacks the range / is on a fork) is a failed fetch to retry on
+   * another peer — depositing a short result stores a chain GAP (a chain-link violation + lost
+   * blocks). {@code collectBatch} already rejects MORE than requested, so in practice this guards
+   * the short case. Pure for unit testing.
+   */
+  public static boolean fetchedAllBlocks(int fetchedCount, int expectedCount) {
+    return fetchedCount == expectedCount;
   }
 
   /**

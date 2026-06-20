@@ -25,6 +25,7 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 
@@ -124,6 +125,12 @@ public final class ChainStore {
       Meta m = metas.get(i);
       if (lastHash != null && m.prevHash().length > 0 && !Arrays.equals(m.prevHash(), lastHash)) {
         chainLinkViolations++;
+        System.out.printf(
+            "[CLINK] storedBlocks=%d slot=%d prevHash=%s expectedLast=%s%n",
+            storedBlocks,
+            m.slot(),
+            HexFormat.of().formatHex(m.prevHash(), 0, Math.min(8, m.prevHash().length)),
+            HexFormat.of().formatHex(lastHash, 0, Math.min(8, lastHash.length)));
       }
       db.append(nextBlockNo, m.slot(), m.hash(), m.header(), eraTaggedBlocks.get(i), false);
       nextBlockNo++;
