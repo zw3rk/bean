@@ -130,19 +130,23 @@ store core ([sync-from-genesis.md](sync-from-genesis.md)).
   eviction, unit-tested (`c5d25cfd`).
 - ✅ **Wired into `FromGenesisSync`** (`b4fc7160`) — the fetch pool grades every
   delivered range and picks the best peer on each (re)connect (`openBestPeer`).
-- ✅ **#3 concurrency sizing** (`062eb5bc`) — multi-range pipelining is impossible
-  (one batch per connection), so a fast peer instead takes up to `MAX_CONNS_PER_PEER`
-  (3) parallel single-range connections (per-peer connection counts +
-  `AdaptivePeerSelector.next(connCount, maxPerPeer)`), filling its BDP. (`--unit`
-  larger ranges + `CHAINSYNC_PIPELINE` header depth remain config levers on top.)
-- ✅ **#5 churn-proof drop-slow** (`062eb5bc`) — a slot on a slow peer (≥4 samples)
-  upgrades, rate-limited to once/15 s, ONLY to a free proven ≥2×-faster peer
-  (`AdaptivePeerSelector.upgradeFor`): every move is a strict upgrade, so it cannot
-  churn (the earlier aggressive version's failure mode). A `[sync-peers]` monitor
-  line shows distinct peers + total connections + the top-3.
+- ✅ **#3 concurrency sizing** (`062eb5bc`, tuned `feec5995`) — multi-range pipelining
+  is impossible (BlockFetch is one batch per connection, Idle→Busy→Streaming→Idle), so
+  a fast peer instead takes up to `MAX_CONNS_PER_PEER` parallel single-range connections
+  (`AdaptivePeerSelector.next(connCount, maxPerPeer)`), filling its BDP. Cap **lowered
+  3→2** after the A/B showed 3 (racy to ~5) over-concentrated onto ~13 peers and halved
+  the peak. (`--unit` larger ranges + `CHAINSYNC_PIPELINE` header depth on top.)
+- ✅ **#5 adaptive pool — as specified** (`feec5995`): the **`AdaptivePeerPool` curator**
+  runs every ~45 s — **drops the slow tail** (scored peers < 0.25× the best deliverer)
+  **+ stalled peers** (≥6 failures), worst-first, floored at `max(fetchConns,32)`, never
+  dropping an un-auditioned newcomer — and **auditions newcomers** via a shallow
+  `discoverTransitive` **PeerSharing refill** (best-effort). Gentle by construction
+  (removes from *candidacy* only, never force-closes; every ~45 s, not per-fetch) so it
+  can't reproduce the regression. *Plus* the per-slot churn-proof upgrade (`062eb5bc`):
+  a slot on a slow peer moves only to a proven ≥2×-faster free peer, once/15 s.
 - ♻️ **Work-stealing scheduler (#2)** — *reused* the existing `unitQueue` (workers
   pull; a fast peer pulls more) + reorder buffer; not rebuilt. **All five levers are
-  now implemented.**
+  now implemented as specified.**
 - 📊 **Baseline (old round-robin), mainnet from genesis** (idle box `intelligence`,
   1 Gbps): **~31 MB/s sustained** store, **116 MB/s peak** (60 s window — near the
   link!), **38 % duty cycle** (the link sits idle ~62 % of the time — the
