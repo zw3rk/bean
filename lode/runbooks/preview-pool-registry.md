@@ -17,15 +17,14 @@ title: "Preview pool & wallet registry"
 
 ## Delegation & funds snapshot
 
-> **Last updated 2026-06-19 03:22Z** — Preview **epoch 1333**, Preprod **epoch 295**. Source: Koios
-> (`pool_info` + `address_info`). On Preview, every pool's `live` stake **equals** its `active` stake
-> ⇒ **no in-flight / pending delegation** right now (a faucet **delegation to BEAN5 was requested but
-> is not yet on-chain** — Koios still reports BEAN5 live=active=0). On **Preprod**, the same keys are
-> reused and **all 20 pools are now REGISTERED** (`pool_info` 20/20) — registered but **0 stake yet**
-> (undelegated; fund each pool's address to give it stake). Submitted via Koios `submittx` reusing the
-> network-agnostic certs (confirm-each to avoid the load-balancer's mempool-chain race).
+> **Last updated 2026-06-20** — Preview **epoch 1334**, Preprod **epoch 295**. Source: Koios
+> (`pool_info` + `address_info`; refresh script below). **Preview is growing**: the BEAN5 faucet
+> delegation **landed** (1 M live, `active=0` ⇒ activating ~2 epochs), BEAN1 & BEAN2 each picked up a
+> 2nd delegator (`live > active` = more pending), and **7 of 10 JAVA pools are now delegated** —
+> **JAVA0/1/3 already ACTIVE**, JAVA4/7/8/9 pending; only JAVA2/5/6 still 0. On **Preprod** all 20
+> pools remain **registered but 0 stake** (undelegated) — unchanged.
 
-**Wallet funds**
+**Wallet funds** (own liquid ADA; pool stake below is faucet-delegated, not held at these addresses)
 
 | network | address | role | balance |
 |---|---|---|---|
@@ -37,24 +36,32 @@ title: "Preview pool & wallet registry"
 Preprod started at 20,000 ADA; **9,956.31 ADA liquid** remains after registering all 20 pools
 (**10,040 ADA = 20 × (500 pool + 2 key) deposits** are locked but **refundable** on de-registration).
 
-**Pool delegation (Preview)** — `live` = `active` for all (settled, nothing in-flight):
+**Pool stake (Preview)** — `active` drives this epoch's leadership; `live > active` ⇒ pending:
 
-| pool | live = active stake | delegators | status | Preprod |
+| pool | active stake | live stake | deleg | note |
 |---|---|---|---|---|
-| BEAN1 | 1,009,004.60 ADA | 2 | registered | registered ✓ |
-| BEAN2 | 1,000,005.75 ADA | 1 | registered | registered ✓ |
-| BEAN3 | 1,000,008.06 ADA | 1 | registered | registered ✓ |
-| BEAN4 | 1,000,014.60 ADA | 1 | registered | registered ✓ |
-| BEAN5 | **0 ADA** | 0 | registered (needs delegation) | registered ✓ |
-| BEAN6 | 1,000,004.60 ADA | 1 | registered | registered ✓ |
-| BEAN7 | 1,000,000.00 ADA | 1 | registered | registered ✓ |
-| BEAN8 | 1,000,002.30 ADA | 1 | registered | registered ✓ |
-| BEAN9 | 1,116,270.38 ADA | 1 | registered | registered ✓ |
-| BEAN10 | 1,000,001.15 ADA | 1 | registered | registered ✓ |
-| JAVA0–9 | **0 ADA** (each) | 0 | registered (needs delegation) | registered ✓ |
+| BEAN1 | 1,009,005 | 1,019,005 | 2 | +10 k pending |
+| BEAN2 | 1,000,006 | 1,000,287 | 2 | 2nd delegator pending |
+| BEAN3 | 1,000,008 | = | 1 | |
+| BEAN4 | 1,000,015 | = | 1 | |
+| BEAN5 | **0** | **1,000,000** | 1 | delegation landed → activating ~2 epochs |
+| BEAN6 | 1,000,005 | = | 1 | |
+| BEAN7 | 1,000,000 | = | 1 | |
+| BEAN8 | 1,000,002 | = | 1 | |
+| BEAN9 | 1,116,270 | = | 1 | |
+| BEAN10 | 1,000,001 | = | 1 | |
+| JAVA0 / 1 / 3 | **1,000,000** | = | 1 | **ACTIVE** |
+| JAVA4 / 7 / 8 / 9 | **0** | **1,000,000** | 1 | activating ~2 epochs |
+| JAVA2 / 5 / 6 | 0 | 0 | 0 | undelegated |
 
-Totals: **~9.125 M ADA** delegated across the 9 funded BEAN pools; **BEAN5 + all 10 JAVA pools have 0
-stake** (registered but not delegated — faucet-delegate their *fund address* to activate, [[#44]]).
+Totals: **Preview ≈ 12.1 M ADA active stake** across 9 BEAN + 3 JAVA pools, with BEAN5 + 4 JAVA
+activating; **Preprod 0** (all 20 registered, none delegated — faucet-delegate their fund address,
+[[#44]]).
+
+> **What the live node forges for:** the running producer loads `--pool-keys BEAN1..BEAN10` only.
+> So it forges for the **9 active BEAN pools today**; **BEAN5 joins automatically** once its stake
+> activates (~2 epochs — its key is already loaded) ⇒ **10/10 BEAN**. The newly-active **JAVA pools
+> have stake but are NOT in `--pool-keys`** — to forge for them too, add their keys and redeploy.
 
 ### Refreshing this snapshot
 
