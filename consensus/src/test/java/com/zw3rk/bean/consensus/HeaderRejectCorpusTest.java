@@ -16,33 +16,42 @@
  */
 package com.zw3rk.bean.consensus;
 
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.testkit.RejectCorpus;
 import org.junit.jupiter.api.Test;
 
 /**
  * Header-validation reject corpus (HE-D / HE-D2). Every vector is a header bean's Praos validation
- * must reject; {@link HeaderValidator#verify} returns {@code false} for each. Run by {@code make
- * verify-rejects}; gates the header enforce-flip (HE-A5).
+ * must reject; {@link HeaderValidator#verify} returns {@code false} (or fails to decode) for each.
+ * Run by {@code make verify-rejects}; gates the header enforce-flip (HE-A5).
  *
- * <p>HE-D1 seeds the structural-rejection vectors (malformed headers), which are self-contained.
- * HE-D2 adds the cryptographic-rejection vectors (mutated KES signature, wrong VRF proof,
- * replayed/skipped opcert counter, out-of-window KES period, σ-too-low leader) — those forge a
- * valid header first and then corrupt one field, so they live alongside the {@code forge(...)}
- * fixture in {@link HeaderValidatorTest}.
+ * <p>Two families: <b>structural</b> (malformed bytes that do not decode) and <b>cryptographic</b>
+ * (a valid header with exactly one commitment corrupted — the KES signature, the signed
+ * header_body, the authorizing opcert key, the VRF input, the leader stake, or the KES period
+ * window). The cryptographic vectors forge a valid header with the same fixture as {@link
+ * HeaderValidatorTest} and then break one thing, so the rejection is attributable to that one
+ * thing.
+ *
+ * <p><b>Out of scope here (stateful):</b> a replayed / rotated-out opcert <em>counter</em> is a
+ * monotonicity rule over chain history (CONS-5), which the stateless {@link HeaderValidator} cannot
+ * see; that vector lives with the stateful monitor ({@code PeerHeaderValidatorTest}/HE-A2).
  */
 final class HeaderRejectCorpusTest {
 
-  // verify() rejects a malformed header at decode, before any of these inputs are consulted, so
-  // their exact values are irrelevant for the structural vectors below.
-  private static final long SLOTS_PER_KES_PERIOD = 129_600L;
+  private static final long SLOTS_PER_KES_PERIOD = 129_600L; // Preview
+  private static final long SLOT = 5_000L;
 
-  // "Rejected" = NOT accepted = verify returns false OR fails to decode (throws). A header that
-  // cannot even be decoded is rejected, not accepted; the follow loop's monitor likewise treats a
-  // decode failure as "not validated" rather than a crash, so collapsing throw -> false here models
-  // the real reject semantics. (HeaderValidator.verify is not uniformly total on malformed input —
-  // truncated CBOR throws CborUnderflowException; that is still a rejection.)
+  // ---- structural family (self-contained; no crypto) -----------------------------------------
+
   private static boolean accepts(byte[] header) {
+    // "Rejected" = NOT accepted = verify returns false OR fails to decode (throws). A header that
+    // cannot even be decoded is rejected; the follow-loop monitor likewise treats a decode failure
+    // as "not validated" rather than a crash, so collapsing throw -> false models the real reject
+    // semantics. (verify is not total on malformed input — truncated CBOR throws.)
     try {
       return HeaderValidator.verify(
           header, new byte[32], Ratio.of(1, 1), Ratio.ONE, SLOTS_PER_KES_PERIOD);
@@ -61,5 +70,93 @@ final class HeaderRejectCorpusTest {
     // A well-formed CBOR scalar that is not a Conway header structure.
     RejectCorpus.expectReject(
         "header/not-a-header", () -> accepts(new byte[] {0x00, 0x01, 0x02, 0x03, 0x04}));
+  }
+
+  // ---- cryptographic family (forge a valid header, then break one commitment) ----------------
+
+  private static byte[] bytes(int b, int n) {
+    byte[] a = new byte[n];
+    for (int i = 0; i < n; i++) {
+      a[i] = (byte) (b + i);
+    }
+    return a;
+  }
+
+  /** Forge a header signing with {@code signingKey}, naming {@code certKesVkey} in the opcert. */
+  private static byte[] forge(
+      Sum6Kes.SignKey signingKey,
+      byte[] certKesVkey,
+      byte[] coldSecret,
+      SodiumVrf.KeyPair vrf,
+      long slot,
+      byte[] nonce) {
+    byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
+    OperationalCert opcert = OperationalCert.issue(coldSecret, certKesVkey, 0, 0);
+    BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, nonce, vrf.secretKey());
+    byte[] headerBody =
+        BlockForge.headerBody(
+            1, slot, null, coldVkey, vrf.verificationKey(), cert, 4, bytes(0, 32), opcert, 10, 0);
+    return BlockForge.forgeHeader(headerBody, signingKey, 0);
+  }
+
+  private static boolean accepts(byte[] header, byte[] nonce, Ratio sigma, int maxKesEvolutions) {
+    try {
+      return HeaderValidator.verify(
+          header, nonce, sigma, Ratio.ONE, SLOTS_PER_KES_PERIOD, maxKesEvolutions);
+    } catch (RuntimeException decodeFailure) {
+      return false;
+    }
+  }
+
+  private static byte[] flipByte(byte[] src, int index) {
+    byte[] copy = src.clone();
+    copy[index] ^= 0x01;
+    return copy;
+  }
+
+  @Test
+  void rejectsCryptographicallyInvalidHeaders() {
+    Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
+    byte[] kesVkey = Sum6Kes.verificationKey(kes);
+    byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
+    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    byte[] nonce = bytes(4, 32);
+    int maxKes = Sum6Kes.PERIODS; // generous window: only the deliberate corruption causes a reject
+
+    byte[] header = forge(kes, kesVkey, coldSecret, vrf, SLOT, nonce);
+    // Sanity: the unmodified header IS accepted (so each vector below isolates one corruption).
+    org.junit.jupiter.api.Assertions.assertTrue(
+        accepts(header, nonce, Ratio.of(1, 1), maxKes), "the baseline forged header must verify");
+
+    // VRF input mismatch: the carried VRF cert was computed over a different epoch nonce.
+    RejectCorpus.expectReject(
+        "header/wrong-epoch-nonce", () -> accepts(header, bytes(99, 32), Ratio.of(1, 1), maxKes));
+
+    // Leadership: a zero-relative-stake issuer never leads, even with sound crypto.
+    RejectCorpus.expectReject(
+        "header/sigma-zero-not-leader", () -> accepts(header, nonce, Ratio.ZERO, maxKes));
+
+    // KES authorization: the opcert names kesVkey, but the header was signed by another KES key.
+    Sum6Kes.SignKey impostor = Sum6Kes.genKey(bytes(50, Sum6Kes.SEED_SIZE));
+    byte[] signedByImpostor = forge(impostor, kesVkey, coldSecret, vrf, SLOT, nonce);
+    RejectCorpus.expectReject(
+        "header/unauthorized-kes-key",
+        () -> accepts(signedByImpostor, nonce, Ratio.of(1, 1), maxKes));
+
+    // Tampered KES signature: flipping a trailing byte breaks the signature over the header_body.
+    byte[] tamperedSig = flipByte(header, header.length - 1);
+    RejectCorpus.expectReject(
+        "header/tampered-kes-signature", () -> accepts(tamperedSig, nonce, Ratio.of(1, 1), maxKes));
+
+    // Tampered header_body: flipping a byte inside the signed body invalidates the KES signature.
+    byte[] tamperedBody = flipByte(header, 6);
+    RejectCorpus.expectReject(
+        "header/tampered-header-body", () -> accepts(tamperedBody, nonce, Ratio.of(1, 1), maxKes));
+
+    // KES period out of the opcert window: maxKesEvolutions = 0 makes the window [0,0) — empty —
+    // so the block's KES period (0) is outside it. (A rotated-out / future KES key the node
+    // rejects.)
+    RejectCorpus.expectReject(
+        "header/kes-period-out-of-window", () -> accepts(header, nonce, Ratio.of(1, 1), 0));
   }
 }
