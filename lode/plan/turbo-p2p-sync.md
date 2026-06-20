@@ -49,11 +49,15 @@ follower at the settled boundary. **Never** bulk-parallel-fetch the tail.
    Fast peers naturally pull more ranges (work-stealing = automatic load balancing
    by speed). Reorder buffer + sharded fold + store already exist.
 
-3. **Deep per-connection pipelining ("deeper fetches").** Keep several BlockFetch
-   ranges in flight per connection — don't wait for one to fully arrive before
-   requesting the next. This fills each connection's BDP and is the single biggest
-   *per-peer* throughput lever over a WAN. Combined with (2): a fast peer holds
-   several ranges in its pipe.
+3. **Larger ranges per request ("deeper fetches").** BlockFetch is strictly
+   *one batch at a time* per connection (Idle→Busy→Streaming→Idle — the client has
+   no agency until `MsgBatchDone`), so multiple ranges *in flight* on one connection
+   is **not** possible. The achievable per-peer lever is a **larger range per
+   request**: a batch streams continuously, so a bigger range amortizes the
+   inter-batch request RTT (per-connection throughput ≈ range_bytes ÷
+   (RTT + range_bytes ÷ bandwidth) → bandwidth as the range grows). Tune `--unit`
+   up; parallel *connections* (2) supply the rest of the concurrency. (Corrected
+   from an earlier "multi-range pipelining" framing — the protocol forbids it.)
 
 4. **Peer performance grading (scoreboard).** Per-peer rolling metrics: EWMA
    throughput (bytes/s on delivered ranges), RTT, in-flight saturation, timeout/
@@ -77,16 +81,16 @@ transitive PeerSharing discovery (the pool to draw/refill from); ImmutableDb + t
 **Build (new):**
 - `PeerScoreboard` — thread-safe per-peer EWMA(throughput)/RTT/failures + ranking.
 - `RangeScheduler` — work queue of block ranges, hand-out/completion/refill, work-stealing.
-- Deep per-connection BlockFetch pipelining (extend `BlockFetchClient` to keep
-  multiple ranges in flight).
+- Larger fetch ranges (tune `--unit` up to amortize inter-batch RTT) — a config
+  lever, not new code, given the one-batch-at-a-time protocol.
 - `AdaptivePoolManager` — periodic evict-slow / promote-fast / audition-new;
   concurrency sizing by score.
 - Deeper header in-flight window, decoupled from body fetch.
 
 ## Expected effects (measurable hypotheses)
 
-- **Deep per-connection pipelining** → each peer rises toward its server cap (no
-  longer RTT-limited): biggest single win.
+- **Larger ranges** → each batch amortizes the inter-batch RTT, so per-connection
+  throughput rises toward the peer's server cap instead of being RTT-bound.
 - **Work-stealing + scoring** → aggregate approaches Σ(caps of the *fast* peers),
   not dragged by slow ones.
 - **More peers + drop-slow** → a curated fast set saturates the ~125 MB/s link with
