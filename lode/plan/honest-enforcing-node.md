@@ -485,9 +485,14 @@ phase-2 differential). **Last:** mainnet (HE-E5/E6), gated on off-heap storage.
   capture/oracle methods — already exists).
 
 **Remaining (genuine multi-step / multi-week engineering — own sub-streams):**
-- **HE-B1** recurring per-epoch governance pparam enactment (then drop the ProposalDeposit carve-out).
-- **HE-B2** authoritative live **CertState** (XL — its own sub-plan) → **HE-B3** gov-state checks,
-  **HE-B4** pool-reg conservation.
+- **HE-B2** authoritative live **CertState/GovState** (XL — its own sub-plan
+  [certstate.md](certstate.md); B2.1 skeleton landed) is the **shared prerequisite** for the whole
+  B-stream. Confirmed while attempting B1: `GovernanceEnactor` is deliberately *one-shot* (it uses
+  the snapshot's pre-computed ratification distributions, valid only for the first boundary) — so
+  **HE-B1** (recurring per-epoch enactment, then dropping the ProposalDeposit carve-out), **HE-B3**
+  (gov-state checks), and **HE-B4** (pool-reg conservation) all need the live DRep/committee/stake
+  ratification state from B2's GovState/VState body (B2.2–B2.7). Re-firing enactment on stale
+  distributions would be a regression, not progress — so these wait on B2, not on each other.
 - **HE-C1** reference-script resolution, **HE-C2** byte-exact ScriptContext (B5 proposals),
   **HE-C3** exact cost model + `script_data_hash` + bit-exact budget, **HE-C6** block-path phase-2
   enforce (remove the `is_valid` trust) — the phase-2 frontier.

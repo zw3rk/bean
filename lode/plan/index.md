@@ -11,6 +11,7 @@ title: "plan/ index"
 - [bean-index — remaining-work roadmap](bean-index-roadmap.md)
 - [bean-wallet — Implementation Plan](bean-wallet.md)
 - [Block-producer readiness — what's missing, and the plan to get there](block-producer-readiness.md)
+- [Authoritative live CertState — the delegation/pool/deposit/governance state (HE-B2)](certstate.md)
 - [Phase 5 — Chain selection + multi-peer: step-by-step plan](chain-selection-multi-peer.md)
 - [Local multi-node cluster perf harness (sketch)](cluster-perf-harness.md)
 - [Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)](conway-governance-pparam-enactment.md)
