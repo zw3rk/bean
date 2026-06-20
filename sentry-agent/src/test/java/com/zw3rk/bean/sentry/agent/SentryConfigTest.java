@@ -43,6 +43,43 @@ final class SentryConfigTest {
   }
 
   @Test
+  void singleNetworkConfigYieldsOnePrimaryUnit() {
+    Properties p = new Properties();
+    p.setProperty("network", "preprod");
+    p.setProperty("peers", "relay:3001");
+    p.setProperty("target.peers", "4");
+    SentryConfig c = SentryConfig.fromProperties(p);
+    assertEquals(1, c.networks().size());
+    assertEquals(Network.PREPROD, c.networks().get(0).network());
+    assertEquals(Network.PREPROD, c.network(), "primary mirrors the single unit");
+    assertEquals(4, c.networks().get(0).targetPeers());
+    assertEquals(4, c.targetPeers());
+    assertEquals(60_000, c.readTimeoutMillis()); // sentry default (shorter than the mux's 135 s)
+  }
+
+  @Test
+  void multiNetworkConfigYieldsAUnitPerNetwork() {
+    Properties p = new Properties();
+    p.setProperty("networks", "preview, preprod, mainnet");
+    p.setProperty("preview.peers", "preview-relay:3001");
+    p.setProperty("preview.target.peers", "3");
+    p.setProperty("preprod.peers", "preprod-relay:3001");
+    p.setProperty("mainnet.peers", "mainnet-a:3001,mainnet-b:3001");
+    p.setProperty("target.peers", "8"); // the per-net fallback
+    SentryConfig c = SentryConfig.fromProperties(p);
+
+    assertEquals(3, c.networks().size());
+    assertEquals(Network.PREVIEW, c.networks().get(0).network());
+    assertEquals(3, c.networks().get(0).targetPeers(), "per-net target override");
+    assertEquals(Network.PREPROD, c.networks().get(1).network());
+    assertEquals(8, c.networks().get(1).targetPeers(), "falls back to the global target.peers");
+    assertEquals(Network.MAINNET, c.networks().get(2).network());
+    assertEquals(2, c.networks().get(2).peers().size());
+    assertEquals(Network.PREVIEW, c.network(), "primary mirrors the first unit");
+    assertEquals("preview-relay", c.peers().get(0).host());
+  }
+
+  @Test
   void profileSelectsCaptureConfig() {
     Properties p = new Properties();
     p.setProperty("profile", "light-id");

@@ -26,6 +26,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.Properties;
 
 /**
@@ -58,6 +59,11 @@ import java.util.Properties;
  * @param collectorUrl bean-sentry-ingest base URL; when empty the local-dir uploader is used
  * @param collectorToken optional bearer token for the collector
  * @param collectorMaxBatchBytes byte cap per upload batch (keeps under the server's body limit)
+ * @param readTimeoutMillis steady-state per-connection read timeout (a sentry KeepAlives every 20
+ *     s, so it sheds a dead peer faster than the mux's node-sized 135 s default)
+ * @param networks the networks to follow — one {@link NetworkUnit} per network; the first is the
+ *     primary ({@code network}/{@code peers}/{@code targetPeers} mirror it) and drives the sensor
+ *     identity (lode/plan/bean-sentry-multi-network.md)
  */
 public record SentryConfig(
     String sensorId,
@@ -86,7 +92,12 @@ public record SentryConfig(
     long collectorMaxBatchBytes,
     String coordinatorUrl,
     String coordinatorToken,
-    long bloomRefreshIntervalMillis) {
+    long bloomRefreshIntervalMillis,
+    long readTimeoutMillis,
+    List<NetworkUnit> networks) {
+
+  /** One network the sentry follows: its {@link Network}, seed peers, and target follow-count. */
+  public record NetworkUnit(Network network, List<PeerAddress> peers, int targetPeers) {}
 
   /** The {@link CaptureConfig} this config's profile selects. */
   public CaptureConfig captureConfig() {
@@ -120,27 +131,24 @@ public record SentryConfig(
   /** Build from already-parsed properties (so tests need not touch the filesystem). */
   public static SentryConfig fromProperties(Properties p) {
     String sensorId = p.getProperty("sensor.id", "sentry-local");
-    // network = a tag (any label); network.magic pairs with it for custom nets (leios/devnets).
-    String networkTag = p.getProperty("network", "preview");
-    String magicStr = p.getProperty("network.magic");
-    Network network =
-        Network.resolve(
-            networkTag,
-            magicStr == null
-                ? java.util.OptionalLong.empty()
-                : java.util.OptionalLong.of(Long.parseLong(magicStr.trim())));
     String profile = p.getProperty("profile", "light-body");
-    List<PeerAddress> peers = parsePeers(p.getProperty("peers", ""));
     Path spoolDir = Path.of(p.getProperty("spool.dir", "sentry-data/spool"));
     Path outDir = Path.of(p.getProperty("out.dir", "sentry-data/out"));
     byte[] hmac =
         p.getProperty("hmac.secret", "bean-sentry-default-secret").getBytes(StandardCharsets.UTF_8);
     String hmacKeyId = p.getProperty("hmac.key.id", "default");
+    int defaultTarget = (int) longProp(p, "target.peers", 10);
+
+    // One or many networks; the first is the primary (mirrored into network/peers/targetPeers and
+    // used for the sensor identity + sensor-local event tagging).
+    List<NetworkUnit> networks = parseNetworks(p, defaultTarget);
+    NetworkUnit primary = networks.get(0);
+
     return new SentryConfig(
         sensorId,
-        network,
+        primary.network(),
         profile,
-        peers,
+        primary.peers(),
         spoolDir,
         outDir,
         hmac,
@@ -157,13 +165,52 @@ public record SentryConfig(
         Boolean.parseBoolean(p.getProperty("peer.sharing", "true")),
         (int) longProp(p, "peer.share.amount", 10),
         longProp(p, "peer.share.interval.millis", 60_000),
-        (int) longProp(p, "target.peers", 10),
+        primary.targetPeers(),
         p.getProperty("collector.url", "").trim(),
         p.getProperty("collector.token", "").trim(),
         longProp(p, "collector.max.batch.bytes", 16L << 20),
         p.getProperty("coordinator.url", "").trim(),
         p.getProperty("coordinator.token", "").trim(),
-        longProp(p, "bloom.refresh.interval.millis", 60_000));
+        longProp(p, "bloom.refresh.interval.millis", 60_000),
+        longProp(p, "read.timeout.millis", 60_000),
+        networks);
+  }
+
+  /**
+   * Parse the network units. Multi-network when {@code networks = a,b,c} is set ({@code
+   * <net>.peers}, {@code <net>.magic}, {@code <net>.target.peers} per entry); otherwise a single
+   * unit from the legacy {@code network}/{@code peers}/{@code target.peers}.
+   */
+  private static List<NetworkUnit> parseNetworks(Properties p, int defaultTarget) {
+    List<NetworkUnit> units = new ArrayList<>();
+    String multi = p.getProperty("networks", "").trim();
+    if (!multi.isEmpty()) {
+      for (String entry : multi.split(",")) {
+        String tag = entry.trim();
+        if (tag.isEmpty()) {
+          continue;
+        }
+        units.add(
+            new NetworkUnit(
+                resolveNetwork(tag, p.getProperty(tag + ".magic")),
+                parsePeers(p.getProperty(tag + ".peers", "")),
+                (int) longProp(p, tag + ".target.peers", defaultTarget)));
+      }
+    }
+    if (units.isEmpty()) {
+      units.add(
+          new NetworkUnit(
+              resolveNetwork(p.getProperty("network", "preview"), p.getProperty("network.magic")),
+              parsePeers(p.getProperty("peers", "")),
+              defaultTarget));
+    }
+    return units;
+  }
+
+  private static Network resolveNetwork(String tag, String magicStr) {
+    return Network.resolve(
+        tag,
+        magicStr == null ? OptionalLong.empty() : OptionalLong.of(Long.parseLong(magicStr.trim())));
   }
 
   private static List<PeerAddress> parsePeers(String csv) {

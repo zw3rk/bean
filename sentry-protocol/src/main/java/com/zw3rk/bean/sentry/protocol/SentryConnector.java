@@ -33,4 +33,14 @@ public interface SentryConnector {
   static SentryConnector tcp(int timeoutMillis) {
     return peer -> Mux.connectTcp(peer.host(), peer.port(), timeoutMillis);
   }
+
+  /**
+   * As {@link #tcp(int)} but with an explicit steady-state read timeout (ms). A sentry KeepAlives
+   * every 20 s, so a shorter timeout than the mux's node-sized 135 s default sheds a dead-but-
+   * connected peer faster (it never even answers the handshake) without dropping a healthy link.
+   */
+  static SentryConnector tcp(int connectTimeoutMillis, int readTimeoutMillis) {
+    return peer ->
+        Mux.connectTcp(peer.host(), peer.port(), connectTimeoutMillis, readTimeoutMillis);
+  }
 }
