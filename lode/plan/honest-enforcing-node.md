@@ -478,41 +478,41 @@ phase-2 differential). **Last:** mainnet (HE-E5/E6), gated on off-heap storage.
 
 ### Status (work stream `work/honest-enforcing`)
 
-**Landed (22 of 30 — real, tested, committed on master):**
+**Landed (24 of 30 — real, tested, committed on master; `make verify-rules` + `verify-rejects` green):**
 - **HE-D1** reject harness `RejectCorpus` + `make verify-rejects`; **HE-D2/D3/D4** header,
   phase-1, and phase-2-eval reject vectors; **HE-D5** known-verdict reject vectors mutated from real
   on-chain txs (the reject-side oracle, green).
 - **HE-A1** single-peer header enforce (HeaderMonitor throws → follow halts); **HE-A2** leadership-σ
   enforced from the live distribution; **HE-A3/HE-E2** `EnforcementPosture` startup banner.
-- **HE-C6** block-path phase-2 enforce — `BlockValidator` recomputes `is_valid` and rejects on
-  mismatch (`setPhase2Enforce` / `-Dcardano.bean.phase2.enforce`), **default-off** (gated on the
-  HE-C5 from-genesis differential); closes the #1 trust point at the mechanism level.
-- **HE-E1** `RejectTelemetry` (structured events + divergence alarm); **HE-E3** kill-switch verified
-  (HeaderMonitor + BlockValidator enforce tests); **HE-B5** `DeferredRules` startup self-report.
+- **HE-C1** snapshot format v2 carries reference scripts (closes the last UTxO source — Mithril +
+  live path already did); **HE-C6** block-path phase-2 enforce — `BlockValidator` recomputes
+  `is_valid` and rejects on mismatch (`-Dcardano.bean.phase2.enforce`), **default-off** (gated on
+  HE-C5); closes the #1 trust point at the mechanism level.
+- **HE-E1** `RejectTelemetry` (structured events + divergence alarm); **HE-E3** kill-switch verified;
+  **HE-E4** trust-point register at "none unjustified"; **HE-B5** `DeferredRules` startup self-report.
 - **HE-B2** CertState **sub-plan** ([certstate.md](certstate.md)) + the B2.1 immutable skeleton + test.
 - **HE-A4/A5/B6/C4/C5/D6/E5/E6** — documented gate + executable procedure in
   [../runbooks/enforcement-flips.md](../runbooks/enforcement-flips.md) (the live multi-day / mainnet
   soaks are owner/infra-gated; their code mechanism — `BEAN_ENFORCE_VALIDATION`,
   `-Dcardano.bean.phase2.enforce`, the reject corpus, the capture/oracle methods — already exists).
 
-**Remaining (8) — two honest sub-streams, neither completable in-session:**
+**Remaining (6) — two honest sub-streams, neither correctly completable in one session:**
 
-*B-stream — gated on the multi-week CertState/GovState body (HE-B2.2–B2.7, [certstate.md](certstate.md)):*
+*B-stream (3) — gated on the multi-week CertState/GovState body (HE-B2.2–B2.7, [certstate.md](certstate.md)):*
 - **HE-B1** recurring per-epoch gov pparam enactment, **HE-B3** gov-state vote checks, **HE-B4**
-  pool-reg conservation, **HE-E4** trust-point register → "none unjustified". Confirmed while
-  attempting B1: `GovernanceEnactor` is deliberately *one-shot* (snapshot-precomputed ratification
-  distributions, valid only for the first boundary); recurring enactment + the gov-state checks +
-  pool-deposit conservation all need B2's live DRep/committee/stake state. Re-firing on stale
-  distributions would be a **regression**, so these wait on B2 (XL), not on each other.
+  pool-reg conservation. Confirmed while attempting B1: `GovernanceEnactor` is deliberately
+  *one-shot* (snapshot-precomputed ratification distributions, valid only for the first boundary);
+  recurring enactment + the gov-state checks + pool-deposit conservation all need B2's live
+  DRep/committee/stake state. Re-firing on stale distributions would be a **regression**, so these
+  wait on B2 (XL), not on each other.
 
-*Phase-2 byte-exact frontier — large, and correctness is gated on a golden/conformance oracle:*
-- **HE-C1** reference-script resolution (a snapshot-format v2 extension: writer + reader + the
-  Mithril TxOut source must carry the ref script — the v1 entry `[txId,index,coin,credTag,credHash,
-  assets]` drops it). **HE-C2** byte-exact `Data` encoding of all 7 `GovernanceAction` variants for
-  the V3 proposal-procedure ScriptContext (B5b). **HE-C3** exact cost model + `script_data_hash`
-  compute/match + bit-exact CPU/mem budget. C2/C3 must be **byte-exact vs `TranslationGoldenTest` /
-  the conformance oracle** — a subtly-wrong encoding is worse than the current clean deferral, so
-  they are verification-gated, not stubbable.
+*Phase-2 byte-exact frontier (2) — large, correctness gated on a golden/conformance oracle:*
+- **HE-C2** byte-exact `Data` encoding of all 7 `GovernanceAction` variants for the V3
+  proposal-procedure ScriptContext (B5b). **HE-C3** exact cost model + `script_data_hash`
+  compute/match + bit-exact CPU/mem budget. Both must be **byte-exact vs `TranslationGoldenTest` /
+  the conformance oracle** (the proposal golden needs a real proposal-tx capture via the `ctxdump`
+  Haskell oracle) — a subtly-wrong encoding is worse than the current clean deferral, so they are
+  verification-gated, not stubbable.
 
 **HE-Z** integration is run continuously (the completed work is fast-forwarded to master after each
 step + re-verified); the *final* HE-Z completes when the two sub-streams above land.
