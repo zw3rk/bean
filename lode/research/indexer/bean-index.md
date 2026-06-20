@@ -280,6 +280,25 @@ exact bytes in `MainnetFixturesTest`. **Two shapes synthetic datums missed, both
 - **Minswap V2** reserves are in the datum (field 4/5), authenticated by the `MSP` NFT — confirmed against live pool
   `0e96292a…#1` (ADA/HOOMIE): reserveA 2487074459, reserveB 98198682132.
 
+### Tooling — `cquisitor` as a debugging / differential oracle (Apache-2.0)
+
+[`cardananium/cquisitor`](https://github.com/cardananium/cquisitor) (web, TS) + its Rust core
+[`cquisitor-lib`](https://github.com/cardananium/cquisitor-lib) (both **Apache-2.0**, actively maintained;
+authored by a cardano-serialization-lib core contributor, so its decode/validate semantics track **CSL**). The
+Rust crate (CSL + Pallas + UPLC; builds to WASM) exposes: CBOR→JSON with RFC-8949 oddity detection, a universal
+decoder (152+ Cardano types), **phase-1** validation (balance/fees/witnesses/collateral/certs/limits), **phase-2**
+Plutus V1/V2/V3 execution with **per-redeemer ex-units**, PlutusData/UPLC decode, signature verification, and CDDL
+validation (sibling crate [`cddl-cat`](https://github.com/cardananium/cddl-cat)).
+
+How we use it — **as an oracle / study reference (rule 3), never transliterated or linked** (it is Rust/WASM; we
+build our own codecs, and crypto stays rule-10-sourced):
+- **Decode oracle:** paste a DEX pool / NFT-listing **datum hex** or a tx and eyeball the `Constr`/structure vs bean's
+  decoders — the fast no-node sanity check used to confirm the §6 mainnet fixtures.
+- **Phase-2 differential:** its per-redeemer ex-units are another oracle for M5, alongside `uplc`/PluC and `ctxdump`.
+- **CDDL cross-check:** `cddl-cat` validates our CBOR encoders against the ledger CDDL schemas.
+- Like cquisitor's own Transaction Validator, our mainnet fixtures fetched on-chain context **via Koios** — the same
+  data path, independently corroborating the captured datums above.
+
 ---
 
 ## §7 — Open / unverified items to re-check before implementation
