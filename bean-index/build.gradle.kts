@@ -38,3 +38,14 @@ tasks.register<JavaExec>("indexServe") {
         args((project.property("indexArgs") as String).split(" "))
     }
 }
+
+tasks.register<JavaExec>("indexSoak") {
+    group = "verification"
+    description = "Oracle cross-check: backfill --immutabledb + diff vs a node's --oracle-utxo dump."
+    mainClass.set("com.zw3rk.bean.index.OracleSoakMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("soakArgs")) {
+        args((project.property("soakArgs") as String).split(" "))
+    }
+}

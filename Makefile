@@ -225,6 +225,10 @@ index-serve: ## 🗂  Run bean-index: backfill + live-follow + serve Kupo/Ogmios
 	# Flags: --immutabledb=<path> (backfill + block store) --relay-host/--relay-port/--relay-magic (live N2N follow)
 	#        --n2c-socket=<path>/--n2c-magic (submitTransaction → node) --kupo/ogmios/ogmios-ws/utxorpc/rich-port
 
+index-soak: ## 🗂  Oracle cross-check: backfill an ImmutableDb + diff the index UTxO vs a node's query-utxo dump
+	$(GRADLE) :bean-index:indexSoak -PsoakArgs="--immutabledb=$(strip $(IMMUTABLE)) --oracle-utxo=$(strip $(OUT))"
+	# Oracle: cardano-cli query utxo --whole-utxo --output-json > <OUT>, dumped at the same tip the ImmutableDb ends.
+
 #=== Benchmark (chain-validation harness — lode/plan/sync-measurement-harness.md) ===
 corpus-export: ## 📼 Export a fixed block corpus from a local ImmutableDb (IMMUTABLE= FROM_BLOCK= COUNT= OUT=)
 	@test -n "$(strip $(IMMUTABLE))" -a -n "$(strip $(OUT))" -a -n "$(strip $(FROM_BLOCK))" || { printf "$(C_B)corpus-export needs IMMUTABLE= OUT= FROM_BLOCK= [COUNT=$(COUNT)]$(C_RST)\n"; exit 2; }
