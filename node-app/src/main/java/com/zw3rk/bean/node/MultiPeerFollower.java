@@ -274,6 +274,14 @@ public final class MultiPeerFollower {
   private volatile LiveEpochNonce liveEpochNonce; // nullable ⇒ no producer ⇒ no feed
   private final Map<String, EpochNonceSnapshot> nonceByPeer = new ConcurrentHashMap<>();
 
+  // #76 delivery-recency: wall-clock millis of the last adopted run fetched via each peer — the
+  // signal the peer-stickiness governor (StickyPeers) uses to keep the peers actually serving us
+  // the tip and churn the silent/slow ones, instead of churning by recency-of-addition. Stamped on
+  // a SWITCHED adoption (the peer whose validated fragment won + that we BlockFetch'd from),
+  // removed
+  // on peer teardown. Multi-writer across peer threads ⇒ ConcurrentHashMap.
+  private final Map<String, Long> lastServedAtMillis = new ConcurrentHashMap<>();
+
   /**
    * A peer validator's (epoch, η), captured in the peer's own thread for safe cross-thread publish.
    */
@@ -321,6 +329,15 @@ public final class MultiPeerFollower {
   /** The peer/candidate registry (for inspection + tests). */
   CandidateRegistry registry() {
     return registry;
+  }
+
+  /**
+   * #76: the wall-clock millis at which {@code peer} last delivered us an adopted run (the tip), or
+   * {@link Long#MIN_VALUE} if it never has / is unknown. The peer-stickiness governor reads this to
+   * keep the peers actively serving us the tip and churn the silent/slow ones.
+   */
+  public long servedAtMillis(String peer) {
+    return lastServedAtMillis.getOrDefault(peer, Long.MIN_VALUE);
   }
 
   /** Run the follow against the configured {@code peers} until {@code running} goes false. */
@@ -466,6 +483,7 @@ public final class MultiPeerFollower {
               // and clear its wanted flag so a later re-selection starts a fresh thread.
               registry.remove(e.getKey());
               wanted.remove(e.getKey());
+              lastServedAtMillis.remove(e.getKey()); // #76: drop the delivery stamp on teardown
               return true;
             });
     // Observability: surface each rotation so the churn is visible in the node log (operators need
@@ -559,12 +577,15 @@ public final class MultiPeerFollower {
     // The newest point is the tip, so a peer that has it anchors there exactly as before — the
     // resume-from-tip behaviour (NOT resumeStart's min(tip, snapshot): the snapshot point is FIXED,
     // so the min re-streamed from the snapshot on every reconnect and discarded all catch-up
-    // progress — a bug a live run surfaced). The older points are the recovery path: when our tip is
+    // progress — a bug a live run surfaced). The older points are the recovery path: when our tip
+    // is
     // on a LOSING fork (a block we forged that lost the height race), no peer has it, so a single-
-    // point intersect returns IntersectNotFound and the follow wedges, re-offering the same dead tip
+    // point intersect returns IntersectNotFound and the follow wedges, re-offering the same dead
+    // tip
     // forever. The spaced list lets the peer match the deepest COMMON ancestor instead, from which
     // its longer chain rolls forward and the cross-peer select reorgs off our orphan. Empty only on
-    // a truly fresh store ⇒ resume from the snapshot/overlay point (never origin: the validators are
+    // a truly fresh store ⇒ resume from the snapshot/overlay point (never origin: the validators
+    // are
     // seeded at the snapshot epoch, so pre-snapshot headers could not be validated anyway).
     List<Point> intersectPoints = new ArrayList<>();
     for (StoredBlock b : chainDb.recentCheckpoints(MAX_INTERSECT_POINTS)) {
@@ -735,6 +756,9 @@ public final class MultiPeerFollower {
         System.err.printf("[multipeer] peer %s BANNED — fork deeper than k%n", peer);
       } else if (outcome == ChainSelection.Outcome.SWITCHED) {
         adopted++;
+        // #76: this peer just delivered the freshest chain (its fragment won + we fetched the run
+        // from it) — record it as a tip-server so the stickiness governor protects it from churn.
+        lastServedAtMillis.put(peer, System.currentTimeMillis());
         // Publish the selected chain's η to the producer (multi-peer η feed): the winner's
         // validator
         // — captured in its own thread — folded every block of the now-selected chain, so its η IS

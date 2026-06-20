@@ -537,12 +537,23 @@ public final class FullNodeMain {
       // Sticky follow set (#61): keep ~75% of peers across reconciles so they stay hot and our
       // forged blocks have peers to diffuse to the instant we forge (the orphan cause #60 was a
       // 0-pull block whose peers were all freshly churned/cold); re-roll 25% each cycle for eclipse
-      // resistance and to pick up newly-registered relays.
+      // resistance and to pick up newly-registered relays. #76: rank that retention by DELIVERY —
+      // protect the peers actually serving us the tip (MultiPeerFollower.servedAtMillis) over the
+      // cold/silent ones, instead of dropping by recency-of-addition (the lag-sawtooth cause). The
+      // follower doesn't exist yet here, so read its metric through a holder set once it's created.
+      final java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef =
+          new java.util.concurrent.atomic.AtomicReference<>();
+      final long stickyHotWindowMillis = 180_000L; // ~3 reconcile cycles (reconcile is 60 s)
+      final java.util.function.ToLongFunction<String> peerServedAt =
+          p -> {
+            MultiPeerFollower f = followerRef.get();
+            return f == null ? Long.MIN_VALUE : f.servedAtMillis(p);
+          };
       final java.util.function.Supplier<List<String>> dynamicPeers =
           ledgerPeerSupplier == null
               ? null
               : com.zw3rk.bean.node.p2p.StickyPeers.wrap(
-                  ledgerPeerSupplier, ledgerPeerTarget, 0.25);
+                  ledgerPeerSupplier, ledgerPeerTarget, 0.25, peerServedAt, stickyHotWindowMillis);
 
       // G1b: feed the live per-epoch stake distribution to the header monitor so leadership (σ) is
       // checked past the snapshot epoch (removing the monitor's epoch-boundary pause). The tracker
@@ -828,6 +839,7 @@ public final class FullNodeMain {
             liveEpochNonce, // multi-peer producer η feed (null when not producing)
             running::get,
             dynamicPeers, // --ledger-peers: re-sample the follow set live (null ⇒ static --peers)
+            followerRef, // #76: holder the sticky wrapper reads servedAtMillis through
             diffusion);
       } else {
         NodeFollower.follow(
@@ -869,6 +881,7 @@ public final class FullNodeMain {
       LiveEpochNonce liveEpochNonce,
       java.util.function.BooleanSupplier running,
       java.util.function.Supplier<List<String>> dynamicPeers,
+      java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef,
       DiffusionObserver diffusion) {
     if (snapshotStateBytes == null) {
       throw new IllegalStateException(
@@ -919,6 +932,11 @@ public final class FullNodeMain {
                 target.magic(), new ChainDbChainReader(chainDb), mempool, diffusion),
             snapshotPoint,
             5_000);
+    // #76: publish the follower so the sticky wrapper (built before the follower existed) can read
+    // per-peer tip-delivery recency through followerRef. Null when --peers is static (no wrapper).
+    if (followerRef != null) {
+      followerRef.set(follower);
+    }
     // Producer η feed: publish the selected chain's η to the producer after each adoption (the
     // multi-peer equivalent of NodeFollower feeding the HeaderMonitor). No-op when not producing.
     if (liveEpochNonce != null) {

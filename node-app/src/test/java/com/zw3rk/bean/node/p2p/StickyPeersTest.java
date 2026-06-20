@@ -17,17 +17,22 @@
 package com.zw3rk.bean.node.p2p;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 import org.junit.jupiter.api.Test;
 
 /** {@link StickyPeers}: keep most of the follow set across reconciles, churn a bounded fraction. */
 final class StickyPeersTest {
+
+  private static final long HOT = 60_000; // hot-window for the delivery-ranked tests
 
   /** A base sampler that yields a fresh batch of {@code n} distinct peers on each call. */
   private static Supplier<List<String>> freshBatches(int n) {
@@ -36,6 +41,17 @@ final class StickyPeersTest {
       int g = gen.incrementAndGet();
       return java.util.stream.IntStream.range(0, n).mapToObj(i -> "g" + g + "_" + i).toList();
     };
+  }
+
+  /** A base sampler that returns {@code first} on the first call, then {@code rest} forever. */
+  private static Supplier<List<String>> twoBatches(List<String> first, List<String> rest) {
+    AtomicInteger n = new AtomicInteger();
+    return () -> n.getAndIncrement() == 0 ? first : rest;
+  }
+
+  /** A delivery-recency lookup backed by a mutable map ({@code Long.MIN_VALUE} when absent). */
+  private static ToLongFunction<String> served(Map<String, Long> m) {
+    return p -> m.getOrDefault(p, Long.MIN_VALUE);
   }
 
   private static long overlap(List<String> a, List<String> b) {
@@ -93,6 +109,56 @@ final class StickyPeersTest {
     }
     assertTrue(
         seenCycles <= 3, "a peer does not linger indefinitely (rotated out), was " + seenCycles);
+  }
+
+  // ---- #76: stickiness by delivery speed -------------------------------------------------------
+
+  @Test
+  void aRecentlyServedPeerSurvivesEvenWhenItIsTheOldest() {
+    // previous = [A,B,C,D] (A oldest). keep=2 (churn 0.5): pure FIFO would drop A,B and keep C,D.
+    // A just delivered the tip ⇒ it must be floated into the kept tail despite being the oldest.
+    Map<String, Long> s = new java.util.HashMap<>();
+    Supplier<List<String>> base =
+        twoBatches(List.of("A", "B", "C", "D"), List.of("E", "F", "G", "H"));
+    Supplier<List<String>> sticky = StickyPeers.wrap(base, 4, 0.5, served(s), HOT);
+    assertEquals(List.of("A", "B", "C", "D"), sticky.get(), "seed");
+    s.put("A", System.currentTimeMillis()); // A served the tip just now ⇒ hot
+    List<String> c2 = sticky.get();
+    assertTrue(c2.contains("A"), "the hot peer survives though it was the oldest");
+    assertFalse(c2.contains("B"), "a cold old peer is churned in its place");
+    assertEquals(4, c2.size(), "still at target");
+  }
+
+  @Test
+  void aSilentPeerIsChurnedBeforeARecentlyServedOne() {
+    Map<String, Long> s = new java.util.HashMap<>();
+    Supplier<List<String>> base =
+        twoBatches(List.of("A", "B", "C", "D"), List.of("E", "F", "G", "H"));
+    Supplier<List<String>> sticky = StickyPeers.wrap(base, 4, 0.5, served(s), HOT);
+    sticky.get();
+    s.put("A", System.currentTimeMillis()); // hot
+    s.put("B", System.currentTimeMillis() - 5 * HOT); // served long ago ⇒ cold (silent/stalled)
+    List<String> c2 = sticky.get();
+    assertTrue(c2.contains("A"), "recently-served kept");
+    assertFalse(c2.contains("B"), "a long-silent peer is churned even though it has a stale stamp");
+  }
+
+  @Test
+  void noDeliveryInfoFallsBackToFifo() {
+    // servedAt always MIN_VALUE ⇒ behaves exactly like the 3-arg FIFO wrap (new peers' grace).
+    Map<String, Long> s = new java.util.HashMap<>();
+    Supplier<List<String>> sticky = StickyPeers.wrap(freshBatches(4), 4, 0.5, served(s), HOT);
+    List<String> c1 = sticky.get();
+    List<String> c2 = sticky.get();
+    assertEquals(2, overlap(c1, c2), "no delivery info ⇒ FIFO half-churn, unchanged");
+  }
+
+  @Test
+  void churnZeroIsFullyStickyEvenWithDelivery() {
+    Map<String, Long> s = new java.util.HashMap<>();
+    Supplier<List<String>> sticky = StickyPeers.wrap(freshBatches(4), 4, 0.0, served(s), HOT);
+    List<String> c1 = sticky.get();
+    assertEquals(c1, sticky.get(), "churn 0 ⇒ fully sticky regardless of delivery");
   }
 
   @Test

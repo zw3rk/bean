@@ -5,7 +5,8 @@ title: "Peer stickiness by delivery speed — keep the fastest-serving peers acr
 
 # Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 
-**Date:** 2026-06-21 · **Status:** spec (not yet implemented) · **Source:** the
+**Date:** 2026-06-21 · **Status:** implemented (`StickyPeers.wrap` delivery-ranked +
+`MultiPeerFollower.servedAtMillis` + `FullNodeMain` wiring; pending live validation) · **Source:** the
 `--ledger-peers` experiment (#75) and the orphan analysis in
 [research/performance/forge-adopt-latency.md](../research/performance/forge-adopt-latency.md).
 

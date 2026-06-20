@@ -130,7 +130,8 @@ final class MultiPeerFollowerTest {
     private final Point intersect;
     private final Deque<ChainSyncMessage> script = new ArrayDeque<>();
     private final List<byte[]> streamed = new ArrayList<>(); // ns8 headers sent via RollForward
-    final List<List<Point>> intersectOffers = new ArrayList<>(); // #67: the point lists we were sent
+    final List<List<Point>> intersectOffers =
+        new ArrayList<>(); // #67: the point lists we were sent
 
     ScriptedPeer(Point intersect, List<ChainSyncMessage> messages) {
       this.intersect = intersect;
@@ -320,17 +321,19 @@ final class MultiPeerFollowerTest {
 
   /**
    * #67 — the BEAN6 4400466 wedge: when our tip is a block we forged that LOST the height race, it
-   * is an orphan no peer has. A single-point findIntersect at that tip returns IntersectNotFound and
-   * the follow re-offers the same dead tip forever (the node sat 33 min frozen on the orphan). The
-   * MULTI-point intersect offers the tip plus spaced ancestors, so the peer anchors on the deepest
-   * common ancestor and its longer chain is fetched and adopted — recovery instead of a wedge.
+   * is an orphan no peer has. A single-point findIntersect at that tip returns IntersectNotFound
+   * and the follow re-offers the same dead tip forever (the node sat 33 min frozen on the orphan).
+   * The MULTI-point intersect offers the tip plus spaced ancestors, so the peer anchors on the
+   * deepest common ancestor and its longer chain is fetched and adopted — recovery instead of a
+   * wedge.
    */
   @Test
   @Timeout(10)
   void recoversFromAnOffChainTipViaMultiPointIntersect(@TempDir java.nio.file.Path dir) {
     ChainDb db = ourChain(dir); // h0..h3
     byte[] h3 = db.tip().orElseThrow().hash();
-    byte[] orphan = hdr(4, 401, h3, 0x4F); // our losing fork off h3 (distinct slot+vrf ⇒ distinct hash)
+    byte[] orphan =
+        hdr(4, 401, h3, 0x4F); // our losing fork off h3 (distinct slot+vrf ⇒ distinct hash)
     db.addBlock(toBlock(orphan));
     assertEquals(4, db.tip().orElseThrow().blockNo(), "our tip is the orphan we forged");
 
@@ -339,7 +342,8 @@ final class MultiPeerFollowerTest {
     byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
     ScriptedPeer peer =
         new ScriptedPeer(
-            Point.at(300, h3), // the peer matches the COMMON ANCESTOR h3 — it does NOT have our orphan
+            Point.at(
+                300, h3), // the peer matches the COMMON ANCESTOR h3 — it does NOT have our orphan
             List.of(
                 new ChainSyncMessage.RollBackward(Point.at(300, h3), ANY_TIP),
                 new ChainSyncMessage.RollForward(h4, ANY_TIP),
@@ -359,8 +363,39 @@ final class MultiPeerFollowerTest {
         "and reaches back to the common ancestor h3");
     // Recovered: rolled back off the orphan and adopted the peer's longer chain.
     assertEquals(
-        5, db.tip().orElseThrow().blockNo(), "recovered onto the longer chain (reorg off the orphan)");
+        5,
+        db.tip().orElseThrow().blockNo(),
+        "recovered onto the longer chain (reorg off the orphan)");
     assertArrayEquals(hashOf(h5), db.tip().orElseThrow().hash());
+  }
+
+  /** #76: the peer whose run is adopted is stamped as a tip-server (the stickiness signal). */
+  @Test
+  @Timeout(10)
+  void recordsDeliveryRecencyForTheAdoptedRunPeer(@TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir);
+    byte[] tip = db.tip().orElseThrow().hash();
+    byte[] h4 = hdr(4, 400, tip, 0x40);
+    byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                new ChainSyncMessage.RollForward(h5, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    MultiPeerFollower follower = follower(db, true, peer);
+    long before = System.currentTimeMillis();
+    follower.runPeer("peerA", () -> !peer.exhausted());
+
+    assertEquals(5, db.tip().orElseThrow().blockNo(), "adopted the run");
+    assertTrue(
+        follower.servedAtMillis("peerA") >= before,
+        "the adopted-run peer is stamped as a recent tip-server");
+    assertEquals(
+        Long.MIN_VALUE, follower.servedAtMillis("never-seen"), "an unknown peer ⇒ MIN_VALUE");
   }
 
   @Test
