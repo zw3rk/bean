@@ -195,6 +195,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/preview-pool-registry.md](runbooks/preview-pool-registry.md) — Preview pool & wallet registry
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge
 - [runbooks/sbc-deployment.md](runbooks/sbc-deployment.md) — Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)
+- [runbooks/sentry-mempool-feed.md](runbooks/sentry-mempool-feed.md) — Runbook — feed the bean-sentry mempool (point a cardano-node at its inbound port)
 - [runbooks/tech-debt-ritual.md](runbooks/tech-debt-ritual.md) — Runbook — the 50-commit tech-debt ritual (rule 7)
 
 <!-- INDEX:END -->

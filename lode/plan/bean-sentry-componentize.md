@@ -116,3 +116,26 @@ All sentry modules compile + tests pass on master; `docs-check` green; the inbou
 and the duplicate handshake `negotiate` overload is gone; the full peerselection rebuild is recorded
 as deferred-with-reasons (2b above); this plan reflects what landed. Recovery point:
 `backup/sentry-multinet-pre-rebase`.
+
+---
+
+## Follow-ups (noted, not done)
+
+1. **Engineering — peerselection live-connection integration** (the deferred 2b, *gated on a master
+   framework change, benefits node-app too*). Today `MuxConnectionManager`'s `PeerConnection` does not
+   expose the mux and `activate`/`deactivate` are no-op seams, so connections cannot start/stop
+   arbitrary mini-protocols. **Task:** extend `ConnectionManager`/`PeerConnection` with a
+   protocol-installer hook (e.g. `activate` attaches a supplied set of mini-protocol handlers). Then
+   **node-app** can drive *live churn* through `PeerSelectionLoop` (its own documented follow-up,
+   `GovernorPeerProvider`), and **the sentry** can retire `SentryFollower`/`PeerPool`/the governor
+   onto the framework (its connections attach the capture consumer + empty-chain responders +
+   KeepAlive). Until that seam exists, the sentry's own follower is the right fit for a ledger-free
+   observer — do not pioneer it here. (The sentry still gains no `LedgerPeerDiscovery` value, being
+   ledger-free; the win would be unifying the connection lifecycle, not peer selection.)
+
+2. **Ops — feed the mempool deterministically.** Inbound capture works, but `in=` only moves when a
+   peer dials us; PeerSharing self-advertisement is slow/uncertain. Point a cardano-node you control
+   at the sentry's inbound port via `localRoots` — see
+   [`lode/runbooks/sentry-mempool-feed.md`](../runbooks/sentry-mempool-feed.md). The reliable
+   long-term path is registering the sentry's IP as a pool relay (stake-weighted ledger peers dial
+   it).
