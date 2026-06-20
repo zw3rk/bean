@@ -9,6 +9,11 @@ plugins {
 // HMAC), no native, no new deps. See lode/plan/bean-sentry-coordinator.md §3.
 dependencies {
     implementation(project(":sentry-event"))
+
+    // Test-only: drive the real server with the real edge client (sentry-protocol's
+    // HttpCoordinatorClient + BodyCaptureCoordinator) for the full-stack GLOBAL_DEDUP integration
+    // test — no stubs on either side. Not a runtime edge (testImplementation).
+    testImplementation(project(":sentry-protocol"))
 }
 
 application {
