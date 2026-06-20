@@ -1,0 +1,143 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.Certificates;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Optional;
+import java.util.function.Supplier;
+
+/**
+ * A {@link BlockSink} that keeps the live {@link CertState} current with the followed chain
+ * (HE-B2.5, {@code lode/plan/certstate.md}) — the delegation/pool/deposit/DRep state, folded from
+ * every Conway block's valid transactions. The same value-immutable, checkpoint/rollback discipline
+ * as {@link GovernanceTracker}/{@link LedgerStateTracker}: each block's certificates fold into a
+ * new {@code CertState}; a per-block checkpoint history (bounded by {@code k}) lets a reorg restore
+ * the exact common-ancestor state; application is idempotent per chain point (the follow loop can
+ * re-deliver a block).
+ *
+ * <p><b>Phase-2-failed txs apply no certificates</b> — only valid ({@code is_valid = true}) txs are
+ * folded, matching the ledger (an invalid tx consumes only its collateral).
+ *
+ * <p><b>Not yet wired into the follow loop.</b> Live enablement needs the bootstrap snapshot to
+ * <em>seed</em> the CertState (a mid-chain snapshot has pools/credentials already registered; an
+ * EMPTY seed would wrongly treat every pool as a first registration) — the snapshot cert-state load
+ * + the cardano-node cross-check are B2.6 in the sub-plan. This component is the populator that
+ * step wires in; HE-B4 (pool-reg conservation) and HE-B3 (gov-state checks) then read {@link
+ * #state()}.
+ */
+public final class CertStateTracker implements BlockSink {
+
+  /** Default rollback-history depth (the security parameter k). */
+  static final int DEFAULT_HISTORY_DEPTH = 2160;
+
+  private final Deque<Checkpoint> history = new ArrayDeque<>();
+  private final CertState seed;
+  private final Supplier<ProtocolParams> pparams;
+  private final int maxHistory;
+
+  private CertState certState;
+  private LedgerPoint currentPoint;
+
+  /** Seed from a snapshot's cert state (or {@link CertState#EMPTY} for a fresh chain). */
+  public CertStateTracker(CertState seed, Supplier<ProtocolParams> pparams) {
+    this(seed, pparams, DEFAULT_HISTORY_DEPTH);
+  }
+
+  /** As above, with an explicit rollback-history depth (tests use a small one). */
+  CertStateTracker(CertState seed, Supplier<ProtocolParams> pparams, int maxHistory) {
+    this.seed = seed;
+    this.certState = seed;
+    this.pparams = pparams;
+    this.maxHistory = maxHistory;
+  }
+
+  @Override
+  public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    BlockView block = BlockView.decode(rawBlock);
+    if (!block.isConway()) {
+      return; // we follow only the Conway tip
+    }
+    if (currentPoint != null && point.slot() <= currentPoint.slot()) {
+      return; // idempotent per point — the follow loop can re-deliver a block
+    }
+    ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (bt.valid()) {
+        foldCerts(bt.tx().certificates());
+      }
+    }
+    commitCheckpoint(point);
+  }
+
+  /**
+   * Fold one transaction's certificates into the running state, recording deposits at the current
+   * protocol parameters (the deposit a cert without an explicit amount paid). Package-visible so
+   * tests can drive the fold without assembling a full block.
+   */
+  synchronized void foldCerts(Certificates certs) {
+    if (certs == null || certs.isEmpty()) {
+      return;
+    }
+    ProtocolParams pp = pparams == null ? null : pparams.get();
+    long keyDeposit = pp == null ? 0 : pp.keyDeposit();
+    long poolDeposit = pp == null ? 0 : pp.poolDeposit();
+    certState = certState.applyCertificates(certs, keyDeposit, poolDeposit, 0);
+  }
+
+  /** Snapshot the state after the block at {@code point} (for reorg restore) and advance. */
+  synchronized void commitCheckpoint(LedgerPoint point) {
+    history.addLast(new Checkpoint(point, certState));
+    while (history.size() > maxHistory) {
+      history.removeFirst();
+    }
+    currentPoint = point;
+  }
+
+  @Override
+  public synchronized void rollbackTo(LedgerPoint point) {
+    if (point == null) {
+      return;
+    }
+    if (currentPoint != null && point.slot() >= currentPoint.slot()) {
+      return; // forward / idempotent — not a real rewind
+    }
+    while (!history.isEmpty() && history.peekLast().point().slot() > point.slot()) {
+      history.removeLast();
+    }
+    certState = history.isEmpty() ? seed : history.peekLast().state();
+    currentPoint = point;
+  }
+
+  /** The current cert state (the consumers HE-B3/B4 read this). */
+  public synchronized CertState state() {
+    return certState;
+  }
+
+  @Override
+  public synchronized Optional<LedgerPoint> appliedPoint() {
+    return Optional.ofNullable(currentPoint);
+  }
+
+  private record Checkpoint(LedgerPoint point, CertState state) {}
+}
