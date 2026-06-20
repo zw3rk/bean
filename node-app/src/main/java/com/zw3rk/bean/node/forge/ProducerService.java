@@ -106,8 +106,8 @@ public final class ProducerService {
   }
 
   /**
-   * Append one row of forge-stage timing to {@link #FORGE_CSV} (writing the header to a fresh file).
-   * Best effort: a CSV failure logs and is swallowed — telemetry must never break a forge.
+   * Append one row of forge-stage timing to {@link #FORGE_CSV} (writing the header to a fresh
+   * file). Best effort: a CSV failure logs and is swallowed — telemetry must never break a forge.
    */
   private static void appendForgeCsv(
       String poolId,
@@ -214,8 +214,16 @@ public final class ProducerService {
             followEpochNonce);
 
     String poolId = HexFormat.of().formatHex(keys.coldVerificationKey());
+    // Wake-jitter fix (#65): run the per-slot producer on a DEDICATED PLATFORM thread, not a
+    // virtual one. The loop sleeps to each slot boundary; on a virtual thread the unpark queues
+    // behind bean's hundreds of other VTs (peers × ChainSync/BlockFetch/KeepAlive/serve) waiting
+    // for a carrier, so it woke ~57 ms late under load (measured 47 % of forge latency). A platform
+    // thread is scheduled directly by the OS — Thread.sleep wakes within scheduler granularity
+    // (~1-5 ms). One per pool (≤20) is cheap; it does CPU + brief I/O, never a fan-out, so it never
+    // needs the VT scaling. No busy-spin (20 pools spinning every slot would burn cores for a
+    // sub-ms gain); revisit a spin-to-boundary only if forge-metrics wake_ms stays high.
     Thread t =
-        Thread.ofVirtual()
+        Thread.ofPlatform()
             .name("block-producer")
             .start(
                 () -> {
