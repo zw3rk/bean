@@ -60,9 +60,10 @@ public final class DeferredRules {
               "HE-B2 + HE-B3 (CertState + gov-state checks)"),
           new Deferred(
               "pool-registration conservation",
-              "pool-reg txs are excluded from value conservation (the deposit needs registered-pool"
-                  + " state bean does not yet track)",
-              "HE-B2 + HE-B4 (CertState + pool-reg conservation)"),
+              "the deposit IS accounted when a live CertState is wired (HE-B4 landed); until the"
+                  + " CertState seed (B2.6) the carve-out is the default, so pool-reg txs skip ADA"
+                  + " conservation",
+              "HE-B2.6 (snapshot CertState seed) enables the HE-B4 accounting live"),
           new Deferred(
               "ProposalDepositIncorrect (follow path)",
               "monitor-only on the follow path until per-epoch governance pparam enactment is"

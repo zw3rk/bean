@@ -310,6 +310,7 @@ trust left. (Closing the gated ones to *fully enforced* is the B-stream + phase-
 | Block phase-2 `is_valid` flag | `BlockValidator` (compare / output production) | **Mechanism landed (HE-C6)** — recompute + reject available (`-Dcardano.bean.phase2.enforce`); default-off, justified by the HE-C5 from-genesis differential gate; mempool enforces |
 | Apply-as-invalid keys off `bt.valid()` | `LedgerValidator` | Same gate as above — driven by bean's recomputed verdict once HE-C6 is default-on |
 | Single-peer header: accept regardless of validation | `HeaderMonitor` | **CLOSED (HE-A1)** — enforce mode throws/halts; multi-peer always enforces |
+| Pool-registration conservation carve-out | `LedgerValidator` | **Mechanism landed (HE-B4)** — the deposit is accounted when a CertState is wired (`setCertState`); the carve-out is the default until the CertState seed (B2.6) lands |
 | `ProposalDepositIncorrect` follow-path skip | `BlockValidator` | **Justified** — monitor-only on the follow path, gated on recurring gov pparam enactment (HE-B1 → CertState); **the mempool still enforces it** |
 | Governance state checks deferred | `LedgerValidator` GOV deferral | **Justified** — gated on the authoritative CertState/GovState (HE-B2/B3); reported by `DeferredRules` |
 | `script_data_hash` decoded, not validated | `ConwayTx` (key 11) | **Justified** — gated on the byte-exact cost-model work (HE-C3), oracle-verified |
@@ -478,7 +479,7 @@ phase-2 differential). **Last:** mainnet (HE-E5/E6), gated on off-heap storage.
 
 ### Status (work stream `work/honest-enforcing`)
 
-**Landed (24 of 30 — real, tested, committed on master; `make verify-rules` + `verify-rejects` green):**
+**Landed (25 of 30 — real, tested, committed on master; `make verify-rules` + `verify-rejects` green):**
 - **HE-D1** reject harness `RejectCorpus` + `make verify-rejects`; **HE-D2/D3/D4** header,
   phase-1, and phase-2-eval reject vectors; **HE-D5** known-verdict reject vectors mutated from real
   on-chain txs (the reject-side oracle, green).
@@ -490,21 +491,25 @@ phase-2 differential). **Last:** mainnet (HE-E5/E6), gated on off-heap storage.
   HE-C5); closes the #1 trust point at the mechanism level.
 - **HE-E1** `RejectTelemetry` (structured events + divergence alarm); **HE-E3** kill-switch verified;
   **HE-E4** trust-point register at "none unjustified"; **HE-B5** `DeferredRules` startup self-report.
-- **HE-B2** CertState **sub-plan** ([certstate.md](certstate.md)) + the B2.1 immutable skeleton + test.
+- **HE-B2** CertState **sub-plan** ([certstate.md](certstate.md)) + body steps B2.1 immutable
+  skeleton, B2.2 certificate fold, B2.5 `CertStateTracker` (live populator + reorg) — all tested.
+- **HE-B4** pool-registration conservation via CertState (`LedgerValidator.setCertState`): the
+  deposit is accounted (first-reg pays, re-reg none); default preserves the carve-out, live wiring
+  gated on the B2.6 seed. The first B-stream task closed, on the CertState body above.
 - **HE-A4/A5/B6/C4/C5/D6/E5/E6** — documented gate + executable procedure in
   [../runbooks/enforcement-flips.md](../runbooks/enforcement-flips.md) (the live multi-day / mainnet
   soaks are owner/infra-gated; their code mechanism — `BEAN_ENFORCE_VALIDATION`,
   `-Dcardano.bean.phase2.enforce`, the reject corpus, the capture/oracle methods — already exists).
 
-**Remaining (6) — two honest sub-streams, neither correctly completable in one session:**
+**Remaining (4) — two honest sub-streams, neither correctly completable in one session:**
 
-*B-stream (3) — gated on the multi-week CertState/GovState body (HE-B2.2–B2.7, [certstate.md](certstate.md)):*
-- **HE-B1** recurring per-epoch gov pparam enactment, **HE-B3** gov-state vote checks, **HE-B4**
-  pool-reg conservation. Confirmed while attempting B1: `GovernanceEnactor` is deliberately
-  *one-shot* (snapshot-precomputed ratification distributions, valid only for the first boundary);
-  recurring enactment + the gov-state checks + pool-deposit conservation all need B2's live
-  DRep/committee/stake state. Re-firing on stale distributions would be a **regression**, so these
-  wait on B2 (XL), not on each other.
+*B-stream (2) — gated on the GovState/ratification body (HE-B2.7) + the live cardano-node oracle:*
+- **HE-B1** recurring per-epoch gov pparam enactment, **HE-B3** gov-state vote checks. `GovernanceEnactor`
+  is deliberately *one-shot* (snapshot-precomputed ratification distributions, valid only for the
+  first boundary), and the vote checks (GovActionsDoNotExist / committee-voter / prev-action chain)
+  need the authoritative committee/DRep/gov-action GovState (B2.7) + an oracle to confirm rejecting
+  on an "unknown" action is safe (not a catch-up false-reject). B4's pool-deposit accounting closed
+  on the simpler CertState body; these need the GovState body, which is the multi-week remainder.
 
 *Phase-2 byte-exact frontier (2) — large, correctness gated on a golden/conformance oracle:*
 - **HE-C2** byte-exact `Data` encoding of all 7 `GovernanceAction` variants for the V3
