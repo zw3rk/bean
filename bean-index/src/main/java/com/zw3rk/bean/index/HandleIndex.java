@@ -1,0 +1,227 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index;
+
+import com.zw3rk.bean.index.cnt.AdaHandle;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * A rollback-aware, <b>historical</b> ADA Handle ({@code $handle}) → address index (Workstream F).
+ * {@link HandleResolver} answers "who holds {@code $x} <em>now</em>"; this adds the time dimension
+ * — "who held {@code $x} at slot S" ({@link #resolveAt}) and a handle's full ownership timeline
+ * ({@link #historyOf}). It folds the same blocks as {@link InMemoryIndex} / {@link
+ * LedgerProjection}, decoupled from the follow loop, with the same inverse-op {@code Undo} journal
+ * for rollback.
+ *
+ * <p><b>Granularity.</b> Resolution is <b>block / slot</b> granular: per block, a handle's holder
+ * is the address of the <em>last</em> output (in block transaction order) that carries the handle
+ * NFT — the block-end holder. The precise unspent holder at the tip is {@link HandleResolver}'s job
+ * (over {@link InMemoryIndex}); this index records the per-block ownership changes for
+ * point-in-time lookups. Classic (CIP-25) and CIP-68 (222) encodings of the same name are tracked
+ * together (keyed by {@link AdaHandle#handleName}).
+ */
+public final class HandleIndex {
+
+  /** A handle's holder became {@code address} at {@code slot}. */
+  public record Move(byte[] address, long slot) {
+    public Move {
+      address = address.clone();
+    }
+
+    /** The holder address. <b>Returns a copy.</b> */
+    @Override
+    public byte[] address() {
+      return address.clone();
+    }
+  }
+
+  private final byte[] policy;
+  private final int maxRollbackDepth;
+  private final Map<String, byte[]> holder = new HashMap<>(); // handle -> current holder address
+  private final Map<String, List<Move>> history =
+      new HashMap<>(); // handle -> moves (slot-ascending)
+  private final Deque<Undo> undoLog = new ArrayDeque<>();
+  private IndexPoint tip;
+
+  /** The mainnet ADA Handle policy, default rollback depth. */
+  public HandleIndex() {
+    this(AdaHandle.mainnetPolicy());
+  }
+
+  public HandleIndex(byte[] handlePolicy) {
+    this(handlePolicy, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+  }
+
+  public HandleIndex(byte[] handlePolicy, int maxRollbackDepth) {
+    this.policy = Objects.requireNonNull(handlePolicy, "handlePolicy").clone();
+    if (maxRollbackDepth < 1) {
+      throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
+    }
+    this.maxRollbackDepth = maxRollbackDepth;
+  }
+
+  // ================================ ingest ======================================================
+
+  /** Fold one block's handle ownership changes (valid transactions only). */
+  public void apply(IngestBlock block) {
+    Objects.requireNonNull(block, "block");
+    if (tip != null && block.point().compareTo(tip) <= 0) {
+      throw new IllegalArgumentException(
+          "non-monotonic apply: " + block.point() + " <= tip " + tip);
+    }
+    long slot = block.point().slot();
+
+    // The block-end holder of each handle touched here: last output (in block order) wins.
+    Map<String, byte[]> blockHolder = new LinkedHashMap<>();
+    for (BlockTransaction btx : block.transactions()) {
+      if (!btx.valid()) {
+        continue; // phase-2-failed txs create only collateral
+      }
+      for (Transaction.Output out : btx.tx().outputs()) {
+        for (AssetId asset : out.value().multiAsset().quantities().keySet()) {
+          if (AdaHandle.isHandle(asset, policy)) {
+            blockHolder.put(AdaHandle.handleName(asset.assetName()), out.address());
+          }
+        }
+      }
+    }
+
+    Undo undo = new Undo(tip);
+    blockHolder.forEach(
+        (handle, address) -> {
+          byte[] previous = holder.get(handle);
+          if (Arrays.equals(previous, address)) {
+            return; // re-output to the same holder — not a move
+          }
+          holder.put(handle, address.clone());
+          List<Move> moves = history.computeIfAbsent(handle, k -> new ArrayList<>());
+          moves.add(new Move(address, slot));
+          undo.add(
+              () -> {
+                moves.remove(moves.size() - 1);
+                if (moves.isEmpty()) {
+                  history.remove(handle);
+                }
+                if (previous == null) {
+                  holder.remove(handle);
+                } else {
+                  holder.put(handle, previous);
+                }
+              });
+        });
+
+    undoLog.addLast(undo);
+    while (undoLog.size() > maxRollbackDepth) {
+      undoLog.removeFirst();
+    }
+    tip = block.point();
+  }
+
+  // ================================ rollback ====================================================
+
+  public void rollbackTo(IndexPoint target) {
+    Objects.requireNonNull(target, "target");
+    while (tip != null && tip.compareTo(target) > 0 && !undoLog.isEmpty()) {
+      Undo undo = undoLog.removeLast();
+      undo.undoAll();
+      tip = undo.previousTip;
+    }
+    if (!target.equals(tip)) {
+      throw new IllegalArgumentException(
+          "cannot roll back to " + target + " (tip now " + tip + ")");
+    }
+  }
+
+  public void rollbackToOrigin() {
+    while (!undoLog.isEmpty()) {
+      undoLog.removeLast().undoAll();
+    }
+    tip = null;
+  }
+
+  // ================================ queries =====================================================
+
+  public Optional<IndexPoint> tip() {
+    return Optional.ofNullable(tip);
+  }
+
+  /** The address that held {@code handle} at {@code slot} (the latest move at or before it). */
+  public Optional<byte[]> resolveAt(String handle, long slot) {
+    List<Move> moves = history.get(AdaHandle.normalize(handle));
+    if (moves == null) {
+      return Optional.empty();
+    }
+    byte[] address = null;
+    for (Move m : moves) { // slot-ascending
+      if (m.slot() <= slot) {
+        address = m.address();
+      } else {
+        break;
+      }
+    }
+    return Optional.ofNullable(address);
+  }
+
+  /** The current holder of {@code handle}, if any. Returns a copy. */
+  public Optional<byte[]> resolveCurrent(String handle) {
+    byte[] address = holder.get(AdaHandle.normalize(handle));
+    return address == null ? Optional.empty() : Optional.of(address.clone());
+  }
+
+  /** {@code handle}'s ownership timeline (slot-ascending). Empty when unknown. */
+  public List<Move> historyOf(String handle) {
+    List<Move> moves = history.get(AdaHandle.normalize(handle));
+    return moves == null ? List.of() : List.copyOf(moves);
+  }
+
+  /** The number of distinct handles tracked. */
+  public int handleCount() {
+    return holder.size();
+  }
+
+  /** A block's inverse-op journal + the tip to restore. */
+  private static final class Undo {
+    private final IndexPoint previousTip;
+    private final Deque<Runnable> inverse = new ArrayDeque<>();
+
+    Undo(IndexPoint previousTip) {
+      this.previousTip = previousTip;
+    }
+
+    void add(Runnable r) {
+      inverse.push(r);
+    }
+
+    void undoAll() {
+      while (!inverse.isEmpty()) {
+        inverse.pop().run();
+      }
+    }
+  }
+}

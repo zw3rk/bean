@@ -1,0 +1,121 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.index.cnt.AdaHandle;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@link HandleIndex}: block/slot-granular, rollback-aware $handle→address history. A handle minted
+ * at A then transferred to B then C resolves correctly at each slot; rollback rewinds the timeline
+ * and a reorg re-applies; classic and CIP-68 encodings of the same name are one handle.
+ */
+final class HandleIndexTest {
+
+  private final byte[] policy = AdaHandle.mainnetPolicy();
+  private final AssetId cardano = new AssetId(policy, AdaHandle.classicAssetName("cardano"));
+  private final byte[] addrA = Fixtures.baseAddress(0x01, 0x02);
+  private final byte[] addrB = Fixtures.baseAddress(0x03, 0x04);
+  private final byte[] addrC = Fixtures.baseAddress(0x05, 0x06);
+
+  private static IngestBlock mintBlock(
+      long slot, int hashFill, int txid, byte[] addr, AssetId asset) {
+    return new IngestBlock(
+        Fixtures.point(slot, hashFill),
+        slot,
+        List.of(
+            Fixtures.btx(
+                Fixtures.txMint(
+                    txid,
+                    List.of(),
+                    List.of(Fixtures.assetOut(addr, 2_000_000L, Fixtures.oneAsset(asset, 1))),
+                    Fixtures.oneAsset(asset, 1)))));
+  }
+
+  private static IngestBlock moveBlock(
+      long slot, int hashFill, int txid, byte[] addr, AssetId asset) {
+    return new IngestBlock(
+        Fixtures.point(slot, hashFill),
+        slot,
+        List.of(
+            Fixtures.btx(
+                Fixtures.tx(
+                    txid,
+                    List.of(),
+                    List.of(Fixtures.assetOut(addr, 2_000_000L, Fixtures.oneAsset(asset, 1)))))));
+  }
+
+  @Test
+  void tracksMintAndTransfersOverTime() {
+    HandleIndex idx = new HandleIndex(policy);
+    idx.apply(mintBlock(100, 0xA1, 0x10, addrA, cardano));
+    idx.apply(moveBlock(200, 0xB2, 0x11, addrB, cardano));
+    idx.apply(moveBlock(300, 0xC3, 0x12, addrC, cardano));
+
+    assertArrayEquals(addrA, idx.resolveAt("$cardano", 100).orElseThrow(), "leading $ normalised");
+    assertArrayEquals(addrA, idx.resolveAt("cardano", 150).orElseThrow());
+    assertArrayEquals(addrB, idx.resolveAt("cardano", 200).orElseThrow());
+    assertArrayEquals(addrB, idx.resolveAt("cardano", 250).orElseThrow());
+    assertArrayEquals(addrC, idx.resolveAt("cardano", 300).orElseThrow());
+    assertArrayEquals(addrC, idx.resolveCurrent("cardano").orElseThrow());
+    assertTrue(idx.resolveAt("cardano", 99).isEmpty(), "before the mint → unknown");
+    assertEquals(3, idx.historyOf("cardano").size(), "three holders over time");
+  }
+
+  @Test
+  void rollbackRewindsThenReorgs() {
+    HandleIndex idx = new HandleIndex(policy);
+    idx.apply(mintBlock(100, 0xA1, 0x10, addrA, cardano));
+    idx.apply(moveBlock(200, 0xB2, 0x11, addrB, cardano));
+    idx.apply(moveBlock(300, 0xC3, 0x12, addrC, cardano));
+
+    idx.rollbackTo(Fixtures.point(200, 0xB2));
+    assertArrayEquals(addrB, idx.resolveCurrent("cardano").orElseThrow(), "rolled back to B");
+    assertArrayEquals(
+        addrB,
+        idx.resolveAt("cardano", 300).orElseThrow(),
+        "post-rollback, slot 300 = B's last-known");
+    assertEquals(2, idx.historyOf("cardano").size(), "C's move undone");
+
+    // Reorg: a competing block re-takes the handle to A.
+    idx.apply(moveBlock(250, 0xCC, 0x13, addrA, cardano));
+    assertArrayEquals(addrA, idx.resolveCurrent("cardano").orElseThrow(), "after reorg, A again");
+    assertEquals(3, idx.historyOf("cardano").size());
+
+    idx.rollbackToOrigin();
+    assertTrue(idx.resolveCurrent("cardano").isEmpty(), "origin → no holders");
+    assertEquals(0, idx.handleCount());
+  }
+
+  @Test
+  void classicAndCip68SameNameAreOneHandle() {
+    AssetId cip68 = new AssetId(policy, AdaHandle.cip68UserAssetName("cardano"));
+    HandleIndex idx = new HandleIndex(policy);
+    idx.apply(mintBlock(100, 0xA1, 0x10, addrA, cardano)); // classic at A
+    idx.apply(mintBlock(200, 0xB2, 0x11, addrB, cip68)); // CIP-68 222 at B (same handle name)
+
+    assertArrayEquals(addrA, idx.resolveAt("cardano", 100).orElseThrow());
+    assertArrayEquals(addrB, idx.resolveAt("cardano", 200).orElseThrow());
+    assertEquals(2, idx.historyOf("cardano").size(), "classic + CIP-68 are one handle name");
+  }
+}
