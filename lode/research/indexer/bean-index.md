@@ -380,12 +380,16 @@ ledger snapshot instead of folding the chain from genesis:
 
 **Timing — measured.** A *full serving index* from the Preview epoch-646 snapshot (the local Amaru fixture,
 `tables/tvar` ≈ 369 MB): **2,453,241 UTxOs in ~51 s (~48k entries/s)** on an M-series laptop (`SnapshotBootstrapIT`),
-after which it serves and live-follows the tail. By contrast a **from-genesis** index has to fold the multi-key
-`Match` projection over the *entire* chain — far heavier per block than the lean coin-only replay (6.63M txs /
-194 s) and it retains full history, needing a ~12 GB heap (the `indexSoak` figure) — i.e. minutes-to-tens-of-
-minutes plus that memory. So snapshot bootstrap is the production path: seconds to a serving index vs a whole-
-chain fold. (Mainnet, ~10–12M UTxOs, scales ≈ proportionally from the 48k entries/s figure, plus the snapshot
-download.)
+after which it serves and live-follows the tail.
+
+**From-genesis — also measured** (Preview, on an 8-core / 62 GiB host; full numbers + caveats in
+[performance/from-genesis-sync-timing.md](../performance/from-genesis-sync-timing.md)):
+a from-genesis index = the node sync (genesis → tip, **2,059,991 blocks**, **~10 min** multi-peer) **+**
+the multi-key `Match` fold over the resulting `ImmutableDb` (**71.6 s**, incl. a one-time index
+scan-rebuild) ≈ **~11 min total**. So the *fold* is cheap (~72 s); the chain *sync* dominates — and the
+snapshot bootstrap (~51 s, no sync, no fold) stays the production fast-path, with from-genesis the
+trustless fallback. (Mainnet from-genesis node sync on the same host: ~13.58M blocks to ~tip in
+~55 min.)
 
 **Semantic limits of a UTxO-only snapshot** (documented in `SnapshotBootstrap`): no per-output creation slot
 (`createdAt` = the snapshot anchor, `transactionIndex` 0) and no mint history (asset supply / first-mint start
