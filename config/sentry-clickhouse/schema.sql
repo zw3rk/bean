@@ -81,3 +81,29 @@ CREATE TABLE IF NOT EXISTS sentry.tx_identity
 )
 ENGINE = ReplacingMergeTree
 ORDER BY tx_cbor_sha256;
+
+-- ── enriched: off-chain metadata archive (Workstream E; bean-sentry-enrichment-design.md §E) ────
+-- One row per on-chain anchor (a url + a Blake2b-256 hash) first seen — pool / DRep / gov-action /
+-- constitution / vote rationale. The verified blob itself is stored content-addressed by its
+-- anchor_hash in R2 (raw/<net>/meta/<hash>); this table is the queryable index + integrity verdict.
+-- Rows are pushed by the bean-index resolver (Box B) and dedup on the sort key; updated_at lets a
+-- later OK supersede an earlier UNFETCHABLE/MISMATCH. A MISMATCH (published bytes ≠ registered hash)
+-- and an UNFETCHABLE (URL gone, hash known) are themselves intelligence — never silently dropped.
+CREATE TABLE IF NOT EXISTS sentry.metadata_anchor
+(
+    network            LowCardinality(String),
+    anchor_kind        LowCardinality(String),   -- pool | drep | gov_action | constitution | vote
+    subject_id         String,                   -- pool_id | drep_id | gov_action_id | …
+    anchor_url         String,
+    anchor_hash        String,                   -- Blake2b-256 hex == the R2 content key
+    r2_object_key      String,                   -- '' until fetched+verified
+    hash_verified      LowCardinality(String),   -- OK | MISMATCH | UNFETCHABLE
+    ticker             String,                   -- parsed convenience fields (per kind; '' if none)
+    name               String,
+    homepage           String,
+    first_seen_onchain DateTime,
+    fetched_at         Nullable(DateTime),
+    updated_at         DateTime
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (network, anchor_kind, subject_id, anchor_hash);
