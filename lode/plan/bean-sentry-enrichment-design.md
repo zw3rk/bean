@@ -5,7 +5,8 @@ title: "bean-sentry — deep enrichment design (Milestone III: pool / geo / fork
 
 # bean-sentry — deep enrichment (Milestone III)
 
-Status: **design** (not yet built). Owner: networking / intelligence stream.
+Status: **partially built** — Milestone III in progress (see *Implementation status* below).
+Owner: networking / intelligence stream.
 Scope of *this* document: the **deep-enrichment** layer that turns the captured raw
 observations into *intelligence*. The capture edge ([bean-sentry-design.md](bean-sentry-design.md))
 and the collection/storage pipeline ([bean-sentry-infrastructure.md](bean-sentry-infrastructure.md))
@@ -22,6 +23,23 @@ Milestone III, expanded).
 > distinct enrichment workstreams (A–D below), each adding a ClickHouse **dimension/fact
 > table** the API and website (M4/M5) join against. None require re-capturing — every input
 > is already in R2 (bodies) or the `sentry.events` stream (observations).
+
+> **Implementation status (2026-06-21).** The off-chain **metadata-archive infrastructure (E)** is
+> **built + unit-tested** on `work/sentry-enrichment`: the `sentry.metadata_anchor` ClickHouse
+> table; the hardened `AnchorResolver` (fail-closed `Blake2b-256` verify + SSRF / scheme / size /
+> no-redirect guards); the `MetadataArchive` writer (verify → content-addressed `BlobStore` →
+> `metadata_anchor` row, OK/MISMATCH/UNFETCHABLE); and the `AnchorFeed` for **pool + DRep** anchors
+> (pool flows end-to-end; DRep registration anchors are now captured in `ledger-conway` —
+> `Cert.RegDRep` carries the anchor). **F**: `Cip26Archive` durably snapshots CIP-26 token-registry
+> entries through the same archive; handle resolution + the `/handle` HTTP surface already exist
+> (`HandleResolver` / `EntityApi`).
+>
+> **Deferred follow-ups:** governance proposal/vote/constitution anchors (they touch the `GovState`
+> path — §C.5/§E); the stateful historical `$handle`→address index (§F); pool/DRep **ticker/name
+> parsing** into the row's convenience fields (only CIP-26 fills them today); and the live cross-box
+> wiring (bean-index → ClickHouse, the per-block archive loop) + deploy, which is infra-gated like
+> the rest of the platform. Workstreams **A (on-chain pool dump), B (geo/ASN), C (fork resolution),
+> D (validity labelling)** remain separately-scoped work.
 
 ---
 

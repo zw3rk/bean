@@ -26,8 +26,8 @@ import java.util.Map;
 
 /**
  * Maps the ledger projection's on-chain anchors into {@link MetadataArchive.AnchorRecord}s for the
- * archive (Workstream E; lode/plan/bean-sentry-enrichment-design.md §E). Pool anchors today; DRep /
- * governance / constitution anchors join once ledger-conway retains them (§E, follow-up E3).
+ * archive (Workstream E; lode/plan/bean-sentry-enrichment-design.md §E). Pool + DRep anchors today;
+ * governance / constitution anchors join once ledger-conway retains them (§E follow-up).
  */
 public final class AnchorFeed {
 
