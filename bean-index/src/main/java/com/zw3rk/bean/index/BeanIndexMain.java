@@ -16,10 +16,19 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.index.anchor.AnchorArchiveJob;
+import com.zw3rk.bean.index.anchor.AnchorMetadataParser;
+import com.zw3rk.bean.index.anchor.AnchorResolver;
+import com.zw3rk.bean.index.anchor.ClickHouseAnchorSink;
+import com.zw3rk.bean.index.anchor.FsBlobStore;
+import com.zw3rk.bean.index.anchor.JsonlAnchorSink;
+import com.zw3rk.bean.index.anchor.MetadataAnchorSink;
 import com.zw3rk.bean.index.http.KupoHttpServer;
 import com.zw3rk.bean.index.http.OgmiosServer;
 import com.zw3rk.bean.index.http.OgmiosWebSocketServer;
 import com.zw3rk.bean.index.http.RichHttpServer;
+import com.zw3rk.bean.index.ingest.ChainEvent;
+import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.index.ingest.ChainSyncFollower;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
@@ -30,6 +39,7 @@ import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -58,7 +68,8 @@ public final class BeanIndexMain {
     Map<String, String> opts = parse(args);
 
     InMemoryIndex index = new InMemoryIndex();
-    IndexIngestor ingestor = new IndexIngestor(index);
+    ChainEventBus archiveBus = new ChainEventBus();
+    IndexIngestor ingestor = new IndexIngestor(index, archiveBus);
 
     // Bootstrap from a node ledger snapshot (ADR-0011): load the whole snapshot UTxO set straight
     // in,
@@ -70,6 +81,43 @@ public final class BeanIndexMain {
       SnapshotBootstrap.Result r = SnapshotBootstrap.run(index, Path.of(snapshotDir), networkId);
       System.out.println(
           "[bean-index] bootstrapped " + r.entries() + " UTxOs from snapshot; tip=" + r.tip());
+    }
+
+    // Off-chain metadata archive (Workstream E): when an --anchor-archive-* sink is configured,
+    // fold
+    // the followed blocks into a LedgerProjection and archive each new pool/DRep/governance anchor
+    // (fetch + fail-closed verify + content-addressed blob + a metadata_anchor row). Wired off the
+    // same ChainEventBus the index folds, so it covers the --immutabledb backfill tail + the live
+    // follow. (Anchors from blocks before the snapshot point aren't seen — the projection starts
+    // empty; seeding it from the snapshot's pool/DRep/gov state is a follow-up.) The deploy points
+    // --anchor-archive-clickhouse at Box A's ClickHouse over the private vSwitch.
+    String network = opts.getOrDefault("--network", "preview");
+    MetadataAnchorSink anchorSink = anchorSink(opts);
+    if (anchorSink != null) {
+      LedgerProjection projection = new LedgerProjection();
+      Path blobDir = Path.of(opts.getOrDefault("--anchor-blob-dir", "anchor-blobs"));
+      AnchorArchiveJob archiveJob =
+          new AnchorArchiveJob(
+              new AnchorResolver(),
+              new FsBlobStore(blobDir),
+              anchorSink,
+              AnchorMetadataParser.standard());
+      archiveBus.subscribe(
+          event -> {
+            switch (event) {
+              case ChainEvent.RollForward f -> {
+                projection.apply(f.block());
+                archiveJob.run(projection, network, Instant.now().getEpochSecond());
+              }
+              case ChainEvent.RollBackward b -> projection.rollbackTo(b.target());
+              case ChainEvent.RollBackwardToOrigin ignored -> projection.rollbackToOrigin();
+            }
+          });
+      System.out.println(
+          "[bean-index] anchor archive on ("
+              + network
+              + ") → "
+              + anchorSink.getClass().getSimpleName());
     }
 
     // Keep the ImmutableDb open for the process lifetime: it both backfills and backs the
@@ -151,6 +199,24 @@ public final class BeanIndexMain {
             "N2C submit to " + socket + " failed: " + e.getMessage(), e);
       }
     };
+  }
+
+  /**
+   * Build the configured metadata-anchor sink, or null if no {@code --anchor-archive-*} is set:
+   * {@code --anchor-archive-clickhouse=<url>} (live, to Box A's ClickHouse) takes precedence over
+   * {@code --anchor-archive-jsonl=<file>} (load.sh backfill).
+   */
+  private static MetadataAnchorSink anchorSink(Map<String, String> opts) {
+    String clickhouse = opts.get("--anchor-archive-clickhouse");
+    if (clickhouse != null) {
+      return new ClickHouseAnchorSink(
+          clickhouse,
+          opts.getOrDefault("--anchor-archive-db", "sentry"),
+          opts.getOrDefault("--anchor-archive-user", ""),
+          opts.getOrDefault("--anchor-archive-password", ""));
+    }
+    String jsonl = opts.get("--anchor-archive-jsonl");
+    return jsonl == null ? null : new JsonlAnchorSink(Path.of(jsonl));
   }
 
   /**
