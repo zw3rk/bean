@@ -47,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.ToIntFunction;
 
 /**
@@ -861,22 +862,56 @@ public final class FromGenesisSync {
    * {@code n} at the tip.
    */
   private List<Point> collectUnit(ChainSyncClient cs, int n) {
+    ChainSyncSource src =
+        new ChainSyncSource() {
+          @Override
+          public void sendRequestNext() {
+            cs.sendRequestNext();
+          }
+
+          @Override
+          public ChainSyncMessage receiveNext() {
+            return cs.receiveNext();
+          }
+        };
+    return collectUnit(
+        src,
+        n,
+        CHAINSYNC_PIPELINE,
+        rf -> {
+          EraHeaderPoint p = EraHeaderPoint.fromNs8Header(rf.header(), byronSlotsPerEpoch);
+          return new Point(p.slot(), p.headerHash());
+        });
+  }
+
+  /**
+   * The pipelined point collector: prime up to {@code pipeline} {@code MsgRequestNext}, then on each
+   * {@link ChainSyncMessage.RollForward} add its point ({@code toPoint}) and top up (keeping
+   * &le;{@code pipeline} in flight, never exceeding {@code n} total). At the peer's <b>tip</b> — the
+   * first non-RollForward reply (e.g. {@code MsgAwaitReply}) — it returns the points gathered so far
+   * (fewer than {@code n}). {@code public static} so the tip-drain control flow is unit-testable
+   * with a scripted {@link ChainSyncSource} (no live mux) — matching {@link #fetchedAllBlocks} etc.
+   */
+  public static List<Point> collectUnit(
+      ChainSyncSource src,
+      int n,
+      int pipeline,
+      Function<ChainSyncMessage.RollForward, Point> toPoint) {
     List<Point> pts = new ArrayList<>(Math.min(n, 4096));
-    int depth = Math.min(CHAINSYNC_PIPELINE, n);
+    int depth = Math.min(pipeline, n);
     int sent = 0;
     int received = 0;
     boolean tip = false;
     for (; sent < depth; sent++) {
-      cs.sendRequestNext(); // prime: up to `depth` requests in flight
+      src.sendRequestNext(); // prime: up to `depth` requests in flight
     }
     while (received < sent) {
-      ChainSyncMessage m = cs.receiveNext();
+      ChainSyncMessage m = src.receiveNext();
       received++;
       if (m instanceof ChainSyncMessage.RollForward rf) {
-        EraHeaderPoint p = EraHeaderPoint.fromNs8Header(rf.header(), byronSlotsPerEpoch);
-        pts.add(new Point(p.slot(), p.headerHash()));
+        pts.add(toPoint.apply(rf));
         if (!tip && sent < n && sent - received < depth) {
-          cs.sendRequestNext(); // top up: keep ~`depth` in flight, never exceeding `n` total
+          src.sendRequestNext(); // top up: keep ~`depth` in flight, never exceeding `n` total
           sent++;
         }
       } else {
@@ -884,6 +919,17 @@ public final class FromGenesisSync {
       }
     }
     return pts;
+  }
+
+  /**
+   * A minimal chain-sync send/receive seam for {@link #collectUnit(ChainSyncSource, int, int,
+   * Function)} — a one-line adapter over {@link ChainSyncClient} in production, and a scripted fake
+   * in tests, so the pipelined tip-drain control flow can be exercised without a live mux.
+   */
+  public interface ChainSyncSource {
+    void sendRequestNext();
+
+    ChainSyncMessage receiveNext();
   }
 
   private Mux connect(Peer peer, int timeoutMs) {
