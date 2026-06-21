@@ -5,7 +5,8 @@ title: "RCA — from-genesis sync tail-wedge (collectUnit blocks at the tip)"
 
 # RCA — from-genesis sync tail-wedge
 
-- **Status:** root-caused (2026-06-22). Code-grounded + differential evidence + live thread-dump.
+- **Status:** **RESOLVED** (2026-06-22). Root-caused (code + differential evidence + live
+  thread-dump) and **fixed** — see *Resolution* below.
 - **Subject:** the WIP `FromGenesisSync` (turbo-p2p adaptive sync) wedges at the chain **tail** on an
   **unbounded** (to-tip) sync, on **both** Preview and mainnet — bulk completes fast, then the last
   unit never lands and it never prints `[from-genesis] done:`. Measured timing in
@@ -85,16 +86,36 @@ peer set or chain — so Preview (4 IOG relays) and mainnet (180-peer pinned lis
 The frequent `Socket closed` at the tail is a *symptom amplifier* (a dropped header peer makes the
 blocked `receiveNext()` never return at all), not the cause.
 
-## Fix direction (not yet applied)
+## Resolution (applied)
 
-When `collectUnit` sees the tip (`AwaitReply`), it must **stop the pipelined drain and return the
-partial unit immediately** rather than waiting on requests the peer won't answer — e.g. `else { tip =
-true; break; }` plus discarding/cancelling the orphaned pipelined responses before the channel is
-reused (the AwaitReply'd request still owes a final Roll\*, so the channel must be reset or the final
-unit fetched non-pipelined). With the partial unit returned, the producer sees `pts.size() < unitSize`
-→ breaks (263-264) → `finally` sets `totalUnits` → the consumer completes cleanly. (A header-stall
-watchdog that sets `totalUnits = producedSeq` when the header makes no progress at the tip would also
-break the deadlock, but the correct fix is in `collectUnit`'s tip handling.)
+`collectUnit`'s drain loop now **breaks at the tip**: on the first non-RollForward reply
+(`MsgAwaitReply`/`RollBackward`) it returns the points gathered so far instead of looping
+`while (received < sent)` to drain the orphaned pipelined requests the peer won't answer. The
+partial/empty unit then signals the tip to the producer, which breaks (`pts.isEmpty()` /
+`pts.size() < unitSize`) → its `finally` sets `totalUnits` → the consumer's `totalUnits >= 0`
+exit fires → clean completion. The orphaned pipelined requests are harmless: the header offers a
+short/empty unit, the producer breaks, and the mux is **closed on exit**, so their (never-arriving)
+replies are never read — no channel reuse, no reset needed.
+
+To make the tip-drain control flow unit-testable (`ChainSyncClient` is `final`), it was extracted
+into a `public static collectUnit(ChainSyncSource, n, pipeline, toPoint)` over a minimal
+`ChainSyncSource` seam (matching the `fetchedAllBlocks`/`acceptDeposit` testing pattern); the
+production caller is a one-line adapter.
+
+- **Fix:** `FromGenesisSync.collectUnit` — break the drain at the tip (commit `6b33af90`).
+- **Tests (red→green, rule 9):** `Regression_from_genesis_tail_wedge` (commit `ae7747a9`, red →
+  `6b33af90`, green) — a scripted `ChainSyncSource` that throws if read past the tip (models the
+  never-answered `MustReply`): `tipAwaitReplyReturnsPartialWithoutDrainingOrphans` (the core
+  regression), `emptyUnitWhenTipImmediately`, `rollBackwardAlsoStopsTheDrain` (the three that fail
+  pre-fix), and `fullUnitWhenNoTipNeverOverReads` (positive: full unit, no over-read).
+- **End-to-end (verified):** an unbounded Preview from-genesis sync built from the fix completed
+  cleanly — `[from-genesis] done: stored=4405861 in 478.9s … chainLinkViol=0 witnessViol=0` then
+  `OK`, process exit 0 — reaching the tip with no wedge, the completion the unbounded runs never
+  reached before the fix. (The 4.4M `stored` is the all-eras block height; bean-index folds the
+  ~2.06M Conway-only subset — consistent.)
+
+(An alternative header-stall watchdog setting `totalUnits = producedSeq` on no-progress would also
+break the deadlock, but the correct fix is in `collectUnit`'s tip handling, as applied.)
 
 ## Evidence
 
