@@ -30,6 +30,30 @@ The remaining KPI is the on-chain proof: the next forged block should get pulls 
 versus the pre-#76 baseline where block 4402207 got **0 pulls and orphaned** (the failure #76
 targets). Watch `forge-diffusion.csv` after the next leader slot.
 
+### RCA outcome — #76 exonerated; orphaning is structural (#83, 2026-06-21)
+
+Over the following ~11 h, **0/7 post-deploy forges landed** on Koios vs 2/3 on the prior bundle —
+which looked like a regression. It is **not** caused by #76:
+
+- darwin-2 diffuses forged blocks through an **SSH reverse tunnel** (`-R 0.0.0.0:3001:127.0.0.1:3001`
+  to `x86_64-linux-1.zw3rk.com`; `x.zw3rkpool.com` is its CNAME, the registered pool relay). Real
+  Preview peers dial the relay and tunnel to `127.0.0.1:3001`, so they appear to bean as
+  `inbound:/127.0.0.1` — the localhost pulls **are** real propagation, and `forge-diffusion`
+  n_pulls measures it correctly. (See memory `forge-propagation-via-ssh-tunnel`.)
+- The tunnel is identical pre/post and currently has **24 active followers (more than pre's 20)**.
+  **#76 only changes the OUTBOUND ledger-peer set — orthogonal to this inbound-tunnel path**, so it
+  cannot move the forge-adoption rate.
+- Root cause of orphaning is **structural**: 24 followers are a tiny slice of Preview. When our
+  block races a dominant pool (pool12yrhve / pool19ta77 forging consecutive blocks), their reach
+  extends their chain faster and even our own followers switch to it — so our block orphans **even
+  when forged an earlier slot** (4404042 was 42 slots earlier, 0 net). Low stake ⇒ high-variance
+  landing; the pre-#76 4402207 orphan is the same phenomenon. 3 vs 7 forges is too small to claim a
+  real regression.
+
+The lever for landing more blocks is **stake / relay reach / proactive push**, not peer selection —
+a separate effort, not a #76 fix. #76 (the churn/retention mechanic) is correct, validated, and not
+harmful.
+
 ## 1. Premise — what we're fixing
 
 The follow set is curated by `MultiPeerFollower.follow(peerSupplier, running, reconcileMillis)`,
