@@ -81,6 +81,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/cluster-perf-harness.md](plan/cluster-perf-harness.md) — Local multi-node cluster perf harness (sketch)
 - [plan/conway-governance-pparam-enactment.md](plan/conway-governance-pparam-enactment.md) — Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)
 - [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
+- [plan/from-genesis-sync-future-work.md](plan/from-genesis-sync-future-work.md) — From-genesis sync — deferred optimizations & future work
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
 - [plan/honest-enforcing-node.md](plan/honest-enforcing-node.md) — Honest enforcing node — the umbrella plan
 - [plan/increment-6-handoff.md](plan/increment-6-handoff.md) — Increment 6 (live pparams via governance) — session handoff & continuation

@@ -16,6 +16,7 @@ title: "plan/ index"
 - [Local multi-node cluster perf harness (sketch)](cluster-perf-harness.md)
 - [Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)](conway-governance-pparam-enactment.md)
 - [Conway → Dijkstra hard-fork readiness — implementation plan](dijkstra-hardfork.md)
+- [From-genesis sync — deferred optimizations & future work](from-genesis-sync-future-work.md)
 - [Hardening implementation plan — for the engineers building it](hardening-implementation-plan.md)
 - [Honest enforcing node — the umbrella plan](honest-enforcing-node.md)
 - [Increment 6 (live pparams via governance) — session handoff & continuation](increment-6-handoff.md)
