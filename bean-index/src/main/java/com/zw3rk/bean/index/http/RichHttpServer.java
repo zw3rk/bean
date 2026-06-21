@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.http;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.cnt.Bech32;
@@ -51,8 +52,12 @@ public final class RichHttpServer implements AutoCloseable {
   private HttpServer server;
 
   public RichHttpServer(InMemoryIndex index) {
+    this(index, null);
+  }
+
+  public RichHttpServer(InMemoryIndex index, HandleIndex handleIndex) {
     this.index = Objects.requireNonNull(index, "index");
-    this.api = new EntityApi(index);
+    this.api = new EntityApi(index, handleIndex);
   }
 
   public int start(int port) throws IOException {
@@ -100,7 +105,10 @@ public final class RichHttpServer implements AutoCloseable {
     } else if (path.startsWith("/output/")) {
       respondOrNotFound(ex, api.output(outputRef(segment(path, "/output/"))), "output");
     } else if (path.startsWith("/handle/")) {
-      respondOrNotFound(ex, api.handle(segment(path, "/handle/")), "handle");
+      String name = segment(path, "/handle/");
+      Optional<Long> atSlot = atSlot(ex);
+      respondOrNotFound(
+          ex, atSlot.isPresent() ? api.handleAt(name, atSlot.get()) : api.handle(name), "handle");
     } else {
       respond(ex, 404, Json.obj().str("error", "not found").build());
     }
@@ -128,6 +136,25 @@ public final class RichHttpServer implements AutoCloseable {
 
   private static String segment(String path, String prefix) {
     return URLDecoder.decode(path.substring(prefix.length()), StandardCharsets.UTF_8);
+  }
+
+  /** The {@code at_slot} query parameter, if present — selects historical handle resolution. */
+  private static Optional<Long> atSlot(HttpExchange ex) {
+    String query = ex.getRequestURI().getQuery();
+    if (query == null) {
+      return Optional.empty();
+    }
+    for (String pair : query.split("&")) {
+      int eq = pair.indexOf('=');
+      if (eq > 0 && "at_slot".equals(pair.substring(0, eq))) {
+        try {
+          return Optional.of(Long.parseLong(pair.substring(eq + 1)));
+        } catch (NumberFormatException e) {
+          throw new IllegalArgumentException("at_slot must be a number");
+        }
+      }
+    }
+    return Optional.empty();
   }
 
   private static void respondOrNotFound(HttpExchange ex, Optional<String> body, String kind)

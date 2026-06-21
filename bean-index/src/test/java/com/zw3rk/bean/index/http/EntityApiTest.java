@@ -19,9 +19,11 @@ package com.zw3rk.bean.index.http;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.OutputRef;
+import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -51,13 +53,20 @@ final class EntityApiTest {
                     Fixtures.txMint(
                         0x10,
                         List.of(),
-                        List.of(Fixtures.adaOut(addrA, 1_000_000L), Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))),
+                        List.of(
+                            Fixtures.adaOut(addrA, 1_000_000L),
+                            Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))),
                         Fixtures.oneAsset(bean, 7))))));
     index.apply(
         new IngestBlock(
             Fixtures.point(200, 0xB2),
             2,
-            List.of(Fixtures.btx(Fixtures.tx(0x20, List.of(Fixtures.input(0x10, 0)), List.of(Fixtures.adaOut(addrA, 900_000L)))))));
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(
+                        0x20,
+                        List.of(Fixtures.input(0x10, 0)),
+                        List.of(Fixtures.adaOut(addrA, 900_000L)))))));
     api = new EntityApi(index);
   }
 
@@ -69,7 +78,8 @@ final class EntityApiTest {
     assertTrue(json.contains("\"transaction_count\":2"), "creating tx10 + creating/spending tx20");
     assertTrue(json.contains(HEX.formatHex(Fixtures.txId(0x10))));
     assertTrue(json.contains(HEX.formatHex(Fixtures.txId(0x20))));
-    assertTrue(json.contains("\"stake_address\":\"stake_test1"), "base address has a stake address");
+    assertTrue(
+        json.contains("\"stake_address\":\"stake_test1"), "base address has a stake address");
   }
 
   @Test
@@ -109,5 +119,45 @@ final class EntityApiTest {
     String json = api.output(new OutputRef(Fixtures.txId(0x10), 1)).orElseThrow();
     assertTrue(json.contains(CardanoAddress.toBech32(addrB)));
     assertTrue(json.contains(HEX.formatHex(bean.policyId())));
+  }
+
+  @Test
+  void handleAtResolvesHistorically() {
+    AssetId handle = new AssetId(AdaHandle.mainnetPolicy(), AdaHandle.classicAssetName("cardano"));
+    HandleIndex handles = new HandleIndex();
+    handles.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x30,
+                        List.of(),
+                        List.of(Fixtures.assetOut(addrA, 2_000_000L, Fixtures.oneAsset(handle, 1))),
+                        Fixtures.oneAsset(handle, 1))))));
+    handles.apply(
+        new IngestBlock(
+            Fixtures.point(200, 0xB2),
+            2,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(
+                        0x31,
+                        List.of(Fixtures.input(0x30, 0)),
+                        List.of(
+                            Fixtures.assetOut(
+                                addrB, 2_000_000L, Fixtures.oneAsset(handle, 1))))))));
+
+    EntityApi withHandles = new EntityApi(new InMemoryIndex(), handles);
+    String at150 = withHandles.handleAt("$cardano", 150).orElseThrow();
+    assertTrue(at150.contains(CardanoAddress.toBech32(addrA)), "A held $cardano at slot 150");
+    assertTrue(at150.contains("\"at_slot\":150"));
+    String at250 = withHandles.handleAt("cardano", 250).orElseThrow();
+    assertTrue(at250.contains(CardanoAddress.toBech32(addrB)), "B held it at slot 250");
+
+    assertTrue(
+        new EntityApi(new InMemoryIndex()).handleAt("cardano", 150).isEmpty(),
+        "no historical index wired ⇒ empty");
   }
 }

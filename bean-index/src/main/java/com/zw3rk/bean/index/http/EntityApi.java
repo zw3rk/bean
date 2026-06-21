@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.AssetAnalytics;
+import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.HandleResolver;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.Match;
@@ -53,10 +54,16 @@ public final class EntityApi {
 
   private final InMemoryIndex index;
   private final HandleResolver handles;
+  private final HandleIndex handleIndex; // nullable: historical $handle resolution (Workstream F)
 
   public EntityApi(InMemoryIndex index) {
+    this(index, null);
+  }
+
+  public EntityApi(InMemoryIndex index, HandleIndex handleIndex) {
     this.index = Objects.requireNonNull(index, "index");
     this.handles = new HandleResolver(index);
+    this.handleIndex = handleIndex;
   }
 
   /** Address entity: unspent balance (ada + assets), utxo/tx counts, tx list, stake address. */
@@ -109,6 +116,25 @@ public final class EntityApi {
                 Json.obj()
                     .str("handle", "$" + AdaHandle.normalize(name))
                     .str("address", CardanoAddress.toBech32(address))
+                    .build());
+  }
+
+  /**
+   * Historical handle entity: the address that held {@code $name} at {@code slot} (Workstream F's
+   * {@link HandleIndex}). Empty when no historical index is wired or the handle had no holder then.
+   */
+  public Optional<String> handleAt(String name, long slot) {
+    if (handleIndex == null) {
+      return Optional.empty();
+    }
+    return handleIndex
+        .resolveAt(name, slot)
+        .map(
+            address ->
+                Json.obj()
+                    .str("handle", "$" + AdaHandle.normalize(name))
+                    .str("address", CardanoAddress.toBech32(address))
+                    .num("at_slot", slot)
                     .build());
   }
 

@@ -71,6 +71,20 @@ public final class BeanIndexMain {
     ChainEventBus archiveBus = new ChainEventBus();
     IndexIngestor ingestor = new IndexIngestor(index, archiveBus);
 
+    // Historical $handle→address index (Workstream F): always-on, fed off the same bus as the index
+    // so it tracks handle moves across the --immutabledb backfill + the live follow
+    // (rollback-aware).
+    // Mainnet handle policy for now; testnet policies are a follow-up.
+    HandleIndex handleIndex = new HandleIndex();
+    archiveBus.subscribe(
+        event -> {
+          switch (event) {
+            case ChainEvent.RollForward f -> handleIndex.apply(f.block());
+            case ChainEvent.RollBackward b -> handleIndex.rollbackTo(b.target());
+            case ChainEvent.RollBackwardToOrigin ignored -> handleIndex.rollbackToOrigin();
+          }
+        });
+
     // Bootstrap from a node ledger snapshot (ADR-0011): load the whole snapshot UTxO set straight
     // in,
     // so the index serves the full current UTxO/address/asset surface immediately — no from-genesis
@@ -150,7 +164,8 @@ public final class BeanIndexMain {
                 port(opts, "--ogmios-port", 1337),
                 port(opts, "--ogmios-ws-port", 1338),
                 port(opts, "--utxorpc-port", 50051),
-                port(opts, "--rich-port", 1443)));
+                port(opts, "--rich-port", 1443)),
+            handleIndex);
 
     Thread follow = liveFollow(opts, ingestor);
 
@@ -276,12 +291,25 @@ public final class BeanIndexMain {
     public static Servers start(
         InMemoryIndex index, BlockStore blockStore, TxSubmitter submitter, Ports ports)
         throws IOException {
+      return start(index, blockStore, submitter, ports, null);
+    }
+
+    /**
+     * As above, with a historical {@link HandleIndex} for the rich API's {@code /handle?at_slot}.
+     */
+    public static Servers start(
+        InMemoryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex)
+        throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios = new OgmiosServer(index, null, submitter);
       OgmiosWebSocketServer ogmiosWs =
           new OgmiosWebSocketServer(index, null, submitter, blockStore);
       UtxoRpcServer utxorpc = new UtxoRpcServer(index, blockStore);
-      RichHttpServer rich = new RichHttpServer(index);
+      RichHttpServer rich = new RichHttpServer(index, handleIndex);
       return new Servers(
           kupo,
           ogmios,

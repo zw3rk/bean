@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.cnt.AdaHandle;
@@ -163,5 +164,63 @@ final class RichHttpServerTest {
     } finally {
       s.close();
     }
+  }
+
+  @Test
+  void handleAtSlotResolvesHistorically() throws Exception {
+    byte[] a = Fixtures.baseAddress(0x07, 0x08);
+    byte[] b = Fixtures.baseAddress(0x09, 0x0A);
+    AssetId h = new AssetId(AdaHandle.mainnetPolicy(), AdaHandle.classicAssetName("cardano"));
+    IngestBlock mint =
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x40,
+                        List.of(),
+                        List.of(Fixtures.assetOut(a, 2_000_000L, Fixtures.oneAsset(h, 1))),
+                        Fixtures.oneAsset(h, 1)))));
+    IngestBlock move =
+        new IngestBlock(
+            Fixtures.point(200, 0xB2),
+            2,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(
+                        0x41,
+                        List.of(Fixtures.input(0x40, 0)),
+                        List.of(Fixtures.assetOut(b, 2_000_000L, Fixtures.oneAsset(h, 1)))))));
+    InMemoryIndex idx = new InMemoryIndex();
+    HandleIndex handles = new HandleIndex();
+    idx.apply(mint);
+    idx.apply(move);
+    handles.apply(mint);
+    handles.apply(move);
+
+    RichHttpServer s = new RichHttpServer(idx, handles);
+    try {
+      String bu = "http://127.0.0.1:" + s.start(0);
+      HttpResponse<String> at150 = getAt(bu, "/handle/$cardano?at_slot=150");
+      assertEquals(200, at150.statusCode());
+      assertTrue(at150.body().contains(CardanoAddress.toBech32(a)), at150.body());
+      assertTrue(at150.body().contains("\"at_slot\":150"));
+      assertTrue(
+          getAt(bu, "/handle/$cardano?at_slot=250").body().contains(CardanoAddress.toBech32(b)),
+          "B held it at slot 250");
+      // No at_slot → the current holder (B), via the live index.
+      assertTrue(
+          getAt(bu, "/handle/$cardano").body().contains(CardanoAddress.toBech32(b)),
+          "current holder is B");
+    } finally {
+      s.close();
+    }
+  }
+
+  private HttpResponse<String> getAt(String base, String path) throws Exception {
+    return client.send(
+        HttpRequest.newBuilder(URI.create(base + path)).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
   }
 }
