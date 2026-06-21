@@ -278,3 +278,32 @@ CREATE TABLE IF NOT EXISTS sentry.tx_lost_fate
 )
 ENGINE = ReplacingMergeTree(classified_at)
 ORDER BY (network, fork_id, losing_block_hash, tx_id);
+
+-- Quarantined dry-run validity labelling (design §D). One row per (tx, tip): "would a real node
+-- accept this captured tx at this tip". Produced by bean-index's DryRunValidator replaying the tx
+-- through Conway phase-1 over an EPHEMERAL, NON-PROPAGATING ledger view (quarantine) — the captured
+-- tx never reaches a real mempool or the network.
+--   result='reject' ALWAYS MEANS "at this tip", NEVER "invalid everywhere": the same tx may accept
+--   once the UTxO catches up or at a later tip. A reject is a SIGNAL fed to analytics, never a gate
+--   and never dropped — which is why every row carries (tip_hash, tip_slot).
+--   validation_mode='dryrun' is the ephemeral path built here; 'quarantined_mempool' is a future
+--   variant. Phase-2 (Plutus) validity is deferred (design §D.3) — until it is wired, phase-2 checks
+--   pass, so an 'accept' is a phase-1 accept (phase-2-deferred).
+-- LIVE WIRING IS INFRA-GATED (§D status note): the live tip + protocol-params fetch over N2C
+-- LocalStateQuery, a synced real UTxO snapshot to validate against, and the continuous
+-- capture→validate→spool loop are the follow-on; the validator + this table are the buildable seam.
+CREATE TABLE IF NOT EXISTS sentry.tx_validation_result
+(
+    network              LowCardinality(String),
+    tx_id                String,                   -- the captured tx's real Cardano txid (hex)
+    validator_node_id    LowCardinality(String),   -- which co-located bean node produced the label
+    tip_hash             String,                   -- the tip this verdict is RELATIVE TO (hex)
+    tip_slot             UInt64,
+    validation_mode      LowCardinality(String),   -- 'dryrun' | 'quarantined_mempool'
+    protocol_params_hash String,                   -- hash of the pparams the tip was validated under
+    result               LowCardinality(String),   -- 'accept' | 'reject'
+    reject_reason        String,                   -- '' on accept; the phase-1 failure text on reject
+    validated_at         DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(validated_at)
+ORDER BY (network, tx_id, tip_hash);

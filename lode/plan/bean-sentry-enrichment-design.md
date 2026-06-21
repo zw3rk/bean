@@ -50,12 +50,20 @@ Milestone III, expanded).
 > resolver is an offline bundled-CSV `BundledGeoResolver` (the production MaxMind `.mmdb` path stays
 > infra-gated).
 >
+> **Workstream D (validity labelling) is now also built + unit-tested** (the quarantined dry-run core;
+> the live capture loop is infra-gated) — see the §D status note below. The phase-1 validity labeller
+> `DryRunValidator` + the sealed `ValidationResult` (Accept / Reject) live in **bean-index**
+> (`com.zw3rk.bean.index.validation`), replaying each captured tx through `ledger-conway`'s real
+> `LedgerValidator` over an ephemeral, non-propagating `OverlayUtxoMap` (quarantine), and the
+> `sentry.tx_validation_result` table is in the schema.
+>
 > **Still infra-gated / separately-scoped:** the actual cross-box **deploy** (bean-index on Box B →
 > Box A's ClickHouse + an R2 `BlobStore`, per [bean-sentry-indexer-box.md](../runbooks/bean-sentry-indexer-box.md));
 > seeding the `LedgerProjection` / `HandleIndex` from the snapshot's pre-snapshot pool/DRep/gov state;
-> the production MaxMind `.mmdb` resolver for **B**; and the remaining deep-enrichment workstreams —
-> **A** (per-epoch on-chain `pool_dim` for the issuer→pool join + nightly ticker import), **C** (fork
-> resolution), **D** (validity labelling).
+> the production MaxMind `.mmdb` resolver for **B**; the **D** live capture loop (N2C tip/pparams fetch
+> + a synced real UTxO snapshot + the continuous capture→validate→spool); and the remaining
+> deep-enrichment workstreams — **A** (per-epoch on-chain `pool_dim` for the issuer→pool join +
+> nightly ticker import) and **C** (fork resolution).
 
 ---
 
@@ -479,6 +487,41 @@ lost-tx ClickHouse queries + two tables.
 ---
 
 ## D. Validity labeling — quarantined validator (heaviest lift, defer)
+
+> **Implementation status (2026-06-22).** Workstream **D** is **code-complete + unit-tested** in
+> **bean-index** (`com.zw3rk.bean.index.validation`); the live capture loop is infra-gated (see
+> below):
+>
+> - **`ValidationResult` (sealed)** — `Accept(txId, tip, network)` / `Reject(txId, tip, network,
+>   rejectReason, Optional<ConwayApplyTxErr>)`. The `byte[] txId` is defensively copied in/out;
+>   `toJson(validatorNodeId, protocolParamsHash, validatedAtEpochSec)` renders a
+>   `sentry.tx_validation_result` JSONEachRow row (`validation_mode='dryrun'`, the node id +
+>   pparams-hash threaded in by the caller), mirroring `PoolDimFeed`/the anchor sinks. The interface
+>   documents that **a reject is *at this tip*, never invalid-everywhere** — a signal, never a gate,
+>   never dropped — and that phase-2 is deferred (an `Accept` is a phase-1 accept).
+> - **`DryRunValidator`** — `(utxo, pparams, networkId, slotTime)`, the same shape `LedgerValidator`
+>   takes. `validateDryRun(txCbor, tip, network)`: decode the standalone Conway tx CBOR (decode
+>   failure → `Reject` `"malformed transaction: …"`, no structured error) → run phase-1
+>   `LedgerValidator.applyTransaction` → `Accept`, or a `ValidationException` → `Reject` with the
+>   message + its structured `ConwayApplyTxErr`.
+> - **QUARANTINE (the critical non-contamination rule, §D.2):** every call wraps the base UTxO in an
+>   **ephemeral, per-call `OverlayUtxoMap`** — the validator's spends/produces land only on a
+>   throwaway heap overlay and are discarded; the base map handed to the constructor is **never
+>   written back**. So the validator is **never wired to mempool diffusion / N2N propagation**, a dry
+>   run can never contaminate a real mempool or reach the network, and concurrent dry-runs over the
+>   same base are isolated. (Unit-tested: the base map is byte-for-byte unchanged after a successful
+>   validation that internally spends + produces.) `OverlayUtxoMap` is reused rather than a
+>   `new HashMap<>(base)` copy — it does not materialise the base, so the base may be an off-heap
+>   snapshot view; the copy-based quarantine would have been the fallback only if it were not public.
+> - **Schema** — `sentry.tx_validation_result` (`config/sentry-clickhouse/schema.sql`), exactly the
+>   §D.2 columns, `ENGINE = ReplacingMergeTree(validated_at) ORDER BY (network, tx_id, tip_hash)`.
+>
+> **Infra-gated, deliberately NOT built here:** the **live tip + protocol-params fetch** over N2C
+> `LocalStateQuery`; **loading / syncing a real UTxO snapshot** to back the base map; the continuous
+> **capture → validate → spool-into-ClickHouse loop** (the `tx_validation_result` sink + the per-tip
+> replay job); and **phase-2 (Plutus) validity** — the design defers phase-2 (§D.3), so until it is
+> wired into `LedgerValidator`, phase-2 checks pass and dry-run labels are **phase-1-only** (an
+> `Accept` is a phase-1 accept). When phase-2 enforcement lands the label tightens with no API change.
 
 ### D.1 What & why (last)
 
