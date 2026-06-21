@@ -35,25 +35,27 @@ import org.junit.jupiter.api.Test;
  * the peer's tip the reply is {@code MsgAwaitReply} — an <em>intermediate</em> reply; the peer then
  * sends nothing more (chain-sync {@code MustReply}) until the chain extends. The drain loop {@code
  * while (received < sent)} set {@code tip=true} but did <b>not</b> break, so it kept calling the
- * <b>blocking</b> {@code receiveNext()} for the remaining outstanding pipelined requests — which the
- * peer will not answer. The {@code sync-header} virtual thread parked in {@code collectUnit ->
- * receiveNext} forever, never returned the partial final unit, so the producer loop never exited and
- * its {@code finally} never set {@code totalUnits}; the consumer then waited on the never-produced
- * final unit indefinitely. Reproduced on both Preview and mainnet (unbounded/to-tip runs); bounded
- * {@code --max} runs escaped via the {@code seq*unitSize < maxBlocks} loop guard.
+ * <b>blocking</b> {@code receiveNext()} for the remaining outstanding pipelined requests — which
+ * the peer will not answer. The {@code sync-header} virtual thread parked in {@code collectUnit ->
+ * receiveNext} forever, never returned the partial final unit, so the producer loop never exited
+ * and its {@code finally} never set {@code totalUnits}; the consumer then waited on the
+ * never-produced final unit indefinitely. Reproduced on both Preview and mainnet (unbounded/to-tip
+ * runs); bounded {@code --max} runs escaped via the {@code seq*unitSize < maxBlocks} loop guard.
  *
  * <p>Fix: at the tip (the first non-RollForward) {@code collectUnit} returns the points gathered so
  * far instead of draining orphaned pipelined requests. A short/empty unit then signals the tip to
  * the producer, which breaks and sets {@code totalUnits}, so the consumer completes cleanly.
  *
  * <p>These drive the pure tip-drain control flow with a scripted source that <b>throws</b> if read
- * past the tip (modelling the never-answered {@code MustReply}, so the wedge is a deterministic test
- * failure rather than a hang). {@link #tipAwaitReplyReturnsPartialWithoutDrainingOrphans} fails
- * against the un-fixed "drain the rest".
+ * past the tip (modelling the never-answered {@code MustReply}, so the wedge is a deterministic
+ * test failure rather than a hang). {@link #tipAwaitReplyReturnsPartialWithoutDrainingOrphans}
+ * fails against the un-fixed "drain the rest".
  */
 final class Regression_from_genesis_tail_wedge {
 
-  /** A scripted chain-sync source: yields {@code replies} in order, then throws (the peer blocks). */
+  /**
+   * A scripted chain-sync source: yields {@code replies} in order, then throws (the peer blocks).
+   */
   private static final class ScriptedSource implements FromGenesisSync.ChainSyncSource {
     private final ArrayDeque<ChainSyncMessage> replies;
     int sends = 0;
@@ -101,7 +103,8 @@ final class Regression_from_genesis_tail_wedge {
     List<Point> pts = FromGenesisSync.collectUnit(src, /* n= */ 1000, /* pipeline= */ 8, TO_POINT);
 
     assertEquals(3, pts.size(), "returns exactly the blocks delivered before the tip");
-    assertEquals(4, src.receives, "stops at the AwaitReply — must NOT read past the tip (the wedge)");
+    assertEquals(
+        4, src.receives, "stops at the AwaitReply — must NOT read past the tip (the wedge)");
   }
 
   @Test

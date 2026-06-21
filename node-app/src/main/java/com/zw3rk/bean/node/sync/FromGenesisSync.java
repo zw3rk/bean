@@ -885,12 +885,13 @@ public final class FromGenesisSync {
   }
 
   /**
-   * The pipelined point collector: prime up to {@code pipeline} {@code MsgRequestNext}, then on each
-   * {@link ChainSyncMessage.RollForward} add its point ({@code toPoint}) and top up (keeping
-   * &le;{@code pipeline} in flight, never exceeding {@code n} total). At the peer's <b>tip</b> — the
-   * first non-RollForward reply (e.g. {@code MsgAwaitReply}) — it returns the points gathered so far
-   * (fewer than {@code n}). {@code public static} so the tip-drain control flow is unit-testable
-   * with a scripted {@link ChainSyncSource} (no live mux) — matching {@link #fetchedAllBlocks} etc.
+   * The pipelined point collector: prime up to {@code pipeline} {@code MsgRequestNext}, then on
+   * each {@link ChainSyncMessage.RollForward} add its point ({@code toPoint}) and top up (keeping
+   * &le;{@code pipeline} in flight, never exceeding {@code n} total). At the peer's <b>tip</b> —
+   * the first non-RollForward reply (e.g. {@code MsgAwaitReply}) — it returns the points gathered
+   * so far (fewer than {@code n}). {@code public static} so the tip-drain control flow is
+   * unit-testable with a scripted {@link ChainSyncSource} (no live mux) — matching {@link
+   * #fetchedAllBlocks} etc.
    */
   public static List<Point> collectUnit(
       ChainSyncSource src,
@@ -901,7 +902,6 @@ public final class FromGenesisSync {
     int depth = Math.min(pipeline, n);
     int sent = 0;
     int received = 0;
-    boolean tip = false;
     for (; sent < depth; sent++) {
       src.sendRequestNext(); // prime: up to `depth` requests in flight
     }
@@ -910,12 +910,20 @@ public final class FromGenesisSync {
       received++;
       if (m instanceof ChainSyncMessage.RollForward rf) {
         pts.add(toPoint.apply(rf));
-        if (!tip && sent < n && sent - received < depth) {
+        if (sent < n && sent - received < depth) {
           src.sendRequestNext(); // top up: keep ~`depth` in flight, never exceeding `n` total
           sent++;
         }
       } else {
-        tip = true; // the peer's tip (AwaitReply/RollBackward) — stop requesting; drain the rest
+        // The peer's tip — the first non-RollForward is MsgAwaitReply (an *intermediate* reply: the
+        // peer then sends nothing until the chain extends, chain-sync MustReply) or a RollBackward.
+        // STOP and return the points gathered so far; we must NOT keep draining the remaining
+        // outstanding pipelined requests — the peer will not answer them, so receiveNext blocks the
+        // header forever and it never returns the (partial) final unit (the tail-wedge, RCA:
+        // from-genesis-tail-wedge-rca.md). The orphaned pipelined requests are harmless: the header
+        // offers a short/empty unit, the producer loop breaks, and the mux is closed on exit, so
+        // their (never-arriving) replies are never read.
+        break;
       }
     }
     return pts;
