@@ -50,10 +50,12 @@ ClickHouse, structural enrich, slot-collision fork detection) run entirely on **
 
 **Cross-box wiring** (all low-volume; run over the private vSwitch / mTLS):
 
-- **A → ClickHouse dimensions:** bean-index emits `pool_dim` (per-epoch, ~3k pools) and
-  `metadata_anchor` (Workstream E) — either an HTTP `INSERT` to Box A's ClickHouse, or JSONL that
-  Box A's `config/sentry-clickhouse/load.sh` picks up (same idempotent `FORMAT JSONEachRow` pattern
-  as the enricher outputs).
+- **Box-B → ClickHouse dimensions:** bean-index emits `pool_dim` (Workstream A, per-epoch, ~3k pools),
+  `metadata_anchor` (Workstream E), and `tx_validation_result` (Workstream D dry-run labels); the
+  forktracker emits `fork_events` / `fork_branch` / `tx_lost_fate` (Workstream C) — either an HTTP
+  `INSERT` to Box A's ClickHouse, or JSONL that Box A's `config/sentry-clickhouse/load.sh` picks up
+  (same idempotent `FORMAT JSONEachRow` pattern as the enricher outputs). (`peer_dim`, Workstream B,
+  is emitted edge-side by the sentry agents on `peer_handshake_complete`, not from Box B.)
 - **Fork-selection oracle (C):** the forktracker on Box A calls bean-index's API on Box B
   ("is hash X on the selected chain?") — one HTTP call per detected fork.
 - **Live entity/handle/pool serving (F + Milestone IV):** bean-index serves its Kupo / Ogmios /

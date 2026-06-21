@@ -57,13 +57,29 @@ Milestone III, expanded).
 > `LedgerValidator` over an ephemeral, non-propagating `OverlayUtxoMap` (quarantine), and the
 > `sentry.tx_validation_result` table is in the schema.
 >
+> **Workstreams A (pool_dim) and C (fork resolution) are now also built + unit-tested** — see the §A
+> and §C status notes below; with this all six deep-enrichment workstreams (A–F) are code-complete.
+> **A — issuer→pool attribution:** `Cert.PoolRegister` carries the registration's economic + topology
+> params additively (golden-safe — the Plutus ScriptContext still encodes only operator + VRF key),
+> decoded in `ConwayTx`; `LedgerProjection` tracks rollback-aware `PoolParams`; `PoolDimFeed` projects
+> them to `sentry.pool_dim` (CIP-5 `pool1…`), and the `sentry.block_header_attributed` view joins
+> observed headers → `pool_dim` → the verified `metadata_anchor` archive (so a raw `issuer_vkey_hash`
+> resolves to a bech32 pool id + ticker/name). **C — fork resolution:** `BlockDag.resolveForks(K)`
+> walks the passive header DAG to pick a winner/loser past a settle-depth gate (corroborated by
+> rollback observations), `ForkEvent` gains a `fork_resolved` kind, the pure `LostTxFateClassifier`
+> labels lost txs reincluded / orphaned / conflicting, and `sentry.fork_events` / `sentry.fork_branch`
+> / `sentry.tx_lost_fate` are in the schema — the header-DAG winner is a passive *"winner so far"*
+> heuristic, never a consensus verdict.
+>
 > **Still infra-gated / separately-scoped:** the actual cross-box **deploy** (bean-index on Box B →
 > Box A's ClickHouse + an R2 `BlobStore`, per [bean-sentry-indexer-box.md](../runbooks/bean-sentry-indexer-box.md));
 > seeding the `LedgerProjection` / `HandleIndex` from the snapshot's pre-snapshot pool/DRep/gov state;
 > the production MaxMind `.mmdb` resolver for **B**; the **D** live capture loop (N2C tip/pparams fetch
-> + a synced real UTxO snapshot + the continuous capture→validate→spool); and the remaining
-> deep-enrichment workstreams — **A** (per-epoch on-chain `pool_dim` for the issuer→pool join +
-> nightly ticker import) and **C** (fork resolution).
+> + a synced real UTxO snapshot + the continuous capture→validate→spool); the **A** per-epoch
+> `PoolDimFeed`→ClickHouse dump scheduling + the nightly SMASH/koios ticker backfill; and the **C**
+> live per-block tx-id/input-set feed from block bodies (R2 / enricher `block_contents`) into
+> `LostTxFateClassifier` + cross-checking the heuristic winner against a real bean node's
+> chain-selection oracle.
 
 ---
 
