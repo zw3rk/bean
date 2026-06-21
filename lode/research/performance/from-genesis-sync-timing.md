@@ -1,8 +1,7 @@
-<!--
-Copyright 2026 zw3rk pte. ltd.
-Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
-SPDX-License-Identifier: Apache-2.0
--->
+---
+type: Research
+title: "From-genesis sync + bean-index fold — hard timing (Preview & mainnet)"
+---
 
 # From-genesis sync + bean-index fold — hard timing (Preview & mainnet)
 
