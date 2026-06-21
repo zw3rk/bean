@@ -20,6 +20,7 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -129,7 +130,37 @@ public final class Fixtures {
   /** A transaction carrying certificates (the count fields are irrelevant to the projection). */
   public static Transaction txCerts(int txidFill, List<Cert> certs) {
     return new Transaction(
-        txId(txidFill), List.of(), List.of(), 0L, 0L, 0L, new Certificates(0, 0, false, 0, 0, certs));
+        txId(txidFill),
+        List.of(),
+        List.of(),
+        0L,
+        0L,
+        0L,
+        new Certificates(0, 0, false, 0, 0, certs));
+  }
+
+  /** A transaction carrying governance (proposals + votes) for the projection's anchor feed. */
+  public static Transaction txGov(int txidFill, Governance.TxGovernance governance) {
+    return new Transaction(
+        txId(txidFill),
+        List.of(),
+        List.of(),
+        0L,
+        0L,
+        0L,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        0,
+        0L,
+        List.of(),
+        List.of(),
+        List.of(),
+        true,
+        governance);
   }
 
   /** A transaction with collateral (for the phase-2-failed / invalid path). */
@@ -143,7 +174,8 @@ public final class Fixtures {
     return new WitnessSet(List.of());
   }
 
-  public static WitnessSet.PlutusScript plutusScript(WitnessSet.PlutusScript.Language lang, int fill) {
+  public static WitnessSet.PlutusScript plutusScript(
+      WitnessSet.PlutusScript.Language lang, int fill) {
     return new WitnessSet.PlutusScript(lang, bytes(20, fill));
   }
 

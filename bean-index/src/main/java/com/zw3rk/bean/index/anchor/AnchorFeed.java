@@ -26,8 +26,8 @@ import java.util.Map;
 
 /**
  * Maps the ledger projection's on-chain anchors into {@link MetadataArchive.AnchorRecord}s for the
- * archive (Workstream E; lode/plan/bean-sentry-enrichment-design.md §E). Pool + DRep anchors today;
- * governance / constitution anchors join once ledger-conway retains them (§E follow-up).
+ * archive (Workstream E; lode/plan/bean-sentry-enrichment-design.md §E): pool, DRep, and governance
+ * (proposal / constitution / vote) anchors. {@link #all} unions every kind for the archive job.
  */
 public final class AnchorFeed {
 
@@ -57,6 +57,39 @@ public final class AnchorFeed {
           new MetadataArchive.AnchorRecord(
               network, "drep", subjectId, anchor.url(), anchor.hash()));
     }
+    return out;
+  }
+
+  /**
+   * Every governance anchor as an archive record: proposal rationale ({@code gov_action}), the
+   * new-constitution document ({@code constitution}), and vote rationale ({@code vote}).
+   */
+  public static List<MetadataArchive.AnchorRecord> govAnchors(
+      LedgerProjection projection, String network) {
+    List<MetadataArchive.AnchorRecord> out = new ArrayList<>();
+    collect(out, network, "gov_action", projection.proposalAnchors());
+    collect(out, network, "constitution", projection.constitutionAnchors());
+    collect(out, network, "vote", projection.voteAnchors());
+    return out;
+  }
+
+  private static void collect(
+      List<MetadataArchive.AnchorRecord> out,
+      String network,
+      String kind,
+      Map<String, Cert.Anchor> anchors) {
+    anchors.forEach(
+        (subject, a) ->
+            out.add(new MetadataArchive.AnchorRecord(network, kind, subject, a.url(), a.hash())));
+  }
+
+  /** Union of every anchor kind (pool, DRep, governance) — the feed the archive job drains. */
+  public static List<MetadataArchive.AnchorRecord> all(
+      LedgerProjection projection, String network) {
+    List<MetadataArchive.AnchorRecord> out = new ArrayList<>();
+    out.addAll(poolAnchors(projection, network));
+    out.addAll(drepAnchors(projection, network));
+    out.addAll(govAnchors(projection, network));
     return out;
   }
 }

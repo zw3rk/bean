@@ -20,12 +20,14 @@ import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -55,6 +57,10 @@ public final class LedgerProjection {
   private final Set<Credential> dreps = new HashSet<>();
   private final Map<Credential, Cert.Anchor> drepAnchors =
       new HashMap<>(); // DRep cred -> registration metadata anchor (url + hash), for the archive
+  // Governance anchors for the metadata archive, keyed by a subject string (rollback-aware):
+  private final Map<String, Cert.Anchor> proposalAnchors = new HashMap<>(); // "txIdHex#index"
+  private final Map<String, Cert.Anchor> constitutionAnchors = new HashMap<>(); // "txIdHex#index"
+  private final Map<String, Cert.Anchor> voteAnchors = new HashMap<>(); // "voterHex@txIdHex#index"
   private GovState gov = GovState.EMPTY;
 
   private final Deque<Undo> undoLog = new ArrayDeque<>();
@@ -91,6 +97,7 @@ public final class LedgerProjection {
         foldCert(undo, cert);
       }
       gov = gov.applyTx(tx.txId(), tx.governance());
+      foldGovAnchors(undo, tx);
     }
     undoLog.addLast(undo);
     while (undoLog.size() > maxRollbackDepth) {
@@ -159,6 +166,45 @@ public final class LedgerProjection {
     }
     byte[] prev = delegations.put(stake, poolId);
     undo.add(() -> restore(delegations, stake, prev));
+  }
+
+  /**
+   * Capture a tx's governance anchors — proposal rationale, constitution document, vote rationale —
+   * into the rollback-aware archive-feed maps. Script-invisible metadata; the platform archives it.
+   */
+  private void foldGovAnchors(Undo undo, Transaction tx) {
+    String txHex = HEX.formatHex(tx.txId());
+    List<Governance.ProposalProcedure> proposals = tx.governance().proposals();
+    for (int i = 0; i < proposals.size(); i++) {
+      Governance.ProposalProcedure p = proposals.get(i);
+      String id = txHex + "#" + i; // the GovActionId this proposal tables
+      p.anchor()
+          .ifPresent(
+              a -> {
+                Cert.Anchor prev = proposalAnchors.put(id, a);
+                undo.add(() -> putOrRemove(proposalAnchors, id, prev));
+              });
+      if (p.action() instanceof Governance.GovAction.NewConstitution nc) {
+        nc.anchor()
+            .ifPresent(
+                a -> {
+                  Cert.Anchor prev = constitutionAnchors.put(id, a);
+                  undo.add(() -> putOrRemove(constitutionAnchors, id, prev));
+                });
+      }
+    }
+    tx.governance()
+        .voteAnchors()
+        .forEach(
+            (voter, byAction) -> {
+              String voterHex = HEX.formatHex(voter.hash());
+              byAction.forEach(
+                  (gid, anchor) -> {
+                    String key = voterHex + "@" + HEX.formatHex(gid.txId()) + "#" + gid.index();
+                    Cert.Anchor prev = voteAnchors.put(key, anchor);
+                    undo.add(() -> putOrRemove(voteAnchors, key, prev));
+                  });
+            });
   }
 
   // ================================ rollback ====================================================
@@ -233,6 +279,21 @@ public final class LedgerProjection {
    */
   public Map<Credential, Cert.Anchor> drepAnchors() {
     return Map.copyOf(drepAnchors);
+  }
+
+  /** Governance proposal-rationale anchors, keyed by {@code txIdHex#index}. Unmodifiable. */
+  public Map<String, Cert.Anchor> proposalAnchors() {
+    return Map.copyOf(proposalAnchors);
+  }
+
+  /** New-constitution document anchors, keyed by the proposing {@code txIdHex#index}. */
+  public Map<String, Cert.Anchor> constitutionAnchors() {
+    return Map.copyOf(constitutionAnchors);
+  }
+
+  /** Vote-rationale anchors, keyed by {@code voterHex@txIdHex#index}. Unmodifiable. */
+  public Map<String, Cert.Anchor> voteAnchors() {
+    return Map.copyOf(voteAnchors);
   }
 
   /** The pool a stake credential currently delegates to, if any. Returns a copy. */

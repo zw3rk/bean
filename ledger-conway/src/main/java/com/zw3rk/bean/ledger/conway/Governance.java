@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -213,10 +214,22 @@ public final class Governance {
      * scripthash/nil]} — the anchor is dropped (Plutus keeps only the {@code Maybe ScriptHash}
      * guardrail). The one-arg form is a convenience for type-only callers (RATIFY).
      */
-    record NewConstitution(Optional<GovActionId> prevActionId, Optional<byte[]> scriptHash)
+    record NewConstitution(
+        Optional<GovActionId> prevActionId,
+        Optional<byte[]> scriptHash,
+        Optional<Cert.Anchor> anchor)
         implements GovAction {
+      public NewConstitution {
+        anchor = anchor == null ? Optional.empty() : anchor;
+      }
+
+      /** Without the constitution-document anchor (callers that don't archive it). */
+      public NewConstitution(Optional<GovActionId> prevActionId, Optional<byte[]> scriptHash) {
+        this(prevActionId, scriptHash, Optional.empty());
+      }
+
       public NewConstitution(Optional<GovActionId> prevActionId) {
-        this(prevActionId, Optional.empty());
+        this(prevActionId, Optional.empty(), Optional.empty());
       }
     }
 
@@ -232,9 +245,16 @@ public final class Governance {
   /**
    * {@code proposal_procedure = [deposit, reward_account, gov_action, anchor]} (anchor discarded).
    */
-  public record ProposalProcedure(long deposit, byte[] rewardAccount, GovAction action) {
+  public record ProposalProcedure(
+      long deposit, byte[] rewardAccount, GovAction action, Optional<Cert.Anchor> anchor) {
     public ProposalProcedure {
       rewardAccount = rewardAccount.clone();
+      anchor = anchor == null ? Optional.empty() : anchor;
+    }
+
+    /** Without the metadata anchor (callers that don't archive the proposal's rationale). */
+    public ProposalProcedure(long deposit, byte[] rewardAccount, GovAction action) {
+      this(deposit, rewardAccount, action, Optional.empty());
     }
   }
 
@@ -242,8 +262,16 @@ public final class Governance {
    * The governance carried by one transaction body: the proposals it tables + the votes it casts.
    */
   public record TxGovernance(
-      List<ProposalProcedure> proposals, Map<Voter, Map<GovActionId, Vote>> votes) {
-    public static final TxGovernance EMPTY = new TxGovernance(List.of(), Map.of());
+      List<ProposalProcedure> proposals,
+      Map<Voter, Map<GovActionId, Vote>> votes,
+      Map<Voter, Map<GovActionId, Cert.Anchor>> voteAnchors) {
+    public static final TxGovernance EMPTY = new TxGovernance(List.of(), Map.of(), Map.of());
+
+    /** Without vote anchors (callers that don't archive vote rationales). */
+    public TxGovernance(
+        List<ProposalProcedure> proposals, Map<Voter, Map<GovActionId, Vote>> votes) {
+      this(proposals, votes, Map.of());
+    }
 
     public boolean isEmpty() {
       return proposals.isEmpty() && votes.isEmpty();
@@ -263,18 +291,23 @@ public final class Governance {
         new Object() {
           List<ProposalProcedure> proposals = List.of();
           Map<Voter, Map<GovActionId, Vote>> votes = Map.of();
+          Map<Voter, Map<GovActionId, Cert.Anchor>> voteAnchors = Map.of();
         };
     forEachMapEntry(
         r,
         () -> {
           long key = r.readUInt();
           switch ((int) key) {
-            case 19 -> acc.votes = decodeVotingProcedures(r);
+            case 19 -> {
+              VotingProcedures vp = decodeVotingProceduresWithAnchors(r);
+              acc.votes = vp.votes();
+              acc.voteAnchors = vp.anchors();
+            }
             case 20 -> acc.proposals = decodeProposalProcedures(r);
             default -> r.skipValue();
           }
         });
-    return new TxGovernance(acc.proposals, acc.votes);
+    return new TxGovernance(acc.proposals, acc.votes, acc.voteAnchors);
   }
 
   /** Decode {@code proposal_procedures = nonempty_oset<proposal_procedure>} (tx body key 20). */
@@ -294,33 +327,52 @@ public final class Governance {
     long deposit = r.readUInt();
     byte[] rewardAccount = bytes(r.readByteString());
     GovAction action = decodeGovAction(r);
-    skipAnchor(r); // [url, data_hash] — metadata, not enactment-relevant
-    return new ProposalProcedure(deposit, rewardAccount, action);
+    Cert.Anchor anchor = readAnchorOrNil(r); // [url, data_hash] / nil — the proposal's rationale
+    return new ProposalProcedure(deposit, rewardAccount, action, Optional.ofNullable(anchor));
   }
 
   /**
    * Decode {@code voting_procedures = {+ voter => {+ gov_action_id => voting_procedure}}} (key 19)
    * into voter → action → vote (the anchor on each voting_procedure is discarded).
    */
+  /** A voter → action → vote map plus the parallel vote anchors captured for the archive. */
+  public record VotingProcedures(
+      Map<Voter, Map<GovActionId, Vote>> votes,
+      Map<Voter, Map<GovActionId, Cert.Anchor>> anchors) {}
+
+  /** Back-compat: voter → action → vote only (each vote's optional anchor is discarded). */
   public static Map<Voter, Map<GovActionId, Vote>> decodeVotingProcedures(CborReader r) {
+    return decodeVotingProceduresWithAnchors(r).votes();
+  }
+
+  /** As {@link #decodeVotingProcedures}, also capturing each vote's optional metadata anchor. */
+  public static VotingProcedures decodeVotingProceduresWithAnchors(CborReader r) {
     Map<Voter, Map<GovActionId, Vote>> out = new LinkedHashMap<>();
+    Map<Voter, Map<GovActionId, Cert.Anchor>> anchors = new LinkedHashMap<>();
     forEachMapEntry(
         r,
         () -> {
           Voter voter = decodeVoter(r);
           Map<GovActionId, Vote> votes = new LinkedHashMap<>();
+          Map<GovActionId, Cert.Anchor> voterAnchors = new LinkedHashMap<>();
           forEachMapEntry(
               r,
               () -> {
                 GovActionId id = decodeGovActionId(r);
                 r.readArrayHeader(); // voting_procedure = [vote, anchor/nil]
                 Vote vote = Vote.of(r.readUInt());
-                skipAnchorOrNil(r);
+                Cert.Anchor anchor = readAnchorOrNil(r);
                 votes.put(id, vote);
+                if (anchor != null) {
+                  voterAnchors.put(id, anchor);
+                }
               });
           out.put(voter, votes);
+          if (!voterAnchors.isEmpty()) {
+            anchors.put(voter, voterAnchors);
+          }
         });
-    return out;
+    return new VotingProcedures(out, anchors);
   }
 
   private static GovAction decodeGovAction(CborReader r) {
@@ -369,10 +421,10 @@ public final class Governance {
       case 5 -> {
         Optional<GovActionId> prev = readOptGovActionId(r);
         r.readArrayHeader(); // constitution = [anchor, scripthash/nil]
-        skipAnchor(r); // anchor — dropped by the Plutus translation
+        Cert.Anchor anchor = readAnchorOrNil(r); // the constitution document (Plutus drops it)
         Optional<byte[]> scriptHash = readOptBytes(r);
         read += 2;
-        action = new GovAction.NewConstitution(prev, scriptHash);
+        action = new GovAction.NewConstitution(prev, scriptHash, Optional.ofNullable(anchor));
       }
       case 6 -> action = new GovAction.InfoAction();
       default -> throw new IllegalStateException("unknown gov_action discriminant " + tag);
@@ -457,12 +509,28 @@ public final class Governance {
     return Optional.of(bytes(r.readByteString()));
   }
 
-  private static void skipAnchor(CborReader r) {
-    r.skipValue(); // anchor = [url, data_hash]
+  /**
+   * {@code anchor = [anchor_url, anchor_data_hash]} — captured for the metadata archive. The url is
+   * a {@code tstr} on-chain; we tolerate a byte-string encoding (decode UTF-8) rather than crash
+   * the fold — the anchor is archive metadata, not consensus (bean's decode-leniency policy).
+   */
+  private static Cert.Anchor readAnchor(CborReader r) {
+    r.readArrayHeader(); // [url, data_hash]
+    String url =
+        r.peekMajorType() == 3
+            ? r.readTextString()
+            : new String(bytes(r.readByteString()), StandardCharsets.UTF_8);
+    byte[] hash = bytes(r.readByteString());
+    return new Cert.Anchor(url, hash);
   }
 
-  private static void skipAnchorOrNil(CborReader r) {
-    r.skipValue(); // anchor / nil
+  /** {@code anchor / nil} — {@code null} when nil. */
+  private static Cert.Anchor readAnchorOrNil(CborReader r) {
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return null;
+    }
+    return readAnchor(r);
   }
 
   // ---- small CBOR helpers (mirroring ConwayTx's private conventions) --------------------------
