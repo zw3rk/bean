@@ -43,7 +43,9 @@ public sealed interface SentryPayload
   /** The {@code event_kind} string carried in the envelope, for human/SQL convenience. */
   String eventKind();
 
-  /** Whether the edge verified a body hashed to its announced id; UNKNOWN at the lightweight edge. */
+  /**
+   * Whether the edge verified a body hashed to its announced id; UNKNOWN at the lightweight edge.
+   */
   enum VerifyStatus {
     UNKNOWN,
     OK,
@@ -110,7 +112,12 @@ public sealed interface SentryPayload
 
   /** A peer rolled forward to a header (chain-sync). */
   record BlockHeaderSeen(
-      byte[] blockHash, byte[] prevHash, long slotNo, long blockNo, byte[] bodyHash, byte[] issuerVkeyHash)
+      byte[] blockHash,
+      byte[] prevHash,
+      long slotNo,
+      long blockNo,
+      byte[] bodyHash,
+      byte[] issuerVkeyHash)
       implements SentryPayload {
     public BlockHeaderSeen {
       blockHash = blockHash.clone();
@@ -178,15 +185,62 @@ public sealed interface SentryPayload
 
   // ── peer + health planes ────────────────────────────────────────────────────
 
-  /** A peer connection lifecycle event (connect / handshake / disconnect). */
+  /**
+   * A peer connection lifecycle event (connect / handshake / disconnect).
+   *
+   * <p>On a {@code peer_handshake_complete} event the four trailing fields carry the coarse,
+   * privacy-safe geo/ASN labels resolved in-process at handshake — <b>before</b> the raw host is
+   * discarded (Workstream B; lode/plan/bean-sentry-enrichment-design.md §B). They are emitted
+   * <em>once per connection</em>; on every other peer-event kind they default to {@code
+   * 0/""/""/""}. The labels are deliberately coarse: ASN, ASN org, and a 2-letter country code only
+   * (plus the sensor's own region) — <b>never</b> a raw IP, hostname, city, or lat/long (privacy
+   * design §8). The raw host never leaves the sensor process; only the HMAC'd peer id and these
+   * labels travel.
+   *
+   * @param peerAsn the peer's autonomous-system number (0 when unknown / not a handshake event)
+   * @param peerAsnOrg the ASN's organisation name ("" when unknown)
+   * @param peerCountry ISO-3166 2-letter country code ("" unknown; "ZZ" for private/reserved
+   *     ranges)
+   * @param sensorRegion the sensor's own coarse region label (e.g. a fly.io region), "" if unset
+   */
   record PeerEvent(
       String peerEventKind,
       String direction,
       String negotiatedVersion,
       long bytesIn,
       long bytesOut,
-      String closeReason)
+      String closeReason,
+      long peerAsn,
+      String peerAsnOrg,
+      String peerCountry,
+      String sensorRegion)
       implements SentryPayload {
+
+    /**
+     * The historical 6-arg shape — no geo enrichment. Defaults the four geo/region fields to {@code
+     * 0/""/""/""} so every existing construction site compiles unchanged. New emit points that have
+     * resolved geo use the full 10-arg canonical constructor.
+     */
+    public PeerEvent(
+        String peerEventKind,
+        String direction,
+        String negotiatedVersion,
+        long bytesIn,
+        long bytesOut,
+        String closeReason) {
+      this(
+          peerEventKind,
+          direction,
+          negotiatedVersion,
+          bytesIn,
+          bytesOut,
+          closeReason,
+          0L,
+          "",
+          "",
+          "");
+    }
+
     @Override
     public int kind() {
       return 5;

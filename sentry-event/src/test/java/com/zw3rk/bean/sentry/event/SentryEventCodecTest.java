@@ -117,6 +117,91 @@ final class SentryEventCodecTest {
         env(new SentryPayload.PeerEvent("peer_handshake_complete", "outbound", "14", 0, 0, "")));
   }
 
+  /** A 6-arg PeerEvent defaults the 4 geo/region fields (0/""/""/"") and round-trips. */
+  @Test
+  void peerEventLegacySixArgDefaultsGeoFields() {
+    SentryPayload.PeerEvent pe =
+        new SentryPayload.PeerEvent("peer_handshake_complete", "outbound", "14", 1, 2, "");
+    assertEquals(0L, pe.peerAsn());
+    assertEquals("", pe.peerAsnOrg());
+    assertEquals("", pe.peerCountry());
+    assertEquals("", pe.sensorRegion());
+    SentryEvent e = env(pe);
+    assertRoundTrips(e);
+    SentryPayload.PeerEvent decoded =
+        (SentryPayload.PeerEvent) SentryEventCodec.decode(SentryEventCodec.encode(e)).payload();
+    assertEquals(0L, decoded.peerAsn());
+    assertEquals("", decoded.peerCountry());
+  }
+
+  /** A geo-enriched (10-field) PeerEvent preserves its ASN/org/country/region across the codec. */
+  @Test
+  void peerEventGeoEnrichedRoundTripsAndPreservesLabels() {
+    SentryEvent e =
+        env(
+            new SentryPayload.PeerEvent(
+                "peer_handshake_complete",
+                "outbound",
+                "14",
+                0,
+                0,
+                "peer-sharing=enabled",
+                24940L,
+                "Hetzner Online GmbH",
+                "DE",
+                "fra"));
+    assertRoundTrips(e);
+    SentryPayload.PeerEvent p =
+        (SentryPayload.PeerEvent) SentryEventCodec.decode(SentryEventCodec.encode(e)).payload();
+    assertEquals(24940L, p.peerAsn());
+    assertEquals("Hetzner Online GmbH", p.peerAsnOrg());
+    assertEquals("DE", p.peerCountry());
+    assertEquals("fra", p.sensorRegion());
+  }
+
+  /**
+   * Append-only / version-tolerant: bytes written by an OLD (arity-7) sensor must still decode on a
+   * NEW ingest, defaulting the 4 geo fields. We hand-encode the historical 7-element PeerEvent.
+   */
+  @Test
+  void oldArity7PeerEventDecodesWithDefaultedGeoFields() {
+    var w = new com.zw3rk.bean.cbor.CborWriter();
+    w.writeArrayHeader(16); // envelope: 15 scalars + payload
+    w.writeUInt(SentryEvent.SCHEMA_VERSION);
+    w.writeText("e"); // eventId
+    w.writeText("s"); // sensorId
+    w.writeText("b"); // sensorBootId
+    w.writeUInt(1); // eventSeq
+    w.writeUInt(1); // unix
+    w.writeUInt(1); // mono
+    w.writeUInt(0); // clockErr
+    w.writeText("c"); // connectionId
+    w.writeText("h"); // peerIdHmac
+    w.writeText("k"); // peerHmacKeyId
+    w.writeText("preview"); // network
+    w.writeUInt(2); // networkMagic
+    w.writeText("light-body"); // captureProfile
+    w.writeText("bean-sentry/0.1"); // agentVersion
+    // The historical 7-element peer-event payload (kind 5 + 6 fields, NO geo).
+    w.writeArrayHeader(7);
+    w.writeUInt(5); // kind
+    w.writeText("peer_handshake_complete");
+    w.writeText("outbound");
+    w.writeText("14");
+    w.writeUInt(0); // bytesIn
+    w.writeUInt(0); // bytesOut
+    w.writeText(""); // closeReason
+    byte[] oldBytes = w.toByteArray();
+
+    SentryEvent decoded = SentryEventCodec.decode(oldBytes); // must not throw
+    SentryPayload.PeerEvent p = (SentryPayload.PeerEvent) decoded.payload();
+    assertEquals("peer_handshake_complete", p.peerEventKind());
+    assertEquals(0L, p.peerAsn());
+    assertEquals("", p.peerAsnOrg());
+    assertEquals("", p.peerCountry());
+    assertEquals("", p.sensorRegion());
+  }
+
   @Test
   void sensorHealthRoundTripsWithNegativeNtpOffset() {
     // NTP offset is signed; assert it survives the int (not uint) path.

@@ -17,9 +17,11 @@
 package com.zw3rk.bean.sentry.agent;
 
 import com.zw3rk.bean.sentry.protocol.BodyCaptureCoordinator;
+import com.zw3rk.bean.sentry.protocol.BundledGeoResolver;
 import com.zw3rk.bean.sentry.protocol.CapturePolicy;
 import com.zw3rk.bean.sentry.protocol.CaptureState;
 import com.zw3rk.bean.sentry.protocol.CoordinatorClient;
+import com.zw3rk.bean.sentry.protocol.GeoResolver;
 import com.zw3rk.bean.sentry.protocol.HttpCoordinatorClient;
 import com.zw3rk.bean.sentry.protocol.KnownSet;
 import com.zw3rk.bean.sentry.protocol.PeerAddress;
@@ -137,6 +139,12 @@ public final class SentryAgent implements AutoCloseable {
     // the mux's node-sized 135 s default (a sentry KeepAlives every 20 s).
     SentryConnector connector =
         SentryConnector.tcp(config.connectTimeoutMillis(), (int) config.readTimeoutMillis());
+    // Workstream B: one offline geo/ASN resolver shared across networks (the bundled sample CSV;
+    // the
+    // production MaxMind .mmdb path is infra-gated). Resolution runs at dial, in-process, before
+    // the
+    // raw host is discarded — only the coarse label (ASN + org + country) ever leaves the process.
+    GeoResolver geoResolver = BundledGeoResolver.load();
     List<FollowGroup> gs = new ArrayList<>();
     for (SentryConfig.NetworkUnit unit : config.networks()) {
       PeerPool pool = new PeerPool(Math.max(1024, unit.targetPeers() * 64));
@@ -158,7 +166,9 @@ public final class SentryAgent implements AutoCloseable {
               pool, // discovered peers for THIS network flow back into THIS pool
               knownSet,
               bodyCoordinator,
-              advertisedSelf(config, unit)); // answer PeerSharing with our own inbound endpoint
+              advertisedSelf(config, unit), // answer PeerSharing with our own inbound endpoint
+              geoResolver, // Workstream B: offline coarse geo/ASN labels resolved at dial
+              config.region()); // the sensor's own coarse region (sensor_region)
       // Inbound capture (the dialer-pushes direction): when inboundPort > 0, peers dial us and push
       // their mempool — the half outbound following structurally cannot do (lode/plan/
       // bean-sentry-componentize.md). Shares this network's seen-cache + the dedup wiring. 0 ⇒
@@ -204,7 +214,9 @@ public final class SentryAgent implements AutoCloseable {
                   config.captureConfig(),
                   knownSet,
                   bodyCoordinator,
-                  advertisedSelf(config, unit))
+                  advertisedSelf(config, unit),
+                  geoResolver, // Workstream B: offline coarse geo/ASN labels resolved at dial
+                  config.region()) // the sensor's own coarse region (sensor_region)
               : null;
       gs.add(new FollowGroup(unit, pool, follower, inbound, outbound));
     }

@@ -156,7 +156,11 @@ public final class SentryEventCodec {
         w.writeUInt(c.previousTipSlot());
       }
       case SentryPayload.PeerEvent pe -> {
-        w.writeArrayHeader(7);
+        // Append-only: the 4 trailing geo/region fields (Workstream B) extend the historical 7-elem
+        // layout to 11. No SCHEMA_VERSION bump — decode reads the array arity, so an old arity-7
+        // sensor and a new arity-11 sensor both decode against the same ingest (the new fields
+        // default when absent). See decodePayload case 5.
+        w.writeArrayHeader(11);
         w.writeUInt(pe.kind());
         w.writeText(pe.peerEventKind());
         w.writeText(pe.direction());
@@ -164,6 +168,10 @@ public final class SentryEventCodec {
         w.writeUInt(pe.bytesIn());
         w.writeUInt(pe.bytesOut());
         w.writeText(pe.closeReason());
+        w.writeUInt(pe.peerAsn());
+        w.writeText(pe.peerAsnOrg());
+        w.writeText(pe.peerCountry());
+        w.writeText(pe.sensorRegion());
       }
       case SentryPayload.SensorHealth h -> {
         w.writeArrayHeader(11);
@@ -221,14 +229,39 @@ public final class SentryEventCodec {
         yield new SentryPayload.ChainRollback(bytes(r), r.readUInt(), bytes(r), r.readUInt());
       }
       case 5 -> {
-        requireArity(arity, 7, "peer_event");
+        // Version-tolerant (append-only, no SCHEMA_VERSION bump): the historical layout is 7 elems
+        // (kind + 6 fields); the geo/region enrichment (Workstream B) appends 4 → arity 11. Read
+        // the
+        // shared head, then read the 4 geo fields only when the array actually carries them, so an
+        // old arity-7 event decodes with the geo fields defaulted.
+        requireMinArity(arity, 7, "peer_event");
+        String peerEventKind = r.readTextString();
+        String direction = r.readTextString();
+        String negotiatedVersion = r.readTextString();
+        long bytesIn = r.readUInt();
+        long bytesOut = r.readUInt();
+        String closeReason = r.readTextString();
+        long peerAsn = 0L;
+        String peerAsnOrg = "";
+        String peerCountry = "";
+        String sensorRegion = "";
+        if (arity >= 11) {
+          peerAsn = r.readUInt();
+          peerAsnOrg = r.readTextString();
+          peerCountry = r.readTextString();
+          sensorRegion = r.readTextString();
+        }
         yield new SentryPayload.PeerEvent(
-            r.readTextString(),
-            r.readTextString(),
-            r.readTextString(),
-            r.readUInt(),
-            r.readUInt(),
-            r.readTextString());
+            peerEventKind,
+            direction,
+            negotiatedVersion,
+            bytesIn,
+            bytesOut,
+            closeReason,
+            peerAsn,
+            peerAsnOrg,
+            peerCountry,
+            sensorRegion);
       }
       case 6 -> {
         requireArity(arity, 11, "sensor_health");
@@ -251,6 +284,19 @@ public final class SentryEventCodec {
   private static void requireArity(long actual, int expected, String what) {
     if (actual != expected) {
       throw new IllegalArgumentException(what + ": expected arity " + expected + ", got " + actual);
+    }
+  }
+
+  /**
+   * Assert a payload array carries <em>at least</em> {@code minExpected} elements. Used by
+   * append-only (version-tolerant) payloads where a newer sensor may add trailing fields: the
+   * decoder reads the shared head and any present extensions, so a longer array is valid and a
+   * shorter (truncated) one still fails loudly.
+   */
+  private static void requireMinArity(long actual, int minExpected, String what) {
+    if (actual < minExpected) {
+      throw new IllegalArgumentException(
+          what + ": expected arity >= " + minExpected + ", got " + actual);
     }
   }
 

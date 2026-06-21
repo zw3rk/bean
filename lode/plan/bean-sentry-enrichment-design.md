@@ -44,11 +44,18 @@ Milestone III, expanded).
 >   resolution (`resolveAt` / `historyOf`), folded live in `BeanIndexMain` and served at
 >   `/handle/{name}?at_slot=<slot>` alongside the existing current-holder `/handle` (`HandleResolver`).
 >
+> **Workstream B (geo / ASN) is now also built + unit-tested** (edge-side, fully independent of the
+> bean node) — see the §B status note below. The privacy-safe peer-location labels (ASN, ASN org,
+> 2-letter country) + the sensor's own region ride additively on `peer_handshake_complete`; the
+> resolver is an offline bundled-CSV `BundledGeoResolver` (the production MaxMind `.mmdb` path stays
+> infra-gated).
+>
 > **Still infra-gated / separately-scoped:** the actual cross-box **deploy** (bean-index on Box B →
 > Box A's ClickHouse + an R2 `BlobStore`, per [bean-sentry-indexer-box.md](../runbooks/bean-sentry-indexer-box.md));
 > seeding the `LedgerProjection` / `HandleIndex` from the snapshot's pre-snapshot pool/DRep/gov state;
-> and the other deep-enrichment workstreams — **A** (per-epoch on-chain `pool_dim` for the issuer→pool
-> join + nightly ticker import), **B** (geo/ASN), **C** (fork resolution), **D** (validity labelling).
+> the production MaxMind `.mmdb` resolver for **B**; and the remaining deep-enrichment workstreams —
+> **A** (per-epoch on-chain `pool_dim` for the issuer→pool join + nightly ticker import), **C** (fork
+> resolution), **D** (validity labelling).
 
 ---
 
@@ -227,6 +234,43 @@ length-prefixed; confirm in `SentryEventCodec`).
 ---
 
 ## B. Geo / ASN enrichment — edge-side, privacy-preserving
+
+> **Implementation status (2026-06-22).** Workstream **B** is **code-complete + unit-tested** (the
+> deploy-time production dataset is infra-gated; see below):
+>
+> - **`PeerEvent` (sentry-event)** carries four additive geo/region fields — `peerAsn`,
+>   `peerAsnOrg`, `peerCountry`, `sensorRegion` — populated only on `peer_handshake_complete`
+>   (defaulted `0/""/""/""` elsewhere). A 6-arg convenience constructor keeps all existing call
+>   sites unchanged.
+> - **`SentryEventCodec` is append-only / version-tolerant — NO `SCHEMA_VERSION` bump.** The
+>   `PeerEvent` payload grew from a 7-element to an 11-element CBOR array; the decoder reads the
+>   array arity and reads the four new fields only when present (`arity >= 11`), so an **old
+>   arity-7 sensor and a new arity-11 sensor both decode against the same ingest**. sentry-ingest
+>   reuses this codec, so the tolerance is automatic there. (Resolves the §9 schema-version
+>   question: length-prefixed append, mixed-fleet safe.)
+> - **`SentryEventJson`** renders `peer_asn` / `peer_asn_org` / `peer_country` / `sensor_region`
+>   (snake_case, matching the `sentry.peer_dim` columns).
+> - **`GeoResolver` + `GeoData` + `BundledGeoResolver` (sentry-protocol)** — an offline, in-process,
+>   zero-dependency longest-prefix CIDR resolver over a **bundled SAMPLE classpath CSV**
+>   (`sentry-protocol/src/main/resources/geoip/asn-country.csv`, `CIDR,ASN,ORG,CC`). Private /
+>   reserved ranges (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, ::1, fe80::/10, fc00::/7)
+>   resolve to `(0,"","ZZ")`; no-match public addresses to `GeoData.UNKNOWN`. The resolver runs at
+>   dial inside `PeerContext.forPeer` (where the raw host is already in-memory for the HMAC), and
+>   is wired through `CaptureConnectionManager` (default `BundledGeoResolver.load()`) and
+>   `SentryFollower`; the sensor's own region threads from the `region` property / `SENTRY_REGION`
+>   env (`SentryConfig.region`). **The raw host never leaves the process** — only the HMAC + the
+>   coarse `{asn, asn_org, country}` labels do.
+> - **`sentry.peer_dim`** table + a `peer_dim_mv` materialized view aggregating
+>   `peer_handshake_complete` events into it (config/sentry-clickhouse/schema.sql).
+>
+> **The bundled CSV is a NON-AUTHORITATIVE sample (a few dozen well-known public ranges) for
+> buildability and tests only — it is NOT production data.** Production accuracy is the
+> **infra-gated MaxMind path**: a `MaxMindGeoResolver` behind the same `GeoResolver` interface,
+> reading a `GeoLite2-ASN` + `GeoLite2-Country` `.mmdb` mounted at deploy (with attribution),
+> refreshed monthly. That resolver and the coordinated **ingest-before-sensors** rollout (so a new
+> arity-11 sensor is only ever read by a codec-updated ingest — which is already
+> arity-tolerant, so this is a safety ordering, not a hard gate) are deliberately **not built
+> here**.
 
 ### B.1 The plug point
 

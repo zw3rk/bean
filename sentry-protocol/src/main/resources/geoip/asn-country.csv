@@ -1,0 +1,41 @@
+# bean-sentry bundled geo/ASN sample dataset (Workstream B; lode/plan/bean-sentry-enrichment-design.md §B)
+#
+# NON-AUTHORITATIVE SAMPLE — for buildability and unit tests ONLY. These are a few dozen
+# well-known public IPv4 ranges, hand-listed; they are NOT a complete or current IP-to-ASN map.
+# PRODUCTION accuracy is the infra-gated MaxMind GeoLite2-ASN / GeoLite2-Country .mmdb path
+# (a MaxMindGeoResolver behind GeoResolver, mounted at deploy with attribution). Do not rely on
+# these rows for real attribution.
+#
+# Format: CIDR,ASN,ORG,CC  (longest matching prefix wins; ORG has no embedded commas)
+#
+1.1.1.0/24,13335,Cloudflare,US
+1.0.0.0/24,13335,Cloudflare,US
+8.8.8.0/24,15169,Google,US
+8.8.4.0/24,15169,Google,US
+9.9.9.0/24,19281,Quad9,CH
+208.67.222.0/24,36692,OpenDNS,US
+4.2.2.0/24,3356,Level3,US
+# Hetzner (DE) — a common Cardano relay host
+88.198.0.0/16,24940,Hetzner Online GmbH,DE
+116.202.0.0/16,24940,Hetzner Online GmbH,DE
+65.108.0.0/16,24940,Hetzner Online GmbH,FI
+95.216.0.0/16,24940,Hetzner Online GmbH,FI
+# Amazon AWS (US/EU) — a common Cardano relay host
+3.0.0.0/9,16509,Amazon.com Inc.,US
+52.0.0.0/11,16509,Amazon.com Inc.,US
+18.130.0.0/16,16509,Amazon.com Inc.,GB
+35.180.0.0/16,16509,Amazon.com Inc.,FR
+# DigitalOcean (US/NL/SG)
+104.131.0.0/16,14061,DigitalOcean LLC,US
+167.71.0.0/16,14061,DigitalOcean LLC,US
+188.166.0.0/16,14061,DigitalOcean LLC,NL
+128.199.0.0/16,14061,DigitalOcean LLC,SG
+# OVH (FR/CA)
+51.38.0.0/16,16276,OVH SAS,FR
+51.79.0.0/16,16276,OVH SAS,CA
+# Google Cloud
+34.64.0.0/10,396982,Google Cloud,US
+# Cloudflare WARP / additional anycast
+104.16.0.0/13,13335,Cloudflare,US
+# A nested, more-specific Cloudflare block to exercise longest-prefix matching over 1.1.1.0/24
+1.1.1.1/32,13335,Cloudflare DNS,US

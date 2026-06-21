@@ -87,6 +87,13 @@ public final class SentryFollower {
   private final java.util.List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress>
       advertisedSelf;
 
+  // Workstream B (geo/ASN enrichment): an offline, in-process resolver run at dial — the raw host
+  // is
+  // still in-memory there for the HMAC — and the sensor's own coarse region. Both are privacy-safe
+  // (ASN + org + 2-letter country only; never the raw host). Default = no enrichment.
+  private final GeoResolver geoResolver;
+  private final String sensorRegion;
+
   public SentryFollower(
       Network network,
       SentryEventSink sink,
@@ -159,6 +166,42 @@ public final class SentryFollower {
       BodyCaptureCoordinator bodyCoordinator,
       java.util.List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress>
           advertisedSelf) {
+    this(
+        network,
+        sink,
+        hmacSecret,
+        hmacKeyId,
+        connector,
+        state,
+        config,
+        peerSink,
+        knownSet,
+        bodyCoordinator,
+        advertisedSelf,
+        GeoResolver.NONE,
+        "");
+  }
+
+  /**
+   * As above, plus the Workstream B geo enrichment: an offline {@link GeoResolver} (run at dial,
+   * where the raw host is still in-memory) and the sensor's own coarse {@code sensorRegion}. Both
+   * ride onto the {@code peer_handshake_complete} event as privacy-safe labels (ASN + org + country
+   * + region) — never the raw host. Pass {@link GeoResolver#NONE} + {@code ""} for no enrichment.
+   */
+  public SentryFollower(
+      Network network,
+      SentryEventSink sink,
+      byte[] hmacSecret,
+      String hmacKeyId,
+      SentryConnector connector,
+      CaptureState state,
+      CaptureConfig config,
+      PeerSink peerSink,
+      KnownSet knownSet,
+      BodyCaptureCoordinator bodyCoordinator,
+      java.util.List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> advertisedSelf,
+      GeoResolver geoResolver,
+      String sensorRegion) {
     this.network = network;
     this.sink = sink;
     this.hmacSecret = hmacSecret.clone();
@@ -170,6 +213,8 @@ public final class SentryFollower {
     this.knownSet = knownSet;
     this.bodyCoordinator = bodyCoordinator;
     this.advertisedSelf = java.util.List.copyOf(advertisedSelf);
+    this.geoResolver = geoResolver == null ? GeoResolver.NONE : geoResolver;
+    this.sensorRegion = sensorRegion == null ? "" : sensorRegion;
   }
 
   /**
@@ -181,9 +226,19 @@ public final class SentryFollower {
   public void follow(PeerAddress peer, BooleanSupplier running) {
     int consecutiveFailures = 0;
     while (running.getAsBoolean() && consecutiveFailures < MAX_CONSECUTIVE_FAILURES) {
+      // Resolve the coarse geo/ASN label here, where the raw host is still in-memory (it is also
+      // used to compute the HMAC), and carry it on the context (Workstream B). It only travels on
+      // the peer_handshake_complete event below; the raw host is discarded after this.
       PeerContext ctx =
           PeerContext.forPeer(
-              network.tag(), peer.host(), peer.port(), network.magic(), hmacSecret, hmacKeyId);
+              network.tag(),
+              peer.host(),
+              peer.port(),
+              network.magic(),
+              hmacSecret,
+              hmacKeyId,
+              geoResolver,
+              sensorRegion);
       try (Mux mux = connector.connect(peer)) {
         // DIFF-1 equivalent: initiatorOnly=false so the peer runs its tx-submission initiator
         // against our consumer — the only way a capture node receives diffusing transactions. We
@@ -210,8 +265,20 @@ public final class SentryFollower {
             accepted.data().peerSharing() >= Handshake.PEER_SHARING_ENABLED
                 ? "peer-sharing=enabled"
                 : "peer-sharing=disabled";
+        // The one event that carries the coarse geo/ASN labels (resolved at dial above) + the
+        // sensor's own region — once per connection, on handshake completion (Workstream B §B.2).
         sink.publish(
-            peerEvent("peer_handshake_complete", String.valueOf(accepted.version()), peerSharing),
+            new SentryPayload.PeerEvent(
+                "peer_handshake_complete",
+                "outbound",
+                String.valueOf(accepted.version()),
+                0,
+                0,
+                peerSharing,
+                ctx.geo().asn(),
+                ctx.geo().asnOrg(),
+                ctx.geo().countryCode(),
+                ctx.sensorRegion()),
             ctx);
         runConnection(mux, ctx, running, accepted.data().peerSharing());
       } catch (RuntimeException disconnect) {

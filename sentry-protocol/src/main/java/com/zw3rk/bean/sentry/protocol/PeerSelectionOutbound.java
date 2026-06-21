@@ -65,6 +65,48 @@ public final class PeerSelectionOutbound implements AutoCloseable {
       KnownSet knownSet,
       BodyCaptureCoordinator bodyCoordinator,
       List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> advertisedSelf) {
+    this(
+        network,
+        seeds,
+        targetPeers,
+        connectTimeoutMillis,
+        readTimeoutMillis,
+        peerSharing,
+        hmacSecret,
+        hmacKeyId,
+        sink,
+        state,
+        config,
+        knownSet,
+        bodyCoordinator,
+        advertisedSelf,
+        BundledGeoResolver.load(),
+        "");
+  }
+
+  /**
+   * As above, plus the Workstream B geo enrichment: an offline {@link GeoResolver} and the sensor's
+   * own coarse {@code sensorRegion}, threaded into the {@link CaptureConnectionManager} so the
+   * {@code peer_handshake_complete} event carries the coarse labels (lode/plan/bean-sentry-
+   * enrichment-design.md §B).
+   */
+  public PeerSelectionOutbound(
+      Network network,
+      List<PeerAddress> seeds,
+      int targetPeers,
+      int connectTimeoutMillis,
+      int readTimeoutMillis,
+      boolean peerSharing,
+      byte[] hmacSecret,
+      String hmacKeyId,
+      SentryEventSink sink,
+      CaptureState state,
+      CaptureConfig config,
+      KnownSet knownSet,
+      BodyCaptureCoordinator bodyCoordinator,
+      List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> advertisedSelf,
+      GeoResolver geoResolver,
+      String sensorRegion) {
     this.network = network;
     // One metrics instance shared by the loop (byQuality reads it) + the capture (markServed feeds
     // the delivery signal) — so the loop keeps the peers that deliver fresh tips fastest.
@@ -83,7 +125,9 @@ public final class PeerSelectionOutbound implements AutoCloseable {
             knownSet,
             bodyCoordinator,
             advertisedSelf,
-            metrics);
+            metrics,
+            geoResolver,
+            sensorRegion);
     int active =
         Math.min(100, Math.max(1, targetPeers)); // active ≤ MAX_ACTIVE; hot = capture slots
     int known = Math.min(10_000, Math.max(64, active * 8)); // a wide discovery pool, known ≥ active

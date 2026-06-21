@@ -71,6 +71,9 @@ import java.util.Properties;
  * @param outboundPeerselection drive outbound capture through master's PeerSelectionLoop
  *     (PeerSelectionOutbound) instead of the SentryFollower/PeerPool/governor (default off; the
  *     staged cutover for sentry-outbound-on-peerselection.md)
+ * @param region the sensor's own coarse region label (e.g. a fly.io region) emitted as {@code
+ *     sensor_region} on peer_handshake_complete (Workstream B); from the {@code region} property or
+ *     the {@code SENTRY_REGION} env, "" if unset (privacy-safe — coarse region only)
  * @param networks the networks to follow — one {@link NetworkUnit} per network; the first is the
  *     primary ({@code network}/{@code peers}/{@code targetPeers} mirror it) and drives the sensor
  *     identity (lode/plan/bean-sentry-multi-network.md)
@@ -109,6 +112,7 @@ public record SentryConfig(
     String advertiseV4,
     String advertiseV6,
     boolean outboundPeerselection,
+    String region,
     List<NetworkUnit> networks) {
 
   /**
@@ -199,7 +203,22 @@ public record SentryConfig(
         p.getProperty("advertise.v4", "").trim(),
         p.getProperty("advertise.v6", "").trim(),
         Boolean.parseBoolean(p.getProperty("outbound.peerselection", "false")),
+        regionFrom(p),
         networks);
+  }
+
+  /**
+   * The sensor's own coarse region label (Workstream B {@code sensor_region}): the {@code region}
+   * property if set, else the {@code SENTRY_REGION} environment variable (the natural source on a
+   * fly.io / containerised deploy), else "". Coarse region only — never a finer location.
+   */
+  private static String regionFrom(Properties p) {
+    String fromProp = p.getProperty("region", "").trim();
+    if (!fromProp.isEmpty()) {
+      return fromProp;
+    }
+    String env = System.getenv("SENTRY_REGION");
+    return env == null ? "" : env.trim();
   }
 
   /**

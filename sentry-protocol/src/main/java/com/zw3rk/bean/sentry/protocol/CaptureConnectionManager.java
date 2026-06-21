@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.peerselection.ConnectionManager;
 import com.zw3rk.bean.network.protocols.peerselection.MutablePeerMetrics;
 import com.zw3rk.bean.network.protocols.peerselection.PeerConnection;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Optional;
@@ -55,6 +56,14 @@ final class CaptureConnectionManager implements ConnectionManager {
   private final MutablePeerMetrics
       metrics; // nullable — the loop's shared metrics (delivery signal)
 
+  // Workstream B (geo/ASN enrichment): an offline, in-process resolver run at dial — the raw host
+  // is
+  // still in-memory there for the HMAC — and the sensor's own coarse region. Defaults to the
+  // bundled
+  // sample resolver + an empty region.
+  private final GeoResolver geoResolver;
+  private final String sensorRegion;
+
   CaptureConnectionManager(
       Network network,
       int connectTimeoutMillis,
@@ -69,6 +78,45 @@ final class CaptureConnectionManager implements ConnectionManager {
       BodyCaptureCoordinator bodyCoordinator,
       List<PeerAddress> advertisedSelf,
       MutablePeerMetrics metrics) {
+    this(
+        network,
+        connectTimeoutMillis,
+        readTimeoutMillis,
+        peerSharing,
+        hmacSecret,
+        hmacKeyId,
+        sink,
+        state,
+        config,
+        knownSet,
+        bodyCoordinator,
+        advertisedSelf,
+        metrics,
+        BundledGeoResolver.load(),
+        "");
+  }
+
+  /**
+   * As above, plus the Workstream B geo enrichment: an offline {@link GeoResolver} (run at dial)
+   * and the sensor's own coarse {@code sensorRegion}, both stamped onto the {@code
+   * peer_handshake_complete} event (ASN + org + country + region) — never the raw host.
+   */
+  CaptureConnectionManager(
+      Network network,
+      int connectTimeoutMillis,
+      int readTimeoutMillis,
+      boolean peerSharing,
+      byte[] hmacSecret,
+      String hmacKeyId,
+      SentryEventSink sink,
+      CaptureState state,
+      CaptureConfig config,
+      KnownSet knownSet,
+      BodyCaptureCoordinator bodyCoordinator,
+      List<PeerAddress> advertisedSelf,
+      MutablePeerMetrics metrics,
+      GeoResolver geoResolver,
+      String sensorRegion) {
     this.network = network;
     this.connectTimeoutMillis = connectTimeoutMillis;
     this.readTimeoutMillis = readTimeoutMillis;
@@ -82,6 +130,8 @@ final class CaptureConnectionManager implements ConnectionManager {
     this.bodyCoordinator = bodyCoordinator;
     this.advertisedSelf = List.copyOf(advertisedSelf);
     this.metrics = metrics;
+    this.geoResolver = geoResolver == null ? GeoResolver.NONE : geoResolver;
+    this.sensorRegion = sensorRegion == null ? "" : sensorRegion;
   }
 
   @Override
@@ -103,6 +153,9 @@ final class CaptureConnectionManager implements ConnectionManager {
               /* initiatorOnly= */ false, // so the peer pushes us peers + does not drop us
               peerSharingValue);
       if (result instanceof HandshakeResult.Accepted accepted) {
+        // Resolve the coarse geo/ASN label here — the raw host is still in-memory (it also feeds
+        // the
+        // HMAC) — and carry it on the context (Workstream B). The raw host is discarded after this.
         PeerContext ctx =
             PeerContext.forPeer(
                 network.tag(),
@@ -110,7 +163,28 @@ final class CaptureConnectionManager implements ConnectionManager {
                 sa.getPort(),
                 network.magic(),
                 hmacSecret,
-                hmacKeyId);
+                hmacKeyId,
+                geoResolver,
+                sensorRegion);
+        // Emit peer_handshake_complete once per connection, carrying the geo/ASN + region labels
+        // (the only event that does; §B.2). Join everything else to it by (sensor, peer_id_hmac).
+        String peerSharingState =
+            accepted.data().peerSharing() >= Handshake.PEER_SHARING_ENABLED
+                ? "peer-sharing=enabled"
+                : "peer-sharing=disabled";
+        sink.publish(
+            new SentryPayload.PeerEvent(
+                "peer_handshake_complete",
+                "outbound",
+                String.valueOf(accepted.version()),
+                0,
+                0,
+                peerSharingState,
+                ctx.geo().asn(),
+                ctx.geo().asnOrg(),
+                ctx.geo().countryCode(),
+                ctx.sensorRegion()),
+            ctx);
         return Optional.of(
             new CapturePeerConnection(
                 peer,

@@ -1,0 +1,85 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.sentry.event;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * JSON rendering of the geo-enriched {@link SentryPayload.PeerEvent} (Workstream B). The snake_case
+ * keys must match the {@code sentry.peer_dim} ClickHouse columns exactly.
+ */
+final class SentryEventJsonTest {
+
+  private static SentryEvent env(SentryPayload payload) {
+    return new SentryEvent(
+        SentryEvent.SCHEMA_VERSION,
+        "evt",
+        "fra-light-02",
+        "boot",
+        1L,
+        1_780_000_000_000_000_000L,
+        1L,
+        0L,
+        "conn",
+        "hmac-abc",
+        "2026-06-22",
+        "preview",
+        2L,
+        "light-body",
+        "bean-sentry/0.1",
+        payload);
+  }
+
+  @Test
+  void peerEventRendersGeoFieldsAsSnakeCase() {
+    String json =
+        SentryEventJson.toJson(
+            env(
+                new SentryPayload.PeerEvent(
+                    "peer_handshake_complete",
+                    "outbound",
+                    "14",
+                    0,
+                    0,
+                    "peer-sharing=enabled",
+                    24940L,
+                    "Hetzner Online GmbH",
+                    "DE",
+                    "fra")));
+    assertTrue(json.contains("\"peer_asn\":24940"), json);
+    assertTrue(json.contains("\"peer_asn_org\":\"Hetzner Online GmbH\""), json);
+    assertTrue(json.contains("\"peer_country\":\"DE\""), json);
+    assertTrue(json.contains("\"sensor_region\":\"fra\""), json);
+  }
+
+  @Test
+  void legacyPeerEventRendersDefaultedGeoFields() {
+    String json =
+        SentryEventJson.toJson(
+            env(new SentryPayload.PeerEvent("peer_disconnected", "outbound", "", 0, 0, "reset")));
+    assertTrue(json.contains("\"peer_asn\":0"), json);
+    assertTrue(json.contains("\"peer_asn_org\":\"\""), json);
+    assertTrue(json.contains("\"peer_country\":\"\""), json);
+    assertTrue(json.contains("\"sensor_region\":\"\""), json);
+    // Privacy: the rendered event must never carry a raw IP / hostname key.
+    assertFalse(json.contains("\"host\""), json);
+    assertFalse(json.contains("\"ip\""), json);
+  }
+}

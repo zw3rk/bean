@@ -157,3 +157,47 @@ LEFT JOIN sentry.pool_dim AS d
     ON h.network = d.network AND h.issuer_vkey_hash = d.pool_id
 LEFT JOIN sentry.metadata_anchor AS a
     ON a.network = h.network AND a.anchor_kind = 'pool' AND a.subject_id = h.issuer_vkey_hash;
+
+-- ── enriched: peer dimension (Workstream B; bean-sentry-enrichment-design.md §B) ────────────────
+-- Coarse, privacy-preserving peer location, derived per (sensor, peer-window) from the
+-- peer_handshake_complete events (one row per connection). The sentry resolves these labels
+-- in-process AT HANDSHAKE — before the raw host is discarded — from an offline GeoIP dataset, and
+-- emits ONLY the ASN, ASN org, and a 2-letter country code, plus the sensor's own region. It NEVER
+-- emits a raw IP, hostname, city, or lat/long (privacy design §8). peer_country = 'ZZ' marks a
+-- private/reserved address (no public attribution). Because peer_id_hmac rotates daily, this
+-- dimension is inherently per-key-window — topology is analysed within a window. ReplacingMergeTree
+-- collapses repeat handshakes of the same (sensor, peer-window); last_seen is the version.
+CREATE TABLE IF NOT EXISTS sentry.peer_dim
+(
+    network          LowCardinality(String),
+    sensor_id        LowCardinality(String),
+    peer_id_hmac     String,                   -- HMAC of the peer address (never the raw IP)
+    peer_hmac_key_id LowCardinality(String),
+    peer_asn         UInt32,                   -- 0 when unknown
+    peer_asn_org     String,                   -- '' when unknown
+    peer_country     LowCardinality(String),   -- ISO-3166 2-letter; '' unknown; 'ZZ' private/reserved
+    sensor_region    LowCardinality(String),   -- the OBSERVING sensor's own coarse region
+    first_seen       DateTime,
+    last_seen        DateTime
+)
+ENGINE = ReplacingMergeTree(last_seen)
+ORDER BY (network, sensor_id, peer_hmac_key_id, peer_id_hmac);
+
+-- Aggregate the geo-bearing peer_handshake_complete events into the dimension. ClickHouse runs this
+-- on each INSERT into sentry.events; the GROUP BY collapses a peer's repeated handshakes within a
+-- key-window into one row (min/max bracket the window), and ReplacingMergeTree dedups on merge.
+CREATE MATERIALIZED VIEW IF NOT EXISTS sentry.peer_dim_mv TO sentry.peer_dim AS
+SELECT
+    network,
+    sensor_id,
+    peer_id_hmac,
+    peer_hmac_key_id,
+    toUInt32(max(JSONExtractUInt(payload, 'peer_asn')))         AS peer_asn,
+    argMax(JSONExtractString(payload, 'peer_asn_org'), observed_at_unix_nanos) AS peer_asn_org,
+    argMax(JSONExtractString(payload, 'peer_country'), observed_at_unix_nanos) AS peer_country,
+    argMax(JSONExtractString(payload, 'sensor_region'), observed_at_unix_nanos) AS sensor_region,
+    toDateTime(min(observed_at))                                AS first_seen,
+    toDateTime(max(observed_at))                                AS last_seen
+FROM sentry.events
+WHERE event_kind = 'peer_handshake_complete'
+GROUP BY network, sensor_id, peer_id_hmac, peer_hmac_key_id;

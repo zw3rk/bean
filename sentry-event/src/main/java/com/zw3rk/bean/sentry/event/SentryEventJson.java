@@ -99,6 +99,12 @@ public final class SentryEventJson {
         num(b, "bytes_in", pe.bytesIn());
         num(b, "bytes_out", pe.bytesOut());
         str(b, "close_reason", pe.closeReason());
+        // Coarse, privacy-safe geo/ASN labels (Workstream B) — snake_case keys match the
+        // sentry.peer_dim ClickHouse columns. Defaulted (0/"") on non-handshake peer events.
+        num(b, "peer_asn", pe.peerAsn());
+        str(b, "peer_asn_org", pe.peerAsnOrg());
+        str(b, "peer_country", pe.peerCountry());
+        str(b, "sensor_region", pe.sensorRegion());
       }
       case SentryPayload.SensorHealth h -> {
         b.append("\"active_peer_count\":").append(h.activePeerCount());
