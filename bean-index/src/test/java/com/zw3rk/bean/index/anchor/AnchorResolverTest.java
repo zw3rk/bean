@@ -1,0 +1,140 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.anchor;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.sun.net.httpserver.HttpServer;
+import com.zw3rk.bean.crypto.Blake2b;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@link AnchorResolver}: fail-closed fetch + verify of on-chain {@code (url, Blake2b-256 hash)}
+ * anchors, with SSRF / scheme / size hardening. Functional cases use an allow-all address policy
+ * against a loopback stub; the SSRF/scheme cases use the default block-private policy.
+ */
+final class AnchorResolverTest {
+
+  private HttpServer server;
+  private byte[] responseBody = new byte[0];
+  private int responseCode = 200;
+
+  @BeforeEach
+  void start() throws IOException {
+    server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/",
+        exchange -> {
+          exchange.sendResponseHeaders(
+              responseCode, responseBody.length == 0 ? -1 : responseBody.length);
+          if (responseBody.length > 0) {
+            exchange.getResponseBody().write(responseBody);
+          }
+          exchange.close();
+        });
+    server.start();
+  }
+
+  @AfterEach
+  void stop() {
+    server.stop(0);
+  }
+
+  private String url() {
+    return "http://127.0.0.1:" + server.getAddress().getPort() + "/meta";
+  }
+
+  /** Allow-all address policy so the loopback stub is reachable in functional tests. */
+  private AnchorResolver allowAll(long maxBytes) {
+    return new AnchorResolver(
+        HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+        addr -> true,
+        maxBytes);
+  }
+
+  @Test
+  void okWhenHashMatches() {
+    responseBody = "pool metadata".getBytes(StandardCharsets.UTF_8);
+    responseCode = 200;
+    AnchorResolver.Result r = allowAll(1 << 20).resolve(url(), Blake2b.hash256(responseBody));
+    assertEquals(AnchorResolver.Verdict.OK, r.verdict());
+    assertArrayEquals(responseBody, r.bytes(), "the verified bytes are returned");
+  }
+
+  @Test
+  void mismatchWhenHashDiffers() {
+    responseBody = "tampered".getBytes(StandardCharsets.UTF_8);
+    responseCode = 200;
+    byte[] wrong = Blake2b.hash256("the registered document".getBytes(StandardCharsets.UTF_8));
+    AnchorResolver.Result r = allowAll(1 << 20).resolve(url(), wrong);
+    assertEquals(
+        AnchorResolver.Verdict.MISMATCH, r.verdict(), "published bytes != registered hash");
+    assertNull(r.bytes(), "mismatched bytes are not surfaced");
+  }
+
+  @Test
+  void unfetchableOn404() {
+    responseBody = new byte[0];
+    responseCode = 404;
+    AnchorResolver.Result r = allowAll(1 << 20).resolve(url(), new byte[32]);
+    assertEquals(AnchorResolver.Verdict.UNFETCHABLE, r.verdict());
+  }
+
+  @Test
+  void oversizeRejectedNotTruncated() {
+    responseBody = new byte[100];
+    responseCode = 200;
+    // maxBytes=16 < 100: must reject, never verify a truncated prefix.
+    AnchorResolver.Result r = allowAll(16).resolve(url(), Blake2b.hash256(responseBody));
+    assertEquals(AnchorResolver.Verdict.UNFETCHABLE, r.verdict());
+  }
+
+  @Test
+  void blocksLoopbackUnderDefaultPolicy() {
+    // The default policy blocks loopback/private — the SSRF guard fires before any fetch.
+    AnchorResolver.Result r = new AnchorResolver().resolve(url(), new byte[32]);
+    assertEquals(AnchorResolver.Verdict.BLOCKED, r.verdict());
+  }
+
+  @Test
+  void blocksNonHttpScheme() {
+    AnchorResolver.Result r = allowAll(1 << 20).resolve("file:///etc/passwd", new byte[32]);
+    assertEquals(AnchorResolver.Verdict.BLOCKED, r.verdict());
+  }
+
+  @Test
+  void defaultPolicyClassifiesAddresses() throws Exception {
+    AddressPolicy p = AddressPolicy.blockPrivate();
+    assertFalse(p.allows(InetAddress.getByName("127.0.0.1")), "loopback blocked");
+    assertFalse(p.allows(InetAddress.getByName("10.0.0.1")), "RFC1918 blocked");
+    assertFalse(p.allows(InetAddress.getByName("192.168.1.1")), "RFC1918 blocked");
+    assertFalse(p.allows(InetAddress.getByName("169.254.1.1")), "link-local blocked");
+    assertFalse(p.allows(InetAddress.getByName("::1")), "v6 loopback blocked");
+    assertTrue(p.allows(InetAddress.getByName("8.8.8.8")), "public address allowed");
+  }
+}
