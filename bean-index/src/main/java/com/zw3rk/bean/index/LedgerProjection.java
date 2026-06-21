@@ -53,6 +53,8 @@ public final class LedgerProjection {
   private final Map<String, byte[]> pools = new HashMap<>(); // hex poolId -> vrf key hash
   private final Map<String, Cert.PoolRegister.MetadataRef> poolMetadata =
       new HashMap<>(); // hex poolId -> SMASH metadata anchor (url + hash), for pools that have one
+  private final Map<String, PoolParams> poolParams =
+      new HashMap<>(); // hex poolId -> on-chain registration params (rollback-aware), for pool_dim
   private final Map<Credential, byte[]> delegations = new HashMap<>(); // stake cred -> poolId
   private final Set<Credential> dreps = new HashSet<>();
   private final Map<Credential, Cert.Anchor> drepAnchors =
@@ -76,6 +78,41 @@ public final class LedgerProjection {
       throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
     }
     this.maxRollbackDepth = maxRollbackDepth;
+  }
+
+  /**
+   * A registered pool's on-chain economic + topology parameters (the {@code pool_registration}
+   * fields beyond the script-visible keys) — the body of a {@code pool_dim} row. {@code
+   * retiredEpoch} is set when a {@code pool_retirement} certificate schedules the pool's retirement
+   * (a later re-registration clears it). {@code rewardAccount} / {@code owners} are defensively
+   * copied; {@code relays} are pre-decoded host strings.
+   */
+  public record PoolParams(
+      long pledge,
+      long cost,
+      double margin,
+      byte[] rewardAccount,
+      List<byte[]> owners,
+      List<String> relays,
+      Optional<Long> retiredEpoch) {
+    public PoolParams {
+      rewardAccount = rewardAccount == null ? new byte[0] : rewardAccount.clone();
+      owners = owners == null ? List.of() : List.copyOf(owners);
+      relays = relays == null ? List.of() : List.copyOf(relays);
+      retiredEpoch = retiredEpoch == null ? Optional.empty() : retiredEpoch;
+    }
+
+    /** The reward-account bytes. <b>Returns a copy.</b> */
+    @Override
+    public byte[] rewardAccount() {
+      return rewardAccount.clone();
+    }
+
+    /** A copy marked retired at {@code epoch}; a subsequent re-registration clears it. */
+    PoolParams withRetiredEpoch(long epoch) {
+      return new PoolParams(
+          pledge, cost, margin, rewardAccount, owners, relays, Optional.of(epoch));
+    }
   }
 
   // ================================ ingest ======================================================
@@ -116,6 +153,19 @@ public final class LedgerProjection {
         Cert.PoolRegister.MetadataRef prevMeta =
             pr.metadata() != null ? poolMetadata.put(id, pr.metadata()) : poolMetadata.remove(id);
         undo.add(() -> putOrRemove(poolMetadata, id, prevMeta));
+        // The economic/topology params; a fresh registration also clears any pending retirement.
+        PoolParams prevParams =
+            poolParams.put(
+                id,
+                new PoolParams(
+                    pr.pledge(),
+                    pr.cost(),
+                    pr.margin(),
+                    pr.rewardAccount(),
+                    pr.owners(),
+                    pr.relays(),
+                    Optional.empty()));
+        undo.add(() -> putOrRemove(poolParams, id, prevParams));
       }
       case Cert.PoolRetire pr -> {
         String id = HEX.formatHex(pr.poolId());
@@ -126,6 +176,13 @@ public final class LedgerProjection {
         Cert.PoolRegister.MetadataRef prevMeta = poolMetadata.remove(id);
         if (prevMeta != null) {
           undo.add(() -> poolMetadata.put(id, prevMeta));
+        }
+        // Record the scheduled retirement epoch but keep the params row (so pool_dim can surface
+        // it).
+        PoolParams prevParams = poolParams.get(id);
+        if (prevParams != null) {
+          poolParams.put(id, prevParams.withRetiredEpoch(pr.epoch()));
+          undo.add(() -> poolParams.put(id, prevParams));
         }
       }
       case Cert.DelegStaking d -> delegate(undo, d.stake(), d.delegatee());
@@ -270,6 +327,16 @@ public final class LedgerProjection {
    */
   public Map<String, Cert.PoolRegister.MetadataRef> poolAnchors() {
     return Map.copyOf(poolMetadata);
+  }
+
+  /**
+   * Every registered pool's current on-chain registration params, keyed by hex pool id — the body
+   * the {@code pool_dim} feed ({@link com.zw3rk.bean.index.cnt.PoolDimFeed}) projects into
+   * ClickHouse. A retired pool stays in the map with its {@code retiredEpoch} set. Unmodifiable
+   * snapshot.
+   */
+  public Map<String, PoolParams> poolParams() {
+    return Map.copyOf(poolParams);
   }
 
   /**

@@ -107,3 +107,53 @@ CREATE TABLE IF NOT EXISTS sentry.metadata_anchor
 )
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (network, anchor_kind, subject_id, anchor_hash);
+
+-- ── enriched: pool dimension (Workstream A; bean-sentry-enrichment-design.md §A) ────────────────
+-- One row per registered pool per epoch it was dumped at — the issuer→pool attribution dimension.
+-- A forged block's issuer_vkey_hash IS the pool's 28-byte operator key-hash (pool_id), so joining
+-- block_header_seen against this table resolves a raw issuer hash into a pool1… bech32 id, its
+-- economic params, declared relays, and (once Workstream E has fetched+verified the off-chain
+-- document) a ticker/name/homepage. valid_from_epoch makes it a point-in-time history; the dump is
+-- produced by bean-index's PoolDimFeed (Box B). ticker/pool_name/homepage are populated by joining
+-- metadata_anchor on (network, pool_id == subject_id) — see the block_header_attributed view.
+CREATE TABLE IF NOT EXISTS sentry.pool_dim
+(
+    network          LowCardinality(String),
+    pool_id          String,                   -- Blake2b-224 operator key-hash, hex
+    pool_id_bech32   String,                   -- CIP-5 'pool1…'
+    valid_from_epoch UInt32,                    -- the epoch this parameter set was dumped at
+    vrf_key_hash     String,                   -- hex
+    pledge           UInt64,
+    fixed_cost       UInt64,
+    margin           Float64,
+    reward_account   String,                   -- hex (stake address bytes)
+    relays           Array(String),            -- pre-decoded host:port / dns strings
+    metadata_url     String,                   -- on-chain pool_metadata pointer ('' if none)
+    metadata_hash    String,                   -- Blake2b-256 hex of the off-chain doc ('' if none)
+    ticker           String,                   -- '' here; filled by the metadata_anchor join
+    pool_name        String,                   -- ''  "
+    homepage         String,                   -- ''  "
+    metadata_source  LowCardinality(String),   -- ''  "  (e.g. archive | smash)
+    retired_epoch    Nullable(UInt32),         -- set when a retirement cert schedules it
+    updated_at       DateTime
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (network, pool_id, valid_from_epoch);
+
+-- Attributed block headers: each observed header joined to its pool's latest dimension row, so a
+-- query sees the pool1… id plus (when archived) the ticker/name. The pool's ticker/name come from
+-- the verified metadata archive (metadata_anchor, anchor_kind='pool', subject_id = the hex pool_id).
+CREATE VIEW IF NOT EXISTS sentry.block_header_attributed AS
+SELECT
+    h.observed_at, h.sensor_id, h.peer_id_hmac, h.network,
+    h.block_hash, h.prev_hash, h.slot_no, h.block_no,
+    h.issuer_vkey_hash,
+    d.pool_id_bech32                                AS pool_id_bech32,
+    coalesce(nullIf(d.ticker, ''), a.ticker)        AS ticker,
+    coalesce(nullIf(d.pool_name, ''), a.name)       AS pool_name,
+    coalesce(nullIf(d.homepage, ''), a.homepage)    AS homepage
+FROM sentry.block_header_seen AS h
+LEFT JOIN sentry.pool_dim AS d
+    ON h.network = d.network AND h.issuer_vkey_hash = d.pool_id
+LEFT JOIN sentry.metadata_anchor AS a
+    ON a.network = h.network AND a.anchor_kind = 'pool' AND a.subject_id = h.issuer_vkey_hash;

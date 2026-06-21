@@ -556,14 +556,36 @@ public final class ConwayTx {
               byte[] operator = hashOfSize(r, 28, "pool operator key-hash");
               witnesses.add(operator);
               byte[] vrf = hashOfSize(r, 32, "pool vrf key-hash");
-              skipItems(r, 4); // pledge, cost, margin, reward_account
+              // Pool params (script-invisible — captured for pool_dim, Workstream A):
+              long pledge = r.readUInt();
+              long cost = r.readUInt();
+              double margin = readUnitIntervalAsDouble(r);
+              byte[] rewardAccount = bytes(r.readByteString());
+              List<byte[]> owners = new ArrayList<>();
               if (r.peekMajorType() == 6) {
                 requireSetTag258(
                     r); // optional set tag — if present must be 258 (F5) on pool_owners
               }
-              forEachItem(r, () -> witnesses.add(hashOfSize(r, 28, "pool owner key-hash")));
-              skipItems(r, 1); // relays
-              certs.add(new Cert.PoolRegister(operator, vrf, readPoolMetadata(r)));
+              forEachItem(
+                  r,
+                  () -> {
+                    byte[] owner = hashOfSize(r, 28, "pool owner key-hash");
+                    witnesses.add(owner);
+                    owners.add(owner);
+                  });
+              List<String> relays = new ArrayList<>();
+              forEachItem(r, () -> relays.add(decodeRelay(r)));
+              certs.add(
+                  new Cert.PoolRegister(
+                      operator,
+                      vrf,
+                      readPoolMetadata(r),
+                      pledge,
+                      cost,
+                      margin,
+                      rewardAccount,
+                      owners,
+                      relays));
             }
             case 4 -> { // pool_retirement: the pool (cold) key authorizes
               byte[] pool = hashOfSize(r, 28, "pool cold key-hash");
@@ -730,6 +752,85 @@ public final class ConwayTx {
     for (long i = 0; i < count; i++) {
       r.skipValue();
     }
+  }
+
+  /** {@code unit_interval = #6.30([num, den])} (tag optional) → {@code num/den} as a double. */
+  private static double readUnitIntervalAsDouble(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // 30
+    }
+    r.readArrayHeader(); // [num, den]
+    long num = r.readUInt();
+    long den = r.readUInt();
+    return den > 0 ? (double) num / (double) den : 0.0;
+  }
+
+  /**
+   * Decode one {@code relay} to a best-effort string for pool_dim's topology column — tolerating
+   * all three CDDL variants (single_host_addr / single_host_name / multi_host_name) and nil fields,
+   * and skipping any unexpected trailing shape rather than crashing the fold (decode-leniency).
+   */
+  private static String decodeRelay(CborReader r) {
+    long n = r.readArrayHeader();
+    long tag = r.readUInt();
+    int read = 1;
+    String relay;
+    switch ((int) tag) {
+      case 0 -> { // single_host_addr = [0, port/nil, ipv4/nil, ipv6/nil]
+        String port = readOptUintStr(r);
+        String ipv4 = readOptIpv4(r);
+        String ipv6 = readOptHexStr(r);
+        read = 4;
+        String host = ipv4 != null ? ipv4 : (ipv6 != null ? ipv6 : "");
+        relay = (port == null || host.isEmpty()) ? host : host + ":" + port;
+      }
+      case 1 -> { // single_host_name = [1, port/nil, dns_name]
+        String port = readOptUintStr(r);
+        String dns = r.readTextString();
+        read = 3;
+        relay = port == null ? dns : dns + ":" + port;
+      }
+      case 2 -> { // multi_host_name = [2, dns_name]
+        relay = r.readTextString();
+        read = 2;
+      }
+      default -> relay = "relay#" + tag;
+    }
+    for (long i = read; i < n; i++) {
+      r.skipValue();
+    }
+    return relay;
+  }
+
+  /** A {@code uint / nil} as a decimal string, or {@code null} when nil. */
+  private static String readOptUintStr(CborReader r) {
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return null;
+    }
+    return Long.toString(r.readUInt());
+  }
+
+  /** A {@code bytes(4) / nil} IPv4 as dotted-decimal (hex if not 4 bytes), {@code null} on nil. */
+  private static String readOptIpv4(CborReader r) {
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return null;
+    }
+    byte[] b = bytes(r.readByteString());
+    if (b.length != 4) {
+      return HexFormat.of().formatHex(b);
+    }
+    return (b[0] & 0xff) + "." + (b[1] & 0xff) + "." + (b[2] & 0xff) + "." + (b[3] & 0xff);
+  }
+
+  /** A {@code bytes / nil} as lower-case hex (IPv6), {@code null} on nil. */
+  private static String readOptHexStr(CborReader r) {
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return null;
+    }
+    return HexFormat.of().formatHex(bytes(r.readByteString()));
   }
 
   /**

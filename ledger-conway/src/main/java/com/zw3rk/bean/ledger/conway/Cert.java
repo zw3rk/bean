@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -98,15 +99,35 @@ public sealed interface Cert {
    * when the pool registered without metadata. (Plutus's {@code TxCert} omits it; it is on-chain
    * registration data, not script-visible.)
    */
-  record PoolRegister(byte[] poolId, byte[] vrfKeyHash, MetadataRef metadata) implements Cert {
+  record PoolRegister(
+      byte[] poolId,
+      byte[] vrfKeyHash,
+      MetadataRef metadata,
+      long pledge,
+      long cost,
+      double margin,
+      byte[] rewardAccount,
+      List<byte[]> owners,
+      List<String> relays)
+      implements Cert {
     public PoolRegister {
       poolId = poolId.clone();
       vrfKeyHash = vrfKeyHash.clone();
+      rewardAccount = rewardAccount == null ? new byte[0] : rewardAccount.clone();
+      owners = owners == null ? List.of() : List.copyOf(owners);
+      relays = relays == null ? List.of() : List.copyOf(relays);
     }
 
-    /** Back-compat: a registration without a retained metadata pointer. */
+    /** Back-compat: just the script-visible keys (on-chain params default to empty). */
     public PoolRegister(byte[] poolId, byte[] vrfKeyHash) {
       this(poolId, vrfKeyHash, null);
+    }
+
+    /**
+     * Back-compat: keys + metadata only (pledge/cost/margin/reward/owners/relays default empty).
+     */
+    public PoolRegister(byte[] poolId, byte[] vrfKeyHash, MetadataRef metadata) {
+      this(poolId, vrfKeyHash, metadata, 0L, 0L, 0.0, new byte[0], List.of(), List.of());
     }
 
     /**
