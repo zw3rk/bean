@@ -35,6 +35,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -605,8 +606,16 @@ public final class ConwayTx {
               addCredWitness(c, witnesses, scriptWitnesses);
               long deposit = r.readUInt();
               deposits[0] += deposit;
-              certs.add(new Cert.RegDRep(c, deposit));
-              skipItems(r, rest - 2); // anchor (dropped)
+              // Capture the off-chain metadata anchor ([url, hash] / nil) for the metadata archive
+              // (Workstream E) — script-invisible, but intelligence to the sentry platform.
+              long afterDeposit = rest - 2;
+              Cert.Anchor anchor = null;
+              if (afterDeposit >= 1) {
+                anchor = readAnchor(r);
+                afterDeposit -= 1;
+              }
+              certs.add(new Cert.RegDRep(c, deposit, Optional.ofNullable(anchor)));
+              skipItems(r, afterDeposit);
             }
             case 18 -> { // update_drep: the credential authorizes; anchor dropped
               Credential c = readCredentialValue(r);
@@ -737,6 +746,21 @@ public final class ConwayTx {
     String url = r.readTextString();
     byte[] hash = bytes(r.readByteString());
     return new Cert.PoolRegister.MetadataRef(url, hash);
+  }
+
+  /**
+   * Read a governance/DRep {@code anchor = [anchor_url, anchor_data_hash] / nil} — the same shape
+   * as a pool's metadata pointer. {@code nil} returns {@code null}.
+   */
+  private static Cert.Anchor readAnchor(CborReader r) {
+    if (r.peekMajorType() == 7) { // null (major type 7 simple value)
+      r.readNull();
+      return null;
+    }
+    r.readArrayHeader(); // [url, hash]
+    String url = r.readTextString();
+    byte[] hash = bytes(r.readByteString());
+    return new Cert.Anchor(url, hash);
   }
 
   /**

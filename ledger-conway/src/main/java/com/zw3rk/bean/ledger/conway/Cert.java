@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
@@ -50,8 +51,38 @@ public sealed interface Cert {
   /** {@code TxCertRegDeleg cred delegatee deposit} — Plutus tag 3 (on-chain tags 11/12/13). */
   record RegDeleg(Credential stake, Delegatee delegatee, long deposit) implements Cert {}
 
-  /** {@code TxCertRegDRep drepCred deposit} — Plutus tag 4 (on-chain tag 16). */
-  record RegDRep(Credential drep, long deposit) implements Cert {}
+  /**
+   * {@code TxCertRegDRep drepCred deposit} — Plutus tag 4 (on-chain tag 16). {@code anchor} is the
+   * registration's optional off-chain metadata anchor ({@code [url, hash]} / nil) — what the
+   * metadata archive (Workstream E) fetches + verifies. Plutus's {@code TxCert} omits it.
+   */
+  record RegDRep(Credential drep, long deposit, Optional<Anchor> anchor) implements Cert {
+    public RegDRep {
+      anchor = anchor == null ? Optional.empty() : anchor;
+    }
+
+    /** Without an anchor — the form used wherever the metadata pointer is irrelevant. */
+    public RegDRep(Credential drep, long deposit) {
+      this(drep, deposit, Optional.empty());
+    }
+  }
+
+  /**
+   * A Conway off-chain metadata anchor: a {@code url} and the {@code Blake2b-256 hash} of the
+   * document at it (the {@code anchor} of DRep registrations and governance actions). {@code hash}
+   * is defensively copied.
+   */
+  record Anchor(String url, byte[] hash) {
+    public Anchor {
+      hash = hash.clone();
+    }
+
+    /** The anchor hash. <b>Returns a copy.</b> */
+    @Override
+    public byte[] hash() {
+      return hash.clone();
+    }
+  }
 
   /** {@code TxCertUpdateDRep drepCred} — Plutus tag 5 (on-chain tag 18). */
   record UpdateDRep(Credential drep) implements Cert {}

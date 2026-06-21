@@ -26,11 +26,13 @@ import com.zw3rk.bean.index.anchor.BlobStore;
 import com.zw3rk.bean.index.anchor.MetadataArchive;
 import com.zw3rk.bean.index.anchor.MetadataArchive.AnchorRecord;
 import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.Credential;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -78,5 +80,39 @@ final class PoolAnchorFeedTest {
     assertEquals("OK", row.hashVerified());
     assertEquals("pool", row.anchorKind());
     assertArrayEquals(doc, stored.get(row.r2ObjectKey()), "verified pool metadata is archived");
+  }
+
+  @Test
+  void drepAnchorFlowsThroughTheArchive() {
+    byte[] doc = "{\"name\":\"BEAN DRep\"}".getBytes(StandardCharsets.UTF_8);
+    byte[] metaHash = Blake2b.hash256(doc);
+    Credential drep = Credential.keyHash(Fixtures.hash28(0x0D));
+    Cert.Anchor anchor = new Cert.Anchor("https://drep.example/meta.json", metaHash);
+
+    LedgerProjection proj = new LedgerProjection();
+    proj.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txCerts(
+                        0x10, List.of(new Cert.RegDRep(drep, 500L, Optional.of(anchor))))))));
+
+    List<AnchorRecord> anchors = AnchorFeed.drepAnchors(proj, "preview");
+    assertEquals(1, anchors.size(), "the registered DRep's anchor is fed");
+    AnchorRecord rec = anchors.get(0);
+    assertEquals("drep", rec.kind());
+    assertEquals("key:" + HexFormat.of().formatHex(Fixtures.hash28(0x0D)), rec.subjectId());
+    assertEquals("https://drep.example/meta.json", rec.url());
+
+    Map<String, byte[]> stored = new HashMap<>();
+    MetadataArchive archive =
+        new MetadataArchive(
+            (url, hash) -> new AnchorResolver.Result(AnchorResolver.Verdict.OK, doc), stored::put);
+    MetadataArchive.ArchiveRow row = archive.archive(rec, 1234L);
+    assertEquals("OK", row.hashVerified());
+    assertEquals("drep", row.anchorKind());
+    assertArrayEquals(doc, stored.get(row.r2ObjectKey()), "verified DRep metadata is archived");
   }
 }

@@ -53,6 +53,8 @@ public final class LedgerProjection {
       new HashMap<>(); // hex poolId -> SMASH metadata anchor (url + hash), for pools that have one
   private final Map<Credential, byte[]> delegations = new HashMap<>(); // stake cred -> poolId
   private final Set<Credential> dreps = new HashSet<>();
+  private final Map<Credential, Cert.Anchor> drepAnchors =
+      new HashMap<>(); // DRep cred -> registration metadata anchor (url + hash), for the archive
   private GovState gov = GovState.EMPTY;
 
   private final Deque<Undo> undoLog = new ArrayDeque<>();
@@ -125,10 +127,18 @@ public final class LedgerProjection {
         if (dreps.add(r.drep())) {
           undo.add(() -> dreps.remove(r.drep()));
         }
+        if (r.anchor().isPresent()) {
+          Cert.Anchor prevAnchor = drepAnchors.put(r.drep(), r.anchor().get());
+          undo.add(() -> putOrRemove(drepAnchors, r.drep(), prevAnchor));
+        }
       }
       case Cert.UnRegDRep u -> {
         if (dreps.remove(u.drep())) {
           undo.add(() -> dreps.add(u.drep()));
+        }
+        Cert.Anchor prevAnchor = drepAnchors.remove(u.drep());
+        if (prevAnchor != null) {
+          undo.add(() -> drepAnchors.put(u.drep(), prevAnchor));
         }
       }
       default -> {
@@ -214,6 +224,15 @@ public final class LedgerProjection {
    */
   public Map<String, Cert.PoolRegister.MetadataRef> poolAnchors() {
     return Map.copyOf(poolMetadata);
+  }
+
+  /**
+   * Every registered DRep's on-chain metadata anchor (from its registration), keyed by DRep
+   * credential — the DRep half of the {@code anchor} archive feed (Workstream E). Unmodifiable
+   * snapshot.
+   */
+  public Map<Credential, Cert.Anchor> drepAnchors() {
+    return Map.copyOf(drepAnchors);
   }
 
   /** The pool a stake credential currently delegates to, if any. Returns a copy. */

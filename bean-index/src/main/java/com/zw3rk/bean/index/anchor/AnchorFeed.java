@@ -18,7 +18,9 @@ package com.zw3rk.bean.index.anchor;
 
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.Credential;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
@@ -38,6 +40,22 @@ public final class AnchorFeed {
     for (Map.Entry<String, Cert.PoolRegister.MetadataRef> e : projection.poolAnchors().entrySet()) {
       Cert.PoolRegister.MetadataRef ref = e.getValue();
       out.add(new MetadataArchive.AnchorRecord(network, "pool", e.getKey(), ref.url(), ref.hash()));
+    }
+    return out;
+  }
+
+  /** Every registered DRep's metadata anchor as an archive record for {@code network}. */
+  public static List<MetadataArchive.AnchorRecord> drepAnchors(
+      LedgerProjection projection, String network) {
+    List<MetadataArchive.AnchorRecord> out = new ArrayList<>();
+    for (Map.Entry<Credential, Cert.Anchor> e : projection.drepAnchors().entrySet()) {
+      Credential cred = e.getKey();
+      Cert.Anchor anchor = e.getValue();
+      String subjectId =
+          (cred.isScript() ? "script:" : "key:") + HexFormat.of().formatHex(cred.hash());
+      out.add(
+          new MetadataArchive.AnchorRecord(
+              network, "drep", subjectId, anchor.url(), anchor.hash()));
     }
     return out;
   }
