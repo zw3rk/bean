@@ -118,10 +118,18 @@ public final class MetadataArchive {
 
   private final AnchorFetcher fetcher;
   private final BlobStore store;
+  private final AnchorMetadataParser parser;
 
+  /** No label parsing — the row's ticker/name/homepage stay empty. */
   public MetadataArchive(AnchorFetcher fetcher, BlobStore store) {
+    this(fetcher, store, AnchorMetadataParser.none());
+  }
+
+  /** {@code parser} fills the row's ticker/name/homepage from an OK-verified blob (item 3). */
+  public MetadataArchive(AnchorFetcher fetcher, BlobStore store, AnchorMetadataParser parser) {
     this.fetcher = Objects.requireNonNull(fetcher, "fetcher");
     this.store = Objects.requireNonNull(store, "store");
+    this.parser = Objects.requireNonNull(parser, "parser");
   }
 
   /** Fetch + verify {@code rec}; on OK store the blob; return the row to load into ClickHouse. */
@@ -132,10 +140,27 @@ public final class MetadataArchive {
     return switch (res.verdict()) {
       case OK -> {
         store.put(key, res.bytes());
-        yield row(rec, hashHex, key, "OK", nowEpochSec, nowEpochSec);
+        AnchorMetadataParser.Parsed labels = parser.parse(rec.kind(), res.bytes());
+        yield row(rec, hashHex, key, "OK", nowEpochSec, nowEpochSec, labels);
       }
-      case MISMATCH -> row(rec, hashHex, "", "MISMATCH", nowEpochSec, nowEpochSec);
-      case UNFETCHABLE, BLOCKED -> row(rec, hashHex, "", "UNFETCHABLE", null, nowEpochSec);
+      case MISMATCH ->
+          row(
+              rec,
+              hashHex,
+              "",
+              "MISMATCH",
+              nowEpochSec,
+              nowEpochSec,
+              AnchorMetadataParser.Parsed.EMPTY);
+      case UNFETCHABLE, BLOCKED ->
+          row(
+              rec,
+              hashHex,
+              "",
+              "UNFETCHABLE",
+              null,
+              nowEpochSec,
+              AnchorMetadataParser.Parsed.EMPTY);
     };
   }
 
@@ -145,7 +170,8 @@ public final class MetadataArchive {
       String objectKey,
       String verdict,
       Long fetchedAt,
-      long now) {
+      long now,
+      AnchorMetadataParser.Parsed labels) {
     return new ArchiveRow(
         rec.network(),
         rec.kind(),
@@ -154,11 +180,15 @@ public final class MetadataArchive {
         hashHex,
         objectKey,
         verdict,
-        "",
-        "",
-        "",
+        orEmpty(labels.ticker()),
+        orEmpty(labels.name()),
+        orEmpty(labels.homepage()),
         now,
         fetchedAt,
         now);
+  }
+
+  private static String orEmpty(String s) {
+    return s == null ? "" : s;
   }
 }
