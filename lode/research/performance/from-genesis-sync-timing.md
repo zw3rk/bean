@@ -9,7 +9,7 @@ title: "From-genesis sync + bean-index fold — hard timing (Preview & mainnet)"
 **Host:** `ingest.kalxas.com` (`intelligence`) — NixOS, **8 cores, 62 GiB RAM, 446 GiB free disk**, ~25–66 MB/s per-peer bandwidth.
 **Goal:** reliable, uncontended from-genesis numbers to answer *"how long does bean-index need to
 bootstrap from genesis to a full serving index?"*, and to contrast that with the snapshot bootstrap
-([bean-index.md](../research/indexer/bean-index.md)). Measured on a fast idle machine, not the
+([bean-index.md](../indexer/bean-index.md)). Measured on a fast idle machine, not the
 contention-prone laptop.
 
 ## Headline
@@ -19,7 +19,7 @@ contention-prone laptop.
 | **From-genesis node sync** (genesis → tip, builds the bean `ImmutableDb`) | **~10 min** for **2,059,991 blocks** to tip (slot 115,376,168), multi-peer |
 | **bean-index fold** (`ImmutableDb` → full Match serving index) | **71.6 s** (incl. a full index scan-rebuild; see caveat) |
 | **Total from genesis → serving index** | **≈ 11 min** |
-| *Contrast: snapshot bootstrap* (no sync, no fold) | **~51 s** for 2.45M UTxOs ([bean-index.md](../research/indexer/bean-index.md)) |
+| *Contrast: snapshot bootstrap* (no sync, no fold) | **~51 s** for 2.45M UTxOs ([bean-index.md](../indexer/bean-index.md)) |
 
 So a from-genesis bean-index is **~11 min** end-to-end on a fast link, of which the **multi-key fold
 itself is only ~72 s** — the chain *sync* dominates. The snapshot bootstrap (~51 s, no sync) remains
@@ -66,9 +66,11 @@ result) — 20 active peers @ up to 66 MB/s, ~9,600 blk/s peaks.
 - **Tail-wedge (WIP).** On *both* networks the from-genesis sync did the bulk fast then **wedged on
   the final tip-probe units** (`inFlight=N/…` frozen, repeated `mux … Socket closed`), never printing
   a clean `[from-genesis] done:` line. The store is complete to tip (bean-index folded to slot
-  115,376,168), but the **node-sync wall-clocks above are bulk-to-tip, not a clean completion**. The
-  adaptive-peer sync (`AdaptivePeerPool`/`AdaptivePeerSelector`, instrumented with `[WEDGE]`
-  diagnostics) is being tuned for exactly this tail behaviour.
+  115,376,168), but the **node-sync wall-clocks above are bulk-to-tip, not a clean completion**.
+  **Root-caused** — `collectUnit` blocks on a pipelined chain-sync drain at the tip and never sets
+  `totalUnits`, so the consumer waits forever: see
+  [from-genesis-tail-wedge-rca.md](from-genesis-tail-wedge-rca.md) (code path + live virtual-thread
+  dump). It is *not* the adaptive-peer layer.
 - **Fold includes a one-time index scan-rebuild.** Because the wedged sync never cleanly closed, no
   persisted `.idx` sidecar was written, so opening the db **rebuilt the offset index by scanning the
   full 17 GB** (dropping the half-written tail). The **71.6 s includes that scan**; with a persisted
