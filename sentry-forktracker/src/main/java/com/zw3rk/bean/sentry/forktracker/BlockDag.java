@@ -17,6 +17,7 @@
 package com.zw3rk.bean.sentry.forktracker;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -26,11 +27,23 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * The block tree built from observed headers (design §9). A <b>fork</b> is a common ancestor with
- * two distinct children — a chain split: two valid blocks extending the same parent. Adding a
+ * The block tree built from observed headers (design §C/§9). A <b>fork</b> is a common ancestor
+ * with two distinct children — a chain split: two valid blocks extending the same parent. Adding a
  * header whose parent already has a different child surfaces a {@code fork_created}. Duplicate
  * sightings of the same block (from many sensors) are folded; the genesis-successor's empty parent
  * is ignored.
+ *
+ * <p>Beyond detecting splits, the DAG also <b>resolves</b> them (design §C.2): once a competing
+ * branch extends past a configurable settle-depth K, {@link #resolveForks(int)} picks a winner via
+ * a descendant-walk (the branch whose tip is furthest ahead) and labels the siblings as losers —
+ * whose blocks are the orphaned set. {@code RollBackward} sightings ({@link #recordRollback}) are a
+ * corroborating signal (a peer rewinding off branch X is evidence X lost).
+ *
+ * <p><b>The winner is a passive heuristic, not a consensus verdict.</b> The sentry never runs
+ * chain-selection; it observes headers from a sparse vantage. "Winner" means <em>winner so far, at
+ * the observed depth</em>. The authoritative oracle is a real cardano-bean node's chain-selection
+ * (its {@code ChainOrder}/{@code SelectView}); cross-checking against that node is infra-gated
+ * (design §C status note).
  *
  * <p>Not thread-safe — the fork-tracker replays the event feed on a single thread.
  */
@@ -39,11 +52,57 @@ public final class BlockDag {
   /** A block in the tree. */
   public record Node(String hash, String prevHash, long slot, long blockNo) {}
 
+  /**
+   * One branch of a fork: the maximal descendant chain from a child of the fork anchor down to a
+   * tip, in order from the anchor's child to the tip.
+   *
+   * @param tipHash the furthest block of this branch (hex)
+   * @param tipBlockNo the tip's block height
+   * @param tipSlot the tip's slot
+   * @param lengthBlocks the number of blocks on this branch (anchor's child … tip, inclusive)
+   * @param blockHashes every block on this branch in chain order (the orphaned set, for a loser)
+   */
+  public record Branch(
+      String tipHash, long tipBlockNo, long tipSlot, int lengthBlocks, List<String> blockHashes) {
+    public Branch {
+      blockHashes = List.copyOf(blockHashes);
+    }
+  }
+
+  /**
+   * The resolution of one fork: the anchor (common ancestor) and its competing branches split into
+   * the winner and the loser(s). {@code resolved} is false while the fork is still undecided (the
+   * winning lead has not reached the settle-depth K and no rollback corroborated it); then {@code
+   * winner} is empty and all branches are reported as {@code losers}-candidates of an undecided
+   * fork (callers should treat them as {@code undecided}).
+   *
+   * @param anchorHash the fork's common ancestor (hex)
+   * @param anchorSlot the anchor's slot (0 if the anchor block itself was never observed)
+   * @param resolved whether a winner is decided (lead ≥ K, or a rollback corroborated a loser)
+   * @param winner the winning branch when resolved
+   * @param losers the losing branch(es) when resolved; otherwise every competing branch (undecided)
+   * @param settleDepth the K this was resolved at
+   */
+  public record ForkResolution(
+      String anchorHash,
+      long anchorSlot,
+      boolean resolved,
+      Optional<Branch> winner,
+      List<Branch> losers,
+      int settleDepth) {
+    public ForkResolution {
+      losers = List.copyOf(losers);
+    }
+  }
+
   private final String network;
   private final Map<String, Node> byHash = new HashMap<>();
   private final Map<String, List<String>> childrenOf =
       new HashMap<>(); // prevHash hex -> child hashes
   private final Set<String> reportedForks = new HashSet<>();
+  // Tips a RollBackward was observed to abandon — corroborating evidence that branch lost. The
+  // forktracker feeds the abandoned (previous) tip hex of each ChainRollback here.
+  private final Set<String> rolledBackTips = new HashSet<>();
 
   /** A DAG for <em>one</em> network's blocks — networks must never share a tree. */
   public BlockDag(String network) {
@@ -71,6 +130,127 @@ public final class BlockDag {
           ForkEvent.forkCreated(network, parent, List.copyOf(siblings), slot, blockNo));
     }
     return Optional.empty();
+  }
+
+  /**
+   * Record that a {@code RollBackward} abandoned the given tip (hex). Corroborates that the
+   * abandoned tip's branch lost — used as a tie-breaker / confirmation in {@link #resolveForks}.
+   */
+  public void recordRollback(String abandonedTipHex) {
+    rolledBackTips.add(abandonedTipHex);
+  }
+
+  /**
+   * Resolve every observed fork over the prev-hash DAG (design §C.2). For each fork anchor (a block
+   * with ≥2 distinct children), walk each child's maximal descendant chain; the branch whose tip is
+   * furthest ahead (greater {@code block_no}, longer chain) is the heuristic <b>winner</b>. The
+   * fork is marked {@code resolved} only once the winner leads the runner-up by at least the
+   * <b>settle-depth K</b> blocks (Cardano's security param k; a loser ≥k behind is unrecoverable),
+   * <b>or</b> a {@code RollBackward} was observed off a losing tip (direct corroboration). Below
+   * that, it stays {@code undecided}.
+   *
+   * @param settleDepth K — the block lead a winner must hold over the runner-up to be decided
+   *     (default ~2–3; Cardano's security parameter k on a live network)
+   * @return one {@link ForkResolution} per observed fork (in no particular order)
+   */
+  public List<ForkResolution> resolveForks(int settleDepth) {
+    List<ForkResolution> out = new ArrayList<>();
+    for (var fork : childrenOf.entrySet()) {
+      List<String> children = fork.getValue();
+      if (children.size() < 2) {
+        continue; // not a fork
+      }
+      String anchor = fork.getKey();
+      // Build the maximal descendant chain for each competing child.
+      List<Branch> branches = new ArrayList<>(children.size());
+      for (String child : children) {
+        branches.add(longestDescendantChain(child));
+      }
+      // Winner candidate: the furthest-ahead branch. Order by (a) NOT being rolled back off — a
+      // peer rewinding off a tip is direct evidence that branch lost, so it can never lead — then
+      // (b) tip block_no, (c) chain length, (d) a stable tie-break on tip hash for determinism.
+      branches.sort(
+          // false (not rolled back) sorts before true (rolled back) — non-rolled-back first.
+          Comparator.comparing((Branch b) -> rolledBackTips.contains(b.tipHash()))
+              .thenComparing(
+                  Comparator.comparingLong(Branch::tipBlockNo)
+                      .thenComparingInt(Branch::lengthBlocks)
+                      .thenComparing(Branch::tipHash)
+                      .reversed()));
+      Branch top = branches.get(0);
+      Branch runnerUp = branches.get(1);
+
+      // Lead in blocks of the leader over the runner-up (DAG-depth primary signal).
+      long lead = top.tipBlockNo() - runnerUp.tipBlockNo();
+      // Corroboration: any sibling tip a peer rolled back off → that branch demonstrably lost. The
+      // leader was sorted to never be a rolled-back tip, so this only fires for genuine losers.
+      boolean rollbackOffALoser =
+          branches.stream().skip(1).anyMatch(b -> rolledBackTips.contains(b.tipHash()));
+
+      Node anchorNode = byHash.get(anchor);
+      long anchorSlot = anchorNode == null ? 0L : anchorNode.slot();
+
+      // Resolve when the winner leads by the full settle-depth K (DAG-depth proof), OR when it
+      // holds any positive lead AND a rollback was observed off a loser (corroboration shortens the
+      // settle gate but never resolves a zero-lead, depth-less fork on a single sparse-vantage
+      // rollback alone).
+      if (lead >= settleDepth || (lead >= 1 && rollbackOffALoser)) {
+        List<Branch> losers = branches.subList(1, branches.size());
+        out.add(
+            new ForkResolution(anchor, anchorSlot, true, Optional.of(top), losers, settleDepth));
+      } else {
+        // Undecided: report the competing branches but no winner.
+        out.add(
+            new ForkResolution(anchor, anchorSlot, false, Optional.empty(), branches, settleDepth));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Follow the longest chain of descendants from {@code start} down the DAG. On a (rare) sub-fork
+   * the deeper sub-branch is taken; this is a passive depth heuristic over observed headers, not a
+   * consensus walk.
+   */
+  private Branch longestDescendantChain(String start) {
+    List<String> path = new ArrayList<>();
+    String cur = start;
+    while (cur != null) {
+      path.add(cur);
+      List<String> kids = childrenOf.get(cur);
+      if (kids == null || kids.isEmpty()) {
+        break;
+      }
+      // Among sub-children, descend the one whose own longest chain reaches the highest block_no.
+      String best = null;
+      long bestReach = Long.MIN_VALUE;
+      for (String kid : kids) {
+        long reach = deepestReachableBlockNo(kid);
+        if (reach > bestReach) {
+          bestReach = reach;
+          best = kid;
+        }
+      }
+      cur = best;
+    }
+    String tip = path.get(path.size() - 1);
+    Node tipNode = byHash.get(tip);
+    long tipBlockNo = tipNode == null ? 0L : tipNode.blockNo();
+    long tipSlot = tipNode == null ? 0L : tipNode.slot();
+    return new Branch(tip, tipBlockNo, tipSlot, path.size(), path);
+  }
+
+  /** The greatest {@code block_no} reachable in the subtree rooted at {@code hash}. */
+  private long deepestReachableBlockNo(String hash) {
+    Node n = byHash.get(hash);
+    long best = n == null ? Long.MIN_VALUE : n.blockNo();
+    List<String> kids = childrenOf.get(hash);
+    if (kids != null) {
+      for (String kid : kids) {
+        best = Math.max(best, deepestReachableBlockNo(kid));
+      }
+    }
+    return best;
   }
 
   /** Number of distinct blocks in the tree. */

@@ -113,6 +113,80 @@ final class ForkTrackerTest {
   }
 
   @Test
+  void resolvesAWinnerPastSettleDepthAndWritesBranchRows(
+      @TempDir Path dataDir, @TempDir Path outDir) throws IOException {
+    Path log = dataDir.resolve("events.cbor.log");
+    byte[] anchor = h(0x01);
+    try (FileChannel ch =
+        FileChannel.open(
+            log, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+      // anchor 0x01 → competing children A (0x0A) and B (0x0B). A extends to a lead of 2 (>= K=2).
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x0A), anchor, 100, 10)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x0B), anchor, 100, 10)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x1A), h(0x0A), 101, 11)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x2A), h(0x1A), 102, 12)));
+      ch.force(true);
+    }
+
+    ForkTracker tracker = new ForkTracker(dataDir, outDir, 2);
+    int events = tracker.run();
+    assertEquals(2, events, "one fork_created + one fork_resolved");
+
+    List<String> forkLines = Files.readAllLines(outDir.resolve("fork_events.jsonl"));
+    assertTrue(
+        forkLines.stream().anyMatch(l -> l.contains("\"kind\":\"fork_resolved\"")),
+        forkLines.toString());
+    assertTrue(
+        forkLines.stream().anyMatch(l -> l.contains("\"settle_depth\":2")), forkLines.toString());
+
+    List<String> branchLines = Files.readAllLines(outDir.resolve("fork_branch.jsonl"));
+    assertEquals(2, branchLines.size(), "one winner + one loser branch");
+    assertTrue(
+        branchLines.stream().anyMatch(l -> l.contains("\"role\":\"winner\"")),
+        branchLines.toString());
+    assertTrue(
+        branchLines.stream().anyMatch(l -> l.contains("\"role\":\"loser\"")),
+        branchLines.toString());
+    // The winner's tip is the furthest-ahead block (0x2A); the loser is B's tip (0x0B).
+    assertTrue(
+        branchLines.stream()
+            .anyMatch(
+                l ->
+                    l.contains("\"role\":\"winner\"")
+                        && l.contains("\"branch_tip\":\"" + ("2a".repeat(32)) + "\"")),
+        branchLines.toString());
+
+    // Idempotent re-run yields the same outputs.
+    assertEquals(2, tracker.run());
+    assertEquals(2, Files.readAllLines(outDir.resolve("fork_branch.jsonl")).size());
+  }
+
+  @Test
+  void undecidedForkBelowSettleDepthEmitsNoResolvedEvent(
+      @TempDir Path dataDir, @TempDir Path outDir) throws IOException {
+    Path log = dataDir.resolve("events.cbor.log");
+    byte[] anchor = h(0x01);
+    try (FileChannel ch =
+        FileChannel.open(
+            log, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+      // Two competing children, neither extends → lead 0 < K=3 → undecided.
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x0A), anchor, 100, 10)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x0B), anchor, 100, 10)));
+      ch.force(true);
+    }
+
+    ForkTracker tracker = new ForkTracker(dataDir, outDir, 3);
+    assertEquals(1, tracker.run(), "only the fork_created event — no resolution yet");
+
+    List<String> forkLines = Files.readAllLines(outDir.resolve("fork_events.jsonl"));
+    assertTrue(forkLines.stream().noneMatch(l -> l.contains("\"kind\":\"fork_resolved\"")));
+    // Both competing branches are recorded as 'undecided'.
+    List<String> branchLines = Files.readAllLines(outDir.resolve("fork_branch.jsonl"));
+    assertEquals(2, branchLines.size());
+    assertTrue(branchLines.stream().allMatch(l -> l.contains("\"role\":\"undecided\"")));
+  }
+
+  @Test
   void forksDoNotCrossNetworks(@TempDir Path dataDir, @TempDir Path outDir) throws IOException {
     Path log = dataDir.resolve("events.cbor.log");
     byte[] parent = h(0x01);

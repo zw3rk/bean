@@ -349,6 +349,43 @@ ORDER BY (network, sensor_id, peer_hmac_key_id, peer_id_hmac);
 
 ## C. Fork resolution — winner/loser + lost-tx fate
 
+> **Implementation status (2026-06-22).** Workstream **C** is **code-complete + unit-tested** in
+> `sentry-forktracker` (the live tx-set feed + the node oracle are infra-gated; see below):
+>
+> - **`BlockDag` winner/loser resolution** — `resolveForks(int settleDepth)` walks each competing
+>   child's maximal descendant chain and returns a `ForkResolution` per fork: the furthest-ahead
+>   branch (greater `block_no` / longer chain) is the heuristic **winner**, the siblings are
+>   **losers** (whose `block_hashes` are the orphaned set), gated on a configurable **settle-depth K**
+>   (`ForkTracker.DEFAULT_SETTLE_DEPTH = 3`, `forktracker.settle.depth`). Below K the fork is
+>   `undecided`. `recordRollback(tip)` feeds `RollBackward` corroboration — a rollback off a losing
+>   tip resolves a fork at a lead of ≥1 (shortening the gate) but never resolves a zero-lead,
+>   depth-less fork on a lone sparse-vantage rollback. The rolled-back tip can never be the winner.
+> - **`ForkEvent` kinds** — additive third kind `fork_resolved` (`anchor_hash` = fork anchor,
+>   `related` = `[winner, losers…]`, `value` = K, `value_name` = `settle_depth`) alongside the
+>   existing `fork_created` / `rollback_observed`. The MVP two-kind consumers and JSON keys are
+>   unchanged.
+> - **`LostTxFateClassifier`** — a **pure function** classifying each lost tx as `reincluded` /
+>   `orphaned` / `conflicting` (reinclusion of the same id wins over an apparent input conflict; a
+>   same-id self-spend is reinclusion, not a conflict). Fully unit-tested on synthetic tx-id /
+>   input sets; returns a structured `TxFate` row each.
+> - **`ForkTracker` wiring** — emits `fork_resolved` events into `fork_events.jsonl` and one row per
+>   branch into `fork_branch.jsonl` (role `winner` / `loser` / `undecided`), idempotent over the
+>   replayed feed.
+> - **Schema** — `sentry.fork_events`, `sentry.fork_branch`, `sentry.tx_lost_fate`
+>   (`config/sentry-clickhouse/schema.sql`); `load.sh` gained a `FORKS_DIR` arg + the two
+>   fork JSONL loaders.
+>
+> **The winner is a PASSIVE HEURISTIC, never an authoritative consensus verdict** — the sentry never
+> runs chain-selection; it observes headers from a sparse vantage. "Winner" means *winner so far, at
+> the observed depth*. **Infra-gated, deliberately NOT built here:**
+> (a) the **live per-block tx-id / input-set feed** from the block bodies (R2 / the enricher's
+>     `block_contents`) into `LostTxFateClassifier` — the header feed this module replays carries no
+>     bodies, so `tx_lost_fate` / the `fork_branch.txs_*` tallies are populated only once that body
+>     feed is wired (the classifier + tables are the buildable seam; the feed is the follow-on);
+> (b) **cross-checking the heuristic winner against a real cardano-bean node's chain-selection** —
+>     the node's `ChainOrder`/`SelectView` fork-choice is the eventual oracle; use the DAG heuristic
+>     as the standalone fallback when the node is absent, and the node as the oracle when present.
+
 ### C.1 What exists vs what's missing
 
 `BlockDag` (`sentry-forktracker/.../BlockDag.java`) already builds the per-network prev-hash

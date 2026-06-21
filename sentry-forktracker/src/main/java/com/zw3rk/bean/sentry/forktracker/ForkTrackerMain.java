@@ -48,10 +48,19 @@ public final class ForkTrackerMain {
     Path dataDir = Path.of(props.getProperty("forktracker.data.dir", "sentry-ingest-data"));
     Path outDir = Path.of(props.getProperty("forktracker.out.dir", "sentry-forks"));
     long interval = Long.parseLong(props.getProperty("forktracker.interval.millis", "5000").trim());
+    // The settle-depth K (design §C.2): blocks a winning branch must lead the runner-up by before a
+    // fork is resolved. Default to the security-param-flavoured DEFAULT_SETTLE_DEPTH.
+    int settleDepth =
+        Integer.parseInt(
+            props
+                .getProperty(
+                    "forktracker.settle.depth", Integer.toString(ForkTracker.DEFAULT_SETTLE_DEPTH))
+                .trim());
 
-    ForkTracker tracker = new ForkTracker(dataDir, outDir);
+    ForkTracker tracker = new ForkTracker(dataDir, outDir, settleDepth);
     System.err.printf(
-        "🌿 bean-sentry-forktracker: data=%s out=%s interval=%dms%n", dataDir, outDir, interval);
+        "🌿 bean-sentry-forktracker: data=%s out=%s interval=%dms settleDepth=%d%n",
+        dataDir, outDir, interval, settleDepth);
 
     if (interval <= 0) {
       System.err.printf("found %d fork event(s); exiting (one-shot)%n", tracker.run());

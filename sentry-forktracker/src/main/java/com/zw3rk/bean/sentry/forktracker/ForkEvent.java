@@ -19,16 +19,30 @@ package com.zw3rk.bean.sentry.forktracker;
 import java.util.List;
 
 /**
- * A fork-intelligence finding, rendered to {@code fork_events.jsonl} (design §9). Two kinds for the
- * MVP: {@code fork_created} (a common ancestor with two competing children — a chain split) and
- * {@code rollback_observed} (a peer abandoned its tip). All hashes are lower-case hex.
+ * A fork-intelligence finding, rendered to {@code fork_events.jsonl} (design §C/§9). Three kinds:
+ *
+ * <ul>
+ *   <li>{@code fork_created} — a common ancestor first gains a second competing child (a chain
+ *       split). {@code anchorHash} = the common ancestor, {@code related} = the competing tips,
+ *       {@code value} = the block height, {@code valueName} = {@code block_no}.
+ *   <li>{@code rollback_observed} — a peer abandoned its tip (a RollBackward seen on the feed).
+ *       {@code anchorHash} = the rollback-to point, {@code related} = the abandoned tip, {@code
+ *       value} = the rollback depth in slots, {@code valueName} = {@code rollback_depth_slots}.
+ *   <li>{@code fork_resolved} — one branch won past the settle-depth K (design §C.2). {@code
+ *       anchorHash} = the fork anchor, {@code related} = {@code [winnerTip, loserTip…]}, {@code
+ *       value} = the settle depth K, {@code valueName} = {@code settle_depth}.
+ * </ul>
+ *
+ * <p>All hashes are lower-case hex. The triple is additive over the original two-kind MVP: existing
+ * {@code fork_created}/{@code rollback_observed} consumers and JSON keys are unchanged.
  *
  * @param network the network tag this finding belongs to (per-network forks never mix)
- * @param kind {@code fork_created} | {@code rollback_observed}
- * @param anchorHash the common ancestor (fork) or the rollback target (rollback)
- * @param related the competing tips (fork) or the abandoned tip (rollback)
- * @param slotNo the fork slot / rollback-to slot
- * @param value block height (fork) or rollback depth in slots (rollback)
+ * @param kind {@code fork_created} | {@code rollback_observed} | {@code fork_resolved}
+ * @param anchorHash the common ancestor (fork/resolved) or the rollback target (rollback)
+ * @param related the competing tips (fork) / the abandoned tip (rollback) / {@code [winner,
+ *     losers…]} (resolved)
+ * @param slotNo the fork slot / rollback-to slot / winner-tip slot
+ * @param value block height (fork) / rollback depth in slots (rollback) / settle depth (resolved)
  * @param valueName the JSON key for {@code value}
  */
 public record ForkEvent(
@@ -60,6 +74,30 @@ public record ForkEvent(
         slotNo,
         depthSlots,
         "rollback_depth_slots");
+  }
+
+  /**
+   * One branch won past the settle-depth K. {@code related} leads with the winning tip, then the
+   * loser tip(s); {@code slotNo} is the winning tip's slot; {@code value} is the settle depth K.
+   */
+  static ForkEvent forkResolved(
+      String network,
+      String forkAnchor,
+      String winnerTip,
+      List<String> loserTips,
+      long winnerSlot,
+      long settleDepth) {
+    List<String> related = new java.util.ArrayList<>(loserTips.size() + 1);
+    related.add(winnerTip);
+    related.addAll(loserTips);
+    return new ForkEvent(
+        network,
+        "fork_resolved",
+        forkAnchor,
+        List.copyOf(related),
+        winnerSlot,
+        settleDepth,
+        "settle_depth");
   }
 
   /** One JSON object on a line (hex/identifier fields need no escaping). */

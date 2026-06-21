@@ -17,9 +17,13 @@
 package com.zw3rk.bean.sentry.forktracker;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.sentry.forktracker.BlockDag.Branch;
+import com.zw3rk.bean.sentry.forktracker.BlockDag.ForkResolution;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -29,6 +33,10 @@ final class BlockDagTest {
     byte[] out = new byte[32];
     Arrays.fill(out, (byte) b);
     return out;
+  }
+
+  private static String hex(int b) {
+    return String.format("%02x", b).repeat(32);
   }
 
   @Test
@@ -60,5 +68,98 @@ final class BlockDagTest {
     BlockDag genesis = new BlockDag("preview");
     genesis.addHeader(h(0x0A), new byte[0], 1, 0);
     assertTrue(genesis.addHeader(h(0x0B), new byte[0], 1, 0).isEmpty());
+  }
+
+  // ── winner/loser resolution (design §C.2) ──────────────────────────────────────────────────────
+
+  @Test
+  void unresolvedBelowSettleDepth() {
+    // anchor 0x01 → two children A,B. A extends by one more block; B stops. With settle depth 3 the
+    // winning lead (1) is still below K, so the fork is UNRESOLVED.
+    BlockDag dag = new BlockDag("preview");
+    byte[] anchor = h(0x01);
+    dag.addHeader(h(0x0A), anchor, 100, 10); // branch A tip-1
+    dag.addHeader(h(0x0B), anchor, 100, 10); // branch B tip
+    dag.addHeader(h(0x1A), h(0x0A), 101, 11); // branch A tip-2 (lead = 1)
+
+    List<ForkResolution> res = dag.resolveForks(3);
+    assertEquals(1, res.size());
+    assertFalse(res.get(0).resolved(), "lead of 1 < K(3) → unresolved");
+  }
+
+  @Test
+  void resolvedWhenWinnerExtendsPastSettleDepth() {
+    // Same anchor; branch A keeps extending to a lead of 3 (>= K). A wins, B loses.
+    BlockDag dag = new BlockDag("preview");
+    byte[] anchor = h(0x01);
+    dag.addHeader(h(0x0A), anchor, 100, 10); // A1
+    dag.addHeader(h(0x0B), anchor, 100, 10); // B1 (loser tip)
+    dag.addHeader(h(0x1A), h(0x0A), 101, 11); // A2
+    dag.addHeader(h(0x2A), h(0x1A), 102, 12); // A3
+    dag.addHeader(h(0x3A), h(0x2A), 103, 13); // A4 — A's chain is 4 long, B's 1; lead = 3 == K
+
+    List<ForkResolution> res = dag.resolveForks(3);
+    assertEquals(1, res.size());
+    ForkResolution fr = res.get(0);
+    assertTrue(fr.resolved(), "winner leads by K(3) → resolved");
+    assertEquals(hex(0x01), fr.anchorHash());
+
+    Branch winner = fr.winner().orElseThrow();
+    assertEquals(hex(0x3A), winner.tipHash(), "the furthest-ahead tip wins");
+    assertEquals(4, winner.lengthBlocks());
+    assertEquals(1, fr.losers().size());
+    assertEquals(hex(0x0B), fr.losers().get(0).tipHash());
+    // The loser branch's blocks are the orphaned set.
+    assertEquals(List.of(hex(0x0B)), fr.losers().get(0).blockHashes());
+  }
+
+  @Test
+  void rollbackCorroboratesAndShortensTheSettleGate() {
+    // Branch A leads by only 1 block — below K=2, so it would normally be UNRESOLVED. But a
+    // RollBackward off branch B's tip is direct evidence B lost, which corroborates and resolves
+    // the fork in A's favour even though the lead has not reached K.
+    BlockDag dag = new BlockDag("preview");
+    byte[] anchor = h(0x01);
+    dag.addHeader(h(0x0A), anchor, 100, 10); // A1
+    dag.addHeader(h(0x0B), anchor, 100, 10); // B tip (loser)
+    dag.addHeader(h(0x1A), h(0x0A), 101, 11); // A2 — A leads by 1
+    // A peer rolled back off B's tip (0x0B).
+    dag.recordRollback(hex(0x0B));
+
+    List<ForkResolution> res = dag.resolveForks(2);
+    assertEquals(1, res.size());
+    ForkResolution fr = res.get(0);
+    assertTrue(fr.resolved(), "lead 1 < K(2) but a rollback off B corroborates → resolved");
+    assertEquals(hex(0x1A), fr.winner().orElseThrow().tipHash());
+    assertEquals(hex(0x0B), fr.losers().get(0).tipHash());
+  }
+
+  @Test
+  void zeroLeadRollbackAloneDoesNotResolve() {
+    // A single sparse-vantage rollback off one competing tip, with NO DAG-depth lead, must NOT
+    // resolve the fork — we lack depth evidence that the other branch actually extended.
+    BlockDag dag = new BlockDag("preview");
+    byte[] anchor = h(0x01);
+    dag.addHeader(h(0x0A), anchor, 100, 10);
+    dag.addHeader(h(0x0B), anchor, 100, 10);
+    dag.recordRollback(hex(0x0B));
+
+    List<ForkResolution> res = dag.resolveForks(2);
+    assertEquals(1, res.size());
+    assertFalse(res.get(0).resolved(), "zero lead + lone rollback → still undecided");
+  }
+
+  @Test
+  void winnerBranchHashesAreTheFullDescendantChain() {
+    BlockDag dag = new BlockDag("preview");
+    byte[] anchor = h(0x01);
+    dag.addHeader(h(0x0A), anchor, 100, 10);
+    dag.addHeader(h(0x0B), anchor, 100, 10);
+    dag.addHeader(h(0x1A), h(0x0A), 101, 11);
+    dag.addHeader(h(0x2A), h(0x1A), 102, 12);
+
+    ForkResolution fr = dag.resolveForks(2).get(0);
+    Branch winner = fr.winner().orElseThrow();
+    assertEquals(List.of(hex(0x0A), hex(0x1A), hex(0x2A)), winner.blockHashes());
   }
 }

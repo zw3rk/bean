@@ -201,3 +201,80 @@ SELECT
 FROM sentry.events
 WHERE event_kind = 'peer_handshake_complete'
 GROUP BY network, sensor_id, peer_id_hmac, peer_hmac_key_id;
+
+-- ── fork resolution (Workstream C; bean-sentry-enrichment-design.md §C) ─────────────────────────
+-- The fork-intelligence event stream, loaded from the forktracker's fork_events.jsonl. Three kinds
+-- (the JSON 'kind'):
+--   fork_created      — a common ancestor (anchor_hash) first gained ≥2 competing children
+--                       (related); value = block height (value_name 'block_no').
+--   rollback_observed — a peer abandoned its tip; anchor_hash = the rollback-to point, related =
+--                       [abandoned tip]; value = rollback depth in slots (value_name
+--                       'rollback_depth_slots').
+--   fork_resolved     — one branch won past the settle-depth K; anchor_hash = the fork anchor,
+--                       related = [winner_tip, loser_tip…]; value = K (value_name 'settle_depth').
+-- The winner is a PASSIVE HEURISTIC over observed headers ("winner so far, at the observed depth"),
+-- never an authoritative consensus verdict — a real cardano-bean node's chain-selection is the
+-- eventual oracle (infra-gated; see §C status note). value/value_name are a generic kind-tagged
+-- numeric so all three kinds share one table; ReplacingMergeTree dedups idempotent re-runs.
+CREATE TABLE IF NOT EXISTS sentry.fork_events
+(
+    network     LowCardinality(String),
+    kind        LowCardinality(String),   -- fork_created | rollback_observed | fork_resolved
+    anchor_hash String,                   -- common ancestor (fork/resolved) | rollback-to point
+    related     Array(String),            -- competing tips | [abandoned tip] | [winner, losers…]
+    slot_no     UInt64,
+    value       Int64,                    -- block_no | rollback_depth_slots | settle_depth
+    value_name  LowCardinality(String),
+    detected_at DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (network, slot_no, anchor_hash, kind);
+
+-- One row per branch of a fork, loaded from fork_branch.jsonl — drives the fork-tree viz + the
+-- lost-tx panel. role is the heuristic verdict; the loser branch's block_hashes ARE the orphaned
+-- set. txs_* are the lost-tx fate tallies (filled once the body-fed LostTxFateClassifier is wired —
+-- INFRA-GATED, see §C status note); they default to 0 until then.
+CREATE TABLE IF NOT EXISTS sentry.fork_branch
+(
+    network         LowCardinality(String),
+    fork_anchor     String,                  -- the common ancestor this branch descends from
+    branch_tip      String,                  -- the furthest block of this branch (hex)
+    role            LowCardinality(String),  -- winner | loser | undecided
+    length_blocks   UInt32,                  -- blocks on this branch (anchor-child … tip)
+    tip_block_no    UInt64,
+    tip_slot        UInt64,
+    block_hashes    Array(String),           -- every block on the branch (orphaned set for a loser)
+    branch_pools    Array(String),           -- issuer_vkey_hash per block (→ join pool_dim); '' here
+    sensors_seen    UInt32 DEFAULT 0,        -- how many sensors observed this branch (confidence)
+    txs_total       UInt32 DEFAULT 0,
+    txs_reincluded  UInt32 DEFAULT 0,
+    txs_orphaned    UInt32 DEFAULT 0,
+    txs_conflicting UInt32 DEFAULT 0,
+    updated_at      DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (network, fork_anchor, branch_tip);
+
+-- The fate of each transaction stranded on a losing (orphaned) branch (design §C.3). One row per
+-- (fork, losing block, tx). fate is computed by the pure LostTxFateClassifier against the winning
+-- chain's subsequent blocks:
+--   reincluded  — the same tx_id reappears in a winning-chain block (winning_block_hash).
+--   orphaned    — the id never reappears and none of its inputs were contended.
+--   conflicting — a DIFFERENT winning-chain tx spent one of its inputs, so it can never be
+--                 re-included (winning_block_hash = the contending block); a "reject" here is a
+--                 SIGNAL ("lost at this fork"), never an authority verdict.
+-- LIVE WIRING IS INFRA-GATED: classification needs per-block tx-id/input sets from the block
+-- bodies (R2 / the enricher's block_contents), which the header feed does not carry (§C status
+-- note). The table + the classifier exist; the body-fed feed into them is the follow-on.
+CREATE TABLE IF NOT EXISTS sentry.tx_lost_fate
+(
+    network           LowCardinality(String),
+    fork_id           String,                   -- the fork anchor (common ancestor) hash
+    losing_block_hash String,                   -- the orphaned block that carried this tx
+    tx_id             String,                   -- the lost transaction id (real Cardano txid)
+    fate              LowCardinality(String),   -- reincluded | orphaned | conflicting
+    winning_block_hash String,                  -- '' for orphaned; the witness block otherwise
+    classified_at     DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(classified_at)
+ORDER BY (network, fork_id, losing_block_hash, tx_id);
