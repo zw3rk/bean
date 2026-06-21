@@ -206,6 +206,16 @@ public final class LedgerProjection {
     return Optional.ofNullable(poolMetadata.get(HEX.formatHex(poolId)));
   }
 
+  /**
+   * All registered pools' on-chain metadata anchors, keyed by hex pool id — the feed the {@code
+   * anchor} archive (Workstream E) iterates to fetch + verify + store each off-chain document.
+   * Returns an unmodifiable snapshot. (DRep/governance anchors join this once ledger-conway retains
+   * them — see lode/plan/bean-sentry-enrichment-design.md §E.)
+   */
+  public Map<String, Cert.PoolRegister.MetadataRef> poolAnchors() {
+    return Map.copyOf(poolMetadata);
+  }
+
   /** The pool a stake credential currently delegates to, if any. Returns a copy. */
   public Optional<byte[]> delegationOf(Credential stake) {
     byte[] poolId = delegations.get(stake);
