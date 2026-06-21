@@ -54,7 +54,7 @@ import java.util.Objects;
  * check then a private one to the HTTP client; pinning the checked address is a follow-up. The size
  * cap + no-redirects + private-range block cover the common vectors.
  */
-public final class AnchorResolver {
+public final class AnchorResolver implements AnchorFetcher {
 
   /** The outcome of resolving one anchor. */
   public enum Verdict {
