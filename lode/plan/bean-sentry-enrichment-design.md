@@ -5,7 +5,8 @@ title: "bean-sentry — deep enrichment design (Milestone III: pool / geo / fork
 
 # bean-sentry — deep enrichment (Milestone III)
 
-Status: **partially built** — Milestone III in progress (see *Implementation status* below).
+Status: **built** — Milestone III enrichment is code-complete + unit-tested (deploy infra-gated; see
+*Implementation status* below).
 Owner: networking / intelligence stream.
 Scope of *this* document: the **deep-enrichment** layer that turns the captured raw
 observations into *intelligence*. The capture edge ([bean-sentry-design.md](bean-sentry-design.md))
@@ -24,22 +25,30 @@ Milestone III, expanded).
 > table** the API and website (M4/M5) join against. None require re-capturing — every input
 > is already in R2 (bodies) or the `sentry.events` stream (observations).
 
-> **Implementation status (2026-06-21).** The off-chain **metadata-archive infrastructure (E)** is
-> **built + unit-tested** on `work/sentry-enrichment`: the `sentry.metadata_anchor` ClickHouse
-> table; the hardened `AnchorResolver` (fail-closed `Blake2b-256` verify + SSRF / scheme / size /
-> no-redirect guards); the `MetadataArchive` writer (verify → content-addressed `BlobStore` →
-> `metadata_anchor` row, OK/MISMATCH/UNFETCHABLE); and the `AnchorFeed` for **pool + DRep** anchors
-> (pool flows end-to-end; DRep registration anchors are now captured in `ledger-conway` —
-> `Cert.RegDRep` carries the anchor). **F**: `Cip26Archive` durably snapshots CIP-26 token-registry
-> entries through the same archive; handle resolution + the `/handle` HTTP surface already exist
-> (`HandleResolver` / `EntityApi`).
+> **Implementation status (2026-06-22).** Workstreams **E (off-chain metadata archive)** and **F
+> (entity labelling)** are **built + unit-tested**:
 >
-> **Deferred follow-ups:** governance proposal/vote/constitution anchors (they touch the `GovState`
-> path — §C.5/§E); the stateful historical `$handle`→address index (§F); pool/DRep **ticker/name
-> parsing** into the row's convenience fields (only CIP-26 fills them today); and the live cross-box
-> wiring (bean-index → ClickHouse, the per-block archive loop) + deploy, which is infra-gated like
-> the rest of the platform. Workstreams **A (on-chain pool dump), B (geo/ASN), C (fork resolution),
-> D (validity labelling)** remain separately-scoped work.
+> - **E — anchor archive:** the `sentry.metadata_anchor` table; the hardened `AnchorResolver`
+>   (fail-closed `Blake2b-256` verify + SSRF / scheme / size / no-redirect guards); `MetadataArchive`
+>   (verify → content-addressed `BlobStore` → `metadata_anchor` row, OK/MISMATCH/UNFETCHABLE) with
+>   pool/DRep **ticker/name parsing** (CIP-6 / CIP-119) into the row's convenience fields;
+>   **anchor capture in `ledger-conway`** for **pool, DRep, and governance** (proposal-rationale /
+>   new-constitution / vote anchors — all golden-safe, the Plutus ScriptContext still drops them);
+>   `AnchorFeed.{poolAnchors,drepAnchors,govAnchors,all}` feeding them rollback-aware from
+>   `LedgerProjection`; and the **live wiring** — `MetadataAnchorSink` (`JsonlAnchorSink` +
+>   `ClickHouseAnchorSink`), the dedup'd per-block `AnchorArchiveJob`, and a `ChainEventBus`
+>   subscriber in `BeanIndexMain` (`--anchor-archive-clickhouse=<url>` / `--anchor-archive-jsonl=<file>`,
+>   blobs via `FsBlobStore`) driving it over the `--immutabledb` backfill tail + the live follow.
+> - **F — entity labelling:** `Cip26Archive` durably snapshots CIP-26 token-registry entries through
+>   the same archive; the rollback-aware **`HandleIndex`** gives point-in-time `$handle`→address
+>   resolution (`resolveAt` / `historyOf`), folded live in `BeanIndexMain` and served at
+>   `/handle/{name}?at_slot=<slot>` alongside the existing current-holder `/handle` (`HandleResolver`).
+>
+> **Still infra-gated / separately-scoped:** the actual cross-box **deploy** (bean-index on Box B →
+> Box A's ClickHouse + an R2 `BlobStore`, per [bean-sentry-indexer-box.md](../runbooks/bean-sentry-indexer-box.md));
+> seeding the `LedgerProjection` / `HandleIndex` from the snapshot's pre-snapshot pool/DRep/gov state;
+> and the other deep-enrichment workstreams — **A** (per-epoch on-chain `pool_dim` for the issuer→pool
+> join + nightly ticker import), **B** (geo/ASN), **C** (fork resolution), **D** (validity labelling).
 
 ---
 

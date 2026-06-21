@@ -153,7 +153,21 @@ From `BeanIndexMain.java` (`:53-116`, ports `:81-85`, follow `:140-171`, submit 
 | `--ogmios-port=<p>` | `1337` | Ogmios JSON-RPC (`:82`) |
 | `--ogmios-ws-port=<p>` | `1338` | Ogmios WebSocket firehose (`:83`) |
 | `--utxorpc-port=<p>` | `50051` | UtxoRPC (Connect JSON + protobuf) (`:84`) |
-| `--rich-port=<p>` | `1443` | rich entity API (`:85`) |
+| `--rich-port=<p>` | `1443` | rich entity API — incl. `/handle/{name}?at_slot=<slot>` historical $handle resolution |
+| `--anchor-archive-clickhouse=<url>` | off | stream `metadata_anchor` rows to Box A's ClickHouse (the live archive) |
+| `--anchor-archive-jsonl=<file>` | off | alternative sink: append `metadata_anchor` rows as JSONL (for `load.sh`) |
+| `--anchor-archive-db=<db>` | `sentry` | ClickHouse database for the anchor sink |
+| `--anchor-archive-user` / `-password` | empty | ClickHouse creds (`X-ClickHouse-User`/`Key`) |
+| `--anchor-blob-dir=<dir>` | `anchor-blobs` | content-addressed store for verified anchor blobs (swap for R2 at deploy) |
+
+> **Off-chain metadata archive (Workstream E).** With an `--anchor-archive-*` sink set, bean-index
+> folds each followed block into a `LedgerProjection` and archives every new pool / DRep / governance
+> anchor — hardened fetch (SSRF/scheme/size/no-redirect), fail-closed `Blake2b-256` verify, a
+> content-addressed blob, and a `sentry.metadata_anchor` row (OK/MISMATCH/UNFETCHABLE). Point
+> `--anchor-archive-clickhouse` at **Box A's ClickHouse over the private vSwitch**; for production swap
+> the local `FsBlobStore` (`--anchor-blob-dir`) for an R2-backed store. The historical `$handle` index
+> is always on (served at `/handle/{name}?at_slot=`). Anchors in blocks *before* the snapshot point are
+> not seen (the projection starts empty) — seeding it from the snapshot is a follow-up.
 
 Run via the Makefile (inside the nix dev shell, since native access + crypto libs are needed):
 
@@ -161,7 +175,8 @@ Run via the Makefile (inside the nix dev shell, since native access + crypto lib
 nix develop -c make index-serve \
   INDEX_ARGS="--immutabledb=/srv/bean-index/preview/immutabledb \
               --relay-host=preview-node.play.dev.cardano.org --relay-port=3001 --relay-magic=2 \
-              --kupo-port=1442 --ogmios-port=1337 --ogmios-ws-port=1338 --utxorpc-port=50051 --rich-port=1443"
+              --kupo-port=1442 --ogmios-port=1337 --ogmios-ws-port=1338 --utxorpc-port=50051 --rich-port=1443 \
+              --anchor-archive-clickhouse=http://box-a.vswitch:8123 --anchor-blob-dir=/srv/bean-index/preview/anchor-blobs"
 # (Makefile: index-serve → :bean-index:indexServe -PindexArgs=…, build.gradle.kts:31-40)
 ```
 
