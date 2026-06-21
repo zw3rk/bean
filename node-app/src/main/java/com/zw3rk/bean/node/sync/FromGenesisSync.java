@@ -338,13 +338,17 @@ public final class FromGenesisSync {
                       }
                       System.out.printf(
                           "[sync-mon] %.0f blk/s | unitQueue=%d/%d reorder=%d assigned=%d"
-                              + " inFlight=%d/%d%n",
+                              + " inFlightHeld=%d/%d%n",
                           (stored - lastStored) / Math.max(secs, 1e-9),
                           unitQueue.size(),
                           unitQueueCap,
                           reorder,
                           assignedSize,
-                          inFlight.availablePermits(),
+                          // HELD permits = units produced-but-unstored (NOT available — a prior
+                          // read
+                          // of availablePermits as "held" mistook a healthy caught-up tip [1 held,
+                          // 193 free] for a 193 "over-hold" that never existed). held = gap + 1.
+                          inFlightCap - inFlight.availablePermits(),
                           inFlightCap);
                       // Turbo-p2p visibility: the curated fast-peer set (top-3 graded throughputs).
                       StringBuilder top = new StringBuilder();

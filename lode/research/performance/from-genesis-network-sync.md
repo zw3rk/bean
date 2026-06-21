@@ -190,12 +190,16 @@ caught-up follower. The store-stall diagnostic `[WEDGE]` fired 6× but **every d
 was benign** (`inAssigned=true inHedged=true` with db still growing — Fix B
 re-fetched a straggler and recovered); `[CLINK]` stayed 0 throughout. This is the
 direct refutation of the original near-tip symptom (which was the short-fetch chain
-gap, now fixed). *Caveat:* at the never-terminating tip the in-flight permit
-semaphore reads ~full (`inFlight=193/194`) with the pipeline empty — a **cosmetic
-permit-counter over-hold, not lost data** (RCA-confirmed: a later instrumented run
-measured `producedSeq = nextSeq = 13576`, **gap = 0**, `storedBlocks = 13,576,000`
-= the full true tip, `[CLINK] = 0`, *yet* `inFlight = 193` — so the held permits map
-to **zero** unstored units). See §6 for the full RCA.
+gap, now fixed). The "`inFlight=193/194`" I first flagged
+at the caught-up tip turned out to be a **misread, not a leak**: that `sync-mon`
+field was `availablePermits/cap`, so `193/194` means **193 free, 1 held** (the one
+blocked header at the live tip) — a perfectly balanced caught-up state, not a "193
+over-hold." A per-site permit ledger (held = `cap − available`, plus per-site
+acquire/release counters) **confirmed the semaphore is correct throughout**:
+`held = gap + 1` across the entire bulk sync, draining cleanly to `held → 0` at a
+bounded clean exit (`stored=6000000, chainLinkViol=0`). **There is no permit leak.**
+The `sync-mon` line now prints `inFlightHeld` (= `cap − available`) so the field
+can't be misread again. See §6.
 
 ---
 
@@ -208,24 +212,20 @@ to **zero** unstored units). See §6 for the full RCA.
   scoped in [turbo-p2p-sync.md](../../plan/turbo-p2p-sync.md) §Fix A.
 - **More cores** for the store (validation already parallel) — the store is now the
   limiter once the header is fixed.
-- **Cosmetic `inFlight` permit-counter over-hold** (low priority; **RCA done
-  2026-06-21**). At a never-terminating to-tip run the permit semaphore reads ~full
-  (`193/194`) once caught up, with the pipeline empty. **RCA verdict: a pure counter
-  over-hold, zero data impact — proven.** An instrumented run (a `producedSeq` counter
-  + per-unit `gap` and `storedBlocks` in the `[WEDGE]` dump) showed at the caught-up
-  tip: `producedSeq = nextSeq = 13576` (**gap = 0** — every produced unit stored),
-  `storedBlocks = 13,576,000` (**the full true mainnet tip**), `[CLINK] = 0` — *yet*
-  `inFlight = 193` held. So `held ≠ gap`: the 193 held permits correspond to **no**
-  unstored units. Mid-run the same instrumentation showed `gap = 194` constant
-  (= the semaphore size = normal backpressure) **fully accounted** by `ready + assigned`,
-  and `storedBlocks = nextSeq × 1000` exactly — so the bulk sync is leak-free; the
-  over-hold appears only across the catch-up transition. The exact acquire/release site
-  is **not** locatable by static analysis (the single header acquire + its two error
-  releases + the store's per-drain `release(units)` all balance by inspection); pinning
-  it needs **per-site** runtime acquire/release counters. **Deferred** — it does not
-  affect correctness, completeness (reaches the true tip), or a resume (fresh
-  semaphore), and only caps *following* concurrency to 1 (fine at ~1 block/20 s).
-  Pre-existing (visible before the short-fetch fix).
+- **`inFlight` "over-hold" — RESOLVED 2026-06-21: it was a misread, not a bug.**
+  The "`inFlight=193/194` at the caught-up tip" I first flagged was the `sync-mon`
+  field `availablePermits/cap` — i.e. **193 free, 1 held** (the single blocked header
+  at the live tip), a perfectly balanced state. It is *not* "193 held." A per-site
+  permit ledger settled it: `held = cap − available`, plus counters for every acquire
+  (`acq`) and release (`relDrop`/`relTip`/`relStore`). Across the whole bulk sync the
+  ledger held the identity `held = gap + 1` (the `+1` is the in-flight header
+  iteration), with `errMinusRel = acq − producedSeq − relDrop − relTip = 0–1`
+  throughout; at a bounded `--max 6M` clean exit, `held` drained `…→81→17→0` exactly
+  tracking `gap`, with `stored=6000000, chainLinkViol=0`. **So the semaphore is
+  correctly balanced — there is no permit leak, and never was.** The earlier RCA-#40
+  "cosmetic over-hold" was this same misreading (`availablePermits` read as held); it
+  is retracted. Fix applied: `sync-mon` now prints `inFlightHeld` (= `cap − available`)
+  so the field cannot be misread again.
 
 ---
 
