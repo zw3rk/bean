@@ -1125,23 +1125,35 @@ public final class FromGenesisSync {
   private static Thread keepAlive(KeepAliveClient ka, AtomicBoolean stop) {
     return Thread.ofVirtual()
         .name("sync-keepalive")
-        .start(
-            () -> {
-              int cookie = 0;
-              while (!stop.get()) {
-                try {
-                  Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
-                  if (stop.get()) {
-                    return;
-                  }
-                  ka.probe(cookie++ & 0xffff);
-                } catch (InterruptedException e) {
-                  return;
-                } catch (RuntimeException e) {
-                  return; // connection going away — the main stages report the real cause
-                }
-              }
-            });
+        .start(() -> keepAliveLoop(ka::probe, stop::get, KEEP_ALIVE_INTERVAL_MILLIS));
+  }
+
+  /**
+   * The keep-alive schedule: probe <b>immediately</b> (so the peer keeps us hot from t=0 — a
+   * delayed first probe leaves a fresh connection looking idle during its opening window, the
+   * convention the sentry's {@code periodicKeepAlive} already follows), then probe every {@code
+   * intervalMillis} until {@code stop} flips or the channel goes away. Parameterised over the probe
+   * so the timing is unit-testable without a live mux.
+   */
+  static void keepAliveLoop(
+      java.util.function.IntConsumer probe,
+      java.util.function.BooleanSupplier stop,
+      long intervalMillis) {
+    int cookie = 0;
+    try {
+      probe.accept(cookie++ & 0xffff); // immediate — do not wait a full interval first
+      while (!stop.getAsBoolean()) {
+        Thread.sleep(intervalMillis);
+        if (stop.getAsBoolean()) {
+          return;
+        }
+        probe.accept(cookie++ & 0xffff);
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } catch (RuntimeException e) {
+      // connection going away — the main stages report the real cause
+    }
   }
 
   /** BlockFetch delivers blocks as {@code #6.24(bstr .cbor block)}; unwrap to the bare block. */

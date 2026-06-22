@@ -24,6 +24,10 @@ import com.zw3rk.bean.network.protocols.Point;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -134,5 +138,79 @@ final class FromGenesisSyncTest {
   @Test
   void doesNotUpgradeWhenNothingIsGradedYet() {
     assertFalse(FromGenesisSync.shouldUpgradeHeader(0.0, 0.0, 1.5), "no known peer to move to");
+  }
+
+  // Keep-alive (RCA, 2026-06-22): a fresh connection must be probed IMMEDIATELY, not only after the
+  // first interval — a 20s-late first probe leaves the opening window looking idle to the peer.
+
+  @Test
+  void keepAliveProbesImmediatelyNotAfterTheInterval() throws Exception {
+    List<Integer> cookies = new CopyOnWriteArrayList<>();
+    CountDownLatch firstProbe = new CountDownLatch(1);
+    AtomicBoolean stop = new AtomicBoolean();
+    // A LARGE interval: with a sleep-before-first-probe bug, nothing would arrive within 1s.
+    Thread t =
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    FromGenesisSync.keepAliveLoop(
+                        c -> {
+                          cookies.add(c);
+                          firstProbe.countDown();
+                        },
+                        stop::get,
+                        10_000));
+    try {
+      assertTrue(firstProbe.await(1, TimeUnit.SECONDS), "first keep-alive probe must be immediate");
+      assertEquals(0, cookies.get(0).intValue(), "first cookie is 0");
+    } finally {
+      stop.set(true);
+      t.interrupt();
+      t.join(2000);
+    }
+  }
+
+  @Test
+  void keepAliveLoopsAtTheIntervalWithIncrementingCookiesThenStops() throws Exception {
+    List<Integer> cookies = new CopyOnWriteArrayList<>();
+    CountDownLatch three = new CountDownLatch(3);
+    AtomicBoolean stop = new AtomicBoolean();
+    Thread t =
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    FromGenesisSync.keepAliveLoop(
+                        c -> {
+                          cookies.add(c);
+                          three.countDown();
+                        },
+                        stop::get,
+                        5)); // 5ms interval
+    try {
+      assertTrue(three.await(2, TimeUnit.SECONDS), "loops at the interval");
+    } finally {
+      stop.set(true);
+      t.join(2000);
+    }
+    assertEquals(0, cookies.get(0).intValue());
+    assertEquals(1, cookies.get(1).intValue());
+    assertEquals(2, cookies.get(2).intValue());
+  }
+
+  @Test
+  void keepAliveLoopTerminatesWhenAProbeThrows() throws Exception {
+    AtomicBoolean stop = new AtomicBoolean();
+    Thread t =
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    FromGenesisSync.keepAliveLoop(
+                        c -> {
+                          throw new RuntimeException("connection dropped");
+                        },
+                        stop::get,
+                        5));
+    t.join(1000); // must return on its own when the probe throws (the channel went away)
+    assertFalse(t.isAlive(), "the loop ends when a probe throws");
   }
 }
