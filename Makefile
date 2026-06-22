@@ -73,7 +73,7 @@ C_CY  := \033[36m
         native-access-check dep-direction-check \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master prune-branches \
-        genesis-replay genesis-ratify ed25519-batch-lib forge-graph forge-graph-watch \
+        genesis-replay genesis-ratify genesis-ratify-compare ed25519-batch-lib forge-graph forge-graph-watch \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
         sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status
@@ -296,6 +296,9 @@ genesis-replay: ## 🧬 Validate the chain from genesis (witnesses + value conse
 
 genesis-ratify: ## ⚖️  From-genesis recurring-RATIFY cert: IMMUTABLE=<dir> NETWORK=<n> SHELLEY_GENESIS/GENESIS(byron)/CONWAY_GENESIS=<json> [PPARAMS=<hex> RATIFY_FROM=<epoch>] [CHUNKS=N]
 	$(GRADLE) :node-app:genesisRatify -PratifyArgs="--immutable $(strip $(IMMUTABLE)) --shelley-genesis $(strip $(SHELLEY_GENESIS)) --byron-genesis $(strip $(GENESIS)) --network $(strip $(NETWORK)) $(if $(strip $(CONWAY_GENESIS)),--conway-genesis $(strip $(CONWAY_GENESIS)),) $(if $(strip $(PPARAMS)),--pparams $(strip $(PPARAMS)) --ratify-from $(strip $(RATIFY_FROM)),) $(if $(strip $(CHUNKS)),--chunks $(strip $(CHUNKS)),)"
+
+genesis-ratify-compare: ## 🔬 Diff genesis-ratify candidates vs a node oracle: LOG=<genesis-ratify output> ORACLE_DIR=<dir of oracle-pparams-epoch<N>.json>
+	$(GRADLE) :node-app:genesisRatifyCompare -PcompareArgs="--log $(strip $(LOG)) --oracle-dir $(strip $(ORACLE_DIR))"
 
 turbo-sync: ## 🚀 Turbo bulk-chunk sync (no ChainSync): DIR=<immutable> or MIRROR=<url> CHUNKS=<n>, GENESIS=<byron-genesis.json>, DB=<file>
 	$(GRADLE) :node-app:turboSync -PturboArgs="$(if $(strip $(DIR)),--dir $(strip $(DIR)),)$(if $(strip $(MIRROR)), --mirror $(strip $(MIRROR)) --chunks $(strip $(CHUNKS)),) --byron-genesis $(strip $(GENESIS)) --db $(strip $(DB))$(if $(strip $(FROM)), --from-chunk $(strip $(FROM)),)"

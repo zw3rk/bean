@@ -223,6 +223,20 @@ tasks.register<JavaExec>("genesisRatify") {
     }
 }
 
+// Oracle-compare harness for the from-genesis recurring-RATIFY cert (#47): diff bean's logged
+// per-boundary candidates against a cardano-node's captured pparams.
+//   gradle :node-app:genesisRatifyCompare -PcompareArgs="--log <out> --oracle-dir <dir>"
+tasks.register<JavaExec>("genesisRatifyCompare") {
+    group = "application"
+    description = "Diff bean's genesis-ratify per-boundary candidates vs a cardano-node oracle."
+    mainClass.set("com.zw3rk.bean.node.replay.GenesisRatifyCompareMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("compareArgs")) {
+        args((project.property("compareArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // Decode-path A/B microbench (#20): legacy byte[]-copy path vs zero-copy slice path. Decode-only,
 // single-threaded, reporting throughput and per-pass allocation. Run:
 //   gradle :node-app:decodeBench -PdecodeArgs="<immutable-dir> <startChunk> <nChunks> <passes>"
