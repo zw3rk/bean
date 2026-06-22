@@ -48,9 +48,10 @@ final class DijkstraBlockTest {
     assertEquals(81117, rb.header().blockNo(), "block_no from the Praos header");
     assertEquals(1689116, rb.header().slot(), "slot from the Praos header");
     assertEquals(0, rb.transactionCount(), "block 81117 carries no transactions");
-    // seg4 (announced_eb) is present here as an empty array (0x80); seg5 (certificate) is null.
-    assertTrue(rb.announcedEb().isPresent(), "seg4 announced_eb is present (non-null) in 81117");
-    assertFalse(rb.certificate().isPresent(), "seg5 certificate is null in 81117");
+    // seg4 (leios_cert) is present here as an empty array (0x80, placeholder); seg5 (peras_cert) is
+    // null. (The EB announcement is in the Praos header, not the body — see DijkstraBlock Javadoc.)
+    assertTrue(rb.leiosCert().isPresent(), "seg4 leios_cert is present (non-null 0x80) in 81117");
+    assertFalse(rb.perasCert().isPresent(), "seg5 peras_cert is null in 81117");
     // The keystone: bean's recomputed body hash matches the header's declared block_body_hash.
     assertTrue(rb.bodyHashValid(), "recomputed body hash matches the header");
   }

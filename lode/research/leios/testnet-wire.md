@@ -148,21 +148,31 @@ decoded from the live relay (`DijkstraBlock` + golden fixture `rb-81117`; `make`
 #6.24( [ 8, [ praos_header,                                  ← block arm 8 (Conway=7)
               tx_bodies, tx_witness_sets,                     ← the 4 Conway body segments
               auxiliary_data_set, invalid_transactions,
-              announced_eb, certificate ] ] )                 ← 2 Leios body segments
+              leios_cert, peras_cert ] ] )                    ← 2 certificate body segments
 ```
 
 - The block-fetch result is **CBOR-in-CBOR (tag 24)** wrapped, like every era.
 - The header is a **standard Praos `[header_body(10), kes_sig]`** — same layout as Conway, only the
   era label differs (`BlockHeader.decodeDijkstra`). So bean parses it via the existing Praos reader.
+  **The EB *announcement* (`[ebHash, ebSize]`) lives in the header, NOT the body** (see
+  `LeiosRbFields` for the producer side).
 - The era block is a **6-segment segwit body** (Conway has 4). The two extra segments are
-  `announced_eb` and `certificate`, each a `StrictMaybe`: CBOR **`null` (`0xf6`)** when absent, else
-  the field bytes (observed `announced_eb = []` `0x80` on some RBs; `certificate` null in the sample).
+  the **`leios_cert`** then the **`peras_cert`** (Dijkstra also carries Ouroboros **Peras**), each a
+  `StrictMaybe`: CBOR **`null` (`0xf6`)** when absent, else the field bytes (observed `leios_cert =
+  []` `0x80` placeholder on some RBs; `peras_cert` null in the sample).
+  > **CORRECTION (2026-06-22).** An earlier draft of this section labelled seg4/seg5
+  > `announced_eb`/`certificate`. The authoritative `cardano-ledger@leios-prototype`
+  > (`DijkstraBody/Internal.hs`) shows they are **`leios_cert` + `peras_cert`**, with the EB
+  > announcement in the header — `DijkstraBlock`'s body-hash matched either way (it hashes raw
+  > segments), so following was unaffected; only the labels were wrong. Fixed in `DijkstraBlock`
+  > (fields `leiosCert`/`perasCert`, accessors `carriesLeiosCert()`/`carriesPerasCert()`).
 - **`block_body_hash` binds all six segments** the usual segwit way — `Blake2b256( ‖ Blake2b256(segᵢ) )`.
   bean's `SegwitBlock.computedBodyHash()` matches the header's declared hash **byte-for-byte on real
-  testnet RBs, including blocks with transactions** — proving the whole structure is understood. This
-  is the on-chain link from the RB chain back to the off-chain EB layer.
-- The inner shape of `announced_eb`/`certificate` is still mocked + pre-freeze (the cert is
-  `trustNoVerify`), so `DijkstraBlock` preserves them as raw CBOR rather than parsing them.
+  testnet RBs, including blocks with transactions** — proving the whole structure is understood.
+- The inner shape of `leios_cert`/`peras_cert` is still mocked + pre-freeze (the Leios cert is
+  `trustNoVerify`), so `DijkstraBlock` preserves them as raw CBOR rather than parsing them. bean-index
+  surfaces `leios_cert` presence per RB (`OnChainLeiosIndex`); the RB→certified-EB join is deferred to
+  the CDDL freeze (see [../../plan/bean-index-leios.md](../../plan/bean-index-leios.md) Phase C).
 
 ## Serving as a relay + verify-before-apply (following IOG)
 
