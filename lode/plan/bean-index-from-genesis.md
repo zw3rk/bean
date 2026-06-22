@@ -30,6 +30,13 @@ The node plans already name this synergy: *"share the all-era decoders with bean
 so queryable history and validated history are one decoder set, two consumers"*
 (sync-from-genesis §9).
 
+> **Validating counterpart.** The node-side mirror of this plan is
+> `lode/plan/staking-ledger-from-genesis.md` (branch `work/honest-enforcing`) — the
+> from-genesis full-`LedgerState` replay (staking + governance) that *certifies* recurring
+> RATIFY. Same all-era decoders, **validating** consumer; this plan is the **queryable**
+> consumer. Its replay is the oracle for the §3 step-7 UTxO cross-check. *(Inline-code, not
+> a link, because that plan is on another branch; upgrade to a link once both land on master.)*
+
 **The payoff:** full provenance the snapshot bootstrap cannot give — real
 `first_mint_slot` (Mary+), real handle history (Babbage+), pool-metadata anchors from
 Shelley, real per-output `created_at`, and (with a full Byron→Conway fold) a complete
