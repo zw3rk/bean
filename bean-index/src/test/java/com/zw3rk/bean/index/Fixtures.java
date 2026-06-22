@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
@@ -24,8 +26,12 @@ import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -220,5 +226,115 @@ public final class Fixtures {
   /** A valid block transaction with an empty witness set and no metadata. */
   public static BlockTransaction btx(Transaction tx) {
     return btx(tx, emptyWits(), null, true);
+  }
+
+  // ---- Dijkstra (Leios) ranking-block builders -------------------------------------------------
+  //
+  // A Dijkstra arm-8 ranking block is [8, [praos_header, tx_bodies, tx_witness_sets,
+  // auxiliary_data_set, invalid_transactions, leios_seg0, leios_seg1]] — the four Conway segwit
+  // body segments plus two trailing Leios StrictMaybe segments. The body hash the header commits
+  // to is Blake2b256(‖ Blake2b256(segᵢ)) over ALL SIX segments. These builders synthesize a
+  // BlockView directly (via the public constructor) so the ingest decode can be exercised without
+  // a live relay — Conway txs in segments 0–3, neutral Leios segments in 4–5.
+
+  /** CBOR {@code null} (0xf6) — the absent value of a Leios StrictMaybe body segment. */
+  public static final byte[] CBOR_NULL = {(byte) 0xf6};
+
+  /**
+   * Build the four Conway segwit body segments for a single ada-only output transaction, returning
+   * real, decodable CBOR. {@code feeFill} seeds the input tx-id so distinct calls produce distinct
+   * txs. The address is the 57-byte base address used elsewhere in these fixtures so the output is
+   * indexed by address/credential exactly as a Conway block's would be.
+   */
+  public static List<byte[]> conwaySegmentsOneOutput(int inputTxidFill, byte[] address, long coin) {
+    // tx_body = { 0: set<input>, 1: [output], 2: fee } — the minimal Conway body shape.
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0) // 0 inputs
+            .writeTag(258) // set tag
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(txId(inputTxidFill))
+            .writeUInt(0)
+            .writeUInt(1) // 1 outputs
+            .writeArrayHeader(1)
+            .writeArrayHeader(2) // [address, coin]
+            .writeBytes(address)
+            .writeUInt(coin)
+            .writeUInt(2) // 2 fee
+            .writeUInt(170_000)
+            .toByteArray();
+    byte[] wits = new CborWriter().writeMapHeader(0).toByteArray(); // empty witness set
+    return List.of(
+        new CborWriter().writeArrayHeader(1).writeEncoded(body).toByteArray(), // tx_bodies
+        new CborWriter().writeArrayHeader(1).writeEncoded(wits).toByteArray(), // tx_witness_sets
+        new CborWriter().writeMapHeader(0).toByteArray(), // auxiliary_data_set
+        new CborWriter().writeArrayHeader(0).toByteArray()); // invalid_transactions
+  }
+
+  /** The four empty Conway segwit segments (a block carrying no transactions). */
+  public static List<byte[]> emptyConwaySegments() {
+    return List.of(
+        new CborWriter().writeArrayHeader(0).toByteArray(), // tx_bodies
+        new CborWriter().writeArrayHeader(0).toByteArray(), // tx_witness_sets
+        new CborWriter().writeMapHeader(0).toByteArray(), // auxiliary_data_set
+        new CborWriter().writeArrayHeader(0).toByteArray()); // invalid_transactions
+  }
+
+  /** Blake2b256(‖ Blake2b256(segᵢ)) — the {@code block_body_hash} a header commits to. */
+  public static byte[] bodyHashOf(List<byte[]> segments) {
+    byte[] concat = new byte[segments.size() * 32];
+    int off = 0;
+    for (byte[] seg : segments) {
+      System.arraycopy(Blake2b.hash256(seg), 0, concat, off, 32);
+      off += 32;
+    }
+    return Blake2b.hash256(concat);
+  }
+
+  /**
+   * A synthetic Dijkstra arm-8 {@link BlockView} with the given Conway body segments (0–3) and the
+   * two Leios segments (4–5), and a header whose {@code block_body_hash} matches the segments — so
+   * the ingest body-hash guard passes. The header is a positionally-valid Praos header carrying
+   * {@code blockNo}/{@code slot} and the computed body hash; the other fields are filler (the index
+   * reads only the body and the point).
+   */
+  public static BlockView dijkstraView(
+      long slot,
+      long blockNo,
+      int hashFill,
+      List<byte[]> conwaySegs,
+      byte[] leios0,
+      byte[] leios1) {
+    List<byte[]> segments = new ArrayList<>(conwaySegs);
+    segments.add(leios0);
+    segments.add(leios1);
+    return dijkstraViewWithBodyHash(slot, blockNo, hashFill, segments, bodyHashOf(segments));
+  }
+
+  /**
+   * As {@link #dijkstraView} but with an explicit {@code bodyHash} — pass a hash that does NOT
+   * match the segments to exercise the body-hash-mismatch guard (the block must be skipped, not
+   * indexed). {@code segments} is the full six-segment list (four Conway + two Leios).
+   */
+  public static BlockView dijkstraViewWithBodyHash(
+      long slot, long blockNo, int hashFill, List<byte[]> segments, byte[] bodyHash) {
+    BlockHeader header =
+        new BlockHeader(
+            Era.DIJKSTRA.telescopeIndex(),
+            blockNo,
+            slot,
+            hash32(0x00), // prev_hash (filler)
+            hash28(0x00), // issuer vkey hash (filler)
+            hash32(0x00), // vrf output (filler)
+            0L, // body size (filler)
+            bodyHash,
+            0L, // opcert counter
+            12L, // protocol major (Dijkstra)
+            0L, // protocol minor
+            new byte[] {(byte) 0xf6}); // rawHeader (filler — the index does not hash it)
+    return new BlockView(
+        Era.DIJKSTRA.blockArm(), header, header.rawHeader(), segments, new byte[] {(byte) 0xf6});
   }
 }
