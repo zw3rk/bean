@@ -48,6 +48,21 @@ final class SentryEventJsonTest {
   }
 
   @Test
+  void rendersWellFormedJsonWithoutLeadingComma() {
+    // Regression: the first field (schema_version) used the comma-prefixed `num` helper, emitting
+    // `{,"schema_version":…` — invalid JSON that ClickHouse's JSONEachRow rejected on load
+    // (CANNOT_PARSE_INPUT_ASSERTION_FAILED), so events.jsonl never reached the analytics store.
+    String json =
+        SentryEventJson.toJson(
+            env(new SentryPayload.PeerEvent("peer_handshake_complete", "outbound", "", 0, 0, "")));
+    assertTrue(json.startsWith("{\"schema_version\":"), json);
+    assertFalse(json.startsWith("{,"), "stray leading comma: " + json);
+    assertFalse(json.contains("{,"), json);
+    assertFalse(json.contains(",,"), json);
+    assertTrue(json.endsWith("}"), json);
+  }
+
+  @Test
   void peerEventRendersGeoFieldsAsSnakeCase() {
     String json =
         SentryEventJson.toJson(

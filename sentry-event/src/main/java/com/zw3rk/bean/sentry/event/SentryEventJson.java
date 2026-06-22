@@ -30,7 +30,7 @@ public final class SentryEventJson {
   public static String toJson(SentryEvent e) {
     StringBuilder b = new StringBuilder(256);
     b.append('{');
-    num(b, "schema_version", e.schemaVersion());
+    firstNum(b, "schema_version", e.schemaVersion());
     str(b, "event_id", e.eventId());
     str(b, "sensor_id", e.sensorId());
     str(b, "sensor_boot_id", e.sensorBootId());
@@ -125,6 +125,10 @@ public final class SentryEventJson {
   // First field of an object (no leading comma); the rest use the comma-prefixed helpers.
   private static void firstHex(StringBuilder b, String key, byte[] v) {
     b.append('"').append(key).append("\":").append(quote(HexFormat.of().formatHex(v)));
+  }
+
+  private static void firstNum(StringBuilder b, String key, long v) {
+    b.append('"').append(key).append("\":").append(v);
   }
 
   private static void str(StringBuilder b, String key, String v) {
