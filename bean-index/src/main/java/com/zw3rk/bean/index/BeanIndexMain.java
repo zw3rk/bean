@@ -190,6 +190,15 @@ public final class BeanIndexMain {
       System.out.println("[bean-index] no --snapshot/--immutabledb given; serving an empty index");
     }
 
+    // With no settled block store (no --immutabledb) but a live relay, retain a bounded window of
+    // followed blocks in memory so the Ogmios firehose can stream the tip (nextBlock serves whole
+    // blocks). Full-history streaming still needs --immutabledb.
+    InMemoryBlockStore tipBlocks = null;
+    if (blockStore == null && opts.get("--relay-host") != null) {
+      tipBlocks = new InMemoryBlockStore(10_000);
+      blockStore = tipBlocks;
+    }
+
     TxSubmitter submitter = submitterFor(opts);
 
     Servers servers =
@@ -205,7 +214,7 @@ public final class BeanIndexMain {
                 port(opts, "--rich-port", 1443)),
             handleIndex);
 
-    Thread follow = liveFollow(opts, ingestor);
+    Thread follow = liveFollow(opts, ingestor, tipBlocks);
 
     ImmutableDb dbToClose = db;
     Runtime.getRuntime()
@@ -276,7 +285,8 @@ public final class BeanIndexMain {
    * Start a long-running live-follow thread (reconnect with backoff), or null if no relay
    * configured.
    */
-  private static Thread liveFollow(Map<String, String> opts, IndexIngestor ingestor) {
+  private static Thread liveFollow(
+      Map<String, String> opts, IndexIngestor ingestor, InMemoryBlockStore tipBlocks) {
     String host = opts.get("--relay-host");
     if (host == null) {
       return null;
@@ -291,8 +301,10 @@ public final class BeanIndexMain {
                   while (!Thread.currentThread().isInterrupted()) {
                     try {
                       // A large bound per pass; runOnce returns at end-of-batch, then we reconnect.
+                      // tipBlocks (nullable) retains followed blocks for the Ogmios firehose.
                       new ChainSyncFollower(
-                              ingestor, new N2nBlockSource(host, relayPort, magic, 100_000))
+                              ingestor,
+                              new N2nBlockSource(host, relayPort, magic, 100_000, tipBlocks))
                           .runOnce();
                     } catch (Exception e) {
                       System.out.println("[bean-index] follow error (retrying): " + e.getMessage());

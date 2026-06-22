@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.ingest;
 
+import com.zw3rk.bean.index.InMemoryBlockStore;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
@@ -53,40 +54,57 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
   private final long networkMagic;
   private final int maxBlocks;
   private final int connectTimeoutMillis;
+  // Nullable: when set, each followed (Conway-tip) block's verbatim bytes are retained here so the
+  // Ogmios firehose can stream the tip on a snapshot+follow deployment with no settled block store.
+  private final InMemoryBlockStore tipBlocks;
 
   public N2nBlockSource(String host, int port, long networkMagic, int maxBlocks) {
-    this(host, port, networkMagic, maxBlocks, 10_000);
+    this(host, port, networkMagic, maxBlocks, 10_000, null);
   }
 
-  public N2nBlockSource(String host, int port, long networkMagic, int maxBlocks, int connectTimeoutMillis) {
+  public N2nBlockSource(
+      String host, int port, long networkMagic, int maxBlocks, InMemoryBlockStore tipBlocks) {
+    this(host, port, networkMagic, maxBlocks, 10_000, tipBlocks);
+  }
+
+  public N2nBlockSource(
+      String host,
+      int port,
+      long networkMagic,
+      int maxBlocks,
+      int connectTimeoutMillis,
+      InMemoryBlockStore tipBlocks) {
     this.host = host;
     this.port = port;
     this.networkMagic = networkMagic;
     this.maxBlocks = maxBlocks;
     this.connectTimeoutMillis = connectTimeoutMillis;
+    this.tipBlocks = tipBlocks;
   }
 
   @Override
   public void stream(Optional<IndexPoint> resumeFrom, Consumer<ChainEvent> sink) throws Exception {
-    Point start =
-        resumeFrom.map(p -> Point.at(p.slot(), p.hash())).orElse(Point.ORIGIN);
+    Point start = resumeFrom.map(p -> Point.at(p.slot(), p.hash())).orElse(Point.ORIGIN);
 
     try (Mux mux = Mux.connectTcp(host, port, connectTimeoutMillis)) {
       HandshakeResult handshake =
           HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
       if (!(handshake instanceof HandshakeResult.Accepted)) {
-        throw new IllegalStateException("N2N handshake refused by " + host + ":" + port + ": " + handshake);
+        throw new IllegalStateException(
+            "N2N handshake refused by " + host + ":" + port + ": " + handshake);
       }
 
       ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
 
-      // Position the cursor: at our resume point if the peer still has it, else fall back to origin.
+      // Position the cursor: at our resume point if the peer still has it, else fall back to
+      // origin.
       ChainSyncMessage intersect = chainSync.findIntersect(List.of(start));
       if (!(intersect instanceof ChainSyncMessage.IntersectFound) && !start.isOrigin()) {
         intersect = chainSync.findIntersect(List.of(Point.ORIGIN));
       }
-      chainSync.requestNext(); // the first reply is a RollBackward to the intersection — cursor only
+      chainSync
+          .requestNext(); // the first reply is a RollBackward to the intersection — cursor only
 
       // Bound by blocks *followed* (RollForward messages), not Conway blocks *delivered*, so a
       // pre-Conway range (e.g. Preview's Babbage genesis, which we skip) still terminates the call.
@@ -106,8 +124,10 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
   }
 
   /** Block-fetch + decode a rolled-forward Conway block and emit it; false if not Conway. */
-  private static boolean emitRollForward(
-      ChainSyncMessage.RollForward rollForward, BlockFetchClient blockFetch, Consumer<ChainEvent> sink) {
+  private boolean emitRollForward(
+      ChainSyncMessage.RollForward rollForward,
+      BlockFetchClient blockFetch,
+      Consumer<ChainEvent> sink) {
     BlockHeader header = BlockHeader.decode(rollForward.header());
     if (!header.isConway()) {
       return false; // bean-index is Conway-only; skip pre-Conway/unknown eras
@@ -121,13 +141,20 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
     if (!view.isConway()) {
       return false;
     }
+    if (tipBlocks != null) {
+      // Retain the verbatim block so the Ogmios firehose can stream the tip (nextBlock serves whole
+      // blocks); a snapshot+follow deployment has no settled block store otherwise.
+      tipBlocks.put(header.blockNo(), header.headerHash(), bodies.get(0));
+    }
     ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
-    IngestBlock block = new IngestBlock(new IndexPoint(header.slot(), header.headerHash()), header.blockNo(), body);
+    IngestBlock block =
+        new IngestBlock(new IndexPoint(header.slot(), header.headerHash()), header.blockNo(), body);
     sink.accept(new ChainEvent.RollForward(block));
     return true;
   }
 
-  private static void emitRollBackward(ChainSyncMessage.RollBackward rollBackward, Consumer<ChainEvent> sink) {
+  private static void emitRollBackward(
+      ChainSyncMessage.RollBackward rollBackward, Consumer<ChainEvent> sink) {
     Point point = rollBackward.point();
     if (point.isOrigin()) {
       sink.accept(new ChainEvent.RollBackwardToOrigin());
