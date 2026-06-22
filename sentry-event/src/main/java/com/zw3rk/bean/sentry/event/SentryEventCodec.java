@@ -245,6 +245,13 @@ public final class SentryEventCodec {
         String peerAsnOrg = "";
         String peerCountry = "";
         String sensorRegion = "";
+        // The 4 geo fields were appended together (7 → 11), so they are read all-or-nothing. If a
+        // future revision appends fields incrementally (e.g. arity 9), read each guarded by its own
+        // position (arity >= 8/9/10/11) instead — a single >= 11 gate would default the present
+        // ones.
+        // An arity > 11 (a still-newer sensor) is fine: the payload is the envelope's last element,
+        // so the unread tail is simply ignored (the append-only contract: old readers drop new
+        // trailing fields).
         if (arity >= 11) {
           peerAsn = r.readUInt();
           peerAsnOrg = r.readTextString();
