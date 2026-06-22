@@ -72,7 +72,9 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0017-unified-n2n-diffusion-layer.md](decisions/0017-unified-n2n-diffusion-layer.md) — ADR-0017: Unified N2N diffusion layer — the duplex `N2nDuplex` bundle
 - [decisions/0018-genesis-sync-full-historical-validation.md](decisions/0018-genesis-sync-full-historical-validation.md) — ADR-0018: Sync from genesis — full historical validation
 - [decisions/0019-adopt-okf-for-lode.md](decisions/0019-adopt-okf-for-lode.md) — ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`
+- [decisions/0020-history-truncation.md](decisions/0020-history-truncation.md) — ADR-0020: Configurable history truncation (chunked block store + pruning)
 - [glossary.md](glossary.md) — Glossary
+- [plan/bean-index-from-genesis.md](plan/bean-index-from-genesis.md) — bean-index — full-era indexing
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
 - [plan/bean-sentry-componentize.md](plan/bean-sentry-componentize.md) — bean-sentry — componentize onto master
 - [plan/bean-sentry-coordinator.md](plan/bean-sentry-coordinator.md) — bean-sentry-coordinator — body-dedup + R2 write broker
@@ -90,6 +92,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
 - [plan/from-genesis-sync-future-work.md](plan/from-genesis-sync-future-work.md) — From-genesis sync — deferred optimizations & future work
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
+- [plan/history-truncation.md](plan/history-truncation.md) — Configurable history truncation — implementation record
 - [plan/honest-enforcing-node.md](plan/honest-enforcing-node.md) — Honest enforcing node — the umbrella plan
 - [plan/increment-6-handoff.md](plan/increment-6-handoff.md) — Increment 6 (live pparams via governance) — session handoff & continuation
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)
@@ -111,6 +114,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-16-oracle-match-validation.md](reports/2026-06-16-oracle-match-validation.md) — Oracle-match validation — phase-1, phase-2, and G1 cross-boundary
 - [reports/2026-06-18-principles-architecture-review.md](reports/2026-06-18-principles-architecture-review.md) — Principles & architecture review — SOLID/CLEAN + the 4 core principles
 - [research/bean-sentry/code-review.md](research/bean-sentry/code-review.md) — Sentry stack — critical code review
+- [research/bean-sentry/connection-reset-rca.md](research/bean-sentry/connection-reset-rca.md) — RCA — sentry outbound connection resets
 - [research/bean-sentry/coordinator-bloom-cost.md](research/bean-sentry/coordinator-bloom-cost.md) — Coordinator known-bodies bloom — rebuild cost & scaling
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)

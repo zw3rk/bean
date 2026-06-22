@@ -28,3 +28,4 @@ title: "decisions/ index"
 - [ADR-0017: Unified N2N diffusion layer — the duplex `N2nDuplex` bundle](0017-unified-n2n-diffusion-layer.md)
 - [ADR-0018: Sync from genesis — full historical validation](0018-genesis-sync-full-historical-validation.md)
 - [ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`](0019-adopt-okf-for-lode.md)
+- [ADR-0020: Configurable history truncation (chunked block store + pruning)](0020-history-truncation.md)

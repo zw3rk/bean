@@ -9,4 +9,5 @@ title: "research/bean-sentry/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Sentry stack — critical code review](code-review.md)
+- [RCA — sentry outbound connection resets](connection-reset-rca.md)
 - [Coordinator known-bodies bloom — rebuild cost & scaling](coordinator-bloom-cost.md)
