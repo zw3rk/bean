@@ -29,6 +29,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -44,7 +45,13 @@ final class ImmutableDbTest {
   private static byte[] hash(int b) {
     byte[] h = new byte[32];
     h[31] = (byte) b;
+    h[30] = (byte) (b >> 8); // keep hashes unique past 255 blocks (prune/concurrency tests)
     return h;
+  }
+
+  /** A store that seals after every block (< one record ≈ 64 B) — one block per segment. */
+  private static ImmutableDb perBlockSegments(Path store) {
+    return new ImmutableDb(store, new SealPolicy(40, 0, 0));
   }
 
   private static byte[] body(int b) {
@@ -203,18 +210,21 @@ final class ImmutableDbTest {
 
   @Test
   void ignoresATruncatedTailRecord(@TempDir Path dir) throws Exception {
-    Path file = dir.resolve("immutable");
-    try (ImmutableDb db = new ImmutableDb(file)) {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(store)) {
       db.append(0, 100, hash(0), header(0), body(0));
       db.append(1, 200, hash(1), header(1), body(1));
     }
-    // Simulate a crash mid-append: chop the file mid-way through the last record.
-    long full = java.nio.file.Files.size(file);
+    // Simulate a crash mid-append: chop the active segment file mid-way through the last record,
+    // and drop the index sidecar (a crash before close leaves none) so the reopen scans.
+    java.nio.file.Files.delete(store.resolve("index"));
+    Path seg0 = store.resolve("seg-00000000.dat");
+    long full = java.nio.file.Files.size(seg0);
     try (var ch =
-        java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.WRITE)) {
+        java.nio.channels.FileChannel.open(seg0, java.nio.file.StandardOpenOption.WRITE)) {
       ch.truncate(full - 2);
     }
-    try (ImmutableDb db = new ImmutableDb(file)) {
+    try (ImmutableDb db = new ImmutableDb(store)) {
       assertEquals(1, db.size(), "the half-written tail record is dropped");
       assertEquals(0, db.tip().orElseThrow().blockNo());
       assertFalse(db.get(hash(1)).isPresent());
@@ -253,11 +263,11 @@ final class ImmutableDbTest {
 
   @Test
   void persistsAndLoadsTheIndexSidecar(@TempDir Path dir) {
-    // M8-net #30: close writes a <db>.idx sidecar; the next open loads it (skipping the full-file
-    // rebuildIndex scan) and reproduces the exact state.
-    Path file = dir.resolve("immutable");
+    // close writes a segment-aware <dir>/index sidecar; the next open loads it (skipping the
+    // per-segment scan) and reproduces the exact state.
+    Path store = dir.resolve("immutable");
     for (int i = 0; i < 5; i++) {
-      try (ImmutableDb db = new ImmutableDb(file)) {
+      try (ImmutableDb db = new ImmutableDb(store)) {
         if (i == 0) {
           for (int b = 0; b < 5; b++) {
             db.append(b, 100L * b, hash(b), header(b), body(b));
@@ -265,8 +275,8 @@ final class ImmutableDbTest {
         }
       }
     }
-    assertTrue(Files.exists(dir.resolve("immutable.idx")), "the index sidecar is written on close");
-    try (ImmutableDb db = new ImmutableDb(file)) {
+    assertTrue(Files.exists(store.resolve("index")), "the index sidecar is written on close");
+    try (ImmutableDb db = new ImmutableDb(store)) {
       assertEquals(5, db.size(), "loaded from the sidecar");
       assertEquals(4, db.tip().orElseThrow().blockNo());
       assertArrayEquals(
@@ -277,23 +287,205 @@ final class ImmutableDbTest {
 
   @Test
   void staleSidecarFallsBackToRebuild(@TempDir Path dir) throws Exception {
-    // If the data file changed since the sidecar was written (e.g. a crash left an un-indexed
-    // tail),
-    // the size check rejects the sidecar and a full rebuild runs — so the index always matches
-    // disk.
-    Path file = dir.resolve("immutable");
-    try (ImmutableDb db = new ImmutableDb(file)) {
+    // If a segment changed since the sidecar was written (e.g. a crash left an un-indexed tail),
+    // the
+    // per-segment size check rejects the sidecar and a full scan runs — so the index matches disk.
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(store)) {
       db.append(0, 100, hash(0), header(0), body(0));
       db.append(1, 200, hash(1), header(1), body(1));
     }
-    // Append a half-written/garbage tail straight to the data file → size now exceeds the
+    // Append a half-written/garbage tail to the active segment → its size now exceeds the
     // sidecar's.
-    Files.write(file, new byte[] {1, 2, 3, 4, 5, 6, 7, 8}, StandardOpenOption.APPEND);
-    try (ImmutableDb db = new ImmutableDb(file)) {
-      // The sidecar (stale size) is ignored; rebuildIndex recovers the 2 complete records, dropping
-      // the garbage tail.
+    Files.write(
+        store.resolve("seg-00000000.dat"),
+        new byte[] {1, 2, 3, 4, 5, 6, 7, 8},
+        StandardOpenOption.APPEND);
+    try (ImmutableDb db = new ImmutableDb(store)) {
+      // The sidecar (stale size) is ignored; the scan recovers the 2 complete records, dropping the
+      // garbage tail.
       assertEquals(2, db.size(), "rebuilt, not loaded from the stale sidecar");
       assertEquals(1, db.tip().orElseThrow().blockNo());
+    }
+  }
+
+  // ---- chunked store: segment rollover, migration, prune (ADR-0020 S2/S3) ----------------------
+
+  @Test
+  void rollsOverToMultipleSegments(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = perBlockSegments(store)) {
+      for (int i = 0; i < 5; i++) {
+        db.append(i, 100L * i, hash(i), header(i), body(i));
+      }
+      assertEquals(5, db.size());
+      assertEquals(
+          3, db.next(hash(2)).orElseThrow().blockNo(), "next() crosses a segment boundary");
+      assertArrayEquals(body(4), db.get(hash(4)).orElseThrow().body());
+    }
+    try (var files = java.nio.file.Files.list(store)) {
+      long segs = files.filter(p -> p.getFileName().toString().startsWith("seg-")).count();
+      assertTrue(segs >= 2, "the chain spans multiple segment files (was " + segs + ")");
+    }
+    try (ImmutableDb db = perBlockSegments(store)) { // reopen via the sidecar
+      assertEquals(5, db.size());
+      assertEquals(4, db.tip().orElseThrow().blockNo());
+      assertArrayEquals(body(0), db.get(hash(0)).orElseThrow().body());
+    }
+  }
+
+  @Test
+  void migratesALegacySingleFileStore(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    // Build a legacy single-FILE store at the store path (the record format is identical, so a bare
+    // Segment writing to that path produces exactly what the old single-file ImmutableDb wrote).
+    try (Segment legacy = new Segment(0, store)) {
+      legacy.scan();
+      legacy.append(0, 100, hash(0), header(0), body(0));
+      legacy.append(1, 200, hash(1), header(1), body(1));
+    }
+    java.nio.file.Files.writeString(dir.resolve("immutable.idx"), "stale legacy sidecar");
+    assertTrue(java.nio.file.Files.isRegularFile(store), "precondition: a legacy single file");
+
+    try (ImmutableDb db = new ImmutableDb(store)) {
+      assertEquals(2, db.size(), "the legacy blocks are read after migration");
+      assertEquals(1, db.tip().orElseThrow().blockNo());
+      assertArrayEquals(body(1), db.get(hash(1)).orElseThrow().body());
+      db.append(2, 300, hash(2), header(2), body(2));
+      assertEquals(3, db.size());
+    }
+    assertTrue(java.nio.file.Files.isDirectory(store), "now a chunked directory");
+    assertTrue(
+        java.nio.file.Files.exists(store.resolve("seg-00000000.dat")), "legacy adopted as seg 0");
+    assertFalse(
+        java.nio.file.Files.exists(dir.resolve("immutable.idx")), "stale legacy sidecar dropped");
+  }
+
+  @Test
+  void firstSlotAndHoldsGenesis(@TempDir Path dir) {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
+      assertTrue(db.firstSlot().isEmpty());
+      assertFalse(db.holdsGenesis());
+      db.append(0, 100, hash(0), header(0), body(0));
+      assertEquals(OptionalLong.of(100), db.firstSlot());
+      assertTrue(db.holdsGenesis(), "rooted at block 0");
+    }
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("snap"))) {
+      db.append(10, 1000, hash(10), header(10), body(10)); // snapshot-bootstrapped above block 0
+      assertFalse(db.holdsGenesis());
+      assertEquals(OptionalLong.of(1000), db.firstSlot());
+    }
+  }
+
+  @Test
+  void pruneNeverTouchesTheActiveSegment(@TempDir Path dir) {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) { // one (unlimited) segment
+      for (int i = 0; i < 4; i++) {
+        db.append(i, 100L * i, hash(i), header(i), body(i));
+      }
+      assertEquals(0, db.pruneBelow(Long.MAX_VALUE), "the active segment is never pruned");
+      assertEquals(4, db.size());
+    }
+  }
+
+  @Test
+  void pruneBelowDropsWholeSegmentsBelowTheHorizon(@TempDir Path dir) {
+    try (ImmutableDb db = perBlockSegments(dir.resolve("immutable"))) {
+      for (int i = 0; i < 10; i++) {
+        db.append(i, 100L * i, hash(i), header(i), body(i)); // slots 0..900, one per segment
+      }
+      assertEquals(5, db.pruneBelow(450), "blocks with slot < 450 (0..4) are dropped");
+      assertEquals(5, db.size());
+      assertTrue(db.get(hash(4)).isEmpty(), "slot 400 < 450 ⇒ pruned");
+      assertTrue(db.get(hash(5)).isPresent(), "slot 500 ≥ 450 ⇒ kept");
+      assertEquals(9, db.tip().orElseThrow().blockNo(), "tip unchanged");
+      assertEquals(OptionalLong.of(500), db.firstSlot());
+      assertFalse(db.holdsGenesis(), "block 0 pruned");
+      assertEquals(5, db.next(null).orElseThrow().blockNo(), "next(origin) is the new first block");
+    }
+  }
+
+  @Test
+  void prunedStoreSurvivesReopen(@TempDir Path dir) {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = perBlockSegments(store)) {
+      for (int i = 0; i < 10; i++) {
+        db.append(i, 100L * i, hash(i), header(i), body(i));
+      }
+      db.pruneBelow(450); // keep 5..9
+    }
+    try (ImmutableDb db = perBlockSegments(store)) { // reopen via the sidecar (now segment-pruned)
+      assertEquals(5, db.size());
+      assertTrue(db.get(hash(0)).isEmpty());
+      assertTrue(db.get(hash(7)).isPresent());
+      assertEquals(9, db.tip().orElseThrow().blockNo());
+      assertEquals(OptionalLong.of(500), db.firstSlot());
+    }
+  }
+
+  @Test
+  void survivesACrashMidPrune(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = perBlockSegments(store)) {
+      for (int i = 0; i < 10; i++) {
+        db.append(i, 100L * i, hash(i), header(i), body(i));
+      }
+    }
+    // A crash partway through a prune leaves some segments unlinked, some not, and a stale sidecar
+    // —
+    // unlink the two oldest segs by hand. The surviving files must reopen to a consistent suffix.
+    java.nio.file.Files.delete(store.resolve("seg-00000000.dat"));
+    java.nio.file.Files.delete(store.resolve("seg-00000001.dat"));
+    try (ImmutableDb db = perBlockSegments(store)) {
+      assertEquals(8, db.size(), "the surviving segments form a consistent suffix");
+      assertTrue(db.get(hash(0)).isEmpty());
+      assertTrue(db.get(hash(2)).isPresent());
+      assertEquals(9, db.tip().orElseThrow().blockNo());
+      assertEquals(2, db.next(null).orElseThrow().blockNo());
+    }
+  }
+
+  @Test
+  void servesConcurrentReadsWhilePruning(@TempDir Path dir) throws Exception {
+    int n = 300; // > 256 ⇒ exercises multi-byte hashes
+    try (ImmutableDb db = perBlockSegments(dir.resolve("immutable"))) {
+      for (int i = 0; i < n; i++) {
+        db.append(i, 100L * i, hash(i), header(i), body(i));
+      }
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+      AtomicBoolean pruning = new AtomicBoolean(true);
+      List<Thread> readers = new ArrayList<>();
+      for (int r = 0; r < 4; r++) {
+        Thread reader =
+            new Thread(
+                () -> {
+                  try {
+                    while (pruning.get()) {
+                      int b = (int) (Math.random() * n);
+                      db.get(hash(b))
+                          .ifPresent(
+                              sb ->
+                                  assertArrayEquals(
+                                      body((int) sb.blockNo()),
+                                      sb.body(),
+                                      "a block read concurrently with a prune must be intact"));
+                    }
+                  } catch (Throwable e) {
+                    failure.set(e);
+                  }
+                });
+        reader.start();
+        readers.add(reader);
+      }
+      for (long h = 0; h <= 100L * n; h += 2_000) {
+        db.pruneBelow(h);
+      }
+      pruning.set(false);
+      for (Thread reader : readers) {
+        reader.join();
+      }
+      assertNull(failure.get(), () -> "a concurrent reader failed: " + failure.get());
+      assertEquals(n - 1, db.tip().orElseThrow().blockNo(), "the tip is never pruned");
     }
   }
 }

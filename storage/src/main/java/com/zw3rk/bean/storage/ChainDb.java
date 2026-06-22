@@ -323,15 +323,15 @@ public final class ChainDb implements AutoCloseable {
   /**
    * Up to {@code max} checkpoints for a ChainSync {@code MsgFindIntersect}, newest first: the tip
    * plus ancestors at exponentially growing offsets back from it (0, 1, 2, 4, 8, …), spanning the
-   * volatile/immutable boundary. Offering this list — rather than the tip alone — lets a peer locate
-   * the deepest <em>common</em> ancestor even when our tip is on a losing fork (e.g. a block we
-   * forged that lost the height race): a single-point intersect returns {@code IntersectNotFound}
-   * for an off-chain tip and the follow then wedges, re-offering the same dead tip forever; the
-   * spaced list re-anchors on the shared block so the longer chain can be fetched and adopted. The
-   * exponential spacing keeps the list short (~log₂ of the fork depth) while still reaching the full
-   * {@code k}-deep volatile fragment. Empty when the chain is empty. (Read pattern matches {@link
-   * #next}: not globally synchronised, so a concurrent {@code addBlock} may make a deep checkpoint
-   * marginally stale — harmless for a best-effort intersect hint.)
+   * volatile/immutable boundary. Offering this list — rather than the tip alone — lets a peer
+   * locate the deepest <em>common</em> ancestor even when our tip is on a losing fork (e.g. a block
+   * we forged that lost the height race): a single-point intersect returns {@code
+   * IntersectNotFound} for an off-chain tip and the follow then wedges, re-offering the same dead
+   * tip forever; the spaced list re-anchors on the shared block so the longer chain can be fetched
+   * and adopted. The exponential spacing keeps the list short (~log₂ of the fork depth) while still
+   * reaching the full {@code k}-deep volatile fragment. Empty when the chain is empty. (Read
+   * pattern matches {@link #next}: not globally synchronised, so a concurrent {@code addBlock} may
+   * make a deep checkpoint marginally stale — harmless for a best-effort intersect hint.)
    */
   public List<StoredBlock> recentCheckpoints(int max) {
     StoredBlock tip = tip().orElse(null);
@@ -371,6 +371,38 @@ public final class ChainDb implements AutoCloseable {
       recentSize = recent.size();
     }
     return immutable.size() + recentSize;
+  }
+
+  /** The slot of the oldest retained block across both stores, or empty when empty (ADR-0020). */
+  public synchronized java.util.OptionalLong firstSlot() {
+    if (immutable.size() > 0) {
+      return immutable.firstSlot();
+    }
+    StoredBlock first = recent.peekFirst();
+    return first == null
+        ? java.util.OptionalLong.empty()
+        : java.util.OptionalLong.of(first.slotNo());
+  }
+
+  /**
+   * True when the oldest block we hold is block 0, so the origin is a valid intersection to serve
+   * from. The chain's first block lives in the settled store once anything has settled, otherwise
+   * in the volatile fragment (ADR-0020 §4 — the relay origin-intersect fix reads this).
+   */
+  public synchronized boolean holdsGenesis() {
+    if (immutable.size() > 0) {
+      return immutable.holdsGenesis();
+    }
+    StoredBlock first = recent.peekFirst();
+    return first != null && first.blockNo() == 0;
+  }
+
+  /**
+   * Prune settled blocks older than {@code horizonSlot}, returning the number removed. Only the
+   * settled store is touched; the volatile (rollback-able) fragment is always retained (ADR-0020).
+   */
+  public long pruneBelow(long horizonSlot) {
+    return immutable.pruneBelow(horizonSlot);
   }
 
   @Override

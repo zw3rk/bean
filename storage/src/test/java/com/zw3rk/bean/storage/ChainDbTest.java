@@ -344,4 +344,45 @@ final class ChainDbTest {
           List.of(20L, 19L, 18L), blockNos(db.recentCheckpoints(3)), "respects max=3 (the newest)");
     }
   }
+
+  // ---- retention accessors + prune delegation (ADR-0020) ---------------------------------------
+
+  @Test
+  void holdsGenesisAndFirstSlotAcrossTheBoundary(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 2)) {
+      assertFalse(db.holdsGenesis(), "an empty chain does not hold genesis");
+      assertTrue(db.firstSlot().isEmpty());
+      for (int i = 0; i < 5; i++) {
+        db.addBlock(block(i)); // 0,1,2 settle; 3,4 volatile
+      }
+      assertTrue(db.holdsGenesis(), "chain rooted at block 0");
+      assertEquals(java.util.OptionalLong.of(0), db.firstSlot(), "block 0 sits at slot 0");
+    }
+  }
+
+  @Test
+  void doesNotHoldGenesisWhenRootedAboveBlockZero(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 5)) {
+      assertTrue(
+          db.addBlock(
+              new ChainDb.Block(10, 1000, hash(10), hash(9), new byte[] {110}, new byte[] {10})));
+      assertFalse(db.holdsGenesis(), "volatile-only chain rooted at block 10");
+      assertEquals(java.util.OptionalLong.of(1000), db.firstSlot());
+    }
+  }
+
+  @Test
+  void pruneBelowDelegatesToTheSettledStore(@TempDir Path dir) {
+    // k=1 settles everything but the tip into the immutable store; a tiny seal makes each block its
+    // own segment, so a horizon above the settled slots prunes them.
+    try (ChainDb db =
+        new ChainDb(new ImmutableDb(dir.resolve("immutable"), new SealPolicy(40, 0, 0)), 1)) {
+      for (int i = 0; i < 6; i++) {
+        db.addBlock(block(i)); // slots 0..500; 0..4 settle, 5 volatile
+      }
+      assertEquals(3, db.pruneBelow(300), "settled blocks with slot < 300 (0,1,2) are dropped");
+      assertTrue(db.get(hash(0)).isEmpty());
+      assertTrue(db.get(hash(5)).isPresent(), "the tip is retained");
+    }
+  }
 }

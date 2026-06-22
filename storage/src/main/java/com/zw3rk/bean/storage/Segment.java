@@ -131,6 +131,22 @@ final class Segment implements AutoCloseable {
   }
 
   /**
+   * Restore this segment's metadata from the persisted index sidecar instead of scanning the file —
+   * the dominant startup cost for a large store. The caller has already verified the sidecar's
+   * recorded {@code byteLen} matches the file size, so the records are exactly those the sidecar
+   * carries.
+   */
+  void restore(
+      long firstBlock, long lastBlock, long firstSlot, long lastSlot, long byteLen, long count) {
+    this.firstBlock = firstBlock;
+    this.lastBlock = lastBlock;
+    this.firstSlot = firstSlot;
+    this.lastSlot = lastSlot;
+    this.appendOffset = byteLen;
+    this.count = count;
+  }
+
+  /**
    * Scan the file on open, returning its records in chain order and setting metadata + the append
    * offset. A half-written tail record (a crash mid-append) is dropped — the append offset is set
    * to the end of the last intact record, so the next append overwrites the garbage tail.
