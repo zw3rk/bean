@@ -81,6 +81,12 @@ public final class PeerSelectionLoop {
    */
   public static final int MAX_COOLOFF_ENTRIES = 8192;
 
+  /**
+   * A connection up at least this long was productive — its later drop restarts (not escalates) the
+   * cool-off; a shorter-lived drop (accept-then-reset, Pattern B) keeps escalating.
+   */
+  public static final long PRODUCTIVE_UPTIME_NANOS = 10_000_000_000L; // 10 s
+
   private final ConnectionManager connectionManager;
   private final PeerSelectionPolicy policy;
   private final Executor jobExecutor;
@@ -102,6 +108,9 @@ public final class PeerSelectionLoop {
   // state).
   private final Map<PeerAddress, Long> cooloffUntilNanos = new LinkedHashMap<>();
   private final Map<PeerAddress, Integer> cooloffStrikes = new LinkedHashMap<>();
+  // When each established connection came up — so a reap can tell a productive (long-lived) drop
+  // from an accept-then-immediately-reset (Pattern B), and only escalate the latter's cool-off.
+  private final Map<PeerAddress, Long> establishedNanos = new LinkedHashMap<>();
   private final Set<PeerAddress> ipPromoteCold = new LinkedHashSet<>();
   private final Set<PeerAddress> ipPromoteWarm = new LinkedHashSet<>();
   private final Set<PeerAddress> ipDemoteHot = new LinkedHashSet<>();
@@ -351,9 +360,10 @@ public final class PeerSelectionLoop {
       established.add(peer);
       connectFailures.remove(peer);
       metrics.clearFailures(peer); // reachable again → restore its quality
-      // NB: do NOT clear the cool-off here — a peer that ACCEPTS then immediately RSTs (Pattern B)
-      // would clear its strikes every connect and never escalate. Clear it only once it ACTIVATES
-      // (became a productive hot capture peer) — see completeActivate.
+      establishedNanos.put(peer, System.nanoTime()); // start its uptime clock (cool-off escalation)
+      // NB: the cool-off is NOT cleared on connect/activate — a peer that ACCEPTS then immediately
+      // RSTs (Pattern B) passes both without doing real work. It is cleared only when a connection
+      // that stayed up a meaningful time finally drops (productive) — see reapDeadConnections.
     } else {
       metrics.recordFailure(peer); // a failing peer is deprioritised by byQuality
       if (connectFailures.merge(peer, 1, Integer::sum) >= MAX_CONNECT_RETRIES) {
@@ -376,7 +386,6 @@ public final class PeerSelectionLoop {
     if (established.contains(peer)) {
       active.add(peer);
       metrics.clearTepid(peer); // fully participating again
-      clearCoolOff(peer); // proved productive (hot capture peer) — earns a clean slate now
     }
   }
 
@@ -391,6 +400,7 @@ public final class PeerSelectionLoop {
     connections.remove(peer);
     established.remove(peer);
     active.remove(peer);
+    establishedNanos.remove(peer);
     metrics.clearTepid(peer);
   }
 
@@ -409,7 +419,10 @@ public final class PeerSelectionLoop {
             dead.add(peer);
           }
         });
+    long now = System.nanoTime();
     for (PeerAddress peer : dead) {
+      long uptimeNanos = now - establishedNanos.getOrDefault(peer, now);
+      establishedNanos.remove(peer);
       safe(connections.remove(peer)::close); // idempotent — frees the mux if not already
       established.remove(peer);
       active.remove(peer);
@@ -419,6 +432,13 @@ public final class PeerSelectionLoop {
       ipDemoteWarm.remove(peer);
       metrics.recordFailure(peer);
       if (!localRoots.contains(peer)) {
+        // A connection that stayed up a meaningful time was productive — restart its backoff at
+        // base
+        // rather than escalating. An accept-then-immediately-reset (Pattern B, < PRODUCTIVE_UPTIME)
+        // keeps its strikes, so it escalates exponentially and stops being hammered.
+        if (uptimeNanos >= PRODUCTIVE_UPTIME_NANOS) {
+          cooloffStrikes.remove(peer);
+        }
         known.remove(peer); // a peer that dropped us is gone from known until re-discovered…
         coolOff(peer); // …held out of re-discovery for a backoff, so we don't immediately re-dial
       }
@@ -454,12 +474,6 @@ public final class PeerSelectionLoop {
       return false;
     }
     return true;
-  }
-
-  /** Clear an address's cool-off after a productive connect — it earned a clean slate. */
-  private void clearCoolOff(PeerAddress peer) {
-    cooloffUntilNanos.remove(peer);
-    cooloffStrikes.remove(peer);
   }
 
   private void completePeerShare(List<PeerAddress> shared) {
