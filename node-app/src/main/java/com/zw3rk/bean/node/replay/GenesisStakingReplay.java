@@ -19,11 +19,14 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.node.EpochSchedule;
@@ -75,6 +78,16 @@ public final class GenesisStakingReplay {
   // tablingEpoch + govActionLifetime (a RATIFY best-effort input, #48). Pruned to the live tabled
   // set so it stays bounded over a long replay.
   private final Map<GovActionId, Long> tablingEpoch = new HashMap<>();
+
+  // Recurring-enactment tracking (#42, the flip's behavior): when enabled, every epoch boundary
+  // runs RATIFY and APPLIES the result, threading the served pparams + the per-purpose enacted-id
+  // chain forward. servedPParams == null means disabled (the driver only folds stake/gov).
+  private byte[] servedPParams; // null = recurring enactment disabled
+  private GovRelation enactRelation = GovRelation.ROOT;
+  private CommitteeState ratifyCommittee;
+  private long ratifyGovActionLifetime;
+  private long firstRatifyEpoch = Long.MAX_VALUE;
+  private RatifyLoop.Outcome lastCandidate;
 
   public GenesisStakingReplay(
       LedgerState ledgerState, GovernanceTracker governance, EpochSchedule epochs) {
@@ -210,6 +223,60 @@ public final class GenesisStakingReplay {
     long target = epochs.epochOf(slot);
     while (ledgerState.currentEpoch() < target) {
       ledgerState.tickEpoch();
+      if (servedPParams != null && ledgerState.currentEpoch() >= firstRatifyEpoch) {
+        runEnactment(ledgerState.currentEpoch());
+      }
     }
+  }
+
+  /**
+   * Enable the recurring-enactment tick (#42 — the flip's behavior): from {@code bootstrapEpoch +
+   * 1}, every epoch boundary runs RATIFY ({@link GovernanceEnactment#enactForEpoch}) on the live
+   * state and <b>applies</b> the result, threading the served pparams + enacted-id chain forward.
+   * Seed with the genesis-era served pparams + initial committee; {@link #currentPParams} then
+   * reflects every enacted {@code ParameterChange}. This is exactly what the live flip does — the
+   * cert compares the per-boundary served pparams to a node oracle.
+   */
+  public void enableRatify(
+      byte[] genesisPParams, CommitteeState committee, long govActionLifetime, long bootstrapEpoch) {
+    this.servedPParams = genesisPParams.clone();
+    this.enactRelation = GovRelation.ROOT;
+    this.ratifyCommittee = committee;
+    this.ratifyGovActionLifetime = govActionLifetime;
+    this.firstRatifyEpoch = bootstrapEpoch + 1;
+  }
+
+  /**
+   * Run RATIFY for {@code epoch} on the live state and apply it: assemble the inputs (live DRep/SPO
+   * distributions + best-effort committee/expiry), enact, then thread the new served pparams + the
+   * enacted-id chain forward. Recorded as {@link #lastCandidate} for the oracle comparison.
+   */
+  private void runEnactment(long epoch) {
+    Inputs base = bestEffortInputs(ratifyGovActionLifetime, ratifyCommittee);
+    Inputs live =
+        LiveRatifyInputs.assemble(
+            governance.delegationState(),
+            c -> ledgerState.utxoStakeOf(c) + ledgerState.rewardBalanceOf(c),
+            livePoolStakes(ledgerState),
+            base.dRepExpired(),
+            base.committee(),
+            base.expiresAfter());
+    RatifyLoop.Outcome outcome =
+        GovernanceEnactment.enactForEpoch(
+            governance.govState(), servedPParams, enactRelation, epoch, live);
+    servedPParams = outcome.pparams();
+    enactRelation = outcome.enacted();
+    lastCandidate = outcome;
+  }
+
+  /** The served protocol parameters after recurring enactment (a defensive copy), or null if the
+   * tick is disabled. After each boundary this reflects every enacted ParameterChange. */
+  public byte[] currentPParams() {
+    return servedPParams == null ? null : servedPParams.clone();
+  }
+
+  /** The most recent epoch-boundary RATIFY outcome (enacted ids + served pparams), or null. */
+  public RatifyLoop.Outcome lastCandidate() {
+    return lastCandidate;
   }
 }

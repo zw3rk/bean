@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -96,6 +97,32 @@ final class GenesisStakingReplayTest {
 
     replay.advanceEpochTo(10_000_000L); // must not tick a state with no snapshots
     assertEquals(-1L, ls.currentEpoch());
+  }
+
+  // A minimal served-pparams CBOR array: 13 entries, idx 12 = protocol version [10, 0] (the same
+  // fixture RatifyMonitorTest uses — enough for enactForEpoch to read thresholds on an empty gov).
+  private static final byte[] PPARAMS =
+      HexFormat.of().parseHex("8D000000000000000000000000820A00");
+
+  // ---- recurring-enactment tick: track served pparams from genesis (#42, the flip's behavior) ---
+
+  @Test
+  void recurringEnactmentTracksServedPparamsFromGenesis() {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    LedgerState ls = new LedgerState();
+    GenesisStakingReplay replay = new GenesisStakingReplay(ls, new GovernanceTracker(), epochs);
+    replay.seedGenesis(); // epoch 0
+    replay.enableRatify(
+        PPARAMS, new CommitteeState(List.of(), Ratio.ZERO, false, false), 30L, /* bootstrap */ 0L);
+
+    replay.advanceEpochTo(epochs.firstSlotOf(3)); // cross boundaries into epoch 3
+
+    // The recurring enactment ran at each boundary (epochs 1,2,3); an empty gov state enacts nothing
+    // so the served pparams are threaded forward unchanged — the flip's no-change path, from genesis.
+    assertEquals(3L, ls.currentEpoch());
+    assertArrayEquals(PPARAMS, replay.currentPParams(), "no proposals ⇒ served pparams unchanged");
+    assertNotNull(replay.lastCandidate(), "a candidate was produced each boundary");
+    assertTrue(replay.lastCandidate().enactedIds().isEmpty(), "empty gov ⇒ nothing enacted");
   }
 
   // ---- proposal-expiry tracking (RATIFY best-effort input #48) ---------------------------------
