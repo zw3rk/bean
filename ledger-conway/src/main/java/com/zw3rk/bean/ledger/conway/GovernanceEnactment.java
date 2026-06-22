@@ -83,6 +83,11 @@ public final class GovernanceEnactment {
    */
   public static RatifyLoop.Outcome enactForEpoch(
       GovState govState, byte[] pparams, GovRelation enacted, long currentEpoch, Inputs inputs) {
+    // CIP-1694 bootstrap phase (Conway protocol major 9): the DRep gate is waived, non-voting SPOs
+    // abstain (rather than default-No), and the committee min-size gate is bypassed. Derived from
+    // the served pparams' protocol version, it ends automatically once an enacted HardForkInitiation
+    // bumps the major to 10 (upstream hardforkConwayBootstrapPhase).
+    boolean bootstrap = isBootstrap(pparams);
     List<RatifyLoop.Proposal> proposals = new ArrayList<>();
     for (Map.Entry<GovActionId, ProposalProcedure> e : govState.tabledProposals().entrySet()) {
       GovActionId id = e.getKey();
@@ -100,7 +105,7 @@ public final class GovernanceEnactment {
               inputs.totalActiveStake(),
               hardFork,
               noConfidence,
-              false); // bean is always post-bootstrap (PV >= 10)
+              bootstrap); // non-voting SPOs abstain during the Conway bootstrap phase
       Ratio committeeRatio =
           VoteTally.committeeAcceptedRatio(
               committeeVotes(inputs.committee(), votes.committeeVotes()));
@@ -127,7 +132,13 @@ public final class GovernanceEnactment {
         currentEpoch,
         status,
         pp -> RatifyThresholds.decode(pp).dRep(),
-        pp -> RatifyThresholds.decode(pp).pool());
+        pp -> RatifyThresholds.decode(pp).pool(),
+        GovernanceEnactment::isBootstrap);
+  }
+
+  /** Whether the served pparams is in the Conway bootstrap phase (protocol major 9). */
+  private static boolean isBootstrap(byte[] pparams) {
+    return Enact.protocolVersionOf(pparams).major() == 9;
   }
 
   /**

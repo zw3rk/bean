@@ -35,14 +35,26 @@ import java.lang.foreign.MemorySegment;
  * pass this body — e.g. {@code InfoAction}, which never ratifies, or a missing/too-small
  * committee).
  *
- * <p><b>Scope:</b> these implement the deployed (post-bootstrap, protocol major ≥ 10) behaviour —
- * bean's entire operational range (Conway from a snapshot, never the protocol-major-9 bootstrap
- * phase where DRep/SPO thresholds are reset to zero). The bootstrap-phase reset is therefore
- * intentionally not modelled.
+ * <p><b>Bootstrap phase (CIP-1694, protocol major 9):</b> while the chain is in the Conway
+ * bootstrap phase the ratification rules differ, ported verbatim from upstream {@code
+ * Conway/Governance/Internal.hs} ({@code hardforkConwayBootstrapPhase}): the DRep voting thresholds
+ * reset to the all-zero default (so the DRep gate auto-passes — DReps are not yet active), and the
+ * committee's minimum-size health gate is bypassed (the committee votes with its quorum regardless
+ * of size). The stake-pool thresholds are unchanged. The {@code bootstrap} flag below selects this
+ * behaviour; the from-genesis recurring-enactment driver derives it from the served pparams'
+ * protocol version (idx 12 major == 9) so it ends automatically once an enacted {@code
+ * HardForkInitiation} bumps the major to 10. (The snapshot-bootstrapped live path is post-bootstrap
+ * and passes {@code bootstrap = false} via the legacy overloads.)
  */
 public final class RatifyThresholds {
 
   private RatifyThresholds() {}
+
+  /** The all-zero DRep voting thresholds ({@code def} upstream) — used during the bootstrap phase. */
+  private static final DRepVotingThresholds BOOTSTRAP_DREP_THRESHOLDS =
+      new DRepVotingThresholds(
+          Ratio.ZERO, Ratio.ZERO, Ratio.ZERO, Ratio.ZERO, Ratio.ZERO, Ratio.ZERO, Ratio.ZERO,
+          Ratio.ZERO, Ratio.ZERO, Ratio.ZERO);
 
   /** A voting body's threshold for one action (upstream {@code VotingThreshold}). */
   public sealed interface VotingThreshold {
@@ -147,6 +159,22 @@ public final class RatifyThresholds {
    */
   public static VotingThreshold dRepThreshold(
       GovAction action, DRepVotingThresholds dvt, boolean committeeElected) {
+    return dRepThreshold(action, dvt, committeeElected, false);
+  }
+
+  /**
+   * The DRep voting threshold for {@code action}, honouring the bootstrap phase. During the
+   * bootstrap phase the thresholds reset to the all-zero default (the DRep gate auto-passes), per
+   * upstream {@code hardforkConwayBootstrapPhase}.
+   */
+  public static VotingThreshold dRepThreshold(
+      GovAction action, DRepVotingThresholds dvt, boolean committeeElected, boolean bootstrap) {
+    DRepVotingThresholds effective = bootstrap ? BOOTSTRAP_DREP_THRESHOLDS : dvt;
+    return dRepThresholdInternal(action, effective, committeeElected);
+  }
+
+  private static VotingThreshold dRepThresholdInternal(
+      GovAction action, DRepVotingThresholds dvt, boolean committeeElected) {
     return switch (action) {
       case GovAction.NoConfidence a -> with(dvt.motionNoConfidence());
       case GovAction.UpdateCommittee a ->
@@ -187,14 +215,26 @@ public final class RatifyThresholds {
    */
   public static VotingThreshold committeeThreshold(
       GovAction action, Ratio committeeThreshold, boolean committeeHealthy) {
+    return committeeThreshold(action, committeeThreshold, committeeHealthy, false);
+  }
+
+  /**
+   * The constitutional-committee voting threshold for {@code action}, honouring the bootstrap
+   * phase. During the bootstrap phase the committee's minimum-size health gate is bypassed (it
+   * votes with its quorum regardless of size), per upstream {@code hardforkConwayBootstrapPhase ||
+   * activeCommitteeSize >= minSize}.
+   */
+  public static VotingThreshold committeeThreshold(
+      GovAction action, Ratio committeeThreshold, boolean committeeHealthy, boolean bootstrap) {
+    boolean healthy = committeeHealthy || bootstrap; // bootstrap bypasses the min-size gate
     return switch (action) {
       case GovAction.NoConfidence a -> new VotingThreshold.NoVotingAllowed();
       case GovAction.UpdateCommittee a -> new VotingThreshold.NoVotingAllowed();
       case GovAction.InfoAction a -> new VotingThreshold.NoVotingThreshold();
-      case GovAction.NewConstitution a -> committeeGate(committeeThreshold, committeeHealthy);
-      case GovAction.HardForkInitiation a -> committeeGate(committeeThreshold, committeeHealthy);
-      case GovAction.ParameterChange a -> committeeGate(committeeThreshold, committeeHealthy);
-      case GovAction.TreasuryWithdrawals a -> committeeGate(committeeThreshold, committeeHealthy);
+      case GovAction.NewConstitution a -> committeeGate(committeeThreshold, healthy);
+      case GovAction.HardForkInitiation a -> committeeGate(committeeThreshold, healthy);
+      case GovAction.ParameterChange a -> committeeGate(committeeThreshold, healthy);
+      case GovAction.TreasuryWithdrawals a -> committeeGate(committeeThreshold, healthy);
     };
   }
 

@@ -64,12 +64,43 @@ public final class Ratify {
       Ratio committeeQuorum,
       boolean committeeElected,
       boolean committeeHealthy) {
+    return acceptedByEveryone(
+        action,
+        dRepRatio,
+        spoRatio,
+        committeeRatio,
+        dvt,
+        pvt,
+        committeeQuorum,
+        committeeElected,
+        committeeHealthy,
+        false);
+  }
+
+  /**
+   * As {@link #acceptedByEveryone(GovAction, Ratio, Ratio, Ratio, DRepVotingThresholds,
+   * PoolVotingThresholds, Ratio, boolean, boolean)}, honouring the Conway {@code bootstrap} phase:
+   * the DRep thresholds reset to zero and the committee min-size gate is bypassed (see {@link
+   * RatifyThresholds}).
+   */
+  public static boolean acceptedByEveryone(
+      GovAction action,
+      Ratio dRepRatio,
+      Ratio spoRatio,
+      Ratio committeeRatio,
+      DRepVotingThresholds dvt,
+      PoolVotingThresholds pvt,
+      Ratio committeeQuorum,
+      boolean committeeElected,
+      boolean committeeHealthy,
+      boolean bootstrap) {
     return RatifyThresholds.accepts(
-            RatifyThresholds.committeeThreshold(action, committeeQuorum, committeeHealthy),
+            RatifyThresholds.committeeThreshold(
+                action, committeeQuorum, committeeHealthy, bootstrap),
             committeeRatio)
         && RatifyThresholds.accepts(
             RatifyThresholds.spoThreshold(action, pvt, committeeElected), spoRatio)
         && RatifyThresholds.accepts(
-            RatifyThresholds.dRepThreshold(action, dvt, committeeElected), dRepRatio);
+            RatifyThresholds.dRepThreshold(action, dvt, committeeElected, bootstrap), dRepRatio);
   }
 }

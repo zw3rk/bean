@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The epoch-boundary RATIFY fold — increment 5 of the live-pparams enactment milestone ({@code
@@ -98,6 +99,27 @@ public final class RatifyLoop {
       CommitteeStatus committee,
       Function<byte[], DRepVotingThresholds> dvtOf,
       Function<byte[], PoolVotingThresholds> pvtOf) {
+    return ratify(ordered, pparams, enacted, currentEpoch, committee, dvtOf, pvtOf, pp -> false);
+  }
+
+  /**
+   * Ratify the ordered proposals, honouring the Conway bootstrap phase.
+   *
+   * @param bootstrapOf whether the (possibly mid-epoch-updated) pparams is still in the bootstrap
+   *     phase — during it the DRep gate is waived and the committee min-size gate is bypassed (see
+   *     {@link RatifyThresholds}). Re-evaluated from the evolving pparams like {@code dvtOf}/{@code
+   *     pvtOf}, so an enacted {@code HardForkInitiation} that ends the bootstrap takes effect
+   *     immediately (it is a delaying action, so it also defers the rest of this epoch's proposals).
+   */
+  public static Outcome ratify(
+      List<Proposal> ordered,
+      byte[] pparams,
+      GovRelation enacted,
+      long currentEpoch,
+      CommitteeStatus committee,
+      Function<byte[], DRepVotingThresholds> dvtOf,
+      Function<byte[], PoolVotingThresholds> pvtOf,
+      Predicate<byte[]> bootstrapOf) {
     byte[] pp = pparams;
     GovRelation rel = enacted;
     boolean delayed = false;
@@ -118,7 +140,8 @@ public final class RatifyLoop {
                   pvtOf.apply(pp),
                   committee.quorum(),
                   committee.elected(),
-                  committee.healthy());
+                  committee.healthy(),
+                  bootstrapOf.test(pp));
       if (accept) {
         pp = enactInto(pp, action);
         Optional<Purpose> purpose = RatifyRules.purposeOf(action);

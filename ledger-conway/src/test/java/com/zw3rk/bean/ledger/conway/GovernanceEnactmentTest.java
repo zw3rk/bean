@@ -82,6 +82,75 @@ final class GovernanceEnactmentTest {
     return w.toByteArray();
   }
 
+  /** A PV-9 (Conway bootstrap) variant of {@link #pparams()} — only idx 12 differs ([9,0]). */
+  private static byte[] pparams9() {
+    CborWriter w = new CborWriter().writeArrayHeader(31);
+    for (int i = 0; i < 31; i++) {
+      if (i == 12) {
+        w.writeArrayHeader(2).writeUInt(9).writeUInt(0); // protocol_version: bootstrap
+      } else if (i == 22) {
+        w.writeArrayHeader(5);
+        for (int k = 0; k < 5; k++) {
+          w.writeTag(30).writeArrayHeader(2).writeUInt(1).writeUInt(2);
+        }
+      } else if (i == 23) {
+        w.writeArrayHeader(10);
+        for (int k = 0; k < 10; k++) {
+          w.writeTag(30).writeArrayHeader(2).writeUInt(1).writeUInt(2);
+        }
+      } else {
+        w.writeUInt(i);
+      }
+    }
+    return w.toByteArray();
+  }
+
+  @Test
+  void bootstrapEnactsParameterChangeOnCommitteeAloneWithoutDReps() {
+    byte[] txId = f32(0x03);
+    byte[] ccHot = f28(0xC1);
+    GovActionId id = new GovActionId(txId, 0);
+    // A non-security ParameterChange touching only the DRep economic group (key 10) — post-bootstrap
+    // this needs a DRep economic-group vote (½ here); in bootstrap the DRep gate is waived and SPOs
+    // do not vote on a non-security change, so the committee alone can enact it.
+    byte[] ppu = new CborWriter().writeMapHeader(1).writeUInt(10).writeUInt(1).toByteArray();
+    GovAction change = new GovAction.ParameterChange(Optional.empty(), ppu, Optional.empty());
+    GovState gov =
+        GovState.EMPTY
+            .applyTx(
+                txId,
+                new TxGovernance(List.of(new ProposalProcedure(0L, f28(0xE0), change)), Map.of()))
+            .applyTx(
+                f32(0x04),
+                new TxGovernance(
+                    List.of(),
+                    Map.of(new Voter(Role.CC_HOT_KEY, ccHot), Map.of(id, Vote.YES))));
+
+    // No DReps registered or voting, no SPO votes — only the committee approves.
+    Inputs inputs =
+        new Inputs(
+            new DRepStakeDistribution(Map.of()),
+            c -> false,
+            List.of(),
+            0L,
+            new CommitteeState(
+                List.of(new CommitteeMember(Optional.of(Credential.keyHash(ccHot)), true)),
+                Ratio.of(1, 2),
+                true,
+                true),
+            actionId -> 1_000L);
+
+    // Bootstrap (PV9): the DRep gate is waived → committee approval alone ratifies + enacts it.
+    RatifyLoop.Outcome boot =
+        GovernanceEnactment.enactForEpoch(gov, pparams9(), GovRelation.ROOT, 100, inputs);
+    assertEquals(List.of(id), boot.enactedIds());
+
+    // Post-bootstrap (PV10): the DRep economic threshold (½) is unmet (no DReps) → not enacted.
+    RatifyLoop.Outcome post =
+        GovernanceEnactment.enactForEpoch(gov, pparams(), GovRelation.ROOT, 100, inputs);
+    assertTrue(post.enactedIds().isEmpty());
+  }
+
   @Test
   void ratifiesAndEnactsAHardForkFromAccumulatedGovState() {
     byte[] txId = f32(0x01);

@@ -173,6 +173,50 @@ final class RatifyThresholdsTest {
         RatifyThresholds.spoThreshold(paramChange(ppu(5, 18)), pvt(), true));
   }
 
+  // ---- bootstrap phase (CIP-1694, protocol major 9) -------------------------------------------
+
+  @Test
+  void dRepThresholdsResetToZeroInBootstrap() {
+    DRepVotingThresholds t = dvt(); // non-zero post-bootstrap thresholds
+    // Every action a DRep would vote on has its threshold reset to the all-zero default in
+    // bootstrap (upstream `def`), so the DRep gate auto-passes (any accepted-ratio ≥ 0).
+    assertEquals(
+        required(0, 1),
+        RatifyThresholds.dRepThreshold(
+            new GovAction.NoConfidence(Optional.empty()), t, true, true));
+    assertEquals(
+        required(0, 1),
+        RatifyThresholds.dRepThreshold(
+            new GovAction.HardForkInitiation(Optional.empty(), new ProtocolVersion(11, 0)),
+            t,
+            true,
+            true));
+    // A ParameterChange that touches non-zero post-bootstrap groups (network 3 + governance 26)
+    // still folds to a zero threshold in bootstrap.
+    assertEquals(
+        required(0, 1), RatifyThresholds.dRepThreshold(paramChange(ppu(3, 26)), t, true, true));
+    // InfoAction can never pass — even in bootstrap (it has no DRep voting threshold at all).
+    assertEquals(
+        new VotingThreshold.NoVotingThreshold(),
+        RatifyThresholds.dRepThreshold(new GovAction.InfoAction(), t, true, true));
+    // Post-bootstrap (bootstrap=false) keeps the configured thresholds.
+    assertEquals(
+        required(9, 100), RatifyThresholds.dRepThreshold(paramChange(ppu(3, 26)), t, true, false));
+  }
+
+  @Test
+  void committeeBypassesMinSizeGateInBootstrap() {
+    Ratio quorum = Ratio.of(1, 2);
+    // Post-bootstrap: an unhealthy (below-min-size) committee cannot pass a ParameterChange.
+    assertEquals(
+        new VotingThreshold.NoVotingThreshold(),
+        RatifyThresholds.committeeThreshold(paramChange(ppu(5)), quorum, false, false));
+    // Bootstrap: the min-size gate is bypassed → the committee votes with its quorum threshold.
+    assertEquals(
+        required(1, 2),
+        RatifyThresholds.committeeThreshold(paramChange(ppu(5)), quorum, false, true));
+  }
+
   // ---- decode thresholds from the served PParams positional array -----------------------------
 
   private static void unitInterval(CborWriter w, int num, int den) {
