@@ -1,0 +1,104 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.replay;
+
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.node.mithril.MithrilJson;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * The initial constitutional committee from {@code conway-genesis.json} — the starting committee a
+ * from-genesis replay needs for the RATIFY best-effort inputs (#48), the genesis counterpart of the
+ * snapshot's {@code committeeMembers}. The JSON shape (cardano's Conway genesis):
+ *
+ * <pre>
+ *   "committee": {
+ *     "members":   { "keyHash-&lt;hex&gt;" | "scriptHash-&lt;hex&gt;" : &lt;expiryEpoch&gt;, ... },
+ *     "threshold": { "numerator": n, "denominator": d }   // or a bare number
+ *   }
+ * </pre>
+ *
+ * <p>This carries the cold credentials + their term-expiry epoch + the acceptance threshold. Hot-key
+ * authorizations are <em>not</em> in genesis — committee members authorize a hot credential later
+ * via {@code AuthorizeCommitteeHot} actions (folded over the chain), so the {@code CommitteeState}
+ * that feeds RATIFY is assembled from this membership plus the folded hot authorizations.
+ *
+ * @param members cold credential → term-expiry epoch
+ * @param threshold the committee's acceptance quorum (a unit-interval rational)
+ */
+public record ConwayGenesisCommittee(Map<Credential, Long> members, Ratio threshold) {
+
+  public ConwayGenesisCommittee {
+    members = Map.copyOf(members);
+  }
+
+  /** Parse the {@code committee} object out of a {@code conway-genesis.json} document. */
+  public static ConwayGenesisCommittee parse(String conwayGenesisJson) {
+    Object root = MithrilJson.parse(conwayGenesisJson);
+    Map<?, ?> committee = (Map<?, ?>) asObject(root).get("committee");
+    if (committee == null) {
+      return new ConwayGenesisCommittee(Map.of(), Ratio.ZERO);
+    }
+    Map<Credential, Long> members = new LinkedHashMap<>();
+    Map<?, ?> rawMembers = (Map<?, ?>) committee.get("members");
+    if (rawMembers != null) {
+      for (Map.Entry<?, ?> e : rawMembers.entrySet()) {
+        members.put(parseCredential((String) e.getKey()), ((Number) e.getValue()).longValue());
+      }
+    }
+    return new ConwayGenesisCommittee(members, parseThreshold(committee.get("threshold")));
+  }
+
+  /** {@code keyHash-<hex>} → key credential, {@code scriptHash-<hex>} → script credential. */
+  private static Credential parseCredential(String tagged) {
+    int dash = tagged.indexOf('-');
+    if (dash < 0) {
+      throw new IllegalArgumentException("malformed committee credential: " + tagged);
+    }
+    String kind = tagged.substring(0, dash);
+    byte[] hash = HexFormat.of().parseHex(tagged.substring(dash + 1));
+    return switch (kind) {
+      case "keyHash" -> Credential.keyHash(hash);
+      case "scriptHash" -> Credential.scriptHash(hash);
+      default -> throw new IllegalArgumentException("unknown credential kind: " + kind);
+    };
+  }
+
+  /** A {@code {numerator, denominator}} object or a bare number → a {@link Ratio}. */
+  private static Ratio parseThreshold(Object threshold) {
+    if (threshold instanceof Map<?, ?> r) {
+      long num = ((Number) r.get("numerator")).longValue();
+      long den = ((Number) r.get("denominator")).longValue();
+      return Ratio.of(num, den);
+    }
+    if (threshold instanceof Number n) {
+      // A decimal threshold (e.g. 0.66) — approximate to a rational over a fixed denominator.
+      return Ratio.of(Math.round(n.doubleValue() * 1_000_000L), 1_000_000L);
+    }
+    return Ratio.ZERO;
+  }
+
+  private static Map<?, ?> asObject(Object o) {
+    if (o instanceof Map<?, ?> m) {
+      return m;
+    }
+    throw new IllegalArgumentException("expected a JSON object at the conway-genesis root");
+  }
+}
