@@ -1,0 +1,155 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.ingest;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.IndexPoint;
+import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.ledger.byron.ByronTx;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.era.Era;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Decode <b>any era's</b> block into the indexer's {@link BlockTransaction}s — the from-genesis
+ * complement to {@link ImmutableDbBackfill#conway()} (which is Conway-only). The decoders all exist
+ * already (the node validates the whole chain from genesis with them); this is the decode-only
+ * <em>projection</em> seam — the indexer projects, it does not validate (no consensus, no ledger
+ * rules), so it is much smaller than the node's replay. One decoder set, two consumers.
+ *
+ * <ul>
+ *   <li><b>Byron</b> — {@link ByronTx} (a separate, non-segwit block + tx form). Byron has no
+ *       assets/datums/scripts/certificates and no phase-2, so each tx maps to a Conway-model {@link
+ *       Transaction} with {@code (address, coin)} outputs only, every tx valid.
+ *   <li><b>Shelley → Babbage</b> — the segregated-witness envelope (same shape as Conway); the
+ *       segments feed {@link ConwayBlockBody#decode(List, boolean)} with {@code preConway=true}
+ *       (the lenient value domain). Shelley/Allegra/Mary carry three segments, Alonzo/Babbage four.
+ *   <li><b>Conway</b> — the existing strict path via {@link BlockView#bodySegments()}.
+ *   <li><b>Dijkstra / unknown</b> — empty (skipped); Dijkstra codecs are pending the CDDL freeze.
+ * </ul>
+ *
+ * <p>{@link BlockView} resolves the era from its wire tag for <em>every</em> era, but only yields
+ * body segments for Conway (its {@code codecsImplemented} gate, the node's fail-loud guard). So for
+ * pre-Conway segwit blocks we extract the (byte-identical) envelope segments here.
+ */
+public final class MultiEraBlockDecoder {
+
+  private static final byte[] EMPTY_WITNESS_BYTES =
+      new CborWriter().writeMapHeader(0).toByteArray();
+  private static final WitnessSet EMPTY_WITNESS = ConwayTx.decodeWitnessSet(EMPTY_WITNESS_BYTES);
+
+  private MultiEraBlockDecoder() {}
+
+  /**
+   * The transactions of an era-tagged block for indexing, or empty if bean-index cannot decode the
+   * era (Dijkstra pre-freeze / unknown). The chain point + block number are taken from the store/
+   * header envelope by the caller, not from here.
+   */
+  public static Optional<List<BlockTransaction>> transactions(byte[] blockBytes) {
+    BlockView view = BlockView.decode(blockBytes);
+    // Dispatch on the raw cardanoBlock arm, not the Era registry: Byron is arm 0 (EBB) AND arm 1
+    // (main block) — the main-block arm 1 is not a registry blockArm — so `era()` returns empty for
+    // it. Byron blocks pass through verbatim (ByronTx reads the whole [arm, block]);
+    // Shelley→Babbage
+    // are arms 2-6 (preConway), Conway is arm 7, Dijkstra arm 8 (skipped, codecs pending).
+    int arm = view.eraIndex();
+    if (arm < Era.SHELLEY.blockArm()) { // 0/1 — Byron EBB / main
+      return Optional.of(byronTransactions(blockBytes));
+    }
+    if (arm == Era.CONWAY.blockArm()) { // 7
+      return Optional.of(ConwayBlockBody.decode(view.bodySegments()).transactions());
+    }
+    if (arm < Era.CONWAY.blockArm()) { // 2-6 — Shelley/Allegra/Mary/Alonzo/Babbage
+      return Optional.of(ConwayBlockBody.decode(segwitSegments(blockBytes), true).transactions());
+    }
+    return Optional.empty(); // Dijkstra (arm 8, codecs pending the CDDL freeze) or unknown
+  }
+
+  /**
+   * An {@link ImmutableDbBackfill.BlockDecoder} that folds every era (the from-genesis backfill).
+   */
+  public static ImmutableDbBackfill.BlockDecoder allEras() {
+    return sb ->
+        transactions(sb.body())
+            .map(txs -> new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), txs));
+  }
+
+  /**
+   * Extract the segregated-witness body segments from a pre-Conway segwit block {@code [arm,
+   * [header, seg0, seg1, seg2, (seg3)]]} — the header is skipped (the indexer takes the point from
+   * the block store/envelope). Byte-identical to the Conway envelope; {@link BlockView} only yields
+   * these for Conway (the codecs gate), so we extract them here for the earlier eras.
+   */
+  private static List<byte[]> segwitSegments(byte[] blockBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));
+    if (r.peekMajorType() == 6) { // optional tag-24 (Serialised) wrapper
+      r = new CborReader(r.readCborInCbor());
+    }
+    r.readArrayHeader(); // [arm, eraBlock]
+    r.readUInt(); // arm — the era is resolved by BlockView
+    long n = r.readArrayHeader(); // eraBlock = [header, seg0, …]
+    r.readRawItem(); // header
+    List<byte[]> segments = new ArrayList<>();
+    for (long i = 1; i < n; i++) {
+      segments.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    }
+    return segments;
+  }
+
+  /**
+   * Map a Byron block's transactions to the indexer's model. Byron {@code (txId, inputs, (address,
+   * coin) outputs)} → a Conway-model {@link Transaction}: inputs are output references, outputs
+   * carry the Byron bootstrap address + an ada-only value, and there are no
+   * assets/datums/scripts/witness-set-scripts/auxiliary-data — so every tx is valid with an empty
+   * witness set.
+   */
+  private static List<BlockTransaction> byronTransactions(byte[] blockBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));
+    // ByronTx reads a raw [arm, block]; unwrap the optional #6.24 wrapper the live BlockFetch path
+    // carries (the settled-store path is already unwrapped).
+    byte[] raw =
+        r.peekMajorType() == 6 ? r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE) : blockBytes;
+    List<ByronTx> byronTxs = ByronTx.decodeBlockTxs(raw);
+    List<BlockTransaction> out = new ArrayList<>(byronTxs.size());
+    for (ByronTx bt : byronTxs) {
+      List<Transaction.Input> inputs =
+          bt.inputs().stream().map(i -> new Transaction.Input(i.txId(), i.index())).toList();
+      List<Transaction.Output> outputs =
+          bt.outputs().stream()
+              .map(
+                  o ->
+                      new Transaction.Output(
+                          o.address(), new Transaction.Value(o.coin(), MultiAsset.EMPTY)))
+              .toList();
+      Transaction tx = new Transaction(bt.txId(), inputs, outputs, 0L);
+      out.add(
+          new BlockTransaction(tx, new byte[0], EMPTY_WITNESS, EMPTY_WITNESS_BYTES, null, true));
+    }
+    return out;
+  }
+}

@@ -1,0 +1,86 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.ingest;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The all-era ingest decode ({@link MultiEraBlockDecoder}) on <b>real</b> on-chain blocks: a Byron
+ * main block (arm 1), a multi-tx Byron block, and an Alonzo segwit block (arm 5) — proving
+ * bean-index can project pre-Conway eras into its {@link BlockTransaction} model, the from-genesis
+ * foundation. Byron is ada-only (no assets/datums/scripts); the segwit eras decode via the {@code
+ * preConway} value domain. Fixtures are real chain blocks vendored from {@code ledger-byron}/{@code
+ * node-app}.
+ */
+final class MultiEraBlockDecoderTest {
+
+  private static byte[] fixture(String name) throws IOException {
+    try (InputStream in = MultiEraBlockDecoderTest.class.getResourceAsStream("/blocks/" + name)) {
+      return in.readAllBytes();
+    }
+  }
+
+  @Test
+  void decodesByronMainBlock() throws IOException {
+    List<BlockTransaction> txs =
+        MultiEraBlockDecoder.transactions(fixture("mainnet-byron-block-1tx.cbor")).orElseThrow();
+    assertEquals(1, txs.size(), "the 1-tx Byron main block");
+    BlockTransaction btx = txs.get(0);
+    assertTrue(btx.valid(), "Byron has no phase-2 — every tx is valid");
+    assertEquals(32, btx.tx().txId().length, "Byron TxId = Blake2b256(verbatim tx)");
+    assertFalse(btx.tx().inputs().isEmpty(), "Byron tx spends inputs");
+    assertFalse(btx.tx().outputs().isEmpty(), "Byron tx produces outputs");
+    Transaction.Output o = btx.tx().outputs().get(0);
+    assertTrue(o.address().length > 0, "Byron output carries a bootstrap address");
+    assertTrue(o.value().coin() > 0, "Byron output carries lovelace");
+    assertTrue(
+        o.value().multiAsset().quantities().isEmpty(), "Byron is ada-only — no native assets");
+  }
+
+  @Test
+  void decodesByronMultiTxBlock() throws IOException {
+    List<BlockTransaction> txs =
+        MultiEraBlockDecoder.transactions(fixture("mainnet-byron-block-multitx.cbor"))
+            .orElseThrow();
+    assertEquals(3, txs.size(), "the multi-tx Byron block (3 txs)");
+    txs.forEach(btx -> assertFalse(btx.tx().outputs().isEmpty()));
+  }
+
+  @Test
+  void decodesAlonzoSegwitBlock() throws IOException {
+    List<BlockTransaction> txs =
+        MultiEraBlockDecoder.transactions(fixture("preview-alonzo-head.cbor")).orElseThrow();
+    // The segwit (arm 5) envelope + the preConway tx-body domain decode a real Alonzo block; every
+    // tx has a 32-byte id and well-formed outputs (legacy [address, value] form decodes).
+    for (BlockTransaction btx : txs) {
+      assertEquals(32, btx.tx().txId().length, "32-byte txId");
+      for (Transaction.Output out : btx.tx().outputs()) {
+        assertTrue(out.address().length > 0, "output address");
+        assertTrue(out.value().coin() >= 0, "output coin");
+      }
+    }
+  }
+}

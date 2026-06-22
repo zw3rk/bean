@@ -11,6 +11,7 @@ plugins {
 dependencies {
     implementation(project(":cbor"))
     implementation(project(":crypto"))
+    implementation(project(":ledger-byron"))
     implementation(project(":ledger-conway"))
     implementation(project(":plutus-uplc"))
     implementation(project(":storage"))
