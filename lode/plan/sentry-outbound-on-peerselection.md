@@ -41,10 +41,28 @@ corrects it — see §3). Relates to, does **not** conflict with,
   non-alive connections (close + free the established/active slot + a `byQuality` failure) so a dropped
   peer no longer lingers as a zombie until the next failed interaction. TDD: `PeerSelectionLoopTest`.
 
-**Deferred (documented, not done):**
+**Deferred — the soak → cutover sequence (the only part of §10 left undone by design):**
 
-- **Remove `SentryFollower`/`PeerPool`/the governor:** gated on the flag soaking in production — the
-  proven path stays default until then.
+1. **Soak the framework path, then remove the old one.** `outbound.peerselection` is the cutover
+   switch (default off = the proven `SentryFollower`/`PeerPool`/governor). *Soak in progress:* the
+   fly.io sentry agents now set `SENTRY_OUTBOUND_PEERSELECTION=true` (cloud/sentry-fly). Validate
+   capture parity vs the old path — peer count, blocks captured, discovery growth, and that the
+   delivery metric actually keeps fast peers hot (`make sentry-fly-logs`). **Then** remove
+   `SentryFollower` + `PeerPool` + the `SentryAgent` governor (migrate `SentryBlockCaptureTest`, which
+   tests `SentryFollower`). Removing the proven path before the soak validates would be unsafe.
+   *Rollback:* drop `SENTRY_OUTBOUND_PEERSELECTION` from fly.toml + redeploy (→ default off).
+2. **Settle the §8 design questions during the soak:**
+   - §8.1 — is self-advertising over *outbound* (InitiatorAndResponder) worth the responder cost, or
+     is `SentryInbound` the only advertisement surface (→ outbound could be initiatorOnly + simpler)?
+   - §8.2/8.3 — the targets we chose (`active == established`, `known = max(64, active×8)`): confirm
+     live that discovery isn't starved vs the old `PeerPool` (which held 1024+).
+3. **Ops enabler — deterministic mempool feed.** `in=` only moves when a peer dials us; point a
+   cardano-node you control at the inbound port via `localRoots`
+   ([sentry-mempool-feed](../runbooks/sentry-mempool-feed.md)) or register the sentry IP as a pool
+   relay, so capture parity (esp. the mempool) is measurable during the soak.
+4. **Optional confidence — capture-over-threads harness.** The threaded full-capture is asserted via
+   the deterministic lifecycle test + the verbatim `SentryBlockCaptureTest` logic; a harness that
+   reliably asserts header+body capture *over the threaded `activate`* would close that gap.
 
 ## 1. Goal
 
