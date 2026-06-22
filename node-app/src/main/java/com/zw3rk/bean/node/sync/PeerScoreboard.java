@@ -43,8 +43,20 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class PeerScoreboard<P> {
 
-  /** An immutable per-peer snapshot: EWMA throughput, the sample count, and total failures. */
-  public record Stats(double throughputBytesPerSec, long samples, long failures) {}
+  /**
+   * An immutable per-peer snapshot: EWMA fetch throughput, the throughput sample count, total
+   * failures, and the EWMA connect round-trip ({@code latencyEwmaNanos}, 0 = never measured). The
+   * latency scorecard is a secondary signal — it ranks peers that have <em>not yet</em> delivered
+   * throughput, so a low-RTT (typically geographically closer) relay is auditioned before a distant
+   * one — while a peer that has actually delivered bytes is always ranked by that throughput.
+   */
+  public record Stats(
+      double throughputBytesPerSec, long samples, long failures, double latencyEwmaNanos) {}
+
+  /**
+   * Latency preference weight: a never-fetched peer scores {@code WEIGHT / latencyMillis} (1/ms).
+   */
+  private static final double LATENCY_PREF_WEIGHT = 1.0;
 
   /** EWMA smoothing factor in (0, 1]: higher reacts faster to recent samples. */
   private final double alpha;
@@ -77,11 +89,35 @@ public final class PeerScoreboard<P> {
         .getAndUpdate(
             prev ->
                 prev == null
-                    ? new Stats(sample, 1, 0)
+                    ? new Stats(sample, 1, 0, 0.0)
                     : new Stats(
                         alpha * sample + (1 - alpha) * prev.throughputBytesPerSec(),
                         prev.samples() + 1,
-                        prev.failures()));
+                        prev.failures(),
+                        prev.latencyEwmaNanos()));
+  }
+
+  /**
+   * Record a peer's connect round-trip time ({@code rttNanos}, e.g. the TCP handshake) — the
+   * latency scorecard. Non-positive samples are ignored. Keeps the throughput/failure stats
+   * unchanged.
+   */
+  public void recordLatency(P peer, long rttNanos) {
+    if (rttNanos <= 0) {
+      return;
+    }
+    ref(peer)
+        .getAndUpdate(
+            prev ->
+                prev == null
+                    ? new Stats(0.0, 0, 0, rttNanos)
+                    : new Stats(
+                        prev.throughputBytesPerSec(),
+                        prev.samples(),
+                        prev.failures(),
+                        prev.latencyEwmaNanos() <= 0
+                            ? rttNanos
+                            : alpha * rttNanos + (1 - alpha) * prev.latencyEwmaNanos()));
   }
 
   /** Record a failed/timed-out fetch against a peer (lowers its score, drives eviction). */
@@ -90,8 +126,12 @@ public final class PeerScoreboard<P> {
         .getAndUpdate(
             prev ->
                 prev == null
-                    ? new Stats(0.0, 0, 1)
-                    : new Stats(prev.throughputBytesPerSec(), prev.samples(), prev.failures() + 1));
+                    ? new Stats(0.0, 0, 1, 0.0)
+                    : new Stats(
+                        prev.throughputBytesPerSec(),
+                        prev.samples(),
+                        prev.failures() + 1,
+                        prev.latencyEwmaNanos()));
   }
 
   /** The peer's current stats, or empty if it has never been recorded. */
@@ -100,12 +140,34 @@ public final class PeerScoreboard<P> {
     return r == null ? Optional.empty() : Optional.ofNullable(r.get());
   }
 
+  /** The peer's EWMA connect RTT in nanoseconds, or empty if never measured. */
+  public java.util.OptionalDouble latency(P peer) {
+    return stats(peer)
+        .filter(s -> s.latencyEwmaNanos() > 0)
+        .map(s -> java.util.OptionalDouble.of(s.latencyEwmaNanos()))
+        .orElseGet(java.util.OptionalDouble::empty);
+  }
+
   /**
    * The peer's score (higher = prefer): EWMA throughput discounted by failures ({@code throughput /
-   * (1 + failures)}). An unknown peer scores 0 — neutral, below any peer that has delivered.
+   * (1 + failures)}). A peer that has not yet delivered throughput but has a measured connect RTT
+   * scores on the latency scorecard instead ({@code WEIGHT / latencyMillis}, also
+   * failure-discounted) — always below any peer that has delivered bytes, so low-RTT relays are
+   * merely auditioned first. A wholly unknown peer scores 0.
    */
   public double score(P peer) {
-    return stats(peer).map(s -> s.throughputBytesPerSec() / (1.0 + s.failures())).orElse(0.0);
+    return stats(peer)
+        .map(
+            s -> {
+              double base =
+                  s.samples() > 0
+                      ? s.throughputBytesPerSec()
+                      : (s.latencyEwmaNanos() > 0
+                          ? LATENCY_PREF_WEIGHT / (s.latencyEwmaNanos() / 1e6)
+                          : 0.0);
+              return base / (1.0 + s.failures());
+            })
+        .orElse(0.0);
   }
 
   /** All known peers, best score first. */

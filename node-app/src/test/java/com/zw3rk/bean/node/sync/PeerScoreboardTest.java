@@ -81,6 +81,58 @@ final class PeerScoreboardTest {
     assertTrue(sb.stats("nobody").isEmpty());
   }
 
+  // ---- latency scorecard --------------------------------------------------------------------
+
+  private static final long MS = 1_000_000L; // nanos per millisecond
+
+  @Test
+  void latencyRanksUnfetchedPeersBelowAnyThroughputButAboveUnknown() {
+    PeerScoreboard<String> sb = new PeerScoreboard<>(0.5);
+    recordMBs(sb, "delivered", 5); // a peer that actually delivered (even just 5 MB/s)
+    sb.recordLatency("close", 20 * MS); // a peer we only have a connect RTT for
+
+    assertTrue(
+        sb.score("delivered") > sb.score("close"),
+        "a peer that delivered bytes outranks a latency-only peer");
+    assertTrue(sb.score("close") > sb.score("nobody"), "a measured-RTT peer outranks an unknown");
+    assertEquals(0.0, sb.score("nobody"));
+  }
+
+  @Test
+  void lowerLatencyScoresHigherAmongUnfetchedPeers() {
+    PeerScoreboard<String> sb = new PeerScoreboard<>(0.5);
+    sb.recordLatency("near", 30 * MS); // ~Asia-local
+    sb.recordLatency("far", 300 * MS); // ~Frankfurt from Korea
+
+    assertTrue(sb.score("near") > sb.score("far"), "the lower-RTT relay is auditioned first");
+    assertEquals(30.0 * MS, sb.latency("near").orElseThrow());
+    assertEquals(300.0 * MS, sb.latency("far").orElseThrow());
+    assertTrue(sb.latency("nobody").isEmpty());
+  }
+
+  @Test
+  void latencyIsAnEwmaAndPreservedAcrossFetchAndFailure() {
+    PeerScoreboard<String> sb = new PeerScoreboard<>(0.5);
+    sb.recordLatency("p", 100 * MS); // baseline
+    sb.recordLatency("p", 300 * MS); // EWMA: 0.5*300 + 0.5*100 = 200ms
+    assertEquals(200.0 * MS, sb.latency("p").orElseThrow(), 1_000.0);
+
+    recordMBs(sb, "p", 10); // a throughput sample must not wipe the latency scorecard
+    sb.recordFailure("p");
+    assertEquals(
+        200.0 * MS, sb.latency("p").orElseThrow(), 1_000.0, "latency survives fetch+failure");
+    assertEquals(1, sb.stats("p").orElseThrow().samples());
+  }
+
+  @Test
+  void nonPositiveLatencyIsIgnored() {
+    PeerScoreboard<String> sb = new PeerScoreboard<>(0.5);
+    sb.recordLatency("p", 0L);
+    sb.recordLatency("p", -5L);
+    assertTrue(sb.latency("p").isEmpty());
+    assertTrue(sb.stats("p").isEmpty());
+  }
+
   @Test
   void invalidSamplesAreIgnoredNoNanOrInfinity() {
     PeerScoreboard<String> sb = new PeerScoreboard<>(0.5);

@@ -103,6 +103,12 @@ public final class FromGenesisSync {
   private final int unitSize;
   private final int fetchConnections;
 
+  // Latency scorecard sink — connect() reports each peer's TCP connect RTT here. Set at run() start
+  // to the run's PeerScoreboard::recordLatency (a run-local board); volatile so the fetch worker
+  // threads spawned afterwards observe it. No-op until run() wires it, so connect() stays usable
+  // (e.g. probing) without a board.
+  private volatile java.util.function.ObjLongConsumer<Peer> connectLatencySink = (p, ns) -> {};
+
   public FromGenesisSync(
       List<Peer> peers,
       long networkMagic,
@@ -119,6 +125,29 @@ public final class FromGenesisSync {
     this.store = store;
     this.unitSize = unitSize;
     this.fetchConnections = fetchConnections;
+    // Ledger-peer source (ADR-0020 follow-up): as the fold validates blocks it surfaces each
+    // pool-registration's relays; add the dialable ones to the fetch pool. So the trustless sync
+    // discovers the chain's OWN registered relays — a complete, geographically honest set incl.
+    // Asia
+    // — on top of PeerSharing from the (EU/US) backbone seeds. The selector auditions the newcomers
+    // and the throughput scoreboard keeps the fast ones; pool.add dedups (only new relays count).
+    java.util.concurrent.atomic.AtomicInteger ledgerPeers =
+        new java.util.concurrent.atomic.AtomicInteger();
+    store
+        .replay()
+        .onPoolRelays(
+            relays -> {
+              int added = pool.add(LedgerPeerHarvest.dialable(relays));
+              if (added > 0) {
+                int total = ledgerPeers.addAndGet(added);
+                if (total / 250 > (total - added) / 250) { // a line every ~250 new ledger peers
+                  System.out.printf(
+                      "[from-genesis] ledger peers: %d on-chain pool relays added to the fetch"
+                          + " pool%n",
+                      total);
+                }
+              }
+            });
   }
 
   /** What one sync run accomplished. */
@@ -157,6 +186,11 @@ public final class FromGenesisSync {
       // migrate its peer too (header-pace fix, M8-net #31) and the fetch workers share the same
       // one.
       PeerScoreboard<Peer> scoreboard = PeerScoreboard.withDefaultAlpha();
+      // Feed every TCP connect's RTT into the scoreboard's latency scorecard, so an un-fetched peer
+      // is auditioned by proximity (a low-RTT, typically closer relay before a distant one) —
+      // useful
+      // now that the ledger-peer harvest adds the whole world's pool relays to the pool.
+      this.connectLatencySink = scoreboard::recordLatency;
       // Cold start: known-fast peer first, else first-connectable that accepts the intersect (fast
       // startup — at t0 the scoreboard is empty so this still cycles the pool). NOTE: an earlier
       // "probe-N-and-pick-lowest-RTT" header variant hung startup for minutes — findIntersect has
@@ -941,7 +975,9 @@ public final class FromGenesisSync {
   }
 
   private Mux connect(Peer peer, int timeoutMs) {
+    long t0 = System.nanoTime();
     Mux mux = Mux.connectTcp(peer.host(), peer.port(), timeoutMs);
+    connectLatencySink.accept(peer, System.nanoTime() - t0); // latency scorecard: TCP connect RTT
     HandshakeResult hs =
         HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
     if (!(hs instanceof HandshakeResult.Accepted)) {

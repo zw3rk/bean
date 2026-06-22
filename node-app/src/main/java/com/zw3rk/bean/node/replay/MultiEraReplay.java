@@ -92,6 +92,14 @@ public final class MultiEraReplay {
   // false.
   private boolean forceSerialFold;
 
+  // Optional observer of pool-registration relays (host:port strings) seen during the fold — the
+  // from-genesis ledger-peer source: it feeds the fetch pool from the chain's OWN registered pool
+  // relays. Default no-op so validation-only replay pays nothing; the sink does the dialable
+  // parsing
+  // (LedgerPeerHarvest), so this stays agnostic of peer/network types.
+  private static final java.util.function.Consumer<List<String>> NO_RELAY_SINK = relays -> {};
+  private java.util.function.Consumer<List<String>> relaySink = NO_RELAY_SINK;
+
   private long txApplied;
   private long conservationChecked;
   private long witnessViolations;
@@ -121,6 +129,16 @@ public final class MultiEraReplay {
    */
   public void useBatchVerifier(BatchVerifier verifier) {
     this.batchVerifier = verifier;
+  }
+
+  /**
+   * Observe the pool-registration relays (as {@code host:port} strings) seen as the fold validates
+   * blocks — the from-genesis ledger-peer source. The sink turns them into dialable peers (see
+   * {@link com.zw3rk.bean.node.sync.LedgerPeerHarvest}) and seeds the fetch pool. Unset ⇒
+   * validation-only replay does no extra work.
+   */
+  public void onPoolRelays(java.util.function.Consumer<List<String>> sink) {
+    this.relaySink = sink == null ? NO_RELAY_SINK : sink;
   }
 
   /** Test-only: force the serial UTxO fold (see {@link #forceSerialFold}). */
@@ -288,6 +306,20 @@ public final class MultiEraReplay {
    * Phases 2–3 shared by {@link #applyBlocks} and {@link #applyChunk}: witness batch, then fold.
    */
   private void applyDecoded(List<Object> decoded) {
+    // Phase 0 (optional) — harvest pool-registration relays for the ledger-peer source, before the
+    // fold so we collect them even from a batch a later block makes fail. Gated: validation-only
+    // replay (no sink) pays nothing. Only Segwit (Shelley-onward) blocks carry certificates.
+    if (relaySink != NO_RELAY_SINK) {
+      for (Object block : decoded) {
+        if (block instanceof Segwit s) {
+          List<String> relays =
+              com.zw3rk.bean.node.sync.LedgerPeerHarvest.poolRelays(s.txs());
+          if (!relays.isEmpty()) {
+            relaySink.accept(relays);
+          }
+        }
+      }
+    }
     // Phase 2 — one big parallel UTXOW witness verification across the whole batch (a vkey witness
     // signs the tx id = Blake2b256 of the body). Counted per batch: any invalid witness ⇒
     // violation.
