@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.genesis;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.io.IOException;
 import java.io.InputStream;
@@ -79,6 +81,20 @@ final class ShelleyGenesisTest {
     // declares major 2 (Shelley) yet its chain genesis is Byron.
     ShelleyGenesis g = ShelleyGenesis.parse(previewGenesisJson());
     assertEquals(Optional.of(Era.ALONZO), g.protocolVersionEra());
+  }
+
+  @Test
+  void rewardParamsAndSlotCoeffInverse() throws IOException {
+    // The reward-bearing tick's seed (#42/#45): the Shelley-genesis monetary constants as the
+    // ledger's EXACT rationals (the JSON decimals 0.003/0.20/0.3 → 3/1000, 1/5, 3/10).
+    ShelleyGenesis g = ShelleyGenesis.parse(previewGenesisJson());
+    assertEquals(20L, g.slotCoeffInverse(), "1/f for activeSlotsCoeff 0.05");
+    RewardParams rp = g.rewardParams();
+    assertEquals(Ratio.of(3, 1000), rp.rho(), "rho 0.003 → 3/1000 exact");
+    assertEquals(Ratio.of(1, 5), rp.tau(), "tau 0.20 → 1/5");
+    assertEquals(Ratio.of(3, 10), rp.a0(), "a0 0.3 → 3/10");
+    assertEquals(150L, rp.nOpt());
+    assertEquals(Ratio.of(1, 1), rp.d(), "d = 1 at genesis (fully federated)");
   }
 
   @Test

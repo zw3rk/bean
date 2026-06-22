@@ -16,8 +16,12 @@
  */
 package com.zw3rk.bean.node.genesis;
 
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.mithril.MithrilJson;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -56,6 +60,10 @@ public record ShelleyGenesis(
     int protocolMajor,
     int protocolMinor,
     double decentralisationParam,
+    Ratio rho,
+    Ratio tau,
+    Ratio a0,
+    long nOpt,
     Map<String, GenDelegate> genDelegs) {
 
   /** A genesis key's delegation: the delegate's cold-key hash and its VRF key hash (hex). */
@@ -95,7 +103,36 @@ public record ShelleyGenesis(
         Math.toIntExact(longField(pv, "major")),
         Math.toIntExact(longField(pv, "minor")),
         doubleField(pp, "decentralisationParam"),
+        exactRatio(doubleField(pp, "rho")),
+        exactRatio(doubleField(pp, "tau")),
+        exactRatio(doubleField(pp, "a0")),
+        longField(pp, "nOpt"),
         genDelegs);
+  }
+
+  /**
+   * The epoch reward parameters as the ledger's <em>exact</em> rationals: rho/tau/a0/nOpt and the
+   * genesis decentralization {@code d}. (The reward formula is unchanged Shelley→Conway, so these
+   * Shelley-genesis values seed {@link com.zw3rk.bean.node.replay.GenesisStakingReplay} from
+   * genesis; {@code d} then decays epoch-to-epoch via the pre-Conway update mechanism.)
+   */
+  public RewardParams rewardParams() {
+    return new RewardParams(rho, tau, a0, nOpt, exactRatio(decentralisationParam));
+  }
+
+  /**
+   * {@code 1/f} for the active-slot coefficient {@code f} (e.g. {@code 0.05 → 20}) — the reward-η
+   * expected-blocks divisor. Exact (via {@link BigDecimal}), not the lossy double.
+   */
+  public long slotCoeffInverse() {
+    BigDecimal f = BigDecimal.valueOf(activeSlotsCoeff);
+    return BigInteger.TEN.pow(f.scale()).longValueExact() / f.unscaledValue().longValueExact();
+  }
+
+  /** A JSON decimal → the exact {@link Ratio} cardano uses (e.g. {@code 0.003 → 3/1000}). */
+  private static Ratio exactRatio(double value) {
+    BigDecimal d = BigDecimal.valueOf(value);
+    return Ratio.of(d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
   }
 
   /**
