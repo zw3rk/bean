@@ -135,6 +135,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/fuzzing/conway-tx-surface.md](research/fuzzing/conway-tx-surface.md) — Conway transaction construction surface — the fuzzer mutation catalog
 - [research/fuzzing/README.md](research/fuzzing/README.md) — Transaction fuzzing — hardening N2C/N2N tx admission
 - [research/fuzzing/uplc-attack-surface.md](research/fuzzing/uplc-attack-surface.md) — UPLC engine attack surface — DoS / robustness hardening + fuzzer
+- [research/genesis-sync/disconnect-rca.md](research/genesis-sync/disconnect-rca.md) — RCA — from-genesis disconnect churn
 - [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
 - [research/indexer/adapter-dsl.md](research/indexer/adapter-dsl.md) — DEX/NFT adapters — can they be data-driven?
 - [research/indexer/bean-index.md](research/indexer/bean-index.md) — bean-index — research grounding
