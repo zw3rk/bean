@@ -426,7 +426,10 @@ public final class GenesisStakingReplay {
     Inputs live =
         LiveRatifyInputs.assemble(
             governance.delegationState(),
-            c -> ledgerState.utxoStakeOf(c) + ledgerState.rewardBalanceOf(c),
+            // Weight the DRep distribution by the SAME `set` snapshot the SPO distribution uses (and
+            // the chain uses for ratification) — not the live incremental stake — so bean's DRep
+            // accepted-ratios match the chain's.
+            ledgerState::setSnapshotStakeOf,
             livePoolStakes(ledgerState),
             this::poolDefaultVote,
             base.dRepExpired(),

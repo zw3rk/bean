@@ -406,6 +406,18 @@ public final class LedgerState {
     return stake.stakeOf(stakeCredential);
   }
 
+  /**
+   * A staking credential's frozen active stake (UTxO coin + reward balance) from the {@code set}
+   * snapshot — the per-epoch distribution governance ratification weights DRep/SPO votes by (the
+   * same {@code set} snapshot {@link #poolDistributionForEpoch} aggregates for the SPO side). Using
+   * this rather than the <em>live</em> incremental stake keeps the DRep distribution consistent with
+   * the SPO one and with the chain (the ~2-epoch-delayed activated stake). 0 before the snapshots
+   * are seeded or for an absent credential.
+   */
+  public long setSnapshotStakeOf(Credential stakeCredential) {
+    return snapshots == null ? 0L : snapshots.set().stake().getOrDefault(stakeCredential, 0L);
+  }
+
   /** The number of distinct staking credentials currently controlling UTxO stake. */
   public int stakeCredentialCount() {
     return stake.credentialCount();
