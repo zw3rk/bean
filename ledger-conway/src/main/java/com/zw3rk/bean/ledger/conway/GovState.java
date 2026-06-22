@@ -77,14 +77,44 @@ public final class GovState {
     for (int i = 0; i < gov.proposals().size(); i++) {
       newTabled.put(new GovActionId(txId, i), gov.proposals().get(i));
     }
-    Map<GovActionId, Map<Voter, Vote>> newVotes = new LinkedHashMap<>();
-    votes.forEach((id, perVoter) -> newVotes.put(id, new LinkedHashMap<>(perVoter)));
+    // Structural sharing: shallow-copy the outer votes map (the per-action inner maps stay shared
+    // with the receiver, which never mutates them — GovState is immutable), then clone-on-write only
+    // the inner maps this tx actually touches. That makes applyTx allocate O(touched actions) rather
+    // than O(all accumulated votes) per call — without it, a vote-surge epoch is O(votes²) churn.
+    Map<GovActionId, Map<Voter, Vote>> newVotes = new LinkedHashMap<>(votes);
+    java.util.Set<GovActionId> clonedThisTx = new java.util.HashSet<>();
     gov.votes()
         .forEach(
             (voter, perAction) ->
                 perAction.forEach(
-                    (id, vote) ->
-                        newVotes.computeIfAbsent(id, k -> new LinkedHashMap<>()).put(voter, vote)));
+                    (id, vote) -> {
+                      Map<Voter, Vote> perVoter = newVotes.get(id);
+                      if (clonedThisTx.add(id)) { // first touch this tx → copy-on-write (or create)
+                        perVoter =
+                            perVoter == null ? new LinkedHashMap<>() : new LinkedHashMap<>(perVoter);
+                        newVotes.put(id, perVoter);
+                      }
+                      perVoter.put(voter, vote);
+                    }));
+    return new GovState(newTabled, newVotes);
+  }
+
+  /**
+   * A new {@code GovState} with the given proposals (and their accumulated votes) removed — the
+   * ENACT/expiry cleanup the ledger applies at each epoch boundary (a proposal that is enacted,
+   * expired, or whose lineage is dropped leaves the tabled set). Ids not currently tabled are
+   * ignored. Uses the same structural sharing as {@link #applyTx}.
+   */
+  public GovState removeProposals(java.util.Collection<GovActionId> ids) {
+    if (ids.isEmpty()) {
+      return this;
+    }
+    Map<GovActionId, ProposalProcedure> newTabled = new LinkedHashMap<>(tabled);
+    Map<GovActionId, Map<Voter, Vote>> newVotes = new LinkedHashMap<>(votes);
+    for (GovActionId id : ids) {
+      newTabled.remove(id);
+      newVotes.remove(id);
+    }
     return new GovState(newTabled, newVotes);
   }
 

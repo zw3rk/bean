@@ -97,6 +97,50 @@ final class GovStateTest {
   }
 
   @Test
+  void votesAreCopyOnWriteAcrossApplyTx() {
+    // Structural sharing in applyTx must be copy-on-write: a later tx voting on an already-tabled
+    // action must not mutate the earlier GovState's (shared) inner vote map.
+    byte[] txId = filled(32, 0x01);
+    GovActionId id = new GovActionId(txId, 0);
+    Voter d1 = new Voter(Role.DREP_KEY, filled(28, 0xA1));
+    Voter d2 = new Voter(Role.DREP_KEY, filled(28, 0xA2));
+
+    GovState gs1 =
+        GovState.EMPTY.applyTx(
+            txId, new TxGovernance(List.of(info(1L)), Map.of(d1, Map.of(id, Vote.YES))));
+    GovState gs2 =
+        gs1.applyTx(filled(32, 0x02), new TxGovernance(List.of(), Map.of(d2, Map.of(id, Vote.NO))));
+
+    assertEquals(1, gs1.votesFor(id).size(), "earlier state's votes unchanged by the later tx");
+    assertEquals(Vote.YES, gs1.votesFor(id).get(d1));
+    assertEquals(2, gs2.votesFor(id).size(), "new state has both voters");
+    assertEquals(Vote.NO, gs2.votesFor(id).get(d2));
+  }
+
+  @Test
+  void removeProposalsDropsTabledAndVotes() {
+    byte[] tx1 = filled(32, 0x01);
+    byte[] tx2 = filled(32, 0x02);
+    GovActionId id1 = new GovActionId(tx1, 0);
+    GovActionId id2 = new GovActionId(tx2, 0);
+    Voter d = new Voter(Role.DREP_KEY, filled(28, 0xAB));
+
+    GovState gs =
+        GovState.EMPTY
+            .applyTx(tx1, new TxGovernance(List.of(info(1L)), Map.of(d, Map.of(id1, Vote.YES))))
+            .applyTx(tx2, new TxGovernance(List.of(info(2L)), Map.of(d, Map.of(id2, Vote.YES))));
+    assertEquals(2, gs.tabledCount());
+
+    GovState pruned = gs.removeProposals(List.of(id1));
+    assertEquals(1, pruned.tabledCount());
+    assertTrue(pruned.proposal(id1).isEmpty(), "removed proposal dropped");
+    assertTrue(pruned.votesFor(id1).isEmpty(), "its accumulated votes dropped too");
+    assertEquals(Vote.YES, pruned.votesFor(id2).get(d), "the other proposal's votes kept");
+    assertEquals(2, gs.tabledCount(), "original GovState unchanged (functional)");
+    assertTrue(pruned == pruned.removeProposals(List.of()), "empty removal is a no-op");
+  }
+
+  @Test
   void fromTxBodyExtractsGovernanceAndSkipsOtherKeys() {
     byte[] txId = filled(32, 0xCD);
     // transaction_body { 0: [], 2: fee, 19: voting_procedures, 20: proposal_procedures }
