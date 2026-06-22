@@ -58,6 +58,16 @@ public final class CandidateFragment {
   private final Deque<Entry> entries = new ArrayDeque<>();
   private byte[] anchorHash;
 
+  // #124: the tip, published LOCK-FREE for the hot read path. The producer's mayForge reads every
+  // peer's tip each slot (CandidateRegistry.candidateTips → frag.tip, ×20 pools) — it must never
+  // block on this fragment's monitor, which extend() holds across verifier.verify (header VRF/KES).
+  // A peer in a catch-up burst rapid-firing extend() would otherwise starve tip(); and because
+  // candidateTips() holds the registry lock while calling tip(), ALL forge threads + selection then
+  // freeze on the registry monitor (proven 48–188 s leaps). The writers publish the tip here under
+  // this monitor; tip() reads the volatile WITHOUT locking. See
+  // lode/research/consensus/forge-on-fork-stall.md.
+  private volatile SelectView tipSnapshot; // null ⇒ no headers yet
+
   public CandidateFragment(byte[] anchorHash, HeaderVerifier verifier, int maxLength) {
     if (maxLength < 1) {
       throw new IllegalArgumentException("maxLength must be positive: " + maxLength);
@@ -85,6 +95,7 @@ public final class CandidateFragment {
     while (entries.size() > maxLength) {
       anchorHash = entries.removeFirst().hash();
     }
+    tipSnapshot = SelectView.from(header); // #124: publish the new tip lock-free for readers
     return true;
   }
 
@@ -97,6 +108,7 @@ public final class CandidateFragment {
   public synchronized boolean rollback(byte[] toHash) {
     if (Arrays.equals(toHash, anchorHash)) {
       entries.clear();
+      tipSnapshot = null; // #124: republish (the fragment is now empty)
       return true;
     }
     boolean present = entries.stream().anyMatch(e -> Arrays.equals(e.hash(), toHash));
@@ -106,14 +118,18 @@ public final class CandidateFragment {
     while (!entries.isEmpty() && !Arrays.equals(entries.peekLast().hash(), toHash)) {
       entries.removeLast();
     }
+    tipSnapshot = entries.isEmpty() ? null : SelectView.from(entries.peekLast().header()); // #124
     return true;
   }
 
-  /** The candidate tip's {@link SelectView} (empty when the fragment holds no headers yet). */
-  public synchronized Optional<SelectView> tip() {
-    return entries.isEmpty()
-        ? Optional.empty()
-        : Optional.of(SelectView.from(entries.peekLast().header()));
+  /**
+   * The candidate tip's {@link SelectView} (empty when the fragment holds no headers yet). Read
+   * LOCK-FREE off the volatile {@link #tipSnapshot} the writers publish (#124) — so the producer's
+   * per-slot {@code mayForge} (via {@code CandidateRegistry.candidateTips}) never blocks on this
+   * fragment's monitor, which {@link #extend} holds across header verification.
+   */
+  public Optional<SelectView> tip() {
+    return Optional.ofNullable(tipSnapshot);
   }
 
   /** The candidate tip's identity hash (a reference; do not mutate). */

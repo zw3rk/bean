@@ -100,6 +100,32 @@ Two levels:
    careful re-validation (the chain may change during the fetch) — a heavier, concurrency-sensitive
    change deferred to its own cycle.
 
+## Update — the dominant stall is the CandidateRegistry/CandidateFragment lock cascade (#124)
+
+Deploying the bounded-fetch fix above did **not** stop the forge-loop leaps (still 48–188 slots),
+which revealed a **second, dominant** stall — caught by jstack on the live producer:
+
+```
+"block-producer" … BLOCKED (on object monitor)
+    at CandidateRegistry.candidateTips(CandidateRegistry.java:95)
+    - waiting to lock <0x…> (a CandidateRegistry)
+    at MultiPeerFollower.bestCandidateBlockNo(:1051)   ← mayForge, every slot, ×20 pools
+```
+
+`candidateTips()` is `synchronized` on the registry **and** calls `frag.tip()` per fragment; and
+`CandidateFragment.tip()` was itself `synchronized` on the fragment, which `extend()` holds across
+`verifier.verify` (header VRF/KES). A peer in a catch-up burst rapid-firing `extend()` starves the
+`tip()` reader → `candidateTips()` keeps the **registry** monitor for the whole burst → all 20 forge
+threads **and selection** freeze on it (proven 48–188 s leaps; GC/CPU/mem ruled out — FGC=0, load
+1.9, 82 % free). Because it also stalls selection, it dominates **both** the leaps and the orphans —
+the bounded reorg fetch (#125/#127) was a real but secondary fix.
+
+**Fix (#124):** `CandidateFragment.tip()` now reads a **volatile** tip the writers (`extend`,
+`rollback`) publish, so it is lock-free — `candidateTips()` never blocks on a fragment monitor, and
+the producer's per-slot `mayForge` + selection never freeze on the registry. Regression:
+`Regression_124_candidate_tip_lock_free` (a slow `extend` holding the monitor must not block a
+concurrent `tip()`).
+
 ## Cross-refs
 - memory `forge-on-fork-root-cause` (now: the fetch-under-lock stall is the real cause)
 - [forge-missed-slots.md](forge-missed-slots.md) (#104/#124 leaps — same root)
