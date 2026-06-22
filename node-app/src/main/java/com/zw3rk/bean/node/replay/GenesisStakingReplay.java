@@ -26,8 +26,11 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.RewardParams;
+import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
@@ -88,6 +91,13 @@ public final class GenesisStakingReplay {
   private long ratifyGovActionLifetime;
   private long firstRatifyEpoch = Long.MAX_VALUE;
   private RatifyLoop.Outcome lastCandidate;
+
+  // Reward-bearing tick (#42): when maxSupply > 0, each boundary computes the epoch's reward update
+  // (monetary expansion, pool/member rewards, treasury/reserve deltas) and credits it — so the new
+  // mark reflects credited rewards (stake = UTxO + rewards). maxSupply == 0 ⇒ no-reward rotation.
+  private long rewardSlotCoeffInverse;
+  private long rewardEpochLength;
+  private long rewardMaxSupply; // 0 = reward-bearing tick disabled
 
   public GenesisStakingReplay(
       LedgerState ledgerState, GovernanceTracker governance, EpochSchedule epochs) {
@@ -222,11 +232,43 @@ public final class GenesisStakingReplay {
     }
     long target = epochs.epochOf(slot);
     while (ledgerState.currentEpoch() < target) {
-      ledgerState.tickEpoch();
+      if (rewardMaxSupply > 0) {
+        // Reward-bearing tick: compute the epoch's reward update from the pre-tick state (go
+        // snapshot + nesBprev + pots), then tick — applying it and freezing the new mark with the
+        // credited rewards. computeRewardUpdate returns empty before the pots/params are seeded.
+        RewardsCalculator.Result update =
+            ledgerState
+                .computeRewardUpdate(rewardSlotCoeffInverse, rewardEpochLength, rewardMaxSupply)
+                .orElse(null);
+        ledgerState.tickEpoch(update);
+      } else {
+        ledgerState.tickEpoch(); // no-reward rotation (snapshots only)
+      }
       if (servedPParams != null && ledgerState.currentEpoch() >= firstRatifyEpoch) {
         runEnactment(ledgerState.currentEpoch());
       }
     }
+  }
+
+  /**
+   * Enable the reward-bearing epoch tick (#42): each boundary credits the epoch's staking rewards
+   * (monetary expansion + pool/member rewards + treasury/reserve deltas) into the new mark, so the
+   * per-credential stake reflects {@code UTxO + rewards} — the distribution RATIFY consumes. Seeds
+   * the genesis money pots + reward parameters (rho/tau/a0/nOpt/d). Without this the tick rotates
+   * snapshots only (rewards stay zero). The reward constants are the network's {@code 1/f},
+   * epoch length, and max ADA supply.
+   */
+  public void enableRewards(
+      long slotCoeffInverse,
+      long epochLength,
+      long maxSupply,
+      RewardParams rewardParams,
+      Pots genesisPots) {
+    ledgerState.seedRewardParams(rewardParams);
+    ledgerState.seedPots(genesisPots);
+    this.rewardSlotCoeffInverse = slotCoeffInverse;
+    this.rewardEpochLength = epochLength;
+    this.rewardMaxSupply = maxSupply;
   }
 
   /**

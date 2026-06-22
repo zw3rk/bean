@@ -29,7 +29,9 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
@@ -123,6 +125,30 @@ final class GenesisStakingReplayTest {
     assertArrayEquals(PPARAMS, replay.currentPParams(), "no proposals ⇒ served pparams unchanged");
     assertNotNull(replay.lastCandidate(), "a candidate was produced each boundary");
     assertTrue(replay.lastCandidate().enactedIds().isEmpty(), "empty gov ⇒ nothing enacted");
+  }
+
+  // ---- reward-bearing tick from genesis (#42) --------------------------------------------------
+
+  @Test
+  void rewardBearingTickRunsFromGenesis() {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    LedgerState ls = new LedgerState();
+    GenesisStakingReplay replay = new GenesisStakingReplay(ls, new GovernanceTracker(), epochs);
+    replay.seedGenesis(); // epoch 0 + empty snapshots
+    long reserves = 30_000_000_000_000_000L;
+    replay.enableRewards(
+        20L, // 1/f (active-slot coefficient inverse)
+        86_400L, // epoch length (slots)
+        45_000_000_000_000_000L, // max ADA supply
+        new RewardParams(Ratio.of(3, 1000), Ratio.of(1, 5), Ratio.ZERO, 500L), // rho, tau, a0, nOpt
+        new Pots(0L, reserves, 0L)); // treasury, reserves, fees
+
+    replay.advanceEpochTo(epochs.firstSlotOf(2)); // two boundaries with the reward-bearing tick
+
+    assertEquals(2L, ls.currentEpoch());
+    assertTrue(ls.pots().isPresent(), "pots seeded + carried through the reward-bearing tick");
+    // No blocks were produced ⇒ efficiency 0 ⇒ no monetary expansion ⇒ reserves unchanged.
+    assertEquals(reserves, ls.pots().get().reserves(), "0 blocks ⇒ no expansion drawn from reserves");
   }
 
   // ---- proposal-expiry tracking (RATIFY best-effort input #48) ---------------------------------
