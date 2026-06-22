@@ -192,6 +192,32 @@ tasks.register<JavaExec>("genesisReplay") {
     }
 }
 
+// From-genesis recurring-RATIFY certification driver (lode/plan/staking-ledger-from-genesis.md #47).
+//   gradle :node-app:genesisRatify -PratifyArgs="--immutable <dir> --shelley-genesis <f>
+//      --byron-genesis <f> --conway-genesis <f> --network preprod [--pparams <hex> --ratify-from <e>]"
+tasks.register<JavaExec>("genesisRatify") {
+    group = "application"
+    description =
+        "From-genesis recurring-RATIFY cert: replay an ImmutableDB, log the per-boundary candidate."
+    mainClass.set("com.zw3rk.bean.node.replay.GenesisStakingReplayMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("genesisHeap")?.toString() ?: "12g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // libsodium for the faster (byte-identical) Blake2b block-header hashing; resolve its absolute
+    // path from the dev-shell library path (macOS strips DYLD_* from a forked JVM — the CRY-1 trick).
+    val libDirs = listOf("DYLD_FALLBACK_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")
+        .mapNotNull { System.getenv(it) }.flatMap { it.split(":") }
+    val libsodium = libDirs.asSequence()
+        .flatMap { d -> sequenceOf("$d/libsodium.dylib", "$d/libsodium.so") }
+        .firstOrNull { File(it).isFile }
+    (System.getProperty("cardano.bean.libsodium.path") ?: libsodium)?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
+    if (project.hasProperty("ratifyArgs")) {
+        args((project.property("ratifyArgs") as String).split(" "))
+    }
+}
+
 // Decode-path A/B microbench (#20): legacy byte[]-copy path vs zero-copy slice path. Decode-only,
 // single-threaded, reporting throughput and per-pass allocation. Run:
 //   gradle :node-app:decodeBench -PdecodeArgs="<immutable-dir> <startChunk> <nChunks> <passes>"
