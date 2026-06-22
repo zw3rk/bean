@@ -32,10 +32,13 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.node.p2p.PeerHealth;
+import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -239,6 +242,27 @@ public final class MultiPeerFollower {
   private static final long STALL_RECOVERY_MILLIS = 150_000;
 
   /**
+   * #88 fast peer-quality eviction. The producer orphans a forged block when it is behind / on a
+   * stale tip at its leader slot; the parallel-follower study (#84) traced that to slow
+   * ledger-peers not evicted fast enough — the 150 s {@link #STALL_RECOVERY_MILLIS} backstop is far
+   * too slow for a producer. So tick {@link PeerHealthMonitor} every {@code HEALTH_TICK_MILLIS}:
+   * evict any peer that falls sustainedly behind the others (or goes silent) and top up at once,
+   * keeping us caught-up. See {@link PeerHealth} + lode/plan/peer-fast-eviction.md.
+   */
+  private static final long HEALTH_TICK_MILLIS = 4_000;
+
+  /** #88: a just-evicted peer is not re-dialed for this long (avoid evict→re-dial churn). */
+  private static final long EVICT_COOLDOWN_MILLIS = 60_000;
+
+  /**
+   * #88 health thresholds: evict a peer ≥ 3 blocks behind the best peer for ≥ 8 s (rides out normal
+   * ±1-block propagation jitter), or one that delivered no headers for ≥ 30 s; never drop below 6
+   * peers in a tick. Tuned to the experiment (followers stayed within ±1 block of the tip).
+   */
+  private static final PeerHealth.Thresholds HEALTH_THRESHOLDS =
+      new PeerHealth.Thresholds(3, 8_000, 30_000, 6);
+
+  /**
    * One peer's candidate fragment + its rollback-able validator + the count buffered since the last
    * fetch (so a run of headers is fetched in one batched BlockFetch).
    */
@@ -340,6 +364,45 @@ public final class MultiPeerFollower {
     return lastServedAtMillis.getOrDefault(peer, Long.MIN_VALUE);
   }
 
+  /**
+   * #88: each connected peer's current candidate-tip block number, for {@link PeerHealthMonitor}
+   * (peers that have delivered no headers yet are absent — the monitor treats them as
+   * not-yet-seen).
+   */
+  private Map<String, Long> peerTipHeights() {
+    Map<String, Long> heights = new HashMap<>();
+    registry.candidateTips().forEach((peer, view) -> heights.put(peer, view.blockNo()));
+    return heights;
+  }
+
+  /**
+   * #88: tick the health monitor against the current per-peer tip heights and retire (clear the
+   * wanted flag of) every peer it flags as slow/silent; returns the evicted set so the follow loop
+   * can close their sessions. Package-visible and height-injected so the eviction wiring is
+   * deterministically testable without a live registry/sessions.
+   */
+  Set<String> healthTick(
+      PeerHealthMonitor health,
+      Map<String, Long> peerHeights,
+      Map<String, AtomicBoolean> wanted,
+      long now) {
+    Set<String> active = new LinkedHashSet<>();
+    wanted.forEach(
+        (peer, w) -> {
+          if (w.get()) {
+            active.add(peer);
+          }
+        });
+    Set<String> evict = health.tick(peerHeights, active, now);
+    for (String peer : evict) {
+      AtomicBoolean w = wanted.get(peer);
+      if (w != null) {
+        w.set(false); // retire it; the reap in reconcile drops its registry slot + wanted key
+      }
+    }
+    return evict;
+  }
+
   /** Run the follow against the configured {@code peers} until {@code running} goes false. */
   public void follow(List<String> peers, BooleanSupplier running) {
     List<Thread> threads = new ArrayList<>();
@@ -379,9 +442,42 @@ public final class MultiPeerFollower {
     FollowStallWatchdog watchdog =
         new FollowStallWatchdog(
             STALL_RECOVERY_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+    // #88: tick on the fast HEALTH cadence (seconds), not the slow reconcile cadence. Each tick
+    // evicts peers that fell behind the field / went silent and tops up at once; the full
+    // re-select still runs every reconcileMillis; the 150 s watchdog is now only a global backstop.
+    PeerHealthMonitor health = new PeerHealthMonitor(HEALTH_THRESHOLDS, EVICT_COOLDOWN_MILLIS);
+    long lastReconcileAtMillis = 0;
     while (running.getAsBoolean()) {
-      reconcile(new LinkedHashSet<>(peerSupplier.get()), wanted, threads, running);
-      if (watchdog.stalled(chainDb.tipVersion(), !threads.isEmpty(), System.currentTimeMillis())) {
+      long now = System.currentTimeMillis();
+      Set<String> evict = healthTick(health, peerTipHeights(), wanted, now);
+      for (String peer : evict) {
+        PeerSession s = sessions.get(peer); // unblock its in-flight read so it exits this tick
+        if (s != null) {
+          try {
+            s.close();
+          } catch (RuntimeException ignore) {
+            // racing runPeer's own teardown — the wanted flag still ends it
+          }
+        }
+      }
+      if (!evict.isEmpty()) {
+        System.err.printf(
+            "[multipeer] fast-evict %d slow/silent peer(s) (behind the field): %s%n",
+            evict.size(), evict);
+      }
+      // Top up to target every reconcileMillis, or immediately after an eviction. Skip peers still
+      // in their post-eviction cool-down so a just-dropped bad peer is not re-dialed at once.
+      if (!evict.isEmpty() || now - lastReconcileAtMillis >= reconcileMillis) {
+        Set<String> desired = new LinkedHashSet<>();
+        for (String peer : peerSupplier.get()) {
+          if (!health.coolingDown(peer, now)) {
+            desired.add(peer);
+          }
+        }
+        reconcile(desired, wanted, threads, running);
+        lastReconcileAtMillis = now;
+      }
+      if (watchdog.stalled(chainDb.tipVersion(), !threads.isEmpty(), now)) {
         System.err.printf(
             "[multipeer] STALL: tip frozen >%ds with %d peer(s) — forcing reconnect to break a"
                 + " keepalive-masked ChainSync stall%n",
@@ -389,7 +485,7 @@ public final class MultiPeerFollower {
         forceReconnectAll();
       }
       try {
-        Thread.sleep(reconcileMillis);
+        Thread.sleep(HEALTH_TICK_MILLIS);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         break;

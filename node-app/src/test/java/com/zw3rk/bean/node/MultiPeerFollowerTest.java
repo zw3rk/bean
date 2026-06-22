@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,6 +34,8 @@ import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.node.p2p.PeerHealth;
+import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.util.ArrayDeque;
@@ -42,6 +45,9 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -254,6 +260,47 @@ final class MultiPeerFollowerTest {
     assertEquals(5, db.tip().orElseThrow().blockNo(), "the longer chain was adopted");
     assertArrayEquals(hashOf(h5), db.tip().orElseThrow().hash());
   }
+
+  /**
+   * #88 fast peer-quality eviction wiring: a peer that falls sustainedly behind the others is
+   * retired (its wanted flag cleared) by {@link MultiPeerFollower#healthTick}, while the peers
+   * keeping up stay wanted. Height-injected so it is deterministic (no live registry/threads).
+   */
+  @Test
+  @Timeout(10)
+  void healthTickRetiresAPeerThatFellBehindTheField(@TempDir java.nio.file.Path dir) {
+    MultiPeerFollower f =
+        follower(ourChain(dir), true, new ScriptedPeer(Point.at(0, ZERO32), List.of()));
+    var health = new PeerHealthMonitor(new PeerHealth.Thresholds(3, 8_000, 30_000, 4), 60_000);
+    Map<String, AtomicBoolean> wanted = new ConcurrentHashMap<>();
+    for (String p : List.of("best", "ok1", "ok2", "ok3", "slow")) {
+      wanted.put(p, new AtomicBoolean(true));
+    }
+    long now = 0;
+    f.healthTick(health, heights(100, "best", "ok1", "ok2", "ok3", "slow"), wanted, now); // warm-up
+    // Accumulate across ticks: once 'slow' is retired it leaves the active set, so it is flagged
+    // exactly once — within ~grace+tick (≈12 s), far below the 150 s stall backstop.
+    Set<String> everEvicted = new java.util.HashSet<>();
+    for (int i = 1; i <= 4; i++) {
+      now += 4_000; // 4s,8s,12s,16s — the field climbs, 'slow' stays at 100
+      Map<String, Long> h = heights(100 + i, "best", "ok1", "ok2", "ok3");
+      h.put("slow", 100L);
+      everEvicted.addAll(f.healthTick(health, h, wanted, now));
+    }
+    assertEquals(Set.of("slow"), everEvicted, "the laggard is evicted once past the grace window");
+    assertFalse(wanted.get("slow").get(), "the evicted peer is retired (wanted flag cleared)");
+    assertTrue(wanted.get("best").get(), "peers keeping up stay wanted");
+  }
+
+  private static Map<String, Long> heights(long h, String... peers) {
+    Map<String, Long> m = new HashMap<>();
+    for (String p : peers) {
+      m.put(p, h);
+    }
+    return m;
+  }
+
+  private static final byte[] ZERO32 = new byte[32];
 
   /**
    * Bug (2026-06-17): under the multi-peer follow the block producer's η came from the shared
