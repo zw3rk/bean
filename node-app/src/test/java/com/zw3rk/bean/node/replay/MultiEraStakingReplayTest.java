@@ -17,9 +17,10 @@
 package com.zw3rk.bean.node.replay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.consensus.TPraosHeader;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.io.IOException;
@@ -29,10 +30,12 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Increment 2 (keystone) of the from-genesis staking ledger
- * (lode/plan/staking-ledger-from-genesis.md): {@link MultiEraStakingReplay} folds Praos-era blocks
- * (Babbage + Conway) into a {@link LedgerState} from an empty seed — proving a <b>non-Conway</b>
- * block (Babbage) is processed where the live-follow tracker's {@code isConway()} gate would skip
- * it. TPraos eras are deferred and must be rejected loudly (the next increment's starting point).
+ * (lode/plan/staking-ledger-from-genesis.md): {@link MultiEraStakingReplay} folds Alonzo→Conway
+ * blocks into a {@link LedgerState} from an empty seed — proving a <b>non-Conway</b> block (Babbage,
+ * Alonzo) is processed where the live-follow tracker's {@code isConway()} gate would skip it, with
+ * the producer dispatched by consensus (Praos header for Babbage/Conway, TPraos header for Alonzo).
+ * Shelley/Allegra/Mary (three-segment body) remain deferred — verified via the #47 Preprod IT, as
+ * there is no pre-Alonzo block fixture here.
  */
 final class MultiEraStakingReplayTest {
 
@@ -46,8 +49,15 @@ final class MultiEraStakingReplayTest {
     }
   }
 
-  private static String issuerPoolHex(byte[] rawBlock) {
+  /** The Praos (Babbage/Conway) producer pool id — Blake2b-224 of the header's issuer vkey. */
+  private static String praosIssuerPoolHex(byte[] rawBlock) {
     return HexFormat.of().formatHex(BlockHeader.issuerPoolId(SegwitBlock.decode(rawBlock).header()));
+  }
+
+  /** The TPraos (Alonzo) producer pool id — Blake2b-224 of the TPraos header's issuer vkey. */
+  private static String tpraosIssuerPoolHex(byte[] rawBlock) {
+    return HexFormat.of()
+        .formatHex(Blake2b.hash224(TPraosHeader.decode(SegwitBlock.decode(rawBlock).header()).issuerVkey()));
   }
 
   // ---- positive: a Babbage block (non-Conway, Praos) is folded, not gated ----------------------
@@ -61,7 +71,8 @@ final class MultiEraStakingReplayTest {
 
     // The live tracker's isConway() gate would have skipped this Babbage block entirely; here the
     // block reaches the fold and its producing pool is counted toward the current epoch's tally.
-    assertEquals(1L, ls.blocksThisEpochOf(issuerPoolHex(raw)), "Babbage block's producer recorded");
+    assertEquals(
+        1L, ls.blocksThisEpochOf(praosIssuerPoolHex(raw)), "Babbage block's producer recorded");
   }
 
   // ---- positive: a Conway block still folds through the same driver ----------------------------
@@ -73,17 +84,22 @@ final class MultiEraStakingReplayTest {
 
     MultiEraStakingReplay.applyBlock(ls, raw);
 
-    assertEquals(1L, ls.blocksThisEpochOf(issuerPoolHex(raw)), "Conway block's producer recorded");
+    assertEquals(
+        1L, ls.blocksThisEpochOf(praosIssuerPoolHex(raw)), "Conway block's producer recorded");
   }
 
-  // ---- negative: TPraos eras (Alonzo & earlier) are deferred, rejected loudly -------------------
+  // ---- positive: an Alonzo block (TPraos) folds, its producer read via the TPraos header ---------
 
   @Test
-  void defersTPraosEras() throws IOException {
-    byte[] raw = fixture("preview-alonzo-block-txs.cbor"); // Alonzo = TPraos (protocol major 5)
+  void foldsAnAlonzoBlockViaTPraosIssuer() throws IOException {
+    byte[] raw = fixture("preview-alonzo-block-txs.cbor"); // Alonzo = TPraos header, four-segment body
     LedgerState ls = new LedgerState();
 
-    assertThrows(
-        UnsupportedOperationException.class, () -> MultiEraStakingReplay.applyBlock(ls, raw));
+    MultiEraStakingReplay.applyBlock(ls, raw);
+
+    // Alonzo's producer is read from the TPraos header (issuer cold vkey → Blake2b-224), proving the
+    // TPraos issuer dispatch; the block reaches the fold rather than being deferred.
+    assertEquals(
+        1L, ls.blocksThisEpochOf(tpraosIssuerPoolHex(raw)), "Alonzo block's producer recorded");
   }
 }

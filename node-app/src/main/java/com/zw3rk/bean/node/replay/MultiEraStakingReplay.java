@@ -17,6 +17,8 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.consensus.TPraosHeader;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerState;
@@ -38,13 +40,13 @@ import java.util.HexFormat;
  * monotonic) and it does not run epoch boundaries here — the reward + snapshot tick is layered next
  * (task #42/#43), once the pre-Conway {@code d}-parameter/overlay era-gating is in.
  *
- * <p><b>Era scope (this increment):</b> the <b>Praos</b> eras — Babbage and Conway — whose block
- * envelope, {@code invalid_transactions} segment, and tx value-domain are Conway-compatible, so the
- * existing {@link BlockHeader#issuerPoolId} (Praos), {@link ConwayBlockBody}, and {@link
- * ConwayTx#decodeBody} apply unchanged. The <b>TPraos</b> eras (Shelley/Allegra/Mary/Alonzo,
- * protocol major &lt; 7) need a {@code TPraosHeader} issuer dispatch and the pre-Alonzo body /
- * pre-Conway value domain; they are explicitly deferred and rejected loudly here, so the next
- * increment's failing test points exactly at the boundary.
+ * <p><b>Era scope:</b> <b>Alonzo→Conway</b> — the eras whose four-segment body (with the {@code
+ * invalid_transactions} segment Alonzo introduced) {@link ConwayBlockBody} decodes and whose tx
+ * value-domain {@link ConwayTx#decodeBody} handles (Conway-compatible; pre-Conway leniency via the
+ * {@code preConway} flag). The block producer is dispatched by consensus: the Praos header decode
+ * for Babbage/Conway (major ≥ 7), the {@link TPraosHeader} issuer field for Alonzo (major 5–6). The
+ * remaining <b>TPraos</b> eras (Shelley/Allegra/Mary, protocol major 2–4) have a three-segment body
+ * and are explicitly deferred and rejected loudly here — the next increment's boundary.
  *
  * <p>Operates on the caller's <b>mutable</b> {@link LedgerState} (the documented exception to the
  * immutable default, for replay throughput).
@@ -53,18 +55,25 @@ public final class MultiEraStakingReplay {
 
   private static final HexFormat HEX = HexFormat.of();
 
-  /** Praos was introduced at Babbage (protocol major 7); earlier eras run TPraos. */
+  /** Praos was introduced at Babbage (protocol major 7); Shelley→Alonzo (2–6) run TPraos. */
   private static final int FIRST_PRAOS_MAJOR = 7;
+
+  /**
+   * Alonzo (protocol major 5) introduced the {@code invalid_transactions} body segment, so Alonzo→
+   * Conway share the four-segment body {@link ConwayBlockBody} decodes. Shelley/Allegra/Mary (2–4)
+   * have a three-segment body and are deferred until that decode path lands.
+   */
+  private static final int FIRST_FOUR_SEGMENT_MAJOR = 5;
 
   private MultiEraStakingReplay() {}
 
   /**
-   * Fold one Praos-era (Babbage/Conway) block into {@code ls}: record its producer, then apply each
-   * valid transaction's UTxO/stake flow, fees, and stake-side certificates. A header-only block
-   * (no transactions) records only the producer.
+   * Fold one Alonzo→Conway block into {@code ls}: record its producer, then apply each valid
+   * transaction's UTxO/stake flow, fees, and stake-side certificates. A header-only block (no
+   * transactions) records only the producer.
    *
-   * @throws UnsupportedOperationException for a TPraos or Byron era (deferred — see class doc), or
-   *     for an unrecognised block arm.
+   * @throws UnsupportedOperationException for a Shelley/Allegra/Mary or Byron era (deferred — see
+   *     class doc), or for an unrecognised block arm.
    */
   public static void applyBlock(LedgerState ls, byte[] rawBlock) {
     SegwitBlock block = SegwitBlock.decode(rawBlock);
@@ -75,21 +84,22 @@ public final class MultiEraStakingReplay {
                 () ->
                     new UnsupportedOperationException(
                         "unrecognised block arm " + block.blockArm()));
-    if (era.protocolMajorLow() < FIRST_PRAOS_MAJOR) {
+    if (era.protocolMajorLow() < FIRST_FOUR_SEGMENT_MAJOR) {
       throw new UnsupportedOperationException(
-          "from-genesis staking replay: TPraos/Byron era deferred ("
+          "from-genesis staking replay: Shelley/Allegra/Mary (three-segment body) deferred ("
               + era.displayName()
               + ", protocol major "
               + era.protocolMajorLow()
-              + "); only the Praos eras (Babbage/Conway) are supported in this increment");
+              + "); Alonzo→Conway (four-segment body) are supported");
     }
     // Pre-Conway value domain (arm < 7: pruned zero assets, deduped set inputs, the dropped `update`
-    // field). Babbage (arm 6) is preConway for the tx codec even though it is a Praos era.
+    // field). Alonzo/Babbage are preConway for the tx codec even though Babbage is a Praos era.
     boolean preConway = block.blockArm() < 7;
 
-    // Count this block toward its producer's per-epoch tally (nesBcur). The producer's pool id is
-    // hash224(issuer cold vkey); the Praos header decode (Babbage reuses Conway's) yields it.
-    ls.recordBlock(HEX.formatHex(BlockHeader.issuerPoolId(block.header())));
+    // Count this block toward its producer's per-epoch tally (nesBcur): the producer's pool id is
+    // Blake2b-224(issuer cold vkey). Praos eras (Babbage/Conway, major ≥ 7) read it via the Praos
+    // header decode; the TPraos eras (Alonzo, major 5–6) via the TPraos header's issuer field.
+    ls.recordBlock(HEX.formatHex(issuerPoolId(block, era)));
 
     ConwayBlockBody body = ConwayBlockBody.decode(block.segments());
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
@@ -97,6 +107,19 @@ public final class MultiEraStakingReplay {
         applyTxBody(ls, bt.bodyBytes(), preConway);
       }
     }
+  }
+
+  /**
+   * The producing pool's id ({@code Blake2b-224(issuer cold vkey)}) for a block, dispatched by era:
+   * the Praos header decode for Babbage/Conway (major ≥ 7), the TPraos header's issuer field for
+   * Alonzo (major 5–6). Overlay/BFT blocks (pre-decentralisation) carry a genesis-delegate issuer
+   * that simply won't match a registered pool — correct, they earn no pool reward.
+   */
+  private static byte[] issuerPoolId(SegwitBlock block, Era era) {
+    if (era.protocolMajorLow() >= FIRST_PRAOS_MAJOR) {
+      return BlockHeader.issuerPoolId(block.header());
+    }
+    return Blake2b.hash224(TPraosHeader.decode(block.header()).issuerVkey());
   }
 
   /**
