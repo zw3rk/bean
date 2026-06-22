@@ -20,13 +20,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IndexPoint;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.leios.EbRecord;
 import com.zw3rk.bean.index.leios.EbTxRefs;
 import com.zw3rk.bean.index.leios.LeiosEbIndex;
+import com.zw3rk.bean.index.leios.OnChainLeiosIndex;
 import com.zw3rk.bean.index.leios.VoteRecord;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -66,6 +70,25 @@ final class OgmiosLeiosQueryTest {
             new VoteRecord(ebB, 1, 150, filled(48, 0x03), true)));
     leios.onEbTxs(ebA, List.of(filled(20, 0xDE), filled(8, 0xAD))); // synthetic → 0/2
     return new OgmiosRpc(new InMemoryIndex(), null, null, leios);
+  }
+
+  /** A populated on-chain cert index + an {@link OgmiosRpc} wired to it (no off-chain --leios). */
+  private static OgmiosRpc rpcWithOnChainCerts() {
+    OnChainLeiosIndex onChain = new OnChainLeiosIndex();
+    onChain.apply(rbWithCert(100, 1, 0x01, new byte[] {(byte) 0x82, 0x01}, true));
+    onChain.apply(rbWithCert(150, 2, 0x02, null, false)); // null leios_cert → not certifying
+    onChain.apply(rbWithCert(200, 3, 0x03, new byte[] {(byte) 0xA0}, false));
+    return new OgmiosRpc(new InMemoryIndex(), null, null, null, onChain);
+  }
+
+  private static IngestBlock rbWithCert(
+      long slot, long blockNo, int hashFill, byte[] leiosCert, boolean perasPresent) {
+    byte[] hash = filled(32, hashFill);
+    IngestBlock.RbLeios rb =
+        new IngestBlock.RbLeios(
+            Optional.ofNullable(leiosCert),
+            perasPresent ? Optional.of(new byte[] {(byte) 0x80}) : Optional.empty());
+    return new IngestBlock(new IndexPoint(slot, hash), blockNo, List.of(), Optional.of(rb));
   }
 
   private static String req(String method, String params) {
@@ -140,5 +163,42 @@ final class OgmiosLeiosQueryTest {
     String r = rpcWithLeios().handleRequest(req("queryLeios/votes", "{}"));
     assertTrue(r.contains("-32602"), r);
     assertTrue(r.contains("ebHash"), r);
+  }
+
+  // --- queryLeios/onchainCerts (the on-chain cert index, plan §6 Phase C) ----------------------
+
+  @Test
+  void onChainCertsReturnsCertifyingSlotsInRange() {
+    String r =
+        rpcWithOnChainCerts()
+            .handleRequest(req("queryLeios/onchainCerts", "{\"from\":0,\"to\":1000}"));
+    // Slots 100 and 200 carry a leios_cert; slot 150's cert was null → not certifying.
+    assertTrue(r.contains("\"certifyingSlots\":[100,200]"), r);
+    assertFalse(r.contains("150"), "the null-cert RB is not a certifying slot");
+    assertTrue(r.contains("\"leiosCertHex\":\"8201\""), "the raw leios_cert bytes (slot 100)");
+    assertTrue(r.contains("\"perasCertPresent\":true"), "slot 100 had a peras_cert");
+  }
+
+  @Test
+  void onChainCertsNarrowRangeExcludesOutOfRange() {
+    String r =
+        rpcWithOnChainCerts()
+            .handleRequest(req("queryLeios/onchainCerts", "{\"from\":120,\"to\":180}"));
+    assertTrue(r.contains("\"certifyingSlots\":[]"), "no certifying RB in (120,180)");
+  }
+
+  @Test
+  void onChainCertsUnavailableReturnsAClearError() {
+    OgmiosRpc noOnChain = new OgmiosRpc(new InMemoryIndex(), null, null, null, null);
+    String r = noOnChain.handleRequest(req("queryLeios/onchainCerts", "{\"from\":0,\"to\":1000}"));
+    assertTrue(r.contains("-32601"), r);
+    assertTrue(r.contains("on-chain leios cert index unavailable"), r);
+  }
+
+  @Test
+  void onChainCertsMissingParamYieldsInvalidParamsError() {
+    String r = rpcWithOnChainCerts().handleRequest(req("queryLeios/onchainCerts", "{\"from\":0}"));
+    assertTrue(r.contains("-32602"), r);
+    assertTrue(r.contains("to"), r);
   }
 }

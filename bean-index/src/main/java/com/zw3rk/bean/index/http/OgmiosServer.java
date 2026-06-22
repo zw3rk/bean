@@ -19,6 +19,7 @@ package com.zw3rk.bean.index.http;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.leios.LeiosEbIndex;
+import com.zw3rk.bean.index.leios.OnChainLeiosIndex;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import java.nio.charset.StandardCharsets;
 
@@ -60,7 +61,21 @@ public final class OgmiosServer implements AutoCloseable {
    */
   public OgmiosServer(
       QueryIndex index, LedgerProjection projection, TxSubmitter submitter, LeiosEbIndex leios) {
-    this.rpc = new OgmiosRpc(index, projection, submitter, leios);
+    this(index, projection, submitter, leios, null);
+  }
+
+  /**
+   * As above, plus the always-on on-chain Leios cert index ({@link OnChainLeiosIndex},
+   * Phase&nbsp;C) backing {@code queryLeios/onchainCerts}; {@code null} leaves that method
+   * reporting "unavailable".
+   */
+  public OgmiosServer(
+      QueryIndex index,
+      LedgerProjection projection,
+      TxSubmitter submitter,
+      LeiosEbIndex leios,
+      OnChainLeiosIndex onChainLeios) {
+    this.rpc = new OgmiosRpc(index, projection, submitter, leios, onChainLeios);
   }
 
   /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */

@@ -20,6 +20,7 @@ import com.zw3rk.bean.index.BlockStore;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.leios.LeiosEbIndex;
+import com.zw3rk.bean.index.leios.OnChainLeiosIndex;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -91,7 +92,21 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
       TxSubmitter submitter,
       BlockStore blockStore,
       LeiosEbIndex leios) {
-    this.rpc = new OgmiosRpc(index, projection, submitter, leios);
+    this(index, projection, submitter, blockStore, leios, null);
+  }
+
+  /**
+   * As above, plus the always-on on-chain Leios cert index ({@link OnChainLeiosIndex},
+   * Phase&nbsp;C) backing {@code queryLeios/onchainCerts}.
+   */
+  public OgmiosWebSocketServer(
+      QueryIndex index,
+      LedgerProjection projection,
+      TxSubmitter submitter,
+      BlockStore blockStore,
+      LeiosEbIndex leios,
+      OnChainLeiosIndex onChainLeios) {
+    this.rpc = new OgmiosRpc(index, projection, submitter, leios, onChainLeios);
     this.blockStore = blockStore;
   }
 

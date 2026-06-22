@@ -25,6 +25,7 @@ import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.leios.EbRecord;
 import com.zw3rk.bean.index.leios.EbTxRefs;
 import com.zw3rk.bean.index.leios.LeiosEbIndex;
+import com.zw3rk.bean.index.leios.OnChainLeiosIndex;
 import com.zw3rk.bean.index.leios.VoteRecord;
 import com.zw3rk.bean.index.node.ConwayGenTx;
 import com.zw3rk.bean.index.node.TxSubmitter;
@@ -57,7 +58,10 @@ final class OgmiosRpc {
   private final QueryIndex index;
   private final LedgerProjection projection; // nullable: governance/pool queries need Tier-2
   private final TxSubmitter submitter; // nullable: submitTransaction proxies to a node when set
-  private final LeiosEbIndex leios; // nullable: queryLeios/* served only when --leios is on
+  private final LeiosEbIndex
+      leios; // nullable: queryLeios/{endorserBlocks,…} need the --leios EB follower
+  private final OnChainLeiosIndex
+      onChainLeios; // nullable: on-chain cert index (always-on when set)
 
   OgmiosRpc(QueryIndex index, LedgerProjection projection, TxSubmitter submitter) {
     this(index, projection, submitter, null);
@@ -65,10 +69,20 @@ final class OgmiosRpc {
 
   OgmiosRpc(
       QueryIndex index, LedgerProjection projection, TxSubmitter submitter, LeiosEbIndex leios) {
+    this(index, projection, submitter, leios, null);
+  }
+
+  OgmiosRpc(
+      QueryIndex index,
+      LedgerProjection projection,
+      TxSubmitter submitter,
+      LeiosEbIndex leios,
+      OnChainLeiosIndex onChainLeios) {
     this.index = Objects.requireNonNull(index, "index");
     this.projection = projection;
     this.submitter = submitter;
     this.leios = leios;
+    this.onChainLeios = onChainLeios;
   }
 
   QueryIndex index() {
@@ -127,7 +141,8 @@ final class OgmiosRpc {
           "queryLeios/endorserBlocks",
           "queryLeios/votes",
           "queryLeios/voterParticipation",
-          "queryLeios/ebTxRefs" ->
+          "queryLeios/ebTxRefs",
+          "queryLeios/onchainCerts" ->
           true;
       default -> false;
     };
@@ -160,6 +175,7 @@ final class OgmiosRpc {
       case "queryLeios/votes" -> leiosVotes(params);
       case "queryLeios/voterParticipation" -> leiosVoterParticipation(params);
       case "queryLeios/ebTxRefs" -> leiosEbTxRefs(params);
+      case "queryLeios/onchainCerts" -> leiosOnChainCerts(params);
       default -> null;
     };
   }
@@ -331,6 +347,37 @@ final class OgmiosRpc {
     return Json.obj().str("ebHash", HEX.formatHex(ebHash)).raw("txHashes", hashes.build()).build();
   }
 
+  /**
+   * {@code queryLeios/onchainCerts} — the on-chain {@link OnChainLeiosIndex} (Phase&nbsp;C): over
+   * {@code [params.from, params.to]} (inclusive slots), the slots of the Dijkstra ranking blocks
+   * whose body carries a present {@code leios_cert}. Renders as {@code {certifyingSlots:[…]}}; each
+   * RB also surfaces its {@code blockNo} + {@code perasCertPresent} + raw {@code leiosCertHex}.
+   * Joining the cert to a certified EB hash is deferred — TODO(plan §6 C.1) — so only presence +
+   * raw bytes are returned. Always available (the index is built independently of {@code --leios}).
+   */
+  private String leiosOnChainCerts(Map<String, Object> params) {
+    OnChainLeiosIndex idx = requireOnChainLeios();
+    long from = longParam(params, "from");
+    long to = longParam(params, "to");
+    Json.Arr slots = Json.arr();
+    Json.Arr certs = Json.arr();
+    for (long slot : idx.certifyingRbs(from, to)) {
+      slots.raw(Long.toString(slot));
+      idx.certifyingRbAt(slot)
+          .ifPresent(
+              rb -> {
+                Json.Obj o =
+                    Json.obj()
+                        .num("slot", rb.slot())
+                        .num("blockNo", rb.blockNo())
+                        .bool("perasCertPresent", rb.perasCertPresent());
+                rb.leiosCert().ifPresent(b -> o.str("leiosCertHex", HEX.formatHex(b)));
+                certs.raw(o.build());
+              });
+    }
+    return Json.obj().raw("certifyingSlots", slots.build()).raw("certs", certs.build()).build();
+  }
+
   /** Render an EB record (with its vote count + gated decode rate, if fetched). */
   private static String ebJson(LeiosEbIndex idx, EbRecord eb) {
     Json.Obj o =
@@ -355,6 +402,19 @@ final class OgmiosRpc {
       throw new JsonRpcError(-32601, "leios indexing disabled (run bean-index with --leios)");
     }
     return leios;
+  }
+
+  /**
+   * The wired {@link OnChainLeiosIndex}, or a {@code -32601} error if not present. The on-chain
+   * cert index is built independently of {@code --leios} (it just reads blocks bean-index ingests),
+   * so in practice it is always wired in a live run; {@code null} only occurs in a query-only RPC
+   * instance with no index threaded.
+   */
+  private OnChainLeiosIndex requireOnChainLeios() {
+    if (onChainLeios == null) {
+      throw new JsonRpcError(-32601, "on-chain leios cert index unavailable");
+    }
+    return onChainLeios;
   }
 
   /** Read a required slot/from/to parameter (a JSON number or numeric string). */

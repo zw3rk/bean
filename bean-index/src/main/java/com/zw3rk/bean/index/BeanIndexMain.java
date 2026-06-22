@@ -55,6 +55,7 @@ import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.index.ingest.N2nBlockSource;
 import com.zw3rk.bean.index.leios.LeiosEbFollower;
 import com.zw3rk.bean.index.leios.LeiosEbIndex;
+import com.zw3rk.bean.index.leios.OnChainLeiosIndex;
 import com.zw3rk.bean.index.node.N2cClient;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
@@ -102,8 +103,15 @@ import java.util.concurrent.atomic.AtomicReference;
  * --relay-port}); override with {@code --leios-relay-host}/{@code --leios-relay-port}/{@code
  * --leios-relay-magic} (magic default 164, the prototype). {@code --leios-retention-slots=<n>}
  * bounds the index (default {@link LeiosEbIndex#DEFAULT_RETENTION_SLOTS}; {@code 0} = unbounded).
- * With {@code --leios} off there is no Leios state, no connection, and {@code queryLeios/*} report
- * "leios indexing disabled" — non-Leios runs are byte-for-byte unaffected.
+ * With {@code --leios} off there is no off-chain EB state, no connection, and the {@code
+ * queryLeios/{endorserBlocks,votes,…}} methods report "leios indexing disabled".
+ *
+ * <p><b>On-chain Leios cert index (plan §6, Phase C), always-on.</b> Independently of {@code
+ * --leios}, an {@link OnChainLeiosIndex} folds every Dijkstra ranking block bean-index already
+ * ingests, recording the on-chain {@code leios_cert}/{@code peras_cert} presence + the raw {@code
+ * leios_cert} bytes per RB (the cert is not parsed — the CDDL is not frozen). It is RB-rollback
+ * coupled (k-bounded undo) and serves {@code queryLeios/onchainCerts}. On a non-Dijkstra net it
+ * records nothing and costs only a tip advance — non-Leios runs are byte-for-byte unaffected.
  */
 public final class BeanIndexMain {
 
@@ -126,6 +134,22 @@ public final class BeanIndexMain {
     String network = opts.getOrDefault("--network", "preview");
     BackendFactory backendFactory = backendFactory(opts.get("--backend"));
     ChainEventBus archiveBus = new ChainEventBus();
+
+    // On-chain Leios cert index (plan §6, Phase C): always-on — it only reads the Dijkstra ranking
+    // blocks bean-index already ingests (presence + raw leios_cert bytes per RB), independent of the
+    // --leios off-chain EB follower. Fed off the same ChainEventBus the index folds, so it is
+    // RB-rollback-coupled (k-bounded undo) — unlike the off-chain, retention-bounded LeiosEbIndex.
+    // On a non-Dijkstra (Conway) net it records nothing and is a cheap tip advance.
+    OnChainLeiosIndex onChainLeios = new OnChainLeiosIndex();
+    archiveBus.subscribe(
+        event -> {
+          switch (event) {
+            case ChainEvent.RollForward f -> onChainLeios.apply(f.block());
+            case ChainEvent.RollBackward b -> onChainLeios.rollbackTo(b.target());
+            case ChainEvent.RollBackwardToOrigin ignored -> onChainLeios.rollbackToOrigin();
+          }
+        });
+
     try (IndexBackend backend = backendFactory.open(opts)) {
       LiveIndex index = backend.liveIndex();
       ProjectionSeed projectionSeed = backend.projections();
@@ -208,7 +232,8 @@ public final class BeanIndexMain {
               projections.accountingHistory(),
               projections.governanceTracker(),
               projections.withdrawalTracker(),
-              leios);
+              leios,
+              onChainLeios);
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
       // Part B: while live-following on RocksDB, re-persist the projection bundle on a bounded
@@ -1757,10 +1782,54 @@ public final class BeanIndexMain {
         WithdrawalTracker withdrawalTracker,
         LeiosEbIndex leios)
         throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledgerProjection,
+          dexApi,
+          networkId,
+          epochToFirstSlot,
+          accounting,
+          optimalPoolCount,
+          accountingHistory,
+          governanceTracker,
+          withdrawalTracker,
+          leios,
+          null);
+    }
+
+    /**
+     * The full canonical builder. As above, plus the always-on on-chain Leios cert index ({@link
+     * OnChainLeiosIndex}, Phase&nbsp;C) wired into the Ogmios bridges so {@code
+     * queryLeios/onchainCerts} serves the per-RB cert presence + raw {@code leios_cert} bytes
+     * ({@code null} ⇒ that method reports "unavailable").
+     */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LedgerAccountingProjection accounting,
+        long optimalPoolCount,
+        LedgerAccountingHistory accountingHistory,
+        GovernanceStateTracker governanceTracker,
+        WithdrawalTracker withdrawalTracker,
+        LeiosEbIndex leios,
+        OnChainLeiosIndex onChainLeios)
+        throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
-      OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter, leios);
+      OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter, leios, onChainLeios);
       OgmiosWebSocketServer ogmiosWs =
-          new OgmiosWebSocketServer(index, ledgerProjection, submitter, blockStore, leios);
+          new OgmiosWebSocketServer(
+              index, ledgerProjection, submitter, blockStore, leios, onChainLeios);
       UtxoRpcServer utxorpc = new UtxoRpcServer(index, blockStore);
       RichHttpServer rich =
           new RichHttpServer(

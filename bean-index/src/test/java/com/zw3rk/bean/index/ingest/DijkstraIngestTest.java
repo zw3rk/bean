@@ -70,9 +70,9 @@ final class DijkstraIngestTest {
             .orElseThrow();
 
     // The Leios carrier is present (this is a Dijkstra block) but both segments are CBOR null.
-    assertTrue(block.leios().isPresent(), "a Dijkstra block carries the (neutral) Leios carrier");
-    assertTrue(block.leios().orElseThrow().leiosSegment0().isEmpty(), "seg0 was CBOR null");
-    assertTrue(block.leios().orElseThrow().leiosSegment1().isEmpty(), "seg1 was CBOR null");
+    assertTrue(block.leios().isPresent(), "a Dijkstra block carries the Leios carrier");
+    assertTrue(block.leios().orElseThrow().leiosCert().isEmpty(), "leios_cert was CBOR null");
+    assertTrue(block.leios().orElseThrow().perasCert().isEmpty(), "peras_cert was CBOR null");
     // The txs are the four Conway segwit segments — decoded exactly as a Conway block's would be.
     assertEquals(1, block.transactions().size(), "one tx decoded from the Conway body segments");
 
@@ -167,12 +167,14 @@ final class DijkstraIngestTest {
                 new IndexPoint(view.header().slot(), view.headerHash()),
                 view.header().blockNo())
             .orElseThrow();
-    // Block 81117 carries no transactions; seg4 is an empty array (present, non-null), seg5 is
-    // CBOR null. The carrier records that without interpreting either segment's identity.
+    // Block 81117 carries no transactions; seg4 (leios_cert) is an empty array (present, non-null),
+    // seg5 (peras_cert) is CBOR null. The carrier records that without parsing either cert.
     assertEquals(0, block.transactions().size(), "the golden RB carries no transactions");
     assertTrue(block.leios().isPresent());
-    assertTrue(block.leios().orElseThrow().leiosSegment0().isPresent(), "seg4 is a non-null array");
-    assertTrue(block.leios().orElseThrow().leiosSegment1().isEmpty(), "seg5 is CBOR null");
+    assertTrue(
+        block.leios().orElseThrow().leiosCert().isPresent(),
+        "leios_cert (seg4) is a non-null array");
+    assertTrue(block.leios().orElseThrow().perasCert().isEmpty(), "peras_cert (seg5) is CBOR null");
 
     InMemoryIndex idx = new InMemoryIndex();
     idx.apply(block);

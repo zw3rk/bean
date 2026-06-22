@@ -32,10 +32,12 @@ import java.util.Optional;
  * <p>A Dijkstra (Leios) ranking block carries the same four Conway segwit body segments plus <b>two
  * trailing Leios {@code StrictMaybe} segments</b>; those are carried opaquely in {@link #leios} so
  * the existing projections (which read only {@link #transactions}) are unchanged for Conway and
- * Dijkstra alike. The carrier deliberately uses <b>neutral</b> segment names ({@link
- * RbLeios#leiosSegment0}/{@link RbLeios#leiosSegment1}) rather than {@code announced_eb} / {@code
- * certificate}: the on-chain identity of those two segments is being verified separately
- * (bean-index Leios plan, Phase&nbsp;0), and mislabeling them is the exact bug being avoided.
+ * Dijkstra alike. The two segments' on-chain identity is now <b>confirmed</b> (real rb-81117 golden
+ * + authoritative {@code cardano-ledger@leios-prototype}): seg4 = {@link RbLeios#leiosCert}, seg5 =
+ * {@link RbLeios#perasCert} — both {@code StrictMaybe} (CBOR {@code null} ⇒ absent, else raw
+ * bytes). The EB <em>announcement</em> lives in the Praos header, <b>not</b> the body. They are
+ * carried as raw {@code Optional<byte[]>} and deliberately <b>not parsed</b> here (the cert CDDL is
+ * not yet frozen — bean-index Leios plan, Phase&nbsp;C).
  */
 public record IngestBlock(
     IndexPoint point,
@@ -54,16 +56,19 @@ public record IngestBlock(
   /**
    * The two trailing Leios {@code StrictMaybe} body segments of a Dijkstra ranking block, kept
    * verbatim (raw CBOR bytes) when present and {@link Optional#empty()} when the on-the-wire value
-   * is CBOR {@code null} ({@code 0xf6}). <b>Neutral names</b> on purpose — see the class Javadoc.
-   * The {@code byte[]} accessors return the array contained in the {@link Optional}; the compact
-   * constructor defensively copies on the way in, so callers must not mutate the returned array.
+   * is CBOR {@code null} ({@code 0xf6}). Segment identity is <b>confirmed</b> (rb-81117 golden +
+   * {@code cardano-ledger@leios-prototype}): {@link #leiosCert} = body seg4, {@link #perasCert} =
+   * body seg5. They are still carried <b>raw</b> and <b>not parsed</b> (the cert CDDL is not
+   * frozen; Phase&nbsp;C indexes presence + raw bytes only). The {@code byte[]} accessors return
+   * the array contained in the {@link Optional}; the compact constructor defensively copies on the
+   * way in, so callers must not mutate the returned array.
    */
-  public record RbLeios(Optional<byte[]> leiosSegment0, Optional<byte[]> leiosSegment1) {
+  public record RbLeios(Optional<byte[]> leiosCert, Optional<byte[]> perasCert) {
     public RbLeios {
-      Objects.requireNonNull(leiosSegment0, "leiosSegment0");
-      Objects.requireNonNull(leiosSegment1, "leiosSegment1");
-      leiosSegment0 = leiosSegment0.map(byte[]::clone);
-      leiosSegment1 = leiosSegment1.map(byte[]::clone);
+      Objects.requireNonNull(leiosCert, "leiosCert");
+      Objects.requireNonNull(perasCert, "perasCert");
+      leiosCert = leiosCert.map(byte[]::clone);
+      perasCert = perasCert.map(byte[]::clone);
     }
   }
 

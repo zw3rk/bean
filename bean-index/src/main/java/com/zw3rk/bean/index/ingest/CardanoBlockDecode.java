@@ -30,9 +30,10 @@ import java.util.Optional;
  * Dijkstra</b> ranking blocks: both carry the four Conway segwit body segments ({@code
  * transaction_bodies}, {@code transaction_witness_sets}, {@code auxiliary_data_set}, {@code
  * invalid_transactions}), positionally identical, so the transactions decode the same way for both.
- * A Dijkstra (Leios) ranking block appends <b>two trailing Leios {@code StrictMaybe} segments</b>,
- * carried opaquely (raw bytes / empty for CBOR {@code null}) so the existing projections — which
- * read only the transactions — index a Dijkstra block exactly as they do a Conway one.
+ * A Dijkstra (Leios) ranking block appends <b>two trailing Leios {@code StrictMaybe} segments</b>
+ * (confirmed: seg4 = {@code leios_cert}, seg5 = {@code peras_cert}), carried opaquely (raw bytes /
+ * empty for CBOR {@code null}) so the existing projections — which read only the transactions —
+ * index a Dijkstra block exactly as they do a Conway one.
  *
  * <p>Skipping Dijkstra here would silently wedge the index at the Conway→Dijkstra hard fork (the
  * magic-164 Leios testnet forks at epoch&nbsp;4), so this decode accepts both eras and returns
@@ -68,11 +69,11 @@ final class CardanoBlockDecode {
   /**
    * Decode a Dijkstra ranking block: the transactions come from the first four (Conway) body
    * segments — the same call the live node follower uses ({@code NodeFollower}: {@code
-   * ConwayBlockBody.decode(view.bodySegments().subList(0, 4))}); segments 4 and 5 are the two Leios
-   * {@code StrictMaybe} segments, captured verbatim (or empty for CBOR {@code null}). Before
-   * emitting, the recomputed body hash (over <em>all six</em> segments) must equal the header's
-   * committed {@code block_body_hash}; on mismatch we log and skip rather than admit a corrupt
-   * block.
+   * ConwayBlockBody.decode(view.bodySegments().subList(0, 4))}); segments 4 ({@code leios_cert})
+   * and 5 ({@code peras_cert}) are the two Leios {@code StrictMaybe} segments, captured verbatim
+   * (or empty for CBOR {@code null}). Before emitting, the recomputed body hash (over <em>all
+   * six</em> segments) must equal the header's committed {@code block_body_hash}; on mismatch we
+   * log and skip rather than admit a corrupt block.
    */
   private static Optional<IngestBlock> decodeDijkstra(
       BlockView view, IndexPoint point, long blockNo) {
@@ -94,6 +95,7 @@ final class CardanoBlockDecode {
       return Optional.empty();
     }
     ConwayBlockBody body = ConwayBlockBody.decode(segments.subList(0, 4));
+    // seg4 = leios_cert, seg5 = peras_cert (confirmed identity; both StrictMaybe, carried raw).
     IngestBlock.RbLeios leios =
         new IngestBlock.RbLeios(strictMaybe(segments.get(4)), strictMaybe(segments.get(5)));
     return Optional.of(withHeader(view, point, blockNo, body.transactions(), Optional.of(leios)));
@@ -126,9 +128,10 @@ final class CardanoBlockDecode {
 
   /**
    * A Leios {@code StrictMaybe} body segment: CBOR {@code null} ({@code 0xf6}) ⇒ absent, anything
-   * else ⇒ the raw segment bytes carried verbatim. The segment identity (which one is the Leios
-   * cert vs the Peras cert vs an EB announcement) is deliberately <b>not</b> interpreted here — see
-   * the bean-index Leios plan (Phase&nbsp;0); we only record presence/absence and the raw bytes.
+   * else ⇒ the raw segment bytes carried verbatim. The segment <em>identity</em> is confirmed (seg4
+   * = leios_cert, seg5 = peras_cert) but the cert is deliberately <b>not</b> parsed here — the cert
+   * CDDL is not yet frozen (bean-index Leios plan, Phase&nbsp;C); we only record presence/absence
+   * and the raw bytes.
    */
   static Optional<byte[]> strictMaybe(byte[] segment) {
     if (segment == null || Arrays.equals(segment, CBOR_NULL)) {
