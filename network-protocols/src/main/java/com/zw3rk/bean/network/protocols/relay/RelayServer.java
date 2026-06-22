@@ -236,6 +236,7 @@ public final class RelayServer implements AutoCloseable {
               new StreamBearer(socket.getInputStream(), socket.getOutputStream()),
               Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
               Mux.N2N_PROTOCOLS);
+      mux.peerLabel("in " + socket.getRemoteSocketAddress());
       mux.start();
       // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
       HandshakeResult handshake =

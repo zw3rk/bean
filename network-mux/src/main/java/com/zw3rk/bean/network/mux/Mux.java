@@ -80,6 +80,9 @@ public final class Mux implements AutoCloseable {
   private final Set<Integer> allowedProtocols;
   private volatile boolean running;
   private volatile boolean closed;
+  // Diagnostic only: a human label for the remote end + direction (e.g. "out 1.2.3.4:3001" /
+  // "in 5.6.7.8:54xxx"), surfaced in the ingress-termination log so a drop names WHO + which way.
+  private volatile String peerLabel = "?";
 
   public Mux(MuxBearer bearer) {
     this(bearer, DEFAULT_WRITE_TIMEOUT_MILLIS);
@@ -105,6 +108,12 @@ public final class Mux implements AutoCloseable {
     this.bearer = bearer;
     this.writeTimeoutMillis = writeTimeoutMillis;
     this.allowedProtocols = allowedProtocols;
+  }
+
+  /** Tag this mux with a human label for the remote end + direction (diagnostic logs only). */
+  public Mux peerLabel(String label) {
+    this.peerLabel = label;
+    return this;
   }
 
   /**
@@ -189,6 +198,7 @@ public final class Mux implements AutoCloseable {
         socket.setSoTimeout(readTimeoutMillis);
       }
       Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+      mux.peerLabel("out " + host + ":" + port);
       mux.start();
       return mux;
     } catch (IOException e) {
@@ -339,8 +349,9 @@ public final class Mux implements AutoCloseable {
               && terminated.getMessage().startsWith("SDU for unassigned mini-protocol");
       if (!junkProbe) {
         System.err.printf(
-            "mux ingress loop terminated after %d ms (%d SDUs, %d bytes, %d channel(s) open): %s%n",
-            upMillis, sdus, bytes, channels.size(), describeCause(terminated));
+            "mux[%s] ingress loop terminated after %d ms (%d SDUs, %d bytes, %d channel(s) open):"
+                + " %s%n",
+            peerLabel, upMillis, sdus, bytes, channels.size(), describeCause(terminated));
       }
     } finally {
       running = false;
