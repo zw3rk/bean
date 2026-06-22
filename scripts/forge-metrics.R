@@ -33,6 +33,11 @@ out  <- if (length(args) >= 2) args[[2]] else "forge-metrics.pdf"
 # The diffusion CSV (forge→network propagation) is optional: 3rd arg, else derived from the forge
 # CSV path (forge-metrics → forge-diffusion), else the conventional name next to it.
 dcsv <- if (length(args) >= 3) args[[3]] else sub("forge-metrics", "forge-diffusion", csv)
+# Per-forge on-chain outcome (landed/orphaned via Koios) — optional 4th arg, else derived next to the
+# forge CSV (forge-metrics → forge-outcomes). Lets the figure show which forges actually made the
+# canonical chain, not just how fast they were built. CSV columns: block,hash,outcome.
+ocsv <- if (length(args) >= 4) args[[4]] else sub("forge-metrics", "forge-outcomes", csv)
+outcomes <- if (file.exists(ocsv)) read.csv(ocsv, stringsAsFactors = FALSE) else NULL
 
 if (!file.exists(csv)) stop(sprintf("no such file: %s (run a forge first)", csv))
 f <- read.csv(csv, stringsAsFactors = FALSE)
@@ -59,6 +64,24 @@ stage_colors <- c(
 
 # Keep forges in chronological (slot) order on the x axis.
 forge_order <- f %>% arrange(slot) %>% pull(block_no) %>% unique() %>% as.character()
+
+# Join each forge's on-chain outcome (landed/orphaned) onto the x-axis order, for the Panel A strip
+# + the landing-rate summary. Unknown when the outcomes CSV is absent or lacks the block.
+outc <- data.frame(
+  forge = factor(forge_order, levels = forge_order),
+  outcome = factor("unknown", levels = c("landed", "orphaned", "unknown"))
+)
+land_rate <- ""
+if (!is.null(outcomes)) {
+  om <- setNames(as.character(outcomes$outcome), as.character(outcomes$block))
+  outc$outcome <- factor(
+    ifelse(forge_order %in% names(om), om[forge_order], "unknown"),
+    levels = c("landed", "orphaned", "unknown")
+  )
+  nl <- sum(outc$outcome == "landed")
+  land_rate <- sprintf(" · on-chain: %d/%d landed (%.0f%%)", nl, length(forge_order),
+                       100 * nl / length(forge_order))
+}
 
 long <- f %>%
   transmute(
@@ -100,7 +123,9 @@ pA <- ggplot(long, aes(forge, ms, fill = stage)) +
   scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
   labs(
     title = "cardano-bean forge latency: slot start → block bytes ready",
-    subtitle = "one bar per forged block · stacked bottom→top in execution order · number = total ms",
+    subtitle = sprintf(
+      "one bar per forged block · stacked bottom→top in execution order · number = total ms%s",
+      land_rate),
     x = "forged block (chronological)", y = "milliseconds"
   ) +
   theme_minimal(base_size = 12) +
@@ -110,6 +135,22 @@ pA <- ggplot(long, aes(forge, ms, fill = stage)) +
     legend.position = "right",
     legend.key.size = unit(0.9, "lines")
   )
+
+# On-chain outcome strip: a coloured square under each bar — green landed, red orphaned — so the
+# figure shows not just how fast we forged but whether the block actually made the canonical chain.
+if (!is.null(outcomes)) {
+  ymark <- -max(totals$total_ms) * 0.07
+  pA <- pA +
+    geom_point(
+      data = outc, inherit.aes = FALSE,
+      aes(forge, ymark, colour = outcome), shape = 15, size = 3.2
+    ) +
+    scale_colour_manual(
+      values = c(landed = "#009E73", orphaned = "#D55E00", unknown = "grey75"),
+      name = "on-chain", drop = FALSE
+    ) +
+    expand_limits(y = ymark * 1.5)
+}
 
 # ── panel B: mean time per stage, ranked ─────────────────────────────────────
 means <- long %>%
