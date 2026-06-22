@@ -427,3 +427,26 @@ ADRs [0006](../../decisions/0006-off-heap-storage.md) /
 **Explorer/analytics:** cardanoscan.io + docs.cardanoscan.io · taptools.io + taptools.gitbook.io.
 **DeFi/NFT:** minswap/sdk · SundaeSwap-finance/sundae-contracts · WingRiders/cardano-datum-registry ·
 spectrum-finance/cardano-dex-contracts · docs.muesliswap.com · jpg.store contract write-ups · defillama.com/dexs/chain/cardano.
+
+## Mainnet deploy validation (idx.kalxas.com, 2026-06-22)
+
+The indexer is **deployable + validated on mainnet** on the production host `idx.kalxas.com`
+(Linux x86_64, 8c/62 GB):
+
+- **Packaging:** `make dist-index` → a self-contained `bin/bean-index` + `lib/` + a bundled Temurin
+  JDK + native libs (no nix/gradle/JDK on the target). Built natively on idx (Linux x86_64); the
+  bundle boots standalone and binds Kupo/Ogmios/UtxoRPC/Rich with no
+  ClassNotFound/UnsatisfiedLinkError.
+- **Mainnet bootstrap:** from a Mithril-verified Conway snapshot (`make snapshot NETWORK=mainnet` →
+  `db/mainnet/db/ledger/<slot>`, beacon epoch 638; `state` 633 MB + `tables` 2.0 GB). The indexer
+  loaded **11,143,932 UTxOs** (`-Xmx48g`) and serves at the mainnet tip (slot 190489097):
+  `/health` = `{"connected":true,"most_recent_checkpoint":190489097}`.
+- **Known-data check:** querying the live mainnet handle **$cardano**
+  (`f0ff48….63617264616e6f`) returns its real holder UTxO (`addr1xynkw7p…`, 15369460 lovelace,
+  carrying $cardano among other handles) — correct asset/address indexing on real mainnet state.
+
+The **gold-standard per-entry oracle diff** (vs a stock cardano-node `query utxo`) is proven on
+Preview (0 coin mismatches over 3.06M UTxOs, above); on mainnet the trust basis is the Mithril
+cryptographic chain-of-trust over the snapshot plus that same validated load path. A full per-entry
+diff on mainnet additionally needs a synced stock mainnet node oracle (a separate, days-long infra
+task).
