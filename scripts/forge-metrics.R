@@ -93,7 +93,7 @@ if (!is.null(outcomes)) {
   raw[!(raw %in% outcome_levels)] <- "orphaned" # any other non-landed value ⇒ generic orphan
   outc$outcome <- factor(raw, levels = outcome_levels)
   nl <- sum(outc$outcome == "landed")
-  land_rate <- sprintf(" · on-chain: %d/%d landed (%.0f%%)", nl, length(forge_order),
+  land_rate <- sprintf("on-chain: %d/%d landed (%.0f%%)", nl, length(forge_order),
                        100 * nl / length(forge_order))
 }
 
@@ -182,8 +182,12 @@ if (file.exists(dcsv)) {
   }
 }
 
-log_breaks <- c(0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000)
+# Clean log ticks: "0" (the slot-start floor) then 1,5,10,50,100,200,500 — the sub-1ms and the
+# 2/20 steps add no signal. The wake stage starts at the slot boundary (t≈0), floored to FLOOR.
+log_breaks <- c(1, 5, 10, 50, 100, 200, 500)
 log_breaks <- log_breaks[log_breaks <= xmax_data * 1.4]
+x_breaks <- c(FLOOR, log_breaks)
+x_labels <- c("0", as.character(log_breaks))
 pA <- ggplot() +
   geom_rect(
     data = stage_dur,
@@ -196,18 +200,13 @@ pA <- ggplot() +
   scale_colour_manual(values = outcome_colors, breaks = outcome_levels, labels = outcome_labels,
                       name = "on-chain", drop = FALSE) +
   scale_x_log10(
-    limits = c(xlo, xmax_data * 1.4), breaks = log_breaks,
-    labels = function(b) ifelse(b < 1, sub("^0", "", as.character(b)), as.character(round(b))),
+    limits = c(xlo, xmax_data * 1.4), breaks = x_breaks, labels = x_labels,
     expand = expansion(mult = c(0, 0.02))
   ) +
   scale_y_continuous(breaks = ord$row, labels = ord$block_no, expand = expansion(add = 0.7)) +
-  annotation_logticks(sides = "b", colour = "grey75", linewidth = 0.3,
-                      short = unit(0.5, "mm"), mid = unit(1, "mm"), long = unit(1.6, "mm")) +
   labs(
     title = "cardano-bean forge timeline: slot start → bytes → propagation → fate",
-    subtitle = sprintf(
-      "one row per forged block · log ms from slot start · stacked = build, \"*\" = peer pull · forge = bar's right edge%s",
-      land_rate),
+    subtitle = land_rate,
     x = "milliseconds after slot start (log scale)", y = "forged block"
   ) +
   theme_minimal(base_size = 12) +
@@ -264,10 +263,8 @@ pB <- ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
   scale_x_discrete(labels = stage_labels) +
   scale_y_continuous(expand = expansion(mult = c(0, 0.40))) +
   labs(
-    title = "mean time per stage — recency-weighted",
-    subtitle = sprintf("exp. decay, half-life %d forges · recent forges dominate · total ≈ %.1f ms · ±1 weighted SD",
-                       HALF_LIFE, mean_total),
-    x = NULL, y = "weighted mean milliseconds"
+    title = "mean time per stage",
+    x = NULL, y = "recency-weighted mean milliseconds"
   ) +
   theme_minimal(base_size = 12) +
   theme(plot.title = element_text(face = "bold"), panel.grid.major.y = element_blank())
