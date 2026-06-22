@@ -449,10 +449,11 @@ public final class GenesisStakingReplay {
       for (GovernanceEnactment.ProposalDiagnostic d :
           GovernanceEnactment.explain(governance.govState(), servedPParams, enactRelation, live)) {
         System.out.printf(
-            "[ratify-explain] epoch %d %s accept=%b prev=%b dRepVotes=%d/yes=%d dRep=%s(%b)"
+            "[ratify-explain] epoch %d %s%s accept=%b prev=%b dRepVotes=%d/yes=%d dRep=%s(%b)"
                 + " spo=%s(%b) cc=%s(%b)%n",
             epoch,
             d.action(),
+            d.paramKeys().isEmpty() ? "" : d.paramKeys(),
             d.accept(),
             d.prevExpected(),
             d.dRepVoteCount(),

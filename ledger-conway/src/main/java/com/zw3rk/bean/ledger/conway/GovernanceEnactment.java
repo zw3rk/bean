@@ -21,6 +21,8 @@ import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.cbor.CborReader;
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -159,7 +161,27 @@ public final class GovernanceEnactment {
       boolean prevExpected,
       boolean accept,
       int dRepVoteCount,
-      long dRepYesCount) {}
+      long dRepYesCount,
+      String paramKeys) {}
+
+  /** The integer keys of a ParameterChange's protocol_param_update map (for the diagnostic). */
+  private static String paramKeysOf(GovAction action) {
+    if (!(action instanceof GovAction.ParameterChange pc)) {
+      return "";
+    }
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(pc.protocolParamUpdate()));
+      int n = (int) r.readMapHeader();
+      List<Long> keys = new ArrayList<>(n);
+      for (int i = 0; i < n; i++) {
+        keys.add(r.readUInt());
+        r.skipValue();
+      }
+      return keys.toString();
+    } catch (RuntimeException e) {
+      return "?";
+    }
+  }
 
   /** Compute a {@link ProposalDiagnostic} for every tabled proposal (see the record doc). */
   public static List<ProposalDiagnostic> explain(
@@ -212,7 +234,8 @@ public final class GovernanceEnactment {
               prevExpected,
               prevExpected && dRepOk && spoOk && committeeOk,
               votes.dRepVotes().size(),
-              dRepYes));
+              dRepYes,
+              paramKeysOf(action)));
     }
     return out;
   }
