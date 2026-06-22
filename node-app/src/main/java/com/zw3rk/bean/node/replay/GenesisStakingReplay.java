@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
+import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember;
@@ -177,6 +178,16 @@ public final class GenesisStakingReplay {
   /** The committee hot-key authorizations folded so far (cold → hot; a defensive copy). */
   public Map<Credential, Credential> committeeHotKeys() {
     return Map.copyOf(committeeHotKeys);
+  }
+
+  /** The tracked committee membership (cold credential → term-expiry epoch); a defensive copy. */
+  Map<Credential, Long> committeeMembers() {
+    return Map.copyOf(committeeMembers);
+  }
+
+  /** The tracked committee acceptance quorum (updated by enacted {@code UpdateCommittee}). */
+  Ratio committeeThreshold() {
+    return committeeThreshold;
   }
 
   /**
@@ -394,6 +405,35 @@ public final class GenesisStakingReplay {
     servedPParams = outcome.pparams();
     enactRelation = outcome.enacted();
     lastCandidate = outcome;
+    // Committee evolution: fold any enacted UpdateCommittee into the live committee membership +
+    // terms + threshold, so the committee stays current across the replay. Without it the genesis
+    // committee expires at its term-end and no later committee-gated action (ParameterChange /
+    // HardForkInitiation) can be ratified — the post-bootstrap enactment gap.
+    for (GovActionId id : outcome.enactedIds()) {
+      governance.govState().proposal(id).map(p -> p.action()).ifPresent(this::foldIfUpdateCommittee);
+    }
+  }
+
+  /**
+   * Apply an enacted {@code UpdateCommittee} to the tracked committee: drop the {@code removed} cold
+   * credentials, add/refresh the {@code added} members (cold credential → term-end epoch), and set
+   * the new quorum threshold. A no-op for any other action. The new members' hot-key authorizations
+   * are folded separately from the replayed {@code auth_committee_hot} certs.
+   */
+  void foldIfUpdateCommittee(GovAction action) {
+    if (!(action instanceof GovAction.UpdateCommittee uc)) {
+      return;
+    }
+    Map<Credential, Long> members = new HashMap<>(committeeMembers);
+    for (Credential removed : uc.removed()) {
+      members.remove(removed);
+    }
+    for (var added : uc.added()) {
+      members.put(added.coldCredential(), added.epoch());
+    }
+    committeeMembers = Map.copyOf(members);
+    committeeThreshold =
+        Ratio.of(uc.quorum().numerator().longValueExact(), uc.quorum().denominator().longValueExact());
   }
 
   /** The served protocol parameters after recurring enactment (a defensive copy), or null if the

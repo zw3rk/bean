@@ -24,6 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
@@ -36,12 +38,14 @@ import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HexFormat;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -159,6 +163,42 @@ final class GenesisStakingReplayTest {
     assertArrayEquals(PPARAMS, replay.currentPParams(), "no proposals ⇒ served pparams unchanged");
     assertNotNull(replay.lastCandidate(), "a candidate was produced each boundary");
     assertTrue(replay.lastCandidate().enactedIds().isEmpty(), "empty gov ⇒ nothing enacted");
+  }
+
+  // ---- committee evolution: an enacted UpdateCommittee refreshes the committee (#55) ------------
+
+  private static byte[] f28(int b) {
+    byte[] a = new byte[28];
+    java.util.Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  @Test
+  void enactedUpdateCommitteeEvolvesTheCommittee() {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    GenesisStakingReplay replay =
+        new GenesisStakingReplay(new LedgerState(), new GovernanceTracker(), epochs);
+    Credential coldA = Credential.keyHash(f28(0xA1));
+    Credential coldB = Credential.keyHash(f28(0xB1));
+    Credential coldC = Credential.keyHash(f28(0xC1));
+    // Seed a 2-member committee (A, B), both expiring at epoch 100, quorum 1/2.
+    replay.enableRatify(PPARAMS, Map.of(coldA, 100L, coldB, 100L), Ratio.of(1, 2), 30L, 0L);
+
+    // An enacted UpdateCommittee: remove A, add C (term-end 300), set quorum 2/3.
+    GovAction.UpdateCommittee uc =
+        new GovAction.UpdateCommittee(
+            Optional.empty(),
+            List.of(coldA),
+            List.of(new Governance.CommitteeMember(coldC, 300L)),
+            new Governance.UnitInterval(BigInteger.valueOf(2), BigInteger.valueOf(3)));
+    replay.foldIfUpdateCommittee(uc);
+
+    assertEquals(Map.of(coldB, 100L, coldC, 300L), replay.committeeMembers(), "A removed, C added");
+    assertEquals(Ratio.of(2, 3), replay.committeeThreshold(), "quorum updated");
+
+    // A non-UpdateCommittee action is a no-op.
+    replay.foldIfUpdateCommittee(new GovAction.InfoAction());
+    assertEquals(Map.of(coldB, 100L, coldC, 300L), replay.committeeMembers(), "unchanged");
   }
 
   // ---- reward-bearing tick from genesis (#42) --------------------------------------------------
