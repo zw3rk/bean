@@ -1,0 +1,123 @@
+---
+type: ADR
+title: "ADR-0021 — Indexer memory: RCA and the path to a lean index"
+---
+
+# ADR-0021 — Indexer memory: RCA and the path to a lean index
+
+- **Status:** Accepted — direction, staged (measure → fix → re-measure). The diagnostics +
+  from-genesis profile precede the structural fix.
+- **Date:** 2026-06-23
+
+## Context
+
+`bean-index` serves queries from an **on-heap** `InMemoryIndex`. Two symptoms:
+
+- The **deployed mainnet indexer** (snapshot mode, 11.3 M UTxO) sits at **18.8 GB heap** /
+  27.7 GB RSS against `-Xmx28g` — close enough to the cap to be a footprint risk.
+- **`--from-genesis`** (folding the whole chain on-heap) **OOMs**.
+
+Before optimizing we wanted to know *where the memory actually goes* — not assume. So we
+profiled the **live** mainnet process (`jcmd <pid> GC.heap_info` + `GC.class_histogram`),
+which is hard data, not a model.
+
+## The data (live mainnet indexer, snapshot mode, 11.3 M UTxO)
+
+`GC.heap_info`: **heap used 18.84 GB** (G1 committed 28 GB). RSS 27.7 GB ⇒ ~9 GB is off-heap
+(the mmap'd snapshot/block files + metaspace + native), **not** heap.
+
+Top of `GC.class_histogram`, with the component each class belongs to:
+
+| # | class | instances | bytes | belongs to |
+|---|-------|----------:|------:|------------|
+| 1 | `[B` (byte[]) | 84.4 M | **5.05 GB** | raw bytes (txId/addr/hash) + hex-String key backings |
+| 2 | `HashMap$Node` | 126.4 M | **4.04 GB** | entries of *all* maps (matches + secondaries + set members) |
+| 3 | `[Ljava.util.HashMap$Node;` | 30.3 M | **3.02 GB** | the **30.3 M HashSet backing tables** |
+| 4 | `java.util.HashMap` | 30.3 M | **1.45 GB** | the **30.3 M HashSet backing maps** |
+| 5 | `io.iohk…index.Match` | 11.3 M | **0.63 GB** | **the UTxO set** |
+| 6 | `java.util.HashSet` | 30.3 M | **0.48 GB** | the secondary-index value sets |
+| 7 | `…conway.AssetId` | 18.7 M | **0.45 GB** | multi-asset |
+| 8 | `java.lang.String` | 14.1 M | **0.34 GB** | hex keys (`byAddress`/`byCreatingTx`) |
+| 10 | `io.iohk…index.OutputRef` | 11.4 M | **0.27 GB** | shared keys/refs |
+| 11 | `java.math.BigInteger` | 6.6 M | **0.27 GB** | asset quantities |
+| 12 | `…conway.Credential` | 6.8 M | **0.16 GB** | by-cred keys |
+| 24 | `io.iohk…index.TxRecord` | **43.8 K** | **0.0014 GB** | `txById` (raw tx bodies) |
+
+Grouped into components (of 18.8 GB):
+
+- **Secondary indexes** `Map<K, HashSet<OutputRef>>` — HashSet (0.48) + backing HashMap (1.45)
+  + backing `Node[]` tables (3.02) + their share of the 126 M nodes (~2.3) ≈ **~7.2 GB (≈38 %)**.
+- **Raw `byte[]`** ≈ **5.0 GB (≈27 %)**, of which ~1.6 GB is **hex-`String` key backings**, ~1.4 GB
+  is txId/address/block-hash, the rest asset names/datums/scripts.
+- **Multi-asset data** (`AssetId`+`BigInteger`+`int[]`+`MultiAsset`) ≈ **~1.0 GB (≈6 %)**.
+- **`OutputRef`/`Credential`/`String` objects** ≈ **~0.8 GB**.
+- **The UTxO set itself (`Match` shells)** ≈ **0.63 GB (≈3 %)**.
+- **`txById`** ≈ **0 GB** (snapshot mode doesn't fold txs).
+
+## Root cause
+
+**The UTxO set is not the problem — it is ~3 % of the heap.** The cost is **index overhead**:
+
+1. **The secondary representation `Map<K, HashSet<OutputRef>>` (~38 %, ~7 GB).** Every distinct key
+   gets a `HashSet`, and a `HashSet` is a full `HashMap` + `Node[]` table + nodes — **~163 B of pure
+   overhead per key before any contents**. There are **30.3 M** of them. The histogram's matched
+   triple (30.3 M `HashSet` ≈ 30.3 M `HashMap` ≈ 30.3 M `Node[]`) is the signature; `MultiAsset` uses
+   `ImmutableCollections` (not `HashSet`), so these are unambiguously the secondary value-sets.
+   The likely worst offender is **`byAsset`/`byPolicy`**: mainnet has **millions of unique native
+   assets (NFTs)**, each landing in its own **singleton** `HashSet` (1 ref, ~163 B overhead). *(To be
+   confirmed per-index — see Decision.)*
+2. **Hex-`String` keys (~1.9 GB).** `byAddress`/`byCreatingTx` key by `HEX.formatHex(address)` — 14 M
+   `String`s + ~1.6 GB of backing arrays — instead of the raw bytes.
+3. **Duplicated `byte[]` (~0.4 GB).** The snapshot bootstrap puts the *same* snapshot-point 32-byte
+   block hash into all 11.3 M `Match.createdAt`.
+
+Our earlier guess that `txById` (tx bodies) dominates was **wrong for snapshot mode** (1.4 MB) —
+caught precisely because we measured. It is unmeasured for from-genesis (where it *is* populated).
+
+## Decision
+
+1. **Measure, don't assume.** Add `memoryReport()` diagnostics (per-component exact counts) and
+   **profile the `--from-genesis` OOM** (heap-dump-on-OOM) to ground the OOM scenario **before** the
+   structural fix — from-genesis adds `txById` + spent history + more distinct keys, so the snapshot
+   breakdown is only a hypothesis for it.
+2. **Lean the on-heap index** (benefits the deployed snapshot indexers *and* the default path):
+   - **Compact secondary multimap** — replace the per-key `HashSet` with a singleton/array-backed
+     value (most keys, especially NFT assets, hold exactly one ref). The ~7 GB lever.
+   - **Byte-keyed indexes** — drop the hex-`String` keys (~1.9 GB).
+   - **Share the duplicated block hash** (~0.4 GB; cheap, may land early).
+3. **Off-heap for genesis scale** (ADR-0006 / #115). `--off-heap-dir` already backs matches +
+   secondaries + `txById` in mmap'd `OffHeapHashMap`s (chained refs, no `HashSet`) — the
+   from-genesis path. This RCA validates that direction *and* shows a cheaper on-heap win for the
+   snapshot indexers that don't use it.
+
+## Sequencing
+
+`diagnostics → from-genesis profile → fixes (grounded by both datasets) → re-profile.` Fix 3 (share
+hash) is cheap + snapshot-grounded and may land early; the invasive fix 1 waits for the profile so we
+optimize the *measured* dominant consumer, not the assumed one.
+
+## Alternatives considered
+
+- **Bigger heap** — doesn't scale (already 28 GB; from-genesis is ~10× the snapshot set). Treats the
+  symptom.
+- **Off-heap only (#115)** — solves from-genesis but leaves the deployed snapshot indexers on-heap at
+  18.8 GB; the on-heap lean wins are independently worth several GB.
+- **Embedded KV store (RocksDB/SQLite, Kupo's model)** — a heavy runtime dependency; CLAUDE.md keeps
+  us building our own storage (cbor/mux/storage). Our mmap `OffHeapHashMap` is that path.
+- **Drop / lazily rebuild secondary indexes** — loses the O(1) query latency the servers rely on.
+
+## Consequences
+
+- The deployed snapshot indexers fit materially smaller heaps (target: well under 18.8 GB), easing
+  the mainnet RSS pressure (27.7 / 28 GB).
+- From-genesis on-heap headroom extends; `--off-heap-dir` stays the genesis-scale path.
+- The compact multimap is a reusable pattern — the node's on-heap ledger state carries the same
+  `Map<K, Set<…>>` shapes.
+- The "measure → change → re-measure" discipline is retained: every fix lands with a before/after
+  profile (tracked as tasks #119–#125).
+
+## References
+
+- [ADR-0006](0006-off-heap-storage.md) — off-heap storage (the genesis-scale half).
+- [ADR-0011](0011-bean-index-component.md) — the indexer component.
+- [bean-index-from-genesis.md](../plan/bean-index-from-genesis.md) §3.8 — the off-heap fold (#115).
