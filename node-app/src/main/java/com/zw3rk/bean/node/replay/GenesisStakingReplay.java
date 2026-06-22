@@ -79,6 +79,10 @@ public final class GenesisStakingReplay {
 
   private static final StakeSnapshot EMPTY_SNAPSHOT = new StakeSnapshot(Map.of(), Map.of());
 
+  // Diagnostic flag (constant, read once): print the per-proposal RATIFY gate breakdown each
+  // boundary. Off by default; enable with -Dcardano.bean.ratify.explain=true to debug enactment.
+  private static final boolean RATIFY_EXPLAIN = Boolean.getBoolean("cardano.bean.ratify.explain");
+
   private final LedgerState ledgerState;
   private final GovernanceTracker governance;
   private final EpochSchedule epochs;
@@ -399,6 +403,26 @@ public final class GenesisStakingReplay {
             base.dRepExpired(),
             base.committee(),
             base.expiresAfter());
+    // Diagnostic (-Dcardano.bean.ratify.explain): print per-tabled-proposal which RATIFY gate fails
+    // (DRep / SPO / committee ratio vs threshold, prev-action chain) — to pin down why a chain-ratified
+    // proposal is not ratified by bean. Read-only; off unless the flag is set.
+    if (RATIFY_EXPLAIN && !governance.govState().tabledProposals().isEmpty()) {
+      for (GovernanceEnactment.ProposalDiagnostic d :
+          GovernanceEnactment.explain(governance.govState(), servedPParams, enactRelation, live)) {
+        System.out.printf(
+            "[ratify-explain] epoch %d %s accept=%b prev=%b dRep=%s(%b) spo=%s(%b) cc=%s(%b)%n",
+            epoch,
+            d.action(),
+            d.accept(),
+            d.prevExpected(),
+            d.dRepRatio(),
+            d.dRepOk(),
+            d.spoRatio(),
+            d.spoOk(),
+            d.committeeRatio(),
+            d.committeeOk());
+      }
+    }
     RatifyLoop.Outcome outcome =
         GovernanceEnactment.enactForEpoch(
             governance.govState(), servedPParams, enactRelation, epoch, live);

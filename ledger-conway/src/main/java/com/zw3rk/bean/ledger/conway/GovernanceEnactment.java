@@ -142,6 +142,77 @@ public final class GovernanceEnactment {
   }
 
   /**
+   * Per-tabled-proposal RATIFY diagnostic — the accepted ratio each body computed, whether it clears
+   * that body's threshold, and the prev-action-chain check, plus the overall accept. Read-only (it
+   * does not enact); used to pin down <em>why</em> a proposal the chain ratified is not ratified by
+   * bean (which gate — DRep / SPO / committee / prev-action — fails).
+   */
+  public record ProposalDiagnostic(
+      GovActionId id,
+      String action,
+      Ratio dRepRatio,
+      Ratio spoRatio,
+      Ratio committeeRatio,
+      boolean dRepOk,
+      boolean spoOk,
+      boolean committeeOk,
+      boolean prevExpected,
+      boolean accept) {}
+
+  /** Compute a {@link ProposalDiagnostic} for every tabled proposal (see the record doc). */
+  public static List<ProposalDiagnostic> explain(
+      GovState govState, byte[] pparams, GovRelation enacted, Inputs inputs) {
+    boolean bootstrap = isBootstrap(pparams);
+    RatifyThresholds.DRepVotingThresholds dvt = RatifyThresholds.decode(pparams).dRep();
+    RatifyThresholds.PoolVotingThresholds pvt = RatifyThresholds.decode(pparams).pool();
+    boolean elected = inputs.committee().elected();
+    boolean healthy = inputs.committee().healthy();
+    Ratio quorum = inputs.committee().quorum();
+    List<ProposalDiagnostic> out = new ArrayList<>();
+    for (Map.Entry<GovActionId, ProposalProcedure> e : govState.tabledProposals().entrySet()) {
+      GovActionId id = e.getKey();
+      GovAction action = e.getValue().action();
+      GovVotes votes = GovVotes.project(govState.votesFor(id));
+      boolean noConfidence = action instanceof GovAction.NoConfidence;
+      boolean hardFork = action instanceof GovAction.HardForkInitiation;
+      Ratio dRepRatio =
+          VoteTally.dRepAcceptedRatio(
+              inputs.dRepDistribution(), votes.dRepVotes(), noConfidence, inputs.dRepExpired());
+      Ratio spoRatio =
+          VoteTally.spoAcceptedRatio(
+              poolVotes(inputs.spoStakes(), votes.poolVotes()),
+              inputs.totalActiveStake(),
+              hardFork,
+              noConfidence,
+              bootstrap);
+      Ratio committeeRatio =
+          VoteTally.committeeAcceptedRatio(committeeVotes(inputs.committee(), votes.committeeVotes()));
+      boolean dRepOk =
+          RatifyThresholds.accepts(
+              RatifyThresholds.dRepThreshold(action, dvt, elected, bootstrap), dRepRatio);
+      boolean spoOk =
+          RatifyThresholds.accepts(RatifyThresholds.spoThreshold(action, pvt, elected), spoRatio);
+      boolean committeeOk =
+          RatifyThresholds.accepts(
+              RatifyThresholds.committeeThreshold(action, quorum, healthy, bootstrap), committeeRatio);
+      boolean prevExpected = RatifyRules.prevActionAsExpected(action, enacted);
+      out.add(
+          new ProposalDiagnostic(
+              id,
+              action.getClass().getSimpleName(),
+              dRepRatio,
+              spoRatio,
+              committeeRatio,
+              dRepOk,
+              spoOk,
+              committeeOk,
+              prevExpected,
+              prevExpected && dRepOk && spoOk && committeeOk));
+    }
+    return out;
+  }
+
+  /**
    * Build the per-pool SPO tally entries: join each pool's stake/default with its vote (if any).
    */
   private static List<VoteTally.PoolVote> poolVotes(

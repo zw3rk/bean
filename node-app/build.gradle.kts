@@ -216,6 +216,10 @@ tasks.register<JavaExec>("genesisRatify") {
     (System.getProperty("cardano.bean.libsodium.path") ?: libsodium)?.let {
         systemProperty("cardano.bean.libsodium.path", it)
     }
+    // Forward the RATIFY diagnostic flag (-Dcardano.bean.ratify.explain=true) to the forked JVM.
+    System.getProperty("cardano.bean.ratify.explain")?.let {
+        systemProperty("cardano.bean.ratify.explain", it)
+    }
     if (project.hasProperty("ratifyArgs")) {
         // Split on any whitespace run + drop empties — the Makefile's optional $(if …) segments can
         // leave a double space when a flag (e.g. PPARAMS) is unset.
