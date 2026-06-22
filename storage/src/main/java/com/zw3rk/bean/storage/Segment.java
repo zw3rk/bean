@@ -1,0 +1,311 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * One segment file of the chunked {@link ImmutableDb} (ADR-0013). Holds a contiguous run of settled
+ * blocks in the store's record format — {@code [u64 blockNo, u64 slotNo, u32 hashLen, hash, u32
+ * headerLen, header, u32 bodyLen, body]} — and tracks its own first/last block and slot so the
+ * manager can route reads and decide pruning without a separate manifest (the directory of segment
+ * files is self-describing). Only the <em>active</em> (tail) segment is appended to; sealed
+ * segments are immutable and, once below the retention horizon, unlinked whole.
+ *
+ * <p>Reads are guarded by an {@link #inflight} counter so the manager can safely {@link #delete}
+ * (unlink) a pruned segment while a relay read is in flight: on POSIX the open fd stays valid after
+ * unlink, and the manager closes the channel only once {@code inflight} drains to zero. Package
+ * private — an implementation detail of {@link ImmutableDb}.
+ */
+final class Segment implements AutoCloseable {
+
+  /** A record's identity and byte locations within this segment, handed to the manager's index. */
+  record Located(
+      long blockNo,
+      long slotNo,
+      byte[] hash,
+      long headerOffset,
+      int headerLen,
+      long bodyOffset,
+      int bodyLen) {}
+
+  /** Materialised header + body bytes read back from the segment. */
+  record HeaderBody(byte[] header, byte[] body) {}
+
+  private static final int RECORD_PREFIX =
+      Long.BYTES + Long.BYTES + Integer.BYTES; // blockNo + slotNo + hashLen
+  private static final int MAX_BLOCK_LEN = 100_000_000; // 100 MB — guard against a corrupt length
+  private static final int MAX_HASH_LEN = 128; // Blake2b-256 is 32 B; generous margin
+
+  private final int id;
+  private final Path file;
+  private final FileChannel channel;
+  private final AtomicInteger inflight = new AtomicInteger();
+
+  private long appendOffset;
+  private long count;
+  private long firstBlock = -1;
+  private long lastBlock = -1;
+  private long firstSlot = -1;
+  private long lastSlot = -1;
+  private volatile boolean retired;
+
+  /** Open (creating if absent) the segment file. The caller must {@link #scan} before appending. */
+  Segment(int id, Path file) {
+    this.id = id;
+    this.file = file;
+    try {
+      channel =
+          FileChannel.open(
+              file, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+    } catch (IOException e) {
+      throw new StorageException("opening segment " + file + " failed", e);
+    }
+  }
+
+  int id() {
+    return id;
+  }
+
+  Path file() {
+    return file;
+  }
+
+  long count() {
+    return count;
+  }
+
+  boolean isEmpty() {
+    return count == 0;
+  }
+
+  long firstBlock() {
+    return firstBlock;
+  }
+
+  long lastBlock() {
+    return lastBlock;
+  }
+
+  long firstSlot() {
+    return firstSlot;
+  }
+
+  long lastSlot() {
+    return lastSlot;
+  }
+
+  /** Current byte length (= append offset) — used by the seal policy. */
+  long byteLen() {
+    return appendOffset;
+  }
+
+  int inflight() {
+    return inflight.get();
+  }
+
+  boolean retired() {
+    return retired;
+  }
+
+  /**
+   * Scan the file on open, returning its records in chain order and setting metadata + the append
+   * offset. A half-written tail record (a crash mid-append) is dropped — the append offset is set
+   * to the end of the last intact record, so the next append overwrites the garbage tail.
+   */
+  List<Located> scan() {
+    List<Located> out = new ArrayList<>();
+    try {
+      long fileSize = channel.size();
+      long pos = 0;
+      while (pos + RECORD_PREFIX <= fileSize) {
+        ByteBuffer prefix = ByteBuffer.allocate(RECORD_PREFIX);
+        readFullyAt(prefix, pos);
+        prefix.flip();
+        long blockNo = prefix.getLong();
+        long slotNo = prefix.getLong();
+        int hashLen = prefix.getInt();
+        long hashAt = pos + RECORD_PREFIX;
+        if (hashLen < 0 || hashLen > MAX_HASH_LEN || hashAt + hashLen + Integer.BYTES > fileSize) {
+          break; // truncated or corrupt tail
+        }
+        ByteBuffer hashBuf = ByteBuffer.allocate(hashLen);
+        readFullyAt(hashBuf, hashAt);
+        int headerLen = readInt(hashAt + hashLen);
+        long headerAt = hashAt + hashLen + Integer.BYTES;
+        if (headerLen < 0
+            || headerLen > MAX_BLOCK_LEN
+            || headerAt + headerLen + Integer.BYTES > fileSize) {
+          break;
+        }
+        int bodyLen = readInt(headerAt + headerLen);
+        long bodyAt = headerAt + headerLen + Integer.BYTES;
+        if (bodyLen < 0 || bodyLen > MAX_BLOCK_LEN || bodyAt + bodyLen > fileSize) {
+          break;
+        }
+        out.add(
+            new Located(blockNo, slotNo, hashBuf.array(), headerAt, headerLen, bodyAt, bodyLen));
+        observe(blockNo, slotNo);
+        pos = bodyAt + bodyLen;
+      }
+      appendOffset = pos;
+      return out;
+    } catch (IOException e) {
+      throw new StorageException("scanning segment " + file + " failed", e);
+    }
+  }
+
+  /** Append a record, fsync it, and return its location. The manager guarantees chain order. */
+  Located append(long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {
+    return append(blockNo, slotNo, hash, header, body, true);
+  }
+
+  /**
+   * Append a record, fsync'ing only when {@code fsync} is true. A bulk loader (the from-genesis
+   * sync) appends a whole batch with {@code fsync=false} and calls {@link #sync()} once at the end
+   * — one fsync per batch instead of per block, the throughput lever for tiny (Byron) blocks. Still
+   * crash-safe: a power loss drops the un-fsync'd tail (dropped on the next {@link #scan}).
+   */
+  Located append(
+      long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body, boolean fsync) {
+    try {
+      ByteBuffer prefix = ByteBuffer.allocate(RECORD_PREFIX);
+      prefix.putLong(blockNo).putLong(slotNo).putInt(hash.length).flip();
+      long p = writeFullyAt(prefix, appendOffset);
+      p = writeFullyAt(ByteBuffer.wrap(hash), p);
+      long headerOffset = p + Integer.BYTES;
+      long bodyOffset = headerOffset + header.length + Integer.BYTES;
+      ByteBuffer suffix =
+          ByteBuffer.allocate(Integer.BYTES + header.length + Integer.BYTES + body.length);
+      suffix.putInt(header.length).put(header).putInt(body.length).put(body).flip();
+      appendOffset = writeFullyAt(suffix, p);
+      if (fsync) {
+        channel.force(false); // fsync the settled block so a crash cannot lose it (C-2)
+      }
+      observe(blockNo, slotNo);
+      return new Located(
+          blockNo, slotNo, hash.clone(), headerOffset, header.length, bodyOffset, body.length);
+    } catch (IOException e) {
+      throw new StorageException("appending block " + blockNo + " to " + file + " failed", e);
+    }
+  }
+
+  /** Force buffered appends to disk — call after a batch of {@code append(..., false)}. */
+  void sync() {
+    try {
+      channel.force(false);
+    } catch (IOException e) {
+      throw new StorageException("fsync of segment " + file + " failed", e);
+    }
+  }
+
+  /**
+   * Read back a located record's header and body bytes, or {@code null} if the segment has been
+   * {@linkplain #retire retired} (the manager is pruning it) — the caller then treats the block as
+   * absent. The {@code inflight}-then-{@code retired} ordering pairs with the manager's {@code
+   * retired}-then-{@code inflight} check so a read never touches a channel the manager is about to
+   * close: if the manager observes {@code inflight == 0} it has already set {@code retired}, which
+   * this read (having incremented {@code inflight}) is then guaranteed to see.
+   */
+  HeaderBody read(long headerOffset, int headerLen, long bodyOffset, int bodyLen) {
+    inflight.incrementAndGet();
+    try {
+      if (retired) {
+        return null; // being pruned — caller treats the block as absent
+      }
+      ByteBuffer header = ByteBuffer.allocate(headerLen);
+      readFullyAt(header, headerOffset);
+      ByteBuffer body = ByteBuffer.allocate(bodyLen);
+      readFullyAt(body, bodyOffset);
+      return new HeaderBody(header.array(), body.array());
+    } catch (IOException e) {
+      if (retired) {
+        return null; // raced with the prune close — treat as absent rather than surfacing the IO
+      }
+      throw new StorageException("reading from segment " + file + " failed", e);
+    } finally {
+      inflight.decrementAndGet();
+    }
+  }
+
+  /** Mark the segment retired so the manager stops issuing new reads against it (before unlink). */
+  void retire() {
+    retired = true;
+  }
+
+  /** Unlink the file. On POSIX an open fd stays valid, so an in-flight read still completes. */
+  void delete() {
+    try {
+      Files.deleteIfExists(file);
+    } catch (IOException e) {
+      throw new StorageException("deleting segment " + file + " failed", e);
+    }
+  }
+
+  @Override
+  public void close() {
+    try {
+      channel.force(true);
+      channel.close();
+    } catch (IOException e) {
+      throw new StorageException("closing segment " + file + " failed", e);
+    }
+  }
+
+  private void observe(long blockNo, long slotNo) {
+    if (count == 0) {
+      firstBlock = blockNo;
+      firstSlot = slotNo;
+    }
+    lastBlock = blockNo;
+    lastSlot = slotNo;
+    count++;
+  }
+
+  private int readInt(long position) throws IOException {
+    ByteBuffer buf = ByteBuffer.allocate(Integer.BYTES);
+    readFullyAt(buf, position);
+    return buf.flip().getInt();
+  }
+
+  private long writeFullyAt(ByteBuffer src, long position) throws IOException {
+    long p = position;
+    while (src.hasRemaining()) {
+      p += channel.write(src, p);
+    }
+    return p;
+  }
+
+  private void readFullyAt(ByteBuffer dst, long position) throws IOException {
+    long p = position;
+    while (dst.hasRemaining()) {
+      int n = channel.read(dst, p);
+      if (n < 0) {
+        throw new IOException("unexpected end of file at " + p);
+      }
+      p += n;
+    }
+  }
+}
