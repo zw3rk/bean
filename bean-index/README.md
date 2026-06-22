@@ -1,0 +1,91 @@
+# bean-index
+
+An optional, first-party **chain index** for cardano-bean ([ADR-0011](../lode/decisions/0011-bean-index-component.md);
+grounding in [lode/research/indexer/bean-index.md](../lode/research/indexer/bean-index.md)). It runs
+alongside a bean node, folds the chain into a rollback-aware **multi-key `Match` index** (by address /
+payment+stake credential / asset / policy / tx, with the full create→spend lifecycle), and serves the
+standard interop surfaces:
+
+- **Kupo** HTTP (`/matches`, `/datums`, `/scripts`, `/metadata`, `/patterns`, `/health`, `/metrics`)
+- **Ogmios** JSON-RPC bridge + WebSocket firehose
+- **UtxoRPC** (Connect-JSON + binary protobuf)
+- a **Rich** entity API
+
+plus domain decoders: CNT/NFT metadata (CIP-25/68, CIP-26 registry), ADA Handle resolution, SMASH
+pool metadata, DeFi/DEX adapters, an off-chain metadata **anchor archive** (pool/DRep/governance),
+and a historical `$handle`→address index.
+
+It is a leaf module — dependencies flow downward only (`cbor`, `crypto`, `ledger-conway`,
+`plutus-uplc`, `storage`, `network-protocols`); the node never depends on it.
+
+> **Conway-only.** bean-index decodes **Conway** blocks; pre-Conway blocks (Byron … Babbage) are
+> skipped on every ingest path (`ImmutableDbBackfill.conway()` and the live `N2nBlockSource` both drop
+> non-Conway), and a spend of an output created before the index's origin is a no-op. This is the
+> single most important fact for choosing how to **bootstrap** it — see below.
+
+## Bootstrapping: snapshot vs from-genesis
+
+There are two ways to populate the index, and **they have different completeness trade-offs** that
+follow directly from the Conway-only rule. Pick by what you query.
+
+### `--snapshot=<dir>` — load a node ledger snapshot (recommended)
+
+Loads the **complete current UTxO set** (every era's *surviving* outputs) straight from a node's
+Conway ledger snapshot via `SnapshotBootstrap`, in seconds, then live-follows the tail.
+
+- **Pro — the UTxO is complete + correct.** A snapshot is the full ledger state at a point, so
+  UTxO / address / payment+stake-credential / asset / policy queries cover outputs created in *any*
+  era. On a chain with pre-Conway history (Preview, Preprod, mainnet) **this is the only way to a
+  complete UTxO** — see the "from-genesis" caveat below. Measured: ~2.45M Preview UTxOs in **~51 s**.
+- **Con — no pre-snapshot history.** The derived projections start *empty* at the snapshot point and
+  accrue only forward: per-output `created_at` is anchored at the snapshot (not the true creation
+  slot), and asset **supply / first-mint**, the **metadata anchor archive** (pool/DRep/governance
+  anchors), and the **handle history** have no pre-snapshot record. *(Follow-up: seed these
+  projections from the snapshot's pool/DRep/gov ledger state.)*
+
+### from-genesis (no `--snapshot`; `--immutabledb` backfill and/or live follow from origin)
+
+Folds every **Conway** block from the start of the Conway era, with real provenance.
+
+- **Pro — complete Conway-era history with provenance.** Because DReps, votes, proposals,
+  gov-actions and their metadata anchors are **Conway-native**, a Conway fold sees **all** of them,
+  with real `created_at` and full history — so governance analytics and the anchor archive are
+  complete from Conway genesis. Conway-era mints contribute real supply.
+- **Con — pre-Conway state is missed, including the UTxO.** Skipping pre-Conway blocks means
+  **outputs created before Conway and still unspent are *not* in the index** — so the UTxO set is
+  **incomplete** on any chain with pre-Conway history (i.e. all real networks; on mainnet the vast
+  majority of UTxOs predate Conway). Pre-Conway **pool registrations** and pre-Conway **asset mints**
+  are likewise missed (partial pool / supply state). It is also slow (a full Conway-era sync + fold).
+
+### Which to use
+
+| You want… | Use |
+|---|---|
+| Current UTxO / address / asset state, fast (the common case) | **snapshot** — the only route to a *complete* UTxO with pre-Conway history |
+| Deep Conway-era history + provenance (governance, `created_at`, anchor archive from Conway genesis) | **from-genesis** — governance is fully covered; the UTxO/pool/supply views miss pre-Conway origins |
+| Both complete UTxO **and** complete history | **snapshot** + seed the projections from the snapshot's ledger state *(follow-up)* — bean-index is Conway-only by design, so a multi-era from-genesis fold is not an option |
+
+## Run
+
+```sh
+# Snapshot bootstrap, then live-follow a relay (recommended):
+nix develop -c gradle :bean-index:indexServe \
+  -PindexArgs="--snapshot=db/preview/db --network=preview --relay-host=<relay> --relay-port=3001 --relay-magic=2"
+
+# From-genesis over a co-located settled store (Conway-only fold), then follow:
+nix develop -c gradle :bean-index:indexServe \
+  -PindexArgs="--immutabledb=db/preview/db/immutable --relay-host=<relay>"
+```
+
+Key flags (`BeanIndexMain`): `--snapshot=<dir>`, `--network=preview|preprod|mainnet`,
+`--immutabledb=<dir>`, `--relay-host`/`--relay-port`/`--relay-magic`, `--n2c-socket` (proxy tx
+submit), the surface ports (`--kupo-port`, `--ogmios-port`, `--ogmios-ws-port`, `--utxorpc-port`,
+`--rich-port`; `0` = ephemeral).
+
+## Validation & references
+
+- **UTxO correctness:** bean's derived UTxO was diffed per-entry against a stock-node oracle — 0 coin
+  mismatches on 3.06M UTxOs ([lode/research/indexer/bean-index.md](../lode/research/indexer/bean-index.md)).
+- **Bootstrap timing** (snapshot vs from-genesis): [lode/research/performance/from-genesis-sync-timing.md](../lode/research/performance/from-genesis-sync-timing.md).
+- **Roadmap / status:** [lode/plan/bean-index-roadmap.md](../lode/plan/bean-index-roadmap.md).
+- **Snapshot format:** [lode/research/ledger/snapshot-format.md](../lode/research/ledger/snapshot-format.md).
