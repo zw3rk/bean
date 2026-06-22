@@ -88,6 +88,18 @@ final class MultiEraBlockDecoderTest {
   }
 
   @Test
+  void skipsDijkstraBlockCleanly() {
+    // Dijkstra (cardanoBlock arm 8) codecs await the ledger CDDL freeze. Until then the indexer
+    // must SURVIVE the boundary by skipping such blocks (empty), never crash — the "follow tier"
+    // behaviour. BlockView resolves the era tag but yields no segments; transactions() returns
+    // empty.
+    byte[] dijkstraBlock = new byte[] {(byte) 0x82, 0x08, (byte) 0x80}; // [8, []]
+    assertTrue(
+        MultiEraBlockDecoder.transactions(dijkstraBlock).isEmpty(),
+        "a Dijkstra (arm 8) block is skipped, not decoded, pre-freeze");
+  }
+
+  @Test
   void decodesAlonzoSegwitBlock() throws IOException {
     List<BlockTransaction> txs =
         MultiEraBlockDecoder.transactions(fixture("preview-alonzo-head.cbor")).orElseThrow();

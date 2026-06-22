@@ -12,10 +12,17 @@ title: "bean-index — full-era indexing (from-genesis backward + Dijkstra forwa
 > [sync-from-genesis.md](sync-from-genesis.md) (M8, backward) and
 > [dijkstra-hardfork.md](dijkstra-hardfork.md) (M7, forward).
 >
-> **Status:** PLAN. The indexer is Conway-only today (`ImmutableDbBackfill.conway`
-> + `N2nBlockSource` drop non-Conway). The node already decodes + *validates* every
-> era (M8 progress log: a full mainnet genesis→tip validating sync, 121.7M txs,
-> 0 violations). The indexer reuses those decoders.
+> **Status:** BACKWARD IMPLEMENTED (§3.1–3.7). The all-era decode + projection +
+> `--from-genesis` mode are landed and tested on real chain blocks (Byron main/multi-tx,
+> Alonzo segwit; a Byron output projects to a queryable `Match`). `MultiEraBlockDecoder`
+> dispatches every era; `ConwayBlockBody.decode(segments, preConway)` is the shared
+> segwit body decode. Remaining: **§3.8 off-heap at genesis scale** = the separate
+> ADR-0006 storage milestone (the from-genesis fold is correct on-heap; mainnet scale
+> wants the off-heap live index, the "next storage milestone"), and **§4 Dijkstra** =
+> gated on the CDDL freeze (the decoder already *survives* the boundary by skipping
+> arm 8 cleanly; the tx projection lands on freeze). The node already decodes +
+> *validates* every era (M8: a full mainnet genesis→tip validating sync, 121.7M txs,
+> 0 violations); the indexer reuses those decoders.
 
 ## 1. Why this is small (indexer projects, it does not validate)
 
@@ -102,12 +109,12 @@ track, don't build against a moving target (dijkstra-hardfork §7).
 
 ## 5. Related indexer gaps (adjacent, not from-genesis)
 
-- **Ogmios firehose has no block store.** `nextBlock` streams whole blocks from a
-  `BlockStore`, wired only from `--immutabledb`. A snapshot+follow deployment has none,
-  so the firehose handshakes but streams no blocks. Fix: populate a bounded
-  `InMemoryBlockStore` from the live follow (stream the tip), or run with `--immutabledb`
-  (full history). `findIntersection` also ignores the requested points (snaps to tip) —
-  tighten when this is addressed.
+- **Ogmios firehose block store — DONE.** `nextBlock` streams whole blocks from a
+  `BlockStore`, previously wired only from `--immutabledb` (a snapshot+follow deployment
+  had none, so it handshook but streamed no blocks). Now `N2nBlockSource` populates a
+  bounded `InMemoryBlockStore` (10k) from the live follow and `BeanIndexMain` backs the
+  firehose with it — the tip streams without `--immutabledb` (full history still needs it).
+  `findIntersection` still ignores the requested points (snaps to tip) — tighten next.
 - **Anchor-archive seeding** (pool/DRep/gov from the snapshot ledger state) — the
   pool-metadata half is done ([bean-index-roadmap.md](bean-index-roadmap.md)); DRep/gov
   remain. Orthogonal to from-genesis (from-genesis gets them from the blocks directly).
