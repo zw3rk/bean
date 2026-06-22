@@ -934,6 +934,32 @@ public final class MultiPeerFollower {
     return Optional.of(SelectView.from(BlockHeader.decode(tip.get().header())));
   }
 
+  /**
+   * Force a cross-peer fork-choice evaluation now and adopt the best validated chain if it beats
+   * ours. The producer calls this immediately before forging so it builds on the freshest validated
+   * tip rather than a stale fork it hasn't switched to yet (the height-battle orphans, #101). A
+   * no-op when our chain is already preferred — the same {@link #selectAndMaybeSwitch} the per-peer
+   * flush threads run continuously.
+   */
+  public void adoptBestNow() {
+    selectAndMaybeSwitch();
+  }
+
+  /**
+   * The highest block number among the <em>validated</em> per-peer candidate chains, or {@link
+   * Long#MIN_VALUE} if no peer candidate is known yet. The producer's fork-choice gate ({@link
+   * ForgeSyncGate#onBestValidatedChain}) compares this against our adopted tip: leading while a
+   * validated peer chain is strictly higher would build a born-orphan on the losing fork. Reads the
+   * validated fragment tips a liar's unvalidatable headers can never inflate.
+   */
+  public long bestCandidateBlockNo() {
+    long best = Long.MIN_VALUE;
+    for (SelectView view : registry.candidateTips().values()) {
+      best = Math.max(best, view.blockNo());
+    }
+    return best;
+  }
+
   private static void sleep(long millis) {
     try {
       Thread.sleep(millis);

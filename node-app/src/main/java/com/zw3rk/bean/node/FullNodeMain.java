@@ -667,6 +667,19 @@ public final class FullNodeMain {
             cfg.forgeSpinPreBoundaryMillis(),
             latency,
             diffusion,
+            // #101 fork-choice gate: adopt the best validated cross-peer chain before forging, and
+            // expose the highest validated candidate height, both via the follower (populated once
+            // the multi-peer follow starts). Null-safe ⇒ the single-peer path fails the gate open.
+            () -> {
+              MultiPeerFollower f = followerRef.get();
+              if (f != null) {
+                f.adoptBestNow();
+              }
+            },
+            () -> {
+              MultiPeerFollower f = followerRef.get();
+              return f != null ? f.bestCandidateBlockNo() : Long.MIN_VALUE;
+            },
             running::get);
       }
 

@@ -47,9 +47,9 @@ package com.zw3rk.bean.node;
  * orphan that then wedged the node). A frozen max is indistinguishable from "level with the
  * network" on the announced-tip axis alone. So the gate adds a second, independent axis: if the
  * announcement is <em>stale</em> (no fresh RollForward — the follow is blind) <b>and</b> bean's tip
- * trails <em>wall-clock</em> by more than {@link #MAX_SLOTS_BEHIND_WALLCLOCK}, we refuse to lead.
- * A <em>fresh</em> signal at the same tip means the network genuinely is there (a real quiet
- * stretch, follow alive) and we still lead — so the backstop only fires when we are provably blind.
+ * trails <em>wall-clock</em> by more than {@link #MAX_SLOTS_BEHIND_WALLCLOCK}, we refuse to lead. A
+ * <em>fresh</em> signal at the same tip means the network genuinely is there (a real quiet stretch,
+ * follow alive) and we still lead — so the backstop only fires when we are provably blind.
  */
 final class ForgeSyncGate {
 
@@ -73,6 +73,34 @@ final class ForgeSyncGate {
   static final long MAX_SLOTS_BEHIND_WALLCLOCK = 90;
 
   private ForgeSyncGate() {}
+
+  /**
+   * The robust fork-choice gate (the validated-candidate refinement the class doc promised): bean
+   * may lead only when its adopted tip is <em>not behind the best validated cross-peer candidate
+   * chain</em>. Unlike {@link #caughtUp} — which trusts an announced tip <em>slot</em> and so
+   * passes when bean sits a block or two behind on a fork (the slot gap is within {@link
+   * #MAX_SLOTS_BEHIND}) — this compares block <em>height</em> against chains {@link
+   * MultiPeerFollower} has actually <em>validated</em>. A peer cannot inflate it with unvalidatable
+   * headers, and being even one block behind a validated chain means forging here is a born-orphan
+   * on the losing fork — the height-battle orphans root-caused in #101 (bean forged on a stale tip,
+   * then reorged off it).
+   *
+   * <p><b>Fail-open.</b> When no validated peer candidate is known ({@code Long.MIN_VALUE} — the
+   * single-peer / sole-producer path), the gate never blocks: it degrades to today's behaviour
+   * rather than stalling a devnet's only forger.
+   *
+   * @param ourBlockNo bean's adopted ChainDb tip block number, or a negative value if no tip yet
+   * @param bestCandidateBlockNo the highest <em>validated</em> cross-peer candidate block number,
+   *     or {@code Long.MIN_VALUE} if no peer candidate is known
+   * @return true if bean is on (or ahead of) the best validated chain and may lead; false if a
+   *     validated peer chain is strictly higher (forging now would build on a worse fork)
+   */
+  static boolean onBestValidatedChain(long ourBlockNo, long bestCandidateBlockNo) {
+    if (bestCandidateBlockNo == Long.MIN_VALUE) {
+      return true; // no validated peer candidate known ⇒ fail-open (sole producer / single-peer)
+    }
+    return ourBlockNo >= bestCandidateBlockNo;
+  }
 
   /**
    * Whether bean is synced enough to lead a slot, on two independent axes: not behind the best

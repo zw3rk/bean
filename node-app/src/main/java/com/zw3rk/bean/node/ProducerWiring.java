@@ -44,10 +44,11 @@ final class ProducerWiring {
   private ProducerWiring() {}
 
   /**
-   * #68 liveness window: a peer announcement (the running-max network tip) counts as "fresh" — proof
-   * the follow is live — only if observed within this many millis. ~4–5 Preview block intervals: a
-   * healthy follow sees a RollForward every ~20 s, while the BEAN6 stall went 6 min without one. An
-   * older stamp ⇒ blind follow ⇒ the gate's wall-clock backstop engages (see ForgeSyncGate).
+   * #68 liveness window: a peer announcement (the running-max network tip) counts as "fresh" —
+   * proof the follow is live — only if observed within this many millis. ~4–5 Preview block
+   * intervals: a healthy follow sees a RollForward every ~20 s, while the BEAN6 stall went 6 min
+   * without one. An older stamp ⇒ blind follow ⇒ the gate's wall-clock backstop engages (see
+   * ForgeSyncGate).
    */
   private static final long NETWORK_TIP_FRESH_MILLIS = 90_000;
 
@@ -70,6 +71,11 @@ final class ProducerWiring {
       long forgeSpinPreBoundaryMillis,
       LatencyStats latency,
       DiffusionTracker diffusion,
+      // #101 fork-choice gate: adopt the best validated cross-peer chain right before forging, and
+      // the highest validated candidate height — so the producer never builds on a stale fork. A
+      // no-op Runnable + a Long.MIN_VALUE supplier on the single-peer path (gate then fails open).
+      Runnable adoptBestBeforeForge,
+      java.util.function.LongSupplier bestCandidateBlockNo,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -209,6 +215,31 @@ final class ProducerWiring {
                   "⚒️  not leading slot %d: bean tip %d behind network %d / wall-clock %d"
                       + " (net signal %s) — catching up before forging%n",
                   wallClockSlot, beanTip, netTip, wallClockSlot, netFresh ? "fresh" : "STALE");
+            }
+            return false;
+          }
+          // #101 fork-choice gate (the validated-candidate refinement the slot gate's doc
+          // promised):
+          // the slot check above compares tip SLOT vs the announced tip and PASSES when bean sits a
+          // block or two behind on a fork (the running-max netTip goes stale-high after a reorg, so
+          // "network 0" lies). Before leading, force-adopt the best validated cross-peer chain,
+          // then
+          // compare block HEIGHT against the highest validated candidate: if a peer's validated
+          // chain
+          // is still strictly higher, we are on a worse fork — skip rather than forge a born-orphan
+          // (the height-battle orphans root-caused in #100/#101). adoptBest is a no-op when our
+          // chain
+          // is already preferred; bestCand is Long.MIN_VALUE on the single-peer path ⇒ fail-open.
+          adoptBestBeforeForge.run();
+          long ourBlockNo = chainDb.tip().map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
+          long bestCand = bestCandidateBlockNo.getAsLong();
+          if (!ForgeSyncGate.onBestValidatedChain(ourBlockNo, bestCand)) {
+            long w = lastSyncWarnSlot.get();
+            if (wallClockSlot - w >= 30 && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
+              System.err.printf(
+                  "⚒️  not leading slot %d: bean tip block %d is behind a validated peer chain"
+                      + " (block %d) — on a fork, skipping rather than forging a born-orphan%n",
+                  wallClockSlot, ourBlockNo, bestCand);
             }
             return false;
           }

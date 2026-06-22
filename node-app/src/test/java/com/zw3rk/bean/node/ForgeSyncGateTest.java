@@ -35,13 +35,16 @@ final class ForgeSyncGateTest {
   @Test
   void caughtUpWhenLevelWithTheNetworkTip() {
     assertTrue(caughtUp(115_194_538L, 115_194_538L, 115_194_538L, true), "tip == network == wall");
-    assertTrue(caughtUp(200L, 100L, 200L, true), "ahead of the announced tip, level with wall-clock");
+    assertTrue(
+        caughtUp(200L, 100L, 200L, true), "ahead of the announced tip, level with wall-clock");
   }
 
   @Test
   void caughtUpWithinTheNetworkToleranceButNotBeyond() {
-    assertTrue(caughtUp(100L, 100L + MAX, 100L + MAX, true), "exactly MAX behind network still leads");
-    assertFalse(caughtUp(100L, 100L + MAX + 1, 100L + MAX + 1, true), "one past MAX network ⇒ skip");
+    assertTrue(
+        caughtUp(100L, 100L + MAX, 100L + MAX, true), "exactly MAX behind network still leads");
+    assertFalse(
+        caughtUp(100L, 100L + MAX + 1, 100L + MAX + 1, true), "one past MAX network ⇒ skip");
   }
 
   @Test
@@ -97,9 +100,46 @@ final class ForgeSyncGateTest {
 
   @Test
   void wallClockBackstopBoundary_whenSignalStale() {
-    assertTrue(caughtUp(100L, Long.MIN_VALUE, 100L + MAXW, false), "exactly MAXW behind wall ⇒ leads");
+    assertTrue(
+        caughtUp(100L, Long.MIN_VALUE, 100L + MAXW, false), "exactly MAXW behind wall ⇒ leads");
     assertFalse(
         caughtUp(100L, Long.MIN_VALUE, 100L + MAXW + 1, false),
         "one past MAXW behind wall-clock with no fresh signal ⇒ blind, skip");
+  }
+
+  // ── onBestValidatedChain: the fork-choice gate (#101) — by block HEIGHT, validated candidates ──
+
+  @Test
+  void onBestValidatedChain_levelOrAheadMayLead() {
+    assertTrue(
+        ForgeSyncGate.onBestValidatedChain(100L, 100L), "level with the best validated chain");
+    assertTrue(
+        ForgeSyncGate.onBestValidatedChain(101L, 100L), "ahead of every validated candidate");
+  }
+
+  @Test
+  void onBestValidatedChain_behindAValidatedChainSkips() {
+    assertFalse(
+        ForgeSyncGate.onBestValidatedChain(100L, 101L),
+        "one block behind a VALIDATED peer chain ⇒ forging is a born-orphan on the losing fork");
+    assertFalse(
+        ForgeSyncGate.onBestValidatedChain(100L, 134L), "well behind a validated chain ⇒ skip");
+  }
+
+  @Test
+  void onBestValidatedChain_noCandidateKnownFailsOpen() {
+    assertTrue(
+        ForgeSyncGate.onBestValidatedChain(100L, Long.MIN_VALUE),
+        "no validated peer candidate (single-peer / sole producer) ⇒ fail-open, may lead");
+    assertTrue(
+        ForgeSyncGate.onBestValidatedChain(-1L, Long.MIN_VALUE),
+        "genesis sole producer (no tip, no candidate) ⇒ fail-open");
+  }
+
+  @Test
+  void onBestValidatedChain_noTipButPeersHaveChainSkips() {
+    assertFalse(
+        ForgeSyncGate.onBestValidatedChain(-1L, 5L),
+        "we have no adopted tip but a peer has a validated chain ⇒ behind, skip");
   }
 }
