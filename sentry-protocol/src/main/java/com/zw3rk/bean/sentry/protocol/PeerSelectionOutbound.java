@@ -131,16 +131,18 @@ public final class PeerSelectionOutbound implements AutoCloseable {
     int active =
         Math.min(100, Math.max(1, targetPeers)); // active ≤ MAX_ACTIVE; hot = capture slots
     int known = Math.min(10_000, Math.max(64, active * 8)); // a wide discovery pool, known ≥ active
-    int root = Math.min(known, seeds.size()); // the configured seeds are the root peers
     // established == active (no warm-but-not-capturing tier); big-ledger targets = 0 (no ledger).
-    PeerSelectionTargets targets = new PeerSelectionTargets(root, known, active, active, 0, 0, 0);
+    // root target 0 — the seeds are passed as LOCAL roots below (a permanent bootstrap anchor,
+    // never
+    // forgotten) so `known`/`pool` can never drain to 0 and wedge with no peer to retry.
+    PeerSelectionTargets targets = new PeerSelectionTargets(0, known, active, active, 0, 0, 0);
     this.loop =
         new PeerSelectionLoop(
             cm,
             targets,
             Executors.newVirtualThreadPerTaskExecutor(),
-            roots(seeds),
-            Set.of(), // no local roots
+            Set.of(), // no churnable root peers
+            roots(seeds), // the configured seeds are local roots — never forgotten
             metrics); // shared with the capture so deliveries weight the pick
   }
 
