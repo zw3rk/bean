@@ -12,6 +12,7 @@ title: "plan/ index"
 - [bean-index — remaining-work roadmap](bean-index-roadmap.md)
 - [bean-sentry — componentize onto master](bean-sentry-componentize.md)
 - [bean-sentry-coordinator — body-dedup + R2 write broker](bean-sentry-coordinator.md)
+- [bean-sentry — full deploy to-do](bean-sentry-deploy.md)
 - [bean-sentry — lightweight Cardano network-capture agent](bean-sentry-design.md)
 - [bean-sentry — deep enrichment (Milestone III)](bean-sentry-enrichment-design.md)
 - [bean-sentry — central collection & infrastructure](bean-sentry-infrastructure.md)
