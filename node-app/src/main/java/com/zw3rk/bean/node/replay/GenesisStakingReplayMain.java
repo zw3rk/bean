@@ -20,8 +20,6 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember;
-import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
@@ -36,10 +34,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.HexFormat;
-import java.util.List;
-import java.util.Optional;
 
 /**
  * The from-genesis recurring-RATIFY certification driver — the turnkey tool behind {@code make
@@ -129,23 +124,29 @@ public final class GenesisStakingReplayMain {
         genesisPots);
 
     if (conwayGenesisFile != null && ratifyFromEpoch != Long.MAX_VALUE) {
-      CommitteeState committee =
-          committeeState(ConwayGenesisCommittee.parse(Files.readString(conwayGenesisFile)));
+      ConwayGenesisCommittee committee =
+          ConwayGenesisCommittee.parse(Files.readString(conwayGenesisFile));
       if (seedPParams != null) {
         // External seed: the served pparams supplied as --pparams (e.g. a node query at the epoch).
         long govActionLifetime = govActionLifetimeOf(seedPParams);
-        replay.enableRatify(seedPParams, committee, govActionLifetime, ratifyFromEpoch - 1);
+        replay.enableRatify(
+            seedPParams,
+            committee.members(),
+            committee.threshold(),
+            govActionLifetime,
+            ratifyFromEpoch - 1);
         System.out.printf(
             "[genesis-ratify] recurring enactment armed from epoch %d (external --pparams seed,"
                 + " committee %d, lifetime %d)%n",
             ratifyFromEpoch, committee.members().size(), govActionLifetime);
       } else if (alonzoGenesisFile != null) {
-        // Self-contained: derive the served pparams from the genesis files (no external seed).
+        // Self-contained: derive the served pparams from the genesis files (no external seed). The
+        // committee membership + quorum come from conway-genesis; its hot keys are folded from the
+        // replayed blocks (cert tags 14/15) so the committee can vote.
         replay.enableSelfContainedRatify(
             shelley,
             Files.readString(alonzoGenesisFile),
             Files.readString(conwayGenesisFile),
-            committee,
             ratifyFromEpoch - 1,
             conwayProtocolMajor);
         System.out.printf(
@@ -195,15 +196,6 @@ public final class GenesisStakingReplayMain {
             ? BlockHeader.decodeConway(header).slot()
             : TPraosHeader.decode(header).slot();
     return new LedgerPoint(slot, Blake2b.hash256(header));
-  }
-
-  /** The genesis committee → a {@link CommitteeState}: cold members (no hot key yet), threshold quorum. */
-  private static CommitteeState committeeState(ConwayGenesisCommittee committee) {
-    List<CommitteeMember> members = new ArrayList<>();
-    for (int i = 0; i < committee.members().size(); i++) {
-      members.add(new CommitteeMember(Optional.empty(), true)); // cold member, active, not yet hot-authorized
-    }
-    return new CommitteeState(members, committee.threshold(), !members.isEmpty(), true);
   }
 
   /** govActionLifetime is positional index 26 of the Conway pparams array (a default if absent). */

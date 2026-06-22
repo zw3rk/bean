@@ -38,6 +38,7 @@ import com.zw3rk.bean.node.GovernanceTracker;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HexFormat;
@@ -128,8 +129,7 @@ final class GenesisStakingReplayTest {
         "{ \"committeeMinSize\": 7, \"committeeMaxTermLength\": 146, \"govActionLifetime\": 6,"
             + " \"govActionDeposit\": 100000000000, \"dRepDeposit\": 500000000, \"dRepActivity\": 20 }";
 
-    replay.enableSelfContainedRatify(
-        shelley, alonzo, conway, new CommitteeState(List.of(), Ratio.ZERO, false, false), 100L, 11L);
+    replay.enableSelfContainedRatify(shelley, alonzo, conway, 100L, 11L);
 
     // The served pparams were DERIVED from genesis (no external --pparams): Shelley scalars + the
     // Alonzo/Conway hard-fork additions + the supplied Conway protocol version.
@@ -149,8 +149,7 @@ final class GenesisStakingReplayTest {
     LedgerState ls = new LedgerState();
     GenesisStakingReplay replay = new GenesisStakingReplay(ls, new GovernanceTracker(), epochs);
     replay.seedGenesis(); // epoch 0
-    replay.enableRatify(
-        PPARAMS, new CommitteeState(List.of(), Ratio.ZERO, false, false), 30L, /* bootstrap */ 0L);
+    replay.enableRatify(PPARAMS, Map.of(), Ratio.ZERO, 30L, /* bootstrap */ 0L);
 
     replay.advanceEpochTo(epochs.firstSlotOf(3)); // cross boundaries into epoch 3
 

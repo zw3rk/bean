@@ -19,7 +19,9 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -71,14 +73,53 @@ public final class MultiEraStakingReplay {
   private MultiEraStakingReplay() {}
 
   /**
+   * A sink for the constitutional-committee hot-key authorizations a block carries (cert tags 14
+   * {@code auth_committee_hot} / 15 {@code resign_committee_cold}). The live snapshot path reads
+   * these from the bootstrap snapshot's {@code CertState} {@code VState}; a from-genesis replay must
+   * fold them itself so the committee that feeds RATIFY can actually vote (votes are keyed by hot
+   * credential). {@link #IGNORE} discards them (the stake-only callers).
+   */
+  public interface CommitteeAuthSink {
+    /** Member {@code cold} authorizes voting hot credential {@code hot} (replaces any prior). */
+    void authorize(Credential cold, Credential hot);
+
+    /** Member {@code cold} resigns — its hot authorization is dropped. */
+    void resign(Credential cold);
+
+    /** A sink that discards committee authorizations (for the stake-only replay callers). */
+    CommitteeAuthSink IGNORE =
+        new CommitteeAuthSink() {
+          @Override
+          public void authorize(Credential cold, Credential hot) {}
+
+          @Override
+          public void resign(Credential cold) {}
+        };
+  }
+
+  /**
    * Fold one Shelley→Conway block into {@code ls}: record its producer, then apply each valid
    * transaction's UTxO/stake flow, fees, and stake-side certificates. A header-only block (no
-   * transactions) records only the producer.
+   * transactions) records only the producer. Committee hot-key authorizations are discarded (see
+   * {@link #applyBlock(LedgerState, byte[], CommitteeAuthSink)}).
    *
    * @throws UnsupportedOperationException for a Byron era (deferred — no stake; see class doc), or
    *     for an unrecognised block arm.
    */
   public static void applyBlock(LedgerState ls, byte[] rawBlock) {
+    applyBlock(ls, rawBlock, CommitteeAuthSink.IGNORE);
+  }
+
+  /**
+   * As {@link #applyBlock(LedgerState, byte[])}, additionally routing the block's committee hot-key
+   * authorizations (cert tags 14/15) to {@code committeeSink} — folded in the same single decode
+   * pass (committee certs are rare, so a separate decode would needlessly double the replay cost).
+   *
+   * @throws UnsupportedOperationException for a Byron era (deferred — no stake; see class doc), or
+   *     for an unrecognised block arm.
+   */
+  public static void applyBlock(
+      LedgerState ls, byte[] rawBlock, CommitteeAuthSink committeeSink) {
     SegwitBlock block = SegwitBlock.decode(rawBlock);
     Era era =
         block
@@ -115,7 +156,7 @@ public final class MultiEraStakingReplay {
             : Set.of();
     for (int i = 0; i < bodies.size(); i++) {
       if (!invalid.contains(i)) {
-        applyTxBody(ls, bodies.get(i), preConway);
+        applyTxBody(ls, bodies.get(i), preConway, committeeSink);
       }
     }
   }
@@ -139,7 +180,8 @@ public final class MultiEraStakingReplay {
    * Body and certificates are decoded before any mutation; a decode failure is caught and skipped
    * (best-effort, like the live tracker) so one surprising transaction never stalls the replay.
    */
-  private static void applyTxBody(LedgerState ls, byte[] bodyBytes, boolean preConway) {
+  private static void applyTxBody(
+      LedgerState ls, byte[] bodyBytes, boolean preConway, CommitteeAuthSink committeeSink) {
     try {
       Transaction tx = ConwayTx.decodeBody(bodyBytes, preConway);
       StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(bodyBytes);
@@ -148,8 +190,28 @@ public final class MultiEraStakingReplay {
       if (!certs.isEmpty()) {
         ls.applyStakeCerts(certs);
       }
+      // Fold the committee hot-key authorizations from the already-decoded certs (no extra decode).
+      foldCommitteeCerts(tx.certificates().certs(), committeeSink);
     } catch (RuntimeException e) {
       System.err.println("staking-replay: skipping tx whose body failed to decode: " + e);
+    }
+  }
+
+  /**
+   * Route a transaction's constitutional-committee certificates to {@code sink}: tag 14 {@code
+   * auth_committee_hot} → {@link CommitteeAuthSink#authorize}, tag 15 {@code resign_committee_cold}
+   * → {@link CommitteeAuthSink#resign}. All other certificate kinds are inert here (folded into the
+   * stake ledger elsewhere). Package-visible for unit testing without a full block.
+   */
+  static void foldCommitteeCerts(List<Cert> certs, CommitteeAuthSink sink) {
+    for (Cert cert : certs) {
+      switch (cert) {
+        case Cert.AuthHotCommittee a -> sink.authorize(a.cold(), a.hot());
+        case Cert.ResignColdCommittee r -> sink.resign(r.cold());
+        default -> {
+          /* not a committee cert */
+        }
+      }
     }
   }
 }

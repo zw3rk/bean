@@ -20,6 +20,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -27,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.RewardParams;
@@ -36,9 +38,11 @@ import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
 import com.zw3rk.bean.node.RatifyMonitor;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
@@ -88,10 +92,19 @@ public final class GenesisStakingReplay {
   // chain forward. servedPParams == null means disabled (the driver only folds stake/gov).
   private byte[] servedPParams; // null = recurring enactment disabled
   private GovRelation enactRelation = GovRelation.ROOT;
-  private CommitteeState ratifyCommittee;
   private long ratifyGovActionLifetime;
   private long firstRatifyEpoch = Long.MAX_VALUE;
   private RatifyLoop.Outcome lastCandidate;
+
+  // The constitutional committee for RATIFY, assembled from genesis (not from a snapshot's VState):
+  // the genesis cold membership (cold credential → term-expiry epoch) + acceptance quorum, plus the
+  // hot-key authorizations folded from the replayed blocks (cert tags 14/15). Without the hot keys
+  // the committee cannot vote (votes are keyed by hot credential), so no committee-driven (bootstrap)
+  // enactment could ever ratify. UpdateCommittee enactments are not folded yet (they cannot enact in
+  // the bootstrap phase; a post-bootstrap refinement).
+  private Map<Credential, Long> committeeMembers = Map.of(); // cold credential → term-expiry epoch
+  private Ratio committeeThreshold = Ratio.ZERO;
+  private final Map<Credential, Credential> committeeHotKeys = new HashMap<>(); // cold → authorized hot
 
   // Reward-bearing tick (#42): when maxSupply > 0, each boundary computes the epoch's reward update
   // (monetary expansion, pool/member rewards, treasury/reserve deltas) and credits it — so the new
@@ -123,9 +136,47 @@ public final class GenesisStakingReplay {
    */
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
     advanceEpochTo(point.slot());
-    MultiEraStakingReplay.applyBlock(ledgerState, rawBlock);
+    MultiEraStakingReplay.applyBlock(ledgerState, rawBlock, committeeAuthSink());
     governance.applyBlock(point, rawBlock);
     recordProposalTabling(point.slot());
+  }
+
+  /** A sink that folds the block's committee hot-key authorizations into {@link #committeeHotKeys}. */
+  private MultiEraStakingReplay.CommitteeAuthSink committeeAuthSink() {
+    return new MultiEraStakingReplay.CommitteeAuthSink() {
+      @Override
+      public void authorize(Credential cold, Credential hot) {
+        committeeHotKeys.put(cold, hot);
+      }
+
+      @Override
+      public void resign(Credential cold) {
+        committeeHotKeys.remove(cold);
+      }
+    };
+  }
+
+  /**
+   * The constitutional committee for the current epoch, assembled from the genesis cold membership
+   * and the folded hot-key authorizations: a member is active while its term has not expired and
+   * carries its authorized hot credential (absent until it authorizes one). {@code elected} is
+   * whether any member exists; {@code healthy} (the min-size gate) is left {@code true} here — the
+   * bootstrap phase bypasses it anyway, and the genesis committee is at full size at the boundary
+   * the cert begins from.
+   */
+  private CommitteeState liveCommittee() {
+    long epoch = ledgerState.currentEpoch();
+    List<CommitteeMember> members = new ArrayList<>(committeeMembers.size());
+    for (Map.Entry<Credential, Long> e : committeeMembers.entrySet()) {
+      boolean active = e.getValue() >= epoch; // term not yet expired
+      members.add(new CommitteeMember(Optional.ofNullable(committeeHotKeys.get(e.getKey())), active));
+    }
+    return new CommitteeState(members, committeeThreshold, !members.isEmpty(), true);
+  }
+
+  /** The committee hot-key authorizations folded so far (cold → hot; a defensive copy). */
+  public Map<Credential, Credential> committeeHotKeys() {
+    return Map.copyOf(committeeHotKeys);
   }
 
   /**
@@ -281,10 +332,15 @@ public final class GenesisStakingReplay {
    * cert compares the per-boundary served pparams to a node oracle.
    */
   public void enableRatify(
-      byte[] genesisPParams, CommitteeState committee, long govActionLifetime, long bootstrapEpoch) {
+      byte[] genesisPParams,
+      Map<Credential, Long> committeeMembers,
+      Ratio committeeThreshold,
+      long govActionLifetime,
+      long bootstrapEpoch) {
     this.servedPParams = genesisPParams.clone();
     this.enactRelation = GovRelation.ROOT;
-    this.ratifyCommittee = committee;
+    this.committeeMembers = Map.copyOf(committeeMembers);
+    this.committeeThreshold = committeeThreshold;
     this.ratifyGovActionLifetime = govActionLifetime;
     this.firstRatifyEpoch = bootstrapEpoch + 1;
   }
@@ -302,7 +358,6 @@ public final class GenesisStakingReplay {
       ShelleyGenesis shelley,
       String alonzoGenesisJson,
       String conwayGenesisJson,
-      CommitteeState committee,
       long bootstrapEpoch,
       long conwayProtocolMajor) {
     PParamsState derived =
@@ -312,7 +367,10 @@ public final class GenesisStakingReplay {
             .withProtocolVersion(conwayProtocolMajor, 0);
     byte[] seed = PParamsSerializer.toConwayArray(derived);
     long govActionLifetime = derived.scalar("govActionLifetime").orElse(30L);
-    enableRatify(seed, committee, govActionLifetime, bootstrapEpoch);
+    // The committee membership + quorum come from the same conway-genesis; the hot keys are folded
+    // from the replayed blocks (a from-genesis replay has no snapshot VState to read them from).
+    ConwayGenesisCommittee committee = ConwayGenesisCommittee.parse(conwayGenesisJson);
+    enableRatify(seed, committee.members(), committee.threshold(), govActionLifetime, bootstrapEpoch);
   }
 
   /**
@@ -321,7 +379,7 @@ public final class GenesisStakingReplay {
    * enacted-id chain forward. Recorded as {@link #lastCandidate} for the oracle comparison.
    */
   private void runEnactment(long epoch) {
-    Inputs base = bestEffortInputs(ratifyGovActionLifetime, ratifyCommittee);
+    Inputs base = bestEffortInputs(ratifyGovActionLifetime, liveCommittee());
     Inputs live =
         LiveRatifyInputs.assemble(
             governance.delegationState(),

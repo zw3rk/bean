@@ -21,11 +21,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -102,5 +107,53 @@ final class MultiEraStakingReplayTest {
     // TPraos issuer dispatch; the block reaches the fold rather than being deferred.
     assertEquals(
         1L, ls.blocksThisEpochOf(tpraosIssuerPoolHex(raw)), "Alonzo block's producer recorded");
+  }
+
+  // ---- committee hot-key authorization folding (cert tags 14/15) -------------------------------
+
+  private static Credential keyHash(int b) {
+    byte[] h = new byte[28];
+    h[0] = (byte) b;
+    return Credential.keyHash(h);
+  }
+
+  @Test
+  void foldsCommitteeHotKeyAuthorizationsAndResignations() {
+    Credential cold1 = keyHash(0x01);
+    Credential cold2 = keyHash(0x02);
+    Credential hot1 = keyHash(0xA1);
+    Credential hot2 = keyHash(0xA2);
+    Map<Credential, Credential> folded = new HashMap<>();
+    MultiEraStakingReplay.CommitteeAuthSink sink =
+        new MultiEraStakingReplay.CommitteeAuthSink() {
+          @Override
+          public void authorize(Credential cold, Credential hot) {
+            folded.put(cold, hot);
+          }
+
+          @Override
+          public void resign(Credential cold) {
+            folded.remove(cold);
+          }
+        };
+
+    // cold1 authorizes hot1; cold2 authorizes hot2 then resigns; a non-committee cert is ignored.
+    MultiEraStakingReplay.foldCommitteeCerts(
+        List.of(
+            new Cert.AuthHotCommittee(cold1, hot1),
+            new Cert.AuthHotCommittee(cold2, hot2),
+            new Cert.RegDRep(keyHash(0xD1), 0L, java.util.Optional.empty()),
+            new Cert.ResignColdCommittee(cold2)),
+        sink);
+
+    assertEquals(Map.of(cold1, hot1), folded, "only the unresigned authorization survives");
+  }
+
+  @Test
+  void ignoreSinkDiscardsCommitteeCerts() {
+    // The default IGNORE sink is a no-op (the stake-only callers); folding must not throw.
+    MultiEraStakingReplay.foldCommitteeCerts(
+        List.of(new Cert.AuthHotCommittee(keyHash(1), keyHash(2))),
+        MultiEraStakingReplay.CommitteeAuthSink.IGNORE);
   }
 }
