@@ -26,6 +26,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -60,10 +65,27 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
   private final AtomicLong droppedCoordinator = new AtomicLong();
   private final AtomicLong droppedUpload = new AtomicLong();
 
+  /**
+   * Max concurrent R2 PUTs per batch — parallelise the (independent, I/O-bound) uploads so the
+   * egress drains faster and backpressure-shedding stays rare (safety net).
+   */
+  private static final int UPLOAD_PARALLELISM = 6;
+
+  /** Retry a failed presigned R2 PUT this many times (transient errors usually recover). */
+  private static final int PUT_RETRIES = 2;
+
+  /** Base backoff between PUT retries (doubles per attempt: 100 ms, 200 ms). */
+  private static final long PUT_RETRY_BACKOFF_MILLIS = 100;
+
   /** Throttle the coordinator-unreachable warning so a sustained outage does not flood the log. */
   private static final long COORDINATOR_WARN_THROTTLE_NANOS = 30_000_000_000L; // 30 s
 
   private final AtomicLong lastCoordinatorWarnNanos = new AtomicLong(Long.MIN_VALUE);
+
+  // Bounded-parallel PUT pool: virtual threads gated by a semaphore so at most UPLOAD_PARALLELISM
+  // PUTs run at once (independent I/O — the worker fans a batch out then joins it).
+  private final ExecutorService uploadPool = Executors.newVirtualThreadPerTaskExecutor();
+  private final Semaphore uploadSlots = new Semaphore(UPLOAD_PARALLELISM);
 
   private volatile boolean running;
   private Thread worker;
@@ -153,6 +175,9 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
       warnCoordinatorUnreachable(network, byId.size(), coordinatorDown);
       return;
     }
+    // Fan the (independent) PUTs out across the bounded pool, then join — so a batch's uploads run
+    // concurrently (bounded by UPLOAD_PARALLELISM) instead of one slow PUT at a time.
+    List<Future<?>> uploads = new ArrayList<>();
     for (ClaimResponse.ClaimResult result : resp.results()) {
       if (result.decision() != ClaimResponse.Decision.UPLOAD) {
         skipped.incrementAndGet();
@@ -162,12 +187,55 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
       if (p == null) {
         continue;
       }
+      String url = result.putUrl();
+      byte[] bytes = p.bytes();
+      uploads.add(
+          uploadPool.submit(
+              () -> {
+                uploadSlots.acquireUninterruptibly();
+                try {
+                  uploadWithRetries(url, bytes);
+                } finally {
+                  uploadSlots.release();
+                }
+              }));
+    }
+    for (Future<?> u : uploads) {
       try {
-        client.putBody(result.putUrl(), p.bytes());
+        u.get();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      } catch (ExecutionException ignored) {
+        // uploadWithRetries already accounts the outcome (uploaded/droppedUpload); never propagate
+      }
+    }
+  }
+
+  /**
+   * PUT one body to R2, retrying a transient failure {@link #PUT_RETRIES} times (small backoff)
+   * before giving up — a presigned PUT usually succeeds on a second try, and retrying is
+   * memory-safe (the body is already in hand, no queue growth). On exhaustion the body is dropped
+   * (the claim TTL re-offers it fleet-wide).
+   */
+  private void uploadWithRetries(String putUrl, byte[] bytes) {
+    for (int attempt = 0; ; attempt++) {
+      try {
+        client.putBody(putUrl, bytes);
         uploaded.incrementAndGet();
+        return;
       } catch (RuntimeException putFailed) {
-        // The presigned PUT failed; the claim TTL re-offers the body (no in-process retry).
-        droppedUpload.incrementAndGet();
+        if (attempt >= PUT_RETRIES) {
+          droppedUpload.incrementAndGet();
+          return;
+        }
+        try {
+          Thread.sleep(PUT_RETRY_BACKOFF_MILLIS << attempt); // 100 ms, 200 ms
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          droppedUpload.incrementAndGet();
+          return;
+        }
       }
     }
   }
@@ -253,5 +321,6 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
     if (worker != null) {
       worker.interrupt();
     }
+    uploadPool.shutdownNow();
   }
 }

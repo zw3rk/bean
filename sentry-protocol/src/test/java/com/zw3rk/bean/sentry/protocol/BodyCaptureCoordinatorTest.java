@@ -69,6 +69,20 @@ final class BodyCaptureCoordinatorTest {
   }
 
   @Test
+  void uploadsEveryBodyInABatchExactlyOnce() {
+    StubCoordinatorClient coordinator = new StubCoordinatorClient();
+    try (BodyCaptureCoordinator c = new BodyCaptureCoordinator(coordinator, 256, 64)) {
+      for (int i = 0; i < 20; i++) {
+        c.submit("preview", RawObject.Kind.TX, id(i), new byte[] {(byte) i});
+      }
+      assertEquals(20, c.drainBatch());
+      assertEquals(20, c.uploadedCount(), "all 20 uploaded (parallel fan-out joined)");
+      assertEquals(20, coordinator.puts.size(), "20 distinct R2 PUTs, exactly once each");
+      assertEquals(0, c.droppedCount());
+    }
+  }
+
+  @Test
   void boundsTheQueueByBytesDroppingOldest() {
     StubCoordinatorClient coordinator = new StubCoordinatorClient();
     // Large count capacity but a tiny 300-byte budget: only 3 of the 100-byte bodies fit (R1).
@@ -82,6 +96,78 @@ final class BodyCaptureCoordinatorTest {
       assertEquals(
           7, c.droppedBackpressureCount(), "all 7 are backpressure drops (egress can't keep up)");
       assertEquals(0, c.droppedCoordinatorCount(), "none are coordinator drops");
+    }
+  }
+
+  /**
+   * A coordinator that always returns UPLOAD and runs {@code onPut} for each PUT (to fault-inject).
+   */
+  private static CoordinatorClient uploadClient(Runnable onPut) {
+    return new CoordinatorClient() {
+      @Override
+      public java.util.Optional<BloomFilter> fetchBloom(String n, long g) {
+        return java.util.Optional.empty();
+      }
+
+      @Override
+      public com.zw3rk.bean.sentry.event.ClaimResponse claim(
+          com.zw3rk.bean.sentry.event.ClaimRequest r) {
+        var results =
+            new java.util.ArrayList<com.zw3rk.bean.sentry.event.ClaimResponse.ClaimResult>();
+        for (var item : r.items()) {
+          results.add(
+              new com.zw3rk.bean.sentry.event.ClaimResponse.ClaimResult(
+                  item.id(),
+                  com.zw3rk.bean.sentry.event.ClaimResponse.Decision.UPLOAD,
+                  "stub://put",
+                  9_999_999_999L));
+        }
+        return new com.zw3rk.bean.sentry.event.ClaimResponse(results);
+      }
+
+      @Override
+      public void putBody(String url, byte[] body) {
+        onPut.run();
+      }
+    };
+  }
+
+  @Test
+  void retriesAFailedPutThenSucceeds() {
+    java.util.concurrent.atomic.AtomicInteger attempts =
+        new java.util.concurrent.atomic.AtomicInteger();
+    CoordinatorClient flaky =
+        uploadClient(
+            () -> {
+              if (attempts.incrementAndGet() < 3) {
+                throw new RuntimeException("transient R2 error");
+              }
+            });
+    try (BodyCaptureCoordinator c = new BodyCaptureCoordinator(flaky, 256, 64)) {
+      c.submit("preview", RawObject.Kind.TX, id(1), new byte[] {9});
+      c.drainBatch();
+      assertEquals(1, c.uploadedCount(), "succeeds on the 3rd attempt (after 2 retries)");
+      assertEquals(0, c.droppedCount(), "not dropped — the retry recovered it");
+      assertEquals(3, attempts.get());
+    }
+  }
+
+  @Test
+  void dropsAfterPutRetriesExhausted() {
+    java.util.concurrent.atomic.AtomicInteger attempts =
+        new java.util.concurrent.atomic.AtomicInteger();
+    CoordinatorClient down =
+        uploadClient(
+            () -> {
+              attempts.incrementAndGet();
+              throw new RuntimeException("R2 unavailable");
+            });
+    try (BodyCaptureCoordinator c = new BodyCaptureCoordinator(down, 256, 64)) {
+      c.submit("preview", RawObject.Kind.TX, id(1), new byte[] {9});
+      c.drainBatch();
+      assertEquals(0, c.uploadedCount());
+      assertEquals(1, c.droppedUploadCount(), "dropped only after exhausting the retries");
+      assertEquals(3, attempts.get(), "1 initial + 2 retries");
     }
   }
 
