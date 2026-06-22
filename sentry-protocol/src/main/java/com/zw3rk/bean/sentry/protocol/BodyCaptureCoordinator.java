@@ -52,7 +52,18 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
   private final AtomicLong queuedBytes = new AtomicLong();
   private final AtomicLong uploaded = new AtomicLong();
   private final AtomicLong skipped = new AtomicLong();
-  private final AtomicLong dropped = new AtomicLong();
+  // Drops split by reason so we can tell apart "egress can't keep up" from "coordinator is down":
+  //   backpressure — the queue (count or byte budget) overflowed, oldest bodies shed (egress slow);
+  //   coordinator  — claim() failed, the whole batch dropped (the coordinator is UNREACHABLE — a
+  //                  real problem, logged below); upload — a presigned PUT to R2 failed.
+  private final AtomicLong droppedBackpressure = new AtomicLong();
+  private final AtomicLong droppedCoordinator = new AtomicLong();
+  private final AtomicLong droppedUpload = new AtomicLong();
+
+  /** Throttle the coordinator-unreachable warning so a sustained outage does not flood the log. */
+  private static final long COORDINATOR_WARN_THROTTLE_NANOS = 30_000_000_000L; // 30 s
+
+  private final AtomicLong lastCoordinatorWarnNanos = new AtomicLong(Long.MIN_VALUE);
 
   private volatile boolean running;
   private Thread worker;
@@ -86,12 +97,12 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
         break; // queue empty and the body alone exceeds the budget — let this one through
       }
       queuedBytes.addAndGet(-old.bytes().length);
-      dropped.incrementAndGet();
+      droppedBackpressure.incrementAndGet(); // egress can't keep up — shed the oldest raw body
     }
     if (queue.offer(p)) {
       queuedBytes.addAndGet(p.bytes().length);
     } else {
-      dropped.incrementAndGet();
+      droppedBackpressure.incrementAndGet();
     }
   }
 
@@ -133,9 +144,13 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
     try {
       resp = client.claim(new ClaimRequest(network, items));
     } catch (RuntimeException coordinatorDown) {
-      // Coordinator unreachable — drop this batch's bodies (ids already went to the ingest; the
-      // body will be re-offered on a later sighting). Never propagate into the capture loop.
-      dropped.addAndGet(byId.size());
+      // Coordinator UNREACHABLE — a real problem (not best-effort shedding): drop this batch's
+      // bodies
+      // (ids already went to the ingest; the unconfirmed claim's TTL re-offers the body to
+      // whichever
+      // sentry fetches it next). Never propagate into the capture loop. Log it (throttled).
+      droppedCoordinator.addAndGet(byId.size());
+      warnCoordinatorUnreachable(network, byId.size(), coordinatorDown);
       return;
     }
     for (ClaimResponse.ClaimResult result : resp.results()) {
@@ -151,8 +166,8 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
         client.putBody(result.putUrl(), p.bytes());
         uploaded.incrementAndGet();
       } catch (RuntimeException putFailed) {
-        // The presigned PUT failed; another sentry's claim TTL will re-offer the body.
-        dropped.incrementAndGet();
+        // The presigned PUT failed; the claim TTL re-offers the body (no in-process retry).
+        droppedUpload.incrementAndGet();
       }
     }
   }
@@ -188,8 +203,43 @@ public final class BodyCaptureCoordinator implements AutoCloseable {
     return skipped.get();
   }
 
+  /** Total bodies dropped (sum of all reasons) — backward-compatible. */
   public long droppedCount() {
-    return dropped.get();
+    return droppedBackpressure.get() + droppedCoordinator.get() + droppedUpload.get();
+  }
+
+  /**
+   * Dropped because the queue overflowed — the egress can't keep up (consider parallel uploads).
+   */
+  public long droppedBackpressureCount() {
+    return droppedBackpressure.get();
+  }
+
+  /** Dropped because the coordinator was unreachable (claim failed) — a real problem. */
+  public long droppedCoordinatorCount() {
+    return droppedCoordinator.get();
+  }
+
+  /** Dropped because the presigned R2 PUT failed. */
+  public long droppedUploadCount() {
+    return droppedUpload.get();
+  }
+
+  /** Log the coordinator-unreachable case loudly but throttled (a sustained outage repeats it). */
+  private void warnCoordinatorUnreachable(String network, int count, RuntimeException cause) {
+    long now = System.nanoTime();
+    long last = lastCoordinatorWarnNanos.get();
+    if (now - last >= COORDINATOR_WARN_THROTTLE_NANOS
+        && lastCoordinatorWarnNanos.compareAndSet(last, now)) {
+      System.err.println(
+          "bean-sentry: coordinator UNREACHABLE — dropping "
+              + count
+              + " body upload(s) for "
+              + network
+              + " ("
+              + cause
+              + "); ids already captured, body re-offered on the claim's TTL");
+    }
   }
 
   /** Current bytes held in the queue — bounded by {@code maxQueueBytes} (R1). */

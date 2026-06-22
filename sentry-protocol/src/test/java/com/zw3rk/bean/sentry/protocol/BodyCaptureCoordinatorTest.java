@@ -79,6 +79,9 @@ final class BodyCaptureCoordinatorTest {
       }
       assertEquals(300, c.queuedBytes(), "queued bytes pinned at the byte budget");
       assertEquals(7, c.droppedCount(), "the 7 oldest bodies shed to honour the budget");
+      assertEquals(
+          7, c.droppedBackpressureCount(), "all 7 are backpressure drops (egress can't keep up)");
+      assertEquals(0, c.droppedCoordinatorCount(), "none are coordinator drops");
     }
   }
 
@@ -105,6 +108,8 @@ final class BodyCaptureCoordinatorTest {
       assertEquals(1, c.drainBatch(), "processed (best-effort) without throwing");
       assertEquals(0, c.uploadedCount());
       assertEquals(1, c.droppedCount());
+      assertEquals(1, c.droppedCoordinatorCount(), "tagged as a coordinator-unreachable drop");
+      assertEquals(0, c.droppedBackpressureCount(), "not backpressure");
     }
   }
 }

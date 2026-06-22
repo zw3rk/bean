@@ -395,12 +395,17 @@ public final class SentryAgent implements AutoCloseable {
                   "🛰  sentry: net[%s] events=%d spool-dropped=%d",
                   nets.toString().trim(), sink.publishedCount(), sink.droppedCount()));
       if (bodyCoordinator != null) {
+        // drop split by reason: co=coordinator unreachable (a problem) · bp=backpressure (egress
+        // can't keep up) · up=R2 PUT failed.
         line.append(
             String.format(
-                " bodies[up=%d skip=%d drop=%d queued=%dKiB]",
+                " bodies[up=%d skip=%d drop=%d(co=%d bp=%d up=%d) queued=%dKiB]",
                 bodyCoordinator.uploadedCount(),
                 bodyCoordinator.skippedCount(),
                 bodyCoordinator.droppedCount(),
+                bodyCoordinator.droppedCoordinatorCount(),
+                bodyCoordinator.droppedBackpressureCount(),
+                bodyCoordinator.droppedUploadCount(),
                 bodyCoordinator.queuedBytes() / 1024));
       }
       System.err.println(line);
