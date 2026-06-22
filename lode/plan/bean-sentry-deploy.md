@@ -5,11 +5,15 @@ title: "bean-sentry — full deploy to-do (light the intelligence pipeline)"
 
 # bean-sentry — full deploy to-do
 
-Status: **actionable** (2026-06-23). The executable to-do list that turns the *already-built* sentry
-stack + the *already-provisioned* boxes into a live intelligence pipeline. Reconciles the (stale)
-capstone [bean-sentry-intelligence-platform.md](bean-sentry-intelligence-platform.md) and the (stale,
-one-box) runbook [bean-sentry-central-deploy.md](../runbooks/bean-sentry-central-deploy.md) with the
-**actual two-box reality** codified in `zw3rk/infra/ops`.
+Status: **Phase 1 (Milestone I) LANDED — 2026-06-23.** The keystone is lit: the 12-region edge fleet
+ships its observation events to a central `sentry-ingest` on the `intelligence` box (caddy auto-TLS at
+`intel.kalxas.com`), which a 2-min timer incrementally loads into ClickHouse — verified live (11k+
+events, 12 sensors, multi-vantage block diffusion). Phases 2–5 below remain. The executable to-do list
+that turns the *already-built* sentry stack + the *already-provisioned* boxes into a live intelligence
+pipeline. Reconciles the (stale) capstone
+[bean-sentry-intelligence-platform.md](bean-sentry-intelligence-platform.md) and the (stale, one-box)
+runbook [bean-sentry-central-deploy.md](../runbooks/bean-sentry-central-deploy.md) with the **actual
+two-box reality** codified in `zw3rk/infra/ops` (module `sentry-ingest.nix`).
 
 **Owner legend:** 👤 = needs the operator (DNS, secrets, `colmena apply`, on-box shell) · 🤖 = I can do
 it in-repo (code/config/docs) · ⚙ = shared (I prep, operator runs).
@@ -23,8 +27,8 @@ it in-repo (code/config/docs) · ⚙ = shared (I prep, operator runs).
 | Edge capture | fly `bean-sentry-preview`, **12 regions** | ✅ live + hardened (resets/upload fixes) |
 | Coordinator + R2 bodies | CF `coordinator.kalxas.com` | ✅ live, archive filling |
 | **idx** box (Box B) | `159.69.57.53` | ✅ `bean-index` ×3 nets (Kupo/Ogmios/utxorpc) at `{net}.idx.kalxas.com` |
-| **intelligence** box (Box A) | `88.99.31.83` | 🟡 **ClickHouse enabled**; bean node + ingest + enricher **not wired** |
-| Edge → ingest wire | `SENTRY_COLLECTOR_URL` | ❌ unset → events spool on the fly VMs, lost on redeploy |
+| **intelligence** box (Box A) | `88.99.31.83` | ✅ **ClickHouse + `sentry-ingest`** (caddy TLS @ intel.kalxas.com) + 2-min CH load timer; bean node + enricher still to wire |
+| Edge → ingest wire | `SENTRY_COLLECTOR_URL` | ✅ set (https://intel.kalxas.com/ + bearer token) → events reach ClickHouse |
 | ClickHouse schema | `config/sentry-clickhouse/schema.sql` | ✅ complete (incl. `fork_events`/`fork_branch`/`tx_*` — the old "gap" is closed) |
 | `sentry-ingest` / `enricher` / `forktracker` | built in-repo | ✅ built + tested, ❌ not deployed |
 | DNS `intel.kalxas.com` | → `ingest.kalxas.com` → `88.99.31.83` | ✅ done (2026-06-23) |
@@ -59,10 +63,13 @@ it in-repo (code/config/docs) · ⚙ = shared (I prep, operator runs).
 
 ---
 
-## Phase 1 — Light the pipeline (Milestone I, the keystone)
+## Phase 1 — Light the pipeline (Milestone I, the keystone) — ✅ DONE 2026-06-23
 
 The single highest-leverage phase: events flow edge → ingest → ClickHouse, and the 12-region fleet
-makes fork/diffusion data real immediately.
+makes fork/diffusion data real immediately. **All steps below landed** (`zw3rk/infra` commit
+`intelligence: bean-sentry ingest …`; cardano-bean commit `sentry-event: fix stray leading comma …`).
+One bug surfaced + fixed in flight: the ingest's events JSON had a stray leading comma
+(`{,"schema_version"`) that ClickHouse rejected — `SentryEventJson.firstNum`, regression test added.
 
 1. [ ] 🤖 **Write `ops/modules/sentry-ingest.nix`** (model on `bean-index.nix`):
    - `writeShellApplication` launcher that locates `…/sentry-dist/sentry-ingest/bin/sentry-ingest`
