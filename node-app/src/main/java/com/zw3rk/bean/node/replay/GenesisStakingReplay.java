@@ -16,13 +16,17 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -125,6 +129,25 @@ public final class GenesisStakingReplay {
   /** The recorded tabling epoch per currently-tabled proposal (a defensive copy). */
   public Map<GovActionId, Long> tablingEpochs() {
     return Map.copyOf(tablingEpoch);
+  }
+
+  /**
+   * Assemble the best-effort RATIFY inputs from the genesis-folded state — the genesis counterpart
+   * of {@code SnapshotGovStateLoader.buildInputs}. It carries the parts {@code RatifyMonitor} reads
+   * from the best-effort base: the {@code committee} (caller-supplied — seeded from the Conway
+   * genesis and advanced by enacted {@code UpdateCommittee} actions), the per-proposal {@code
+   * expiresAfter} (tracked here), and a best-effort {@code dRepExpired} (none expired — the soak
+   * verifies it). The live DRep/SPO distributions are placeholders; {@code RatifyMonitor} replaces
+   * them via {@code LiveRatifyInputs.assemble} using {@code base.dRepExpired/committee/expiresAfter}.
+   */
+  public Inputs bestEffortInputs(long govActionLifetime, CommitteeState committee) {
+    return new Inputs(
+        new DRepStakeDistribution(Map.of()), // placeholder — replaced by LiveRatifyInputs.assemble
+        credential -> false, // best-effort: no DRep treated as expired
+        List.of(), // spoStakes — placeholder, replaced by assemble
+        0L, // totalActiveStake — placeholder, replaced by assemble
+        committee,
+        id -> expiresAfter(id, govActionLifetime));
   }
 
   /**

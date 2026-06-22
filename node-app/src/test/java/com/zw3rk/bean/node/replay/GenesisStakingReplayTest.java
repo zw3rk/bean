@@ -17,16 +17,22 @@
 package com.zw3rk.bean.node.replay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
+import java.util.List;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HexFormat;
@@ -114,6 +120,35 @@ final class GenesisStakingReplayTest {
     }
     // An unknown proposal id has no recorded tabling epoch.
     assertEquals(0L, replay.expiresAfter(new GovActionId(new byte[32], 99), 30L));
+  }
+
+  @Test
+  void bestEffortInputsCarriesCommitteeExpiryAndNoDrepExpired() throws IOException {
+    LedgerState ls = new LedgerState();
+    GovernanceTracker gov = new GovernanceTracker();
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    GenesisStakingReplay replay = new GenesisStakingReplay(ls, gov, epochs);
+    replay.applyBlock(
+        new LedgerPoint(epochs.firstSlotOf(7) + 5, new byte[32]),
+        fixture("preview-conway-block-txs.cbor"));
+
+    CommitteeState committee = new CommitteeState(List.of(), Ratio.ZERO, false, false);
+    Inputs inputs = replay.bestEffortInputs(30L, committee);
+
+    assertEquals(committee, inputs.committee(), "committee passed through verbatim");
+    assertFalse(
+        inputs.dRepExpired().test(Credential.keyHash(new byte[28])), "best-effort: no DRep expired");
+    assertEquals(
+        0L,
+        inputs.expiresAfter().applyAsLong(new GovActionId(new byte[32], 99)),
+        "unknown proposal has no expiry");
+    // The live distributions are placeholders here (RatifyMonitor replaces them via assemble).
+    assertEquals(0L, inputs.totalActiveStake());
+    assertTrue(inputs.spoStakes().isEmpty());
+    // Any tabled proposal's expiry is wired to the tracked tabling epoch (7) + lifetime (30).
+    for (var id : gov.govState().tabledProposals().keySet()) {
+      assertEquals(37L, inputs.expiresAfter().applyAsLong(id));
+    }
   }
 
   // ---- composition: one block folds BOTH stake and governance from empty ----------------------
