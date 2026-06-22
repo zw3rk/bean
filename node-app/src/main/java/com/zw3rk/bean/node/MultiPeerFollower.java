@@ -251,6 +251,17 @@ public final class MultiPeerFollower {
    */
   private static final long HEALTH_TICK_MILLIS = 4_000;
 
+  /**
+   * #104: a fast background re-select cadence. A dedicated ticker runs {@link
+   * #selectAndMaybeSwitch} every {@code SELECTION_TICK_MILLIS} so bean's adopted tip tracks the
+   * best validated cross-peer chain CONTINUOUSLY — closing the 1-2 block flush lag (#100) <em>off
+   * the forge thread</em>. This is the replacement for the #101 adopt-before-forge, which ran the
+   * same (block-fetching, monitor-holding) switch ON the forge thread and could stall it past a
+   * leader-slot boundary (#104). Far below a 1 s slot so the producer's mayForge can be a pure
+   * in-memory check.
+   */
+  private static final long SELECTION_TICK_MILLIS = 200;
+
   /** #88: a just-evicted peer is not re-dialed for this long (avoid evict→re-dial churn). */
   private static final long EVICT_COOLDOWN_MILLIS = 60_000;
 
@@ -403,8 +414,38 @@ public final class MultiPeerFollower {
     return evict;
   }
 
+  /**
+   * #104: start the continuous selection ticker — a single background thread that re-runs the
+   * cross-peer fork choice every {@link #SELECTION_TICK_MILLIS}, adopting the best validated chain
+   * if it beats ours. The BlockFetch + reorg happen HERE (and on peer flushes), never on the forge
+   * thread, so the producer's mayForge stays a pure in-memory check and can never be stalled past a
+   * slot boundary by a chain switch. Cheap no-op when already on the best chain. Exits when {@code
+   * running} goes false. Best-effort: a transient selection error never kills the ticker.
+   */
+  private Thread startSelectionTicker(BooleanSupplier running) {
+    return Thread.ofVirtual()
+        .name("chain-select")
+        .start(
+            () -> {
+              while (running.getAsBoolean()) {
+                try {
+                  selectAndMaybeSwitch();
+                } catch (RuntimeException ignored) {
+                  // a transient selection failure must not stop the ticker
+                }
+                try {
+                  Thread.sleep(SELECTION_TICK_MILLIS);
+                } catch (InterruptedException ie) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+              }
+            });
+  }
+
   /** Run the follow against the configured {@code peers} until {@code running} goes false. */
   public void follow(List<String> peers, BooleanSupplier running) {
+    Thread selectTicker = startSelectionTicker(running);
     List<Thread> threads = new ArrayList<>();
     for (String peer : peers) {
       threads.add(Thread.ofVirtual().name("peer-" + peer).start(() -> runPeer(peer, running)));
@@ -414,9 +455,11 @@ public final class MultiPeerFollower {
         t.join();
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
+        selectTicker.interrupt();
         return;
       }
     }
+    selectTicker.interrupt(); // running went false ⇒ stop the ticker promptly
   }
 
   /**
@@ -446,6 +489,9 @@ public final class MultiPeerFollower {
     // evicts peers that fell behind the field / went silent and tops up at once; the full
     // re-select still runs every reconcileMillis; the 150 s watchdog is now only a global backstop.
     PeerHealthMonitor health = new PeerHealthMonitor(HEALTH_THRESHOLDS, EVICT_COOLDOWN_MILLIS);
+    // #104: keep the adopted tip continuously fresh OFF the forge thread (replaces the #101
+    // adopt-before-forge stall). Started alongside the reconcile loop; stopped at shutdown below.
+    Thread selectTicker = startSelectionTicker(running);
     long lastReconcileAtMillis = 0;
     while (running.getAsBoolean()) {
       long now = System.currentTimeMillis();
@@ -491,7 +537,8 @@ public final class MultiPeerFollower {
         break;
       }
     }
-    // Shutdown: retire every peer, then wait for the threads to drain.
+    // Shutdown: stop the selection ticker, retire every peer, then wait for the threads to drain.
+    selectTicker.interrupt();
     wanted.values().forEach(w -> w.set(false));
     threads.values().forEach(MultiPeerFollower::joinQuietly);
   }
@@ -932,17 +979,6 @@ public final class MultiPeerFollower {
       return Optional.empty();
     }
     return Optional.of(SelectView.from(BlockHeader.decode(tip.get().header())));
-  }
-
-  /**
-   * Force a cross-peer fork-choice evaluation now and adopt the best validated chain if it beats
-   * ours. The producer calls this immediately before forging so it builds on the freshest validated
-   * tip rather than a stale fork it hasn't switched to yet (the height-battle orphans, #101). A
-   * no-op when our chain is already preferred — the same {@link #selectAndMaybeSwitch} the per-peer
-   * flush threads run continuously.
-   */
-  public void adoptBestNow() {
-    selectAndMaybeSwitch();
   }
 
   /**

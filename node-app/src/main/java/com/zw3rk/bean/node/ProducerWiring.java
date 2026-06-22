@@ -71,10 +71,10 @@ final class ProducerWiring {
       long forgeSpinPreBoundaryMillis,
       LatencyStats latency,
       DiffusionTracker diffusion,
-      // #101 fork-choice gate: adopt the best validated cross-peer chain right before forging, and
-      // the highest validated candidate height — so the producer never builds on a stale fork. A
-      // no-op Runnable + a Long.MIN_VALUE supplier on the single-peer path (gate then fails open).
-      Runnable adoptBestBeforeForge,
+      // #101 fork-choice gate: the highest validated cross-peer candidate height — mayForge skips a
+      // slot when bean's tip is behind it (don't forge a stale-fork born-orphan). Long.MIN_VALUE on
+      // the single-peer path ⇒ fail-open. #104: the gate reads this in-memory only; adoption runs
+      // on MultiPeerFollower's continuous selection ticker, never on this forge thread.
       java.util.function.LongSupplier bestCandidateBlockNo,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
@@ -222,15 +222,17 @@ final class ProducerWiring {
           // promised):
           // the slot check above compares tip SLOT vs the announced tip and PASSES when bean sits a
           // block or two behind on a fork (the running-max netTip goes stale-high after a reorg, so
-          // "network 0" lies). Before leading, force-adopt the best validated cross-peer chain,
-          // then
-          // compare block HEIGHT against the highest validated candidate: if a peer's validated
-          // chain
-          // is still strictly higher, we are on a worse fork — skip rather than forge a born-orphan
-          // (the height-battle orphans root-caused in #100/#101). adoptBest is a no-op when our
-          // chain
-          // is already preferred; bestCand is Long.MIN_VALUE on the single-peer path ⇒ fail-open.
-          adoptBestBeforeForge.run();
+          // "network 0" lies). Compare block HEIGHT against the highest validated candidate: if a
+          // peer's validated chain is strictly higher, we are on a worse fork — skip rather than
+          // forge a born-orphan (the height-battle orphans root-caused in #100/#101). bestCand is
+          // Long.MIN_VALUE on the single-peer path ⇒ fail-open.
+          //
+          // #104: this is a PURE IN-MEMORY check (chainDb tip + candidateTips) — NO chain-adopt
+          // here. Adoption (the BlockFetch + reorg) runs continuously on MultiPeerFollower's
+          // selection ticker, OFF this forge thread; the #101 version called adoptBestNow() →
+          // selectAndMaybeSwitch() (a BlockFetch under selectionMonitor) inline, which under
+          // 20-pool contention stalled the forge loop past a slot boundary and silently dropped
+          // leader slots (the JAVA8 miss). Keeping mayForge non-blocking is the fix.
           long ourBlockNo = chainDb.tip().map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
           long bestCand = bestCandidateBlockNo.getAsLong();
           if (!ForgeSyncGate.onBestValidatedChain(ourBlockNo, bestCand)) {

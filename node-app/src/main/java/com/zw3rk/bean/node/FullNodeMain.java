@@ -667,15 +667,11 @@ public final class FullNodeMain {
             cfg.forgeSpinPreBoundaryMillis(),
             latency,
             diffusion,
-            // #101 fork-choice gate: adopt the best validated cross-peer chain before forging, and
-            // expose the highest validated candidate height, both via the follower (populated once
-            // the multi-peer follow starts). Null-safe ⇒ the single-peer path fails the gate open.
-            () -> {
-              MultiPeerFollower f = followerRef.get();
-              if (f != null) {
-                f.adoptBestNow();
-              }
-            },
+            // #101 fork-choice gate: the highest validated cross-peer candidate height (via the
+            // follower, populated once the multi-peer follow starts). mayForge skips when bean's
+            // tip
+            // is behind it. Null-safe ⇒ the single-peer path fails the gate open. #104: adoption is
+            // continuous on the follower's selection ticker — NOT triggered from the forge thread.
             () -> {
               MultiPeerFollower f = followerRef.get();
               return f != null ? f.bestCandidateBlockNo() : Long.MIN_VALUE;
