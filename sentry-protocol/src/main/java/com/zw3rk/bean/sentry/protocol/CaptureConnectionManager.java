@@ -141,7 +141,9 @@ final class CaptureConnectionManager implements ConnectionManager {
     try {
       mux =
           Mux.connectTcp(sa.getHostString(), sa.getPort(), connectTimeoutMillis, readTimeoutMillis);
-      mux.start();
+      // NB: connectTcp already started the ingress loop — calling start() again spawns a SECOND
+      // mux-ingress thread that races bearer reads and times out idle, logging phantom "0 SDUs"
+      // drops (the duplicate never wins a read). One ingress thread per bearer.
       int peerSharingValue =
           peerSharing ? Handshake.PEER_SHARING_ENABLED : Handshake.PEER_SHARING_DISABLED;
       HandshakeResult result =

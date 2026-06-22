@@ -80,6 +80,9 @@ public final class Mux implements AutoCloseable {
   private final Set<Integer> allowedProtocols;
   private volatile boolean running;
   private volatile boolean closed;
+  // One ingress thread per bearer: start() is idempotent so a double start() never spawns a second
+  // mux-ingress thread that races bearer reads (interleaving frames / logging phantom idle drops).
+  private final AtomicBoolean ingressStarted = new AtomicBoolean(false);
   // Diagnostic only: a human label for the remote end + direction (e.g. "out 1.2.3.4:3001" /
   // "in 5.6.7.8:54xxx"), surfaced in the ingress-termination log so a drop names WHO + which way.
   private volatile String peerLabel = "?";
@@ -262,8 +265,11 @@ public final class Mux implements AutoCloseable {
     return channel;
   }
 
-  /** Start the ingress demux loop on a virtual thread. */
+  /** Start the ingress demux loop on a virtual thread. Idempotent — a second call is a no-op. */
   public void start() {
+    if (!ingressStarted.compareAndSet(false, true)) {
+      return; // already started — never spawn a second ingress thread on the same bearer
+    }
     running = true;
     // Fire-and-forget: the loop self-terminates when close() closes the bearer (the read throws).
     Thread.ofVirtual().name("mux-ingress").start(this::ingressLoop);
@@ -334,20 +340,16 @@ public final class Mux implements AutoCloseable {
       // SDUs/bytes, short-to-medium uptime) from an idle-timeout close (low traffic), which the
       // catch-up relay-drop investigation needs.
       long upMillis = (System.nanoTime() - startNanos) / 1_000_000L;
-      // Quiet KNOWN junk: a connection whose VERY FIRST framed read names an unassigned
-      // mini-protocol
-      // (sdus == 0) never spoke the mux protocol at all — a port scanner / HTTP probe (e.g. proto
-      // id
-      // 0x2F31 = the bytes "/1" from an HTTP request line), routine on a publicly reachable relay
-      // endpoint. The framing guard (MUX-1) already dropped it; it is not a peer drop worth a
-      // diagnostic dump. Everything else — real peer resets, EOF, mid-stream framing faults — still
-      // logs the full one-liner the catch-up/drop investigations rely on.
-      boolean junkProbe =
-          sdus == 0
-              && terminated instanceof MuxException
-              && terminated.getMessage() != null
-              && terminated.getMessage().startsWith("SDU for unassigned mini-protocol");
-      if (!junkProbe) {
+      // Quiet a connection that never carried a single mux SDU (sdus == 0): it never spoke the
+      // protocol at all — a port scanner / HTTP probe (proto id 0x2F31 = "/1" from an HTTP request
+      // line), a TCP-connect-then-silence scan, or a discovered peer that accepts TCP but never
+      // serves N2N (read-timeout reaped). None carry diagnostic value (the catch-up/relay-drop
+      // investigations key off SDUs/bytes, which are zero here) and on a publicly reachable +
+      // actively
+      // dialing node they are routine + high-volume. Everything that DID speak the mux — real peer
+      // resets, EOF, mid-stream framing faults (sdus > 0) — still logs the full one-liner.
+      boolean neverSpokeMux = sdus == 0;
+      if (!neverSpokeMux) {
         System.err.printf(
             "mux[%s] ingress loop terminated after %d ms (%d SDUs, %d bytes, %d channel(s) open):"
                 + " %s%n",
