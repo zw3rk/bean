@@ -182,9 +182,9 @@ if (file.exists(dcsv)) {
   }
 }
 
-# Clean log ticks: "0" (the slot-start floor) then 1,5,10,50,100,200,500 — the sub-1ms and the
-# 2/20 steps add no signal. The wake stage starts at the slot boundary (t≈0), floored to FLOOR.
-log_breaks <- c(1, 5, 10, 50, 100, 200, 500)
+# Clean log ticks: "0" (the slot-start floor) then 1,2,5,10,20,50,100,200,500 — drop only the
+# sub-1ms steps. The wake stage starts at the slot boundary (t≈0), floored to FLOOR.
+log_breaks <- c(1, 2, 5, 10, 20, 50, 100, 200, 500)
 log_breaks <- log_breaks[log_breaks <= xmax_data * 1.4]
 x_breaks <- c(FLOOR, log_breaks)
 x_labels <- c("0", as.character(log_breaks))
@@ -201,7 +201,8 @@ pA <- ggplot() +
                       name = "on-chain", drop = FALSE) +
   scale_x_log10(
     limits = c(xlo, xmax_data * 1.4), breaks = x_breaks, labels = x_labels,
-    expand = expansion(mult = c(0, 0.02))
+    expand = expansion(mult = c(0, 0.02)),
+    sec.axis = dup_axis(name = NULL) # mirror the ticks/labels on top — the timeline is tall
   ) +
   scale_y_continuous(breaks = ord$row, labels = ord$block_no, expand = expansion(add = 0.7)) +
   labs(
