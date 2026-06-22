@@ -147,3 +147,40 @@ eviction lands (a too-loose gate still lets a slightly-behind forge through).
   watchdog remains for a true global freeze.
 - **Live disruption** → validate on the follower A/B harness *before* touching the producer; deploy
   to the producer in a forge gap.
+
+## 7. Root-cause UPDATE (#100/#101) — it was NOT follow-lag; it was forging on a fork
+
+The fast-eviction work (§1–6) is sound and improves follow health (#94: 0 stalls, fast laggard
+eviction), but the **producer landing-rate KPI did not move**: 8/17 (47%) post-fix vs 8/19 (42%)
+pre-fix. So slow-peer follow-lag was **not** the orphan cause. Re-RCA:
+
+- **Every orphan is a height battle** where the winner forges **4–49 slots LATER** than bean —
+  bean is *first*, but on the wrong branch. (0 slot battles: bean never loses a VRF tiebreak.)
+- **Proof from the producer log**: bean forged 4406530@slot 115441990 with the gate reporting
+  `network 0` (caught up), then *immediately* `[reorg] rollback depth=25 (tip 115441990 →
+  ancestor 115441965), +2 new blocks`. Bean's branch from 115441965 had 1 block (its forge); the
+  network's had 2. **Bean forged a born-orphan on a branch 1–2 blocks behind the network's best
+  chain.** Reorgs of depth 25–34 routinely follow forges.
+- **NOT structural / low stake** (a 1.3M-stake pool lands consistently); **NOT the relay** (24
+  inbound followers connect via the tunnel). The slot-based `ForgeSyncGate.caughtUp` passes when
+  bean is a block or two behind on a fork because its running-max announced tip goes stale-high
+  after a reorg and reads `network 0`.
+
+### The fix (#101, the validated-candidate refinement `ForgeSyncGate`'s own doc promised)
+
+Before leading a slot, `ProducerWiring.mayForge`:
+1. `MultiPeerFollower.adoptBestNow()` — force a cross-peer fork-choice eval and adopt the best
+   **validated** chain (no-op when ours is preferred; the adopt-first avoids over-suppression).
+2. `ForgeSyncGate.onBestValidatedChain(ourBlockNo, bestCandidateBlockNo)` — compare block
+   **height** against the highest **validated** candidate (`registry.candidateTips`, which a
+   liar's unvalidatable headers cannot inflate). If a peer's validated chain is still strictly
+   higher, **skip the slot** rather than forge a born-orphan. Fails open on the single-peer path.
+
+Safe failure mode: a buggy gate skips slots (fewer blocks), never forges invalid ones. Deployed to
+the producer as `5dff9153`. The skip log line `not leading slot N: bean tip block X behind a
+validated peer chain (block Y)` is both the enforcement and the diagnostic: frequent skips ⇒ the
+orphans were known-but-not-adopted (this fix catches them); forges that still orphan ⇒ the better
+chain arrives *after* forge → need the **guarded re-forge** (#103, only when the first block was
+never served: 0 pulls + no announce, else equivocation).
+
+Memory: [[forge-on-fork-root-cause]], [[forge-propagation-via-ssh-tunnel]] (corrected).
