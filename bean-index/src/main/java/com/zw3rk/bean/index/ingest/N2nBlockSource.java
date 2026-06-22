@@ -19,7 +19,6 @@ package com.zw3rk.bean.index.ingest;
 import com.zw3rk.bean.index.InMemoryBlockStore;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
@@ -123,14 +122,20 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
     }
   }
 
-  /** Block-fetch + decode a rolled-forward Conway block and emit it; false if not Conway. */
+  /**
+   * Block-fetch + decode a rolled-forward block and emit it; false if it is an era bean-index does
+   * not parse (so the {@code followed} count still advances and a pre-Conway range terminates the
+   * call). bean-index indexes <b>Conway or Dijkstra</b> (Leios) ranking blocks — skipping Dijkstra
+   * here would silently wedge the index at the Conway→Dijkstra hard fork. Instance (not static) so
+   * it can retain the verbatim tip block in {@code tipBlocks} for the Ogmios firehose.
+   */
   private boolean emitRollForward(
       ChainSyncMessage.RollForward rollForward,
       BlockFetchClient blockFetch,
       Consumer<ChainEvent> sink) {
     BlockHeader header = BlockHeader.decode(rollForward.header());
-    if (!header.isConway()) {
-      return false; // bean-index is Conway-only; skip pre-Conway/unknown eras
+    if (!header.isParsed()) {
+      return false; // skip pre-Conway / unknown eras (bean-index parses Conway + Dijkstra)
     }
     Point point = Point.at(header.slot(), header.headerHash());
     List<byte[]> bodies = blockFetch.fetchRange(point, point);
@@ -138,7 +143,7 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
       return false;
     }
     BlockView view = BlockView.decode(bodies.get(0));
-    if (!view.isConway()) {
+    if (!view.isParsed()) {
       return false;
     }
     if (tipBlocks != null) {
@@ -146,24 +151,15 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
       // blocks); a snapshot+follow deployment has no settled block store otherwise.
       tipBlocks.put(header.blockNo(), header.headerHash(), bodies.get(0));
     }
-    ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
-    // Capture the header protocol version (Koios epoch_block_protocols) AND the block issuer's pool
-    // id (Blake2b-224 of the cold vkey) on this live-follow path — the latter is the ledger-
-    // accounting reward-calc input (per-pool blocks produced). Without it a boundary crossed live
-    // or
-    // during the relay catch-up (AccountingRelayCatchup) would compute empty pool reward tallies.
-    // header.issuerVkeyHash() is the same pool id MultiEraBlockDecoder.issuerPoolId derives for a
-    // Conway block, so the settled-store fold and the relay fetch attribute blocks identically.
-    IngestBlock block =
-        new IngestBlock(
-            new IndexPoint(header.slot(), header.headerHash()),
-            header.blockNo(),
-            body.transactions(),
-            (int) header.protocolMajor(),
-            (int) header.protocolMinor(),
-            header.issuerVkeyHash());
-    sink.accept(new ChainEvent.RollForward(block));
-    return true;
+    // CardanoBlockDecode handles BOTH Conway and Dijkstra (arm-8 Leios) ranking blocks; using the
+    // Conway-only decode here would silently wedge the index at the Conway→Dijkstra hard fork. It
+    // captures the header protocol version (Koios epoch_block_protocols) + the block issuer's pool
+    // id (reward-calc input) from view.header() for either era (master fix 7264ffdfb, preserved).
+    Optional<IngestBlock> block =
+        CardanoBlockDecode.decode(
+            view, new IndexPoint(header.slot(), header.headerHash()), header.blockNo());
+    block.ifPresent(b -> sink.accept(new ChainEvent.RollForward(b)));
+    return block.isPresent();
   }
 
   private static void emitRollBackward(

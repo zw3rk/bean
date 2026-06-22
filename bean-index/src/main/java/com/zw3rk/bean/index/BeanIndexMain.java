@@ -133,10 +133,14 @@ public final class BeanIndexMain {
         // backfill (which resumes after index.tip()==T and carries accounting past T via the bus).
         // Paid once: the next restart restores the checkpoint instead of re-folding.
         catchUpAccounting(opts, db, index, projections);
+        // --from-genesis folds every era (Byron→Conway+Dijkstra) with the all-era decoder; the
+        // default folds the post-snapshot tail with cardano() — era-neutral over Conway AND
+        // Dijkstra arm-8 (a Conway-only decode would silently wedge the index at the
+        // Conway→Dijkstra hard fork). cardano() still captures the header proto version + issuer.
         ImmutableDbBackfill.BlockDecoder decoder =
             opts.containsKey("--from-genesis")
                 ? MultiEraBlockDecoder.allEras()
-                : ImmutableDbBackfill.conway();
+                : ImmutableDbBackfill.cardano();
         long applied = ImmutableDbBackfill.run(db, ingestor, decoder, index.tip().orElse(null));
         ingestor.finishBackfill();
         blockStore = new ImmutableDbBlockStore(db);

@@ -18,7 +18,6 @@ package com.zw3rk.bean.index.ingest;
 
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
@@ -29,45 +28,54 @@ import java.util.Optional;
  * store ({@link ImmutableDb} — already offset-indexed on disk) in block order and roll each block
  * forward into the index, far cheaper than re-streaming over the network. The live tip + rollbacks
  * are then followed via chain-sync (the same {@link ChainEvent} pipeline). Block decode is
- * pluggable ({@link BlockDecoder}); {@link #conway()} parses the era-tagged block via {@link
+ * pluggable ({@link BlockDecoder}); {@link #cardano()} parses the era-tagged block via {@link
  * BlockView}.
  */
 public final class ImmutableDbBackfill {
 
   private ImmutableDbBackfill() {}
 
-  /** Decode a stored block into an {@link IngestBlock}, or empty to skip it (e.g. non-Conway). */
+  /**
+   * Decode a stored block into an {@link IngestBlock}, or empty to skip it (e.g. a non-parsed era).
+   */
   @FunctionalInterface
   public interface BlockDecoder {
     Optional<IngestBlock> decode(StoredBlock block);
   }
 
-  /** The Conway decoder: era-tagged block bytes → header point + decoded body. */
-  public static BlockDecoder conway() {
+  /**
+   * The era-neutral decoder: era-tagged block bytes → header point + decoded body, for any era
+   * bean-index parses (Conway <b>or</b> Dijkstra). A pre-Conway / unknown era is skipped. Dijkstra
+   * blocks carry the two trailing Leios segments opaquely (see {@link CardanoBlockDecode}).
+   */
+  public static BlockDecoder cardano() {
     return sb -> {
       BlockView view = BlockView.decode(sb.body());
-      if (!view.isConway()) {
-        return Optional.empty(); // pre-Conway / unknown era: the index is Conway-only (CLAUDE.md)
-      }
-      ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
-      // Capture the header protocol version (Koios epoch_block_protocols) on the from-genesis path
-      // too
-      // — BlockView carries the decoded header, so historical blocks get a version like
-      // live-follow.
-      return Optional.of(
-          new IngestBlock(
-              new IndexPoint(sb.slotNo(), sb.hash()),
-              sb.blockNo(),
-              body.transactions(),
-              (int) view.header().protocolMajor(),
-              (int) view.header().protocolMinor(),
-              view.header().issuerVkeyHash())); // block producer's pool id — reward-calc input
+      // Era-neutral decode (Conway AND Dijkstra arm-8): CardanoBlockDecode captures the header
+      // protocol version (Koios epoch_block_protocols) + the block issuer's pool id (reward-calc
+      // input) for both eras — so the from-genesis / post-snapshot backfill preserves master's
+      // proto-version + issuer capture (7264ffdfb) while also indexing Dijkstra ranking blocks
+      // (a Conway-only gate would silently wedge the index at the Conway→Dijkstra hard fork).
+      return CardanoBlockDecode.decode(view, new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo());
     };
   }
 
-  /** Backfill every settled block with the default Conway decoder; returns the count applied. */
+  /**
+   * The historical name for {@link #cardano()}, kept so existing call sites compile unchanged. It
+   * is era-neutral — it indexes Conway and Dijkstra alike.
+   *
+   * @deprecated use {@link #cardano()}; this delegates to it.
+   */
+  @Deprecated
+  public static BlockDecoder conway() {
+    return cardano();
+  }
+
+  /**
+   * Backfill every settled block with the default era-neutral decoder; returns the count applied.
+   */
   public static long run(ImmutableDb db, IndexIngestor ingestor) {
-    return run(db, ingestor, conway());
+    return run(db, ingestor, cardano());
   }
 
   /** Backfill every settled block in block-number order; returns the count rolled forward. */

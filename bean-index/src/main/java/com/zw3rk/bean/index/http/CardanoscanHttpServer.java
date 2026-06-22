@@ -511,7 +511,13 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       return Optional.empty();
     }
     BlockView view = BlockView.decode(raw.get());
-    view.requireConway();
+    // cardanoscan-compat tx lookup is Conway-shaped (it decodes the four Conway segwit body
+    // segments below); a non-Conway block (e.g. a Dijkstra ranking block's six segments) must not
+    // reach ConwayBlockBody.decode. Assert Conway loudly — the era-neutral BlockView.requireConway()
+    // was renamed requireParsed() (Conway OR Dijkstra), which is too permissive here.
+    if (!view.isConway()) {
+      throw new IllegalStateException("cardanoscan tx lookup expects a Conway block");
+    }
     List<ConwayBlockBody.BlockTransaction> txs =
         ConwayBlockBody.decode(view.bodySegments()).transactions();
     int idx = loc.blockIndex();

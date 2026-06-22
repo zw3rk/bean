@@ -19,6 +19,7 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * One block handed to the index for folding (ADR-0011, Tier&nbsp;0 ingest): its hash-bearing {@link
@@ -27,6 +28,14 @@ import java.util.Objects;
  * driver (chain-sync / ImmutableDb backfill) produces these; the fold is pure with respect to the
  * network, so it is exercised directly in tests from synthetic {@link
  * ConwayBlockBody.BlockTransaction}s.
+ *
+ * <p>A Dijkstra (Leios) ranking block carries the same four Conway segwit body segments plus <b>two
+ * trailing Leios {@code StrictMaybe} segments</b>; those are carried opaquely in {@link #leios} so
+ * the existing projections (which read only {@link #transactions}) are unchanged for Conway and
+ * Dijkstra alike. The carrier deliberately uses <b>neutral</b> segment names ({@link
+ * RbLeios#leiosSegment0}/{@link RbLeios#leiosSegment1}) rather than {@code announced_eb} / {@code
+ * certificate}: the on-chain identity of those two segments is being verified separately
+ * (bean-index Leios plan, Phase&nbsp;0), and mislabeling them is the exact bug being avoided.
  */
 public record IngestBlock(
     IndexPoint point,
@@ -34,21 +43,53 @@ public record IngestBlock(
     List<ConwayBlockBody.BlockTransaction> transactions,
     int protoMajor,
     int protoMinor,
-    byte[] issuerPoolId) {
+    byte[] issuerPoolId,
+    Optional<RbLeios> leios) {
 
   /**
    * Sentinel for "header protocol version not captured at this ingest site" (e.g. from-genesis).
    */
   public static final int UNKNOWN_PROTO = -1;
 
+  /**
+   * The two trailing Leios {@code StrictMaybe} body segments of a Dijkstra ranking block, kept
+   * verbatim (raw CBOR bytes) when present and {@link Optional#empty()} when the on-the-wire value
+   * is CBOR {@code null} ({@code 0xf6}). <b>Neutral names</b> on purpose — see the class Javadoc.
+   * The {@code byte[]} accessors return the array contained in the {@link Optional}; the compact
+   * constructor defensively copies on the way in, so callers must not mutate the returned array.
+   */
+  public record RbLeios(Optional<byte[]> leiosSegment0, Optional<byte[]> leiosSegment1) {
+    public RbLeios {
+      Objects.requireNonNull(leiosSegment0, "leiosSegment0");
+      Objects.requireNonNull(leiosSegment1, "leiosSegment1");
+      leiosSegment0 = leiosSegment0.map(byte[]::clone);
+      leiosSegment1 = leiosSegment1.map(byte[]::clone);
+    }
+  }
+
   public IngestBlock {
     Objects.requireNonNull(point, "point");
     Objects.requireNonNull(transactions, "transactions");
+    Objects.requireNonNull(leios, "leios");
     if (blockNo < 0) {
       throw new IllegalArgumentException("blockNo must be non-negative: " + blockNo);
     }
     transactions = List.copyOf(transactions);
     issuerPoolId = issuerPoolId == null ? new byte[0] : issuerPoolId.clone();
+  }
+
+  /**
+   * Convenience: the header protocol version + block issuer, no Leios carrier (the Conway
+   * live-follow / backfill path — {@code epoch_block_protocols} + the reward-calc issuer).
+   */
+  public IngestBlock(
+      IndexPoint point,
+      long blockNo,
+      List<ConwayBlockBody.BlockTransaction> transactions,
+      int protoMajor,
+      int protoMinor,
+      byte[] issuerPoolId) {
+    this(point, blockNo, transactions, protoMajor, protoMinor, issuerPoolId, Optional.empty());
   }
 
   /** Convenience: with the header protocol version but no captured block issuer. */
@@ -58,18 +99,38 @@ public record IngestBlock(
       List<ConwayBlockBody.BlockTransaction> transactions,
       int protoMajor,
       int protoMinor) {
-    this(point, blockNo, transactions, protoMajor, protoMinor, new byte[0]);
+    this(point, blockNo, transactions, protoMajor, protoMinor, new byte[0], Optional.empty());
+  }
+
+  /**
+   * Convenience: transactions plus an explicit Leios carrier, no captured protocol version — the
+   * era-neutral {@code (transactions, leios)} shape the Conway/Dijkstra body constructors below
+   * delegate to. Delegates to the canonical constructor so every existing call site compiles
+   * unchanged and the projections (which read only {@link #transactions}) see no behavioural
+   * difference.
+   */
+  public IngestBlock(
+      IndexPoint point,
+      long blockNo,
+      List<ConwayBlockBody.BlockTransaction> transactions,
+      Optional<RbLeios> leios) {
+    this(point, blockNo, transactions, UNKNOWN_PROTO, UNKNOWN_PROTO, new byte[0], leios);
   }
 
   /** Convenience: transactions only, with no captured header protocol version (the common case). */
   public IngestBlock(
       IndexPoint point, long blockNo, List<ConwayBlockBody.BlockTransaction> transactions) {
-    this(point, blockNo, transactions, UNKNOWN_PROTO, UNKNOWN_PROTO);
+    this(point, blockNo, transactions, Optional.empty());
   }
 
-  /** Convenience: wrap a decoded block body (no captured protocol version). */
+  /** Convenience: wrap a decoded block body (no Leios segments, no captured protocol version). */
   public IngestBlock(IndexPoint point, long blockNo, ConwayBlockBody body) {
-    this(point, blockNo, body.transactions());
+    this(point, blockNo, body.transactions(), Optional.empty());
+  }
+
+  /** Convenience: wrap a decoded body with the Dijkstra Leios carrier. */
+  public IngestBlock(IndexPoint point, long blockNo, ConwayBlockBody body, RbLeios leios) {
+    this(point, blockNo, body.transactions(), Optional.of(leios));
   }
 
   /**
