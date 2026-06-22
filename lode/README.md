@@ -97,6 +97,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
 - [plan/n2n-multipeer-diffusion.md](plan/n2n-multipeer-diffusion.md) — N2N multi-peer + block/mempool diffusion — scope, design, plan
 - [plan/p2p-node-wiring-handoff.md](plan/p2p-node-wiring-handoff.md) — P2P go-live handoff — ledger-peer source + node wiring
+- [plan/peer-fast-eviction.md](plan/peer-fast-eviction.md) — Fast peer-quality eviction + scoring (where #76 left off)
 - [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
 - [plan/sentry-outbound-on-peerselection.md](plan/sentry-outbound-on-peerselection.md) — bean-sentry outbound on the peer-selection framework
@@ -106,6 +107,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/vanrossum-uplc-support.md](plan/vanrossum-uplc-support.md) — VanRossum (PV11) UPLC support — implementation plan
 - [plan/wallet-next.md](plan/wallet-next.md) — bean-wallet — checkpoint & next design
 - [postmortem/2026-06-12-node-restart-overlay-gap.md](postmortem/2026-06-12-node-restart-overlay-gap.md) — Postmortem: a node restart silently dropped post-snapshot UTxOs from `query utxo`
+- [rca-tools/permit-ledger-wedge-diagnostics.md](rca-tools/permit-ledger-wedge-diagnostics.md) — RCA tool — permit-ledger diagnostics
 - [reports/2026-06-16-oracle-match-validation.md](reports/2026-06-16-oracle-match-validation.md) — Oracle-match validation — phase-1, phase-2, and G1 cross-boundary
 - [reports/2026-06-18-principles-architecture-review.md](reports/2026-06-18-principles-architecture-review.md) — Principles & architecture review — SOLID/CLEAN + the 4 core principles
 - [research/bean-sentry/code-review.md](research/bean-sentry/code-review.md) — Sentry stack — critical code review
@@ -115,6 +117,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/cbor/non-canonical-integer-leniency.md](research/cbor/non-canonical-integer-leniency.md) — CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)
 - [research/consensus/block-producer-identity.md](research/consensus/block-producer-identity.md) — Block-producer identity — how a forged block reveals (or hides) its implementation
 - [research/consensus/chain-selection.md](research/consensus/chain-selection.md) — Praos chain selection — the exact, source-grounded order
+- [research/consensus/forge-missed-slots.md](research/consensus/forge-missed-slots.md) — Silently missed leader slots — the #101 adopt-before-forge regression (#104)
 - [research/consensus/g1-nonce-soak-2026-06-15.md](research/consensus/g1-nonce-soak-2026-06-15.md) — G1/G3 soak result — header validation across the epoch boundary (2026-06-15)
 - [research/consensus/g1c-rewards-block-count-seed.md](research/consensus/g1c-rewards-block-count-seed.md) — G1c-rewards-live — the σ-drift root cause: bootstrap discards `nesBcur` (2026-06-16)
 - [research/consensus/header-and-forge.md](research/consensus/header-and-forge.md) — Praos header: forge & validation (M3.5)
@@ -129,6 +132,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/fuzzing/README.md](research/fuzzing/README.md) — Transaction fuzzing — hardening N2C/N2N tx admission
 - [research/fuzzing/uplc-attack-surface.md](research/fuzzing/uplc-attack-surface.md) — UPLC engine attack surface — DoS / robustness hardening + fuzzer
 - [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
+- [research/indexer/adapter-dsl.md](research/indexer/adapter-dsl.md) — DEX/NFT adapters — can they be data-driven?
 - [research/indexer/bean-index.md](research/indexer/bean-index.md) — bean-index — research grounding
 - [research/ledger/genesis-replay-snapshot-crosscheck.md](research/ledger/genesis-replay-snapshot-crosscheck.md) — Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)
 - [research/ledger/poolrelays-followed-certs.md](research/ledger/poolrelays-followed-certs.md) — `poolRelays` stale: not updated from followed pool re-registration certs (#38)
@@ -156,6 +160,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/performance/forge-adopt-latency.md](research/performance/forge-adopt-latency.md) — Forge → adopt latency — cutting a stake pool's block from ~123 ms to ~7 ms, and killing the orphan→wedge cascade
 - [research/performance/from-genesis-network-sync.md](research/performance/from-genesis-network-sync.md) — From-genesis network sync — turbo-over-P2P levers, results, and safety
 - [research/performance/from-genesis-sync-timing.md](research/performance/from-genesis-sync-timing.md) — From-genesis sync + bean-index fold — hard timing (Preview & mainnet)
+- [research/performance/from-genesis-tail-wedge-rca.md](research/performance/from-genesis-tail-wedge-rca.md) — RCA — from-genesis sync tail-wedge
 - [research/performance/genesis-sync-profile.md](research/performance/genesis-sync-profile.md) — From-genesis validating sync — full-mainnet result, profile, and speed levers
 - [research/performance/iog-perf-frameworks.md](research/performance/iog-perf-frameworks.md) — IOG node performance & diffusion testing frameworks — inventory
 - [research/performance/peer-scaling-sweep.md](research/performance/peer-scaling-sweep.md) — Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?

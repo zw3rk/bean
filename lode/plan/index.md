@@ -32,6 +32,7 @@ title: "plan/ index"
 - [Module-boundaries refactor — restore native confinement + consensus separation](module-boundaries-refactor.md)
 - [N2N multi-peer + block/mempool diffusion — scope, design, plan](n2n-multipeer-diffusion.md)
 - [P2P go-live handoff — ledger-peer source + node wiring](p2p-node-wiring-handoff.md)
+- [Fast peer-quality eviction + scoring (where #76 left off)](peer-fast-eviction.md)
 - [Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)](peer-stickiness-by-delivery.md)
 - [M5 phase-2 Plutus enforcement — staged plan](phase-2-enforcement.md)
 - [bean-sentry outbound on the peer-selection framework](sentry-outbound-on-peerselection.md)

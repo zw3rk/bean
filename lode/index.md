@@ -12,6 +12,7 @@ okf_version: "0.1"
 - 📁 [decisions/](decisions/index.md)
 - 📁 [plan/](plan/index.md)
 - 📁 [postmortem/](postmortem/index.md)
+- 📁 [rca-tools/](rca-tools/index.md)
 - 📁 [reports/](reports/index.md)
 - 📁 [research/](research/index.md)
 - 📁 [review/](review/index.md)
