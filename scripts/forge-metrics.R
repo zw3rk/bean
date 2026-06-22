@@ -196,7 +196,7 @@ pA <- ggplot() +
   ) +
   # on-chain fate chip in the reserved left lane
   geom_point(data = outc, aes(x = chip_x, y = row, colour = outcome), shape = 15, size = 2.7) +
-  scale_fill_manual(values = stage_colors, breaks = stage_levels, labels = stage_labels, name = NULL) +
+  scale_fill_manual(values = stage_colors, guide = "none") + # stage identity is in Panel B's donut
   scale_colour_manual(values = outcome_colors, breaks = outcome_levels, labels = outcome_labels,
                       name = "on-chain", drop = FALSE) +
   scale_x_log10(
@@ -216,7 +216,8 @@ pA <- ggplot() +
     panel.grid.minor = element_blank(),
     panel.grid.major.y = element_blank(),
     panel.grid.major.x = element_line(colour = "grey90", linewidth = 0.3),
-    legend.position = "right",
+    legend.position = "bottom", # under Panel A so the bars span the full width
+    legend.box = "vertical", # propagation + on-chain stacked, each its own full-width row
     legend.key.size = unit(0.85, "lines"),
     axis.text.y = element_text(size = 7)
   )
