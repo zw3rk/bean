@@ -58,4 +58,14 @@ public interface PeerConnection {
   default boolean isAlive() {
     return true;
   }
+
+  /**
+   * Whether this peer agreed to PeerSharing in the handshake. Default {@code true}. A connection
+   * manager that negotiates PeerSharing per-peer overrides this to {@code false} when the peer did
+   * not enable it — so the loop does not ask it for peers (an unexpected PeerSharing request makes
+   * many peers reset the whole connection).
+   */
+  default boolean isPeerSharingCapable() {
+    return true;
+  }
 }

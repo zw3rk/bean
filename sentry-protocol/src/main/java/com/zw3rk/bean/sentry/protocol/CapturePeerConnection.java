@@ -173,6 +173,11 @@ final class CapturePeerConnection implements PeerConnection {
 
   @Override
   public List<PeerAddress> sharePeers(int amount) {
+    if (negotiatedPeerSharing < Handshake.PEER_SHARING_ENABLED) {
+      // The peer did NOT negotiate PeerSharing — sending it a protocol-10 request is unexpected and
+      // many relays RST the whole connection in response (the root cause of the ~30s peer resets).
+      return List.of();
+    }
     try {
       List<PeerAddress> shared =
           new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING)).requestPeers(amount);
@@ -200,6 +205,12 @@ final class CapturePeerConnection implements PeerConnection {
   @Override
   public boolean isAlive() {
     return !closed.get();
+  }
+
+  /** Only ask peers that negotiated PeerSharing — others RST us on an unexpected request. */
+  @Override
+  public boolean isPeerSharingCapable() {
+    return negotiatedPeerSharing >= Handshake.PEER_SHARING_ENABLED;
   }
 
   private void startThread(String name, Runnable body) {

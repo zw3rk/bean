@@ -498,10 +498,14 @@ public final class PeerSelectionLoop {
         || !ipDemoteWarm.isEmpty();
   }
 
+  /**
+   * An established connection to ask for peers — only one that negotiated PeerSharing (asking a
+   * peer that did not RSTs the whole connection), preferring the oldest such (insertion order).
+   */
   private PeerConnection firstEstablishedConnection() {
     for (PeerAddress p : established) {
       PeerConnection c = connections.get(p);
-      if (c != null) {
+      if (c != null && c.isPeerSharingCapable()) {
         return c;
       }
     }

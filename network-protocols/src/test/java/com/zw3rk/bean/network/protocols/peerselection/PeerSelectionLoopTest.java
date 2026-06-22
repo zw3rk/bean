@@ -85,14 +85,17 @@ final class PeerSelectionLoopTest {
   private static final class FakeConn implements PeerConnection {
     final PeerAddress peer;
     final List<PeerAddress> shareResult;
+    final boolean peerSharingCapable;
     int activated;
     int deactivated;
     int closed;
+    int shared; // how many times the loop asked us for peers
     volatile boolean alive = true; // flip to simulate the peer dropping us on its own
 
-    FakeConn(PeerAddress peer, List<PeerAddress> shareResult) {
+    FakeConn(PeerAddress peer, List<PeerAddress> shareResult, boolean peerSharingCapable) {
       this.peer = peer;
       this.shareResult = shareResult;
+      this.peerSharingCapable = peerSharingCapable;
     }
 
     @Override
@@ -103,6 +106,11 @@ final class PeerSelectionLoopTest {
     @Override
     public boolean isAlive() {
       return alive;
+    }
+
+    @Override
+    public boolean isPeerSharingCapable() {
+      return peerSharingCapable;
     }
 
     @Override
@@ -117,6 +125,7 @@ final class PeerSelectionLoopTest {
 
     @Override
     public List<PeerAddress> sharePeers(int amount) {
+      shared++;
       return shareResult;
     }
 
@@ -129,6 +138,7 @@ final class PeerSelectionLoopTest {
   private static final class FakeCm implements ConnectionManager {
     final Set<PeerAddress> failing;
     final List<PeerAddress> shareResult;
+    boolean peerSharingCapable = true; // the connections this cm hands out negotiate PeerSharing
     final Map<PeerAddress, Integer> attempts = new ConcurrentHashMap<>();
     final Map<PeerAddress, FakeConn> made = new ConcurrentHashMap<>();
 
@@ -143,7 +153,8 @@ final class PeerSelectionLoopTest {
       if (failing.contains(peer)) {
         return Optional.empty();
       }
-      return Optional.of(made.computeIfAbsent(peer, p -> new FakeConn(p, shareResult)));
+      return Optional.of(
+          made.computeIfAbsent(peer, p -> new FakeConn(p, shareResult, peerSharingCapable)));
     }
   }
 
@@ -201,6 +212,21 @@ final class PeerSelectionLoopTest {
     assertTrue(loop.knownPeers().containsAll(publicPeers(10, 11, 12)), "shared peers joined known");
     assertEquals(5, loop.knownPeers().size());
     assertEquals(3, loop.establishedPeers().size());
+  }
+
+  @Test
+  void neverAsksAPeerThatDidNotNegotiatePeerSharing() {
+    // The asker must have negotiated PeerSharing — sending a request to a peer that did not makes
+    // it
+    // RST the whole connection (the ~30s peer-reset root cause). With no capable established peer,
+    // the loop simply does not peer-share (and never resets one).
+    FakeCm cm = new FakeCm(Set.of(), List.copyOf(publicPeers(10, 11)));
+    cm.peerSharingCapable = false;
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(8, 1, 0), peers(1));
+    loop.runUntilSettled(100);
+    assertEquals(0, cm.made.get(peer(1)).shared, "a non-PeerSharing peer is never asked for peers");
+    assertEquals(
+        peers(1), loop.knownPeers(), "no discovery from an un-askable peer (and no reset)");
   }
 
   @Test
