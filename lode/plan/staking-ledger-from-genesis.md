@@ -5,6 +5,13 @@ status: In progress (Increment 1)
 ---
 # Staking ledger from genesis — to certify recurring RATIFY
 
+> **Queryable counterpart.** `lode/plan/bean-index-from-genesis.md` (on `master`) is the
+> indexer-side mirror — the **same all-era decoders projected (not validated)** into the
+> queryable index. This plan is the *validating* consumer; that one is the *queryable*
+> consumer ("one decoder set, two consumers"). This plan's from-genesis replay is the oracle
+> that plan's UTxO cross-check diffs against. *(Inline-code, not a link: cross-branch until
+> both land on master.)*
+
 ## Why this exists
 
 The one consensus-critical flip left in the honest-enforcing node is **HE-B1
