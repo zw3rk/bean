@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
+import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
@@ -31,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
+import com.zw3rk.bean.ledger.conway.VoteTally;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
@@ -41,6 +43,7 @@ import com.zw3rk.bean.node.RatifyMonitor;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -268,6 +271,31 @@ public final class GenesisStakingReplay {
   }
 
   /**
+   * A pool's <em>default</em> governance vote (upstream {@code defaultStakePoolVote}): a pool that
+   * does not vote on an action falls back to what its reward account is delegated to — an
+   * always-abstain DRep ⇒ {@code ABSTAIN} (its stake leaves the SPO denominator), an
+   * always-no-confidence DRep ⇒ {@code NO_CONFIDENCE}, anything else (or no delegation) ⇒ {@code NO}.
+   * Without this every non-voting pool defaulted to {@code NO}, diluting the SPO yes-ratio far below
+   * the chain's (most pools delegate-to-abstain) — so no SPO-gated action (UpdateCommittee, security
+   * ParameterChange, HardForkInitiation) could be ratified.
+   */
+  private VoteTally.DefaultVote poolDefaultVote(Credential poolId) {
+    return ledgerState
+        .poolRewardAccount(HexFormat.of().formatHex(poolId.hash()))
+        .flatMap(governance.delegationState()::delegationOf)
+        .map(GenesisStakingReplay::defaultVoteOf)
+        .orElse(VoteTally.DefaultVote.NO);
+  }
+
+  private static VoteTally.DefaultVote defaultVoteOf(DelegationCerts.DRep drep) {
+    return switch (drep) {
+      case DelegationCerts.DRep.Abstain ignored -> VoteTally.DefaultVote.ABSTAIN;
+      case DelegationCerts.DRep.NoConfidence ignored -> VoteTally.DefaultVote.NO_CONFIDENCE;
+      default -> VoteTally.DefaultVote.NO;
+    };
+  }
+
+  /**
    * Assemble the best-effort RATIFY inputs from the genesis-folded state — the genesis counterpart
    * of {@code SnapshotGovStateLoader.buildInputs}. It carries the parts {@code RatifyMonitor} reads
    * from the best-effort base: the {@code committee} (caller-supplied — seeded from the Conway
@@ -400,6 +428,7 @@ public final class GenesisStakingReplay {
             governance.delegationState(),
             c -> ledgerState.utxoStakeOf(c) + ledgerState.rewardBalanceOf(c),
             livePoolStakes(ledgerState),
+            this::poolDefaultVote,
             base.dRepExpired(),
             base.committee(),
             base.expiresAfter());

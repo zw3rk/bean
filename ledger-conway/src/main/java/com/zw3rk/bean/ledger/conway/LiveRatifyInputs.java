@@ -81,12 +81,38 @@ public final class LiveRatifyInputs {
       Predicate<Credential> dRepExpired,
       CommitteeState committee,
       ToLongFunction<GovActionId> expiresAfter) {
+    return assemble(
+        delegationState,
+        stakeOf,
+        poolStakes,
+        poolId -> VoteTally.DefaultVote.NO,
+        dRepExpired,
+        committee,
+        expiresAfter);
+  }
+
+  /**
+   * As above, deriving each pool's <em>default</em> vote via {@code poolDefaultVote} (upstream
+   * {@code defaultStakePoolVote}: a pool that does not vote falls back to what its reward account is
+   * delegated to — always-abstain ⇒ {@code ABSTAIN}, always-no-confidence ⇒ {@code NO_CONFIDENCE},
+   * else {@code NO}). This matters for the SPO tally: an {@code ABSTAIN} default removes the pool's
+   * stake from the denominator, so a population that mostly delegates-to-abstain does not dilute the
+   * yes-ratio (the all-{@code NO} default of the other overload understates it).
+   */
+  public static Inputs assemble(
+      VoteDelegationState delegationState,
+      ToLongFunction<Credential> stakeOf,
+      Map<Credential, Long> poolStakes,
+      java.util.function.Function<Credential, VoteTally.DefaultVote> poolDefaultVote,
+      Predicate<Credential> dRepExpired,
+      CommitteeState committee,
+      ToLongFunction<GovActionId> expiresAfter) {
     DRepStakeDistribution dRepDistribution = DRepStakeDistribution.from(delegationState, stakeOf);
 
     List<SpoStake> spoStakes = new ArrayList<>(poolStakes.size());
     long totalActiveStake = 0;
     for (Map.Entry<Credential, Long> e : poolStakes.entrySet()) {
-      spoStakes.add(new SpoStake(e.getKey(), e.getValue(), VoteTally.DefaultVote.NO));
+      spoStakes.add(new SpoStake(e.getKey(), e.getValue(), poolDefaultVote.apply(e.getKey())));
       totalActiveStake += e.getValue();
     }
 

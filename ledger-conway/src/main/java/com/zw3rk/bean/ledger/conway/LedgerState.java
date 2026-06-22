@@ -474,6 +474,17 @@ public final class LedgerState {
   }
 
   /**
+   * The reward-account credential of pool {@code poolIdHex}, if registered. Used to derive a pool's
+   * <em>default</em> governance vote from what that account is delegated to (upstream {@code
+   * defaultStakePoolVote}): a pool that does not vote on an action falls back to its reward
+   * account's DRep delegation (always-abstain ⇒ abstain, always-no-confidence ⇒ no-confidence).
+   */
+  public java.util.Optional<Credential> poolRewardAccount(String poolIdHex) {
+    PoolParameters p = poolParams.get(poolIdHex);
+    return p == null ? java.util.Optional.empty() : java.util.Optional.of(p.rewardAccount());
+  }
+
+  /**
    * Seed the rotating mark/set/go snapshots loaded from the bootstrap snapshot ({@link
    * SnapshotLoader#loadStakeSnapshot} indices 0/1/2) for operating in {@code currentEpoch}. {@code
    * poolDistributionForEpoch(currentEpoch)} then aggregates the {@code set} snapshot — which
