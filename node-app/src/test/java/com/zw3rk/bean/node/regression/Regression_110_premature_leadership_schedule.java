@@ -16,13 +16,22 @@
  */
 package com.zw3rk.bean.node.regression;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.HeaderMonitor;
 import com.zw3rk.bean.node.LeadershipScheduleEmitter;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Regression for #110: {@code --leadership-ical} wrote {@code leadership-1337.ics} (the
@@ -50,20 +59,50 @@ final class Regression_110_premature_leadership_schedule {
     // bean emitted leadership-1337.ics ~early in epoch 1336 — well before the freeze point.
     long earlyInEpoch1336 = preview.firstSlotOf(1336) + 1_000L;
     assertFalse(
-        LeadershipScheduleEmitter.nextEpochNonceStable(earlyInEpoch1336, firstSlot1337, stab),
+        LeadershipScheduleEmitter.epochNonceStable(earlyInEpoch1336, firstSlot1337, stab),
         "early in epoch 1336 η_1337 is still evolving — the next-epoch schedule must be withheld");
 
     // Right up to the freeze point a late block can still change η_1337.
     assertFalse(
-        LeadershipScheduleEmitter.nextEpochNonceStable(freeze - 1, firstSlot1337, stab),
+        LeadershipScheduleEmitter.epochNonceStable(freeze - 1, firstSlot1337, stab),
         "one slot before the randomness-stabilisation point η_1337 is not yet final");
 
     // From the freeze point on η_1337 is frozen — the schedule is now authoritative.
     assertTrue(
-        LeadershipScheduleEmitter.nextEpochNonceStable(freeze, firstSlot1337, stab),
+        LeadershipScheduleEmitter.epochNonceStable(freeze, firstSlot1337, stab),
         "at the randomness-stabilisation point η_1337 is frozen — safe to emit");
     assertTrue(
-        LeadershipScheduleEmitter.nextEpochNonceStable(firstSlot1337, firstSlot1337, stab),
+        LeadershipScheduleEmitter.epochNonceStable(firstSlot1337, firstSlot1337, stab),
         "by the epoch boundary η_1337 is certainly final");
+  }
+
+  /** The generator itself refuses (#111): the premature 1337 emit writes no file. */
+  @Test
+  void emitRefusesToGenerateTheUnfrozen1337Schedule(@TempDir Path dir) throws Exception {
+    EpochSchedule preview = EpochSchedule.forNetwork("preview");
+    long stab = HeaderMonitor.randomnessStabilisationWindow(HeaderMonitor.securityParam(2));
+    long firstSlot1337 = preview.firstSlotOf(1337);
+    long earlyInEpoch1336 = preview.firstSlotOf(1336) + 1_000L;
+    Path out = dir.resolve("leadership-1337.ics");
+    PoolDistributionSource noStake = e -> Optional.empty();
+
+    LeadershipScheduleEmitter.Result r =
+        LeadershipScheduleEmitter.emit(
+            out,
+            1337,
+            new byte[32],
+            List.of(),
+            noStake,
+            preview,
+            Instant.parse("2022-10-25T00:00:00Z"),
+            Ratio.of(1, 20),
+            earlyInEpoch1336,
+            stab);
+
+    assertEquals(
+        LeadershipScheduleEmitter.Result.WITHHELD_UNSTABLE,
+        r,
+        "early in epoch 1336 the generator refuses to produce the 1337 schedule");
+    assertFalse(Files.exists(out), "no leadership-1337.ics is written from a still-evolving η");
   }
 }

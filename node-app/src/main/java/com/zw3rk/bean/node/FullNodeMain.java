@@ -711,15 +711,18 @@ public final class FullNodeMain {
                     long emittedCur =
                         Long.MIN_VALUE; // last epoch whose CURRENT schedule was written
                     long emittedNext =
-                        Long.MIN_VALUE; // last epoch whose NEXT (cur+1) schedule went
+                        Long.MIN_VALUE; // last epoch whose NEXT (cur+1) schedule went out
                     long withheldNext =
                         Long.MIN_VALUE; // last epoch we logged a "next withheld" for
                     while (running.get()) {
                       long cur = nonces.currentEpoch();
                       byte[] curEta = cur != Long.MIN_VALUE ? nonces.forEpoch(cur) : null;
+                      byte[] nextEta = nonces.nextEpochNonce();
+                      long liveSlot = nonces.networkTipSlot();
                       Ratio asc = Ratio.of(1, SLOT_COEFF_INVERSE);
-                      // Current epoch: η is already final, so emit its full schedule once we have
-                      // it.
+                      // emit() itself refuses to generate a schedule whose η is not yet frozen
+                      // (#111), so we just hand it the live slot + window and react to the result —
+                      // the current epoch always emits; the next one is withheld until it freezes.
                       if (cur != Long.MIN_VALUE
                           && curEta != null
                           && cur != emittedCur
@@ -733,50 +736,47 @@ public final class FullNodeMain {
                               tracker,
                               scheduleEpochs,
                               start,
-                              asc);
+                              asc,
+                              liveSlot,
+                              stabilityWindow);
                           emittedCur = cur;
                         } catch (Exception e) {
                           System.err.println("⚠ leadership-ical emit failed: " + e.getMessage());
                         }
                       }
-                      // Next epoch (cur+1): η is NOT final until the chain passes the
-                      // randomness-stabilisation window. Emitting earlier would publish a schedule
-                      // from a still-evolving candidate nonce that will change — so withhold it
-                      // until
-                      // stable (#110), then emit it once.
-                      byte[] nextEta = nonces.nextEpochNonce();
                       if (cur != Long.MIN_VALUE
                           && nextEta != null
                           && cur != emittedNext
                           && tracker.poolDistributionForEpoch(cur + 1).isPresent()) {
-                        long firstSlotNext = scheduleEpochs.firstSlotOf(cur + 1);
-                        long liveSlot = nonces.networkTipSlot();
-                        if (LeadershipScheduleEmitter.nextEpochNonceStable(
-                            liveSlot, firstSlotNext, stabilityWindow)) {
-                          try {
-                            LeadershipScheduleEmitter.emit(
-                                icalOut.resolveSibling("leadership-" + (cur + 1) + ".ics"),
-                                cur + 1,
-                                nextEta,
-                                keyDirs,
-                                tracker,
-                                scheduleEpochs,
-                                start,
-                                asc);
+                        try {
+                          LeadershipScheduleEmitter.Result r =
+                              LeadershipScheduleEmitter.emit(
+                                  icalOut.resolveSibling("leadership-" + (cur + 1) + ".ics"),
+                                  cur + 1,
+                                  nextEta,
+                                  keyDirs,
+                                  tracker,
+                                  scheduleEpochs,
+                                  start,
+                                  asc,
+                                  liveSlot,
+                                  stabilityWindow);
+                          if (r == LeadershipScheduleEmitter.Result.EMITTED) {
                             emittedNext = cur;
-                          } catch (Exception e) {
-                            System.err.println("⚠ leadership-ical emit failed: " + e.getMessage());
+                          } else if (cur != withheldNext) {
+                            withheldNext =
+                                cur; // log the withholding once per epoch, not every poll
+                            System.out.printf(
+                                "📅 next-epoch (%d) leadership schedule withheld: η not yet stable"
+                                    + " (live slot %d < freeze slot %d) — will emit once frozen"
+                                    + " (#110/#111)%n",
+                                cur + 1,
+                                liveSlot,
+                                LeadershipScheduleEmitter.epochNonceStableFrom(
+                                    scheduleEpochs.firstSlotOf(cur + 1), stabilityWindow));
                           }
-                        } else if (cur != withheldNext) {
-                          withheldNext = cur; // log the withholding once per epoch, not every poll
-                          System.out.printf(
-                              "📅 next-epoch (%d) leadership schedule withheld: η not yet stable"
-                                  + " (live slot %d < freeze slot %d) — will emit once frozen"
-                                  + " (#110)%n",
-                              cur + 1,
-                              liveSlot,
-                              LeadershipScheduleEmitter.nextEpochNonceStableFrom(
-                                  firstSlotNext, stabilityWindow));
+                        } catch (Exception e) {
+                          System.err.println("⚠ leadership-ical emit failed: " + e.getMessage());
                         }
                       }
                       try {

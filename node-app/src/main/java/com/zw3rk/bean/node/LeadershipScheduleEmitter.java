@@ -54,6 +54,18 @@ public final class LeadershipScheduleEmitter {
   public record PoolLeaders(String pool, String poolId, List<Long> slots) {}
 
   /**
+   * The outcome of an {@link #emit} call: a schedule was written ({@link #EMITTED}), or the call
+   * was refused because the target epoch's η is not yet frozen ({@link #WITHHELD_UNSTABLE}) — see
+   * {@link #emit} / {@link #epochNonceStable}. (#111)
+   */
+  public enum Result {
+    /** The schedule was computed and written. */
+    EMITTED,
+    /** Refused: the target epoch's η has not yet frozen, so no schedule was computed or written. */
+    WITHHELD_UNSTABLE
+  }
+
+  /**
    * Build the iCalendar text for {@code epoch} from the already-computed {@code leaders} (one
    * VEVENT per leader slot, a 2-minute block at the slot's wall-clock = {@code systemStart} +
    * slot·1s). Pure (no crypto / no I/O) so the format is unit-testable; {@link #emit} computes the
@@ -76,38 +88,48 @@ public final class LeadershipScheduleEmitter {
   }
 
   /**
-   * Whether the <em>next</em> epoch's η nonce is already FINAL at {@code liveSlot} — i.e. the chain
-   * has reached the randomness-stabilisation point of the current epoch, after which no further
-   * block can change η for the next epoch. Until then the next-epoch schedule would be computed
-   * from a still-evolving candidate nonce and <b>must not be published</b> (it will change).
-   * Mirrors the candidate-freeze rule in {@link com.zw3rk.bean.ledger.conway.PraosNonces} —
-   * the candidate stops evolving once {@code slot + stabilityWindow >= firstSlotNextEpoch}. Pure,
-   * so the timing is unit-testable without crypto or a live chain. (#110)
+   * Whether {@code targetEpoch}'s η nonce is already FINAL at {@code liveSlot} — i.e. the chain has
+   * reached that epoch's randomness-stabilisation point, after which no further block can change
+   * its η. Until then a schedule for the epoch would be computed from a still-evolving candidate
+   * nonce and <b>must not be generated</b> (it would change with the next block). Mirrors the
+   * candidate-freeze rule in {@link com.zw3rk.bean.ledger.conway.PraosNonces} — the candidate
+   * stops evolving once {@code slot + stabilityWindow >= firstSlotOfTargetEpoch}. Pure, so the
+   * timing is unit-testable without crypto or a live chain. For the <em>current</em> epoch this is
+   * trivially true (the live slot is already within it); it only gates a premature <em>future</em>
+   * epoch. (#110/#111)
    *
    * @param liveSlot the chain's current slot (e.g. the network tip)
-   * @param firstSlotNextEpoch the first slot of the next epoch ({@code EpochSchedule.firstSlotOf})
+   * @param firstSlotOfTargetEpoch the first slot of the target epoch ({@code
+   *     EpochSchedule.firstSlotOf})
    * @param stabilityWindow the randomness-stabilisation window in slots ({@code 4k/f}, i.e. 80·k)
    */
-  public static boolean nextEpochNonceStable(
-      long liveSlot, long firstSlotNextEpoch, long stabilityWindow) {
-    return liveSlot + stabilityWindow >= firstSlotNextEpoch;
+  public static boolean epochNonceStable(
+      long liveSlot, long firstSlotOfTargetEpoch, long stabilityWindow) {
+    return liveSlot + stabilityWindow >= firstSlotOfTargetEpoch;
   }
 
   /**
-   * The earliest slot at which {@link #nextEpochNonceStable} turns true — when the next epoch's η
-   * is frozen and its schedule may first be emitted ({@code firstSlotNextEpoch - stabilityWindow}).
-   * (#110)
+   * The earliest slot at which {@link #epochNonceStable} turns true — when the target epoch's η is
+   * frozen and its schedule may first be generated ({@code firstSlotOfTargetEpoch -
+   * stabilityWindow}). (#110/#111)
    */
-  public static long nextEpochNonceStableFrom(long firstSlotNextEpoch, long stabilityWindow) {
-    return firstSlotNextEpoch - stabilityWindow;
+  public static long epochNonceStableFrom(long firstSlotOfTargetEpoch, long stabilityWindow) {
+    return firstSlotOfTargetEpoch - stabilityWindow;
   }
 
   /**
    * Compute the leadership schedule for {@code targetEpoch} (η = {@code epochNonce}, σ from {@code
-   * sigmaSource}) over each pool in {@code keyDirs}, write it to {@code icalOut}, and return the
-   * leader slots per pool (also logged). The slot wall-clock uses {@code systemStart} + 1 s/slot.
+   * sigmaSource}) over each pool in {@code keyDirs} and write it to {@code icalOut}. The slot
+   * wall-clock uses {@code systemStart} + 1 s/slot.
+   *
+   * <p><b>Refuses to generate an unfrozen schedule.</b> If {@code targetEpoch}'s η is not yet final
+   * at {@code liveSlot} (the candidate nonce is still evolving — {@link #epochNonceStable} is
+   * false), this computes <em>nothing</em> and writes <em>no file</em>, returning {@link
+   * Result#WITHHELD_UNSTABLE}: a schedule built from a moving η would reshuffle with the next
+   * block, so it must not be produced. The current epoch always passes; only a premature future
+   * epoch is refused. Returns {@link Result#EMITTED} once written. (#110/#111)
    */
-  public static void emit(
+  public static Result emit(
       Path icalOut,
       long targetEpoch,
       byte[] epochNonce,
@@ -115,10 +137,20 @@ public final class LeadershipScheduleEmitter {
       PoolDistributionSource sigmaSource,
       EpochSchedule epochs,
       Instant systemStart,
-      Ratio activeSlotCoeff)
+      Ratio activeSlotCoeff,
+      long liveSlot,
+      long stabilityWindow)
       throws Exception {
     long from = epochs.firstSlotOf(targetEpoch);
     long to = epochs.firstSlotOf(targetEpoch + 1);
+
+    // Refuse to GENERATE a schedule whose η is not yet frozen: epoch `targetEpoch`'s nonce stops
+    // evolving only once the chain passes its randomness-stabilisation point (from - 4k/f). Before
+    // that, computing leader slots from the still-moving candidate would publish numbers the next
+    // block invalidates — so we compute and write nothing at all. (#111)
+    if (!epochNonceStable(liveSlot, from, stabilityWindow)) {
+      return Result.WITHHELD_UNSTABLE;
+    }
 
     List<PoolLeaders> leaders = new ArrayList<>();
     int totalSlots = 0;
@@ -154,6 +186,7 @@ public final class LeadershipScheduleEmitter {
     System.out.printf(
         "📅 wrote leadership iCalendar for epoch %d (%d leader slot(s)): %s%n",
         targetEpoch, totalSlots, icalOut.toAbsolutePath());
+    return Result.EMITTED;
   }
 
   /** This pool's relative stake σ for {@code epoch} — identical to the producer's sigmaForEpoch. */

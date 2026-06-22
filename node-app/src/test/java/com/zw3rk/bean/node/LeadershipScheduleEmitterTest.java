@@ -20,10 +20,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.LeadershipScheduleEmitter.PoolLeaders;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * The iCalendar format the leadership-schedule emitter writes — one VEVENT per leader slot at the
@@ -66,37 +72,84 @@ final class LeadershipScheduleEmitterTest {
     assertTrue(ics.trim().endsWith("END:VCALENDAR"));
   }
 
-  // ── #110: the next epoch's schedule may only be emitted once its η nonce has frozen ──
+  // ── #110/#111: a schedule may only be generated once the target epoch's η has frozen ──
 
   @Test
-  void nextEpochNonceIsStableOnlyFromTheFreezePoint() {
-    long firstSlotNextEpoch = 115_516_800L; // a representative Preview epoch boundary
+  void epochNonceIsStableOnlyFromTheFreezePoint() {
+    long firstSlotTargetEpoch = 115_516_800L; // a representative Preview epoch boundary
     long stab = 80 * 432; // Preview randomness-stabilisation window: 80·k = 34560 slots
-    long freeze = firstSlotNextEpoch - stab; // 115_482_240
+    long freeze = firstSlotTargetEpoch - stab; // 115_482_240
 
     // Early in the current epoch (a full epoch before the boundary) η is far from frozen.
     assertFalse(
-        LeadershipScheduleEmitter.nextEpochNonceStable(
-            firstSlotNextEpoch - 432_000L + 1_000L, firstSlotNextEpoch, stab),
-        "early in the current epoch the next-epoch η is still evolving");
+        LeadershipScheduleEmitter.epochNonceStable(
+            firstSlotTargetEpoch - 432_000L + 1_000L, firstSlotTargetEpoch, stab),
+        "a full epoch before the boundary the target η is still evolving");
     // One slot before the freeze point a late block could still change it.
     assertFalse(
-        LeadershipScheduleEmitter.nextEpochNonceStable(freeze - 1, firstSlotNextEpoch, stab),
-        "one slot before the freeze point the next-epoch η is not yet final");
+        LeadershipScheduleEmitter.epochNonceStable(freeze - 1, firstSlotTargetEpoch, stab),
+        "one slot before the freeze point the target η is not yet final");
 
     // At the freeze point and beyond, η is frozen — the schedule is authoritative.
     assertTrue(
-        LeadershipScheduleEmitter.nextEpochNonceStable(freeze, firstSlotNextEpoch, stab),
-        "at the freeze point the next-epoch η is final");
+        LeadershipScheduleEmitter.epochNonceStable(freeze, firstSlotTargetEpoch, stab),
+        "at the freeze point the target η is final");
     assertTrue(
-        LeadershipScheduleEmitter.nextEpochNonceStable(
-            firstSlotNextEpoch, firstSlotNextEpoch, stab),
-        "at the boundary the next-epoch η is certainly final");
+        LeadershipScheduleEmitter.epochNonceStable(
+            firstSlotTargetEpoch, firstSlotTargetEpoch, stab),
+        "at the boundary the target η is certainly final");
 
     assertEquals(
         freeze,
-        LeadershipScheduleEmitter.nextEpochNonceStableFrom(firstSlotNextEpoch, stab),
-        "the freeze point is firstSlotNextEpoch - stabilityWindow");
+        LeadershipScheduleEmitter.epochNonceStableFrom(firstSlotTargetEpoch, stab),
+        "the freeze point is firstSlotOfTargetEpoch - stabilityWindow");
+  }
+
+  @Test
+  void emitRefusesToGenerateAnUnfrozenSchedule(@TempDir Path dir) throws Exception {
+    EpochSchedule preview = EpochSchedule.forNetwork("preview");
+    long stab = 80 * 432; // Preview window (34560 slots)
+    long nextEpoch = 1337;
+    long firstSlotNext = preview.firstSlotOf(nextEpoch);
+    Path out = dir.resolve("leadership-1337.ics");
+    PoolDistributionSource noStake = e -> Optional.empty(); // never consulted (no pools)
+    Ratio f = Ratio.of(1, 20);
+
+    // Live slot one short of the freeze point: emit() must refuse — no compute, no file.
+    LeadershipScheduleEmitter.Result refused =
+        LeadershipScheduleEmitter.emit(
+            out,
+            nextEpoch,
+            new byte[32],
+            List.of(),
+            noStake,
+            preview,
+            PREVIEW_START,
+            f,
+            firstSlotNext - stab - 1,
+            stab);
+    assertEquals(
+        LeadershipScheduleEmitter.Result.WITHHELD_UNSTABLE,
+        refused,
+        "the generator refuses while the target η is unfrozen");
+    assertFalse(Files.exists(out), "no schedule file is written when the generator refuses");
+
+    // From the freeze point on, η is final: emit() generates (an empty calendar — no pools given).
+    LeadershipScheduleEmitter.Result emitted =
+        LeadershipScheduleEmitter.emit(
+            out,
+            nextEpoch,
+            new byte[32],
+            List.of(),
+            noStake,
+            preview,
+            PREVIEW_START,
+            f,
+            firstSlotNext - stab,
+            stab);
+    assertEquals(
+        LeadershipScheduleEmitter.Result.EMITTED, emitted, "it generates once the target η froze");
+    assertTrue(Files.exists(out), "the schedule file is written once stable");
   }
 
   private static String utc(Instant t) {
