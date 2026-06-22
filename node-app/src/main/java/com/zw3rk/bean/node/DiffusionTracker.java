@@ -54,6 +54,9 @@ public final class DiffusionTracker implements DiffusionObserver {
 
   static final int MAX_PULLS = 10;
   private static final int MAX_TRACKED = 256; // backstop; entries normally leave on flush
+  // #102: bound on early (pre-register) announces stashed by hash — mostly non-forged catch-up
+  // serves that are never registered, so cap it and evict oldest-first.
+  private static final int MAX_PENDING_ANNOUNCE = 512;
   private static final long DEFAULT_FLUSH_MS = 30_000;
   private static final Path DIFFUSION_CSV =
       Path.of(System.getProperty("bean.diffusion.csv", "forge-diffusion.csv"));
@@ -63,6 +66,11 @@ public final class DiffusionTracker implements DiffusionObserver {
           + "pull6_ms,pull7_ms,pull8_ms,pull9_ms,pull10_ms\n";
 
   private final Map<String, Entry> entries = new ConcurrentHashMap<>();
+  // #102: announce times that arrived BEFORE register() — the append→serve race (ForgeLoop appends
+  // the block, making it servable, before the producer registers it here). Keyed by hash,
+  // backfilled
+  // onto the entry the moment the forged block is registered, so the announce timing isn't lost.
+  private final Map<String, Long> pendingAnnounce = new ConcurrentHashMap<>();
   private final LongSupplier nowNanos;
   private final Consumer<String> csvSink;
   private final long flushAfterMillis;
@@ -88,7 +96,18 @@ public final class DiffusionTracker implements DiffusionObserver {
   /** Begin tracking a freshly forged block. Call right after the block's bytes are ready. */
   public void register(byte[] hash, long slot, long blockNo) {
     String key = HexFormat.of().formatHex(hash);
-    entries.put(key, new Entry(slot, blockNo, key, Instant.now(), nowNanos.getAsLong()));
+    Entry e = new Entry(slot, blockNo, key, Instant.now(), nowNanos.getAsLong());
+    // #102 race fix: the block is servable the instant ForgeLoop appends it — BEFORE this register
+    // —
+    // so a tip-following peer's RollForward can fire onAnnounce first (it stashed the time by
+    // hash).
+    // Backfill it here so the announce is captured (the symptom was announce recorded for ~1/36
+    // forges, pulls fine). A stash arriving before register clamps to the forge instant in flush.
+    Long early = pendingAnnounce.remove(key);
+    if (early != null) {
+      e.announceNanos.set(early);
+    }
+    entries.put(key, e);
     if (entries.size() > MAX_TRACKED) {
       evictOldest();
     }
@@ -110,10 +129,23 @@ public final class DiffusionTracker implements DiffusionObserver {
 
   @Override
   public void onAnnounce(byte[] blockHash, long slot, String peer) {
-    Entry e = entries.get(HexFormat.of().formatHex(blockHash));
+    String key = HexFormat.of().formatHex(blockHash);
+    Entry e = entries.get(key);
     if (e != null) {
       e.announceNanos.compareAndSet(Long.MIN_VALUE, nowNanos.getAsLong()); // first announce wins
+      return;
     }
+    // #102: the header may be served before register() runs for a freshly-forged block (append
+    // races register). Stash the first announce by hash; register() backfills it. Bounded — most
+    // stashed hashes are non-forged catch-up serves that are never registered, so evict oldest.
+    if (pendingAnnounce.size() >= MAX_PENDING_ANNOUNCE) {
+      var it = pendingAnnounce.keySet().iterator();
+      if (it.hasNext()) {
+        it.next();
+        it.remove();
+      }
+    }
+    pendingAnnounce.putIfAbsent(key, nowNanos.getAsLong());
   }
 
   @Override
@@ -137,7 +169,9 @@ public final class DiffusionTracker implements DiffusionObserver {
       return; // already flushed
     }
     long a = e.announceNanos.get();
-    double announceMs = a == Long.MIN_VALUE ? Double.NaN : (a - e.forgeNanos) / 1e6;
+    // #102: a backfilled announce (served before register) can predate the register-captured forge
+    // instant by microseconds — clamp to 0 (it was served essentially at forge), never negative.
+    double announceMs = a == Long.MIN_VALUE ? Double.NaN : Math.max(0.0, (a - e.forgeNanos) / 1e6);
     List<Long> pulls;
     synchronized (e.pullNanos) {
       pulls = new ArrayList<>(e.pullNanos);

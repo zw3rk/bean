@@ -68,6 +68,31 @@ final class DiffusionTrackerTest {
   }
 
   @Test
+  void backfillsAnnounceServedBeforeRegister() {
+    // #102 regression: ForgeLoop appends the block (making it servable) BEFORE the producer
+    // registers it with the tracker, so a tip-following peer's RollForward can fire onAnnounce
+    // before the entry exists. The old code dropped it (announce captured for ~1/36 live forges,
+    // pulls fine). Now the early announce is stashed by hash and backfilled on register.
+    Fixture f = new Fixture();
+    f.now.set(3_000_000); // header served (announce) at +3ms — BEFORE register exists
+    f.tracker.onAnnounce(
+        HASH, 115230955L, "peerA"); // stashed (no entry yet, would be dropped pre-fix)
+    f.now.set(5_000_000); // producer registers the forged block at +5ms (forge-instant baseline)
+    f.tracker.register(HASH, 115230955L, 4398374L);
+    f.now.set(50_000_000); // +50ms
+    f.tracker.onPull(HASH, 115230955L, "peerA");
+
+    f.tracker.flush(HASH_HEX);
+
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    // The announce arrived 2ms before the register baseline (the race) ⇒ captured, clamped to 0
+    // (served essentially at the forge instant), never the blank it used to be.
+    assertEquals(
+        "0.000", c[4], "announce served before register is now captured (was dropped pre-#102)");
+    assertEquals("1", c[5]); // the one pull, still recorded
+  }
+
+  @Test
   void announceBlankWhenNeverServedAsHeader() {
     Fixture f = new Fixture();
     f.now.set(0);
