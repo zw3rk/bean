@@ -74,9 +74,11 @@ public final class GenesisStakingReplayMain {
     Path shelleyGenesisFile = null;
     Path byronGenesisFile = null;
     Path conwayGenesisFile = null;
+    Path alonzoGenesisFile = null;
     String network = "preview";
     byte[] seedPParams = null;
     long ratifyFromEpoch = Long.MAX_VALUE;
+    long conwayProtocolMajor = 10; // deployed-Conway PV at the seed epoch (override per network/epoch)
     int maxChunks = Integer.MAX_VALUE;
     for (int i = 0; i < args.length; i++) {
       if (args[i].isEmpty()) {
@@ -87,9 +89,11 @@ public final class GenesisStakingReplayMain {
         case "--shelley-genesis" -> shelleyGenesisFile = Path.of(args[++i]);
         case "--byron-genesis" -> byronGenesisFile = Path.of(args[++i]);
         case "--conway-genesis" -> conwayGenesisFile = Path.of(args[++i]);
+        case "--alonzo-genesis" -> alonzoGenesisFile = Path.of(args[++i]);
         case "--network" -> network = args[++i];
         case "--pparams" -> seedPParams = HEX.parseHex(args[++i]);
         case "--ratify-from" -> ratifyFromEpoch = Long.parseLong(args[++i]);
+        case "--conway-pv" -> conwayProtocolMajor = Long.parseLong(args[++i]);
         case "--chunks" -> maxChunks = Integer.parseInt(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
@@ -124,14 +128,31 @@ public final class GenesisStakingReplayMain {
         shelley.rewardParams(),
         genesisPots);
 
-    if (seedPParams != null && conwayGenesisFile != null && ratifyFromEpoch != Long.MAX_VALUE) {
+    if (conwayGenesisFile != null && ratifyFromEpoch != Long.MAX_VALUE) {
       CommitteeState committee =
           committeeState(ConwayGenesisCommittee.parse(Files.readString(conwayGenesisFile)));
-      long govActionLifetime = govActionLifetimeOf(seedPParams);
-      replay.enableRatify(seedPParams, committee, govActionLifetime, ratifyFromEpoch - 1);
-      System.out.printf(
-          "[genesis-ratify] recurring enactment armed from epoch %d (committee %d, lifetime %d)%n",
-          ratifyFromEpoch, committee.members().size(), govActionLifetime);
+      if (seedPParams != null) {
+        // External seed: the served pparams supplied as --pparams (e.g. a node query at the epoch).
+        long govActionLifetime = govActionLifetimeOf(seedPParams);
+        replay.enableRatify(seedPParams, committee, govActionLifetime, ratifyFromEpoch - 1);
+        System.out.printf(
+            "[genesis-ratify] recurring enactment armed from epoch %d (external --pparams seed,"
+                + " committee %d, lifetime %d)%n",
+            ratifyFromEpoch, committee.members().size(), govActionLifetime);
+      } else if (alonzoGenesisFile != null) {
+        // Self-contained: derive the served pparams from the genesis files (no external seed).
+        replay.enableSelfContainedRatify(
+            shelley,
+            Files.readString(alonzoGenesisFile),
+            Files.readString(conwayGenesisFile),
+            committee,
+            ratifyFromEpoch - 1,
+            conwayProtocolMajor);
+        System.out.printf(
+            "[genesis-ratify] recurring enactment armed from epoch %d (SELF-CONTAINED pparams from"
+                + " genesis, committee %d, conway-pv %d)%n",
+            ratifyFromEpoch, committee.members().size(), conwayProtocolMajor);
+      }
     }
 
     System.out.printf(

@@ -35,6 +35,8 @@ import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.io.IOException;
 import java.io.InputStream;
@@ -105,6 +107,39 @@ final class GenesisStakingReplayTest {
   // fixture RatifyMonitorTest uses — enough for enactForEpoch to read thresholds on an empty gov).
   private static final byte[] PPARAMS =
       HexFormat.of().parseHex("8D000000000000000000000000820A00");
+
+  // ---- self-contained served-pparams seed from genesis (P4, no external --pparams) ------------
+
+  @Test
+  void selfContainedRatifyDerivesTheServedPparamsFromGenesis() throws IOException {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    GenesisStakingReplay replay =
+        new GenesisStakingReplay(new LedgerState(), new GovernanceTracker(), epochs);
+    replay.seedGenesis();
+    ShelleyGenesis shelley =
+        ShelleyGenesis.parse(
+            new String(
+                GenesisStakingReplayTest.class
+                    .getResourceAsStream("/genesis/preview-shelley-genesis.json")
+                    .readAllBytes(),
+                StandardCharsets.UTF_8));
+    String alonzo = "{ \"maxValueSize\": 5000, \"collateralPercentage\": 150, \"maxCollateralInputs\": 3 }";
+    String conway =
+        "{ \"committeeMinSize\": 7, \"committeeMaxTermLength\": 146, \"govActionLifetime\": 6,"
+            + " \"govActionDeposit\": 100000000000, \"dRepDeposit\": 500000000, \"dRepActivity\": 20 }";
+
+    replay.enableSelfContainedRatify(
+        shelley, alonzo, conway, new CommitteeState(List.of(), Ratio.ZERO, false, false), 100L, 11L);
+
+    // The served pparams were DERIVED from genesis (no external --pparams): Shelley scalars + the
+    // Alonzo/Conway hard-fork additions + the supplied Conway protocol version.
+    PParamsCompare.Fields f = PParamsCompare.decode(replay.currentPParams());
+    assertEquals(44L, f.scalars().get("txFeePerByte"), "Shelley seed");
+    assertEquals(5000L, f.scalars().get("maxValueSize"), "Alonzo hard-fork addition");
+    assertEquals(100_000_000_000L, f.scalars().get("govActionDeposit"), "Conway hard-fork addition");
+    assertEquals(20L, f.scalars().get("dRepActivity"), "Conway hard-fork addition");
+    assertEquals(11L, f.protocolMajor(), "supplied deployed-Conway protocol version");
+  }
 
   // ---- recurring-enactment tick: track served pparams from genesis (#42, the flip's behavior) ---
 

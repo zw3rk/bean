@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
 import com.zw3rk.bean.node.RatifyMonitor;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -286,6 +287,32 @@ public final class GenesisStakingReplay {
     this.ratifyCommittee = committee;
     this.ratifyGovActionLifetime = govActionLifetime;
     this.firstRatifyEpoch = bootstrapEpoch + 1;
+  }
+
+  /**
+   * Enable the recurring enactment with a <b>self-contained</b> served-pparams seed derived from the
+   * genesis files (P4 of #47/#52) — no external {@code --pparams}. The seed is the Conway-boundary
+   * scalar surface built from genesis: the Shelley scalars (P1), plus the Alonzo + Conway hard-fork
+   * scalar additions (P3a), serialized to the Conway array (P3b). The Conway protocol version is
+   * supplied (the deployed PV at the seed epoch). The recurring enactment then threads it forward
+   * exactly as {@link #enableRatify}. (Explicit pre-Conway updates (P2) and the per-network voting
+   * thresholds are layered as refinements; on quiet testnets the genesis+HF defaults dominate.)
+   */
+  public void enableSelfContainedRatify(
+      ShelleyGenesis shelley,
+      String alonzoGenesisJson,
+      String conwayGenesisJson,
+      CommitteeState committee,
+      long bootstrapEpoch,
+      long conwayProtocolMajor) {
+    PParamsState derived =
+        PParamsState.fromShelley(shelley)
+            .withScalars(EraPParamDefaults.alonzoScalars(alonzoGenesisJson))
+            .withScalars(EraPParamDefaults.conwayScalars(conwayGenesisJson))
+            .withProtocolVersion(conwayProtocolMajor, 0);
+    byte[] seed = PParamsSerializer.toConwayArray(derived);
+    long govActionLifetime = derived.scalar("govActionLifetime").orElse(30L);
+    enableRatify(seed, committee, govActionLifetime, bootstrapEpoch);
   }
 
   /**
