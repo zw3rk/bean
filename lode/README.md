@@ -340,6 +340,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/ledger/sigma-undercount-158-rca.md](research/ledger/sigma-undercount-158-rca.md) — The σ under-count that false-rejects marginal canonical blocks (#158)
 - [research/ledger/snapshot-format.md](research/ledger/snapshot-format.md) — Conway ledger snapshot — format, acquisition, decode (M2)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
+- [research/leios/bls-vote.md](research/leios/bls-vote.md) — Leios BLS vote + certificate scheme — the real upstream reference
 - [research/leios/cip-0164.md](research/leios/cip-0164.md) — Ouroboros Linear Leios (CIP-0164) — spec digest
 - [research/leios/testnet-wire.md](research/leios/testnet-wire.md) — Leios testnet wire — the live prototype (vs the CIP / bean)
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
