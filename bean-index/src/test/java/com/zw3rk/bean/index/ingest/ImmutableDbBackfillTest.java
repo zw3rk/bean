@@ -22,7 +22,9 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +55,23 @@ final class ImmutableDbBackfillTest {
 
       assertEquals(3, applied);
       assertEquals(new IndexPoint(300, Fixtures.hash32(0xC)), idx.tip().orElseThrow());
+    }
+  }
+
+  @Test
+  void foldsEverySettledBlockIntoAnOffHeapIndexThroughTheSink() throws IOException {
+    // The --off-heap-dir core: the backfill folds into an OffHeapIndex via the Consumer sink
+    // (no on-heap IndexIngestor), bounded heap (#115).
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-off.dat"));
+        OffHeapIndex off = new OffHeapIndex(dir.resolve("offheap"), 1024)) {
+      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+
+      long applied = ImmutableDbBackfill.run(db, off::apply, STUB, null);
+
+      assertEquals(3, applied);
+      assertEquals(new IndexPoint(300, Fixtures.hash32(0xC)), off.tip().orElseThrow());
     }
   }
 
