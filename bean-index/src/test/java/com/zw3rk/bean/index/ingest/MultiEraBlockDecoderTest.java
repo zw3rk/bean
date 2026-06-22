@@ -20,6 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IndexPoint;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.IOException;
@@ -67,6 +70,21 @@ final class MultiEraBlockDecoderTest {
             .orElseThrow();
     assertEquals(3, txs.size(), "the multi-tx Byron block (3 txs)");
     txs.forEach(btx -> assertFalse(btx.tx().outputs().isEmpty()));
+  }
+
+  @Test
+  void projectsAByronOutputIntoAQueryableMatch() throws IOException {
+    // End-to-end: decode a Byron block, fold it into the index, and resolve the output by its
+    // bootstrap address — the from-genesis projection (pre-Conway eras become queryable Matches).
+    List<BlockTransaction> txs =
+        MultiEraBlockDecoder.transactions(fixture("mainnet-byron-block-1tx.cbor")).orElseThrow();
+    InMemoryIndex idx = new InMemoryIndex();
+    idx.apply(new IngestBlock(new IndexPoint(1000, new byte[32]), 1, txs));
+    byte[] address = txs.get(0).tx().outputs().get(0).address();
+    assertEquals(
+        1,
+        idx.matchesByAddress(address).size(),
+        "the Byron output is queryable by its bootstrap address");
   }
 
   @Test

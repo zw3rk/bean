@@ -32,6 +32,7 @@ import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.index.ingest.ChainSyncFollower;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
+import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.index.ingest.N2nBlockSource;
 import com.zw3rk.bean.index.node.N2cClient;
 import com.zw3rk.bean.index.node.TxSubmitter;
@@ -48,10 +49,12 @@ import java.util.Map;
 /**
  * The {@code bean-index} entrypoint (ADR-0011): build the index, optionally <b>bootstrap</b> it
  * from a node ledger snapshot ({@code --snapshot}, the fast path — no from-genesis fold),
- * optionally backfill it from a co-located node's settled block store ({@code --immutabledb}),
- * optionally <b>live-follow</b> a relay over N2N ({@code --relay-host}), and serve every interop
- * surface — Kupo HTTP, the Ogmios JSON-RPC bridge (HTTP) + the Ogmios WebSocket firehose, the
- * UtxoRPC endpoint (Connect-JSON + binary protobuf), and the rich entity API.
+ * optionally backfill it from a co-located node's settled block store ({@code --immutabledb}) —
+ * Conway-tail by default, or <b>every era from genesis</b> with {@code --from-genesis} (the all-era
+ * decoder, for a complete UTxO + full provenance with no snapshot) — optionally <b>live-follow</b>
+ * a relay over N2N ({@code --relay-host}), and serve every interop surface — Kupo HTTP, the Ogmios
+ * JSON-RPC bridge (HTTP) + the Ogmios WebSocket firehose, the UtxoRPC endpoint (Connect-JSON +
+ * binary protobuf), and the rich entity API.
  *
  * <p>{@code --snapshot=<dir>} loads a Conway snapshot's whole UTxO set straight into the index (see
  * {@link SnapshotBootstrap}) so it serves immediately; the {@code --immutabledb} backfill and the
@@ -170,11 +173,17 @@ public final class BeanIndexMain {
     String dbPath = opts.get("--immutabledb");
     if (dbPath != null) {
       db = new ImmutableDb(Path.of(dbPath));
-      // Fold only the blocks after the seeded tip (the snapshot prefix is already loaded); a fresh
-      // index has an empty tip → resumeAfter null → fold every settled block as before.
-      long applied =
-          ImmutableDbBackfill.run(
-              db, ingestor, ImmutableDbBackfill.conway(), index.tip().orElse(null));
+      // --from-genesis folds EVERY era (Byron→Conway) with the all-era decoder, for complete UTxO +
+      // full provenance (real created_at / first-mint slot) with no snapshot; the default Conway
+      // decoder folds only the post-snapshot Conway tail. Fold after the seeded tip (the snapshot
+      // prefix is already loaded); a fresh index has an empty tip → resumeAfter null → fold from
+      // the
+      // first settled block.
+      ImmutableDbBackfill.BlockDecoder decoder =
+          opts.containsKey("--from-genesis")
+              ? MultiEraBlockDecoder.allEras()
+              : ImmutableDbBackfill.conway();
+      long applied = ImmutableDbBackfill.run(db, ingestor, decoder, index.tip().orElse(null));
       blockStore = new ImmutableDbBlockStore(db);
       System.out.println("[bean-index] backfilled " + applied + " blocks; tip=" + index.tip());
     } else if (snapshotDir == null) {
