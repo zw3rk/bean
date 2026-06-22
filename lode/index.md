@@ -16,6 +16,7 @@ okf_version: "0.1"
 - 📁 [research/](research/index.md)
 - 📁 [review/](review/index.md)
 - 📁 [runbooks/](runbooks/index.md)
+- 📁 [session-report/](session-report/index.md)
 - [Codebase Audit Report — cardano-bean](audit-2026-06-10.md)
 - [Deep Security Audit — cardano-bean (2026-06-12)](audit-2026-06-12-security.md)
 - [Deep Security Audit #2 — cardano-bean (2026-06-13)](audit-2026-06-13-security.md)

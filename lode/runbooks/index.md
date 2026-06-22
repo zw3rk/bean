@@ -9,6 +9,7 @@ title: "runbooks/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [bean-sentry central box deployment](bean-sentry-central-deploy.md)
+- [bean-sentry indexer box (Box B)](bean-sentry-indexer-box.md)
 - [Runbook — connect to Preview](connect-to-preview.md)
 - [Enforce-flip runbook](enforcement-flips.md)
 - [Fork-choice differential (Stage F2)](fork-choice-differential.md)
@@ -20,5 +21,5 @@ title: "runbooks/ index"
 - [Preview pool & wallet registry](preview-pool-registry.md)
 - [Runbook — register a Preview stake pool → hand off to the forge](preview-spo-production.md)
 - [Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)](sbc-deployment.md)
-- [Runbook — feed the bean-sentry mempool (point a cardano-node at its inbound port)](sentry-mempool-feed.md)
+- [Feed the bean-sentry mempool](sentry-mempool-feed.md)
 - [Runbook — the 50-commit tech-debt ritual (rule 7)](tech-debt-ritual.md)

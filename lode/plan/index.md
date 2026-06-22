@@ -9,12 +9,13 @@ title: "plan/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [bean-index — remaining-work roadmap](bean-index-roadmap.md)
-- [bean-sentry — componentize onto master (inbound capture + peerselection reuse)](bean-sentry-componentize.md)
+- [bean-sentry — componentize onto master](bean-sentry-componentize.md)
 - [bean-sentry-coordinator — body-dedup + R2 write broker](bean-sentry-coordinator.md)
 - [bean-sentry — lightweight Cardano network-capture agent](bean-sentry-design.md)
+- [bean-sentry — deep enrichment (Milestone III)](bean-sentry-enrichment-design.md)
 - [bean-sentry — central collection & infrastructure](bean-sentry-infrastructure.md)
+- [bean-sentry — intelligence platform](bean-sentry-intelligence-platform.md)
 - [bean-sentry — multi-network awareness (one process, many networks)](bean-sentry-multi-network.md)
-- [bean-sentry — outbound on the peer-selection framework (deferred follow-up spec)](sentry-outbound-on-peerselection.md)
 - [bean-wallet — Implementation Plan](bean-wallet.md)
 - [Block-producer readiness — what's missing, and the plan to get there](block-producer-readiness.md)
 - [Authoritative live CertState (HE-B2)](certstate.md)
@@ -33,6 +34,7 @@ title: "plan/ index"
 - [P2P go-live handoff — ledger-peer source + node wiring](p2p-node-wiring-handoff.md)
 - [Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)](peer-stickiness-by-delivery.md)
 - [M5 phase-2 Plutus enforcement — staged plan](phase-2-enforcement.md)
+- [bean-sentry outbound on the peer-selection framework](sentry-outbound-on-peerselection.md)
 - [Sync from genesis — full historical validation (M8)](sync-from-genesis.md)
 - [Sync measurement harness — reliable, precise, comparable numbers for chain validation & block adoption](sync-measurement-harness.md)
 - [Turbo sync over P2P — design](turbo-p2p-sync.md)

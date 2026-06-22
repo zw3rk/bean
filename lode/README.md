@@ -74,10 +74,12 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0019-adopt-okf-for-lode.md](decisions/0019-adopt-okf-for-lode.md) — ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`
 - [glossary.md](glossary.md) — Glossary
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
-- [plan/bean-sentry-componentize.md](plan/bean-sentry-componentize.md) — bean-sentry — componentize onto master (inbound capture + peerselection reuse)
+- [plan/bean-sentry-componentize.md](plan/bean-sentry-componentize.md) — bean-sentry — componentize onto master
 - [plan/bean-sentry-coordinator.md](plan/bean-sentry-coordinator.md) — bean-sentry-coordinator — body-dedup + R2 write broker
 - [plan/bean-sentry-design.md](plan/bean-sentry-design.md) — bean-sentry — lightweight Cardano network-capture agent
+- [plan/bean-sentry-enrichment-design.md](plan/bean-sentry-enrichment-design.md) — bean-sentry — deep enrichment (Milestone III)
 - [plan/bean-sentry-infrastructure.md](plan/bean-sentry-infrastructure.md) — bean-sentry — central collection & infrastructure
+- [plan/bean-sentry-intelligence-platform.md](plan/bean-sentry-intelligence-platform.md) — bean-sentry — intelligence platform
 - [plan/bean-sentry-multi-network.md](plan/bean-sentry-multi-network.md) — bean-sentry — multi-network awareness (one process, many networks)
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
 - [plan/block-producer-readiness.md](plan/block-producer-readiness.md) — Block-producer readiness — what's missing, and the plan to get there
@@ -97,7 +99,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/p2p-node-wiring-handoff.md](plan/p2p-node-wiring-handoff.md) — P2P go-live handoff — ledger-peer source + node wiring
 - [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
-- [plan/sentry-outbound-on-peerselection.md](plan/sentry-outbound-on-peerselection.md) — bean-sentry — outbound on the peer-selection framework (deferred follow-up spec)
+- [plan/sentry-outbound-on-peerselection.md](plan/sentry-outbound-on-peerselection.md) — bean-sentry outbound on the peer-selection framework
 - [plan/sync-from-genesis.md](plan/sync-from-genesis.md) — Sync from genesis — full historical validation (M8)
 - [plan/sync-measurement-harness.md](plan/sync-measurement-harness.md) — Sync measurement harness — reliable, precise, comparable numbers for chain validation & block adoption
 - [plan/turbo-p2p-sync.md](plan/turbo-p2p-sync.md) — Turbo sync over P2P — design
@@ -153,6 +155,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/performance/ed25519-batch.md](research/performance/ed25519-batch.md) — Ed25519 batch verification — settled-history replay only
 - [research/performance/forge-adopt-latency.md](research/performance/forge-adopt-latency.md) — Forge → adopt latency — cutting a stake pool's block from ~123 ms to ~7 ms, and killing the orphan→wedge cascade
 - [research/performance/from-genesis-network-sync.md](research/performance/from-genesis-network-sync.md) — From-genesis network sync — turbo-over-P2P levers, results, and safety
+- [research/performance/from-genesis-sync-timing.md](research/performance/from-genesis-sync-timing.md) — From-genesis sync + bean-index fold — hard timing (Preview & mainnet)
 - [research/performance/genesis-sync-profile.md](research/performance/genesis-sync-profile.md) — From-genesis validating sync — full-mainnet result, profile, and speed levers
 - [research/performance/iog-perf-frameworks.md](research/performance/iog-perf-frameworks.md) — IOG node performance & diffusion testing frameworks — inventory
 - [research/performance/peer-scaling-sweep.md](research/performance/peer-scaling-sweep.md) — Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?
@@ -185,6 +188,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [review/2026-06-16_tech-debt-sweep-5.md](review/2026-06-16_tech-debt-sweep-5.md) — Tech-debt sweep #5 (2026-06-16)
 - [roadmap.md](roadmap.md) — Roadmap — cardano-bean
 - [runbooks/bean-sentry-central-deploy.md](runbooks/bean-sentry-central-deploy.md) — bean-sentry central box deployment
+- [runbooks/bean-sentry-indexer-box.md](runbooks/bean-sentry-indexer-box.md) — bean-sentry indexer box (Box B)
 - [runbooks/connect-to-preview.md](runbooks/connect-to-preview.md) — Runbook — connect to Preview
 - [runbooks/enforcement-flips.md](runbooks/enforcement-flips.md) — Enforce-flip runbook
 - [runbooks/fork-choice-differential.md](runbooks/fork-choice-differential.md) — Fork-choice differential (Stage F2)
@@ -196,7 +200,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/preview-pool-registry.md](runbooks/preview-pool-registry.md) — Preview pool & wallet registry
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge
 - [runbooks/sbc-deployment.md](runbooks/sbc-deployment.md) — Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)
-- [runbooks/sentry-mempool-feed.md](runbooks/sentry-mempool-feed.md) — Runbook — feed the bean-sentry mempool (point a cardano-node at its inbound port)
+- [runbooks/sentry-mempool-feed.md](runbooks/sentry-mempool-feed.md) — Feed the bean-sentry mempool
 - [runbooks/tech-debt-ritual.md](runbooks/tech-debt-ritual.md) — Runbook — the 50-commit tech-debt ritual (rule 7)
+- [session-report/2026-06-22-from-genesis-turbo-sync.md](session-report/2026-06-22-from-genesis-turbo-sync.md) — Session report — from-genesis turbo sync (2026-06-20 → 06-22)
 
 <!-- INDEX:END -->
