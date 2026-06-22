@@ -149,7 +149,9 @@ public final class FromGenesisSync {
               int added = pool.add(LedgerPeerHarvest.dialable(relays));
               if (added > 0) {
                 int total = ledgerPeers.addAndGet(added);
-                if (total / 250 > (total - added) / 250) { // a line every ~250 new ledger peers
+                // log the first harvested peer, then every ~100, so it is visible the source is
+                // live
+                if (total - added == 0 || total / 100 > (total - added) / 100) {
                   System.out.printf(
                       "[from-genesis] ledger peers: %d on-chain pool relays added to the fetch"
                           + " pool%n",
