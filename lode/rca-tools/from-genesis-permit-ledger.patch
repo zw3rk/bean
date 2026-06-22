@@ -1,0 +1,77 @@
+diff --git a/node-app/src/main/java/com/zw3rk/bean/node/sync/FromGenesisSync.java b/node-app/src/main/java/com/zw3rk/bean/node/sync/FromGenesisSync.java
+index 36f68dcf..41297cfe 100644
+--- a/node-app/src/main/java/com/zw3rk/bean/node/sync/FromGenesisSync.java
++++ b/node-app/src/main/java/com/zw3rk/bean/node/sync/FromGenesisSync.java
+@@ -143,6 +143,14 @@ public final class FromGenesisSync {
+     long[] totalUnits = {-1}; // set by the header stage when it knows the final unit count
+     BlockingQueue<Unit> unitQueue = new ArrayBlockingQueue<>(2 * fetchConnections + 2);
+     Semaphore inFlight = new Semaphore(3 * fetchConnections + 2); // bounds produced-but-unconsumed
++    // RCA permit-ledger diag (lode/rca-tools/permit-ledger-wedge-diagnostics.md) — TEMPORARY: per-
++    // site permit acquire/release counters + a produced watermark, to pin WHICH release lags (held
++    // permits) and WHETHER the consumer is wedged (gap). Remove once diagnosed; not for master.
++    java.util.concurrent.atomic.AtomicLong acqCount = new java.util.concurrent.atomic.AtomicLong();
++    java.util.concurrent.atomic.AtomicLong relDrop = new java.util.concurrent.atomic.AtomicLong();
++    java.util.concurrent.atomic.AtomicLong relTip = new java.util.concurrent.atomic.AtomicLong();
++    java.util.concurrent.atomic.AtomicLong relStore = new java.util.concurrent.atomic.AtomicLong();
++    long[] producedSeq = {0}; // units the header has offered (to measure gap vs held)
+     try {
+       // Header connection — a pool peer that accepts our intersection. On a RESUME we intersect at
+       // the stored tip (only new blocks stream); on a fresh store, at origin (re-streaming origin
+@@ -186,6 +194,7 @@ public final class FromGenesisSync {
+                     try {
+                       while (seq * unitSize < maxBlocks && !stop.get()) {
+                         inFlight.acquire();
++                        acqCount.incrementAndGet(); // permit-ledger diag
+                         long room = maxBlocks - seq * (long) unitSize;
+                         List<Point> pts;
+                         try {
+@@ -194,6 +203,7 @@ public final class FromGenesisSync {
+                           // The header peer reset — reconnect to another pool peer, re-intersecting
+                           // at the last point we produced so the stream continues with no gap.
+                           inFlight.release();
++                          relDrop.incrementAndGet(); // permit-ledger diag
+                           closeQuietly(hc[0].mux());
+                           HeaderConn re =
+                               openHeader(List.of(lastPoint[0]), headerCursor, scoreboard);
+@@ -210,6 +220,7 @@ public final class FromGenesisSync {
+                         }
+                         if (pts.isEmpty()) {
+                           inFlight.release();
++                          relTip.incrementAndGet(); // permit-ledger diag
+                           break; // tip
+                         }
+                         lastPoint[0] = pts.get(pts.size() - 1); // re-intersect here on a reconnect
+@@ -217,6 +228,7 @@ public final class FromGenesisSync {
+                         while (!stop.get() && !unitQueue.offer(unit, 200, TimeUnit.MILLISECONDS)) {
+                           // retry — stop-aware so a full queue can't wedge shutdown
+                         }
++                        producedSeq[0] = seq; // permit-ledger diag
+                         // Header-peer upgrade (M8-net #31): every HEADER_UPGRADE_INTERVAL_UNITS,
+                         // migrate the header to a decisively-faster known peer (the single header
+                         // connection paces the sync — a slow peer measured 21 vs 38 MB/s). Re-
+@@ -351,6 +363,17 @@ public final class FromGenesisSync {
+                           // 193 free] for a 193 "over-hold" that never existed). held = gap + 1.
+                           inFlightCap - inFlight.availablePermits(),
+                           inFlightCap);
++                      // permit-ledger diag: held should equal acq-(relDrop+relTip+relStore); the
++                      // over-hold shows which release lags. gap(prod-relStore) = consumer distance.
++                      System.out.printf(
++                          "[PERMIT] acq=%d relDrop=%d relTip=%d relStore=%d | producedSeq=%d"
++                              + " gap(prod-relStore)=%d held(sem)=%d"
++                              + " errMinusRel(acq-prod-relDrop-relTip)=%d%n",
++                          acqCount.get(), relDrop.get(), relTip.get(), relStore.get(),
++                          producedSeq[0],
++                          producedSeq[0] - relStore.get(),
++                          inFlightCap - inFlight.availablePermits(),
++                          acqCount.get() - producedSeq[0] - relDrop.get() - relTip.get());
+                       // Turbo-p2p visibility: the curated fast-peer set (top-3 graded throughputs).
+                       StringBuilder top = new StringBuilder();
+                       for (Peer p : scoreboard.fastest(3)) {
+@@ -502,6 +525,7 @@ public final class FromGenesisSync {
+           }
+           store.applyAndStore(batch);
+           inFlight.release(units);
++          relStore.addAndGet(units); // permit-ledger diag
+           nextSeq += units;
+           lastProgressNanos = System.nanoTime(); // progress — reset the wedge-diagnostic timer
+           wedgeDumped = false;
