@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -89,6 +90,30 @@ final class GenesisStakingReplayTest {
 
     replay.advanceEpochTo(10_000_000L); // must not tick a state with no snapshots
     assertEquals(-1L, ls.currentEpoch());
+  }
+
+  // ---- proposal-expiry tracking (RATIFY best-effort input #48) ---------------------------------
+
+  @Test
+  void tracksTablingEpochForEveryTabledProposal() throws IOException {
+    LedgerState ls = new LedgerState();
+    GovernanceTracker gov = new GovernanceTracker();
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    GenesisStakingReplay replay = new GenesisStakingReplay(ls, gov, epochs);
+
+    long slot = epochs.firstSlotOf(7) + 5; // a slot squarely in epoch 7
+    replay.applyBlock(new LedgerPoint(slot, new byte[32]), fixture("preview-conway-block-txs.cbor"));
+
+    // Invariant: every currently-tabled proposal has a recorded tabling epoch (== this block's
+    // epoch), and there are no stale extras — robust whether or not this block tabled proposals.
+    var tabled = gov.govState().tabledProposals().keySet();
+    assertEquals(tabled, replay.tablingEpochs().keySet(), "every tabled proposal tracked, no extras");
+    for (var id : tabled) {
+      assertEquals(7L, replay.tablingEpochs().get(id), "tabled in epoch 7");
+      assertEquals(7L + 30L, replay.expiresAfter(id, 30L), "expires at tablingEpoch + govActionLifetime");
+    }
+    // An unknown proposal id has no recorded tabling epoch.
+    assertEquals(0L, replay.expiresAfter(new GovActionId(new byte[32], 99), 30L));
   }
 
   // ---- composition: one block folds BOTH stake and governance from empty ----------------------

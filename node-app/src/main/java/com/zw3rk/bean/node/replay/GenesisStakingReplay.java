@@ -16,11 +16,13 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
+import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -60,6 +62,11 @@ public final class GenesisStakingReplay {
   private final GovernanceTracker governance;
   private final EpochSchedule epochs;
 
+  // The epoch each currently-tabled gov proposal was first seen tabled — its expiry is
+  // tablingEpoch + govActionLifetime (a RATIFY best-effort input, #48). Pruned to the live tabled
+  // set so it stays bounded over a long replay.
+  private final Map<GovActionId, Long> tablingEpoch = new HashMap<>();
+
   public GenesisStakingReplay(
       LedgerState ledgerState, GovernanceTracker governance, EpochSchedule epochs) {
     this.ledgerState = ledgerState;
@@ -85,6 +92,39 @@ public final class GenesisStakingReplay {
     advanceEpochTo(point.slot());
     MultiEraStakingReplay.applyBlock(ledgerState, rawBlock);
     governance.applyBlock(point, rawBlock);
+    recordProposalTabling(point.slot());
+  }
+
+  /**
+   * Record the tabling epoch of every currently-tabled proposal (first-seen wins, so a proposal
+   * keeps the epoch it was tabled in across the epochs it stays open), then prune entries for
+   * proposals no longer tabled (enacted/expired/withdrawn) so the map stays bounded. A no-op without
+   * an epoch schedule.
+   */
+  private void recordProposalTabling(long slot) {
+    if (epochs == null) {
+      return;
+    }
+    long epoch = epochs.epochOf(slot);
+    var tabled = governance.govState().tabledProposals().keySet();
+    for (GovActionId id : tabled) {
+      tablingEpoch.putIfAbsent(id, epoch);
+    }
+    tablingEpoch.keySet().retainAll(tabled);
+  }
+
+  /**
+   * The epoch after which proposal {@code id} expires unenacted: {@code tablingEpoch +
+   * govActionLifetime} (the RATIFY {@code expiresAfter} best-effort input). 0 for an unknown id.
+   */
+  public long expiresAfter(GovActionId id, long govActionLifetime) {
+    Long tabledAt = tablingEpoch.get(id);
+    return tabledAt == null ? 0L : tabledAt + govActionLifetime;
+  }
+
+  /** The recorded tabling epoch per currently-tabled proposal (a defensive copy). */
+  public Map<GovActionId, Long> tablingEpochs() {
+    return Map.copyOf(tablingEpoch);
   }
 
   /**
