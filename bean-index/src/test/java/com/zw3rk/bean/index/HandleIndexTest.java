@@ -170,6 +170,30 @@ final class HandleIndexTest {
   }
 
   @Test
+  void recognizesHandlesUnderBothPolicies() {
+    // The default index recognises both the original and the DeMi policy (both network-agnostic).
+    AssetId original = new AssetId(AdaHandle.mainnetPolicy(), AdaHandle.classicAssetName("alice"));
+    AssetId demi = new AssetId(AdaHandle.demiPolicy(), AdaHandle.classicAssetName("bob"));
+    HandleIndex idx = new HandleIndex(); // all known policies
+    idx.apply(mintBlock(100, 0xA1, 0x10, addrA, original));
+    idx.apply(mintBlock(200, 0xB2, 0x11, addrB, demi));
+    assertArrayEquals(
+        addrA, idx.resolveCurrent("alice").orElseThrow(), "original-policy handle tracked");
+    assertArrayEquals(addrB, idx.resolveCurrent("bob").orElseThrow(), "DeMi-policy handle tracked");
+    assertEquals(2, idx.policies().size(), "two known policies (original + DeMi)");
+  }
+
+  @Test
+  void singlePolicyIndexIgnoresOtherPolicies() {
+    // A single-policy index ignores a handle minted under a different policy.
+    AssetId demi = new AssetId(AdaHandle.demiPolicy(), AdaHandle.classicAssetName("bob"));
+    HandleIndex idx = new HandleIndex(AdaHandle.mainnetPolicy()); // original only
+    idx.apply(mintBlock(100, 0xA1, 0x10, addrB, demi));
+    assertTrue(idx.resolveCurrent("bob").isEmpty(), "DeMi handle not under the configured policy");
+    assertEquals(0, idx.handleCount());
+  }
+
+  @Test
   void classicAndCip68SameNameAreOneHandle() {
     AssetId cip68 = new AssetId(policy, AdaHandle.cip68UserAssetName("cardano"));
     HandleIndex idx = new HandleIndex(policy);

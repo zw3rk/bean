@@ -73,8 +73,8 @@ public final class BeanIndexMain {
 
     // Historical $handle→address index (Workstream F): always-on, fed off the same bus as the index
     // so it tracks handle moves across the --immutabledb backfill + the live follow
-    // (rollback-aware).
-    // Mainnet handle policy for now; testnet policies are a follow-up.
+    // (rollback-aware). Recognises both ADA Handle policies (original + DeMi); both are
+    // network-agnostic (same id on preview/preprod/mainnet), so this works on every network.
     HandleIndex handleIndex = new HandleIndex();
     archiveBus.subscribe(
         event -> {
@@ -97,9 +97,10 @@ public final class BeanIndexMain {
       // to
       // pre-snapshot handles until they next move (asset supply is seeded inside
       // SnapshotBootstrap).
-      // The snapshot's handle-bearing outputs are exactly the index's matches under the handle
-      // policy.
-      handleIndex.seedFromSnapshot(index.matchesByPolicy(handleIndex.policy()), r.tip());
+      // The snapshot's handle-bearing outputs are the index's matches under each handle policy.
+      handleIndex.seedFromSnapshot(
+          handleIndex.policies().stream().flatMap(p -> index.matchesByPolicy(p).stream()).toList(),
+          r.tip());
       System.out.println(
           "[bean-index] bootstrapped "
               + r.entries()

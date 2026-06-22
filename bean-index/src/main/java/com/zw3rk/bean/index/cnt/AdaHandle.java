@@ -41,9 +41,13 @@ import java.util.Locale;
  * </ul>
  *
  * <p>The leading {@code $} is an off-chain display convention only — it is not part of the asset
- * name. The policy id is the mainnet ADA Handle policy by default; testnets use a different policy,
- * so the encoders are policy-agnostic and callers supply the policy when building an {@link
- * AssetId}.
+ * name. The encoders are policy-agnostic; callers supply the policy when building an {@link
+ * AssetId}. There are <b>two</b> live ADA Handle minting policies, and each is the <b>same on every
+ * network</b> (preview / preprod / mainnet — the minting script, hence its hash, is
+ * network-agnostic): the original {@link #MAINNET_POLICY_HEX} and the Decentralized-Minting {@link
+ * #DEMI_POLICY_HEX} (launched 2025). Source: KoraLabs {@code kora-labs-common} {@code
+ * src/handles/policies.ts} (HANDLE_POLICIES). {@link #allPolicies()} returns both — what a handle
+ * index should recognise.
  */
 public final class AdaHandle {
 
@@ -51,9 +55,32 @@ public final class AdaHandle {
   public static final String MAINNET_POLICY_HEX =
       "f0ff48bbb7bbe9d59a40f1ce90e9e9d0ff5002ec48f232b49ca0fb9a";
 
-  /** The ADA Handle mainnet minting-policy id (28 bytes). <b>Returns a copy.</b> */
+  /**
+   * The original ADA Handle minting-policy id (28 bytes; same on all networks). <b>Returns a
+   * copy.</b>
+   */
   public static byte[] mainnetPolicy() {
     return HexFormat.of().parseHex(MAINNET_POLICY_HEX);
+  }
+
+  /**
+   * The ADA Handle <b>Decentralized-Minting (DeMi)</b> policy id (KoraLabs, 2025) — the second live
+   * handle policy, same on every network ({@code isDeMi} in HANDLE_POLICIES).
+   */
+  public static final String DEMI_POLICY_HEX =
+      "6c32db33a422e0bc2cb535bb850b5a6e9a9572222056d6ddc9cbc26e";
+
+  /** The DeMi ADA Handle minting-policy id (28 bytes). <b>Returns a copy.</b> */
+  public static byte[] demiPolicy() {
+    return HexFormat.of().parseHex(DEMI_POLICY_HEX);
+  }
+
+  /**
+   * Every known ADA Handle minting policy (original + DeMi). Both are network-agnostic, so this is
+   * the full set a handle index should recognise on any network. <b>Returns fresh copies.</b>
+   */
+  public static List<byte[]> allPolicies() {
+    return List.of(mainnetPolicy(), demiPolicy());
   }
 
   private AdaHandle() {}

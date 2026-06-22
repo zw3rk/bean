@@ -61,7 +61,7 @@ public final class HandleIndex {
     }
   }
 
-  private final byte[] policy;
+  private final List<byte[]> policies; // every handle minting policy this index recognises
   private final int maxRollbackDepth;
   private final Map<String, byte[]> holder = new HashMap<>(); // handle -> current holder address
   private final Map<String, List<Move>> history =
@@ -69,21 +69,44 @@ public final class HandleIndex {
   private final Deque<Undo> undoLog = new ArrayDeque<>();
   private IndexPoint tip;
 
-  /** The mainnet ADA Handle policy, default rollback depth. */
+  /** All known ADA Handle policies (original + DeMi; network-agnostic), default rollback depth. */
   public HandleIndex() {
-    this(AdaHandle.mainnetPolicy());
+    this(AdaHandle.allPolicies());
   }
 
+  /** A single handle policy (convenience). */
   public HandleIndex(byte[] handlePolicy) {
-    this(handlePolicy, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    this(List.of(handlePolicy));
   }
 
   public HandleIndex(byte[] handlePolicy, int maxRollbackDepth) {
-    this.policy = Objects.requireNonNull(handlePolicy, "handlePolicy").clone();
+    this(List.of(handlePolicy), maxRollbackDepth);
+  }
+
+  public HandleIndex(List<byte[]> handlePolicies) {
+    this(handlePolicies, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+  }
+
+  public HandleIndex(List<byte[]> handlePolicies, int maxRollbackDepth) {
+    Objects.requireNonNull(handlePolicies, "handlePolicies");
+    if (handlePolicies.isEmpty()) {
+      throw new IllegalArgumentException("at least one handle policy is required");
+    }
     if (maxRollbackDepth < 1) {
       throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
     }
+    this.policies = handlePolicies.stream().map(byte[]::clone).toList();
     this.maxRollbackDepth = maxRollbackDepth;
+  }
+
+  /** Whether {@code asset} is a handle under any of this index's policies. */
+  private boolean isHandleAsset(AssetId asset) {
+    for (byte[] p : policies) {
+      if (AdaHandle.isHandle(asset, p)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // ================================ ingest ======================================================
@@ -95,8 +118,8 @@ public final class HandleIndex {
    * works from there forward (pre-snapshot moves are unknowable from a UTxO snapshot). No undo log
    * is created — a later {@link #apply} appends on top; a rollback into the seeded prefix is
    * refused. Without this, handle resolution after a snapshot bootstrap is blind to every existing
-   * handle until it next moves. Pass the snapshot's handle-policy matches (e.g. {@code
-   * index.matchesByPolicy(handleIndex.policy())}).
+   * handle until it next moves. Pass the snapshot's handle-policy matches (the union of {@code
+   * index.matchesByPolicy(p)} for each {@code p} in {@link #policies()}).
    */
   public void seedFromSnapshot(Iterable<Match> snapshotMatches, IndexPoint snapshotTip) {
     Objects.requireNonNull(snapshotTip, "snapshotTip");
@@ -104,7 +127,7 @@ public final class HandleIndex {
     for (Match m : snapshotMatches) {
       byte[] address = m.address();
       for (AssetId asset : m.assets().quantities().keySet()) {
-        if (AdaHandle.isHandle(asset, policy)) {
+        if (isHandleAsset(asset)) {
           String handle = AdaHandle.handleName(asset.assetName());
           holder.put(handle, address.clone());
           history.computeIfAbsent(handle, k -> new ArrayList<>()).add(new Move(address, slot));
@@ -131,7 +154,7 @@ public final class HandleIndex {
       }
       for (Transaction.Output out : btx.tx().outputs()) {
         for (AssetId asset : out.value().multiAsset().quantities().keySet()) {
-          if (AdaHandle.isHandle(asset, policy)) {
+          if (isHandleAsset(asset)) {
             blockHolder.put(AdaHandle.handleName(asset.assetName()), out.address());
           }
         }
@@ -193,9 +216,9 @@ public final class HandleIndex {
 
   // ================================ queries =====================================================
 
-  /** This index's handle minting-policy id. <b>Returns a copy.</b> */
-  public byte[] policy() {
-    return policy.clone();
+  /** This index's handle minting-policy ids. <b>Returns fresh copies.</b> */
+  public List<byte[]> policies() {
+    return policies.stream().map(byte[]::clone).toList();
   }
 
   public Optional<IndexPoint> tip() {
