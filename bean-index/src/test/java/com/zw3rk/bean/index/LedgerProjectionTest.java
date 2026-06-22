@@ -24,7 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /** Tier-2 ledger projection: pools, delegations, DReps, governance + rollback (rules 4/8). */
@@ -125,6 +127,31 @@ final class LedgerProjectionTest {
         "rollback restores the anchor");
 
     assertTrue(new LedgerProjection().poolMetadata(poolId).isEmpty(), "unknown pool → no anchor");
+  }
+
+  @Test
+  void seedPoolMetadataSeedsAnchorsAndTipThenApplyContinues() {
+    Cert.PoolRegister.MetadataRef ref =
+        new Cert.PoolRegister.MetadataRef("https://snapshot-pool/meta.json", Fixtures.hash32(0x0F));
+    String poolHex = HexFormat.of().formatHex(poolId);
+    LedgerProjection p = new LedgerProjection();
+    IndexPoint snap = Fixtures.point(5_000, 0xEE);
+
+    // Settled seed from a snapshot's pool set: the anchor is present and the tip is set, with no
+    // undo entry (a rollback into the prefix is refused).
+    p.seedPoolMetadata(Map.of(poolHex, ref), snap);
+    assertEquals(1, p.poolAnchors().size());
+    assertEquals("https://snapshot-pool/meta.json", p.poolMetadata(poolId).orElseThrow().url());
+    assertEquals(snap, p.tip().orElseThrow(), "seed sets the tip");
+
+    // A later block folds the post-snapshot tail on top of the seeded prefix.
+    p.apply(
+        new IngestBlock(
+            Fixtures.point(6_000, 0xB6),
+            1,
+            List.of(Fixtures.btx(Fixtures.txCerts(0x30, List.of(new Cert.RegDRep(drep, 500L)))))));
+    assertEquals(6_000, p.tip().orElseThrow().slot());
+    assertEquals(1, p.poolAnchors().size(), "the seeded pool anchor survives a follow-on apply");
   }
 
   @Test

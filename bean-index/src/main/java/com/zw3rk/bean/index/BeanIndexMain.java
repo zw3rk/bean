@@ -36,8 +36,10 @@ import com.zw3rk.bean.index.ingest.N2nBlockSource;
 import com.zw3rk.bean.index.node.N2cClient;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.HashMap;
@@ -91,8 +93,10 @@ public final class BeanIndexMain {
     // fold. The backfill below and the live follower then resume from the seeded tip.
     String snapshotDir = opts.get("--snapshot");
     int networkId = networkId(opts.getOrDefault("--network", "preview"));
+    IndexPoint snapshotTip = null;
     if (snapshotDir != null) {
       SnapshotBootstrap.Result r = SnapshotBootstrap.run(index, Path.of(snapshotDir), networkId);
+      snapshotTip = r.tip();
       // Seed the historical handle index from the snapshot UTxO so $handle resolution isn't blind
       // to
       // pre-snapshot handles until they next move (asset supply is seeded inside
@@ -114,13 +118,26 @@ public final class BeanIndexMain {
     // the followed blocks into a LedgerProjection and archive each new pool/DRep/governance anchor
     // (fetch + fail-closed verify + content-addressed blob + a metadata_anchor row). Wired off the
     // same ChainEventBus the index folds, so it covers the --immutabledb backfill tail + the live
-    // follow. (Anchors from blocks before the snapshot point aren't seen — the projection starts
-    // empty; seeding it from the snapshot's pool/DRep/gov state is a follow-up.) The deploy points
-    // --anchor-archive-clickhouse at Box A's ClickHouse over the private vSwitch.
+    // follow. Pre-snapshot pools' metadata anchors ARE seeded from the snapshot's ledger state
+    // below (so the archive isn't blind to them); seeding DRep/governance anchors from the
+    // snapshot's VState/ConwayGovState is the next increment (they're Conway-native, so a
+    // from-genesis fold already sees them). The deploy points --anchor-archive-clickhouse at Box
+    // A's
+    // ClickHouse over the private vSwitch.
     String network = opts.getOrDefault("--network", "preview");
     MetadataAnchorSink anchorSink = anchorSink(opts);
     if (anchorSink != null) {
       LedgerProjection projection = new LedgerProjection();
+      if (snapshotDir != null && snapshotTip != null) {
+        // Seed pre-snapshot pools' SMASH metadata anchors from the snapshot's PState so the archive
+        // covers them, not just pools that re-register after the snapshot point.
+        byte[] snapState = Files.readAllBytes(Path.of(snapshotDir).resolve("state"));
+        projection.seedPoolMetadata(SnapshotLoader.loadStakePoolMetadata(snapState), snapshotTip);
+        System.out.println(
+            "[bean-index] seeded "
+                + projection.poolAnchors().size()
+                + " pool metadata anchors from snapshot");
+      }
       Path blobDir = Path.of(opts.getOrDefault("--anchor-blob-dir", "anchor-blobs"));
       AnchorArchiveJob archiveJob =
           new AnchorArchiveJob(

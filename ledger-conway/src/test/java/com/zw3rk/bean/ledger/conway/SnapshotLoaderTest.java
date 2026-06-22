@@ -18,10 +18,14 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -174,5 +178,47 @@ final class SnapshotLoaderTest {
         .writeBytes(hash)
         .writeUInt(99) // blockNo (present for well-formedness; loadChainPoint stops after hash)
         .toByteArray();
+  }
+
+  // ---- spsMetadata (the pool metadata anchor, StakePoolState index 7) ----
+  // A StakePoolState = [vrf, pledge, cost, margin, accountId, owners, relays, spsMetadata];
+  // stakePoolStateMetadata skips fields 0-6 and decodes field 7. The full PState walk is pinned
+  // against the real Preview snapshot by SnapshotLoaderIT (277 pools' anchors decoded).
+
+  private static CborWriter stakePoolStatePrefix() {
+    return new CborWriter()
+        .writeArrayHeader(8)
+        .writeBytes(new byte[32]) // 0 spsVrf
+        .writeUInt(0) // 1 spsPledge
+        .writeUInt(0) // 2 spsCost
+        .writeUInt(0) // 3 spsMargin (placeholder; skipped)
+        .writeBytes(new byte[28]) // 4 spsAccountId
+        .writeArrayHeader(0) // 5 spsOwners
+        .writeArrayHeader(0); // 6 spsRelays
+  }
+
+  @Test
+  void decodesInlinePoolMetadataAnchor() {
+    byte[] hash = new byte[32];
+    Arrays.fill(hash, (byte) 0xAB);
+    byte[] cbor =
+        stakePoolStatePrefix()
+            .writeArrayHeader(2) // 7 spsMetadata = inline PoolMetadata [url, hash]
+            .writeText("https://pool.example/meta.json")
+            .writeBytes(hash)
+            .toByteArray();
+    Cert.PoolRegister.MetadataRef m =
+        SnapshotLoader.stakePoolStateMetadata(new CborReader(MemorySegment.ofArray(cbor)));
+    assertEquals("https://pool.example/meta.json", m.url());
+    assertArrayEquals(hash, m.hash());
+  }
+
+  @Test
+  void poolWithoutMetadataYieldsNull() {
+    byte[] cbor =
+        stakePoolStatePrefix().writeNull().toByteArray(); // 7 spsMetadata = SNothing (null)
+    assertNull(SnapshotLoader.stakePoolStateMetadata(new CborReader(MemorySegment.ofArray(cbor))));
+    byte[] empty = stakePoolStatePrefix().writeArrayHeader(0).toByteArray(); // SNothing as []
+    assertNull(SnapshotLoader.stakePoolStateMetadata(new CborReader(MemorySegment.ofArray(empty))));
   }
 }

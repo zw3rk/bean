@@ -749,6 +749,90 @@ public final class SnapshotLoader {
   }
 
   /**
+   * Each <b>currently-registered</b> pool's on-chain metadata anchor (the {@code pool_metadata =
+   * [url, hash]} from its registration), keyed by pool-id hex — the same verified {@code PState →
+   * psStakePools} walk as {@link #loadStakePoolParams}, reading {@code spsMetadata} (index 7, a
+   * {@code StrictMaybe PoolMetadata}). Pools registered without metadata are omitted. This seeds
+   * the bean-index anchor archive (Workstream E) with pre-snapshot pools' SMASH metadata —
+   * otherwise invisible until a pool happens to re-register after the snapshot point.
+   */
+  public static Map<String, Cert.PoolRegister.MetadataRef> loadStakePoolMetadata(
+      byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    enterAndSkipTo(r, 1); // EpochState    -> LedgerState
+    r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
+    r.readArrayHeader(); // CertState   = [VState, PState, DState]
+    r.skipValue(); // VState (index 0)
+    r.readArrayHeader(); // PState = [psVRFKeyHashes, psStakePools, …]
+    r.skipValue(); // psVRFKeyHashes (index 0)
+    HexFormat hex = HexFormat.of();
+    Map<String, Cert.PoolRegister.MetadataRef> meta = new HashMap<>();
+    long n = r.readMapHeader(); // psStakePools = {poolId => StakePoolState}
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      Cert.PoolRegister.MetadataRef m = stakePoolStateMetadata(r);
+      if (m != null) {
+        meta.put(hex.formatHex(poolId), m);
+      }
+    }
+    return meta;
+  }
+
+  /**
+   * The {@code spsMetadata} (index 7) of one {@code StakePoolState = [spsVrf, spsPledge, spsCost,
+   * spsMargin, spsAccountId, spsOwners, spsRelays, spsMetadata]} — a {@code StrictMaybe
+   * PoolMetadata} — as a {@code [url, hash]} anchor, or {@code null} if the pool registered with
+   * none. Fields 0-6 are skipped by structure. Package-visible for the unit test.
+   */
+  static Cert.PoolRegister.MetadataRef stakePoolStateMetadata(CborReader r) {
+    long len = r.readArrayHeader();
+    for (int i = 0; i < 7; i++) {
+      r.skipValue(); // 0 vrf, 1 pledge, 2 cost, 3 margin, 4 accountId, 5 owners, 6 relays
+    }
+    Cert.PoolRegister.MetadataRef m = readStrictMaybePoolMetadata(r); // 7 spsMetadata
+    for (long i = 8; i < len; i++) {
+      r.skipValue();
+    }
+    return m;
+  }
+
+  /**
+   * Decode a {@code StrictMaybe PoolMetadata}, tolerant of how the snapshot encodes it: a CBOR
+   * {@code null} (block-style SNothing), an empty array {@code []} (SNothing), an inline {@code
+   * [url, hash]} (SJust as the PoolMetadata directly), or a one-element wrapper {@code [[url,
+   * hash]]} (SJust). Returns {@code null} for SNothing. The real encoding is pinned by
+   * SnapshotLoaderIT.
+   */
+  private static Cert.PoolRegister.MetadataRef readStrictMaybePoolMetadata(CborReader r) {
+    if (r.peekMajorType() == 7) { // CBOR null → SNothing
+      r.readNull();
+      return null;
+    }
+    long len = r.readArrayHeader();
+    if (len == 0) {
+      return null; // SNothing as []
+    }
+    if (r.peekMajorType() == 3) { // inline PoolMetadata: [url(text), hash(bytes)]
+      String url = r.readTextString();
+      byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      for (long i = 2; i < len; i++) {
+        r.skipValue();
+      }
+      return new Cert.PoolRegister.MetadataRef(url, hash);
+    }
+    r.readArrayHeader(); // wrapper [[url, hash]] → the inner PoolMetadata
+    String url = r.readTextString();
+    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    for (long i = 1; i < len; i++) {
+      r.skipValue();
+    }
+    return new Cert.PoolRegister.MetadataRef(url, hash);
+  }
+
+  /**
    * The relays of one {@code StakePoolState = [spsVrf, spsPledge, spsCost, spsMargin, spsAccountId,
    * spsOwners, spsRelays, spsMetadata]} (index 6, a {@code [* relay]}). Fields 0-5 + the trailing
    * metadata are skipped by structure. Package-visible for the unit test.

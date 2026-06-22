@@ -371,4 +371,30 @@ final class SnapshotLoaderIT {
       assertTrue(ru.totalRewards() > 0, "a complete update should distribute some rewards");
     }
   }
+
+  @Test
+  @Timeout(60)
+  void loadsStakePoolMetadataFromSnapshot() throws IOException {
+    Path stateFile = Path.of(System.getProperty("snapshot.state", DEFAULT_STATE));
+    Assumptions.assumeTrue(
+        Files.isRegularFile(stateFile), "snapshot state file not present: " + stateFile);
+
+    byte[] state = Files.readAllBytes(stateFile);
+    Map<String, Cert.PoolRegister.MetadataRef> meta = SnapshotLoader.loadStakePoolMetadata(state);
+    System.out.println("[SnapshotLoaderIT] pools with metadata=" + meta.size());
+    meta.entrySet().stream()
+        .limit(5)
+        .forEach(e -> System.out.println("  " + e.getKey() + " -> " + e.getValue().url()));
+
+    // Many Preview pools register a SMASH metadata anchor; a mis-decode would throw or yield
+    // garbage URLs / wrong-length hashes. This pins the StrictMaybe PoolMetadata encoding.
+    assertTrue(meta.size() > 5, "Preview has many pools with metadata, got " + meta.size());
+    meta.values()
+        .forEach(
+            m -> {
+              assertEquals(32, m.hash().length, "metadata hash must be Blake2b-256 (32 bytes)");
+              assertFalse(m.url().isBlank(), "metadata url must be non-blank");
+              assertTrue(m.url().length() < 200, "metadata url must be a sane length: " + m.url());
+            });
+  }
 }

@@ -117,6 +117,26 @@ public final class LedgerProjection {
 
   // ================================ ingest ======================================================
 
+  /**
+   * Seed the pool metadata anchors from a node snapshot's registered-pool set (e.g. {@link
+   * com.zw3rk.bean.ledger.conway.SnapshotLoader#loadStakePoolMetadata}) as a settled prefix,
+   * and set the tip. No undo log is created — a later {@link #apply} folds the post-snapshot tail
+   * on top; a rollback into the seeded prefix is refused. Without this the anchor archive
+   * (Workstream E) is blind to pre-snapshot pools' SMASH metadata until each pool happens to
+   * re-register.
+   *
+   * <p>Scope: pool metadata only. Seeding DRep / governance anchors from the snapshot's VState /
+   * ConwayGovState is the next increment (those are Conway-native, so a from-genesis fold already
+   * sees them; the gap is purely the snapshot-bootstrap path).
+   */
+  public void seedPoolMetadata(
+      Map<String, Cert.PoolRegister.MetadataRef> anchors, IndexPoint snapshotTip) {
+    Objects.requireNonNull(anchors, "anchors");
+    Objects.requireNonNull(snapshotTip, "snapshotTip");
+    poolMetadata.putAll(anchors);
+    this.tip = snapshotTip;
+  }
+
   /** Fold one block's certificates + governance (valid transactions only). */
   public void apply(IngestBlock block) {
     Objects.requireNonNull(block, "block");
