@@ -1,0 +1,121 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.replay;
+
+import com.zw3rk.bean.cbor.CborReader;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * The pre-Conway protocol-parameter update mechanism (P2 of #47/#50) — the Shelley→Babbage PPUP
+ * rule, by which the federated genesis keys change protocol parameters mid-era (the era hard forks
+ * are handled separately in P3). The transaction body's {@code update} field (key 6) is
+ *
+ * <pre>
+ *   update = [ proposed_protocol_parameter_updates, epoch ]
+ *   proposed_protocol_parameter_updates = { genesis_keyhash =&gt; protocol_param_update }
+ *   protocol_param_update = { uint =&gt; value }     ; param index =&gt; new value
+ * </pre>
+ *
+ * and an update is <b>adopted</b> at the target epoch boundary iff at least {@code updateQuorum}
+ * genesis keys proposed the <em>identical</em> {@code protocol_param_update} (the Shelley UPEC
+ * rule). This class is the era-agnostic <em>mechanism</em>: decode the proposals, find the quorum
+ * winner, and extract its scalar deltas via a supplied per-era index→cli-key map (P3 grounds the
+ * actual per-era maps — the index sets differ Shelley vs Alonzo vs Babbage).
+ */
+public final class PreConwayPParamUpdate {
+
+  private static final HexFormat HEX = HexFormat.of();
+  private static final int UPDATE_KEY = 6; // transaction_body key 6 = update
+
+  /** The {@code update} field: each genesis key's raw {@code protocol_param_update}, + the target epoch. */
+  public record Proposals(Map<String, byte[]> byGenesisKey, long targetEpoch) {
+    public Proposals {
+      byGenesisKey = Map.copyOf(byGenesisKey);
+    }
+  }
+
+  private PreConwayPParamUpdate() {}
+
+  /** Decode the {@code update} field (body key 6), or empty if the body has none. */
+  public static Optional<Proposals> decode(byte[] txBodyBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(txBodyBytes));
+    long n = r.readMapHeader();
+    for (long i = 0; i < n; i++) {
+      long key = r.readUInt();
+      if (key != UPDATE_KEY) {
+        r.skipValue();
+        continue;
+      }
+      r.readArrayHeader(); // [ proposals, epoch ]
+      long proposers = r.readMapHeader();
+      Map<String, byte[]> byKey = new LinkedHashMap<>();
+      for (long j = 0; j < proposers; j++) {
+        byte[] genesisKey = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        byte[] ppupdate = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // raw, for quorum grouping
+        byKey.put(HEX.formatHex(genesisKey), ppupdate);
+      }
+      long targetEpoch = r.readUInt();
+      return Optional.of(new Proposals(byKey, targetEpoch));
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * The {@code protocol_param_update} that ≥ {@code quorum} genesis keys proposed identically (the
+   * UPEC winner), or empty if none reaches quorum. Grouped by the verbatim update bytes.
+   */
+  public static Optional<byte[]> quorumWinner(Proposals proposals, long quorum) {
+    Map<String, Long> votes = new LinkedHashMap<>();
+    Map<String, byte[]> byHex = new LinkedHashMap<>();
+    for (byte[] ppupdate : proposals.byGenesisKey().values()) {
+      String hex = HEX.formatHex(ppupdate);
+      votes.merge(hex, 1L, Long::sum);
+      byHex.putIfAbsent(hex, ppupdate);
+    }
+    return votes.entrySet().stream()
+        .filter(e -> e.getValue() >= quorum)
+        .map(e -> byHex.get(e.getKey()))
+        .findFirst();
+  }
+
+  /**
+   * The scalar deltas of a {@code protocol_param_update}, mapped from its param indices to the
+   * cli-key names {@link PParamsState} uses, via the era's {@code indexToKey} map (P3). Only
+   * uint-valued entries are extracted (the scalar params); rational/structured entries (a0, rho,
+   * cost models) are skipped — they are not part of the cert's compared scalar surface.
+   */
+  public static Map<String, Long> scalarDelta(byte[] ppupdate, Map<Integer, String> indexToKey) {
+    CborReader r = new CborReader(MemorySegment.ofArray(ppupdate));
+    long n = r.readMapHeader();
+    Map<String, Long> delta = new LinkedHashMap<>();
+    for (long i = 0; i < n; i++) {
+      int index = (int) r.readUInt();
+      String key = indexToKey.get(index);
+      if (key != null && r.peekMajorType() == 0) { // major type 0 = unsigned int (a scalar)
+        delta.put(key, r.readUInt());
+      } else {
+        r.skipValue();
+      }
+    }
+    return delta;
+  }
+}
