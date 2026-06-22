@@ -89,6 +89,33 @@ pole). That scoping is what makes this tractable in increments.
 | 8 | Wire it all — from-genesis replay builds the full staking+gov state; arm `RatifyMonitor`/`LiveRatifyInputs` from genesis (no `snapshots==null` block). | #46 |
 | 9 | **CERTIFY** — replay the real Preprod `ImmutableDb` (have it; 5852 chunks) to a real historical enactment beyond E+1; compare reward balances + the RATIFY candidate to a `cardano-node` oracle per epoch. A clean real-change boundary unblocks the flip (#34). | #47 |
 
+## Revised shape (Increment-1/2 finding — 2026-06-22)
+
+Inspecting `LedgerStateTest` shows the staking **computation** is *already built and
+tested*: `registersDelegatesAndRegistersPool`,
+`applyTransactionAddsOutputStakeToTheStakingCredential` /
+`…ConsumesSpentInputStake`, `seedUtxoSeedsStake`, `tickEpochRotatesSetFromOldMark`,
+`tickEpochFreezesLiveDelegatedStakeIntoTheFutureDistribution`. So the per-credential
+UTxO stake + delegation join + snapshot rotation (the old Increments 1/2/5
+*computation*) need no new code — they are regression-guarded (Increment 1 added
+the pre-Conway tag-0 decode + era-neutrality framing, `MultiEraStakeFoldTest`).
+
+**The genuine remaining work, re-scoped:**
+
+1. **Integration driver (keystone, was Incr 2+3)** — a from-genesis driver that
+   drives **`LedgerState`** (UTxO+stake via `applyTransaction`, certs via
+   `applyStakeCerts`, per-pool block counts via era-dispatched header issuer →
+   `recordBlock`, epoch boundaries via `tickEpoch`) over multi-era blocks from an
+   **empty seed**. Today the from-genesis replay drives the **coin-only
+   `CoinUtxoMap`** (no stake credential) — so per-credential stake cannot come
+   from it; `LedgerState`'s on-heap `IncrementalStake` must be driven instead.
+   Reuses `ConwayTx.decodeBodies(…, preConway)` (multi-era) + `MultiEraReplay`'s
+   block iteration. (On-heap stake scale: fine for Preprod; mainnet wants the
+   ADR-0006 off-heap ladder — out of scope for the cert.)
+2. **Reward era-gating (Incr 4)** — the 🔴 d-parameter/overlay + 🟡 MIR (above).
+3. **Gov-from-genesis (Incr 6)** + **era boundaries (Incr 7)**.
+4. **Certification (Incr 9)**.
+
 ## Certification method (Increment 9)
 
 Chain-as-oracle, the same discipline used for G1/phase-1: drive the from-genesis
