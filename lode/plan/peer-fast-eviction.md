@@ -5,7 +5,25 @@ title: "Fast peer-quality eviction — keep the producer caught-up under real P2
 
 # Fast peer-quality eviction + scoring (where #76 left off)
 
-**Date:** 2026-06-22 · **Status:** scoped · **Owner:** producer convergence
+**Date:** 2026-06-22 · **Status:** implemented (fast-eviction + tests); A/B + producer validation pending
+· **Owner:** producer convergence
+
+## 0. Implementation (this change)
+
+- `PeerHealth` (pure classifier) + `PeerHealthMonitor` (advance-tracking from `candidateTips()`
+  snapshots + eviction cool-down) in `node/p2p/`; TDD (`PeerHealthTest` 13, `PeerHealthMonitorTest`).
+- `MultiPeerFollower.follow` now ticks every `HEALTH_TICK_MILLIS=4 s`: evict peers that fell
+  sustainedly behind the field / went silent, top up at once, cooldown-skip the just-evicted; the
+  60 s re-select and the 150 s watchdog stay (the latter now only a global backstop). Testable seam
+  `healthTick(...)` + `MultiPeerFollowerTest` + `Regression_slow_peer_keeps_follow_behind` (evicted
+  at ~12 s, not 150 s).
+- Quality/replacement (part 2): the cooldown composes with StickyPeers (#76) delivery-ranking — an
+  evicted slow peer's `servedAtMillis` is stale so it churns cold; top-up draws from the
+  stake-weighted ledger sample. **Peer-sharing into the live supplier is split to #97** (a diversity
+  enhancement; the protocol exists in `sync/`; not on the orphan-fix critical path).
+- Gate (part 3): `ForgeSyncGate` verified to skip-not-mint when behind (existing tests); left as the
+  backstop (tightening `MAX_SLOTS_BEHIND` wouldn't catch the running-max-stale orphan + risks false
+  post-reorg suppression).
 
 ## 1. Problem — root cause established by the parallel-follower experiment
 
