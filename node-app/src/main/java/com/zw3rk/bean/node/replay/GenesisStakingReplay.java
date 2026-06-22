@@ -407,14 +407,24 @@ public final class GenesisStakingReplay {
     // (DRep / SPO / committee ratio vs threshold, prev-action chain) — to pin down why a chain-ratified
     // proposal is not ratified by bean. Read-only; off unless the flag is set.
     if (RATIFY_EXPLAIN && !governance.govState().tabledProposals().isEmpty()) {
+      System.out.printf(
+          "[ratify-explain] epoch %d delegations=%d registeredDReps=%d dRepDist=%d totalDRepStake=%d%n",
+          epoch,
+          governance.delegationState().delegations().size(),
+          governance.delegationState().registeredDReps().size(),
+          live.dRepDistribution().perDRep().size(),
+          live.dRepDistribution().perDRep().values().stream().mapToLong(Long::longValue).sum());
       for (GovernanceEnactment.ProposalDiagnostic d :
           GovernanceEnactment.explain(governance.govState(), servedPParams, enactRelation, live)) {
         System.out.printf(
-            "[ratify-explain] epoch %d %s accept=%b prev=%b dRep=%s(%b) spo=%s(%b) cc=%s(%b)%n",
+            "[ratify-explain] epoch %d %s accept=%b prev=%b dRepVotes=%d/yes=%d dRep=%s(%b)"
+                + " spo=%s(%b) cc=%s(%b)%n",
             epoch,
             d.action(),
             d.accept(),
             d.prevExpected(),
+            d.dRepVoteCount(),
+            d.dRepYesCount(),
             d.dRepRatio(),
             d.dRepOk(),
             d.spoRatio(),

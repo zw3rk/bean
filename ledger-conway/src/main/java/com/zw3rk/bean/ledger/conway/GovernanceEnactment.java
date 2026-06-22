@@ -157,7 +157,9 @@ public final class GovernanceEnactment {
       boolean spoOk,
       boolean committeeOk,
       boolean prevExpected,
-      boolean accept) {}
+      boolean accept,
+      int dRepVoteCount,
+      long dRepYesCount) {}
 
   /** Compute a {@link ProposalDiagnostic} for every tabled proposal (see the record doc). */
   public static List<ProposalDiagnostic> explain(
@@ -196,6 +198,7 @@ public final class GovernanceEnactment {
           RatifyThresholds.accepts(
               RatifyThresholds.committeeThreshold(action, quorum, healthy, bootstrap), committeeRatio);
       boolean prevExpected = RatifyRules.prevActionAsExpected(action, enacted);
+      long dRepYes = votes.dRepVotes().values().stream().filter(v -> v == Vote.YES).count();
       out.add(
           new ProposalDiagnostic(
               id,
@@ -207,7 +210,9 @@ public final class GovernanceEnactment {
               spoOk,
               committeeOk,
               prevExpected,
-              prevExpected && dRepOk && spoOk && committeeOk));
+              prevExpected && dRepOk && spoOk && committeeOk,
+              votes.dRepVotes().size(),
+              dRepYes));
     }
     return out;
   }
