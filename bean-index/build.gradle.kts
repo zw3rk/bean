@@ -1,5 +1,6 @@
 plugins {
     id("cardano-bean.java-conventions")
+    application
 }
 
 // bean-index is an optional, first-party history/analytics indexer (ADR-0011). It runs alongside a
@@ -17,6 +18,14 @@ dependencies {
     implementation(project(":network-protocols"))
 
     testImplementation(project(":testkit"))
+}
+
+// Deployable entrypoint (`make dist-index`): the `application` plugin's `installDist` produces a
+// self-contained `bin/bean-index` + `lib/` bundle (mirrors bean-wallet). The generated launcher
+// carries `--enable-native-access` for storage's IndexSegment mmap + ledger-conway's snapshot mmap.
+application {
+    mainClass.set("com.zw3rk.bean.index.BeanIndexMain")
+    applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
 }
 
 // bean-index backs the index off-heap with storage's IndexSegment (mmap via the Foreign Function &
