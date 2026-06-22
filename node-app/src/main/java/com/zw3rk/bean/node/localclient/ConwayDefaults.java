@@ -23,7 +23,7 @@ import com.zw3rk.bean.cbor.CborWriter;
  * real snapshot pparams are loaded. Extracted from {@code LocalStateQueryDispatcher} so the
  * dispatcher does wire dispatch only, not also carry a hardcoded 31-field parameter table.
  */
-final class ConwayDefaults {
+public final class ConwayDefaults {
 
   private ConwayDefaults() {}
 
@@ -45,7 +45,7 @@ final class ConwayDefaults {
    * is field 31. (The current cardano-ledger HEAD {@code Conway/PParams.hs} encodes a newer,
    * divergent 30-field layout — poolVT 4, no ref-script field — so we follow the live wire here.)
    */
-  static byte[] pparams() {
+  public static byte[] pparams() {
     CborWriter w = new CborWriter().writeArrayHeader(31);
     w.writeUInt(44); // 1 minFeeA
     w.writeUInt(155_381); // 2 minFeeB
