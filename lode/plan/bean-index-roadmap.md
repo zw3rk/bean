@@ -10,6 +10,9 @@ title: "bean-index — remaining-work roadmap (post-implementation)"
   *left*, honestly bucketed by **what each item actually depends on** — not the vague "needs a live node" I
   first used.
 - **Date:** 2026-06-20
+- **Leios/Dijkstra support** (a distinct, larger workstream) has its own plan:
+  [bean-index-leios.md](bean-index-leios.md) — bean-index is Conway-only today and skips
+  Dijkstra blocks; that plan covers RB ledger ingest + the endorser-block/vote index.
 
 ## Progress — roadmap execution (2026-06-20)
 
