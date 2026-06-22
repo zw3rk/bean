@@ -76,6 +76,11 @@ public final class PeerSelectionLoop {
   /** Cool-off ceiling — a repeatedly-dead address is held out of re-discovery at most this long. */
   public static final long COOLOFF_MAX_NANOS = 1_800_000_000_000L; // 30 min
 
+  /**
+   * Cap on tracked cool-off addresses — bounds memory against a long tail of distinct dead peers.
+   */
+  public static final int MAX_COOLOFF_ENTRIES = 8192;
+
   private final ConnectionManager connectionManager;
   private final PeerSelectionPolicy policy;
   private final Executor jobExecutor;
@@ -350,10 +355,16 @@ public final class PeerSelectionLoop {
     } else {
       metrics.recordFailure(peer); // a failing peer is deprioritised by byQuality
       if (connectFailures.merge(peer, 1, Integer::sum) >= MAX_CONNECT_RETRIES) {
-        known.remove(peer);
         connectFailures.remove(peer);
         metrics.clearFailures(peer);
-        coolOff(peer); // forgotten after N strikes — hold it out of re-discovery for a backoff
+        // A local root is a permanent bootstrap anchor — never forgotten (so `known` cannot drain
+        // to
+        // empty and wedge with no peer to retry); it just retries in bursts. Everything else is
+        // forgotten + held out of re-discovery for a backoff.
+        if (!localRoots.contains(peer)) {
+          known.remove(peer);
+          coolOff(peer);
+        }
       }
     }
   }
@@ -404,8 +415,11 @@ public final class PeerSelectionLoop {
       ipDemoteHot.remove(peer);
       ipDemoteWarm.remove(peer);
       metrics.recordFailure(peer);
-      known.remove(peer); // a peer that dropped us is gone from known until re-discovered…
-      coolOff(peer); // …and held out of re-discovery for a backoff, so we don't immediately re-dial
+      if (!localRoots.contains(peer)) {
+        known.remove(peer); // a peer that dropped us is gone from known until re-discovered…
+        coolOff(peer); // …held out of re-discovery for a backoff, so we don't immediately re-dial
+      }
+      // …but a local root stays in known (a permanent bootstrap anchor) and is retried.
     }
   }
 
@@ -414,6 +428,15 @@ public final class PeerSelectionLoop {
     int strikes = cooloffStrikes.merge(peer, 1, Integer::sum);
     long backoff = Math.min(COOLOFF_MAX_NANOS, COOLOFF_BASE_NANOS << Math.min(strikes - 1, 16));
     cooloffUntilNanos.put(peer, System.nanoTime() + backoff);
+    // Bound memory: an actively dialing node sees a long tail of distinct dead addresses over time,
+    // and cooloffStrikes persists across expiry (to escalate a relapse). Cap it — evicting the
+    // oldest
+    // tracked addresses (insertion order) — so it cannot grow without bound.
+    while (cooloffStrikes.size() > MAX_COOLOFF_ENTRIES) {
+      PeerAddress oldest = cooloffStrikes.keySet().iterator().next();
+      cooloffStrikes.remove(oldest);
+      cooloffUntilNanos.remove(oldest);
+    }
   }
 
   /** Whether an address is still cooling off (prunes its expiry entry once it lapses). */

@@ -246,6 +246,25 @@ final class PeerSelectionLoopTest {
   }
 
   @Test
+  void aLocalRootIsNeverForgottenEvenWhenItKeepsFailing() {
+    PeerAddress root = peer(2); // a local root that never connects
+    FakeCm cm = new FakeCm(Set.of(root), List.of());
+    PeerSelectionLoop loop =
+        new PeerSelectionLoop(
+            cm,
+            targets(3, 2, 0),
+            PeerSelectionPolicy.deterministic(),
+            INLINE,
+            peers(1, 3), // churnable root peers
+            Set.of(root)); // local root — the protected bootstrap anchor
+    loop.runUntilSettled(100);
+    assertTrue(
+        loop.knownPeers().contains(root),
+        "a local root is never forgotten — known cannot drain to empty + wedge with no peer to"
+            + " retry");
+  }
+
+  @Test
   void aForgottenAddressCoolingOffIsNotReAdmittedFromPeerSharing() {
     PeerAddress dead = publicPeer(2); // public (passes PS-1) so the cool-off is the ONLY gate
     // publicPeer(2) never connects, and PeerSharing keeps re-offering it.

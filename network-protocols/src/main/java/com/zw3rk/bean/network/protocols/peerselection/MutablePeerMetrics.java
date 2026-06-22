@@ -53,6 +53,11 @@ public final class MutablePeerMetrics implements PeerMetrics {
   /** How long a delivery keeps its bonus before lapsing to neutral (90 s). */
   public static final long DELIVER_WINDOW_NANOS = 90_000_000_000L;
 
+  /**
+   * Size past which lapsed delivery stamps are pruned — bounds memory against churned deliverers.
+   */
+  private static final int MAX_SERVED_ENTRIES = 1024;
+
   private final Map<PeerAddress, Integer> failures = new ConcurrentHashMap<>();
   private final Set<PeerAddress> tepid = ConcurrentHashMap.newKeySet();
   private final Map<PeerAddress, Long> lastServedNanos = new ConcurrentHashMap<>();
@@ -75,7 +80,13 @@ public final class MutablePeerMetrics implements PeerMetrics {
 
   /** Record that {@code peer} just delivered a fresh tip/block — a decaying quality bonus. */
   public void markServed(PeerAddress peer) {
-    lastServedNanos.put(peer, System.nanoTime());
+    long now = System.nanoTime();
+    lastServedNanos.put(peer, now);
+    // Bound memory: drop stamps whose bonus has already lapsed (they no longer affect quality) once
+    // the map grows past the cap — so a long churn of distinct deliverers cannot accumulate.
+    if (lastServedNanos.size() > MAX_SERVED_ENTRIES) {
+      lastServedNanos.entrySet().removeIf(e -> now - e.getValue() >= DELIVER_WINDOW_NANOS);
+    }
   }
 
   @Override
