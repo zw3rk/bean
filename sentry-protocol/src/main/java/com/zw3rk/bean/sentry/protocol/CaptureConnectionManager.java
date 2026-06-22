@@ -41,6 +41,13 @@ import java.util.Optional;
  */
 final class CaptureConnectionManager implements ConnectionManager {
 
+  /**
+   * Dial with a short read timeout so a peer that accepts TCP but never completes the N2N handshake
+   * (a dead/non-serving endpoint discovered via PeerSharing) fails fast instead of holding a slot
+   * for the full steady-state timeout; raised to the follow timeout once the handshake completes.
+   */
+  private static final int HANDSHAKE_READ_TIMEOUT_MILLIS = 5_000;
+
   private final Network network;
   private final int connectTimeoutMillis;
   private final int readTimeoutMillis;
@@ -139,11 +146,17 @@ final class CaptureConnectionManager implements ConnectionManager {
     InetSocketAddress sa = peer.socketAddress();
     Mux mux = null;
     try {
+      // Dial with the short handshake timeout so a non-responsive peer fails fast (raised to the
+      // steady-state follow timeout below, once the handshake completes). NB: connectTcp already
+      // started the ingress loop — calling start() again would spawn a SECOND mux-ingress thread
+      // that
+      // races bearer reads (phantom "0 SDUs" drops); one ingress thread per bearer.
       mux =
-          Mux.connectTcp(sa.getHostString(), sa.getPort(), connectTimeoutMillis, readTimeoutMillis);
-      // NB: connectTcp already started the ingress loop — calling start() again spawns a SECOND
-      // mux-ingress thread that races bearer reads and times out idle, logging phantom "0 SDUs"
-      // drops (the duplicate never wins a read). One ingress thread per bearer.
+          Mux.connectTcp(
+              sa.getHostString(),
+              sa.getPort(),
+              connectTimeoutMillis,
+              HANDSHAKE_READ_TIMEOUT_MILLIS);
       int peerSharingValue =
           peerSharing ? Handshake.PEER_SHARING_ENABLED : Handshake.PEER_SHARING_DISABLED;
       HandshakeResult result =
@@ -155,6 +168,7 @@ final class CaptureConnectionManager implements ConnectionManager {
               /* initiatorOnly= */ false, // so the peer pushes us peers + does not drop us
               peerSharingValue);
       if (result instanceof HandshakeResult.Accepted accepted) {
+        mux.readTimeoutMillis(readTimeoutMillis); // handshake done → raise to the follow timeout
         // Resolve the coarse geo/ASN label here — the raw host is still in-memory (it also feeds
         // the
         // HMAC) — and carry it on the context (Workstream B). The raw host is discarded after this.

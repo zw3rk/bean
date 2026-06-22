@@ -86,6 +86,9 @@ public final class Mux implements AutoCloseable {
   // Diagnostic only: a human label for the remote end + direction (e.g. "out 1.2.3.4:3001" /
   // "in 5.6.7.8:54xxx"), surfaced in the ingress-termination log so a drop names WHO + which way.
   private volatile String peerLabel = "?";
+  // The owning socket when built by connectTcp — lets a caller retune the read timeout after
+  // construction (e.g. a short handshake gate raised to the steady-state timeout once connected).
+  private volatile Socket socket;
 
   public Mux(MuxBearer bearer) {
     this(bearer, DEFAULT_WRITE_TIMEOUT_MILLIS);
@@ -117,6 +120,29 @@ public final class Mux implements AutoCloseable {
   public Mux peerLabel(String label) {
     this.peerLabel = label;
     return this;
+  }
+
+  /** Remember the owning socket so {@link #readTimeoutMillis} can retune its read timeout. */
+  Mux socket(Socket s) {
+    this.socket = s;
+    return this;
+  }
+
+  /**
+   * Retune the bearer's steady-state read timeout (ms) after construction — e.g. dial with a short
+   * handshake timeout (a non-responsive peer fails fast), then raise to the longer follow timeout
+   * once the handshake completes. No-op unless this mux was built over a socket ({@link
+   * #connectTcp}).
+   */
+  public void readTimeoutMillis(int millis) {
+    Socket s = socket;
+    if (s != null) {
+      try {
+        s.setSoTimeout(Math.max(0, millis));
+      } catch (java.net.SocketException ignored) {
+        // socket already dead — the ingress loop will tear the connection down on its next read
+      }
+    }
   }
 
   /**
@@ -202,6 +228,8 @@ public final class Mux implements AutoCloseable {
       }
       Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
       mux.peerLabel("out " + host + ":" + port);
+      mux.socket(
+          socket); // so the read timeout can be retuned after the handshake (readTimeoutMillis)
       mux.start();
       return mux;
     } catch (IOException e) {
