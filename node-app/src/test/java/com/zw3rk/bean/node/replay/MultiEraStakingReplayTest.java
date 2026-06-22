@@ -30,12 +30,13 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Increment 2 (keystone) of the from-genesis staking ledger
- * (lode/plan/staking-ledger-from-genesis.md): {@link MultiEraStakingReplay} folds Alonzo→Conway
+ * (lode/plan/staking-ledger-from-genesis.md): {@link MultiEraStakingReplay} folds Shelley→Conway
  * blocks into a {@link LedgerState} from an empty seed — proving a <b>non-Conway</b> block (Babbage,
  * Alonzo) is processed where the live-follow tracker's {@code isConway()} gate would skip it, with
- * the producer dispatched by consensus (Praos header for Babbage/Conway, TPraos header for Alonzo).
- * Shelley/Allegra/Mary (three-segment body) remain deferred — verified via the #47 Preprod IT, as
- * there is no pre-Alonzo block fixture here.
+ * the producer dispatched by consensus (Praos header for Babbage/Conway, TPraos header for
+ * Shelley→Alonzo). The available fixtures cover Alonzo/Babbage/Conway; the Shelley/Allegra/Mary
+ * path (same code, three-segment body) is exercised by the #47 Preprod IT (no pre-Alonzo fixture
+ * here). Byron carries no stake and is deferred.
  */
 final class MultiEraStakingReplayTest {
 

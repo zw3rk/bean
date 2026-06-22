@@ -19,7 +19,6 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
@@ -27,6 +26,8 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Set;
 
 /**
  * The staking-ledger state-transition of the from-genesis replay (the keystone of
@@ -40,13 +41,13 @@ import java.util.HexFormat;
  * monotonic) and it does not run epoch boundaries here — the reward + snapshot tick is layered next
  * (task #42/#43), once the pre-Conway {@code d}-parameter/overlay era-gating is in.
  *
- * <p><b>Era scope:</b> <b>Alonzo→Conway</b> — the eras whose four-segment body (with the {@code
- * invalid_transactions} segment Alonzo introduced) {@link ConwayBlockBody} decodes and whose tx
- * value-domain {@link ConwayTx#decodeBody} handles (Conway-compatible; pre-Conway leniency via the
- * {@code preConway} flag). The block producer is dispatched by consensus: the Praos header decode
- * for Babbage/Conway (major ≥ 7), the {@link TPraosHeader} issuer field for Alonzo (major 5–6). The
- * remaining <b>TPraos</b> eras (Shelley/Allegra/Mary, protocol major 2–4) have a three-segment body
- * and are explicitly deferred and rejected loudly here — the next increment's boundary.
+ * <p><b>Era scope:</b> <b>Shelley→Conway</b> (every staking era). Transactions are folded straight
+ * from the raw tx-bodies segment via {@link ConwayTx#decodeBody} with the era's value domain
+ * (pre-Conway leniency via the {@code preConway} flag — verified to decode all Shelley→Babbage
+ * shapes), skipping the {@code invalid_transactions} segment when present (Alonzo+). The block
+ * producer is dispatched by consensus: the Praos header decode for Babbage/Conway (major ≥ 7), the
+ * {@link TPraosHeader} issuer field for Shelley→Alonzo (major 2–6). <b>Byron</b> (major 0–1) carries
+ * no stake (bootstrap-address outputs have no staking credential) and is deferred — rejected loudly.
  *
  * <p>Operates on the caller's <b>mutable</b> {@link LedgerState} (the documented exception to the
  * immutable default, for replay throughput).
@@ -59,21 +60,23 @@ public final class MultiEraStakingReplay {
   private static final int FIRST_PRAOS_MAJOR = 7;
 
   /**
-   * Alonzo (protocol major 5) introduced the {@code invalid_transactions} body segment, so Alonzo→
-   * Conway share the four-segment body {@link ConwayBlockBody} decodes. Shelley/Allegra/Mary (2–4)
-   * have a three-segment body and are deferred until that decode path lands.
+   * Shelley (protocol major 2) is the first staking era. Byron (0–1) carries no stake/delegation —
+   * its bootstrap-address outputs have no staking credential — so it is deferred (the UTxO it
+   * contributes adds no stake). The {@code invalid_transactions} body segment exists only from
+   * Alonzo (major 5); we read it when present and treat all transactions as valid otherwise.
    */
-  private static final int FIRST_FOUR_SEGMENT_MAJOR = 5;
+  private static final int FIRST_STAKING_MAJOR = 2;
+  private static final int INVALID_TX_SEGMENT = 3; // segment index of invalid_transactions (Alonzo+)
 
   private MultiEraStakingReplay() {}
 
   /**
-   * Fold one Alonzo→Conway block into {@code ls}: record its producer, then apply each valid
+   * Fold one Shelley→Conway block into {@code ls}: record its producer, then apply each valid
    * transaction's UTxO/stake flow, fees, and stake-side certificates. A header-only block (no
    * transactions) records only the producer.
    *
-   * @throws UnsupportedOperationException for a Shelley/Allegra/Mary or Byron era (deferred — see
-   *     class doc), or for an unrecognised block arm.
+   * @throws UnsupportedOperationException for a Byron era (deferred — no stake; see class doc), or
+   *     for an unrecognised block arm.
    */
   public static void applyBlock(LedgerState ls, byte[] rawBlock) {
     SegwitBlock block = SegwitBlock.decode(rawBlock);
@@ -84,27 +87,35 @@ public final class MultiEraStakingReplay {
                 () ->
                     new UnsupportedOperationException(
                         "unrecognised block arm " + block.blockArm()));
-    if (era.protocolMajorLow() < FIRST_FOUR_SEGMENT_MAJOR) {
+    if (era.protocolMajorLow() < FIRST_STAKING_MAJOR) {
       throw new UnsupportedOperationException(
-          "from-genesis staking replay: Shelley/Allegra/Mary (three-segment body) deferred ("
+          "from-genesis staking replay: Byron carries no stake, deferred ("
               + era.displayName()
               + ", protocol major "
               + era.protocolMajorLow()
-              + "); Alonzo→Conway (four-segment body) are supported");
+              + "); Shelley→Conway are supported");
     }
     // Pre-Conway value domain (arm < 7: pruned zero assets, deduped set inputs, the dropped `update`
-    // field). Alonzo/Babbage are preConway for the tx codec even though Babbage is a Praos era.
+    // field — handles every Shelley→Babbage tx shape). Conway (arm 7) stays strict.
     boolean preConway = block.blockArm() < 7;
 
     // Count this block toward its producer's per-epoch tally (nesBcur): the producer's pool id is
     // Blake2b-224(issuer cold vkey). Praos eras (Babbage/Conway, major ≥ 7) read it via the Praos
-    // header decode; the TPraos eras (Alonzo, major 5–6) via the TPraos header's issuer field.
+    // header decode; the TPraos eras (Shelley→Alonzo, major 2–6) via the TPraos header's issuer.
     ls.recordBlock(HEX.formatHex(issuerPoolId(block, era)));
 
-    ConwayBlockBody body = ConwayBlockBody.decode(block.segments());
-    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (bt.valid()) {
-        applyTxBody(ls, bt.bodyBytes(), preConway);
+    // Fold the transactions from the raw tx-bodies segment (segment 0), skipping the phase-2-invalid
+    // ones (the invalid_transactions segment, present only Alonzo+). One decode per body, via
+    // applyTxBody with the era's value domain — no era-specific body decoder needed.
+    List<byte[]> segments = block.segments();
+    List<byte[]> bodies = ConwayTx.rawItems(segments.get(0));
+    Set<Integer> invalid =
+        segments.size() > INVALID_TX_SEGMENT
+            ? ConwayTx.decodeInvalidTransactions(segments.get(INVALID_TX_SEGMENT))
+            : Set.of();
+    for (int i = 0; i < bodies.size(); i++) {
+      if (!invalid.contains(i)) {
+        applyTxBody(ls, bodies.get(i), preConway);
       }
     }
   }
