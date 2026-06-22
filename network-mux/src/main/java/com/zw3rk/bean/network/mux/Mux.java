@@ -80,6 +80,9 @@ public final class Mux implements AutoCloseable {
   private final Set<Integer> allowedProtocols;
   private volatile boolean running;
   private volatile boolean closed;
+  // True once WE tore the bearer down (close() / the write watchdog) — so the drop log can tell a
+  // local close (our churn: reap/deactivate/forget) from a peer-initiated RST/EOF.
+  private volatile boolean closedLocally;
   // One ingress thread per bearer: start() is idempotent so a double start() never spawns a second
   // mux-ingress thread that races bearer reads (interleaving frames / logging phantom idle drops).
   private final AtomicBoolean ingressStarted = new AtomicBoolean(false);
@@ -378,16 +381,41 @@ public final class Mux implements AutoCloseable {
       // resets, EOF, mid-stream framing faults (sdus > 0) — still logs the full one-liner.
       boolean neverSpokeMux = sdus == 0;
       if (!neverSpokeMux) {
+        // who closed it (local churn vs peer reset/EOF) + a per-channel activity summary naming
+        // which
+        // mini-protocols were live (and which never spoke) when it dropped.
         System.err.printf(
-            "mux[%s] ingress loop terminated after %d ms (%d SDUs, %d bytes, %d channel(s) open):"
-                + " %s%n",
-            peerLabel, upMillis, sdus, bytes, channels.size(), describeCause(terminated));
+            "mux[%s] terminated %s after %d ms (%d SDUs, %d bytes): %s [%s]%n",
+            peerLabel,
+            closedLocally ? "LOCAL" : "PEER",
+            upMillis,
+            sdus,
+            bytes,
+            describeCause(terminated),
+            channelSummary());
       }
     } finally {
       running = false;
       closed = true;
       channels.values().forEach(MuxChannel::closeChannel);
     }
+  }
+
+  /**
+   * Per-channel activity summary for the drop log — each open channel's protocol + direction +
+   * sent/ received counts + ms-since-last-activity, so a drop names which mini-protocols were live
+   * (and which never spoke). e.g. {@code cs.i r17/s9@250ms bf.r r0/s0@31000ms ka.i r1/s2@9000ms}.
+   */
+  private String channelSummary() {
+    long now = System.nanoTime();
+    StringBuilder sb = new StringBuilder();
+    for (MuxChannel ch : channels.values()) {
+      if (sb.length() > 0) {
+        sb.append(' ');
+      }
+      sb.append(ch.describe(now));
+    }
+    return sb.toString();
   }
 
   /**
@@ -456,6 +484,7 @@ public final class Mux implements AutoCloseable {
         WRITE_WATCHDOG.schedule(
             () -> {
               if (settled.compareAndSet(false, true)) {
+                closedLocally = true; // our teardown (peer not draining), not a peer reset
                 bearer.close(); // deadline exceeded: peer not draining — tear the bearer down
               }
             },
@@ -475,6 +504,8 @@ public final class Mux implements AutoCloseable {
   public void close() {
     running = false;
     closed = true;
+    closedLocally =
+        true; // we initiated this — distinguishes our churn from a peer reset in the log
     try {
       bearer.close();
     } catch (RuntimeException ignored) {

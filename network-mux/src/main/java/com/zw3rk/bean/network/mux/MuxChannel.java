@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborUnderflowException;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -89,6 +90,13 @@ public final class MuxChannel {
   private boolean closed;
   private final int maxMessageBytes;
 
+  // Diagnostic activity counters (for the mux drop log): how much this channel sent/received and
+  // how
+  // long since its last activity — so a connection drop can name which mini-protocols were live.
+  private final AtomicLong sent = new AtomicLong();
+  private final AtomicLong received = new AtomicLong();
+  private volatile long lastActivityNanos = System.nanoTime();
+
   /** Package-private: a custom reassembly bound (callers pass {@link #ingressCapFor}). */
   MuxChannel(Mux mux, int protocolId, boolean responder, int maxMessageBytes) {
     this.mux = mux;
@@ -122,7 +130,39 @@ public final class MuxChannel {
    * responder side); the mux splits into SDUs.
    */
   public void send(byte[] payload) {
+    sent.incrementAndGet();
+    lastActivityNanos = System.nanoTime();
     mux.writeSdu(protocolId, responder, payload, 0, payload.length);
+  }
+
+  /**
+   * A compact one-token activity summary for the drop log, e.g. {@code cs.i r12/s5@1500ms}
+   * (chain-sync initiator, 12 received, 5 sent, last active 1500 ms ago) — names which
+   * mini-protocols were live (and which never spoke) when the connection terminated.
+   */
+  String describe(long nowNanos) {
+    long ageMs = (nowNanos - lastActivityNanos) / 1_000_000L;
+    return protoName(protocolId)
+        + (responder ? ".r" : ".i")
+        + " r"
+        + received.get()
+        + "/s"
+        + sent.get()
+        + "@"
+        + ageMs
+        + "ms";
+  }
+
+  private static String protoName(int id) {
+    return switch (id) {
+      case 0 -> "hs"; // handshake
+      case 2 -> "cs"; // chain-sync
+      case 3 -> "bf"; // block-fetch
+      case 4 -> "tx"; // tx-submission2
+      case 8 -> "ka"; // keep-alive
+      case 10 -> "ps"; // peer-sharing
+      default -> "p" + id;
+    };
   }
 
   /**
@@ -156,6 +196,8 @@ public final class MuxChannel {
 
   // Called by the mux ingress thread.
   void deliver(byte[] data, int off, int len) {
+    received.incrementAndGet();
+    lastActivityNanos = System.nanoTime();
     lock.lock();
     try {
       append(data, off, len);
