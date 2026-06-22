@@ -95,6 +95,15 @@ public final class FromGenesisSync {
   // not hostage to a random slow peer, without churny reconnects to a marginally-faster one.
   private static final long HEADER_UPGRADE_INTERVAL_UNITS = 50;
   private static final double HEADER_UPGRADE_RATIO = 1.5;
+  // Max connect attempts a single openBestPeer pass makes before backing off. Bounds one
+  // reconnect's
+  // cost now that the ledger-peer harvest can grow the candidate pool to thousands (many stale/dead
+  // pool relays): a worker tries the selector's picks (audition unknowns, then exploit the proven)
+  // up to this many times — enough to hit a live peer in a healthy pool — then yields (500ms) so
+  // the
+  // failures it recorded steer the next pass, instead of grinding through a whole dead tail in one
+  // pass. The other workers keep fetching meanwhile (connections are sticky).
+  private static final int MAX_OPEN_ATTEMPTS_PER_PASS = 24;
 
   private final AdaptivePeerPool<Peer> pool;
   private final long networkMagic;
@@ -792,7 +801,8 @@ public final class FromGenesisSync {
     Set<Peer> tried = new HashSet<>();
     ToIntFunction<Peer> cc = p -> tried.contains(p) ? Integer.MAX_VALUE : connCount(conns, p);
     List<Peer> candidates = pool.candidates(); // snapshot of the live (curated) pool
-    for (int i = 0; i < candidates.size(); i++) {
+    int limit = Math.min(candidates.size(), MAX_OPEN_ATTEMPTS_PER_PASS);
+    for (int i = 0; i < limit; i++) {
       Optional<Peer> pick = selector.next(candidates, cc, MAX_CONNS_PER_PEER);
       if (pick.isEmpty()) {
         return null; // every peer at its connection cap or already tried this pass
