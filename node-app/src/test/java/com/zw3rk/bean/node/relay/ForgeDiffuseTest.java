@@ -100,7 +100,7 @@ final class ForgeDiffuseTest {
     int bodySize = bodies.length + wits.length + aux.length + invalid.length;
     byte[] headerBody =
         BlockForge.headerBody(
-            10,
+            0, // genesis-rooted: the peer rolls forward from origin to receive this first block
             slot,
             null,
             coldVkey,
@@ -123,7 +123,7 @@ final class ForgeDiffuseTest {
             .writeCborInCbor(header)
             .toByteArray();
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
-    chainDb.addBlock(new ChainDb.Block(10, slot, blockHash, bytes(0, 32), ns8Header, block));
+    chainDb.addBlock(new ChainDb.Block(0, slot, blockHash, bytes(0, 32), ns8Header, block));
 
     // --- relay + a peer over loopback ---
     ChainDbChainReader reader = new ChainDbChainReader(chainDb);

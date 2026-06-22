@@ -59,8 +59,14 @@ public final class ChainDbChainReader implements ChainReader {
     if (real.isPresent()) {
       return real;
     }
-    // No concrete point matched; the origin is a valid intersection if offered.
-    return points.stream().anyMatch(Point::isOrigin) ? Optional.of(Point.ORIGIN) : Optional.empty();
+    // No concrete point matched. The origin is a valid intersection ONLY if we still hold the chain
+    // from block 0; a snapshot-bootstrapped or front-pruned (ADR-0020) store starts above block 0
+    // and cannot honestly serve from genesis — serving its oldest block as the block-after-origin
+    // would hand the peer a broken prevHash chain. Such a store reports not-found, and the peer
+    // syncs the early chain from an archival node / Mithril instead.
+    return points.stream().anyMatch(Point::isOrigin) && chainDb.holdsGenesis()
+        ? Optional.of(Point.ORIGIN)
+        : Optional.empty();
   }
 
   @Override
