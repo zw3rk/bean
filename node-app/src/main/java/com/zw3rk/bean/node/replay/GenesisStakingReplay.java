@@ -16,18 +16,23 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
+import com.zw3rk.bean.node.RatifyMonitor;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * The from-genesis staking-ledger driver — the composition keystone of
@@ -129,6 +134,47 @@ public final class GenesisStakingReplay {
   /** The recorded tabling epoch per currently-tabled proposal (a defensive copy). */
   public Map<GovActionId, Long> tablingEpochs() {
     return Map.copyOf(tablingEpoch);
+  }
+
+  /**
+   * Arm a {@link RatifyMonitor} on this from-genesis state — the genesis counterpart of the
+   * snapshot wiring in {@code FullNodeMain}. The monitor's live inputs are the gov + delegation
+   * state ({@link GovernanceTracker}), per-credential stake (UTxO + rewards) and per-pool stake
+   * (the {@link LedgerState} snapshot distribution), and the best-effort committee/expiry from
+   * {@link #bestEffortInputs}. {@code currentPParams} is supplied by the caller (the chain's served
+   * pparams — tracked by the recurring enactment, the cert's subject). Proves RATIFY is armed from a
+   * genesis bootstrap, not a snapshot.
+   */
+  public RatifyMonitor ratifyMonitor(
+      EpochSchedule epochSchedule,
+      long bootstrapEpoch,
+      Supplier<byte[]> currentPParams,
+      CommitteeState committee,
+      long govActionLifetime) {
+    return new RatifyMonitor(
+        epochSchedule,
+        bootstrapEpoch,
+        GovRelation.ROOT,
+        governance::govState,
+        governance::delegationState,
+        c -> ledgerState.utxoStakeOf(c) + ledgerState.rewardBalanceOf(c),
+        () -> livePoolStakes(ledgerState),
+        currentPParams,
+        epoch -> bestEffortInputs(govActionLifetime, committee));
+  }
+
+  /** Per-pool active stake for the current epoch, from the {@link LedgerState} set snapshot. */
+  private static Map<Credential, Long> livePoolStakes(LedgerState ls) {
+    return ls.poolDistributionForEpoch(ls.currentEpoch())
+        .map(
+            pd -> {
+              Map<Credential, Long> m = new HashMap<>();
+              for (PoolDistribution.PoolStake p : pd.pools()) {
+                m.put(Credential.keyHash(p.poolId()), p.totalStake());
+              }
+              return m;
+            })
+        .orElseGet(Map::of);
   }
 
   /**

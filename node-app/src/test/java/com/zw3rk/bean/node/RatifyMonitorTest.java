@@ -28,8 +28,10 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.node.replay.GenesisStakingReplay;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +83,26 @@ final class RatifyMonitorTest {
     RatifyMonitor m = monitor(epochs, 1000, new AtomicInteger());
     RatifyLoop.Outcome outcome = m.candidateForEpoch(1001);
     assertArrayEquals(PPARAMS, outcome.pparams(), "no tabled proposals ⇒ no pparam change");
+    assertTrue(outcome.enactedIds().isEmpty());
+  }
+
+  @Test
+  void armedFromAGenesisStakingReplayProducesACandidate() {
+    // The milestone's point: a RatifyMonitor wired to a from-genesis GenesisStakingReplay state
+    // (no snapshot) computes a candidate. seedGenesis arms the pool distribution (snapshots != null,
+    // the verified unblock); the gov/delegation/stake suppliers read the genesis-built state.
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    LedgerState ls = new LedgerState();
+    GovernanceTracker gov = new GovernanceTracker();
+    GenesisStakingReplay replay = new GenesisStakingReplay(ls, gov, epochs);
+    replay.seedGenesis();
+
+    RatifyMonitor m =
+        replay.ratifyMonitor(
+            epochs, 0L, () -> PPARAMS, new CommitteeState(List.of(), Ratio.ZERO, false, false), 30L);
+
+    RatifyLoop.Outcome outcome = m.candidateForEpoch(1);
+    assertArrayEquals(PPARAMS, outcome.pparams(), "empty gov from genesis ⇒ no pparam change");
     assertTrue(outcome.enactedIds().isEmpty());
   }
 
