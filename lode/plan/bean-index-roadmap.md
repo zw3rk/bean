@@ -61,6 +61,49 @@ title: "bean-index — remaining-work roadmap (post-implementation)"
 node (the N2C connection + DEX/NFT mainnet data + the oracle cross-check soak), which is environment-gated, not
 code-gated.
 
+## Post-implementation follow-ups (2026-06-22)
+
+Surfaced after the roadmap above shipped — partly *features added beyond it*, partly *gaps found while
+validating on live data* (the oracle per-entry diff, the from-genesis-vs-snapshot analysis).
+
+### Beyond the roadmap, now on master (implemented + tested)
+
+- **Snapshot bootstrap** (`SnapshotBootstrap`, `--snapshot`) — seed the index from a Conway ledger
+  snapshot in seconds instead of folding the chain; the only route to a *complete* UTxO on a chain
+  with pre-Conway history (bean-index is Conway-only). Trade-offs:
+  [bean-index/README.md](../../bean-index/README.md); timing:
+  [research/performance/from-genesis-sync-timing.md](../research/performance/from-genesis-sync-timing.md).
+- **Off-chain metadata anchor archive** (Workstream E, `anchor/`) — pool/DRep/governance anchors →
+  content-addressed blobs + a ClickHouse/JSONL sink, folded off the `ChainEventBus`.
+- **Historical `$handle`→address index** (Workstream F, `HandleIndex`) — slot-granular, rollback-aware.
+
+### Snapshot-bootstrap projection seeding (partly done)
+
+A snapshot gives the complete UTxO, but the *derived* projections start empty at the snapshot point.
+Seeding the **UTxO-derivable** ones is **done** (2026-06-22):
+
+- **Asset supply** — summed from the snapshot UTxO holdings (= Σmints−Σburns, *exact*, not
+  circulating-only).
+- **Handle index** — `HandleIndex.seedFromSnapshot` from the snapshot's handle-policy outputs.
+
+**Remaining:**
+
+- **Anchor-archive seeding from the ledger state** — populate `LedgerProjection`'s pool/DRep/governance
+  anchors from the snapshot `state` file, so the archive isn't blind to pre-snapshot registrations.
+  Needs new `SnapshotLoader` extraction (pool metadata anchors from the PState pool params; DRep
+  anchors from `rawVState`; governance anchors from `rawConwayGovState`) + a settled
+  `LedgerProjection.seedFromSnapshot`. Overlaps Workstream E.
+- **`created_at` provenance** — a UTxO snapshot has no per-output creation slot; outputs are anchored
+  at the snapshot point. Unfixable without block history (a from-genesis fold). Documented.
+
+### Perpetual / process
+
+- **DEX/NFT adapter coverage** (#18/#19) — a framework + worked adapters, not an exhaustive set. Can
+  adapters be data-driven instead of per-protocol Java? Analysis + a hybrid proposal (descriptor DSL
+  for the AMM majority + a discovery feed + the native escape hatch):
+  [research/indexer/adapter-dsl.md](../research/indexer/adapter-dsl.md).
+- **#21 rule-7 tech-debt ritual** — repo-wide sweep; the one non-green `verify-rules` item.
+
 ## The correction — what actually needs a node
 
 Most remaining work is **in-module** (no node). Of the genuinely node-coupled items, all can run against the
