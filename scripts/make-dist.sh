@@ -99,6 +99,14 @@ Mainnet validating is not yet supported on small boards (on-heap UTxO ≈ 24 GB 
 See lode/runbooks/sbc-deployment.md.
 EOF
 
-echo "▶ [5/5] zipping…"
-( cd dist && rm -f "$NAME.zip" && zip -qr "$NAME.zip" "$NAME" )
-echo "✓ dist/$NAME.zip  ($(du -sh "dist/$NAME.zip" | cut -f1)) — unzip on a $OS/$ARCH host and run bin/cardano-bean"
+echo "▶ [5/5] packaging…"
+# Prefer zip; fall back to tar.gz where zip isn't on PATH (e.g. the NixOS dev shell). Either way the
+# staging dir beside the archive is itself a complete, runnable bundle.
+if command -v zip >/dev/null 2>&1; then
+  ( cd dist && rm -f "$NAME.zip" && zip -qr "$NAME.zip" "$NAME" )
+  ARCHIVE="$NAME.zip"
+else
+  ( cd dist && rm -f "$NAME.tar.gz" && tar czf "$NAME.tar.gz" "$NAME" )
+  ARCHIVE="$NAME.tar.gz"
+fi
+echo "✓ dist/$ARCHIVE  ($(du -sh "dist/$ARCHIVE" | cut -f1)) — unpack on a $OS/$ARCH host and run bin/cardano-bean"
