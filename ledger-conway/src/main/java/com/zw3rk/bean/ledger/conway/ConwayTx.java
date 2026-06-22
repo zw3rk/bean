@@ -586,6 +586,11 @@ public final class ConwayTx {
                       rewardAccount,
                       owners,
                       relays));
+              // 9 params consumed (operator, vrf, pledge, cost, margin, reward, owners, relays,
+              // metadata). Drain any trailing field a future era might append, so the reader stays
+              // positioned for the next cert — the same defensive skip every sibling case does
+              // (forward-compat, ADR-0012 era-agnostic). rest == 9 for deployed Conway → a no-op.
+              skipItems(r, rest - 9);
             }
             case 4 -> { // pool_retirement: the pool (cold) key authorizes
               byte[] pool = hashOfSize(r, 28, "pool cold key-hash");

@@ -103,6 +103,90 @@ final class PoolRegisterParamsDecodeTest {
     assertEquals(0.0, reg.margin(), 1e-12, "den 1 num 0 → 0.0 margin");
   }
 
+  @Test
+  void toleratesAnExtraTrailingPoolParamAndStillReadsTheNextCert() {
+    // Forward-compat (era-agnostic, ADR-0012): a future era could append a 10th pool param. The
+    // decoder must drain it and stay positioned for the NEXT cert in the set — exactly the
+    // defensive
+    // skip every other cert-case already does. Here a pool_registration array carries 11 elements
+    // (tag + 9 params + 1 unknown trailing), followed by a pool_retirement; both must decode.
+    byte[] reward = new byte[29];
+    reward[0] = (byte) 0xE1;
+
+    CborWriter poolReg =
+        new CborWriter()
+            .writeArrayHeader(11) // tag + 9 params + 1 extra trailing field
+            .writeUInt(3)
+            .writeBytes(fill(28, 0xAA)) // operator
+            .writeBytes(fill(32, 0xBB)) // vrf
+            .writeUInt(7L) // pledge
+            .writeUInt(8L) // cost
+            .writeTag(30)
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeUInt(10) // margin 0.1
+            .writeBytes(reward)
+            .writeArrayHeader(0) // owners
+            .writeArrayHeader(0) // relays
+            .writeNull() // metadata
+            .writeUInt(999); // ← the unknown trailing param a future era might add
+
+    byte[] retirePoolId = fill(28, 0xCC);
+    byte[] certs =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeEncoded(poolReg.toByteArray())
+            // pool_retirement = [4, pool_keyhash, epoch]
+            .writeArrayHeader(3)
+            .writeUInt(4)
+            .writeBytes(retirePoolId)
+            .writeUInt(42)
+            .toByteArray();
+
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(fill(32, 0x0A))
+            .writeUInt(0) // inputs
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(fill(29, 0x10))
+            .writeUInt(1)
+            .writeUInt(1_000) // outputs
+            .writeUInt(2)
+            .writeUInt(0) // fee
+            .writeUInt(4)
+            .writeEncoded(certs) // certs
+            .toByteArray();
+
+    List<Cert> all = ConwayTx.decodeBody(body).certificates().certs();
+    Cert.PoolRegister reg =
+        all.stream()
+            .filter(Cert.PoolRegister.class::isInstance)
+            .map(Cert.PoolRegister.class::cast)
+            .findFirst()
+            .orElseThrow();
+    assertEquals(7L, reg.pledge(), "params decode despite the extra trailing field");
+    assertEquals(0.1, reg.margin(), 1e-12);
+
+    // The decisive assertion: the cert AFTER the over-long pool_registration still decodes —
+    // proving
+    // the reader was left correctly positioned (the trailing field was drained, not leaked).
+    Cert.PoolRetire retire =
+        all.stream()
+            .filter(Cert.PoolRetire.class::isInstance)
+            .map(Cert.PoolRetire.class::cast)
+            .findFirst()
+            .orElseThrow();
+    assertArrayEquals(retirePoolId, retire.poolId(), "the following pool_retirement decoded");
+    assertEquals(42L, retire.epoch(), "retirement epoch");
+  }
+
   /** Decode a standalone tx whose only cert is a pool_registration with the given params. */
   private static Cert.PoolRegister decode(
       long pledge,
