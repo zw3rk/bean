@@ -1,23 +1,29 @@
 #!/usr/bin/env Rscript
 # ─────────────────────────────────────────────────────────────────────────────
-# forge-metrics.R — visualize cardano-bean's per-forge stage timing.
+# forge-metrics.R — visualize cardano-bean's per-forge timing AND propagation.
 #
-# Reads forge-metrics.csv (written by ProducerService, one row per forged block)
-# and produces a polished, two-panel figure that answers the question we keep
-# asking: "when bean forges a block, where does the slot→bytes time actually go?"
+# Reads forge-metrics.csv (one row per forged block, written by ProducerService)
+# and forge-diffusion.csv (forge→network propagation) and produces a figure that
+# answers two questions on ONE timeline: "where does the slot→bytes time go?" and
+# "did the block then propagate and survive on-chain?"
 #
-#   Panel A — one stacked bar per forged block, decomposed into its stages
-#             (bottom→top = execution order), so you see both the composition
-#             and how it varies forge-to-forge.
-#   Panel B — the mean time per stage, ranked, with ms + % labels, so the
-#             dominant cost is obvious at a glance.
+#   Panel A — the merged timeline: one row per forged block on a LOGARITHMIC ms
+#             axis (so the first few ms — where the fast modern forges live — are
+#             readable, not a sliver). Each row is the stacked stage decomposition
+#             (slot start → bytes ready, the build) flowing into a dotted
+#             propagation line with a "*" at each peer pull. The forge instant is
+#             implicit: it's the right edge of the stacked bar. A coloured chip in
+#             the left lane carries the on-chain fate (landed / slot battle /
+#             height battle / orphaned).
+#   Panel B — mean time per stage, RECENCY-WEIGHTED (exponential decay, half-life
+#             a few forges) so recent production dominates the average, plus the
+#             share donut.
 #
 # Usage:
-#   Rscript scripts/forge-metrics.R [forge-metrics.csv] [forge-metrics.pdf]
+#   Rscript scripts/forge-metrics.R [forge-metrics.csv] [out.pdf] [forge-diffusion.csv] [forge-outcomes.csv]
 #
 # Dependencies (install once):
 #   install.packages(c("ggplot2", "dplyr", "tidyr", "scales", "patchwork"))
-# patchwork is optional — without it the panels are written as a 2-page PDF.
 # ─────────────────────────────────────────────────────────────────────────────
 
 suppressPackageStartupMessages({
@@ -30,12 +36,7 @@ suppressPackageStartupMessages({
 args <- commandArgs(trailingOnly = TRUE)
 csv  <- if (length(args) >= 1) args[[1]] else "forge-metrics.csv"
 out  <- if (length(args) >= 2) args[[2]] else "forge-metrics.pdf"
-# The diffusion CSV (forge→network propagation) is optional: 3rd arg, else derived from the forge
-# CSV path (forge-metrics → forge-diffusion), else the conventional name next to it.
 dcsv <- if (length(args) >= 3) args[[3]] else sub("forge-metrics", "forge-diffusion", csv)
-# Per-forge on-chain outcome (landed/orphaned via Koios) — optional 4th arg, else derived next to the
-# forge CSV (forge-metrics → forge-outcomes). Lets the figure show which forges actually made the
-# canonical chain, not just how fast they were built. CSV columns: block,hash,outcome.
 ocsv <- if (length(args) >= 4) args[[4]] else sub("forge-metrics", "forge-outcomes", csv)
 outcomes <- if (file.exists(ocsv)) read.csv(ocsv, stringsAsFactors = FALSE) else NULL
 
@@ -62,134 +63,216 @@ stage_colors <- c(
   enc = "#009E73", append = "#0072B2", residual = "#CC79A7"
 )
 
-# Keep forges in chronological (slot) order on the x axis.
-forge_order <- f %>% arrange(slot) %>% pull(block_no) %>% unique() %>% as.character()
-
-# Join each forge's on-chain outcome (landed/orphaned) onto the x-axis order, for the Panel A strip
-# + the landing-rate summary. Unknown when the outcomes CSV is absent or lacks the block.
-outc <- data.frame(
-  forge = factor(forge_order, levels = forge_order),
-  outcome = factor("unknown", levels = c("landed", "orphaned", "unknown"))
+# ── on-chain fate model ──────────────────────────────────────────────────────
+# Produced by scripts/forge-outcomes.sh: landed, or *why* orphaned — slot battle
+# (lost the VRF tiebreak at our own slot) vs height battle (a competing fork won
+# our height at a different slot, i.e. we forged on a shorter/behind chain).
+outcome_levels <- c("landed", "slot_battle", "height_battle", "orphaned", "unknown")
+outcome_colors <- c(
+  landed = "#009E73", slot_battle = "#E69F00", height_battle = "#D55E00",
+  orphaned = "grey40", unknown = "grey80"
 )
+outcome_labels <- c(
+  landed = "landed", slot_battle = "slot battle (lost VRF tiebreak)",
+  height_battle = "height battle (lost the fork)", orphaned = "orphaned",
+  unknown = "unknown (too recent)"
+)
+
+# Chronological row index (oldest = row 1 at the bottom, newest at the top).
+ord <- f %>% arrange(slot) %>% mutate(row = row_number())
+forge_order <- as.character(ord$block_no)
+rowmap   <- setNames(ord$row, as.character(ord$block_no))
+totalmap <- setNames(ord$total_ms, as.character(ord$block_no))
+
+# Per-row on-chain fate (for the left-lane chip + the landing-rate summary).
+outc <- data.frame(row = ord$row, outcome = factor("unknown", levels = outcome_levels))
 land_rate <- ""
 if (!is.null(outcomes)) {
   om <- setNames(as.character(outcomes$outcome), as.character(outcomes$block))
-  outc$outcome <- factor(
-    ifelse(forge_order %in% names(om), om[forge_order], "unknown"),
-    levels = c("landed", "orphaned", "unknown")
-  )
+  raw <- ifelse(forge_order %in% names(om), om[forge_order], "unknown")
+  raw[!(raw %in% outcome_levels)] <- "orphaned" # any other non-landed value ⇒ generic orphan
+  outc$outcome <- factor(raw, levels = outcome_levels)
   nl <- sum(outc$outcome == "landed")
   land_rate <- sprintf(" · on-chain: %d/%d landed (%.0f%%)", nl, length(forge_order),
                        100 * nl / length(forge_order))
 }
 
+# ── recency weights (exponential decay) ──────────────────────────────────────
+# Recent forges should dominate the stage means: weight = 0.5^(age / HALF_LIFE),
+# age = number of forges newer than this one (newest age 0 ⇒ weight 1).
+HALF_LIFE <- 8
+ages <- rev(seq_len(nrow(ord)) - 1) # ord is oldest→newest; newest gets age 0
+wmap <- setNames(0.5^(ages / HALF_LIFE), as.character(ord$block_no))
+
 long <- f %>%
   transmute(
     forge = factor(as.character(block_no), levels = forge_order),
-    slot, pool, total_ms,
+    slot, total_ms,
     wake = wake_ms, sigma = sigma_ms, vrf = vrf_ms, kes = kes_ms,
     enc = enc_ms, append = append_ms, residual = residual_ms
   ) %>%
+  mutate(w = wmap[as.character(forge)]) %>%
   pivot_longer(all_of(stage_levels), names_to = "stage", values_to = "ms") %>%
-  # rev() so the first execution stage (wake) stacks at the bottom of the bar.
-  mutate(stage = factor(stage, levels = rev(stage_levels)))
+  mutate(stage = factor(stage, levels = stage_levels))
 
 # ── console summary (numbers, not just a picture) ────────────────────────────
+wsd <- function(x, w) {
+  m <- weighted.mean(x, w)
+  sqrt(sum(w * (x - m)^2) / sum(w))
+}
 summ <- long %>%
   group_by(stage) %>%
-  summarise(
-    mean = mean(ms), median = median(ms), max = max(ms), .groups = "drop"
-  ) %>%
+  summarise(wmean = weighted.mean(ms, w), mean = mean(ms), max = max(ms), .groups = "drop") %>%
   arrange(factor(stage, levels = stage_levels)) %>%
-  mutate(pct_of_total = round(100 * mean / sum(mean), 1))
-cat(sprintf("\nforge-metrics: %d forge(s) from %s\n", nrow(f), csv))
+  mutate(pct_of_total = round(100 * wmean / sum(wmean), 1))
+cat(sprintf("\nforge-metrics: %d forge(s) from %s (recency half-life %d forges)\n",
+            nrow(f), csv, HALF_LIFE))
 cat(sprintf("total: mean %.1f ms  median %.1f ms  max %.0f ms\n\n",
             mean(f$total_ms), median(f$total_ms), max(f$total_ms)))
 print(as.data.frame(summ), row.names = FALSE, digits = 3)
 
-# ── panel A: per-forge stacked decomposition ─────────────────────────────────
-totals <- f %>% mutate(forge = factor(as.character(block_no), levels = forge_order))
-pA <- ggplot(long, aes(forge, ms, fill = stage)) +
-  geom_col(width = 0.72, colour = "white", linewidth = 0.15) +
-  geom_text(
-    data = totals, inherit.aes = FALSE,
-    aes(forge, total_ms, label = sprintf("%d", total_ms)),
-    vjust = -0.5, size = 3.1, colour = "grey25"
+# ── panel A: the merged log-time timeline (build + propagation + fate) ────────
+# The wake stage starts at the slot boundary (t=0), which a log axis can't show, so it is floored to
+# FLOOR ms; every later stage starts > 0 already. A chip lane to the left of FLOOR carries the fate.
+FLOOR  <- 0.3
+chip_x <- FLOOR * 0.42 # reserved fate-chip lane, well left of where the bars start (FLOOR)
+xlo    <- FLOOR * 0.28
+
+# Stacked stage segments: cumulative [start,end] per forge, on the slot-start axis.
+stage_dur <- ord %>%
+  select(block_no, row, wake = wake_ms, sigma = sigma_ms, vrf = vrf_ms, kes = kes_ms,
+         enc = enc_ms, append = append_ms, residual = residual_ms) %>%
+  pivot_longer(all_of(stage_levels), names_to = "stage", values_to = "dur") %>%
+  mutate(stage = factor(stage, levels = stage_levels)) %>%
+  arrange(row, stage) %>%
+  group_by(row) %>%
+  mutate(end = cumsum(dur), start = end - dur) %>%
+  ungroup() %>%
+  mutate(start = pmax(start, FLOOR), end = pmax(end, FLOOR))
+
+# Propagation events (optional): forge-relative announce/pull times shifted onto the slot-start axis
+# by + total_ms, so a row reads slot start → (stacked build) → forge end → announce → pulls.
+prop_pts <- NULL
+prop_line <- NULL
+orphan_lab <- NULL
+xmax_data <- max(stage_dur$end)
+if (file.exists(dcsv)) {
+  d <- read.csv(dcsv, stringsAsFactors = FALSE) %>% filter(as.character(block_no) %in% forge_order)
+  if (nrow(d) > 0) {
+    d$row <- rowmap[as.character(d$block_no)]
+    d$total_ms <- totalmap[as.character(d$block_no)]
+    pull_cols <- grep("^pull[0-9]+_ms$", names(d), value = TRUE)
+    pulls <- d %>%
+      select(row, total_ms, all_of(pull_cols)) %>%
+      pivot_longer(all_of(pull_cols), names_to = "which", values_to = "rel", values_drop_na = TRUE) %>%
+      transmute(row, x = total_ms + rel, event = "pull")
+    ann <- d %>%
+      filter(!is.na(announce_ms)) %>%
+      transmute(row, x = total_ms + announce_ms, event = "announce")
+    prop_pts <- bind_rows(ann, pulls) %>%
+      mutate(event = factor(event, levels = c("announce", "pull")))
+    # the dotted "----*----*" line: from forge end (total_ms) to the last pull.
+    prop_line <- pulls %>%
+      group_by(row) %>%
+      summarise(xmax = max(x), .groups = "drop") %>%
+      left_join(distinct(d, row, total_ms), by = "row")
+    orphan_lab <- d %>% filter(n_pulls == 0) %>% transmute(row, x = total_ms)
+    if (nrow(prop_pts) > 0) xmax_data <- max(xmax_data, max(prop_pts$x))
+    cat(sprintf("\ndiffusion: %d forged block(s) from %s\n", nrow(d), dcsv))
+  }
+}
+
+log_breaks <- c(0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000)
+log_breaks <- log_breaks[log_breaks <= xmax_data * 1.4]
+pA <- ggplot() +
+  geom_rect(
+    data = stage_dur,
+    aes(xmin = start, xmax = end, ymin = row - 0.38, ymax = row + 0.38, fill = stage),
+    colour = NA
   ) +
-  scale_fill_manual(
-    values = stage_colors, breaks = stage_levels, labels = stage_labels,
-    name = NULL
+  # on-chain fate chip in the reserved left lane
+  geom_point(data = outc, aes(x = chip_x, y = row, colour = outcome), shape = 15, size = 2.7) +
+  scale_fill_manual(values = stage_colors, breaks = stage_levels, labels = stage_labels, name = NULL) +
+  scale_colour_manual(values = outcome_colors, breaks = outcome_levels, labels = outcome_labels,
+                      name = "on-chain", drop = FALSE) +
+  scale_x_log10(
+    limits = c(xlo, xmax_data * 1.4), breaks = log_breaks,
+    labels = function(b) ifelse(b < 1, sub("^0", "", as.character(b)), as.character(round(b))),
+    expand = expansion(mult = c(0, 0.02))
   ) +
-  scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+  scale_y_continuous(breaks = ord$row, labels = ord$block_no, expand = expansion(add = 0.7)) +
+  annotation_logticks(sides = "b", colour = "grey75", linewidth = 0.3,
+                      short = unit(0.5, "mm"), mid = unit(1, "mm"), long = unit(1.6, "mm")) +
   labs(
-    title = "cardano-bean forge latency: slot start → block bytes ready",
+    title = "cardano-bean forge timeline: slot start → bytes → propagation → fate",
     subtitle = sprintf(
-      "one bar per forged block · stacked bottom→top in execution order · number = total ms%s",
+      "one row per forged block · log ms from slot start · stacked = build, \"*\" = peer pull · forge = bar's right edge%s",
       land_rate),
-    x = "forged block (chronological)", y = "milliseconds"
+    x = "milliseconds after slot start (log scale)", y = "forged block"
   ) +
   theme_minimal(base_size = 12) +
   theme(
     plot.title = element_text(face = "bold"),
-    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.y = element_blank(),
+    panel.grid.major.x = element_line(colour = "grey90", linewidth = 0.3),
     legend.position = "right",
-    legend.key.size = unit(0.9, "lines")
+    legend.key.size = unit(0.85, "lines"),
+    axis.text.y = element_text(size = 7)
   )
-
-# On-chain outcome strip: a coloured square under each bar — green landed, red orphaned — so the
-# figure shows not just how fast we forged but whether the block actually made the canonical chain.
-if (!is.null(outcomes)) {
-  ymark <- -max(totals$total_ms) * 0.07
+# propagation overlays (only when forge-diffusion.csv had data)
+if (!is.null(prop_line)) {
+  pA <- pA + geom_segment(
+    data = prop_line, aes(x = total_ms, xend = xmax, y = row, yend = row),
+    inherit.aes = FALSE, colour = "grey55", linewidth = 0.4, linetype = "dotted"
+  )
+}
+if (!is.null(prop_pts)) {
   pA <- pA +
     geom_point(
-      data = outc, inherit.aes = FALSE,
-      aes(forge, ymark, colour = outcome), shape = 15, size = 3.2
+      data = prop_pts, aes(x = x, y = row, shape = event),
+      inherit.aes = FALSE, colour = "#0072B2", size = 1.9, stroke = 0.55
     ) +
-    scale_colour_manual(
-      values = c(landed = "#009E73", orphaned = "#D55E00", unknown = "grey75"),
-      name = "on-chain", drop = FALSE
-    ) +
-    expand_limits(y = ymark * 1.5)
+    scale_shape_manual(
+      values = c(announce = 18, pull = 8), name = "propagation",
+      labels = c(announce = "announce (header out)", pull = "pull (peer fetched)")
+    )
+}
+if (!is.null(orphan_lab) && nrow(orphan_lab) > 0) {
+  pA <- pA + geom_text(
+    data = orphan_lab, aes(x = x, y = row, label = "  0 pulls"),
+    inherit.aes = FALSE, hjust = 0, colour = "#D55E00", size = 2.7, fontface = "italic"
+  )
 }
 
-# ── panel B: mean time per stage, ranked ─────────────────────────────────────
+# ── panel B: recency-weighted mean time per stage, ranked ────────────────────
 means <- long %>%
   group_by(stage) %>%
-  summarise(mean_ms = mean(ms), sd_ms = sd(ms), n = n(), .groups = "drop") %>%
-  # sd() is NA for a single sample; treat as 0 so the bar still renders (no error bar).
+  summarise(mean_ms = weighted.mean(ms, w), sd_ms = wsd(ms, w), .groups = "drop") %>%
   mutate(sd_ms = ifelse(is.na(sd_ms), 0, sd_ms))
 mean_total <- sum(means$mean_ms)
 means <- means %>%
   mutate(pct = 100 * mean_ms / mean_total,
          lo = pmax(0, mean_ms - sd_ms), hi = mean_ms + sd_ms)
-# B-left: the ranked bars carry the absolute time (mean ± SD) — no percentage here, so the
-# numbers stay legible; the share is the donut to the right.
 pB <- ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
   geom_col(width = 0.7) +
-  geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.25,
-                colour = "grey30", linewidth = 0.45) +
-  geom_text(
-    aes(y = hi, label = sprintf("%.1f ± %.1f ms", mean_ms, sd_ms)),
-    hjust = -0.1, size = 3.3, colour = "grey25"
-  ) +
+  geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.25, colour = "grey30", linewidth = 0.45) +
+  geom_text(aes(y = hi, label = sprintf("%.2f ± %.2f ms", mean_ms, sd_ms)),
+            hjust = -0.1, size = 3.2, colour = "grey25") +
   coord_flip() +
   scale_fill_manual(values = stage_colors, guide = "none") +
   scale_x_discrete(labels = stage_labels) +
-  scale_y_continuous(expand = expansion(mult = c(0, 0.34))) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.40))) +
   labs(
-    title = "mean time per stage",
-    subtitle = sprintf("averaged over %d forge(s) · total ≈ %.0f ms · error bars = ±1 SD",
-                       nrow(f), mean_total),
-    x = NULL, y = "mean milliseconds"
+    title = "mean time per stage — recency-weighted",
+    subtitle = sprintf("exp. decay, half-life %d forges · recent forges dominate · total ≈ %.1f ms · ±1 weighted SD",
+                       HALF_LIFE, mean_total),
+    x = NULL, y = "weighted mean milliseconds"
   ) +
   theme_minimal(base_size = 12) +
-  theme(
-    plot.title = element_text(face = "bold"),
-    panel.grid.major.y = element_blank()
-  )
+  theme(plot.title = element_text(face = "bold"), panel.grid.major.y = element_blank())
 
-# B-right: a donut of the same colours showing each stage's share of the forge time. The legend
-# carries the "stage — NN%" so the percentages read cleanly; large slices are also labelled.
+# B-right: share donut (same recency-weighted means).
 pie_df <- means %>%
   arrange(desc(pct)) %>%
   mutate(stage = factor(as.character(stage), levels = as.character(stage)),
@@ -197,93 +280,21 @@ pie_df <- means %>%
 pPie <- ggplot(pie_df, aes(x = 2, y = pct, fill = stage)) +
   geom_col(width = 1, colour = "white", linewidth = 0.4) +
   coord_polar(theta = "y", direction = -1) +
-  xlim(0.4, 2.5) + # the hole that makes it a donut
+  xlim(0.4, 2.5) +
   geom_text(aes(label = ifelse(pct >= 6, sprintf("%.0f%%", pct), "")),
             position = position_stack(vjust = 0.5), size = 3.3, colour = "white") +
-  scale_fill_manual(values = stage_colors,
-                    breaks = as.character(pie_df$stage),
+  scale_fill_manual(values = stage_colors, breaks = as.character(pie_df$stage),
                     labels = pie_df$leg, name = NULL) +
   labs(title = "share of forge time") +
   theme_void(base_size = 12) +
   theme(plot.title = element_text(face = "bold", hjust = 0.5),
-        legend.position = "right",
-        legend.text = element_text(size = 9),
-        # nudge the donut + its centred title rightward so it clears the bars panel's title
+        legend.position = "right", legend.text = element_text(size = 9),
         plot.margin = margin(t = 6, r = 6, b = 6, l = 24))
 
 cap <- sprintf("cardano-bean · forge-metrics.csv · n=%d · generated %s",
                nrow(f), format(Sys.time(), "%Y-%m-%d %H:%M"))
 
-# ── panel C: block propagation (optional — only if forge-diffusion.csv exists) ─
-# forge = 0 (bytes ready) → announce (we rolled the header to a peer) → the first peer pulls.
-pC <- NULL
-if (file.exists(dcsv)) {
-  d <- read.csv(dcsv, stringsAsFactors = FALSE)
-  if (nrow(d) > 0) {
-    lvl <- as.character(unique(d[order(d$slot), "block_no"])) # rows, chronological
-    # t=0 is the slot we were SELECTED for. The forge marker sits at total_ms (wake+work) after it;
-    # the forge-relative announce/pull times are shifted by total_ms onto this slot-start axis, so a
-    # row reads: slot start → forge (bytes ready) → announce → pulls.
-    forge_t <- f %>% select(block_no, total_ms)
-    dd <- left_join(d, forge_t, by = "block_no")
-    pull_cols <- grep("^pull[0-9]+_ms$", names(dd), value = TRUE)
-    forge_ev <- dd %>%
-      transmute(block_no, ms = total_ms, event = "forge") %>%
-      filter(!is.na(ms))
-    ann <- dd %>%
-      transmute(block_no, ms = total_ms + announce_ms, event = "announce") %>%
-      filter(!is.na(ms))
-    pulls <- dd %>%
-      select(block_no, total_ms, all_of(pull_cols)) %>%
-      pivot_longer(all_of(pull_cols), names_to = "which", values_to = "rel",
-                   values_drop_na = TRUE) %>%
-      transmute(block_no, ms = total_ms + rel, event = "pull")
-    events <- bind_rows(forge_ev, ann, pulls) %>%
-      mutate(forge = factor(as.character(block_no), levels = lvl),
-             event = factor(event, levels = c("forge", "announce", "pull")))
-    span <- events %>%
-      group_by(forge) %>%
-      summarise(maxms = max(ms), .groups = "drop")
-    # A block that never propagated (0 pulls): the forge marker is there, nothing after it.
-    orphans <- dd %>%
-      filter(n_pulls == 0) %>%
-      transmute(forge = factor(as.character(block_no), levels = lvl), ms = total_ms)
-    pC <- ggplot(events, aes(ms, forge)) +
-      geom_segment(data = span, aes(x = 0, xend = maxms, y = forge, yend = forge),
-                   inherit.aes = FALSE, colour = "grey80", linewidth = 1.1) +
-      geom_vline(xintercept = 0, colour = "grey60", linetype = "dashed") +
-      geom_point(aes(colour = event, shape = event, size = event)) +
-      geom_text(data = orphans, inherit.aes = FALSE,
-                aes(x = ms, y = forge, label = "  0 pulls — never propagated"),
-                hjust = 0, colour = "#D55E00", size = 3.1, fontface = "italic") +
-      scale_colour_manual(
-        values = c(forge = "#333333", announce = "#E69F00", pull = "#0072B2"), name = NULL) +
-      scale_shape_manual(values = c(forge = 17, announce = 18, pull = 16), name = NULL) +
-      scale_size_manual(values = c(forge = 3.0, announce = 3.6, pull = 2.2), guide = "none") +
-      scale_y_discrete(drop = FALSE) + # keep a row for every block, even 0-event orphans
-      scale_x_continuous(breaks = scales::breaks_width(100), # labelled gridline every 100ms
-                         minor_breaks = scales::breaks_width(25), # 3 subdivisions between (25/50/75)
-                         expand = expansion(mult = c(0.02, 0.12))) +
-      labs(
-        title = "block propagation: slot start → forge → announce → pulls",
-        subtitle = "each row a forged block · t=0 is the slot we were selected for",
-        x = "milliseconds after slot start", y = "forged block"
-      ) +
-      theme_minimal(base_size = 12) +
-      theme(plot.title = element_text(face = "bold"),
-            # vertical reference lines (50ms major / 25ms minor) make the 100ms range readable;
-            # drop the horizontal ones (one per block row is just noise).
-            panel.grid.major.y = element_blank(),
-            panel.grid.minor.y = element_blank(),
-            panel.grid.major.x = element_line(colour = "grey80"),
-            panel.grid.minor.x = element_line(colour = "grey91", linewidth = 0.3))
-    cat(sprintf("\ndiffusion: %d forged block(s) from %s\n", nrow(d), dcsv))
-  }
-}
-
 # ── compose + save (PDF is vector/pretty; also a PNG for quick viewing) ───────
-# Use cairo devices when available — they render the UTF-8 glyphs (σ, ≈, →, em-dash)
-# the default pdf()/png() devices drop. Fall back to the plain devices otherwise.
 png_out <- sub("\\.pdf$", ".png", out)
 has_cairo <- isTRUE(capabilities("cairo"))
 pdf_dev <- if (has_cairo) grDevices::cairo_pdf else grDevices::pdf
@@ -295,28 +306,22 @@ save_png <- function(file, plot, ...) {
   }
 }
 cap_theme <- theme(plot.caption = element_text(colour = "grey50"))
+# The timeline grows with the number of forges; size its row band so rows stay legible.
+tl_h <- max(5.5, 0.22 * nrow(ord) + 2.2)
 if (requireNamespace("patchwork", quietly = TRUE)) {
   library(patchwork)
-  meanRow <- pB + pPie + plot_layout(widths = c(1.7, 1)) # bars (abs time) | donut (share)
-  if (is.null(pC)) {
-    fig <- pA / meanRow + plot_layout(heights = c(2, 1.3))
-    h <- 9.5
-  } else {
-    fig <- pA / meanRow / pC + plot_layout(heights = c(2, 1.3, 1.4)) # + diffusion timeline
-    h <- 13
-  }
+  meanRow <- pB + pPie + plot_layout(widths = c(1.7, 1))
+  fig <- pA / meanRow + plot_layout(heights = c(tl_h, 3.4))
   fig <- fig + plot_annotation(caption = cap, theme = cap_theme)
-  ggsave(out, fig, width = 11, height = h, device = pdf_dev)
-  save_png(png_out, fig, width = 11, height = h)
+  h <- tl_h + 4
+  ggsave(out, fig, width = 11, height = h, device = pdf_dev, limitsize = FALSE)
+  save_png(png_out, fig, width = 11, height = h, limitsize = FALSE)
 } else {
   message("patchwork not installed — writing a multi-page PDF instead.")
   pA <- pA + labs(caption = cap)
-  pdf_dev(out, width = 11, height = 6.5)
-  print(pA)
-  print(pB)
-  print(pPie)
-  if (!is.null(pC)) print(pC)
+  pdf_dev(out, width = 11, height = tl_h)
+  print(pA); print(pB); print(pPie)
   dev.off()
-  save_png(png_out, pA, width = 11, height = 6.5)
+  save_png(png_out, pA, width = 11, height = tl_h)
 }
 cat(sprintf("\nwrote %s and %s\n", out, png_out))
