@@ -108,11 +108,15 @@ production caller is a one-line adapter.
   never-answered `MustReply`): `tipAwaitReplyReturnsPartialWithoutDrainingOrphans` (the core
   regression), `emptyUnitWhenTipImmediately`, `rollBackwardAlsoStopsTheDrain` (the three that fail
   pre-fix), and `fullUnitWhenNoTipNeverOverReads` (positive: full unit, no over-read).
-- **End-to-end (verified):** an unbounded Preview from-genesis sync built from the fix completed
-  cleanly — `[from-genesis] done: stored=4405861 in 478.9s … chainLinkViol=0 witnessViol=0` then
-  `OK`, process exit 0 — reaching the tip with no wedge, the completion the unbounded runs never
-  reached before the fix. (The 4.4M `stored` is the all-eras block height; bean-index folds the
-  ~2.06M Conway-only subset — consistent.)
+- **End-to-end (verified, both networks):** unbounded from-genesis syncs built from the fix complete
+  cleanly at the tip (no wedge) — the completion the unbounded runs never reached before:
+  - **Preview:** `[from-genesis] done: stored=4405861 in 478.9s … chainLinkViol=0 witnessViol=0` →
+    `OK`, exit 0. (4.4M `stored` = all-eras block height; bean-index folds the ~2.06M Conway-only
+    subset — consistent.)
+  - **Mainnet:** `[from-genesis] done: stored=13581128 in 3492.3s … chainLinkViol=0 witnessViol=0`
+    → `OK`, exit 0 — reaching the same tip (~13.58M blocks) where the unbounded mainnet run
+    previously wedged for ~13 h with no `done:`. Run from the patched in-progress sync tree, so it
+    also confirms the fix in that tree's context.
 
 (An alternative header-stall watchdog setting `totalUnits = producedSeq` on no-progress would also
 break the deadlock, but the correct fix is in `collectUnit`'s tip handling, as applied.)
