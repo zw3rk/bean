@@ -46,6 +46,9 @@ else
  -Dsentry.peers=${SENTRY_PEERS:-}${SENTRY_INBOUND_PORT:+ -Dsentry.inbound.port=${SENTRY_INBOUND_PORT}}"
 fi
 
+# No -XX:+HeapDumpOnOutOfMemoryError: /data is ephemeral, so a dump is wiped on the OOM-restart and
+# unretrievable. OOM diagnostics come from the in-app MemoryWatch instead (heap/RSS/threads in the
+# heartbeat + an on-pressure class histogram), which log to stderr → `fly logs` (persistent).
 JVM="-XX:+UseContainerSupport -XX:+UseSerialGC -XX:MaxRAMPercentage=40.0 -XX:MaxMetaspaceSize=96m \
  -XX:ReservedCodeCacheSize=32m -Xss512k -XX:+ExitOnOutOfMemoryError"
 

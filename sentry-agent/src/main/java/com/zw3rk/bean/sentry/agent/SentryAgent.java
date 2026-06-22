@@ -279,6 +279,7 @@ public final class SentryAgent implements AutoCloseable {
       }
     }
     Thread.ofVirtual().name("sentry-uploader").start(this::uploadLoop);
+    new MemoryWatch().start(); // arm the on-pressure class-histogram (OOM diagnostics)
     Thread.ofVirtual().name("sentry-heartbeat").start(this::heartbeatLoop);
     if (bodyCoordinator != null) {
       bodyCoordinator.start(500); // drain the claim+PUT queue
@@ -408,6 +409,8 @@ public final class SentryAgent implements AutoCloseable {
                 bodyCoordinator.droppedUploadCount(),
                 bodyCoordinator.queuedBytes() / 1024));
       }
+      // Memory trend (heap leak vs off-heap/native/thread growth) every beat — OOM diagnostics.
+      line.append(" | ").append(MemoryWatch.summary());
       System.err.println(line);
     }
   }
