@@ -9,3 +9,4 @@ title: "session-report/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Session report — from-genesis turbo sync (2026-06-20 → 06-22)](2026-06-22-from-genesis-turbo-sync.md)
+- [Session report — ledger-relay harvest + disconnect RCA (2026-06-22 → 06-23)](2026-06-23-ledger-relay-harvest-and-disconnect-rca.md)

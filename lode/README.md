@@ -123,6 +123,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/consensus/block-producer-identity.md](research/consensus/block-producer-identity.md) — Block-producer identity — how a forged block reveals (or hides) its implementation
 - [research/consensus/chain-selection.md](research/consensus/chain-selection.md) — Praos chain selection — the exact, source-grounded order
 - [research/consensus/forge-missed-slots.md](research/consensus/forge-missed-slots.md) — Silently missed leader slots — the #101 adopt-before-forge regression (#104)
+- [research/consensus/forge-on-fork-stall.md](research/consensus/forge-on-fork-stall.md) — Forge-on-fork orphans + deep reorgs — the fetch-under-lock stall (#125)
 - [research/consensus/g1-nonce-soak-2026-06-15.md](research/consensus/g1-nonce-soak-2026-06-15.md) — G1/G3 soak result — header validation across the epoch boundary (2026-06-15)
 - [research/consensus/g1c-rewards-block-count-seed.md](research/consensus/g1c-rewards-block-count-seed.md) — G1c-rewards-live — the σ-drift root cause: bootstrap discards `nesBcur` (2026-06-16)
 - [research/consensus/header-and-forge.md](research/consensus/header-and-forge.md) — Praos header: forge & validation (M3.5)
@@ -214,5 +215,6 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/sentry-mempool-feed.md](runbooks/sentry-mempool-feed.md) — Feed the bean-sentry mempool
 - [runbooks/tech-debt-ritual.md](runbooks/tech-debt-ritual.md) — Runbook — the 50-commit tech-debt ritual (rule 7)
 - [session-report/2026-06-22-from-genesis-turbo-sync.md](session-report/2026-06-22-from-genesis-turbo-sync.md) — Session report — from-genesis turbo sync (2026-06-20 → 06-22)
+- [session-report/2026-06-23-ledger-relay-harvest-and-disconnect-rca.md](session-report/2026-06-23-ledger-relay-harvest-and-disconnect-rca.md) — Session report — ledger-relay harvest + disconnect RCA (2026-06-22 → 06-23)
 
 <!-- INDEX:END -->

@@ -11,6 +11,7 @@ title: "research/consensus/ index"
 - [Block-producer identity — how a forged block reveals (or hides) its implementation](block-producer-identity.md)
 - [Praos chain selection — the exact, source-grounded order](chain-selection.md)
 - [Silently missed leader slots — the #101 adopt-before-forge regression (#104)](forge-missed-slots.md)
+- [Forge-on-fork orphans + deep reorgs — the fetch-under-lock stall (#125)](forge-on-fork-stall.md)
 - [G1/G3 soak result — header validation across the epoch boundary (2026-06-15)](g1-nonce-soak-2026-06-15.md)
 - [G1c-rewards-live — the σ-drift root cause: bootstrap discards `nesBcur` (2026-06-16)](g1c-rewards-block-count-seed.md)
 - [Praos header: forge & validation (M3.5)](header-and-forge.md)
