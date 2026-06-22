@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.mux;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -55,5 +56,37 @@ final class MuxChannelActivityTest {
     assertTrue(d.startsWith("cs.i"), d); // chain-sync, initiator
     assertTrue(d.contains("r2/s1"), d); // 2 received, 1 sent
     assertTrue(d.contains("ms"), d); // age suffix
+    assertFalse(d.contains("AWAIT"), d); // received >= sent — nothing outstanding
+  }
+
+  @Test
+  void describeFlagsAwaitWhenWeSentMoreThanWeReceived() {
+    Mux mux = new Mux(noopBearer());
+    MuxChannel bf = mux.channel(MiniProtocolId.BLOCK_FETCH); // initiator
+
+    bf.send(new byte[] {1}); // asked for a range, heard nothing back
+    String awaiting = bf.describe(System.nanoTime());
+    assertTrue(awaiting.contains("r0/s1"), awaiting);
+    assertTrue(awaiting.endsWith(",AWAIT"), awaiting); // an unanswered request was outstanding
+
+    bf.deliver(new byte[] {9}, 0, 1); // the reply arrives → no longer awaiting
+    assertFalse(bf.describe(System.nanoTime()).contains("AWAIT"));
+  }
+
+  private static MuxBearer noopBearer() {
+    return new MuxBearer() {
+      @Override
+      public void readFully(byte[] dst, int off, int len) {
+        throw new MuxException("no reads in this test");
+      }
+
+      @Override
+      public void writeFully(byte[] src, int off, int len) {
+        // swallow — we only care that send() bumps its counter
+      }
+
+      @Override
+      public void close() {}
+    };
   }
 }

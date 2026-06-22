@@ -138,19 +138,25 @@ public final class MuxChannel {
   /**
    * A compact one-token activity summary for the drop log, e.g. {@code cs.i r12/s5@1500ms}
    * (chain-sync initiator, 12 received, 5 sent, last active 1500 ms ago) — names which
-   * mini-protocols were live (and which never spoke) when the connection terminated.
+   * mini-protocols were live (and which never spoke) when the connection terminated. A trailing
+   * {@code ,AWAIT} marks a channel where we had sent more than we received (an unanswered request
+   * outstanding at the drop, e.g. a BlockFetch range never delivered) — the peer cut us off
+   * mid-request, distinct from an idle close.
    */
   String describe(long nowNanos) {
     long ageMs = (nowNanos - lastActivityNanos) / 1_000_000L;
+    long r = received.get();
+    long s = sent.get();
     return protoName(protocolId)
         + (responder ? ".r" : ".i")
         + " r"
-        + received.get()
+        + r
         + "/s"
-        + sent.get()
+        + s
         + "@"
         + ageMs
-        + "ms";
+        + "ms"
+        + (s > r ? ",AWAIT" : "");
   }
 
   private static String protoName(int id) {
