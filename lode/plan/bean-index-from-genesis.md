@@ -12,15 +12,17 @@ title: "bean-index — full-era indexing (from-genesis backward + Dijkstra forwa
 > [sync-from-genesis.md](sync-from-genesis.md) (M8, backward) and
 > [dijkstra-hardfork.md](dijkstra-hardfork.md) (M7, forward).
 >
-> **Status:** BACKWARD IMPLEMENTED (§3.1–3.7). The all-era decode + projection +
+> **Status:** BACKWARD IMPLEMENTED (§3.1–3.8). The all-era decode + projection +
 > `--from-genesis` mode are landed and tested on real chain blocks (Byron main/multi-tx,
 > Alonzo segwit; a Byron output projects to a queryable `Match`). `MultiEraBlockDecoder`
 > dispatches every era; `ConwayBlockBody.decode(segments, preConway)` is the shared
-> segwit body decode. Remaining: **§3.8 off-heap at genesis scale** = the separate
-> ADR-0006 storage milestone (the from-genesis fold is correct on-heap; mainnet scale
-> wants the off-heap live index, the "next storage milestone"), and **§4 Dijkstra** =
-> gated on the CDDL freeze (the decoder already *survives* the boundary by skipping
-> arm 8 cleanly; the tx projection lands on freeze). The node already decodes +
+> segwit body decode. **§3.8 off-heap at genesis scale is now done**: `OffHeapHashMap`
+> (a mutable, file-backed mmap map/multimap) backs `OffHeapIndex` — the whole index
+> (matches + 8 secondary indexes + side tables) off heap, so `--off-heap-dir` folds the
+> chain from genesis with bounded heap and serves every surface (via the new `QueryIndex`
+> seam); proven equivalent to `InMemoryIndex` by a differential test. Remaining: **§4
+> Dijkstra** = gated on the CDDL freeze (the decoder already *survives* the boundary by
+> skipping arm 8 cleanly; the tx projection lands on freeze). The node already decodes +
 > *validates* every era (M8: a full mainnet genesis→tip validating sync, 121.7M txs,
 > 0 violations); the indexer reuses those decoders.
 
@@ -91,8 +93,16 @@ the indexer builds a decode-only path from the era decoders directly.
    pool-reg→anchor, Mary mint→supply, Alonzo datum/script) + an **oracle cross-check**:
    the indexer's from-genesis UTxO == the node's `MultiEraReplay` UTxO == a cardano-node
    ledger snapshot (the method already proven on Preview, 0 mismatches).
-8. **Scale.** Decode-only is faster than the node's validating replay (no witness
-   verify). Off-heap (ADR-0006) for the genesis-scale index.
+8. **Scale — DONE.** Decode-only is faster than the node's validating replay (no
+   witness verify). The genesis-scale index is **off heap**: `storage.OffHeapHashMap`
+   (a mutable, file-backed memory-mapped hash map/multimap — `put`/`add`/`getAll`,
+   never holding an entry on the Java heap) backs `OffHeapIndex`, which holds the
+   matches + all 8 secondary indexes + side tables off heap. `--off-heap-dir` folds
+   the whole `--immutabledb` from genesis into it (bounded heap, the OS pages the
+   sparse map files) and serves every surface through the new `QueryIndex` interface
+   (both `InMemoryIndex` and `OffHeapIndex` implement it). A differential test pins
+   the projection equal to the on-heap index. (ADR-0006: this is the index's half of
+   the off-heap milestone; the node's LedgerDb store is the separate other half.)
 
 ## 4. Forward — Dijkstra (step by step)
 

@@ -75,12 +75,14 @@ heap-resident — backing it (and ultimately the block files/indices) with `Memo
 `FileChannel.map` (FFM, confined to `storage`) is the next storage milestone. Until that lands,
 CLAUDE.md carries a one-line caveat so the footprint claim is not overstated.
 
-**A second concrete driver — bean-index at genesis scale.** The from-genesis indexer
-([bean-index-from-genesis.md](../plan/bean-index-from-genesis.md) §3.8) folds every era from
-genesis into a whole-history `Match` index. The decode + projection are implemented and correct,
-but the live index (`InMemoryIndex`) is on heap — fine at testnet scale, but a mainnet
-genesis→tip fold holds the whole history on heap. The off-heap `Match` form already exists for
-*persistence* (`SegmentMatchStore`/`IndexSnapshot` over `storage.IndexSegment`); backing the
-*live* index off-heap is the same milestone-scale, owner-gated work as the node's LedgerDb store
-(not a sweep fix). So genesis-scale indexing is gated on this ADR, not on the indexer's own
-decode/projection (which is done).
+**The index half — DONE (`bean-index` at genesis scale).** The from-genesis indexer
+([bean-index-from-genesis.md](../plan/bean-index-from-genesis.md) §3.8) now folds every era from
+genesis into a whole-history index that lives **off heap**: `storage.OffHeapHashMap` — a *mutable*,
+file-backed memory-mapped hash map/multimap (open-addressing slot table + append log, `put`/`add`/
+`getAll`/`forEachLive`), the mutable complement to the immutable `IndexSegment`/`RawUtxoStore` — backs
+`bean-index`'s `OffHeapIndex` (matches + 8 secondary indexes + side tables, all off heap). `--off-heap-dir`
+folds the chain with bounded heap (the OS pages the sparse map files) and serves every surface via the
+`QueryIndex` seam; a differential test pins it equal to the on-heap `InMemoryIndex`. So direction (1) is
+now realised for the indexer. **Still the node's half:** the live UTxO/`LedgerDb` store remains
+heap-resident (the ~24 GB item) — that is the remaining milestone work; `OffHeapHashMap` is a reusable
+primitive for it.
