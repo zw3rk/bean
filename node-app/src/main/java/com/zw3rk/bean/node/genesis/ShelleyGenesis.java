@@ -64,6 +64,7 @@ public record ShelleyGenesis(
     Ratio tau,
     Ratio a0,
     long nOpt,
+    Map<String, Long> pparamScalars,
     Map<String, GenDelegate> genDelegs) {
 
   /** A genesis key's delegation: the delegate's cold-key hash and its VRF key hash (hex). */
@@ -71,6 +72,7 @@ public record ShelleyGenesis(
 
   public ShelleyGenesis {
     genDelegs = Map.copyOf(genDelegs);
+    pparamScalars = Map.copyOf(pparamScalars);
   }
 
   /** Parse a {@code shelley-genesis.json} document. */
@@ -107,7 +109,27 @@ public record ShelleyGenesis(
         exactRatio(doubleField(pp, "tau")),
         exactRatio(doubleField(pp, "a0")),
         longField(pp, "nOpt"),
+        shelleyScalars(pp),
         genDelegs);
+  }
+
+  /**
+   * The Shelley-era scalar protocol parameters, keyed by their {@code cardano-cli} name (the same
+   * keys {@link com.zw3rk.bean.node.replay.PParamsCompare} and the oracle JSON use) — the
+   * genesis seed for the from-genesis pparam-state derivation. The Alonzo+/Conway scalars
+   * (maxValueSize, collateral*, committee*, gov*) are absent here and added at their hard forks.
+   */
+  private static Map<String, Long> shelleyScalars(Map<?, ?> pp) {
+    Map<String, Long> s = new LinkedHashMap<>();
+    s.put("txFeePerByte", longField(pp, "minFeeA"));
+    s.put("txFeeFixed", longField(pp, "minFeeB"));
+    s.put("maxBlockBodySize", longField(pp, "maxBlockBodySize"));
+    s.put("maxTxSize", longField(pp, "maxTxSize"));
+    s.put("maxBlockHeaderSize", longField(pp, "maxBlockHeaderSize"));
+    s.put("stakeAddressDeposit", longField(pp, "keyDeposit"));
+    s.put("stakePoolDeposit", longField(pp, "poolDeposit"));
+    s.put("minPoolCost", longField(pp, "minPoolCost"));
+    return s;
   }
 
   /**
