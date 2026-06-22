@@ -79,6 +79,9 @@ public final class GenesisStakingReplayMain {
     long ratifyFromEpoch = Long.MAX_VALUE;
     int maxChunks = Integer.MAX_VALUE;
     for (int i = 0; i < args.length; i++) {
+      if (args[i].isEmpty()) {
+        continue; // tolerate empty tokens from the Makefile's optional flag segments
+      }
       switch (args[i]) {
         case "--immutable" -> immutable = Path.of(args[++i]);
         case "--shelley-genesis" -> shelleyGenesisFile = Path.of(args[++i]);

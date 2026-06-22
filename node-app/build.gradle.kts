@@ -201,6 +201,9 @@ tasks.register<JavaExec>("genesisRatify") {
         "From-genesis recurring-RATIFY cert: replay an ImmutableDB, log the per-boundary candidate."
     mainClass.set("com.zw3rk.bean.node.replay.GenesisStakingReplayMain")
     classpath = sourceSets["main"].runtimeClasspath
+    // Run from the repo root so the make target's repo-relative paths (config/<net>/*.json,
+    // db/<net>/db/immutable) resolve — the JavaExec default working dir is the node-app subproject.
+    workingDir = rootProject.projectDir
     maxHeapSize = project.findProperty("genesisHeap")?.toString() ?: "12g"
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     // libsodium for the faster (byte-identical) Blake2b block-header hashing; resolve its absolute
@@ -214,7 +217,9 @@ tasks.register<JavaExec>("genesisRatify") {
         systemProperty("cardano.bean.libsodium.path", it)
     }
     if (project.hasProperty("ratifyArgs")) {
-        args((project.property("ratifyArgs") as String).split(" "))
+        // Split on any whitespace run + drop empties — the Makefile's optional $(if …) segments can
+        // leave a double space when a flag (e.g. PPARAMS) is unset.
+        args((project.property("ratifyArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
     }
 }
 
