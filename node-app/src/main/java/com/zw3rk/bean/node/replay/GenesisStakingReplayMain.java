@@ -113,7 +113,9 @@ public final class GenesisStakingReplayMain {
 
     EpochSchedule epochs = EpochSchedule.forNetwork(network);
     LedgerState ledger = new LedgerState();
-    GovernanceTracker governance = new GovernanceTracker();
+    // Monotonic replay (never rolls back) → minimal checkpoint history, so the tracker does not
+    // retain ~k copies of the staker→DRep delegation state (several GB at Preprod scale → OOM).
+    GovernanceTracker governance = GovernanceTracker.forMonotonicReplay();
     GenesisStakingReplay replay = new GenesisStakingReplay(ledger, governance, epochs);
     replay.seedGenesis();
     replay.enableRewards(

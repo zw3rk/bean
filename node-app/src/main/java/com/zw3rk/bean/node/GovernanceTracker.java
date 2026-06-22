@@ -85,6 +85,17 @@ public final class GovernanceTracker implements BlockSink {
     this(govState, delegationState, DEFAULT_HISTORY_DEPTH);
   }
 
+  /**
+   * A tracker for a <b>monotonic</b> replay that never rolls back (the from-genesis certification
+   * driver): minimal checkpoint history, so it does not retain ~k copies of the {@link GovState} +
+   * staker→DRep {@link VoteDelegationState} — at mainnet/Preprod scale (10⁵ delegations) the default
+   * {@code k}-deep history is several GB and exhausts the heap over a long replay. Forward folding
+   * needs no history; only {@code rollbackTo} consumes it, which a monotonic replay never calls.
+   */
+  public static GovernanceTracker forMonotonicReplay() {
+    return new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY, 1);
+  }
+
   /** As above, with an explicit rollback-history depth (for tests; production uses {@code k}). */
   GovernanceTracker(GovState govState, VoteDelegationState delegationState, int maxHistory) {
     this.seedGovState = govState;
