@@ -72,7 +72,29 @@ Grouped into components (of 18.8 GB):
    block hash into all 11.3 M `Match.createdAt`.
 
 Our earlier guess that `txById` (tx bodies) dominates was **wrong for snapshot mode** (1.4 MB) —
-caught precisely because we measured. It is unmeasured for from-genesis (where it *is* populated).
+caught precisely because we measured.
+
+## From-genesis projection — `txById` dominates (the OOM scenario)
+
+The snapshot breakdown does **not** carry over to `--from-genesis`, and one measured number proves it.
+A from-genesis fold populates `txById` with **every** transaction — and the node's genesis→tip
+validating sync measured the mainnet chain at **121.7 M transactions**. So on-heap:
+
+- `txById` **per-tx overhead** alone — `TxRecord` (48 B) + `IndexPoint` (72 B) + the hex-`String`
+  key (~144 B) + `HashMap$Node` (32 B) ≈ **~296 B × 121.7 M ≈ 36 GB** — which by itself **exceeds the
+  entire 18.8 GB snapshot heap**, before a single tx-body byte.
+- plus the retained **tx bodies** (`TxRecord.bytes`, ~300–500 B each) ≈ **another ~40–60 GB**.
+
+So `txById` ≈ **70–100 GB** for a mainnet from-genesis fold — the **dominant** consumer, an order
+above the secondary-index cost that dominates the *snapshot*. The from-genesis OOM is `txById`-driven;
+the snapshot leak is secondary-index-driven. This is exactly why we measure the workload we are fixing
+(and why fix 1 waits for the real fold).
+
+> **Status of the real fold:** blocked on infrastructure — there is **no full-chain block store** on
+> any box (the indexers run from **Mithril snapshots** = ledger state + the tip chunk, not genesis→tip),
+> and master has no from-genesis→`ImmutableDb` sync main. The number above is grounded in the *measured*
+> 121.7 M tx count; the real fold (to confirm + measure the secondaries at all-history scale) needs the
+> chain store built first (task #120 / #127).
 
 ## Decision
 
@@ -81,10 +103,15 @@ caught precisely because we measured. It is unmeasured for from-genesis (where i
    structural fix — from-genesis adds `txById` + spent history + more distinct keys, so the snapshot
    breakdown is only a hypothesis for it.
 2. **Lean the on-heap index** (benefits the deployed snapshot indexers *and* the default path):
+   - **Don't retain tx bodies in `txById`** — store only `(point, blockNo, blockIndex)` and serve the
+     raw tx from the block store (`ImmutableDb`) on demand. **The from-genesis lever (~70–100 GB).**
    - **Compact secondary multimap** — replace the per-key `HashSet` with a singleton/array-backed
-     value (most keys, especially NFT assets, hold exactly one ref). The ~7 GB lever.
+     value (most keys, especially NFT assets, hold exactly one ref). The snapshot lever (~7 GB).
    - **Byte-keyed indexes** — drop the hex-`String` keys (~1.9 GB).
    - **Share the duplicated block hash** (~0.4 GB; cheap, may land early).
+
+   *Priority differs by workload:* **from-genesis** is `txById`-dominated (fix the tx bodies first);
+   the **snapshot** indexers are secondary-index-dominated (the compact multimap first).
 3. **Off-heap for genesis scale** (ADR-0006 / #115). `--off-heap-dir` already backs matches +
    secondaries + `txById` in mmap'd `OffHeapHashMap`s (chained refs, no `HashSet`) — the
    from-genesis path. This RCA validates that direction *and* shows a cheaper on-heap win for the
