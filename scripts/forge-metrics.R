@@ -309,8 +309,11 @@ cap_theme <- theme(plot.caption = element_text(colour = "grey50"))
 tl_h <- max(5.5, 0.22 * nrow(ord) + 2.2)
 if (requireNamespace("patchwork", quietly = TRUE)) {
   library(patchwork)
+  # wrap_elements isolates the bottom row's 2-column grid (bars | donut+legend) so it does NOT
+  # constrain Panel A's panel width — without it patchwork aligns Panel A to the narrow left column
+  # and the timeline only spans ~60% of the page.
   meanRow <- pB + pPie + plot_layout(widths = c(1.7, 1))
-  fig <- pA / meanRow + plot_layout(heights = c(tl_h, 3.4))
+  fig <- pA / wrap_elements(meanRow) + plot_layout(heights = c(tl_h, 3.4))
   fig <- fig + plot_annotation(caption = cap, theme = cap_theme)
   h <- tl_h + 4
   ggsave(out, fig, width = 11, height = h, device = pdf_dev, limitsize = FALSE)
