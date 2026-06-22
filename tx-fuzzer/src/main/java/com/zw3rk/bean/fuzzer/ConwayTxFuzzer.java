@@ -225,8 +225,13 @@ public final class ConwayTxFuzzer {
             "l1-trailing-bytes",
             concat(validBaseline(GOOD_FEE), b(0xFF, 0xFF)),
             L1_CDDL,
-            ACCEPT,
-            "trailing bytes after the 4-tuple — the decoder stops after the tx"));
+            REJECT_ANY,
+            "trailing bytes after the 4-tuple — a strict node REJECTS leftover at decode."
+                + " cardano-node decodes a whole tx with decodeFull/decodeFullAnnotator"
+                + " (cardano-ledger-binary Decoding.hs: non-empty leftover =>"
+                + " DecoderErrorLeftover), and the CBOR-in-CBOR wire form's decodeNestedCbor"
+                + " 'consumes its input in full'. bean rejecting it matches the ledger; only the"
+                + " whole 4-tuple is a valid tx"));
     c.add(
         new AdversarialTx(
             "l1-unknown-body-key",
@@ -240,8 +245,12 @@ public final class ConwayTxFuzzer {
             "l1-duplicate-fee-key",
             standalone(bodyWithDuplicateFee(GOOD_FEE), emptyWits(), true, null),
             L1_CDDL,
-            ACCEPT,
-            "transaction_body key 2 (fee) appears twice — last wins"));
+            REJECT_ANY,
+            "transaction_body key 2 (fee) appears twice — NOT last-wins. The Conway body decoder is"
+                + " SparseKeyed (cardano-ledger Conway/TxBody.hs), whose applyField tracks seen"
+                + " keys and errors on a repeat (Coders.hs: duplicateKey => DecoderErrorCustom"
+                + " \"Duplicate key:\"). A strict node rejects it at decode; bean matches the"
+                + " ledger"));
     c.add(
         new AdversarialTx(
             "l1-noncanonical-fee",
