@@ -195,6 +195,9 @@ public final class BeanIndexMain {
       long applied = ImmutableDbBackfill.run(db, ingestor, decoder, index.tip().orElse(null));
       blockStore = new ImmutableDbBlockStore(db);
       System.out.println("[bean-index] backfilled " + applied + " blocks; tip=" + index.tip());
+      if (opts.containsKey("--mem-report")) {
+        System.out.print(index.memoryReport().format()); // per-component heap breakdown (ADR-0021)
+      }
     } else if (snapshotDir == null) {
       System.out.println("[bean-index] no --snapshot/--immutabledb given; serving an empty index");
     }
@@ -319,6 +322,7 @@ public final class BeanIndexMain {
             + index.matchCount()
             + "; tip="
             + index.tip());
+    System.out.print(index.memoryReport().format()); // the from-genesis profiling data (ADR-0021)
 
     BlockStore blockStore = new ImmutableDbBlockStore(db);
     Servers servers =

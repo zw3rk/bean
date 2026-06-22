@@ -359,6 +359,39 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     return out;
   }
 
+  /**
+   * A per-map memory breakdown (ADR-0021) with the <b>exact</b> off-heap (mmap) bytes used by each
+   * map's data arena — so a from-genesis fold reports which structure dominates at full scale, and
+   * the off-heap total is real (not the on-heap estimate {@link InMemoryIndex#memoryReport} gives).
+   */
+  public IndexMemoryReport memoryReport() {
+    List<IndexMemoryReport.Secondary> secs =
+        List.of(
+            offSecondary("byAddress", byAddress),
+            offSecondary("byPaymentCred", byPaymentCred),
+            offSecondary("byStakeCred", byStakeCred),
+            offSecondary("byAsset", byAsset),
+            offSecondary("byPolicy", byPolicy),
+            offSecondary("byCreatingTx", byCreatingTx),
+            offSecondary("bySpendingTx", bySpendingTx));
+    return new IndexMemoryReport(
+        "off-heap",
+        true,
+        matches.size(),
+        matches.bytesUsed(),
+        secs,
+        txById.size(),
+        txById.bytesUsed(),
+        datumByHash.size(),
+        scriptByHash.size(),
+        metadataBySlot.size(),
+        assetSupply.size());
+  }
+
+  private static IndexMemoryReport.Secondary offSecondary(String name, OffHeapHashMap m) {
+    return new IndexMemoryReport.Secondary(name, m.size(), 0, m.bytesUsed());
+  }
+
   @Override
   public void close() {
     for (OffHeapHashMap m : all) {

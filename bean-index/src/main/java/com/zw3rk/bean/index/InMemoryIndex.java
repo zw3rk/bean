@@ -481,6 +481,60 @@ public final class InMemoryIndex implements QueryIndex {
     return matches.size();
   }
 
+  /**
+   * A per-component memory breakdown (ADR-0021) — exact counts (matches, each secondary index's
+   * distinct keys = number of {@code HashSet}s, total refs, the summed {@code txById} body bytes).
+   * O(distinct keys + txs): a diagnostic, run on demand (e.g. behind {@code --mem-report}).
+   */
+  public IndexMemoryReport memoryReport() {
+    List<IndexMemoryReport.Secondary> secs =
+        List.of(
+            secondary("byAddress", byAddress),
+            secondary("byPaymentCred", byPaymentCred),
+            secondary("byStakeCred", byStakeCred),
+            secondary("byAsset", byAsset),
+            secondary("byPolicy", byPolicy),
+            secondary("byCreatingTx", byCreatingTx),
+            secondary("bySpendingTx", bySpendingTx));
+    long txBodyBytes = 0;
+    for (TxRecord r : txById.values()) {
+      txBodyBytes += r.bytes() == null ? 0 : r.bytes().length;
+    }
+    long metadataEntries = 0;
+    for (List<MetadataEntry> l : metadataBySlot.values()) {
+      metadataEntries += l.size();
+    }
+    return new IndexMemoryReport(
+        "on-heap",
+        false,
+        matches.size(),
+        matches.size() * EST_PER_MATCH,
+        secs,
+        txById.size(),
+        txById.size() * EST_PER_TX_FIXED + txBodyBytes,
+        datumByHash.size(),
+        scriptByHash.size(),
+        metadataEntries,
+        assetSupply.size());
+  }
+
+  // Per-entry byte estimates from the ADR-0021 histogram (on-heap; cross-check against jmap).
+  private static final long EST_PER_MATCH = 280; // Match + OutputRef key + txId/addr/hash[] + node
+  private static final long EST_PER_KEY =
+      176; // HashSet + backing HashMap + Node[] + top-level node
+  private static final long EST_PER_REF = 32; // a HashMap$Node per set membership
+  private static final long EST_PER_TX_FIXED = 200; // TxRecord + IndexPoint + hex key + node
+
+  private static <K> IndexMemoryReport.Secondary secondary(
+      String name, Map<K, Set<OutputRef>> idx) {
+    long refs = 0;
+    for (Set<OutputRef> s : idx.values()) {
+      refs += s.size();
+    }
+    return new IndexMemoryReport.Secondary(
+        name, idx.size(), refs, idx.size() * EST_PER_KEY + refs * EST_PER_REF);
+  }
+
   /** A copy of the running per-asset supply — for snapshotting (see {@code IndexSnapshot}). */
   public Map<AssetId, BigInteger> assetSupplies() {
     return new HashMap<>(assetSupply);

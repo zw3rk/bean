@@ -123,6 +123,14 @@ public final class OffHeapHashMap implements AutoCloseable {
   }
 
   /**
+   * Bytes appended to the data arena (the off-heap footprint of keys + values, excluding the
+   * table).
+   */
+  public long bytesUsed() {
+    return dataEnd - DATA_BASE;
+  }
+
+  /**
    * Set {@code key}'s value to {@code value}, replacing any existing value(s) for the key (the
    * single-valued / primary case). The replaced value bytes become dead space in {@code .dat}.
    */
