@@ -26,15 +26,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Regression: {@link BlockDag#resolveForks} must not overflow the JVM stack — nor degrade to
- * O(L²) — on a long descendant chain.
+ * Regression: {@link BlockDag#resolveForks} must not overflow the JVM stack — nor degrade to O(L²)
+ * — on a long descendant chain.
  *
  * <p>The original {@code deepestReachableBlockNo} recursed over the whole descendant subtree, and
  * was re-invoked at every step of the winner walk ({@code longestDescendantChain}) with no
  * memoization. A fork child's descendant chain on a live network runs to thousands of blocks — the
  * fork-tracker rebuilds the DAG from the <em>whole</em> event feed with no pruning — so on a real
- * feed the recursion overflowed the stack and the walk ran in O(L²). This is reachable with ordinary
- * (non-adversarial) input: a long linear chain of sequential headers.
+ * feed the recursion overflowed the stack and the walk ran in O(L²). This is reachable with
+ * ordinary (non-adversarial) input: a long linear chain of sequential headers.
  *
  * <p>(Note: {@code childrenOf} is structurally a <em>forest</em> — {@code addHeader} dedups by the
  * block's own hash and only ever links a parent to a brand-new child, so each block has exactly one
@@ -45,7 +45,9 @@ import org.junit.jupiter.api.Timeout;
  */
 final class Regression_fork_resolution_deep_chain_overflow {
 
-  /** A distinct 32-byte hash for an int id (the {@code h(int)} in BlockDagTest only spans 0..255). */
+  /**
+   * A distinct 32-byte hash for an int id (the {@code h(int)} in BlockDagTest only spans 0..255).
+   */
   private static byte[] hash(int id) {
     byte[] out = new byte[32];
     out[0] = (byte) (id >>> 24);
@@ -92,9 +94,9 @@ final class Regression_fork_resolution_deep_chain_overflow {
   }
 
   /**
-   * A branch that itself sub-forks: the winner walk must descend the sub-branch whose subtree reaches
-   * the highest block_no, not merely the first child. This locks in that the memoized reach still
-   * drives the same depth-greedy choice after the iterative rewrite.
+   * A branch that itself sub-forks: the winner walk must descend the sub-branch whose subtree
+   * reaches the highest block_no, not merely the first child. This locks in that the memoized reach
+   * still drives the same depth-greedy choice after the iterative rewrite.
    */
   @Test
   @Timeout(30)
@@ -112,7 +114,8 @@ final class Regression_fork_resolution_deep_chain_overflow {
 
     ForkResolution fr = dag.resolveForks(2).get(0);
     assertTrue(fr.resolved(), "A leads B by ≥ K");
-    assertEquals(hex(6), fr.winner().orElseThrow().tipHash(), "walk descends the deeper sub-branch");
+    assertEquals(
+        hex(6), fr.winner().orElseThrow().tipHash(), "walk descends the deeper sub-branch");
     assertEquals(
         List.of(hex(1), hex(4), hex(5), hex(6)),
         fr.winner().orElseThrow().blockHashes(),

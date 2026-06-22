@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.sentry.forktracker;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -155,6 +157,9 @@ public final class BlockDag {
    */
   public List<ForkResolution> resolveForks(int settleDepth) {
     List<ForkResolution> out = new ArrayList<>();
+    // Deepest-reachable-block_no memo, shared across every fork/branch in this pass so each node's
+    // subtree is folded once (O(nodes), not O(L²) — see longestDescendantChain).
+    Map<String, Long> reachMemo = new HashMap<>();
     for (var fork : childrenOf.entrySet()) {
       List<String> children = fork.getValue();
       if (children.size() < 2) {
@@ -164,7 +169,7 @@ public final class BlockDag {
       // Build the maximal descendant chain for each competing child.
       List<Branch> branches = new ArrayList<>(children.size());
       for (String child : children) {
-        branches.add(longestDescendantChain(child));
+        branches.add(longestDescendantChain(child, reachMemo));
       }
       // Winner candidate: the furthest-ahead branch. Order by (a) NOT being rolled back off — a
       // peer rewinding off a tip is direct evidence that branch lost, so it can never lead — then
@@ -210,9 +215,10 @@ public final class BlockDag {
   /**
    * Follow the longest chain of descendants from {@code start} down the DAG. On a (rare) sub-fork
    * the deeper sub-branch is taken; this is a passive depth heuristic over observed headers, not a
-   * consensus walk.
+   * consensus walk. The {@code reachMemo} (shared across the {@link #resolveForks} pass) makes each
+   * step an O(1) lookup, so the whole walk is O(path length) instead of O(L²).
    */
-  private Branch longestDescendantChain(String start) {
+  private Branch longestDescendantChain(String start, Map<String, Long> reachMemo) {
     List<String> path = new ArrayList<>();
     String cur = start;
     while (cur != null) {
@@ -225,7 +231,7 @@ public final class BlockDag {
       String best = null;
       long bestReach = Long.MIN_VALUE;
       for (String kid : kids) {
-        long reach = deepestReachableBlockNo(kid);
+        long reach = deepestReachableBlockNo(kid, reachMemo);
         if (reach > bestReach) {
           bestReach = reach;
           best = kid;
@@ -240,18 +246,64 @@ public final class BlockDag {
     return new Branch(tip, tipBlockNo, tipSlot, path.size(), path);
   }
 
-  /** The greatest {@code block_no} reachable in the subtree rooted at {@code hash}. */
-  private long deepestReachableBlockNo(String hash) {
-    Node n = byHash.get(hash);
-    long best = n == null ? Long.MIN_VALUE : n.blockNo();
-    List<String> kids = childrenOf.get(hash);
-    if (kids != null) {
-      for (String kid : kids) {
-        best = Math.max(best, deepestReachableBlockNo(kid));
+  /**
+   * The greatest {@code block_no} reachable in the subtree rooted at {@code start} (the node's own
+   * block_no, or the deepest of its descendants). Computed <b>iteratively</b> over an explicit
+   * stack — never recursively — so a multi-thousand-block descendant chain (the fork-tracker
+   * rebuilds the DAG from the whole unpruned event feed) cannot overflow the JVM stack. Results are
+   * memoized in {@code memo} (keyed by hash), so across a {@link #resolveForks} pass each node
+   * folds once.
+   *
+   * <p>{@code childrenOf} is a forest — {@link #addHeader} dedups by the block's own hash and only
+   * links a parent to a brand-new child, so every node has exactly one parent and no cycle can form
+   * — hence the post-order DFS terminates without a cycle guard.
+   */
+  private long deepestReachableBlockNo(String start, Map<String, Long> memo) {
+    Long cached = memo.get(start);
+    if (cached != null) {
+      return cached;
+    }
+    // Post-order DFS with an explicit stack: a node is visited twice — first to push its not-yet-
+    // computed children, then (once they are memoized) to fold its own reach. The boolean marks the
+    // second (fold) visit.
+    Deque<Frame> stack = new ArrayDeque<>();
+    stack.push(new Frame(start, false));
+    while (!stack.isEmpty()) {
+      Frame f = stack.pop();
+      if (memo.containsKey(f.hash)) {
+        continue; // already folded via another path
+      }
+      List<String> kids = childrenOf.get(f.hash);
+      if (!f.childrenPushed) {
+        // First visit: schedule the fold (after children), then push unresolved children above it.
+        stack.push(new Frame(f.hash, true));
+        if (kids != null) {
+          for (String kid : kids) {
+            if (!memo.containsKey(kid)) {
+              stack.push(new Frame(kid, false));
+            }
+          }
+        }
+      } else {
+        // Second visit: every child is memoized → fold this node's reach.
+        Node n = byHash.get(f.hash);
+        long best = n == null ? Long.MIN_VALUE : n.blockNo();
+        if (kids != null) {
+          for (String kid : kids) {
+            Long kr = memo.get(kid);
+            if (kr != null) {
+              best = Math.max(best, kr);
+            }
+          }
+        }
+        memo.put(f.hash, best);
       }
     }
-    return best;
+    return memo.get(start);
   }
+
+  /** A node + whether its children have already been pushed, for the iterative post-order DFS. */
+  private record Frame(String hash, boolean childrenPushed) {}
 
   /** Number of distinct blocks in the tree. */
   public int size() {
