@@ -76,8 +76,11 @@ final class RestoreFromSnapshotTest {
     Map<String, byte[]> datums = new HashMap<>();
     datums.put(HEX.formatHex(datumHash), datumBytes);
 
+    // Asset supply seeded from the snapshot UTxO holdings (the `richer` output holds 7 BEAN).
+    Map<AssetId, java.math.BigInteger> supplies = Map.of(bean, java.math.BigInteger.valueOf(7));
+
     InMemoryIndex index = new InMemoryIndex();
-    index.restoreFromSnapshot(List.of(adaOnly, richer), tip, scripts, datums);
+    index.restoreFromSnapshot(List.of(adaOnly, richer), tip, scripts, datums, supplies);
 
     // Matches + tip.
     assertEquals(2, index.matchCount());
@@ -97,8 +100,9 @@ final class RestoreFromSnapshotTest {
         index.script(scriptHash).orElseThrow());
     assertArrayEquals(datumBytes, index.datum(datumHash).orElseThrow());
 
-    // A UTxO-only snapshot carries no mint history → supply unknown until live blocks arrive.
-    assertEquals(java.math.BigInteger.ZERO, index.assetSupply(bean));
+    // Supply is seeded exactly from the snapshot holdings (= Σmints−Σburns); only the first-mint
+    // SLOT is unknowable from a UTxO snapshot, so it stays empty until a live mint arrives.
+    assertEquals(java.math.BigInteger.valueOf(7), index.assetSupply(bean));
     assertTrue(index.assetFirstMintSlot(bean).isEmpty());
   }
 }

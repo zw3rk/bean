@@ -108,6 +108,68 @@ final class HandleIndexTest {
   }
 
   @Test
+  void seedFromSnapshotResolvesPreSnapshotHandles() {
+    AssetId token = Fixtures.asset(0x99, "TOKEN"); // a non-handle policy → must be ignored
+    IndexPoint snap = Fixtures.point(5_000, 0xEE);
+    Match handleOut =
+        Match.created(
+            new OutputRef(Fixtures.txId(0xA1), 0),
+            0,
+            addrA,
+            2_000_000L,
+            Fixtures.oneAsset(cardano, 1),
+            Match.DatumRef.NONE,
+            null,
+            snap);
+    Match plainOut =
+        Match.created(
+            new OutputRef(Fixtures.txId(0xB2), 0),
+            0,
+            addrB,
+            1_500L,
+            Fixtures.oneAsset(token, 5),
+            Match.DatumRef.NONE,
+            null,
+            snap);
+
+    HandleIndex idx = new HandleIndex(policy);
+    idx.seedFromSnapshot(List.of(handleOut, plainOut), snap);
+
+    assertArrayEquals(addrA, idx.resolveCurrent("cardano").orElseThrow(), "current holder seeded");
+    assertArrayEquals(addrA, idx.resolveCurrent("$cardano").orElseThrow(), "leading $ normalised");
+    assertArrayEquals(
+        addrA, idx.resolveAt("cardano", 5_000).orElseThrow(), "baseline move at the snapshot slot");
+    assertEquals(snap, idx.tip().orElseThrow());
+    assertEquals(1, idx.handleCount(), "only the handle-policy asset is a handle (TOKEN ignored)");
+    assertTrue(idx.resolveAt("cardano", 4_999).isEmpty(), "pre-snapshot moves are unknowable");
+  }
+
+  @Test
+  void applyAppendsOnTopOfASeededSnapshot() {
+    IndexPoint snap = Fixtures.point(5_000, 0xEE);
+    Match handleOut =
+        Match.created(
+            new OutputRef(Fixtures.txId(0xA1), 0),
+            0,
+            addrA,
+            2_000_000L,
+            Fixtures.oneAsset(cardano, 1),
+            Match.DatumRef.NONE,
+            null,
+            snap);
+
+    HandleIndex idx = new HandleIndex(policy);
+    idx.seedFromSnapshot(List.of(handleOut), snap);
+    idx.apply(moveBlock(6_000, 0xB6, 0x20, addrB, cardano)); // a later block moves $cardano to B
+
+    assertArrayEquals(
+        addrB, idx.resolveCurrent("cardano").orElseThrow(), "follow appends on the seed");
+    assertArrayEquals(
+        addrA, idx.resolveAt("cardano", 5_000).orElseThrow(), "seeded holder at the snapshot slot");
+    assertArrayEquals(addrB, idx.resolveAt("cardano", 6_000).orElseThrow());
+  }
+
+  @Test
   void classicAndCip68SameNameAreOneHandle() {
     AssetId cip68 = new AssetId(policy, AdaHandle.cip68UserAssetName("cardano"));
     HandleIndex idx = new HandleIndex(policy);

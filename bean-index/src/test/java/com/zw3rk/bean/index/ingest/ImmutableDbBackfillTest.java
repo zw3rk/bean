@@ -85,7 +85,7 @@ final class ImmutableDbBackfillTest {
       // The index was seeded from a snapshot anchored at slot 200 (block 0xB): skip ≤ 200.
       InMemoryIndex idx = new InMemoryIndex();
       idx.restoreFromSnapshot(
-          List.of(), new IndexPoint(200, Fixtures.hash32(0xB)), Map.of(), Map.of());
+          List.of(), new IndexPoint(200, Fixtures.hash32(0xB)), Map.of(), Map.of(), Map.of());
       IndexPoint resumeAfter = new IndexPoint(200, Fixtures.hash32(0xB));
 
       long applied = ImmutableDbBackfill.run(db, new IndexIngestor(idx), STUB, resumeAfter);

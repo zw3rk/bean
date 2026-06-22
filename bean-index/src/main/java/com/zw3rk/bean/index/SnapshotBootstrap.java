@@ -17,12 +17,14 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -86,14 +88,22 @@ public final class SnapshotBootstrap {
     List<Match> matches = new ArrayList<>();
     Map<String, ScriptEntry> scripts = new HashMap<>();
     Map<String, byte[]> datums = new HashMap<>();
+    Map<AssetId, BigInteger> supplies = new HashMap<>();
     long entries =
         SnapshotLoader.forEachUtxo(
             tablesFile,
             networkId,
-            (input, address, entry) ->
-                matches.add(toMatch(input, address, entry, tip, scripts, datums)));
+            (input, address, entry) -> {
+              matches.add(toMatch(input, address, entry, tip, scripts, datums));
+              // Sum each asset's holdings across the UTxO → the exact on-chain supply (every token
+              // lives in a UTxO, so the sum is Σmints − Σburns); see restoreFromSnapshot.
+              entry
+                  .assets()
+                  .quantities()
+                  .forEach((asset, qty) -> supplies.merge(asset, qty, BigInteger::add));
+            });
 
-    index.restoreFromSnapshot(matches, tip, scripts, datums);
+    index.restoreFromSnapshot(matches, tip, scripts, datums, supplies);
     return new Result(entries, tip);
   }
 

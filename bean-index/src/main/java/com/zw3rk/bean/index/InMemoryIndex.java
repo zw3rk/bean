@@ -546,8 +546,14 @@ public final class InMemoryIndex {
       Iterable<Match> matches,
       IndexPoint tip,
       Map<String, ScriptEntry> scripts,
-      Map<String, byte[]> datums) {
-    restore(matches, tip, Map.of(), Map.of());
+      Map<String, byte[]> datums,
+      Map<AssetId, BigInteger> supplies) {
+    // `supplies` = each asset's total holdings across the snapshot UTxO. Every token on-chain lives
+    // in some UTxO, so this sum equals Σmints − Σburns — i.e. the EXACT supply the live mint-fold
+    // would compute (not a circulating-only approximation). Only the first-mint *slot* is
+    // unknowable
+    // from a UTxO snapshot, so assetFirstMint stays empty and fills in as live mints arrive.
+    restore(matches, tip, supplies, Map.of());
     scriptByHash.putAll(scripts); // ScriptEntry already defensively copies its bytes
     datums.forEach((hash, cbor) -> datumByHash.put(hash, cbor.clone()));
   }

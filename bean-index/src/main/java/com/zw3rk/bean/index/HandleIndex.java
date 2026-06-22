@@ -88,6 +88,32 @@ public final class HandleIndex {
 
   // ================================ ingest ======================================================
 
+  /**
+   * Seed the current handle→holder map from a node-snapshot's UTxO {@link Match}es (e.g. after
+   * {@link SnapshotBootstrap}) as a settled prefix: each handle a match carries is held by that
+   * match's address, with one baseline {@link Move} at the snapshot slot so {@link #resolveAt}
+   * works from there forward (pre-snapshot moves are unknowable from a UTxO snapshot). No undo log
+   * is created — a later {@link #apply} appends on top; a rollback into the seeded prefix is
+   * refused. Without this, handle resolution after a snapshot bootstrap is blind to every existing
+   * handle until it next moves. Pass the snapshot's handle-policy matches (e.g. {@code
+   * index.matchesByPolicy(handleIndex.policy())}).
+   */
+  public void seedFromSnapshot(Iterable<Match> snapshotMatches, IndexPoint snapshotTip) {
+    Objects.requireNonNull(snapshotTip, "snapshotTip");
+    long slot = snapshotTip.slot();
+    for (Match m : snapshotMatches) {
+      byte[] address = m.address();
+      for (AssetId asset : m.assets().quantities().keySet()) {
+        if (AdaHandle.isHandle(asset, policy)) {
+          String handle = AdaHandle.handleName(asset.assetName());
+          holder.put(handle, address.clone());
+          history.computeIfAbsent(handle, k -> new ArrayList<>()).add(new Move(address, slot));
+        }
+      }
+    }
+    this.tip = snapshotTip;
+  }
+
   /** Fold one block's handle ownership changes (valid transactions only). */
   public void apply(IngestBlock block) {
     Objects.requireNonNull(block, "block");
@@ -166,6 +192,11 @@ public final class HandleIndex {
   }
 
   // ================================ queries =====================================================
+
+  /** This index's handle minting-policy id. <b>Returns a copy.</b> */
+  public byte[] policy() {
+    return policy.clone();
+  }
 
   public Optional<IndexPoint> tip() {
     return Optional.ofNullable(tip);

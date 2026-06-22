@@ -93,8 +93,19 @@ public final class BeanIndexMain {
     int networkId = networkId(opts.getOrDefault("--network", "preview"));
     if (snapshotDir != null) {
       SnapshotBootstrap.Result r = SnapshotBootstrap.run(index, Path.of(snapshotDir), networkId);
+      // Seed the historical handle index from the snapshot UTxO so $handle resolution isn't blind
+      // to
+      // pre-snapshot handles until they next move (asset supply is seeded inside
+      // SnapshotBootstrap).
+      // The snapshot's handle-bearing outputs are exactly the index's matches under the handle
+      // policy.
+      handleIndex.seedFromSnapshot(index.matchesByPolicy(handleIndex.policy()), r.tip());
       System.out.println(
-          "[bean-index] bootstrapped " + r.entries() + " UTxOs from snapshot; tip=" + r.tip());
+          "[bean-index] bootstrapped "
+              + r.entries()
+              + " UTxOs from snapshot; tip="
+              + r.tip()
+              + "; handles seeded");
     }
 
     // Off-chain metadata archive (Workstream E): when an --anchor-archive-* sink is configured,
