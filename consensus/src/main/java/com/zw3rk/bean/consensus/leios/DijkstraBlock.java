@@ -35,35 +35,37 @@ import java.util.Optional;
  * <pre>
  *   #6.24( [ 8, [ praos_header,
  *                 tx_bodies, tx_witness_sets, auxiliary_data_set, invalid_transactions,
- *                 announced_eb, certificate ] ] )
+ *                 leios_cert, peras_cert ] ] )
  * </pre>
  *
- * i.e. a <b>standard Praos header</b> + the <b>four Conway body segments</b> + <b>two Leios body
- * segments</b>: the EB this RB announces and the certificate it carries. Each is an independent
- * segregated-witness segment committed to by the header's {@code block_body_hash} — bean's {@link
+ * i.e. a <b>standard Praos header</b> + the <b>four Conway body segments</b> + <b>two certificate
+ * body segments</b>: the Leios certificate and the Peras certificate this RB carries. (The EB
+ * <em>announcement</em> is NOT a body segment — it rides in the Praos header; confirmed against
+ * {@code cardano-ledger@leios-prototype} and the {@code rb-81117} golden — see {@code
+ * lode/research/leios/testnet-wire.md}.) Each is an independent segregated-witness segment
+ * committed to by the header's {@code block_body_hash} — bean's {@link
  * SegwitBlock#computedBodyHash()} over all six recomputes that hash, so {@link #bodyHashValid}
- * proves the whole structure is understood correctly. The follower learns from the RB chain which
- * EB (if any) each block announces/certifies — the on-chain link back to the off-chain EB layer.
+ * proves the whole structure is understood correctly.
  *
- * <p>The two Leios segments are {@code StrictMaybe}: CBOR {@code null} ({@code 0xf6}) when absent,
- * else the field's raw bytes. Their <em>inner</em> shape is still a mocked, pre-freeze prototype
- * field (the testnet certificate is {@code trustNoVerify}; see {@code
+ * <p>The two certificate segments are {@code StrictMaybe}: CBOR {@code null} ({@code 0xf6}) when
+ * absent, else the field's raw bytes. Their <em>inner</em> shape is still a mocked, pre-freeze
+ * prototype field (the testnet Leios certificate is {@code trustNoVerify}; see {@code
  * lode/research/leios/testnet-wire.md}), so they are preserved as raw CBOR rather than parsed —
  * what matters for following is presence and the verified body-hash binding.
  */
 public record DijkstraBlock(
     BlockHeader header,
     List<byte[]> transactionBodies,
-    Optional<byte[]> announcedEb,
-    Optional<byte[]> certificate,
+    Optional<byte[]> leiosCert,
+    Optional<byte[]> perasCert,
     boolean bodyHashValid) {
 
   /** The Dijkstra era's HFC block-union arm ({@code 8}; Conway is {@code 7}). */
   public static final int BLOCK_ARM = Era.DIJKSTRA.blockArm();
 
   /**
-   * header + tx_bodies, tx_witness_sets, auxiliary_data_set, invalid_transactions, announced_eb,
-   * certificate.
+   * header + tx_bodies, tx_witness_sets, auxiliary_data_set, invalid_transactions, leios_cert,
+   * peras_cert.
    */
   private static final int LEIOS_SEGMENTS = 6;
 
@@ -72,8 +74,8 @@ public record DijkstraBlock(
 
   public DijkstraBlock {
     transactionBodies = transactionBodies.stream().map(byte[]::clone).toList();
-    announcedEb = announcedEb.map(byte[]::clone);
-    certificate = certificate.map(byte[]::clone);
+    leiosCert = leiosCert.map(byte[]::clone);
+    perasCert = perasCert.map(byte[]::clone);
   }
 
   /**
@@ -104,10 +106,10 @@ public record DijkstraBlock(
 
     BlockHeader header = BlockHeader.decodeDijkstra(sb.header());
     List<byte[]> txBodies = ConwayTx.rawItems(segs.get(0)); // raw — robust to Dijkstra tx novelties
-    Optional<byte[]> announced = strictMaybe(segs.get(4));
-    Optional<byte[]> cert = strictMaybe(segs.get(5));
+    Optional<byte[]> leiosCert = strictMaybe(segs.get(4));
+    Optional<byte[]> perasCert = strictMaybe(segs.get(5));
     boolean valid = Arrays.equals(sb.computedBodyHash(), header.bodyHash());
-    return new DijkstraBlock(header, txBodies, announced, cert, valid);
+    return new DijkstraBlock(header, txBodies, leiosCert, perasCert, valid);
   }
 
   /** A {@code StrictMaybe} body segment: CBOR {@code null} ⇒ absent; otherwise the raw segment. */
@@ -123,14 +125,14 @@ public record DijkstraBlock(
     return transactionBodies.size();
   }
 
-  /** Whether this RB announces an Endorser Block (the {@code announced_eb} segment is non-null). */
-  public boolean announcesEb() {
-    return announcedEb.isPresent();
+  /** Whether this RB carries a Leios certificate (the {@code leios_cert} segment is non-null). */
+  public boolean carriesLeiosCert() {
+    return leiosCert.isPresent();
   }
 
-  /** Whether this RB carries an EB certificate (the {@code certificate} segment is non-null). */
-  public boolean carriesCertificate() {
-    return certificate.isPresent();
+  /** Whether this RB carries a Peras certificate (the {@code peras_cert} segment is non-null). */
+  public boolean carriesPerasCert() {
+    return perasCert.isPresent();
   }
 
   /** WARNING: the present arrays are returned by reference; do not mutate. */
@@ -141,13 +143,13 @@ public record DijkstraBlock(
 
   /** WARNING: the present array is returned by reference; do not mutate. */
   @Override
-  public Optional<byte[]> announcedEb() {
-    return announcedEb;
+  public Optional<byte[]> leiosCert() {
+    return leiosCert;
   }
 
   /** WARNING: the present array is returned by reference; do not mutate. */
   @Override
-  public Optional<byte[]> certificate() {
-    return certificate;
+  public Optional<byte[]> perasCert() {
+    return perasCert;
   }
 }
