@@ -20,6 +20,9 @@ import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.replay.DalekBatchVerifier;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.Pruner;
+import com.zw3rk.bean.storage.RetentionPolicy;
+import com.zw3rk.bean.storage.SealPolicy;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -51,6 +54,17 @@ public final class FromGenesisSyncMain {
     int fetchConns = 4; // parallel BlockFetch connections
     int discover = 0; // if >0, PeerShare this many relays per seed before syncing (fan-out)
     Path dbPath = Path.of("from-genesis.immutabledb");
+    // ADR-0020: bound the on-disk store as we catch up. --history-retention <spec> GCs settled
+    // segments older than the window (null ⇒ archival, the full history). --immutable-chunk sets
+    // the
+    // segment size (null ⇒ 512MB byte budget; the store spans eras with different epoch lengths so
+    // we
+    // do not epoch-align by default). The engine builds its ledger forward from the live stream and
+    // never re-reads stored blocks, and the tip (active segment) is never pruned, so pruning behind
+    // the frontier is safe — bean reaches the tip in near-constant disk instead of storing all of
+    // history.
+    String historyRetention = null;
+    String immutableChunk = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--peers" -> peersArg = args[++i]; // comma-separated host:port[,host:port...]
@@ -61,9 +75,24 @@ public final class FromGenesisSyncMain {
         case "--fetch-conns" -> fetchConns = Integer.parseInt(args[++i]);
         case "--discover" -> discover = Integer.parseInt(args[++i]);
         case "--byron-slots-per-epoch" -> byronSlotsPerEpoch = Long.parseLong(args[++i]);
+        case "--history-retention" -> historyRetention = args[++i];
+        case "--immutable-chunk" -> immutableChunk = args[++i];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
+    SealPolicy sealPolicy =
+        immutableChunk == null
+            ? new SealPolicy(
+                SealPolicy.DEFAULT_BYTE_BUDGET, 0, 0) // byte-only (epoch length varies)
+            : SealPolicy.parse(immutableChunk, byronSlotsPerEpoch);
+    // Retention resolves epochs/time via the network's Shelley-era epoch length + 1 s slots (recent
+    // history is Shelley-onward; the Byron tail is far below any sane horizon).
+    long retentionEpochLen = (magic == 764824073L || magic == 1L) ? 432_000L : 86_400L;
+    RetentionPolicy retention =
+        historyRetention == null
+            ? RetentionPolicy.none()
+            : RetentionPolicy.parse(
+                historyRetention, retentionEpochLen, java.time.Duration.ofSeconds(1));
     List<FromGenesisSync.Peer> peers = new ArrayList<>();
     for (String p : peersArg.split(",")) {
       String[] hp = p.trim().split(":");
@@ -87,7 +116,27 @@ public final class FromGenesisSyncMain {
         "[from-genesis] peers=%s magic=%d unit=%d fetchConns=%d db=%s max=%s%n",
         peers, magic, unit, fetchConns, dbPath, max == Long.MAX_VALUE ? "all" : max);
     long start = System.nanoTime();
-    try (ImmutableDb db = new ImmutableDb(dbPath)) {
+    try (ImmutableDb db = new ImmutableDb(dbPath, sealPolicy)) {
+      // Prune behind the frontier as we catch up (ADR-0020): a background thread GCs settled
+      // segments older than the retention window so a from-genesis sync to the tip stays in
+      // near-constant disk. No checkpoint floor — the engine never re-reads stored blocks and never
+      // prunes the active (tip) segment. Archival ⇒ no pruner.
+      java.util.concurrent.atomic.AtomicBoolean pruning =
+          new java.util.concurrent.atomic.AtomicBoolean(true);
+      Thread prunerThread = null;
+      if (!retention.archival()) {
+        prunerThread =
+            new Pruner(
+                    retention,
+                    () -> db.tip().map(ImmutableDb.StoredBlock::slotNo).orElse(0L),
+                    db::pruneBelow,
+                    java.time.Duration.ofSeconds(30))
+                .start(pruning::get);
+        System.out.printf(
+            "[from-genesis] history retention: ~%d slots — pruning settled segments behind the"
+                + " frontier%n",
+            retention.windowSlots().getAsLong());
+      }
       MultiEraReplay replay = new MultiEraReplay(2_000_000L, 16_000_000);
       // The from-genesis sync downloads SETTLED history (torsion-free), so the cofactored
       // ed25519-dalek batch verify accepts exactly what strict per-verify does — ~2-3x faster on
@@ -109,7 +158,17 @@ public final class FromGenesisSyncMain {
       ChainStore store = new ChainStore(replay, db, byronSlotsPerEpoch);
       FromGenesisSync sync =
           new FromGenesisSync(peers, magic, byronSlotsPerEpoch, store, unit, fetchConns);
-      FromGenesisSync.Result r = sync.run(max);
+      FromGenesisSync.Result r;
+      try {
+        r = sync.run(max);
+      } finally {
+        // Stop the pruner before the db closes, on every path (success or throw).
+        if (prunerThread != null) {
+          pruning.set(false);
+          prunerThread.interrupt();
+          prunerThread.join();
+        }
+      }
       double secs = (System.nanoTime() - start) / 1e9;
       System.out.printf(
           "[from-genesis] done: stored=%d in %.1fs (%.0f blk/s) chainLinkViol=%d witnessViol=%d"

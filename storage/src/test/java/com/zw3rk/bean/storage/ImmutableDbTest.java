@@ -446,6 +446,27 @@ final class ImmutableDbTest {
   }
 
   @Test
+  void prunesWhileBatchAppendingUnfsynced(@TempDir Path dir) {
+    // The from-genesis sync pattern: append a batch with fsync=false, sync once, and prune behind
+    // the advancing frontier — the tip (active segment) is always retained.
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = perBlockSegments(store)) {
+      for (int i = 0; i < 10; i++) {
+        db.append(i, 100L * i, hash(i), header(i), body(i), false);
+      }
+      db.sync();
+      assertEquals(5, db.pruneBelow(450), "prune behind the frontier");
+      assertEquals(5, db.size());
+      assertTrue(db.get(hash(0)).isEmpty());
+      assertTrue(db.get(hash(9)).isPresent(), "the tip is retained");
+    }
+    try (ImmutableDb db = perBlockSegments(store)) {
+      assertEquals(5, db.size(), "reopens to the pruned suffix");
+      assertEquals(9, db.tip().orElseThrow().blockNo());
+    }
+  }
+
+  @Test
   void servesConcurrentReadsWhilePruning(@TempDir Path dir) throws Exception {
     int n = 300; // > 256 ⇒ exercises multi-byte hashes
     try (ImmutableDb db = perBlockSegments(dir.resolve("immutable"))) {
