@@ -1,0 +1,106 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.replay;
+
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.node.EpochSchedule;
+import com.zw3rk.bean.node.GovernanceTracker;
+import java.util.Map;
+
+/**
+ * The from-genesis staking-ledger driver — the composition keystone of
+ * lode/plan/staking-ledger-from-genesis.md (task #46). It drives, per block and in chain order, the
+ * three state-builders the recurring-RATIFY certification needs from genesis:
+ *
+ * <ol>
+ *   <li><b>epoch boundaries</b> — crossing each one rotates the stake snapshots (mark/set/go) so the
+ *       per-epoch leadership/voting distribution is frozen from the prior epoch's final state;
+ *   <li><b>stake</b> — {@link MultiEraStakingReplay} folds the block's producer, UTxO/stake flow,
+ *       and stake/delegation/pool certificates into the {@link LedgerState};
+ *   <li><b>governance</b> — {@link GovernanceTracker} folds the Conway proposals/votes/DRep
+ *       registrations + vote-delegations (it skips pre-Conway blocks itself).
+ * </ol>
+ *
+ * <p>This is the multi-era, snapshot-free counterpart of the live-follow wiring in {@code
+ * FullNodeMain}; the consensus-critical live path is left untouched. The {@link
+ * com.zw3rk.bean.node.RatifyMonitor} is armed on top of the state this builds (the next step),
+ * and the ImmutableDb iteration that feeds {@link #applyBlock} is the certification driver (#47).
+ *
+ * <p><b>Scope (this increment):</b> the boundary rotation here is the <em>non-reward</em> {@code
+ * tickEpoch()} — it rotates the stake snapshots correctly (era-agnostic, already tested) but does
+ * not yet credit rewards. The reward-bearing tick ({@code computeRewardUpdate} + {@code
+ * tickEpoch(update)}), which needs the per-epoch reward constants and the pre-Conway {@code
+ * d}-parameter, is layered with #42. Stake-fold era scope follows {@link MultiEraStakingReplay}
+ * (Praos eras today).
+ *
+ * <p>Holds mutable {@link LedgerState} + {@link GovernanceTracker} (the documented replay exception
+ * to the immutable default); not thread-safe — drive from a single replay thread.
+ */
+public final class GenesisStakingReplay {
+
+  private static final StakeSnapshot EMPTY_SNAPSHOT = new StakeSnapshot(Map.of(), Map.of());
+
+  private final LedgerState ledgerState;
+  private final GovernanceTracker governance;
+  private final EpochSchedule epochs;
+
+  public GenesisStakingReplay(
+      LedgerState ledgerState, GovernanceTracker governance, EpochSchedule epochs) {
+    this.ledgerState = ledgerState;
+    this.governance = governance;
+    this.epochs = epochs;
+  }
+
+  /**
+   * Seed the empty genesis epoch state: epoch 0 with empty mark/set/go snapshots, so {@link
+   * #applyBlock} can rotate snapshots across boundaries from the very first block. (A from-genesis
+   * replay starts with no stake; the snapshots fill as blocks are folded and boundaries rotate.)
+   */
+  public void seedGenesis() {
+    ledgerState.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 0L);
+  }
+
+  /**
+   * Fold one block (in chain order): first cross any epoch boundary it passes (freezing the new
+   * mark from the prior epoch's final state — the ledger's TICK order, before this block's
+   * transactions), then fold its stake and governance state.
+   */
+  public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    advanceEpochTo(point.slot());
+    MultiEraStakingReplay.applyBlock(ledgerState, rawBlock);
+    governance.applyBlock(point, rawBlock);
+  }
+
+  /**
+   * Rotate the stake snapshots for every epoch boundary between the current epoch and the epoch of
+   * {@code slot}. A no-op without an epoch schedule or before genesis is seeded ({@code
+   * currentEpoch < 0}); the loop also spans a multi-epoch gap. Package-visible for unit testing
+   * without a full block. (Non-reward rotation for now — see the class doc; #42 adds the
+   * reward-bearing tick.)
+   */
+  void advanceEpochTo(long slot) {
+    if (epochs == null || ledgerState.currentEpoch() < 0) {
+      return;
+    }
+    long target = epochs.epochOf(slot);
+    while (ledgerState.currentEpoch() < target) {
+      ledgerState.tickEpoch();
+    }
+  }
+}

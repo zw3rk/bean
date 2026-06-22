@@ -1,0 +1,93 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.replay;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.node.EpochSchedule;
+import com.zw3rk.bean.node.GovernanceTracker;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.HexFormat;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Increment 8 / the composition keystone (lode/plan/staking-ledger-from-genesis.md #46): {@link
+ * GenesisStakingReplay} drives the stake fold + governance fold + epoch-boundary snapshot rotation
+ * from an empty genesis seed, in one place.
+ */
+final class GenesisStakingReplayTest {
+
+  private static byte[] fixture(String name) throws IOException {
+    try (InputStream in = GenesisStakingReplayTest.class.getResourceAsStream("/block/" + name)) {
+      if (in == null) {
+        throw new IllegalStateException("missing fixture /block/" + name);
+      }
+      return in.readAllBytes();
+    }
+  }
+
+  // ---- epoch-boundary snapshot rotation from genesis (isolated, no block needed) --------------
+
+  @Test
+  void advanceEpochToRotatesSnapshotsAcrossBoundaries() {
+    LedgerState ls = new LedgerState();
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    GenesisStakingReplay replay = new GenesisStakingReplay(ls, new GovernanceTracker(), epochs);
+
+    replay.seedGenesis(); // empty mark/set/go at epoch 0
+    assertEquals(0L, ls.currentEpoch(), "genesis seeded at epoch 0");
+
+    // Advancing to a slot three epochs in rotates the (empty) snapshots three times.
+    replay.advanceEpochTo(epochs.firstSlotOf(3));
+    assertEquals(3L, ls.currentEpoch(), "crossed three epoch boundaries");
+  }
+
+  @Test
+  void advanceEpochToIsNoOpBeforeGenesisIsSeeded() {
+    LedgerState ls = new LedgerState(); // unseeded → currentEpoch == -1
+    GenesisStakingReplay replay =
+        new GenesisStakingReplay(ls, new GovernanceTracker(), EpochSchedule.forNetwork("preview"));
+
+    replay.advanceEpochTo(10_000_000L); // must not tick a state with no snapshots
+    assertEquals(-1L, ls.currentEpoch());
+  }
+
+  // ---- composition: one block folds BOTH stake and governance from empty ----------------------
+
+  @Test
+  void applyBlockFoldsStakeAndGovernanceFromEmpty() throws IOException {
+    LedgerState ls = new LedgerState(); // unseeded → epoch advance is a no-op; we test the fold
+    GovernanceTracker gov = new GovernanceTracker();
+    GenesisStakingReplay replay =
+        new GenesisStakingReplay(ls, gov, EpochSchedule.forNetwork("preview"));
+
+    byte[] raw = fixture("preview-conway-block-txs.cbor");
+    replay.applyBlock(new LedgerPoint(0L, new byte[32]), raw);
+
+    // Stake side: the block's producing pool was recorded.
+    String issuer = HexFormat.of().formatHex(BlockHeader.issuerPoolId(SegwitBlock.decode(raw).header()));
+    assertEquals(1L, ls.blocksThisEpochOf(issuer), "stake fold recorded the producer");
+    // Governance side: the gov fold ran (state remains accessible — both sinks consumed the block).
+    assertNotNull(gov.govState(), "governance fold produced a state");
+  }
+}
