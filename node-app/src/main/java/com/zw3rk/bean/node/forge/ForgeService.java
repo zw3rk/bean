@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node.forge;
 
-import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -48,6 +47,13 @@ public final class ForgeService {
   private final SlotClock slotClock;
   private final Supplier<List<RawTx>> pendingTxs;
   private long lastSlot = -1; // the most recent slot already handled (forged or skipped)
+  // #104: slots the loop LEAPED past without ever evaluating leadership. The runner snapshots
+  // wall-clock at the top of each iteration and consumes exactly one slot per tick; if an iteration
+  // stalls past the next boundary (e.g. a blocking chain-adopt on the forge path), the next tick
+  // jumps {@code lastSlot} forward and the intervening slots — possibly an uncontested leader slot
+  // —
+  // are never evaluated and silently lost. Surfacing it makes such a miss logged + countable.
+  private long skippedSlots = 0;
 
   /** Forge empty blocks (no transaction source). */
   public ForgeService(ForgeLoop loop, SlotClock slotClock) {
@@ -60,8 +66,7 @@ public final class ForgeService {
    * backing list) naturally forges empty blocks thereafter. The supplier owns mempool semantics
    * (ordering, eviction); this driver only splices whatever it returns.
    */
-  public ForgeService(
-      ForgeLoop loop, SlotClock slotClock, Supplier<List<RawTx>> pendingTxs) {
+  public ForgeService(ForgeLoop loop, SlotClock slotClock, Supplier<List<RawTx>> pendingTxs) {
     this.loop = loop;
     this.slotClock = slotClock;
     this.pendingTxs = pendingTxs;
@@ -76,12 +81,42 @@ public final class ForgeService {
     if (slot <= lastSlot) {
       return Optional.empty(); // already handled this slot (or the clock did not advance)
     }
+    // #104: a healthy real-time runner ticks every slot (slot == lastSlot + 1). A jump means the
+    // loop stalled past one or more boundaries and is about to consume them un-evaluated — if a
+    // leader slot is in the gap it is lost with no other trace, so log + count it.
+    long leaped = slotsLeaped(lastSlot, slot);
+    if (leaped > 0) {
+      skippedSlots += leaped;
+      System.err.printf(
+          "⚠ forge loop leaped %d→%d — %d slot(s) [%d..%d] never evaluated (an uncontested leader"
+              + " slot in this gap is silently lost; #104)%n",
+          lastSlot, slot, leaped, lastSlot + 1, slot - 1);
+    }
     lastSlot = slot;
     return loop.forgeSlot(slot, epochNonce, sigma, f, pendingTxs.get());
+  }
+
+  /**
+   * How many slots a tick at {@code slot} leaped past {@code lastSlot} without evaluating — i.e.
+   * the count of slots strictly between them. Zero for a healthy one-slot advance, a non-advance,
+   * or the very first tick ({@code lastSlot < 0}). Pure, so the leap arithmetic is unit-testable
+   * without a real forge. (#104)
+   */
+  public static long slotsLeaped(long lastSlot, long slot) {
+    return (lastSlot >= 0 && slot > lastSlot + 1) ? (slot - lastSlot - 1) : 0;
   }
 
   /** The most recent slot this service has handled, or {@code -1} before the first tick. */
   public long lastSlot() {
     return lastSlot;
+  }
+
+  /**
+   * Total slots the runner LEAPED past without evaluating (see {@link #tick}). Stays 0 on a healthy
+   * one-slot-at-a-time loop; a non-zero value means the forge thread stalled past a boundary and
+   * may have dropped a leader slot. Surfaced so a silent miss becomes an observable counter (#104).
+   */
+  public long skippedSlots() {
+    return skippedSlots;
   }
 }

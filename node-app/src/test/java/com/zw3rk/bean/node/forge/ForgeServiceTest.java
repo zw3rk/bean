@@ -15,9 +15,6 @@
  * limitations under the License.
  */
 package com.zw3rk.bean.node.forge;
-import com.zw3rk.bean.consensus.ForgeLoop;
-import com.zw3rk.bean.consensus.SlotClock;
-
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,11 +23,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.consensus.BlockForge;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
@@ -120,8 +118,7 @@ final class ForgeServiceTest {
     // placeholder body/witness item is enough to assert the service consults its tx source.
     byte[] body = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] wits = new CborWriter().writeMapHeader(0).toByteArray();
-    List<RawTx> pending =
-        new ArrayList<>(List.of(new RawTx(body, wits, null, true)));
+    List<RawTx> pending = new ArrayList<>(List.of(new RawTx(body, wits, null, true)));
     ForgeService service = new ForgeService(loop, SLOT_CLOCK, () -> pending);
 
     // Slot 5: the supplier offers one tx, so the forged block carries it.
@@ -133,7 +130,8 @@ final class ForgeServiceTest {
     // The runner drains the mempool once the tx is in a block.
     pending.clear();
 
-    // Slot 6: nothing pending, so the next block is empty — proving the source is re-read each tick.
+    // Slot 6: nothing pending, so the next block is empty — proving the source is re-read each
+    // tick.
     ForgeLoop.Forged drained = service.tick(at(6), nonce, always, always).orElseThrow();
     assertEquals(0, txBodies(drained).size(), "with the mempool drained, the next block is empty");
   }
@@ -160,5 +158,40 @@ final class ForgeServiceTest {
         service.tick(at(9), nonce, Ratio.of(1, 1), Ratio.of(1, 1)).isPresent(),
         "a consumed slot is not retried");
     assertTrue(loop.chainDb().tip().isEmpty(), "still no block");
+  }
+
+  // ── #104: slot-leap detection — a stalled forge loop must not drop a leader slot silently ──
+
+  @Test
+  void healthyAdvanceIsNotALeap() {
+    assertEquals(0, ForgeService.slotsLeaped(10, 11), "10→11 is a normal one-slot advance");
+    assertEquals(0, ForgeService.slotsLeaped(10, 10), "the same slot is not a leap");
+    assertEquals(0, ForgeService.slotsLeaped(10, 9), "a non-advance (clock back) is not a leap");
+  }
+
+  @Test
+  void countsTheSlotsLeapedPast() {
+    assertEquals(1, ForgeService.slotsLeaped(10, 12), "slot 11 leaped past un-evaluated");
+    assertEquals(2, ForgeService.slotsLeaped(10, 13), "slots 11,12 leaped past un-evaluated");
+  }
+
+  @Test
+  void theFirstTickIsNeverALeap() {
+    assertEquals(
+        0, ForgeService.slotsLeaped(-1, 115454646L), "first tick (lastSlot=-1) is not a leap");
+  }
+
+  @Test
+  void tickAccumulatesLeapedSlotsIntoTheCounter(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir);
+    ForgeService service = new ForgeService(loop, SLOT_CLOCK);
+    byte[] nonce = bytes(4, 32);
+
+    service.tick(at(100), nonce, Ratio.ZERO, Ratio.of(1, 20)); // first tick: lastSlot=100, no leap
+    assertEquals(0, service.skippedSlots(), "no leap on the first tick");
+    service.tick(at(101), nonce, Ratio.ZERO, Ratio.of(1, 20)); // healthy advance
+    assertEquals(0, service.skippedSlots(), "no leap on a one-slot advance");
+    service.tick(at(105), nonce, Ratio.ZERO, Ratio.of(1, 20)); // STALL: leaps 102,103,104
+    assertEquals(3, service.skippedSlots(), "the loop leaped 3 slots; the counter surfaces it");
   }
 }
