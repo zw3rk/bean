@@ -351,7 +351,9 @@ public final class PeerSelectionLoop {
       established.add(peer);
       connectFailures.remove(peer);
       metrics.clearFailures(peer); // reachable again → restore its quality
-      clearCoolOff(peer); // a productive connect earns a clean slate
+      // NB: do NOT clear the cool-off here — a peer that ACCEPTS then immediately RSTs (Pattern B)
+      // would clear its strikes every connect and never escalate. Clear it only once it ACTIVATES
+      // (became a productive hot capture peer) — see completeActivate.
     } else {
       metrics.recordFailure(peer); // a failing peer is deprioritised by byQuality
       if (connectFailures.merge(peer, 1, Integer::sum) >= MAX_CONNECT_RETRIES) {
@@ -374,6 +376,7 @@ public final class PeerSelectionLoop {
     if (established.contains(peer)) {
       active.add(peer);
       metrics.clearTepid(peer); // fully participating again
+      clearCoolOff(peer); // proved productive (hot capture peer) — earns a clean slate now
     }
   }
 
