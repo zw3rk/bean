@@ -39,7 +39,8 @@ final class NodeConfigTest {
         NodeConfig.parse(
             new String[] {"--forge-spin-to-boundary", "--forge-spin-pre-boundary-ms", "20"});
     assertTrue(c.forgeSpinToBoundary(), "--forge-spin-to-boundary enables it");
-    assertEquals(20, c.forgeSpinPreBoundaryMillis(), "--forge-spin-pre-boundary-ms sets the window");
+    assertEquals(
+        20, c.forgeSpinPreBoundaryMillis(), "--forge-spin-pre-boundary-ms sets the window");
   }
 
   @Test
@@ -48,5 +49,20 @@ final class NodeConfigTest {
     NodeConfig c = NodeConfig.parse(new String[] {"--forge-spin-pre-boundary-ms", "8"});
     assertFalse(c.forgeSpinToBoundary());
     assertEquals(8, c.forgeSpinPreBoundaryMillis());
+  }
+
+  @Test
+  void historyRetentionAndChunkDefaultToNull() {
+    NodeConfig c = NodeConfig.parse(new String[] {});
+    assertEquals(null, c.historyRetention(), "omitted ⇒ archival (null)");
+    assertEquals(null, c.immutableChunk(), "omitted ⇒ default chunk (null)");
+  }
+
+  @Test
+  void parsesHistoryRetentionAndChunkFlags() {
+    NodeConfig c =
+        NodeConfig.parse(new String[] {"--history-retention", "14d", "--immutable-chunk", "256MB"});
+    assertEquals("14d", c.historyRetention());
+    assertEquals("256MB", c.immutableChunk());
   }
 }

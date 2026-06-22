@@ -45,7 +45,9 @@ public record NodeConfig(
     String targetSpec,
     AdmissionMode admissionMode,
     boolean forgeSpinToBoundary,
-    long forgeSpinPreBoundaryMillis) {
+    long forgeSpinPreBoundaryMillis,
+    String historyRetention,
+    String immutableChunk) {
 
   /** Parse the command-line arguments into a {@link NodeConfig}. */
   public static NodeConfig parse(String[] args) {
@@ -124,10 +126,19 @@ public record NodeConfig(
     // remainder for a precise wakeup, trading a little CPU for ~0 ms wake. OFF by default (a busy
     // spin per pool per slot is not free). The pre-boundary window must EXCEED the sleep overshoot,
     // else the sleep lands past the boundary and the spin never engages — default 15 ms clears the
-    // observed ~12 ms; raise it (or lower if a host wakes tighter) by watching forge-metrics wake_ms.
+    // observed ~12 ms; raise it (or lower if a host wakes tighter) by watching forge-metrics
+    // wake_ms.
     boolean forgeSpinToBoundary = isEnvTrue(System.getenv("BEAN_FORGE_SPIN_TO_BOUNDARY"));
     long forgeSpinPreBoundaryMillis =
         parseIntEnv(System.getenv("BEAN_FORGE_SPIN_PRE_BOUNDARY_MS"), 15);
+    // --history-retention <months|days|hours|epochs|slots|none> (ADR-0020): bound the on-disk block
+    // store by GC'ing settled segments older than the window. null/none ⇒ archival (keep all). The
+    // window is frontier-relative (prunes during catch-up too), rounded up to a chunk boundary.
+    String historyRetention = null;
+    // --immutable-chunk <512MB|1GB|1epoch|Nslots|Nh> (ADR-0020): the block-store segment size.
+    // null ⇒ default 512MB byte budget that also breaks at the epoch boundary (epoch-aligned
+    // chunks).
+    String immutableChunk = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -155,6 +166,8 @@ public record NodeConfig(
         case "--forge-spin-to-boundary" -> forgeSpinToBoundary = true;
         case "--forge-spin-pre-boundary-ms" ->
             forgeSpinPreBoundaryMillis = Long.parseLong(args[++i]);
+        case "--history-retention" -> historyRetention = args[++i];
+        case "--immutable-chunk" -> immutableChunk = args[++i];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -176,7 +189,9 @@ public record NodeConfig(
         targetSpec,
         admissionMode,
         forgeSpinToBoundary,
-        forgeSpinPreBoundaryMillis);
+        forgeSpinPreBoundaryMillis,
+        historyRetention,
+        immutableChunk);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

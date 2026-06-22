@@ -166,7 +166,12 @@ public final class FullNodeMain {
       Files.createDirectories(socket.getParent());
     }
 
-    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), SECURITY_PARAM_K);
+    ChainDb chainDb =
+        new ChainDb(
+            new ImmutableDb(
+                dbDir.resolve("immutable"),
+                HistoryRetention.sealPolicy(cfg.immutableChunk(), target)),
+            SECURITY_PARAM_K);
     // Relaxed mempool (witness-only) — admits a self-contained signed tx with no ledger loaded, so
     // a
     // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
@@ -341,6 +346,20 @@ public final class FullNodeMain {
     LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(target.magic(), queryState);
 
     AtomicBoolean running = new AtomicBoolean(true);
+    // Optional history truncation (ADR-0020): prune settled segments older than the retention
+    // window
+    // so the on-disk store stays bounded. Archival (the default) starts no pruner. The prune floor
+    // is
+    // our UTxO-overlay checkpoint slot, so we never prune the point a restart resumes from.
+    final SnapshotUtxo overlayForPrune = snapshotUtxo;
+    HistoryRetention.startPruner(
+        HistoryRetention.policy(cfg.historyRetention(), target),
+        chainDb,
+        () ->
+            overlayForPrune != null && overlayForPrune.currentPoint() != null
+                ? overlayForPrune.currentPoint().slot()
+                : Long.MAX_VALUE,
+        running::get);
     // Diffusion timing (perf D10): the producer registers each forged block; the serve paths
     // (RelayServer inbound + MultiPeerFollower outbound duplex) feed it announce/pull timings via
     // LoggingChainReader → it writes forge-diffusion.csv. A single shared instance.

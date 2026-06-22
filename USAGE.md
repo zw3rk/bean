@@ -102,6 +102,30 @@ nix develop -c make node NETWORK=preview SNAPSHOT=db/preview/db/ledger/<slot>
 NODE_EXTRA_ARGS="--ledger-peers 6 --insecure-snapshot" nix develop -c make node NETWORK=preview
 ```
 
+### History truncation (configurable, ADR-0020)
+
+`Main` (follow) and `FullNodeMain` take `--history-retention <spec>` to bound the on-disk
+block store; omitted ⇒ archival (keep the full settled chain — the default). The store is a
+directory of `seg-NNNNNNNN.dat` segments; pruning unlinks whole segments below the horizon
+(O(1), no rewrite). `--immutable-chunk <spec>` sets the segment size.
+
+```sh
+# retention units: months|days|hours|epochs|slots ; bare number (no unit) rejected
+--history-retention none          # archival (default)
+--history-retention 14d           # keep ~14 days; GC older
+--history-retention 3mo / 48h / 2epochs / 21600slots
+# chunk size (default: 512MB byte budget that also breaks at the epoch boundary)
+--immutable-chunk 256MB / 1GB / 1epoch / 21600slots / 6h
+
+NODE_EXTRA_ARGS="--history-retention 14d --immutable-chunk 256MB" \
+  nix develop -c make node NETWORK=preview SNAPSHOT=db/preview/db/ledger/<slot>
+```
+
+Notes: the window is frontier-relative (prunes during catch-up too) and rounds up to a
+segment boundary (whole-segment GC). A legacy single-file `db/<net>/immutable` migrates to
+the chunked layout on first start. The pruner never prunes at/above the latest ledger
+checkpoint, so a restart's resume point is always retained.
+
 ## bean-sentry — lightweight network-capture agent
 
 ```bash

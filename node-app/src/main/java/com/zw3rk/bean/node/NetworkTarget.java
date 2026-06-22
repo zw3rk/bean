@@ -16,11 +16,27 @@
  */
 package com.zw3rk.bean.node;
 
+import java.time.Duration;
+
 /**
- * A Cardano network target: where to connect and which network magic to use.
- * Extracted from {@link Main} and {@link FullNodeMain} to eliminate duplication.
+ * A Cardano network target: where to connect and which network magic to use. Extracted from {@link
+ * Main} and {@link FullNodeMain} to eliminate duplication.
  */
 public record NetworkTarget(String host, int port, long magic) {
+
+  /**
+   * Slots per epoch (the Shelley genesis {@code epochLength}) — used to resolve epoch-unit
+   * retention / chunk specs (ADR-0020). Preview runs 1-day epochs (86 400 × 1 s slots); Preprod and
+   * Mainnet run 5-day epochs (432 000 slots).
+   */
+  public long epochLengthSlots() {
+    return magic == 764824073L || magic == 1L ? 432_000L : 86_400L;
+  }
+
+  /** Slot length — 1 second on every Shelley-onward network we support (all of them). */
+  public Duration slotLength() {
+    return Duration.ofSeconds(1);
+  }
 
   /** Resolve a named network to its default relay. */
   public static NetworkTarget resolve(String network) {
@@ -33,8 +49,8 @@ public record NetworkTarget(String host, int port, long magic) {
   }
 
   /**
-   * A custom target from a {@code host:port:magic} spec — for a relay or local devnet that is not one
-   * of the named networks (e.g. {@code 127.0.0.1:3001:42} for the Conway devnet, used by the
+   * A custom target from a {@code host:port:magic} spec — for a relay or local devnet that is not
+   * one of the named networks (e.g. {@code 127.0.0.1:3001:42} for the Conway devnet, used by the
    * multi-node perf-cluster harness). Magic must be given explicitly, since it is not implied by an
    * arbitrary host.
    */
@@ -46,7 +62,8 @@ public record NetworkTarget(String host, int port, long magic) {
     try {
       return new NetworkTarget(parts[0], Integer.parseInt(parts[1]), Long.parseLong(parts[2]));
     } catch (NumberFormatException e) {
-      throw new IllegalArgumentException("expected host:port:magic with numeric port+magic: " + spec);
+      throw new IllegalArgumentException(
+          "expected host:port:magic with numeric port+magic: " + spec);
     }
   }
 }

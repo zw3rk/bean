@@ -36,11 +36,17 @@ public final class Main {
         .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
     String network = "preview";
     boolean once = false;
+    String historyRetention = null; // null ⇒ archival (keep the full chain); ADR-0020
+    String immutableChunk = null; // null ⇒ default 512MB + epoch-break segments
     for (int i = 0; i < args.length; i++) {
       if ("--network".equals(args[i]) && i + 1 < args.length) {
         network = args[++i];
       } else if ("--once".equals(args[i])) {
         once = true;
+      } else if ("--history-retention".equals(args[i]) && i + 1 < args.length) {
+        historyRetention = args[++i];
+      } else if ("--immutable-chunk".equals(args[i]) && i + 1 < args.length) {
+        immutableChunk = args[++i];
       }
     }
 
@@ -73,7 +79,11 @@ public final class Main {
     // Durable follow: persist every block, roll the store back on a reorg, reconnect on a drop, and
     // run until interrupted (Ctrl-C / SIGTERM). The shutdown hook stops the loop and flushes +
     // fsyncs the chain DB (H-6, and C-2 for durability).
-    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), SECURITY_PARAM_K);
+    ChainDb chainDb =
+        new ChainDb(
+            new ImmutableDb(
+                dbDir.resolve("immutable"), HistoryRetention.sealPolicy(immutableChunk, target)),
+            SECURITY_PARAM_K);
     AtomicBoolean running = new AtomicBoolean(true);
     Runtime.getRuntime()
         .addShutdownHook(
@@ -83,6 +93,11 @@ public final class Main {
                   chainDb.close();
                 },
                 "follow-shutdown"));
+    // Optional history truncation: prune settled segments older than the retention window so the
+    // on-disk store stays bounded (ADR-0020). Archival (the default) starts no pruner. Follow-only,
+    // so no ledger-checkpoint floor (a restart resumes from chainDb.tip()).
+    HistoryRetention.startPruner(
+        HistoryRetention.policy(historyRetention, target), chainDb, running::get);
     System.out.println("  following the tip continuously (Ctrl-C to stop)…");
     NodeFollower.follow(
         target.host(),
