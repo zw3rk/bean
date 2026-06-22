@@ -22,6 +22,10 @@ import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
+import com.zw3rk.bean.index.leios.EbRecord;
+import com.zw3rk.bean.index.leios.EbTxRefs;
+import com.zw3rk.bean.index.leios.LeiosEbIndex;
+import com.zw3rk.bean.index.leios.VoteRecord;
 import com.zw3rk.bean.index.node.ConwayGenTx;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -53,11 +57,18 @@ final class OgmiosRpc {
   private final QueryIndex index;
   private final LedgerProjection projection; // nullable: governance/pool queries need Tier-2
   private final TxSubmitter submitter; // nullable: submitTransaction proxies to a node when set
+  private final LeiosEbIndex leios; // nullable: queryLeios/* served only when --leios is on
 
   OgmiosRpc(QueryIndex index, LedgerProjection projection, TxSubmitter submitter) {
+    this(index, projection, submitter, null);
+  }
+
+  OgmiosRpc(
+      QueryIndex index, LedgerProjection projection, TxSubmitter submitter, LeiosEbIndex leios) {
     this.index = Objects.requireNonNull(index, "index");
     this.projection = projection;
     this.submitter = submitter;
+    this.leios = leios;
   }
 
   QueryIndex index() {
@@ -112,7 +123,11 @@ final class OgmiosRpc {
       case "queryNetwork/tip",
           "queryLedgerState/utxo",
           "queryLedgerState/governanceProposals",
-          "submitTransaction" ->
+          "submitTransaction",
+          "queryLeios/endorserBlocks",
+          "queryLeios/votes",
+          "queryLeios/voterParticipation",
+          "queryLeios/ebTxRefs" ->
           true;
       default -> false;
     };
@@ -141,6 +156,10 @@ final class OgmiosRpc {
       case "queryLedgerState/utxo" -> utxo(params);
       case "queryLedgerState/governanceProposals" -> governanceProposals();
       case "submitTransaction" -> submitTransaction(params);
+      case "queryLeios/endorserBlocks" -> leiosEndorserBlocks(params);
+      case "queryLeios/votes" -> leiosVotes(params);
+      case "queryLeios/voterParticipation" -> leiosVoterParticipation(params);
+      case "queryLeios/ebTxRefs" -> leiosEbTxRefs(params);
       default -> null;
     };
   }
@@ -238,6 +257,132 @@ final class OgmiosRpc {
         -32601,
         "queryLedgerState/governanceProposals: full proposal state is not tracked by bean-index"
             + " (only a count + rationale anchors)");
+  }
+
+  // --- queryLeios/* (the off-chain EB-layer index, plan §5 B.4) ------------------------------
+
+  /**
+   * {@code queryLeios/endorserBlocks} — the EBs first observed at a slot ({@code params.slot}).
+   * Each EB renders as {@code {ebHash, slot, refCount, totalTxBytes, firstSeenSlot, votes,
+   * decodedTxs?, totalTxs?}}; {@code decodedTxs/totalTxs} appear only once the EB's tx bodies were
+   * fetched.
+   */
+  private String leiosEndorserBlocks(Map<String, Object> params) {
+    LeiosEbIndex idx = requireLeios();
+    long slot = longParam(params, "slot");
+    Json.Arr arr = Json.arr();
+    for (EbRecord eb : idx.endorserBlocksAt(slot)) {
+      arr.raw(ebJson(idx, eb));
+    }
+    return arr.build();
+  }
+
+  /**
+   * {@code queryLeios/votes} — the committee votes recorded for an EB ({@code params.ebHash} hex),
+   * deduped by voter. Each vote renders as {@code {voterId, slot, sigValidShape, signature}}.
+   */
+  private String leiosVotes(Map<String, Object> params) {
+    LeiosEbIndex idx = requireLeios();
+    byte[] ebHash = hashParam(params, "ebHash");
+    Json.Arr arr = Json.arr();
+    for (VoteRecord v : idx.votesFor(ebHash)) {
+      arr.raw(
+          Json.obj()
+              .num("voterId", v.voterId())
+              .num("slot", v.slot())
+              .bool("sigValidShape", v.sigValidShape())
+              .str("signature", HEX.formatHex(v.signature()))
+              .build());
+    }
+    return arr.build();
+  }
+
+  /**
+   * {@code queryLeios/voterParticipation} — over {@code [params.from, params.to]} (inclusive), the
+   * per-voter count of distinct in-range EBs voted for, as {@code [{voterId, ebsVoted}, …]}.
+   */
+  private String leiosVoterParticipation(Map<String, Object> params) {
+    LeiosEbIndex idx = requireLeios();
+    long from = longParam(params, "from");
+    long to = longParam(params, "to");
+    Json.Arr arr = Json.arr();
+    idx.voterParticipation(from, to)
+        .forEach(
+            (voterId, count) ->
+                arr.raw(Json.obj().num("voterId", voterId).num("ebsVoted", count).build()));
+    return arr.build();
+  }
+
+  /**
+   * {@code queryLeios/ebTxRefs} — an EB's referenced transaction hashes in reference order ({@code
+   * params.ebHash} hex), as {@code {ebHash, txHashes:[…]}}; an unknown EB yields {@code null}.
+   */
+  private String leiosEbTxRefs(Map<String, Object> params) {
+    LeiosEbIndex idx = requireLeios();
+    byte[] ebHash = hashParam(params, "ebHash");
+    Optional<EbTxRefs> refs = idx.ebTxRefs(ebHash);
+    if (refs.isEmpty()) {
+      return "null";
+    }
+    Json.Arr hashes = Json.arr();
+    for (byte[] h : refs.get().txHashes()) {
+      hashes.str(HEX.formatHex(h));
+    }
+    return Json.obj().str("ebHash", HEX.formatHex(ebHash)).raw("txHashes", hashes.build()).build();
+  }
+
+  /** Render an EB record (with its vote count + gated decode rate, if fetched). */
+  private static String ebJson(LeiosEbIndex idx, EbRecord eb) {
+    Json.Obj o =
+        Json.obj()
+            .str("ebHash", HEX.formatHex(eb.ebHash()))
+            .num("slot", eb.slot())
+            .num("refCount", eb.refCount())
+            .num("totalTxBytes", eb.totalTxBytes())
+            .num("firstSeenSlot", eb.firstSeenSlot())
+            .num("votes", idx.votesFor(eb.ebHash()).size());
+    idx.decodeRate(eb.ebHash())
+        .ifPresent(r -> o.num("decodedTxs", r.decodedTxs()).num("totalTxs", r.totalTxs()));
+    return o.build();
+  }
+
+  /**
+   * The wired {@link LeiosEbIndex}, or a {@code -32601} "leios indexing disabled" error if {@code
+   * --leios} is off / no index present — so the {@code queryLeios/*} methods never NPE.
+   */
+  private LeiosEbIndex requireLeios() {
+    if (leios == null) {
+      throw new JsonRpcError(-32601, "leios indexing disabled (run bean-index with --leios)");
+    }
+    return leios;
+  }
+
+  /** Read a required slot/from/to parameter (a JSON number or numeric string). */
+  private static long longParam(Map<String, Object> params, String key) {
+    Object v = params.get(key);
+    if (v instanceof Number n) {
+      return n.longValue();
+    }
+    if (v instanceof String s) {
+      try {
+        return Long.parseLong(s.trim());
+      } catch (NumberFormatException bad) {
+        throw new JsonRpcError(-32602, "invalid integer params." + key + ": " + s);
+      }
+    }
+    throw new JsonRpcError(-32602, "missing params." + key);
+  }
+
+  /** Read a required 32-byte EB-hash parameter (hex string). */
+  private static byte[] hashParam(Map<String, Object> params, String key) {
+    if (!(params.get(key) instanceof String hex)) {
+      throw new JsonRpcError(-32602, "missing params." + key);
+    }
+    try {
+      return HEX.parseHex(hex.trim());
+    } catch (RuntimeException bad) {
+      throw new JsonRpcError(-32602, "invalid hex params." + key + ": " + bad.getMessage());
+    }
   }
 
   /**

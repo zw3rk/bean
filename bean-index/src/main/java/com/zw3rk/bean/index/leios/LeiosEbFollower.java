@@ -24,7 +24,6 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
-import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -36,9 +35,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * LeiosEbIndex}).
  *
  * <p><b>Why a dedicated connection.</b> The live relay withholds {@code LeiosNotify} when the same
- * connection also runs continuous chain-sync / block-fetch (plan §3 0.3, {@code
- * testnet-wire.md}), so this follower must NOT share bean-index's ledger-follow mux — it dials its
- * own.
+ * connection also runs continuous chain-sync / block-fetch (plan §3 0.3, {@code testnet-wire.md}),
+ * so this follower must NOT share bean-index's ledger-follow mux — it dials its own.
  *
  * <p><b>How.</b> It reuses the proven {@code network-protocols} driver {@link
  * com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower#followInto} (handshake → mux
@@ -133,9 +131,7 @@ public final class LeiosEbFollower implements AutoCloseable {
     // triggers as it stores (the store fans each putEb/putTxs/putVotes out to subscribers).
     DemoLeiosNotifyServer.Source source = store.notificationSource();
     Thread forwarder =
-        Thread.ofVirtual()
-            .name("leios-index-forwarder")
-            .start(() -> forwardToSink(store, source));
+        Thread.ofVirtual().name("leios-index-forwarder").start(() -> forwardToSink(store, source));
 
     try {
       var notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
@@ -153,6 +149,41 @@ public final class LeiosEbFollower implements AutoCloseable {
   }
 
   /**
+   * Drain a <b>bounded</b> batch on an open connection and feed the sink — the same store →
+   * forwarder → sink path as the live {@link #drain}, but it runs exactly one {@code followInto}
+   * pass of {@code maxNotifications} and then forwards exactly {@code expectedNotifications}
+   * already-enqueued notifications into the sink synchronously (no infinite loop, no background
+   * thread). Package-visible for the loopback integration test, which stands up the demo servers
+   * over a loopback mux and asserts the index ends up with the expected EBs/votes — proving the
+   * follower → sink → index path end to end. Not used by the live {@link #follow} loop.
+   *
+   * <p>The subscription is created <em>before</em> the driver runs, so it starts empty and then
+   * receives one broadcast per store mutation: a {@code BlockOffer} per stored EB, a {@code
+   * BlockTxsOffer} per stored tx batch, and a {@code Votes} per vote batch. The caller controls the
+   * loopback producer, so it knows {@code expectedNotifications} exactly and this never blocks on
+   * an empty queue.
+   *
+   * @return the driver's acquire/verify stats for the batch
+   */
+  com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.Stats drainBatch(
+      Mux mux, int maxNotifications, int expectedNotifications) throws InterruptedException {
+    LeiosRelayStore store = new LeiosRelayStore();
+    DemoLeiosNotifyServer.Source source = store.notificationSource();
+    var notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
+    var fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+    // Drive the follower first so the store is fully populated; the subscription queue then holds
+    // one notification per stored put (block offers + the txs offer) plus the vote batches seen.
+    var stats =
+        com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.followInto(
+            notify, fetch, store, maxNotifications);
+    // Drain the already-enqueued notifications into the sink (all present, so next() never blocks).
+    for (int i = 0; i < expectedNotifications; i++) {
+      forwardOne(store, source.next());
+    }
+    return stats;
+  }
+
+  /**
    * Forward stored EBs/txs/votes into the sink. Reads the store's broadcast notifications (one per
    * {@code putEb}/{@code putTxs}/{@code putVotes}), pulls the corresponding value back out of the
    * store, normalizes it, and feeds the sink. Idempotent at the sink, so re-delivery is harmless.
@@ -160,38 +191,7 @@ public final class LeiosEbFollower implements AutoCloseable {
   private void forwardToSink(LeiosRelayStore store, DemoLeiosNotifyServer.Source source) {
     try {
       while (running.get()) {
-        DemoLeiosNotify n = source.next(); // blocks until the next stored notification
-        switch (n) {
-          case DemoLeiosNotify.BlockOffer offer -> {
-            store
-                .block(offer.point())
-                .ifPresent(
-                    eb -> {
-                      sink.onEb(
-                          LeiosWireAdapter.toEbRecord(offer.point(), eb),
-                          LeiosWireAdapter.toEbTxRefs(offer.point(), eb));
-                    });
-          }
-          case DemoLeiosNotify.BlockTxsOffer txOffer -> {
-            store
-                .block(txOffer.point())
-                .ifPresent(
-                    eb -> {
-                      // Ensure the EB itself is indexed (offer may arrive tx-first on a reconnect),
-                      // then hand the raw tx bodies to the gated Conway decode.
-                      sink.onEb(
-                          LeiosWireAdapter.toEbRecord(txOffer.point(), eb),
-                          LeiosWireAdapter.toEbTxRefs(txOffer.point(), eb));
-                      List<byte[]> bodies =
-                          store.txs(txOffer.point(), DemoLeiosFetch.selectFirst(eb.references().size()));
-                      sink.onEbTxs(txOffer.point().ebHash(), bodies);
-                    });
-          }
-          case DemoLeiosNotify.Votes v -> sink.onVotes(adaptVotes(v.votes()));
-          default -> {
-            /* bare announcement / request — nothing stored to forward */
-          }
-        }
+        forwardOne(store, source.next()); // next() blocks until the next stored notification
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
@@ -200,6 +200,44 @@ public final class LeiosEbFollower implements AutoCloseable {
     }
     // The store's subscription is per-connection; the store is discarded when drain() returns, so
     // there is nothing to unsubscribe (DemoLeiosNotifyServer.Source has no public close()).
+  }
+
+  /**
+   * Forward one stored broadcast notification into the sink: pull the corresponding value back out
+   * of the store, normalize it via {@link LeiosWireAdapter}, and feed the sink. Idempotent at the
+   * sink, so re-delivery is harmless. Shared by the live {@link #forwardToSink} loop and the
+   * bounded {@link #drainBatch}.
+   */
+  private void forwardOne(LeiosRelayStore store, DemoLeiosNotify n) {
+    switch (n) {
+      case DemoLeiosNotify.BlockOffer offer ->
+          store
+              .block(offer.point())
+              .ifPresent(
+                  eb ->
+                      sink.onEb(
+                          LeiosWireAdapter.toEbRecord(offer.point(), eb),
+                          LeiosWireAdapter.toEbTxRefs(offer.point(), eb)));
+      case DemoLeiosNotify.BlockTxsOffer txOffer ->
+          store
+              .block(txOffer.point())
+              .ifPresent(
+                  eb -> {
+                    // Ensure the EB itself is indexed (offer may arrive tx-first on a reconnect),
+                    // then hand the raw tx bodies to the gated Conway decode.
+                    sink.onEb(
+                        LeiosWireAdapter.toEbRecord(txOffer.point(), eb),
+                        LeiosWireAdapter.toEbTxRefs(txOffer.point(), eb));
+                    List<byte[]> bodies =
+                        store.txs(
+                            txOffer.point(), DemoLeiosFetch.selectFirst(eb.references().size()));
+                    sink.onEbTxs(txOffer.point().ebHash(), bodies);
+                  });
+      case DemoLeiosNotify.Votes v -> sink.onVotes(adaptVotes(v.votes()));
+      default -> {
+        /* bare announcement / request — nothing stored to forward */
+      }
+    }
   }
 
   private static List<VoteRecord> adaptVotes(List<DemoLeiosNotify.Vote> votes) {

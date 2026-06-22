@@ -37,7 +37,19 @@ import java.util.concurrent.ConcurrentSkipListMap;
  * <p><b>Not a {@code ChainEvent} projection.</b> The EB layer is off-chain and <em>not</em> coupled
  * to the {@code k}-bounded RB rollback (plan §7) — there is no {@code rollbackTo}/{@code
  * rollbackToOrigin} here, unlike the on-chain {@code InMemoryIndex}/{@code LedgerProjection}.
- * Retention (a later chunk, B.3) bounds growth by last-N-slots, not by chain rollback.
+ *
+ * <p><b>Retention-bounded (plan §5 B.3).</b> Because the EB layer is off-chain it is <em>not</em>
+ * {@code k}-rollback-coupled and so would grow forever without a bound. This index keeps only the
+ * last {@code retentionSlots} of EBs (and their votes / tx-refs / decode rates): when a newer EB
+ * advances the high-water slot, every EB whose slot is older than {@code highWaterSlot −
+ * retentionSlots} is evicted, and the {@code queryLeios/*} answers reflect the eviction. A
+ * retention bound of {@code 0} (or {@link #UNBOUNDED}) disables eviction (grows forever — for tests
+ * / short-lived runs only). The default ({@link #DEFAULT_RETENTION_SLOTS}) keeps roughly a day of
+ * Leios voting rounds on a 1-slot/second testnet. <b>No persistence:</b> a best-effort CBOR sidecar
+ * was deliberately skipped (B.3 made it optional and it adds restart-corruption risk for an
+ * off-chain, re-fetchable layer) — the index re-seeds from the relay on restart (the relay seeds a
+ * late subscriber with everything it holds). TODO(plan §5 B.3): add a sidecar save/load only if a
+ * warm-restart requirement appears.
  *
  * <p><b>Idempotent.</b> Re-delivery is expected — the relay seeds a late subscriber with every EB
  * and vote it holds, so the same EB hash / {@code (ebHash, voterId)} arrives more than once. EBs
@@ -53,6 +65,19 @@ import java.util.concurrent.ConcurrentSkipListMap;
  * query threads read.
  */
 public final class LeiosEbIndex implements LeiosEbSink {
+
+  /** A retention bound of this value (or {@code 0}) disables eviction — the index grows forever. */
+  public static final long UNBOUNDED = 0L;
+
+  /**
+   * Default retention: keep the last {@code 86_400} slots of EBs. On the 1-slot/second Leios
+   * prototype that is ~24h of voting rounds — enough to answer recent-history {@code queryLeios/*}
+   * questions while bounding memory for a long-lived follower (plan §5 B.3, §7).
+   */
+  public static final long DEFAULT_RETENTION_SLOTS = 86_400L;
+
+  /** Keep EBs whose slot is {@code >= highWaterSlot − retentionSlots}; {@code 0} ⇒ unbounded. */
+  private final long retentionSlots;
 
   /** EB hash (hex) → record. Dedupe key for EBs; first observation wins. */
   private final Map<String, EbRecord> ebsByHash = new ConcurrentHashMap<>();
@@ -82,6 +107,30 @@ public final class LeiosEbIndex implements LeiosEbSink {
     }
   }
 
+  /** A retention-bounded index keeping the last {@link #DEFAULT_RETENTION_SLOTS} slots of EBs. */
+  public LeiosEbIndex() {
+    this(DEFAULT_RETENTION_SLOTS);
+  }
+
+  /**
+   * A retention-bounded index keeping the last {@code retentionSlots} slots of EBs (plan §5 B.3).
+   *
+   * @param retentionSlots how many slots of recent EB history to keep — when a newer EB advances
+   *     the high-water slot, EBs whose slot is older than {@code highWaterSlot − retentionSlots}
+   *     are evicted; {@code 0} (or {@link #UNBOUNDED}) disables eviction.
+   */
+  public LeiosEbIndex(long retentionSlots) {
+    if (retentionSlots < 0) {
+      throw new IllegalArgumentException("retentionSlots must be non-negative: " + retentionSlots);
+    }
+    this.retentionSlots = retentionSlots;
+  }
+
+  /** The configured retention bound in slots ({@code 0} = unbounded). */
+  public long retentionSlots() {
+    return retentionSlots;
+  }
+
   private static String key(byte[] hash) {
     return HexFormat.of().formatHex(hash);
   }
@@ -104,11 +153,50 @@ public final class LeiosEbIndex implements LeiosEbSink {
       if (refs != null) {
         txRefsByEb.put(hex, refs);
       }
+      // A new EB may advance the high-water slot — enforce the retention bound (B.3). Eviction is a
+      // no-op when unbounded, when the bound is not yet exceeded, or when a stale (re-delivered,
+      // but
+      // not deduped because of a hash gap) EB arrives below the window — only ever drops the
+      // oldest.
+      evictExpired();
     } else if (refs != null) {
       // Refs may arrive with a later (dupe) EB delivery if the first carried none — fill the gap,
       // but never overwrite refs we already have (keep the first observation authoritative).
       txRefsByEb.putIfAbsent(hex, refs);
     }
+  }
+
+  /**
+   * Drop every EB (and its votes / tx-refs / decode rate) whose slot is older than {@code
+   * highWaterSlot − retentionSlots}. Off-chain retention (plan §5 B.3): the EB layer is not {@code
+   * k}-rollback-coupled, so without this bound it grows forever. A {@code retentionSlots} of {@code
+   * 0} ({@link #UNBOUNDED}) is a no-op; otherwise the cutoff is computed from the current
+   * high-water slot (the newest EB slot seen) and the whole slot prefix below it is removed in one
+   * pass. Called under the per-EB write path; concurrent readers see a consistent (older or newer)
+   * snapshot because each evicted entry is removed from the navigable slot index first, then its
+   * by-hash state.
+   */
+  private void evictExpired() {
+    if (retentionSlots == UNBOUNDED || ebHashesBySlot.isEmpty()) {
+      return;
+    }
+    long highWater = ebHashesBySlot.lastKey();
+    // Guard against underflow for very large high-water slots; nothing to evict below 0 anyway.
+    long cutoff = highWater - retentionSlots;
+    if (cutoff <= 0) {
+      return;
+    }
+    // headMap(cutoff, false) = every slot strictly less than the cutoff (i.e. outside the window).
+    ConcurrentNavigableMap<Long, List<String>> expired = ebHashesBySlot.headMap(cutoff, false);
+    for (Map.Entry<Long, List<String>> e : expired.entrySet()) {
+      for (String hex : e.getValue()) {
+        ebsByHash.remove(hex);
+        txRefsByEb.remove(hex);
+        votesByEb.remove(hex);
+        decodeByEb.remove(hex);
+      }
+    }
+    expired.clear(); // drops the now-empty slot buckets from the index
   }
 
   /** Record committee votes, deduped by {@code (ebHash, voterId)}. */
@@ -177,8 +265,8 @@ public final class LeiosEbIndex implements LeiosEbSink {
 
   /**
    * Voter participation over {@code [fromSlot, toSlot]} (inclusive): {@code voterId → number of
-   * distinct EBs that voter voted for} whose EB slot is in range. The slot is the EB's slot
-   * ({@link EbRecord#slot}), so only votes for EBs the index has also seen are counted.
+   * distinct EBs that voter voted for} whose EB slot is in range. The slot is the EB's slot ({@link
+   * EbRecord#slot}), so only votes for EBs the index has also seen are counted.
    */
   public Map<Integer, Long> voterParticipation(long fromSlot, long toSlot) {
     Map<Integer, Long> histogram = new TreeMap<>();

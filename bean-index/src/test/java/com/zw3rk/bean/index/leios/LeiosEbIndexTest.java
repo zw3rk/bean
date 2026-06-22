@@ -27,9 +27,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The off-chain EB-layer projection (plan §5 B.2): apply normalized EBs/votes/tx-bodies and assert
- * the {@code queryLeios/*} answers — EBs-at-slot, votes-for-EB, voter participation histograms — and
- * that re-delivery is idempotent (deduped by {@code ebHash} / {@code (ebHash, voterId)}), and that
- * the gated EB-tx decode rate accounts {@code decodedTxs/totalTxs} correctly (rules 4/8).
+ * the {@code queryLeios/*} answers — EBs-at-slot, votes-for-EB, voter participation histograms —
+ * and that re-delivery is idempotent (deduped by {@code ebHash} / {@code (ebHash, voterId)}), and
+ * that the gated EB-tx decode rate accounts {@code decodedTxs/totalTxs} correctly (rules 4/8).
  */
 final class LeiosEbIndexTest {
 
@@ -187,6 +187,84 @@ final class LeiosEbIndexTest {
     idx.onEb(eb(ebHash, 10, 1, 100), refs(ebHash, filled(32, 0xC0)));
 
     assertTrue(idx.decodeRate(ebHash).isEmpty(), "no rate before any tx bodies are fetched");
+  }
+
+  // --- retention-bounded storage (plan §5 B.3) ----------------------------------------------
+
+  @Test
+  void evictsEndorserBlocksOlderThanTheRetentionWindow() {
+    // Keep the last 100 slots. EBs at 100 and 150 are in window; advancing the high-water to 300
+    // makes the cutoff 300-100=200, so the slot-100 and slot-150 EBs fall out and are evicted.
+    LeiosEbIndex idx = new LeiosEbIndex(100);
+    byte[] old1 = filled(32, 0x11); // slot 100
+    byte[] old2 = filled(32, 0x12); // slot 150
+    byte[] keep = filled(32, 0x13); // slot 300 (advances the high-water)
+    idx.onEb(eb(old1, 100, 1, 10), refs(old1, filled(32, 0xA1)));
+    idx.onEb(eb(old2, 150, 1, 10), refs(old2, filled(32, 0xA2)));
+    assertEquals(2, idx.ebCount(), "both old EBs present before the window advances");
+
+    idx.onEb(eb(keep, 300, 0, 0), refs(keep));
+
+    assertEquals(1, idx.ebCount(), "the two EBs older than (300-100) are evicted");
+    assertTrue(idx.endorserBlocksAt(100).isEmpty(), "slot 100 evicted from the slot index");
+    assertTrue(idx.endorserBlocksAt(150).isEmpty(), "slot 150 evicted from the slot index");
+    assertEquals(1, idx.endorserBlocksAt(300).size(), "the in-window EB remains queryable");
+    assertTrue(idx.ebTxRefs(old1).isEmpty(), "evicted EB's tx-refs are gone");
+    assertTrue(idx.ebTxRefs(keep).isPresent(), "the kept EB's tx-refs remain");
+  }
+
+  @Test
+  void evictionAlsoDropsVotesAndDecodeRateOfExpiredEbs() {
+    LeiosEbIndex idx = new LeiosEbIndex(50);
+    byte[] old = filled(32, 0x21); // slot 100
+    byte[] keep = filled(32, 0x22); // slot 200 (cutoff 200-50=150 → slot-100 EB expires)
+    idx.onEb(eb(old, 100, 1, 10), refs(old, filled(32, 0xB0)));
+    idx.onVotes(List.of(vote(old, 7, 100), vote(old, 8, 100)));
+    idx.onEbTxs(old, List.of(filled(16, 0xCC)));
+    assertEquals(2, idx.votesFor(old).size());
+    assertTrue(idx.decodeRate(old).isPresent());
+
+    idx.onEb(eb(keep, 200, 0, 0), refs(keep));
+
+    assertEquals(0, idx.ebCount() - 1, "only the kept EB remains"); // ebCount()==1
+    assertTrue(idx.votesFor(old).isEmpty(), "the expired EB's votes are evicted");
+    assertTrue(idx.decodeRate(old).isEmpty(), "the expired EB's decode rate is evicted");
+    assertFalse(
+        idx.voterParticipation(0, 1_000).containsKey(7),
+        "evicted votes no longer count toward participation");
+  }
+
+  @Test
+  void retainsEverythingWhenUnbounded() {
+    LeiosEbIndex idx = new LeiosEbIndex(LeiosEbIndex.UNBOUNDED);
+    assertEquals(0, idx.retentionSlots(), "0 == unbounded");
+    byte[] a = filled(32, 0x31); // slot 1
+    byte[] b = filled(32, 0x32); // slot 1_000_000 (far past any default window)
+    idx.onEb(eb(a, 1, 0, 0), refs(a));
+    idx.onEb(eb(b, 1_000_000, 0, 0), refs(b));
+
+    assertEquals(2, idx.ebCount(), "unbounded keeps the ancient EB even after a huge slot jump");
+    assertEquals(1, idx.endorserBlocksAt(1).size());
+  }
+
+  @Test
+  void exactlyWindowEdgeIsRetained() {
+    // cutoff = highWater - retention; only EBs strictly below the cutoff are evicted, so an EB at
+    // exactly (highWater - retention) is kept.
+    LeiosEbIndex idx = new LeiosEbIndex(100);
+    byte[] edge = filled(32, 0x41); // slot 100
+    byte[] head = filled(32, 0x42); // slot 200 → cutoff = 100; slot 100 is NOT below 100
+    idx.onEb(eb(edge, 100, 0, 0), refs(edge));
+    idx.onEb(eb(head, 200, 0, 0), refs(head));
+
+    assertEquals(2, idx.ebCount(), "an EB exactly on the window edge is retained");
+    assertEquals(1, idx.endorserBlocksAt(100).size());
+  }
+
+  @Test
+  void rejectsNegativeRetention() {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> new LeiosEbIndex(-1));
   }
 
   /**

@@ -53,6 +53,8 @@ import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.index.ingest.N2nBlockSource;
+import com.zw3rk.bean.index.leios.LeiosEbFollower;
+import com.zw3rk.bean.index.leios.LeiosEbIndex;
 import com.zw3rk.bean.index.node.N2cClient;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
@@ -92,6 +94,16 @@ import java.util.concurrent.atomic.AtomicReference;
  * node's LocalTxSubmission. Glue only; the tested logic lives in the index, servers, ingest
  * pipeline, the snapshot bootstrap, and the N2C client. The wiring itself is exercised by {@code
  * BeanIndexRunnerTest}.
+ *
+ * <p><b>Leios EB-layer index (plan §5 B.5), off by default.</b> {@code --leios} enables the
+ * off-chain Leios endorser-block index: a retention-bounded {@link LeiosEbIndex} fed by a {@link
+ * LeiosEbFollower} on its own dedicated N2N connection, and the {@code queryLeios/*} Ogmios methods
+ * that serve it. The Leios relay defaults to the ledger relay ({@code --relay-host}/{@code
+ * --relay-port}); override with {@code --leios-relay-host}/{@code --leios-relay-port}/{@code
+ * --leios-relay-magic} (magic default 164, the prototype). {@code --leios-retention-slots=<n>}
+ * bounds the index (default {@link LeiosEbIndex#DEFAULT_RETENTION_SLOTS}; {@code 0} = unbounded).
+ * With {@code --leios} off there is no Leios state, no connection, and {@code queryLeios/*} report
+ * "leios indexing disabled" — non-Leios runs are byte-for-byte unaffected.
  */
 public final class BeanIndexMain {
 
@@ -163,6 +175,15 @@ public final class BeanIndexMain {
       }
 
       TxSubmitter submitter = submitterFor(opts);
+
+      // Off-chain Leios EB-layer index (plan §5 B.5), off unless --leios: a retention-bounded
+      // LeiosEbIndex fed by a LeiosEbFollower on its own dedicated N2N connection (separate from the
+      // ledger follow — the relay withholds LeiosNotify on a chain-sync connection, plan §3 0.3). The
+      // index is threaded into the Ogmios bridges so queryLeios/* serve it. All flags off → non-Leios
+      // runs are byte-for-byte unaffected (no index, no connection, queryLeios/* → "disabled").
+      LeiosEbIndex leios = leiosIndex(opts);
+      Thread leiosFollow = leiosFollow(opts, leios);
+
       Servers servers =
           Servers.start(
               index,
@@ -186,7 +207,8 @@ public final class BeanIndexMain {
               projections.optimalPoolCount(),
               projections.accountingHistory(),
               projections.governanceTracker(),
-              projections.withdrawalTracker());
+              projections.withdrawalTracker(),
+              leios);
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
       // Part B: while live-following on RocksDB, re-persist the projection bundle on a bounded
@@ -203,6 +225,9 @@ public final class BeanIndexMain {
                       projectionCheckpointer.close();
                     }
                     stopIngest(follow, ingestor);
+                    if (leiosFollow != null) {
+                      leiosFollow.interrupt(); // stop the dedicated Leios EB follow (if --leios)
+                    }
                     servers.close();
                     try {
                       persistRuntimeProjections(opts, index, network, projections);
@@ -239,8 +264,10 @@ public final class BeanIndexMain {
                   ? "disabled (set --n2c-socket=… to enable)"
                   : "→ N2C LocalTxSubmission")
               + "; live N2N follow "
-              + (follow == null ? "off (set --relay-host=… to enable)" : "on"));
-      Thread.currentThread().join();
+              + (follow == null ? "off (set --relay-host=… to enable)" : "on")
+              + "; Leios EB-layer index "
+              + (leios == null ? "off (set --leios to enable)" : "on (queryLeios/*)"));
+      Thread.currentThread().join(); // serve until interrupted
     }
   }
 
@@ -1455,6 +1482,58 @@ public final class BeanIndexMain {
   }
 
   /**
+   * Build the off-chain Leios EB-layer index when {@code --leios} is set, else {@code null} (plan
+   * §5 B.5). {@code --leios-retention-slots=<n>} bounds its growth (default {@link
+   * LeiosEbIndex#DEFAULT_RETENTION_SLOTS}; {@code 0} = unbounded). Off by default → no Leios state,
+   * no connection, and {@code queryLeios/*} report "disabled".
+   */
+  private static LeiosEbIndex leiosIndex(Map<String, String> opts) {
+    if (!opts.containsKey("--leios")) {
+      return null;
+    }
+    long retention = longOpt(opts, "--leios-retention-slots", LeiosEbIndex.DEFAULT_RETENTION_SLOTS);
+    return new LeiosEbIndex(retention);
+  }
+
+  /**
+   * Start the dedicated EB-layer follow thread feeding {@code leios}, or {@code null} when {@code
+   * --leios} is off. The Leios relay defaults to the ledger relay ({@code --relay-host}/{@code
+   * --relay-port}) so a single endpoint serves both, but can be overridden with {@code
+   * --leios-relay-host}/{@code --leios-relay-port}; magic defaults to the Leios prototype (164) or
+   * {@code --leios-relay-magic}. The connection is <b>dedicated</b> (not the ledger-follow mux):
+   * the relay withholds {@code LeiosNotify} on a chain-sync connection (plan §3 0.3).
+   */
+  private static Thread leiosFollow(Map<String, String> opts, LeiosEbIndex leios) {
+    if (leios == null) {
+      return null;
+    }
+    String host =
+        opts.getOrDefault(
+            "--leios-relay-host", opts.getOrDefault("--relay-host", LeiosEbFollower.DEFAULT_HOST));
+    int relayPort =
+        port(opts, "--leios-relay-port", port(opts, "--relay-port", LeiosEbFollower.DEFAULT_PORT));
+    long magic =
+        longOpt(
+            opts,
+            "--leios-relay-magic",
+            longOpt(opts, "--relay-magic", LeiosEbFollower.DEFAULT_MAGIC));
+    LeiosEbFollower follower = new LeiosEbFollower(host, relayPort, magic, leios);
+    Thread t = Thread.ofVirtual().name("bean-index-leios-follow").start(follower::follow);
+    System.out.println(
+        "[bean-index] Leios EB-layer follow "
+            + host
+            + ":"
+            + relayPort
+            + " (magic "
+            + magic
+            + "), retention "
+            + (leios.retentionSlots() == LeiosEbIndex.UNBOUNDED
+                ? "unbounded"
+                : leios.retentionSlots() + " slots"));
+    return t;
+  }
+
+  /**
    * The started interop servers — a single {@link AutoCloseable} holder for the entrypoint + tests.
    */
   public record Servers(
@@ -1638,10 +1717,50 @@ public final class BeanIndexMain {
         GovernanceStateTracker governanceTracker,
         WithdrawalTracker withdrawalTracker)
         throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledgerProjection,
+          dexApi,
+          networkId,
+          epochToFirstSlot,
+          accounting,
+          optimalPoolCount,
+          accountingHistory,
+          governanceTracker,
+          withdrawalTracker,
+          null);
+    }
+
+    /**
+     * The full canonical builder. As above, plus an optional off-chain {@link LeiosEbIndex} ({@code
+     * --leios}) wired into the Ogmios bridges so the {@code queryLeios/*} methods serve the EB layer
+     * ({@code null} ⇒ those methods return a "leios indexing disabled" error).
+     */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LedgerAccountingProjection accounting,
+        long optimalPoolCount,
+        LedgerAccountingHistory accountingHistory,
+        GovernanceStateTracker governanceTracker,
+        WithdrawalTracker withdrawalTracker,
+        LeiosEbIndex leios)
+        throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
-      OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter);
+      OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter, leios);
       OgmiosWebSocketServer ogmiosWs =
-          new OgmiosWebSocketServer(index, ledgerProjection, submitter, blockStore);
+          new OgmiosWebSocketServer(index, ledgerProjection, submitter, blockStore, leios);
       UtxoRpcServer utxorpc = new UtxoRpcServer(index, blockStore);
       RichHttpServer rich =
           new RichHttpServer(
@@ -1775,6 +1894,11 @@ public final class BeanIndexMain {
   private static int port(Map<String, String> opts, String key, int dflt) {
     String v = opts.get(key);
     return v == null || v.isEmpty() ? dflt : Integer.parseInt(v);
+  }
+
+  private static long longOpt(Map<String, String> opts, String key, long dflt) {
+    String v = opts.get(key);
+    return v == null || v.isEmpty() ? dflt : Long.parseLong(v);
   }
 
   /** Address network id for the compact ada-only snapshot addresses: 1 for mainnet, else 0. */
