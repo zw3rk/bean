@@ -108,4 +108,27 @@ final class VoteDelegationStateTest {
     // An empty TxDelegations is a no-op (same instance).
     assertTrue(s1 == s1.applyTx(TxDelegations.EMPTY));
   }
+
+  @Test
+  void applyAllEqualsSequentialApplyTx() {
+    Credential s1 = key(0x51);
+    Credential s2 = key(0x52);
+    // Per-tx folding (s1→D1, then s1 re-delegates→D2, then s2→D1) vs one batched fold.
+    VoteDelegationState seq =
+        VoteDelegationState.EMPTY
+            .applyTx(delegate(s1, drep(0xD1)))
+            .applyTx(delegate(s1, drep(0xD2)))
+            .applyTx(delegate(s2, drep(0xD1)));
+    VoteDelegationState batch =
+        VoteDelegationState.EMPTY.applyAll(
+            List.of(delegate(s1, drep(0xD1)), delegate(s1, drep(0xD2)), delegate(s2, drep(0xD1))));
+
+    assertEquals(seq.delegations().size(), batch.delegations().size());
+    // The later delegation wins (s1 → D2), exactly as the sequential fold.
+    assertEquals(seq.delegationOf(s1), batch.delegationOf(s1));
+    assertEquals(seq.delegationOf(s2), batch.delegationOf(s2));
+    assertTrue(
+        VoteDelegationState.EMPTY == VoteDelegationState.EMPTY.applyAll(List.of()),
+        "empty batch is a no-op");
+  }
 }

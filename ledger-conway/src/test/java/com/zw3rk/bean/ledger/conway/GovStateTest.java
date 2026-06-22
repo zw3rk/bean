@@ -141,6 +141,34 @@ final class GovStateTest {
   }
 
   @Test
+  void applyAllEqualsSequentialApplyTx() {
+    byte[] tx1 = filled(32, 0x01);
+    byte[] tx2 = filled(32, 0x02);
+    GovActionId id1 = new GovActionId(tx1, 0);
+    Voter d1 = new Voter(Role.DREP_KEY, filled(28, 0xA1));
+    Voter d2 = new Voter(Role.DREP_KEY, filled(28, 0xA2));
+
+    // Per-tx folding vs one batched fold of the same two txs — must be result-identical.
+    GovState seq =
+        GovState.EMPTY
+            .applyTx(tx1, new TxGovernance(List.of(info(1L)), Map.of(d1, Map.of(id1, Vote.YES))))
+            .applyTx(tx2, new TxGovernance(List.of(), Map.of(d2, Map.of(id1, Vote.NO))));
+    GovState batch =
+        GovState.EMPTY.applyAll(
+            List.of(
+                new GovState.TxGov(
+                    tx1, new TxGovernance(List.of(info(1L)), Map.of(d1, Map.of(id1, Vote.YES)))),
+                new GovState.TxGov(
+                    tx2, new TxGovernance(List.of(), Map.of(d2, Map.of(id1, Vote.NO))))));
+
+    assertEquals(seq.tabledCount(), batch.tabledCount());
+    assertEquals(seq.votesFor(id1), batch.votesFor(id1));
+    assertEquals(Vote.YES, batch.votesFor(id1).get(d1));
+    assertEquals(Vote.NO, batch.votesFor(id1).get(d2));
+    assertTrue(GovState.EMPTY == GovState.EMPTY.applyAll(List.of()), "empty batch is a no-op");
+  }
+
+  @Test
   void fromTxBodyExtractsGovernanceAndSkipsOtherKeys() {
     byte[] txId = filled(32, 0xCD);
     // transaction_body { 0: [], 2: fee, 19: voting_procedures, 20: proposal_procedures }

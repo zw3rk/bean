@@ -62,15 +62,38 @@ public final class VoteDelegationState {
    * an empty {@link TxDelegations} returns {@code this} unchanged.
    */
   public VoteDelegationState applyTx(TxDelegations d) {
-    if (d.isEmpty()) {
+    return applyAll(java.util.List.of(d));
+  }
+
+  /**
+   * Fold a whole block's delegations in a <b>single</b> copy of the backing maps, rather than one
+   * copy per transaction. Folding tx-by-tx (each a full {@code new LinkedHashMap<>(delegations)})
+   * is O(map) per tx — O(map · txs) churn per block, and O(map · txs) per epoch — which at
+   * Preprod/mainnet scale (10⁵ delegations × a delegation-surge epoch) generates millions of
+   * short-lived map entries and OOMs the from-genesis replay via floating garbage. One copy per
+   * block keeps the result identical (a later delegation still overwrites an earlier one, in tx
+   * order) while cutting the allocation by the transactions-per-block factor. Empty input returns
+   * {@code this} unchanged.
+   */
+  public VoteDelegationState applyAll(java.util.List<TxDelegations> ds) {
+    boolean any = false;
+    for (TxDelegations d : ds) {
+      if (!d.isEmpty()) {
+        any = true;
+        break;
+      }
+    }
+    if (!any) {
       return this;
     }
     Map<Credential, DRep> newDelegations = new LinkedHashMap<>(delegations);
     Set<Credential> newRegistered = new LinkedHashSet<>(registeredDReps);
-    newRegistered.addAll(d.dRepRegistrations());
-    d.dRepUnregistrations().forEach(newRegistered::remove);
-    for (VoteDelegation vd : d.voteDelegations()) {
-      newDelegations.put(vd.staker(), vd.target());
+    for (TxDelegations d : ds) {
+      newRegistered.addAll(d.dRepRegistrations());
+      d.dRepUnregistrations().forEach(newRegistered::remove);
+      for (VoteDelegation vd : d.voteDelegations()) {
+        newDelegations.put(vd.staker(), vd.target());
+      }
     }
     return new VoteDelegationState(newDelegations, newRegistered);
   }

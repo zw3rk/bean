@@ -116,11 +116,38 @@ public final class GovernanceTracker implements BlockSink {
       return;
     }
     ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
+    // Collect the block's valid-tx governance + delegations, then fold each in a SINGLE batched copy
+    // of its backing maps (GovState/VoteDelegationState.applyAll) rather than one copy per tx. The
+    // per-tx copy is O(map) per tx → O(map·txs) per epoch, which OOMs the from-genesis replay via
+    // floating garbage in a gov/delegation-surge epoch (the retained state is tiny — the cost is
+    // churn). Batching is result-identical (tx order preserved) and cuts the allocation by the
+    // transactions-per-block factor.
+    java.util.List<GovState.TxGov> govs = new java.util.ArrayList<>();
+    java.util.List<DelegationCerts.TxDelegations> dels = new java.util.ArrayList<>();
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (bt.valid()) {
-        applyTxBody(bt.bodyBytes());
+      if (!bt.valid()) {
+        continue;
+      }
+      byte[] bodyBytes = bt.bodyBytes();
+      try {
+        Governance.TxGovernance gov = Governance.fromTxBody(bodyBytes);
+        if (!gov.isEmpty()) {
+          govs.add(new GovState.TxGov(ConwayTx.txId(bodyBytes), gov));
+        }
+      } catch (RuntimeException e) {
+        System.err.println("governance: skipping tx whose proposals/votes failed to decode: " + e);
+      }
+      try {
+        DelegationCerts.TxDelegations d = DelegationCerts.fromTxBody(bodyBytes);
+        if (!d.isEmpty()) {
+          dels.add(d);
+        }
+      } catch (RuntimeException e) {
+        System.err.println("governance: skipping tx whose delegation certs failed to decode: " + e);
       }
     }
+    govState = govState.applyAll(govs);
+    delegationState = delegationState.applyAll(dels);
     commitCheckpoint(point);
   }
 

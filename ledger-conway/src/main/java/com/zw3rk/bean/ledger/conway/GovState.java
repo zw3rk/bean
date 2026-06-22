@@ -70,32 +70,62 @@ public final class GovState {
    * a new {@code GovState}; an empty {@link TxGovernance} returns {@code this} unchanged.
    */
   public GovState applyTx(byte[] txId, TxGovernance gov) {
-    if (gov.isEmpty()) {
+    return applyAll(java.util.List.of(new TxGov(txId, gov)));
+  }
+
+  /** One proposing transaction's id paired with its governance, for batch folding. */
+  public record TxGov(byte[] txId, TxGovernance gov) {}
+
+  /**
+   * Fold a whole block's governance in a <b>single</b> copy of the outer maps, cloning each touched
+   * per-action vote map at most <b>once per block</b> (not once per transaction). Folding tx-by-tx
+   * copy-on-writes a hot action's vote map on every vote — O(votes) per vote, O(votes²) per epoch —
+   * which OOMs the from-genesis replay via floating garbage in a vote-surge epoch. Batching keeps
+   * the result identical (proposals tabled in tx/index order; a voter's later vote overwrites its
+   * earlier one) while cutting the allocation by the votes-per-block factor. Empty input returns
+   * {@code this} unchanged.
+   */
+  public GovState applyAll(java.util.List<TxGov> txs) {
+    boolean any = false;
+    for (TxGov t : txs) {
+      if (!t.gov().isEmpty()) {
+        any = true;
+        break;
+      }
+    }
+    if (!any) {
       return this;
     }
+    // Structural sharing: shallow-copy the outer maps (the per-action inner vote maps stay shared
+    // with the receiver, which never mutates them — GovState is immutable), then clone-on-write each
+    // touched inner map exactly once for the whole batch.
     Map<GovActionId, ProposalProcedure> newTabled = new LinkedHashMap<>(tabled);
-    for (int i = 0; i < gov.proposals().size(); i++) {
-      newTabled.put(new GovActionId(txId, i), gov.proposals().get(i));
-    }
-    // Structural sharing: shallow-copy the outer votes map (the per-action inner maps stay shared
-    // with the receiver, which never mutates them — GovState is immutable), then clone-on-write only
-    // the inner maps this tx actually touches. That makes applyTx allocate O(touched actions) rather
-    // than O(all accumulated votes) per call — without it, a vote-surge epoch is O(votes²) churn.
     Map<GovActionId, Map<Voter, Vote>> newVotes = new LinkedHashMap<>(votes);
-    java.util.Set<GovActionId> clonedThisTx = new java.util.HashSet<>();
-    gov.votes()
-        .forEach(
-            (voter, perAction) ->
-                perAction.forEach(
-                    (id, vote) -> {
-                      Map<Voter, Vote> perVoter = newVotes.get(id);
-                      if (clonedThisTx.add(id)) { // first touch this tx → copy-on-write (or create)
-                        perVoter =
-                            perVoter == null ? new LinkedHashMap<>() : new LinkedHashMap<>(perVoter);
-                        newVotes.put(id, perVoter);
-                      }
-                      perVoter.put(voter, vote);
-                    }));
+    java.util.Set<GovActionId> clonedThisBatch = new java.util.HashSet<>();
+    for (TxGov t : txs) {
+      TxGovernance gov = t.gov();
+      if (gov.isEmpty()) {
+        continue;
+      }
+      for (int i = 0; i < gov.proposals().size(); i++) {
+        newTabled.put(new GovActionId(t.txId(), i), gov.proposals().get(i));
+      }
+      gov.votes()
+          .forEach(
+              (voter, perAction) ->
+                  perAction.forEach(
+                      (id, vote) -> {
+                        Map<Voter, Vote> perVoter = newVotes.get(id);
+                        if (clonedThisBatch.add(id)) { // first touch this block → copy-on-write
+                          perVoter =
+                              perVoter == null
+                                  ? new LinkedHashMap<>()
+                                  : new LinkedHashMap<>(perVoter);
+                          newVotes.put(id, perVoter);
+                        }
+                        perVoter.put(voter, vote);
+                      }));
+    }
     return new GovState(newTabled, newVotes);
   }
 
