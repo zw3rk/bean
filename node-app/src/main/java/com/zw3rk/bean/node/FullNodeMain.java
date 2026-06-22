@@ -699,25 +699,32 @@ public final class FullNodeMain {
               poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
           final EpochSchedule scheduleEpochs = EpochSchedule.forNetwork(network);
           final Instant start = sysStart.get();
+          // The next epoch's η is not final until the chain passes the randomness-stabilisation
+          // window (4k/f = 80k slots before the boundary); gate the next-epoch emit on it (#110).
+          final long stabilityWindow =
+              HeaderMonitor.randomnessStabilisationWindow(
+                  HeaderMonitor.securityParam(target.magic()));
           Thread.ofVirtual()
               .name("leadership-ical")
               .start(
                   () -> {
-                    long emitted = Long.MIN_VALUE;
+                    long emittedCur =
+                        Long.MIN_VALUE; // last epoch whose CURRENT schedule was written
+                    long emittedNext =
+                        Long.MIN_VALUE; // last epoch whose NEXT (cur+1) schedule went
+                    long withheldNext =
+                        Long.MIN_VALUE; // last epoch we logged a "next withheld" for
                     while (running.get()) {
                       long cur = nonces.currentEpoch();
                       byte[] curEta = cur != Long.MIN_VALUE ? nonces.forEpoch(cur) : null;
-                      byte[] nextEta = nonces.nextEpochNonce();
+                      Ratio asc = Ratio.of(1, SLOT_COEFF_INVERSE);
+                      // Current epoch: η is already final, so emit its full schedule once we have
+                      // it.
                       if (cur != Long.MIN_VALUE
                           && curEta != null
-                          && nextEta != null
-                          && cur != emitted
-                          && tracker.poolDistributionForEpoch(cur + 1).isPresent()) {
+                          && cur != emittedCur
+                          && tracker.poolDistributionForEpoch(cur).isPresent()) {
                         try {
-                          // One iCalendar per epoch — leadership-<epoch>.ics beside the --ical path
-                          // — for the current epoch (full schedule) and the next, each with its own
-                          // η.
-                          Ratio asc = Ratio.of(1, SLOT_COEFF_INVERSE);
                           LeadershipScheduleEmitter.emit(
                               icalOut.resolveSibling("leadership-" + cur + ".ics"),
                               cur,
@@ -727,18 +734,49 @@ public final class FullNodeMain {
                               scheduleEpochs,
                               start,
                               asc);
-                          LeadershipScheduleEmitter.emit(
-                              icalOut.resolveSibling("leadership-" + (cur + 1) + ".ics"),
-                              cur + 1,
-                              nextEta,
-                              keyDirs,
-                              tracker,
-                              scheduleEpochs,
-                              start,
-                              asc);
-                          emitted = cur;
+                          emittedCur = cur;
                         } catch (Exception e) {
                           System.err.println("⚠ leadership-ical emit failed: " + e.getMessage());
+                        }
+                      }
+                      // Next epoch (cur+1): η is NOT final until the chain passes the
+                      // randomness-stabilisation window. Emitting earlier would publish a schedule
+                      // from a still-evolving candidate nonce that will change — so withhold it
+                      // until
+                      // stable (#110), then emit it once.
+                      byte[] nextEta = nonces.nextEpochNonce();
+                      if (cur != Long.MIN_VALUE
+                          && nextEta != null
+                          && cur != emittedNext
+                          && tracker.poolDistributionForEpoch(cur + 1).isPresent()) {
+                        long firstSlotNext = scheduleEpochs.firstSlotOf(cur + 1);
+                        long liveSlot = nonces.networkTipSlot();
+                        if (LeadershipScheduleEmitter.nextEpochNonceStable(
+                            liveSlot, firstSlotNext, stabilityWindow)) {
+                          try {
+                            LeadershipScheduleEmitter.emit(
+                                icalOut.resolveSibling("leadership-" + (cur + 1) + ".ics"),
+                                cur + 1,
+                                nextEta,
+                                keyDirs,
+                                tracker,
+                                scheduleEpochs,
+                                start,
+                                asc);
+                            emittedNext = cur;
+                          } catch (Exception e) {
+                            System.err.println("⚠ leadership-ical emit failed: " + e.getMessage());
+                          }
+                        } else if (cur != withheldNext) {
+                          withheldNext = cur; // log the withholding once per epoch, not every poll
+                          System.out.printf(
+                              "📅 next-epoch (%d) leadership schedule withheld: η not yet stable"
+                                  + " (live slot %d < freeze slot %d) — will emit once frozen"
+                                  + " (#110)%n",
+                              cur + 1,
+                              liveSlot,
+                              LeadershipScheduleEmitter.nextEpochNonceStableFrom(
+                                  firstSlotNext, stabilityWindow));
                         }
                       }
                       try {

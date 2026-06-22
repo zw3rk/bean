@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.node.LeadershipScheduleEmitter.PoolLeaders;
@@ -63,6 +64,39 @@ final class LeadershipScheduleEmitterTest {
     assertTrue(ics.contains("X-WR-CALNAME:cardano-bean leader slots (epoch 1332)"));
     assertEquals(0, countOccurrences(ics, "BEGIN:VEVENT"), "no events when no pool leads");
     assertTrue(ics.trim().endsWith("END:VCALENDAR"));
+  }
+
+  // ── #110: the next epoch's schedule may only be emitted once its η nonce has frozen ──
+
+  @Test
+  void nextEpochNonceIsStableOnlyFromTheFreezePoint() {
+    long firstSlotNextEpoch = 115_516_800L; // a representative Preview epoch boundary
+    long stab = 80 * 432; // Preview randomness-stabilisation window: 80·k = 34560 slots
+    long freeze = firstSlotNextEpoch - stab; // 115_482_240
+
+    // Early in the current epoch (a full epoch before the boundary) η is far from frozen.
+    assertFalse(
+        LeadershipScheduleEmitter.nextEpochNonceStable(
+            firstSlotNextEpoch - 432_000L + 1_000L, firstSlotNextEpoch, stab),
+        "early in the current epoch the next-epoch η is still evolving");
+    // One slot before the freeze point a late block could still change it.
+    assertFalse(
+        LeadershipScheduleEmitter.nextEpochNonceStable(freeze - 1, firstSlotNextEpoch, stab),
+        "one slot before the freeze point the next-epoch η is not yet final");
+
+    // At the freeze point and beyond, η is frozen — the schedule is authoritative.
+    assertTrue(
+        LeadershipScheduleEmitter.nextEpochNonceStable(freeze, firstSlotNextEpoch, stab),
+        "at the freeze point the next-epoch η is final");
+    assertTrue(
+        LeadershipScheduleEmitter.nextEpochNonceStable(
+            firstSlotNextEpoch, firstSlotNextEpoch, stab),
+        "at the boundary the next-epoch η is certainly final");
+
+    assertEquals(
+        freeze,
+        LeadershipScheduleEmitter.nextEpochNonceStableFrom(firstSlotNextEpoch, stab),
+        "the freeze point is firstSlotNextEpoch - stabilityWindow");
   }
 
   private static String utc(Instant t) {

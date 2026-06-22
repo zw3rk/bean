@@ -76,6 +76,33 @@ public final class LeadershipScheduleEmitter {
   }
 
   /**
+   * Whether the <em>next</em> epoch's η nonce is already FINAL at {@code liveSlot} — i.e. the chain
+   * has reached the randomness-stabilisation point of the current epoch, after which no further
+   * block can change η for the next epoch. Until then the next-epoch schedule would be computed
+   * from a still-evolving candidate nonce and <b>must not be published</b> (it will change).
+   * Mirrors the candidate-freeze rule in {@link com.zw3rk.bean.ledger.conway.PraosNonces} —
+   * the candidate stops evolving once {@code slot + stabilityWindow >= firstSlotNextEpoch}. Pure,
+   * so the timing is unit-testable without crypto or a live chain. (#110)
+   *
+   * @param liveSlot the chain's current slot (e.g. the network tip)
+   * @param firstSlotNextEpoch the first slot of the next epoch ({@code EpochSchedule.firstSlotOf})
+   * @param stabilityWindow the randomness-stabilisation window in slots ({@code 4k/f}, i.e. 80·k)
+   */
+  public static boolean nextEpochNonceStable(
+      long liveSlot, long firstSlotNextEpoch, long stabilityWindow) {
+    return liveSlot + stabilityWindow >= firstSlotNextEpoch;
+  }
+
+  /**
+   * The earliest slot at which {@link #nextEpochNonceStable} turns true — when the next epoch's η
+   * is frozen and its schedule may first be emitted ({@code firstSlotNextEpoch - stabilityWindow}).
+   * (#110)
+   */
+  public static long nextEpochNonceStableFrom(long firstSlotNextEpoch, long stabilityWindow) {
+    return firstSlotNextEpoch - stabilityWindow;
+  }
+
+  /**
    * Compute the leadership schedule for {@code targetEpoch} (η = {@code epochNonce}, σ from {@code
    * sigmaSource}) over each pool in {@code keyDirs}, write it to {@code icalOut}, and return the
    * leader slots per pool (also logged). The slot wall-clock uses {@code systemStart} + 1 s/slot.
