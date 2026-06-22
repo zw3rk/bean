@@ -90,11 +90,13 @@ above the secondary-index cost that dominates the *snapshot*. The from-genesis O
 the snapshot leak is secondary-index-driven. This is exactly why we measure the workload we are fixing
 (and why fix 1 waits for the real fold).
 
-> **Status of the real fold:** blocked on infrastructure — there is **no full-chain block store** on
-> any box (the indexers run from **Mithril snapshots** = ledger state + the tip chunk, not genesis→tip),
-> and master has no from-genesis→`ImmutableDb` sync main. The number above is grounded in the *measured*
-> 121.7 M tx count; the real fold (to confirm + measure the secondaries at all-history scale) needs the
-> chain store built first (task #120 / #127).
+> **Status of the real fold:** runnable. `FromGenesisSyncMain` (`node/sync`) does a **trustless
+> from-genesis N2N sync** that builds a validated bean `storage.ImmutableDb` (`--db`, resumable, all
+> eras, **no Mithril** — `~1 h` mainnet genesis→tip with good peers), which `bean-index --from-genesis
+> --immutabledb=<db>` folds directly. No full-chain store sits on a box *yet*, so the step is **sync
+> → fold**: build the `ImmutableDb` (#128), then profile the fold (#120) with the diagnostics binary +
+> heap-dump-on-OOM. The 121.7 M number above is grounded in the node's *measured* genesis→tip sync;
+> the real fold confirms it + measures the secondaries at all-history scale.
 
 ## Decision
 
