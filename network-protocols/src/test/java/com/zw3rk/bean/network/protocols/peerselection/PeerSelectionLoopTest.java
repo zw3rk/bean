@@ -246,6 +246,21 @@ final class PeerSelectionLoopTest {
   }
 
   @Test
+  void aForgottenAddressCoolingOffIsNotReAdmittedFromPeerSharing() {
+    PeerAddress dead = publicPeer(2); // public (passes PS-1) so the cool-off is the ONLY gate
+    // publicPeer(2) never connects, and PeerSharing keeps re-offering it.
+    FakeCm cm = new FakeCm(Set.of(dead), List.of(dead));
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(8, 2, 0), publicPeers(1, 2));
+    loop.runUntilSettled(100);
+    assertFalse(
+        loop.knownPeers().contains(dead), "the dead address stays out of known while cooling off");
+    assertEquals(
+        PeerSelectionLoop.MAX_CONNECT_RETRIES,
+        cm.attempts.get(dead),
+        "dialed N times then cooled off — re-discovery via PeerSharing does not re-dial it");
+  }
+
+  @Test
   void demotionOnLoweredTargets() {
     FakeCm cm = new FakeCm(Set.of(), List.of());
     PeerSelectionLoop loop = loop(INLINE, cm, targets(4, 4, 4), peers(1, 2, 3, 4));

@@ -68,6 +68,14 @@ public final class PeerSelectionLoop {
    */
   public static final int PEER_SHARE_COOLDOWN_TICKS = 8;
 
+  /**
+   * Cool-off base for an address that failed/dropped — doubles per strike, capped at the ceiling.
+   */
+  public static final long COOLOFF_BASE_NANOS = 30_000_000_000L; // 30 s
+
+  /** Cool-off ceiling — a repeatedly-dead address is held out of re-discovery at most this long. */
+  public static final long COOLOFF_MAX_NANOS = 1_800_000_000_000L; // 30 min
+
   private final ConnectionManager connectionManager;
   private final PeerSelectionPolicy policy;
   private final Executor jobExecutor;
@@ -81,6 +89,14 @@ public final class PeerSelectionLoop {
   private final Set<PeerAddress> localRoots;
   private final Map<PeerAddress, PeerConnection> connections = new LinkedHashMap<>();
   private final Map<PeerAddress, Integer> connectFailures = new LinkedHashMap<>();
+  // Exponential cool-off keyed by address+port: an address forgotten (after MAX_CONNECT_RETRIES) or
+  // reaped is held out of re-discovery for a doubling backoff, so the same dead endpoint
+  // re-surfacing
+  // via PeerSharing is not immediately re-dialed. Strikes persist across an expiry to escalate a
+  // relapse; cleared on a successful connect. Control-thread-only (like the rest of the loop
+  // state).
+  private final Map<PeerAddress, Long> cooloffUntilNanos = new LinkedHashMap<>();
+  private final Map<PeerAddress, Integer> cooloffStrikes = new LinkedHashMap<>();
   private final Set<PeerAddress> ipPromoteCold = new LinkedHashSet<>();
   private final Set<PeerAddress> ipPromoteWarm = new LinkedHashSet<>();
   private final Set<PeerAddress> ipDemoteHot = new LinkedHashSet<>();
@@ -330,12 +346,14 @@ public final class PeerSelectionLoop {
       established.add(peer);
       connectFailures.remove(peer);
       metrics.clearFailures(peer); // reachable again → restore its quality
+      clearCoolOff(peer); // a productive connect earns a clean slate
     } else {
       metrics.recordFailure(peer); // a failing peer is deprioritised by byQuality
       if (connectFailures.merge(peer, 1, Integer::sum) >= MAX_CONNECT_RETRIES) {
         known.remove(peer);
         connectFailures.remove(peer);
         metrics.clearFailures(peer);
+        coolOff(peer); // forgotten after N strikes — hold it out of re-discovery for a backoff
       }
     }
   }
@@ -386,7 +404,36 @@ public final class PeerSelectionLoop {
       ipDemoteHot.remove(peer);
       ipDemoteWarm.remove(peer);
       metrics.recordFailure(peer);
+      known.remove(peer); // a peer that dropped us is gone from known until re-discovered…
+      coolOff(peer); // …and held out of re-discovery for a backoff, so we don't immediately re-dial
     }
+  }
+
+  /** Begin (or escalate) an address's cool-off after a dial failure or a drop. */
+  private void coolOff(PeerAddress peer) {
+    int strikes = cooloffStrikes.merge(peer, 1, Integer::sum);
+    long backoff = Math.min(COOLOFF_MAX_NANOS, COOLOFF_BASE_NANOS << Math.min(strikes - 1, 16));
+    cooloffUntilNanos.put(peer, System.nanoTime() + backoff);
+  }
+
+  /** Whether an address is still cooling off (prunes its expiry entry once it lapses). */
+  private boolean coolingOff(PeerAddress peer, long now) {
+    Long until = cooloffUntilNanos.get(peer);
+    if (until == null) {
+      return false;
+    }
+    if (until <= now) {
+      cooloffUntilNanos.remove(
+          peer); // lapsed — eligible again (strikes persist to escalate a relapse)
+      return false;
+    }
+    return true;
+  }
+
+  /** Clear an address's cool-off after a productive connect — it earned a clean slate. */
+  private void clearCoolOff(PeerAddress peer) {
+    cooloffUntilNanos.remove(peer);
+    cooloffStrikes.remove(peer);
   }
 
   private void completePeerShare(List<PeerAddress> shared) {
@@ -399,11 +446,14 @@ public final class PeerSelectionLoop {
     // so a peer feeding fresh addresses every round cannot inflate `known` (a burst can otherwise
     // outpace ForgetCold's per-tick trim). Roots/local peers are seeded in the constructor and are
     // exempt from both gates.
+    long now = System.nanoTime();
     for (PeerAddress peer : shared) {
       if (known.size() >= targets.known()) {
         break;
       }
-      if (PublicAddressFilter.isPublic(peer)) {
+      // PS-1 public-routable + not currently cooling off (a recently dead/dropped address, by
+      // addr+port, is held out so re-discovery doesn't immediately re-dial it).
+      if (PublicAddressFilter.isPublic(peer) && !coolingOff(peer, now)) {
         known.add(peer);
       }
     }
