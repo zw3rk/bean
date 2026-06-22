@@ -48,6 +48,14 @@ final class CaptureConnectionManager implements ConnectionManager {
    */
   private static final int HANDSHAKE_READ_TIMEOUT_MILLIS = 5_000;
 
+  /**
+   * Throttle the handshake-refused log so a flood of incompatible discovered peers doesn't spam.
+   */
+  private static final long REFUSE_LOG_THROTTLE_NANOS = 30_000_000_000L; // 30 s
+
+  private final java.util.concurrent.atomic.AtomicLong lastRefuseLogNanos =
+      new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
+
   private final Network network;
   private final int connectTimeoutMillis;
   private final int readTimeoutMillis;
@@ -216,6 +224,12 @@ final class CaptureConnectionManager implements ConnectionManager {
                 accepted.data().peerSharing(),
                 metrics));
       }
+      if (result instanceof HandshakeResult.Refused refused) {
+        // Confirms Pattern B (immediate 1-SDU drop) = a handshake refuse, and names the reason
+        // (e.g. network-magic mismatch from a cross-network discovered address, or version
+        // mismatch).
+        logRefused(peer, refused.reason());
+      }
       mux.close(); // refused — not a usable peer
       return Optional.empty();
     } catch (RuntimeException e) {
@@ -223,6 +237,16 @@ final class CaptureConnectionManager implements ConnectionManager {
         mux.close();
       }
       return Optional.empty(); // unreachable / handshake error — the loop retries then forgets it
+    }
+  }
+
+  /** Log a handshake refusal (throttled) so we can see why incompatible peers are being dialed. */
+  private void logRefused(PeerAddress peer, String reason) {
+    long now = System.nanoTime();
+    long last = lastRefuseLogNanos.get();
+    if (now - last >= REFUSE_LOG_THROTTLE_NANOS && lastRefuseLogNanos.compareAndSet(last, now)) {
+      System.err.println(
+          "bean-sentry: " + network.tag() + " handshake REFUSED by " + peer + ": " + reason);
     }
   }
 }
