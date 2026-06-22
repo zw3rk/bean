@@ -44,6 +44,24 @@ final class RewardsTest {
   }
 
   @Test
+  void efficiencyWithDecentralizationScalesExpectedBlocks() {
+    // The pre-Conway eras ran with d > 0; expectedBlocks = floor((1 - d) * f * epochLength) and
+    // d >= 0.8 forces eta to 1 (cardano-ledger PulsingReward.startStep;
+    // lode/research/ledger/reward-decentralization.md). epochLength/slotCoeffInverse = 4000/20 = 200.
+    // d = 0 recovers the Conway form: 50/200 = 1/4.
+    assertEquals(Ratio.of(1, 4), Rewards.efficiency(50, 20, 4000, Ratio.ZERO));
+    // d = 1/2 halves expectedBlocks (200 -> 100), doubling eta: 50/100 = 1/2.
+    assertEquals(Ratio.of(1, 2), Rewards.efficiency(50, 20, 4000, Ratio.of(1, 2)));
+    // d = 3/4 (still < 0.8): expectedBlocks = floor(1/4 * 200) = 50, eta = 10/50 = 1/5.
+    assertEquals(Ratio.of(1, 5), Rewards.efficiency(10, 20, 4000, Ratio.of(3, 4)));
+    // d >= 0.8: eta is forced to 1 regardless of blocks made (the decentralization cap).
+    assertEquals(Ratio.ONE, Rewards.efficiency(10, 20, 4000, Ratio.of(4, 5)));
+    assertEquals(Ratio.ONE, Rewards.efficiency(10, 20, 4000, Ratio.of(9, 10)));
+    // The 3-arg overload is exactly the d = 0 case (regression: Conway unchanged).
+    assertEquals(Rewards.efficiency(50, 20, 4000), Rewards.efficiency(50, 20, 4000, Ratio.ZERO));
+  }
+
+  @Test
   void treasuryTax() {
     assertEquals(200, Rewards.treasuryTax(Ratio.of(1, 5), 1000));
   }

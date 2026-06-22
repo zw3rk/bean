@@ -19,7 +19,16 @@ package com.zw3rk.bean.ledger.conway;
 /**
  * The protocol parameters that drive the epoch reward calculation: {@code rho} (monetary expansion,
  * the fraction of reserves released each epoch), {@code tau} (treasury cut), {@code a0} (pledge
- * influence), and {@code nOpt} (the desired number of pools {@code k}, giving the saturation point
- * {@code z0 = 1/nOpt}). Positional indices 8–11 of the Conway protocol-parameter array.
+ * influence), {@code nOpt} (the desired number of pools {@code k}, giving the saturation point
+ * {@code z0 = 1/nOpt}), and {@code d} (the decentralization parameter that scales the expected
+ * blocks in η — see {@link Rewards#efficiency} and lode/research/ledger/reward-decentralization.md).
+ * {@code rho/tau/a0/nOpt} are positional indices 8–11 of the protocol-parameter array; {@code d} is
+ * absent in Conway (implicitly 0) and read from a separate index for the pre-Conway eras.
  */
-public record RewardParams(Ratio rho, Ratio tau, Ratio a0, long nOpt) {}
+public record RewardParams(Ratio rho, Ratio tau, Ratio a0, long nOpt, Ratio d) {
+
+  /** Conway (post-decentralisation): {@code d = 0}, recovering the original 4-field shape. */
+  public RewardParams(Ratio rho, Ratio tau, Ratio a0, long nOpt) {
+    this(rho, tau, a0, nOpt, Ratio.ZERO);
+  }
+}

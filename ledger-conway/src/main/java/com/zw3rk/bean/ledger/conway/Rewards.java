@@ -28,16 +28,44 @@ public final class Rewards {
 
   private Rewards() {}
 
+  /** The decentralization cap: when {@code d ≥ 4/5}, η is forced to 1 (cardano-ledger). */
+  private static final Ratio D_CAP = Ratio.of(4, 5);
+
   /**
-   * η = {@code blocksMade / expectedBlocks}, where {@code expectedBlocks = floor(f · epochLength)}
-   * and {@code f = 1/slotCoeffInverse} (cardano-ledger {@code eta}; Conway has {@code d = 0}, so the
-   * {@code (1 − d)} factor is 1). The {@code floor} on the denominator matches the ledger exactly —
-   * the prior {@code blocksMade·(1/f)/epochLength} form only coincided when {@code f·epochLength}
-   * was integral. With no blocks made η is 0 (no monetary-expansion contribution), never forced to a
-   * positive value.
+   * η for Conway ({@code d = 0}): {@code blocksMade / floor(f · epochLength)}. Delegates to the
+   * d-aware form below — the common call shape for the post-decentralisation eras.
    */
   public static Ratio efficiency(long blocksMade, long slotCoeffInverse, long epochLength) {
-    long expectedBlocks = epochLength / slotCoeffInverse; // floor(f · epochLength), f = 1/slotCoeffInverse
+    return efficiency(blocksMade, slotCoeffInverse, epochLength, Ratio.ZERO);
+  }
+
+  /**
+   * η with the decentralization parameter {@code d} (cardano-ledger {@code
+   * PulsingReward.startStep}; lode/research/ledger/reward-decentralization.md):
+   *
+   * <ul>
+   *   <li>{@code expectedBlocks = floor((1 − d) · f · epochLength)}, {@code f = 1/slotCoeffInverse}
+   *       — the blocks expected from <em>stake pools</em> (the {@code (1 − d)} factor removes the
+   *       BFT-overlay fraction);
+   *   <li>{@code η = blocksMade / expectedBlocks}, <b>except</b> when {@code d ≥ 0.8} where {@code η
+   *       = 1} (the ledger's decentralization cap).
+   * </ul>
+   *
+   * The {@code min(1, η)} cap is applied in {@link #incentives}, not here (matching the ledger,
+   * which caps in {@code ΔR1}). With no blocks made η is 0; never forced positive. Conway passes
+   * {@code d = 0}, recovering {@code floor(f · epochLength)} exactly.
+   */
+  public static Ratio efficiency(
+      long blocksMade, long slotCoeffInverse, long epochLength, Ratio d) {
+    if (d.compareTo(D_CAP) >= 0) {
+      return Ratio.ONE; // d ≥ 0.8: η forced to 1
+    }
+    long expectedBlocks =
+        Ratio.ONE
+            .subtract(d)
+            .multiply(Ratio.ofLong(epochLength))
+            .divide(Ratio.ofLong(slotCoeffInverse))
+            .floorToLong(); // floor((1 − d) · f · epochLength)
     if (expectedBlocks == 0) {
       return Ratio.ZERO; // degenerate epoch (no expected blocks): avoid division by zero
     }

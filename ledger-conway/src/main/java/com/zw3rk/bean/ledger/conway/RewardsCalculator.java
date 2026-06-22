@@ -68,7 +68,7 @@ public final class RewardsCalculator {
     long blocksCount = sum(blocksByPool.values());
     // η uses blocksMade directly — with no blocks the contribution is 0 (the ledger's eta), not
     // forced to one block. The max(1, …) guard belongs to apparent performance's beta, below.
-    Ratio efficiency = Rewards.efficiency(blocksCount, slotCoeffInverse, epochLength);
+    Ratio efficiency = Rewards.efficiency(blocksCount, slotCoeffInverse, epochLength, rp.d());
     long incentives = Rewards.incentives(efficiency, rp.rho(), pots.reserves());
     long totalRewards = incentives + pots.fees();
     long treasuryTax = Rewards.treasuryTax(rp.tau(), totalRewards);
