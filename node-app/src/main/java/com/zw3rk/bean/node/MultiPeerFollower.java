@@ -226,6 +226,53 @@ public final class MultiPeerFollower {
   private static final int OUTBOUND_READ_TIMEOUT_MILLIS = 60_000;
 
   /**
+   * Hard time budget for a reorg body fetch (#125). A chain switch fetches the winning branch's
+   * bodies via {@link PeerSession#fetchRange} <em>inside</em> {@code selectionMonitor}; that read
+   * is bounded only by the 60 s mux timeout, so a hung/slow peer would freeze chain selection (and
+   * the forge loop) for up to a minute — bean then forges on the stale fork (orphan) and reorgs ≈
+   * as deep as the stall lasted (proof: reorg depth == slot span ≤ 60 s — see {@code
+   * lode/research/consensus/forge-on-fork-stall.md}). Bounding the fetch to a few seconds (≪ 60 s)
+   * caps the lock hold, so a dead peer costs one skipped switch (retried next tick), not a
+   * minute-long tip freeze; a healthy fetch completes in &lt; 1 s.
+   */
+  private static final long REORG_FETCH_BUDGET_MILLIS = 4_000;
+
+  /**
+   * Reorg body fetches run on virtual threads so a budget timeout can abandon a hung read: the
+   * abandoned read finishes (or hits the 60 s mux timeout) on its own unmounted vthread and is
+   * discarded, while {@link #withinBudget} returns to release {@code selectionMonitor}.
+   */
+  private static final java.util.concurrent.ExecutorService REORG_FETCH_POOL =
+      java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+
+  /**
+   * Run {@code fetch} but give up after {@code budgetMillis}, returning empty rather than blocking
+   * the caller — which may hold a lock — for the fetch's full duration. The work runs on {@code
+   * exec} (a virtual-thread pool); on timeout the future is cancelled best-effort and its eventual
+   * result discarded. Pure w.r.t. its inputs, so the budget behaviour is unit-testable without a
+   * network. (#125)
+   */
+  public static <T> Optional<T> withinBudget(
+      java.util.concurrent.Callable<Optional<T>> fetch,
+      long budgetMillis,
+      java.util.concurrent.ExecutorService exec) {
+    java.util.concurrent.Future<Optional<T>> f = exec.submit(fetch);
+    try {
+      return f.get(budgetMillis, java.util.concurrent.TimeUnit.MILLISECONDS);
+    } catch (java.util.concurrent.TimeoutException te) {
+      f.cancel(
+          true); // best-effort; a blocking socket read may not interrupt — it finishes + is dropped
+      return Optional.empty();
+    } catch (InterruptedException ie) {
+      Thread.currentThread().interrupt();
+      f.cancel(true);
+      return Optional.empty();
+    } catch (java.util.concurrent.ExecutionException ee) {
+      return Optional.empty(); // the fetch threw — treat as a failed fetch (retry next tick)
+    }
+  }
+
+  /**
    * Number of points offered in a ChainSync findIntersect (#67). Exponentially spaced back from the
    * tip (0,1,2,4,8,…), so 16 reaches 2^14 ≈ 16k blocks — well past the {@code k}=2160 rollback
    * bound (a fork deeper than k is refused anyway), while staying a short list. Enough to always
@@ -936,11 +983,22 @@ public final class MultiPeerFollower {
       }
       BlockHeader first = headers.get(0);
       BlockHeader last = headers.get(headers.size() - 1);
+      // #125: bound the fetch so a hung/slow peer cannot hold selectionMonitor for the full 60 s
+      // mux
+      // timeout (which froze the adopted tip → forge-on-fork orphans + deep reorgs). On budget
+      // expiry the read is abandoned to its own vthread and we fall through to CANNOT_FETCH below.
       List<byte[]> bodies =
-          session.fetchRange(
-              Point.at(first.slot(), first.headerHash()), Point.at(last.slot(), last.headerHash()));
+          withinBudget(
+                  () ->
+                      Optional.ofNullable(
+                          session.fetchRange(
+                              Point.at(first.slot(), first.headerHash()),
+                              Point.at(last.slot(), last.headerHash()))),
+                  REORG_FETCH_BUDGET_MILLIS,
+                  REORG_FETCH_POOL)
+              .orElse(List.of());
       if (bodies.size() != headers.size()) {
-        return Optional.empty(); // short/failed fetch (relay drop, gap) — leave the chain, retry
+        return Optional.empty(); // short/failed/timed-out fetch — leave the chain, retry next tick
       }
       List<ReorgCoordinator.ForkBlock> out = new ArrayList<>(headers.size());
       for (int i = 0; i < headers.size(); i++) {
