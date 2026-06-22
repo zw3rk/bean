@@ -299,6 +299,9 @@ forge-graph: ## 📈 Plot the forge-metrics CSV (ggplot2 via nix R) → PDF+PNG;
 	 nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
 	   --command Rscript ./scripts/forge-metrics.R "$$C" "$$O"
 
+forge-graph-watch: ## 🔁 Auto-regenerate the forge PDF after every producer forge (pull+Koios+plot); Ctrl-C to stop
+	@bash scripts/forge-graph-watch.sh $(if $(strip $(OUT)),$(strip $(OUT)),)
+
 ed25519-batch-lib: ## 🦀 Build the in-repo ed25519-dalek batch cdylib (settled-history replay witness fast path, #21)
 	@printf "$(C_B)🦀 building libed25519batch (ed25519-dalek verify_batch)…$(C_RST)\n"
 	cd crypto-ffi-sodium/native/ed25519-batch && nix shell nixpkgs#cargo nixpkgs#rustc -c cargo build --release

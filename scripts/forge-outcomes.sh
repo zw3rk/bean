@@ -22,6 +22,16 @@ koios="${3:-https://preview.koios.rest/api/v1}"
 
 [ -f "$in" ] || { echo "forge-outcomes: no such file: $in" >&2; exit 2; }
 
+# Incremental: landed / slot_battle / height_battle are terminal (a settled block's fate never
+# changes), so reuse any prior classification and only query Koios for new or still-"unknown"
+# forges. Lets a watch loop regenerate after every forge without re-hammering Koios.
+declare -A prior
+if [ -f "$out" ]; then
+  while IFS=, read -r b _h o; do
+    [ "$b" != "block" ] && [ -n "$b" ] && prior[$b]="$o"
+  done < "$out"
+fi
+
 echo "block,hash,outcome" > "$out"
 declare -A tally
 n=0
@@ -32,30 +42,34 @@ while IFS=, read -r _iso slot blk _rest; do
   hash=$(printf '%s,%s' "$blk" "$_rest" | awk -F, '{print $NF}')
   [ -z "$hash" ] && continue
 
-  landed=$(curl -s --max-time 15 -X POST "$koios/block_info" \
-             -H 'content-type: application/json' \
-             -d "{\"_block_hashes\":[\"$hash\"]}" \
-             | jq -r 'length' 2>/dev/null || echo 0)
-
-  if [ "${landed:-0}" -gt 0 ] 2>/dev/null; then
-    outcome=landed
+  outcome="${prior[$blk]:-}"
+  if [[ "$outcome" =~ ^(landed|slot_battle|height_battle)$ ]]; then
+    : # already settled — reuse the prior classification, no Koios call
   else
-    # Who won our height?
-    canon=$(curl -s --max-time 15 \
-              "$koios/blocks?block_height=eq.$blk&select=hash,abs_slot" \
-              -H 'accept: application/json' 2>/dev/null || echo '[]')
-    clen=$(printf '%s' "$canon" | jq -r 'length' 2>/dev/null || echo 0)
-    if [ "${clen:-0}" -eq 0 ] 2>/dev/null; then
-      outcome=unknown # height not yet reached — too recent to judge
+    landed=$(curl -s --max-time 15 -X POST "$koios/block_info" \
+               -H 'content-type: application/json' \
+               -d "{\"_block_hashes\":[\"$hash\"]}" \
+               | jq -r 'length' 2>/dev/null || echo 0)
+    if [ "${landed:-0}" -gt 0 ] 2>/dev/null; then
+      outcome=landed
     else
-      chash=$(printf '%s' "$canon" | jq -r '.[0].hash')
-      cslot=$(printf '%s' "$canon" | jq -r '.[0].abs_slot')
-      if [ "$chash" = "$hash" ]; then
-        outcome=landed
-      elif [ "$cslot" = "$slot" ]; then
-        outcome=slot_battle
+      # Who won our height?
+      canon=$(curl -s --max-time 15 \
+                "$koios/blocks?block_height=eq.$blk&select=hash,abs_slot" \
+                -H 'accept: application/json' 2>/dev/null || echo '[]')
+      clen=$(printf '%s' "$canon" | jq -r 'length' 2>/dev/null || echo 0)
+      if [ "${clen:-0}" -eq 0 ] 2>/dev/null; then
+        outcome=unknown # height not yet reached — too recent to judge
       else
-        outcome=height_battle
+        chash=$(printf '%s' "$canon" | jq -r '.[0].hash')
+        cslot=$(printf '%s' "$canon" | jq -r '.[0].abs_slot')
+        if [ "$chash" = "$hash" ]; then
+          outcome=landed
+        elif [ "$cslot" = "$slot" ]; then
+          outcome=slot_battle
+        else
+          outcome=height_battle
+        fi
       fi
     fi
   fi
