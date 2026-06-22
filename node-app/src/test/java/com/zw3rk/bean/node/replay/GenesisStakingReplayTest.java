@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.replay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -60,6 +61,24 @@ final class GenesisStakingReplayTest {
     // Advancing to a slot three epochs in rotates the (empty) snapshots three times.
     replay.advanceEpochTo(epochs.firstSlotOf(3));
     assertEquals(3L, ls.currentEpoch(), "crossed three epoch boundaries");
+  }
+
+  @Test
+  void seedGenesisArmsThePoolDistribution() {
+    // The from-genesis unblock the whole milestone turns on: a fresh LedgerState has snapshots ==
+    // null, so poolDistributionForEpoch (the per-pool stake LiveRatifyInputs / RatifyMonitor
+    // consume) is empty — RATIFY cannot run (LiveRatifyInputs.assemble blocks). Seeding the genesis
+    // epoch makes it present, so the RATIFY inputs are armed without a snapshot bootstrap.
+    assertTrue(
+        new LedgerState().poolDistributionForEpoch(0L).isEmpty(),
+        "snapshots == null → no distribution → RATIFY blocked");
+
+    LedgerState ls = new LedgerState();
+    new GenesisStakingReplay(ls, new GovernanceTracker(), EpochSchedule.forNetwork("preview"))
+        .seedGenesis();
+    assertTrue(
+        ls.poolDistributionForEpoch(0L).isPresent(),
+        "genesis seed arms the pool distribution (no snapshots == null block)");
   }
 
   @Test
