@@ -1,0 +1,119 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** The mutable file-backed off-heap hash map / multimap ({@link OffHeapHashMap}). */
+final class OffHeapHashMapTest {
+
+  private static byte[] b(String s) {
+    return s.getBytes(StandardCharsets.UTF_8);
+  }
+
+  @Test
+  void putThenGet(@TempDir Path dir) throws IOException {
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 64, 1 << 16)) {
+      m.put(b("alice"), b("1"));
+      m.put(b("bob"), b("2"));
+      assertArrayEquals(b("1"), m.get(b("alice")).orElseThrow());
+      assertArrayEquals(b("2"), m.get(b("bob")).orElseThrow());
+      assertTrue(m.get(b("carol")).isEmpty());
+      assertEquals(2, m.size());
+      assertTrue(m.containsKey(b("alice")));
+      assertFalse(m.containsKey(b("carol")));
+    }
+  }
+
+  @Test
+  void putReplacesValueAndKeepsCount(@TempDir Path dir) throws IOException {
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 64, 1 << 16)) {
+      m.put(b("k"), b("v1"));
+      m.put(b("k"), b("v2"));
+      assertArrayEquals(b("v2"), m.get(b("k")).orElseThrow());
+      assertEquals(1, m.size(), "replacing a key does not grow the count");
+    }
+  }
+
+  @Test
+  void addBuildsAMultiValueList(@TempDir Path dir) throws IOException {
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 64, 1 << 16)) {
+      m.add(b("addr"), b("ref1"));
+      m.add(b("addr"), b("ref2"));
+      m.add(b("addr"), b("ref3"));
+      List<byte[]> all = m.getAll(b("addr"));
+      assertEquals(3, all.size());
+      Set<String> values = new HashSet<>();
+      all.forEach(v -> values.add(new String(v, StandardCharsets.UTF_8)));
+      assertEquals(Set.of("ref1", "ref2", "ref3"), values);
+      assertEquals(1, m.size(), "one key, three values");
+      assertTrue(m.getAll(b("missing")).isEmpty());
+    }
+  }
+
+  @Test
+  void forEachScansEveryRecord(@TempDir Path dir) throws IOException {
+    Map<String, String> seen = new HashMap<>();
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 64, 1 << 16)) {
+      m.put(b("a"), b("1"));
+      m.put(b("b"), b("2"));
+      m.add(b("c"), b("3"));
+      m.forEach(
+          (k, v) ->
+              seen.put(
+                  new String(k, StandardCharsets.UTF_8), new String(v, StandardCharsets.UTF_8)));
+    }
+    assertEquals(Map.of("a", "1", "b", "2", "c", "3"), seen);
+  }
+
+  @Test
+  void dataFullThrowsClearly(@TempDir Path dir) throws IOException {
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 64, 64)) { // tiny data arena
+      assertThrows(StorageException.class, () -> m.put(b("key"), new byte[128]));
+    }
+  }
+
+  @Test
+  void holdsManyEntriesWithCollisions(@TempDir Path dir) throws IOException {
+    int n = 50_000;
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, n * 2, 16L << 20)) {
+      for (int i = 0; i < n; i++) {
+        m.put(b("key-" + i), b("val-" + i));
+      }
+      assertEquals(n, m.size());
+      for (int i = 0; i < n; i += 7) {
+        assertArrayEquals(b("val-" + i), m.get(b("key-" + i)).orElseThrow(), "key-" + i);
+      }
+      assertTrue(m.get(b("key-" + n)).isEmpty());
+    }
+  }
+}

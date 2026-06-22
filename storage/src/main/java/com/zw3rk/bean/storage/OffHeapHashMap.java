@@ -1,0 +1,339 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * A <b>mutable</b> off-heap hash map / multimap over file-backed memory-mapped segments (ADR-0006,
+ * the off-heap footprint goal). Unlike {@link IndexSegment}/{@link RawUtxoStore} — immutable sorted
+ * segments built once, with an O(n) in-heap sort — this map is mutable in place (put / update / add
+ * a value to a key) and never holds an entry on the Java heap: keys and values live in the mmap'd
+ * {@code .dat} file, the open-addressing slot table in the mmap'd {@code .tbl} file. Heap is O(1)
+ * per operation, so a genesis-scale index folds with bounded heap; the OS pages the (sparse) files
+ * in and out. This is the primitive {@code bean-index}'s {@code OffHeapIndex} is built from.
+ *
+ * <ul>
+ *   <li><b>{@code .tbl}</b> — a 32-byte header ({@code magic ‖ version ‖ capacity ‖ count ‖
+ *       dataEnd}) then {@code capacity} 16-byte slots {@code fingerprint(u64) ‖ recPtr(u64)}.
+ *       {@code recPtr == 0} marks an empty slot; otherwise it is {@code recordOffset + 1} into
+ *       {@code .dat}. Capacity is a power of two, fixed at creation (sized for the workload);
+ *       linear probing resolves collisions.
+ *   <li><b>{@code .dat}</b> — append-only records {@code keyLen(u32) ‖ key ‖ valLen(u32) ‖ value ‖
+ *       nextPtr(u64)}. {@code nextPtr} chains earlier values for the <em>same</em> key (the
+ *       multimap case); {@link #put} replaces (chain length 1), {@link #add} prepends (a value
+ *       list).
+ * </ul>
+ *
+ * Both files are mapped at a fixed byte size at creation (a sparse file — only touched pages use
+ * disk). Exceeding the data size or the table load factor throws a clear error to re-create larger;
+ * dynamic remap-on-grow is a later refinement. Not thread-safe — a single folding thread owns it.
+ */
+public final class OffHeapHashMap implements AutoCloseable {
+
+  private static final int MAGIC = 0x4F484850; // "OHHP"
+  private static final int VERSION = 1;
+  private static final int HEADER_BYTES = 32; // magic ‖ version ‖ capacity ‖ count ‖ dataEnd
+  private static final int SLOT_BYTES = 16; // fingerprint(u64) ‖ recPtr(u64)
+  private static final long DATA_BASE = 8; // .dat byte 0..7 reserved so a record offset is never 0
+
+  private static final ValueLayout.OfLong LONG_BE =
+      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
+  private static final ValueLayout.OfInt INT_BE =
+      ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
+
+  private static final String TBL = "map.tbl";
+  private static final String DAT = "map.dat";
+
+  private final Arena arena;
+  private final MemorySegment tbl;
+  private final MemorySegment dat;
+  private final long capacity; // slot count (power of two)
+  private final long capMask; // capacity - 1
+  private long count;
+  private long dataEnd; // next free byte in .dat
+
+  private OffHeapHashMap(
+      Arena arena, MemorySegment tbl, MemorySegment dat, long capacity, long count, long dataEnd) {
+    this.arena = arena;
+    this.tbl = tbl;
+    this.dat = dat;
+    this.capacity = capacity;
+    this.capMask = capacity - 1;
+    this.count = count;
+    this.dataEnd = dataEnd;
+  }
+
+  /**
+   * Create (or truncate) a map at {@code dir} sized for {@code capacity} slots (rounded up to a
+   * power of two) and {@code dataBytes} of key/value storage. Both are mapped sparse, so the sizes
+   * are ceilings, not allocations.
+   */
+  public static OffHeapHashMap create(Path dir, long capacity, long dataBytes) throws IOException {
+    Files.createDirectories(dir);
+    long cap = Long.highestOneBit(Math.max(2, capacity - 1)) << 1; // next power of two ≥ capacity
+    long tblBytes = HEADER_BYTES + cap * SLOT_BYTES;
+    Arena arena = Arena.ofShared();
+    MemorySegment tbl = map(arena, dir.resolve(TBL), tblBytes);
+    MemorySegment dat = map(arena, dir.resolve(DAT), Math.max(DATA_BASE + 1, dataBytes));
+    tbl.set(INT_BE, 0, MAGIC);
+    tbl.set(INT_BE, 4, VERSION);
+    tbl.set(LONG_BE, 8, cap);
+    tbl.set(LONG_BE, 16, 0L); // count
+    tbl.set(LONG_BE, 24, DATA_BASE); // dataEnd
+    return new OffHeapHashMap(arena, tbl, dat, cap, 0, DATA_BASE);
+  }
+
+  private static MemorySegment map(Arena arena, Path file, long size) throws IOException {
+    try (FileChannel ch =
+        FileChannel.open(
+            file, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+      return ch.map(FileChannel.MapMode.READ_WRITE, 0, size, arena);
+    }
+  }
+
+  /** Number of distinct keys. */
+  public long size() {
+    return count;
+  }
+
+  /**
+   * Set {@code key}'s value to {@code value}, replacing any existing value(s) for the key (the
+   * single-valued / primary case). The replaced value bytes become dead space in {@code .dat}.
+   */
+  public void put(byte[] key, byte[] value) {
+    long slot = findSlot(key);
+    long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+    long rec = append(key, value, 0L); // a fresh single-element chain
+    if (recPtr == 0) {
+      count++;
+    }
+    tbl.set(LONG_BE, slotOff(slot), fingerprint(key));
+    tbl.set(LONG_BE, slotOff(slot) + 8, rec + 1);
+    writeHeader();
+  }
+
+  /**
+   * Append {@code value} to {@code key}'s value list (the multi-valued / secondary-index case): a
+   * later {@link #getAll} returns every added value, most-recent first.
+   */
+  public void add(byte[] key, byte[] value) {
+    long slot = findSlot(key);
+    long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+    long prev = recPtr == 0 ? 0L : recPtr; // chain head = previous record offset+1 (0 = none)
+    long rec = append(key, value, prev);
+    if (recPtr == 0) {
+      count++;
+    }
+    tbl.set(LONG_BE, slotOff(slot), fingerprint(key));
+    tbl.set(LONG_BE, slotOff(slot) + 8, rec + 1);
+    writeHeader();
+  }
+
+  /** The (first / most-recent) value for {@code key}, or empty. */
+  public Optional<byte[]> get(byte[] key) {
+    long slot = probe(key);
+    if (slot < 0) {
+      return Optional.empty();
+    }
+    long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+    return Optional.of(readValue(recPtr - 1));
+  }
+
+  public boolean containsKey(byte[] key) {
+    return probe(key) >= 0;
+  }
+
+  /** Every value for {@code key} (most-recent first), or an empty list. */
+  public List<byte[]> getAll(byte[] key) {
+    long slot = probe(key);
+    if (slot < 0) {
+      return List.of();
+    }
+    List<byte[]> out = new ArrayList<>();
+    long rec = tbl.get(LONG_BE, slotOff(slot) + 8); // offset+1
+    while (rec != 0) {
+      out.add(readValue(rec - 1));
+      rec = readNext(rec - 1);
+    }
+    return out;
+  }
+
+  /** Iterate every (key, value) record in insertion order — a full scan over {@code .dat}. */
+  public void forEach(EntryConsumer consumer) {
+    long off = DATA_BASE;
+    while (off < dataEnd) {
+      int keyLen = dat.get(INT_BE, off);
+      byte[] key = new byte[keyLen];
+      MemorySegment.copy(dat, ValueLayout.JAVA_BYTE, off + 4, key, 0, keyLen);
+      long vOff = off + 4 + keyLen;
+      int valLen = dat.get(INT_BE, vOff);
+      byte[] val = new byte[valLen];
+      MemorySegment.copy(dat, ValueLayout.JAVA_BYTE, vOff + 4, val, 0, valLen);
+      consumer.accept(key, val);
+      off = vOff + 4 + valLen + 8; // + nextPtr
+    }
+  }
+
+  /**
+   * Visit each <b>live</b> key with its current (head) value — one entry per key, iterating the
+   * slot table rather than the append log, so superseded values left by {@link #put} are skipped.
+   * (For a multimap built with {@link #add}, this yields the most-recent value per key.)
+   */
+  public void forEachLive(EntryConsumer consumer) {
+    for (long slot = 0; slot < capacity; slot++) {
+      long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+      if (recPtr != 0) {
+        long recOffset = recPtr - 1;
+        int keyLen = dat.get(INT_BE, recOffset);
+        byte[] key = new byte[keyLen];
+        MemorySegment.copy(dat, ValueLayout.JAVA_BYTE, recOffset + 4, key, 0, keyLen);
+        consumer.accept(key, readValue(recOffset));
+      }
+    }
+  }
+
+  /** A (key, value) visitor for {@link #forEach}. */
+  @FunctionalInterface
+  public interface EntryConsumer {
+    void accept(byte[] key, byte[] value);
+  }
+
+  // -------------------------------------------------------------------- internals
+
+  private long append(byte[] key, byte[] value, long nextPtr) {
+    long rec = dataEnd;
+    long need = 4L + key.length + 4L + value.length + 8L;
+    if (rec + need > dat.byteSize()) {
+      throw new StorageException(
+          "off-heap map data full: need "
+              + need
+              + " at "
+              + rec
+              + " of "
+              + dat.byteSize()
+              + " bytes (re-create with a larger dataBytes)");
+    }
+    dat.set(INT_BE, rec, key.length);
+    MemorySegment.copy(key, 0, dat, ValueLayout.JAVA_BYTE, rec + 4, key.length);
+    long vOff = rec + 4 + key.length;
+    dat.set(INT_BE, vOff, value.length);
+    MemorySegment.copy(value, 0, dat, ValueLayout.JAVA_BYTE, vOff + 4, value.length);
+    dat.set(LONG_BE, vOff + 4 + value.length, nextPtr);
+    dataEnd = rec + need;
+    return rec;
+  }
+
+  /** Find the slot for {@code key} (existing or the empty slot to insert into); never negative. */
+  private long findSlot(byte[] key) {
+    long fp = fingerprint(key);
+    long slot = fp & capMask;
+    for (long probes = 0; probes < capacity; probes++) {
+      long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+      if (recPtr == 0) {
+        return slot; // empty — insert here
+      }
+      if (tbl.get(LONG_BE, slotOff(slot)) == fp && keyEquals(recPtr - 1, key)) {
+        return slot; // existing key
+      }
+      slot = (slot + 1) & capMask;
+    }
+    throw new StorageException("off-heap map table full (capacity " + capacity + ")");
+  }
+
+  /** Locate {@code key}'s slot, or -1 if absent (read path — no insertion). */
+  private long probe(byte[] key) {
+    long fp = fingerprint(key);
+    long slot = fp & capMask;
+    for (long probes = 0; probes < capacity; probes++) {
+      long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+      if (recPtr == 0) {
+        return -1;
+      }
+      if (tbl.get(LONG_BE, slotOff(slot)) == fp && keyEquals(recPtr - 1, key)) {
+        return slot;
+      }
+      slot = (slot + 1) & capMask;
+    }
+    return -1;
+  }
+
+  private boolean keyEquals(long recOffset, byte[] key) {
+    int keyLen = dat.get(INT_BE, recOffset);
+    if (keyLen != key.length) {
+      return false;
+    }
+    for (int i = 0; i < keyLen; i++) {
+      if (dat.get(ValueLayout.JAVA_BYTE, recOffset + 4 + i) != key[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private byte[] readValue(long recOffset) {
+    int keyLen = dat.get(INT_BE, recOffset);
+    long vOff = recOffset + 4 + keyLen;
+    int valLen = dat.get(INT_BE, vOff);
+    byte[] val = new byte[valLen];
+    MemorySegment.copy(dat, ValueLayout.JAVA_BYTE, vOff + 4, val, 0, valLen);
+    return val;
+  }
+
+  private long readNext(long recOffset) {
+    int keyLen = dat.get(INT_BE, recOffset);
+    long vOff = recOffset + 4 + keyLen;
+    int valLen = dat.get(INT_BE, vOff);
+    return dat.get(LONG_BE, vOff + 4 + valLen);
+  }
+
+  private long slotOff(long slot) {
+    return HEADER_BYTES + slot * SLOT_BYTES;
+  }
+
+  private void writeHeader() {
+    tbl.set(LONG_BE, 16, count);
+    tbl.set(LONG_BE, 24, dataEnd);
+  }
+
+  /** A 64-bit FNV-1a fingerprint of the key (never 0, so it doubles as an occupied marker). */
+  private static long fingerprint(byte[] key) {
+    long h = 0xcbf29ce484222325L;
+    for (byte b : key) {
+      h ^= (b & 0xFF);
+      h *= 0x100000001b3L;
+    }
+    return h == 0 ? 1 : h;
+  }
+
+  @Override
+  public void close() {
+    writeHeader();
+    arena.close();
+  }
+}

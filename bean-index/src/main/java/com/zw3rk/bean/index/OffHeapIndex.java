@@ -1,0 +1,469 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index;
+
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.storage.OffHeapHashMap;
+import java.io.IOException;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalLong;
+
+/**
+ * A <b>forward-only, off-heap</b> projection of the chain — the genesis-scale backing for the
+ * {@code --from-genesis} fold (ADR-0006, the off-heap footprint goal; #115). It mirrors {@link
+ * InMemoryIndex}'s projection exactly (a {@code MultiEraBlockDecoderTest}-style differential test
+ * pins the equivalence) but holds every match + secondary index + side table in mutable
+ * memory-mapped {@link OffHeapHashMap}s, so the Java heap does <b>not</b> grow with the chain: a
+ * whole-history fold of mainnet survives in bounded heap, the OS paging the (sparse) map files.
+ *
+ * <p>Scope: <b>forward apply only</b> — the from-genesis backfill folds settled blocks, which are
+ * below the rollback horizon and never rolled back (the live tip keeps using {@link
+ * InMemoryIndex}'s on-heap, rollback-aware overlay). So there is no undo journal here; spends
+ * update a match in place (Kupo keeps spent outputs queryable, with their {@code spent_at}).
+ */
+public final class OffHeapIndex implements AutoCloseable {
+
+  // The match set + its secondary indexes + side tables, each a mutable mmap'd map.
+  private final OffHeapHashMap matches; // refKey -> MatchCodec(match)
+  private final OffHeapHashMap byAddress; // address -> refKey* (multimap)
+  private final OffHeapHashMap byPaymentCred; // credKey -> refKey*
+  private final OffHeapHashMap byStakeCred; // credKey -> refKey*
+  private final OffHeapHashMap byAsset; // assetKey -> refKey*
+  private final OffHeapHashMap byPolicy; // policy -> refKey*
+  private final OffHeapHashMap byCreatingTx; // txId -> refKey*
+  private final OffHeapHashMap bySpendingTx; // txId -> refKey*
+  private final OffHeapHashMap txById; // txId -> TxRecord
+  private final OffHeapHashMap datumByHash; // hash -> datum bytes
+  private final OffHeapHashMap scriptByHash; // hash -> ScriptEntry
+  private final OffHeapHashMap metadataBySlot; // slot -> MetadataEntry* (multimap)
+  private final OffHeapHashMap assetSupply; // assetKey -> BigInteger
+  private final OffHeapHashMap assetFirstMint; // assetKey -> slot (u64)
+  private final List<OffHeapHashMap> all = new ArrayList<>();
+
+  private IndexPoint tip; // null == origin
+
+  /**
+   * Create an off-heap index under {@code dir}, sized for roughly {@code expectedMatches} outputs.
+   * The map files are sparse, so the size is a ceiling, not an allocation; overflowing it throws a
+   * clear error to re-create larger.
+   */
+  public OffHeapIndex(Path dir, long expectedMatches) throws IOException {
+    long m = Math.max(1024, expectedMatches);
+    this.matches = open(dir, "matches", m, m * 256);
+    this.byAddress = open(dir, "byAddress", m, m * 64);
+    this.byPaymentCred = open(dir, "byPaymentCred", m, m * 64);
+    this.byStakeCred = open(dir, "byStakeCred", m, m * 64);
+    this.byAsset = open(dir, "byAsset", m, m * 64);
+    this.byPolicy = open(dir, "byPolicy", m, m * 64);
+    this.byCreatingTx = open(dir, "byCreatingTx", m, m * 64);
+    this.bySpendingTx = open(dir, "bySpendingTx", m, m * 64);
+    this.txById = open(dir, "txById", m, m * 128);
+    this.datumByHash = open(dir, "datumByHash", m, m * 128);
+    this.scriptByHash = open(dir, "scriptByHash", m, m * 256);
+    this.metadataBySlot = open(dir, "metadataBySlot", m, m * 128);
+    this.assetSupply = open(dir, "assetSupply", m, m * 48);
+    this.assetFirstMint = open(dir, "assetFirstMint", m, m * 48);
+  }
+
+  private OffHeapHashMap open(Path dir, String name, long cap, long data) throws IOException {
+    OffHeapHashMap map = OffHeapHashMap.create(dir.resolve(name), cap, data);
+    all.add(map);
+    return map;
+  }
+
+  // ================================ ingest ======================================================
+
+  /** Fold one block forward (blocks must arrive in strictly increasing point order). */
+  public void apply(IngestBlock block) {
+    if (tip != null && block.point().compareTo(tip) <= 0) {
+      throw new IllegalArgumentException(
+          "non-monotonic apply: " + block.point() + " is not after tip " + tip);
+    }
+    List<BlockTransaction> txs = block.transactions();
+    for (int i = 0; i < txs.size(); i++) {
+      ingestTx(txs.get(i), block.point(), block.blockNo(), i);
+    }
+    tip = block.point();
+  }
+
+  private void ingestTx(BlockTransaction btx, IndexPoint point, long blockNo, int blockIndex) {
+    Transaction tx = btx.tx();
+    byte[] txId = tx.txId();
+    txById.put(txId, encodeTxRecord(new TxRecord(point, blockNo, blockIndex, btx.bodyBytes())));
+    if (btx.auxBytes() != null) {
+      metadataBySlot.add(
+          slotKey(point.slot()), encodeMetadata(new MetadataEntry(hex(txId), btx.auxBytes())));
+    }
+    indexWitnessDatumsAndScripts(btx.witnessSet());
+
+    if (btx.valid()) {
+      List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
+      Map<Integer, byte[]> redeemers = spendRedeemers(btx.witnessSet(), inputs.size());
+      for (int k = 0; k < inputs.size(); k++) {
+        spendOutput(OutputRef.of(inputs.get(k)), point, txId, k, redeemers.get(k));
+      }
+      List<Transaction.Output> outputs = tx.outputs();
+      for (int j = 0; j < outputs.size(); j++) {
+        createOutput(new OutputRef(txId, j), blockIndex, outputs.get(j), point);
+      }
+      tx.mint().quantities().forEach((asset, qty) -> applyMint(asset, qty, point.slot()));
+    } else {
+      Transaction.Collateral coll = tx.collateral();
+      List<Transaction.Input> cin = coll.inputs();
+      for (int k = 0; k < cin.size(); k++) {
+        spendOutput(OutputRef.of(cin.get(k)), point, txId, k, null);
+      }
+      if (coll.returnOutput() != null) {
+        createOutput(
+            new OutputRef(txId, tx.outputs().size()), blockIndex, coll.returnOutput(), point);
+      }
+    }
+  }
+
+  private void createOutput(
+      OutputRef ref, int blockIndex, Transaction.Output out, IndexPoint point) {
+    byte[] address = out.address();
+    Transaction.Value value = out.value();
+    Match.DatumRef datum = datumOf(out.datum());
+    byte[] scriptHash = out.referenceScriptHash();
+    if (out.referenceScript() != null) {
+      WitnessSet.PlutusScript rs = out.referenceScript();
+      putScript(rs.scriptHash(), new ScriptEntry(plutusLang(rs), rs.cbor()));
+    }
+    Match match =
+        Match.created(
+            ref, blockIndex, address, value.coin(), value.multiAsset(), datum, scriptHash, point);
+
+    matches.put(refKey(ref), MatchCodec.encode(match));
+    byte[] rk = refKey(ref);
+    byCreatingTx.add(ref.txId(), rk);
+    byAddress.add(address, rk);
+    Credential pay = Addresses.paymentCredentialOf(address);
+    if (pay != null) {
+      byPaymentCred.add(credKey(pay), rk);
+    }
+    Credential stake = Addresses.stakeCredentialOf(address);
+    if (stake != null) {
+      byStakeCred.add(credKey(stake), rk);
+    }
+    for (AssetId asset : value.multiAsset().quantities().keySet()) {
+      byAsset.add(assetKey(asset), rk);
+      byPolicy.add(asset.policyId(), rk);
+    }
+  }
+
+  private Match.DatumRef datumOf(Transaction.Output.OutputDatum od) {
+    if (od == null) {
+      return Match.DatumRef.NONE;
+    }
+    if (od.hash() != null) {
+      return Match.DatumRef.ofHash(od.hash());
+    }
+    byte[] inline = od.inline();
+    byte[] hash = Blake2b.hash256(inline);
+    putDatum(hash, inline);
+    return Match.DatumRef.ofInline(hash, inline);
+  }
+
+  private void spendOutput(
+      OutputRef ref, IndexPoint point, byte[] spendingTxId, int inputIndex, byte[] redeemer) {
+    Optional<byte[]> bytes = matches.get(refKey(ref));
+    if (bytes.isEmpty()) {
+      return; // spends an output created before our origin
+    }
+    Match existing = MatchCodec.decode(bytes.get());
+    if (!existing.isUnspent()) {
+      return;
+    }
+    Match spent = existing.withSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
+    matches.put(refKey(ref), MatchCodec.encode(spent));
+    bySpendingTx.add(spendingTxId, refKey(ref));
+  }
+
+  private static Map<Integer, byte[]> spendRedeemers(WitnessSet wits, int inputCount) {
+    Map<Integer, byte[]> byInput = new HashMap<>();
+    for (WitnessSet.Redeemer r : wits.redeemers()) {
+      if (r.tag() == WitnessSet.Redeemer.Tag.SPEND
+          && r.index() >= 0
+          && r.index() < inputCount
+          && r.datum() != null) {
+        byInput.put(r.index(), r.datum());
+      }
+    }
+    return byInput;
+  }
+
+  private void applyMint(AssetId asset, BigInteger qty, long slot) {
+    byte[] key = assetKey(asset);
+    BigInteger before = assetSupply.get(key).map(BigInteger::new).orElse(BigInteger.ZERO);
+    assetSupply.put(key, before.add(qty).toByteArray());
+    if (qty.signum() > 0 && !assetFirstMint.containsKey(key)) {
+      assetFirstMint.put(key, slotKey(slot));
+    }
+  }
+
+  private void indexWitnessDatumsAndScripts(WitnessSet wits) {
+    for (byte[] datum : wits.plutusDatums()) {
+      putDatum(Blake2b.hash256(datum), datum);
+    }
+    for (WitnessSet.PlutusScript s : wits.plutusV1Scripts()) {
+      putScript(s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V1, s.cbor()));
+    }
+    for (WitnessSet.PlutusScript s : wits.plutusV2Scripts()) {
+      putScript(s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V2, s.cbor()));
+    }
+    for (WitnessSet.PlutusScript s : wits.plutusV3Scripts()) {
+      putScript(s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V3, s.cbor()));
+    }
+    for (WitnessSet.NativeScriptWitness ns : wits.nativeScripts()) {
+      byte[] raw = ns.rawScript();
+      if (raw != null) {
+        putScript(ns.scriptHash(), new ScriptEntry(ScriptEntry.NATIVE, raw));
+      }
+    }
+  }
+
+  private void putDatum(byte[] hash, byte[] datum) {
+    if (!datumByHash.containsKey(hash)) {
+      datumByHash.put(hash, datum);
+    }
+  }
+
+  private void putScript(byte[] hash, ScriptEntry entry) {
+    if (!scriptByHash.containsKey(hash)) {
+      scriptByHash.put(hash, encodeScript(entry));
+    }
+  }
+
+  private static String plutusLang(WitnessSet.PlutusScript s) {
+    return switch (s.language()) {
+      case V1 -> ScriptEntry.PLUTUS_V1;
+      case V2 -> ScriptEntry.PLUTUS_V2;
+      case V3 -> ScriptEntry.PLUTUS_V3;
+    };
+  }
+
+  // ================================ queries =====================================================
+
+  public Optional<IndexPoint> tip() {
+    return Optional.ofNullable(tip);
+  }
+
+  public Optional<Match> getMatch(OutputRef ref) {
+    return matches.get(refKey(ref)).map(MatchCodec::decode);
+  }
+
+  public List<Match> matchesByAddress(byte[] address) {
+    return resolve(byAddress.getAll(address));
+  }
+
+  public List<Match> matchesByPaymentCredential(Credential cred) {
+    return resolve(byPaymentCred.getAll(credKey(cred)));
+  }
+
+  public List<Match> matchesByStakeCredential(Credential cred) {
+    return resolve(byStakeCred.getAll(credKey(cred)));
+  }
+
+  public List<Match> matchesByAsset(AssetId asset) {
+    return resolve(byAsset.getAll(assetKey(asset)));
+  }
+
+  public List<Match> matchesByPolicy(byte[] policyId) {
+    return resolve(byPolicy.getAll(policyId));
+  }
+
+  public List<Match> createdBy(byte[] txId) {
+    return resolve(byCreatingTx.getAll(txId));
+  }
+
+  public List<Match> spentBy(byte[] txId) {
+    return resolve(bySpendingTx.getAll(txId));
+  }
+
+  public Optional<byte[]> datum(byte[] hash) {
+    return datumByHash.get(hash);
+  }
+
+  public Optional<ScriptEntry> script(byte[] hash) {
+    return scriptByHash.get(hash).map(OffHeapIndex::decodeScript);
+  }
+
+  public List<MetadataEntry> metadata(long slot) {
+    List<MetadataEntry> out = new ArrayList<>();
+    for (byte[] e : metadataBySlot.getAll(slotKey(slot))) {
+      out.add(decodeMetadata(e));
+    }
+    return out;
+  }
+
+  public Optional<TxRecord> tx(byte[] txId) {
+    return txById.get(txId).map(OffHeapIndex::decodeTxRecord);
+  }
+
+  public Optional<BigInteger> assetSupply(AssetId asset) {
+    return assetSupply.get(assetKey(asset)).map(BigInteger::new);
+  }
+
+  public OptionalLong assetFirstMintSlot(AssetId asset) {
+    Optional<byte[]> v = assetFirstMint.get(assetKey(asset));
+    return v.isEmpty() ? OptionalLong.empty() : OptionalLong.of(readLong(v.get(), 0));
+  }
+
+  /** Every match (a full scan over the matches map), for snapshots / oracle cross-checks. */
+  public List<Match> allMatches() {
+    List<Match> out = new ArrayList<>();
+    matches.forEachLive((k, v) -> out.add(MatchCodec.decode(v)));
+    return out;
+  }
+
+  private List<Match> resolve(List<byte[]> refKeys) {
+    List<Match> out = new ArrayList<>(refKeys.size());
+    for (byte[] rk : refKeys) {
+      matches.get(rk).ifPresent(b -> out.add(MatchCodec.decode(b)));
+    }
+    return out;
+  }
+
+  @Override
+  public void close() {
+    for (OffHeapHashMap m : all) {
+      m.close();
+    }
+  }
+
+  // ================================ key / value codecs ==========================================
+
+  /** The 40-byte sorted key: 32-byte txId followed by the output index as big-endian u64. */
+  private static byte[] refKey(OutputRef ref) {
+    byte[] k = new byte[40];
+    System.arraycopy(ref.txId(), 0, k, 0, 32);
+    long ix = ref.index();
+    for (int b = 0; b < 8; b++) {
+      k[39 - b] = (byte) (ix >>> (8 * b));
+    }
+    return k;
+  }
+
+  private static byte[] credKey(Credential c) {
+    byte[] h = c.hash();
+    byte[] k = new byte[h.length + 1];
+    k[0] = (byte) (c.isScript() ? 1 : 0);
+    System.arraycopy(h, 0, k, 1, h.length);
+    return k;
+  }
+
+  private static byte[] assetKey(AssetId a) {
+    byte[] p = a.policyId();
+    byte[] n = a.assetName();
+    byte[] k = new byte[p.length + n.length];
+    System.arraycopy(p, 0, k, 0, p.length);
+    System.arraycopy(n, 0, k, p.length, n.length);
+    return k;
+  }
+
+  private static byte[] slotKey(long slot) {
+    return ByteBuffer.allocate(8).putLong(slot).array();
+  }
+
+  private static long readLong(byte[] b, int off) {
+    return ByteBuffer.wrap(b, off, 8).getLong();
+  }
+
+  private static byte[] encodeTxRecord(TxRecord r) {
+    byte[] hash = r.point().hash();
+    return ByteBuffer.allocate(8 + 4 + hash.length + 8 + 4 + 4 + r.bytes().length)
+        .putLong(r.point().slot())
+        .putInt(hash.length)
+        .put(hash)
+        .putLong(r.blockNo())
+        .putInt(r.blockIndex())
+        .putInt(r.bytes().length)
+        .put(r.bytes())
+        .array();
+  }
+
+  private static TxRecord decodeTxRecord(byte[] b) {
+    ByteBuffer buf = ByteBuffer.wrap(b);
+    long slot = buf.getLong();
+    byte[] hash = new byte[buf.getInt()];
+    buf.get(hash);
+    long blockNo = buf.getLong();
+    int blockIndex = buf.getInt();
+    byte[] body = new byte[buf.getInt()];
+    buf.get(body);
+    return new TxRecord(new IndexPoint(slot, hash), blockNo, blockIndex, body);
+  }
+
+  private static byte[] encodeScript(ScriptEntry e) {
+    byte[] lang = e.language().getBytes(StandardCharsets.UTF_8);
+    return ByteBuffer.allocate(4 + lang.length + 4 + e.bytes().length)
+        .putInt(lang.length)
+        .put(lang)
+        .putInt(e.bytes().length)
+        .put(e.bytes())
+        .array();
+  }
+
+  private static ScriptEntry decodeScript(byte[] b) {
+    ByteBuffer buf = ByteBuffer.wrap(b);
+    byte[] lang = new byte[buf.getInt()];
+    buf.get(lang);
+    byte[] bytes = new byte[buf.getInt()];
+    buf.get(bytes);
+    return new ScriptEntry(new String(lang, StandardCharsets.UTF_8), bytes);
+  }
+
+  private static byte[] encodeMetadata(MetadataEntry e) {
+    byte[] id = e.txId().getBytes(StandardCharsets.UTF_8);
+    return ByteBuffer.allocate(4 + id.length + 4 + e.bytes().length)
+        .putInt(id.length)
+        .put(id)
+        .putInt(e.bytes().length)
+        .put(e.bytes())
+        .array();
+  }
+
+  private static MetadataEntry decodeMetadata(byte[] b) {
+    ByteBuffer buf = ByteBuffer.wrap(b);
+    byte[] id = new byte[buf.getInt()];
+    buf.get(id);
+    byte[] bytes = new byte[buf.getInt()];
+    buf.get(bytes);
+    return new MetadataEntry(new String(id, StandardCharsets.UTF_8), bytes);
+  }
+
+  private static String hex(byte[] b) {
+    return java.util.HexFormat.of().formatHex(b);
+  }
+}
