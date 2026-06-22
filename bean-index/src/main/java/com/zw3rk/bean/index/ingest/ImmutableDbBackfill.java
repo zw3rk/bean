@@ -75,6 +75,20 @@ public final class ImmutableDbBackfill {
    */
   public static long run(
       ImmutableDb db, IndexIngestor ingestor, BlockDecoder decoder, IndexPoint resumeAfter) {
+    return run(
+        db, block -> ingestor.ingest(new ChainEvent.RollForward(block)), decoder, resumeAfter);
+  }
+
+  /**
+   * Backfill into an arbitrary {@code sink} (the off-heap from-genesis path folds straight into an
+   * {@code OffHeapIndex} via {@code off::apply}, bypassing the on-heap {@link IndexIngestor}). Same
+   * block-order, resume-after, and decode semantics as the {@link IndexIngestor} overload.
+   */
+  public static long run(
+      ImmutableDb db,
+      java.util.function.Consumer<IngestBlock> sink,
+      BlockDecoder decoder,
+      IndexPoint resumeAfter) {
     Optional<StoredBlock> tip = db.tip();
     if (tip.isEmpty()) {
       return 0;
@@ -92,7 +106,7 @@ public final class ImmutableDbBackfill {
         if (resumeAfter != null && block.get().point().compareTo(resumeAfter) <= 0) {
           continue; // already covered by the snapshot prefix the index was seeded with
         }
-        ingestor.ingest(new ChainEvent.RollForward(block.get()));
+        sink.accept(block.get());
         applied++;
       }
     }

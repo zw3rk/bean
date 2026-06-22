@@ -72,6 +72,15 @@ public final class BeanIndexMain {
   public static void main(String[] args) throws Exception {
     Map<String, String> opts = parse(args);
 
+    // --off-heap-dir: a genesis-scale fold backed off-heap (#115). The whole settled store folds
+    // into an OffHeapIndex (mmap'd, bounded heap), then every interop surface serves from it. A
+    // distinct path from the default on-heap index (no live rollback — the from-genesis backfill is
+    // settled-only).
+    if (opts.get("--off-heap-dir") != null) {
+      runOffHeapFromGenesis(opts);
+      return;
+    }
+
     InMemoryIndex index = new InMemoryIndex();
     ChainEventBus archiveBus = new ChainEventBus();
     IndexIngestor ingestor = new IndexIngestor(index, archiveBus);
@@ -282,6 +291,65 @@ public final class BeanIndexMain {
   }
 
   /**
+   * The {@code --off-heap-dir} path (#115): fold the whole {@code --immutabledb} from genesis into
+   * a memory-mapped {@link OffHeapIndex} (bounded heap, all eras via {@link MultiEraBlockDecoder}),
+   * then serve every interop surface from it. No live follow / rollback — the settled store is the
+   * source, so this is the genesis-scale historical/analytics index. {@code --off-heap-capacity}
+   * sizes the (sparse) maps for the expected output count.
+   */
+  private static void runOffHeapFromGenesis(Map<String, String> opts) throws Exception {
+    String dbPath = opts.get("--immutabledb");
+    if (dbPath == null) {
+      System.out.println(
+          "[bean-index] --off-heap-dir needs --immutabledb (the settled store to fold from"
+              + " genesis)");
+      return;
+    }
+    String dir = opts.get("--off-heap-dir");
+    long capacity = Long.parseLong(opts.getOrDefault("--off-heap-capacity", "20000000"));
+    ImmutableDb db = new ImmutableDb(Path.of(dbPath));
+    OffHeapIndex index = new OffHeapIndex(Path.of(dir), capacity);
+    System.out.println(
+        "[bean-index] off-heap from-genesis fold → " + dir + " (capacity " + capacity + ")");
+    long applied = ImmutableDbBackfill.run(db, index::apply, MultiEraBlockDecoder.allEras(), null);
+    System.out.println(
+        "[bean-index] folded "
+            + applied
+            + " blocks off-heap; matches="
+            + index.matchCount()
+            + "; tip="
+            + index.tip());
+
+    BlockStore blockStore = new ImmutableDbBlockStore(db);
+    Servers servers =
+        Servers.start(
+            index,
+            blockStore,
+            submitterFor(opts),
+            new Ports(
+                port(opts, "--kupo-port", 1442),
+                port(opts, "--ogmios-port", 1337),
+                port(opts, "--ogmios-ws-port", 1338),
+                port(opts, "--utxorpc-port", 50051),
+                port(opts, "--rich-port", 1443)),
+            null);
+    System.out.println("[bean-index] serving off-heap index (Kupo/Ogmios/UtxoRPC/Rich)");
+    Runtime.getRuntime()
+        .addShutdownHook(
+            new Thread(
+                () -> {
+                  try {
+                    servers.close();
+                    index.close();
+                    db.close();
+                  } catch (Exception ignored) {
+                    // best-effort shutdown
+                  }
+                }));
+    new java.util.concurrent.CountDownLatch(1).await(); // serve until interrupted
+  }
+
+  /**
    * Start a long-running live-follow thread (reconnect with backoff), or null if no relay
    * configured.
    */
@@ -339,7 +407,7 @@ public final class BeanIndexMain {
 
     /** Wire + start all surfaces; ports may be 0 for ephemeral (tests). */
     public static Servers start(
-        InMemoryIndex index, BlockStore blockStore, TxSubmitter submitter, Ports ports)
+        QueryIndex index, BlockStore blockStore, TxSubmitter submitter, Ports ports)
         throws IOException {
       return start(index, blockStore, submitter, ports, null);
     }
@@ -348,7 +416,7 @@ public final class BeanIndexMain {
      * As above, with a historical {@link HandleIndex} for the rich API's {@code /handle?at_slot}.
      */
     public static Servers start(
-        InMemoryIndex index,
+        QueryIndex index,
         BlockStore blockStore,
         TxSubmitter submitter,
         Ports ports,

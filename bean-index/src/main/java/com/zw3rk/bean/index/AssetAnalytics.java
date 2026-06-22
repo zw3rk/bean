@@ -28,8 +28,8 @@ import java.util.OptionalLong;
  * Native-asset analytics derived from the index (ADR-0011, Tier&nbsp;1.5 CNT) — the numbers a
  * Cardanoscan-style asset page and TapTools-style token views need that are <em>fully on-chain
  * derivable</em>: total/circulating supply (the signed mint sum), holder count and distribution
- * (the current UTxO set grouped by address), and the first-mint slot. Price/volume need DEX adapters
- * (Tier&nbsp;3); these do not.
+ * (the current UTxO set grouped by address), and the first-mint slot. Price/volume need DEX
+ * adapters (Tier&nbsp;3); these do not.
  *
  * <p>"Circulating" here is the spec-defined {@code minted − burned} (== {@link #totalSupply}); any
  * "minus locked/treasury" refinement is a deliberate downstream policy choice, not computed here.
@@ -39,12 +39,12 @@ public final class AssetAnalytics {
   private AssetAnalytics() {}
 
   /** Net minted supply (Σ signed mint over history): {@code minted − burned}. */
-  public static BigInteger totalSupply(InMemoryIndex index, AssetId asset) {
+  public static BigInteger totalSupply(QueryIndex index, AssetId asset) {
     return index.assetSupply(asset);
   }
 
   /** The first slot at which a positive quantity of {@code asset} was minted. */
-  public static OptionalLong firstMintSlot(InMemoryIndex index, AssetId asset) {
+  public static OptionalLong firstMintSlot(QueryIndex index, AssetId asset) {
     return index.assetFirstMintSlot(asset);
   }
 
@@ -52,7 +52,7 @@ public final class AssetAnalytics {
    * Current holders: {@code address (hex) -> quantity held}, summed over that address's unspent
    * outputs containing {@code asset}. Zero/absent entries are omitted.
    */
-  public static Map<String, BigInteger> holders(InMemoryIndex index, AssetId asset) {
+  public static Map<String, BigInteger> holders(QueryIndex index, AssetId asset) {
     Map<String, BigInteger> byAddress = new LinkedHashMap<>();
     for (Match m : index.matchesByAsset(asset)) {
       if (!m.isUnspent()) {
@@ -68,12 +68,12 @@ public final class AssetAnalytics {
   }
 
   /** The number of distinct addresses currently holding {@code asset}. */
-  public static int holderCount(InMemoryIndex index, AssetId asset) {
+  public static int holderCount(QueryIndex index, AssetId asset) {
     return holders(index, asset).size();
   }
 
   /** A snapshot of the headline asset stats for an asset page. */
-  public static AssetStats stats(InMemoryIndex index, AssetId asset) {
+  public static AssetStats stats(QueryIndex index, AssetId asset) {
     Objects.requireNonNull(asset, "asset");
     return new AssetStats(
         AssetFingerprint.of(asset),

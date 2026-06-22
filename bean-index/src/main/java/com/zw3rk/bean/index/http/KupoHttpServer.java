@@ -18,11 +18,12 @@ package com.zw3rk.bean.index.http;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import com.zw3rk.bean.index.IndexQuery;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IndexQuery;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.MatchFilter;
 import com.zw3rk.bean.index.Pattern;
+import com.zw3rk.bean.index.QueryIndex;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -50,12 +51,12 @@ public final class KupoHttpServer implements AutoCloseable {
 
   private static final HexFormat HEX = HexFormat.of();
 
-  private final InMemoryIndex index;
+  private final QueryIndex index;
   private final IndexQuery query;
   private volatile boolean connected = true;
   private HttpServer server;
 
-  public KupoHttpServer(InMemoryIndex index) {
+  public KupoHttpServer(QueryIndex index) {
     this.index = Objects.requireNonNull(index, "index");
     this.query = new IndexQuery(index);
   }
@@ -137,7 +138,9 @@ public final class KupoHttpServer implements AutoCloseable {
       index
           .tip()
           .ifPresent(
-              t -> arr.raw(Json.obj().num("slot_no", t.slot()).str("header_hash", t.hashHex()).build()));
+              t ->
+                  arr.raw(
+                      Json.obj().num("slot_no", t.slot()).str("header_hash", t.hashHex()).build()));
       respond(ex, 200, arr.build());
     } else if (path.equals("/patterns")) {
       respond(ex, 200, Json.arr().str("*").build());
@@ -153,10 +156,14 @@ public final class KupoHttpServer implements AutoCloseable {
     long tipSlot = index.tip().map(p -> p.slot()).orElse(-1L);
     return "# HELP bean_index_matches_total Indexed outputs (matches).\n"
         + "# TYPE bean_index_matches_total gauge\n"
-        + "bean_index_matches_total " + index.matchCount() + "\n"
+        + "bean_index_matches_total "
+        + index.matchCount()
+        + "\n"
         + "# HELP bean_index_tip_slot Current index tip slot (-1 at origin).\n"
         + "# TYPE bean_index_tip_slot gauge\n"
-        + "bean_index_tip_slot " + tipSlot + "\n";
+        + "bean_index_tip_slot "
+        + tipSlot
+        + "\n";
   }
 
   private static void respondText(HttpExchange ex, int status, String body) throws IOException {

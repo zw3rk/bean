@@ -19,9 +19,9 @@ package com.zw3rk.bean.index.http;
 import com.zw3rk.bean.index.AssetAnalytics;
 import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.HandleResolver;
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.TxRecord;
 import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
@@ -52,15 +52,15 @@ public final class EntityApi {
   private static final HexFormat HEX = HexFormat.of();
   private static final int MAINNET = 1;
 
-  private final InMemoryIndex index;
+  private final QueryIndex index;
   private final HandleResolver handles;
   private final HandleIndex handleIndex; // nullable: historical $handle resolution (Workstream F)
 
-  public EntityApi(InMemoryIndex index) {
+  public EntityApi(QueryIndex index) {
     this(index, null);
   }
 
-  public EntityApi(InMemoryIndex index, HandleIndex handleIndex) {
+  public EntityApi(QueryIndex index, HandleIndex handleIndex) {
     this.index = Objects.requireNonNull(index, "index");
     this.handles = new HandleResolver(index);
     this.handleIndex = handleIndex;

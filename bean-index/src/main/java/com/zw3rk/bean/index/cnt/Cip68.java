@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.index.cnt;
 
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -62,8 +62,7 @@ public final class Cip68 {
     if (!(c.fields().get(0) instanceof PlutusData.DataMap metadata)) {
       return Optional.empty();
     }
-    long version =
-        c.fields().get(1) instanceof PlutusData.DataInt v ? v.value().longValue() : 1L;
+    long version = c.fields().get(1) instanceof PlutusData.DataInt v ? v.value().longValue() : 1L;
 
     Map<String, PlutusData> props = new LinkedHashMap<>();
     for (PlutusData.Entry e : metadata.entries()) {
@@ -82,7 +81,7 @@ public final class Cip68 {
   }
 
   /** The current CIP-68 metadata for {@code userToken}, via the reference NFT's live UTxO datum. */
-  public static Optional<Cip68Metadata> resolve(InMemoryIndex index, AssetId userToken) {
+  public static Optional<Cip68Metadata> resolve(QueryIndex index, AssetId userToken) {
     AssetId reference;
     try {
       reference = referenceAsset(userToken);

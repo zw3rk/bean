@@ -57,7 +57,7 @@ import java.util.Set;
  * §functional-style: mutable state is permitted when confined and documented). Concurrent readers
  * must synchronise externally (the HTTP/gRPC surfaces serialise queries against ingest).
  */
-public final class InMemoryIndex {
+public final class InMemoryIndex implements QueryIndex {
 
   /** The default rollback window: the Praos security parameter k. */
   public static final int DEFAULT_MAX_ROLLBACK_DEPTH = 2160;

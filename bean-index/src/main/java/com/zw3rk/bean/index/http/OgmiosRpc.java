@@ -16,9 +16,9 @@
  */
 package com.zw3rk.bean.index.http;
 
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.node.ConwayGenTx;
@@ -46,17 +46,17 @@ final class OgmiosRpc {
 
   private static final HexFormat HEX = HexFormat.of();
 
-  private final InMemoryIndex index;
+  private final QueryIndex index;
   private final LedgerProjection projection; // nullable: governance/pool queries need Tier-2
   private final TxSubmitter submitter; // nullable: submitTransaction proxies to a node when set
 
-  OgmiosRpc(InMemoryIndex index, LedgerProjection projection, TxSubmitter submitter) {
+  OgmiosRpc(QueryIndex index, LedgerProjection projection, TxSubmitter submitter) {
     this.index = Objects.requireNonNull(index, "index");
     this.projection = projection;
     this.submitter = submitter;
   }
 
-  InMemoryIndex index() {
+  QueryIndex index() {
     return index;
   }
 

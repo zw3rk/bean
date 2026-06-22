@@ -19,9 +19,9 @@ package com.zw3rk.bean.index.utxorpc;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.index.BlockStore;
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.Pattern;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.index.http.JsonParser;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -59,7 +59,7 @@ public final class UtxoRpcServer implements AutoCloseable {
   private final UtxoRpcService service;
   private HttpServer server;
 
-  public UtxoRpcServer(InMemoryIndex index) {
+  public UtxoRpcServer(QueryIndex index) {
     this(index, null);
   }
 
@@ -67,7 +67,7 @@ public final class UtxoRpcServer implements AutoCloseable {
    * With a {@link BlockStore} wired, the sync RPCs ({@code FetchBlock}/{@code DumpHistory}) serve
    * whole blocks.
    */
-  public UtxoRpcServer(InMemoryIndex index, BlockStore blockStore) {
+  public UtxoRpcServer(QueryIndex index, BlockStore blockStore) {
     Objects.requireNonNull(index, "index");
     this.service =
         blockStore == null ? new UtxoRpcService(index) : new UtxoRpcService(index, blockStore);

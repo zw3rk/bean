@@ -51,7 +51,7 @@ import java.util.OptionalLong;
  * InMemoryIndex}'s on-heap, rollback-aware overlay). So there is no undo journal here; spends
  * update a match in place (Kupo keeps spent outputs queryable, with their {@code spent_at}).
  */
-public final class OffHeapIndex implements AutoCloseable {
+public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   // The match set + its secondary indexes + side tables, each a mutable mmap'd map.
   private final OffHeapHashMap matches; // refKey -> MatchCodec(match)
@@ -331,8 +331,12 @@ public final class OffHeapIndex implements AutoCloseable {
     return txById.get(txId).map(OffHeapIndex::decodeTxRecord);
   }
 
-  public Optional<BigInteger> assetSupply(AssetId asset) {
-    return assetSupply.get(assetKey(asset)).map(BigInteger::new);
+  public BigInteger assetSupply(AssetId asset) {
+    return assetSupply.get(assetKey(asset)).map(BigInteger::new).orElse(BigInteger.ZERO);
+  }
+
+  public int matchCount() {
+    return (int) matches.size();
   }
 
   public OptionalLong assetFirstMintSlot(AssetId asset) {

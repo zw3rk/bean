@@ -19,10 +19,10 @@ package com.zw3rk.bean.index.utxorpc;
 import com.zw3rk.bean.index.BlockStore;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IndexQuery;
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.MatchFilter;
 import com.zw3rk.bean.index.Pattern;
+import com.zw3rk.bean.index.QueryIndex;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -39,15 +39,16 @@ import java.util.Optional;
  */
 public final class UtxoRpcService {
 
-  private final InMemoryIndex index;
+  private final QueryIndex index;
   private final IndexQuery query;
-  private final BlockStore blockStore; // nullable: FetchBlock/DumpHistory need whole-block retention
+  private final BlockStore
+      blockStore; // nullable: FetchBlock/DumpHistory need whole-block retention
 
-  public UtxoRpcService(InMemoryIndex index) {
+  public UtxoRpcService(QueryIndex index) {
     this(index, null);
   }
 
-  public UtxoRpcService(InMemoryIndex index, BlockStore blockStore) {
+  public UtxoRpcService(QueryIndex index, BlockStore blockStore) {
     this.index = Objects.requireNonNull(index, "index");
     this.query = new IndexQuery(index);
     this.blockStore = blockStore;
@@ -58,7 +59,10 @@ public final class UtxoRpcService {
     return blockStore == null ? Optional.empty() : blockStore.blockByHash(hash);
   }
 
-  /** {@code SyncService.DumpHistory}: up to {@code count} consecutive blocks from {@code fromBlockNo}. */
+  /**
+   * {@code SyncService.DumpHistory}: up to {@code count} consecutive blocks from {@code
+   * fromBlockNo}.
+   */
   public List<byte[]> dumpHistory(long fromBlockNo, int count) {
     return blockStore == null ? List.of() : blockStore.range(fromBlockNo, count);
   }

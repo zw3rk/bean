@@ -18,8 +18,8 @@ package com.zw3rk.bean.index.http;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.LedgerProjection;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -41,18 +41,18 @@ public final class OgmiosServer implements AutoCloseable {
   private final OgmiosRpc rpc;
   private HttpServer server;
 
-  public OgmiosServer(InMemoryIndex index) {
+  public OgmiosServer(QueryIndex index) {
     this(index, null, null);
   }
 
-  public OgmiosServer(InMemoryIndex index, LedgerProjection projection) {
+  public OgmiosServer(QueryIndex index, LedgerProjection projection) {
     this(index, projection, null);
   }
 
   /**
    * With a {@link TxSubmitter} (e.g. an {@code N2cClient}) wired, {@code submitTransaction} works.
    */
-  public OgmiosServer(InMemoryIndex index, LedgerProjection projection, TxSubmitter submitter) {
+  public OgmiosServer(QueryIndex index, LedgerProjection projection, TxSubmitter submitter) {
     this.rpc = new OgmiosRpc(index, projection, submitter);
   }
 

@@ -33,9 +33,9 @@ import java.util.Objects;
  */
 public final class IndexQuery {
 
-  private final InMemoryIndex index;
+  private final QueryIndex index;
 
-  public IndexQuery(InMemoryIndex index) {
+  public IndexQuery(QueryIndex index) {
     this.index = Objects.requireNonNull(index, "index");
   }
 
@@ -51,7 +51,8 @@ public final class IndexQuery {
         out.add(m);
       }
     }
-    out.sort(filter.order() == MatchFilter.Order.MOST_RECENT_FIRST ? MOST_RECENT_FIRST : OLDEST_FIRST);
+    out.sort(
+        filter.order() == MatchFilter.Order.MOST_RECENT_FIRST ? MOST_RECENT_FIRST : OLDEST_FIRST);
     return out;
   }
 

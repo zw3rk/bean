@@ -16,9 +16,9 @@
  */
 package com.zw3rk.bean.index.utxorpc;
 
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.Pattern;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
@@ -34,10 +34,10 @@ import java.util.function.Consumer;
  */
 public final class WatchService {
 
-  private final InMemoryIndex index;
+  private final QueryIndex index;
   private final ChainEventBus bus;
 
-  public WatchService(InMemoryIndex index, ChainEventBus bus) {
+  public WatchService(QueryIndex index, ChainEventBus bus) {
     this.index = Objects.requireNonNull(index, "index");
     this.bus = Objects.requireNonNull(bus, "bus");
   }

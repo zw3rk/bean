@@ -36,19 +36,18 @@ import java.util.Optional;
  * </ul>
  *
  * Defaults to the mainnet ADA Handle policy; a different policy (a testnet deployment) can be
- * supplied. Reads use {@link InMemoryIndex}'s by-asset / by-address indexes — O(holders), not a
- * scan.
+ * supplied. Reads use {@link QueryIndex}'s by-asset / by-address indexes — O(holders), not a scan.
  */
 public final class HandleResolver {
 
-  private final InMemoryIndex index;
+  private final QueryIndex index;
   private final byte[] policy;
 
-  public HandleResolver(InMemoryIndex index) {
+  public HandleResolver(QueryIndex index) {
     this(index, AdaHandle.mainnetPolicy());
   }
 
-  public HandleResolver(InMemoryIndex index, byte[] policy) {
+  public HandleResolver(QueryIndex index, byte[] policy) {
     this.index = Objects.requireNonNull(index, "index");
     this.policy = Objects.requireNonNull(policy, "policy").clone();
   }

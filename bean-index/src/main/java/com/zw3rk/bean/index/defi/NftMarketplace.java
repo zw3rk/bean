@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.index.defi;
 
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import java.util.Objects;
@@ -65,7 +65,7 @@ public final class NftMarketplace {
    * {@code marketplaceAddressesHex}, or empty if none are listed.
    */
   public static OptionalLong floor(
-      InMemoryIndex index,
+      QueryIndex index,
       byte[] policyId,
       Set<String> marketplaceAddressesHex,
       ListingDecoder decoder) {
@@ -92,7 +92,7 @@ public final class NftMarketplace {
    * #JPGSTORE_V3_ASK_SCRIPT_HASH}).
    */
   public static OptionalLong floorByPaymentCredential(
-      InMemoryIndex index, byte[] policyId, Set<String> paymentCredHexes, ListingDecoder decoder) {
+      QueryIndex index, byte[] policyId, Set<String> paymentCredHexes, ListingDecoder decoder) {
     Objects.requireNonNull(decoder, "decoder");
     long best = Long.MAX_VALUE;
     boolean found = false;
@@ -122,7 +122,7 @@ public final class NftMarketplace {
    * lib/jpg/utils.ak}.
    *
    * <p>Real jpg.store V3 asks carry the datum by <em>hash</em>, not inline (confirmed on mainnet,
-   * epoch 638) — use {@link #jpgStoreV3Decoder(InMemoryIndex)} so the datum bytes are resolved from
+   * epoch 638) — use {@link #jpgStoreV3Decoder(QueryIndex)} so the datum bytes are resolved from
    * the index's datum store. This no-arg variant reads inline datums only.
    */
   public static ListingDecoder jpgStoreV3Decoder() {
@@ -133,7 +133,7 @@ public final class NftMarketplace {
    * As {@link #jpgStoreV3Decoder()} but resolves a listing's datum from {@code index}'s datum store
    * when it is referenced by hash (the real jpg.store V3 shape) rather than carried inline.
    */
-  public static ListingDecoder jpgStoreV3Decoder(InMemoryIndex index) {
+  public static ListingDecoder jpgStoreV3Decoder(QueryIndex index) {
     return utxo -> {
       byte[] datumCbor = resolveDatum(utxo, index);
       if (datumCbor == null) {
@@ -170,7 +170,7 @@ public final class NftMarketplace {
   /**
    * The datum CBOR for {@code utxo}: its inline bytes, or — for a hash datum — the index lookup.
    */
-  private static byte[] resolveDatum(Match utxo, InMemoryIndex index) {
+  private static byte[] resolveDatum(Match utxo, QueryIndex index) {
     Match.DatumRef d = utxo.datum();
     return switch (d.kind()) {
       case INLINE -> d.inline();

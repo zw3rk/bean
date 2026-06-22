@@ -19,8 +19,8 @@ package com.zw3rk.bean.index.http;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.index.HandleIndex;
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.OutputRef;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.io.IOException;
@@ -47,15 +47,15 @@ public final class RichHttpServer implements AutoCloseable {
 
   private static final HexFormat HEX = HexFormat.of();
 
-  private final InMemoryIndex index;
+  private final QueryIndex index;
   private final EntityApi api;
   private HttpServer server;
 
-  public RichHttpServer(InMemoryIndex index) {
+  public RichHttpServer(QueryIndex index) {
     this(index, null);
   }
 
-  public RichHttpServer(InMemoryIndex index, HandleIndex handleIndex) {
+  public RichHttpServer(QueryIndex index, HandleIndex handleIndex) {
     this.index = Objects.requireNonNull(index, "index");
     this.api = new EntityApi(index, handleIndex);
   }
