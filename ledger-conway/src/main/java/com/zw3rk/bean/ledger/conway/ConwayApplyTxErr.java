@@ -95,7 +95,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.NotAllowedSupplementalDatums,
         ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered,
         ConwayApplyTxErr.TooManyCollateralInputs,
-        ConwayApplyTxErr.BootstrapAddrAttrsTooBig {
+        ConwayApplyTxErr.BootstrapAddrAttrsTooBig,
+        ConwayApplyTxErr.ExtraneousRedeemers {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -688,6 +689,23 @@ public sealed interface ConwayApplyTxErr
   record BootstrapAddrAttrsTooBig(List<OutputTooBig.Output> outputs) implements ConwayApplyTxErr {
     public BootstrapAddrAttrsTooBig {
       outputs = List.copyOf(outputs);
+    }
+  }
+
+  /**
+   * A Conway {@code PlutusPurpose AsIx} redeemer pointer {@code [tag, index]}: tag 0=Spending, 1=
+   * Minting, 2=Certifying, 3=Rewarding, 4=Voting, 5=Proposing (Ogmios {@code spend/mint/publish/
+   * withdraw/vote/propose}). (Verified vs cardano-ledger Conway {@code Scripts.hs} EncCBORGroup.)
+   */
+  record RedeemerPointer(int purpose, long index) {}
+
+  /**
+   * {@code ExtraRedeemers} (UTXOW Sum 15) — redeemers the transaction supplies but does not need. A
+   * {@code NonEmpty (PlutusPurpose AsIx)} (plain list). Maps to 3110 {@code {extraneousRedeemers}}.
+   */
+  record ExtraneousRedeemers(List<RedeemerPointer> pointers) implements ConwayApplyTxErr {
+    public ExtraneousRedeemers {
+      pointers = List.copyOf(pointers);
     }
   }
 

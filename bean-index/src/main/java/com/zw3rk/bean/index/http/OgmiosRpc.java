@@ -447,6 +447,18 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3155, "The governance proposal deposit does not match the required amount.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.ExtraneousRedeemers f) {
+      Json.Arr pointers = Json.arr();
+      for (ConwayApplyTxErr.RedeemerPointer p : f.pointers()) {
+        pointers.raw(
+            Json.obj()
+                .str("purpose", redeemerPurpose(p.purpose()))
+                .num("index", p.index())
+                .build());
+      }
+      String data = Json.obj().raw("extraneousRedeemers", pointers.build()).build();
+      return new JsonRpcError(3110, "The transaction supplies redeemers it does not need.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.TooManyCollateralInputs f) {
       String data =
           Json.obj()
@@ -803,6 +815,18 @@ final class OgmiosRpc {
         .str("discriminatedType", "rewardAccount")
         .raw("invalidEntities", entities.build())
         .build();
+  }
+
+  /** The Ogmios {@code RedeemerPointer.purpose} enum for a Conway {@code PlutusPurpose} tag. */
+  private static String redeemerPurpose(int tag) {
+    return switch (tag) {
+      case 0 -> "spend";
+      case 1 -> "mint";
+      case 2 -> "publish";
+      case 3 -> "withdraw";
+      case 4 -> "vote";
+      default -> "propose"; // 5
+    };
   }
 
   /** An Ogmios credential reference: {@code {id, from}} (from = verificationKey/script). */

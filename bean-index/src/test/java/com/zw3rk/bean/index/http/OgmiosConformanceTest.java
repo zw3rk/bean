@@ -363,6 +363,17 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_extraneousRedeemers_conformsToSchema() {
+    // UTXOW ExtraRedeemers(15): NonEmpty PlutusPurpose AsIx → 3110 {extraneousRedeemers}.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ExtraneousRedeemers(
+                List.of(
+                    new ConwayApplyTxErr.RedeemerPointer(0, 2),
+                    new ConwayApplyTxErr.RedeemerPointer(4, 0)))));
+  }
+
+  @Test
   void submitTransactionReject_collateralAndBootstrapFailures_conformToSchema() {
     // UTXO TooManyCollateralInputs(18)→3131; OutputBootAddrAttrsTooBig(10)→3126.
     assertRejectConforms(

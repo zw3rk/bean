@@ -324,6 +324,15 @@ public final class HardForkApplyTxErrCodec {
                 ? new ConwayApplyTxErr.MissingRequiredDatums(a, b)
                 : new ConwayApplyTxErr.NotAllowedSupplementalDatums(a, b));
       }
+      if (utxowTag == 15 && utxowLen == 2) { // ExtraRedeemers [15, NonEmpty PlutusPurpose AsIx]
+        long n = r.readArrayHeader();
+        List<ConwayApplyTxErr.RedeemerPointer> pointers = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          r.readArrayHeader(); // [tag, index]
+          pointers.add(new ConwayApplyTxErr.RedeemerPointer((int) r.readUInt(), r.readUInt()));
+        }
+        return Optional.of(new ConwayApplyTxErr.ExtraneousRedeemers(pointers));
+      }
       if (utxowTag != 0) {
         return Optional.empty(); // beyond the modelled UTXOW failures: fall back (long tail)
       }
@@ -500,6 +509,15 @@ public final class HardForkApplyTxErrCodec {
         // ConwayUtxowPredFailure.InvalidMetadata(8).
         w.writeArrayHeader(2).writeUInt(1);
         w.writeArrayHeader(1).writeUInt(8);
+      }
+      case ConwayApplyTxErr.ExtraneousRedeemers er -> {
+        w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
+        w.writeArrayHeader(2).writeUInt(15); // ExtraRedeemers [15, NonEmpty PlutusPurpose AsIx]
+        boolean indef = beginColl(w, er.pointers().size());
+        for (ConwayApplyTxErr.RedeemerPointer p : er.pointers()) {
+          w.writeArrayHeader(2).writeUInt(p.purpose()).writeUInt(p.index()); // [tag, index]
+        }
+        endColl(w, indef);
       }
       case ConwayApplyTxErr.MissingRequiredDatums mrd ->
           encodeUtxowTwoSets(w, 11, mrd.missing(), mrd.received());
