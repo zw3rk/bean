@@ -93,4 +93,34 @@ final class SentryValidatorTest {
     assertEquals(1, validator.validateOnce(), "block 2 now processed");
     assertEquals(2, validator.validatedCount());
   }
+
+  @Test
+  void dedupsTheSameBlockSeenByManySensors(@TempDir Path tmp) throws Exception {
+    // Regression: a block is seen by ~12 sensors → 12 block_body_seen events for the SAME body. The
+    // validator must apply each distinct block ONCE — applying it twice would spend its own inputs
+    // twice and report a spurious double-spend.
+    Path data = Files.createDirectories(tmp.resolve("data"));
+    try (FileChannel ch =
+        FileChannel.open(
+            data.resolve("events.cbor.log"),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.APPEND)) {
+      // Same object key (same block), three different sensors (different tags/ids).
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(blockBody("preview", 1, "raw/preview/block/aa")));
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(blockBody("preview", 2, "raw/preview/block/aa")));
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(blockBody("preview", 3, "raw/preview/block/aa")));
+    }
+    Map<String, byte[]> r2 = new HashMap<>();
+    r2.put("preview/block/aa", new byte[] {1, 2, 3});
+    SentryValidator validator =
+        new SentryValidator(data, tmp.resolve("out"), s -> Optional.ofNullable(r2.get(s)));
+
+    assertEquals(
+        1, validator.validateOnce(), "the block is processed once across all three sensors");
+    assertEquals(1, validator.validatedCount());
+  }
 }

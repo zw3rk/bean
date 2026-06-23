@@ -32,6 +32,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,9 +47,13 @@ import java.util.Optional;
  * influences nothing.
  *
  * <p>Per block it writes one {@code block_validation_result} row (accepted / double_spent /
- * unresolved tx counts). On a clean network every tx is accepted (or unresolved before the window
- * warms) with zero double-spends — the validator agreeing with consensus is the cross-check that it
- * is correct; any double-spend is a real, actionable finding about an adversarial peer.
+ * unresolved tx counts). On a clean, non-forking chain every tx is accepted (or unresolved before
+ * the window warms) — the validator agreeing with consensus is the cross-check that it is correct.
+ * {@code double_spent} means an input spent by two captured blocks: real UTxO contention, but it
+ * also fires on a fork (competing branches spend the same output; consensus orphans one) because we
+ * apply blocks in capture order, not winning-chain order. Isolating a true adversarial double-spend
+ * means cross-referencing the fork tracker's loser set (the documented deepening); the count here
+ * is "spent twice in the captured stream", forks included.
  *
  * <p>Blocks are processed strictly in capture order; a block whose body is not yet in R2 halts the
  * pass (never skipped — that would corrupt the UTxO chain) and is retried next pass. The verdicts
@@ -75,36 +80,46 @@ public final class SentryValidator {
     this.fetcher = fetcher;
   }
 
-  /** A block body to validate, in capture order. */
-  private record BodyRef(String network, String rawObjectKey) {}
+  /**
+   * Bound the work per pass so the backlog drains progressively (output appears, passes stay
+   * short).
+   */
+  private static final int MAX_PER_PASS = 1000;
 
-  /** Validate every not-yet-seen block (in order, halting at the first unavailable body). */
+  /**
+   * Validate the next batch of not-yet-seen <b>distinct</b> blocks, in first-seen order, halting at
+   * the first unavailable body (order must be preserved — applying out of order corrupts the UTxO).
+   *
+   * <p>A block is seen by many sensors, so {@code block_body_seen} repeats per block — we dedup by
+   * the body's object key so each distinct block is applied <b>once</b> (applying a block twice
+   * would spend its own inputs twice → a spurious double-spend).
+   */
   public synchronized int validateOnce() {
     if (!Files.exists(eventLog)) {
       return 0;
     }
-    List<BodyRef> blocks = new ArrayList<>();
+    // Distinct block bodies in first-seen order (dedup the multi-sensor repeats by object key).
+    LinkedHashMap<String, String> keyToNetwork = new LinkedHashMap<>();
     CborEventLog.replay(
         eventLog,
         event -> {
-          if (event.payload() instanceof SentryPayload.BlockBodySeen b) {
-            blocks.add(new BodyRef(event.network(), b.rawObjectKey()));
+          if (event.payload() instanceof SentryPayload.BlockBodySeen b
+              && b.rawObjectKey() != null
+              && !b.rawObjectKey().isBlank()) {
+            keyToNetwork.putIfAbsent(b.rawObjectKey(), event.network());
           }
         });
+    List<String> keys = new ArrayList<>(keyToNetwork.keySet());
 
     List<String> rows = new ArrayList<>();
     int done = 0;
-    for (long i = processedBlocks; i < blocks.size(); i++) {
-      BodyRef br = blocks.get((int) i);
-      if (br.rawObjectKey() == null || br.rawObjectKey().isBlank()) {
-        processedBlocks = i + 1; // nothing to fetch — advance past it
-        continue;
-      }
-      Optional<byte[]> body = fetcher.apply(CoordinatorEnricher.keySuffix(br.rawObjectKey()));
+    for (long i = processedBlocks; i < keys.size() && done < MAX_PER_PASS; i++) {
+      String key = keys.get((int) i);
+      Optional<byte[]> body = fetcher.apply(CoordinatorEnricher.keySuffix(key));
       if (body.isEmpty()) {
         break; // not in R2 yet — preserve order, retry next pass
       }
-      validateBlock(br.network(), body.get()).ifPresent(rows::add);
+      validateBlock(keyToNetwork.get(key), body.get()).ifPresent(rows::add);
       processedBlocks = i + 1;
       done++;
     }
