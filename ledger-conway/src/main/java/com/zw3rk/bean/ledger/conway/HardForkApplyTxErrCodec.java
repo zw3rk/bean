@@ -171,6 +171,12 @@ public final class HardForkApplyTxErrCodec {
       if (ledgerTag == 4) { // ConwayWdrlNotDelegatedToDRep [4, NonEmpty KeyHash] (plain list)
         return Optional.of(new ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep(readPlainList(r)));
       }
+      if (ledgerTag
+          == 6) { // ConwayTxRefScriptsSizeTooBig [6, measured, max] (ToGroup Mismatch Int)
+        long measured = r.readUInt();
+        long max = r.readUInt();
+        return Optional.of(new ConwayApplyTxErr.RefScriptsSizeTooBig(measured, max));
+      }
       if (ledgerTag == 2) { // ConwayCertsFailure → CertFailure(1) → GovCertFailure(3) → GOVCERT
         r.readArrayHeader();
         if (r.readUInt() != 1) {
@@ -518,6 +524,10 @@ public final class HardForkApplyTxErrCodec {
       }
       case ConwayApplyTxErr.DisallowedVoters dv -> writeVotes(w, 5, dv.votes());
       case ConwayApplyTxErr.VotingOnExpiredActions ve -> writeVotes(w, 9, ve.votes());
+      case ConwayApplyTxErr.RefScriptsSizeTooBig rs ->
+          // ConwayTxRefScriptsSizeTooBig (LEDGER Sum 6) !> ToGroup mm (no swap) → [6, measured,
+          // max].
+          w.writeArrayHeader(3).writeUInt(6).writeUInt(rs.measured()).writeUInt(rs.max());
       case ConwayApplyTxErr.OutputTooBig o -> {
         beginConwayUtxoFailure(w);
         // OutputTooBigUTxO [11, NonEmpty (Int, Int, TxOut)]; each TxOut a Babbage map

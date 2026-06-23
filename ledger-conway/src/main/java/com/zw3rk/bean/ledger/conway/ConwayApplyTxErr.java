@@ -73,7 +73,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.DRepIncorrectDeposit,
         ConwayApplyTxErr.VotersDoNotExist,
         ConwayApplyTxErr.DisallowedVoters,
-        ConwayApplyTxErr.VotingOnExpiredActions {
+        ConwayApplyTxErr.VotingOnExpiredActions,
+        ConwayApplyTxErr.RefScriptsSizeTooBig {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -466,6 +467,14 @@ public sealed interface ConwayApplyTxErr
       votes = List.copyOf(votes);
     }
   }
+
+  /**
+   * {@code ConwayLedgerPredFailure.ConwayTxRefScriptsSizeTooBig} (LEDGER Sum 6) — the transaction's
+   * total reference-script size exceeds the protocol maximum. A {@code Mismatch RelLTEQ Int}
+   * encoded {@code ToGroup} (no swap) → wire {@code [measured, max]}. Maps to 3166 {@code
+   * {measuredReferenceScriptsSize, maximumReferenceScriptsSize}}.
+   */
+  record RefScriptsSizeTooBig(long measured, long max) implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

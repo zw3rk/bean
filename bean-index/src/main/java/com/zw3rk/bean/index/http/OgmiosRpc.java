@@ -577,6 +577,15 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3160, "Some votes are cast on governance actions that have expired.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.RefScriptsSizeTooBig f) {
+      String data =
+          Json.obj()
+              .raw("maximumReferenceScriptsSize", numberOfBytes(f.max()))
+              .raw("measuredReferenceScriptsSize", numberOfBytes(f.measured()))
+              .build();
+      return new JsonRpcError(
+          3166, "The transaction's reference scripts exceed the maximum allowed size.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

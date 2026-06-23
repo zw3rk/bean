@@ -363,6 +363,14 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_refScriptsTooLarge_conformsToSchema() {
+    // LEDGER ConwayTxRefScriptsSizeTooBig(6): ToGroup Mismatch Int (both values) → 3166.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.RefScriptsSizeTooBig(300_000, 200_000)));
+  }
+
+  @Test
   void submitTransactionReject_votingOnExpiredActions_conformsToSchema() {
     // GOV VotingOnExpiredGovAction(9): NonEmpty (Voter, GovActionId) → 3160 {invalidVotes}.
     assertRejectConforms(
