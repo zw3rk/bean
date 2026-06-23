@@ -149,6 +149,40 @@ optimize the *measured* dominant consumer, not the assumed one.
 - The "measure → change → re-measure" discipline is retained: every fix lands with a before/after
   profile (tracked as tasks #119–#125).
 
+## Results — measured (preprod from-genesis, 20.46 M UTxO / 6.03 M txs)
+
+Baseline (pre-fix) and post-fix folds both run to tip at `-Xmx50g`; numbers are jmap
+`GC.class_histogram` (the per-class live counts are unambiguous; the post-fix total is after a forced
+full GC).
+
+| | baseline | post-fix | |
+|---|--:|--:|---|
+| **live heap at tip** | ~37 GB | **27.6 GB** | −26 % |
+| `byte[]` (tx bodies, hex keys, payloads) | 17.66 GB | 11.39 GB | #127 + #123 |
+| `Node[]` backing tables (instances) | 4.65 GB / **19.17 M** | 1.87 GB / **204 K** | #122 — per-key HashSets gone |
+| `HashMap` (HashSet backings) | 1.23 GB / 19.17 M | ~0 | #122 |
+| `HashMap$Node` | 7.04 GB | 5.28 GB | #122 |
+| `OutputRef` (instances) | 1.18 GB / 36.8 M | 0.65 GB / **20.5 M** | #124 dedup |
+| `String` | 0.99 GB | 0.51 GB | #123 |
+| secondary indexes (model est) | 7.27 GB | **1.74 GB** | 4.2× |
+| `txById` (model est) | 6.05 GB | **1.21 GB** | 5× |
+
+The 19.17 M per-key HashSets are eliminated (#122 — `Node[]` 19.17 M → 204 K), tx bodies dropped
+(#127), hex-`String` keys are byte-keyed (#123), the spend-time `OutputRef` duplication is gone
+(#124 — 36.8 M → 20.5 M). What remains is the **inherent** UTxO + history data (`byte[]` payloads,
+`Match`/`AssetId` shells, the map entries for 20.5 M UTxOs); the index *overhead* is largely gone.
+
+**Deployed snapshot indexers** (the 18.8 GB mainnet symptom) are *secondary-dominated*, so they
+benefit most: ~7 GB of secondaries → ~1.7 GB, plus hex backings + `OutputRef` dedup ≈ another ~2 GB,
+i.e. ~18.8 GB → **~11–12 GB**. Mainnet **from-genesis** is still ~10× preprod and stays the off-heap
+path (#115).
+
+> **A regression caught by re-measuring (#122):** the first compact form grew an array by one per add
+> — O(n) per add, so O(n²) over the fold for a high-fan-out key (a popular address / large policy) —
+> and **OOM'd** the post-fix fold at `refAdd`. The unit tests (small ref counts) missed it; the fold
+> caught it. The fix promotes such keys to a HashSet. This is exactly the worth of measure → change →
+> **re-measure**.
+
 ## Fold-during-sync (#129)
 
 To avoid landing the whole chain on disk before folding, `bean-index` folds **as the sync runs**.
