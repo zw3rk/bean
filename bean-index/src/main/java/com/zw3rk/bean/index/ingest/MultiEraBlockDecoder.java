@@ -78,7 +78,16 @@ public final class MultiEraBlockDecoder {
     // Shelley→Babbage
     // are arms 2-6 (preConway), Conway is arm 7, Dijkstra arm 8 (skipped, codecs pending).
     int arm = view.eraIndex();
-    if (arm < Era.SHELLEY.blockArm()) { // 0/1 — Byron EBB / main
+    if (arm == 0) {
+      // Byron EBB (epoch boundary block): carries no transactions and shares its slot with the
+      // first
+      // regular block of the epoch. Skip it (Optional.empty ⇒ the backfill drops the block) so the
+      // index's strictly-monotonic apply never sees two blocks at one slot. Mainnet has a Byron EBB
+      // per epoch; preprod's minimal Byron never exercised this, so only the mainnet fold exposed
+      // it.
+      return Optional.empty();
+    }
+    if (arm < Era.SHELLEY.blockArm()) { // 1 — Byron main block
       return Optional.of(byronTransactions(blockBytes));
     }
     if (arm == Era.CONWAY.blockArm()) { // 7

@@ -40,6 +40,18 @@ import org.junit.jupiter.api.Test;
  */
 final class MultiEraBlockDecoderTest {
 
+  @Test
+  void skipsByronEbbBoundaryBlocks() {
+    // Regression: the mainnet from-genesis fold hit a non-monotonic apply at slot 43200 — a Byron
+    // EBB (cardanoBlock arm 0) had been decoded as an empty-tx block and applied, colliding on slot
+    // with the first regular block of the epoch. arm 0 must be SKIPPED (it carries no txs). Mainnet
+    // has a Byron EBB per epoch; preprod's minimal Byron never exercised this.
+    byte[] ebb = new byte[] {(byte) 0x82, 0x00, (byte) 0x80}; // CBOR [0, []] — cardanoBlock arm 0
+    assertTrue(
+        MultiEraBlockDecoder.transactions(ebb).isEmpty(),
+        "a Byron EBB (arm 0) is skipped, not folded as an empty block");
+  }
+
   private static byte[] fixture(String name) throws IOException {
     try (InputStream in = MultiEraBlockDecoderTest.class.getResourceAsStream("/blocks/" + name)) {
       return in.readAllBytes();
