@@ -28,15 +28,18 @@ import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 
 /**
  * The Tier-1 multi-key index, held in memory (ADR-0011). It folds decoded Conway blocks into the
@@ -333,19 +336,27 @@ public final class InMemoryIndex implements QueryIndex {
         });
   }
 
-  // The secondary indexes store a COMPACT value per key — null, a single OutputRef, or an
-  // OutputRef[] — instead of a HashSet (ADR-0021 #122). The RCA found per-key HashSets the dominant
-  // heap consumer (a HashSet is a full HashMap+Node[]+nodes, ~163 B of overhead before contents,
-  // ×30M keys on mainnet — many of them singletons, e.g. one UTxO per unique NFT asset). The
-  // compact
-  // form is a single ref (8 B) for the common 1-ref key, growing to a small array only when needed.
+  // The secondary indexes store a COMPACT value per key — null, a single OutputRef, a small
+  // OutputRef[], or (only past ARRAY_TO_SET_THRESHOLD refs) a HashSet (ADR-0021 #122). The RCA
+  // found
+  // per-key HashSets the dominant heap consumer (~163 B of overhead before contents, ×30M keys,
+  // many
+  // of them singletons — one UTxO per unique NFT asset), so the common 1-ref key costs a single ref
+  // (8 B). But growing an array by one per add is O(n), so O(n²) over a from-genesis fold for a
+  // HIGH-fan-out key (a popular address / large policy with millions of refs) — that regressed into
+  // an OOM. So such keys promote to a HashSet (O(1) amortized add), keeping the array form only
+  // where
+  // it is cheap and a clear memory win.
+  private static final int ARRAY_TO_SET_THRESHOLD = 32;
+
   private <K> void addToIndex(BlockUndo undo, Map<K, Object> index, K key, OutputRef ref) {
-    Object before = index.get(key);
-    index.put(key, refAdd(before, ref));
-    undo.add(() -> restore(index, key, before));
+    index.put(key, refAdd(index.get(key), ref));
+    // Undo by REMOVING the ref, not by restoring a captured reference: a promoted HashSet value is
+    // mutated in place, so a restore-by-reference would not unwind the add.
+    undo.add(() -> removeRef(index, key, ref));
   }
 
-  /** Add {@code ref} to a compact secondary value (null | OutputRef | OutputRef[]), deduping. */
+  /** Add {@code ref} to a compact secondary value (null | OutputRef | OutputRef[] | HashSet). */
   private static Object refAdd(Object cur, OutputRef ref) {
     if (cur == null) {
       return ref;
@@ -353,15 +364,72 @@ public final class InMemoryIndex implements QueryIndex {
     if (cur instanceof OutputRef r) {
       return r.equals(ref) ? cur : new OutputRef[] {r, ref};
     }
-    OutputRef[] arr = (OutputRef[]) cur;
-    for (OutputRef r : arr) {
-      if (r.equals(ref)) {
+    if (cur instanceof OutputRef[] arr) {
+      for (OutputRef r : arr) {
+        if (r.equals(ref)) {
+          return cur;
+        }
+      }
+      if (arr.length >= ARRAY_TO_SET_THRESHOLD) {
+        HashSet<OutputRef> set = new HashSet<>(arr.length * 2);
+        Collections.addAll(set, arr);
+        set.add(ref);
+        return set;
+      }
+      OutputRef[] grown = Arrays.copyOf(arr, arr.length + 1);
+      grown[arr.length] = ref;
+      return grown;
+    }
+    @SuppressWarnings("unchecked")
+    HashSet<OutputRef> set = (HashSet<OutputRef>) cur;
+    set.add(ref); // mutated in place — see addToIndex's undo
+    return set;
+  }
+
+  /** Remove {@code ref} from a compact secondary value, collapsing toward the smallest form. */
+  private static Object refRemove(Object cur, OutputRef ref) {
+    if (cur == null) {
+      return null;
+    }
+    if (cur instanceof OutputRef r) {
+      return r.equals(ref) ? null : cur;
+    }
+    if (cur instanceof OutputRef[] arr) {
+      int idx = -1;
+      for (int i = 0; i < arr.length; i++) {
+        if (arr[i].equals(ref)) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx < 0) {
         return cur;
       }
+      if (arr.length == 1) {
+        return null;
+      }
+      if (arr.length == 2) {
+        return arr[1 - idx];
+      }
+      OutputRef[] smaller = new OutputRef[arr.length - 1];
+      System.arraycopy(arr, 0, smaller, 0, idx);
+      System.arraycopy(arr, idx + 1, smaller, idx, arr.length - idx - 1);
+      return smaller;
     }
-    OutputRef[] grown = Arrays.copyOf(arr, arr.length + 1);
-    grown[arr.length] = ref;
-    return grown;
+    @SuppressWarnings("unchecked")
+    HashSet<OutputRef> set = (HashSet<OutputRef>) cur;
+    set.remove(ref);
+    return set.isEmpty() ? null : set;
+  }
+
+  /** Remove {@code ref} from {@code key}'s value, dropping the key if it becomes empty. */
+  private static <K> void removeRef(Map<K, Object> index, K key, OutputRef ref) {
+    Object after = refRemove(index.get(key), ref);
+    if (after == null) {
+      index.remove(key);
+    } else {
+      index.put(key, after);
+    }
   }
 
   /** Add {@code ref} to a compact secondary value without journalling (bulk snapshot reload). */
@@ -552,7 +620,10 @@ public final class InMemoryIndex implements QueryIndex {
   private static <K> IndexMemoryReport.Secondary secondary(String name, Map<K, Object> idx) {
     long refs = 0;
     for (Object v : idx.values()) {
-      refs += v instanceof OutputRef ? 1 : ((OutputRef[]) v).length;
+      refs +=
+          v instanceof OutputRef
+              ? 1
+              : v instanceof OutputRef[] arr ? arr.length : ((Set<?>) v).size();
     }
     return new IndexMemoryReport.Secondary(
         name, idx.size(), refs, idx.size() * EST_PER_KEY + refs * EST_PER_REF);
@@ -639,12 +710,24 @@ public final class InMemoryIndex implements QueryIndex {
       Match m = matches.get(ref);
       return m == null ? List.of() : List.of(m);
     }
-    OutputRef[] arr = (OutputRef[]) refs;
-    List<Match> out = new ArrayList<>(arr.length);
-    for (OutputRef ref : arr) {
-      Match m = matches.get(ref);
-      if (m != null) {
-        out.add(m);
+    List<Match> out;
+    if (refs instanceof OutputRef[] arr) {
+      out = new ArrayList<>(arr.length);
+      for (OutputRef ref : arr) {
+        Match m = matches.get(ref);
+        if (m != null) {
+          out.add(m);
+        }
+      }
+    } else {
+      @SuppressWarnings("unchecked")
+      Set<OutputRef> set = (Set<OutputRef>) refs;
+      out = new ArrayList<>(set.size());
+      for (OutputRef ref : set) {
+        Match m = matches.get(ref);
+        if (m != null) {
+          out.add(m);
+        }
       }
     }
     out.sort(MATCH_ORDER);
