@@ -103,14 +103,14 @@ async function handle(req: Request, env: Env): Promise<Response> {
             `SELECT network, fork_anchor, role,
                     argMax(branch_tip, tip_slot) AS branch_tip,
                     argMax(length_blocks, tip_slot) AS length_blocks,
-                    max(tip_slot) AS tip_slot
+                    max(tip_slot) AS last_slot
              FROM sentry.fork_branch
              WHERE fork_anchor IN (
                SELECT fork_anchor FROM sentry.fork_branch
                GROUP BY fork_anchor HAVING uniqExactIf(branch_tip, role = 'loser') >= 1
                ORDER BY max(tip_slot) DESC LIMIT 8)
              GROUP BY network, fork_anchor, role
-             ORDER BY tip_slot DESC, role`,
+             ORDER BY last_slot DESC, role`,
           ),
         );
 
