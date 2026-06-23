@@ -11,3 +11,4 @@ title: "research/bean-sentry/ index"
 - [Sentry stack — critical code review](code-review.md)
 - [RCA — sentry outbound connection resets](connection-reset-rca.md)
 - [Coordinator known-bodies bloom — rebuild cost & scaling](coordinator-bloom-cost.md)
+- [RCA — sentry occasional OOM](memory-oom-rca.md)

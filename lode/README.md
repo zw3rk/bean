@@ -73,6 +73,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0018-genesis-sync-full-historical-validation.md](decisions/0018-genesis-sync-full-historical-validation.md) — ADR-0018: Sync from genesis — full historical validation
 - [decisions/0019-adopt-okf-for-lode.md](decisions/0019-adopt-okf-for-lode.md) — ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`
 - [decisions/0020-history-truncation.md](decisions/0020-history-truncation.md) — ADR-0020: Configurable history truncation (chunked block store + pruning)
+- [decisions/0021-indexer-memory-rca.md](decisions/0021-indexer-memory-rca.md) — ADR-0021 — Indexer memory: RCA and the path to a lean index
 - [glossary.md](glossary.md) — Glossary
 - [plan/bean-index-from-genesis.md](plan/bean-index-from-genesis.md) — bean-index — full-era indexing
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
@@ -117,10 +118,12 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/bean-sentry/code-review.md](research/bean-sentry/code-review.md) — Sentry stack — critical code review
 - [research/bean-sentry/connection-reset-rca.md](research/bean-sentry/connection-reset-rca.md) — RCA — sentry outbound connection resets
 - [research/bean-sentry/coordinator-bloom-cost.md](research/bean-sentry/coordinator-bloom-cost.md) — Coordinator known-bodies bloom — rebuild cost & scaling
+- [research/bean-sentry/memory-oom-rca.md](research/bean-sentry/memory-oom-rca.md) — RCA — sentry occasional OOM
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/cbor/non-canonical-integer-leniency.md](research/cbor/non-canonical-integer-leniency.md) — CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)
 - [research/consensus/block-producer-identity.md](research/consensus/block-producer-identity.md) — Block-producer identity — how a forged block reveals (or hides) its implementation
+- [research/consensus/chain-order-tiebreak.md](research/consensus/chain-order-tiebreak.md) — Praos chain-order tiebreak — slot vs height battle
 - [research/consensus/chain-selection.md](research/consensus/chain-selection.md) — Praos chain selection — the exact, source-grounded order
 - [research/consensus/forge-missed-slots.md](research/consensus/forge-missed-slots.md) — Silently missed leader slots — the #101 adopt-before-forge regression (#104)
 - [research/consensus/forge-on-fork-stall.md](research/consensus/forge-on-fork-stall.md) — Forge-on-fork orphans + deep reorgs — the fetch-under-lock stall (#125)

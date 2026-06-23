@@ -9,6 +9,7 @@ title: "research/consensus/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Block-producer identity — how a forged block reveals (or hides) its implementation](block-producer-identity.md)
+- [Praos chain-order tiebreak — slot vs height battle](chain-order-tiebreak.md)
 - [Praos chain selection — the exact, source-grounded order](chain-selection.md)
 - [Silently missed leader slots — the #101 adopt-before-forge regression (#104)](forge-missed-slots.md)
 - [Forge-on-fork orphans + deep reorgs — the fetch-under-lock stall (#125)](forge-on-fork-stall.md)

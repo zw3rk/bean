@@ -29,3 +29,4 @@ title: "decisions/ index"
 - [ADR-0018: Sync from genesis — full historical validation](0018-genesis-sync-full-historical-validation.md)
 - [ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`](0019-adopt-okf-for-lode.md)
 - [ADR-0020: Configurable history truncation (chunked block store + pruning)](0020-history-truncation.md)
+- [ADR-0021 — Indexer memory: RCA and the path to a lean index](0021-indexer-memory-rca.md)
