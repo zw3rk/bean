@@ -245,6 +245,14 @@ final class OgmiosConformanceTest {
                 OptionalLong.empty(), OptionalLong.of(200), 250)));
   }
 
+  @Test
+  void submitTransactionReject_conflictingMetadataHash_conformsToSchema() {
+    // Mismatch RelEQ TxAuxDataHash (ToGroup, no swap) → 3107 {provided:{hash}, computed:{hash}}.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ConflictingMetadataHash(hash(32, 0xBB), hash(32, 0xCC))));
+  }
+
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
   private static byte[] hash(int n, int fill) {
     byte[] h = new byte[n];

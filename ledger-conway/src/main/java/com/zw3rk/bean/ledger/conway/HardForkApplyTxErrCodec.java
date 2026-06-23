@@ -150,6 +150,11 @@ public final class HardForkApplyTxErrCodec {
                 ? new ConwayApplyTxErr.MissingMetadataHash(hash)
                 : new ConwayApplyTxErr.MissingMetadata(hash));
       }
+      if (utxowTag == 7 && utxowLen == 3) { // ConflictingMetadataHash [7, provided, computed]
+        byte[] provided = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        byte[] computed = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        return Optional.of(new ConwayApplyTxErr.ConflictingMetadataHash(provided, computed));
+      }
       if (utxowTag != 0) {
         return Optional.empty(); // beyond the modelled UTXOW failures: fall back (long tail)
       }
@@ -259,6 +264,11 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(1).writeUInt(19); // NoCollateralInputs (UTXO Sum 19, no args)
       }
       case ConwayApplyTxErr.InvalidWitnesses iw -> encodeUtxowList(w, 1, iw.vkeys());
+      case ConwayApplyTxErr.ConflictingMetadataHash cmh -> {
+        // UTXOW Sum 7 !> ToGroup mm (no swap) → [7, supplied(provided), expected(computed)].
+        w.writeArrayHeader(2).writeUInt(1); // ConwayLedgerPredFailure.ConwayUtxowFailure
+        w.writeArrayHeader(3).writeUInt(7).writeBytes(cmh.provided()).writeBytes(cmh.computed());
+      }
       case ConwayApplyTxErr.OutsideValidityInterval ovi -> {
         beginConwayUtxoFailure(w);
         // OutsideValidityIntervalUTxO [2, ValidityInterval, currentSlot]; ValidityInterval =

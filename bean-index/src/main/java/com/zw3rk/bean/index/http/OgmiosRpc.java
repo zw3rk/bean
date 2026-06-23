@@ -365,6 +365,15 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3118, "The current slot is outside the transaction's validity interval.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.ConflictingMetadataHash f) {
+      String data =
+          Json.obj()
+              .raw("provided", Json.obj().str("hash", HEX.formatHex(f.provided())).build())
+              .raw("computed", Json.obj().str("hash", HEX.formatHex(f.computed())).build())
+              .build();
+      return new JsonRpcError(
+          3107, "The metadata hash in the body does not match the supplied metadata.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

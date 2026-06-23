@@ -50,7 +50,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.MissingSignatories,
         ConwayApplyTxErr.NoCollateralInputs,
         ConwayApplyTxErr.InvalidWitnesses,
-        ConwayApplyTxErr.OutsideValidityInterval {
+        ConwayApplyTxErr.OutsideValidityInterval,
+        ConwayApplyTxErr.ConflictingMetadataHash {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -190,6 +191,20 @@ public sealed interface ConwayApplyTxErr
   record OutsideValidityInterval(
       OptionalLong invalidBefore, OptionalLong invalidHereafter, long currentSlot)
       implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConflictingMetadataHash} (UTXOW Sum 7) — the metadata hash in the tx body does not match
+   * the hash of the supplied metadata. A {@code Mismatch RelEQ TxAuxDataHash} encoded {@code
+   * ToGroup} (no swap) → wire {@code [supplied, expected]} = {@code [provided, computed]} (the
+   * verified ledger {@code Mismatch} convention: supplied = the tx-provided value, expected = the
+   * ledger-computed one). Both are 32-byte (Blake2b-256) hashes.
+   */
+  record ConflictingMetadataHash(byte[] provided, byte[] computed) implements ConwayApplyTxErr {
+    public ConflictingMetadataHash {
+      provided = provided.clone();
+      computed = computed.clone();
+    }
+  }
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {
