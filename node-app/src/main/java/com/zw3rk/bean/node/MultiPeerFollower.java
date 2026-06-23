@@ -554,6 +554,12 @@ public final class MultiPeerFollower {
     // adopt-before-forge stall). Started alongside the reconcile loop; stopped at shutdown below.
     Thread selectTicker = startSelectionTicker(running);
     long lastReconcileAtMillis = 0;
+    // #136: the current quiet-stall streak — consecutive watchdog fires on the same frozen tip. A
+    // quiet stall preserves diffusion at first, but a sustained one (no fresh peers ever arrive)
+    // must escalate to a blunt reconnect or the node wedges (the d650e668 regression). Reset when
+    // the tip advances (a new frozen tip version ⇒ the prior streak recovered).
+    long quietStallTipVersion = Long.MIN_VALUE;
+    int consecutiveQuietStalls = 0;
     while (running.getAsBoolean()) {
       long now = System.currentTimeMillis();
       Set<String> evict = healthTick(health, peerTipHeights(), wanted, now);
@@ -584,27 +590,43 @@ public final class MultiPeerFollower {
         reconcile(desired, wanted, threads, running);
         lastReconcileAtMillis = now;
       }
-      if (watchdog.stalled(chainDb.tipVersion(), !threads.isEmpty(), now)) {
-        // #136: only the blunt reconnect when a peer is genuinely ahead of us (a real fetch-stall).
-        // If every peer is caught up to us (quiet network / poor peer set — the common case), a
-        // blanket reconnect gets nothing new and tears down our outbound diffusion duplexes, so a
-        // forge right after lands 0-pull → born-orphan. Preserve diffusion; the periodic reconcile
-        // +
-        // #88 health-evict bring fresh peers that surface a higher tip → next tick reconnects.
+      long stallTipVersion = chainDb.tipVersion();
+      if (watchdog.stalled(stallTipVersion, !threads.isEmpty(), now)) {
+        // #136: prefer preserving diffusion over the blunt reconnect — a blanket reconnect on a
+        // quiet stall (every peer caught up to us) gets nothing new and tears down our outbound
+        // diffusion duplexes, so a forge right after lands 0-pull → born-orphan. BUT a quiet stall
+        // that PERSISTS (no fresh peers arrive, no peer ever surfaces a higher tip) must still
+        // escalate to the reconnect or the node wedges (the d650e668 regression: stuck >30 min).
+        // Count consecutive fires on the same frozen tip; reset when the tip advances (recovery).
+        if (stallTipVersion != quietStallTipVersion) {
+          quietStallTipVersion = stallTipVersion;
+          consecutiveQuietStalls = 0;
+        }
+        consecutiveQuietStalls++;
         long ourTipBlockNo = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
         List<Long> candidateTips =
             registry.candidateTips().values().stream().map(SelectView::blockNo).toList();
-        if (stallResponse(ourTipBlockNo, candidateTips) == StallResponse.RECONNECT) {
-          System.err.printf(
-              "[multipeer] STALL: tip frozen >%ds with %d peer(s), a peer is ahead — forcing"
-                  + " reconnect to break a keepalive-masked ChainSync fetch-stall%n",
-              STALL_RECOVERY_MILLIS / 1000, threads.size());
-          forceReconnectAll();
-        } else {
-          System.err.printf(
-              "[multipeer] STALL: tip frozen >%ds but all %d peer(s) caught up to us — preserving"
-                  + " diffusion, awaiting fresh peers (no blanket reconnect)%n",
-              STALL_RECOVERY_MILLIS / 1000, threads.size());
+        StallResponse response =
+            stallResponse(ourTipBlockNo, candidateTips, consecutiveQuietStalls);
+        switch (response) {
+          case RECONNECT_PEER_AHEAD ->
+              System.err.printf(
+                  "[multipeer] STALL: tip frozen >%ds with %d peer(s), a peer is ahead — forcing"
+                      + " reconnect to break a keepalive-masked ChainSync fetch-stall%n",
+                  STALL_RECOVERY_MILLIS / 1000, threads.size());
+          case RECONNECT_ESCALATED ->
+              System.err.printf(
+                  "[multipeer] STALL: tip frozen for %d quiet window(s) with %d peer(s), no fresh"
+                      + " peers — escalating to reconnect (never-wedge fallback)%n",
+                  consecutiveQuietStalls, threads.size());
+          case PRESERVE_DIFFUSION ->
+              System.err.printf(
+                  "[multipeer] STALL: tip frozen >%ds but all %d peer(s) caught up to us —"
+                      + " preserving diffusion, awaiting fresh peers (no blanket reconnect)%n",
+                  STALL_RECOVERY_MILLIS / 1000, threads.size());
+        }
+        if (response != StallResponse.PRESERVE_DIFFUSION) {
+          forceReconnectAll(); // both RECONNECT_* responses take the blunt recovery
         }
       }
       try {
@@ -751,33 +773,54 @@ public final class MultiPeerFollower {
   /** #136: how to respond to a watchdog-detected stall — see {@link #stallResponse}. */
   enum StallResponse {
     /** A peer is genuinely ahead of us (a real fetch-stall): reconnect to re-anchor the read. */
-    RECONNECT,
+    RECONNECT_PEER_AHEAD,
     /**
-     * Every peer is caught up to us (quiet network / poor peer set): keep the diffusion duplexes.
+     * A quiet stall (no peer ahead) that PERSISTED past the preserve window: reconnect as the
+     * never-wedge fallback. Preserving alone can wedge the node when the top-up brings no fresh
+     * peers (observed live: stuck &gt;30 min, {@code churn: +0 -N … start=[]}) — so a sustained
+     * quiet freeze must still fall back to the blunt recovery rather than hold diffusion forever.
      */
+    RECONNECT_ESCALATED,
+    /** A quiet stall within the preserve window: keep the diffusion duplexes, await fresh peers. */
     PRESERVE_DIFFUSION
   }
 
   /**
-   * #136: the pure stall-response decision. When the #69 watchdog sees the tip frozen &gt;150 s, a
-   * blunt {@link #forceReconnectAll()} is only warranted if a peer is genuinely <b>ahead</b> of our
-   * tip — blocks we should be fetching but are stuck on (a real fetch-stall a reconnect
-   * re-anchors). When every connected peer is caught up to us — a quiet network or a uniformly
-   * poor/wedged peer set, the common case (see {@code chainsync-stall-rca.md}) — reconnecting the
-   * same peers gets nothing new and only tears down our outbound diffusion duplexes ({@code
-   * N2nDuplex} per connection), so a forge landing right after lands <b>0-pull → born-orphan</b>.
-   * There we instead {@link StallResponse#PRESERVE_DIFFUSION} and let the periodic ledger-peer
-   * reconcile + #88 health-evict bring <b>fresh</b> peers; whichever finally shows a higher tip
-   * flips the next tick to {@link StallResponse#RECONNECT} and recovers. Order-independent over the
-   * candidate tips.
+   * #136: preserve diffusion for this many consecutive quiet-stall windows before escalating to a
+   * blunt reconnect. 1 ⇒ hold the first ~{@code STALL_RECOVERY_MILLIS} window (long enough for a
+   * transient quiet stall to self-recover via a fresh peer — live stalls recovered in &lt;100 s),
+   * then fall back. Bounds any wedge to ~2 windows.
    */
-  static StallResponse stallResponse(long ourTipBlockNo, Collection<Long> candidateTipBlockNos) {
+  static final int STALL_PRESERVE_QUIET_WINDOWS = 1;
+
+  /**
+   * #136: the pure stall-response decision. When the #69 watchdog sees the tip frozen &gt;150 s, a
+   * blunt {@link #forceReconnectAll()} is warranted if a peer is genuinely <b>ahead</b> of our tip
+   * — blocks we should be fetching but are stuck on (a real fetch-stall a reconnect re-anchors).
+   * When every connected peer is caught up to us — a quiet network or a uniformly poor/wedged peer
+   * set, the common case (see {@code chainsync-stall-rca.md}) — reconnecting the same peers gets
+   * nothing new and only tears down our outbound diffusion duplexes ({@code N2nDuplex} per
+   * connection), so a forge landing right after lands <b>0-pull → born-orphan</b>. So on the
+   * <em>first</em> quiet window we {@link StallResponse#PRESERVE_DIFFUSION} and let the periodic
+   * reconcile + #88 health-evict bring fresh peers. But preserving <em>indefinitely</em> wedges the
+   * node when no fresh peers arrive ({@code start=[]}) and none ever surfaces a higher tip — so
+   * once the same frozen tip has survived {@link #STALL_PRESERVE_QUIET_WINDOWS} windows we {@link
+   * StallResponse#RECONNECT_ESCALATED} (the never-wedge fallback). {@code consecutiveQuietStalls}
+   * is the count of consecutive watchdog fires on the current frozen tip (reset when the tip
+   * advances). Order-independent over the candidate tips.
+   */
+  static StallResponse stallResponse(
+      long ourTipBlockNo, Collection<Long> candidateTipBlockNos, int consecutiveQuietStalls) {
     for (long candidate : candidateTipBlockNos) {
       if (candidate > ourTipBlockNo) {
-        return StallResponse.RECONNECT; // a peer has blocks beyond our tip — a real fetch-stall
+        return StallResponse.RECONNECT_PEER_AHEAD; // a peer has blocks beyond our tip — real stall
       }
     }
-    return StallResponse.PRESERVE_DIFFUSION; // all caught up to us — reconnecting would only churn
+    // All caught up to us (quiet). Preserve the first window(s); escalate once it persists so a
+    // no-fresh-peers freeze can never wedge the node (the d650e668 regression).
+    return consecutiveQuietStalls > STALL_PRESERVE_QUIET_WINDOWS
+        ? StallResponse.RECONNECT_ESCALATED
+        : StallResponse.PRESERVE_DIFFUSION;
   }
 
   private static void joinQuietly(Thread t) {

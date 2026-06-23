@@ -24,49 +24,69 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression for #136 (lode/research/consensus/chainsync-stall-rca.md). On the live Preview
- * producer the multi-peer tip would freeze &gt;150 s while every connected peer was caught up to us
- * (`network 0`) — a quiet network / poor cold-restart peer set, NOT a single stuck best-peer. The
- * #69 watchdog then fired {@code forceReconnectAll()} <b>unconditionally</b>, closing every session
- * including the outbound diffusion duplexes ({@code N2nDuplex} per connection). A forge landing
- * right after that teardown propagated to <b>0 peers</b> → born-orphan on a losing fork (4410133
- * gap=93, 4410139). The fix gates the blunt reconnect on a peer actually being ahead of our tip: in
- * the all-caught-up case the decision must be {@link StallResponse#PRESERVE_DIFFUSION}, keeping the
- * diffusion surface up and awaiting fresh peers — while a genuine fetch-stall (a peer ahead) still
- * reconnects, so real-stall recovery does not regress. In the {@code regression} spirit but in the
- * package proper, since the gated decision is package-private (cf. {@code Regression_130_*}).
+ * Regression for #136 (lode/research/consensus/chainsync-stall-rca.md), covering BOTH the original
+ * fix and the d650e668 wedge it first introduced.
+ *
+ * <p><b>Original symptom:</b> the multi-peer tip froze &gt;150 s while every connected peer was
+ * caught up to us (`network 0`) — a quiet network / poor cold-restart peer set, not a single stuck
+ * best-peer. The #69 watchdog fired {@code forceReconnectAll()} <b>unconditionally</b>, tearing
+ * down the outbound diffusion duplexes; a forge right after propagated to 0 peers → born-orphan.
+ *
+ * <p><b>The wedge the first fix introduced (d650e668, live):</b> gating the reconnect on a peer
+ * being ahead made a quiet stall PRESERVE diffusion — but it preserved <em>forever</em>. When the
+ * top-up brought no fresh peers ({@code churn: +0 -N … start=[]}) and none ever surfaced a higher
+ * tip, nothing flipped it to reconnect and the node WEDGED (stuck &gt;30 min at one tip, missed its
+ * forge). The corrected fix preserves only the <b>first</b> quiet window, then escalates to the
+ * blunt reconnect — the never-wedge fallback. This test locks all three outcomes.
  */
 final class Regression_136_quiet_stall_preserves_diffusion {
 
-  /** Reproduce the observed stall: ~18 peers, every one caught up to our tip (none ahead). */
-  @Test
-  void allPeersCaughtUpToUsDoesNotTearDownDiffusion() {
-    long ourTip = 4_410_133L; // bean's frozen tip at the stall
-    List<Long> caughtUp = new ArrayList<>();
-    for (int i = 0; i < 18; i++) {
-      caughtUp.add(ourTip); // every peer reports OUR tip as its candidate — nobody is ahead
+  private static List<Long> caughtUpPeers(long ourTip, int n) {
+    List<Long> tips = new ArrayList<>();
+    for (int i = 0; i < n; i++) {
+      tips.add(ourTip); // every peer reports OUR tip as its candidate — nobody is ahead
     }
+    return tips;
+  }
+
+  /** First quiet window: hold the diffusion duplexes (don't tear them down → no 0-pull orphan). */
+  @Test
+  void firstQuietWindowPreservesDiffusionNotForceReconnect() {
+    long ourTip = 4_410_133L;
     assertEquals(
         StallResponse.PRESERVE_DIFFUSION,
-        MultiPeerFollower.stallResponse(ourTip, caughtUp),
-        "a quiet stall (no peer ahead) must preserve the diffusion duplexes, not"
-            + " forceReconnectAll");
+        MultiPeerFollower.stallResponse(ourTip, caughtUpPeers(ourTip, 18), 1),
+        "the first quiet-stall window must preserve diffusion, not blanket-reconnect");
   }
 
   /**
-   * A peer that finally surfaces a higher tip flips the decision back to a recovering reconnect.
+   * The d650e668 wedge: a quiet stall that persists past the preserve window with no fresh peers
+   * must ESCALATE to a reconnect — never preserve forever (which wedged the live producer).
    */
   @Test
-  void aFreshPeerAheadStillRecoversByReconnecting() {
+  void persistentQuietStallEscalatesAndNeverWedges() {
+    long ourTip = 4_410_133L; // bean's frozen tip during the live wedge
+    // Window 2+ on the same frozen tip, still nobody ahead, still no fresh peers: must reconnect.
+    assertEquals(
+        StallResponse.RECONNECT_ESCALATED,
+        MultiPeerFollower.stallResponse(ourTip, caughtUpPeers(ourTip, 16), 2),
+        "a sustained quiet stall must fall back to a reconnect — preserving forever wedges the"
+            + " node");
+    assertEquals(
+        StallResponse.RECONNECT_ESCALATED,
+        MultiPeerFollower.stallResponse(ourTip, caughtUpPeers(ourTip, 16), 5),
+        "and it keeps reconnecting while the freeze persists (never wedges)");
+  }
+
+  /** A fresh peer surfacing a higher tip is a real fetch-stall — reconnect regardless of window. */
+  @Test
+  void aPeerAheadStillReconnectsAsPeerAhead() {
     long ourTip = 4_410_133L;
-    List<Long> tips = new ArrayList<>();
-    for (int i = 0; i < 17; i++) {
-      tips.add(ourTip); // the stale peer set
-    }
+    List<Long> tips = caughtUpPeers(ourTip, 17);
     tips.add(ourTip + 6); // a freshly-dialed peer on the live chain, 6 blocks ahead
     assertEquals(
-        StallResponse.RECONNECT,
-        MultiPeerFollower.stallResponse(ourTip, tips),
-        "a genuine fetch-stall (a peer ahead) must still reconnect — no recovery regression");
+        StallResponse.RECONNECT_PEER_AHEAD,
+        MultiPeerFollower.stallResponse(ourTip, tips, 1),
+        "a genuine fetch-stall (a peer ahead) reconnects immediately — no recovery regression");
   }
 }

@@ -46,35 +46,45 @@ watchdog fires lands with **0 pulls** (no peers to serve it) → born-orphan on 
 let it forge while it was actually behind the *real* network. Stall + blunt recovery + poor peers ⇒
 the zero-pull orphans.
 
-## Fix (implemented)
+## Fix (implemented — corrected after a live wedge)
 
-**Gate the blunt recovery on a peer being genuinely ahead of us** — RCA fix-direction 2, the
-simplest correct lever. `MultiPeerFollower.stallResponse(ourTipBlockNo, candidateTipBlockNos)`
-(pure, unit-tested) returns:
+**Prefer preserving diffusion on a quiet stall, but never preserve *forever*.**
+`MultiPeerFollower.stallResponse(ourTipBlockNo, candidateTipBlockNos, consecutiveQuietStalls)`
+(pure, unit-tested) returns one of three:
 
-- `RECONNECT` — some peer's candidate tip is **beyond** our tip: a real fetch-stall (blocks we
-  should be pulling but are stuck on; #125-adjacent). Keep the existing `forceReconnectAll()` — no
-  recovery regression.
-- `PRESERVE_DIFFUSION` — **every** connected peer is caught up to us (the common case: quiet network
-  / poor cold-restart peer set). A blanket reconnect would get nothing new and tear down the
-  **outbound diffusion duplexes** (`N2nDuplex` per connection) → a forge right after lands 0-pull.
-  So *don't* reconnect: hold the diffusion surface and let the periodic ledger-peer reconcile + #88
-  health-evict bring **fresh** peers. Whichever finally shows a higher tip flips the next tick to
-  `RECONNECT` and recovers — self-healing, one reconcile-cycle slower, but diffusion stays up.
+- `RECONNECT_PEER_AHEAD` — some peer's candidate tip is **beyond** our tip: a real fetch-stall
+  (blocks we should be pulling but are stuck on; #125-adjacent). Blunt `forceReconnectAll()`.
+- `PRESERVE_DIFFUSION` — **every** peer caught up to us **and** this is the *first* quiet window. A
+  blanket reconnect would get nothing new and tear down the **outbound diffusion duplexes**
+  (`N2nDuplex` per connection) → a forge right after lands 0-pull. So hold the diffusion surface and
+  let a transient quiet stall self-recover via a fresh peer (live: <100 s).
+- `RECONNECT_ESCALATED` — every peer caught up to us **but the freeze has survived
+  `STALL_PRESERVE_QUIET_WINDOWS` (=1) windows**. The never-wedge fallback (see below). `forceReconnectAll()`.
 
-Why not the originally-staged "surgical per-peer reconnect" (reconnect only the stale `cs.i`
-connections)? An ultrathink showed the signal it needs — last *ChainSync-wire* activity — isn't
-cleanly available at the `MultiPeerFollower` level (`requestNext` transparently waits through
-`AwaitReply`, so a requestNext-return stamp can't tell a healthy-quiet peer from a wedged one), and
-crucially it can't distinguish a *newly-connected-but-empty* peer from an *actively-delivering* one.
-The peer-ahead gate needs **no** new mux plumbing, uses signals already in hand
-(`registry.candidateTips()` vs our tip), is strictly *more conservative* than the blunt recovery
-(can't worsen diffusion), and directly removes the self-inflicted 0-pull coupling. The #125 bound
-already neutralised the *one-hung-peer-holds-`selectionMonitor`* case, so the residual stalls are
-exactly the no-peer-ahead case this gate targets.
+The caller counts consecutive watchdog fires on the same frozen tip (the #69 watchdog fires once per
+`STALL_RECOVERY_MILLIS` window) and resets the count when the tip advances.
 
-Regression: `Regression_136_quiet_stall_preserves_diffusion` (all-caught-up ⇒ `PRESERVE_DIFFUSION`;
-a fresh peer ahead ⇒ `RECONNECT`). Unit: `MultiPeerStallResponseTest`.
+### The wedge this first got wrong (d650e668, live — fixed)
+
+The first cut returned only `RECONNECT`/`PRESERVE_DIFFUSION` and preserved **indefinitely** while no
+peer was ahead. That **wedged the live producer**: a quiet stall persisted, the top-up brought **no
+fresh peers** (`[multipeer] churn: +0 -N → following 16 peer(s); start=[]`), so no peer ever
+surfaced a higher tip to flip it to reconnect — and because preserve never reconnects, the node sat
+**stuck >30 min at one tip** (missed its forge). The self-healing premise ("fresh peers will
+arrive") is false when the peer supplier is exhausted. The `forceReconnectAll()` path never had this
+failure mode (it always re-intersects). Correction: bound preserve to the first window, then fall
+back to `forceReconnectAll()` — recovering the **never-wedge guarantee** while keeping the no-churn
+benefit for the *transient* quiet stalls (which recovered in <100 s, well inside one window).
+Escalation only fires while the node is already stuck/behind, where the #46/#68 sync gate would skip
+a forge anyway — so the fallback reconnect does **not** reintroduce the 0-pull-orphan it avoided.
+
+Why not the originally-staged "surgical per-peer reconnect"? An ultrathink showed the signal it
+needs — last *ChainSync-wire* activity — isn't cleanly available (`requestNext` transparently waits
+through `AwaitReply`), so it can't tell a healthy-quiet peer from a wedged one.
+
+Regression: `Regression_136_quiet_stall_preserves_diffusion` — first window ⇒ `PRESERVE_DIFFUSION`,
+**persistent quiet stall ⇒ `RECONNECT_ESCALATED` (never wedges)**, peer ahead ⇒
+`RECONNECT_PEER_AHEAD`. Unit: `MultiPeerStallResponseTest`.
 
 **Still the root, separately:** peer quality — bean's cold-start peers don't reflect the real
 network tip, so #68 can mis-read "caught up." That's the #131 (discovery) + #76/#88 (delivery-ranked

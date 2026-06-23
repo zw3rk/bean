@@ -24,48 +24,73 @@ import org.junit.jupiter.api.Test;
 
 /**
  * #136: the pure stall-response decision behind the #69 watchdog tick — given our tip's block
- * number and every connected peer's candidate-tip block number, decide whether a watched 150 s
- * stall warrants the blunt {@code forceReconnectAll} (a peer is genuinely ahead → a real
- * fetch-stall) or should preserve the diffusion duplexes (every peer caught up to us → a quiet
- * network / poor peer set, where reconnecting only churns and tears down diffusion). The threaded
+ * number, every connected peer's candidate-tip block number, and how many consecutive watchdog
+ * fires the current frozen tip has survived, decide whether a watched 150 s stall should reconnect
+ * (a peer is genuinely ahead → a real fetch-stall) preserve the diffusion duplexes (a quiet stall,
+ * first window), or — the key safety property — ESCALATE to a reconnect once a quiet stall persists
+ * (so a no-fresh-peers freeze can never wedge the node, the d650e668 regression). The threaded
  * watchdog loop is exercised by the owner-gated live soak; this nails the decision down.
  */
 final class MultiPeerStallResponseTest {
+
+  // STALL_PRESERVE_QUIET_WINDOWS == 1: window 1 preserves, window 2+ escalates.
+  private static final int FIRST_WINDOW = 1;
+  private static final int SECOND_WINDOW = 2;
 
   @Test
   void aPeerAheadIsARealFetchStallAndReconnects() {
     // One peer reports a candidate tip beyond our chain → blocks we should be fetching but are
     // stuck
-    // on. Reconnecting re-anchors the read; this is the case forceReconnectAll exists for.
-    assertEquals(StallResponse.RECONNECT, MultiPeerFollower.stallResponse(100, List.of(101L)));
-  }
-
-  @Test
-  void oneAheadAmongManyCaughtUpStillReconnects() {
+    // on. Reconnecting re-anchors the read — regardless of how long the stall has run.
     assertEquals(
-        StallResponse.RECONNECT,
-        MultiPeerFollower.stallResponse(100, List.of(100L, 100L, 105L, 99L)));
+        StallResponse.RECONNECT_PEER_AHEAD,
+        MultiPeerFollower.stallResponse(100, List.of(101L), FIRST_WINDOW));
   }
 
   @Test
-  void everyPeerCaughtUpToUsPreservesDiffusion() {
+  void oneAheadAmongManyCaughtUpStillReconnectsAsPeerAhead() {
+    assertEquals(
+        StallResponse.RECONNECT_PEER_AHEAD,
+        MultiPeerFollower.stallResponse(100, List.of(100L, 100L, 105L, 99L), FIRST_WINDOW));
+  }
+
+  @Test
+  void firstQuietWindowPreservesDiffusion() {
     // The common stall (see chainsync-stall-rca.md): the tip is frozen yet no peer is ahead of us.
-    // A blanket reconnect gets nothing new and would tear down the outbound diffusion duplexes → a
-    // forge right after lands 0-pull. Preserve them and await fresh peers instead.
+    // On the first window we hold the diffusion duplexes rather than churn — a transient quiet
+    // stall
+    // recovers via a fresh peer (live: <100 s) without tearing diffusion down.
     assertEquals(
         StallResponse.PRESERVE_DIFFUSION,
-        MultiPeerFollower.stallResponse(100, List.of(100L, 100L, 99L)));
+        MultiPeerFollower.stallResponse(100, List.of(100L, 100L, 99L), FIRST_WINDOW));
   }
 
   @Test
-  void peersBehindUsNeverTriggerAReconnect() {
+  void persistentQuietStallEscalatesToReconnect() {
+    // The d650e668 wedge: a quiet stall that PERSISTS past the preserve window with no fresh peers.
+    // Preserving forever wedged the node (stuck >30 min); the second window must escalate to a
+    // blunt reconnect — the never-wedge fallback.
     assertEquals(
-        StallResponse.PRESERVE_DIFFUSION, MultiPeerFollower.stallResponse(100, List.of(50L, 99L)));
+        StallResponse.RECONNECT_ESCALATED,
+        MultiPeerFollower.stallResponse(100, List.of(100L, 100L, 99L), SECOND_WINDOW));
   }
 
   @Test
-  void noConnectedPeersPreservesDiffusion() {
-    // Nothing to reconnect to and nothing to fetch — never churn the (empty) working set.
-    assertEquals(StallResponse.PRESERVE_DIFFUSION, MultiPeerFollower.stallResponse(100, List.of()));
+  void peersBehindUsPreserveOnTheFirstWindow() {
+    assertEquals(
+        StallResponse.PRESERVE_DIFFUSION,
+        MultiPeerFollower.stallResponse(100, List.of(50L, 99L), FIRST_WINDOW));
+  }
+
+  @Test
+  void noConnectedPeersPreservesThenEscalates() {
+    // Nothing to fetch — preserve the first window, but still escalate if it persists (a reconnect
+    // re-dials; never hold forever).
+    assertEquals(
+        StallResponse.PRESERVE_DIFFUSION,
+        MultiPeerFollower.stallResponse(100, List.of(), FIRST_WINDOW));
+    assertEquals(
+        StallResponse.RECONNECT_ESCALATED,
+        MultiPeerFollower.stallResponse(100, List.of(), SECOND_WINDOW));
   }
 }
