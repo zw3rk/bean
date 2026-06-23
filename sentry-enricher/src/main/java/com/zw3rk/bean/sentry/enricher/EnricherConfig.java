@@ -23,17 +23,23 @@ import java.util.Properties;
  * Configuration for {@code bean-sentry-enricher}. It reads the ingest's object store and writes
  * enriched JSONL alongside it.
  *
- * @param dataDir the ingest's data dir (contains {@code raw/block}, {@code raw/tx})
+ * @param dataDir the ingest's data dir (contains {@code raw/block}/{@code raw/tx} locally, and the
+ *     {@code events.cbor.log} the coordinator-backed enricher replays)
  * @param outDir where enriched output + the processed ledger are written
  * @param intervalMillis poll cadence; {@code 0} runs one pass and exits
+ * @param coordinatorUrl when non-empty, fetch bodies from this coordinator's {@code GET /v1/bodies}
+ *     (the GLOBAL_DEDUP profile, where bodies live in R2); empty ⇒ read the local {@code raw/}
+ *     store
  */
-public record EnricherConfig(Path dataDir, Path outDir, long intervalMillis) {
+public record EnricherConfig(
+    Path dataDir, Path outDir, long intervalMillis, String coordinatorUrl) {
 
   public static EnricherConfig fromProperties(Properties p) {
     return new EnricherConfig(
         Path.of(p.getProperty("enricher.data.dir", "sentry-ingest-data")),
         Path.of(p.getProperty("enricher.out.dir", "sentry-enriched")),
-        longProp(p, "enricher.interval.millis", 5_000));
+        longProp(p, "enricher.interval.millis", 5_000),
+        p.getProperty("enricher.coordinator.url", "").trim());
   }
 
   private static long longProp(Properties p, String key, long dflt) {

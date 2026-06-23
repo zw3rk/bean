@@ -37,7 +37,7 @@ import java.util.stream.Stream;
  * already done, so the service can poll the growing store. No Kafka needed for the MVP (infra §5
  * lean path).
  */
-public final class ObjectStoreEnricher {
+public final class ObjectStoreEnricher implements Enricher {
 
   private final Path rawBlockDir;
   private final Path rawTxDir;

@@ -47,10 +47,21 @@ public final class EnricherMain {
     overlaySystemProperties(props);
 
     EnricherConfig config = EnricherConfig.fromProperties(props);
-    ObjectStoreEnricher enricher = new ObjectStoreEnricher(config.dataDir(), config.outDir());
+    // GLOBAL_DEDUP (coordinator URL set) → fetch bodies from R2 via the coordinator; else the local
+    // raw/ store. Both implement Enricher.
+    Enricher enricher =
+        config.coordinatorUrl().isEmpty()
+            ? new ObjectStoreEnricher(config.dataDir(), config.outDir())
+            : new CoordinatorEnricher(
+                config.dataDir(),
+                config.outDir(),
+                CoordinatorEnricher.httpFetcher(config.coordinatorUrl()));
     System.err.printf(
-        "🧪 bean-sentry-enricher: data=%s out=%s interval=%dms%n",
-        config.dataDir(), config.outDir(), config.intervalMillis());
+        "🧪 bean-sentry-enricher: data=%s out=%s interval=%dms source=%s%n",
+        config.dataDir(),
+        config.outDir(),
+        config.intervalMillis(),
+        config.coordinatorUrl().isEmpty() ? "local-raw" : "coordinator:" + config.coordinatorUrl());
 
     if (config.intervalMillis() <= 0) {
       int n = enricher.enrichOnce();
