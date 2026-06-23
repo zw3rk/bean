@@ -510,6 +510,24 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3156, "Some committee members are named both for addition and removal.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.DRepAlreadyRegistered f) {
+      return new JsonRpcError(
+          3152,
+          "The delegate-representative credential is already registered.",
+          Json.obj().raw("knownDelegateRepresentative", drepJson(f.drep())).build());
+    }
+    if (decoded instanceof ConwayApplyTxErr.DRepNotRegistered f) {
+      return new JsonRpcError(
+          3153,
+          "The delegate-representative credential is not registered.",
+          Json.obj().raw("unknownDelegateRepresentative", drepJson(f.drep())).build());
+    }
+    if (decoded instanceof ConwayApplyTxErr.UnknownCommitteeMember f) {
+      return new JsonRpcError(
+          3154,
+          "The transaction references an unknown constitutional-committee member.",
+          Json.obj().raw("unknownConstitutionalCommitteeMember", credJson(f.member())).build());
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();
@@ -551,6 +569,23 @@ final class OgmiosRpc {
   /** An Ogmios {@code ExecutionUnits}: {@code {memory, cpu}} (cpu = ledger ExUnits steps). */
   private static String exUnits(long memory, long steps) {
     return Json.obj().num("memory", memory).num("cpu", steps).build();
+  }
+
+  /** An Ogmios credential reference: {@code {id, from}} (from = verificationKey/script). */
+  private static String credJson(ConwayApplyTxErr.Cred c) {
+    return Json.obj()
+        .str("id", HEX.formatHex(c.hash()))
+        .str("from", c.kind() == 0 ? "verificationKey" : "script")
+        .build();
+  }
+
+  /** An Ogmios registered {@code DelegateRepresentative}: {@code {type:"registered", id, from}}. */
+  private static String drepJson(ConwayApplyTxErr.Cred c) {
+    return Json.obj()
+        .str("type", "registered")
+        .str("id", HEX.formatHex(c.hash()))
+        .str("from", c.kind() == 0 ? "verificationKey" : "script")
+        .build();
   }
 
   private static String txCborHex(Map<String, Object> params) {

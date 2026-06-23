@@ -143,6 +143,28 @@ public final class HardForkApplyTxErrCodec {
       if (ledgerTag == 4) { // ConwayWdrlNotDelegatedToDRep [4, NonEmpty KeyHash] (plain list)
         return Optional.of(new ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep(readPlainList(r)));
       }
+      if (ledgerTag == 2) { // ConwayCertsFailure → CertFailure(1) → GovCertFailure(3) → GOVCERT
+        r.readArrayHeader();
+        if (r.readUInt() != 1) {
+          return Optional.empty(); // only CertFailure
+        }
+        r.readArrayHeader();
+        if (r.readUInt() != 3) {
+          return Optional.empty(); // only GovCertFailure
+        }
+        long govcertLen = r.readArrayHeader();
+        long govcertTag = r.readUInt();
+        if (govcertLen == 2 && (govcertTag == 0 || govcertTag == 1 || govcertTag == 5)) {
+          ConwayApplyTxErr.Cred cred = readCredential(r);
+          return Optional.of(
+              switch ((int) govcertTag) {
+                case 0 -> new ConwayApplyTxErr.DRepAlreadyRegistered(cred);
+                case 1 -> new ConwayApplyTxErr.DRepNotRegistered(cred);
+                default -> new ConwayApplyTxErr.UnknownCommitteeMember(cred); // 5
+              });
+        }
+        return Optional.empty(); // other CERTS/GOVCERT failures not yet modelled
+      }
       if (ledgerTag != 1) {
         return Optional.empty(); // ConwayCertsFailure(2) + other LEDGER failures not yet modelled
       }
@@ -408,6 +430,9 @@ public final class HardForkApplyTxErrCodec {
         }
         endColl(w, indef);
       }
+      case ConwayApplyTxErr.DRepAlreadyRegistered dar -> writeGovCertCred(w, 0, dar.drep());
+      case ConwayApplyTxErr.DRepNotRegistered dnr -> writeGovCertCred(w, 1, dnr.drep());
+      case ConwayApplyTxErr.UnknownCommitteeMember ucm -> writeGovCertCred(w, 5, ucm.member());
       case ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep wd -> {
         // ConwayLedgerPredFailure.ConwayWdrlNotDelegatedToDRep(4) [4, NonEmpty KeyHash] (plain
         // list).
@@ -638,12 +663,29 @@ public final class HardForkApplyTxErrCodec {
     long n = r.readArrayHeader();
     List<ConwayApplyTxErr.Cred> creds = new ArrayList<>();
     for (long i = 0; i < n; i++) {
-      r.readArrayHeader(); // [kind, hash]
-      int kind = (int) r.readUInt();
-      byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-      creds.add(new ConwayApplyTxErr.Cred(kind, hash));
+      creds.add(readCredential(r));
     }
     return creds;
+  }
+
+  /** Read a single {@code Credential} {@code [kind, hash]} (kind 0=KeyHashObj, 1=ScriptHashObj). */
+  private static ConwayApplyTxErr.Cred readCredential(CborReader r) {
+    r.readArrayHeader(); // [kind, hash]
+    int kind = (int) r.readUInt();
+    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return new ConwayApplyTxErr.Cred(kind, hash);
+  }
+
+  /**
+   * Write a GOVCERT failure carrying a single credential: {@code ConwayCertsFailure(2) →
+   * CertFailure(1) → GovCertFailure(3) → [govcertTag, [kind, hash]]}.
+   */
+  private static void writeGovCertCred(CborWriter w, int govcertTag, ConwayApplyTxErr.Cred c) {
+    w.writeArrayHeader(2).writeUInt(2); // ConwayLedgerPredFailure.ConwayCertsFailure
+    w.writeArrayHeader(2).writeUInt(1); // ConwayCertsPredFailure.CertFailure
+    w.writeArrayHeader(2).writeUInt(3); // ConwayCertPredFailure.GovCertFailure
+    w.writeArrayHeader(2).writeUInt(govcertTag); // ConwayGovCertPredFailure [tag, cred]
+    w.writeArrayHeader(2).writeUInt(c.kind()).writeBytes(c.hash());
   }
 
   /** Read a plain CBOR list of byte strings ({@code NonEmpty}/list — no set tag). */

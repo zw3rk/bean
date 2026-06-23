@@ -64,7 +64,10 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.BabbageOutputTooSmall,
         ConwayApplyTxErr.BabbageNonDisjointRefInputs,
         ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep,
-        ConwayApplyTxErr.ConflictingCommitteeUpdate {
+        ConwayApplyTxErr.ConflictingCommitteeUpdate,
+        ConwayApplyTxErr.DRepAlreadyRegistered,
+        ConwayApplyTxErr.DRepNotRegistered,
+        ConwayApplyTxErr.UnknownCommitteeMember {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -371,6 +374,22 @@ public sealed interface ConwayApplyTxErr
       hash = hash.clone();
     }
   }
+
+  // ── GOVCERT failures (CERTS(2)→CertFailure(1)→GovCertFailure(3)→tag), each a single Credential
+  // ──
+
+  /**
+   * {@code ConwayDRepAlreadyRegistered} (GOVCERT Sum 0) — a DRep credential is already registered.
+   */
+  record DRepAlreadyRegistered(Cred drep) implements ConwayApplyTxErr {}
+
+  /** {@code ConwayDRepNotRegistered} (GOVCERT Sum 1) — a DRep credential is not registered. */
+  record DRepNotRegistered(Cred drep) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayCommitteeIsUnknown} (GOVCERT Sum 5) — an unknown constitutional-committee member.
+   */
+  record UnknownCommitteeMember(Cred member) implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

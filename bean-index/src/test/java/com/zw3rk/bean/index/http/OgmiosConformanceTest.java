@@ -339,6 +339,30 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_drepAlreadyRegistered_conformsToSchema() {
+    // GOVCERT (CERTS→CERT→GOVCERT 0): a single DRep Credential → 3152.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.DRepAlreadyRegistered(
+                new ConwayApplyTxErr.Cred(0, hash(28, 0x07)))));
+  }
+
+  @Test
+  void submitTransactionReject_drepNotRegistered_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.DRepNotRegistered(new ConwayApplyTxErr.Cred(1, hash(28, 0x08)))));
+  }
+
+  @Test
+  void submitTransactionReject_unknownCommitteeMember_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.UnknownCommitteeMember(
+                new ConwayApplyTxErr.Cred(0, hash(28, 0x09)))));
+  }
+
+  @Test
   void submitTransactionReject_conflictingCommitteeUpdate_conformsToSchema() {
     // GOV ConflictingCommitteeUpdate(6): Set Credential → 3156 {conflictingMembers:[{id,from}]}.
     assertRejectConforms(
