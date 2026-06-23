@@ -329,6 +329,15 @@ final class OgmiosConformanceTest {
             new ConwayApplyTxErr.GovernanceProposalDepositMismatch(500_000, 1_000_000)));
   }
 
+  @Test
+  void submitTransactionReject_outputTooBig_conformsToSchema() {
+    // OutputTooBigUTxO → 3120: each Babbage TxOut rendered to an Ogmios TransactionOutput.
+    ConwayApplyTxErr.OutputTooBig.Output out =
+        new ConwayApplyTxErr.OutputTooBig.Output(addrA, 5_000_000, MultiAsset.EMPTY);
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.OutputTooBig(List.of(out))));
+  }
+
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
   private static byte[] hash(int n, int fill) {
     byte[] h = new byte[n];

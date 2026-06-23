@@ -251,6 +251,17 @@ public final class HardForkApplyTxErrCodec {
         List<byte[]> addrs = readHashSet(r); // tag-258 + array of raw addresses
         return Optional.of(new ConwayApplyTxErr.WrongNetwork((int) network, addrs));
       }
+      if (predTag == 11 && predLen == 2) { // OutputTooBigUTxO [11, NonEmpty (Int, Int, TxOut)]
+        long n = r.readArrayHeader();
+        List<ConwayApplyTxErr.OutputTooBig.Output> outs = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          r.readArrayHeader(); // (Int, Int, TxOut)
+          r.readInt();
+          r.readInt(); // the two Ints (size / limit)
+          outs.add(readBabbageOutput(r));
+        }
+        return Optional.of(new ConwayApplyTxErr.OutputTooBig(outs));
+      }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
       return Optional.empty();
@@ -364,6 +375,21 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(3);
         w.writeArrayHeader(3).writeUInt(4).writeUInt(g.provided()).writeUInt(g.required());
       }
+      case ConwayApplyTxErr.OutputTooBig o -> {
+        beginConwayUtxoFailure(w);
+        // OutputTooBigUTxO [11, NonEmpty (Int, Int, TxOut)]; each TxOut a Babbage map
+        // {0:addr,1:val}.
+        w.writeArrayHeader(2).writeUInt(11);
+        boolean indef = beginColl(w, o.outputs().size());
+        for (ConwayApplyTxErr.OutputTooBig.Output out : o.outputs()) {
+          w.writeArrayHeader(3).writeUInt(0).writeUInt(0); // (Int, Int) — size/limit (unused)
+          w.writeMapHeader(2);
+          w.writeUInt(0).writeBytes(out.address()); // 0: address
+          w.writeUInt(1); // 1: value
+          writeMaryValue(w, out.coin(), out.assets());
+        }
+        endColl(w, indef);
+      }
       case ConwayApplyTxErr.WrongNetwork wn -> {
         beginConwayUtxoFailure(w);
         // WrongNetwork [7, Network, NonEmptySet Addr]; Addr set is tag-258 + array of raw
@@ -420,6 +446,30 @@ public final class HardForkApplyTxErrCodec {
   private static long[] readExUnits(CborReader r) {
     r.readArrayHeader(); // [memory, steps]
     return new long[] {r.readUInt(), r.readUInt()};
+  }
+
+  /**
+   * Read a Babbage-style TxOut map, keeping the address (key 0) + value (key 1) — the fields the
+   * Ogmios {@code TransactionOutput} needs; datum/script (keys 2/3) are skipped.
+   */
+  private static ConwayApplyTxErr.OutputTooBig.Output readBabbageOutput(CborReader r) {
+    byte[] address = new byte[0];
+    long coin = 0;
+    MultiAsset assets = MultiAsset.EMPTY;
+    long fields = r.readMapHeader();
+    for (long i = 0; i < fields; i++) {
+      long key = r.readUInt();
+      if (key == 0) {
+        address = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      } else if (key == 1) {
+        MaryVal v = readMaryValue(r);
+        coin = v.coin();
+        assets = v.assets();
+      } else {
+        r.skipValue(); // datum / script reference
+      }
+    }
+    return new ConwayApplyTxErr.OutputTooBig.Output(address, coin, assets);
   }
 
   /** A decoded MaryValue (coin + asset bundle), the read counterpart of {@link #writeMaryValue}. */

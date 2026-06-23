@@ -447,6 +447,18 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3155, "The governance proposal deposit does not match the required amount.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.OutputTooBig f) {
+      Json.Arr outputs = Json.arr();
+      for (ConwayApplyTxErr.OutputTooBig.Output o : f.outputs()) {
+        outputs.raw(
+            Json.obj()
+                .str("address", CardanoAddress.toBech32(o.address()))
+                .raw("value", value(o.coin(), o.assets().quantities()))
+                .build());
+      }
+      String data = Json.obj().raw("excessivelyLargeOutputs", outputs.build()).build();
+      return new JsonRpcError(3120, "Some transaction outputs are excessively large.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

@@ -59,7 +59,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.NonAdaCollateral,
         ConwayApplyTxErr.ExecutionUnitsTooLarge,
         ConwayApplyTxErr.WrongNetwork,
-        ConwayApplyTxErr.GovernanceProposalDepositMismatch {
+        ConwayApplyTxErr.GovernanceProposalDepositMismatch,
+        ConwayApplyTxErr.OutputTooBig {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -287,6 +288,27 @@ public sealed interface ConwayApplyTxErr
    */
   record GovernanceProposalDepositMismatch(long provided, long required)
       implements ConwayApplyTxErr {}
+
+  /**
+   * {@code OutputTooBigUTxO} (UTXO Sum 11) — one or more outputs serialize to an excessively large
+   * value. Carries a {@code NonEmpty (Int, Int, TxOut)}; bean keeps just the rendering-relevant
+   * part of each output (its address + MaryValue, decoded from the Babbage-style TxOut map keys
+   * 0/1). Maps to 3120 {@code {excessivelyLargeOutputs:[TransactionOutput]}}.
+   */
+  record OutputTooBig(List<Output> outputs) implements ConwayApplyTxErr {
+    public OutputTooBig {
+      outputs = List.copyOf(outputs);
+    }
+
+    /**
+     * The address + value of one too-large output (the fields Ogmios's TransactionOutput needs).
+     */
+    public record Output(byte[] address, long coin, MultiAsset assets) {
+      public Output {
+        address = address.clone();
+      }
+    }
+  }
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {
