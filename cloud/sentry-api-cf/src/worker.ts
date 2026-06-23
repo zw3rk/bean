@@ -1,0 +1,143 @@
+// Copyright 2026 zw3rk pte. ltd.
+// Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+// SPDX-License-Identifier: Apache-2.0
+//
+// bean-sentry public API — a read-only Cloudflare Worker over the sentry ClickHouse (Phase 4). It
+// queries ClickHouse's HTTP interface (fronted by caddy at intel.kalxas.com/clickhouse) as the
+// sentry_ro user, so the box stays write-protected and the analytics are served from the global edge
+// with CORS for the observatory SPA. Raw block/tx bodies are not served here — the coordinator's
+// public GET /v1/bodies serves those, content-addressed + edge-cached.
+//
+//   GET /v1/health                 → liveness
+//   GET /v1/networks               → per-network event/sensor counts + latest
+//   GET /v1/sensors                → per-sensor activity (the capture fleet)
+//   GET /v1/forks                  → recent fork events (competing tips / rollbacks / resolutions)
+//   GET /v1/diffusion              → block propagation spread across sensors (p50/p90/p99 ms)
+//   GET /v1/blocks/<blockHash>     → a block's contents (tx-ids) + how many sensors saw it
+//   GET /v1/tx/<txId>              → which captured block(s) a tx landed in
+
+export interface Env {
+  CLICKHOUSE_URL: string;
+  CLICKHOUSE_USER: string;
+  CLICKHOUSE_PASSWORD: string;
+}
+
+const CORS: Record<string, string> = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, OPTIONS",
+};
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const url = new URL(req.url);
+    if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
+    if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
+    const p = url.pathname;
+    try {
+      if (p === "/v1/health") return json({ status: "ok" });
+
+      if (p === "/v1/networks")
+        return json(
+          await query(
+            env,
+            `SELECT network, count() AS events, uniqExact(sensor_id) AS sensors,
+                    toString(max(observed_at)) AS latest
+             FROM sentry.events GROUP BY network ORDER BY events DESC`,
+          ),
+        );
+
+      if (p === "/v1/sensors")
+        return json(
+          await query(
+            env,
+            `SELECT sensor_id, count() AS events, uniqExact(network) AS networks,
+                    toString(max(observed_at)) AS latest
+             FROM sentry.events GROUP BY sensor_id ORDER BY events DESC`,
+          ),
+        );
+
+      if (p === "/v1/forks")
+        return json(
+          await query(
+            env,
+            `SELECT network, kind, anchor_hash, related, slot_no, toString(detected_at) AS detected_at
+             FROM sentry.fork_events ORDER BY slot_no DESC LIMIT 100`,
+          ),
+        );
+
+      if (p === "/v1/diffusion")
+        return json(
+          await query(
+            env,
+            `SELECT count() AS blocks,
+                    round(quantile(0.5)(spread_ms), 1) AS p50_ms,
+                    round(quantile(0.9)(spread_ms), 1) AS p90_ms,
+                    round(quantile(0.99)(spread_ms), 1) AS p99_ms
+             FROM (
+               SELECT JSONExtractString(payload, 'block_hash') AS h,
+                      (max(observed_at_unix_nanos) - min(observed_at_unix_nanos)) / 1e6 AS spread_ms
+               FROM sentry.events WHERE event_kind = 'block_header_seen'
+               GROUP BY h HAVING uniqExact(sensor_id) > 1)`,
+          ),
+        );
+
+      const block = p.match(/^\/v1\/blocks\/([0-9a-f]{64})$/);
+      if (block) {
+        const hash = block[1];
+        const contents = await query(
+          env,
+          `SELECT block_hash, block_cbor_sha256, slot_no, block_no, tx_count, tx_ids
+           FROM sentry.block_contents WHERE block_hash = '${hash}' LIMIT 1`,
+        );
+        const seen = await query(
+          env,
+          `SELECT uniqExact(sensor_id) AS sensors,
+                  (max(observed_at_unix_nanos) - min(observed_at_unix_nanos)) / 1e6 AS spread_ms
+           FROM sentry.events
+           WHERE event_kind = 'block_header_seen'
+             AND JSONExtractString(payload, 'block_hash') = '${hash}'`,
+        );
+        return json({ contents, diffusion: (seen as unknown[])[0] ?? null });
+      }
+
+      const tx = p.match(/^\/v1\/tx\/([0-9a-f]{64})$/);
+      if (tx)
+        return json(
+          await query(
+            env,
+            `SELECT block_hash, slot_no, block_no
+             FROM sentry.block_contents WHERE has(tx_ids, '${tx[1]}') ORDER BY slot_no DESC LIMIT 25`,
+          ),
+        );
+
+      return json({ error: "not found" }, 404);
+    } catch (e) {
+      return json({ error: String((e as Error).message ?? e) }, 502);
+    }
+  },
+};
+
+/** Run a read-only SQL query against ClickHouse over HTTP (sentry_ro); returns the row array. */
+async function query(env: Env, sql: string): Promise<unknown> {
+  const base = env.CLICKHOUSE_URL.endsWith("/") ? env.CLICKHOUSE_URL : env.CLICKHOUSE_URL + "/";
+  const resp = await fetch(base + "?default_format=JSON", {
+    method: "POST",
+    headers: {
+      "X-ClickHouse-User": env.CLICKHOUSE_USER,
+      "X-ClickHouse-Key": env.CLICKHOUSE_PASSWORD,
+    },
+    body: sql,
+  });
+  if (!resp.ok) {
+    throw new Error(`clickhouse ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
+  }
+  const payload = (await resp.json()) as { data?: unknown };
+  return payload.data ?? payload;
+}
+
+function json(o: unknown, status = 200): Response {
+  return new Response(JSON.stringify(o), {
+    status,
+    headers: { "content-type": "application/json", ...CORS },
+  });
+}

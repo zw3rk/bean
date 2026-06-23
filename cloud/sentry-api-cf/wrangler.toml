@@ -1,0 +1,9 @@
+name = "bean-sentry-api"
+main = "src/worker.ts"
+compatibility_date = "2025-06-01"
+
+# Read-only analytics API over the sentry ClickHouse (via caddy on intel.kalxas.com/clickhouse, as the
+# sentry_ro user). CLICKHOUSE_PASSWORD is a secret: `wrangler secret put CLICKHOUSE_PASSWORD`.
+[vars]
+CLICKHOUSE_URL = "https://intel.kalxas.com/clickhouse"
+CLICKHOUSE_USER = "sentry_ro"
