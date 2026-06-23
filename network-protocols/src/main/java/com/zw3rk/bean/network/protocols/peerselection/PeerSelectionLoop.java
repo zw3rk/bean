@@ -101,7 +101,8 @@ public final class PeerSelectionLoop {
   private final Map<PeerAddress, PeerConnection> connections = new LinkedHashMap<>();
   private final Map<PeerAddress, Integer> connectFailures = new LinkedHashMap<>();
   // Exponential cool-off keyed by address+port: an address forgotten (after MAX_CONNECT_RETRIES) or
-  // reaped is held out of re-discovery for a doubling backoff, so the same dead endpoint re-surfacing
+  // reaped is held out of re-discovery for a doubling backoff, so the same dead endpoint
+  // re-surfacing
   // via PeerSharing is not immediately re-dialed. Strikes persist across an expiry to escalate a
   // relapse, and reset only when a productive (long-lived) connection finally drops (see the reap).
   // Control-thread-only (like the rest of the loop state).
@@ -459,6 +460,13 @@ public final class PeerSelectionLoop {
       cooloffStrikes.remove(oldest);
       cooloffUntilNanos.remove(oldest);
     }
+  }
+
+  /**
+   * Test seam: how many addresses the cool-off currently tracks (bounded by MAX_COOLOFF_ENTRIES).
+   */
+  int cooloffTrackedCount() {
+    return cooloffStrikes.size();
   }
 
   /** Whether an address is still cooling off (prunes its expiry entry once it lapses). */

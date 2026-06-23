@@ -48,9 +48,11 @@ fi
 
 # No -XX:+HeapDumpOnOutOfMemoryError: /data is ephemeral, so a dump is wiped on the OOM-restart and
 # unretrievable. OOM diagnostics come from the in-app MemoryWatch instead (heap/RSS/threads in the
-# heartbeat + an on-pressure class histogram), which log to stderr → `fly logs` (persistent).
+# heartbeat + an on-pressure class histogram + NMT), which log to stderr → `fly logs` (persistent).
+# NativeMemoryTracking=summary lets MemoryWatch print the off-heap breakdown on RSS pressure — the
+# only way to see a kernel-OOM (RSS > cgroup) that the heap histogram is blind to.
 JVM="-XX:+UseContainerSupport -XX:+UseSerialGC -XX:MaxRAMPercentage=40.0 -XX:MaxMetaspaceSize=96m \
- -XX:ReservedCodeCacheSize=32m -Xss512k -XX:+ExitOnOutOfMemoryError"
+ -XX:ReservedCodeCacheSize=32m -Xss512k -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
 
 export SENTRY_AGENT_OPTS="$JVM \
  -Dsentry.sensor.id=${SENTRY_SENSOR_ID} \

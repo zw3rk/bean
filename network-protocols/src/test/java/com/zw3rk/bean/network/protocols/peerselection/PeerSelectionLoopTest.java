@@ -215,6 +215,30 @@ final class PeerSelectionLoopTest {
   }
 
   @Test
+  void coolOffMapStaysBoundedUnderAnUnboundedTailOfDeadPeers() {
+    // Regression (sentry OOM): the per-peer cool-off maps grew with every distinct dead address a
+    // node dials over time (×3 networks) — the memory leak. They are now hard-capped
+    // (MAX_COOLOFF_ENTRIES, evicting the oldest), so a long churn of dead peers cannot grow them.
+    int n = PeerSelectionLoop.MAX_COOLOFF_ENTRIES + 250;
+    Set<PeerAddress> roots = new java.util.LinkedHashSet<>();
+    for (int i = 1; i <= n; i++) {
+      roots.add(new PeerAddress.Ipv4(0x0A000000L + i, 3001)); // distinct churnable root peers
+    }
+    // Every peer fails to connect → after MAX_CONNECT_RETRIES it is forgotten + cooled off + dropped
+    // from known; the cool-off map accrues all n distinct addresses and must evict down to the cap.
+    FakeCm cm = new FakeCm(new java.util.HashSet<>(roots), List.of());
+    PeerSelectionLoop loop =
+        new PeerSelectionLoop(
+            cm, targets(n, 1000, 0), PeerSelectionPolicy.deterministic(), INLINE, roots, Set.of());
+    loop.runUntilSettled(100000); // dial→fail→forget every root (settles once known drains)
+
+    assertTrue(loop.cooloffTrackedCount() > 0, "the dead peers did cool off");
+    assertTrue(
+        loop.cooloffTrackedCount() <= PeerSelectionLoop.MAX_COOLOFF_ENTRIES,
+        "cool-off map stays bounded: " + loop.cooloffTrackedCount());
+  }
+
+  @Test
   void neverAsksAPeerThatDidNotNegotiatePeerSharing() {
     // The asker must have negotiated PeerSharing — sending a request to a peer that did not makes
     // it

@@ -43,8 +43,10 @@ import javax.management.ObjectName;
  */
 public final class MemoryWatch {
 
-  private static final int PRESSURE_FRACTION_PERCENT = 85;
-  private static final long HISTOGRAM_THROTTLE_NANOS = 60_000_000_000L; // ≤ 1 histogram / minute
+  private static final int PRESSURE_FRACTION_PERCENT = 85; // old-gen heap pressure
+  private static final int RSS_PRESSURE_PERCENT = 90; // process RSS vs the cgroup memory limit
+  private static final long RSS_POLL_MILLIS = 15_000;
+  private static final long HISTOGRAM_THROTTLE_NANOS = 60_000_000_000L; // ≤ 1 dump / minute
   private static final int HISTOGRAM_TOP_ROWS = 25;
 
   private final AtomicLong lastHistogramNanos = new AtomicLong(Long.MIN_VALUE);
@@ -83,22 +85,56 @@ public final class MemoryWatch {
         (notification, handback) -> {
           if (MemoryNotificationInfo.MEMORY_COLLECTION_THRESHOLD_EXCEEDED.equals(
               notification.getType())) {
-            onPressure();
+            onPressure("heap");
           }
         },
         null,
         null);
+    // The heap threshold above only catches a HEAP OOM. On a small container the more likely OOM is
+    // RSS breaching the cgroup limit (off-heap: metaspace/threads/native/direct) → a silent kernel
+    // OOM-kill with NO heap pressure. Poll RSS vs the cgroup limit to catch that precursor too.
+    long cgroupMax = cgroupMemoryLimitBytes();
+    if (cgroupMax > 0) {
+      Thread.ofVirtual().name("sentry-rss-watch").start(() -> rssWatchLoop(cgroupMax));
+    }
   }
 
-  private void onPressure() {
+  private void rssWatchLoop(long cgroupMaxBytes) {
+    long threshold = cgroupMaxBytes / 100 * RSS_PRESSURE_PERCENT;
+    while (true) {
+      try {
+        Thread.sleep(RSS_POLL_MILLIS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+      long rssKb = parseVmRssKb(readProcSelfStatus());
+      if (rssKb > 0 && (rssKb << 10) >= threshold) {
+        onPressure("rss");
+      }
+    }
+  }
+
+  private void onPressure(String reason) {
     long now = System.nanoTime();
     long last = lastHistogramNanos.get();
     if (now - last < HISTOGRAM_THROTTLE_NANOS || !lastHistogramNanos.compareAndSet(last, now)) {
-      return; // throttled — one histogram per minute is plenty to characterise a leak
+      return; // throttled — one dump per minute is plenty to characterise a leak
     }
-    System.err.println("🛑 sentry: MEMORY PRESSURE (" + summary() + ") — top retained classes:");
+    System.err.println(
+        "🛑 sentry: MEMORY PRESSURE [" + reason + "] (" + summary() + ") — top retained classes:");
     for (String row : topHistogram(liveClassHistogram(), HISTOGRAM_TOP_ROWS)) {
       System.err.println("    " + row);
+    }
+    // Off-heap breakdown (needs -XX:NativeMemoryTracking) — the only way to see an RSS leak that
+    // the
+    // heap histogram is blind to: metaspace / thread / code / GC / internal / direct buffers.
+    System.err.println("🛑 sentry: native memory (NMT):");
+    for (String row : nativeMemorySummary().split("\n")) {
+      String t = row.strip();
+      if (t.startsWith("-") || t.startsWith("Total")) {
+        System.err.println("    " + t);
+      }
     }
   }
 
@@ -176,6 +212,55 @@ public final class MemoryWatch {
     try {
       return java.nio.file.Files.readString(java.nio.file.Path.of("/proc/self/status"));
     } catch (Exception notLinux) {
+      return "";
+    }
+  }
+
+  /** The cgroup memory limit in bytes (v2 then v1); {@code -1} if unknown or unlimited. */
+  static long cgroupMemoryLimitBytes() {
+    long v2 = parseCgroupMax(readFile("/sys/fs/cgroup/memory.max"));
+    if (v2 > 0) {
+      return v2;
+    }
+    return parseCgroupMax(readFile("/sys/fs/cgroup/memory/memory.limit_in_bytes"));
+  }
+
+  /** Parse a cgroup limit file: {@code "max"} (unlimited) or a huge sentinel ⇒ {@code -1}. */
+  static long parseCgroupMax(String content) {
+    String t = content.strip();
+    if (t.isEmpty() || t.equals("max")) {
+      return -1;
+    }
+    try {
+      long v = Long.parseLong(t);
+      // cgroup "unlimited" v1 sentinel is a near-Long.MAX value; treat anything ≥ 1 TiB as
+      // unlimited.
+      return (v <= 0 || v >= (1L << 40)) ? -1 : v;
+    } catch (NumberFormatException e) {
+      return -1;
+    }
+  }
+
+  // NMT summary via the DiagnosticCommand MBean (only populated with -XX:NativeMemoryTracking).
+  private static String nativeMemorySummary() {
+    try {
+      Object result =
+          ManagementFactory.getPlatformMBeanServer()
+              .invoke(
+                  new ObjectName("com.sun.management:type=DiagnosticCommand"),
+                  "vmNativeMemory",
+                  new Object[] {new String[] {"summary"}},
+                  new String[] {String[].class.getName()});
+      return String.valueOf(result);
+    } catch (Exception e) {
+      return "(NMT unavailable — add -XX:NativeMemoryTracking=summary: " + e + ")";
+    }
+  }
+
+  private static String readFile(String path) {
+    try {
+      return java.nio.file.Files.readString(java.nio.file.Path.of(path));
+    } catch (Exception e) {
       return "";
     }
   }

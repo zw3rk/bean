@@ -64,4 +64,16 @@ final class MemoryWatchTest {
   void parseVmRssReturnsMinusOneWhenAbsent() {
     assertEquals(-1L, MemoryWatch.parseVmRssKb("Name:\tjava\nThreads:\t42\n"));
   }
+
+  @Test
+  void parsesCgroupMemoryLimit() {
+    assertEquals(268435456L, MemoryWatch.parseCgroupMax("268435456\n")); // 256 MiB
+  }
+
+  @Test
+  void cgroupUnlimitedIsMinusOne() {
+    assertEquals(-1L, MemoryWatch.parseCgroupMax("max\n")); // v2 unlimited
+    assertEquals(-1L, MemoryWatch.parseCgroupMax("9223372036854771712")); // v1 sentinel
+    assertEquals(-1L, MemoryWatch.parseCgroupMax(""));
+  }
 }
