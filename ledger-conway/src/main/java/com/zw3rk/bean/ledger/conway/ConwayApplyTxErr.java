@@ -90,7 +90,10 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch,
         ConwayApplyTxErr.ZeroTreasuryWithdrawals,
         ConwayApplyTxErr.DisallowedProposalDuringBootstrap,
-        ConwayApplyTxErr.TreasuryValueMismatch {
+        ConwayApplyTxErr.TreasuryValueMismatch,
+        ConwayApplyTxErr.MissingRequiredDatums,
+        ConwayApplyTxErr.NotAllowedSupplementalDatums,
+        ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -628,6 +631,45 @@ public sealed interface ConwayApplyTxErr
    * mismatch code).
    */
   record TreasuryValueMismatch(long computed, long provided) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code MissingRequiredDatums} (UTXOW Sum 11) — required Plutus datums are not supplied. Carries
+   * two {@code Set DataHash}es ({@code To missing !> To received}). Maps to 3111 {@code
+   * {missingDatums}} (the missing set; received is kept for round-trip).
+   */
+  record MissingRequiredDatums(List<byte[]> missing, List<byte[]> received)
+      implements ConwayApplyTxErr {
+    public MissingRequiredDatums {
+      missing = copyHashes(missing);
+      received = copyHashes(received);
+    }
+  }
+
+  /**
+   * {@code NotAllowedSupplementalDatums} (UTXOW Sum 12) — supplemental datums the tx is not allowed
+   * to supply. Two {@code Set DataHash}es. Maps to 3112 {@code {extraneousDatums}} (the not-allowed
+   * set).
+   */
+  record NotAllowedSupplementalDatums(List<byte[]> notAllowed, List<byte[]> allowed)
+      implements ConwayApplyTxErr {
+    public NotAllowedSupplementalDatums {
+      notAllowed = copyHashes(notAllowed);
+      allowed = copyHashes(allowed);
+    }
+  }
+
+  /**
+   * {@code VRFKeyHashAlreadyRegistered} (POOL Sum 6) — a pool registration reuses a VRF key already
+   * registered to another pool. Carries the pool's key hash and the 32-byte VRF key hash. Maps to
+   * 3170 {@code {poolId, alreadyRegisteredVrfKey}}.
+   */
+  record StakePoolVrfKeyAlreadyRegistered(byte[] poolKeyHash, byte[] vrfKeyHash)
+      implements ConwayApplyTxErr {
+    public StakePoolVrfKeyAlreadyRegistered {
+      poolKeyHash = poolKeyHash.clone();
+      vrfKeyHash = vrfKeyHash.clone();
+    }
+  }
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

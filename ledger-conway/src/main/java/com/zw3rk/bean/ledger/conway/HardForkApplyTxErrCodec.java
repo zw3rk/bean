@@ -251,6 +251,12 @@ public final class HardForkApplyTxErrCodec {
             return Optional.of(
                 new ConwayApplyTxErr.WrongNetworkPool(expectedNetId, suppliedNetId, poolKeyHash));
           }
+          if (poolTag == 6 && poolLen == 3) { // VRFKeyHashAlreadyRegistered [6, poolId, vrfKeyHash]
+            byte[] poolKeyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            byte[] vrfKeyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            return Optional.of(
+                new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(poolKeyHash, vrfKeyHash));
+          }
           return Optional.empty();
         }
         if (certTag == 3) { // GovCertFailure → ConwayGovCertPredFailure [govcertTag, …]
@@ -309,6 +315,14 @@ public final class HardForkApplyTxErrCodec {
         byte[] provided = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
         byte[] computed = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
         return Optional.of(new ConwayApplyTxErr.ConflictingMetadataHash(provided, computed));
+      }
+      if (utxowLen == 3 && (utxowTag == 11 || utxowTag == 12)) { // datum failures [tag, setA, setB]
+        List<byte[]> a = readHashSet(r);
+        List<byte[]> b = readHashSet(r);
+        return Optional.of(
+            utxowTag == 11
+                ? new ConwayApplyTxErr.MissingRequiredDatums(a, b)
+                : new ConwayApplyTxErr.NotAllowedSupplementalDatums(a, b));
       }
       if (utxowTag != 0) {
         return Optional.empty(); // beyond the modelled UTXOW failures: fall back (long tail)
@@ -473,6 +487,17 @@ public final class HardForkApplyTxErrCodec {
         // ConwayUtxowPredFailure.InvalidMetadata(8).
         w.writeArrayHeader(2).writeUInt(1);
         w.writeArrayHeader(1).writeUInt(8);
+      }
+      case ConwayApplyTxErr.MissingRequiredDatums mrd ->
+          encodeUtxowTwoSets(w, 11, mrd.missing(), mrd.received());
+      case ConwayApplyTxErr.NotAllowedSupplementalDatums nsd ->
+          encodeUtxowTwoSets(w, 12, nsd.notAllowed(), nsd.allowed());
+      case ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered vrf -> {
+        beginPoolFailure(w);
+        w.writeArrayHeader(3)
+            .writeUInt(6)
+            .writeBytes(vrf.poolKeyHash())
+            .writeBytes(vrf.vrfKeyHash());
       }
       case ConwayApplyTxErr.MissingScripts ms -> encodeUtxowHashSet(w, 3, ms.scriptHashes());
       case ConwayApplyTxErr.FailingNativeScripts fns ->
@@ -867,6 +892,22 @@ public final class HardForkApplyTxErrCodec {
   private static void encodeUtxowHashSet(CborWriter w, int utxowTag, List<byte[]> hashes) {
     w.writeArrayHeader(2).writeUInt(1); // ConwayLedgerPredFailure.ConwayUtxowFailure
     w.writeArrayHeader(2).writeUInt(utxowTag); // the specific ConwayUtxowPredFailure [tag, set]
+    writeHashSetBody(w, hashes);
+  }
+
+  /**
+   * A UTXOW failure carrying two {@code Set}s: {@code ConwayUtxowFailure(1) → [tag, setA, setB]}.
+   */
+  private static void encodeUtxowTwoSets(
+      CborWriter w, int utxowTag, List<byte[]> a, List<byte[]> b) {
+    w.writeArrayHeader(2).writeUInt(1); // ConwayLedgerPredFailure.ConwayUtxowFailure
+    w.writeArrayHeader(3).writeUInt(utxowTag); // [tag, setA, setB]
+    writeHashSetBody(w, a);
+    writeHashSetBody(w, b);
+  }
+
+  /** Write a {@code Set} body: tag 258 + the hashes in Haskell {@code Ord} (unsigned-lex) order. */
+  private static void writeHashSetBody(CborWriter w, List<byte[]> hashes) {
     w.writeTag(SET_TAG);
     List<byte[]> ordered = hashes.stream().sorted(Arrays::compareUnsigned).toList();
     boolean indef = beginColl(w, ordered.size());

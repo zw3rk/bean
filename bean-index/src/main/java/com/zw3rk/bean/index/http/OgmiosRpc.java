@@ -615,6 +615,26 @@ final class OgmiosRpc {
           "The stake-credential registration deposit does not match the required amount.",
           data);
     }
+    if (decoded instanceof ConwayApplyTxErr.MissingRequiredDatums f) {
+      return hashListError(
+          3111, "missingDatums", f.missing(), "Some required Plutus datums are missing.");
+    }
+    if (decoded instanceof ConwayApplyTxErr.NotAllowedSupplementalDatums f) {
+      return hashListError(
+          3112,
+          "extraneousDatums",
+          f.notAllowed(),
+          "The transaction supplies datums it is not allowed to.");
+    }
+    if (decoded instanceof ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered f) {
+      String data =
+          Json.obj()
+              .str("poolId", Bech32.encode("pool", f.poolKeyHash()))
+              .str("alreadyRegisteredVrfKey", HEX.formatHex(f.vrfKeyHash()))
+              .build();
+      return new JsonRpcError(
+          3170, "The pool's VRF key is already registered to another pool.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.TreasuryValueMismatch f) {
       String data =
           Json.obj()

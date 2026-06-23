@@ -363,6 +363,22 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_datumAndVrfFailures_conformToSchema() {
+    // UTXOW datum failures (11/12) → 3111/3112; POOL VRFKeyHashAlreadyRegistered(6) → 3170.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.MissingRequiredDatums(
+                List.of(hash(32, 0x81)), List.of(hash(32, 0x82)))));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.NotAllowedSupplementalDatums(
+                List.of(hash(32, 0x83)), List.of(hash(32, 0x84)))));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(hash(28, 0x85), hash(32, 0x86))));
+  }
+
+  @Test
   void submitTransactionReject_treasuryValueMismatch_conformsToSchema() {
     // LEDGER ConwayTreasuryValueMismatch(5): swapped Mismatch Coin → 3158.
     assertRejectConforms(
