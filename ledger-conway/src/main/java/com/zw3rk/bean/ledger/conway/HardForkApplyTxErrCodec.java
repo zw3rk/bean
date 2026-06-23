@@ -138,6 +138,20 @@ public final class HardForkApplyTxErrCodec {
         if (govTag == 6 && govLen == 2) { // ConflictingCommitteeUpdate [6, Set Credential]
           return Optional.of(new ConwayApplyTxErr.ConflictingCommitteeUpdate(readCredentialSet(r)));
         }
+        if (govTag == 8) { // InvalidPrevGovActionId [8, ProposalProcedure]
+          r.readArrayHeader(); // ProposalProcedure [deposit, returnAddr, govAction, anchor]
+          r.skipValue(); // deposit
+          r.skipValue(); // returnAddr
+          long gaLen = r.readArrayHeader(); // govAction [tag, …body]
+          int type = (int) r.readUInt();
+          for (long i = 1; i < gaLen; i++) {
+            r.skipValue(); // skip the action body
+          }
+          r.readArrayHeader(); // anchor [url, dataHash]
+          String url = r.readTextString();
+          byte[] anchorHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          return Optional.of(new ConwayApplyTxErr.InvalidPrevGovActionId(type, url, anchorHash));
+        }
         if (govTag == 15) { // ZeroTreasuryWithdrawals (GovAction arg unread — 3168 needs no data)
           return Optional.of(new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
         }
@@ -672,6 +686,15 @@ public final class HardForkApplyTxErrCodec {
             .writeUInt(wnp.expectedNetId())
             .writeUInt(wnp.suppliedNetId())
             .writeBytes(wnp.poolKeyHash());
+      }
+      case ConwayApplyTxErr.InvalidPrevGovActionId ip -> {
+        w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
+        w.writeArrayHeader(2).writeUInt(8); // InvalidPrevGovActionId [8, ProposalProcedure]
+        w.writeArrayHeader(4); // ProposalProcedure [deposit, returnAddr, govAction, anchor]
+        w.writeUInt(0); // deposit (dropped on decode)
+        w.writeBytes(new byte[29]); // returnAddr — minimal RewardAccount (dropped on decode)
+        w.writeArrayHeader(1).writeUInt(ip.govActionType()); // govAction [tag] (body dropped)
+        w.writeArrayHeader(2).writeText(ip.anchorUrl()).writeBytes(ip.anchorHash()); // anchor
       }
       case ConwayApplyTxErr.ZeroTreasuryWithdrawals() ->
           // ConwayGovFailure(3) → ZeroTreasuryWithdrawals (GOV Sum 15); GovAction arg dropped.

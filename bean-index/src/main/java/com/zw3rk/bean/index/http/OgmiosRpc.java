@@ -718,6 +718,24 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3158, "The declared current-treasury value does not match the ledger's.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.InvalidPrevGovActionId f) {
+      String proposal =
+          Json.obj()
+              .raw(
+                  "metadata",
+                  Json.obj()
+                      .str("url", f.anchorUrl())
+                      .str("hash", HEX.formatHex(f.anchorHash()))
+                      .build())
+              .str("type", govActionType(f.govActionType()))
+              .build();
+      String data =
+          Json.obj()
+              .raw("invalidOrMissingPreviousProposals", Json.arr().raw(proposal).build())
+              .build();
+      return new JsonRpcError(
+          3159, "A proposal references an invalid or missing previous governance action.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.ZeroTreasuryWithdrawals) {
       return new JsonRpcError(
           3168, "Some proposals contain empty (pointless) treasury withdrawals.");
@@ -860,6 +878,18 @@ final class OgmiosRpc {
   /** A nullable {@code Digest<Blake2b,256>}: the hex-string JSON, or {@code null} (StrictMaybe). */
   private static String hashOrNull(byte[] hash) {
     return hash == null ? "null" : Json.string(HEX.formatHex(hash));
+  }
+
+  /**
+   * The Ogmios governance-action {@code type} for a Conway {@code GovAction} tag (prev-action set).
+   */
+  private static String govActionType(int tag) {
+    return switch (tag) {
+      case 1 -> "hardForkInitiation";
+      case 4 -> "constitutionalCommittee";
+      case 5 -> "constitution";
+      default -> "protocolParametersUpdate"; // 0
+    };
   }
 
   /** The Ogmios {@code RedeemerPointer.purpose} enum for a Conway {@code PlutusPurpose} tag. */

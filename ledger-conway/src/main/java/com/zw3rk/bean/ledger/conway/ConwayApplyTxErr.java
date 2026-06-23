@@ -99,7 +99,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.ExtraneousRedeemers,
         ConwayApplyTxErr.ScriptIntegrityHashMismatch,
         ConwayApplyTxErr.ScriptsNotPaidUtxo,
-        ConwayApplyTxErr.MissingRedeemers {
+        ConwayApplyTxErr.MissingRedeemers,
+        ConwayApplyTxErr.InvalidPrevGovActionId {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -757,6 +758,21 @@ public sealed interface ConwayApplyTxErr
   record SpendRedeemer(Transaction.Input input, byte[] scriptHash) {
     public SpendRedeemer {
       scriptHash = scriptHash.clone();
+    }
+  }
+
+  /**
+   * {@code ConwayGovPredFailure.InvalidPrevGovActionId} (GOV Sum 8) — a proposal whose
+   * previous-action id is invalid or missing. Carries the offending {@code ProposalProcedure}; bean
+   * keeps its governance-action kind (a tag) and its {@code Anchor} metadata (the decoder skips the
+   * deposit/return-address/action-body). {@code govActionType}: 0=protocolParametersUpdate, 1=
+   * hardForkInitiation, 4=constitutionalCommittee, 5=constitution. Maps to 3159 {@code
+   * {invalidOrMissingPreviousProposals:[{metadata, type}]}}.
+   */
+  record InvalidPrevGovActionId(int govActionType, String anchorUrl, byte[] anchorHash)
+      implements ConwayApplyTxErr {
+    public InvalidPrevGovActionId {
+      anchorHash = anchorHash.clone();
     }
   }
 

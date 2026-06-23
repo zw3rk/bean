@@ -444,6 +444,15 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_invalidPrevGovActionId_conformsToSchema() {
+    // GOV InvalidPrevGovActionId(8): ProposalProcedure → 3159 (anchor + govaction type).
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.InvalidPrevGovActionId(
+                1, "https://example.com/a", hash(32, 0xE1))));
+  }
+
+  @Test
   void submitTransactionReject_noDataGovFailures_conformToSchema() {
     // No-data GOV codes: ZeroTreasuryWithdrawals(15)→3168,
     // DisallowedProposalDuringBootstrap(12)→3165.
