@@ -21,7 +21,9 @@ SENTRY_MAINNET_PEERS = "backbone.cardano.iog.io:3001,backbone.mainnet.cardanofou
 # Inbound capture: the port each network's peers dial to push their mempool (matches a [[services]]).
 SENTRY_PREVIEW_INBOUND_PORT = "3001"
 SENTRY_PREPROD_INBOUND_PORT = "3002"
-SENTRY_MAINNET_INBOUND_PORT = "3003"
+# Mainnet inbound on :3000 to match the ZW3RK pool's registered relay (relays.zw3rkpool.com:3000),
+# so the sentry IPs can be added to that DNS round-robin — no mainnet re-registration / ADA spend.
+SENTRY_MAINNET_INBOUND_PORT = "3000"
 # Advertised over PeerSharing so peers discover + dial us (this app's dedicated fly IPs).
 SENTRY_ADVERTISE_V4 = "137.66.56.242"
 SENTRY_ADVERTISE_V6 = "2a09:8280:1::12f:d029:0"
@@ -49,9 +51,9 @@ port = 3002
 
 [[services]]
 protocol = "tcp"
-internal_port = 3003
+internal_port = 3000
 [[services.ports]]
-port = 3003
+port = 3000
 
 # 256 MB VM. The spool at /data is the container's ephemeral fs (just an upload buffer — fine to lose
 # on restart), so no volume/mount is needed. Bump to 512 if inbound + 3 networks runs into memory.
