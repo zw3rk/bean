@@ -71,7 +71,7 @@ C_CY  := \033[36m
         repo-init ci-local tech-debt-check license-check commit-check verify-rules verify-rejects \
         native-access-check dep-direction-check \
         wallet wallet-cli wallet-test soak \
-        corpus-export bench-replay bench bench-compare sync-master \
+        corpus-export bench-replay bench bench-compare sync-master prune-branches \
         genesis-replay ed25519-batch-lib forge-graph forge-graph-watch \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
@@ -164,6 +164,9 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 format: ## 🎨 Auto-format Java (google-java-format) + nix
 	$(NIX) bash -c 'fs=$$(git ls-files "*.java"); if [ -n "$$fs" ]; then google-java-format --replace $$fs; else echo "no java files"; fi'
 	$(NIX) nixpkgs-fmt flake.nix
+
+prune-branches: ## 🧹 Delete dead local branches (merged/patch-redundant; never master/worktrees/unique work). Dry-run; FORCE=1 deletes
+	@./scripts/prune-branches.sh $(if $(FORCE),--force)
 
 #=== Run the node ==============================================================
 run: ## 🚀 Run the node against $(NETWORK) (fetches genesis/topology if absent)
