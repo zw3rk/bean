@@ -2,6 +2,20 @@ name = "bean-sentry-api"
 main = "src/worker.ts"
 compatibility_date = "2025-06-01"
 
+# Served at custom domains (not *.workers.dev / *.pages.dev): wrangler provisions DNS + TLS on the
+# kalxas.com zone. sentry.kalxas.com serves the observatory (static assets, below) AND the API;
+# sentry-api.kalxas.com is the API alias. The SPA + API share an origin → no CORS needed.
+workers_dev = false
+routes = [
+  { pattern = "sentry.kalxas.com", custom_domain = true },
+  { pattern = "sentry-api.kalxas.com", custom_domain = true },
+]
+
+# The observatory SPA — served at the root; any non-asset path (e.g. /v1/*) falls through to the
+# Worker fetch handler (the API).
+[assets]
+directory = "./public"
+
 # Read-only analytics API over the sentry ClickHouse (via caddy on intel.kalxas.com/clickhouse, as the
 # sentry_ro user). CLICKHOUSE_PASSWORD is a secret: `wrangler secret put CLICKHOUSE_PASSWORD`.
 [vars]

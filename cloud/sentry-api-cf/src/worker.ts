@@ -28,12 +28,24 @@ const CORS: Record<string, string> = {
 };
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
-    const url = new URL(req.url);
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
     if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
-    const p = url.pathname;
-    try {
+    // Edge-cache each endpoint briefly so the observatory's live polling doesn't hit ClickHouse on
+    // every viewer × every tick (5 s TTL — fresh enough for a per-block feed, cheap under load).
+    const cache = caches.default;
+    const hit = await cache.match(req);
+    if (hit) return hit;
+    const resp = await handle(req, env);
+    if (resp.status === 200) ctx.waitUntil(cache.put(req, resp.clone()));
+    return resp;
+  },
+};
+
+async function handle(req: Request, env: Env): Promise<Response> {
+  const url = new URL(req.url);
+  const p = url.pathname;
+  try {
       if (p === "/v1/health") return json({ status: "ok" });
 
       if (p === "/v1/networks")
@@ -136,12 +148,11 @@ export default {
           ),
         );
 
-      return json({ error: "not found" }, 404);
-    } catch (e) {
-      return json({ error: String((e as Error).message ?? e) }, 502);
-    }
-  },
-};
+    return json({ error: "not found" }, 404);
+  } catch (e) {
+    return json({ error: String((e as Error).message ?? e) }, 502);
+  }
+}
 
 /** Run a read-only SQL query against ClickHouse over HTTP (sentry_ro); returns the row array. */
 async function query(env: Env, sql: string): Promise<unknown> {
@@ -164,6 +175,11 @@ async function query(env: Env, sql: string): Promise<unknown> {
 function json(o: unknown, status = 200): Response {
   return new Response(JSON.stringify(o), {
     status,
-    headers: { "content-type": "application/json", ...CORS },
+    headers: {
+      "content-type": "application/json",
+      // Edge-cacheable for 5 s (see fetch): the observatory polls every few seconds across viewers.
+      "cache-control": status === 200 ? "public, max-age=5" : "no-store",
+      ...CORS,
+    },
   });
 }

@@ -1,0 +1,134 @@
+<!doctype html>
+<!--
+  Copyright 2026 zw3rk pte. ltd. / Moritz Angermann <moritz@zw3rk.com>
+  SPDX-License-Identifier: Apache-2.0
+
+  bean-sentry observatory — a static, edge-served single page over the public read-only API
+  (sentry-api.kalxas.com). Live, auto-streaming: per-network capture, block-propagation percentiles
+  across the global sensor fleet, pool block-production, the quarantined validator's UTXO-rule
+  verdicts, the capture fleet, and the recent fork feed. Refreshes itself every few seconds (the API
+  edge-caches 5 s, so this stays cheap); the top bar counts down to the next pull.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>bean-sentry · observatory</title>
+    <style>
+      :root { --bg:#0b0f14; --panel:#141b24; --line:#243140; --fg:#e6edf3; --dim:#8b9aa8; --accent:#54d6a0; --warn:#e0b341; --bad:#e06a5c; }
+      * { box-sizing: border-box; }
+      body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
+      #bar { position:fixed; top:0; left:0; height:2px; background:var(--accent); width:0; z-index:10; box-shadow:0 0 6px var(--accent); }
+      header { padding:20px 24px; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+      header h1 { margin:0; font-size:18px; letter-spacing:.5px; }
+      header .sub { color:var(--dim); }
+      header .status { margin-left:auto; color:var(--dim); display:flex; align-items:center; gap:7px; }
+      .dot { width:8px; height:8px; border-radius:50%; background:var(--accent); animation:pulse 1.6s infinite; }
+      .dot.err { background:var(--bad); animation:none; }
+      @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.25} }
+      main { padding:24px; display:grid; grid-template-columns:repeat(auto-fit,minmax(330px,1fr)); gap:18px; max-width:1480px; }
+      .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px; transition:background .5s; }
+      .panel.flash { background:#18222e; }
+      .panel h2 { margin:0 0 12px; font-size:13px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); }
+      .wide { grid-column:1/-1; }
+      table { width:100%; border-collapse:collapse; }
+      th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+      th { color:var(--dim); font-weight:600; }
+      td.num { text-align:right; font-variant-numeric:tabular-nums; }
+      .hash { color:var(--dim); }
+      .tk { color:var(--accent); }
+      .big { display:flex; gap:28px; flex-wrap:wrap; }
+      .big .v { font-size:30px; color:var(--accent); font-variant-numeric:tabular-nums; }
+      .big .l { color:var(--dim); font-size:12px; }
+      .kind { padding:1px 7px; border-radius:6px; background:var(--line); }
+      .kind.fork_resolved { color:var(--accent); }
+      .kind.fork_created, .kind.rollback_observed { color:var(--warn); }
+      .warnz { color:var(--warn); }
+      a { color:var(--accent); }
+      footer { padding:18px 24px; color:var(--dim); border-top:1px solid var(--line); }
+    </style>
+  </head>
+  <body>
+    <div id="bar"></div>
+    <header>
+      <h1>🛰 bean-sentry</h1>
+      <span class="sub">global Cardano network observatory</span>
+      <span class="status"><span class="dot" id="dot"></span><span id="status">connecting…</span></span>
+    </header>
+    <main>
+      <section class="panel wide">
+        <h2>block propagation — header first-seen spread across the sensor fleet</h2>
+        <div class="big" id="diffusion"><span class="l">loading…</span></div>
+      </section>
+      <section class="panel"><h2>networks</h2><table id="networks"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel"><h2>quarantined validator — UTXO-rule verdicts</h2><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel"><h2>pools — block production</h2><table id="pools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel"><h2>capture fleet (sensors)</h2><table id="sensors"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>recent forks — competing tips · rollbacks · resolutions</h2><table id="forks"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+    </main>
+    <footer>
+      data: <a href="https://sentry-api.kalxas.com/v1/networks">sentry-api.kalxas.com</a> (read-only, over the sentry ClickHouse) ·
+      raw bodies on <a href="https://coordinator.kalxas.com">coordinator.kalxas.com</a> · auto-streaming
+    </footer>
+
+    <script>
+      const API = "https://sentry-api.kalxas.com";
+      const INTERVAL = 6000;
+      const short = (h) => (h && h.length > 16 ? h.slice(0, 8) + "…" + h.slice(-6) : h || "");
+      const num = (n) => Number(n).toLocaleString();
+      const get = (p) => fetch(API + p).then((r) => r.json());
+
+      function rows(el, headers, data, cells) {
+        const head = "<thead><tr>" + headers.map((h) => `<th>${h}</th>`).join("") + "</tr></thead>";
+        const body = data.map((d) => "<tr>" + cells(d).join("") + "</tr>").join("");
+        const node = document.getElementById(el);
+        node.innerHTML = head + "<tbody>" + body + "</tbody>";
+        const panel = node.closest(".panel");
+        panel.classList.add("flash");
+        setTimeout(() => panel.classList.remove("flash"), 500);
+      }
+
+      function countdown() {
+        const bar = document.getElementById("bar");
+        bar.style.transition = "none";
+        bar.style.width = "0";
+        requestAnimationFrame(() => {
+          bar.style.transition = `width ${INTERVAL}ms linear`;
+          bar.style.width = "100%";
+        });
+      }
+
+      async function refresh() {
+        countdown();
+        try {
+          const [nets, diff, val, pools, sensors, forks] = await Promise.all([
+            get("/v1/networks"), get("/v1/diffusion"), get("/v1/validation"),
+            get("/v1/pools"), get("/v1/sensors"), get("/v1/forks"),
+          ]);
+          const d = (diff && diff[0]) || {};
+          document.getElementById("diffusion").innerHTML =
+            [["p50", d.p50_ms], ["p90", d.p90_ms], ["p99", d.p99_ms], ["blocks", d.blocks]]
+              .map(([l, v]) => `<div><div class="v">${l === "blocks" ? num(v ?? 0) : (v ?? "–") + "ms"}</div><div class="l">${l === "blocks" ? "multi-sensor blocks" : l + " spread"}</div></div>`)
+              .join("");
+          rows("networks", ["network", "events", "sensors", "latest"], nets,
+            (n) => [`<td>${n.network}</td>`, `<td class="num">${num(n.events)}</td>`, `<td class="num">${n.sensors}</td>`, `<td class="hash">${(n.latest || "").slice(11, 19)}</td>`]);
+          rows("validation", ["network", "blocks", "accepted", "double-spent", "unresolved"], val,
+            (v) => [`<td>${v.network}</td>`, `<td class="num">${num(v.blocks)}</td>`, `<td class="num tk">${num(v.accepted)}</td>`, `<td class="num ${Number(v.double_spent) > 0 ? "warnz" : ""}">${num(v.double_spent)}</td>`, `<td class="num hash">${num(v.unresolved)}</td>`]);
+          rows("pools", ["pool", "net", "blocks"], pools.slice(0, 12),
+            (p) => [`<td>${p.ticker ? `<span class="tk">${p.ticker}</span>` : `<span class="hash">${short(p.pool_id)}</span>`}</td>`, `<td>${p.network}</td>`, `<td class="num">${num(p.blocks)}</td>`]);
+          rows("sensors", ["sensor", "events", "nets"], sensors.slice(0, 12),
+            (s) => [`<td>${s.sensor_id}</td>`, `<td class="num">${num(s.events)}</td>`, `<td class="num">${s.networks}</td>`]);
+          rows("forks", ["network", "kind", "anchor", "slot"], forks.slice(0, 16),
+            (f) => [`<td>${f.network}</td>`, `<td><span class="kind ${f.kind}">${f.kind}</span></td>`, `<td class="hash">${short(f.anchor_hash)}</td>`, `<td class="num">${num(f.slot_no)}</td>`]);
+          document.getElementById("dot").classList.remove("err");
+          document.getElementById("status").textContent = "live · " + new Date().toLocaleTimeString();
+        } catch (e) {
+          document.getElementById("dot").classList.add("err");
+          document.getElementById("status").textContent = "reconnecting… (" + e.message + ")";
+        }
+      }
+      refresh();
+      setInterval(refresh, INTERVAL);
+    </script>
+  </body>
+</html>
