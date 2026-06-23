@@ -27,6 +27,9 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.List;
@@ -112,7 +115,13 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
       }
       Firehose fh = new Firehose(); // per-connection chain-sync state
       while (running) {
-        WebSocketFraming.Frame f = WebSocketFraming.readFrame(in);
+        WebSocketFraming.Frame f;
+        try {
+          f = WebSocketFraming.readFrame(in);
+        } catch (WebSocketFraming.ProtocolViolation pv) {
+          write(out, WebSocketFraming.closeFrame(pv.closeCode)); // RFC 6455 §5.5.1 close with code
+          return;
+        }
         if (f == null || f.opcode() == WebSocketFraming.OP_CLOSE) {
           write(out, WebSocketFraming.closeFrame());
           return;
@@ -124,7 +133,20 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
         if (f.opcode() != WebSocketFraming.OP_TEXT) {
           continue;
         }
-        respond(out, new String(f.payload(), StandardCharsets.UTF_8), fh);
+        final String request;
+        try {
+          request =
+              StandardCharsets.UTF_8
+                  .newDecoder()
+                  .onMalformedInput(CodingErrorAction.REPORT)
+                  .onUnmappableCharacter(CodingErrorAction.REPORT)
+                  .decode(ByteBuffer.wrap(f.payload()))
+                  .toString();
+        } catch (CharacterCodingException badUtf8) {
+          write(out, WebSocketFraming.closeFrame(1007)); // invalid UTF-8 in a text frame (§8.1)
+          return;
+        }
+        respond(out, request, fh);
       }
     } catch (IOException ignored) {
       // connection closed by peer / during shutdown

@@ -66,21 +66,30 @@ final class OgmiosRpc {
   /** Parse a JSON-RPC request body and produce the JSON-RPC response (result or error). */
   @SuppressWarnings("unchecked")
   String handleRequest(String body) {
-    Object idValue = null;
-    String method = null;
+    Object parsed;
     try {
-      Map<String, Object> request = (Map<String, Object>) JsonParser.parse(body);
-      idValue = request.get("id");
-      method = (String) request.get("method");
+      parsed = JsonParser.parse(body);
+    } catch (RuntimeException parseError) {
+      return error(null, null, -32700, "parse error: " + parseError.getMessage()); // invalid JSON
+    }
+    if (!(parsed instanceof Map<?, ?>)) {
+      // valid JSON but not a request object (e.g. a batch array) — Invalid Request, not parse
+      // (H7/H8)
+      return error(null, null, -32600, "Invalid Request: expected a JSON-RPC object");
+    }
+    Map<String, Object> request = (Map<String, Object>) parsed;
+    Object idValue = request.get("id");
+    String method = (String) request.get("method");
+    try {
       Map<String, Object> params =
           request.get("params") instanceof Map<?, ?> p ? (Map<String, Object>) p : Map.of();
-
       String result;
       synchronized (index) {
         result = dispatch(method, params);
       }
       if (result == null) {
-        return error(method, idValue, -32601, "method not found: " + method);
+        // a generic JSON-RPC RpcError carries no `method` (H6 — the schema forbids it there).
+        return error(null, idValue, -32601, "method not found: " + method);
       }
       return Json.obj()
           .str("jsonrpc", "2.0")
@@ -89,9 +98,10 @@ final class OgmiosRpc {
           .raw("id", idJson(idValue))
           .build();
     } catch (JsonRpcError e) {
+      // a method-specific failure (e.g. a tx rejection) — the response echoes its method.
       return error(method, idValue, e.code, e.getMessage(), e.dataJson);
     } catch (RuntimeException bad) {
-      return error(null, idValue, -32700, "parse error: " + bad.getMessage());
+      return error(null, idValue, -32603, "internal error: " + bad.getMessage());
     }
   }
 
