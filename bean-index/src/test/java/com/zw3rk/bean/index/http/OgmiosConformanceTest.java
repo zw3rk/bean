@@ -339,6 +339,15 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_nonDisjointRefInputs_conformsToSchema() {
+    // BabbageNonDisjointRefInputs (NonEmpty TxIn) → 3164 {conflictingReferences}.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.BabbageNonDisjointRefInputs(
+                List.of(new Transaction.Input(hash(32, 0xAB), 1)))));
+  }
+
+  @Test
   void submitTransactionReject_babbageOutputTooSmall_conformsToSchema() {
     // BabbageOutputTooSmallUTxO → 3125: {output, minimumRequiredValue}.
     ConwayApplyTxErr.OutputTooBig.Output out =

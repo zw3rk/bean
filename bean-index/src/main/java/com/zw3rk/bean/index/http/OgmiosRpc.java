@@ -477,6 +477,19 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3125, "Some transaction outputs hold less than the minimum required ada.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.BabbageNonDisjointRefInputs f) {
+      Json.Arr refs = Json.arr();
+      for (Transaction.Input in : f.inputs()) {
+        refs.raw(
+            Json.obj()
+                .raw("transaction", Json.obj().str("id", HEX.formatHex(in.txId())).build())
+                .num("index", in.index())
+                .build());
+      }
+      String data = Json.obj().raw("conflictingReferences", refs.build()).build();
+      return new JsonRpcError(
+          3164, "Some inputs are used both as spend inputs and reference inputs.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

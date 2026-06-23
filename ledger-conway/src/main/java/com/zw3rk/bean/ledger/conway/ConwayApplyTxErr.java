@@ -61,7 +61,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.WrongNetwork,
         ConwayApplyTxErr.GovernanceProposalDepositMismatch,
         ConwayApplyTxErr.OutputTooBig,
-        ConwayApplyTxErr.BabbageOutputTooSmall {
+        ConwayApplyTxErr.BabbageOutputTooSmall,
+        ConwayApplyTxErr.BabbageNonDisjointRefInputs {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -323,6 +324,17 @@ public sealed interface ConwayApplyTxErr
 
     /** One underfunded output + its minimum required ada value. */
     public record Entry(OutputTooBig.Output output, long minimumRequired) {}
+  }
+
+  /**
+   * {@code BabbageNonDisjointRefInputs} (UTXO Sum 22) — TxIns that appear in both the spend-inputs
+   * and the reference-inputs of the transaction. A {@code NonEmpty TxIn} (a plain list, no set
+   * tag). Carries the conflicting inputs directly. Maps to 3164 {@code {conflictingReferences}}.
+   */
+  record BabbageNonDisjointRefInputs(List<Transaction.Input> inputs) implements ConwayApplyTxErr {
+    public BabbageNonDisjointRefInputs {
+      inputs = List.copyOf(inputs);
+    }
   }
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */

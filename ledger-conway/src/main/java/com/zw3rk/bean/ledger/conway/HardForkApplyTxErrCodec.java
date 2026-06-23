@@ -273,6 +273,18 @@ public final class HardForkApplyTxErrCodec {
         }
         return Optional.of(new ConwayApplyTxErr.BabbageOutputTooSmall(entries));
       }
+      if (predTag == 22 && predLen == 2) { // BabbageNonDisjointRefInputs [22, NonEmpty TxIn]
+        long n = r.readArrayHeader();
+        List<Transaction.Input> inputs = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          r.readArrayHeader(); // TxIn = [txId, index]
+          byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          inputs.add(new Transaction.Input(txId, r.readUInt()));
+        }
+        if (!inputs.isEmpty()) {
+          return Optional.of(new ConwayApplyTxErr.BabbageNonDisjointRefInputs(inputs));
+        }
+      }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
       return Optional.empty();
@@ -407,6 +419,17 @@ public final class HardForkApplyTxErrCodec {
           w.writeArrayHeader(2); // (TxOut, Coin)
           writeBabbageOutput(w, e.output());
           w.writeUInt(e.minimumRequired());
+        }
+        endColl(w, indef);
+      }
+      case ConwayApplyTxErr.BabbageNonDisjointRefInputs nd -> {
+        beginConwayUtxoFailure(w);
+        // BabbageNonDisjointRefInputs [22, NonEmpty TxIn] (plain list, no set tag; insertion
+        // order).
+        w.writeArrayHeader(2).writeUInt(22);
+        boolean indef = beginColl(w, nd.inputs().size());
+        for (Transaction.Input in : nd.inputs()) {
+          w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn = [txId, index]
         }
         endColl(w, indef);
       }
