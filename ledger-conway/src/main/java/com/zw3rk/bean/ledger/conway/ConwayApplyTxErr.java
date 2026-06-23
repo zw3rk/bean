@@ -55,7 +55,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.InsufficientCollateral,
         ConwayApplyTxErr.IncorrectTotalCollateral,
         ConwayApplyTxErr.OutsideForecast,
-        ConwayApplyTxErr.ValueNotConserved {
+        ConwayApplyTxErr.ValueNotConserved,
+        ConwayApplyTxErr.NonAdaCollateral {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -244,6 +245,13 @@ public sealed interface ConwayApplyTxErr
   record ValueNotConserved(
       long consumedCoin, MultiAsset consumed, long producedCoin, MultiAsset produced)
       implements ConwayApplyTxErr {}
+
+  /**
+   * {@code CollateralContainsNonADA} (UTXO Sum 15) — a collateral input holds non-ada assets (only
+   * ada is allowed as collateral). Carries the offending {@code Value} (a MaryValue). Maps to 3133
+   * {@code {unsuitableCollateralValue}}.
+   */
+  record NonAdaCollateral(long coin, MultiAsset assets) implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

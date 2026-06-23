@@ -223,6 +223,10 @@ public final class HardForkApplyTxErrCodec {
             new ConwayApplyTxErr.ValueNotConserved(
                 consumed.coin(), consumed.assets(), produced.coin(), produced.assets()));
       }
+      if (predTag == 15 && predLen == 2) { // CollateralContainsNonADA [15, Value]
+        MaryVal v = readMaryValue(r);
+        return Optional.of(new ConwayApplyTxErr.NonAdaCollateral(v.coin(), v.assets()));
+      }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
       return Optional.empty();
@@ -316,6 +320,11 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(3).writeUInt(6);
         writeMaryValue(w, v.consumedCoin(), v.consumed());
         writeMaryValue(w, v.producedCoin(), v.produced());
+      }
+      case ConwayApplyTxErr.NonAdaCollateral nac -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(2).writeUInt(15); // CollateralContainsNonADA [15, Value]
+        writeMaryValue(w, nac.coin(), nac.assets());
       }
       case ConwayApplyTxErr.OutsideValidityInterval ovi -> {
         beginConwayUtxoFailure(w);

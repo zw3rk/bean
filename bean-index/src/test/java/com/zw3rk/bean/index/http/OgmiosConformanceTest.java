@@ -297,6 +297,14 @@ final class OgmiosConformanceTest {
                 5_000_000, consumed, 4_000_000, MultiAsset.EMPTY)));
   }
 
+  @Test
+  void submitTransactionReject_nonAdaCollateral_conformsToSchema() {
+    MultiAsset value =
+        new MultiAsset(Map.of(new AssetId(hash(28, 0x02), hash(4, 0x55)), BigInteger.valueOf(7)));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.NonAdaCollateral(2_000_000, value)));
+  }
+
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
   private static byte[] hash(int n, int fill) {
     byte[] h = new byte[n];

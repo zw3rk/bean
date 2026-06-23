@@ -408,6 +408,13 @@ final class OgmiosRpc {
           "The transaction does not conserve value (consumed does not equal produced).",
           data);
     }
+    if (decoded instanceof ConwayApplyTxErr.NonAdaCollateral f) {
+      String data =
+          Json.obj()
+              .raw("unsuitableCollateralValue", value(f.coin(), f.assets().quantities()))
+              .build();
+      return new JsonRpcError(3133, "The collateral contains non-ada assets.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();
