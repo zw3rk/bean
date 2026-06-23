@@ -95,8 +95,17 @@ public final class ImmutableDbBackfill {
     }
     long tipNo = tip.get().blockNo();
     long firstNo = tipNo - db.size() + 1; // blocks are contiguous (append enforces +1)
+    long total = tipNo - firstNo + 1;
+    long startNanos = System.nanoTime();
     long applied = 0;
+    long lastLogged = 0;
+    long lastSlot = 0;
     for (long n = firstNo; n <= tipNo; n++) {
+      long scanned = n - firstNo + 1;
+      if (scanned - lastLogged >= PROGRESS_BLOCKS) {
+        lastLogged = scanned;
+        logProgress(scanned, total, applied, lastSlot, startNanos);
+      }
       Optional<StoredBlock> sb = db.atNumber(n);
       if (sb.isEmpty()) {
         continue;
@@ -108,8 +117,25 @@ public final class ImmutableDbBackfill {
         }
         sink.accept(block.get());
         applied++;
+        lastSlot = block.get().point().slot();
       }
     }
     return applied;
+  }
+
+  /**
+   * Log a backfill progress line every {@link #PROGRESS_BLOCKS} blocks (a from-genesis fold is
+   * long).
+   */
+  private static final long PROGRESS_BLOCKS = 250_000;
+
+  private static void logProgress(
+      long scanned, long total, long applied, long lastSlot, long startNanos) {
+    double secs = (System.nanoTime() - startNanos) / 1e9;
+    long rate = (long) (scanned / Math.max(secs, 0.001));
+    long etaSec = rate > 0 ? (total - scanned) / rate : 0;
+    System.out.printf(
+        "[backfill] %,d/%,d blocks (%.1f%%) · %,d blk/s · ETA %dm%02ds · %,d applied · slot %,d%n",
+        scanned, total, 100.0 * scanned / total, rate, etaSec / 60, etaSec % 60, applied, lastSlot);
   }
 }
