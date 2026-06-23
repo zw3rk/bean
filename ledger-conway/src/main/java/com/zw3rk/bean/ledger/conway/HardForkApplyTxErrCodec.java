@@ -159,22 +159,12 @@ public final class HardForkApplyTxErrCodec {
           }
           return Optional.of(new ConwayApplyTxErr.VotersDoNotExist(voters));
         }
-        if (govTag == 5 && govLen == 2) { // DisallowedVoters [5, NonEmpty (Voter, GovActionId)]
-          long n = r.readArrayHeader();
-          List<ConwayApplyTxErr.VoterVote> votes = new ArrayList<>();
-          for (long i = 0; i < n; i++) {
-            r.readArrayHeader(); // (Voter, GovActionId) tuple
-            r.readArrayHeader(); // Voter [tag, hash]
-            int tag = (int) r.readUInt();
-            byte[] vh = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-            r.readArrayHeader(); // GovActionId [txId, index]
-            byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-            long ix = r.readUInt();
-            votes.add(
-                new ConwayApplyTxErr.VoterVote(
-                    new ConwayApplyTxErr.Voter(tag, vh), new Transaction.Input(txId, ix)));
-          }
-          return Optional.of(new ConwayApplyTxErr.DisallowedVoters(votes));
+        if (govLen == 2 && (govTag == 5 || govTag == 9)) { // (Voter, GovActionId) vote lists
+          List<ConwayApplyTxErr.VoterVote> votes = readVotes(r);
+          return Optional.of(
+              govTag == 5 // DisallowedVoters(5) / VotingOnExpiredGovAction(9)
+                  ? new ConwayApplyTxErr.DisallowedVoters(votes)
+                  : new ConwayApplyTxErr.VotingOnExpiredActions(votes));
         }
         return Optional.empty(); // other GOV failures not yet modelled
       }
@@ -526,20 +516,8 @@ public final class HardForkApplyTxErrCodec {
         }
         endColl(w, indef);
       }
-      case ConwayApplyTxErr.DisallowedVoters dv -> {
-        // ConwayGovFailure(3) → DisallowedVoters (GOV Sum 5) [5, NonEmpty (Voter, GovActionId)].
-        w.writeArrayHeader(2).writeUInt(3);
-        w.writeArrayHeader(2).writeUInt(5);
-        boolean indef = beginColl(w, dv.votes().size());
-        for (ConwayApplyTxErr.VoterVote vote : dv.votes()) {
-          w.writeArrayHeader(2); // (Voter, GovActionId) tuple
-          w.writeArrayHeader(2).writeUInt(vote.voter().tag()).writeBytes(vote.voter().hash());
-          w.writeArrayHeader(2)
-              .writeBytes(vote.proposal().txId())
-              .writeUInt(vote.proposal().index());
-        }
-        endColl(w, indef);
-      }
+      case ConwayApplyTxErr.DisallowedVoters dv -> writeVotes(w, 5, dv.votes());
+      case ConwayApplyTxErr.VotingOnExpiredActions ve -> writeVotes(w, 9, ve.votes());
       case ConwayApplyTxErr.OutputTooBig o -> {
         beginConwayUtxoFailure(w);
         // OutputTooBigUTxO [11, NonEmpty (Int, Int, TxOut)]; each TxOut a Babbage map
@@ -756,6 +734,43 @@ public final class HardForkApplyTxErrCodec {
       creds.add(readCredential(r));
     }
     return creds;
+  }
+
+  /**
+   * Write a GOV {@code (Voter, GovActionId)} vote list under {@code [3, [govTag, NonEmpty …]]} —
+   * the shape shared by {@code DisallowedVoters}(5) and {@code VotingOnExpiredGovAction}(9).
+   */
+  private static void writeVotes(CborWriter w, int govTag, List<ConwayApplyTxErr.VoterVote> votes) {
+    w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
+    w.writeArrayHeader(2).writeUInt(govTag);
+    boolean indef = beginColl(w, votes.size());
+    for (ConwayApplyTxErr.VoterVote vote : votes) {
+      w.writeArrayHeader(2); // (Voter, GovActionId) tuple
+      w.writeArrayHeader(2).writeUInt(vote.voter().tag()).writeBytes(vote.voter().hash());
+      w.writeArrayHeader(2).writeBytes(vote.proposal().txId()).writeUInt(vote.proposal().index());
+    }
+    endColl(w, indef);
+  }
+
+  /**
+   * Read a {@code NonEmpty (Voter, GovActionId)} vote list (the inverse of {@link #writeVotes}).
+   */
+  private static List<ConwayApplyTxErr.VoterVote> readVotes(CborReader r) {
+    long n = r.readArrayHeader();
+    List<ConwayApplyTxErr.VoterVote> votes = new ArrayList<>();
+    for (long i = 0; i < n; i++) {
+      r.readArrayHeader(); // (Voter, GovActionId) tuple
+      r.readArrayHeader(); // Voter [tag, hash]
+      int tag = (int) r.readUInt();
+      byte[] vh = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      r.readArrayHeader(); // GovActionId [txId, index]
+      byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      long ix = r.readUInt();
+      votes.add(
+          new ConwayApplyTxErr.VoterVote(
+              new ConwayApplyTxErr.Voter(tag, vh), new Transaction.Input(txId, ix)));
+    }
+    return votes;
   }
 
   /** Read a single {@code Credential} {@code [kind, hash]} (kind 0=KeyHashObj, 1=ScriptHashObj). */

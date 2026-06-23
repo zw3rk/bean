@@ -568,24 +568,14 @@ final class OgmiosRpc {
           3167, "The transaction includes votes from voters that do not exist.", data);
     }
     if (decoded instanceof ConwayApplyTxErr.DisallowedVoters f) {
-      Json.Arr votes = Json.arr();
-      for (ConwayApplyTxErr.VoterVote vote : f.votes()) {
-        votes.raw(
-            Json.obj()
-                .raw(
-                    "proposal",
-                    Json.obj()
-                        .raw(
-                            "transaction",
-                            Json.obj().str("id", HEX.formatHex(vote.proposal().txId())).build())
-                        .num("index", vote.proposal().index())
-                        .build())
-                .raw("voter", voterJson(vote.voter()))
-                .build());
-      }
-      String data = Json.obj().raw("unauthorizedVotes", votes.build()).build();
+      String data = Json.obj().raw("unauthorizedVotes", votesArray(f.votes())).build();
       return new JsonRpcError(
           3137, "Some voters are not authorized to vote on the given proposals.", data);
+    }
+    if (decoded instanceof ConwayApplyTxErr.VotingOnExpiredActions f) {
+      String data = Json.obj().raw("invalidVotes", votesArray(f.votes())).build();
+      return new JsonRpcError(
+          3160, "Some votes are cast on governance actions that have expired.", data);
     }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
@@ -645,6 +635,26 @@ final class OgmiosRpc {
         .str("id", HEX.formatHex(c.hash()))
         .str("from", c.kind() == 0 ? "verificationKey" : "script")
         .build();
+  }
+
+  /** An Ogmios array of {@code {proposal, voter}} votes (shared by 3137 / 3160). */
+  private static String votesArray(List<ConwayApplyTxErr.VoterVote> votes) {
+    Json.Arr arr = Json.arr();
+    for (ConwayApplyTxErr.VoterVote vote : votes) {
+      arr.raw(
+          Json.obj()
+              .raw(
+                  "proposal",
+                  Json.obj()
+                      .raw(
+                          "transaction",
+                          Json.obj().str("id", HEX.formatHex(vote.proposal().txId())).build())
+                      .num("index", vote.proposal().index())
+                      .build())
+              .raw("voter", voterJson(vote.voter()))
+              .build());
+    }
+    return arr.build();
   }
 
   /**

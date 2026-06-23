@@ -72,7 +72,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.GovActionsDoNotExist,
         ConwayApplyTxErr.DRepIncorrectDeposit,
         ConwayApplyTxErr.VotersDoNotExist,
-        ConwayApplyTxErr.DisallowedVoters {
+        ConwayApplyTxErr.DisallowedVoters,
+        ConwayApplyTxErr.VotingOnExpiredActions {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -451,6 +452,17 @@ public sealed interface ConwayApplyTxErr
    */
   record DisallowedVoters(List<VoterVote> votes) implements ConwayApplyTxErr {
     public DisallowedVoters {
+      votes = List.copyOf(votes);
+    }
+  }
+
+  /**
+   * {@code ConwayGovPredFailure.VotingOnExpiredGovAction} (GOV Sum 9) — votes cast on governance
+   * actions that have already expired. A {@code NonEmpty (Voter, GovActionId)} (same shape as
+   * {@link DisallowedVoters}). Maps to 3160 {@code {invalidVotes:[{proposal, voter}]}}.
+   */
+  record VotingOnExpiredActions(List<VoterVote> votes) implements ConwayApplyTxErr {
+    public VotingOnExpiredActions {
       votes = List.copyOf(votes);
     }
   }
