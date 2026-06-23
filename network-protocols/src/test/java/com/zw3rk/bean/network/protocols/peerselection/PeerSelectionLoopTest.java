@@ -224,7 +224,8 @@ final class PeerSelectionLoopTest {
     for (int i = 1; i <= n; i++) {
       roots.add(new PeerAddress.Ipv4(0x0A000000L + i, 3001)); // distinct churnable root peers
     }
-    // Every peer fails to connect → after MAX_CONNECT_RETRIES it is forgotten + cooled off + dropped
+    // Every peer fails to connect → after MAX_CONNECT_RETRIES it is forgotten + cooled off +
+    // dropped
     // from known; the cool-off map accrues all n distinct addresses and must evict down to the cap.
     FakeCm cm = new FakeCm(new java.util.HashSet<>(roots), List.of());
     PeerSelectionLoop loop =
