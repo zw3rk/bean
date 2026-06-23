@@ -56,6 +56,22 @@ export default {
           ),
         );
 
+      if (p === "/v1/pools")
+        return json(
+          await query(
+            env,
+            `SELECT e.pool_id AS pool_id, e.network AS network, e.blocks AS blocks,
+                    coalesce(d.ticker, '') AS ticker, coalesce(d.pool_name, '') AS pool_name
+             FROM (
+               SELECT JSONExtractString(payload, 'issuer_vkey_hash') AS pool_id, network, count() AS blocks
+               FROM sentry.events WHERE event_kind = 'block_header_seen'
+                 AND JSONExtractString(payload, 'issuer_vkey_hash') != ''
+               GROUP BY pool_id, network) e
+             LEFT JOIN sentry.pool_dim d ON d.pool_id = e.pool_id
+             ORDER BY blocks DESC LIMIT 100`,
+          ),
+        );
+
       if (p === "/v1/forks")
         return json(
           await query(
