@@ -363,6 +363,27 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_delegFailures_conformToSchema() {
+    // DELEG sub-tree (CERTS→CertFailure→DelegFailure): the five direct-data variants.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.StakeKeyAlreadyRegistered(
+                new ConwayApplyTxErr.Cred(0, hash(28, 0x51)))));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.StakeKeyNotRegistered(
+                new ConwayApplyTxErr.Cred(1, hash(28, 0x52)))));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.StakeKeyNonZeroBalance(1_500_000)));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.DelegateeStakePoolNotRegistered(hash(28, 0x53))));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.DelegDepositMismatch(2_000_000, 2_500_000)));
+  }
+
+  @Test
   void submitTransactionReject_refScriptsTooLarge_conformsToSchema() {
     // LEDGER ConwayTxRefScriptsSizeTooBig(6): ToGroup Mismatch Int (both values) → 3166.
     assertRejectConforms(

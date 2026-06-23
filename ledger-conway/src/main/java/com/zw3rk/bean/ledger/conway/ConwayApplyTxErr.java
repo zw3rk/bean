@@ -74,7 +74,12 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.VotersDoNotExist,
         ConwayApplyTxErr.DisallowedVoters,
         ConwayApplyTxErr.VotingOnExpiredActions,
-        ConwayApplyTxErr.RefScriptsSizeTooBig {
+        ConwayApplyTxErr.RefScriptsSizeTooBig,
+        ConwayApplyTxErr.StakeKeyAlreadyRegistered,
+        ConwayApplyTxErr.StakeKeyNotRegistered,
+        ConwayApplyTxErr.StakeKeyNonZeroBalance,
+        ConwayApplyTxErr.DelegateeStakePoolNotRegistered,
+        ConwayApplyTxErr.DelegDepositMismatch {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -475,6 +480,37 @@ public sealed interface ConwayApplyTxErr
    * {measuredReferenceScriptsSize, maximumReferenceScriptsSize}}.
    */
   record RefScriptsSizeTooBig(long measured, long max) implements ConwayApplyTxErr {}
+
+  // ── DELEG failures (CERTS(2)→CertFailure(1)→DelegFailure(1)→tag); ConwayDelegPredFailure ──
+
+  /** {@code StakeKeyRegisteredDELEG} (DELEG Sum 2) — a stake credential is already registered. */
+  record StakeKeyAlreadyRegistered(Cred cred) implements ConwayApplyTxErr {}
+
+  /** {@code StakeKeyNotRegisteredDELEG} (DELEG Sum 3) — a stake credential is not registered. */
+  record StakeKeyNotRegistered(Cred cred) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code StakeKeyHasNonZeroAccountBalanceDELEG} (DELEG Sum 4) — deregistering a stake credential
+   * whose reward account still holds a non-zero {@code balance}. Maps to 3147.
+   */
+  record StakeKeyNonZeroBalance(long balance) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code DelegateeStakePoolNotRegisteredDELEG} (DELEG Sum 6) — delegating to a stake pool that is
+   * not registered. Carries the pool's 28-byte key hash (rendered as a Bech32 {@code pool1…} id).
+   */
+  record DelegateeStakePoolNotRegistered(byte[] poolKeyHash) implements ConwayApplyTxErr {
+    public DelegateeStakePoolNotRegistered {
+      poolKeyHash = poolKeyHash.clone();
+    }
+  }
+
+  /**
+   * {@code DepositIncorrectDELEG} (DELEG Sum 7) — a stake-credential registration deposit that does
+   * not match the required amount. A {@code Mismatch Coin} ({@code ToGroup} → {@code [provided,
+   * expected]}). Maps to 3151 {@code {providedDeposit, expectedDeposit}}.
+   */
+  record DelegDepositMismatch(long provided, long expected) implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

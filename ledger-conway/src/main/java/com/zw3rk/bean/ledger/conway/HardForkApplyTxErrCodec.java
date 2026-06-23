@@ -177,34 +177,39 @@ public final class HardForkApplyTxErrCodec {
         long max = r.readUInt();
         return Optional.of(new ConwayApplyTxErr.RefScriptsSizeTooBig(measured, max));
       }
-      if (ledgerTag == 2) { // ConwayCertsFailure → CertFailure(1) → GovCertFailure(3) → GOVCERT
+      if (ledgerTag == 2) { // ConwayCertsFailure → CertFailure(1) → ConwayCertPredFailure[certTag]
         r.readArrayHeader();
         if (r.readUInt() != 1) {
           return Optional.empty(); // only CertFailure
         }
         r.readArrayHeader();
-        if (r.readUInt() != 3) {
-          return Optional.empty(); // only GovCertFailure
+        long certTag = r.readUInt(); // DelegFailure(1) / PoolFailure(2) / GovCertFailure(3)
+        if (certTag == 1) { // DelegFailure → ConwayDelegPredFailure [delegTag, …]
+          long delegLen = r.readArrayHeader();
+          long delegTag = r.readUInt();
+          return decodeDelegFailure(r, delegTag, delegLen);
         }
-        long govcertLen = r.readArrayHeader();
-        long govcertTag = r.readUInt();
-        if (govcertTag == 2 && govcertLen == 3) { // DRepIncorrectDeposit [2, provided, expected]
-          long provided = r.readUInt();
-          long expected = r.readUInt();
-          return Optional.of(new ConwayApplyTxErr.DRepIncorrectDeposit(provided, expected));
+        if (certTag == 3) { // GovCertFailure → ConwayGovCertPredFailure [govcertTag, …]
+          long govcertLen = r.readArrayHeader();
+          long govcertTag = r.readUInt();
+          if (govcertTag == 2 && govcertLen == 3) { // DRepIncorrectDeposit [2, provided, expected]
+            long provided = r.readUInt();
+            long expected = r.readUInt();
+            return Optional.of(new ConwayApplyTxErr.DRepIncorrectDeposit(provided, expected));
+          }
+          if (govcertLen == 2
+              && (govcertTag == 0 || govcertTag == 1 || govcertTag == 3 || govcertTag == 5)) {
+            ConwayApplyTxErr.Cred cred = readCredential(r);
+            return Optional.of(
+                switch ((int) govcertTag) {
+                  case 0 -> new ConwayApplyTxErr.DRepAlreadyRegistered(cred);
+                  case 1 -> new ConwayApplyTxErr.DRepNotRegistered(cred);
+                  case 3 -> new ConwayApplyTxErr.CommitteeHasPreviouslyResigned(cred);
+                  default -> new ConwayApplyTxErr.UnknownCommitteeMember(cred); // 5
+                });
+          }
         }
-        if (govcertLen == 2
-            && (govcertTag == 0 || govcertTag == 1 || govcertTag == 3 || govcertTag == 5)) {
-          ConwayApplyTxErr.Cred cred = readCredential(r);
-          return Optional.of(
-              switch ((int) govcertTag) {
-                case 0 -> new ConwayApplyTxErr.DRepAlreadyRegistered(cred);
-                case 1 -> new ConwayApplyTxErr.DRepNotRegistered(cred);
-                case 3 -> new ConwayApplyTxErr.CommitteeHasPreviouslyResigned(cred);
-                default -> new ConwayApplyTxErr.UnknownCommitteeMember(cred); // 5
-              });
-        }
-        return Optional.empty(); // other CERTS/GOVCERT failures not yet modelled
+        return Optional.empty(); // other CERTS failures not yet modelled
       }
       if (ledgerTag != 1) {
         return Optional.empty(); // ConwayCertsFailure(2) + other LEDGER failures not yet modelled
@@ -470,6 +475,28 @@ public final class HardForkApplyTxErrCodec {
           w.writeArrayHeader(2).writeUInt(c.kind()).writeBytes(c.hash()); // [kind, hash]
         }
         endColl(w, indef);
+      }
+      case ConwayApplyTxErr.StakeKeyAlreadyRegistered sar -> {
+        beginDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(2); // [2, Credential]
+        w.writeArrayHeader(2).writeUInt(sar.cred().kind()).writeBytes(sar.cred().hash());
+      }
+      case ConwayApplyTxErr.StakeKeyNotRegistered snr -> {
+        beginDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(3); // [3, Credential]
+        w.writeArrayHeader(2).writeUInt(snr.cred().kind()).writeBytes(snr.cred().hash());
+      }
+      case ConwayApplyTxErr.StakeKeyNonZeroBalance snb -> {
+        beginDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(4).writeUInt(snb.balance()); // [4, Coin]
+      }
+      case ConwayApplyTxErr.DelegateeStakePoolNotRegistered dsp -> {
+        beginDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(6).writeBytes(dsp.poolKeyHash()); // [6, KeyHash]
+      }
+      case ConwayApplyTxErr.DelegDepositMismatch ddm -> {
+        beginDelegFailure(w);
+        w.writeArrayHeader(3).writeUInt(7).writeUInt(ddm.provided()).writeUInt(ddm.expected());
       }
       case ConwayApplyTxErr.DRepAlreadyRegistered dar -> writeGovCertCred(w, 0, dar.drep());
       case ConwayApplyTxErr.DRepNotRegistered dnr -> writeGovCertCred(w, 1, dnr.drep());
@@ -783,12 +810,45 @@ public final class HardForkApplyTxErrCodec {
     return votes;
   }
 
+  /**
+   * Decode a {@code ConwayDelegPredFailure} {@code [delegTag, …]} (the DELEG sub-rule, reached via
+   * CERTS→CertFailure→DelegFailure). Tags from cardano-ledger Conway {@code Rules/Deleg.hs}.
+   */
+  private static Optional<ConwayApplyTxErr> decodeDelegFailure(
+      CborReader r, long delegTag, long delegLen) {
+    if (delegTag == 7 && delegLen == 3) { // DepositIncorrectDELEG [7, provided, expected] (ToGroup)
+      long provided = r.readUInt();
+      long expected = r.readUInt();
+      return Optional.of(new ConwayApplyTxErr.DelegDepositMismatch(provided, expected));
+    }
+    if (delegLen != 2) {
+      return Optional.empty();
+    }
+    return switch ((int) delegTag) {
+      case 2 -> Optional.of(new ConwayApplyTxErr.StakeKeyAlreadyRegistered(readCredential(r)));
+      case 3 -> Optional.of(new ConwayApplyTxErr.StakeKeyNotRegistered(readCredential(r)));
+      case 4 -> Optional.of(new ConwayApplyTxErr.StakeKeyNonZeroBalance(r.readUInt())); // Coin
+      case 6 -> // DelegateeStakePoolNotRegisteredDELEG (KeyHash StakePool)
+          Optional.of(
+              new ConwayApplyTxErr.DelegateeStakePoolNotRegistered(
+                  r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+      default -> Optional.empty();
+    };
+  }
+
   /** Read a single {@code Credential} {@code [kind, hash]} (kind 0=KeyHashObj, 1=ScriptHashObj). */
   private static ConwayApplyTxErr.Cred readCredential(CborReader r) {
     r.readArrayHeader(); // [kind, hash]
     int kind = (int) r.readUInt();
     byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
     return new ConwayApplyTxErr.Cred(kind, hash);
+  }
+
+  /** Write the {@code ConwayCertsFailure(2) → CertFailure(1) → DelegFailure(1)} envelope prefix. */
+  private static void beginDelegFailure(CborWriter w) {
+    w.writeArrayHeader(2).writeUInt(2); // ConwayCertsFailure
+    w.writeArrayHeader(2).writeUInt(1); // CertFailure
+    w.writeArrayHeader(2).writeUInt(1); // DelegFailure
   }
 
   /**

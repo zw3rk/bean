@@ -577,6 +577,44 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3160, "Some votes are cast on governance actions that have expired.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.StakeKeyAlreadyRegistered f) {
+      String data =
+          Json.obj()
+              .str("knownCredential", HEX.formatHex(f.cred().hash()))
+              .str("from", f.cred().kind() == 0 ? "verificationKey" : "script")
+              .build();
+      return new JsonRpcError(3145, "The stake credential is already registered.", data);
+    }
+    if (decoded instanceof ConwayApplyTxErr.StakeKeyNotRegistered f) {
+      String data =
+          Json.obj()
+              .str("unknownCredential", HEX.formatHex(f.cred().hash()))
+              .str("from", f.cred().kind() == 0 ? "verificationKey" : "script")
+              .build();
+      return new JsonRpcError(3146, "The stake credential is not registered.", data);
+    }
+    if (decoded instanceof ConwayApplyTxErr.StakeKeyNonZeroBalance f) {
+      String data = Json.obj().raw("nonEmptyRewardAccountBalance", ada(f.balance())).build();
+      return new JsonRpcError(
+          3147, "The stake credential's reward account still holds a balance.", data);
+    }
+    if (decoded instanceof ConwayApplyTxErr.DelegateeStakePoolNotRegistered f) {
+      String data =
+          Json.obj().str("unknownStakePool", Bech32.encode("pool", f.poolKeyHash())).build();
+      return new JsonRpcError(
+          3140, "The transaction delegates to a stake pool that is not registered.", data);
+    }
+    if (decoded instanceof ConwayApplyTxErr.DelegDepositMismatch f) {
+      String data =
+          Json.obj()
+              .raw("providedDeposit", ada(f.provided()))
+              .raw("expectedDeposit", ada(f.expected()))
+              .build();
+      return new JsonRpcError(
+          3151,
+          "The stake-credential registration deposit does not match the required amount.",
+          data);
+    }
     if (decoded instanceof ConwayApplyTxErr.RefScriptsSizeTooBig f) {
       String data =
           Json.obj()
