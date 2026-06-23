@@ -528,6 +528,14 @@ final class OgmiosRpc {
           "The transaction references an unknown constitutional-committee member.",
           Json.obj().raw("unknownConstitutionalCommitteeMember", credJson(f.member())).build());
     }
+    if (decoded instanceof ConwayApplyTxErr.CommitteeHasPreviouslyResigned f) {
+      String data =
+          Json.obj()
+              .raw("alreadyRetiredMembers", Json.arr().raw(credJson(f.member())).build())
+              .build();
+      return new JsonRpcError(
+          3157, "A committee member named in the update has already resigned.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

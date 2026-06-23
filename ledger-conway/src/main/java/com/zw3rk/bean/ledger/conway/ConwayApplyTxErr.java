@@ -67,7 +67,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.ConflictingCommitteeUpdate,
         ConwayApplyTxErr.DRepAlreadyRegistered,
         ConwayApplyTxErr.DRepNotRegistered,
-        ConwayApplyTxErr.UnknownCommitteeMember {
+        ConwayApplyTxErr.UnknownCommitteeMember,
+        ConwayApplyTxErr.CommitteeHasPreviouslyResigned {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -390,6 +391,11 @@ public sealed interface ConwayApplyTxErr
    * {@code ConwayCommitteeIsUnknown} (GOVCERT Sum 5) — an unknown constitutional-committee member.
    */
   record UnknownCommitteeMember(Cred member) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayCommitteeHasPreviouslyResigned} (GOVCERT Sum 3) — a member who already resigned.
+   */
+  record CommitteeHasPreviouslyResigned(Cred member) implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

@@ -363,6 +363,14 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_committeeHasResigned_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.CommitteeHasPreviouslyResigned(
+                new ConwayApplyTxErr.Cred(1, hash(28, 0x0A)))));
+  }
+
+  @Test
   void submitTransactionReject_conflictingCommitteeUpdate_conformsToSchema() {
     // GOV ConflictingCommitteeUpdate(6): Set Credential → 3156 {conflictingMembers:[{id,from}]}.
     assertRejectConforms(
