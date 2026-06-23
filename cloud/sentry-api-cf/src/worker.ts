@@ -98,16 +98,18 @@ async function handle(req: Request, env: Env): Promise<Response> {
         return json(
           await query(
             env,
-            // Dedup the ReplacingMergeTree (the forktracker full-reloads it) by branch identity, and
-            // show the most recent forks that actually competed (≥2 distinct branches).
-            `SELECT network, fork_anchor, role, branch_tip,
-                    max(length_blocks) AS length_blocks, max(tip_slot) AS tip_slot
+            // Real competing forks only — those that produced a loser (the forktracker re-records a
+            // winner each pass as its tip advances, so collapse to the latest branch per role).
+            `SELECT network, fork_anchor, role,
+                    argMax(branch_tip, tip_slot) AS branch_tip,
+                    argMax(length_blocks, tip_slot) AS length_blocks,
+                    max(tip_slot) AS tip_slot
              FROM sentry.fork_branch
              WHERE fork_anchor IN (
                SELECT fork_anchor FROM sentry.fork_branch
-               GROUP BY fork_anchor HAVING uniqExact(branch_tip) >= 2
+               GROUP BY fork_anchor HAVING uniqExactIf(branch_tip, role = 'loser') >= 1
                ORDER BY max(tip_slot) DESC LIMIT 8)
-             GROUP BY network, fork_anchor, role, branch_tip
+             GROUP BY network, fork_anchor, role
              ORDER BY tip_slot DESC, role`,
           ),
         );
