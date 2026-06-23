@@ -79,7 +79,9 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.StakeKeyNotRegistered,
         ConwayApplyTxErr.StakeKeyNonZeroBalance,
         ConwayApplyTxErr.DelegateeStakePoolNotRegistered,
-        ConwayApplyTxErr.DelegDepositMismatch {
+        ConwayApplyTxErr.DelegDepositMismatch,
+        ConwayApplyTxErr.PoolNotRegistered,
+        ConwayApplyTxErr.StakePoolCostTooLow {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -511,6 +513,26 @@ public sealed interface ConwayApplyTxErr
    * expected]}). Maps to 3151 {@code {providedDeposit, expectedDeposit}}.
    */
   record DelegDepositMismatch(long provided, long expected) implements ConwayApplyTxErr {}
+
+  // ── POOL failures (CERTS(2)→CertFailure(1)→PoolFailure(2)→tag); ShelleyPoolPredFailure ──
+
+  /**
+   * {@code StakePoolNotRegisteredOnKeyPOOL} (POOL Sum 0) — a certificate references a stake pool
+   * whose key is not registered. Carries the pool's 28-byte key hash (Bech32 {@code pool1…} id).
+   * Maps to 3140 {@code {unknownStakePool}}.
+   */
+  record PoolNotRegistered(byte[] poolKeyHash) implements ConwayApplyTxErr {
+    public PoolNotRegistered {
+      poolKeyHash = poolKeyHash.clone();
+    }
+  }
+
+  /**
+   * {@code StakePoolCostTooLowPOOL} (POOL Sum 3) — a pool registration declares a cost below the
+   * protocol minimum. A {@code Mismatch Coin} ({@code ToGroup} → {@code [declared, minimum]}). Maps
+   * to 3143 {@code {declaredStakePoolCost, minimumStakePoolCost}}.
+   */
+  record StakePoolCostTooLow(long declared, long minimum) implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

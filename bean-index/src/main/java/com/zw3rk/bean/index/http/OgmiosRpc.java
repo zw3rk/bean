@@ -615,6 +615,21 @@ final class OgmiosRpc {
           "The stake-credential registration deposit does not match the required amount.",
           data);
     }
+    if (decoded instanceof ConwayApplyTxErr.PoolNotRegistered f) {
+      String data =
+          Json.obj().str("unknownStakePool", Bech32.encode("pool", f.poolKeyHash())).build();
+      return new JsonRpcError(
+          3140, "The certificate references a stake pool that is not registered.", data);
+    }
+    if (decoded instanceof ConwayApplyTxErr.StakePoolCostTooLow f) {
+      String data =
+          Json.obj()
+              .raw("declaredStakePoolCost", ada(f.declared()))
+              .raw("minimumStakePoolCost", ada(f.minimum()))
+              .build();
+      return new JsonRpcError(
+          3143, "The stake pool's declared cost is below the protocol minimum.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.RefScriptsSizeTooBig f) {
       String data =
           Json.obj()

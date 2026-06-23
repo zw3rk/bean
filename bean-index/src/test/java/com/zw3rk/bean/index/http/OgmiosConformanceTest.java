@@ -363,6 +363,16 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_poolFailures_conformToSchema() {
+    // POOL sub-tree (CERTS→CertFailure→PoolFailure): NotRegistered(0) → 3140, CostTooLow(3) → 3143.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.PoolNotRegistered(hash(28, 0x61))));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.StakePoolCostTooLow(170_000_000, 340_000_000)));
+  }
+
+  @Test
   void submitTransactionReject_delegFailures_conformToSchema() {
     // DELEG sub-tree (CERTS→CertFailure→DelegFailure): the five direct-data variants.
     assertRejectConforms(

@@ -189,6 +189,21 @@ public final class HardForkApplyTxErrCodec {
           long delegTag = r.readUInt();
           return decodeDelegFailure(r, delegTag, delegLen);
         }
+        if (certTag == 2) { // PoolFailure → ShelleyPoolPredFailure [poolTag, …]
+          long poolLen = r.readArrayHeader();
+          long poolTag = r.readUInt();
+          if (poolTag == 0 && poolLen == 2) { // StakePoolNotRegisteredOnKeyPOOL [0, KeyHash]
+            return Optional.of(
+                new ConwayApplyTxErr.PoolNotRegistered(
+                    r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+          }
+          if (poolTag == 3 && poolLen == 3) { // StakePoolCostTooLowPOOL [3, declared, minimum]
+            long declared = r.readUInt();
+            long minimum = r.readUInt();
+            return Optional.of(new ConwayApplyTxErr.StakePoolCostTooLow(declared, minimum));
+          }
+          return Optional.empty();
+        }
         if (certTag == 3) { // GovCertFailure → ConwayGovCertPredFailure [govcertTag, …]
           long govcertLen = r.readArrayHeader();
           long govcertTag = r.readUInt();
@@ -497,6 +512,14 @@ public final class HardForkApplyTxErrCodec {
       case ConwayApplyTxErr.DelegDepositMismatch ddm -> {
         beginDelegFailure(w);
         w.writeArrayHeader(3).writeUInt(7).writeUInt(ddm.provided()).writeUInt(ddm.expected());
+      }
+      case ConwayApplyTxErr.PoolNotRegistered pnr -> {
+        beginPoolFailure(w);
+        w.writeArrayHeader(2).writeUInt(0).writeBytes(pnr.poolKeyHash()); // [0, KeyHash]
+      }
+      case ConwayApplyTxErr.StakePoolCostTooLow sct -> {
+        beginPoolFailure(w);
+        w.writeArrayHeader(3).writeUInt(3).writeUInt(sct.declared()).writeUInt(sct.minimum());
       }
       case ConwayApplyTxErr.DRepAlreadyRegistered dar -> writeGovCertCred(w, 0, dar.drep());
       case ConwayApplyTxErr.DRepNotRegistered dnr -> writeGovCertCred(w, 1, dnr.drep());
@@ -849,6 +872,13 @@ public final class HardForkApplyTxErrCodec {
     w.writeArrayHeader(2).writeUInt(2); // ConwayCertsFailure
     w.writeArrayHeader(2).writeUInt(1); // CertFailure
     w.writeArrayHeader(2).writeUInt(1); // DelegFailure
+  }
+
+  /** Write the {@code ConwayCertsFailure(2) → CertFailure(1) → PoolFailure(2)} envelope prefix. */
+  private static void beginPoolFailure(CborWriter w) {
+    w.writeArrayHeader(2).writeUInt(2); // ConwayCertsFailure
+    w.writeArrayHeader(2).writeUInt(1); // CertFailure
+    w.writeArrayHeader(2).writeUInt(2); // PoolFailure
   }
 
   /**
