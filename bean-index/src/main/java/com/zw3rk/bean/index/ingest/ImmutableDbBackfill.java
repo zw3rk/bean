@@ -124,6 +124,85 @@ public final class ImmutableDbBackfill {
   }
 
   /**
+   * Live-following backfill (#129, ADR-0021): fold blocks as the {@link ImmutableDb} <b>grows</b> —
+   * a concurrent {@code FromGenesisSyncMain} writes (and, with {@code --history-retention},
+   * truncates <em>behind</em>) the db while this folds the window into the index. This is
+   * "fold-during-sync": the index never needs the whole chain on disk at once, only the retention
+   * window.
+   *
+   * <p>Each pass folds {@code max(lastFolded+1, firstNo) .. tip}, then re-reads the (grown) tip; it
+   * returns when {@code syncing} reports the writer is done <em>and</em> the fold has caught the
+   * tip. The fold is decode-only and outruns the validating writer, so with an adequate window it
+   * stays ahead of the prune horizon; if it ever falls behind ({@code lastFolded+1 < firstNo}) the
+   * pruned blocks are irrecoverable and it throws, telling the operator to widen the window.
+   *
+   * @param syncing true while the writer is still appending; once it returns false and the fold has
+   *     reached the tip, the live fold completes.
+   * @param pollMillis idle sleep between tip re-reads when caught up but still syncing.
+   */
+  public static long runLive(
+      ImmutableDb db,
+      java.util.function.Consumer<IngestBlock> sink,
+      BlockDecoder decoder,
+      java.util.function.BooleanSupplier syncing,
+      long pollMillis) {
+    long startNanos = System.nanoTime();
+    long lastFolded = -1; // highest block number folded so far (-1 = none)
+    long applied = 0;
+    long lastSlot = 0;
+    long lastLogged = 0;
+    while (true) {
+      Optional<StoredBlock> tip = db.tip();
+      long tipNo = tip.map(StoredBlock::blockNo).orElse(-1L);
+      if (tipNo <= lastFolded) {
+        if (!syncing.getAsBoolean()) {
+          return applied; // writer done and we are caught up
+        }
+        sleep(pollMillis); // caught up but more is coming
+        continue;
+      }
+      long firstNo = tipNo - db.size() + 1; // blocks are contiguous (append enforces +1)
+      if (lastFolded >= 0 && lastFolded + 1 < firstNo) {
+        throw new IllegalStateException(
+            "live backfill fell behind the prune horizon: folded through "
+                + lastFolded
+                + " but the db now starts at "
+                + firstNo
+                + " — widen --history-retention");
+      }
+      for (long n = Math.max(lastFolded + 1, firstNo); n <= tipNo; n++) {
+        lastFolded = n;
+        Optional<StoredBlock> sb = db.atNumber(n);
+        if (sb.isEmpty()) {
+          continue;
+        }
+        Optional<IngestBlock> block = decoder.decode(sb.get());
+        if (block.isPresent()) {
+          sink.accept(block.get());
+          applied++;
+          lastSlot = block.get().point().slot();
+          if (applied - lastLogged >= PROGRESS_BLOCKS) {
+            lastLogged = applied;
+            logProgress(applied, tipNo, applied, lastSlot, startNanos);
+          }
+        }
+      }
+    }
+  }
+
+  private static void sleep(long millis) {
+    if (millis <= 0) {
+      return;
+    }
+    try {
+      Thread.sleep(millis);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted while live-following the block store", e);
+    }
+  }
+
+  /**
    * Log a backfill progress line every {@link #PROGRESS_BLOCKS} blocks (a from-genesis fold is
    * long).
    */

@@ -149,6 +149,26 @@ optimize the *measured* dominant consumer, not the assumed one.
 - The "measure → change → re-measure" discipline is retained: every fix lands with a before/after
   profile (tracked as tasks #119–#125).
 
+## Fold-during-sync (#129)
+
+To avoid landing the whole chain on disk before folding, `bean-index` folds **as the sync runs**.
+`ImmutableDbBackfill.runLive` (tested) is the index-side primitive: it folds `max(lastFolded+1,
+firstNo) .. tip`, re-reads the (grown) tip, and returns when the writer signals done and the fold has
+caught up — throwing if it falls behind a prune horizon. Two orchestrations sit on top:
+
+- **Same-process (recommended).** One process, one `ImmutableDb`: a writer thread runs the
+  from-genesis sync engine (appending; `blockCount`/index are volatile, so the reader sees growth)
+  and a reader thread runs `runLive`. Needs a small app module **above both** `node-app` (the sync)
+  and `bean-index` (the index) — ADR-0011 keeps `node-app` index-free, so the dependency points the
+  right way only from a new top leaf, not from `node-app`.
+- **Inter-process.** `FromGenesisSyncMain` writes; a separate `bean-index` process `runLive`-follows.
+  `ImmutableDb` loads its index once at open, so the reader process must **rescan the growing segment
+  files** on each poll (a refresh method) — more work than the same-process path.
+
+Combined with `FromGenesisSyncMain --history-retention` (the truncation work), either keeps only the
+retention window + the index on disk — the "no full `ImmutableDb`" goal. The primitive + this design
+are done; wiring the chosen orchestration into a runnable binary is the follow-on milestone.
+
 ## References
 
 - [ADR-0006](0006-off-heap-storage.md) — off-heap storage (the genesis-scale half).

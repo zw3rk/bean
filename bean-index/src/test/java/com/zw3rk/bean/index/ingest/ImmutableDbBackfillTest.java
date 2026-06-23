@@ -26,9 +26,11 @@ import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -55,6 +57,52 @@ final class ImmutableDbBackfillTest {
 
       assertEquals(3, applied);
       assertEquals(new IndexPoint(300, Fixtures.hash32(0xC)), idx.tip().orElseThrow());
+    }
+  }
+
+  @Test
+  void liveFollowFoldsTheWholeDbWhenAlreadyCaughtUp() {
+    // #129: runLive with the writer already done folds the existing window and terminates.
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-live1.dat"))) {
+      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+
+      List<IngestBlock> folded = new ArrayList<>();
+      long applied = ImmutableDbBackfill.runLive(db, folded::add, STUB, () -> false, 0);
+
+      assertEquals(3, applied);
+      assertEquals(3, folded.size());
+      assertEquals(300, folded.get(2).point().slot());
+    }
+  }
+
+  @Test
+  void liveFollowFoldsBlocksAppendedAfterTheFoldStarts() {
+    // #129: the heart of fold-during-sync — blocks that land WHILE the fold is running get folded.
+    // Drive the growth deterministically through the `syncing` poll (a block appended per poll),
+    // so the test exercises the multi-pass live loop with no threads / no timing flakiness.
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-live2.dat"))) {
+      db.append(
+          0, 0, Fixtures.hash32(0), new byte[] {1}, new byte[] {2}); // 1 block before the fold
+
+      List<IngestBlock> folded = new ArrayList<>();
+      int[] toAppend = {3}; // append 3 more, one per "still syncing" poll, then signal done
+      BooleanSupplier syncing =
+          () -> {
+            if (toAppend[0] == 0) {
+              return false;
+            }
+            long n = 4 - toAppend[0]; // 1, 2, 3
+            db.append(n, n * 10, Fixtures.hash32((int) n), new byte[] {1}, new byte[] {2});
+            toAppend[0]--;
+            return true;
+          };
+
+      long applied = ImmutableDbBackfill.runLive(db, folded::add, STUB, syncing, 0);
+
+      assertEquals(4, applied); // the pre-existing block + the 3 appended during the live fold
+      assertEquals(List.of(0L, 1L, 2L, 3L), folded.stream().map(b -> b.blockNo()).toList());
     }
   }
 
