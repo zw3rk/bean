@@ -77,6 +77,14 @@ nix develop -c gradle --no-daemon :node-app:integrationTest \
   -Dcardano.bean.preprod.vrf.chunks=6000 --offline --console=plain --rerun-tasks
 ```
 
+**Cross-network — Preview (chunks = 27000, all 26 725 local chunks → epoch 1336) — VERIFIED, 0
+failures.** The runbook §2.1 requires **Preprod _and_ Preview**. Preview begins at Alonzo (no
+Byron/Shelley/Allegra/Mary), so it complements preprod by exercising the **TPraos→Praos** crossing
+on a second network with a different η₀: **4 406 762 blocks** verified from the preview Shelley η₀
+(13 012 Alonzo TPraos + 4 393 750 Babbage→Conway Praos) through epoch 1336. `tests=1 failures=0` ·
+`BUILD SUCCESSFUL in 23m 6s` (`PreviewGenesisVrfIT`). Combined with preprod: **~9.26M blocks across
+every epoch boundary on both testnets, 0 VRF/nonce failures.**
+
 ## Scope — what this does and does not cover
 
 - **Covered (this run):** the epoch-nonce chain from genesis + every block's VRF certificate,
