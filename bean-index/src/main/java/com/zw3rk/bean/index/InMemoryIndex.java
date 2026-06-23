@@ -27,17 +27,16 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.Set;
 
 /**
  * The Tier-1 multi-key index, held in memory (ADR-0011). It folds decoded Conway blocks into the
@@ -66,13 +65,13 @@ public final class InMemoryIndex implements QueryIndex {
 
   // --- the match set + its secondary indexes (mutable, single-writer) ---------------------------
   private final Map<OutputRef, Match> matches = new HashMap<>();
-  private final Map<String, Set<OutputRef>> byAddress = new HashMap<>();
-  private final Map<Credential, Set<OutputRef>> byPaymentCred = new HashMap<>();
-  private final Map<Credential, Set<OutputRef>> byStakeCred = new HashMap<>();
-  private final Map<AssetId, Set<OutputRef>> byAsset = new HashMap<>();
-  private final Map<String, Set<OutputRef>> byPolicy = new HashMap<>();
-  private final Map<String, Set<OutputRef>> byCreatingTx = new HashMap<>();
-  private final Map<String, Set<OutputRef>> bySpendingTx = new HashMap<>();
+  private final Map<String, Object> byAddress = new HashMap<>();
+  private final Map<Credential, Object> byPaymentCred = new HashMap<>();
+  private final Map<Credential, Object> byStakeCred = new HashMap<>();
+  private final Map<AssetId, Object> byAsset = new HashMap<>();
+  private final Map<String, Object> byPolicy = new HashMap<>();
+  private final Map<String, Object> byCreatingTx = new HashMap<>();
+  private final Map<String, Object> bySpendingTx = new HashMap<>();
 
   // --- side tables ------------------------------------------------------------------------------
   private final Map<String, TxRecord> txById = new HashMap<>();
@@ -328,18 +327,40 @@ public final class InMemoryIndex implements QueryIndex {
         });
   }
 
-  private <K> void addToIndex(BlockUndo undo, Map<K, Set<OutputRef>> index, K key, OutputRef ref) {
-    index.computeIfAbsent(key, k -> new HashSet<>()).add(ref);
-    undo.add(
-        () -> {
-          Set<OutputRef> set = index.get(key);
-          if (set != null) {
-            set.remove(ref);
-            if (set.isEmpty()) {
-              index.remove(key);
-            }
-          }
-        });
+  // The secondary indexes store a COMPACT value per key — null, a single OutputRef, or an
+  // OutputRef[] — instead of a HashSet (ADR-0021 #122). The RCA found per-key HashSets the dominant
+  // heap consumer (a HashSet is a full HashMap+Node[]+nodes, ~163 B of overhead before contents,
+  // ×30M keys on mainnet — many of them singletons, e.g. one UTxO per unique NFT asset). The
+  // compact
+  // form is a single ref (8 B) for the common 1-ref key, growing to a small array only when needed.
+  private <K> void addToIndex(BlockUndo undo, Map<K, Object> index, K key, OutputRef ref) {
+    Object before = index.get(key);
+    index.put(key, refAdd(before, ref));
+    undo.add(() -> restore(index, key, before));
+  }
+
+  /** Add {@code ref} to a compact secondary value (null | OutputRef | OutputRef[]), deduping. */
+  private static Object refAdd(Object cur, OutputRef ref) {
+    if (cur == null) {
+      return ref;
+    }
+    if (cur instanceof OutputRef r) {
+      return r.equals(ref) ? cur : new OutputRef[] {r, ref};
+    }
+    OutputRef[] arr = (OutputRef[]) cur;
+    for (OutputRef r : arr) {
+      if (r.equals(ref)) {
+        return cur;
+      }
+    }
+    OutputRef[] grown = Arrays.copyOf(arr, arr.length + 1);
+    grown[arr.length] = ref;
+    return grown;
+  }
+
+  /** Add {@code ref} to a compact secondary value without journalling (bulk snapshot reload). */
+  private static <K> void addRef(Map<K, Object> index, K key, OutputRef ref) {
+    index.put(key, refAdd(index.get(key), ref));
   }
 
   private static <K, V> void restore(Map<K, V> map, K key, V prev) {
@@ -521,15 +542,15 @@ public final class InMemoryIndex implements QueryIndex {
   // Per-entry byte estimates from the ADR-0021 histogram (on-heap; cross-check against jmap).
   private static final long EST_PER_MATCH = 280; // Match + OutputRef key + txId/addr/hash[] + node
   private static final long EST_PER_KEY =
-      176; // HashSet + backing HashMap + Node[] + top-level node
-  private static final long EST_PER_REF = 32; // a HashMap$Node per set membership
+      40; // compact: top-level HashMap$Node + one OutputRef slot
+  private static final long EST_PER_REF =
+      8; // an OutputRef slot in the small array (refs are shared)
   private static final long EST_PER_TX_FIXED = 200; // TxRecord + IndexPoint + hex key + node
 
-  private static <K> IndexMemoryReport.Secondary secondary(
-      String name, Map<K, Set<OutputRef>> idx) {
+  private static <K> IndexMemoryReport.Secondary secondary(String name, Map<K, Object> idx) {
     long refs = 0;
-    for (Set<OutputRef> s : idx.values()) {
-      refs += s.size();
+    for (Object v : idx.values()) {
+      refs += v instanceof OutputRef ? 1 : ((OutputRef[]) v).length;
     }
     return new IndexMemoryReport.Secondary(
         name, idx.size(), refs, idx.size() * EST_PER_KEY + refs * EST_PER_REF);
@@ -560,26 +581,21 @@ public final class InMemoryIndex implements QueryIndex {
       OutputRef ref = m.ref();
       byte[] address = m.address();
       matches.put(ref, m);
-      byCreatingTx.computeIfAbsent(ref.txIdHex(), k -> new HashSet<>()).add(ref);
-      byAddress.computeIfAbsent(HEX.formatHex(address), k -> new HashSet<>()).add(ref);
+      addRef(byCreatingTx, ref.txIdHex(), ref);
+      addRef(byAddress, HEX.formatHex(address), ref);
       Credential pay = Addresses.paymentCredentialOf(address);
       if (pay != null) {
-        byPaymentCred.computeIfAbsent(pay, k -> new HashSet<>()).add(ref);
+        addRef(byPaymentCred, pay, ref);
       }
       Credential stake = Addresses.stakeCredentialOf(address);
       if (stake != null) {
-        byStakeCred.computeIfAbsent(stake, k -> new HashSet<>()).add(ref);
+        addRef(byStakeCred, stake, ref);
       }
       for (AssetId asset : m.assets().quantities().keySet()) {
-        byAsset.computeIfAbsent(asset, k -> new HashSet<>()).add(ref);
-        byPolicy.computeIfAbsent(HEX.formatHex(asset.policyId()), k -> new HashSet<>()).add(ref);
+        addRef(byAsset, asset, ref);
+        addRef(byPolicy, HEX.formatHex(asset.policyId()), ref);
       }
-      m.spent()
-          .ifPresent(
-              s ->
-                  bySpendingTx
-                      .computeIfAbsent(HEX.formatHex(s.spendingTxId()), k -> new HashSet<>())
-                      .add(ref));
+      m.spent().ifPresent(s -> addRef(bySpendingTx, HEX.formatHex(s.spendingTxId()), ref));
     }
     assetSupply.putAll(supplies);
     assetFirstMint.putAll(firstMints);
@@ -613,12 +629,17 @@ public final class InMemoryIndex implements QueryIndex {
   }
 
   /** Resolve a set of refs to their (sorted) matches; tolerates a null/absent set. */
-  private List<Match> resolve(Set<OutputRef> refs) {
-    if (refs == null || refs.isEmpty()) {
+  private List<Match> resolve(Object refs) {
+    if (refs == null) {
       return List.of();
     }
-    List<Match> out = new ArrayList<>(refs.size());
-    for (OutputRef ref : refs) {
+    if (refs instanceof OutputRef ref) {
+      Match m = matches.get(ref);
+      return m == null ? List.of() : List.of(m);
+    }
+    OutputRef[] arr = (OutputRef[]) refs;
+    List<Match> out = new ArrayList<>(arr.length);
+    for (OutputRef ref : arr) {
       Match m = matches.get(ref);
       if (m != null) {
         out.add(m);
