@@ -51,7 +51,9 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.NoCollateralInputs,
         ConwayApplyTxErr.InvalidWitnesses,
         ConwayApplyTxErr.OutsideValidityInterval,
-        ConwayApplyTxErr.ConflictingMetadataHash {
+        ConwayApplyTxErr.ConflictingMetadataHash,
+        ConwayApplyTxErr.InsufficientCollateral,
+        ConwayApplyTxErr.IncorrectTotalCollateral {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -205,6 +207,22 @@ public sealed interface ConwayApplyTxErr
       computed = computed.clone();
     }
   }
+
+  /**
+   * {@code InsufficientCollateral} (UTXO Sum 12) — the collateral balance is below the required
+   * amount for the fee. Args {@code DeltaCoin balanceComputed} (may be negative) then {@code Coin
+   * required}. Maps to 3128 {@code {providedCollateral (Value<Delta>), minimumRequiredCollateral}}.
+   */
+  record InsufficientCollateral(long balanceComputed, long required) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code IncorrectTotalCollateralField} (UTXO Sum 20) — the tx body's declared total-collateral
+   * does not match the computed one. Args {@code DeltaCoin collateralProvided} (computed, may be
+   * negative) then {@code Coin declared}. Maps to 3135 {@code {computedTotalCollateral
+   * (Value<Delta>), declaredTotalCollateral}}.
+   */
+  record IncorrectTotalCollateral(long collateralProvided, long declared)
+      implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

@@ -253,6 +253,21 @@ final class OgmiosConformanceTest {
             new ConwayApplyTxErr.ConflictingMetadataHash(hash(32, 0xBB), hash(32, 0xCC))));
   }
 
+  @Test
+  void submitTransactionReject_insufficientCollateral_conformsToSchema() {
+    // DeltaCoin balance may be negative (Value<Delta>) → 3128.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.InsufficientCollateral(-500, 1_000_000)));
+  }
+
+  @Test
+  void submitTransactionReject_incorrectTotalCollateral_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.IncorrectTotalCollateral(2_000_000, 1_500_000)));
+  }
+
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
   private static byte[] hash(int n, int fill) {
     byte[] h = new byte[n];

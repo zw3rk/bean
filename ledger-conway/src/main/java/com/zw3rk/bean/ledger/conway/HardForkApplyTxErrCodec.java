@@ -199,6 +199,16 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(
             new ConwayApplyTxErr.OutsideValidityInterval(before, hereafter, currentSlot));
       }
+      if (predTag == 12 && predLen == 3) { // InsufficientCollateral [12, DeltaCoin, Coin]
+        long balance = r.readInt(); // DeltaCoin (signed)
+        long required = r.readUInt();
+        return Optional.of(new ConwayApplyTxErr.InsufficientCollateral(balance, required));
+      }
+      if (predTag == 20 && predLen == 3) { // IncorrectTotalCollateralField [20, DeltaCoin, Coin]
+        long provided = r.readInt(); // DeltaCoin (signed)
+        long declared = r.readUInt();
+        return Optional.of(new ConwayApplyTxErr.IncorrectTotalCollateral(provided, declared));
+      }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
       return Optional.empty();
@@ -268,6 +278,19 @@ public final class HardForkApplyTxErrCodec {
         // UTXOW Sum 7 !> ToGroup mm (no swap) → [7, supplied(provided), expected(computed)].
         w.writeArrayHeader(2).writeUInt(1); // ConwayLedgerPredFailure.ConwayUtxowFailure
         w.writeArrayHeader(3).writeUInt(7).writeBytes(cmh.provided()).writeBytes(cmh.computed());
+      }
+      case ConwayApplyTxErr.InsufficientCollateral ic -> {
+        beginConwayUtxoFailure(w);
+        // [12, DeltaCoin balanceComputed (signed), Coin required] (To a !> To b).
+        w.writeArrayHeader(3).writeUInt(12).writeInt(ic.balanceComputed()).writeUInt(ic.required());
+      }
+      case ConwayApplyTxErr.IncorrectTotalCollateral itc -> {
+        beginConwayUtxoFailure(w);
+        // [20, DeltaCoin collateralProvided (signed), Coin declared] (To c1 !> To c2).
+        w.writeArrayHeader(3)
+            .writeUInt(20)
+            .writeInt(itc.collateralProvided())
+            .writeUInt(itc.declared());
       }
       case ConwayApplyTxErr.OutsideValidityInterval ovi -> {
         beginConwayUtxoFailure(w);

@@ -374,6 +374,24 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3107, "The metadata hash in the body does not match the supplied metadata.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.InsufficientCollateral f) {
+      String data =
+          Json.obj()
+              .raw("providedCollateral", ada(f.balanceComputed())) // Value<Delta> — may be negative
+              .raw("minimumRequiredCollateral", ada(f.required()))
+              .build();
+      return new JsonRpcError(
+          3128, "The transaction's collateral is insufficient for its fee.", data);
+    }
+    if (decoded instanceof ConwayApplyTxErr.IncorrectTotalCollateral f) {
+      String data =
+          Json.obj()
+              .raw("computedTotalCollateral", ada(f.collateralProvided())) // Value<Delta>
+              .raw("declaredTotalCollateral", ada(f.declared()))
+              .build();
+      return new JsonRpcError(
+          3135, "The declared total collateral does not match the computed collateral.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();
