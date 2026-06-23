@@ -177,6 +177,14 @@ benefit most: ~7 GB of secondaries → ~1.7 GB, plus hex backings + `OutputRef` 
 i.e. ~18.8 GB → **~11–12 GB**. Mainnet **from-genesis** is still ~10× preprod and stays the off-heap
 path (#115).
 
+**Off-heap fold throughput (#130).** With the fixes the genesis-scale off-heap fold (`--off-heap-dir`)
+runs at **~20–33 k blocks/s** on preprod — comparable to the on-heap fold and ~5–8× the pre-fix rate —
+because #127 (no tx bodies) shrinks the mmap'd maps (less page-cache pressure) and the redundant
+per-op header write is gone (persisted on close/`flush` instead). That puts a mainnet from-genesis
+off-heap fold around **~10 min**, not a blocker. The remaining dead-space (a spend rewrites a match
+record, leaving the old one dead in `.dat`) is a disk-efficiency item — a future compaction pass —
+not a throughput one.
+
 > **A regression caught by re-measuring (#122):** the first compact form grew an array by one per add
 > — O(n) per add, so O(n²) over the fold for a high-fan-out key (a popular address / large policy) —
 > and **OOM'd** the post-fix fold at `refAdd`. The unit tests (small ref counts) missed it; the fold
