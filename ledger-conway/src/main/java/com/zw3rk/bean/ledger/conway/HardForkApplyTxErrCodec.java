@@ -148,6 +148,17 @@ public final class HardForkApplyTxErrCodec {
           }
           return Optional.of(new ConwayApplyTxErr.GovActionsDoNotExist(ids));
         }
+        if (govTag == 14 && govLen == 2) { // VotersDoNotExist [14, NonEmpty Voter]
+          long n = r.readArrayHeader();
+          List<ConwayApplyTxErr.Voter> voters = new ArrayList<>();
+          for (long i = 0; i < n; i++) {
+            r.readArrayHeader(); // Voter [tag, hash]
+            int tag = (int) r.readUInt();
+            byte[] h = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            voters.add(new ConwayApplyTxErr.Voter(tag, h));
+          }
+          return Optional.of(new ConwayApplyTxErr.VotersDoNotExist(voters));
+        }
         return Optional.empty(); // other GOV failures not yet modelled
       }
       if (ledgerTag == 4) { // ConwayWdrlNotDelegatedToDRep [4, NonEmpty KeyHash] (plain list)
@@ -485,6 +496,16 @@ public final class HardForkApplyTxErrCodec {
           w.writeArrayHeader(2)
               .writeBytes(id.txId())
               .writeUInt(id.index()); // GovActionId [txId, ix]
+        }
+        endColl(w, indef);
+      }
+      case ConwayApplyTxErr.VotersDoNotExist vdn -> {
+        // ConwayGovFailure(3) → VotersDoNotExist (GOV Sum 14) [14, NonEmpty Voter].
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(14);
+        boolean indef = beginColl(w, vdn.voters().size());
+        for (ConwayApplyTxErr.Voter v : vdn.voters()) {
+          w.writeArrayHeader(2).writeUInt(v.tag()).writeBytes(v.hash()); // Voter [tag, hash]
         }
         endColl(w, indef);
       }

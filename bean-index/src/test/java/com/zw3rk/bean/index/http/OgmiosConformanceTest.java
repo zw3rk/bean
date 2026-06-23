@@ -363,6 +363,18 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_votersDoNotExist_conformsToSchema() {
+    // GOV VotersDoNotExist(14): NonEmpty Voter → 3167; covers committee/drep/pool roles.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.VotersDoNotExist(
+                List.of(
+                    new ConwayApplyTxErr.Voter(0, hash(28, 0x21)), // committee key
+                    new ConwayApplyTxErr.Voter(3, hash(28, 0x22)), // drep script
+                    new ConwayApplyTxErr.Voter(4, hash(28, 0x23)))))); // stake pool (no `from`)
+  }
+
+  @Test
   void submitTransactionReject_drepIncorrectDeposit_conformsToSchema() {
     // GOVCERT DRepIncorrectDeposit(2): ToGroup Mismatch Coin (both values) → 3151.
     assertRejectConforms(

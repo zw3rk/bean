@@ -558,6 +558,15 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3151, "The DRep-registration deposit does not match the required amount.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.VotersDoNotExist f) {
+      Json.Arr voters = Json.arr();
+      for (ConwayApplyTxErr.Voter v : f.voters()) {
+        voters.raw(voterJson(v));
+      }
+      String data = Json.obj().raw("unknownVoters", voters.build()).build();
+      return new JsonRpcError(
+          3167, "The transaction includes votes from voters that do not exist.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();
@@ -615,6 +624,27 @@ final class OgmiosRpc {
         .str("type", "registered")
         .str("id", HEX.formatHex(c.hash()))
         .str("from", c.kind() == 0 ? "verificationKey" : "script")
+        .build();
+  }
+
+  /**
+   * An Ogmios {@code GovernanceVoter}: {@code {role, id[, from]}}. tag 0/1=constitutionalCommittee,
+   * 2/3=delegateRepresentative, 4=stakePoolOperator (a key hash — no key/script {@code from}).
+   */
+  private static String voterJson(ConwayApplyTxErr.Voter v) {
+    String role =
+        switch (v.tag()) {
+          case 0, 1 -> "constitutionalCommittee";
+          case 2, 3 -> "delegateRepresentative";
+          default -> "stakePoolOperator"; // 4
+        };
+    if (v.tag() == 4) { // StakePoolVoter — id is a Bech32 StakePoolId (pool1…), no `from`
+      return Json.obj().str("role", role).str("id", Bech32.encode("pool", v.hash())).build();
+    }
+    return Json.obj()
+        .str("role", role)
+        .str("id", HEX.formatHex(v.hash()))
+        .str("from", v.tag() % 2 == 0 ? "verificationKey" : "script")
         .build();
   }
 

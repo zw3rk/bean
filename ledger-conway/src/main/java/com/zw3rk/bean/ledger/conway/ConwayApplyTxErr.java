@@ -70,7 +70,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.UnknownCommitteeMember,
         ConwayApplyTxErr.CommitteeHasPreviouslyResigned,
         ConwayApplyTxErr.GovActionsDoNotExist,
-        ConwayApplyTxErr.DRepIncorrectDeposit {
+        ConwayApplyTxErr.DRepIncorrectDeposit,
+        ConwayApplyTxErr.VotersDoNotExist {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -417,6 +418,27 @@ public sealed interface ConwayApplyTxErr
    * {@code [provided, expected]}. Maps to 3151 {@code {providedDeposit, expectedDeposit}}.
    */
   record DRepIncorrectDeposit(long provided, long expected) implements ConwayApplyTxErr {}
+
+  /**
+   * A Conway governance {@code Voter} {@code [tag, hash]}: tag 0/1 = {@code CommitteeVoter}
+   * key/script, 2/3 = {@code DRepVoter} key/script, 4 = {@code StakePoolVoter} (key hash, no
+   * key/script distinction). (Verified vs cardano-ledger Procedures {@code Voter} dec/encCBOR.)
+   */
+  record Voter(int tag, byte[] hash) {
+    public Voter {
+      hash = hash.clone();
+    }
+  }
+
+  /**
+   * {@code ConwayGovPredFailure.VotersDoNotExist} (GOV Sum 14) — votes from voters that do not
+   * exist. A {@code NonEmpty Voter}. Maps to 3167 {@code {unknownVoters:[GovernanceVoter]}}.
+   */
+  record VotersDoNotExist(List<Voter> voters) implements ConwayApplyTxErr {
+    public VotersDoNotExist {
+      voters = List.copyOf(voters);
+    }
+  }
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {
