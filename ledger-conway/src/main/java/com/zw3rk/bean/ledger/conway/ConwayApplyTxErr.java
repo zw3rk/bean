@@ -60,7 +60,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.ExecutionUnitsTooLarge,
         ConwayApplyTxErr.WrongNetwork,
         ConwayApplyTxErr.GovernanceProposalDepositMismatch,
-        ConwayApplyTxErr.OutputTooBig {
+        ConwayApplyTxErr.OutputTooBig,
+        ConwayApplyTxErr.BabbageOutputTooSmall {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -308,6 +309,20 @@ public sealed interface ConwayApplyTxErr
         address = address.clone();
       }
     }
+  }
+
+  /**
+   * {@code BabbageOutputTooSmallUTxO} (UTXO Sum 21) — outputs below the minimum-ada (min-UTxO)
+   * value. Carries a {@code NonEmpty (TxOut, Coin)} (the output + its minimum required value). Maps
+   * to 3125 {@code {insufficientlyFundedOutputs:[{output, minimumRequiredValue}]}}.
+   */
+  record BabbageOutputTooSmall(List<Entry> entries) implements ConwayApplyTxErr {
+    public BabbageOutputTooSmall {
+      entries = List.copyOf(entries);
+    }
+
+    /** One underfunded output + its minimum required ada value. */
+    public record Entry(OutputTooBig.Output output, long minimumRequired) {}
   }
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */

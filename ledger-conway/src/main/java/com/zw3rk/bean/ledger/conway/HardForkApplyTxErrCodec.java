@@ -262,6 +262,17 @@ public final class HardForkApplyTxErrCodec {
         }
         return Optional.of(new ConwayApplyTxErr.OutputTooBig(outs));
       }
+      if (predTag == 21 && predLen == 2) { // BabbageOutputTooSmallUTxO [21, NonEmpty (TxOut, Coin)]
+        long n = r.readArrayHeader();
+        List<ConwayApplyTxErr.BabbageOutputTooSmall.Entry> entries = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          r.readArrayHeader(); // (TxOut, Coin)
+          ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r);
+          long minRequired = r.readUInt();
+          entries.add(new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(out, minRequired));
+        }
+        return Optional.of(new ConwayApplyTxErr.BabbageOutputTooSmall(entries));
+      }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
       return Optional.empty();
@@ -383,10 +394,19 @@ public final class HardForkApplyTxErrCodec {
         boolean indef = beginColl(w, o.outputs().size());
         for (ConwayApplyTxErr.OutputTooBig.Output out : o.outputs()) {
           w.writeArrayHeader(3).writeUInt(0).writeUInt(0); // (Int, Int) — size/limit (unused)
-          w.writeMapHeader(2);
-          w.writeUInt(0).writeBytes(out.address()); // 0: address
-          w.writeUInt(1); // 1: value
-          writeMaryValue(w, out.coin(), out.assets());
+          writeBabbageOutput(w, out);
+        }
+        endColl(w, indef);
+      }
+      case ConwayApplyTxErr.BabbageOutputTooSmall b -> {
+        beginConwayUtxoFailure(w);
+        // BabbageOutputTooSmallUTxO [21, NonEmpty (TxOut, Coin)].
+        w.writeArrayHeader(2).writeUInt(21);
+        boolean indef = beginColl(w, b.entries().size());
+        for (ConwayApplyTxErr.BabbageOutputTooSmall.Entry e : b.entries()) {
+          w.writeArrayHeader(2); // (TxOut, Coin)
+          writeBabbageOutput(w, e.output());
+          w.writeUInt(e.minimumRequired());
         }
         endColl(w, indef);
       }
@@ -446,6 +466,14 @@ public final class HardForkApplyTxErrCodec {
   private static long[] readExUnits(CborReader r) {
     r.readArrayHeader(); // [memory, steps]
     return new long[] {r.readUInt(), r.readUInt()};
+  }
+
+  /** Write a Babbage-style TxOut map keeping just {@code {0: address, 1: value}}. */
+  private static void writeBabbageOutput(CborWriter w, ConwayApplyTxErr.OutputTooBig.Output out) {
+    w.writeMapHeader(2);
+    w.writeUInt(0).writeBytes(out.address()); // 0: address
+    w.writeUInt(1); // 1: value
+    writeMaryValue(w, out.coin(), out.assets());
   }
 
   /**

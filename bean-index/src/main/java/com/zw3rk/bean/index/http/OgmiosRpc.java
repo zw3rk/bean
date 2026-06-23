@@ -459,6 +459,24 @@ final class OgmiosRpc {
       String data = Json.obj().raw("excessivelyLargeOutputs", outputs.build()).build();
       return new JsonRpcError(3120, "Some transaction outputs are excessively large.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.BabbageOutputTooSmall f) {
+      Json.Arr arr = Json.arr();
+      for (ConwayApplyTxErr.BabbageOutputTooSmall.Entry e : f.entries()) {
+        arr.raw(
+            Json.obj()
+                .raw(
+                    "output",
+                    Json.obj()
+                        .str("address", CardanoAddress.toBech32(e.output().address()))
+                        .raw("value", value(e.output().coin(), e.output().assets().quantities()))
+                        .build())
+                .raw("minimumRequiredValue", ada(e.minimumRequired()))
+                .build());
+      }
+      String data = Json.obj().raw("insufficientlyFundedOutputs", arr.build()).build();
+      return new JsonRpcError(
+          3125, "Some transaction outputs hold less than the minimum required ada.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

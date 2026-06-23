@@ -338,6 +338,17 @@ final class OgmiosConformanceTest {
         HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.OutputTooBig(List.of(out))));
   }
 
+  @Test
+  void submitTransactionReject_babbageOutputTooSmall_conformsToSchema() {
+    // BabbageOutputTooSmallUTxO → 3125: {output, minimumRequiredValue}.
+    ConwayApplyTxErr.OutputTooBig.Output out =
+        new ConwayApplyTxErr.OutputTooBig.Output(addrA, 500_000, MultiAsset.EMPTY);
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.BabbageOutputTooSmall(
+                List.of(new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(out, 1_000_000)))));
+  }
+
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
   private static byte[] hash(int n, int fill) {
     byte[] h = new byte[n];
