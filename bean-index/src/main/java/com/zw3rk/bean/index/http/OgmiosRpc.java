@@ -497,6 +497,19 @@ final class OgmiosRpc {
           f.stakeKeyHashes(),
           "Some withdrawals are from staking credentials not delegated to a DRep.");
     }
+    if (decoded instanceof ConwayApplyTxErr.ConflictingCommitteeUpdate f) {
+      Json.Arr members = Json.arr();
+      for (ConwayApplyTxErr.Cred c : f.members()) {
+        members.raw(
+            Json.obj()
+                .str("id", HEX.formatHex(c.hash()))
+                .str("from", c.kind() == 0 ? "verificationKey" : "script")
+                .build());
+      }
+      String data = Json.obj().raw("conflictingMembers", members.build()).build();
+      return new JsonRpcError(
+          3156, "Some committee members are named both for addition and removal.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

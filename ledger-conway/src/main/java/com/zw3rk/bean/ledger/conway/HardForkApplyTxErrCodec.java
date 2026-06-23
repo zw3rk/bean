@@ -135,6 +135,9 @@ public final class HardForkApplyTxErrCodec {
           return Optional.of(
               new ConwayApplyTxErr.GovernanceProposalDepositMismatch(provided, required));
         }
+        if (govTag == 6 && govLen == 2) { // ConflictingCommitteeUpdate [6, Set Credential]
+          return Optional.of(new ConwayApplyTxErr.ConflictingCommitteeUpdate(readCredentialSet(r)));
+        }
         return Optional.empty(); // other GOV failures not yet modelled
       }
       if (ledgerTag == 4) { // ConwayWdrlNotDelegatedToDRep [4, NonEmpty KeyHash] (plain list)
@@ -394,6 +397,17 @@ public final class HardForkApplyTxErrCodec {
         writeExUnits(w, e.maxMem(), e.maxSteps()); // expected = max (first)
         writeExUnits(w, e.providedMem(), e.providedSteps()); // supplied = provided (second)
       }
+      case ConwayApplyTxErr.ConflictingCommitteeUpdate ccu -> {
+        // ConwayGovFailure(3) → ConflictingCommitteeUpdate (GOV Sum 6) [6, Set Credential].
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(6);
+        w.writeTag(SET_TAG);
+        boolean indef = beginColl(w, ccu.members().size());
+        for (ConwayApplyTxErr.Cred c : ccu.members()) {
+          w.writeArrayHeader(2).writeUInt(c.kind()).writeBytes(c.hash()); // [kind, hash]
+        }
+        endColl(w, indef);
+      }
       case ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep wd -> {
         // ConwayLedgerPredFailure.ConwayWdrlNotDelegatedToDRep(4) [4, NonEmpty KeyHash] (plain
         // list).
@@ -616,6 +630,20 @@ public final class HardForkApplyTxErrCodec {
   private static OptionalLong readStrictMaybeSlot(CborReader r) {
     long n = r.readArrayHeader();
     return n == 0 ? OptionalLong.empty() : OptionalLong.of(r.readUInt());
+  }
+
+  /** Read a {@code Set Credential} ({@code 258([ [kind, hash], … ])}); kind 0=key, 1=script. */
+  private static List<ConwayApplyTxErr.Cred> readCredentialSet(CborReader r) {
+    r.readTag(); // 258 (set)
+    long n = r.readArrayHeader();
+    List<ConwayApplyTxErr.Cred> creds = new ArrayList<>();
+    for (long i = 0; i < n; i++) {
+      r.readArrayHeader(); // [kind, hash]
+      int kind = (int) r.readUInt();
+      byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      creds.add(new ConwayApplyTxErr.Cred(kind, hash));
+    }
+    return creds;
   }
 
   /** Read a plain CBOR list of byte strings ({@code NonEmpty}/list — no set tag). */

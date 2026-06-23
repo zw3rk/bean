@@ -63,7 +63,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.OutputTooBig,
         ConwayApplyTxErr.BabbageOutputTooSmall,
         ConwayApplyTxErr.BabbageNonDisjointRefInputs,
-        ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep {
+        ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep,
+        ConwayApplyTxErr.ConflictingCommitteeUpdate {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -346,6 +347,28 @@ public sealed interface ConwayApplyTxErr
   record WithdrawalsNotDelegatedToDRep(List<byte[]> stakeKeyHashes) implements ConwayApplyTxErr {
     public WithdrawalsNotDelegatedToDRep {
       stakeKeyHashes = copyHashes(stakeKeyHashes);
+    }
+  }
+
+  /**
+   * {@code ConwayGovPredFailure.ConflictingCommitteeUpdate} (LEDGER {@code ConwayGovFailure}=3 →
+   * GOV Sum 6) — committee credentials named both as members to add and to remove. Carries a {@code
+   * Set Credential}. Maps to 3156 {@code {conflictingMembers:[{id, from}]}}.
+   */
+  record ConflictingCommitteeUpdate(List<Cred> members) implements ConwayApplyTxErr {
+    public ConflictingCommitteeUpdate {
+      members = List.copyOf(members);
+    }
+  }
+
+  /**
+   * A Conway {@code Credential}: {@code kind} 0 = {@code KeyHashObj} (Ogmios {@code from:
+   * "verificationKey"}), 1 = {@code ScriptHashObj} ({@code from: "script"}); {@code hash} is the
+   * 28-byte credential hash. (Verified vs cardano-ledger-core {@code Credential} EncCBOR.)
+   */
+  record Cred(int kind, byte[] hash) {
+    public Cred {
+      hash = hash.clone();
     }
   }
 

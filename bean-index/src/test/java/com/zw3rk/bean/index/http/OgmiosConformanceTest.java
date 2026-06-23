@@ -339,6 +339,17 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_conflictingCommitteeUpdate_conformsToSchema() {
+    // GOV ConflictingCommitteeUpdate(6): Set Credential → 3156 {conflictingMembers:[{id,from}]}.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ConflictingCommitteeUpdate(
+                List.of(
+                    new ConwayApplyTxErr.Cred(0, hash(28, 0x01)),
+                    new ConwayApplyTxErr.Cred(1, hash(28, 0x02))))));
+  }
+
+  @Test
   void submitTransactionReject_wdrlNotDelegatedToDRep_conformsToSchema() {
     // Direct LEDGER failure (ledgerTag 4): NonEmpty KeyHash → 3150 {marginalizedCredentials}.
     assertRejectConforms(
