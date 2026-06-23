@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
@@ -86,6 +88,24 @@ public final class GenesisStakingReplay {
   // boundary. Off by default; enable with -Dcardano.bean.ratify.explain=true to debug enactment.
   private static final boolean RATIFY_EXPLAIN = Boolean.getBoolean("cardano.bean.ratify.explain");
 
+  // Pre-Conway protocol_param_update map key → the PParamsState cli-key name (the scalar pparams the
+  // self-contained seed tracks). The early keys (0–6) are stable across Shelley→Babbage; min_pool_cost
+  // (16) + ada_per_utxo_byte (17) + the Alonzo execution params are added from Alonzo on. Only the
+  // scalar pparams the seed serializes (PParamsSerializer.KEY_INDEX) need a mapping.
+  private static final Map<Integer, String> PRECONWAY_UPDATE_KEY =
+      Map.ofEntries(
+          Map.entry(0, "txFeePerByte"),
+          Map.entry(1, "txFeeFixed"),
+          Map.entry(2, "maxBlockBodySize"),
+          Map.entry(3, "maxTxSize"),
+          Map.entry(4, "maxBlockHeaderSize"),
+          Map.entry(5, "stakeAddressDeposit"),
+          Map.entry(6, "stakePoolDeposit"),
+          Map.entry(16, "minPoolCost"),
+          Map.entry(22, "maxValueSize"),
+          Map.entry(23, "collateralPercentage"),
+          Map.entry(24, "maxCollateralInputs"));
+
   private final LedgerState ledgerState;
   private final GovernanceTracker governance;
   private final EpochSchedule epochs;
@@ -113,6 +133,18 @@ public final class GenesisStakingReplay {
   private Map<Credential, Long> committeeMembers = Map.of(); // cold credential → term-expiry epoch
   private Ratio committeeThreshold = Ratio.ZERO;
   private final Map<Credential, Credential> committeeHotKeys = new HashMap<>(); // cold → authorized hot
+
+  // Pre-Conway pparam updates (P2): accumulate update_proposals by target epoch across the pre-Conway
+  // replay; at each epoch boundary apply the genesis-quorum winner's scalar delta into
+  // preConwayScalarUpdates (last-write-wins). The self-contained Conway seed is then finalized from
+  // the genesis-derived state PLUS these updates at the first recurring-enactment boundary — so it
+  // reflects the deployed Babbage-era values (e.g. maxBlockBodySize 90112, minPoolCost 170000000),
+  // not the Shelley-genesis defaults that no Conway gov action ever changes.
+  private final Map<Long, Map<String, byte[]>> pendingPreConwayUpdates = new HashMap<>();
+  private final Map<String, Long> preConwayScalarUpdates = new HashMap<>();
+  private long updateQuorum; // ShelleyGenesis update quorum (genesis-key threshold for adoption)
+  private PParamsState seedState; // genesis-derived base seed, before pre-Conway updates
+  private boolean seedFinalized; // servedPParams finalized w/ pre-Conway updates at the 1st boundary
 
   // Reward-bearing tick (#42): when maxSupply > 0, each boundary computes the epoch's reward update
   // (monetary expansion, pool/member rewards, treasury/reserve deltas) and credits it — so the new
@@ -147,6 +179,32 @@ public final class GenesisStakingReplay {
     MultiEraStakingReplay.applyBlock(ledgerState, rawBlock, committeeAuthSink());
     governance.applyBlock(point, rawBlock);
     recordProposalTabling(point.slot());
+    foldPreConwayUpdates(rawBlock);
+  }
+
+  /**
+   * Accumulate a pre-Conway block's {@code update_proposals} (tx body key 6) by their target epoch
+   * (the genesis-key → proposed-pparam-update map, merged across the epoch's blocks). The
+   * genesis-quorum winner is applied at the epoch boundary ({@link #advanceEpochTo}). A no-op for
+   * Conway+ blocks (which carry no {@code update} field — governance replaced it) and when the
+   * recurring enactment is not armed.
+   */
+  private void foldPreConwayUpdates(byte[] rawBlock) {
+    if (seedState == null) {
+      return; // recurring enactment not armed (no self-contained seed to refine)
+    }
+    SegwitBlock block = SegwitBlock.decode(rawBlock);
+    if (block.blockArm() >= 7) {
+      return; // Conway+: the `update` mechanism is gone (replaced by governance actions)
+    }
+    for (byte[] body : ConwayTx.rawItems(block.segments().get(0))) {
+      PreConwayPParamUpdate.decode(body)
+          .ifPresent(
+              p ->
+                  pendingPreConwayUpdates
+                      .computeIfAbsent(p.targetEpoch(), k -> new HashMap<>())
+                      .putAll(p.byGenesisKey()));
+    }
   }
 
   /** A sink that folds the block's committee hot-key authorizations into {@link #committeeHotKeys}. */
@@ -339,10 +397,31 @@ public final class GenesisStakingReplay {
       } else {
         ledgerState.tickEpoch(); // no-reward rotation (snapshots only)
       }
+      applyPreConwayUpdatesAt(ledgerState.currentEpoch());
       if (servedPParams != null && ledgerState.currentEpoch() >= firstRatifyEpoch) {
         runEnactment(ledgerState.currentEpoch());
       }
     }
+  }
+
+  /**
+   * Apply the pre-Conway pparam updates that take effect entering {@code epoch}: the genesis-quorum
+   * winner among the proposals targeting it (≥ {@link #updateQuorum} genesis keys submitting an
+   * identical {@code protocol_param_update}), folded as a scalar delta into {@link
+   * #preConwayScalarUpdates} (last-write-wins across epochs). The seed picks these up at the first
+   * recurring-enactment boundary ({@link #runEnactment}).
+   */
+  private void applyPreConwayUpdatesAt(long epoch) {
+    Map<String, byte[]> proposals = pendingPreConwayUpdates.remove(epoch);
+    if (proposals == null) {
+      return;
+    }
+    PreConwayPParamUpdate.quorumWinner(
+            new PreConwayPParamUpdate.Proposals(proposals, epoch), updateQuorum)
+        .ifPresent(
+            ppupdate ->
+                preConwayScalarUpdates.putAll(
+                    PreConwayPParamUpdate.scalarDelta(ppupdate, PRECONWAY_UPDATE_KEY)));
   }
 
   /**
@@ -408,6 +487,11 @@ public final class GenesisStakingReplay {
             .withScalars(EraPParamDefaults.alonzoScalars(alonzoGenesisJson))
             .withScalars(EraPParamDefaults.conwayScalars(conwayGenesisJson))
             .withProtocolVersion(conwayProtocolMajor, 0);
+    // Remember the base state + the genesis update quorum: the served seed is FINALIZED at the first
+    // recurring-enactment boundary as `derived` with the folded pre-Conway updates applied on top
+    // (so it carries the deployed Babbage values, not the Shelley-genesis defaults).
+    this.seedState = derived;
+    this.updateQuorum = shelley.updateQuorum();
     byte[] seed = PParamsSerializer.toConwayArray(derived);
     long govActionLifetime = derived.scalar("govActionLifetime").orElse(30L);
     // The committee membership + quorum come from the same conway-genesis; the hot keys are folded
@@ -422,6 +506,15 @@ public final class GenesisStakingReplay {
    * enacted-id chain forward. Recorded as {@link #lastCandidate} for the oracle comparison.
    */
   private void runEnactment(long epoch) {
+    // Finalize the self-contained seed at the first recurring-enactment boundary: re-derive the
+    // served pparams as the genesis-derived base PLUS the pre-Conway updates folded over the whole
+    // pre-Conway replay (all complete by now — they only occur pre-Conway). This is what gives the
+    // seed the deployed Babbage-era values (maxBlockBodySize, minPoolCost, …) no Conway gov action
+    // changes. (External --pparams seeds have no seedState and keep their supplied value.)
+    if (!seedFinalized && seedState != null) {
+      servedPParams = PParamsSerializer.toConwayArray(seedState.withScalars(preConwayScalarUpdates));
+      seedFinalized = true;
+    }
     Inputs base = bestEffortInputs(ratifyGovActionLifetime, liveCommittee());
     Inputs live =
         LiveRatifyInputs.assemble(
