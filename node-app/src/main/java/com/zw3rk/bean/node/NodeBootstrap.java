@@ -25,8 +25,8 @@ import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.forge.PoolKeys;
+import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
-import com.zw3rk.bean.node.localclient.SnapshotUtxo;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
 import java.nio.file.Files;
@@ -153,7 +153,7 @@ final class NodeBootstrap {
   }
 
   /**
-   * Compose the {@link BlockSink} the follow loop feeds: the live UTxO ({@code SnapshotUtxo}), the
+   * Compose the {@link BlockSink} the follow loop feeds: the live UTxO ({@code LiveUtxo}), the
    * mmap-backed LedgerDb (when present), the governance tracker (increment 6a), the
    * protocol-version enactor (step 3), and the epoch-boundary governance enactor (the trigger).
    * Returns {@code null} in the M1 persist-only mode (no snapshot UTxO), preserving the prior
@@ -206,7 +206,7 @@ final class NodeBootstrap {
   }
 
   static BlockSink composeFollowSink(
-      SnapshotUtxo utxo,
+      LiveUtxo utxo,
       GovernanceTracker governance,
       ProtocolVersionEnactor pvEnactor,
       GovernanceEnactor govEnactor,

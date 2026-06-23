@@ -47,7 +47,8 @@ public record NodeConfig(
     boolean forgeSpinToBoundary,
     long forgeSpinPreBoundaryMillis,
     String historyRetention,
-    String immutableChunk) {
+    String immutableChunk,
+    boolean lsmUtxo) {
 
   /** Parse the command-line arguments into a {@link NodeConfig}. */
   public static NodeConfig parse(String[] args) {
@@ -139,6 +140,12 @@ public record NodeConfig(
     // null ⇒ default 512MB byte budget that also breaks at the epoch boundary (epoch-aligned
     // chunks).
     String immutableChunk = null;
+    // --lsm-utxo (ADR-0022): use the off-heap LSM live-UTxO engine — its memtable is flushed to
+    // disk
+    // so the JVM heap stays bounded to the volatile window — instead of the proven on-heap
+    // created/spent overlay. Default OFF (the gated cutover); --lsm-utxo or BEAN_LSM_UTXO=1
+    // selects.
+    boolean lsmUtxo = isEnvTrue(System.getenv("BEAN_LSM_UTXO"));
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -168,6 +175,7 @@ public record NodeConfig(
             forgeSpinPreBoundaryMillis = Long.parseLong(args[++i]);
         case "--history-retention" -> historyRetention = args[++i];
         case "--immutable-chunk" -> immutableChunk = args[++i];
+        case "--lsm-utxo" -> lsmUtxo = true;
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -191,7 +199,8 @@ public record NodeConfig(
         forgeSpinToBoundary,
         forgeSpinPreBoundaryMillis,
         historyRetention,
-        immutableChunk);
+        immutableChunk,
+        lsmUtxo);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

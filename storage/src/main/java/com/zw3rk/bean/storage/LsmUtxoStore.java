@@ -437,6 +437,27 @@ public final class LsmUtxoStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Discard <b>all</b> state — every run and the whole memtable — leaving an empty store with an
+   * empty manifest. The live-UTxO layer uses this for a hard reset: rebuilding the live set from
+   * the snapshot base when a resumed overlay's point cannot be aligned to the chain.
+   * Flush/compaction- exclusive; the empty run set is committed to the manifest before the
+   * superseded files are deleted, so a crash mid-truncate still opens to a consistent (empty)
+   * store.
+   */
+  public synchronized void truncate() throws IOException {
+    List<RunRef> old = runs.get();
+    runs.set(List.of());
+    nextRunSeq = 0;
+    highestFlushedSlot = -1;
+    persistManifest(); // commit the empty run set first
+    for (RunRef rr : old) {
+      closeQuietly(rr.run());
+      deleteRunFiles(dir, rr.name());
+    }
+    memtable.clear();
+  }
+
   private void compactSegment(List<RunRef> cur, int start, int end, int level) throws IOException {
     List<RunRef> segment = new ArrayList<>(cur.subList(start, end));
     boolean dropTombstones = (end == cur.size()); // the oldest segment: no older run to shadow

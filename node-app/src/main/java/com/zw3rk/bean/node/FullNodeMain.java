@@ -39,20 +39,24 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
+import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotUtxo;
+import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.node.relay.RelayHealthCheck;
+import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -170,6 +174,7 @@ public final class FullNodeMain {
     List<String> peers = cfg.peers();
     int ledgerPeerTarget = cfg.ledgerPeerTarget();
     boolean insecureSnapshot = cfg.insecureSnapshot();
+    boolean lsmUtxo = cfg.lsmUtxo();
     Path ancillaryVkey = cfg.ancillaryVkey();
     boolean producerMode = cfg.producerMode();
     java.util.List<Path> poolKeysDirs = cfg.poolKeysDirs();
@@ -246,8 +251,26 @@ public final class FullNodeMain {
     // re-following from the snapshot. Serve query tip from the followed chain; with a snapshot, its
     // real pparams + (kept-current) UTxO.
     Path overlayFile = dbDir.resolve("utxo-overlay");
-    SnapshotUtxo snapshotUtxo =
-        tablesFile != null ? new SnapshotUtxo(tablesFile, networkId, overlayFile, basePoint) : null;
+    final LiveUtxo snapshotUtxo;
+    if (tablesFile == null) {
+      snapshotUtxo = null;
+    } else if (lsmUtxo) {
+      // Off-heap live UTxO (ADR-0022): post-snapshot creates/spents live in an LSM overlay whose
+      // memtable is flushed to disk, so the heap stays bounded to the volatile window however long
+      // the node runs. Resume the overlay when a prior run left its checkpoint (the point file),
+      // else start it fresh over the off-heap snapshot base.
+      Path overlayDir = dbDir.resolve("utxo-overlay-lsm");
+      Path lsmPointFile = dbDir.resolve("utxo-overlay-lsm-point");
+      LsmUtxoStore lsmOverlay =
+          Files.isRegularFile(lsmPointFile)
+              ? LsmUtxoStore.open(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY)
+              : LsmUtxoStore.create(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY);
+      snapshotUtxo =
+          new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, lsmOverlay, basePoint, lsmPointFile);
+      System.out.println("live UTxO: off-heap LSM overlay (--lsm-utxo, ADR-0022)");
+    } else {
+      snapshotUtxo = new SnapshotUtxo(tablesFile, networkId, overlayFile, basePoint);
+    }
     if (snapshotUtxo != null && rawUtxo != null) {
       // Serve query utxo's by-txin lookups from the off-heap index (O(log n)) instead of a scan.
       snapshotUtxo.attachBaseStore(rawUtxo);
@@ -394,7 +417,7 @@ public final class FullNodeMain {
     // so the on-disk store stays bounded. Archival (the default) starts no pruner. The prune floor
     // is
     // our UTxO-overlay checkpoint slot, so we never prune the point a restart resumes from.
-    final SnapshotUtxo overlayForPrune = snapshotUtxo;
+    final LiveUtxo overlayForPrune = snapshotUtxo;
     HistoryRetention.startPruner(
         HistoryRetention.policy(cfg.historyRetention(), target),
         chainDb,
@@ -1153,7 +1176,7 @@ public final class FullNodeMain {
   }
 
   static LedgerStateTracker buildLedgerStateTracker(
-      byte[] snapshotStateBytes, SnapshotUtxo snapshotUtxo, String network, long magic) {
+      byte[] snapshotStateBytes, LiveUtxo snapshotUtxo, String network, long magic) {
     if (snapshotStateBytes == null || snapshotUtxo == null || networkSystemStart(magic).isEmpty()) {
       return null;
     }

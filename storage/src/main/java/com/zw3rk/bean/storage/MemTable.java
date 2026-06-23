@@ -80,6 +80,14 @@ public final class MemTable {
     }
   }
 
+  /**
+   * Drop every entry — a hard reset of the volatile window (used by {@link LsmUtxoStore#truncate}).
+   */
+  public void clear() {
+    map.clear();
+    approxBytes.set(0);
+  }
+
   /** The 3-state lookup at {@code (txId, ix)} within this memtable layer. */
   public UtxoLookup get(byte[] txId, long ix) {
     Entry e = map.get(new UtxoKey(txId, ix));

@@ -66,7 +66,7 @@ import java.util.function.Supplier;
  * (apply/rollback are serialized); N2C query threads read the concurrent overlay + the immutable
  * table.
  */
-public final class SnapshotUtxo implements BlockSink, SnapshotUtxoView {
+public final class SnapshotUtxo implements BlockSink, SnapshotUtxoView, LiveUtxo {
 
   /** The security parameter k — the maximum rollback depth (Praos). */
   private static final int SECURITY_PARAM_K = 2160;

@@ -26,12 +26,14 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -135,6 +137,42 @@ final class UtxoViewConformanceTest {
         map(a.byAddress(addrQ0)), map(b.byAddress(addrQ0)), "byAddress(addr0) diverged " + when);
     assertEquals(
         map(a.byAddress(addrQc)), map(b.byAddress(addrQc)), "byAddress(addrCC) diverged " + when);
+    // The validation view (liveView) must agree input-by-input — same presence, same coin — so a
+    // tx the mempool/BlockValidator accepts over one path is accepted over the other.
+    for (Transaction.Input in : decodeInputs(txInQ)) {
+      UtxoEntry ea = a.liveView().get(in);
+      UtxoEntry eb = b.liveView().get(in);
+      assertEquals(ea == null, eb == null, "liveView presence diverged for " + in + " " + when);
+      if (ea != null) {
+        assertEquals(ea.coin(), eb.coin(), "liveView coin diverged " + when);
+      }
+    }
+    // The stake-seed view (forEachLiveOutput) must enumerate the same live (input -> coin) set.
+    assertEquals(liveOutputs(a), liveOutputs(b), "forEachLiveOutput diverged " + when);
+  }
+
+  /** The live (input -> ada coin) set as enumerated by {@code forEachLiveOutput}. */
+  private static Map<String, Long> liveOutputs(LiveUtxo u) {
+    Map<String, Long> m = new TreeMap<>();
+    u.forEachLiveOutput(
+        (in, addr, coin) -> m.put(HEX.formatHex(in.txId()) + "#" + in.index(), coin));
+    return m;
+  }
+
+  /** Decode a {@code Set TxIn} (optional tag 258) of {@code [txid, ix]} pairs. */
+  private static List<Transaction.Input> decodeInputs(byte[] txInSetCbor) {
+    CborReader r = new CborReader(MemorySegment.ofArray(txInSetCbor));
+    if (r.peekMajorType() == 6) {
+      r.readTag();
+    }
+    long n = r.readArrayHeader();
+    List<Transaction.Input> ins = new ArrayList<>();
+    for (long i = 0; i < n; i++) {
+      r.readArrayHeader();
+      byte[] txid = r.readByteString().toArray(JAVA_BYTE);
+      ins.add(new Transaction.Input(txid, r.readUInt()));
+    }
+    return ins;
   }
 
   /** Parse a {@code { [txid, ix] => txOut }} CBOR map into an order-independent logical map. */

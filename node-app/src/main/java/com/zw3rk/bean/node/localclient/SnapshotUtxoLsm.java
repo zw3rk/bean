@@ -23,8 +23,8 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.node.BlockSink;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import com.zw3rk.bean.storage.UtxoLookup;
@@ -38,6 +38,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.AbstractMap;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -47,6 +48,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -66,7 +68,7 @@ import java.util.Set;
  * with a stock node. A bounded undo log reverses the overlay on a rollback (reorg). The follow loop
  * is the sole writer (apply/rollback are serialized); N2C query threads read concurrently.
  */
-public final class SnapshotUtxoLsm implements BlockSink, SnapshotUtxoView {
+public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /** The security parameter k — the maximum rollback depth (Praos). */
   private static final int SECURITY_PARAM_K = 2160;
@@ -141,6 +143,17 @@ public final class SnapshotUtxoLsm implements BlockSink, SnapshotUtxoView {
       int maxHistory,
       Path pointFile) {
     this(tables, networkId, base, overlay, basePoint, maxHistory, FLUSH_EVERY, pointFile);
+  }
+
+  /** Production construction with the default rollback window (k) and flush cadence. */
+  public SnapshotUtxoLsm(
+      Path tables,
+      int networkId,
+      RawUtxoStore base,
+      LsmUtxoStore overlay,
+      LedgerPoint basePoint,
+      Path pointFile) {
+    this(tables, networkId, base, overlay, basePoint, SECURITY_PARAM_K, FLUSH_EVERY, pointFile);
   }
 
   /** Test/embedding convenience: a base + overlay, no persistence, default rollback window. */
@@ -317,6 +330,120 @@ public final class SnapshotUtxoLsm implements BlockSink, SnapshotUtxoView {
       settledPoint = currentPoint;
       checkpoint(settledPoint);
     }
+  }
+
+  // ---------------------------------------------------------- LiveUtxo contract
+
+  /**
+   * A lookup-only {@code TxIn -> TxOut} view for submit/block validation, resolving overlay-over-
+   * base exactly as {@link #byTxIn} does for a single input — so the submit view never diverges
+   * from the query view. {@code get}/{@code containsKey} only; enumeration is unsupported.
+   */
+  @Override
+  public Map<Transaction.Input, UtxoEntry> liveView() {
+    return new AbstractMap<>() {
+      @Override
+      public UtxoEntry get(Object key) {
+        return key instanceof Transaction.Input in
+            ? rawConwayTxOut(in).map(ConwayTx::decodeTxOutEntry).orElse(null)
+            : null;
+      }
+
+      @Override
+      public boolean containsKey(Object key) {
+        return key instanceof Transaction.Input in && rawConwayTxOut(in).isPresent();
+      }
+
+      @Override
+      public int size() {
+        // Approximate (logging only): validation uses get/containsKey, never size/enumeration.
+        long n = (base != null ? base.size() : 0) + overlay.memtableSize();
+        return n > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) n;
+      }
+
+      @Override
+      public Set<Entry<Transaction.Input, UtxoEntry>> entrySet() {
+        throw new UnsupportedOperationException("SnapshotUtxoLsm.liveView is lookup-only");
+      }
+    };
+  }
+
+  /** The raw Conway TxOut bytes for one input over the live view (overlay-first), or empty. */
+  private Optional<byte[]> rawConwayTxOut(Transaction.Input in) {
+    return switch (overlay.lookup(in.txId(), in.index())) {
+      case UtxoLookup.Present p -> Optional.of(p.value());
+      case UtxoLookup.Tombstone t -> Optional.empty();
+      case UtxoLookup.Absent a -> {
+        if (base != null) {
+          yield base.get(in.txId(), in.index());
+        }
+        if (tables != null) {
+          byte[][] found = {null};
+          scanTable(
+              (input, value) -> {
+                if (found[0] == null && input.equals(in)) {
+                  found[0] = MemPackTxOut.toConwayTxOut(value, networkId);
+                }
+              });
+          yield Optional.ofNullable(found[0]);
+        }
+        yield Optional.empty();
+      }
+    };
+  }
+
+  /**
+   * Iterate every currently-unspent output — the snapshot base minus post-snapshot spends, plus the
+   * overlay's live creates — yielding its input, raw address bytes and ada coin. A one-time startup
+   * seed of a derived aggregate (e.g. the incremental stake), not a hot path.
+   */
+  @Override
+  public synchronized void forEachLiveOutput(SnapshotUtxo.LiveOutputVisitor visitor) {
+    if (tables != null) {
+      scanTable(
+          (input, value) -> {
+            if (!(overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone)) {
+              byte[] address = MemPackTxOut.addressOf(value, networkId);
+              long coin =
+                  ConwayTx.decodeTxOutEntry(MemPackTxOut.toConwayTxOut(value, networkId)).coin();
+              visitor.visit(input, address, coin);
+            }
+          });
+    }
+    overlay.scanLive(
+        (key, txOut) ->
+            visitor.visit(
+                inputOfKey(key), addressOfConway(txOut), ConwayTx.decodeTxOutEntry(txOut).coin()));
+  }
+
+  /** The point this overlay has applied up to — drives a mid-catch-up reconnect resume. */
+  @Override
+  public Optional<LedgerPoint> appliedPoint() {
+    return Optional.ofNullable(currentPoint);
+  }
+
+  /** No-op: the off-heap base is injected at construction for the LSM path. */
+  @Override
+  public void attachBaseStore(RawUtxoStore baseAlreadyInjected) {}
+
+  /**
+   * Hard reset: discard the whole overlay (runs + memtable) and the rollback window, returning the
+   * live view to the snapshot {@code base}. Used when a resumed overlay's point cannot be aligned
+   * to the chain, so the node rebuilds forward from the snapshot.
+   */
+  @Override
+  public synchronized void reset(LedgerPoint base) {
+    try {
+      overlay.truncate();
+    } catch (IOException e) {
+      throw new UncheckedIOException("resetting the UTxO overlay failed", e);
+    }
+    history.clear();
+    pendingSettled = null;
+    sinceFlush = 0;
+    this.settledPoint = base;
+    this.currentPoint = base;
+    checkpoint(base);
   }
 
   private void flushSettled() {

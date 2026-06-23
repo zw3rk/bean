@@ -101,6 +101,29 @@ class LsmUtxoStoreTest {
     }
   }
 
+  @Test
+  void truncateEmptiesTheStoreAndItStillWorks(@TempDir Path dir) throws Exception {
+    try (var store = LsmUtxoStore.create(dir, BPK)) {
+      store.put(txId(1), 0, new byte[] {1}, 5);
+      store.put(txId(2), 0, new byte[] {2}, 6);
+      store.flush(6); // a run + an entry still in the memtable
+      assertEquals(1, store.runCount());
+
+      store.truncate(); // hard reset (the SnapshotUtxoLsm.reset / rebuild-from-snapshot path)
+      assertEquals(0, store.runCount(), "no runs after truncate");
+      assertEquals(0, store.memtableSize(), "memtable cleared");
+      assertEquals(-1, store.highestFlushedSlot(), "flushed watermark reset");
+      assertTrue(store.get(txId(1), 0).isEmpty(), "old data gone");
+      assertTrue(store.get(txId(2), 0).isEmpty(), "old data gone");
+
+      // and the emptied store still functions: a fresh put + flush builds a new run.
+      store.put(txId(3), 0, new byte[] {3}, 7);
+      store.flush(7);
+      assertEquals(1, store.runCount());
+      assertArrayEquals(new byte[] {3}, store.get(txId(3), 0).orElseThrow());
+    }
+  }
+
   /**
    * The load-bearing property: with a sliding settled watermark, the memtable stays bounded to the
    * volatile window no matter how many blocks are processed — values older than the window live in

@@ -65,4 +65,10 @@ final class NodeConfigTest {
     assertEquals("14d", c.historyRetention());
     assertEquals("256MB", c.immutableChunk());
   }
+
+  @Test
+  void lsmUtxoDefaultsOffAndParses() {
+    assertFalse(NodeConfig.parse(new String[] {}).lsmUtxo(), "off by default (gated cutover)");
+    assertTrue(NodeConfig.parse(new String[] {"--lsm-utxo"}).lsmUtxo(), "--lsm-utxo selects it");
+  }
 }
