@@ -33,6 +33,11 @@ suppressPackageStartupMessages({
   library(scales)
 })
 
+# All plot text is kept ASCII (no σ/→/— etc.). nix-darwin's cairo renders via CoreText/macOS fonts
+# (Helvetica + LucidaGrande), but any env that falls back to the base pdf() device (Helvetica /
+# ISO-Latin1, no Greek/arrows) would tofu non-ASCII glyphs — fontconfig fixes don't apply on the
+# CoreText backend. ASCII renders identically on every device, so we just avoid the glyphs.
+
 args <- commandArgs(trailingOnly = TRUE)
 csv  <- if (length(args) >= 1) args[[1]] else "forge-metrics.csv"
 out  <- if (length(args) >= 2) args[[2]] else "forge-metrics.pdf"
@@ -42,20 +47,20 @@ outcomes <- if (file.exists(ocsv)) read.csv(ocsv, stringsAsFactors = FALSE) else
 
 if (!file.exists(csv)) stop(sprintf("no such file: %s (run a forge first)", csv))
 f <- read.csv(csv, stringsAsFactors = FALSE)
-if (nrow(f) == 0) stop("forge-metrics.csv has no rows yet — wait for a forge.")
+if (nrow(f) == 0) stop("forge-metrics.csv has no rows yet - wait for a forge.")
 
 # ── stage model ──────────────────────────────────────────────────────────────
 # total = wake + work;  work ≈ sigma + vrf + kes + enc + append + residual.
 # Listed in execution order so the stacked bar reads like a timeline (wake first).
 stage_levels <- c("wake", "sigma", "vrf", "kes", "enc", "append", "residual")
 stage_labels <- c(
-  wake     = "wake — thread wakeup jitter",
-  sigma    = "σ-lookup — pool-distribution stream",
-  vrf      = "VRF — leader eval",
+  wake     = "wake - thread wakeup jitter",
+  sigma    = "sigma-lookup - pool-distribution stream",
+  vrf      = "VRF - leader eval",
   kes      = "KES sign",
   enc      = "encode + hash + era-wrap",
   append   = "ChainDB append",
-  residual = "residual — nonce / mempool / dispatch"
+  residual = "residual - nonce / mempool / dispatch"
 )
 # Okabe–Ito colourblind-safe palette, one colour per stage.
 stage_colors <- c(
@@ -219,7 +224,7 @@ pA <- ggplot() +
   ) +
   scale_y_continuous(breaks = ord$row, labels = ord$block_no, expand = expansion(add = 0.7)) +
   labs(
-    title = "cardano-bean forge timeline: slot start → bytes → propagation → fate",
+    title = "cardano-bean forge timeline: slot start -> bytes -> propagation -> fate",
     subtitle = land_rate,
     x = "milliseconds after slot start (log scale)", y = "forged block"
   ) +
@@ -271,7 +276,7 @@ means <- means %>%
 pB <- ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
   geom_col(width = 0.7) +
   geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.25, colour = "grey30", linewidth = 0.45) +
-  geom_text(aes(y = hi, label = sprintf("%.2f ± %.2f ms", mean_ms, sd_ms)),
+  geom_text(aes(y = hi, label = sprintf("%.2f +/- %.2f ms", mean_ms, sd_ms)),
             hjust = -0.1, size = 3.2, colour = "grey25") +
   coord_flip() +
   scale_fill_manual(values = stage_colors, guide = "none") +
@@ -288,7 +293,7 @@ pB <- ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
 pie_df <- means %>%
   arrange(desc(pct)) %>%
   mutate(stage = factor(as.character(stage), levels = as.character(stage)),
-         leg = sprintf("%s — %.0f%%", stage_labels[as.character(stage)], pct))
+         leg = sprintf("%s - %.0f%%", stage_labels[as.character(stage)], pct))
 pPie <- ggplot(pie_df, aes(x = 2, y = pct, fill = stage)) +
   geom_col(width = 1, colour = "white", linewidth = 0.4) +
   coord_polar(theta = "y", direction = -1) +
@@ -303,7 +308,7 @@ pPie <- ggplot(pie_df, aes(x = 2, y = pct, fill = stage)) +
         legend.position = "right", legend.text = element_text(size = 9),
         plot.margin = margin(t = 6, r = 6, b = 6, l = 24))
 
-cap <- sprintf("cardano-bean · forge-metrics.csv · n=%d · generated %s",
+cap <- sprintf("cardano-bean | forge-metrics.csv | n=%d | generated %s",
                nrow(f), format(Sys.time(), "%Y-%m-%d %H:%M"))
 
 # ── compose + save (PDF is vector/pretty; also a PNG for quick viewing) ───────
@@ -332,7 +337,7 @@ if (requireNamespace("patchwork", quietly = TRUE)) {
   ggsave(out, fig, width = 11, height = h, device = pdf_dev, limitsize = FALSE)
   save_png(png_out, fig, width = 11, height = h, limitsize = FALSE)
 } else {
-  message("patchwork not installed — writing a multi-page PDF instead.")
+  message("patchwork not installed - writing a multi-page PDF instead.")
   pA <- pA + labs(caption = cap)
   pdf_dev(out, width = 11, height = tl_h)
   print(pA); print(pB); print(pPie)
