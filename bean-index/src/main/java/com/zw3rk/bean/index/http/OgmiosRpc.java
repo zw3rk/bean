@@ -447,6 +447,15 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3155, "The governance proposal deposit does not match the required amount.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.ScriptIntegrityHashMismatch f) {
+      String data =
+          Json.obj()
+              .raw("providedScriptIntegrity", hashOrNull(f.provided()))
+              .raw("computedScriptIntegrity", hashOrNull(f.computed()))
+              .build();
+      return new JsonRpcError(
+          3113, "The script-integrity hash does not match the computed one.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.ExtraneousRedeemers f) {
       Json.Arr pointers = Json.arr();
       for (ConwayApplyTxErr.RedeemerPointer p : f.pointers()) {
@@ -815,6 +824,11 @@ final class OgmiosRpc {
         .str("discriminatedType", "rewardAccount")
         .raw("invalidEntities", entities.build())
         .build();
+  }
+
+  /** A nullable {@code Digest<Blake2b,256>}: the hex-string JSON, or {@code null} (StrictMaybe). */
+  private static String hashOrNull(byte[] hash) {
+    return hash == null ? "null" : Json.string(HEX.formatHex(hash));
   }
 
   /** The Ogmios {@code RedeemerPointer.purpose} enum for a Conway {@code PlutusPurpose} tag. */

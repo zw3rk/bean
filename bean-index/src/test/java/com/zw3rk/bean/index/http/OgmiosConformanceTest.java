@@ -363,6 +363,15 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_scriptIntegrityHashMismatch_conformsToSchema() {
+    // UTXOW PPViewHashesDontMatch(13): Mismatch StrictMaybe hash → 3113 (provided present, computed
+    // null).
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ScriptIntegrityHashMismatch(hash(32, 0x91), null)));
+  }
+
+  @Test
   void submitTransactionReject_extraneousRedeemers_conformsToSchema() {
     // UTXOW ExtraRedeemers(15): NonEmpty PlutusPurpose AsIx → 3110 {extraneousRedeemers}.
     assertRejectConforms(

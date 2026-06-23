@@ -96,7 +96,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered,
         ConwayApplyTxErr.TooManyCollateralInputs,
         ConwayApplyTxErr.BootstrapAddrAttrsTooBig,
-        ConwayApplyTxErr.ExtraneousRedeemers {
+        ConwayApplyTxErr.ExtraneousRedeemers,
+        ConwayApplyTxErr.ScriptIntegrityHashMismatch {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -706,6 +707,20 @@ public sealed interface ConwayApplyTxErr
   record ExtraneousRedeemers(List<RedeemerPointer> pointers) implements ConwayApplyTxErr {
     public ExtraneousRedeemers {
       pointers = List.copyOf(pointers);
+    }
+  }
+
+  /**
+   * {@code PPViewHashesDontMatch} (UTXOW Sum 13) — the tx's script-integrity (PParams-view) hash
+   * does not match the computed one. A {@code Mismatch (StrictMaybe ScriptIntegrityHash)} ({@code
+   * ToGroup}, no swap) → wire {@code [providedMaybe, computedMaybe]}. Each side is nullable ({@code
+   * StrictMaybe}: {@code []}/{@code [hash]}). Maps to 3113 {@code {providedScriptIntegrity,
+   * computedScriptIntegrity}}.
+   */
+  record ScriptIntegrityHashMismatch(byte[] provided, byte[] computed) implements ConwayApplyTxErr {
+    public ScriptIntegrityHashMismatch {
+      provided = provided == null ? null : provided.clone();
+      computed = computed == null ? null : computed.clone();
     }
   }
 

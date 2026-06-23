@@ -324,6 +324,11 @@ public final class HardForkApplyTxErrCodec {
                 ? new ConwayApplyTxErr.MissingRequiredDatums(a, b)
                 : new ConwayApplyTxErr.NotAllowedSupplementalDatums(a, b));
       }
+      if (utxowTag == 13 && utxowLen == 3) { // PPViewHashesDontMatch [13, providedMaybe, computed]
+        byte[] provided = readStrictMaybeBytes(r);
+        byte[] computed = readStrictMaybeBytes(r);
+        return Optional.of(new ConwayApplyTxErr.ScriptIntegrityHashMismatch(provided, computed));
+      }
       if (utxowTag == 15 && utxowLen == 2) { // ExtraRedeemers [15, NonEmpty PlutusPurpose AsIx]
         long n = r.readArrayHeader();
         List<ConwayApplyTxErr.RedeemerPointer> pointers = new ArrayList<>();
@@ -518,6 +523,12 @@ public final class HardForkApplyTxErrCodec {
           w.writeArrayHeader(2).writeUInt(p.purpose()).writeUInt(p.index()); // [tag, index]
         }
         endColl(w, indef);
+      }
+      case ConwayApplyTxErr.ScriptIntegrityHashMismatch sih -> {
+        w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
+        w.writeArrayHeader(3).writeUInt(13); // PPViewHashesDontMatch [13, providedMaybe, computed]
+        writeStrictMaybeBytes(w, sih.provided());
+        writeStrictMaybeBytes(w, sih.computed());
       }
       case ConwayApplyTxErr.MissingRequiredDatums mrd ->
           encodeUtxowTwoSets(w, 11, mrd.missing(), mrd.received());
@@ -913,6 +924,20 @@ public final class HardForkApplyTxErrCodec {
     } else {
       w.writeArrayHeader(0);
     }
+  }
+
+  /** Write a {@code StrictMaybe} byte string: {@code []} (null) or {@code [bytes]}. */
+  private static void writeStrictMaybeBytes(CborWriter w, byte[] bytes) {
+    if (bytes != null) {
+      w.writeArrayHeader(1).writeBytes(bytes);
+    } else {
+      w.writeArrayHeader(0);
+    }
+  }
+
+  /** Read a {@code StrictMaybe} byte string ({@code []} → null, {@code [bytes]} → the bytes). */
+  private static byte[] readStrictMaybeBytes(CborReader r) {
+    return r.readArrayHeader() == 0 ? null : r.readByteString().toArray(ValueLayout.JAVA_BYTE);
   }
 
   /**
