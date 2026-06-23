@@ -56,10 +56,19 @@ that had never met one. Fixed + regression-tested (`MultiEraBlockDecoderTest.ski
 
 ## Mainnet deployment (idx, 2026-06-23)
 
-- **Box:** `idx.kalxas.com` (159.69.57.53), 8c/62 GB, with a **5.5 TB secondary disk** at
-  `/srv/bean-index` (root-owned; `sudo chown` a subdir). The 3 production snapshot-mode indexers
-  (mainnet/preprod/preview) run from `~/db` on the root disk; the from-genesis build lives entirely
-  on the secondary disk, `nice -n 19` so it never starves them.
+- **Box:** `idx.kalxas.com` (159.69.57.53), 8c/62 GB. The 3 production snapshot-mode indexers
+  (mainnet/preprod/preview) run from `~/db` on the root disk; the from-genesis build is `nice -n 19`
+  so it never starves them.
+- **Disk layout (critical — #144).** The box has two storage tiers: a **5.5 TB spinning HDD**
+  (`sdb`, btrfs, `/srv/bean-index`) and the **root, on Micron SSDs** (`sda`/`sdc`, RAID, XFS,
+  ~405 GB free). The off-heap **index is random-access** (open-addressing probes + per-spend
+  `matches.get`); on the HDD it crawled at **140 blk/s** (112 ms read-await, 93 % util — the disk
+  saturated while the CPU sat 84 % idle), a ~26 h ETA. The same fold with the **index on the SSD**
+  runs at **26,500 blk/s** (≈190×), ~8–15 min. So: **the off-heap index goes on the SSD**
+  (`~/mainnet-idx`); the **`ImmutableDb` stays on the HDD** (its reads are sequential — spinning rust
+  tolerates that). The index is ~320 GB and the root is shared with production's `~/db`, so watch the
+  root free space. (Operational finding, not a code bug — no regression test applies; the lesson is
+  the deployment rule above.)
 - **Two-phase** (the disk is plentiful, and `runLive` isn't wired yet — #143): Phase 1
   `fromGenesisSync` → `mainnet-fg.db` (225 GB, 13.59 M blocks, 1h32m, 0 violations); Phase 2
   `bean-index --from-genesis --immutabledb=… --off-heap-dir=… --network mainnet` folds it into the
