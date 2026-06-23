@@ -451,6 +451,28 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_proposalCantFollow_conformsToSchema() {
+    // GOV ProposalCantFollow(10): StrictMaybe GovActionId + Mismatch ProtVer → 3162.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ProposalCantFollow(
+                new Transaction.Input(hash(32, 0xF1), 0), 11, 0, 10, 3)));
+    // SNothing prev-action variant too.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ProposalCantFollow(null, 11, 0, 10, 3)));
+  }
+
+  @Test
+  void submitTransactionReject_invalidGuardrailsScriptHash_conformsToSchema() {
+    // GOV InvalidGuardrailsScriptHash(11): two StrictMaybe ScriptHash → 3163 (provided set,
+    // expected null).
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.InvalidGuardrailsScriptHash(hash(28, 0xF2), null)));
+  }
+
+  @Test
   void submitTransactionReject_invalidPrevGovActionId_conformsToSchema() {
     // GOV InvalidPrevGovActionId(8): ProposalProcedure → 3159 (anchor + govaction type).
     assertRejectConforms(

@@ -727,6 +727,24 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3158, "The declared current-treasury value does not match the ledger's.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.ProposalCantFollow f) {
+      String data =
+          Json.obj()
+              .raw("proposedVersion", protocolVersion(f.proposedMajor(), f.proposedMinor()))
+              .raw("currentVersion", protocolVersion(f.currentMajor(), f.currentMinor()))
+              .build();
+      return new JsonRpcError(
+          3162, "The proposed protocol version does not follow the current one.", data);
+    }
+    if (decoded instanceof ConwayApplyTxErr.InvalidGuardrailsScriptHash f) {
+      String data =
+          Json.obj()
+              .raw("providedHash", hashOrNull(f.provided()))
+              .raw("expectedHash", hashOrNull(f.expected()))
+              .build();
+      return new JsonRpcError(
+          3163, "The proposal's guardrails script hash does not match the constitution's.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.InvalidPrevGovActionId f) {
       String proposal =
           Json.obj()
@@ -887,6 +905,11 @@ final class OgmiosRpc {
   /** A nullable {@code Digest<Blake2b,256>}: the hex-string JSON, or {@code null} (StrictMaybe). */
   private static String hashOrNull(byte[] hash) {
     return hash == null ? "null" : Json.string(HEX.formatHex(hash));
+  }
+
+  /** An Ogmios {@code ProtocolVersion}: {@code {major, minor}}. */
+  private static String protocolVersion(long major, long minor) {
+    return Json.obj().num("major", major).num("minor", minor).build();
   }
 
   /** The Ogmios {@code Language} enum for a Conway Plutus-language index (0=V1 … 3=V4). */

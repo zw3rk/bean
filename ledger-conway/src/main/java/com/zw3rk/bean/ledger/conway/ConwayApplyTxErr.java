@@ -101,7 +101,9 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.ScriptsNotPaidUtxo,
         ConwayApplyTxErr.MissingRedeemers,
         ConwayApplyTxErr.InvalidPrevGovActionId,
-        ConwayApplyTxErr.MissingCostModels {
+        ConwayApplyTxErr.MissingCostModels,
+        ConwayApplyTxErr.ProposalCantFollow,
+        ConwayApplyTxErr.InvalidGuardrailsScriptHash {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -787,6 +789,35 @@ public sealed interface ConwayApplyTxErr
   record MissingCostModels(List<Integer> languages) implements ConwayApplyTxErr {
     public MissingCostModels {
       languages = List.copyOf(languages);
+    }
+  }
+
+  /**
+   * {@code ConwayGovPredFailure.ProposalCantFollow} (GOV Sum 10) — a hard-fork-initiation proposal
+   * whose protocol version does not follow the current one. Wire {@code To prevgaid !> ToGroup mm}:
+   * {@code [10, StrictMaybe GovActionId, proposedVer, currentVer]} (the {@code Mismatch ProtVer}
+   * inlines as {@code [supplied=proposed, expected=current]}, each {@code [major, minor]}). The
+   * {@code prevAction} is preserved for round-trip but not rendered. Maps to 3162 {@code
+   * {proposedVersion, currentVersion}}.
+   */
+  record ProposalCantFollow(
+      Transaction.Input prevAction, // nullable (StrictMaybe)
+      long proposedMajor,
+      long proposedMinor,
+      long currentMajor,
+      long currentMinor)
+      implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayGovPredFailure.InvalidGuardrailsScriptHash} (GOV Sum 11) — a proposal's guardrails
+   * script hash does not match the constitution's. Wire {@code [11, provided, expected]}, each a
+   * {@code StrictMaybe ScriptHash} ({@code []}/{@code [hash28]}). Maps to 3163 {@code
+   * {providedHash, expectedHash}} (each nullable).
+   */
+  record InvalidGuardrailsScriptHash(byte[] provided, byte[] expected) implements ConwayApplyTxErr {
+    public InvalidGuardrailsScriptHash {
+      provided = provided == null ? null : provided.clone();
+      expected = expected == null ? null : expected.clone();
     }
   }
 

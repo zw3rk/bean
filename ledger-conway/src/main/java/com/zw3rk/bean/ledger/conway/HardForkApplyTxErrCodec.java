@@ -138,6 +138,28 @@ public final class HardForkApplyTxErrCodec {
         if (govTag == 6 && govLen == 2) { // ConflictingCommitteeUpdate [6, Set Credential]
           return Optional.of(new ConwayApplyTxErr.ConflictingCommitteeUpdate(readCredentialSet(r)));
         }
+        if (govTag == 10
+            && govLen == 4) { // ProposalCantFollow [10, prevgaid, proposedVer, current]
+          Transaction.Input prevAction = null;
+          if (r.readArrayHeader() != 0) { // StrictMaybe GovActionId
+            r.readArrayHeader(); // GovActionId [txId, ix]
+            byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            prevAction = new Transaction.Input(txId, r.readUInt());
+          }
+          r.readArrayHeader(); // proposedVer [major, minor]
+          long pMaj = r.readUInt();
+          long pMin = r.readUInt();
+          r.readArrayHeader(); // currentVer [major, minor]
+          long cMaj = r.readUInt();
+          long cMin = r.readUInt();
+          return Optional.of(
+              new ConwayApplyTxErr.ProposalCantFollow(prevAction, pMaj, pMin, cMaj, cMin));
+        }
+        if (govTag == 11 && govLen == 3) { // InvalidGuardrailsScriptHash [11, provided, expected]
+          byte[] provided = readStrictMaybeBytes(r);
+          byte[] expected = readStrictMaybeBytes(r);
+          return Optional.of(new ConwayApplyTxErr.InvalidGuardrailsScriptHash(provided, expected));
+        }
         if (govTag == 8) { // InvalidPrevGovActionId [8, ProposalProcedure]
           r.readArrayHeader(); // ProposalProcedure [deposit, returnAddr, govAction, anchor]
           r.skipValue(); // deposit
@@ -718,6 +740,29 @@ public final class HardForkApplyTxErrCodec {
             .writeUInt(wnp.expectedNetId())
             .writeUInt(wnp.suppliedNetId())
             .writeBytes(wnp.poolKeyHash());
+      }
+      case ConwayApplyTxErr.ProposalCantFollow pcf -> {
+        w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
+        // [10, StrictMaybe GovActionId, proposedVer, currentVer] (ToGroup Mismatch ProtVer
+        // inlined).
+        w.writeArrayHeader(4).writeUInt(10);
+        if (pcf.prevAction() != null) {
+          w.writeArrayHeader(1)
+              .writeArrayHeader(2)
+              .writeBytes(pcf.prevAction().txId())
+              .writeUInt(pcf.prevAction().index());
+        } else {
+          w.writeArrayHeader(0);
+        }
+        w.writeArrayHeader(2).writeUInt(pcf.proposedMajor()).writeUInt(pcf.proposedMinor());
+        w.writeArrayHeader(2).writeUInt(pcf.currentMajor()).writeUInt(pcf.currentMinor());
+      }
+      case ConwayApplyTxErr.InvalidGuardrailsScriptHash ig -> {
+        w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
+        // [11, StrictMaybe ScriptHash provided, StrictMaybe ScriptHash expected].
+        w.writeArrayHeader(3).writeUInt(11);
+        writeStrictMaybeBytes(w, ig.provided());
+        writeStrictMaybeBytes(w, ig.expected());
       }
       case ConwayApplyTxErr.InvalidPrevGovActionId ip -> {
         w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
