@@ -99,13 +99,13 @@ async function handle(req: Request, env: Env): Promise<Response> {
           await query(
             env,
             // Dedup the ReplacingMergeTree (the forktracker full-reloads it) by branch identity, and
-            // prefer real short reorgs over sparse-capture artifacts (length_blocks <= 12).
+            // show the most recent forks that actually competed (≥2 distinct branches).
             `SELECT network, fork_anchor, role, branch_tip,
                     max(length_blocks) AS length_blocks, max(tip_slot) AS tip_slot
              FROM sentry.fork_branch
              WHERE fork_anchor IN (
                SELECT fork_anchor FROM sentry.fork_branch
-               GROUP BY fork_anchor HAVING max(length_blocks) <= 12
+               GROUP BY fork_anchor HAVING uniqExact(branch_tip) >= 2
                ORDER BY max(tip_slot) DESC LIMIT 8)
              GROUP BY network, fork_anchor, role, branch_tip
              ORDER BY tip_slot DESC, role`,
