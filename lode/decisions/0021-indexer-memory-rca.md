@@ -110,7 +110,11 @@ the snapshot leak is secondary-index-driven. This is exactly why we measure the 
    - **Compact secondary multimap** — replace the per-key `HashSet` with a singleton/array-backed
      value (most keys, especially NFT assets, hold exactly one ref). The snapshot lever (~7 GB).
    - **Byte-keyed indexes** — drop the hex-`String` keys (~1.9 GB).
-   - **Share the duplicated block hash** (~0.4 GB; cheap, may land early).
+   - **Object dedup** (#124): the block hash is *already* shared (the snapshot passes one
+     `IndexPoint` to every match; live blocks share the block's point — the earlier ~0.4 GB
+     duplicate-hash claim was verified **wrong**). The real duplicate: a spend builds a *second*
+     `OutputRef` for the same output; reuse the canonical create-time ref instead (~0.5 GB / ~16 M
+     `OutputRef`s on a from-genesis fold).
 
    *Priority differs by workload:* **from-genesis** is `txById`-dominated (fix the tx bodies first);
    the **snapshot** indexers are secondary-index-dominated (the compact multimap first).

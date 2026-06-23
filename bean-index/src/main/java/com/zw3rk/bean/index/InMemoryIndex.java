@@ -252,9 +252,15 @@ public final class InMemoryIndex implements QueryIndex {
       return;
     }
     Match spent = existing.withSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
-    matches.put(ref, spent);
-    undo.add(() -> matches.put(ref, existing));
-    addToIndex(undo, bySpendingTx, new ByteKey(spendingTxId), ref);
+    // Reuse the CANONICAL (create-time) OutputRef everywhere (#124): {@code ref} here is a fresh
+    // OutputRef built from the spending input, content-equal to the one the matches map +
+    // byCreatingTx
+    // already hold. Storing {@code existing.ref()} instead lets {@code ref} stay transient (GC'd) —
+    // ~16M duplicate OutputRefs (~0.5 GB) on a from-genesis fold otherwise.
+    OutputRef canonical = existing.ref();
+    matches.put(canonical, spent);
+    undo.add(() -> matches.put(canonical, existing));
+    addToIndex(undo, bySpendingTx, new ByteKey(spendingTxId), canonical);
   }
 
   /** Map each SPEND redeemer to its sorted-input position (its plutus-data argument). */
