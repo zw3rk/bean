@@ -179,7 +179,12 @@ public final class GenesisStakingReplay {
     MultiEraStakingReplay.applyBlock(ledgerState, rawBlock, committeeAuthSink());
     governance.applyBlock(point, rawBlock);
     recordProposalTabling(point.slot());
-    foldPreConwayUpdates(rawBlock);
+    // Fold pre-Conway pparam updates only while still pre-Conway (the `update` field is gone from
+    // Conway on). Gating on the epoch avoids the extra block decode foldPreConwayUpdates does on
+    // every Conway+ block — which otherwise ~doubles the (Conway-heavy) replay's decode cost.
+    if (seedState != null && epochs != null && epochs.epochOf(point.slot()) < firstRatifyEpoch) {
+      foldPreConwayUpdates(rawBlock);
+    }
   }
 
   /**
