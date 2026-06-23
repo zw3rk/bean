@@ -71,7 +71,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.CommitteeHasPreviouslyResigned,
         ConwayApplyTxErr.GovActionsDoNotExist,
         ConwayApplyTxErr.DRepIncorrectDeposit,
-        ConwayApplyTxErr.VotersDoNotExist {
+        ConwayApplyTxErr.VotersDoNotExist,
+        ConwayApplyTxErr.DisallowedVoters {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -437,6 +438,20 @@ public sealed interface ConwayApplyTxErr
   record VotersDoNotExist(List<Voter> voters) implements ConwayApplyTxErr {
     public VotersDoNotExist {
       voters = List.copyOf(voters);
+    }
+  }
+
+  /** One {@code (Voter, GovActionId)} pair — a vote cast by {@code voter} on {@code proposal}. */
+  record VoterVote(Voter voter, Transaction.Input proposal) {}
+
+  /**
+   * {@code ConwayGovPredFailure.DisallowedVoters} (GOV Sum 5) — votes that the voter is not allowed
+   * to cast. A {@code NonEmpty (Voter, GovActionId)}. Maps to 3137 {@code
+   * {unauthorizedVotes:[{proposal, voter}]}}.
+   */
+  record DisallowedVoters(List<VoterVote> votes) implements ConwayApplyTxErr {
+    public DisallowedVoters {
+      votes = List.copyOf(votes);
     }
   }
 

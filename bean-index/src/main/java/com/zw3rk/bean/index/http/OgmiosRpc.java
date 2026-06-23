@@ -567,6 +567,26 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3167, "The transaction includes votes from voters that do not exist.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.DisallowedVoters f) {
+      Json.Arr votes = Json.arr();
+      for (ConwayApplyTxErr.VoterVote vote : f.votes()) {
+        votes.raw(
+            Json.obj()
+                .raw(
+                    "proposal",
+                    Json.obj()
+                        .raw(
+                            "transaction",
+                            Json.obj().str("id", HEX.formatHex(vote.proposal().txId())).build())
+                        .num("index", vote.proposal().index())
+                        .build())
+                .raw("voter", voterJson(vote.voter()))
+                .build());
+      }
+      String data = Json.obj().raw("unauthorizedVotes", votes.build()).build();
+      return new JsonRpcError(
+          3137, "Some voters are not authorized to vote on the given proposals.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

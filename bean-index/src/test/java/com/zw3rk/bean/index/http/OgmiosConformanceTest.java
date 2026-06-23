@@ -363,6 +363,18 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_disallowedVoters_conformsToSchema() {
+    // GOV DisallowedVoters(5): NonEmpty (Voter, GovActionId) → 3137 {unauthorizedVotes}.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.DisallowedVoters(
+                List.of(
+                    new ConwayApplyTxErr.VoterVote(
+                        new ConwayApplyTxErr.Voter(2, hash(28, 0x31)),
+                        new Transaction.Input(hash(32, 0x32), 0))))));
+  }
+
+  @Test
   void submitTransactionReject_votersDoNotExist_conformsToSchema() {
     // GOV VotersDoNotExist(14): NonEmpty Voter → 3167; covers committee/drep/pool roles.
     assertRejectConforms(
