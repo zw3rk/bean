@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.util.HexFormat;
 import java.util.List;
@@ -32,9 +33,12 @@ import java.util.Optional;
  *
  * <p>{@link #isRegisteredGenesisDelegate} checks the membership condition; {@link
  * #expectedActiveOverlayDelegate} computes the <em>exact</em> slot→delegate assignment (faithful to
- * cardano-ledger {@code classifyOverlaySlot}), verified to match real Preview blocks at {@code
- * d == 1}. The remaining leadership work is the stake VRF lottery (at {@code d == 0}) and the
- * {@code 0 < d < 1} overlay-vs-stake split (exact-rational {@code d} + {@code isOverlaySlot}).
+ * cardano-ledger {@code lookupInOverlaySchedule} = {@code isOverlaySlot} + {@code
+ * classifyOverlaySlot}), verified to match real Preview blocks at {@code d == 1}. The {@code
+ * 0 < d < 1} overlay-vs-stake split is now exact: {@link #isOverlaySlot} applies the exact-rational
+ * {@code ceil(s·d)} step-up gate (per-epoch {@code d}) before the active-slot assignment, so a stake
+ * slot is never mistaken for an overlay slot across the decentralisation transition. The
+ * complementary stake VRF lottery (at {@code d == 0}) is {@link GenesisLeadership}.
  */
 public final class OverlayLeadership {
 
@@ -82,16 +86,36 @@ public final class OverlayLeadership {
    */
   public static Optional<String> expectedActiveOverlayDelegate(
       long slot, double d, ShelleyGenesis genesis) {
+    return expectedActiveOverlayDelegate(slot, asRatio(d), genesis);
+  }
+
+  /**
+   * Exact-rational overlay classification — faithful to cardano-ledger {@code
+   * lookupInOverlaySchedule} = {@code isOverlaySlot} + {@code classifyOverlaySlot}. {@code d} is the
+   * decentralisation parameter in force for {@code slot}'s epoch, as an <b>exact ratio</b> (it falls
+   * 1→0 via pre-Conway pparam updates). A slot is an overlay slot iff the running ceiling {@code
+   * ceil((slot-first)·d)} steps up at it ({@link #isOverlaySlot}); an overlay slot is <em>active</em>
+   * (assigned to a genesis delegate) iff that {@code position} is a multiple of {@code floor(1/asc)}.
+   * Returns the assigned delegate's cold-key hash, or empty for a <b>stake</b> slot (won by the VRF
+   * lottery) or a <b>non-active</b> overlay slot. Unlike the earlier {@code double}-only form this
+   * applies the {@code isOverlaySlot} gate, so it is correct across the {@code 0 < d < 1}
+   * decentralisation transition, not only at {@code d ∈ {0,1}}.
+   */
+  public static Optional<String> expectedActiveOverlayDelegate(
+      long slot, Ratio d, ShelleyGenesis genesis) {
     double asc = genesis.activeSlotsCoeff();
-    if (d <= 0.0 || asc <= 0.0) {
-      return Optional.empty(); // fully decentralised, or no overlay
+    if (d.numerator().signum() <= 0 || asc <= 0.0) {
+      return Optional.empty(); // d == 0: fully decentralised — every slot is a stake slot
     }
     long epochLength = genesis.epochLength();
     long firstSlotOfEpoch = Math.floorDiv(slot, epochLength) * epochLength;
+    if (!isOverlaySlot(slot, firstSlotOfEpoch, d)) {
+      return Optional.empty(); // a stake slot (the VRF lottery decides it), not an overlay slot
+    }
     long ascInv = (long) Math.floor(1.0 / asc);
-    long position = (long) Math.ceil((double) (slot - firstSlotOfEpoch) * d);
+    long position = ceilMul(slot - firstSlotOfEpoch, d);
     if (ascInv <= 0 || Math.floorMod(position, ascInv) != 0) {
-      return Optional.empty(); // not an active overlay slot
+      return Optional.empty(); // an overlay slot, but non-active (no genesis delegate scheduled)
     }
     List<String> gkeys = genesis.genDelegs().keySet().stream().sorted().toList();
     if (gkeys.isEmpty()) {
@@ -99,6 +123,35 @@ public final class OverlayLeadership {
     }
     int index = (int) Math.floorMod(position / ascInv, (long) gkeys.size());
     return Optional.of(genesis.genDelegs().get(gkeys.get(index)).delegateKeyHash());
+  }
+
+  /**
+   * cardano-ledger {@code isOverlaySlot}: with {@code s = slot - firstSlotOfEpoch}, the slot is an
+   * overlay slot iff {@code ceil(s·d) < ceil((s+1)·d)} (the running ceiling steps up at it).
+   * Exact-rational ({@code d} a non-negative ratio); the {@code double} path rounds, this does not.
+   */
+  public static boolean isOverlaySlot(long slot, long firstSlotOfEpoch, Ratio d) {
+    long s = slot - firstSlotOfEpoch;
+    return ceilMul(s, d) < ceilMul(s + 1, d);
+  }
+
+  /** {@code ceil(x · d)} for {@code x ≥ 0} and a non-negative ratio {@code d}, in exact arithmetic. */
+  private static long ceilMul(long x, Ratio d) {
+    java.math.BigInteger den = d.denominator();
+    java.math.BigInteger num = d.numerator().multiply(java.math.BigInteger.valueOf(x));
+    // ceil(num/den) for num ≥ 0, den > 0 = floor((num + den - 1) / den).
+    return num.add(den).subtract(java.math.BigInteger.ONE).divide(den).longValueExact();
+  }
+
+  /** A {@code double d ∈ [0,1]} as a ratio: exact for 0 and 1; a 1e6-denominator rational otherwise. */
+  private static Ratio asRatio(double d) {
+    if (d <= 0.0) {
+      return Ratio.of(0, 1);
+    }
+    if (d >= 1.0) {
+      return Ratio.of(1, 1);
+    }
+    return Ratio.of(Math.round(d * 1_000_000.0), 1_000_000);
   }
 
   /** The cold-key hash (hex) of a TPraos header's issuer vkey. */
