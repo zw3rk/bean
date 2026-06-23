@@ -349,6 +349,10 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3132, "The script transaction provides no collateral input."); // no data
     }
+    if (decoded instanceof ConwayApplyTxErr.InvalidWitnesses f) {
+      return hashListError(
+          3100, "invalidSignatories", f.vkeys(), "Some verification-key signatures do not verify.");
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

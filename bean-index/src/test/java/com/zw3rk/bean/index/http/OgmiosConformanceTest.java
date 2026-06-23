@@ -219,6 +219,14 @@ final class OgmiosConformanceTest {
     assertRejectConforms(HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.NoCollateralInputs()));
   }
 
+  @Test
+  void submitTransactionReject_invalidWitnesses_conformsToSchema() {
+    // NonEmpty VKey (plain list, no set tag) → typed Ogmios 3100 InvalidSignatories (32-byte keys).
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.InvalidWitnesses(List.of(hash(32, 0x99), hash(32, 0xAA)))));
+  }
+
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
   private static byte[] hash(int n, int fill) {
     byte[] h = new byte[n];

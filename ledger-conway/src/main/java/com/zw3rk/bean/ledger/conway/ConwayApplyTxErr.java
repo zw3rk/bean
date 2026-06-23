@@ -47,7 +47,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.MissingMetadataHash,
         ConwayApplyTxErr.MissingMetadata,
         ConwayApplyTxErr.MissingSignatories,
-        ConwayApplyTxErr.NoCollateralInputs {
+        ConwayApplyTxErr.NoCollateralInputs,
+        ConwayApplyTxErr.InvalidWitnesses {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -167,6 +168,17 @@ public sealed interface ConwayApplyTxErr
    * {@code NoCollateralInputs} (UTXO Sum 19, no args) — a script tx supplies no collateral input.
    */
   record NoCollateralInputs() implements ConwayApplyTxErr {}
+
+  /**
+   * {@code InvalidWitnessesUTXOW} (UTXOW Sum 1) — verification keys whose signatures do not verify.
+   * A {@code NonEmpty (VKey Witness)} — a plain CBOR list (insertion order, <b>no</b> set tag) of
+   * 32-byte verification keys (distinct from the {@code NonEmptySet} script-hash failures).
+   */
+  record InvalidWitnesses(List<byte[]> vkeys) implements ConwayApplyTxErr {
+    public InvalidWitnesses {
+      vkeys = copyHashes(vkeys);
+    }
+  }
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

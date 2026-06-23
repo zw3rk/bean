@@ -101,12 +101,13 @@ public final class HardForkApplyTxErrCodec {
    * Decode the <b>first</b> predicate failure of a {@code HardForkApplyTxErr} reject reason, the
    * inverse of {@link #encode} for the cases bean models structurally. The decoder branches the
    * Conway predicate-failure tree at each level (ConwayLedgerPredFailure → ConwayUtxowPredFailure →
-   * ConwayUtxoPredFailure). Typed today: UTXO failures {@code BadInputsUtxo}(1), {@code MaxTxSize}(3),
-   * {@code InputSetEmpty}(4), {@code FeeTooSmall}(5), {@code NoCollateralInputs}(19); UTXOW failures
-   * {@code MissingSignatories}(2), {@code MissingScripts}(3), {@code FailingNativeScripts}(4),
-   * {@code MissingMetadataHash}(5), {@code MissingMetadata}(6), {@code InvalidMetadata}(8), {@code
-   * ExtraneousScripts}(9), {@code MalformedScripts}(16). Returns {@link Optional#empty()} for any
-   * other shape (the long tail of complex-argument failures, T1.9) so the caller falls back.
+   * ConwayUtxoPredFailure). Typed today: UTXO failures {@code BadInputsUtxo}(1), {@code
+   * MaxTxSize}(3), {@code InputSetEmpty}(4), {@code FeeTooSmall}(5), {@code
+   * NoCollateralInputs}(19); UTXOW failures {@code MissingSignatories}(2), {@code
+   * MissingScripts}(3), {@code FailingNativeScripts}(4), {@code MissingMetadataHash}(5), {@code
+   * MissingMetadata}(6), {@code InvalidMetadata}(8), {@code ExtraneousScripts}(9), {@code
+   * MalformedScripts}(16). Returns {@link Optional#empty()} for any other shape (the long tail of
+   * complex-argument failures, T1.9) so the caller falls back.
    */
   public static Optional<ConwayApplyTxErr> decodeFirst(byte[] bytes) {
     try {
@@ -125,6 +126,9 @@ public final class HardForkApplyTxErrCodec {
       long utxowTag = r.readUInt();
       if (utxowTag == 8 && utxowLen == 1) { // InvalidMetadata (UTXOW Sum 8, no args)
         return Optional.of(new ConwayApplyTxErr.InvalidMetadata());
+      }
+      if (utxowTag == 1 && utxowLen == 2) { // InvalidWitnessesUTXOW (NonEmpty VKey — plain list)
+        return Optional.of(new ConwayApplyTxErr.InvalidWitnesses(readPlainList(r)));
       }
       if (utxowLen == 2
           && (utxowTag == 2 || utxowTag == 3 || utxowTag == 4 || utxowTag == 9 || utxowTag == 16)) {
@@ -243,7 +247,23 @@ public final class HardForkApplyTxErrCodec {
         beginConwayUtxoFailure(w);
         w.writeArrayHeader(1).writeUInt(19); // NoCollateralInputs (UTXO Sum 19, no args)
       }
+      case ConwayApplyTxErr.InvalidWitnesses iw -> encodeUtxowList(w, 1, iw.vkeys());
     }
+  }
+
+  /**
+   * A UTXOW failure carrying a {@code NonEmpty} (plain CBOR list, <b>no</b> set tag, insertion
+   * order) of byte strings: {@code ConwayUtxowFailure(1) → [utxowTag, [item, …]]}. Uses the same
+   * length-threshold rule as the failure list itself.
+   */
+  private static void encodeUtxowList(CborWriter w, int utxowTag, List<byte[]> items) {
+    w.writeArrayHeader(2).writeUInt(1); // ConwayLedgerPredFailure.ConwayUtxowFailure
+    w.writeArrayHeader(2).writeUInt(utxowTag);
+    boolean indef = beginColl(w, items.size());
+    for (byte[] item : items) {
+      w.writeBytes(item);
+    }
+    endColl(w, indef);
   }
 
   /**
@@ -272,12 +292,17 @@ public final class HardForkApplyTxErrCodec {
   /** Read a CBOR {@code NonEmptySet} of byte-string hashes ({@code 258([h, …])}). */
   private static List<byte[]> readHashSet(CborReader r) {
     r.readTag(); // 258 (set)
+    return readPlainList(r);
+  }
+
+  /** Read a plain CBOR list of byte strings ({@code NonEmpty}/list — no set tag). */
+  private static List<byte[]> readPlainList(CborReader r) {
     long n = r.readArrayHeader();
-    List<byte[]> hashes = new ArrayList<>();
+    List<byte[]> items = new ArrayList<>();
     for (long i = 0; i < n; i++) {
-      hashes.add(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      items.add(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
     }
-    return hashes;
+    return items;
   }
 
   /**
