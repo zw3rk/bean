@@ -46,6 +46,12 @@
       .warnz { color:var(--warn); }
       a { color:var(--accent); }
       footer { padding:18px 24px; color:var(--dim); border-top:1px solid var(--line); }
+      #waterfall .meta { color:var(--dim); font-size:12px; margin-bottom:10px; }
+      #waterfall .wf { display:flex; align-items:center; gap:10px; padding:2px 0; }
+      #waterfall .name { width:56px; color:var(--dim); font-size:12px; text-align:right; }
+      #waterfall .track { flex:1; background:var(--line); border-radius:3px; height:14px; position:relative; }
+      #waterfall .fill { position:absolute; left:0; top:0; bottom:0; background:var(--accent); border-radius:3px; transition:width .4s; }
+      #waterfall .ms { width:64px; font-size:12px; font-variant-numeric:tabular-nums; }
     </style>
   </head>
   <body>
@@ -59,6 +65,10 @@
       <section class="panel wide">
         <h2>block propagation — header first-seen spread across the sensor fleet</h2>
         <div class="big" id="diffusion"><span class="l">loading…</span></div>
+      </section>
+      <section class="panel wide">
+        <h2>propagation waterfall — a recent block reaching each sensor (offset from first sighting)</h2>
+        <div id="waterfall"><span class="l">loading…</span></div>
       </section>
       <section class="panel"><h2>networks</h2><table id="networks"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel"><h2>quarantined validator — UTXO-rule verdicts</h2><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
@@ -101,15 +111,30 @@
       async function refresh() {
         countdown();
         try {
-          const [nets, diff, val, pools, sensors, forks] = await Promise.all([
+          const [nets, diff, val, pools, sensors, forks, prop, ds] = await Promise.all([
             get("/v1/networks"), get("/v1/diffusion"), get("/v1/validation"),
             get("/v1/pools"), get("/v1/sensors"), get("/v1/forks"),
+            get("/v1/propagation"), get("/v1/double-spends"),
           ]);
           const d = (diff && diff[0]) || {};
-          document.getElementById("diffusion").innerHTML =
-            [["p50", d.p50_ms], ["p90", d.p90_ms], ["p99", d.p99_ms], ["blocks", d.blocks]]
-              .map(([l, v]) => `<div><div class="v">${l === "blocks" ? num(v ?? 0) : (v ?? "–") + "ms"}</div><div class="l">${l === "blocks" ? "multi-sensor blocks" : l + " spread"}</div></div>`)
-              .join("");
+          const adv = (ds || []).reduce((a, x) => a + Number(x.adversarial || 0), 0);
+          const metrics = [
+            { v: (d.p50_ms ?? "–") + "ms", l: "p50 spread" },
+            { v: (d.p90_ms ?? "–") + "ms", l: "p90 spread" },
+            { v: (d.p99_ms ?? "–") + "ms", l: "p99 spread" },
+            { v: num(d.blocks ?? 0), l: "multi-sensor blocks" },
+            { v: num(adv), l: "adversarial double-spends", bad: adv > 0 },
+          ];
+          document.getElementById("diffusion").innerHTML = metrics
+            .map((m) => `<div><div class="v" style="${m.bad ? "color:var(--bad)" : ""}">${m.v}</div><div class="l">${m.l}</div></div>`)
+            .join("");
+
+          const wf = (prop && prop.sensors) || [];
+          const maxOff = Math.max(1, ...wf.map((s) => Number(s.offset_ms)));
+          document.getElementById("waterfall").innerHTML = prop && prop.block_hash
+            ? `<div class="meta">${prop.network} · block ${short(prop.block_hash)} · ${wf.length} sensors · span ${maxOff}ms</div>` +
+              wf.map((s) => `<div class="wf"><span class="name">${s.sensor_id}</span><span class="track"><span class="fill" style="width:${((Number(s.offset_ms) / maxOff) * 100).toFixed(1)}%"></span></span><span class="ms">${s.offset_ms}ms</span></div>`).join("")
+            : `<span class="l">no recent multi-sensor block (try again shortly)</span>`;
           rows("networks", ["network", "events", "sensors", "latest"], nets,
             (n) => [`<td>${n.network}</td>`, `<td class="num">${num(n.events)}</td>`, `<td class="num">${n.sensors}</td>`, `<td class="hash">${(n.latest || "").slice(11, 19)}</td>`]);
           rows("validation", ["network", "blocks", "accepted", "double-spent", "unresolved"], val,

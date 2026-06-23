@@ -94,6 +94,31 @@ async function handle(req: Request, env: Env): Promise<Response> {
           ),
         );
 
+      if (p === "/v1/propagation") {
+        // The most recent multi-sensor block → each sensor's first-seen offset (ms) from the
+        // earliest sighting. The observatory renders this as a waterfall (the block racing the globe).
+        const recent = (await query(
+          env,
+          `SELECT JSONExtractString(payload, 'block_hash') AS block_hash, any(network) AS network,
+                  toString(min(observed_at_unix_nanos)) AS t0
+           FROM sentry.events WHERE event_kind = 'block_header_seen'
+             AND observed_at > now() - INTERVAL 20 MINUTE
+           GROUP BY block_hash HAVING uniqExact(sensor_id) >= 4 ORDER BY min(observed_at_unix_nanos) DESC LIMIT 1`,
+        )) as Array<{ block_hash: string; network: string; t0: string }>;
+        const r = recent[0];
+        if (!r || !/^[0-9a-f]{64}$/.test(r.block_hash) || !/^\d+$/.test(r.t0)) {
+          return json({ block_hash: null, network: null, sensors: [] });
+        }
+        const sensors = await query(
+          env,
+          `SELECT sensor_id, round((min(observed_at_unix_nanos) - ${r.t0}) / 1e6, 1) AS offset_ms
+           FROM sentry.events WHERE event_kind = 'block_header_seen'
+             AND JSONExtractString(payload, 'block_hash') = '${r.block_hash}'
+           GROUP BY sensor_id ORDER BY offset_ms ASC`,
+        );
+        return json({ block_hash: r.block_hash, network: r.network, sensors });
+      }
+
       if (p === "/v1/double-spends")
         return json(
           await query(
