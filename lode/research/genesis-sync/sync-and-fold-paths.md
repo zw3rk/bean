@@ -64,11 +64,20 @@ that had never met one. Fixed + regression-tested (`MultiEraBlockDecoderTest.ski
   ~405 GB free). The off-heap **index is random-access** (open-addressing probes + per-spend
   `matches.get`); on the HDD it crawled at **140 blk/s** (112 ms read-await, 93 % util — the disk
   saturated while the CPU sat 84 % idle), a ~26 h ETA. The same fold with the **index on the SSD**
-  runs at **26,500 blk/s** (≈190×), ~8–15 min. So: **the off-heap index goes on the SSD**
-  (`~/mainnet-idx`); the **`ImmutableDb` stays on the HDD** (its reads are sequential — spinning rust
-  tolerates that). The index is ~320 GB and the root is shared with production's `~/db`, so watch the
-  root free space. (Operational finding, not a code bug — no regression test applies; the lesson is
-  the deployment rule above.)
+  *starts* at **26,500 blk/s** (≈190×). So: **the off-heap index goes on the SSD** (`~/mainnet-idx`);
+  the **`ImmutableDb` stays on the HDD** (its reads are sequential — spinning rust tolerates that).
+- **RAM is the second constraint (the build's tail).** That 26,500 blk/s only holds while the index
+  fits free RAM. The build is **random-access** (open-addressing probes + per-spend `matches.get`), so
+  once the index outgrows the ~15 GB of free page cache (production holds ~30 GB, the fold's JVM
+  ~10–17 GB, of 62 GB) it page-faults hard: by ~35 % the rate had fallen to the low hundreds of blk/s
+  — **SSD at 81 % util doing ~9,600 reads/s while the CPU sat 85 % idle**. So the full all-history
+  build on this shared 62 GB box is **page-fault-bound and takes many hours**, dominated by the slow
+  tail, even though the SSD is what makes it finish *at all* (the HDD never would). The fix is still
+  right; RAM is just the next wall. A box with more free RAM — or fewer co-resident production
+  indexers competing for page cache — would build far faster. **Serving is unaffected** (point queries
+  touch hot, cached pages; it's the *build* that sweeps the whole index). The index lands ~285–320 GB;
+  the root is shared with production's `~/db`, so the monitor enforces a 20 GB abort floor. (An
+  operational finding — no code regression test applies; the lessons are the two deployment rules.)
 - **Two-phase** (used for the mainnet build — the disk is plentiful): Phase 1 `fromGenesisSync` →
   `mainnet-fg.db` (225 GB, 13.59 M blocks, 1h32m, 0 violations); Phase 2 `bean-index --from-genesis
   --immutabledb=… --off-heap-dir=… --network mainnet` folds it into the all-history off-heap index.
