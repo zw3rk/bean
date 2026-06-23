@@ -39,8 +39,9 @@ import org.junit.jupiter.api.io.TempDir;
  * <b>differential test</b>: fold the same real chain blocks into both and assert every query
  * agrees. This is the genesis-scale off-heap backing for {@code --from-genesis} (#115) — so its
  * projection must match the on-heap index byte-for-byte (it does; the matches round-trip through
- * {@code MatchCodec}). A spend test covers in-place mutation, and a scale test folds many synthetic
- * outputs to show the off-heap store holds far more than a small heap could.
+ * {@code MatchCodec}). A spend test covers the spend-side store (#130 — a spend is recorded in a
+ * separate map, never rewriting the create record), and a scale test folds many synthetic outputs
+ * to show the off-heap store holds far more than a small heap could.
  */
 final class OffHeapIndexTest {
 
@@ -66,10 +67,12 @@ final class OffHeapIndexTest {
   }
 
   @Test
-  void spendMarksAMatchSpentInPlaceLikeTheOnHeapIndex(@TempDir Path dir) throws IOException {
+  void spendMarksAMatchSpentViaTheSideMapLikeTheOnHeapIndex(@TempDir Path dir) throws IOException {
     InMemoryIndex heap = new InMemoryIndex();
     try (OffHeapIndex off = new OffHeapIndex(dir, 4096)) {
-      // Block 1 creates an output; block 2 spends it. Both must agree the match is now spent.
+      // Block 1 creates an output; block 2 spends it. The spend goes to the spend-side store
+      // (#130),
+      // NOT a rewrite of the create record — both indices must still agree the match is now spent.
       byte[] t1 = filled((byte) 0x11);
       byte[] addr = new byte[29]; // a Shelley payment-key-hash address (0x61 header + 28-byte hash)
       addr[0] = 0x61;
@@ -92,6 +95,15 @@ final class OffHeapIndexTest {
       assertFalse(off.getMatch(ref).orElseThrow().isUnspent(), "the output is spent off-heap");
       assertEquals(heap.getMatch(ref), off.getMatch(ref), "spent match agrees with on-heap");
       assertEquals(asSet(heap.spentBy(t2)), asSet(off.spentBy(t2)), "spentBy agrees");
+      // The create record + the spend-side store must also merge correctly through a SECONDARY
+      // query
+      // (resolve -> decodeMatch -> spentAt), not just getMatch by ref.
+      assertEquals(
+          asSet(heap.matchesByAddress(addr)),
+          asSet(off.matchesByAddress(addr)),
+          "spent output still resolves by address (create record + spent-side merge)");
+      assertFalse(
+          off.matchesByAddress(addr).get(0).isUnspent(), "and resolves as spent via the secondary");
       assertSameIndex(heap, off);
     }
   }

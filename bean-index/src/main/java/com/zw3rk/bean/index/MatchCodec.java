@@ -28,8 +28,8 @@ import java.util.Map;
 
 /**
  * A compact, byte-exact CBOR codec for {@link Match} (ADR-0011, Tier&nbsp;0 off-heap) — the value
- * encoding {@code SegmentMatchStore} writes into an off-heap {@code IndexSegment}. The round-trip is
- * lossless ({@code decode(encode(m)).equals(m)}): every field (ref, indices, address, coin, the
+ * encoding {@code SegmentMatchStore} writes into an off-heap {@code IndexSegment}. The round-trip
+ * is lossless ({@code decode(encode(m)).equals(m)}): every field (ref, indices, address, coin, the
  * asset bundle, the datum kind/hash/inline, the reference-script hash, and the create/spend
  * lifecycle) is preserved.
  */
@@ -67,8 +67,26 @@ public final class MatchCodec {
     IndexPoint createdAt = decodePoint(r);
     Match.Spend spend = decodeSpend(r);
 
-    Match created = Match.created(ref, transactionIndex, address, coin, assets, datum, scriptHash, createdAt);
+    Match created =
+        Match.created(ref, transactionIndex, address, coin, assets, datum, scriptHash, createdAt);
     return spend == null ? created : created.withSpend(spend);
+  }
+
+  /**
+   * Encode <b>just</b> a match's spend (the off-heap spend-side store, ADR-0021 #130). Storing the
+   * spend in a separate map keyed by the same output-ref lets the create record stay immutable in
+   * the matches map — a spend never rewrites it, so the matches {@code .dat} carries no dead-space.
+   * The byte format is exactly the spend arm of {@link #encode}, so a future migration is trivial.
+   */
+  public static byte[] encodeSpend(Match.Spend spend) {
+    CborWriter w = new CborWriter();
+    encodeSpend(w, spend);
+    return w.toByteArray();
+  }
+
+  /** Decode a standalone spend written by {@link #encodeSpend(Match.Spend)}. */
+  public static Match.Spend decodeSpend(byte[] bytes) {
+    return decodeSpend(new CborReader(MemorySegment.ofArray(bytes)));
   }
 
   // ---- components ------------------------------------------------------------------------------

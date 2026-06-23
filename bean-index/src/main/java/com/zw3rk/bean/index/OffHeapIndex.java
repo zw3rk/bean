@@ -56,7 +56,9 @@ import java.util.OptionalLong;
 public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   // The match set + its secondary indexes + side tables, each a mutable mmap'd map.
-  private final OffHeapHashMap matches; // refKey -> MatchCodec(match)
+  private final OffHeapHashMap matches; // refKey -> MatchCodec(create-only match) — never rewritten
+  private final OffHeapHashMap
+      spentAt; // refKey -> MatchCodec.encodeSpend(spend) — the spend-side store (#130)
   private final OffHeapHashMap byAddress; // address -> refKey* (multimap)
   private final OffHeapHashMap byPaymentCred; // credKey -> refKey*
   private final OffHeapHashMap byStakeCred; // credKey -> refKey*
@@ -81,18 +83,12 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
    */
   public OffHeapIndex(Path dir, long expectedMatches) throws IOException {
     long m = Math.max(1024, expectedMatches);
-    // Per-record .dat budgets are deliberately generous — the files are sparse (only touched pages
-    // use disk), and two effects push the real usage past a naive one-record-per-output:
-    //   (1) a spend PUT-REPLACES its match record, leaving the old one dead in the matches .dat, so
-    //       matches needs ~2x the create-only size (a spend-side map that never rewrites the create
-    //       record would remove this dead-space — a future refinement; see ADR-0021 #130);
-    //   (2) every chained value-record in a secondary multimap repeats its KEY (the address / asset
-    // /
-    //       txId), so a key with many refs stores that key many times.
-    // These ceilings clear a full preprod/mainnet-scale fold (the 256x matches budget data-fulled
-    // at
-    // ~half the preprod chain because the dead-space was unaccounted).
-    this.matches = open(dir, "matches", m, m * 1024);
+    // Per-record .dat budgets are sparse ceilings (only touched pages use disk). The spend-side map
+    // (#130) keeps the create record immutable — a spend goes to {@code spentAt}, never rewriting
+    // matches — so matches is sized for create-only records (no dead-space) and spentAt for one
+    // record per spend. (Secondary multimaps still repeat their KEY per chained ref, hence 256x.)
+    this.matches = open(dir, "matches", m, m * 512);
+    this.spentAt = open(dir, "spentAt", m, m * 160);
     this.byAddress = open(dir, "byAddress", m, m * 256);
     this.byPaymentCred = open(dir, "byPaymentCred", m, m * 256);
     this.byStakeCred = open(dir, "byStakeCred", m, m * 256);
@@ -210,17 +206,17 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   private void spendOutput(
       OutputRef ref, IndexPoint point, byte[] spendingTxId, int inputIndex, byte[] redeemer) {
-    Optional<byte[]> bytes = matches.get(refKey(ref));
-    if (bytes.isEmpty()) {
+    byte[] rk = refKey(ref);
+    if (!matches.containsKey(rk)) {
       return; // spends an output created before our origin
     }
-    Match existing = MatchCodec.decode(bytes.get());
-    if (!existing.isUnspent()) {
-      return;
-    }
-    Match spent = existing.withSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
-    matches.put(refKey(ref), MatchCodec.encode(spent));
-    bySpendingTx.add(spendingTxId, refKey(ref));
+    // Record the spend in the spend-side store (#130) — the create record in {@code matches} is
+    // left
+    // untouched, so no dead create-only record accumulates. On a valid settled chain an output is
+    // spent at most once, so this is a single append (never a replace).
+    spentAt.put(
+        rk, MatchCodec.encodeSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer)));
+    bySpendingTx.add(spendingTxId, rk);
   }
 
   private static Map<Integer, byte[]> spendRedeemers(WitnessSet wits, int inputCount) {
@@ -293,7 +289,19 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   }
 
   public Optional<Match> getMatch(OutputRef ref) {
-    return matches.get(refKey(ref)).map(MatchCodec::decode);
+    byte[] rk = refKey(ref);
+    return matches.get(rk).map(b -> decodeMatch(rk, b));
+  }
+
+  /**
+   * Reconstruct a full match: the create record from {@code matches} plus its spend from the
+   * spend-side store {@code spentAt} (#130), if the output has been spent. Keeping the spend out of
+   * the matches map is what lets the create record stay immutable (no dead-space).
+   */
+  private Match decodeMatch(byte[] refKey, byte[] createBytes) {
+    Match m = MatchCodec.decode(createBytes);
+    Optional<byte[]> spend = spentAt.get(refKey);
+    return spend.isEmpty() ? m : m.withSpend(MatchCodec.decodeSpend(spend.get()));
   }
 
   public List<Match> matchesByAddress(byte[] address) {
@@ -360,14 +368,14 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   /** Every match (a full scan over the matches map), for snapshots / oracle cross-checks. */
   public List<Match> allMatches() {
     List<Match> out = new ArrayList<>();
-    matches.forEachLive((k, v) -> out.add(MatchCodec.decode(v)));
+    matches.forEachLive((k, v) -> out.add(decodeMatch(k, v)));
     return out;
   }
 
   private List<Match> resolve(List<byte[]> refKeys) {
     List<Match> out = new ArrayList<>(refKeys.size());
     for (byte[] rk : refKeys) {
-      matches.get(rk).ifPresent(b -> out.add(MatchCodec.decode(b)));
+      matches.get(rk).ifPresent(b -> out.add(decodeMatch(rk, b)));
     }
     return out;
   }
@@ -391,7 +399,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
         "off-heap",
         true,
         matches.size(),
-        matches.bytesUsed(),
+        matches.bytesUsed() + spentAt.bytesUsed(), // create records + the spend-side store (#130)
         secs,
         txById.size(),
         txById.bytesUsed(),
