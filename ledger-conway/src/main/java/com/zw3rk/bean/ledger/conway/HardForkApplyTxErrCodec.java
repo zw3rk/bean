@@ -102,9 +102,10 @@ public final class HardForkApplyTxErrCodec {
    * inverse of {@link #encode} for the cases bean models structurally. The decoder branches the
    * Conway predicate-failure tree at each level (ConwayLedgerPredFailure → ConwayUtxowPredFailure →
    * ConwayUtxoPredFailure). Currently typed: {@code FeeTooSmall} (UTXO 5), {@code BadInputsUtxo}
-   * (UTXO 1), {@code InputSetEmpty} (UTXO 4), {@code MaxTxSize} (UTXO 3) and {@code InvalidMetadata}
-   * (UTXOW 8) — the most common node rejections. Returns {@link Optional#empty()} for any other
-   * shape (the long tail of complex-argument failures, T1.9) so the caller falls back.
+   * (UTXO 1), {@code InputSetEmpty} (UTXO 4), {@code MaxTxSize} (UTXO 3) and {@code
+   * InvalidMetadata} (UTXOW 8) — the most common node rejections. Returns {@link Optional#empty()}
+   * for any other shape (the long tail of complex-argument failures, T1.9) so the caller falls
+   * back.
    */
   public static Optional<ConwayApplyTxErr> decodeFirst(byte[] bytes) {
     try {
@@ -124,8 +125,25 @@ public final class HardForkApplyTxErrCodec {
       if (utxowTag == 8 && utxowLen == 1) { // InvalidMetadata (UTXOW Sum 8, no args)
         return Optional.of(new ConwayApplyTxErr.InvalidMetadata());
       }
+      if (utxowLen == 2 && (utxowTag == 3 || utxowTag == 4 || utxowTag == 9 || utxowTag == 16)) {
+        List<byte[]> hashes = readHashSet(r); // NonEmptySet ScriptHash
+        return Optional.of(
+            switch ((int) utxowTag) {
+              case 3 -> new ConwayApplyTxErr.MissingScripts(hashes);
+              case 4 -> new ConwayApplyTxErr.FailingNativeScripts(hashes);
+              case 9 -> new ConwayApplyTxErr.ExtraneousScripts(hashes);
+              default -> new ConwayApplyTxErr.MalformedScripts(hashes); // 16
+            });
+      }
+      if (utxowLen == 2 && (utxowTag == 5 || utxowTag == 6)) { // single TxAuxDataHash
+        byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        return Optional.of(
+            utxowTag == 5
+                ? new ConwayApplyTxErr.MissingMetadataHash(hash)
+                : new ConwayApplyTxErr.MissingMetadata(hash));
+      }
       if (utxowTag != 0) {
-        return Optional.empty(); // beyond UtxoFailure + InvalidMetadata: fall back (long tail)
+        return Optional.empty(); // beyond the modelled UTXOW failures: fall back (long tail)
       }
       // UtxoFailure (UTXOW Sum 0) → a specific ConwayUtxoPredFailure.
       long predLen = r.readArrayHeader(); // the specific ConwayUtxoPredFailure array
@@ -206,7 +224,49 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(1);
         w.writeArrayHeader(1).writeUInt(8);
       }
+      case ConwayApplyTxErr.MissingScripts ms -> encodeUtxowHashSet(w, 3, ms.scriptHashes());
+      case ConwayApplyTxErr.FailingNativeScripts fns ->
+          encodeUtxowHashSet(w, 4, fns.scriptHashes());
+      case ConwayApplyTxErr.ExtraneousScripts es -> encodeUtxowHashSet(w, 9, es.scriptHashes());
+      case ConwayApplyTxErr.MalformedScripts mws -> encodeUtxowHashSet(w, 16, mws.scriptHashes());
+      case ConwayApplyTxErr.MissingMetadataHash mmh ->
+          encodeUtxowSingleHash(w, 5, mmh.auxDataHash());
+      case ConwayApplyTxErr.MissingMetadata mm -> encodeUtxowSingleHash(w, 6, mm.auxDataHash());
     }
+  }
+
+  /**
+   * A UTXOW failure carrying a {@code NonEmptySet} of hashes: {@code ConwayUtxowFailure(1) →
+   * [utxowTag, 258([hash, …])]}. The set is emitted in Haskell {@code Ord} order
+   * (unsigned-lexicographic), with the same length-threshold rule as {@link #encode}'s TxIn set.
+   */
+  private static void encodeUtxowHashSet(CborWriter w, int utxowTag, List<byte[]> hashes) {
+    w.writeArrayHeader(2).writeUInt(1); // ConwayLedgerPredFailure.ConwayUtxowFailure
+    w.writeArrayHeader(2).writeUInt(utxowTag); // the specific ConwayUtxowPredFailure [tag, set]
+    w.writeTag(SET_TAG);
+    List<byte[]> ordered = hashes.stream().sorted(Arrays::compareUnsigned).toList();
+    boolean indef = beginColl(w, ordered.size());
+    for (byte[] h : ordered) {
+      w.writeBytes(h);
+    }
+    endColl(w, indef);
+  }
+
+  /** A UTXOW failure carrying a single hash: {@code ConwayUtxowFailure(1) → [utxowTag, hash]}. */
+  private static void encodeUtxowSingleHash(CborWriter w, int utxowTag, byte[] hash) {
+    w.writeArrayHeader(2).writeUInt(1); // ConwayLedgerPredFailure.ConwayUtxowFailure
+    w.writeArrayHeader(2).writeUInt(utxowTag).writeBytes(hash);
+  }
+
+  /** Read a CBOR {@code NonEmptySet} of byte-string hashes ({@code 258([h, …])}). */
+  private static List<byte[]> readHashSet(CborReader r) {
+    r.readTag(); // 258 (set)
+    long n = r.readArrayHeader();
+    List<byte[]> hashes = new ArrayList<>();
+    for (long i = 0; i < n; i++) {
+      hashes.add(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+    }
+    return hashes;
   }
 
   /**

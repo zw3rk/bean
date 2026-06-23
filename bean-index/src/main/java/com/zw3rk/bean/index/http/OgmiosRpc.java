@@ -309,6 +309,35 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3108, "The transaction's metadata is structurally invalid."); // no data
     }
+    if (decoded instanceof ConwayApplyTxErr.MissingScripts f) {
+      return hashListError(
+          3102, "missingScripts", f.scriptHashes(), "Required script witnesses are missing.");
+    }
+    if (decoded instanceof ConwayApplyTxErr.FailingNativeScripts f) {
+      return hashListError(
+          3103, "failingNativeScripts", f.scriptHashes(), "Some native scripts do not validate.");
+    }
+    if (decoded instanceof ConwayApplyTxErr.ExtraneousScripts f) {
+      return hashListError(
+          3104,
+          "extraneousScripts",
+          f.scriptHashes(),
+          "The transaction carries script witnesses it does not need.");
+    }
+    if (decoded instanceof ConwayApplyTxErr.MalformedScripts f) {
+      return hashListError(
+          3116, "malformedScripts", f.scriptHashes(), "Some script witnesses are malformed.");
+    }
+    if (decoded instanceof ConwayApplyTxErr.MissingMetadataHash f) {
+      return metadataHashError(
+          3105,
+          f.auxDataHash(),
+          "The transaction has metadata but its body lacks the metadata hash.");
+    }
+    if (decoded instanceof ConwayApplyTxErr.MissingMetadata f) {
+      return metadataHashError(
+          3106, f.auxDataHash(), "The body declares a metadata hash but the metadata is missing.");
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();
@@ -316,6 +345,25 @@ final class OgmiosRpc {
         -32000,
         "Transaction rejected; the failure reason is not yet classified by bean-index.",
         data);
+  }
+
+  /**
+   * A typed failure whose {@code data} is {@code {<key>: [<hash hex>, …]}} (e.g. script hashes).
+   */
+  private static JsonRpcError hashListError(
+      int code, String key, java.util.List<byte[]> hashes, String message) {
+    Json.Arr arr = Json.arr();
+    for (byte[] h : hashes) {
+      arr.str(HEX.formatHex(h));
+    }
+    return new JsonRpcError(code, message, Json.obj().raw(key, arr.build()).build());
+  }
+
+  /** A metadata failure whose {@code data} is {@code {metadata:{hash:<hex>}}}. */
+  private static JsonRpcError metadataHashError(int code, byte[] hash, String message) {
+    String data =
+        Json.obj().raw("metadata", Json.obj().str("hash", HEX.formatHex(hash)).build()).build();
+    return new JsonRpcError(code, message, data);
   }
 
   /** An Ogmios {@code Value<AdaOnly>}: {@code {ada:{lovelace:<n>}}}. */

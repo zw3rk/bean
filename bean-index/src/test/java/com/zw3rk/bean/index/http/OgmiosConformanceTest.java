@@ -168,6 +168,53 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_missingScripts_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.MissingScripts(List.of(hash(28, 0x11)))));
+  }
+
+  @Test
+  void submitTransactionReject_failingNativeScripts_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.FailingNativeScripts(List.of(hash(28, 0x22), hash(28, 0x33)))));
+  }
+
+  @Test
+  void submitTransactionReject_extraneousScripts_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ExtraneousScripts(List.of(hash(28, 0x44)))));
+  }
+
+  @Test
+  void submitTransactionReject_malformedScripts_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.MalformedScripts(List.of(hash(28, 0x55)))));
+  }
+
+  @Test
+  void submitTransactionReject_missingMetadataHash_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.MissingMetadataHash(hash(32, 0x66))));
+  }
+
+  @Test
+  void submitTransactionReject_missingMetadata_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.MissingMetadata(hash(32, 0x77))));
+  }
+
+  /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
+  private static byte[] hash(int n, int fill) {
+    byte[] h = new byte[n];
+    java.util.Arrays.fill(h, (byte) fill);
+    return h;
+  }
+
+  @Test
   void queryLedgerStateUtxoByOutputReferences_conformsToSchema() {
     InMemoryIndex index = indexWithBlock();
     Match m = index.matchesByAddress(addrA).get(0); // the 1 ADA output

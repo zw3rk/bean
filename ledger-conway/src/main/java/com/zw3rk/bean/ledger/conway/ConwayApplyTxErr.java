@@ -38,7 +38,13 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.FeeTooSmall,
         ConwayApplyTxErr.InputSetEmpty,
         ConwayApplyTxErr.MaxTxSize,
-        ConwayApplyTxErr.InvalidMetadata {
+        ConwayApplyTxErr.InvalidMetadata,
+        ConwayApplyTxErr.MissingScripts,
+        ConwayApplyTxErr.FailingNativeScripts,
+        ConwayApplyTxErr.ExtraneousScripts,
+        ConwayApplyTxErr.MalformedScripts,
+        ConwayApplyTxErr.MissingMetadataHash,
+        ConwayApplyTxErr.MissingMetadata {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -89,4 +95,63 @@ public sealed interface ConwayApplyTxErr
    * {@code UtxoFailure}), not under the UTXO rule.
    */
   record InvalidMetadata() implements ConwayApplyTxErr {}
+
+  // ── UTXOW witness failures carrying a NonEmptySet of 28-byte script hashes (tag 258 + array) ──
+
+  /** {@code MissingScriptWitnessesUTXOW} (UTXOW Sum 3) — required script witnesses are absent. */
+  record MissingScripts(List<byte[]> scriptHashes) implements ConwayApplyTxErr {
+    public MissingScripts {
+      scriptHashes = copyHashes(scriptHashes);
+    }
+  }
+
+  /**
+   * {@code ScriptWitnessNotValidatingUTXOW} (UTXOW Sum 4) — native scripts that do not validate.
+   */
+  record FailingNativeScripts(List<byte[]> scriptHashes) implements ConwayApplyTxErr {
+    public FailingNativeScripts {
+      scriptHashes = copyHashes(scriptHashes);
+    }
+  }
+
+  /**
+   * {@code ExtraneousScriptWitnessesUTXOW} (UTXOW Sum 9) — script witnesses the tx does not need.
+   */
+  record ExtraneousScripts(List<byte[]> scriptHashes) implements ConwayApplyTxErr {
+    public ExtraneousScripts {
+      scriptHashes = copyHashes(scriptHashes);
+    }
+  }
+
+  /**
+   * {@code MalformedScriptWitnesses} (UTXOW Sum 16) — script witnesses that fail to deserialize.
+   */
+  record MalformedScripts(List<byte[]> scriptHashes) implements ConwayApplyTxErr {
+    public MalformedScripts {
+      scriptHashes = copyHashes(scriptHashes);
+    }
+  }
+
+  /**
+   * {@code MissingTxBodyMetadataHash} (UTXOW Sum 5) — tx has metadata but the body lacks its hash.
+   */
+  record MissingMetadataHash(byte[] auxDataHash) implements ConwayApplyTxErr {
+    public MissingMetadataHash {
+      auxDataHash = auxDataHash.clone();
+    }
+  }
+
+  /**
+   * {@code MissingTxMetadata} (UTXOW Sum 6) — the body declares a metadata hash but none is given.
+   */
+  record MissingMetadata(byte[] auxDataHash) implements ConwayApplyTxErr {
+    public MissingMetadata {
+      auxDataHash = auxDataHash.clone();
+    }
+  }
+
+  /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
+  private static List<byte[]> copyHashes(List<byte[]> hashes) {
+    return hashes.stream().map(byte[]::clone).toList();
+  }
 }
