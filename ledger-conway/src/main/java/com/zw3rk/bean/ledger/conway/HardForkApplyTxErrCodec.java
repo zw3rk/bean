@@ -142,6 +142,14 @@ public final class HardForkApplyTxErrCodec {
           return Optional.of(new ConwayApplyTxErr.BadInputsUtxo(inputs));
         }
       }
+      if (predTag == 4 && predLen == 1) { // InputSetEmptyUTxO (no args)
+        return Optional.of(new ConwayApplyTxErr.InputSetEmpty());
+      }
+      if (predTag == 3 && predLen == 3) { // MaxTxSizeUTxO [3, max(expected), measured(supplied)]
+        long max = r.readUInt();
+        long measured = r.readUInt();
+        return Optional.of(new ConwayApplyTxErr.MaxTxSize(measured, max));
+      }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
       return Optional.empty();
@@ -174,6 +182,15 @@ public final class HardForkApplyTxErrCodec {
         // supplied(theFee)].
         // Oracle-confirmed: cardano-cli 10.15.1 decodes this as Mismatch {supplied, expected}.
         w.writeArrayHeader(3).writeUInt(5).writeUInt(fee.minFee()).writeUInt(fee.suppliedFee());
+      }
+      case ConwayApplyTxErr.InputSetEmpty ignored -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(1).writeUInt(4); // InputSetEmptyUTxO (Sum 4, no args)
+      }
+      case ConwayApplyTxErr.MaxTxSize mx -> {
+        beginConwayUtxoFailure(w);
+        // MaxTxSizeUTxO (Sum 3) !> ToGroup (Mismatch) = [expected(max), supplied(measured)].
+        w.writeArrayHeader(3).writeUInt(3).writeUInt(mx.max()).writeUInt(mx.measured());
       }
     }
   }

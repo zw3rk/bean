@@ -287,11 +287,23 @@ final class OgmiosRpc {
                 .num("index", in.index())
                 .build());
       }
-      String data = Json.obj().raw("unknownOutputReferences", refs.build()).build();
+      String unknownData = Json.obj().raw("unknownOutputReferences", refs.build()).build();
       return new JsonRpcError(
           3117,
           "The transaction refers to unknown UTxO inputs (already spent or non-existent).",
-          data);
+          unknownData);
+    }
+    if (decoded instanceof ConwayApplyTxErr.InputSetEmpty) {
+      return new JsonRpcError(3121, "The transaction does not spend any inputs."); // no data
+    }
+    if (decoded instanceof ConwayApplyTxErr.MaxTxSize mx) {
+      String sizeData =
+          Json.obj()
+              .raw("measuredTransactionSize", numberOfBytes(mx.measured()))
+              .raw("maximumTransactionSize", numberOfBytes(mx.max()))
+              .build();
+      return new JsonRpcError(
+          3119, "The transaction exceeds the maximum permitted serialized size.", sizeData);
     }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
@@ -305,6 +317,11 @@ final class OgmiosRpc {
   /** An Ogmios {@code Value<AdaOnly>}: {@code {ada:{lovelace:<n>}}}. */
   private static String ada(long lovelace) {
     return Json.obj().raw("ada", Json.obj().num("lovelace", lovelace).build()).build();
+  }
+
+  /** An Ogmios {@code NumberOfBytes}: {@code {bytes:<n>}}. */
+  private static String numberOfBytes(long n) {
+    return Json.obj().num("bytes", n).build();
   }
 
   private static String txCborHex(Map<String, Object> params) {

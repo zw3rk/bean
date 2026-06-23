@@ -139,6 +139,28 @@ final class OgmiosConformanceTest {
     OgmiosSchema.assertConforms("SubmitTransactionResponse", rpc.handleRequest(body));
   }
 
+  /** Submit a tx the (fake) node rejects with {@code reason}; assert the response is conformant. */
+  private void assertRejectConforms(byte[] reason) {
+    TxSubmitter reject = genTx -> Optional.of(reason);
+    OgmiosRpc rpc = new OgmiosRpc(new InMemoryIndex(), null, reject);
+    String body =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"submitTransaction\",\"params\":{\"transaction\":{\"cbor\":\""
+            + HEX.formatHex(minimalTx())
+            + "\"}},\"id\":8}";
+    OgmiosSchema.assertConforms("SubmitTransactionResponse", rpc.handleRequest(body));
+  }
+
+  @Test
+  void submitTransactionReject_emptyInputSet_conformsToSchema() {
+    assertRejectConforms(HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.InputSetEmpty()));
+  }
+
+  @Test
+  void submitTransactionReject_maxTxSize_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.MaxTxSize(20_000L, 16_384L)));
+  }
+
   @Test
   void queryLedgerStateUtxoByOutputReferences_conformsToSchema() {
     InMemoryIndex index = indexWithBlock();

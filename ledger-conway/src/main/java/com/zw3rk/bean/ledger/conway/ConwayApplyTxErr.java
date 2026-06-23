@@ -34,7 +34,10 @@ import java.util.List;
  * HardForkApplyTxErrCodec}, kept separate so the data model stays codec-agnostic.
  */
 public sealed interface ConwayApplyTxErr
-    permits ConwayApplyTxErr.BadInputsUtxo, ConwayApplyTxErr.FeeTooSmall {
+    permits ConwayApplyTxErr.BadInputsUtxo,
+        ConwayApplyTxErr.FeeTooSmall,
+        ConwayApplyTxErr.InputSetEmpty,
+        ConwayApplyTxErr.MaxTxSize {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -67,4 +70,15 @@ public sealed interface ConwayApplyTxErr
       }
     }
   }
+
+  /** {@code ConwayUtxoPredFailure.InputSetEmptyUTxO} (Sum 4, no args) — the tx spends no inputs. */
+  record InputSetEmpty() implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayUtxoPredFailure.MaxTxSizeUTxO (Mismatch RelLTEQ Word32)} (Sum 3) — the serialized
+   * transaction exceeds the protocol max size. The {@code Mismatch} is encoded {@code ToGroup}
+   * (inline, in expected-then-supplied order, like {@code FeeTooSmall}): expected = the {@code max}
+   * allowed, supplied = the {@code measured} size.
+   */
+  record MaxTxSize(long measured, long max) implements ConwayApplyTxErr {}
 }
