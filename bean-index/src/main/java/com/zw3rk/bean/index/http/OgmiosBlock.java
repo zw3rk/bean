@@ -124,6 +124,33 @@ final class OgmiosBlock {
     return block.build();
   }
 
+  /**
+   * The Ogmios {@code Tip} ({@code {slot, id, height}}) of a block — used for the chain-sync
+   * firehose's {@code tip} field, which (unlike {@code queryNetwork/tip}'s {@code PointOrOrigin})
+   * requires the block {@code height}. {@code null} for a non-Conway/undecodable block.
+   */
+  static String tipOf(byte[] blockBytes) {
+    BlockView view;
+    try {
+      view = BlockView.decode(blockBytes);
+    } catch (RuntimeException notDecodable) {
+      return null;
+    }
+    if (!view.isConway() || view.headerCbor().length == 0) {
+      return null;
+    }
+    CborReader h = new CborReader(MemorySegment.ofArray(view.headerCbor()));
+    h.readArrayHeader(); // [header_body, body_signature]
+    h.readArrayHeader(); // header_body
+    long blockNo = h.readUInt(); // 0 block_number
+    long slot = h.readUInt(); // 1 slot
+    return Json.obj()
+        .num("slot", slot)
+        .str("id", HEX.formatHex(view.headerHash()))
+        .num("height", blockNo)
+        .build();
+  }
+
   private static byte[] bytes(CborReader r) {
     return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
   }

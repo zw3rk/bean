@@ -135,6 +135,38 @@ final class OgmiosWebSocketServerTest {
     }
   }
 
+  @Test
+  void firehoseRollForwardRendersConformingOgmiosBlock() throws Exception {
+    // A real Conway block streams as a schema-conformant Ogmios Block<Praos> (T1.10), not raw cbor.
+    InMemoryIndex index = new InMemoryIndex();
+    InMemoryBlockStore store = new InMemoryBlockStore(16);
+    byte[] conway;
+    try (var in = getClass().getResourceAsStream("/block/preview-conway-block.cbor")) {
+      assertNotNull(in);
+      conway = in.readAllBytes();
+    }
+    store.put(0, new byte[32], conway);
+
+    try (OgmiosWebSocketServer server = new OgmiosWebSocketServer(index, null, null, store)) {
+      int port = server.start(0);
+      BlockingQueue<String> messages = new LinkedBlockingQueue<>();
+      WebSocket ws =
+          HttpClient.newHttpClient()
+              .newWebSocketBuilder()
+              .buildAsync(URI.create("ws://127.0.0.1:" + port + "/"), new Collector(messages))
+              .get(5, TimeUnit.SECONDS);
+
+      ws.sendText("{\"jsonrpc\":\"2.0\",\"method\":\"nextBlock\",\"id\":1}", true);
+      String msg = messages.poll(5, TimeUnit.SECONDS);
+      assertNotNull(msg, "received a RollForward");
+      assertTrue(msg.contains("\"direction\":\"forward\""), msg);
+      OgmiosSchema.assertConforms("NextBlockResponse", msg);
+      assertTrue(msg.contains("\"era\":\"conway\"") && msg.contains("\"type\":\"praos\""), msg);
+
+      ws.sendClose(WebSocket.NORMAL_CLOSURE, "bye");
+    }
+  }
+
   /** Collects (possibly fragmented) text messages into a queue. */
   private static final class Collector implements WebSocket.Listener {
     private final BlockingQueue<String> out;

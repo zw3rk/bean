@@ -43,15 +43,14 @@ import java.util.OptionalLong;
  * WebSocketFraming}) over a plain {@link ServerSocket}, one virtual thread per connection. The
  * request/response query methods (and {@code submitTransaction}) are shared with the HTTP bridge
  * via {@link OgmiosRpc}; this server adds the WebSocket-only <b>chain-sync firehose</b> — {@code
- * findIntersection} + {@code nextBlock} streaming whole blocks (their raw era-tagged CBOR) from the
- * {@link BlockStore}, the Ogmios {@code includeCbor} shape.
+ * findIntersection} + {@code nextBlock} streaming whole blocks from the {@link BlockStore}.
  *
  * <p>The firehose is a per-connection cursor: {@code findIntersection} resolves the client's points
  * against the retained chain (or {@code origin}), seeds the cursor, and arms a RollBackward to the
  * intersection (or returns {@code IntersectionNotFound}); {@code nextBlock} then rolls backward
- * once and afterwards forward, <b>awaiting</b> the next ingested block at the tip. Blocks are
- * streamed as their raw era-tagged CBOR ({@code {block:{cbor}}}); rendering the fully-decoded
- * Ogmios {@code Block} JSON is a follow-up (T1.10).
+ * once and afterwards forward, <b>awaiting</b> the next ingested block at the tip. A Conway block
+ * is rendered to the Ogmios {@code Block<Praos>} JSON ({@link OgmiosBlock}, T1.10); a
+ * not-yet-decodable era falls back to a cbor-only stand-in so streaming continues.
  */
 public final class OgmiosWebSocketServer implements AutoCloseable {
 
@@ -252,18 +251,26 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
           Json.obj()
               .str("direction", "backward")
               .raw("point", fh.rollbackPoint)
-              .raw("tip", rpc.tip())
+              .raw("tip", firehoseTip())
               .build(),
           id);
     }
     while (running && blockStore != null) {
       Optional<byte[]> block = blockStore.awaitBlockByHeight(fh.height, AWAIT_TIP_MILLIS);
       if (block.isPresent()) {
+        // Render the decoded Ogmios Block (T1.10) — the conformant RollForward shape. A non-Conway
+        // (e.g. future-era, not-yet-decodable) block can't be rendered to a schema Block; fall back
+        // to a cbor-only stand-in so streaming continues (non-conformant, but functional).
+        String rendered = OgmiosBlock.render(block.get());
+        String blockJson =
+            rendered != null
+                ? rendered
+                : Json.obj().str("cbor", HEX.formatHex(block.get())).build();
         String result =
             Json.obj()
                 .str("direction", "forward")
-                .raw("block", Json.obj().str("cbor", HEX.formatHex(block.get())).build())
-                .raw("tip", rpc.tip())
+                .raw("block", blockJson)
+                .raw("tip", firehoseTip())
                 .build();
         fh.height++;
         return ogmios("nextBlock", result, id);
@@ -272,7 +279,26 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
     }
     // no block store, or the server is stopping.
     return ogmios(
-        "nextBlock", Json.obj().str("direction", "forward").raw("tip", rpc.tip()).build(), id);
+        "nextBlock", Json.obj().str("direction", "forward").raw("tip", firehoseTip()).build(), id);
+  }
+
+  /**
+   * The chain tip for a chain-sync message — a full Ogmios {@code Tip} ({@code {slot, id, height}})
+   * derived from the highest retained block (the firehose's {@code tip} field requires {@code
+   * height}, unlike {@code queryNetwork/tip}'s {@code PointOrOrigin}). Falls back to {@code
+   * rpc.tip()} (origin / a point) when there is no decodable tip block.
+   */
+  private String firehoseTip() {
+    if (blockStore != null) {
+      Optional<byte[]> tipBlock = blockStore.tipBlock();
+      if (tipBlock.isPresent()) {
+        String tip = OgmiosBlock.tipOf(tipBlock.get());
+        if (tip != null) {
+          return tip;
+        }
+      }
+    }
+    return rpc.tip();
   }
 
   /** How long {@code nextBlock} waits for the next block at the tip before re-checking shutdown. */
