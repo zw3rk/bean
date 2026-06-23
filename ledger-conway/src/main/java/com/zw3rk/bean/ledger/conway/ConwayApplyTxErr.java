@@ -53,7 +53,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.OutsideValidityInterval,
         ConwayApplyTxErr.ConflictingMetadataHash,
         ConwayApplyTxErr.InsufficientCollateral,
-        ConwayApplyTxErr.IncorrectTotalCollateral {
+        ConwayApplyTxErr.IncorrectTotalCollateral,
+        ConwayApplyTxErr.OutsideForecast {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -223,6 +224,13 @@ public sealed interface ConwayApplyTxErr
    */
   record IncorrectTotalCollateral(long collateralProvided, long declared)
       implements ConwayApplyTxErr {}
+
+  /**
+   * {@code OutsideForecast} (UTXO Sum 17) — a slot in the tx's validity interval is beyond the
+   * stability window the ledger can forecast. Carries the single offending {@code SlotNo}. Maps to
+   * 3130 {@code {unforeseeableSlot}}.
+   */
+  record OutsideForecast(long slot) implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

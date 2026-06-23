@@ -392,6 +392,11 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3135, "The declared total collateral does not match the computed collateral.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.OutsideForecast f) {
+      String data = Json.obj().num("unforeseeableSlot", f.slot()).build();
+      return new JsonRpcError(
+          3130, "A slot in the validity interval is beyond the forecastable horizon.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

@@ -268,6 +268,12 @@ final class OgmiosConformanceTest {
             new ConwayApplyTxErr.IncorrectTotalCollateral(2_000_000, 1_500_000)));
   }
 
+  @Test
+  void submitTransactionReject_outsideForecast_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.OutsideForecast(999_999)));
+  }
+
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
   private static byte[] hash(int n, int fill) {
     byte[] h = new byte[n];

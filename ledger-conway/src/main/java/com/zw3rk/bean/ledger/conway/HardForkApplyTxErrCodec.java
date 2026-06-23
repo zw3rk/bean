@@ -209,6 +209,9 @@ public final class HardForkApplyTxErrCodec {
         long declared = r.readUInt();
         return Optional.of(new ConwayApplyTxErr.IncorrectTotalCollateral(provided, declared));
       }
+      if (predTag == 17 && predLen == 2) { // OutsideForecast [17, SlotNo]
+        return Optional.of(new ConwayApplyTxErr.OutsideForecast(r.readUInt()));
+      }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
       return Optional.empty();
@@ -291,6 +294,10 @@ public final class HardForkApplyTxErrCodec {
             .writeUInt(20)
             .writeInt(itc.collateralProvided())
             .writeUInt(itc.declared());
+      }
+      case ConwayApplyTxErr.OutsideForecast ofc -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(2).writeUInt(17).writeUInt(ofc.slot()); // [17, SlotNo]
       }
       case ConwayApplyTxErr.OutsideValidityInterval ovi -> {
         beginConwayUtxoFailure(w);
