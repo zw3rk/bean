@@ -107,10 +107,14 @@ canonical chain is a false-reject to investigate.
   opcert-counter monotonicity are slot-local (not boundary-sensitive) and are validated by the
   live `HeaderMonitor` — confirmed live over 5 Preview boundaries with `header = 0` divergences
   ([oracle-match report](2026-06-16-oracle-match-validation.md) §2).
-- **Remaining for a default-on flip (HE-A5):** the leader-stake **σ threshold** check from
-  genesis needs the per-epoch stake distribution (the from-genesis staking replay computes it;
-  wiring `LeaderElection.isLeader` into the from-genesis header path is the remaining increment),
-  plus the operational decision to make `--enforce-validation` the default — both owner-gated.
+- **Leader-stake σ threshold (#57) — decision core + overlay half landed.** `GenesisLeadership.leads`
+  composes the overlay schedule with the stake VRF lottery (with a per-epoch `d` overload); the
+  overlay half is validated over **4 320 real Preview d==1 blocks, 0 false-rejects**
+  (`PreviewGenesisLeadershipIT`). The remaining increment (3b) is the `d==0` stake-lottery window
+  (needs the from-genesis staking distribution in lockstep) + the `0<d<1` exact-rational overlay
+  split — substantial; the live soak below already validates σ-leadership in *enforce* mode.
+- **Remaining for a default-on flip (HE-A5):** the live enforce-mode soak (below) crossing ≥3
+  boundaries, plus the operational decision to make `--enforce-validation` the default — owner-gated.
 
 ## Conclusion
 
