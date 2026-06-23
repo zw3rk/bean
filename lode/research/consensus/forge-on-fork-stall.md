@@ -126,6 +126,45 @@ the producer's per-slot `mayForge` + selection never freeze on the registry. Reg
 `Regression_124_candidate_tip_lock_free` (a slow `extend` holding the monitor must not block a
 concurrent `tip()`).
 
+## Update 2 — a THIRD stall source: re-intersect/reconnect under selectionMonitor (#129)
+
+Deploying b3221138 (both #124 lock-free tip + #125 bounded reorg fetch) **reduced but did not
+eliminate** the leaps. A 59-min live run of the deployed producer (2026-06-23) shows **5 unique
+leaps: 7, 12, 20, 50, 60 slots** (down from the pre-fix ~160 WARN-lines / 48–188 slots, worst case
+188→60) plus a **depth-83 reorg** — which *exceeds* the 60 s mux read-timeout, so it is **not** the
+#125 reorg fetch (that path is now capped at `REORG_FETCH_BUDGET_MILLIS`).
+
+**Evidence — the residual leaps coincide with peer connection churn.** 4 of the 5 leaps are
+immediately preceded (within 3 log lines) by a peer **adoption error / `terminated LOCAL` /
+reconnect**:
+
+```
+[multipeer] peer 195.90.214.121:3001 adoption error (reconnecting): … handshake refused …
+mux[out 195.90.214.121:3001] terminated LOCAL after 21 ms …
+⚠ forge loop leaped 115519392→115519453 — 60 slot(s) … never evaluated (#104)
+```
+
+**Mechanism (hypothesis, same class as #125, different call site).** `selectAndMaybeSwitch` holds
+`selectionMonitor`; #125 bounded only the reorg-executor's `session.fetchRange`. The **peer
+re-intersect / re-establish** path taken after an adoption error (find-intersect + re-handshake +
+candidate flush) also does **blocking network I/O**, bounded only by the 60 s mux read timeout, and
+can run while the selection path needs the monitor — so a slow/dead peer reconnect freezes the
+selection tick (and thus the forge loop) up to ~60 s → the residual leap. The depth-83 reorg
+suggests at least one freeze ran *longer* than 60 s (multiple stacked reconnects, or the find-
+intersect retry loop), which a single 60 s mux cap doesn't bound.
+
+**Aggravator (#130): wrong-network peer churn.** `195.90.214.121:3001` advertises
+`networkMagic = 1` (**preprod**) but is in this **preview** (`magic = 2`) node's peer set, so every
+attempt is refused (`version data mismatch`) — **16×** in the run. It is never blacklisted, so it is
+retried indefinitely, manufacturing exactly the adoption-error/reconnect churn that triggers the
+#129 freeze. First-refusal network-magic blacklisting removes this driver (and is low-risk).
+
+**Status:** root-caused to the call-site class; the fix is the **deferred level-2 of #125** ("lift
+the blocking I/O out of `selectionMonitor`") generalized to the reconnect/re-intersect path — a
+heavier, concurrency-sensitive change. Tracked as #129 (the stall) + #130 (the wrong-network churn
+driver). The earlier "leaps 160→0, max 188→7" claim was a transient post-deploy reading and is
+**corrected** by this longer run: 188→60 worst case, frequency way down, **not** zero.
+
 ## Cross-refs
 - memory `forge-on-fork-root-cause` (now: the fetch-under-lock stall is the real cause)
 - [forge-missed-slots.md](forge-missed-slots.md) (#104/#124 leaps — same root)
